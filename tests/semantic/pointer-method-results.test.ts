@@ -191,3 +191,47 @@ END_PROGRAM
     expect(messages("GetI()")).toEqual([REFUSED]);
   });
 });
+
+describe("a pointer result stored in no pointer", () => {
+  const stored = (
+    type: string,
+    value: string,
+    strict = false,
+  ): { errors: string[]; warnings: string[] } => {
+    const r = compile(
+      `${BLOCKS}FUNCTION GP : POINTER TO INT
+VAR_INPUT n : INT; END_VAR
+END_FUNCTION
+PROGRAM Main
+VAR h : FB_H; p : POINTER TO INT; v : ${type}; END_VAR
+v := ${value};
+END_PROGRAM
+`,
+      { strict, features: ["+property"] },
+    );
+    return {
+      errors: r.errors.map((e) => e.message),
+      warnings: r.warnings.map((w) => w.message),
+    };
+  };
+  const message = (type: string): string =>
+    `A POINTER TO value gives a 64-bit address, which ${type} cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT`;
+
+  it.each(["p", "GP(1)", "h.GetP()", "h.P"])(
+    "judges %s as a pointer variable",
+    (value) => {
+      for (const type of ["INT", "DWORD", "BOOL"]) {
+        expect(stored(type, value)).toEqual({
+          errors: [],
+          warnings: [message(type)],
+        });
+        expect(stored(type, value, true).errors).toEqual([message(type)]);
+      }
+      // C++ converts a pointer to none of these
+      for (const type of ["REAL", "TIME", "STRING"]) {
+        expect(stored(type, value).errors).toEqual([message(type)]);
+      }
+      expect(stored("LWORD", value)).toEqual({ errors: [], warnings: [] });
+    },
+  );
+});

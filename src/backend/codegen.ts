@@ -229,6 +229,16 @@ import { withLibraryMockHooks } from "./library-mock-hooks.js";
 // Located Variable Support
 // =============================================================================
 
+/** A call to a WSTRING function the runtime no longer declares outside `legacy`. */
+const LEGACY_CALL =
+  /(?<![\w.>:])W(?:LEN|LEFT|RIGHT|MID|CONCAT|INSERT|DELETE|REPLACE|FIND)(?=\()/;
+
+/** The same call, or a string, character or comment that may hold its text. */
+const LEGACY_CALL_OR_TEXT = new RegExp(
+  `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|//[^\\n]*|/\\*[^]*?\\*/|${LEGACY_CALL.source}`,
+  "g",
+);
+
 /** `__VLA_<rank>D_<ElementType>`, the AST builder's name for an `ARRAY [*]`. */
 const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
 
@@ -4761,12 +4771,31 @@ export class CodeGenerator {
     if (listed || configured) this.emitHeader("");
   }
 
+  /**
+   * An initial value at file scope: the variables receiving its calls' omitted
+   * outputs are local to a function called in place.
+   */
+  private withInitializerTemps(cppType: string, make: () => string): string {
+    const saved = this.outputTempFrame;
+    const temps: string[] = [];
+    this.outputTempFrame = temps;
+    try {
+      const value = make();
+      return temps.length === 0
+        ? value
+        : `[]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
+    } finally {
+      this.outputTempFrame = saved;
+    }
+  }
+
   /** The C++ initial-value expression of a global declaration. */
   private globalInitializerExpression(
     decl: VarDeclaration,
     cppType: string,
   ): string {
-    if (decl.initialValue === undefined) return "";
+    const value = decl.initialValue;
+    if (value === undefined) return "";
     // A global REFERENCE TO read in the value: its target, checked. A
     // never-bound one in a value taking an address or a size keeps the
     // reference, as before (ADR(r) of it is its own storage)
@@ -4775,7 +4804,7 @@ export class CodeGenerator {
     this.currentScopeVarRefKinds = new Map();
     this.currentScopeVarTypeRefs = new Map();
     let addresses = false;
-    walkAST(decl.initialValue, (node) => {
+    walkAST(value, (node) => {
       if (node.kind === "RefExpression") addresses = true;
       if (
         node.kind === "FunctionCallExpression" &&
@@ -4798,11 +4827,8 @@ export class CodeGenerator {
       }
     }
     try {
-      return this.generateInitializer(
-        decl.initialValue,
-        cppType,
-        decl.type.name,
-        decl.type,
+      return this.withInitializerTemps(cppType, () =>
+        this.generateInitializer(value, cppType, decl.type.name, decl.type),
       );
     } finally {
       this.currentScopeVarRefKinds = savedRefKinds;
@@ -5825,8 +5851,51 @@ export class CodeGenerator {
    * block its mock hooks, as the project's own function blocks have them.
    */
   private emittedLibraryChunk(chunk: LibraryChunk): LibraryChunk {
-    const shared = this.withSharedBases(chunk);
+    const shared = this.withLegacyCalls(this.withSharedBases(chunk));
     return this.options.isTestBuild ? withLibraryMockHooks(shared) : shared;
+  }
+
+  /**
+   * Calls to the runtime's former WSTRING functions in the code of a library
+   * compiled by an earlier version, unless a FUNCTION, a METHOD or a member
+   * the code names has that name.
+   */
+  private withLegacyCalls(chunk: LibraryChunk): LibraryChunk {
+    if (!LEGACY_CALL.test(chunk.cpp) && !LEGACY_CALL.test(chunk.header)) {
+      return chunk;
+    }
+    const declared = (name: string): boolean =>
+      this.ast?.functions.some((f) => f.name.toUpperCase() === name) === true ||
+      this.methodArchives.some((a) =>
+        (a.chunks ?? []).some(
+          (c) => c.kind === "function" && c.name.toUpperCase() === name,
+        ),
+      ) ||
+      (chunk.kind !== "function" &&
+        this.methodArchives.some((a) =>
+          a.manifest.functionBlocks.some((fb) =>
+            fb.methods?.some((m) => m.name.toUpperCase() === name),
+          ),
+        )) ||
+      // A variable or block instance: named other than in a call
+      new RegExp(`\\b${name}\\b(?!\\()`).test(
+        `${chunk.header}\n${chunk.cpp}`.replace(LEGACY_CALL_OR_TEXT, (text) =>
+          /^\w/.test(text) ? `${text}(` : "",
+        ),
+      );
+    const kept = new Map<string, boolean>();
+    const qualified = (code: string): string =>
+      code.replace(LEGACY_CALL_OR_TEXT, (text) => {
+        if (!/^\w/.test(text)) return text;
+        const keep = kept.get(text) ?? declared(text);
+        kept.set(text, keep);
+        return keep ? text : `strucpp::legacy::${text}`;
+      });
+    return {
+      ...chunk,
+      header: qualified(chunk.header),
+      cpp: qualified(chunk.cpp),
+    };
   }
 
   /**
@@ -6106,27 +6175,14 @@ export class CodeGenerator {
       ),
     );
 
-    // Declare local variables (VAR, VAR_TEMP)
-    for (const block of method.varBlocks) {
-      if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            const cppType = this.mapTypeRefToCpp(decl.type);
-            const initValue = decl.initialValue
-              ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
-              : this.scalarTypeInit(decl.type);
-            this.emit(`    ${cppType} ${this.localCppName(name)}${initValue};`);
-          }
-        }
-      }
-    }
-
+    const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
 
     // Generate body
     if (method.body.length > 0) {
       this.generateStatements(method.body);
     }
+    if (outputs) this.emit("    }");
 
     // Return if method has return type
     if (method.returnType) {
@@ -6686,23 +6742,7 @@ export class CodeGenerator {
             .map((e) => e.name.toUpperCase()),
         );
 
-        // Declare local variables (VAR, VAR_TEMP) — same pattern as method locals
-        for (const block of func.varBlocks) {
-          if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
-            for (const decl of block.declarations) {
-              for (const name of decl.names) {
-                const cppType = this.mapTypeRefToCpp(decl.type);
-                const initValue = decl.initialValue
-                  ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
-                  : this.scalarTypeInit(decl.type);
-                this.emit(
-                  `    ${cppType} ${this.localCppName(name)}${initValue};`,
-                );
-              }
-            }
-          }
-        }
-
+        const outputs = this.emitLocalsAndOutputs(func.varBlocks);
         this.emitSubrangeInputChecks(func.varBlocks);
 
         if (func.body.length > 0) {
@@ -6710,6 +6750,7 @@ export class CodeGenerator {
         } else if (this.options.sourceComments) {
           this.emit("    // Empty function body");
         }
+        if (outputs) this.emit("    }");
         this.exitScope();
         this.programExternals = new Set();
         this.compositeExternals = new Set();
@@ -7810,7 +7851,10 @@ export class CodeGenerator {
     // (array literals) and pass everything else straight through. A direct
     // interface initializer is wrapped first: the by-value constructor
     // parameter would otherwise bind the interface to that local copy.
-    const rawInit = this.projectVarInitializer(gvar) ?? "";
+    const rawInit = this.withInitializerTemps(
+      this.mapTypeRefToCpp(this.projectVarToTypeRef(gvar)),
+      () => this.projectVarInitializer(gvar) ?? "",
+    );
     const directInterface =
       rawInit !== "" &&
       (typeRef.referenceKind ?? "none") === "none" &&
@@ -8809,6 +8853,84 @@ export class CodeGenerator {
   }
 
   /**
+   * Declare the local variables of a FUNCTION or METHOD, and each VAR_OUTPUT
+   * as one: it starts every call at its initial value (IEC 61131-3 6.6.1.2)
+   * and is copied to the caller's variable on return, which the body may read
+   * by another name. An FB instance and an ARRAY[*] view stay bound. True when
+   * a C++ block was opened for the outputs, which hide the parameters.
+   */
+  private emitLocalsAndOutputs(blocks: readonly VarBlock[]): boolean {
+    const copied = blocks
+      .filter((b) => b.blockType === "VAR_OUTPUT")
+      .flatMap((b) => b.declarations)
+      .filter(
+        ({ type }) =>
+          !VLA_TYPE_NAME.test(type.name) &&
+          !this.isFBType(type.name) &&
+          !this.isFBType(this.arrayElementShape(type)?.name ?? ""),
+      );
+    const names = copied.flatMap((d) =>
+      d.names.map((n) => this.localCppName(n)),
+    );
+    if (names.length > 0) {
+      for (const name of names) this.emit(`    auto& __out_${name} = ${name};`);
+      this.emit("    {");
+    }
+    const declareOutput = (decl: VarDeclaration): void => {
+      const { type, initialValue } = decl;
+      const cppType = this.inOutParamType(type);
+      const init =
+        initialValue !== undefined
+          ? ` = ${this.generateInitializer(initialValue, cppType, type.name, type)}`
+          : this.resultInit(type, cppType);
+      for (const name of decl.names) {
+        this.emit(`    ${cppType} ${this.localCppName(name)}${init};`);
+      }
+    };
+    const declareLocal = (decl: VarDeclaration): void => {
+      const cppType = this.mapTypeRefToCpp(decl.type);
+      for (const name of decl.names) {
+        const initValue = decl.initialValue
+          ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
+          : this.scalarTypeInit(decl.type);
+        this.emit(`    ${cppType} ${this.localCppName(name)}${initValue};`);
+      }
+    };
+    // In source order, but after what the initial value names: an output not
+    // declared yet would be the caller's variable
+    const outputs = new Set(copied);
+    const declared = blocks.flatMap((b) =>
+      b.blockType === "VAR" || b.blockType === "VAR_TEMP"
+        ? b.declarations
+        : b.declarations.filter((d) => outputs.has(d)),
+    );
+    const owner = new Map(
+      declared.flatMap((d) =>
+        d.names.map((n) => [n.toUpperCase(), d] as const),
+      ),
+    );
+    const done = new Set<VarDeclaration>();
+    const declare = (decl: VarDeclaration): void => {
+      if (done.has(decl)) return;
+      done.add(decl);
+      if (decl.initialValue !== undefined) {
+        walkAST(decl.initialValue, (n) => {
+          if (n.kind !== "VariableExpression") return;
+          const named = owner.get((n as VariableExpression).name.toUpperCase());
+          if (named !== undefined) declare(named);
+        });
+      }
+      if (outputs.has(decl)) declareOutput(decl);
+      else declareLocal(decl);
+    };
+    declared.forEach(declare);
+    if (names.length === 0) return false;
+    const copies = names.map((n) => `__out_${n} = ${n};`).join(" ");
+    this.emit(`    const strucpp::on_return __copy_out([&] { ${copies} });`);
+    return true;
+  }
+
+  /**
    * A VAR_INPUT of a subrange type, or an ARRAY of one, checked on entry to
    * the FUNCTION, METHOD or FUNCTION_BLOCK: the caller stored its argument
    * into it (an array element by element, as a whole-array store is).
@@ -9690,7 +9812,7 @@ export class CodeGenerator {
       );
     }
     for (const v of vars) {
-      const getter = this.propertyReadEffects(v);
+      const getter = this.propertyAccessEffects(v);
       if (getter === undefined || (!getter.reads && !getter.writes)) continue;
       calls.push(v);
       effects.set(v, { bound: new Set(), ...getter });
@@ -10061,7 +10183,7 @@ export class CodeGenerator {
         if (e.writes) writes = true;
       } else if (n.kind === "VariableExpression") {
         if (
-          this.propertyReadEffects(n as VariableExpression)?.writes === true
+          this.propertyAccessEffects(n as VariableExpression)?.writes === true
         ) {
           writes = true;
         }
@@ -10406,10 +10528,12 @@ export class CodeGenerator {
 
   /**
    * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
-   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none.
+   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none. With
+   * `stored`, `v` is assigned to: its last PROPERTY runs its setter.
    */
-  private propertyReadEffects(
+  private propertyAccessEffects(
     v: VariableExpression,
+    stored = false,
   ): { reads: boolean; writes: boolean } | undefined {
     if (!this.ast) return undefined;
     const root = v.name.toUpperCase();
@@ -10440,23 +10564,26 @@ export class CodeGenerator {
     }
     if (reads.length === 0) return undefined;
     const out = { reads: false, writes: false };
-    for (const { owner, prop } of reads) {
-      const e = this.getterEffects(owner, prop);
+    for (const [i, { owner, prop }] of reads.entries()) {
+      const set = stored && i === reads.length - 1;
+      const e = this.accessorEffects(owner, prop, set ? "SET" : "GET");
       out.reads ||= e.reads;
       out.writes ||= e.writes;
     }
     return out;
   }
 
-  /** The effects of the getters of PROPERTY `prop` an instance of `type` may run. */
-  private getterEffects(
+  /** The effects of the getters or setters of PROPERTY `prop` an instance of `type` may run. */
+  private accessorEffects(
     type: string,
     prop: string,
+    kind: "GET" | "SET",
   ): { reads: boolean; writes: boolean } {
-    // A library or unresolved getter: not known, taken as reading and writing nothing
+    // A library or unresolved accessor: not known, taken as reading and writing nothing
     const none = { reads: false, writes: false };
-    const owners = this.implementingPous(type);
+    const owners = this.implementingPous(this.resolvedTypeName(type) ?? type);
     if (owners === undefined || !this.ast) return none;
+    const get = kind === "GET";
     const out = { reads: false, writes: false };
     const fbs = this.ast.functionBlocks;
     const upper = prop.toUpperCase();
@@ -10471,26 +10598,105 @@ export class CodeGenerator {
         fb = fbs.find((f) => f.name.toUpperCase() === base);
       }
       if (fb === undefined || decl === undefined) return none;
+      const methodName = get ? decl.getterMethod : decl.setterMethod;
       const method =
-        decl.getterMethod !== undefined
+        methodName !== undefined
           ? fb.methods.find(
-              (m) => m.name.toUpperCase() === decl.getterMethod!.toUpperCase(),
+              (m) => m.name.toUpperCase() === methodName.toUpperCase(),
             )
           : undefined;
-      if (decl.getterMethod !== undefined && method === undefined) return none;
+      if (methodName !== undefined && method === undefined) return none;
       const e = this.bodyEffects(
         method?.name ?? decl.name,
-        `${fb.name.toUpperCase()}.${upper}#GET`,
-        method?.varBlocks ?? decl.getterVarBlocks ?? [],
-        method?.body ?? decl.getter ?? [],
+        `${fb.name.toUpperCase()}.${upper}#${kind}`,
+        method?.varBlocks ??
+          (get ? decl.getterVarBlocks : decl.setterVarBlocks) ??
+          [],
+        method?.body ?? (get ? decl.getter : decl.setter) ?? [],
         this.memberBlocks(fb.name),
         { name: fb.name, program: false },
       );
       out.reads ||= e.reads;
       // A getter storing into its instance changes what a later read gives
-      out.writes ||= e.writes || e.instance;
+      out.writes ||= e.writes || (get && e.instance);
     }
     return out;
+  }
+
+  /**
+   * The effects of creating a variable of `type`: the initial values of the
+   * FUNCTION_BLOCKs and STRUCTs it holds, and the setters of the PROPERTYs
+   * that `initial` names.
+   */
+  private creationEffects(
+    type: TypeReference,
+    initial: Expression | undefined,
+  ): { reads: boolean; writes: boolean } {
+    const out = { reads: false, writes: false };
+    const add = (e: { reads: boolean; writes: boolean }): void => {
+      out.reads ||= e.reads;
+      out.writes ||= e.writes;
+    };
+    if ((type.referenceKind ?? "none") !== "none") return out;
+    const name = type.arrayDimensions ? type.elementTypeName : type.name;
+    if (name === undefined || (type.elementReferenceChain?.length ?? 0) > 0) {
+      return out;
+    }
+    const upper = name.toUpperCase();
+    const fb = blockNamed(this.ast, upper);
+    const declared = fb === undefined ? typeNamed(this.ast, upper) : undefined;
+    const def = fb ?? declared?.definition;
+    // The type's own default, unless the variable has an initial value
+    const own = initial === undefined ? declared?.defaultValue : undefined;
+    if (def?.kind === "FunctionBlockDeclaration") {
+      add(
+        this.bodyEffects(
+          "",
+          `${upper}#CREATE`,
+          this.memberBlocks(def.name),
+          [],
+          [],
+          { name: def.name, program: false },
+        ),
+      );
+    } else if (def?.kind === "StructDefinition") {
+      for (const f of def.fields) {
+        add(this.creationEffects(f.type, f.initialValue));
+      }
+    } else if (def?.kind === "ArrayDefinition") {
+      add(this.creationEffects(def.elementType, undefined));
+    } else if (def?.kind === "TypeReference") {
+      add(this.creationEffects(def, undefined));
+    }
+    const value = initial ?? own;
+    if (value !== undefined) this.initialSetterEffects(name, value, add);
+    return out;
+  }
+
+  /** The effects of the setters `value` runs as the initial value of a `type`. */
+  private initialSetterEffects(
+    type: string,
+    value: Expression,
+    add: (effects: { reads: boolean; writes: boolean }) => void,
+  ): void {
+    if (value.kind === "ArrayLiteralExpression") {
+      const element =
+        this.ast === undefined
+          ? undefined
+          : resolveArrayElementTypeUtil(type, this.ast);
+      for (const e of value.elements) {
+        this.initialSetterEffects(element ?? type, e, add);
+      }
+    } else if (value.kind === "StructInitializerExpression") {
+      for (const e of value.elements) {
+        const prop = this.resolvePropertyName(type, e.name);
+        if (prop !== undefined) add(this.accessorEffects(type, prop, "SET"));
+        const member = this.resolveMemberType(type, e.name);
+        if (member !== undefined) {
+          this.initialSetterEffects(member, e.value, add);
+        }
+      }
+    }
   }
 
   /** Each FUNCTION's and FUNCTION_BLOCK METHOD's effects (see CodeGenResult.pouEffects). */
@@ -10831,9 +11037,15 @@ export class CodeGenerator {
       memberNames.has(upper) ||
       (members.length > 0 && (upper === "THIS" || upper === "SUPER"));
     // A local's initial value and an omitted input's default run at the call
-    const initialValues = func.varBlocks
-      .filter((b) => /^VAR(_TEMP|_INPUT)?$/.test(b.blockType))
-      .flatMap((b) => b.declarations.flatMap((d) => d.initialValue ?? []));
+    const created = func.varBlocks
+      .filter((b) => /^VAR(_TEMP|_INPUT|_OUTPUT)?$/.test(b.blockType))
+      .flatMap((b) => b.declarations);
+    const initialValues = created.flatMap((d) => d.initialValue ?? []);
+    for (const d of created) {
+      const e = this.creationEffects(d.type, d.initialValue);
+      result.reads ||= e.reads;
+      result.writes ||= e.writes;
+    }
     for (const root of [...initialValues, ...func.body]) {
       walkAST(root, (n) => {
         if (
@@ -10848,6 +11060,12 @@ export class CodeGenerator {
           } else if (nonLocal(t)) {
             result.writes = true;
           }
+          const setter =
+            t.kind === "VariableExpression"
+              ? this.propertyAccessEffects(t, true)
+              : undefined;
+          if (setter?.reads === true) result.reads = true;
+          if (setter?.writes === true) result.writes = true;
         } else if (
           n.kind === "FunctionCallExpression" ||
           n.kind === "MethodCallExpression"
@@ -10863,6 +11081,13 @@ export class CodeGenerator {
           }
           for (const arg of (n as FunctionCallExpression).arguments) {
             const v = arg.value;
+            // An output into a PROPERTY runs its setter
+            const setter =
+              arg.isOutput && v.kind === "VariableExpression"
+                ? this.propertyAccessEffects(v, true)
+                : undefined;
+            if (setter?.reads === true) result.reads = true;
+            if (setter?.writes === true) result.writes = true;
             if (
               v.kind === "VariableExpression" &&
               c.bound.has(v.name.toUpperCase()) &&
@@ -10880,7 +11105,7 @@ export class CodeGenerator {
           ) {
             result.reads = true;
           }
-          const getter = this.propertyReadEffects(v);
+          const getter = this.propertyAccessEffects(v);
           if (getter?.reads === true) result.reads = true;
           if (getter?.writes === true) result.writes = true;
         }
@@ -15283,7 +15508,7 @@ export class CodeGenerator {
           this.sharedMemberReference(e) !== undefined ||
           (this.isLockedSharedReference(e.name.toUpperCase()) &&
             (this.reachesThroughReference(e) || this.isPlainReference(e))) ||
-          this.propertyReadEffects(e)?.reads === true
+          this.propertyAccessEffects(e)?.reads === true
         ) {
           found = true;
         }
@@ -15321,7 +15546,7 @@ export class CodeGenerator {
         (this.sharedMemberReference(e) !== undefined ||
           (this.isLockedSharedReference(e.name.toUpperCase()) &&
             (this.reachesThroughReference(e) || this.isPlainReference(e))) ||
-          this.propertyReadEffects(e)?.reads === true)
+          this.propertyAccessEffects(e)?.reads === true)
       ) {
         found = true;
       }
@@ -19900,19 +20125,9 @@ export class CodeGenerator {
       : undefined;
     const args = expr.arguments.map((arg, idx) => {
       const param = calleeParams?.[idx];
-      const generated =
-        arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT"
-          ? this.tempInOutArgument(arg.value, param.type)
-          : this.generateExpression(arg.value);
-      if (arg.isOutput && arg.value.kind !== "VariableExpression") {
-        this.codegenWarnings.push({
-          message: `Output argument '${arg.name ?? ""}' should be a variable, not an expression`,
-          line: arg.sourceSpan.startLine,
-          column: arg.sourceSpan.startCol,
-          file: arg.sourceSpan.file,
-        });
-      }
-      return generated;
+      return arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT"
+        ? this.tempInOutArgument(arg.value, param.type)
+        : this.generateExpression(arg.value);
     });
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
@@ -20535,16 +20750,6 @@ export class CodeGenerator {
           value: arg.value,
         });
         claimedSlots.add(upperName);
-
-        // Validate output argument is a variable
-        if (arg.isOutput && arg.value.kind !== "VariableExpression") {
-          this.codegenWarnings.push({
-            message: `Output argument '${arg.name}' should be a variable, not an expression`,
-            line: arg.sourceSpan.startLine,
-            column: arg.sourceSpan.startCol,
-            file: arg.sourceSpan.file,
-          });
-        }
       }
     }
 

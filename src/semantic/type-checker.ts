@@ -8478,6 +8478,17 @@ export class TypeChecker {
     return this.outerReferenceKind(e, scope) === "pointer_to";
   }
 
+  /** `p + 2`, `2 + p - n`: a POINTER TO moved by a number. */
+  private isPointerSum(e: Expression, scope: Scope): boolean {
+    if (e.kind !== "BinaryExpression") return false;
+    const pointer = (operand: Expression): boolean => {
+      const v = unparenthesized(operand);
+      return this.isPointerToValue(v, scope) || this.isPointerSum(v, scope);
+    };
+    if (e.operator === "+") return pointer(e.left) !== pointer(e.right);
+    return e.operator === "-" && pointer(e.left) && !pointer(e.right);
+  }
+
   /** The outer level of `e`'s declared reference shape, through aliases and a REFERENCE TO. */
   private outerReferenceKind(
     e: Expression,
@@ -18195,43 +18206,80 @@ export class TypeChecker {
     if (scope === undefined) return false;
     // `lw := SEL(g, r, ADR(x))`: the selection is its pointer or REF_TO
     let type: AccessType | undefined;
-    if (v.kind === "FunctionCallExpression") {
+    let kind: string | undefined;
+    if (
+      v.kind === "FunctionCallExpression" ||
+      v.kind === "MethodCallExpression"
+    ) {
       type = this.selectionResultAccessType(v, scope);
+      // The pointer a FUNCTION or METHOD returns
+      kind =
+        type?.referenceKind ??
+        this.memberResultType(v, scope)?.referenceKind ??
+        (v.kind === "FunctionCallExpression"
+          ? this.callResultReferenceKind(v, scope)
+          : undefined);
     } else if (v.kind === "VariableExpression") {
       const declared = this.declaredVariableType(v, scope);
       if (declared === undefined) return false;
-      type = resolveAccessType(declared, v, this.accessLookup);
+      type = resolveAccessType(declared, v, this.memberOrPropertyLookup);
+      if (type !== undefined) type = this.expandAccessAlias(type);
+      kind = type?.referenceKind;
+    } else if (this.isPointerSum(v, scope)) {
+      // `lw := p + 2` into an alias of a 64-bit integer
+      if (
+        this.addressFitOf(typeName) === "wide" &&
+        addressFit(typeName, []) === undefined
+      ) {
+        value.addressInto ??= typeName;
+        return true;
+      }
+      return false;
     }
-    const kind = type?.referenceKind;
     // A POINTER TO ARRAY is a pointer too: its dimensions are its target's.
     if (
-      type === undefined ||
-      (type.arrayDimensions !== undefined && kind !== "pointer_to") ||
+      (type?.arrayDimensions !== undefined && kind !== "pointer_to") ||
       (kind !== "pointer_to" && kind !== "ref_to")
     ) {
       return false;
     }
+    const what = `A ${kind === "pointer_to" ? "POINTER TO" : "REF_TO"} value`;
     const fit = this.addressFitOf(typeName);
-    if (fit === undefined) return false;
+    if (fit === undefined) {
+      const base = this.aliasTarget(typeName);
+      if (typeNamed(this.ast, base)?.definition.kind !== "EnumDefinition") {
+        return false;
+      }
+      this.addError(
+        `${what} cannot be stored in the enumeration ${typeName}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    // An alias or subrange is a plain integer in C++, which takes no pointer
+    const plain = addressFit(typeName, []) === undefined;
     const assignment = inputScope === undefined;
     if (fit === "wide") {
       // An input takes it as its 64-bit integer; so does an assignment of a
       // REF_TO (a POINTER TO converts in C++ as it is).
-      if (!assignment || kind === "ref_to") value.addressInto ??= typeName;
+      if (!assignment || kind === "ref_to" || plain) {
+        value.addressInto ??= typeName;
+      }
       return true;
     }
     const span = value.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
     if (this.addressStoresReported.has(key)) return true;
     this.addressStoresReported.add(key);
-    const message = narrowAddressMessage(
-      `A ${kind === "pointer_to" ? "POINTER TO" : "REF_TO"} value`,
-      fit.narrow,
-    );
+    const message = narrowAddressMessage(what, fit.narrow);
     // `n := p` truncates the address: a warning by default (bundled OSCAT
-    // does it), an error under iec-3 and --strict; an input refuses it.
-    if (assignment && !this.strict && !this.inOutErrors) {
-      if (kind === "ref_to") value.addressInto ??= typeName;
+    // does it), an error under iec-3 and --strict; an input refuses it. C++
+    // has no conversion to a type that is no integer, bit string or BOOL.
+    const converts = isNarrowInteger(fit.narrow) || fit.narrow === "BOOL";
+    if (assignment && converts && !this.strict && !this.inOutErrors) {
+      if (kind === "ref_to" || plain) value.addressInto ??= typeName;
       this.addWarning(message, span.startLine, span.startCol, span.file);
       return true;
     }
@@ -35906,7 +35954,7 @@ export class TypeChecker {
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
     // CHAR and WCHAR inputs have their own check (adaptCharArguments).
     if (base === "CHAR" || base === "WCHAR") return;
-    if (this.isAddressArgument(value, scope)) return;
+    if (this.yieldsAddress(value, scope)) return;
     const valueType = value.resolvedType;
     if (valueType?.typeKind === "enum") {
       if (

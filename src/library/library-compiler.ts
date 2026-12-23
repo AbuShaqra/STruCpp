@@ -7,6 +7,7 @@
  * Libraries expose their functions, FBs, and types for use by other compilations.
  */
 
+import { typeNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import type {
   LibraryChunk,
@@ -87,6 +88,7 @@ import type {
 import type {
   ASTNode,
   ArrayDefinition,
+  BinaryExpression,
   CompilationUnit,
   InterfaceDeclaration,
   EnumDefinition,
@@ -129,9 +131,14 @@ function serializeInitialValue(
     case "UnaryExpression": {
       const operand = serializeInitialValue(expr.operand, constant);
       if (operand === undefined) return undefined;
+      const text =
+        expr.operand.kind === "BinaryExpression" ||
+        expr.operand.kind === "UnaryExpression"
+          ? `(${operand})`
+          : operand;
       return expr.operator === "NOT"
-        ? `NOT ${operand}`
-        : `${expr.operator}${operand}`;
+        ? `NOT ${text}`
+        : `${expr.operator}${text}`;
     }
     case "ParenthesizedExpression": {
       const inner = serializeInitialValue(expr.expression, constant);
@@ -142,7 +149,7 @@ function serializeInitialValue(
       const right = serializeInitialValue(expr.right, constant);
       return left === undefined || right === undefined
         ? undefined
-        : `${left} ${expr.operator} ${right}`;
+        : `${operandText(expr, expr.left, left)} ${expr.operator} ${operandText(expr, expr.right, right)}`;
     }
     case "ArrayLiteralExpression": {
       if (expr.fill === true || expr.fillRest !== undefined) return undefined;
@@ -176,6 +183,39 @@ function serializeInitialValue(
     default:
       return undefined;
   }
+}
+
+/** ST's binary operators, the loosest first. */
+const OPERATOR_LEVELS: ReadonlyArray<readonly string[]> = [
+  ["OR", "OR_ELSE"],
+  ["XOR"],
+  ["AND", "AND_THEN", "&"],
+  ["=", "<>"],
+  ["<", ">", "<=", ">="],
+  ["+", "-"],
+  ["*", "/", "MOD"],
+  ["**"],
+];
+
+/** The text of an operand of `expr`, in parentheses where the operator would otherwise split it. */
+function operandText(
+  expr: BinaryExpression,
+  operand: Expression,
+  text: string,
+): string {
+  const level = (operator: string): number =>
+    OPERATOR_LEVELS.findIndex((l) => l.includes(operator.toUpperCase()));
+  if (operand.kind === "UnaryExpression") {
+    return expr.operator === "**" || operand.operator === "NOT"
+      ? `(${text})`
+      : text;
+  }
+  if (operand.kind !== "BinaryExpression") return text;
+  const own = level(expr.operator);
+  const inner = level(operand.operator);
+  return inner > own || (inner === own && inner >= 0 && operand === expr.left)
+    ? text
+    : `(${text})`;
 }
 
 /** Whether `expr` is or contains an array literal (a parameter default cannot pad one). */
@@ -359,7 +399,8 @@ function foldLiteralValue(
         declaration.initialValue,
         ast,
         seen,
-        false,
+        // A global's own initial value names globals too
+        expr.fieldAccess.length === 0,
       );
       seen.delete(declaration);
       return folded;
@@ -892,6 +933,163 @@ function enumAliasDefault(
     : undefined;
 }
 
+/** Whether `value` is a structure initializer or a list holding one. */
+function holdsStructInitializer(value: Expression): boolean {
+  return (
+    value.kind === "StructInitializerExpression" ||
+    (value.kind === "ArrayLiteralExpression" &&
+      value.elements.some(holdsStructInitializer))
+  );
+}
+
+/** The element type of ARRAY `type` of the library, through aliases; undefined for another type. */
+function arrayElementType(
+  type: TypeReference,
+  ast: CompilationUnit,
+): TypeReference | undefined {
+  let current = type;
+  for (let depth = 0; depth < 32; depth++) {
+    if (current.arrayDimensions !== undefined) {
+      return current.elementTypeName === undefined
+        ? undefined
+        : {
+            kind: "TypeReference",
+            sourceSpan: current.sourceSpan,
+            name: current.elementTypeName,
+            isReference: false,
+            referenceKind: "none",
+          };
+    }
+    const def = typeNamed(ast, current.name)?.definition;
+    if (def?.kind === "ArrayDefinition") return def.elementType;
+    if (def?.kind !== "TypeReference") return undefined;
+    current = def;
+  }
+  return undefined;
+}
+
+/** What a structured default's names may mean beyond the library's own declarations. */
+interface DefaultContext {
+  stNamespace: string;
+  /** The dependencies' enumerations not declared here too, by upper-case name. */
+  enumerations: ReadonlyMap<string, string>;
+}
+
+/** `value` without the library's own ST namespace `own` in front (`LA.KP`), unless a global has that name. */
+function withoutNamespace(
+  value: Expression,
+  own: string,
+  ast: CompilationUnit,
+): Expression {
+  if (
+    value.kind !== "VariableExpression" ||
+    value.name.toUpperCase() !== own.toUpperCase() ||
+    value.fieldAccess.length === 0 ||
+    value.subscripts.length > 0 ||
+    globalDeclaration(value.name, ast) !== undefined
+  ) {
+    return value;
+  }
+  const { accessChain, ...rest } = value;
+  return {
+    ...rest,
+    name: value.fieldAccess[0]!,
+    fieldAccess: value.fieldAccess.slice(1),
+    ...(accessChain !== undefined ? { accessChain: accessChain.slice(1) } : {}),
+  };
+}
+
+/**
+ * The text of default `value` of `type` holding structure initializers, each
+ * element written by its own type: a constant or global as its value, an
+ * enumeration member as `EN#E1`. Undefined when an element has no such text.
+ */
+function structuredDefaultText(
+  type: TypeReference | undefined,
+  value: Expression,
+  ast: CompilationUnit,
+  own: DefaultContext,
+  depth = 0,
+): string | undefined {
+  if (depth > 32) return undefined;
+  if (value.kind === "StructInitializerExpression") {
+    const parts = value.elements.map((e) => {
+      const member =
+        type === undefined ? undefined : memberDeclaration(type, e.name, ast);
+      const text = structuredDefaultText(
+        member?.type,
+        e.value,
+        ast,
+        own,
+        depth + 1,
+      );
+      return text === undefined ? undefined : `${e.name} := ${text}`;
+    });
+    return parts.includes(undefined) ? undefined : `(${parts.join(", ")})`;
+  }
+  if (value.kind === "ArrayLiteralExpression") {
+    if (value.fill === true || value.fillRest !== undefined) return undefined;
+    // The rows of one ARRAY[..., ...] share its element type
+    const element =
+      type === undefined ? undefined : (arrayElementType(type, ast) ?? type);
+    const parts = value.elements.map((e) =>
+      structuredDefaultText(element, e, ast, own, depth + 1),
+    );
+    return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
+  }
+  const named = withoutNamespace(value, own.stNamespace, ast);
+  if (named !== value) {
+    return structuredDefaultText(type, named, ast, own, depth + 1);
+  }
+  // A constant is its own value, written by the element's type
+  const declared =
+    value.kind === "VariableExpression" && !value.typedLiteral
+      ? globalMemberDeclaration(value, ast)
+      : undefined;
+  if (
+    declared?.initialValue !== undefined &&
+    value.kind === "VariableExpression" &&
+    value.fieldAccess.length === 0
+  ) {
+    return structuredDefaultText(
+      type ?? declared.type,
+      declared.initialValue,
+      ast,
+      own,
+      depth + 1,
+    );
+  }
+  // A member of a dependency's enumeration (`EN.E2`, `LA.EN.E2`, `EN#E2`)
+  if (value.kind === "VariableExpression" && declared === undefined) {
+    const path = [value.name, ...value.fieldAccess];
+    const enumeration = own.enumerations.get(
+      (path[path.length - 2] ?? "").toUpperCase(),
+    );
+    if (enumeration !== undefined) {
+      return `${enumeration}#${path[path.length - 1]}`;
+    }
+  }
+  const constant = (name: string): string | undefined =>
+    libraryConstantText(name, ast, 0);
+  const global = isGlobalReference(value, ast);
+  const effective = global
+    ? foldLiteralValue(value, ast, new Set(), true)
+    : value;
+  if (effective === undefined) return undefined;
+  const enumText =
+    global || type === undefined
+      ? undefined
+      : enumAliasDefault(type.name, value, ast);
+  const text = enumText ?? serializeInitialValue(effective, constant);
+  // An LTIME given to a TIME is converted, as the library's own variables are
+  return text !== undefined &&
+    type !== undefined &&
+    aliasElementary(type.name, ast) === "TIME" &&
+    isLtimeDefault(effective, ast)
+    ? `LTIME_TO_TIME(${text})`
+    : text;
+}
+
 /** The STRING length and reference kind of a FUNCTION result, for the manifest. */
 function returnShape(
   type: TypeReference,
@@ -1378,14 +1576,26 @@ function buildLibraryManifest(
   const constantValues =
     input.constantValues ??
     globalConstantValues(ast, input.globalConstants ?? {});
+  const stNamespace =
+    input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
+  const defaultContext: DefaultContext = {
+    stNamespace,
+    enumerations: new Map(
+      input.dependencies
+        .flatMap((d) => d.manifest.types)
+        .filter(
+          (d) => d.kind === "enum" && typeNamed(ast, d.name) === undefined,
+        )
+        .map((d) => [d.name.toUpperCase(), d.name]),
+    ),
+  };
   return {
     name: input.identity.name,
     version: input.identity.version,
     parameterShapes: true,
     stringLengthsRecorded: true,
     namespace: input.identity.namespace,
-    stNamespace:
-      input.identity.stNamespace ?? stNamespaceOfName(input.identity.name),
+    stNamespace,
     functions: ast.functions
       .filter((fn) => owns("function", fn.name, fn.libraryOwner))
       .map((fn) =>
@@ -1611,7 +1821,14 @@ function buildLibraryManifest(
               : undefined;
             const effective = folded ?? written;
             let text: string | undefined;
-            if (!global || folded !== undefined) {
+            if (holdsStructInitializer(written)) {
+              text = structuredDefaultText(
+                t.definition.elementType,
+                written,
+                ast,
+                defaultContext,
+              );
+            } else if (!global || folded !== undefined) {
               // An LTIME leaf of a TIME ARRAY (nested or through an alias) is
               // converted, as the library's own variables are
               const elementType =
@@ -1658,7 +1875,14 @@ function buildLibraryManifest(
               ? foldLiteralValue(written, ast, new Set(), true)
               : undefined;
             let text: string | undefined;
-            if (global) {
+            if (holdsStructInitializer(written)) {
+              text = structuredDefaultText(
+                t.definition,
+                written,
+                ast,
+                defaultContext,
+              );
+            } else if (global) {
               text =
                 folded === undefined
                   ? undefined

@@ -125,10 +125,9 @@ This file is the summary; that file is the detail.
   global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
 - **Found while fixing batch 4, after batch 7:** (F17) an element given twice in an initial value (`f : FB := (Pr := 3, Pr := 4)`)
   is valid in TwinCAT, we refuse it also with `repeated_named_args`; (F18) `TYPE BOOL : STRUCT ...` is accepted and gives C++
-  that g++ rejects; (F19) a FUNCTION_BLOCK's type called as a value (`x := FB();`) is accepted and fails g++; (F25) `FB_init` runs
+  that g++ rejects; (F25) `FB_init` runs
   after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT; (F26) a literal too wide for its
-  INT target in an initial value is a warning, TwinCAT gives C0032; (F27) `H2(cnt, Fu(), cnt)`, `Fu` changing the global `cnt`
-  through a PROPERTY of a local instance, reads the first `cnt` after the call.
+  INT target in an initial value is a warning, TwinCAT gives C0032.
 - **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
   with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
   STRUCT: the unit declaring the UNION emits its helpers (`libraryUnionHelperLines`, `union-codegen.ts`, each member typed by
@@ -149,20 +148,42 @@ This file is the summary; that file is the detail.
   pointer with a DINT (C0066); (F32) `p = lw` with an LWORD variable gives C++ that g++ rejects; (F33) `q : POINTER TO INT := 5` and
   a constant selection `SEL(g, p2, 5)` are valid in TwinCAT, we refuse them; `p := pr` of another pointee warns of a narrowing; (F44)
   `TO_LWORD(q)` of a pointer declared by an alias of an alias (`PJ : PI`) fails g++.
-- **Found by the review of batch 5b, all older than it, after batch 7:** (F34) **wrong value:** the default of a library's alias of
-  a STRUCT is lost; (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
+- **Found by the review of batch 5b, all older than it, after batch 7:** (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
   FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) a PROPERTY a block inherits from a library's block does not count for an
   INTERFACE it implements ("does not provide property"); (F38) F21 also stops passing a library's TYPE of a runtime name to its
   own FUNCTION; (F39) a STRUCT field default of a UNION type naming a BIT member fails g++, without libraries too; (F40) a UNION
-  member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a library's UNION naming two members is accepted;
-  (F42) RETAIN of a library's alias of a STRUCT holding a UNION is accepted; (F43) in a test file `LA.I_A` is refused as a
+  member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a UNION naming two members is valid in TwinCAT,
+  we take it for a library's UNION only;
+  (F42) RETAIN of a UNION is valid in TwinCAT, we take it only behind a
+  library's alias; (F43) in a test file `LA.I_A` is refused as a
   variable's type, and `FT(...).x` with a BIT `x` fails g++.
 - **Found by the review of batch 6a, after batch 7:** (F45) constant expressions in a POINTER TO: TwinCAT takes
   `DINT#12 / 2`, `TO_DINT(5)`, `SHL(DINT#1, 3)`, `SIZEOF(i)`, which we refuse, and refuses (C0032) a named 32-bit constant in an operation
   (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning; (F46) `SEL(g, p2, ui)`,
   `MUX(k, p2, ui)` and `SEL(g, p2, 5)` with a pointer variable are valid in TwinCAT, we refuse them; (F47) `IF q = 5` with a POINTER TO (valid in TwinCAT; with a DINT C0066), and `TO_LWORD(f.Q)` of a PROPERTY of a pointer alias,
-  fail g++; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++; (F49) **wrong value:** the initial value of a FUNCTION's
-  or METHOD's VAR_OUTPUT (`o : UINT := 5`) is ignored, the caller gets 0.
+  fail g++; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++.
+- **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
+  ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
+  values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
+  a REAL, TIME or STRING target, which C++ cannot convert to; every VAR_OUTPUT of a FUNCTION or METHOD starts each call at its initial
+  value or default (`emitOutputStartValues`), except an FB instance and an `ARRAY[*]`. That an output without an initial value is reset too
+  follows IEC 61131-3; TwinCAT was not run. A WSTRING goes into one of another length wherever a STRING does (converting constructors of
+  `IECWStringVar`), and the runtime's `WLEN`, `WMID`, ... are gone: they were chosen over a library's FUNCTION of the name for a
+  computed WSTRING, `WMID` with length and position swapped; without that library the call is `Undeclared function`. An output's target
+  that is no variable (`checkOutputTarget`) and a call of a FUNCTION_BLOCK's type are errors.
+- **Changed after the review of that branch (2026-12-23):** an output is a variable of its own in the called code and is copied to the
+  caller's on return (`emitLocalsAndOutputs`, `strucpp::on_return`), because a caller may bind a global, member or in/out the body
+  also reads; a library's recorded default keeps its parentheses, follows constants of constants, STRUCT constants, `LA.K` and a
+  dependency's enumeration; a global's initial value whose call omits an output has its own scope; STRING/WSTRING variables convert to
+  alias types of another length; a pointer goes into aliases and subranges of integers and is refused for an enumeration; setters run by
+  an output capture, an alias's default or an alias-typed instance count as effects. The runtime keeps the former `WLEN`, `WMID`, ...
+  in `strucpp::legacy`, called only by the code of older archives (`withLegacyCalls`).
+- **Rule (user, 2026-12-23, #578):** every TwinCAT behaviour that differs from IEC 61131-3 gets its own feature switch (`CLAUDE.md`,
+  "Dialect feature registry").
+- **Older problems the same review saw, after batch 7:** (F57) an in/out bound to an indexed UNION member evaluates its index again at
+  copy-back; (F58) a local whose type is an alias of an ARRAY of blocks with FB_init is accepted, but FB_init never runs; (F59) `=` of a
+  STRUCT holding a UNION, a block or an alias of an alias of an ARRAY fails g++; (F60) a STRING(3) output bound to a UNION's STRING(8)
+  member fails g++; (F61) `FX(o => f.PP()^)` fails g++; (F62) `FBY.M()` on a FUNCTION_BLOCK's type name is accepted.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
@@ -171,7 +192,7 @@ This file is the summary; that file is the detail.
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
 - **New findings, after batch 7:** (F1) `SEL(TRUE, t, g.GetP())` with a METHOD result that is a pointer is refused as mixing
-  `POINTER TO INT and INT`; (F2) `k := FP();` stores a POINTER TO result in an INT with no error; (F3) `line-directives` fails on
+  `POINTER TO INT and INT`; (F3) `line-directives` fails on
   Windows, cause unknown; (F4) a library FUNCTION called in a global's initial value (`v : INT := LF(1, X)`) gives C++ that g++
   rejects (`'LF' was not declared in this scope`); (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
   arithmetic on such an enumeration and stores of other types into it.

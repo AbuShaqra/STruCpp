@@ -86,6 +86,10 @@ public:
         assign(other.c_str(), other.length());
     }
 
+    /** From a variable of another length (a parameter of an alias type). */
+    template<size_t OtherLen, std::enable_if_t<OtherLen != MaxLen, int> = 0>
+    IECString(const IECStringVar<OtherLen>& other) noexcept;
+
     IECString(const IECString&) = default;
     IECString(IECString&&) = default;
     IECString& operator=(const IECString&) = default;
@@ -495,6 +499,11 @@ inline IECStringVar<MaxLen>& iec_var_at(IECStringVar<MaxLen>& target) noexcept {
 }
 
 using STRING_VAR = IECStringVar<254>;
+
+template<size_t MaxLen>
+template<size_t OtherLen, std::enable_if_t<OtherLen != MaxLen, int>>
+inline IECString<MaxLen>::IECString(const IECStringVar<OtherLen>& other) noexcept
+    : IECString(other.get()) {}
 
 // Deferred definition: IECString::operator=(const IECStringVar<OtherLen>&)
 // Template deduction doesn't consider user-defined conversions, so we need

@@ -19,7 +19,10 @@ describe("RUNTIME_CALLABLE_NAMES", () => {
     const missing = new Set<string>();
     for (const file of fs.readdirSync(dir)) {
       if (!file.endsWith(".hpp")) continue;
-      const text = fs.readFileSync(path.join(dir, file), "utf-8");
+      // `strucpp::legacy` is reached by the code of older archives only
+      const text = fs
+        .readFileSync(path.join(dir, file), "utf-8")
+        .replace(/namespace legacy \{[^]*?\}\s*\/\/ namespace legacy/g, "");
       for (const m of text.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\(/g)) {
         const name = m[1]!;
         if (registry.isStandardFunction(name)) continue;

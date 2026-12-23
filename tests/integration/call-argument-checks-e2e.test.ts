@@ -406,7 +406,7 @@ s10 := 0; s10b := 1; s12 := KI; s12b := KI * 2;
 v[0] := LEN(a1[0]) * 100 + LEN(s1) * 10 + LEN(a1[1]); v[1] := BOOL_TO_INT(a1[0] = s1);
 v[2] := a2[0]; v[3] := s2; v[4] := a3[0]; v[5] := s3; v[6] := a3[1]; v[7] := s3b; v[8] := a4[0]; v[9] := s4;
 v[10] := ULINT_TO_LINT(a5[0] / 2); v[11] := ULINT_TO_LINT(s5 / 2); v[12] := a6[0]; v[13] := s6;
-v[14] := WLEN(a7[0]) * 10 + WLEN(s7); v[15] := BOOL_TO_INT(a7[0] = s7);
+v[14] := LEN(a7[0]) * 10 + LEN(s7); v[15] := BOOL_TO_INT(a7[0] = s7);
 v[16] := TIME_TO_LINT(a8[0]); v[17] := TIME_TO_LINT(s8); v[18] := TIME_TO_LINT(a8[2]);
 v[19] := BOOL_TO_INT(a9[0] = EC) * 10 + BOOL_TO_INT(s9 = EC); v[20] := BOOL_TO_INT(a9[2] = EB);
 v[21] := BOOL_TO_INT(a10[0]) * 100 + BOOL_TO_INT(a10[1]) * 10 + BOOL_TO_INT(a10[2]); v[22] := BOOL_TO_INT(s10) * 10 + BOOL_TO_INT(s10b);
