@@ -2427,8 +2427,31 @@ export class TypeChecker {
       if (type.definition.kind !== "StructDefinition") continue;
       for (const field of type.definition.fields) {
         visit(field.initialValue, global);
+        if (field.initialValue !== undefined) {
+          this.typeDefaultNotCalls(field.initialValue, global);
+        }
       }
     }
+  }
+
+  /** `NOT(x)` in a STRUCT default, which no other pass types (feature unsigned_not). */
+  private typeDefaultNotCalls(value: Expression, scope: Scope): void {
+    walkAST(value, (node) => {
+      if (
+        node.kind !== "FunctionCallExpression" ||
+        (node as FunctionCallExpression).functionName.toUpperCase() !== "NOT"
+      ) {
+        return;
+      }
+      const call = node as FunctionCallExpression;
+      const operand = call.arguments[0]?.value;
+      const type =
+        operand?.resolvedType ??
+        (operand && this.knownOperandType(operand, scope));
+      if (operand !== undefined && type !== undefined) {
+        this.unsignedNotType(call, operand, type);
+      }
+    });
   }
 
   /**
@@ -5051,7 +5074,12 @@ export class TypeChecker {
       case "CallResultAccessExpression":
         return this.inferCallResultAccessType(expr, scope);
       case "ParenthesizedExpression": {
-        const inner = this.inferType(expr.expression, scope);
+        const { expression } = expr;
+        // `(K)` in a STRUCT default: K's folded value keeps its declared type
+        const inner =
+          expression.kind === "ParenthesizedExpression"
+            ? this.resolveExprType(expression, scope)
+            : this.inferType(expression, scope);
         if (inner) expr.resolvedType = inner;
         return inner;
       }
@@ -7187,6 +7215,10 @@ export class TypeChecker {
     if (COMPARISON_OPS.has(expr.operator) && this.currentFBName !== undefined) {
       this.thisOperandAsAddress(unparenthesized(expr.left));
       this.thisOperandAsAddress(unparenthesized(expr.right));
+    }
+    if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
+      this.settleNullOperand(expr.left);
+      this.settleNullOperand(expr.right);
     }
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
@@ -10517,6 +10549,65 @@ export class TypeChecker {
     return current.enumResultCast !== undefined ? current : undefined;
   }
 
+  /**
+   * Keep enumeration arithmetic (`E.a + E.b`) uncut where a number is taken:
+   * it is computed in 32 bits, as integer arithmetic is.
+   */
+  private keepEnumArithmeticWide(
+    value: Expression,
+    as: "operand" | "target",
+  ): boolean {
+    const result = this.enumArithmeticResult(value);
+    const holdsWide = (e: Expression): boolean =>
+      unparenthesized(e).enumWide === "operand";
+    const arithmetic =
+      result?.unsignedNot !== undefined ||
+      (result?.kind === "BinaryExpression"
+        ? ["+", "-", "*", "/", "MOD"].includes(result.operator) ||
+          // `(e + e) OR 0`
+          (["AND", "OR", "XOR"].includes(result.operator) &&
+            (holdsWide(result.left) || holdsWide(result.right)))
+        : result?.kind === "UnaryExpression" && result.operator === "-");
+    if (!arithmetic || result === undefined) return false;
+    result.enumWide = "operand";
+    value.enumWide = as;
+    return true;
+  }
+
+  /** The unsigned type NOT of the signed integer `operand` gives (feature unsigned_not). */
+  private unsignedNotType(
+    expr: Expression,
+    operand: Expression,
+    type: IECType,
+  ): IECType | undefined {
+    delete expr.unsignedNot;
+    const base = this.integerOrBitBase(type);
+    if (
+      this.strict ||
+      !hasFeature(this.features, FEATURES.unsigned_not) ||
+      base === undefined ||
+      !/^[SDL]?INT$/.test(base) ||
+      isUntypedIntegerConstant(operand)
+    ) {
+      return undefined;
+    }
+    expr.unsignedNot = `U${base}`;
+    return ELEMENTARY_TYPES[expr.unsignedNot];
+  }
+
+  /**
+   * NOT of a signed integer stored in a subrange of that width: its bits are
+   * those of the signed value, which the range check then sees.
+   */
+  private keepNotSigned(target: IECType | undefined, value: Expression): void {
+    const not = unparenthesized(value);
+    if (target === undefined || not.unsignedNot === undefined) return;
+    const base = this.integerOrBitBase(target);
+    if (base !== undefined && not.unsignedNot === `U${base}`) {
+      delete not.unsignedNot;
+    }
+  }
+
   /** Cast an enum operand to its base integer type in generated C++. */
   private castEnumOperand(
     expr: Expression,
@@ -10622,8 +10713,13 @@ export class TypeChecker {
     const values =
       upper === "SEL" || upper === "MUX" ? inputs.slice(1) : inputs;
     const first = values[0]?.value.resolvedType;
+    // `SEL(g, E.a, e + e)`: the sum is a number, so the selection is one
+    const holdsSum = values.some((a) =>
+      this.keepEnumArithmeticWide(a.value, "operand"),
+    );
     const oneEnum =
       ENUM_KEEPING_FUNCTIONS.has(upper) &&
+      !holdsSum &&
       first?.typeKind === "enum" &&
       values.every(
         ({ value: { resolvedType: t } }) =>
@@ -10636,10 +10732,14 @@ export class TypeChecker {
       if (oneEnum && values.includes(arg)) continue;
       const base = this.enumBaseElementary(type);
       if (base === undefined) continue;
+      // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base
+      const wide =
+        (base.sizeBits ?? 64) < 32 &&
+        this.keepEnumArithmeticWide(arg.value, "operand");
       arg.value = {
         kind: "FunctionCallExpression",
         sourceSpan: arg.value.sourceSpan,
-        functionName: `TO_${base.name.toUpperCase()}`,
+        functionName: wide ? "TO_DINT" : `TO_${base.name.toUpperCase()}`,
         arguments: [
           {
             kind: "Argument",
@@ -10973,6 +11073,7 @@ export class TypeChecker {
     if (targetBase === undefined) return false;
     value.enumBaseCast = targetBase;
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
+    this.keepEnumArithmeticWide(value, "target");
     return true;
   }
 
@@ -11033,6 +11134,8 @@ export class TypeChecker {
       ? this.castEnumOperand(expr.right, rightType)
       : rightType;
     if (rightEnum && right === undefined) return undefined;
+    if (leftEnum) this.keepEnumArithmeticWide(expr.left, "operand");
+    if (rightEnum) this.keepEnumArithmeticWide(expr.right, "operand");
     let resultEnum: IECType | undefined;
     if (arithmetic || bitwise) {
       const enumTypes = [
@@ -11127,6 +11230,9 @@ export class TypeChecker {
     if (base !== undefined && this.isStrictEnum(first)) {
       expr.resolvedType = base;
       return base;
+    }
+    if (nameUpper === "NOT" && base !== undefined) {
+      this.unsignedNotType(expr, args[0]!.value, base);
     }
     const baseName = base?.name ?? this.enumBaseName(first);
     expr.enumResultCast = typeNameUtil(first).toUpperCase();
@@ -11756,6 +11862,9 @@ export class TypeChecker {
         : undefined;
       if (base !== undefined) {
         operandType = base;
+        if (expr.operator === "-") {
+          this.keepEnumArithmeticWide(expr.operand, "operand");
+        }
         if (this.isStrictEnum(originalEnum)) {
           if (expr.operator === "-") {
             this.refuseStrictEnumArithmetic(
@@ -11786,7 +11895,8 @@ export class TypeChecker {
     let type: IECType | undefined;
     if (expr.operator === "NOT") {
       // NOT preserves the operand type for bit types (NOT BYTE returns BYTE)
-      type = operandType;
+      type =
+        this.unsignedNotType(expr, expr.operand, operandType) ?? operandType;
       // Table 31: NOT on a typed integer is refused under iec-3 and --strict
       if (
         (this.strict || this.inOutErrors) &&
@@ -13198,11 +13308,18 @@ export class TypeChecker {
         if (mappedName && ELEMENTARY_TYPES[mappedName]) {
           returnType = ELEMENTARY_TYPES[mappedName];
         } else if (desc?.returnMatchesFirstParam) {
-          if (firstArgType) returnType = firstArgType;
+          if (firstArgType) {
+            returnType =
+              (nameUpper === "NOT"
+                ? this.unsignedNotType(expr, userArgs[0]!.value, firstArgType)
+                : undefined) ?? firstArgType;
+          }
         } else if (desc && (nameUpper === "SEL" || nameUpper === "MUX")) {
           returnType =
             this.selectedInputsType(selectedInputs(userArgs), scope) ??
             returnType;
+        } else if (desc && nameUpper === "LIMIT") {
+          returnType = this.limitedIntegerType(userArgs, scope) ?? returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
           returnType = this.bitwiseCallType(userArgs) ?? returnType;
@@ -13283,6 +13400,16 @@ export class TypeChecker {
             return selected;
           }
         }
+        if (nameUpper === "LIMIT") {
+          const limited = this.limitedIntegerType(
+            stripEnEno(expr.arguments),
+            scope,
+          );
+          if (limited) {
+            expr.resolvedType = limited;
+            return limited;
+          }
+        }
         // Return matches first parameter (skipping EN/ENO — they're not part
         // of the declared signature).
         if (desc.returnMatchesFirstParam) {
@@ -13290,8 +13417,12 @@ export class TypeChecker {
           if (userArgs.length > 0) {
             const firstArgType = userArgs[0]!.value.resolvedType;
             if (firstArgType) {
-              expr.resolvedType = firstArgType;
-              return firstArgType;
+              const result =
+                (nameUpper === "NOT"
+                  ? this.unsignedNotType(expr, userArgs[0]!.value, firstArgType)
+                  : undefined) ?? firstArgType;
+              expr.resolvedType = result;
+              return result;
             }
           }
         }
@@ -20702,6 +20833,25 @@ export class TypeChecker {
    * null_as_number). Refused as a value of another elementary type or a STRUCT,
    * and of an enumeration unless one of its values is named Null.
    */
+  private settleNullOperand(operand: Expression): void {
+    const value = unparenthesized(operand);
+    if (value.kind !== "LiteralExpression" || value.literalType !== "NULL") {
+      return;
+    }
+    if (!hasFeature(this.features, FEATURES.null_as_number)) {
+      this.addError(
+        "NULL is an address, not a number to calculate with",
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+    }
+    value.literalType = "INT";
+    value.value = 0;
+    value.typePrefix = "ULINT";
+    value.rawValue = "ULINT#0";
+  }
+
   private settleNull(
     value: Expression,
     typeName: string | undefined,
@@ -21730,6 +21880,7 @@ export class TypeChecker {
             if (base !== undefined) {
               bound.enumBaseCast = base.toUpperCase();
               bound.enumBaseFrom = typeNameUtil(boundType).toUpperCase();
+              this.keepEnumArithmeticWide(bound, "target");
               continue;
             }
           }
@@ -23955,6 +24106,7 @@ export class TypeChecker {
     if (this.typeNotFromExpected(value, targetType)) {
       valueType = value.resolvedType;
     }
+    this.keepNotSigned(targetType, value);
     this.warnConstantOverflow(targetType, value);
     // SEL or MUX returns one of its inputs as is: a constant input stored here wraps as itself
     for (const input of this.selectedInputs(value)) {
@@ -24100,6 +24252,7 @@ export class TypeChecker {
           this.elementaryAliasName(typeNameUtil(targetType)),
         );
         value.enumBaseFrom = upper;
+        this.keepEnumArithmeticWide(value, "target");
         return;
       }
     }
@@ -34902,6 +35055,14 @@ export class TypeChecker {
     return kinds.size === 1 ? kind : undefined;
   }
 
+  private limitedIntegerType(
+    values: Argument[],
+    scope: Scope,
+  ): IECType | undefined {
+    const type = this.selectedInputsType(values, scope);
+    return type !== undefined && this.isIntegerType(type) ? type : undefined;
+  }
+
   private selectedInputsType(
     values: Argument[],
     scope: Scope,
@@ -35334,6 +35495,7 @@ export class TypeChecker {
       ) {
         index.enumBaseCast = baseName.toUpperCase();
         index.enumBaseFrom = typeNameUtil(type).toUpperCase();
+        this.keepEnumArithmeticWide(index, "operand");
         return;
       }
     }

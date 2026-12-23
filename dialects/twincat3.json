@@ -75,6 +75,7 @@
     "literal_references",
     "reference_zero",
     "null_as_number",
+    "unsigned_not",
     "action_override",
     "enum_as_number",
     "var_stat",

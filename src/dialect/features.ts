@@ -442,6 +442,11 @@ export const FEATURES = Object.freeze(
       summary: "NULL stored in 64-bit numbers and compared with numbers",
       constructs: ["NULL as a number"],
     },
+    unsigned_not: {
+      docs: "`NOT` of a signed integer or an enumeration is the unsigned complement in its width: `l := NOT i` of an INT 1 is 65534, without the feature -2",
+      summary: "NOT of a signed integer as the unsigned number of its width",
+      constructs: ["NOT of a signed integer, stored in a wider type"],
+    },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",
       summary:

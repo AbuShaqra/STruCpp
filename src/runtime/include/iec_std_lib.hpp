@@ -2633,6 +2633,14 @@ template<typename T>
 struct iec_size_of_type<IECVar<T>> {
     static constexpr UDINT_t value = static_cast<UDINT_t>(sizeof(T));
 };
+/** A REFERENCE TO is as large as the variable it refers to, bound or not. */
+template<typename T>
+struct iec_size_of_type<IEC_REFERENCE_TO<T>>
+    : iec_size_of_type<typename IEC_REFERENCE_TO<T>::target_type> {};
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const IEC_REFERENCE_TO<T>&) noexcept {
+    return iec_size_of_type<IEC_REFERENCE_TO<T>>::value;
+}
 
 /**
  * MEMCPY(dest, src, n) - Copies n bytes from src to dest.

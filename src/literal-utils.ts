@@ -273,6 +273,11 @@ export function untypedIntegerConstant(
       if (e.kind === "LiteralExpression") {
         pop(literal(e));
       } else if (e.kind === "ParenthesizedExpression") {
+        if (e.foldedConstant === true) {
+          // A named constant of a declared type
+          pop(undefined);
+          continue;
+        }
         top.phase = 3;
         stack.push({ e: e.expression, phase: 0 });
       } else if (e.kind === "UnaryExpression") {
