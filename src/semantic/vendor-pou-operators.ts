@@ -20,6 +20,7 @@
  * docs/DIALECTS.md.
  */
 
+import { nestedScope, type NameScope } from "./nested-scope.js";
 import type {
   CompilationUnit,
   FunctionCallExpression,
@@ -53,7 +54,7 @@ interface Context {
   pouName: string | undefined;
   section: "Decl" | "Impl";
   /** Variables in scope, by upper-case name, innermost first. */
-  variables: ReadonlyMap<string, VarDeclaration>;
+  variables: Pick<NameScope<VarDeclaration>, "get" | "has">;
   /** Upper-case names an owner and its EXTENDS chain declare: variables, methods, actions. */
   methods: ReadonlySet<string>;
 }
@@ -258,8 +259,9 @@ export function lowerPouOperators(
   ]);
   const scope = (
     ...blocks: ReadonlyArray<readonly VarBlock[]>
-  ): Map<string, VarDeclaration> => {
+  ): NameScope<VarDeclaration> => {
     const map = varMap(blocks);
+    const inner = nestedScope(globals);
     for (const [name, decl] of map) {
       const external =
         blocks.some((list) =>
@@ -268,12 +270,12 @@ export function lowerPouOperators(
               b.blockType === "VAR_EXTERNAL" && b.declarations.includes(decl),
           ),
         ) && globals.get(name);
-      if (external !== false && external !== undefined) {
-        map.set(name, external);
-      }
+      inner.set(
+        name,
+        external !== false && external !== undefined ? external : decl,
+      );
     }
-    for (const [name, decl] of globals) if (!map.has(name)) map.set(name, decl);
-    return map;
+    return inner;
   };
   const spellingCache = new Map<string, Spellings>();
   const name = (upper: string, span: SourceSpan): string =>
@@ -396,7 +398,7 @@ export function lowerPouOperators(
   const noMethods: ReadonlySet<string> = new Set();
   const pou = (
     pouName: string | undefined,
-    variables: ReadonlyMap<string, VarDeclaration>,
+    variables: Pick<NameScope<VarDeclaration>, "get" | "has">,
     decls: unknown,
     body: unknown,
     methods: ReadonlySet<string> = noMethods,

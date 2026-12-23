@@ -8,6 +8,7 @@
  */
 
 import { UNION_HELPER_GUARD } from "./union-codegen.js";
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   ElementaryType,
   ReferenceType,
@@ -2306,9 +2307,7 @@ export class CodeGenerator {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind === "TypeReference" && def.arrayDimensions === undefined) {
         upper = def.name.toUpperCase();
       } else if (def?.kind === "SubrangeDefinition") {
@@ -2335,9 +2334,7 @@ export class CodeGenerator {
     if (declared === undefined) return undefined;
     let current = declared.toUpperCase();
     for (let i = 0; i < 32; i++) {
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind === "TypeReference" && def.arrayDimensions === undefined) {
         current = def.name.toUpperCase();
       } else if (def?.kind === "SubrangeDefinition") {
@@ -2580,9 +2577,7 @@ export class CodeGenerator {
         : undefined;
     for (let i = 0; name !== undefined && i < 32; i++) {
       const current = name.toUpperCase();
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return false;
       }
@@ -2742,9 +2737,7 @@ export class CodeGenerator {
       return undefined;
     }
     const upper = value.name.toUpperCase();
-    const declared = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    );
+    const declared = typeNamed(this.ast, upper);
     const classKey =
       declared?.definition.kind === "StructDefinition"
         ? "struct"
@@ -5025,9 +5018,7 @@ export class CodeGenerator {
       const upper = current!.toUpperCase();
       if (seen.has(upper)) break;
       seen.add(upper);
-      const own = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const own = blockNamed(this.ast, upper);
       if (own !== undefined) {
         for (const block of own.varBlocks) {
           for (const d of block.declarations) {
@@ -5234,11 +5225,7 @@ export class CodeGenerator {
     const fbNamed = (
       name: string | undefined,
     ): CompilationUnit["functionBlocks"][number] | undefined =>
-      name === undefined
-        ? undefined
-        : ast.functionBlocks.find(
-            (f) => f.name.toUpperCase() === name.toUpperCase(),
-          );
+      name === undefined ? undefined : blockNamed(ast, name.toUpperCase());
     const ancestors: CompilationUnit["functionBlocks"] = [];
     for (
       let a = fbNamed(fb.extends);
@@ -5720,10 +5707,7 @@ export class CodeGenerator {
         }
       }
       const base: string | undefined = current.extends?.toUpperCase();
-      current =
-        base === undefined
-          ? undefined
-          : this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === base);
+      current = base === undefined ? undefined : blockNamed(this.ast, base);
     }
     const pointers: string[] = [];
     let bound = false;
@@ -6568,9 +6552,7 @@ export class CodeGenerator {
     while (base !== undefined && !seen.has(base)) {
       seen.add(base);
       const current = base;
-      const def = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const def = blockNamed(this.ast, current);
       if (def === undefined) break;
       chain.unshift(def.varBlocks);
       base = def.extends?.toUpperCase();
@@ -8699,9 +8681,7 @@ export class CodeGenerator {
     let name = type.name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = name;
-      const decl = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      );
+      const decl = typeNamed(this.ast, current);
       // A library ARRAY TYPE (its manifest records a plain element)
       if (decl === undefined) return this.libraryArrayElement(name);
       const def = decl.definition;
@@ -8773,9 +8753,7 @@ export class CodeGenerator {
   /** A source or library TYPE alias's TypeReference definition, else undefined. */
   private typeAliasDefinition(name: string): AccessType | undefined {
     const upper = name.toUpperCase();
-    const local = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const local = typeNamed(this.ast, upper)?.definition;
     const def =
       local ??
       this.libraryTypeDefinitions.get(upper) ??
@@ -8791,8 +8769,8 @@ export class CodeGenerator {
       if (element !== undefined) return element;
       const current = name;
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === current)
-          ?.definition ?? this.libraryTypeDefinitions.get(current);
+        typeNamed(this.ast, current)?.definition ??
+        this.libraryTypeDefinitions.get(current);
       const next =
         def?.kind === "TypeReference" && def.arrayDimensions === undefined
           ? def.name.toUpperCase()
@@ -8817,9 +8795,7 @@ export class CodeGenerator {
       );
       if (shape !== undefined) return { type: shape };
       const current = name;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       const next =
         def?.kind === "TypeReference" &&
         def.arrayDimensions === undefined &&
@@ -8887,9 +8863,7 @@ export class CodeGenerator {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def !== undefined) {
         if (
           def.kind !== "TypeReference" ||
@@ -8923,9 +8897,7 @@ export class CodeGenerator {
     let name = type.name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = name;
-      const decl = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      );
+      const decl = typeNamed(this.ast, current);
       if (decl === undefined) return undefined;
       if (decl.definition.kind === "SubrangeDefinition") return decl;
       // A REFERENCE TO alias stores into its target; a REF_TO / POINTER TO one does not
@@ -8965,9 +8937,7 @@ export class CodeGenerator {
     let name = type.name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = name;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def !== undefined) {
         if (
           def.kind !== "TypeReference" ||
@@ -10192,10 +10162,7 @@ export class CodeGenerator {
   ): LibraryEffects | undefined {
     let owner = method.owner?.toUpperCase();
     for (let depth = 0; owner !== undefined && depth < 32; depth++) {
-      if (
-        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === owner) ===
-        true
-      ) {
+      if ((blockNamed(this.ast, owner) !== undefined) === true) {
         return undefined;
       }
       const effects = this.libraryMethodEffects.get(
@@ -10223,8 +10190,8 @@ export class CodeGenerator {
   private libraryImplementers(upper: string): string[] {
     return [...this.knownFBTypes].filter(
       (fb) =>
-        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === fb) !==
-          true && this.libraryBlockImplements(fb, upper),
+        (blockNamed(this.ast, fb) !== undefined) !== true &&
+        this.libraryBlockImplements(fb, upper),
     );
   }
 
@@ -10561,9 +10528,8 @@ export class CodeGenerator {
     for (let depth = 0; name !== undefined && depth < 32; depth++) {
       const current = name;
       const pou =
-        this.ast?.functionBlocks.find(
-          (f) => f.name.toUpperCase() === current,
-        ) ?? this.ast?.programs.find((p) => p.name.toUpperCase() === current);
+        blockNamed(this.ast, current) ??
+        this.ast?.programs.find((p) => p.name.toUpperCase() === current);
       if (pou === undefined) break;
       out.push(...pou.varBlocks);
       name =
@@ -10653,9 +10619,7 @@ export class CodeGenerator {
     this.currentFBExtends =
       pou === undefined || pou.program
         ? undefined
-        : this.ast?.functionBlocks.find(
-            (f) => f.name.toUpperCase() === pou.name.toUpperCase(),
-          )?.extends;
+        : blockNamed(this.ast, pou.name.toUpperCase())?.extends;
     this.currentProgramName = pou?.program === true ? pou.name : undefined;
     this.currentFunctionName = resultName;
     this.currentScopeVarTypes = new Map();
@@ -11650,9 +11614,7 @@ export class CodeGenerator {
       length = type.elementMaxLength;
     } else {
       const upper = type.name.toUpperCase();
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "ArrayDefinition") return undefined;
       const kind = def.elementType.referenceKind;
       if (kind !== undefined && kind !== "none") return undefined;
@@ -12074,9 +12036,7 @@ export class CodeGenerator {
   private aliasReferenceKind(name: string): string | undefined {
     let upper = name.toUpperCase();
     for (let depth = 0; depth < 16; depth++) {
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return undefined;
       }
@@ -12114,9 +12074,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current.toUpperCase())) {
       const base = current.toUpperCase();
       seen.add(base);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const fb = blockNamed(this.ast, base);
       if (fb !== undefined) {
         for (const block of fb.varBlocks) {
           for (const d of block.declarations) {
@@ -14223,9 +14181,7 @@ export class CodeGenerator {
     let upper = type.name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       const next =
         def === undefined
           ? this.libraryAliasBases.get(upper)
@@ -14375,9 +14331,7 @@ export class CodeGenerator {
                 : {}),
             };
           }
-          const source = this.ast?.functionBlocks.find(
-            (fb) => fb.name.toUpperCase() === current,
-          );
+          const source = blockNamed(this.ast, current);
           const base =
             source?.extends?.toUpperCase() ??
             this.libraryFBExtends.get(current);
@@ -14389,9 +14343,7 @@ export class CodeGenerator {
       methodsOf: (fbName) => this.libraryMethods.get(fbName.toUpperCase()),
       extendsOf: (fbName) => {
         const upper = fbName.toUpperCase();
-        const source = this.ast?.functionBlocks.find(
-          (fb) => fb.name.toUpperCase() === upper,
-        );
+        const source = blockNamed(this.ast, upper);
         return (
           source?.extends?.toUpperCase() ?? this.libraryFBExtends.get(upper)
         );
@@ -15235,9 +15187,7 @@ export class CodeGenerator {
     let current: string | undefined = fbTypeName.toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const fb = blockNamed(this.ast, current);
       if (fb === undefined) {
         // A base from a library: its own and inherited in-outs
         for (const n of this.fbInoutParams.get(current) ?? []) names.add(n);
@@ -15451,10 +15401,7 @@ export class CodeGenerator {
   private lockCalleeOfType(typeName: string): string | undefined {
     const upper = typeName.toUpperCase();
     if (this.isInterfaceType(upper)) return "*";
-    if (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-      true
-    ) {
+    if ((blockNamed(this.ast, upper) !== undefined) === true) {
       return `B:${upper}`;
     }
     if (
@@ -15681,7 +15628,7 @@ export class CodeGenerator {
       }
       return false;
     }
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const fb = blockNamed(ast, upper);
     if (fb !== undefined) {
       return (
         fb.varBlocks.some(
@@ -15969,9 +15916,7 @@ export class CodeGenerator {
     if (this.currentFBName === undefined) return undefined;
     const own = this.currentFBName.toUpperCase();
     return this.memberReferenceKind(
-      this.ast?.functionBlocks
-        .find((f) => f.name.toUpperCase() === own)
-        ?.extends?.toUpperCase(),
+      blockNamed(this.ast, own)?.extends?.toUpperCase(),
       upper,
     );
   }
@@ -16002,9 +15947,7 @@ export class CodeGenerator {
           ? "reference_to"
           : decl.type.referenceKind;
       }
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) {
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
         if (shape !== undefined) return shape.referenceKind;
@@ -16053,9 +15996,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const base: string = current;
-      const own = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const own = blockNamed(this.ast, base);
       if (own !== undefined) {
         current = own.extends?.toUpperCase();
         continue;
@@ -16490,9 +16431,7 @@ export class CodeGenerator {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return upper;
       }
@@ -16506,9 +16445,7 @@ export class CodeGenerator {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (
         def?.kind !== "TypeReference" ||
         def.arrayDimensions !== undefined ||
@@ -16925,7 +16862,7 @@ export class CodeGenerator {
       this.currentFBName ?? this.currentProgramName
     )?.toUpperCase();
     const pou =
-      this.ast.functionBlocks.find((f) => f.name.toUpperCase() === owner) ??
+      blockNamed(this.ast, owner) ??
       this.ast.programs.find((p) => p.name.toUpperCase() === owner);
     return pou?.methods
       .find((m) => m.name.toUpperCase() === upper)
@@ -17000,9 +16937,7 @@ export class CodeGenerator {
     let name = typeName.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const upper = name;
-      const def = this.ast?.types.find(
-        (d) => d.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }
@@ -17095,9 +17030,7 @@ export class CodeGenerator {
     let name = (t as ElementaryType).name.toUpperCase();
     for (let i = 0; i < 32 && name !== "WCHAR"; i++) {
       const upper = name;
-      const def = this.ast?.types.find(
-        (d) => d.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "TypeReference") return false;
       name = def.name.toUpperCase();
     }
@@ -17111,9 +17044,7 @@ export class CodeGenerator {
     let name = (t as ElementaryType).name.toUpperCase();
     for (let i = 0; i < 32 && name !== "CHAR"; i++) {
       const upper = name;
-      const def = this.ast?.types.find(
-        (d) => d.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "TypeReference") return false;
       name = def.name.toUpperCase();
     }
@@ -17136,9 +17067,7 @@ export class CodeGenerator {
     while (!seen.has(current)) {
       seen.add(current);
       const upper = current;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind === "StructDefinition") {
         if (def.isUnion === true) return undefined;
         return def.fields.flatMap((field) =>
@@ -17247,7 +17176,7 @@ export class CodeGenerator {
     while (!seen.has(name)) {
       seen.add(name);
       const upper = name;
-      const decl = this.ast?.types.find((t) => t.name.toUpperCase() === upper);
+      const decl = typeNamed(this.ast, upper);
       const def = decl?.definition;
       if (def?.kind === "StructDefinition") {
         return def.isUnion === true ? undefined : def.fields;
@@ -17273,9 +17202,7 @@ export class CodeGenerator {
     while (!seen.has(name)) {
       seen.add(name);
       const upper = name;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind === "ArrayDefinition") {
         return def.elementType.referenceKind === "none"
           ? def.elementType.name
@@ -17499,9 +17426,7 @@ export class CodeGenerator {
   private elementaryAliasBase(name: string | undefined): string | undefined {
     let current = name?.toUpperCase();
     for (let i = 0; i < 16 && current !== undefined; i++) {
-      const decl = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      );
+      const decl = typeNamed(this.ast, current);
       const def = decl?.definition;
       if (
         def?.kind === "TypeReference" &&
@@ -18059,7 +17984,7 @@ export class CodeGenerator {
     if (!this.ast || depth > 32) return undefined;
     const upper = (this.resolvedTypeName(typeName) ?? typeName).toUpperCase();
     const owner =
-      this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
+      blockNamed(this.ast, upper) ??
       this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
     if (owner !== undefined) {
       const found = owner.properties.find(
@@ -18104,7 +18029,7 @@ export class CodeGenerator {
       ""
     ).toUpperCase();
     const owner =
-      this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
+      blockNamed(this.ast, upper) ??
       this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
     if (owner !== undefined) {
       const found = owner.properties.find(
@@ -18280,9 +18205,7 @@ export class CodeGenerator {
             expr.object.name.toUpperCase(),
           );
           if (objType && this.ast) {
-            const fb = this.ast.functionBlocks.find(
-              (f) => f.name.toUpperCase() === objType.toUpperCase(),
-            );
+            const fb = blockNamed(this.ast, objType.toUpperCase());
             if (fb) {
               const method = fb.methods.find(
                 (m) => m.name.toUpperCase() === expr.methodName.toUpperCase(),
@@ -19495,9 +19418,7 @@ export class CodeGenerator {
       const args = expr.arguments.map((arg) =>
         this.generateExpression(arg.value),
       );
-      const base = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === this.currentFBExtends?.toUpperCase(),
-      );
+      const base = blockNamed(this.ast, this.currentFBExtends?.toUpperCase());
       const entry =
         base !== undefined && this.fbChainHasTemps(base)
           ? "__body"
@@ -20148,9 +20069,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       const owner =
         fb ?? this.ast?.programs.find((p) => p.name.toUpperCase() === upper);
       if (!owner) return undefined;
@@ -20179,9 +20098,7 @@ export class CodeGenerator {
     let current: string | undefined = typeName.toUpperCase();
     while (current && !seen.has(current)) {
       seen.add(current);
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const fb = blockNamed(this.ast, current);
       const owner =
         fb ??
         this.ast.programs.find((p) => p.name.toUpperCase() === current) ??
@@ -21138,9 +21055,7 @@ export class CodeGenerator {
     }
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) {
         if (this.fbInoutParams.get(owner)?.has(upper) !== true)
           return undefined;
@@ -21216,18 +21131,14 @@ export class CodeGenerator {
     let current: string | undefined = typeName.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (fb !== undefined) {
         const found = declares(fb.varBlocks.flatMap((b) => b.declarations));
         if (found !== undefined) return found;
         current = fb.extends?.toUpperCase();
         continue;
       }
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === owner,
-      )?.definition;
+      const def = typeNamed(this.ast, owner)?.definition;
       // An alias of a STRUCT (`TYPE S2 : S := ...`) has its fields
       if (
         def?.kind === "TypeReference" &&
@@ -21268,14 +21179,10 @@ export class CodeGenerator {
     const result = new Set<string>();
     if (this.currentFBName === undefined) return result;
     const own = this.currentFBName.toUpperCase();
-    let current = this.ast?.functionBlocks
-      .find((f) => f.name.toUpperCase() === own)
-      ?.extends?.toUpperCase();
+    let current = blockNamed(this.ast, own)?.extends?.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) {
         for (const name of this.fbInoutParams.get(owner) ?? []) {
           if (this.inOutKind(owner, name) === "ref") result.add(name);
@@ -21411,8 +21318,7 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32; depth++) {
       if (this.knownInterfaceTypes.has(upper)) return upper;
       const def: TypeDefinition | undefined =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition;
       if (
         def?.kind === "TypeReference" &&
@@ -21507,7 +21413,7 @@ export class CodeGenerator {
       if (own !== undefined) return own;
       const owner: string = current;
       const fb: CompilationUnit["functionBlocks"][number] | undefined =
-        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === owner);
+        blockNamed(this.ast, owner);
       if (!fb && this.libraryFBExtends.has(owner)) {
         current = this.resolvedTypeName(
           this.libraryFBExtends.get(owner),
@@ -21587,9 +21493,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const owner: string = current;
-      const local = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const local = blockNamed(this.ast, owner);
       if (local !== undefined) {
         current = local.extends?.toUpperCase();
         continue;
@@ -21882,7 +21786,7 @@ export class CodeGenerator {
     }
     let name = type.name.toUpperCase();
     for (let depth = 0; depth < 32; depth++) {
-      const td = this.ast?.types.find((t) => t.name.toUpperCase() === name);
+      const td = typeNamed(this.ast, name);
       if (!td) {
         // A library subrange starts at its lower bound, a library alias as its base
         const low =
@@ -22426,8 +22330,7 @@ export class CodeGenerator {
       if (this.isFBType(current)) return current;
       const upper = current.toUpperCase();
       const def: TypeDefinition | undefined =
-        this.ast.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition;
       if (def !== undefined) {
         if (def.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
@@ -22625,9 +22528,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current.toUpperCase())) {
       const base = current.toUpperCase();
       seen.add(base);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const fb = blockNamed(this.ast, base);
       if (!fb) return false;
       for (const block of fb.varBlocks) {
         if (block.blockType === "VAR_EXTERNAL") continue;
@@ -22647,9 +22548,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current.toUpperCase())) {
       const base = current.toUpperCase();
       seen.add(base);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const fb = blockNamed(this.ast, base);
       if (!fb) return this.libraryBaseFieldType(base, upper);
       for (const block of fb.varBlocks) {
         for (const d of block.declarations) {
@@ -22696,9 +22595,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current.toUpperCase())) {
       const base = current.toUpperCase();
       seen.add(base);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const fb = blockNamed(this.ast, base);
       if (!fb) return false;
       current = fb.extends;
     }
@@ -23276,9 +23173,7 @@ export class CodeGenerator {
     }
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) return undefined;
       for (const block of fb.varBlocks) {
         if (block.blockType !== "VAR_IN_OUT") continue;
@@ -23322,9 +23217,7 @@ export class CodeGenerator {
     let current: string | undefined = fbTypeName.toUpperCase();
     while (current !== undefined && chain.length < 32) {
       const owner: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) break;
       chain.unshift(fb);
       current = fb.extends?.toUpperCase();
@@ -23814,9 +23707,7 @@ export class CodeGenerator {
     const found: Array<[string, string]> = [];
     // METHODs of the classes walked so far, which hide a base member of their name
     const methodsBelow = new Set<string>();
-    const ownFb = this.ast.functionBlocks.find(
-      (f) => f.name.toUpperCase() === own,
-    );
+    const ownFb = blockNamed(this.ast, own);
     for (const m of ownFb?.methods ?? [])
       methodsBelow.add(m.name.toUpperCase());
     /** The members a base declares, as their C++ names. */
@@ -23904,9 +23795,7 @@ export class CodeGenerator {
         if (seen.has(key)) break;
         seen.add(key);
         const base = block.name.toUpperCase();
-        const fb = this.ast.functionBlocks.find(
-          (f) => f.name.toUpperCase() === base,
-        );
+        const fb = blockNamed(this.ast, base);
         if (!addBase(base, fb, block)) break;
       }
     } else {
@@ -23915,9 +23804,7 @@ export class CodeGenerator {
       while (current !== undefined && !seen.has(current)) {
         seen.add(current);
         const base: string = current;
-        const fb = this.ast.functionBlocks.find(
-          (f) => f.name.toUpperCase() === base,
-        );
+        const fb = blockNamed(this.ast, base);
         if (!addBase(base, fb, undefined)) break;
         current = this.baseOfFB(base);
       }
@@ -24053,7 +23940,7 @@ export class CodeGenerator {
         name = name.slice("__INLINE_ARRAY_".length);
         continue;
       }
-      const decl = this.ast.types.find((t) => t.name.toUpperCase() === upper);
+      const decl = typeNamed(this.ast, upper);
       const def = decl?.definition;
       if (def === undefined) return this.libraryStructOf(name)?.definition;
       if (def?.kind === "StructDefinition") return def;
@@ -24076,10 +23963,7 @@ export class CodeGenerator {
     let from = library;
     for (let depth = 0; depth < 32; depth++) {
       const local =
-        from === undefined
-          ? this.ast?.types.find((t) => t.name.toUpperCase() === name)
-              ?.definition
-          : undefined;
+        from === undefined ? typeNamed(this.ast, name)?.definition : undefined;
       const entry =
         local === undefined
           ? (this.libraryStructEntries.get(`${from ?? ""}:${name}`) ??
@@ -24120,9 +24004,7 @@ export class CodeGenerator {
         name = name.slice("__INLINE_ARRAY_".length);
         continue;
       }
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "ArrayDefinition") return name;
       name = def.elementType.name;
     }
@@ -24296,7 +24178,7 @@ export class CodeGenerator {
   /** A TYPE this unit declares, of `name` (it hides a library one of the name). */
   private isOwnStructType(name: string): boolean {
     const upper = name.toUpperCase();
-    return this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true;
+    return (typeNamed(this.ast, upper) !== undefined) === true;
   }
 
   /**
@@ -24349,8 +24231,10 @@ export class CodeGenerator {
       const localKey = `local|${upper}`;
       if (seen.has(localKey)) break;
       seen.add(localKey);
-      const fb: CompilationUnit["functionBlocks"][0] | undefined =
-        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      const fb: CompilationUnit["functionBlocks"][0] | undefined = blockNamed(
+        this.ast,
+        upper,
+      );
       if (fb !== undefined) {
         out.push({ name: fb.name, fb });
         current = fb.extends;
@@ -24363,9 +24247,7 @@ export class CodeGenerator {
         const key = `${block.libraryName?.toUpperCase() ?? ""}|${block.name.toUpperCase()}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const blockFb = this.ast?.functionBlocks.find(
-          (f) => f.name.toUpperCase() === block.name.toUpperCase(),
-        );
+        const blockFb = blockNamed(this.ast, block.name.toUpperCase());
         out.push({
           name: blockFb?.name ?? block.name,
           ...(blockFb !== undefined ? { fb: blockFb } : {}),
@@ -24430,9 +24312,7 @@ export class CodeGenerator {
 
   /** The upper-cased base of a user or library FB. */
   private baseOfFB(fbUpper: string): string | undefined {
-    const fb = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === fbUpper,
-    );
+    const fb = blockNamed(this.ast, fbUpper);
     return fb !== undefined
       ? fb.extends?.toUpperCase()
       : this.libraryFBExtends.get(fbUpper);
@@ -24440,10 +24320,7 @@ export class CodeGenerator {
 
   /** The C++ class name of a user or library FB given upper-cased. */
   private fbDisplayName(fbUpper: string): string {
-    return (
-      this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === fbUpper)
-        ?.name ?? fbUpper
-    );
+    return blockNamed(this.ast, fbUpper)?.name ?? fbUpper;
   }
 
   /** Whether the FB declaring `field` renamed it in C++ (member-mangling.ts). */
@@ -24557,9 +24434,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current) && this.ast) {
       seen.add(current);
       const name: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       if (!fb) {
         const library = this.libraryMemberCppNames.get(name);
         if (library === undefined) return undefined;
@@ -24588,9 +24463,7 @@ export class CodeGenerator {
     const upper = member.toUpperCase();
     for (const block of tables.libraryFunctionBlockChain(sym)) {
       if (block.libraryName === undefined) {
-        const fb = this.ast?.functionBlocks.find(
-          (f) => f.name.toUpperCase() === block.name.toUpperCase(),
-        );
+        const fb = blockNamed(this.ast, block.name.toUpperCase());
         if (fb !== undefined && declaresMember(fb.varBlocks, upper)) {
           return { block: fb.name, library: false };
         }
@@ -24714,9 +24587,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const fbName: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === fbName,
-      );
+      const fb = blockNamed(this.ast, fbName);
       if (!fb) {
         for (const m of this.libraryMethods.get(fbName) ?? []) {
           names.add(m.name.toUpperCase());
@@ -25004,9 +24875,7 @@ export class CodeGenerator {
       depth < 16 && upper !== undefined && this.ast;
       depth++
     ) {
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind !== "TypeReference") return [];
       const kind = def.referenceKind ?? "none";
       if (kind !== "none") return [kind, ...(def.referenceChain ?? [])];
@@ -25025,8 +24894,7 @@ export class CodeGenerator {
     let upper = name?.toUpperCase();
     for (let depth = 0; depth < 32 && upper !== undefined; depth++) {
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition ??
         this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference") return upper;
@@ -25047,8 +24915,7 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
       seen.add(upper);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition ??
         this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference")
@@ -25073,8 +24940,7 @@ export class CodeGenerator {
     let upper = name?.toUpperCase();
     for (let depth = 0; depth < 16 && upper !== undefined; depth++) {
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition ??
         this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference") return undefined;
@@ -25098,8 +24964,7 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
       seen.add(upper);
       const def: TypeDefinition | undefined =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition;
       if (def?.kind === "StructDefinition") {
         return this.mapVarTypeToCpp(typeName);

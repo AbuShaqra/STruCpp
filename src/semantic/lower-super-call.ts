@@ -15,6 +15,7 @@
  * that is not fully known (an undeclared base) is left alone.
  */
 
+import { blockNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   Argument,
@@ -64,7 +65,7 @@ function baseParameters(
     if (seen.has(current)) return undefined;
     seen.add(current);
     const upper: string = current;
-    const fb = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const fb = blockNamed(unit, upper);
     if (fb !== undefined) {
       for (const block of fb.varBlocks) {
         const dir: Direction | undefined =

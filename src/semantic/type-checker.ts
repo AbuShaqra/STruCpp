@@ -10,6 +10,7 @@
  * Sub-Phase C: Validates type rules (assignment compatibility, conditions, FOR vars, function args).
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import {
   TABLE35_FUNCTIONS,
   TABLE35_LONG,
@@ -2704,9 +2705,7 @@ export class TypeChecker {
       const upper = this.aliasBase(resolved.name);
       if (this.isArrayTypeName(upper)) return "array";
       if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return "array";
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind === "ArrayDefinition") return "array";
       return def === undefined &&
         upper !== "__XWORD" &&
@@ -2782,9 +2781,7 @@ export class TypeChecker {
       if (current === undefined || seenNames.has(current)) return undefined;
       seenNames.add(current);
       const name: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       if (fb !== undefined) {
         for (const block of fb.varBlocks) {
           const declared = block.declarations.some((d) =>
@@ -2858,9 +2855,7 @@ export class TypeChecker {
       if (librarySymbol !== undefined) {
         fb = librarySymbol.declaration;
       } else {
-        const local = this.ast?.functionBlocks.find(
-          (f) => f.name.toUpperCase() === current,
-        );
+        const local = blockNamed(this.ast, current);
         if (local !== undefined) {
           fb = local;
         } else {
@@ -3002,9 +2997,7 @@ export class TypeChecker {
     if (
       this.testBody &&
       owner.kind === "internal" &&
-      this.ast?.functionBlocks.some(
-        (f) => f.name.toUpperCase() === ownerUpper,
-      ) === true
+      (blockNamed(this.ast, ownerUpper) !== undefined) === true
     ) {
       return true;
     }
@@ -3054,9 +3047,7 @@ export class TypeChecker {
     let current: string | undefined = upper;
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const fb = blockNamed(this.ast, current);
       if (fb === undefined) break;
       for (const block of fb.varBlocks) {
         if (
@@ -3107,9 +3098,7 @@ export class TypeChecker {
       return;
     }
     const upper = expr.name.toUpperCase();
-    const own = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-    );
+    const own = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (own?.extends === undefined) return;
     if (own.properties.some((p) => p.name.toUpperCase() === upper)) return;
     const local = scope.lookup(expr.name);
@@ -3133,9 +3122,7 @@ export class TypeChecker {
     ) {
       return;
     }
-    const fb = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-    );
+    const fb = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     // Each step of `THIS.a.b[i].c`, from the own block or its base down.
     let type: string | undefined =
       self === "THIS" ? this.currentFBName : fb?.extends;
@@ -3961,7 +3948,7 @@ export class TypeChecker {
     }
     const upper = type.name.toUpperCase();
     const def =
-      this.ast.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition;
     if (def?.kind === "TypeReference") return this.arrayLevels(def, depth + 1);
     if (def?.kind !== "ArrayDefinition") return 0;
@@ -4042,7 +4029,7 @@ export class TypeChecker {
       return `a variable of INTERFACE '${upper}'`;
     }
     const def =
-      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition;
     if (def === undefined || def.kind === "TypeReference") return undefined;
     return pointer ? `a pointer to '${upper}'` : `a value of type '${upper}'`;
@@ -4538,9 +4525,7 @@ export class TypeChecker {
     let current: string | undefined = owner.toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const fb = blockNamed(this.ast, current);
       if (fb === undefined) return undefined;
       const method = fb.methods.find((m) => m.name.toUpperCase() === target);
       if (method !== undefined) return method;
@@ -4727,7 +4712,7 @@ export class TypeChecker {
       if (seen.has(current)) return false;
       seen.add(current);
       const name: string = current;
-      const decl = this.ast?.types.find((t) => t.name.toUpperCase() === name);
+      const decl = typeNamed(this.ast, name);
       if (decl?.definition.kind !== "StructDefinition") return false;
       if (decl.definition.isUnion) return false;
       current = decl.extends?.name.toUpperCase();
@@ -4770,9 +4755,7 @@ export class TypeChecker {
       if (seenNames.has(current)) return false;
       seenNames.add(current);
       const name: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       const named = (n: { name: string }): boolean =>
         n.name.toUpperCase() === memberUpper;
       if (fb === undefined) {
@@ -5321,8 +5304,7 @@ export class TypeChecker {
       return { fb: name };
     }
     const def =
-      this.ast?.types.find((td) => td.name.toUpperCase() === name)
-        ?.definition ??
+      typeNamed(this.ast, name)?.definition ??
       this.symbolTables.lookupType(name)?.declaration?.definition;
     if (def?.kind === "ArrayDefinition") {
       return this.heldFunctionBlock(def.elementType, depth + 1);
@@ -5538,9 +5520,7 @@ export class TypeChecker {
     while (name !== undefined && !seen.has(name) && seen.size < 64) {
       seen.add(name);
       const current: string = name;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
+      const fb = blockNamed(this.ast, current);
       if (fb === undefined) return undefined;
       const found = fb.properties.find((p) => p.name.toUpperCase() === prop);
       if (found !== undefined) return { fb, prop: found };
@@ -8749,9 +8729,7 @@ export class TypeChecker {
     depth = 0,
   ): { name: string; bytes: bigint } | undefined {
     const upper = name.toUpperCase();
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (def?.kind === "ArrayDefinition") {
       const el = def.elementType;
       if ((el.referenceKind ?? "none") !== "none")
@@ -9972,7 +9950,7 @@ export class TypeChecker {
   private enumBaseName(type: IECType): string | undefined {
     const upper = typeNameUtil(type).toUpperCase();
     const def =
-      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition;
     if (def?.kind !== "EnumDefinition") return undefined;
     return def.baseType?.name ?? implicitEnumBaseName(def.members);
@@ -11111,11 +11089,8 @@ export class TypeChecker {
       const fb =
         upper === "THIS"
           ? this.currentFBName
-          : this.ast?.functionBlocks.find(
-              (f) =>
-                f.name.toUpperCase() ===
-                (this.currentFBName ?? "").toUpperCase(),
-            )?.extends;
+          : blockNamed(this.ast, (this.currentFBName ?? "").toUpperCase())
+              ?.extends;
       if (fb !== undefined && this.hasMemberAccess(expr)) {
         const direct = this.resolveAnyAccess(
           { name: fb, referenceKind: "none" },
@@ -11325,9 +11300,9 @@ export class TypeChecker {
       );
     }
     if (expr.name.toUpperCase() === "SUPER") {
-      const base = this.ast?.functionBlocks.find(
-        (f) =>
-          f.name.toUpperCase() === (this.currentFBName ?? "").toUpperCase(),
+      const base = blockNamed(
+        this.ast,
+        (this.currentFBName ?? "").toUpperCase(),
       )?.extends;
       return base !== undefined && this.isInOutMemberOf(base, stripped.field);
     }
@@ -11446,9 +11421,7 @@ export class TypeChecker {
           label: "an ARRAY[*]",
         };
       }
-      const local = this.ast?.types.find(
-        (td) => td.name.toUpperCase() === upper,
-      )?.definition;
+      const local = typeNamed(this.ast, upper)?.definition;
       const def =
         local ?? this.symbolTables.lookupType(upper)?.declaration?.definition;
       if (def !== undefined) {
@@ -11514,8 +11487,7 @@ export class TypeChecker {
       }
       if (
         this.symbolTables.lookupFunctionBlock(upper) !== undefined ||
-        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-          true
+        (blockNamed(this.ast, upper) !== undefined) === true
       ) {
         return {
           typeClass: "TYPE_USERDEF",
@@ -12727,9 +12699,7 @@ export class TypeChecker {
       const owner =
         head === "THIS"
           ? current
-          : (this.ast?.functionBlocks.find(
-              (f) => f.name.toUpperCase() === current.toUpperCase(),
-            )?.extends ??
+          : (blockNamed(this.ast, current.toUpperCase())?.extends ??
             this.symbolTables.lookupFunctionBlock(current)?.declaration
               .extends);
       if (owner === undefined) return undefined;
@@ -12818,9 +12788,7 @@ export class TypeChecker {
       const name =
         root === "THIS"
           ? fbName
-          : this.ast?.functionBlocks.find(
-              (f) => f.name.toUpperCase() === fbName?.toUpperCase(),
-            )?.extends;
+          : blockNamed(this.ast, fbName?.toUpperCase())?.extends;
       base = name === undefined ? undefined : { name, referenceKind: "none" };
     } else {
       const sym = scope.lookup(object.name);
@@ -12876,9 +12844,7 @@ export class TypeChecker {
       const owner =
         prefixUpper === "THIS"
           ? this.currentFBName
-          : this.ast.functionBlocks.find(
-              (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-            )?.extends;
+          : blockNamed(this.ast, this.currentFBName?.toUpperCase())?.extends;
       if (owner === undefined) return;
       type = {
         kind: "TypeReference",
@@ -12947,8 +12913,7 @@ export class TypeChecker {
     }
     const isFb = kind === "fb";
     const owner =
-      this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper)
-        ?.name ??
+      blockNamed(this.ast, upper)?.name ??
       this.interfaceNamed(upper)?.name ??
       upper;
     this.addError(
@@ -12976,10 +12941,7 @@ export class TypeChecker {
       return;
     }
     const upper = this.aliasBase(type.name);
-    if (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-      true
-    ) {
+    if ((blockNamed(this.ast, upper) !== undefined) === true) {
       return;
     }
     if (this.resolveFieldTypeAnywhere(upper, methodName) !== undefined) return;
@@ -13025,9 +12987,7 @@ export class TypeChecker {
     if (type.referenceChain !== undefined) return undefined;
     if (type.arrayDimensions !== undefined) return "value";
     const upper = this.aliasBase(type.name);
-    const def = this.ast.types.find(
-      (td) => td.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (
       ELEMENTARY_TYPES[upper] !== undefined ||
       upper === "STRING" ||
@@ -13036,7 +12996,7 @@ export class TypeChecker {
     ) {
       return "value";
     }
-    if (this.ast.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
+    if (blockNamed(this.ast, upper) !== undefined) {
       return "fb";
     }
     if (this.interfaceNamed(upper) !== undefined) {
@@ -13115,10 +13075,7 @@ export class TypeChecker {
         owner =
           this.currentFBName === undefined
             ? undefined
-            : this.ast?.functionBlocks.find(
-                (f) =>
-                  f.name.toUpperCase() === this.currentFBName!.toUpperCase(),
-              )?.extends;
+            : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
       } else {
         const sym = scope.lookup(parts[0]!);
         if (sym?.kind === "program") {
@@ -13595,9 +13552,7 @@ export class TypeChecker {
       );
       return undefined;
     }
-    const isFb = this.ast.functionBlocks.some(
-      (f) => f.name.toUpperCase() === upper,
-    );
+    const isFb = blockNamed(this.ast, upper) !== undefined;
     const isInterface = this.interfaceNamed(upper) !== undefined;
     const libraryFb = this.symbolTables.lookupFunctionBlock(upper);
     const isLibraryFb = libraryFb?.libraryName !== undefined;
@@ -13605,7 +13560,7 @@ export class TypeChecker {
       owner.referenceKind !== "none" ||
       owner.arrayDimensions !== undefined ||
       ELEMENTARY_TYPES[upper] !== undefined ||
-      this.ast.types.some((t) => t.name.toUpperCase() === upper);
+      typeNamed(this.ast, upper) !== undefined;
     if ((!isFb && !isInterface && !isLibraryFb) || isPlainValue) {
       if (isPlainValue) {
         error(
@@ -13748,8 +13703,10 @@ export class TypeChecker {
       if (current === undefined || seenNames.has(current)) return;
       seenNames.add(current);
       const name: string = current;
-      const local: FunctionBlockDeclaration | undefined =
-        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === name);
+      const local: FunctionBlockDeclaration | undefined = blockNamed(
+        this.ast,
+        name,
+      );
       if (local !== undefined) {
         current = local.extends?.toUpperCase();
         continue;
@@ -13773,9 +13730,7 @@ export class TypeChecker {
     if (!this.ast || depth >= 32) return undefined;
     const upper = typeName.toUpperCase();
     const methodUpper = methodName.toUpperCase();
-    const fb = this.ast.functionBlocks.find(
-      (f) => f.name.toUpperCase() === upper,
-    );
+    const fb = blockNamed(this.ast, upper);
     if (fb) {
       const own = fb.methods.find((m) => m.name.toUpperCase() === methodUpper);
       if (own) return own;
@@ -13826,9 +13781,7 @@ export class TypeChecker {
       if (current === undefined || seenNames.has(current)) return false;
       seenNames.add(current);
       const name: string = current;
-      const own = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const own = blockNamed(this.ast, name);
       if (own !== undefined) {
         current = own.extends?.toUpperCase();
         continue;
@@ -13871,9 +13824,7 @@ export class TypeChecker {
       if (current === undefined || seenNames.has(current)) return undefined;
       seenNames.add(current);
       const name: string = current;
-      const own = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const own = blockNamed(this.ast, name);
       if (own !== undefined) {
         current = own.extends?.toUpperCase();
         continue;
@@ -13911,8 +13862,7 @@ export class TypeChecker {
   private methodsOfType(typeName: string): MethodDeclaration[] | undefined {
     const upper = typeName.toUpperCase();
     return (
-      this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper)
-        ?.methods ??
+      blockNamed(this.ast, upper)?.methods ??
       this.ast?.programs.find((p) => p.name.toUpperCase() === upper)?.methods
     );
   }
@@ -14422,8 +14372,7 @@ export class TypeChecker {
     if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) return false;
     const upper = this.aliasBase(type.name).toUpperCase();
     return (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-        true ||
+      (blockNamed(this.ast, upper) !== undefined) === true ||
       this.ast?.programs.some((p) => p.name.toUpperCase() === upper) === true ||
       this.symbolTables.lookupFunctionBlock(upper) !== undefined
     );
@@ -14563,8 +14512,7 @@ export class TypeChecker {
   /** The base an FB of this compile EXTENDS, if any. */
   private fbExtends(fbName: string): string | undefined {
     const upper = fbName.toUpperCase();
-    return this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper)
-      ?.extends;
+    return blockNamed(this.ast, upper)?.extends;
   }
 
   /** The declared type of a PROPERTY of an FB or interface of this compile, or of a base of it. */
@@ -14580,9 +14528,7 @@ export class TypeChecker {
       const name = pending.shift()!;
       if (seen.has(name) || seen.size > 64) continue;
       seen.add(name);
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       const itf = this.interfaceNamed(name);
       const found = (fb?.properties ?? itf?.properties ?? []).find(
         (p) => p.name.toUpperCase() === prop,
@@ -14609,9 +14555,7 @@ export class TypeChecker {
       const name = pending.shift()!;
       if (seen.has(name) || seen.size > 64) continue;
       seen.add(name);
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       const itf = this.interfaceNamed(name);
       const found = (fb?.properties ?? itf?.properties ?? []).find(
         (p) => p.name.toUpperCase() === prop,
@@ -14640,15 +14584,14 @@ export class TypeChecker {
   private inheritedMemberType(name: string): TypeReference | undefined {
     const upper = name.toUpperCase();
     const seen = new Set<string>();
-    let current = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
+    let current = blockNamed(
+      this.ast,
+      this.currentFBName?.toUpperCase(),
     )?.extends;
     while (current !== undefined && !seen.has(current.toUpperCase())) {
       const base = current.toUpperCase();
       seen.add(base);
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      const fb = blockNamed(this.ast, base);
       if (!fb) return undefined;
       for (const block of fb.varBlocks) {
         for (const d of block.declarations) {
@@ -15438,8 +15381,7 @@ export class TypeChecker {
       if (seen.has(name)) return false;
       seen.add(name);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === name)
-          ?.definition ??
+        typeNamed(this.ast, name)?.definition ??
         this.symbolTables.lookupType(name)?.declaration?.definition;
       if (def === undefined) return false;
       if (def.kind === "ArrayDefinition") {
@@ -16022,9 +15964,7 @@ export class TypeChecker {
         if (seen.has(upper)) return undefined;
         seen.add(upper);
         if (fbs.has(upper) || structs.has(upper)) return upper;
-        const def = ast.types.find(
-          (t) => t.name.toUpperCase() === upper,
-        )?.definition;
+        const def = typeNamed(ast, upper)?.definition;
         // An alias of a named ARRAY type: follow its element
         if (def?.kind === "ArrayDefinition") {
           const element = def.elementType;
@@ -16222,7 +16162,7 @@ export class TypeChecker {
    */
   private unboundReferencePath(
     ast: CompilationUnit,
-    fbs: Map<string, FunctionBlockDeclaration>,
+    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
     global: GlobalItem,
     v: VariableExpression,
   ): string | undefined {
@@ -16265,9 +16205,7 @@ export class TypeChecker {
           fb.varBlocks.flatMap((b) => b.declarations),
         );
       } else {
-        const def = ast.types.find(
-          (t) => t.name.toUpperCase() === upper,
-        )?.definition;
+        const def = typeNamed(ast, upper)?.definition;
         if (def?.kind !== "StructDefinition") return undefined;
         members = def.fields;
       }
@@ -16489,7 +16427,7 @@ export class TypeChecker {
    * functions that store nothing (storesNothing).
    */
   private selfContainedFb(
-    fbs: Map<string, FunctionBlockDeclaration>,
+    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
     type: TypeReference,
     seen: Set<string>,
   ): boolean {
@@ -16631,9 +16569,7 @@ export class TypeChecker {
       seen.add(upper);
       const def:
         | NonNullable<CompilationUnit["types"][number]>["definition"]
-        | undefined = this.ast?.types.find(
-        (d) => d.name.toUpperCase() === upper,
-      )?.definition;
+        | undefined = typeNamed(this.ast, upper)?.definition;
       t = def?.kind === "TypeReference" ? def : undefined;
     }
     return false;
@@ -16646,7 +16582,7 @@ export class TypeChecker {
    * code names or that is read from outside (an input, output or in/out).
    */
   private fbInitChangesReadable(
-    fbs: Map<string, FunctionBlockDeclaration>,
+    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
     plan: FbInitPlan,
     upper: string,
   ): boolean | "library" {
@@ -16662,7 +16598,7 @@ export class TypeChecker {
 
   /** {@link fbInitChangesReadable} for the project blocks of `chain`. */
   private fbInitOwnChangesReadable(
-    fbs: Map<string, FunctionBlockDeclaration>,
+    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
     plan: FbInitPlan,
     upper: string,
     chain: FunctionBlockDeclaration[],
@@ -17598,9 +17534,7 @@ export class TypeChecker {
   ): boolean {
     const value = decl.initialValue;
     if (value === undefined || value.kind === "RefExpression") return false;
-    const fb = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-    );
+    const fb = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (fb === undefined || fb.varBlocks !== blocks) return false;
     let found: VariableExpression | undefined;
     walkAST(value, (node) => {
@@ -17624,8 +17558,8 @@ export class TypeChecker {
     let upper = name.toUpperCase();
     for (let depth = 0; depth < 16 && this.ast; depth++) {
       const def =
-        this.ast.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryReferenceDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return undefined;
       }
@@ -17698,8 +17632,8 @@ export class TypeChecker {
     let name = type.name.toUpperCase();
     for (let depth = 0; depth < 16; depth++) {
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === name)
-          ?.definition ?? this.libraryReferenceDefinition(name);
+        typeNamed(this.ast, name)?.definition ??
+        this.libraryReferenceDefinition(name);
       if (def?.kind !== "TypeReference") return false;
       if (def.referenceKind === "reference_to") return true;
       if ((def.referenceKind ?? "none") !== "none") return false;
@@ -18887,7 +18821,7 @@ export class TypeChecker {
     | undefined {
     let current = name.toUpperCase();
     for (let depth = 0; depth < 16 && this.ast; depth++) {
-      const decl = this.ast.types.find((t) => t.name.toUpperCase() === current);
+      const decl = typeNamed(this.ast, current);
       const def = decl?.definition;
       if (def?.kind === "ArrayDefinition") return def.elementType;
       if (def?.kind !== "TypeReference") return undefined;
@@ -19706,7 +19640,7 @@ export class TypeChecker {
   /** Whether enumeration TYPE `typeName` (through aliases) is qualified-only. */
   private isQualifiedOnlyEnumType(typeName: string): boolean {
     const upper = typeName.toUpperCase();
-    const local = this.ast?.types.find((t) => t.name.toUpperCase() === upper);
+    const local = typeNamed(this.ast, upper);
     if (local?.qualifiedOnly === true) return true;
     const sym = this.symbolTables.lookupType(upper);
     if (sym?.declaration?.qualifiedOnly === true) {
@@ -19717,17 +19651,14 @@ export class TypeChecker {
     for (let depth = 0; depth < 32 && !seen.has(current); depth++) {
       seen.add(current);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === current)
-          ?.definition ??
+        typeNamed(this.ast, current)?.definition ??
         this.symbolTables.lookupType(current)?.declaration?.definition;
       if (def?.kind !== "TypeReference") return false;
       if (def.arrayDimensions !== undefined || def.referenceKind !== "none") {
         return false;
       }
       const next = def.name.toUpperCase();
-      const nextLocal = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === next,
-      );
+      const nextLocal = typeNamed(this.ast, next);
       if (nextLocal?.qualifiedOnly === true) return true;
       const nextSym = this.symbolTables.lookupType(next);
       if (nextSym?.declaration?.qualifiedOnly === true) {
@@ -21161,11 +21092,7 @@ export class TypeChecker {
     const fbNamed = (
       name: string | undefined,
     ): FunctionBlockDeclaration | undefined =>
-      name === undefined
-        ? undefined
-        : this.ast!.functionBlocks.find(
-            (f) => f.name.toUpperCase() === name.toUpperCase(),
-          );
+      name === undefined ? undefined : blockNamed(this.ast, name.toUpperCase());
     const methodOf = (
       fbName: string | undefined,
       method: string,
@@ -21341,8 +21268,7 @@ export class TypeChecker {
       if (seen.has(upper)) return undefined;
       seen.add(upper);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this.symbolTables.lookupType(upper)?.declaration?.definition;
       if (def === undefined) return undefined;
       if (def.kind === "ArrayDefinition") {
@@ -21402,7 +21328,7 @@ export class TypeChecker {
     if (seen.has(upper)) return undefined;
     seen.add(upper);
     const def =
-      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition;
     if (def === undefined) return undefined;
     if (def.kind === "StructDefinition") return `STRUCT:${upper}`;
@@ -21486,9 +21412,7 @@ export class TypeChecker {
     for (;;) {
       if (seen.has(current)) return false;
       seen.add(current);
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def === undefined) return false;
       if (def.kind === "ArrayDefinition") return true;
       if (
@@ -21512,8 +21436,7 @@ export class TypeChecker {
       if (seen.has(name)) return undefined;
       seen.add(name);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === name)
-          ?.definition ??
+        typeNamed(this.ast, name)?.definition ??
         this.symbolTables.lookupType(name)?.declaration?.definition;
       if (def === undefined) return undefined;
       if (def.kind === "ArrayDefinition") return type.name;
@@ -21809,9 +21732,7 @@ export class TypeChecker {
       const base =
         fb === undefined
           ? undefined
-          : this.ast?.functionBlocks.find(
-              (f) => f.name.toUpperCase() === fb.toUpperCase(),
-            )?.extends;
+          : blockNamed(this.ast, fb.toUpperCase())?.extends;
       if (base === undefined) return undefined;
       if (
         expr.fieldAccess.length === 0 &&
@@ -22731,8 +22652,7 @@ export class TypeChecker {
     ) {
       const upper = typeNameUtil(valueType).toUpperCase();
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this.symbolTables.lookupType(upper)?.declaration?.definition;
       const base =
         def?.kind === "EnumDefinition"
@@ -23168,9 +23088,7 @@ export class TypeChecker {
     let unknown = false;
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       if (!fb) return undefined;
       for (const itf of fb.implements ?? []) {
         const found = this.interfaceExtends(itf, target);
@@ -23264,9 +23182,7 @@ export class TypeChecker {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const upper: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       current = fb?.extends?.toUpperCase();
       if (current === target.toUpperCase()) return true;
     }
@@ -23291,8 +23207,8 @@ export class TypeChecker {
   private isFbTypeName(name: string): boolean {
     const upper = name.toUpperCase();
     return (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-        true || this.symbolTables.lookupFunctionBlock(name) !== undefined
+      (blockNamed(this.ast, upper) !== undefined) === true ||
+      this.symbolTables.lookupFunctionBlock(name) !== undefined
     );
   }
 
@@ -23313,7 +23229,7 @@ export class TypeChecker {
         ? `: ${source} does not extend ${target}`
         : undefined;
     }
-    if (this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
+    if (blockNamed(this.ast, upper) !== undefined) {
       return this.fbImplements(sourceName, targetName) === false
         ? `: ${source} does not implement ${target}`
         : undefined;
@@ -23497,9 +23413,7 @@ export class TypeChecker {
     for (;;) {
       if (seen.has(current)) return false;
       seen.add(current);
-      const local = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      );
+      const local = typeNamed(this.ast, current);
       const decl = local ?? this.symbolTables.lookupType(current)?.declaration;
       let next: string | undefined;
       if (decl?.definition.kind === "StructDefinition" && decl.extends) {
@@ -23591,8 +23505,8 @@ export class TypeChecker {
       if (seen.has(upper)) return current;
       seen.add(upper);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryAliasDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryAliasDefinition(upper);
       if (
         def?.kind !== "TypeReference" ||
         def.arrayDimensions !== undefined ||
@@ -23713,7 +23627,7 @@ export class TypeChecker {
   /** A library STRUCT (not a UNION) whose archive records its fields, no TYPE here hiding it. */
   private isLibraryStructType(name: string): boolean {
     const upper = name.toUpperCase();
-    if (this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true) {
+    if ((typeNamed(this.ast, upper) !== undefined) === true) {
       return false;
     }
     const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
@@ -23721,13 +23635,9 @@ export class TypeChecker {
   }
 
   private isStructType(name: string): boolean {
-    const upper = name.toUpperCase();
     return (
-      this.ast?.types.some(
-        (t) =>
-          t.name.toUpperCase() === upper &&
-          t.definition.kind === "StructDefinition",
-      ) ?? false
+      typeNamed(this.ast, name.toUpperCase())?.definition.kind ===
+      "StructDefinition"
     );
   }
 
@@ -24110,8 +24020,8 @@ export class TypeChecker {
       const upper = base;
       // This compile's TYPE, else a library's alias (`TS : STRING(20)` in an archive)
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryAliasDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryAliasDefinition(upper);
       if (
         def?.kind !== "TypeReference" ||
         def.arrayDimensions !== undefined ||
@@ -24245,7 +24155,7 @@ export class TypeChecker {
           : undefined;
       }
       const declaration =
-        this.ast?.types.find((t) => t.name.toUpperCase() === name) ??
+        typeNamed(this.ast, name) ??
         this.symbolTables.lookupType(name)?.declaration;
       if (declaration?.definition.kind === "TypeReference") {
         current = declaration.definition;
@@ -25034,9 +24944,7 @@ export class TypeChecker {
     let steps = 0;
     for (; steps < 32; steps++) {
       const current = upper;
-      const own = this.ast?.types.find(
-        (td) => td.name.toUpperCase() === current,
-      )?.definition;
+      const own = typeNamed(this.ast, current)?.definition;
       const def = own ?? this.libraryAliasDefinition(current);
       if (def?.kind !== "TypeReference" || !plain(def)) break;
       if (own === undefined) library = true;
@@ -25084,8 +24992,7 @@ export class TypeChecker {
       if (ELEMENTARY_TYPES[canonicalElementaryName(upper)]) return true;
       // This compile's TYPE, else a library's.
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this.symbolTables.lookupType(upper)?.declaration?.definition;
       return (
         def?.kind === "EnumDefinition" ||
@@ -25155,9 +25062,7 @@ export class TypeChecker {
         length = t.elementMaxLength;
       } else {
         const upper = t.name.toUpperCase();
-        const def = this.ast?.types.find(
-          (td) => td.name.toUpperCase() === upper,
-        )?.definition;
+        const def = typeNamed(this.ast, upper)?.definition;
         if (def?.kind !== "ArrayDefinition") return undefined;
         if (
           def.elementType.referenceKind !== undefined &&
@@ -25236,9 +25141,7 @@ export class TypeChecker {
     let current: string | undefined = typeName.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (!fb) {
         const lib = this.symbolTables.lookupFunctionBlock(owner);
         if (lib === undefined || lib.libraryName === undefined) return false;
@@ -25274,7 +25177,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     return (
       ED3_ELEMENTARY_NAMES.has(upper) &&
-      this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true
+      (typeNamed(this.ast, upper) !== undefined) === true
     );
   }
 
@@ -25397,8 +25300,8 @@ export class TypeChecker {
       const upper = current.name.toUpperCase();
       // This compile's TYPE, else a library's alias (`TYPE LSP : POINTER TO LS`)
       const def =
-        this.ast.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryAliasDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryAliasDefinition(upper);
       if (def?.kind !== "TypeReference") return current;
       current = def;
     }
@@ -26759,8 +26662,7 @@ export class TypeChecker {
     for (let depth = 0; depth < 32; depth++) {
       const current = name;
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === current)
-          ?.definition ??
+        typeNamed(this.ast, current)?.definition ??
         this.symbolTables.lookupType(current)?.declaration?.definition;
       if (def?.kind === "ArrayDefinition") {
         return def.elementType.name.toUpperCase();
@@ -26778,9 +26680,7 @@ export class TypeChecker {
     let upper = name.toUpperCase();
     for (let depth = 0; depth < 32; depth++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind === "SubrangeDefinition") {
         upper = canonicalElementaryName(this.aliasBase(def.baseType.name));
         continue;
@@ -26817,8 +26717,7 @@ export class TypeChecker {
     for (let depth = 0; depth < 32; depth++) {
       const current = name;
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === current)
-          ?.definition ??
+        typeNamed(this.ast, current)?.definition ??
         this.symbolTables.lookupType(current)?.declaration?.definition;
       if (def?.kind === "ArrayDefinition") {
         const element = def.elementType;
@@ -26877,8 +26776,7 @@ export class TypeChecker {
     let base = name.toUpperCase();
     if (levels.length === 0) {
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === base)
-          ?.definition ??
+        typeNamed(this.ast, base)?.definition ??
         this.symbolTables.lookupType(base)?.declaration?.definition;
       if (
         def?.kind === "TypeReference" &&
@@ -27279,9 +27177,7 @@ export class TypeChecker {
       const owner =
         root === "THIS"
           ? this.currentFBName
-          : this.ast?.functionBlocks.find(
-              (f) => f.name.toUpperCase() === this.currentFBName!.toUpperCase(),
-            )?.extends;
+          : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
       const name =
         owner === undefined
           ? undefined
@@ -27328,9 +27224,7 @@ export class TypeChecker {
     let upper = this.aliasBase(name);
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (td) => td.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind !== "SubrangeDefinition") return upper;
       upper = this.aliasBase(def.baseType.name);
     }
@@ -27426,8 +27320,8 @@ export class TypeChecker {
       const current = upper;
       // This compile's TYPE, else a library's alias (archives with `baseType`).
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === current)
-          ?.definition ?? this.libraryAliasDefinition(current);
+        typeNamed(this.ast, current)?.definition ??
+        this.libraryAliasDefinition(current);
       if (
         def?.kind !== "TypeReference" ||
         def.arrayDimensions !== undefined ||
@@ -27458,8 +27352,7 @@ export class TypeChecker {
   /** `name` (upper case) is an enumeration TYPE: this compile's, else a library's. */
   private isEnumerationTypeName(name: string): boolean {
     const def =
-      this.ast?.types.find((td) => td.name.toUpperCase() === name)
-        ?.definition ??
+      typeNamed(this.ast, name)?.definition ??
       this.symbolTables.lookupType(name)?.declaration?.definition;
     return def?.kind === "EnumDefinition";
   }
@@ -27539,9 +27432,7 @@ export class TypeChecker {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const local = this.ast?.types.find(
-        (td) => td.name.toUpperCase() === current,
-      )?.definition;
+      const local = typeNamed(this.ast, current)?.definition;
       if (local?.kind === "SubrangeDefinition") return upper;
       if (
         local === undefined &&
@@ -27567,9 +27458,7 @@ export class TypeChecker {
   /** Why a variable of declared type `name` cannot back a REFERENCE TO of another name. */
   private referenceMismatchReason(name: string): string {
     const upper = name.toUpperCase();
-    const def = this.ast?.types.find(
-      (td) => td.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (def?.kind === "SubrangeDefinition") {
       return ": writes through the reference would not be checked against the subrange";
     }
@@ -27581,8 +27470,7 @@ export class TypeChecker {
     if (this.isExactlyKnownType(name)) return true;
     const upper = name.toUpperCase();
     return (
-      (this.ast?.types.some((td) => td.name.toUpperCase() === upper) ??
-        false) ||
+      typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined
     );
@@ -28069,9 +27957,7 @@ export class TypeChecker {
    */
   private arrayTargetKey(name: string): string | undefined {
     const upper = name.toUpperCase();
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (def?.kind !== "ArrayDefinition") return undefined;
     if (accessLevels(def.elementType).length > 0) return undefined;
     const bounds = def.dimensions.map((d) => {
@@ -29246,8 +29132,8 @@ export class TypeChecker {
   private pointerAliasDefinition(name: string): TypeReference | undefined {
     const upper = this.aliasBase(name);
     const def =
-      this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-        ?.definition ?? this.libraryReferenceDefinition(upper);
+      typeNamed(this.ast, upper)?.definition ??
+      this.libraryReferenceDefinition(upper);
     return def?.kind === "TypeReference" &&
       (def.referenceKind === "pointer_to" || def.referenceKind === "ref_to")
       ? def
@@ -29258,8 +29144,8 @@ export class TypeChecker {
     if (name === undefined) return undefined;
     const upper = this.aliasBase(name);
     const def =
-      this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-        ?.definition ?? this.libraryReferenceDefinition(upper);
+      typeNamed(this.ast, upper)?.definition ??
+      this.libraryReferenceDefinition(upper);
     if (
       def?.kind !== "TypeReference" ||
       def.arrayDimensions !== undefined ||
@@ -29289,8 +29175,8 @@ export class TypeChecker {
       const name = current.name;
       const upper = name.toUpperCase();
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryReferenceDefinition(name);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryReferenceDefinition(name);
       if (def?.kind !== "TypeReference") break;
       current = def;
     }
@@ -29470,7 +29356,7 @@ export class TypeChecker {
   /** A local or library TYPE alias's TypeReference definition; undefined otherwise. */
   private typeAliasDefinition(name: string): TypeReference | undefined {
     const upper = name.toUpperCase();
-    const local = this.ast?.types.find((t) => t.name.toUpperCase() === upper);
+    const local = typeNamed(this.ast, upper);
     if (local !== undefined) {
       return local.definition.kind === "TypeReference"
         ? local.definition
@@ -29493,8 +29379,7 @@ export class TypeChecker {
     const upper = type.name.toUpperCase();
     // This unit's TYPE, else a library's (archives with `pointerTarget`).
     const def =
-      this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-        ?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       (this.symbolTables.globalScope.definedByLibrary(upper)
         ? this.symbolTables.lookupType(upper)?.declaration?.definition
         : undefined);
@@ -29512,8 +29397,8 @@ export class TypeChecker {
     for (let depth = 0; depth < 16; depth++) {
       const upper = base.toUpperCase();
       const def =
-        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryReferenceDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference") break;
       if (def.arrayDimensions !== undefined) {
         const inline =
@@ -30013,8 +29898,8 @@ export class TypeChecker {
       if (seen.has(upper)) return undefined;
       seen.add(upper);
       const def =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ?? this.libraryReferenceDefinition(upper);
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference") return undefined;
       if (
         def.arrayDimensions !== undefined &&
@@ -30032,7 +29917,7 @@ export class TypeChecker {
   private typeDefinitionByName(name: string): TypeDefinition | undefined {
     const upper = name.toUpperCase();
     return (
-      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition
     );
   }
@@ -30513,9 +30398,7 @@ export class TypeChecker {
     const current = this.currentFBName;
     if (current === undefined) return undefined;
     return (
-      this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current.toUpperCase(),
-      )?.extends ??
+      blockNamed(this.ast, current.toUpperCase())?.extends ??
       this.symbolTables.lookupFunctionBlock(current)?.declaration.extends
     );
   }
@@ -30588,8 +30471,7 @@ export class TypeChecker {
       if (seen.has(upper)) return false;
       seen.add(upper);
       const definition: TypeDefinition | undefined =
-        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition ??
+        typeNamed(this.ast, upper)?.definition ??
         this.symbolTables.lookupType(upper)?.declaration?.definition;
       if (definition === undefined) return false;
       if (definition.kind === "ArrayDefinition") return true;
@@ -31061,9 +30943,7 @@ export class TypeChecker {
     let current: string | undefined = typeName;
     while (current !== undefined && chain.length < 32) {
       const owner: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === owner,
-      );
+      const fb = blockNamed(this.ast, owner);
       if (fb === undefined) break;
       chain.unshift(fb);
       current = fb.extends?.toUpperCase();
@@ -31521,10 +31401,7 @@ export class TypeChecker {
   /** True when `name` (through aliases) is a FUNCTION_BLOCK this unit declares. */
   private isFunctionBlockName(name: string): boolean {
     const upper = this.aliasBase(name).toUpperCase();
-    return (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-      true
-    );
+    return (blockNamed(this.ast, upper) !== undefined) === true;
   }
 
   /** Each `o => v` of a call of FB type `fbType`, checked as `v := o`. */
@@ -31701,9 +31578,7 @@ export class TypeChecker {
     let current: string | undefined = upper;
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const name: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       if (!fb) {
         const first = this.symbolTables.lookupFunctionBlock(name);
         if (first !== undefined) {
@@ -31773,9 +31648,7 @@ export class TypeChecker {
     let current: string | undefined = typeName;
     while (current !== undefined && chain.length < 32) {
       const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       if (!fb) break;
       chain.unshift(fb);
       current = fb.extends?.toUpperCase();
@@ -32047,8 +31920,10 @@ export class TypeChecker {
     while (current !== undefined && !seenNames.has(current.toUpperCase())) {
       seenNames.add(current.toUpperCase());
       const name: string = current.toUpperCase();
-      const own: FunctionBlockDeclaration | undefined =
-        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === name);
+      const own: FunctionBlockDeclaration | undefined = blockNamed(
+        this.ast,
+        name,
+      );
       if (own === undefined) break;
       if (own.methods.some((m) => m.name.toUpperCase() === upper)) {
         return undefined;
@@ -32276,7 +32151,7 @@ export class TypeChecker {
   private isKnownCompositeType(name: string): boolean {
     if (!this.ast) return false;
     const upper = name.toUpperCase();
-    if (this.ast.functionBlocks.some((fb) => fb.name.toUpperCase() === upper)) {
+    if (blockNamed(this.ast, upper) !== undefined) {
       return true;
     }
     if (
@@ -32604,9 +32479,7 @@ export class TypeChecker {
       const upper = current.name.toUpperCase();
       const vla = /^__VLA_(\d+)D_/.exec(upper);
       if (vla) return { rank: Number(vla[1]) };
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(this.ast, upper)?.definition;
       if (def === undefined) {
         const libDef =
           this.symbolTables.lookupType(upper)?.declaration?.definition;
@@ -33253,9 +33126,7 @@ export class TypeChecker {
           base = ref.name;
           break;
         }
-        const def = this.ast?.types.find(
-          (t) => t.name.toUpperCase() === ref!.name.toUpperCase(),
-        )?.definition;
+        const def = typeNamed(this.ast, ref.name.toUpperCase())?.definition;
         if (def?.kind !== "TypeReference") break;
         ref = def;
       }
@@ -33689,9 +33560,7 @@ export class TypeChecker {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def = typeNamed(this.ast, current)?.definition;
       if (def?.kind === "ArrayDefinition") {
         const element = arrayElementKey(
           def.elementType.name,
@@ -33807,9 +33676,7 @@ export class TypeChecker {
         break;
       }
       const name = type.name.toUpperCase();
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === name,
-      )?.definition;
+      const def = typeNamed(this.ast, name)?.definition;
       if (def?.kind !== "TypeReference" || accessLevels(def).length === 0) {
         break;
       }
@@ -33837,9 +33704,7 @@ export class TypeChecker {
     if (levels.length === 0) return undefined;
     let base: string | undefined;
     const upper = type.name.toUpperCase();
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (type.arrayDimensions === undefined && def?.kind === "ArrayDefinition") {
       const bounds = def.dimensions.map((d) => {
         const a = literalBound(d.start);
@@ -33914,9 +33779,7 @@ export class TypeChecker {
           : 254);
       return typeof length === "number" ? `${upper}(${length})` : undefined;
     }
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (def?.kind === "TypeReference") {
       return accessLevels(def).length > 0
         ? undefined
@@ -34743,9 +34606,7 @@ export class TypeChecker {
     ).toUpperCase();
     // This compile's enumeration, else a library's (its symbol's declaration)
     const def =
-      this.ast?.types.find(
-        (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
-      )?.definition ??
+      typeNamed(this.ast, typeName?.toUpperCase())?.definition ??
       (typeName === undefined
         ? undefined
         : this.symbolTables.lookupType(typeName)?.declaration?.definition);
@@ -34945,9 +34806,7 @@ export class TypeChecker {
     for (let depth = 0; current !== undefined; depth++) {
       if (depth >= 32) return undefined;
       const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       if (!fb) return undefined;
       for (const block of fb.varBlocks) {
         for (const d of block.declarations) {
@@ -34979,9 +34838,7 @@ export class TypeChecker {
     while (current !== undefined && !seenNames.has(current)) {
       seenNames.add(current);
       const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const fb = blockNamed(this.ast, upper);
       if (fb === undefined) break;
       found = true;
       for (const block of fb.varBlocks.filter(isParam)) {
@@ -35428,8 +35285,7 @@ export class TypeChecker {
     for (let depth = 0; depth < 16; depth++) {
       if (/^__(INLINE_ARRAY_|VLA_)/.test(current)) return true;
       const own =
-        this.ast?.types.find((t) => t.name.toUpperCase() === current)
-          ?.definition ??
+        typeNamed(this.ast, current)?.definition ??
         (this.symbolTables.globalScope.definedByLibrary(current)
           ? this.symbolTables.lookupType(current)?.declaration?.definition
           : undefined);
@@ -35921,9 +35777,7 @@ export class TypeChecker {
       if (upper === goal) return false;
       if (seenNames.has(upper)) return false;
       seenNames.add(upper);
-      const own = this.ast?.functionBlocks.some(
-        (f) => f.name.toUpperCase() === upper,
-      );
+      const own = blockNamed(this.ast, upper) !== undefined;
       if (own === true) {
         current = this.fbExtends(upper);
         continue;
@@ -35950,9 +35804,7 @@ export class TypeChecker {
     if (!/^__(INLINE_ARRAY_|VLA_)/.test(upper) && this.isArrayTypeName(upper)) {
       return "ARRAY";
     }
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(this.ast, upper)?.definition;
     if (def?.kind === "ArrayDefinition") return "ARRAY";
     const resolved = this.symbolTables.lookupType(target)?.resolvedType;
     if (resolved?.typeKind === "struct") return "STRUCT";
@@ -36191,9 +36043,7 @@ export class TypeChecker {
     const upper = owner.toUpperCase().replace(/\^$/, "");
     if (upper === "THIS") return this.currentFBName;
     if (upper === "SUPER") {
-      return this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-      )?.extends;
+      return blockNamed(this.ast, this.currentFBName?.toUpperCase())?.extends;
     }
     const sym = scope.lookup(owner);
     if (sym?.kind !== "variable") return this.inheritedMemberType(owner)?.name;
@@ -36357,9 +36207,7 @@ export class TypeChecker {
         : this.aliasBase(fbTypeName).toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const name: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
+      const fb = blockNamed(this.ast, name);
       if (!fb) {
         // A PROGRAM's methods (programs have no base type)
         const prog = this.ast.programs.find(
@@ -36577,9 +36425,7 @@ export class TypeChecker {
     if (head === "THIS" && current !== undefined) {
       owner = current;
     } else if (head === "SUPER" && current !== undefined) {
-      owner = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      )?.extends;
+      owner = blockNamed(this.ast, current)?.extends;
     } else {
       const sym = scope.lookup(parts[0]!);
       owner =
@@ -36597,7 +36443,7 @@ export class TypeChecker {
       if (seen.has(name) || seen.size > 64) continue;
       seen.add(name);
       const pou =
-        this.ast.functionBlocks.find((f) => f.name.toUpperCase() === name) ??
+        blockNamed(this.ast, name) ??
         this.interfaceNamed(name) ??
         this.ast.programs.find((p) => p.name.toUpperCase() === name);
       const found = pou?.methods.find((m) => m.name.toUpperCase() === method);

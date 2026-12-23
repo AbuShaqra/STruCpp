@@ -4,6 +4,7 @@
  * Which REFERENCE TO variables, members and inputs a compilation unit can
  * actually bind into a shared CONFIGURATION global, per callable scope.
  */
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   Argument,
@@ -211,7 +212,7 @@ function resolveTypeByName(
   const upper = name.toUpperCase();
   if (seen.has(upper)) return undefined;
   seen.add(upper);
-  const td = ast.types.find((t) => t.name.toUpperCase() === upper);
+  const td = typeNamed(ast, upper);
   if (td !== undefined) {
     if (td.definition.kind === "TypeReference") {
       return resolveTypeRef(ast, td.definition, seen, library);
@@ -230,7 +231,7 @@ function resolveTypeByName(
     }
     return { kind: "other", name: upper };
   }
-  if (ast.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
+  if (blockNamed(ast, upper) !== undefined) {
     return { kind: "fb", name: upper };
   }
   if (
@@ -296,7 +297,7 @@ function fbChain(
   let current: string | undefined = name.toUpperCase();
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === current);
+    const fb = blockNamed(ast, current);
     if (fb === undefined) break;
     chain.push(fb);
     current = fb.extends?.toUpperCase();
@@ -339,7 +340,7 @@ function structFieldType(
 ): ResolvedType | undefined {
   if (seen.has(structName)) return undefined;
   seen.add(structName);
-  const td = ast.types.find((t) => t.name.toUpperCase() === structName);
+  const td = typeNamed(ast, structName);
   if (td === undefined || td.definition.kind !== "StructDefinition") {
     return undefined;
   }
@@ -486,9 +487,7 @@ function aliasReferenceKind(
 ): string | undefined {
   let upper = name.toUpperCase();
   for (let depth = 0; depth < 32; depth++) {
-    const def = ast.types.find(
-      (t) => t.name.toUpperCase() === upper,
-    )?.definition;
+    const def = typeNamed(ast, upper)?.definition;
     if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
       return undefined;
     }
@@ -637,7 +636,7 @@ function resolveSelfType(
   if (owner?.fbName !== undefined) {
     let name = owner.fbName.toUpperCase();
     if (superFlag) {
-      const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === name);
+      const fb = blockNamed(ast, name);
       if (fb?.extends === undefined) return undefined;
       name = fb.extends.toUpperCase();
     }
@@ -1708,9 +1707,7 @@ function makeFbScopes(
   const key = fbReferenceScope(fb.name);
   const baseKey =
     fb.extends !== undefined &&
-    ast.functionBlocks.some(
-      (f) => f.name.toUpperCase() === fb.extends!.toUpperCase(),
-    )
+    blockNamed(ast, fb.extends.toUpperCase()) !== undefined
       ? fbReferenceScope(fb.extends)
       : undefined;
   const actions = [

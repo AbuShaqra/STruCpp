@@ -76,8 +76,8 @@ strucpp --check --json main.st utils.st --dialect iec-3
 It runs the same parse and semantic analysis as compile mode, with the same libraries (bundled and
 `-L`), `-D` defines, `--strict` and dialect flags (`--dialect`, `--dialect-file`, `--dialect-path`,
 `--feature`). It accepts several input files. Each diagnostic names its file by the path given on the
-command line. It cannot be combined with `-o`, `--build`, `--test`, `--compile-lib`,
-`--compile-libs`, `--decompile-lib` or `--import-lib`.
+command line. With `--compile-libs <manifest.json>` it checks a library group instead of input files.
+It cannot be combined with `-o`, `--build`, `--test`, `--compile-lib`, `--decompile-lib` or `--import-lib`.
 
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
@@ -220,9 +220,13 @@ Supported options are `-o`/`--output <dir>` (default: current directory), `-L`/`
 `--dialect-file`, `--dialect-path`, `--feature`). Bundled libraries are not added automatically;
 `--no-default-libs` is accepted and has no further effect in this mode. Native (C/C++, Python) source
 files are refused in a group compile. `--compile-libs` cannot be combined with `--compile-lib`, `--lib-name`,
-`--lib-version`, `--lib-namespace`, `--lib-st-namespace`, positional input files, `--test`, `--check`,
+`--lib-version`, `--lib-namespace`, `--lib-st-namespace`, positional input files, `--test`,
 `--decompile-lib`, `--import-lib`, `--list-tests`, `--build`, `--builtin`, `--file-define` or
 `--global-list`.
+
+With `--check` it only parses and analyses the group: the report and exit codes are those of
+[`--check`](#check), each diagnostic also names its `library`, and no archive is written (so no `-o`).
+Problems found only while generating C++ or building the archives are not reported.
 
 On success it writes one archive per library, in manifest order, as `<out-dir>/<name>.stlib`, creating
 the output directory recursively if needed, and prints `Output directory:`, one

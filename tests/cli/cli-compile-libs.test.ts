@@ -98,7 +98,7 @@ describe("--compile-libs", () => {
         ["--lib-st-namespace"],
         "--lib-st-namespace",
       ],
-      ["--check", ["--check"], "--check"],
+      ["--check with -o", ["--check", "-o", "out"], "--check and -o"],
       ["--decompile-lib", ["--decompile-lib", "x.stlib"], "--decompile-lib"],
       ["--decompile-lib (no path)", ["--decompile-lib"], "--decompile-lib"],
       ["--import-lib", ["--import-lib", "x.lib"], "--import-lib"],
@@ -115,6 +115,51 @@ describe("--compile-libs", () => {
       expect(r.err, label).toContain("--compile-libs cannot be combined with");
       expect(r.err, label).toContain(flag);
     }
+  });
+
+  it("checks a group with --check: diagnostics, exit code, no archives", () => {
+    const good = validGroup("check-good");
+    const cwd = join(dir, "check-good");
+    const ok = run(["--check", "--compile-libs", good], cwd);
+    expect(ok.status, ok.err).toBe(0);
+    expect(ok.out.trim()).toBe("0 error(s), 0 warning(s)");
+    expect(readdirSync(cwd).sort()).toEqual(["group.json", "src"]);
+
+    writeFileSync(
+      join(cwd, "src", "bad.st"),
+      "FUNCTION G : INT\nG := nope;\nEND_FUNCTION\n",
+    );
+    const bad = join(cwd, "bad.json");
+    writeJson(bad, {
+      libraries: [
+        { name: "LibA", files: ["src/lib.st"] },
+        { name: "LibB", files: ["src/bad.st"] },
+      ],
+    });
+    const r = run(["--check", "--json", "--compile-libs", bad], cwd);
+    expect(r.status).toBe(1);
+    const report = JSON.parse(r.out) as {
+      files: string[];
+      diagnostics: Array<Record<string, unknown>>;
+      summary: { errors: number };
+    };
+    expect(report.files).toEqual(["src/lib.st", "src/bad.st"]);
+    expect(report.summary.errors).toBe(1);
+    expect(report.diagnostics[0]).toMatchObject({
+      file: "src/bad.st",
+      library: "LibB",
+      line: 2,
+      severity: "error",
+    });
+    const compiled = run(["--compile-libs", bad], cwd);
+    expect(compiled.status).toBe(1);
+    expect(compiled.err).toContain(String(report.diagnostics[0]!["message"]));
+  });
+
+  it("exits 2 when --check cannot read the group", () => {
+    const r = run(["--check", "--compile-libs", join(dir, "absent.json")]);
+    expect(r.status).toBe(2);
+    expect(r.err).toContain("error: Cannot read library manifest:");
   });
 
   it("rejects --test before --compile-libs even with no test files", () => {

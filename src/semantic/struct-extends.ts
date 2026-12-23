@@ -11,6 +11,7 @@
  * one written out in full. The copies keep the base declaration's source spans.
  */
 
+import { typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   StructDefinition,
@@ -314,7 +315,7 @@ export function structExtends(
     if (seen.has(current)) return false;
     seen.add(current);
     const upper = current;
-    const decl = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const decl = typeNamed(ast, upper);
     if (decl?.definition.kind !== "StructDefinition" || !decl.extends) {
       return false;
     }

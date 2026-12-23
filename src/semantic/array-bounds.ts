@@ -13,6 +13,7 @@
  * literal (`INT#1 + 2`).
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   EnumDefinition,
@@ -271,9 +272,7 @@ function safe(result: Evaluated): bigint | undefined {
 function baseTypeName(unit: CompilationUnit, typeName: string): string {
   let name = typeName.toUpperCase();
   for (let depth = 0; depth < 16; depth++) {
-    const def = unit.types.find(
-      (t) => t.name.toUpperCase() === name,
-    )?.definition;
+    const def = typeNamed(unit, name)?.definition;
     if (def?.kind === "TypeReference") name = def.name.toUpperCase();
     else if (def?.kind === "SubrangeDefinition") {
       name = def.baseType.name.toUpperCase();
@@ -1373,9 +1372,7 @@ class BoundResolver {
       if (seen.has(current)) return false;
       seen.add(current);
       const ownerName: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === ownerName,
-      );
+      const fb = blockNamed(this.ast, ownerName);
       const prog = this.ast.programs.find(
         (p) => p.name.toUpperCase() === ownerName,
       );
@@ -1729,7 +1726,7 @@ function inheritedScope(
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
     const upper: string = current;
-    const own = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const own = blockNamed(unit, upper);
     if (own !== undefined) {
       levels.unshift({ blocks: own.varBlocks });
       library = undefined;
@@ -2712,7 +2709,7 @@ export function resolveArrayBounds(
     const upper = name.toUpperCase();
     return (
       unit.programs.find((p) => p.name.toUpperCase() === upper)?.name ??
-      unit.functionBlocks.find((f) => f.name.toUpperCase() === upper)?.name
+      blockNamed(unit, upper)?.name
     );
   };
   for (const type of unit.types) {

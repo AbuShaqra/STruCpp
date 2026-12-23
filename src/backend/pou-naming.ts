@@ -21,6 +21,7 @@
  * a library global, already has takes one with more trailing underscores.
  */
 
+import { declarationsRenamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   CompilationUnit,
@@ -762,6 +763,7 @@ export function renameRuntimeCollidingPous(
       d.name = cpp;
     }
   }
+  declarationsRenamed();
   for (const f of ast.functions) {
     const cpp = functions.get(f.name.toUpperCase());
     if (cpp !== undefined) {

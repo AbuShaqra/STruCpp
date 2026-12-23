@@ -10,6 +10,7 @@
  * constant by its value. A global that is not a constant is an error.
  */
 
+import { typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   Expression,
@@ -439,9 +440,7 @@ function aliasBaseOf(unit: CompilationUnit, name: string): string {
   let upper = name.toUpperCase();
   for (let i = 0; i < 32; i++) {
     const current = upper;
-    const def = unit.types.find(
-      (t) => t.name.toUpperCase() === current,
-    )?.definition;
+    const def = typeNamed(unit, current)?.definition;
     if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
       return upper;
     }
@@ -465,7 +464,7 @@ function fieldIsArray(
   const seen = new Set<string>();
   for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
     seen.add(upper);
-    const decl = unit.types.find((t) => t.name.toUpperCase() === upper);
+    const decl = typeNamed(unit, upper);
     if (decl !== undefined) {
       const def = decl.definition;
       if (def.kind === "ArrayDefinition") return true;
@@ -574,9 +573,7 @@ export function foldStructFieldDefaults(
     let currentName: string | undefined = type.name.toUpperCase();
     while (currentName !== undefined && !seenTypes.has(currentName)) {
       seenTypes.add(currentName);
-      const current = unit.types.find(
-        (t) => t.name.toUpperCase() === currentName,
-      );
+      const current = typeNamed(unit, currentName);
       if (current !== undefined) {
         if (current.definition.kind === "StructDefinition") {
           for (const f of current.definition.fields) {

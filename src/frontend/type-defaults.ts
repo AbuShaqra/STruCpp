@@ -21,6 +21,7 @@
  * analysis, the project model, codegen — sees an ordinary initialiser.
  */
 
+import { typeNamed } from "./declaration-index.js";
 import type {
   ArrayLiteralExpression,
   StructDefinition,
@@ -921,22 +922,24 @@ export function typeDefaultOf(
   unit: CompilationUnit,
   typeName: string,
 ): Expression | undefined {
-  // A library type's default, unless this unit declares a type of that name
   const library = libraryDefaultsOf.get(unit);
-  const defaults = new Map<string, Expression>(library?.defaults ?? []);
-  const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
-  for (const td of unit.types) {
-    defaults.delete(td.name.toUpperCase());
-    aliasTargets.delete(td.name.toUpperCase());
+  let current = typeName.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    // A library type's default, unless this unit declares a type of that name
+    const td = typeNamed(unit, current);
+    const own =
+      td !== undefined ? td.defaultValue : library?.defaults.get(current);
+    if (own !== undefined) return own;
+    const target =
+      td === undefined
+        ? library?.aliasTargets.get(current)
+        : td.definition.kind === "TypeReference"
+          ? td.definition.name.toUpperCase()
+          : undefined;
+    if (target === undefined || target === current) return undefined;
+    current = target;
   }
-  for (const td of unit.types) {
-    const key = td.name.toUpperCase();
-    if (td.defaultValue) defaults.set(key, td.defaultValue);
-    if (td.definition.kind === "TypeReference") {
-      aliasTargets.set(key, td.definition.name.toUpperCase());
-    }
-  }
-  return resolveDefault(typeName, defaults, aliasTargets);
+  return undefined;
 }
 
 /** The library type defaults applyTypeDefaults was given for each unit. */

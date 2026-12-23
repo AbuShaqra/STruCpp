@@ -6,7 +6,7 @@
  * resolution and per-declaration/per-chunk ownership.
  */
 
-import { compile } from "../index.js";
+import { analyze, compile } from "../index.js";
 import type { CompileError, CompileOptions, CompileResult } from "../types.js";
 import type { LibraryCompileError } from "./library-manifest.js";
 import type { CompileLibrariesOptions } from "./library-compiler.js";
@@ -32,6 +32,8 @@ export type { LibraryGroupSourceFile } from "./library-group.js";
 export type LibraryGroupCompileOptions = CompileLibrariesOptions & {
   /** C++ names for declarations that cannot keep their declared name. */
   ownCppNames?: Readonly<Record<string, string>>;
+  /** Parse and analyse only: no C++, so no chunks and no declaration owners. */
+  analyzeOnly?: boolean;
 };
 
 /** Result of the shared multi-library group compile. */
@@ -239,10 +241,20 @@ export function compileLibraryGroup(
 
   const primary = ordered[0]!;
   const additional = ordered.slice(1);
-  const compileResult = compile(
-    primary.source,
-    compileOptionsForGroup(primary, additional, metadata, options),
+  const compileOptions = compileOptionsForGroup(
+    primary,
+    additional,
+    metadata,
+    options,
   );
+  let compileResult: CompileResult;
+  if (options.analyzeOnly === true) {
+    const { errors, warnings } = analyze(primary.source, compileOptions);
+    compileResult = { ...emptyCompileResult(errors), warnings };
+    compileResult.success = errors.length === 0;
+  } else {
+    compileResult = compile(primary.source, compileOptions);
+  }
 
   let ownership: LibraryOwnershipIndex;
   if (compileResult.libraryOwnership !== undefined) {

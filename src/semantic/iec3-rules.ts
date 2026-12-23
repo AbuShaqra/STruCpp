@@ -18,6 +18,7 @@
  * stand between two digits (Ed. 3 Table 5; Table 8 for durations).
  */
 
+import { blockNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   ActionDeclaration,
@@ -544,9 +545,7 @@ function paramSlots(
   let blocks: readonly VarBlock[] | undefined;
   const local = pou.vars.get(upper);
   if (local !== undefined) {
-    const fb = pou.unit.functionBlocks.find(
-      (f) => f.name.toUpperCase() === local.name.toUpperCase(),
-    );
+    const fb = blockNamed(pou.unit, local.name.toUpperCase());
     if (fb === undefined || fb.extends !== undefined) return undefined;
     blocks = fb.varBlocks;
   } else {

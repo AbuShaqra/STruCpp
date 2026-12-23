@@ -14,6 +14,7 @@
  * See docs/DIALECTS.md "Library namespaces".
  */
 
+import { blockNamed } from "../frontend/declaration-index.js";
 import type {
   ActionDeclaration,
   ArrayDefinition,
@@ -427,9 +428,7 @@ function pouMemberNames(
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
     if (current.includes(".")) break;
-    const own = ast.functionBlocks.find(
-      (f) => f.name.toUpperCase() === current,
-    );
+    const own = blockNamed(ast, current);
     if (own === undefined) break;
     for (const n of varNames(own.varBlocks)) names.add(n);
     for (const m of [...own.methods, ...own.properties, ...own.actions]) {
@@ -640,7 +639,7 @@ function collectUses(
   for (const a of ast.actions) {
     const owner = (a.owner ?? a.name).toUpperCase();
     const pou =
-      ast.functionBlocks.find((f) => f.name.toUpperCase() === owner) ??
+      blockNamed(ast, owner) ??
       ast.programs.find((p) => p.name.toUpperCase() === owner);
     c.walk(
       pou?.name ?? owner,

@@ -631,27 +631,34 @@ function collectInheritedReferences(
   return [];
 }
 
-/**
- * Compute the dep graph edges for a single chunk by walking the AST
- * node that produced it and resolving each referenced name through
- * the symbol-ownership map.
- */
-function computeChunkDeps(
-  kind: ChunkKind,
-  name: string,
+/** What {@link computeChunkDeps} asks of the whole unit and its dependencies, built once per compile. */
+interface ChunkDepIndex {
+  isBlock: (upper: string) => boolean;
+  enumMembers: EnumIndex;
+  /** The chunk kinds each `LIBRARY:NAME` has. */
+  chunkKinds: ReadonlyMap<string, ReadonlySet<LibraryChunk["kind"]>>;
+  /** The first declaration of each name, as written. */
+  functions: ReadonlyMap<string, CompilationUnit["functions"][0]>;
+  functionBlocks: ReadonlyMap<string, CompilationUnit["functionBlocks"][0]>;
+  types: ReadonlyMap<string, TypeDeclaration>;
+  interfaces: ReadonlyMap<string, CompilationUnit["interfaces"][0]>;
+  /** The global declarations of each name. */
+  globals: ReadonlyMap<string, readonly VarDeclaration[]>;
+}
+
+function firstByName<T extends { name: string }>(
+  list: readonly T[],
+): Map<string, T> {
+  const out = new Map<string, T>();
+  for (const d of list) if (!out.has(d.name)) out.set(d.name, d);
+  return out;
+}
+
+function chunkDepIndex(
   ast: CompilationUnit,
   ownership: SymbolOwnership,
-  /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
-  fbInitGlobals?: ReadonlySet<string>,
-  dependencies: readonly StlibArchive[] = [],
-): LibraryChunkDep[] {
-  const referenced: References = {
-    names: new Set(),
-    variables: new Set(),
-    addresses: new Set(),
-    types: new Set(),
-  };
-  let inherited: readonly LibraryChunkDep[] = [];
+  dependencies: readonly StlibArchive[],
+): ChunkDepIndex {
   const blocks = new Set([
     ...ast.functionBlocks.map((f) => f.name.toUpperCase()),
     ...dependencies.flatMap((d) =>
@@ -708,122 +715,6 @@ function computeChunkDeps(
     membersOf: enumMembersOf,
   };
 
-  // The library's global FB_init function: its globals and what their FB_init reads
-  if (fbInitGlobals !== undefined) {
-    for (const block of ast.globalVarBlocks) {
-      for (const decl of block.declarations) {
-        if (!decl.names.some((n) => fbInitGlobals.has(n.toUpperCase()))) {
-          continue;
-        }
-        for (const n of decl.names) referenced.names.add(n.toUpperCase());
-        collectReferencedNames(decl as unknown as ASTNode, referenced);
-      }
-    }
-  }
-
-  switch (kind) {
-    case "function": {
-      const fn = ast.functions.find((f) => f.name === name);
-      if (fn) {
-        collectReferencedNames(
-          fn as unknown as ASTNode,
-          referenced,
-          scopeOf(fn.varBlocks, isBlock),
-          isBlock,
-          enumMembers,
-        );
-      }
-      break;
-    }
-    case "functionBlock": {
-      const fb = ast.functionBlocks.find((f) => f.name === name);
-      if (fb !== undefined) {
-        collectReferencedNames(
-          fb as unknown as ASTNode,
-          referenced,
-          blockMemberScope(fb, ast, dependencies, isBlock),
-          isBlock,
-          enumMembers,
-        );
-      } else {
-        const prog = ast.programs.find((p) => `Program_${p.name}` === name);
-        if (prog !== undefined) {
-          collectReferencedNames(
-            prog as unknown as ASTNode,
-            referenced,
-            scopeOf(prog.varBlocks, isBlock),
-            isBlock,
-            enumMembers,
-          );
-        }
-      }
-      break;
-    }
-    case "type": {
-      const t = ast.types.find((td) => td.name === name);
-      if (t) {
-        collectReferencedNames(
-          t as unknown as ASTNode,
-          referenced,
-          EMPTY_SCOPE,
-          isBlock,
-          enumMembers,
-        );
-        inherited = collectInheritedReferences(
-          t,
-          ast,
-          ownership,
-          dependencies,
-          referenced,
-          enumMembers,
-        );
-      } else {
-        const iface = ast.interfaces.find((i) => i.name === name);
-        if (iface)
-          collectReferencedNames(
-            iface as unknown as ASTNode,
-            referenced,
-            EMPTY_SCOPE,
-            isBlock,
-            enumMembers,
-          );
-      }
-      break;
-    }
-    case "inlineGlobal": {
-      // Globals don't have a single wrapping AST node — walk the
-      // matching declaration's type + initial-value expression.
-      for (const block of ast.globalVarBlocks) {
-        for (const decl of block.declarations) {
-          if (decl.names.includes(name)) {
-            collectReferencedNames(
-              decl.type as unknown as ASTNode,
-              referenced,
-              EMPTY_SCOPE,
-              isBlock,
-              enumMembers,
-            );
-            if (decl.initialValue) {
-              collectReferencedNames(
-                decl.initialValue as unknown as ASTNode,
-                referenced,
-                EMPTY_SCOPE,
-                isBlock,
-                enumMembers,
-              );
-            }
-          }
-        }
-      }
-      break;
-    }
-  }
-
-  // A chunk never depends on itself
-  referenced.names.delete(name.toUpperCase());
-  referenced.variables.delete(name.toUpperCase());
-  referenced.addresses.delete(name.toUpperCase());
-
   // The kinds of the chunks that `library:name` names: a library may have a
   // TYPE/FB and an inline global of one name, and a dep must say which it
   // means when both exist.
@@ -874,6 +765,164 @@ function computeChunkDeps(
       recordKind(dep.manifest.name, chunk.name, chunk.kind);
     }
   }
+  const globals = new Map<string, VarDeclaration[]>();
+  for (const block of ast.globalVarBlocks) {
+    for (const decl of block.declarations) {
+      for (const n of new Set(decl.names)) {
+        const list = globals.get(n) ?? [];
+        list.push(decl);
+        globals.set(n, list);
+      }
+    }
+  }
+  return {
+    isBlock,
+    enumMembers,
+    chunkKinds,
+    functions: firstByName(ast.functions),
+    functionBlocks: firstByName(ast.functionBlocks),
+    types: firstByName(ast.types),
+    interfaces: firstByName(ast.interfaces),
+    globals,
+  };
+}
+
+/**
+ * Compute the dep graph edges for a single chunk by walking the AST
+ * node that produced it and resolving each referenced name through
+ * the symbol-ownership map.
+ */
+function computeChunkDeps(
+  kind: ChunkKind,
+  name: string,
+  ast: CompilationUnit,
+  ownership: SymbolOwnership,
+  index: ChunkDepIndex,
+  /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
+  fbInitGlobals?: ReadonlySet<string>,
+  dependencies: readonly StlibArchive[] = [],
+): LibraryChunkDep[] {
+  const referenced: References = {
+    names: new Set(),
+    variables: new Set(),
+    addresses: new Set(),
+    types: new Set(),
+  };
+  let inherited: readonly LibraryChunkDep[] = [];
+  const { isBlock, enumMembers, chunkKinds } = index;
+
+  // The library's global FB_init function: its globals and what their FB_init reads
+  if (fbInitGlobals !== undefined) {
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        if (!decl.names.some((n) => fbInitGlobals.has(n.toUpperCase()))) {
+          continue;
+        }
+        for (const n of decl.names) referenced.names.add(n.toUpperCase());
+        collectReferencedNames(decl as unknown as ASTNode, referenced);
+      }
+    }
+  }
+
+  switch (kind) {
+    case "function": {
+      const fn = index.functions.get(name);
+      if (fn) {
+        collectReferencedNames(
+          fn as unknown as ASTNode,
+          referenced,
+          scopeOf(fn.varBlocks, isBlock),
+          isBlock,
+          enumMembers,
+        );
+      }
+      break;
+    }
+    case "functionBlock": {
+      const fb = index.functionBlocks.get(name);
+      if (fb !== undefined) {
+        collectReferencedNames(
+          fb as unknown as ASTNode,
+          referenced,
+          blockMemberScope(fb, ast, dependencies, isBlock),
+          isBlock,
+          enumMembers,
+        );
+      } else {
+        const prog = ast.programs.find((p) => `Program_${p.name}` === name);
+        if (prog !== undefined) {
+          collectReferencedNames(
+            prog as unknown as ASTNode,
+            referenced,
+            scopeOf(prog.varBlocks, isBlock),
+            isBlock,
+            enumMembers,
+          );
+        }
+      }
+      break;
+    }
+    case "type": {
+      const t = index.types.get(name);
+      if (t) {
+        collectReferencedNames(
+          t as unknown as ASTNode,
+          referenced,
+          EMPTY_SCOPE,
+          isBlock,
+          enumMembers,
+        );
+        inherited = collectInheritedReferences(
+          t,
+          ast,
+          ownership,
+          dependencies,
+          referenced,
+          enumMembers,
+        );
+      } else {
+        const iface = index.interfaces.get(name);
+        if (iface)
+          collectReferencedNames(
+            iface as unknown as ASTNode,
+            referenced,
+            EMPTY_SCOPE,
+            isBlock,
+            enumMembers,
+          );
+      }
+      break;
+    }
+    case "inlineGlobal": {
+      // Globals don't have a single wrapping AST node — walk the
+      // matching declaration's type + initial-value expression.
+      for (const decl of index.globals.get(name) ?? []) {
+        collectReferencedNames(
+          decl.type as unknown as ASTNode,
+          referenced,
+          EMPTY_SCOPE,
+          isBlock,
+          enumMembers,
+        );
+        if (decl.initialValue) {
+          collectReferencedNames(
+            decl.initialValue as unknown as ASTNode,
+            referenced,
+            EMPTY_SCOPE,
+            isBlock,
+            enumMembers,
+          );
+        }
+      }
+      break;
+    }
+  }
+
+  // A chunk never depends on itself
+  referenced.names.delete(name.toUpperCase());
+  referenced.variables.delete(name.toUpperCase());
+  referenced.addresses.delete(name.toUpperCase());
+
   const depKind = (
     library: string,
     depName: string,
@@ -996,6 +1045,7 @@ export function buildChunks(
     ...loaded.filter((d) => d.manifest.isBuiltin),
   ];
   const ownership = buildSymbolOwnership(ast, ownLibraryName, ranked);
+  const index = chunkDepIndex(ast, ownership, ranked);
 
   // Canonical chunk order: header order first, then any cpp-only
   // chunks (the legacy emit has none, but the rule is defined).
@@ -1037,6 +1087,7 @@ export function buildChunks(
         slice.name,
         ast,
         ownership,
+        index,
         slice.name === libraryGlobalsFbInitName(ownLibraryName)
           ? fbInitGlobals
           : undefined,
@@ -1264,6 +1315,8 @@ export function buildGroupChunks(
     errors,
   );
 
+  const index = chunkDepIndex(ast, symbolOwnership, ranked);
+
   const seenKeys = new Set<string>();
   const orderedKeys: string[] = [];
   const headerByOrder = [...headerExtraction.slices.values()].sort(
@@ -1368,6 +1421,7 @@ export function buildGroupChunks(
         slice.name,
         ast,
         symbolOwnership,
+        index,
         fbInitGlobals,
         ranked,
       ),

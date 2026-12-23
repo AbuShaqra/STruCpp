@@ -8,6 +8,7 @@
  * is of that enumeration. `TE#E2` and `TE.E2` are never bare.
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   Argument,
   ArrayLiteralExpression,
@@ -285,7 +286,7 @@ export function enumNameClashes(
         return undefined;
       }
       const upper: string = current.name.toUpperCase();
-      const td = ast.types.find((t) => t.name.toUpperCase() === upper);
+      const td = typeNamed(ast, upper);
       if (td === undefined) {
         return library?.enumNamed(upper)?.toUpperCase();
       }
@@ -338,7 +339,7 @@ export function enumNameClashes(
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const base: string = current;
-      const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === base);
+      const own = blockNamed(ast, base);
       if (own !== undefined) {
         chain.push({
           declarations: own.varBlocks.flatMap((b) => b.declarations),
