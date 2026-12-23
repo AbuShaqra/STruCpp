@@ -9518,6 +9518,15 @@ export class CodeGenerator {
     return this.enumCasts(code, base, from, target);
   }
 
+  /** `code` as the in/out's enumeration (`into`), or back as the argument's (inOutEnum). */
+  private inOutEnumCast(arg: Expression, code: string, into: boolean): string {
+    const e = arg.inOutEnum;
+    if (e === undefined) return code;
+    return into
+      ? this.enumCasts(code, e.base, e.arg, e.param)
+      : this.enumCasts(code, e.base, e.param, e.arg);
+  }
+
   private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
@@ -9572,15 +9581,21 @@ export class CodeGenerator {
     const copyIn =
       copyArg.ltimeIntoTime === true
         ? `TO_LTIME(${read})`
-        : arg.unionMember === true
-          ? `union_value(${read})`
-          : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
-            ? this.structBaseCopyExpression(
-                read,
-                arg.structCopyFrom,
-                arg.structCopyTo,
-              )
-            : read;
+        : arg.inOutEnum !== undefined
+          ? this.inOutEnumCast(
+              arg,
+              arg.unionMember === true ? `union_value(${read})` : read,
+              true,
+            )
+          : arg.unionMember === true
+            ? `union_value(${read})`
+            : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
+              ? this.structBaseCopyExpression(
+                  read,
+                  arg.structCopyFrom,
+                  arg.structCopyTo,
+                )
+              : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
@@ -9619,7 +9634,7 @@ export class CodeGenerator {
     const outRaw = outOf(tmp);
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
-      : outRaw;
+      : this.inOutEnumCast(arg, outRaw, false);
     const structBack =
       arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
         ? { from: arg.structCopyFrom, to: arg.structCopyTo }
@@ -23367,17 +23382,26 @@ export class CodeGenerator {
         const tmp = `__io_${this.tempVarCounter++}`;
         const read = this.generateLvalue(arg.value);
         const copyIn =
-          arg.value.kind === "VariableExpression" &&
-          arg.value.unionMember === true
-            ? `union_value(${read})`
-            : arg.value.structCopyFrom !== undefined &&
-                arg.value.structCopyTo !== undefined
-              ? this.structBaseCopyExpression(
-                  read,
-                  arg.value.structCopyFrom,
-                  arg.value.structCopyTo,
-                )
-              : read;
+          arg.value.inOutEnum !== undefined
+            ? this.inOutEnumCast(
+                arg.value,
+                arg.value.kind === "VariableExpression" &&
+                  arg.value.unionMember === true
+                  ? `union_value(${read})`
+                  : read,
+                true,
+              )
+            : arg.value.kind === "VariableExpression" &&
+                arg.value.unionMember === true
+              ? `union_value(${read})`
+              : arg.value.structCopyFrom !== undefined &&
+                  arg.value.structCopyTo !== undefined
+                ? this.structBaseCopyExpression(
+                    read,
+                    arg.value.structCopyFrom,
+                    arg.value.structCopyTo,
+                  )
+                : read;
         // TIME bound to an LTIME in-out (or the reverse): narrowed on the way
         const inOutType = this.fbInOutType(fbTypeName, param);
         const narrowing =
@@ -23391,7 +23415,11 @@ export class CodeGenerator {
         this.emit(`${indent}${member}.bind(${tmp});`);
         copyOuts.push({
           target: arg.value,
-          source: narrow(narrowing.narrowOut, tmp),
+          source: this.inOutEnumCast(
+            arg.value,
+            narrow(narrowing.narrowOut, tmp),
+            false,
+          ),
         });
         unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref") {

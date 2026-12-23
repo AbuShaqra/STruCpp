@@ -154,15 +154,16 @@ END_PROGRAM
     ).toHaveLength(1);
   });
 
-  it("stay apart in VAR_IN_OUT and as ARRAYs, which are not values", () => {
+  it("stay apart as ARRAYs and in a VAR_IN_OUT of another base type", () => {
     expect(
       compile(
-        `${TYPES}FUNCTION FV : INT
+        `${TYPES}TYPE EW : DINT (W0, W1); END_TYPE
+FUNCTION FV : INT
 VAR_IN_OUT a : EA; END_VAR
 FV := 1;
 END_FUNCTION
 PROGRAM Main
-VAR b : EB; i : INT; aa : ARRAY[0..1] OF EA; ab : ARRAY[0..1] OF EB; END_VAR
+VAR b : EW; i : INT; aa : ARRAY[0..1] OF EA; ab : ARRAY[0..1] OF EB; END_VAR
 i := FV(b);
 aa := ab;
 END_PROGRAM

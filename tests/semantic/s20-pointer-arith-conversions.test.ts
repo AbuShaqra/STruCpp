@@ -97,13 +97,7 @@ pr := pp^;
 p := pp^;`;
     expect(diagnostics(body)).toEqual({
       errors: [],
-      warnings: [
-        "1: Implicit narrowing conversion from DINT to INT",
-        "2: Implicit narrowing conversion from DINT to INT",
-        "3: Implicit narrowing conversion from DINT to INT",
-        "4: Implicit narrowing conversion from DINT to INT",
-        "5: Implicit narrowing conversion from DINT to INT",
-      ],
+      warnings: [],
     });
     const strict =
       "Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT";

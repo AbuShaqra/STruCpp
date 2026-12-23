@@ -320,6 +320,11 @@ export const FEATURES = Object.freeze(
         "Enumeration value of another enumeration whose base type is no wider",
       ],
     },
+    constant_addresses: {
+      docs: "`ADR(c)` of a `CONSTANT` variable, or an element or member of one, as an ordinary pointer value; a write through it is the program's responsibility",
+      summary: "ADR() of a CONSTANT variable used as an ordinary pointer",
+      constructs: ["ADR() of a constant"],
+    },
     memory_builtins: {
       docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
       summary:

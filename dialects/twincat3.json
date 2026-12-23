@@ -48,6 +48,7 @@
     "set_reset_assignments",
     "enum_integer_ops",
     "enum_conversions",
+    "constant_addresses",
     "global_scope_operator",
     "repeated_semicolons",
     "case_else_anywhere",

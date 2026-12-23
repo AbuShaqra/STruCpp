@@ -72,6 +72,7 @@ const EXPECTED_FEATURE_IDS = [
   "mixed_pointer_selection",
   "unused_declarations",
   "enum_conversions",
+  "constant_addresses",
   "memory_builtins",
   "library_inout_arguments",
   "reference_property_writes",
