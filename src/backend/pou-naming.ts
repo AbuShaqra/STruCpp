@@ -614,7 +614,12 @@ export function renameRuntimeCollidingPous(
   ) {
     return display;
   }
-  const types = new Map([...library.types, ...ownTypes]);
+  // A name declared here is this declaration, not a library's of that name
+  const ownNames = new Set(ownDecls.map((d) => d.name.toUpperCase()));
+  const types = new Map([
+    ...[...library.types].filter(([upper]) => !ownNames.has(upper)),
+    ...ownTypes,
+  ]);
   const enumTypes = new Set([
     ...ast.types
       .filter(
@@ -623,7 +628,7 @@ export function renameRuntimeCollidingPous(
           ownTypes.has(t.name.toUpperCase()),
       )
       .map((t) => t.name.toUpperCase()),
-    ...library.enums,
+    ...[...library.enums].filter((upper) => !ownNames.has(upper)),
   ]);
   const renamer = new PouRenamer(
     types,

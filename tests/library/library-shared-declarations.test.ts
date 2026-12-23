@@ -246,10 +246,10 @@ FUNCTION F_Shared : INT F_Shared := 1; END_FUNCTION
         [
           "LibB",
           "b.st",
-          `TYPE T_Shared : STRUCT v : INT; END_STRUCT; END_TYPE
-INTERFACE I_Shared METHOD M : INT END_METHOD END_INTERFACE
+          `TYPE T_Shared : STRUCT v : INT; w : INT; END_STRUCT; END_TYPE
+INTERFACE I_Shared METHOD M : INT VAR_INPUT onlyB : INT; END_VAR END_METHOD END_INTERFACE
 FUNCTION_BLOCK FB_Shared IMPLEMENTS I_Shared
-METHOD M : INT M := 2; END_METHOD
+METHOD M : INT VAR_INPUT onlyB : INT; END_VAR M := 2; END_METHOD
 END_FUNCTION_BLOCK
 VAR_GLOBAL G_Shared : INT := 9; END_VAR
 FUNCTION Use_B : INT
@@ -398,7 +398,7 @@ END_FUNCTION
         [
           "LibB",
           "b.st",
-          `TYPE E_Shared : (Red, Green); END_TYPE
+          `TYPE E_Shared : (Red, Green, OnlyB); END_TYPE
 FUNCTION F_B : E_Shared
 F_B := E_Shared#Red;
 END_FUNCTION
@@ -619,9 +619,9 @@ END_FUNCTION
         [
           "LibB",
           "b.st",
-          `TYPE T_Shared : STRUCT v : INT; END_STRUCT; END_TYPE
+          `TYPE T_Shared : STRUCT v : INT; w : INT; END_STRUCT; END_TYPE
 TYPE T_Alias : T_Shared; END_TYPE
-TYPE E_Shared : (Red, Green); END_TYPE
+TYPE E_Shared : (Red, Green, OnlyB); END_TYPE
 TYPE E_Alias : E_Shared; END_TYPE
 FUNCTION_BLOCK FB_Shared
 VAR_OUTPUT o : INT; END_VAR
@@ -699,6 +699,8 @@ END_INTERFACE
           `INTERFACE I_Shared
 METHOD M : INT
 END_METHOD
+METHOD OnlyB : INT
+END_METHOD
 END_INTERFACE
 `,
         ],
@@ -725,6 +727,9 @@ END_PROGRAM
 METHOD M : INT
 M := 4;
 END_METHOD
+METHOD OnlyB : INT
+OnlyB := 5;
+END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR i : I_Shared; x : X; r : INT; END_VAR
@@ -741,6 +746,9 @@ END_PROGRAM
     const qualifiedWrong = `FUNCTION_BLOCK X IMPLEMENTS Nsb.I_Shared
 METHOD M : INT
 M := 4;
+END_METHOD
+METHOD OnlyB : INT
+OnlyB := 5;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
@@ -782,8 +790,8 @@ END_FUNCTION
         [
           "LibB",
           "b.st",
-          `TYPE T_Shared : STRUCT v : INT; END_STRUCT; END_TYPE
-TYPE E_Shared : (Red, Green); END_TYPE
+          `TYPE T_Shared : STRUCT v : INT; w : INT; END_STRUCT; END_TYPE
+TYPE E_Shared : (Red, Green, OnlyB); END_TYPE
 VAR_GLOBAL CONSTANT G_Len : INT := 6; END_VAR
 FUNCTION Size_B : INT
 VAR x : STRING(G_Len); END_VAR
@@ -1459,6 +1467,7 @@ END_INTERFACE
           "b.st",
           `INTERFACE I_Shared
 METHOD M : INT
+VAR_INPUT onlyB : INT; END_VAR
 END_METHOD
 END_INTERFACE
 `,
@@ -1729,7 +1738,7 @@ END_FUNCTION_BLOCK
       ]),
       sources([
         ["LibA", "a.st", source],
-        ["LibB", "b.st", source],
+        ["LibB", "b.st", source.replace("Green)", "Green, OnlyB)")],
       ]),
       ON,
     );

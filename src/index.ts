@@ -14,7 +14,10 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
-import { ambiguousBareNameWarnings } from "./semantic/ambiguous-library-names.js";
+import {
+  ambiguousBareNameWarnings,
+  siblingBareNameWarnings,
+} from "./semantic/ambiguous-library-names.js";
 import { sourceNamesOverLibraryEnums } from "./semantic/type-utils.js";
 import {
   withLibraryOverrides,
@@ -122,9 +125,20 @@ import {
   libraryGroupDuplicateExportErrors,
   type LibraryGroupOwnership,
 } from "./library/library-ownership.js";
+import { nativeLanguageFor } from "./library/native-sources.js";
+import { alignSignatureAliases } from "./semantic/interface-signature-aliases.js";
+import {
+  groupOwnerOf,
+  identicalDeclarations,
+  isStandardFunctionName,
+  mergeWithDependencies,
+  outsideOfGroup,
+  type LibraryReexport,
+} from "./library/library-merged-declarations.js";
 import {
   applySharedDeclarationNames,
   planSharedDeclarationNames,
+  type NamedElsewhere,
   type SharedDeclarationPlan,
 } from "./library/library-shared-declarations.js";
 import {
@@ -1034,7 +1048,16 @@ function respellSharedDeclarationNames(
   }
   const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
   for (const d of diagnostics) {
-    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
+    // Two libraries' declarations of one name in a message: `NS.X` tells them apart
+    const used = new Set(d.message.match(re) ?? []);
+    const names = [...used].map((m) => shown.get(m)?.toUpperCase());
+    d.message = d.message.replace(re, (m) => {
+      const name = shown.get(m) ?? m;
+      const same = names.filter((n) => n === name.toUpperCase()).length;
+      return same > 1
+        ? `${plan.byEmitted.get(m)?.stNamespace ?? ""}.${name}`
+        : name;
+    });
   }
 }
 
@@ -1141,6 +1164,22 @@ function withDeclaredNames(
   return message.replace(re, (m) => names.get(m.toUpperCase()) ?? m);
 }
 
+/** Errors for libraries compiled with a declaration of another one that has changed since. */
+function staleReexportErrors(
+  archives: readonly StlibArchive[],
+): CompileError[] {
+  return archives.flatMap((archive) =>
+    (archive.staleReexports ?? []).map(({ name, library }) => ({
+      message:
+        `Library '${archive.manifest.name}' was compiled with '${name}' of library '${library}', ` +
+        `which declares it differently now: recompile '${archive.manifest.name}'`,
+      line: 0,
+      column: 0,
+      severity: "error" as const,
+    })),
+  );
+}
+
 /**
  * Errors for library chunks the program needs but a user declaration shadows:
  * both would be emitted under one C++ name.
@@ -1179,6 +1218,7 @@ function libraryShadowErrors(
     }));
   return [
     ...clashErrors,
+    ...staleReexportErrors(archives),
     ...libraryOverrideErrors(shake.overrideConflicts, archives),
     ...libraryShadowErrorsOnly(ast, archives, compilingLibrary),
   ];
@@ -1247,8 +1287,11 @@ function libraryShadowErrorsOnly(
     : new Set<string>();
   const errors: CompileError[] = [];
   const reported = new Set<string>();
+  const declaredNames = libraryDeclaredCppNames(archives);
   for (const c of shakeLibraryChunks(ast, archives, shadowed).conflicts) {
-    const key = c.name.toUpperCase();
+    // The name written in the sources, not a C++ name of its own
+    const written = declaredNames.get(c.name.toUpperCase()) ?? c.name;
+    const key = written.toUpperCase();
     if (compilingLibrary && ownDeclared.has(key)) continue;
     if (reported.has(key)) continue;
     reported.add(key);
@@ -1257,9 +1300,9 @@ function libraryShadowErrorsOnly(
     errors.push({
       message:
         c.directEnum === true
-          ? `'${c.name}' is declared here and also by library '${c.library}', ` +
+          ? `'${written}' is declared here and also by library '${c.library}', ` +
             `whose enumeration this program uses. Rename the declaration.`
-          : `'${c.name}' is declared here and also by library '${c.library}', ` +
+          : `'${written}' is declared here and also by library '${c.library}', ` +
             `where '${needer}', which this program uses, depends on it. ` +
             `Rename the declaration.`,
       line: decl?.startLine ?? 0,
@@ -1716,6 +1759,8 @@ interface PipelineResult {
   blockedOverrides?: ReadonlyMap<string, OverrideMismatch>;
   /** Multi-library group ownership assigned before analysis and codegen. */
   libraryOwnership?: LibraryGroupOwnership;
+  /** Declarations of a library being compiled that are another library's. */
+  libraryReexports?: readonly LibraryReexport[];
 }
 
 /** `diagnostics`' errors; each warning among them goes to `warnings`. */
@@ -1761,6 +1806,8 @@ function runPipeline(
   let groupOwnership: LibraryGroupOwnership | undefined;
   /** Shared top-level names of a group compile, under library-scoped C++ names. */
   let groupSharedPlan: SharedDeclarationPlan | undefined;
+  let namedElsewhere: NamedElsewhere = () => false;
+  let libraryReexports: readonly LibraryReexport[] = [];
   /** A group compile stopped before project model, analysis and codegen. */
   let groupRejected = false;
 
@@ -2226,9 +2273,58 @@ function runPipeline(
           libraryOwnership: groupOwnership,
         };
       }
+      // A bare name a loaded archive or a standard function has is not a sibling's
+      const archives = mergedOptions.libraries ?? [];
+      namedElsewhere = (upper, kind): boolean =>
+        outsideOfGroup(archives, 0).resolve("", upper) !== undefined ||
+        (kind === "function" && isStandardFunctionName(upper));
       groupSharedPlan = planSharedDeclarationNames(
         groupOwnership,
         groupMetadata,
+        identicalDeclarations(
+          ast,
+          groupMetadata,
+          outsideOfGroup(mergedOptions.libraries ?? [], stringDefaultLength),
+        ),
+        namedElsewhere,
+      );
+      libraryReexports = groupSharedPlan.renames.flatMap((r) =>
+        r.mergedInto === undefined
+          ? []
+          : [{ library: r.library, name: r.name, from: r.mergedInto }],
+      );
+    } else if (
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined
+    ) {
+      // A copy of a dependency's TYPE or INTERFACE is the dependency's
+      libraryReexports = mergeWithDependencies(
+        ast,
+        mergedOptions.libraryName,
+        mergedOptions.libraries ?? [],
+        (archive) => {
+          const units: CompilationUnit[] = [];
+          for (const file of archive.sources ?? []) {
+            if (nativeLanguageFor(file.fileName) !== null) continue;
+            const prepared = prepareFile(
+              file.source,
+              file.fileName,
+              sourcePrepFor(dialect, archive.pragmaDefines),
+              tokenize,
+            );
+            const parsed = parseSource(prepared.text, parseOptions);
+            if (
+              prepared.errors.length > 0 ||
+              parsed.errors.length > 0 ||
+              !parsed.cst
+            ) {
+              return undefined;
+            }
+            units.push(buildAST(parsed.cst, file.fileName));
+          }
+          return units.length === 0 ? undefined : mergeCompilationUnits(units);
+        },
+        stringDefaultLength,
       );
     }
     // Before lowering, which adds names of its own: only names as written.
@@ -2274,6 +2370,33 @@ function runPipeline(
         locateSuperArgument,
       ),
     );
+    if (
+      groupMetadata !== undefined &&
+      groupSharedPlan !== undefined &&
+      siblingNamespacesForWarnings !== undefined
+    ) {
+      const plan = groupSharedPlan;
+      const functionNames = new Set(
+        ast.functions.map((f) => f.name.toUpperCase()),
+      );
+      warnings.push(
+        ...siblingBareNameWarnings(
+          ast,
+          siblingNamespacesForWarnings,
+          groupOwnerOf(groupMetadata),
+          (upper, library) =>
+            plan.byLibrary.get(library.toUpperCase())?.get(upper)?.types
+              ?.mergedInto ?? library,
+          mergedOptions.libraries ?? [],
+          locateSuperArgument,
+          (upper) =>
+            namedElsewhere(
+              upper,
+              functionNames.has(upper) ? "function" : "other",
+            ),
+        ),
+      );
+    }
     // Before every other lowering: an array of arrays is an ARRAY OF a TYPE.
     for (const archive of mergedOptions.libraries ?? []) {
       registerLibraryElementTypes(archive.manifest.types);
@@ -2978,6 +3101,7 @@ function runPipeline(
     ...(groupOwnership !== undefined
       ? { libraryOwnership: groupOwnership }
       : {}),
+    libraryReexports,
   };
 }
 
@@ -3351,6 +3475,9 @@ export function compile(
     ...(pipeline.allArchives.length > 0
       ? { resolvedLibraries: pipeline.allArchives }
       : {}),
+    ...(pipeline.libraryReexports !== undefined
+      ? { libraryReexports: pipeline.libraryReexports }
+      : {}),
     ...(pipeline.libraryOwnership !== undefined
       ? { libraryOwnership: pipeline.libraryOwnership }
       : {}),
@@ -3377,6 +3504,9 @@ function generateCode(
     } {
   // UNION, FB_init and alias-variable REFERENCE TO uses analysis accepts but code generation cannot lower yet.
   const unionErrors = [
+    ...(pipeline.symbolTables !== undefined
+      ? alignSignatureAliases(ast, pipeline.symbolTables)
+      : []),
     ...unionCompileErrors(ast, pipeline.symbolTables),
     ...aliasReferenceCompileErrors(ast),
     ...(pipeline.fbInit ? fbInitCompileErrors(ast, pipeline.symbolTables) : []),

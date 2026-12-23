@@ -26,6 +26,10 @@ import type {
   PropertyDeclaration,
 } from "../frontend/ast.js";
 import { getChildren } from "../ast-utils.js";
+import {
+  groupOwnerOf,
+  type MergedDeclarations,
+} from "./library-merged-declarations.js";
 import type {
   LibraryGroupCompileMetadata,
   LibraryGroupLibrary,
@@ -45,6 +49,8 @@ export interface SharedDeclarationRename {
   /** Emitted C++ name. */
   emittedName: string;
   kinds: ReadonlySet<LibraryTopLevelKind>;
+  /** The library whose identical declaration stands for this one, which is not emitted. */
+  mergedInto?: string;
 }
 
 interface NamePlan {
@@ -57,8 +63,13 @@ interface NamePlan {
 export interface SharedDeclarationPlan {
   /** Upper-cased library name -> upper-cased declared name -> entry. */
   byLibrary: ReadonlyMap<string, ReadonlyMap<string, NamePlan>>;
-  /** Upper-cased emitted name -> declaring library and declared name. */
-  byEmitted: ReadonlyMap<string, { library: string; name: string }>;
+  /** As {@link byLibrary}, the names a library does not declare but may use bare: the first declaring library's. */
+  borrowed: ReadonlyMap<string, ReadonlyMap<string, NamePlan>>;
+  /** Upper-cased emitted name -> declaring library, its ST namespace and declared name. */
+  byEmitted: ReadonlyMap<
+    string,
+    { library: string; stNamespace: string; name: string }
+  >;
   renames: readonly SharedDeclarationRename[];
 }
 
@@ -100,10 +111,18 @@ function namespaceSegment(library: LibraryGroupLibrary): string {
   return text;
 }
 
+/** Whether a bare name reaches a loaded archive or, called, a standard function before a sibling. */
+export type NamedElsewhere = (
+  upper: string,
+  kind: "function" | "other",
+) => boolean;
+
 /** Plan library-scoped names for names more than one member exports. */
 export function planSharedDeclarationNames(
   ownership: LibraryGroupOwnership,
   metadata: LibraryGroupCompileMetadata,
+  merged: MergedDeclarations = new Map(),
+  elsewhere: NamedElsewhere = () => false,
 ): SharedDeclarationPlan {
   const canonical = new Map<string, LibraryGroupLibrary>();
   for (const library of metadata.libraries) {
@@ -121,7 +140,10 @@ export function planSharedDeclarationNames(
   }
 
   const byLibrary = new Map<string, Map<string, NamePlan>>();
-  const byEmitted = new Map<string, { library: string; name: string }>();
+  const byEmitted = new Map<
+    string,
+    { library: string; stNamespace: string; name: string }
+  >();
   const renames: SharedDeclarationRename[] = [];
   for (const library of metadata.libraries) {
     const libUpper = library.name.toUpperCase();
@@ -170,6 +192,7 @@ export function planSharedDeclarationNames(
         renames.push(entry);
         byEmitted.set(emittedName, {
           library: library.name,
+          stNamespace: library.stNamespace ?? library.name,
           name: declaration.name,
         });
         return entry;
@@ -178,7 +201,23 @@ export function planSharedDeclarationNames(
         const kinds = new Set(
           [...declaration.kinds].filter((k) => TYPE_KINDS.has(k)),
         );
-        plan.types = addEntry(kinds, allocate(base));
+        const owner = merged.get(libUpper)?.get(upper);
+        const standsFor =
+          owner === undefined
+            ? undefined
+            : byLibrary.get(owner)?.get(upper)?.types;
+        if (standsFor !== undefined) {
+          plan.types = {
+            library: library.name,
+            name: declaration.name,
+            emittedName: standsFor.emittedName,
+            kinds,
+            mergedInto: standsFor.library,
+          };
+          renames.push(plan.types);
+        } else {
+          plan.types = addEntry(kinds, allocate(base));
+        }
       }
       if (hasGlobals) {
         const kinds = new Set<LibraryTopLevelKind>(["global"]);
@@ -199,7 +238,37 @@ export function planSharedDeclarationNames(
     if (names.size > 0) byLibrary.set(libUpper, names);
     else if (canonical.has(libUpper)) byLibrary.set(libUpper, new Map());
   }
-  return { byLibrary, byEmitted, renames };
+  // A name two libraries declare, written bare in one that does not: the first's
+  const borrowed = new Map<string, Map<string, NamePlan>>();
+  const everyName = new Map<string, Set<string>>();
+  for (const declaration of ownership.declarations) {
+    const libUpper = declaration.library.toUpperCase();
+    const own = everyName.get(libUpper) ?? new Set<string>();
+    own.add(declaration.name.toUpperCase());
+    everyName.set(libUpper, own);
+  }
+  for (const library of metadata.libraries) {
+    const libUpper = library.name.toUpperCase();
+    const own = everyName.get(libUpper);
+    const names = new Map<string, NamePlan>();
+    for (const declarer of metadata.libraries) {
+      if (declarer === library) continue;
+      for (const [upper, plan] of byLibrary.get(declarer.name.toUpperCase()) ??
+        []) {
+        if (own?.has(upper) === true || names.has(upper)) continue;
+        if (elsewhere(upper, "other")) continue;
+        if (plan.functions !== undefined && elsewhere(upper, "function")) {
+          const rest = { ...plan };
+          delete rest.functions;
+          names.set(upper, rest);
+        } else {
+          names.set(upper, plan);
+        }
+      }
+    }
+    if (names.size > 0) borrowed.set(libUpper, names);
+  }
+  return { byLibrary, borrowed, byEmitted, renames };
 }
 
 /** Rewrite a type-like name in `map`, including an inline-array prefix. */
@@ -289,8 +358,20 @@ export function applySharedDeclarationNames(
     const library = libraryOf(node);
     return library === undefined
       ? undefined
-      : plan.byLibrary.get(library.toUpperCase());
+      : visibleNames.get(library.toUpperCase());
   };
+  const visibleNames = new Map(
+    metadata.libraries.map((library) => {
+      const upper = library.name.toUpperCase();
+      return [
+        upper,
+        new Map([
+          ...(plan.borrowed.get(upper) ?? []),
+          ...(plan.byLibrary.get(upper) ?? []),
+        ]),
+      ] as const;
+    }),
+  );
 
   const enumMembersByLibrary = new Map<string, Map<string, Set<string>>>();
   for (const type of ast.types) {
@@ -307,6 +388,24 @@ export function applySharedDeclarationNames(
       new Set(type.definition.members.map((m) => m.name.toUpperCase())),
     );
     enumMembersByLibrary.set(libUpper, byName);
+  }
+
+  // A copy of an identical declaration goes: the one it stands for is emitted
+  const ownerOf = groupOwnerOf(metadata);
+  const isCopy = (node: ASTNode & { name: string }): boolean => {
+    const library = ownerOf(node);
+    return (
+      library !== undefined &&
+      plan.byLibrary.get(library)?.get(node.name.toUpperCase())?.types
+        ?.mergedInto !== undefined
+    );
+  };
+  ast.types = ast.types.filter((t) => !isCopy(t));
+  ast.interfaces = ast.interfaces.filter((i) => !isCopy(i));
+  if (ast.referenceArrayAliases !== undefined) {
+    ast.referenceArrayAliases = ast.referenceArrayAliases.filter(
+      (t) => !isCopy(t),
+    );
   }
 
   const sourceFbByUpper = new Map<string, FunctionBlockDeclaration[]>();
@@ -638,7 +737,7 @@ export function applySharedDeclarationNames(
               ctx.library === undefined
                 ? undefined
                 : enumMembersByLibrary
-                    .get(ctx.library.toUpperCase())
+                    .get((entry.types?.library ?? ctx.library).toUpperCase())
                     ?.get(upper);
             const enumDot =
               entry.types !== undefined &&

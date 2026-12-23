@@ -7,6 +7,7 @@
  * Builds symbol tables, performs type checking, and validates IEC semantics.
  */
 
+import { typeThroughAliases } from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
 import type {
@@ -2162,7 +2163,10 @@ export class SemanticAnalyzer {
           continue;
         }
         const span = own.sourceSpan;
-        if (typeKey(own.type) !== typeKey(req.type)) {
+        if (
+          typeKey(this.throughAliases(own.type)) !==
+          typeKey(this.throughAliases(req.type))
+        ) {
           this.addError(
             `Property '${own.name}' of FUNCTION_BLOCK '${fb.name}' has type ${own.type.name}, but '${ifaceName}' declares it ${req.type.name}.`,
             span.startLine,
@@ -5839,6 +5843,11 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** {@link typeThroughAliases} with this analysis's symbols. */
+  private throughAliases(type: TypeReference): TypeReference {
+    return typeThroughAliases(type, this.symbolTables);
+  }
+
   /**
    * Each method an FB provides for an interface method must have its C++
    * signature: the same inputs (by value) and outputs or in/outs (by
@@ -5869,9 +5878,11 @@ export class SemanticAnalyzer {
           );
         const own = signatureParams(method);
         const want = signatureParams(required);
-        const ownRet = method.returnType ? cppTypeKey(method.returnType) : "";
+        const ownRet = method.returnType
+          ? cppTypeKey(this.throughAliases(method.returnType))
+          : "";
         const wantRet = required.returnType
-          ? cppTypeKey(required.returnType)
+          ? cppTypeKey(this.throughAliases(required.returnType))
           : "";
         if (!sameCppType(ownRet, wantRet)) {
           fail(
@@ -5895,7 +5906,9 @@ export class SemanticAnalyzer {
             );
             break;
           }
-          if (!sameCppType(cppTypeKey(a.type), cppTypeKey(b.type))) {
+          const compared = (type: TypeReference): string =>
+            cppTypeKey(byRef ? type : this.throughAliases(type));
+          if (!sameCppType(compared(a.type), compared(b.type))) {
             fail(
               `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, the interface's '${b.name}' is ${typeText(b.type)}`,
             );

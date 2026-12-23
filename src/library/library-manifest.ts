@@ -347,6 +347,8 @@ export interface LibraryInterfaceEntry {
   name: string;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). */
   cppName?: string;
+  /** The library whose identical declaration this is; it has no C++ of its own here. */
+  reexportedFrom?: string;
   /** The interfaces it EXTENDS. */
   extends?: string[];
   /** Its METHOD prototypes. */
@@ -369,6 +371,8 @@ export interface LibraryTypeEntry {
   referenceArray?: LibraryVarType;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
+  /** The library whose identical declaration this is; it has no C++ of its own here. */
+  reexportedFrom?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
   /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
@@ -623,6 +627,8 @@ export interface LibraryChunk {
    *  archive's `manifest.name`. The codegen treats these as edges
    *  in the chunk-reachability graph. */
   deps: LibraryChunkDep[];
+  /** A copy of this library's chunk of the same name (see `reexportedFrom`), used only when that library is not loaded. */
+  copyOf?: string;
 }
 
 /**
@@ -670,6 +676,10 @@ export interface LibraryCompileResult {
  * retired in Phase 4 of the function-level tree-shaking work.
  */
 export interface StlibArchive {
+  /** Set on a loaded archive: upper-cased name of a declaration it exports → the loaded library that declares it. */
+  reexports?: Readonly<Record<string, string>>;
+  /** Its declarations of another library that the loaded one declares differently. In memory only. */
+  staleReexports?: ReadonlyArray<{ name: string; library: string }>;
   /**
    * Format version for forward compatibility: 2 when a global's `cppName`
    * differs from the one older compilers derive (`Sqrt` as `Sqrt__` beside a

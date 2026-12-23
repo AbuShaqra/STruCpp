@@ -23,7 +23,151 @@ export function dedupeStlibArchives(
     seen.add(name);
     result.push(archive);
   }
-  return result;
+  return withReexportsResolved(result);
+}
+
+type Exported = { name: string; cppName?: string; reexportedFrom?: string };
+
+/** Whether `copy`, exported by `archive`, is not what `owner` declares as `theirs` now, by their C++. */
+function differs(
+  archive: StlibArchive,
+  copy: Exported,
+  owner: StlibArchive | undefined,
+  theirs: Exported | undefined,
+): boolean {
+  const header = (
+    from: StlibArchive | undefined,
+    d: Exported | undefined,
+  ): string | undefined => {
+    const name = (d?.cppName ?? d?.name)?.toUpperCase();
+    return from?.chunks.find(
+      (c) => c.kind === "type" && c.name.toUpperCase() === name,
+    )?.header;
+  };
+  const a = header(archive, copy);
+  const b = header(owner, theirs);
+  return a !== undefined && b !== undefined && a.trim() !== b.trim();
+}
+
+/**
+ * Leave each declaration several of `archives` export as one
+ * (`reexportedFrom`) to one of them: the library declaring it or, that one not
+ * loaded, the first with a copy. The others name it in `reexports`.
+ */
+function withReexportsResolved(archives: StlibArchive[]): StlibArchive[] {
+  const isCopy = (d: { reexportedFrom?: string }): boolean =>
+    d.reexportedFrom !== undefined;
+  const exportsCopies = (a: StlibArchive): boolean =>
+    a.manifest.types.some(isCopy) || (a.manifest.interfaces ?? []).some(isCopy);
+  if (!archives.some(exportsCopies)) return archives;
+  const loaded = new Set(archives.map((a) => a.manifest.name));
+  /** Declaring library and name → the library whose declaration is used. */
+  const used = new Map<string, string>();
+  const key = (library: string, name: string): string =>
+    `${library}:${name.toUpperCase()}`;
+  const byName = new Map(archives.map((a) => [a.manifest.name, a]));
+  const exported = (library: string, name: string): Exported | undefined => {
+    const m = byName.get(library)?.manifest;
+    const upper = name.toUpperCase();
+    return [...(m?.types ?? []), ...(m?.interfaces ?? [])].find(
+      (d) => d.name.toUpperCase() === upper,
+    );
+  };
+  const userOf = (library: string, name: string, exporter: string): string => {
+    // The declaring library may itself have it from another
+    const seen = new Set<string>();
+    while (loaded.has(library) && !seen.has(library)) {
+      seen.add(library);
+      const theirs = exported(library, name);
+      // No longer declared there: the exporter's copy is used
+      if (theirs === undefined) return exporter;
+      if (theirs.reexportedFrom === undefined) return library;
+      library = theirs.reexportedFrom;
+    }
+    const at = key(library, name);
+    const first = used.get(at) ?? exporter;
+    used.set(at, first);
+    return first;
+  };
+  const resolved = archives.map((archive) => {
+    if (!exportsCopies(archive)) return archive;
+    const m = archive.manifest;
+    const reexports: Record<string, string> = {};
+    const stale: Array<{ name: string; library: string }> = [];
+    const keep = <T extends { name: string; reexportedFrom?: string }>(
+      entries: readonly T[],
+    ): T[] =>
+      entries.flatMap((entry) => {
+        if (entry.reexportedFrom === undefined) return [entry];
+        const user = userOf(entry.reexportedFrom, entry.name, m.name);
+        if (user !== m.name) {
+          if (
+            loaded.has(user) &&
+            differs(
+              archive,
+              entry,
+              byName.get(user),
+              exported(user, entry.name),
+            )
+          ) {
+            stale.push({ name: entry.name, library: user });
+          }
+          reexports[entry.name.toUpperCase()] = user;
+          return [];
+        }
+        const own = { ...entry };
+        delete own.reexportedFrom;
+        return [own];
+      });
+    const types = keep(m.types);
+    const interfaces = m.interfaces && keep(m.interfaces);
+    const owned = new Set(
+      [...types, ...(interfaces ?? [])].map((d) =>
+        (d.cppName ?? d.name).toUpperCase(),
+      ),
+    );
+    return {
+      ...archive,
+      reexports,
+      ...(stale.length > 0 ? { staleReexports: stale } : {}),
+      manifest: {
+        ...m,
+        types,
+        ...(interfaces !== undefined ? { interfaces } : {}),
+      },
+      chunks: archive.chunks.flatMap((chunk) => {
+        const { copyOf, ...own } = chunk;
+        if (copyOf === undefined) return [chunk];
+        return owned.has(chunk.name.toUpperCase()) ? [own] : [];
+      }),
+    };
+  });
+  // A dependency on a declaration not used is on the one used in its place
+  const holder = new Map<string, string>();
+  for (const archive of archives) {
+    const m = archive.manifest;
+    for (const d of [...m.types, ...(m.interfaces ?? [])]) {
+      if (d.reexportedFrom === undefined) continue;
+      const user = userOf(d.reexportedFrom, d.name, m.name);
+      const cpp = d.cppName ?? d.name;
+      if (user !== d.reexportedFrom) {
+        const at = key(d.reexportedFrom, cpp);
+        if (!holder.has(at)) holder.set(at, user);
+      }
+      if (user !== m.name) holder.set(key(m.name, cpp), user);
+    }
+  }
+  if (holder.size === 0) return resolved;
+  return resolved.map((archive) => ({
+    ...archive,
+    chunks: archive.chunks.map((chunk) => ({
+      ...chunk,
+      deps: chunk.deps.map((dep) => {
+        const library = holder.get(key(dep.library, dep.name));
+        return library === undefined ? dep : { ...dep, library };
+      }),
+    })),
+  }));
 }
 
 /**

@@ -303,6 +303,19 @@ already declare the name `X__NS` it would take. Refused with an error of its own
 member (a block's own or inherited variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
 like a renamed declaration, and a library needing two libraries' declarations of one name.
 
+TYPEs and INTERFACEs that several libraries declare identically (`TYPE T_HR : DINT;`, a system structure each library
+carries a copy of) are one type. "Identically" means written alike, with every name in them reaching an identical
+declaration too. In a `--compile-libs` group the first library of the manifest declaring it owns the C++; in
+`--compile-lib` the `-L` library declaring it does, when its archive carries its sources. The other library still
+exports the name (manifest `reexportedFrom`) and lists the owner in its `dependencies`, so `LA.T` and `LB.T` can be
+assigned and passed for each other. Its archive also carries a copy of the C++, used only when the owner is not
+loaded. Two declarations that differ stay two types, and a message with both names them
+`LA.T` and `LB.T`. Not merged: a FUNCTION_BLOCK, FUNCTION or global, and a type whose bounds or lengths name a
+constant of its own library.
+
+Inside a group a bare name the library does not declare is the first declaring library's. When two siblings declare it
+differently it warns as above.
+
 Archives that already record a distinct `cppName` for a declaration (an archive from `--compile-libs` whose
 library shares the ST name with another member, or one whose declaration was renamed beside the runtime) are
 qualified directly to that name and need no load-time rename. This covers FUNCTIONs, FUNCTION_BLOCKs, TYPEs,

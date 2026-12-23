@@ -35,22 +35,39 @@ This file is the summary; that file is the detail.
 - **Errors left in the two local-only sample projects, replayed in TwinCAT (2026-12-22; 5 and 19 errors with batch 3).** Compiler:
   `ADR()` of a constant list array is refused, TwinCAT takes it (1). By ruling: `p := bytes[i]` into a POINTER TO, which TwinCAT
   takes without a message (1 in each). Real errors in the code: 12 names missing from a global list for the active define; TwinCAT
-  reports them (C0004) only when the FUNCTION_BLOCK is instantiated, and that one is not, so its build stays clean. To decide after
-  batch 7: whether bodies never reached from a PROGRAM should report warnings only. Toolkit library declarations, not this
+  reports them (C0004) only when the FUNCTION_BLOCK is instantiated, and that one is not, so its build stays clean (6b). Toolkit library declarations, not this
   repository: `ROUND(in := x, N := 1)` of a library (3 in each), `FB_init` arguments of a library block (1), a pointer to an ARRAY
   of STRUCT read as the STRUCT (1), a bare `PI` beside a qualified-only library list (1); listed in the tctoolkit-team HANDOFF.md.
 - **Ask TwinCAT, do not guess (user, 2026-12-22):** a throwaway XAE project may be built to see what TwinCAT accepts. One
   FUNCTION_BLOCK per question, called from MAIN. A syntax or declaration error anywhere stops the type check of every body, so
   "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.22 used below: C0xxx.
+- **User decisions (2026-12-22), TwinCAT mode only, one PR each before batch 7:** (6a) an integer stored in a POINTER TO is a
+  warning, not an error (elsewhere it stays an error); (6b) errors in the body of a block no PROGRAM reaches are warnings, as
+  TwinCAT does not compile such a block. Not started.
 - **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) done, see the next entry;
-  (5) libraries: same-named types of two libraries are incompatible and the message prints one name twice, a bare duplicated
-  name in a group compile is `Undefined type`, a single-library compile clashes with a renamed declaration of a `-L` archive;
+  (5) done, see "Identical declarations of several libraries";
   (5b) library features refused today: a library STRUCT in a UNION, a library INTERFACE reached more than once, exporting a
   STRUCT with BIT members (`structBitMemberErrors`); (6) group compile time: refuse BIT members before codegen, an
   analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
   `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
   UNION and a BIT-field STRUCT initialiser that fail g++.
+- **Identical declarations of several libraries (2026-12-22, `feature/shared-library-declarations`, merged):** TYPEs and
+  INTERFACEs written alike in several libraries are one type, as TwinCAT treats its system types (XAE 4026.22: assignment, FB
+  input, ADR and REF= between two libraries' copies). `library-merged-declarations.ts` finds them (`identicalDeclarations` for a
+  group, `mergeWithDependencies` for `--compile-lib` against archives with sources); the copy is left out of the C++ and
+  re-exported (manifest `reexportedFrom`, owner added to `dependencies`, a chunk copy `copyOf` for a program without the owner;
+  `withReexportsResolved`, `library-base.ts`, leaves one declaration of each when archives are loaded). Different ones print as `LA.T` / `LB.T`; a bare name a
+  group library does not declare is the first sibling's, with a warning when they differ (`siblingBareNameWarnings`); a library
+  keeps its own declaration beside a dependency's emitted as `NAME__L`. A METHOD result, VAR_INPUT or PROPERTY type may be an
+  alias of the interface's (TwinCAT: C0539 only behind REFERENCE TO or for another base type): `alignSignatureAliases` gives the
+  block the interface's C++ spelling; an error where two compiled interfaces spell one member differently. By-reference
+  parameters stay exact (not asked of TwinCAT). Never merged: FUNCTION_BLOCKs, and a type whose bounds name its library's own
+  constant. Each name in a declaration is compared by what it reaches from its library (own, enumeration member, loaded archive:
+  `OutsideNames`); one that cannot be resolved keeps the declarations apart. A bare name goes to a loaded archive or a standard
+  function before a sibling (`namedElsewhere`, `index.ts`). An owner that declares it differently now is an error naming the
+  library to recompile (`staleReexports`). A METHOD override takes the spelling a library base's archive records. Tests:
+  `merged-library-declarations-e2e.test.ts`, `merged-library-names-e2e.test.ts`.
 - **Accepted ST that gave invalid C++ (2026-12-22, `fix/accepted-st-invalid-cpp`, merged):** a call of a constant, variable
   or type in a TYPE's or STRUCT field's default is refused (`refuseCallee`, `analyzer.ts`), a call of a type everywhere; a UNION
   takes aliases of STRING and WSTRING, alone or as ARRAY elements (`union_alias_string_traits`, `iec_union.hpp`); an INTERFACE
@@ -94,6 +111,14 @@ This file is the summary; that file is the detail.
   after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT; (F26) a literal too wide for its
   INT target in an initial value is a warning, TwinCAT gives C0032; (F27) `H2(cnt, Fu(), cnt)`, `Fu` changing the global `cnt`
   through a PROPERTY of a local instance, reads the first `cnt` after the call.
+- **Found while fixing batch 5, after batch 7:** (F20) an alias of another library's enumeration (`TYPE EC : EN`, EN of a `-L`
+  library) is unusable in a program: `Cannot assign EN to EC`; (F21) a program using two libraries' different TYPEs of a runtime
+  name (`MID`) is refused, `Cannot assign MID__L to parameter 'x' of type MID`; (F22) `LA.SH` in a library compiled against LA
+  that declares a different `SH` is refused ("hides here"); (F23) TwinCAT does not compare a PROPERTY's type with the interface's
+  at all (STRING(80) for STRING(255), DWORD for a DINT alias), we refuse; (F24) OVERRIDE compares types exactly, aliases not asked;
+  (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
+  `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
+  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
