@@ -18,6 +18,7 @@ import {
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { stringLiteralLength } from "../backend/codegen-utils.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import {
   typeUntypedNot,
@@ -39,9 +40,12 @@ export interface ConstantLookup {
   withoutNamespace: (value: Expression) => Expression;
   /** The length of a STRING or WSTRING `type`, through aliases. */
   stringLength: (type: TypeReference) => number | undefined;
-  /** The number of `member` in enumeration `type`, and the enumeration's base. */
+  /**
+   * The number of `member` in enumeration `type`, and the enumeration's base;
+   * without a `type`, of the one enumeration whose value the bare name is.
+   */
   enumMember: (
-    type: string,
+    type: string | undefined,
     member: string,
   ) => { value: bigint; base: string } | undefined;
 }
@@ -52,6 +56,11 @@ const NUMBERS: ReadonlySet<string> = new Set([
   ...REALS,
   ...["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"],
   ...["BYTE", "WORD", "DWORD", "LWORD"],
+]);
+
+/** Standard functions whose result is one of their arguments, or its size. */
+const SELECTING: ReadonlySet<string> = new Set([
+  ...["SEL", "MUX", "MAX", "MIN", "LIMIT", "MOVE", "ABS"],
 ]);
 
 /** The value of an index of integer literals, typed or not; undefined for another. */
@@ -175,11 +184,10 @@ export function withConstantValues(
     type: string | undefined,
     operand: boolean,
   ): Expression => {
-    if (!numeric || type === undefined || e.kind !== "VariableExpression") {
-      return e;
-    }
+    if (!numeric || e.kind !== "VariableExpression") return e;
     const name = e.fieldAccess[e.fieldAccess.length - 1] ?? e.name;
-    const found = lookup.enumMember(type, name);
+    const owner = type ?? (e.fieldAccess.length === 1 ? e.name : undefined);
+    const found = lookup.enumMember(owner, name);
     if (found === undefined) return e;
     const literal = integer(e, found.value);
     return operand ? typed(literal, found.base) : literal;
@@ -291,7 +299,7 @@ export function withConstantValues(
         if (
           length !== undefined &&
           at.value.kind === "LiteralExpression" &&
-          String(at.value.value).length > length
+          (stringLiteralLength(at.value) ?? 0) > length
         ) {
           return undefined;
         }
@@ -316,7 +324,11 @@ export function withConstantValues(
         return expression === undefined ? undefined : { ...e, expression };
       }
       case "UnaryExpression": {
+        const outer = numeric;
+        // `-V7` counts with the number wherever it stands
+        numeric ||= e.operator === "-";
         const inner = visit(e.operand, undefined, true);
+        numeric = outer;
         return inner === undefined ? undefined : { ...e, operand: inner };
       }
       case "BinaryExpression": {
@@ -328,7 +340,7 @@ export function withConstantValues(
       }
       case "FunctionCallExpression": {
         const outer = numeric;
-        numeric = false;
+        numeric &&= SELECTING.has(e.functionName.toUpperCase());
         const args = e.arguments.map((a) => {
           const read = visit(a.value, undefined, true);
           return read === undefined ? undefined : { ...a, value: read };

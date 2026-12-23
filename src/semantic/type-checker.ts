@@ -3477,12 +3477,17 @@ export class TypeChecker {
         value.kind === "BinaryExpression" ||
         value.kind === "ParenthesizedExpression")
     ) {
+      this.typingInitializer = true;
       this.resolveExprType(
         value,
         this.initializerScope ?? this.symbolTables.globalScope,
       );
+      this.typingInitializer = false;
     }
   }
+
+  /** Set while an initial value is only given its types: `--strict` errors are for the checks. */
+  private typingInitializer = false;
 
   /**
    * Report an element a structure initializer names that its STRUCT or
@@ -6829,11 +6834,15 @@ export class TypeChecker {
   private valueTypeShown(type: AccessType): string | undefined {
     if (type.arrayDimensions !== undefined) return "an ARRAY";
     const base = this.aliasBase(type.name);
+    const def = this.typeDefinitionByName(base);
+    // An archive that does not say what an alias stands for names itself
+    const unknown =
+      def?.kind === "TypeReference" && def.name.toUpperCase() === base;
     const known =
       ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined ||
       base === "STRING" ||
       base === "WSTRING" ||
-      this.typeDefinitionByName(base) !== undefined ||
+      (def !== undefined && !unknown) ||
       this.symbolTables.lookupFunctionBlock(base) !== undefined;
     return known ? type.name : undefined;
   }
@@ -14761,7 +14770,9 @@ export class TypeChecker {
             );
             if (call.vendorOperator !== undefined) hasOperator = true;
           });
-          const targetType = ELEMENTARY_TYPES[decl.type.name.toUpperCase()];
+          const targetType =
+            ELEMENTARY_TYPES[decl.type.name.toUpperCase()] ??
+            this.integerTakingEnumValue(decl.type, value, scope);
           // NOT of an untyped constant takes the global's bit string type
           if (decl.type.arrayDimensions === undefined) {
             typeUntypedNot(value, this.aliasBase(decl.type.name).toUpperCase());
@@ -18098,7 +18109,8 @@ export class TypeChecker {
           if (
             aliasShape.chain[0] === "pointer_to" &&
             aliasShape.arrayKey !== undefined &&
-            !isAddressOf(decl.initialValue)
+            !isAddressOf(decl.initialValue) &&
+            !this.holdsPointerOfShape(decl.initialValue, aliasShape, scope)
           ) {
             this.addError(
               `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
@@ -18159,6 +18171,13 @@ export class TypeChecker {
         // An address stored in an integer, also in an array literal or
         // structure initializer at any depth.
         if ((outerKind ?? "none") === "none") {
+          // `p + 2`: its POINTER TO reads are noted as it is resolved
+          if (
+            decl.initialValue.resolvedType === undefined &&
+            this.offsetsPointer(decl.initialValue, scope)
+          ) {
+            this.resolveExprType(decl.initialValue, scope);
+          }
           if (
             decl.initialValue.kind === "ArrayLiteralExpression" ||
             decl.initialValue.kind === "StructInitializerExpression"
@@ -18167,9 +18186,11 @@ export class TypeChecker {
           } else if (
             this.checkAddressStore(decl.type.name, decl.initialValue)
           ) {
+            this.markPointerIntoInteger(decl, scope);
             continue;
           }
           this.markPointerIntoInteger(decl, scope);
+          if (decl.initialValue.addressInto !== undefined) continue;
         }
         // `p : POINTER TO T := ADR(x);` takes an address of any target type.
         if (outerKind === "pointer_to" && isAddressOf(decl.initialValue)) {
@@ -18195,7 +18216,9 @@ export class TypeChecker {
         if (referenceTo && this.refuseReferenceToValue(decl)) {
           continue;
         }
-        const targetType = ELEMENTARY_TYPES[decl.type.name.toUpperCase()];
+        const targetType =
+          ELEMENTARY_TYPES[decl.type.name.toUpperCase()] ??
+          this.integerTakingEnumValue(decl.type, decl.initialValue, scope);
         if (!targetType) continue; // Non-elementary types — handled elsewhere
         // A CHAR initial value refused already (checkCharInitialValue).
         if (this.reportedCharValues.has(decl.initialValue)) continue;
@@ -18448,6 +18471,55 @@ export class TypeChecker {
       name = def.name.toUpperCase();
     }
     return false;
+  }
+
+  /** `p + 2`: a sum or difference with a POINTER TO in it. */
+  private offsetsPointer(value: Expression, scope: Scope): boolean {
+    const holds = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      return v.kind === "BinaryExpression"
+        ? (v.operator === "+" || v.operator === "-") &&
+            (holds(v.left) || holds(v.right))
+        : this.isPointerToValue(v, scope);
+    };
+    return unparenthesized(value).kind === "BinaryExpression" && holds(value);
+  }
+
+  /** The integer behind the alias or subrange `type`, when `value` is an enumeration's. */
+  private integerTakingEnumValue(
+    type: TypeReference,
+    value: Expression,
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined ||
+      unparenthesized(value).kind !== "VariableExpression"
+    ) {
+      return undefined;
+    }
+    const subrange = this.subrangeThroughAliases(type.name.toUpperCase());
+    const named =
+      subrange !== undefined ? this.subrangeBase(subrange) : type.name;
+    const base =
+      ELEMENTARY_TYPES[
+        canonicalElementaryName(this.aliasBase(named)).toUpperCase()
+      ];
+    return base !== undefined &&
+      this.resolveExprType(value, scope)?.typeKind === "enum"
+      ? base
+      : undefined;
+  }
+
+  /** A value declared as the pointer `shape`. */
+  private holdsPointerOfShape(
+    value: Expression,
+    shape: ReferenceShape,
+    scope: Scope,
+  ): boolean {
+    let own = this.declaredReferenceShape(unparenthesized(value), scope);
+    if (own?.chain.length === 0) own = this.aliasExpandedShape(own);
+    return own !== undefined && this.sameReferenceShape(shape, own);
   }
 
   /** Two shapes declare the same reference levels, target and STRING length. */
@@ -23166,6 +23238,7 @@ export class TypeChecker {
     }
     if (inner.kind === "UnaryExpression" || inner.kind === "BinaryExpression") {
       // `ADR(x) + 2`, `p - 2`: an address
+      if (inner.resolvedType === undefined) this.resolveExprType(inner, scope);
       if (this.isAddressArgument(inner, scope)) return false;
       const integer = integerElement(undefined, inner);
       if (integer === "ok") return false;
@@ -30363,7 +30436,8 @@ export class TypeChecker {
             v.instance === undefined &&
             this.isStandardFunctionName(v.functionName.toUpperCase()) &&
             (v.functionName.toUpperCase() === "SIZEOF" ||
-              v.arguments.every((a) => !a.isOutput && ofLiterals(a.value)))
+              (!v.functionName.includes(".") &&
+                v.arguments.every((a) => !a.isOutput && ofLiterals(a.value))))
           );
         default:
           return false;
@@ -30461,7 +30535,18 @@ export class TypeChecker {
       return;
     }
     if (value.resolvedType === undefined) this.resolveExprType(value, scope);
-    if (!this.holdsXword(value) && this.isAddressArgument(value, scope)) {
+    // `p + 2` counts as an `__XWORD`, but is a pointer in the C++
+    const offset = (e: Expression): boolean => {
+      const sum = unparenthesized(e);
+      return sum.kind === "BinaryExpression"
+        ? offset(sum.left) || offset(sum.right)
+        : this.isPointerRead(sum) || isAddressOf(sum);
+    };
+    if (
+      (!this.holdsXword(value) ||
+        (offset(value) && !this.isAddressDifference(value))) &&
+      this.isAddressArgument(value, scope)
+    ) {
       value.addressInto = integer;
     }
   }
@@ -36608,6 +36693,7 @@ export class TypeChecker {
   private strictReported = new Set<string>();
 
   private addStrictError(message: string, at: Expression): void {
+    if (this.typingInitializer) return;
     this.addStrictErrorAt(message, at.sourceSpan);
   }
 

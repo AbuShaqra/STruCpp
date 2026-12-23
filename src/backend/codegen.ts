@@ -291,6 +291,18 @@ interface MemberReferenceSplit {
   outer?: MemberReferenceSplit;
 }
 
+/** By upper-cased name, the members a constructor's body stores the initial values of, in order. */
+type LateInitialValues = Map<
+  string,
+  { readsItself: boolean; member?: string; value?: string }
+>;
+
+/** The POU of late initial values: its METHODs and PROPERTYs may read its members. */
+interface LateValuesPou {
+  methods: readonly MethodDeclaration[];
+  properties?: ReadonlyArray<{ name: string; getter?: Statement[] }>;
+}
+
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
 export interface BodyEffects {
   reads: boolean;
@@ -6835,7 +6847,11 @@ export class CodeGenerator {
         name,
         value: decl.initialValue,
       })),
-      this.enumeratorAmong([...declared.values()].map((d) => d.decl)),
+      {
+        isEnumerator: this.enumeratorAmong(
+          [...declared.values()].map((d) => d.decl),
+        ),
+      },
     );
     const cppNameOf = (key: string): string => {
       const { decl, cppName } = declared.get(key)!;
@@ -6886,12 +6902,13 @@ export class CodeGenerator {
 
   /**
    * The members of `blocks` whose initial value reads one declared later (or
-   * each other): stored in the constructor's body, in this order. Each value
-   * is filled in with the C++ member and initial value.
+   * each other): stored in the constructor's body, in this order. The C++
+   * member and value of each are filled in.
    */
   private lateInitialValues(
     blocks: readonly VarBlock[],
-  ): Map<string, [string, string] | undefined> {
+    pou: LateValuesPou | undefined,
+  ): LateInitialValues {
     const members = blocks
       .filter(
         (b) =>
@@ -6903,18 +6920,47 @@ export class CodeGenerator {
       .flatMap((d) =>
         d.names.map((n) => ({
           name: n.toUpperCase(),
-          value:
-            d.type.referenceKind === "reference_to"
-              ? undefined
-              : d.initialValue,
+          ...(d.type.referenceKind === "reference_to"
+            ? {
+                value: undefined,
+                ...(d.initialValue ? { bound: d.initialValue } : {}),
+              }
+            : { value: d.initialValue }),
         })),
       );
     const isEnumerator = this.enumeratorAmong(
       blocks.flatMap((b) => b.declarations),
     );
+    const ownBody = (name: string): readonly ASTNode[] | undefined => {
+      const named = (m: { name: string }): boolean =>
+        m.name.toUpperCase() === name;
+      const property = pou?.properties?.find(named);
+      return pou?.methods.find(named)?.body ?? property?.getter;
+    };
     return new Map(
-      valuesStoredLate(members, isEnumerator).map((n) => [n, undefined]),
+      valuesStoredLate(members, { isEnumerator, ownBody }).map((v) => [
+        v.name,
+        { readsItself: v.readsItself },
+      ]),
     );
+  }
+
+  /**
+   * The value a member stored late (`late`) has until then: its TYPE's
+   * default, which a member of a cycle reads. The store itself is noted.
+   */
+  private noteLateValue(
+    late: LateInitialValues,
+    name: string,
+    member: string,
+    value: string,
+    type: TypeShape,
+  ): string | undefined {
+    const store = late.get(name.toUpperCase())!;
+    store.member = member;
+    store.value = value;
+    const init = this.resultInit(type, this.mapTypeRefToCpp(type));
+    return init.startsWith(" = ") ? init.slice(3) : undefined;
   }
 
   /** Whether a name in an initial value of `declarations` is an enumeration value, not the variable of that name. */
@@ -6934,14 +6980,42 @@ export class CodeGenerator {
         this.namesValueOfOwnEnum(types.get(v.name.toUpperCase()), v.name));
   }
 
+  /** The member initializers of a PROGRAM's constructor; `late` is filled in. */
+  private programMemberInits(
+    prog: { varDeclarations: readonly ProjectVarDeclaration[] },
+    late: LateInitialValues,
+  ): string[] {
+    const inits: string[] = [];
+    for (const decl of prog.varDeclarations) {
+      if (decl.isInOut === true) continue;
+      const value = this.projectVarInitializer(decl);
+      if (!value) continue;
+      // The name `generateProgramHeaderFromModel` declares: `scale : Scale` is `SCALE_`
+      const member = this.mangleMemberIfNeeded(decl.name, decl.typeName);
+      const first = late.has(decl.name.toUpperCase())
+        ? this.noteLateValue(
+            late,
+            decl.name,
+            member,
+            value,
+            this.projectVarToTypeRef(decl),
+          )
+        : value;
+      if (first !== undefined) inits.push(`${member}(${first})`);
+    }
+    return inits;
+  }
+
   /** The stores of {@link lateInitialValues}, in a constructor's body. */
-  private emitLateInitialValues(
-    late: ReadonlyMap<string, [string, string] | undefined>,
-  ): void {
-    for (const store of late.values()) {
-      if (store === undefined) continue;
-      const [member, value] = store;
-      this.emit(`    ${member} = decltype(${member})(${value});`);
+  private emitLateInitialValues(late: LateInitialValues): void {
+    for (const { member, value, readsItself } of late.values()) {
+      if (member === undefined || value === undefined) continue;
+      const type = `std::remove_const_t<decltype(${member})>`;
+      this.emit(
+        readsItself
+          ? `    const_cast<${type}&>(${member}) = ${type}(${value});`
+          : `    ::new (strucpp::iec_destroyed(const_cast<${type}&>(${member}))) ${type}(${value});`,
+      );
     }
   }
 
@@ -6993,7 +7067,7 @@ export class CodeGenerator {
     }
     // Members named like their type are reached by their C++ names.
     this.enterScope(fb.varBlocks);
-    const late = this.lateInitialValues(fb.varBlocks);
+    const late = this.lateInitialValues(fb.varBlocks, fb);
     for (const block of fb.varBlocks) {
       // An in-out refers to the caller's variable: nothing to initialise.
       if (
@@ -7014,7 +7088,14 @@ export class CodeGenerator {
           for (const name of decl.names) {
             const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
             if (late.has(name.toUpperCase())) {
-              late.set(name.toUpperCase(), [memberName, initExpr]);
+              const first = this.noteLateValue(
+                late,
+                name,
+                memberName,
+                initExpr,
+                decl.type,
+              );
+              if (first !== undefined) fbInits.push(`${memberName}(${first})`);
             } else {
               fbInits.push(`${memberName}(${initExpr})`);
             }
@@ -7649,23 +7730,8 @@ export class CodeGenerator {
       this.externalPointerSuffix = "_ref";
       // Members typed as the body sees them (a REFERENCE TO member read through)
       const restore = this.withProgramMemberTypes(astProg);
-      const late = this.lateInitialValues(astProg?.varBlocks ?? []);
-      for (const decl of prog.varDeclarations) {
-        if (decl.isInOut === true) continue;
-        const initVal = this.projectVarInitializer(decl);
-        if (initVal) {
-          // Name the member as `generateProgramHeaderFromModel` declared it —
-          // `scale : Scale` is a collision (ST names are case-insensitive) and
-          // is declared `SCALE_`, so an initializer list naming `SCALE` does not
-          // compile. The FUNCTION_BLOCK constructor already does this.
-          const member = this.mangleMemberIfNeeded(decl.name, decl.typeName);
-          if (late.has(decl.name.toUpperCase())) {
-            late.set(decl.name.toUpperCase(), [member, initVal]);
-          } else {
-            inits.push(`${member}(${initVal})`);
-          }
-        }
-      }
+      const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
+      inits.push(...this.programMemberInits(prog, late));
       restore();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
@@ -7692,23 +7758,8 @@ export class CodeGenerator {
       // Initializer list for local variables
       const inits: string[] = [];
       const restore = this.withProgramMemberTypes(astProg);
-      const late = this.lateInitialValues(astProg?.varBlocks ?? []);
-      for (const decl of prog.varDeclarations) {
-        if (decl.isInOut === true) continue;
-        const initVal = this.projectVarInitializer(decl);
-        if (initVal) {
-          // Name the member as `generateProgramHeaderFromModel` declared it —
-          // `scale : Scale` is a collision (ST names are case-insensitive) and
-          // is declared `SCALE_`, so an initializer list naming `SCALE` does not
-          // compile. The FUNCTION_BLOCK constructor already does this.
-          const member = this.mangleMemberIfNeeded(decl.name, decl.typeName);
-          if (late.has(decl.name.toUpperCase())) {
-            late.set(decl.name.toUpperCase(), [member, initVal]);
-          } else {
-            inits.push(`${member}(${initVal})`);
-          }
-        }
-      }
+      const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
+      inits.push(...this.programMemberInits(prog, late));
       restore();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
@@ -9483,6 +9534,15 @@ export class CodeGenerator {
       const named: VarDeclaration[] = [];
       if (decl.initialValue === undefined) return named;
       walkAST(decl.initialValue, (n) => {
+        if (n.kind === "FunctionCallExpression") {
+          // `f.GetC()` of an instance f
+          const [root = ""] = (n as FunctionCallExpression).functionName
+            .toUpperCase()
+            .split(".");
+          const instance = owner.get(root);
+          if (instance !== undefined) named.push(instance);
+          return;
+        }
         if (n.kind !== "VariableExpression") return;
         const v = n as VariableExpression;
         const of = owner.get(v.name.toUpperCase());
@@ -9504,10 +9564,15 @@ export class CodeGenerator {
     };
     declared.forEach(visit);
     for (const decl of cyclic) {
-      const bare = { ...decl };
-      delete bare.initialValue;
-      if (outputs.has(decl)) declareOutput(bare);
-      else declareLocal(bare);
+      const cppType = outputs.has(decl)
+        ? this.inOutParamType(decl.type)
+        : this.mapTypeRefToCpp(decl.type);
+      const init = this.resultInit(decl.type, cppType);
+      for (const name of decl.names) {
+        this.emit(
+          `    ${kept.has(decl) ? "static " : ""}${cppType} ${this.localCppName(name)}${init};`,
+        );
+      }
     }
     const done = new Set<VarDeclaration>();
     const declare = (decl: VarDeclaration): void => {
@@ -22869,7 +22934,7 @@ export class CodeGenerator {
    * else what a local of the type gets, so every path returns it.
    */
   private resultInit(
-    type: TypeReference,
+    type: TypeShape,
     cppType: string,
     resultDefault?: Expression,
   ): string {
@@ -25782,8 +25847,10 @@ export class CodeGenerator {
               value.functionName.toUpperCase() === "ADR"))) ||
         (decl.referenceKind === "ref_to" && value?.kind === "RefExpression");
       if (
-        decl.referenceKind === "reference_to" &&
-        value?.kind === "RefExpression"
+        value !== undefined &&
+        (decl.referenceKind === "reference_to"
+          ? value.kind === "RefExpression"
+          : decl.referenceKind === "pointer_to" && !binds)
       ) {
         return this.generateInitializer(
           value,
@@ -25967,7 +26034,7 @@ export class CodeGenerator {
     );
   }
 
-  /** `value` names a variable that is neither a file-level global nor an enumeration member. */
+  /** `value` names a member or local, or something that is neither a file-level global nor an enumeration member. */
   private namesLocalVariable(value: Expression): boolean {
     const globals = this.fileScopeGlobalNames();
     const enumMembers = new Set(
@@ -25981,7 +26048,12 @@ export class CodeGenerator {
     walkAST(value, (node) => {
       if (node.kind !== "VariableExpression") return;
       const name = (node as VariableExpression).name.toUpperCase();
-      if (!globals.has(name) && !enumMembers.has(name)) found = true;
+      if (
+        this.currentScopeVarTypes.has(name) ||
+        (!globals.has(name) && !enumMembers.has(name))
+      ) {
+        found = true;
+      }
     });
     return found;
   }

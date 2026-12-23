@@ -935,6 +935,20 @@ function enumAliasDefault(
     : undefined;
 }
 
+/** The text of a list of values of enumeration `element`; undefined for another list. */
+function enumArrayDefault(
+  element: string,
+  value: Expression,
+  ast: CompilationUnit,
+): string | undefined {
+  if (value.kind !== "ArrayLiteralExpression") {
+    return enumAliasDefault(element, value, ast);
+  }
+  if (value.fill === true || value.fillRest !== undefined) return undefined;
+  const parts = value.elements.map((e) => enumArrayDefault(element, e, ast));
+  return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
+}
+
 /** Whether `value` is a structure initializer or a list holding one. */
 function holdsStructInitializer(value: Expression): boolean {
   return (
@@ -1199,11 +1213,28 @@ function integerLiteralValue(expr: Expression): number | undefined {
 
 /** The number of `member` in enumeration `type` of the library or a dependency, and its base type. */
 function enumMemberValue(
-  type: string,
+  type: string | undefined,
   member: string,
   ast: CompilationUnit,
   input: Pick<LibraryManifestBuildInput, "dependencies">,
 ): { value: bigint; base: string } | undefined {
+  if (type === undefined) {
+    const owners = new Set(
+      [
+        ...ast.types.filter(
+          (t) =>
+            t.definition.kind === "EnumDefinition" && t.qualifiedOnly !== true,
+        ),
+        ...input.dependencies
+          .flatMap((d) => d.manifest.types)
+          .filter((t) => t.kind === "enum" && t.qualifiedOnly !== true),
+      ].map((t) => t.name.toUpperCase()),
+    );
+    const found = [...owners].flatMap(
+      (owner) => enumMemberValue(owner, member, ast, input) ?? [],
+    );
+    return found.length === 1 ? found[0] : undefined;
+  }
   const upper = type.toUpperCase();
   const def = typeNamed(ast, upper)?.definition;
   const entry =
@@ -1891,6 +1922,13 @@ function buildLibraryManifest(
           ) {
             entry.bit = true;
           }
+          if (
+            t.definition.kind === "TypeReference" &&
+            t.definition.referenceChain !== undefined &&
+            t.definition.arrayDimensions === undefined
+          ) {
+            entry.referenceShape = serializeVarType(t.name, t.definition);
+          }
           Object.assign(entry, aliasBase(t.definition));
           // The default with its constants' values; a list as written, since a
           // consumer gives its other elements their default
@@ -1974,6 +2012,13 @@ function buildLibraryManifest(
                 isTimeArrayElementType(elementType, ast, input.dependencies)
               ) {
                 text = serializeTimeArrayValue(effective, constant, ast);
+              } else if (
+                elementType !== undefined &&
+                effective.kind === "ArrayLiteralExpression"
+              ) {
+                text =
+                  enumArrayDefault(elementType, effective, ast) ??
+                  serializeInitialValue(effective, constant);
               } else {
                 text = serializeInitialValue(effective, constant);
               }
