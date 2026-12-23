@@ -144,6 +144,10 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `trailing_enum_commas`        | `(A, B,)` (a trailing comma in an inline or named enumeration member list) (default set)                                                                                                                                                                                                                        |
 | `set_reset_assignments`       | `S=` and `R=` set/reset assignments (`b S= x`, `b R= x`) (default set)                                                                                                                                                                                                                                          |
 | `enum_integer_ops`            | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings; different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise (default set)    |
+| `global_scope_operator`       | a leading dot, `.x` or `.GVL.x`, naming a global variable also where a local one hides it (the global namespace operator)                                                                                                                                                                                       |
+| `repeated_semicolons`         | a repeated `;` after a declaration or a PROPERTY header, `x : INT;;`                                                                                                                                                                                                                                            |
+| `case_else_anywhere`          | labels after the `ELSE` branch of a `CASE`, or an `ELSE` before the first one; the branch still runs only when no label matches                                                                                                                                                                                 |
+| `repeated_named_args`         | a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, or an output given twice in any call: a warning, and the last value is the one passed; the others are still checked                                                                                                           |
 | `enum_conversions`            | a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`) |
 | `memory_builtins`             | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                                                                                                                                 |
 | `library_inout_arguments`     | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                                                                                                                                |
@@ -694,7 +698,11 @@ END_PROGRAM
   access to that global. STRUCT field defaults, CONFIGURATION entries and `--test` files do not take the
   qualified form.
 - Unqualified access keeps working: qualifying is not enforced.
-- A leading dot (` .x `, ` .GVL_A.x `) is not accepted: it is a parse error in every dialect, with the feature on or off.
+- A leading dot (` .x `, ` .GVL_A.x `) needs the feature `global_scope_operator`, on in the TwinCAT 3 profile only; elsewhere it is a
+  parse error. It names a global variable, or a variable of a global variable list, also where a local variable, member or
+  property, METHOD or ACTION of that name hides it. Refused, never read as the local: a POU, type, enumeration value or library
+  global that a local hides, a global of a CONFIGURATION, and a dot before a declared name, a type in a declaration, a `STRING`
+  length or a FOR control variable. `--test` files do not take it.
 - A list name is consulted last. When the name before the dot is anything else in that body (a local,
   member or global variable, a POU, a type, an enum value, a function or method name, THIS/SUPER), that
   wins and the access means what it meant before. So a variable `GVL_A : ST_Pair` makes `GVL_A.x` its field.

@@ -501,12 +501,23 @@ function markOwnNames(
       const part = node as Partial<
         VariableExpression | FunctionCallExpression | TypeReference
       >;
+      // `.x` is the plain global, not the list's own
       if (part.kind === "VariableExpression") {
-        if (part.typedLiteral !== true && named(part.name)) part.ownList = list;
+        if (
+          part.typedLiteral !== true &&
+          part.globalDot === undefined &&
+          named(part.name)
+        ) {
+          part.ownList = list;
+        }
       } else if (part.kind === "FunctionCallExpression") {
         // `f.Get()`; a bare callee is a FUNCTION, no variable has a value to call
         const dot = part.functionName?.indexOf(".") ?? -1;
-        if (dot > 0 && named(part.functionName?.slice(0, dot))) {
+        if (
+          dot > 0 &&
+          part.globalDot === undefined &&
+          named(part.functionName?.slice(0, dot))
+        ) {
           part.ownList = list;
         }
       } else if (part.kind === "TypeReference") {
@@ -635,6 +646,10 @@ export interface GlobalListScope {
    * compile; false when another symbol already has that name.
    */
   defineAlias(name: string, alias: string): boolean;
+  /** True when a global variable or constant is declared as `name`. */
+  isGlobal(name: string): boolean;
+  /** True when `name` is a POU, a type or an enumeration value declared globally. */
+  isOtherGlobal(name: string): boolean;
   /** Where no alias can be defined (a test file): why a hidden global is out of reach. */
   hiddenBy?: string;
 }
@@ -648,11 +663,17 @@ export class GlobalListResolver {
     private readonly lists: GlobalLists,
     private readonly enabled: boolean,
     private readonly report: (d: GlobalListDiagnostic) => void,
+    /** Feature global_scope_operator: a unit without lists may still write `.x`. */
+    private readonly globalDots = false,
   ) {}
+
+  private get idle(): boolean {
+    return this.lists.lists.size === 0 && !this.globalDots;
+  }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
   rewriteStatements(stmts: Statement[], scope: GlobalListScope): void {
-    if (this.lists.lists.size === 0) return;
+    if (this.idle) return;
     for (const stmt of stmts) this.rewriteStatement(stmt, scope);
   }
 
@@ -664,7 +685,7 @@ export class GlobalListResolver {
     blocks: readonly VarBlock[],
     scope: GlobalListScope,
   ): void {
-    if (this.lists.lists.size === 0) return;
+    if (this.idle) return;
     for (const block of blocks) {
       for (const decl of block.declarations) {
         if (decl.initialValue) {
@@ -976,6 +997,59 @@ export class GlobalListResolver {
       : { list: list.name, name: declared };
   }
 
+  /**
+   * What `.head` or `.head.member` names, past anything local: the name it is
+   * rewritten to, and whether that takes the member too. Undefined, with an
+   * error, when it is no global variable.
+   */
+  private dotTarget(
+    head: string,
+    member: string | undefined,
+    span: SourceSpan,
+    scope: GlobalListScope,
+  ): { list?: string; name: string; tookMember: boolean } | undefined {
+    const upper = head.toUpperCase();
+    const refuse = (message: string): undefined => {
+      this.report({ message, span, featureRefusal: false });
+      return undefined;
+    };
+    if (scope.isGlobal(upper)) {
+      if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
+      for (const list of this.lists.lists.values()) {
+        if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
+        const name = this.target(list, head, span, scope);
+        return name === undefined
+          ? undefined
+          : { list: list.name, name, tookMember: false };
+      }
+      return refuse(
+        `'.${head}' names a global variable a local '${head}' hides; rename the local one`,
+      );
+    }
+    const list = this.lists.lists.get(upper);
+    if (list !== undefined && member !== undefined) {
+      const name = this.target(list, member, span, scope);
+      return name === undefined
+        ? undefined
+        : { list: list.name, name, tookMember: true };
+    }
+    if (scope.isOtherGlobal(upper)) {
+      if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
+      return refuse(
+        `'.${head}' names a POU, a type or an enumeration value that a local '${head}' hides; a leading dot reaches past a local name for global variables only, so rename the local one`,
+      );
+    }
+    const owners = this.lists.ambiguous.get(upper);
+    if (owners !== undefined) {
+      return refuse(
+        `'${head}' is declared in lists ${owners.join(" and ")}; qualify it as ${owners.map((o) => `.${o}.${head}`).join(" or ")}`,
+      );
+    }
+    return refuse(
+      `'.${head}' names nothing global: a leading dot takes a global variable, a global variable list, a POU, a type or an enumeration value`,
+    );
+  }
+
   /** `LIST.var...` becomes `<name>...`, exactly as the parser builds `var...`. */
   private rewriteVariable(
     expr: VariableExpression,
@@ -995,19 +1069,31 @@ export class GlobalListResolver {
         ? first.name
         : undefined
       : expr.fieldAccess[0];
-    const list =
-      member === undefined ? undefined : this.listFor(expr.name, scope);
-    if (member === undefined || !list) {
-      this.checkUnqualified(expr.name, expr.sourceSpan, scope, expr);
-      return;
+    let name: string | undefined;
+    if (expr.globalDot !== undefined) {
+      const at = this.dotTarget(expr.name, member, expr.sourceSpan, scope);
+      if (at === undefined) {
+        this.refused.add(expr);
+        return;
+      }
+      if (at.list !== undefined) expr.globalList = at.list;
+      expr.name = at.name;
+      if (!at.tookMember) return;
+    } else {
+      const list =
+        member === undefined ? undefined : this.listFor(expr.name, scope);
+      if (member === undefined || !list) {
+        this.checkUnqualified(expr.name, expr.sourceSpan, scope, expr);
+        return;
+      }
+      name = this.target(list, member, expr.sourceSpan, scope);
+      if (name === undefined) {
+        this.refused.add(expr);
+        return;
+      }
+      expr.globalList = list.name;
+      expr.name = name;
     }
-    const name = this.target(list, member, expr.sourceSpan, scope);
-    if (name === undefined) {
-      this.refused.add(expr);
-      return;
-    }
-    expr.globalList = list.name;
-    expr.name = name;
     expr.fieldAccess = expr.fieldAccess.slice(1);
     if (chain) {
       if (chain.length > 1) expr.accessChain = chain.slice(1);
@@ -1030,6 +1116,19 @@ export class GlobalListResolver {
       return;
     }
     const member = parts[1];
+    if (expr.globalDot !== undefined) {
+      if (expr.instance !== undefined) return;
+      const at = this.dotTarget(head, member, expr.sourceSpan, scope);
+      if (at === undefined) {
+        this.refused.add(expr);
+        return;
+      }
+      if (at.list !== undefined) expr.globalList = at.list;
+      expr.functionName = [at.name, ...parts.slice(at.tookMember ? 2 : 1)].join(
+        ".",
+      );
+      return;
+    }
     const list = member === undefined ? undefined : this.listFor(head, scope);
     if (member === undefined || !list) {
       this.checkUnqualified(head, expr.sourceSpan, scope, expr);

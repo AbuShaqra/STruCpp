@@ -964,17 +964,21 @@ class BoundResolver {
   /**
    * The value of the constant `name` names. `scope`: "global" (`LIST.K`)
    * takes the sources' own globals before the POU's names and no library's,
-   * "library" is a namespace-qualified library name.
+   * "dotted" (`.K`) never the POU's, "library" is a namespace-qualified
+   * library name.
    */
   private constant(
     name: string,
-    scope: "any" | "global" | "library" = "any",
+    scope: "any" | "global" | "dotted" | "library" = "any",
     allowHidden = false,
   ): Evaluated {
     const upper = name.toUpperCase();
     if (scope === "library") return this.libraryConstant(upper, true);
     // An enumeration's own member names win over same-named globals.
-    const contextKey = this.enumContext?.get(upper);
+    const contextKey =
+      scope === "global" || scope === "dotted"
+        ? undefined
+        : this.enumContext?.get(upper);
     if (contextKey !== undefined) {
       if (this.enumKnown.has(contextKey)) {
         return { value: this.enumValues.get(contextKey)! };
@@ -1000,7 +1004,9 @@ class BoundResolver {
     let hidden = false;
     for (const { table, levels } of scope === "global"
       ? [globals, ...locals]
-      : [...locals, globals]) {
+      : scope === "dotted"
+        ? [globals]
+        : [...locals, globals]) {
       if (
         !allowHidden &&
         table === this.globals &&
@@ -1040,12 +1046,12 @@ class BoundResolver {
     // A library constant without a usable value leaves the name as before;
     // a value of an enumeration of the sources is not a library's name
     const library =
-      scope === "any" && !hidden && !this.bareMembers.has(upper)
+      scope !== "global" && !hidden && !this.bareMembers.has(upper)
         ? this.libraryConstant(upper, false)
         : undefined;
     if (library !== undefined && "value" in library) return library;
     if (
-      scope === "any" &&
+      scope !== "global" &&
       !hidden &&
       !this.bareMembers.has(upper) &&
       !this.library.has(upper) &&
@@ -1230,12 +1236,16 @@ class BoundResolver {
             : this.exactConstant(internal, depth, "global", true);
         }
         if (expr.fieldAccess.length === 0) {
-          return this.exactConstant(expr.name.toUpperCase(), depth);
+          return this.exactConstant(
+            expr.name.toUpperCase(),
+            depth,
+            expr.globalDot === undefined ? "any" : "dotted",
+          );
         }
         if (
           expr.fieldAccess.length === 1 &&
           !this.enumNames.has(expr.name.toUpperCase()) &&
-          !this.namesVariable(expr.name)
+          (expr.globalDot !== undefined || !this.namesVariable(expr.name))
         ) {
           // `LIST.K`: a constant of a global variable list, global scope
           const head = expr.name.toUpperCase();
@@ -1260,10 +1270,11 @@ class BoundResolver {
   private exactConstant(
     upper: string,
     depth: number,
-    scope: "any" | "global" = "any",
+    scope: "any" | "global" | "dotted" = "any",
     allowHidden = false,
   ): bigint | undefined {
-    const contextKey = this.enumContext?.get(upper);
+    const contextKey =
+      scope === "any" ? this.enumContext?.get(upper) : undefined;
     if (contextKey !== undefined) {
       if (this.enumKnown.has(contextKey)) {
         return BigInt(this.enumValues.get(contextKey)!);
@@ -1279,7 +1290,7 @@ class BoundResolver {
       levels: readonly LocalLevel[];
       externals?: ReadonlySet<string>;
     }> =
-      scope === "global"
+      scope !== "any"
         ? []
         : this.locals
             .map((level, i) => ({
@@ -1550,7 +1561,11 @@ class BoundResolver {
         if (expr.fieldAccess.length === 0) {
           return this.constant(
             expr.name,
-            expr.libraryQualified !== undefined ? "library" : "any",
+            expr.libraryQualified !== undefined
+              ? "library"
+              : expr.globalDot !== undefined
+                ? "dotted"
+                : "any",
           );
         }
         const head = expr.name.toUpperCase();
@@ -1568,7 +1583,9 @@ class BoundResolver {
           return { unknown: dotted };
         }
         // `s.K`: a member of a variable is no constant
-        if (this.namesVariable(head)) return { unknown: dotted };
+        if (expr.globalDot === undefined && this.namesVariable(head)) {
+          return { unknown: dotted };
+        }
         // `LIST.K`: a constant of a global variable list
         if (this.globalListNames.has(head)) {
           if (!this.namedGlobalLists) return { unknown: dotted };

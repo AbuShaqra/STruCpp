@@ -274,6 +274,27 @@ export const FEATURES = Object.freeze(
         "An enumeration as a FOR bound",
       ],
     },
+    global_scope_operator: {
+      docs: "a leading dot, `.x` or `.GVL.x`, naming a global variable also where a local one hides it (the global namespace operator)",
+      summary: "a leading dot naming a global variable, .x or .GVL.x",
+      constructs: ["Leading dot"],
+    },
+    repeated_semicolons: {
+      docs: "a repeated `;` after a declaration or a PROPERTY header, `x : INT;;`",
+      summary: "a repeated ; after a declaration, x : INT;;",
+      constructs: ["Repeated semicolon after a declaration"],
+    },
+    case_else_anywhere: {
+      docs: "labels after the `ELSE` branch of a `CASE`, or an `ELSE` before the first one; the branch still runs only when no label matches",
+      summary: "CASE labels after the ELSE branch",
+      constructs: ["CASE label after ELSE"],
+    },
+    repeated_named_args: {
+      docs: "a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, or an output given twice in any call: a warning, and the last value is the one passed; the others are still checked",
+      summary:
+        "a parameter given more than once in a call: a warning, the last value is passed",
+      constructs: ["Parameter given more than once"],
+    },
     enum_conversions: {
       docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`)",
       summary:

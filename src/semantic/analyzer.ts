@@ -1260,7 +1260,11 @@ export class SemanticAnalyzer {
   private resolveGlobalListAccess(ast: CompilationUnit): void {
     this.listRefused = new WeakSet();
     const lists = this.globalLists;
-    if (!lists || lists.lists.size === 0) return;
+    const globalDots = hasFeature(
+      this.features,
+      FEATURES.global_scope_operator,
+    );
+    if (!lists || (lists.lists.size === 0 && !globalDots)) return;
     const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     const report = (d: GlobalListDiagnostic): void => this.reportGlobalList(d);
     const globalScope = this.symbolTables.globalScope;
@@ -1272,7 +1276,7 @@ export class SemanticAnalyzer {
         sym.globalList = display.slice(0, display.indexOf("."));
       }
     }
-    const resolver = new GlobalListResolver(lists, enabled, report);
+    const resolver = new GlobalListResolver(lists, enabled, report, globalDots);
     this.listRefused = resolver.refused;
     const defineAlias = (name: string, alias: string): boolean => {
       const sym = globalScope.lookupLocal(name);
@@ -1298,6 +1302,19 @@ export class SemanticAnalyzer {
       aliases.push({ name, alias });
       return true;
     };
+    const isGlobal = (name: string): boolean => {
+      const kind = globalScope.lookupLocal(name.toUpperCase())?.kind;
+      return kind === "variable" || kind === "constant";
+    };
+    const isOtherGlobal = (name: string): boolean => {
+      const upper = name.toUpperCase();
+      return (
+        globalScope.lookupLocal(upper) !== undefined ||
+        this.symbolTables.lookupFunction(upper) !== undefined ||
+        this.symbolTables.lookupType(upper) !== undefined ||
+        this.enumMemberMap.has(upper)
+      );
+    };
     const listScope = (
       scope: Scope,
       ctx: UndeclaredVarContext,
@@ -1317,8 +1334,12 @@ export class SemanticAnalyzer {
         if (hit !== globalScope.lookup(upper)) {
           return !(hit?.kind === "variable" && hit.isExternal);
         }
-        return this.isContextName(upper, ctx);
+        return (
+          this.isContextName(upper, ctx) || this.declaresMethod(upper, ctx)
+        );
       },
+      isGlobal,
+      isOtherGlobal,
       defineAlias,
     });
     this.forEachPouBody(ast, (body, scope, ctx) => {
@@ -10638,6 +10659,31 @@ export class SemanticAnalyzer {
     return (upper === "THIS" || upper === "SUPER") && ctx.fbName !== undefined;
   }
 
+  /** Whether the enclosing PROGRAM or block, or a base, declares the METHOD or ACTION `upper`. */
+  private declaresMethod(upper: string, ctx: UndeclaredVarContext): boolean {
+    const has = (methods: Iterable<{ name: string }> | undefined): boolean =>
+      [...(methods ?? [])].some((m) => m.name.toUpperCase() === upper);
+    if (
+      ctx.programName !== undefined &&
+      has(this.symbolTables.lookupProgram(ctx.programName)?.declaration.methods)
+    ) {
+      return true;
+    }
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb =
+      ctx.fbName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (has(fb.declaration.methods) || has(fb.libraryMethods?.())) {
+        return true;
+      }
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    return false;
+  }
+
   /**
    * A method (or action) of the enclosing PROGRAM, or of the enclosing
    * function block or one of its bases: callable bare. A library base
@@ -11407,6 +11453,11 @@ export class SemanticAnalyzer {
       hidesGlobal: (name): boolean =>
         scope.lookup(name.toUpperCase()) !==
         globalScope.lookup(name.toUpperCase()),
+      isGlobal: (name): boolean => {
+        const kind = globalScope.lookupLocal(name.toUpperCase())?.kind;
+        return kind === "variable" || kind === "constant";
+      },
+      isOtherGlobal: (): boolean => false,
       defineAlias: (name, alias): boolean =>
         this.defineTestListAlias(testFile, name, alias),
     });

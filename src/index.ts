@@ -25,6 +25,7 @@ import {
   type OverrideMismatch,
 } from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
+import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
@@ -50,7 +51,10 @@ import {
   type DebugMapV2,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
-import { lowerStandardParameterNames } from "./semantic/standard-parameter-names.js";
+import {
+  dropOverriddenArguments,
+  lowerStandardParameterNames,
+} from "./semantic/standard-parameter-names.js";
 import type {
   CompilationUnit,
   EnumType,
@@ -1860,7 +1864,18 @@ function runPipeline(
 
   // Phase 1: Parse ST source to CST. Lexer errors do not stop the parse,
   // so analyze mode still sees the rest of the file.
-  const parseResult = parseSource(effectiveSource);
+  const parseOptions = {
+    globalScopeOperator: hasFeature(
+      dialect.features,
+      FEATURES.global_scope_operator,
+    ),
+    repeatedSemicolons: hasFeature(
+      dialect.features,
+      FEATURES.repeated_semicolons,
+    ),
+    caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
+  };
+  const parseResult = parseSource(effectiveSource, parseOptions);
   const implicitPragmas = implicitParameterPragmas(
     parseResult.pragmas,
     effectiveSource,
@@ -1944,6 +1959,13 @@ function runPipeline(
   try {
     const primaryFileName = mergedOptions.fileName ?? "main.st";
     const primaryAst = buildAST(parseResult.cst, primaryFileName);
+    errors.push(
+      ...markGlobalScopeDots(
+        primaryAst,
+        parseResult.globalDots,
+        primaryFileName,
+      ),
+    );
     if (qualifiedOnlyEnabled) {
       const qualifiedPragmas = qualifiedOnlyPragmas(
         parseResult.pragmas,
@@ -2009,7 +2031,7 @@ function runPipeline(
         }
         errors.push(...prepared.labelErrors);
 
-        const addlParseResult = parseSource(effectiveAddlSource);
+        const addlParseResult = parseSource(effectiveAddlSource, parseOptions);
         implicitPragmas.push(
           ...implicitParameterPragmas(
             addlParseResult.pragmas,
@@ -2039,6 +2061,13 @@ function runPipeline(
         if (addlParseResult.cst) {
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
+            errors.push(
+              ...markGlobalScopeDots(
+                addlAst,
+                addlParseResult.globalDots,
+                addlSource.fileName,
+              ),
+            );
             if (qualifiedOnlyEnabled) {
               const qualifiedPragmas = qualifiedOnlyPragmas(
                 addlParseResult.pragmas,
@@ -2509,6 +2538,9 @@ function runPipeline(
         mergedOptions.libraries ?? [],
         libraryFbFor,
         Object.keys(mergedOptions.globalConstants ?? {}),
+        hasFeature(dialect.features, FEATURES.repeated_named_args)
+          ? warnings
+          : undefined,
       ),
       ...lowerAccessorLocals(
         ast,
@@ -2868,6 +2900,10 @@ function runPipeline(
       column: 0,
       severity: "error",
     });
+  }
+
+  if (hasFeature(dialect.features, FEATURES.repeated_named_args)) {
+    dropOverriddenArguments(ast);
   }
 
   // A name the program needs from two libraries: each but the first one's renamed

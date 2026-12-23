@@ -43,6 +43,7 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
+import { walkAST } from "../ast-utils.js";
 import {
   dereferenced,
   elementOf,
@@ -221,6 +222,22 @@ function membersOf(unit: Unit): Members {
   return { names, values, methods };
 }
 
+/** A type conversion, `TO_INT(x)` or `INT_TO_REAL(x)`. */
+const CONVERSION = /^(?:[A-Z][A-Z0-9]*_)?TO_[A-Z][A-Z0-9]*$/i;
+
+/** Two plain variables or members of one name. */
+function sameVariable(a: Expression, b: Expression): boolean {
+  const path = (e: Expression): string | undefined =>
+    e.kind === "VariableExpression" &&
+    e.subscripts.length === 0 &&
+    !e.isDereference
+      ? [...(e.globalDot !== undefined ? [""] : []), e.name, ...e.fieldAccess]
+          .join(".")
+          .toUpperCase()
+      : undefined;
+  return path(a) !== undefined && path(a) === path(b);
+}
+
 class StandardParameterNames {
   private readonly errors: CompileError[] = [];
   private readonly seen = new Set<object>();
@@ -248,13 +265,17 @@ class StandardParameterNames {
    */
   private readonly otherMeanings = new Set<string>();
   private members = new Map<object, Members>();
+  /** Every PROPERTY name, collected when first asked for. */
+  private properties: Set<string> | undefined;
   private readonly lookup: AccessLookup;
 
   constructor(
     private readonly ast: CompilationUnit,
-    libraries: readonly StlibArchive[],
+    private readonly libraries: readonly StlibArchive[],
     private readonly libraryBlock: LibraryBlockLookup,
     constantNames: readonly string[],
+    /** Where a repeated parameter is a warning (feature repeated_named_args); otherwise it is an error. */
+    private readonly repeatWarnings?: CompileError[],
   ) {
     for (const t of ast.types) this.types.set(t.name.toUpperCase(), t);
     for (const p of ast.programs) {
@@ -614,19 +635,94 @@ class StandardParameterNames {
       : undefined;
   }
 
+  /**
+   * `f(a := 1, a := 2)` with the feature repeated_named_args: warn, and mark
+   * the earlier argument to be checked but not passed. False where that would
+   * lose more than an unused value: a call in it, or an output stored elsewhere.
+   */
+  private dropRepeated(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+    callee: string,
+  ): boolean {
+    if (this.repeatWarnings === undefined) return false;
+    const last = args.find((a) => a === later);
+    const first = args.find(
+      (a) =>
+        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
+    );
+    if (first === undefined || last === undefined) return false;
+    if ((first.isOutput === true) !== (last.isOutput === true)) return false;
+    if (last.isOutput === true) {
+      if (!sameVariable(first.value, last.value)) return false;
+    } else if (this.callsAnything(first.value)) return false;
+    first.overridden = true;
+    const span = later.sourceSpan;
+    this.repeatWarnings.push({
+      message: `Parameter '${key}' of '${callee}' is given more than once: only the last value is used`,
+      line: span.startLine,
+      column: span.startCol,
+      severity: "warning",
+      ...(span.file !== undefined ? { file: span.file } : {}),
+    });
+    return true;
+  }
+
+  /**
+   * Whether `value` calls more than conversions, or may read a PROPERTY, so
+   * leaving it out may change something.
+   */
+  private callsAnything(value: Expression): boolean {
+    let found = false;
+    walkAST(value, (node) => {
+      if (node.kind === "VariableExpression") {
+        const { name, fieldAccess } = node as VariableExpression;
+        found ||= [name, ...fieldAccess].some((n) => this.namesProperty(n));
+        return;
+      }
+      if (!/Call|New/.test(node.kind)) return;
+      const name = (node as Partial<FunctionCallExpression>).functionName;
+      found ||=
+        name === undefined ||
+        !CONVERSION.test(name) ||
+        this.declaredFunctions.has(name.toUpperCase());
+    });
+    return found;
+  }
+
+  /** Whether any block, PROGRAM or interface has a PROPERTY `name`. */
+  private namesProperty(name: string): boolean {
+    this.properties ??= new Set(
+      [
+        ...this.ast.functionBlocks,
+        ...this.interfaces.values(),
+        ...this.libraries.flatMap((l) => l.manifest.functionBlocks),
+      ].flatMap((owner) =>
+        (owner.properties ?? []).map((p) => p.name.toUpperCase()),
+      ),
+    );
+    return this.properties.has(name.toUpperCase());
+  }
+
   private renameAll(
     type: AccessType,
     parts: ReadonlyArray<{ name?: string; sourceSpan: SourceSpan }>,
+    /** The same list, when it is a call's. */
+    args?: Argument[],
   ): void {
     const given = new Map<string, string>();
-    for (const part of parts) {
+    for (const part of [...parts]) {
       if (part.name === undefined) continue;
       const written = part.name;
       const to = this.renamed(type, written);
       if (to !== undefined) part.name = to;
       const key = part.name.toUpperCase();
       const before = given.get(key);
-      if (before !== undefined) {
+      if (
+        before !== undefined &&
+        !(args && this.dropRepeated(args, key, part, this.value(type).name))
+      ) {
         const span = part.sourceSpan;
         this.errors.push({
           message:
@@ -645,16 +741,20 @@ class StandardParameterNames {
   }
 
   /** A named argument given more than once where no type renames its parameters. */
-  private reportDuplicates(
-    parts: ReadonlyArray<{ name?: string; sourceSpan: SourceSpan }>,
-    callee: string,
-  ): void {
+  private reportDuplicates(parts: Argument[], callee: string): void {
     const given = new Set<string>();
-    for (const part of parts) {
+    for (const part of [...parts]) {
       if (part.name === undefined) continue;
       const key = part.name.toUpperCase();
       if (key === "EN" || key === "ENO") continue;
       if (given.has(key)) {
+        // TwinCAT counts the inputs of a FUNCTION or METHOD call (C0040)
+        if (
+          part.isOutput === true &&
+          this.dropRepeated(parts, key, part, callee)
+        ) {
+          continue;
+        }
         const span = part.sourceSpan;
         this.errors.push({
           message: `Parameter '${key}' of '${callee}' is given more than once`,
@@ -677,8 +777,11 @@ class StandardParameterNames {
     name: string,
     ctx: Context,
     result = true,
+    /** `.name`: past the local names */
+    dotted = false,
   ): AccessType | undefined {
     const upper = name.toUpperCase();
+    if (dotted) return this.globalType(name);
     if (ctx.block !== undefined) {
       if (upper === "THIS") return { name: ctx.block, referenceKind: "none" };
       if (upper === "SUPER") {
@@ -694,6 +797,14 @@ class StandardParameterNames {
         ? ctx.result.type
         : undefined) ??
       (ctx.block !== undefined ? this.member(ctx.block, name) : undefined) ??
+      this.globalType(name)
+    );
+  }
+
+  /** The type of what `name` is outside every POU. */
+  private globalType(name: string): AccessType | undefined {
+    const upper = name.toUpperCase();
+    return (
       this.globals.get(upper) ??
       (this.programs.has(upper)
         ? { name, referenceKind: "none" }
@@ -776,9 +887,11 @@ class StandardParameterNames {
     ctx: Context,
   ): AccessType | undefined {
     const upper = expr.name.toUpperCase();
-    let base = this.variable(expr.name, ctx);
+    const dotted = expr.globalDot !== undefined;
+    let base = this.variable(expr.name, ctx, true, dotted);
     if (
       base === undefined &&
+      !dotted &&
       ctx.block !== undefined &&
       expr.typedLiteral !== true &&
       !this.otherNames.has(upper)
@@ -832,7 +945,11 @@ class StandardParameterNames {
         ? this.methodType(owner, upper)
         : this.functionResults.get(upper);
     }
-    const owner = this.pathType(call.functionName.slice(0, dot), ctx);
+    const owner = this.pathType(
+      call.functionName.slice(0, dot),
+      ctx,
+      call.globalDot !== undefined,
+    );
     return owner === undefined
       ? undefined
       : this.methodType(this.value(owner).name, upper.slice(dot + 1));
@@ -860,10 +977,14 @@ class StandardParameterNames {
   }
 
   /** The type of a dotted path of plain names. */
-  private pathType(path: string, ctx: Context): AccessType | undefined {
+  private pathType(
+    path: string,
+    ctx: Context,
+    dotted = false,
+  ): AccessType | undefined {
     const [root, ...fields] = path.split(".");
     return this.follow(
-      this.variable(root!, ctx, false),
+      this.variable(root!, ctx, false, dotted),
       fields.map((name) => ({ kind: "field" as const, name })),
       () => undefined,
     );
@@ -874,9 +995,9 @@ class StandardParameterNames {
     const callee =
       call.instance !== undefined
         ? this.typeOf(call.instance, ctx)
-        : this.pathType(call.functionName, ctx);
+        : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
     if (callee !== undefined) {
-      this.renameAll(callee, call.arguments);
+      this.renameAll(callee, call.arguments, call.arguments);
       return;
     }
     if (call.instance !== undefined) {
@@ -1057,7 +1178,7 @@ class StandardParameterNames {
     // `a.b.ctu(…)`: the "method" is an instance
     const instance = this.member(value.name, call.methodName);
     if (instance !== undefined) {
-      this.renameAll(instance, call.arguments);
+      this.renameAll(instance, call.arguments, call.arguments);
     } else if (call.arguments.some((a) => a.name !== undefined)) {
       this.reportDuplicates(call.arguments, call.methodName);
     }
@@ -1120,15 +1241,27 @@ export function lowerStandardParameterNames(
   libraries: readonly StlibArchive[],
   libraryBlock: LibraryBlockLookup,
   constantNames: readonly string[] = [],
+  repeatWarnings?: CompileError[],
 ): CompileError[] {
   const pass = new StandardParameterNames(
     ast,
     libraries,
     libraryBlock,
     constantNames,
+    repeatWarnings,
   );
   passes.set(ast, pass);
   return pass.lowerSources();
+}
+
+/** Take out the arguments a later one of the same name overrides, once they are checked. */
+export function dropOverriddenArguments(ast: CompilationUnit): void {
+  walkAST(ast, (node) => {
+    const call = node as { arguments?: Argument[] };
+    if (call.arguments?.some((a) => a.overridden === true) === true) {
+      call.arguments = call.arguments.filter((a) => a.overridden !== true);
+    }
+  });
 }
 
 /** The same in a test file, against the sources `ast` was compiled from. */
