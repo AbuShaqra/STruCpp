@@ -125,6 +125,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `bare_self_caret`             | bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x` (default set)                                                                                                                                                                                                                                                                                            |
 | `enum_dot_qualify`            | an enumeration value written `E.M` (IEC writes `E#M`) (default set)                                                                                                                                                                                                                                                                                                |
 | `struct_compare`              | `=` and `<>` of two STRUCT values, compared field by field (default set)                                                                                                                                                                                                                                                                                           |
+| `var_stat`                    | `VAR_STAT` blocks in a FUNCTION, FUNCTION_BLOCK, METHOD or property accessor: variables that keep their value between calls and are one for all instances ([below](#static-variables))                                                                                                                                                                             |
 | `dynamic_memory`              | `__NEW(type)` and `__DELETE(p)` (default set)                                                                                                                                                                                                                                                                                                                      |
 | `var_inst`                    | `VAR_INST` blocks in a METHOD (default set)                                                                                                                                                                                                                                                                                                                        |
 | `call_result_access`          | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))                                                                                                                                                                                                 |
@@ -1516,6 +1517,18 @@ TwinCAT does not compare all of them. With `differing_signatures` (TwinCAT profi
   `VAR_OUTPUT` and `VAR_IN_OUT`; TwinCAT accepts those of an inherited METHOD, this compiler does not.
 - A METHOD or PROPERTY may be redeclared in a derived block with another result type, with a warning: a call
   through the base block runs the base's, where TwinCAT runs the derived one. Without the feature it is an error.
+
+## Static variables
+
+With `var_stat` (TwinCAT profile only) `VAR_STAT` declares variables that keep their value between calls and are
+one for all instances: in a FUNCTION, a FUNCTION_BLOCK (one for all its instances and derived blocks), a METHOD or
+a property accessor.
+
+- The initial value is stored once, at start-up or at the first call, and must be a constant (TwinCAT: C0549);
+  `ADR()` of another VAR_STAT variable is one. `VAR_STAT CONSTANT` is accepted, RETAIN and PERSISTENT are not (C0175).
+- In a PROGRAM, whose variables are kept anyway, it is an error, as in TwinCAT (C0172).
+- An instance whose block has an FB_init is refused: `FB_init of 'a' is not supported yet: it is in VAR_STAT`.
+- The debugger does not list the ones of a FUNCTION or METHOD.
 
 ## Strict checks a feature relaxes
 

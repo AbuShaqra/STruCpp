@@ -52,6 +52,7 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
   { name: "VAR_GLOBAL", pattern: /VAR_GLOBAL/i },
   { name: "VAR_TEMP", pattern: /VAR_TEMP/i },
   { name: "VAR_INST", pattern: /VAR_INST/i, feature: "var_inst" },
+  { name: "VAR_STAT", pattern: /VAR_STAT/i, feature: "var_stat" },
   { name: "VAR", pattern: /VAR/i },
   { name: "CONSTANT", pattern: /CONSTANT/i },
   { name: "RETAIN", pattern: /RETAIN/i },

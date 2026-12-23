@@ -98,6 +98,9 @@ interface Unit {
 /** The root of a receiver that is the instance the code runs on. */
 const SELF = "\u0000self";
 
+/** Among the globals written: a VAR_STAT, which no global's name reaches. */
+const STATIC = "\u0000static";
+
 /** The variables a body sees besides the globals. */
 interface Context {
   /** The function block whose code this is (its members are in scope). */
@@ -542,6 +545,10 @@ export class CallReadTracer {
       ],
     );
     for (const block of ctx.blocks) {
+      // What the body may keep for its next call
+      if (block.isStatic === true && !block.isConstant) {
+        unit.writes.add(STATIC);
+      }
       for (const decl of block.declarations) {
         if (decl.initialValue) {
           this.initializer(decl.initialValue, decl.type, full, unit);

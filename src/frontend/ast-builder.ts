@@ -909,6 +909,7 @@ export class ASTBuilder {
       isConstant,
       isRetain,
       isNonRetain,
+      ...(children.VAR_STAT ? { isStatic: true as const } : {}),
       declarations,
     };
   }
@@ -1702,6 +1703,7 @@ export class ASTBuilder {
       isConstant,
       isRetain,
       isNonRetain,
+      ...(children.VAR_STAT ? { isStatic: true as const } : {}),
       declarations,
       ...(access.length > 0 ? { access } : {}),
     };

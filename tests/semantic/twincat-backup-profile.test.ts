@@ -82,6 +82,7 @@ const EXPECTED_FEATURES = [
   "unused_declarations",
   "var_in_out_constant",
   "var_inst",
+  "var_stat",
   "vendor_operators",
   "void_call_results",
 ];

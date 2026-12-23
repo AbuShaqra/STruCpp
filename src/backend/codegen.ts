@@ -5186,7 +5186,12 @@ export class CodeGenerator {
             block.blockType === "VAR_IN_OUT"
               ? ""
               : this.scalarTypeInit(decl.type);
-          this.emitHeader(`    ${cppType} ${memberName}${init};`);
+          // A VAR_STAT is defined after the constructor (emitStaticMembers)
+          this.emitHeader(
+            block.isStatic === true
+              ? `    static ${cppType} ${memberName};`
+              : `    ${cppType} ${memberName}${init};`,
+          );
           this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
         }
       }
@@ -6070,7 +6075,7 @@ export class CodeGenerator {
     if (refs.length === 0) return;
     const members: string[] = [];
     for (const block of fb.varBlocks) {
-      if (block.blockType === "VAR_EXTERNAL") continue;
+      if (block.blockType === "VAR_EXTERNAL" || block.isStatic) continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           members.push(
@@ -6771,6 +6776,24 @@ export class CodeGenerator {
     );
   }
 
+  /** The definitions of a block's VAR_STAT variables, with their initial values. */
+  private emitStaticMembers(fb: CompilationUnit["functionBlocks"][0]): void {
+    for (const block of fb.varBlocks) {
+      if (block.isStatic !== true) continue;
+      for (const decl of block.declarations) {
+        const cppType = this.mapTypeRefToCpp(decl.type);
+        const init = decl.initialValue
+          ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
+          : this.scalarTypeInit(decl.type);
+        for (const name of decl.names) {
+          this.emit(
+            `${cppType} ${fb.name}::${this.mangleMemberIfNeeded(name, decl.type.name)}${init};`,
+          );
+        }
+      }
+    }
+  }
+
   private generateFBImplementationBody(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
@@ -6823,7 +6846,8 @@ export class CodeGenerator {
       // An in-out refers to the caller's variable: nothing to initialise.
       if (
         block.blockType === "VAR_EXTERNAL" ||
-        block.blockType === "VAR_IN_OUT"
+        block.blockType === "VAR_IN_OUT" ||
+        block.isStatic === true
       )
         continue;
       for (const decl of block.declarations) {
@@ -6842,6 +6866,7 @@ export class CodeGenerator {
         }
       }
     }
+    this.emitStaticMembers(fb);
     this.exitScope();
     this.externalPointerOf = undefined;
     if (fbInits.length > 0) {
@@ -9247,13 +9272,19 @@ export class CodeGenerator {
         this.emit(`    ${cppType} ${this.localCppName(name)}${init};`);
       }
     };
+    const kept = new Set(
+      blocks.filter((b) => b.isStatic === true).flatMap((b) => b.declarations),
+    );
     const declareLocal = (decl: VarDeclaration): void => {
       const cppType = this.mapTypeRefToCpp(decl.type);
+      const storage = kept.has(decl) ? "static " : "";
       for (const name of decl.names) {
         const initValue = decl.initialValue
           ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
           : this.scalarTypeInit(decl.type);
-        this.emit(`    ${cppType} ${this.localCppName(name)}${initValue};`);
+        this.emit(
+          `    ${storage}${cppType} ${this.localCppName(name)}${initValue};`,
+        );
       }
     };
     // In source order, but after what the initial value names: an output not

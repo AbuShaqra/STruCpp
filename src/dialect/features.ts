@@ -163,6 +163,12 @@ export const FEATURES = Object.freeze(
       summary: "= and <> of two STRUCT values, compared field by field",
       constructs: ["STRUCT comparison"],
     },
+    var_stat: {
+      docs: "`VAR_STAT` blocks in a FUNCTION, FUNCTION_BLOCK, METHOD or property accessor: variables that keep their value between calls and are one for all instances ([below](#static-variables))",
+      summary:
+        "VAR_STAT blocks: variables kept between calls, one for all instances",
+      constructs: ["VAR_STAT"],
+    },
     dynamic_memory: {
       docs: "`__NEW(type)` and `__DELETE(p)`",
       summary: "__NEW(type) and __DELETE(p)",

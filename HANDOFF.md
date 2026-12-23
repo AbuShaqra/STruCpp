@@ -246,8 +246,10 @@ This file is the summary; that file is the detail.
   `f.GS()^.p^` are refused; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
   it; (F79) a PROGRAM variable's initial value naming a later variable reads it uninitialized; (F80) one variable bound to two enumeration
   in/outs of a call is copied twice, by reference in TwinCAT.
-- **Found while testing BIT variables, open:** (F81) `VAR_STAT` (TwinCAT: a local kept between calls, in a FUNCTION, METHOD or
-  FUNCTION_BLOCK, there one for all instances) is not parsed at all; it needs its own switch.
+- **VAR_STAT (F81, branch `feature/twincat-var-stat`, merged):** new feature `var_stat` (TwinCAT profile only). A `VAR` block marked
+  `isStatic` (`ast.ts`), a `static` local of the C++ function or a `static` class member (`emitStaticMembers`, `codegen.ts`); rules in
+  `static-variables.ts`, taken from a TwinCAT probe (C0172, C0175, C0549). A FUNCTION with one counts as having effects (`STATIC`,
+  `call-reads.ts`). Not supported: an instance with FB_init. Tests: `static-variables-e2e.test.ts`.
 - **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature
