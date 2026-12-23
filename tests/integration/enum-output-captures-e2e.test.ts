@@ -125,13 +125,15 @@ END_PROGRAM
     ]);
   });
 
-  it("refuses an integer start address without integer_into_pointer, and a variable", () => {
+  it("refuses an integer start address without integer_into_pointer, and a DINT", () => {
     const source = (value: string): string =>
-      `PROGRAM Main\nVAR i : INT; p : POINTER TO INT := ${value}; END_VAR\nEND_PROGRAM\n`;
+      `PROGRAM Main\nVAR i : DINT; p : POINTER TO INT := ${value}; END_VAR\nEND_PROGRAM\n`;
     const message =
       "POINTER TO initializers are not supported; assign 'p' in the body instead";
     expect(errors(source("5"), ["-integer_into_pointer"])).toEqual([message]);
-    expect(errors(source("i"), FEATURES)).toEqual([message]);
+    expect(errors(source("i"), FEATURES)).toEqual([
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+    ]);
   });
 });
 

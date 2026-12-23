@@ -19,8 +19,11 @@ export interface InitialValue {
   value: Expression | undefined;
 }
 
-/** The upper-cased names whose values `value` reads: not the operands of ADR() and REF(). */
-function namesRead(value: Expression): Set<string> {
+/** The upper-cased names of variables whose values `value` reads: not the operands of ADR() and REF(). */
+function namesRead(
+  value: Expression,
+  isEnumerator: (v: VariableExpression) => boolean,
+): Set<string> {
   const addressed = new Set<unknown>();
   const names = new Set<string>();
   walkAST(value, (n) => {
@@ -33,6 +36,7 @@ function namesRead(value: Expression): Set<string> {
       }
     } else if (n.kind === "VariableExpression" && !addressed.has(n)) {
       const v = n as VariableExpression;
+      if (isEnumerator(v)) return;
       const own =
         ["THIS", "SUPER"].includes(v.name.toUpperCase()) &&
         v.fieldAccess.length > 0;
@@ -49,6 +53,8 @@ function namesRead(value: Expression): Set<string> {
  */
 export function valuesStoredLate(
   variables: readonly InitialValue[],
+  /** A name that is an enumeration value, whatever variable shares it. */
+  isEnumerator: (v: VariableExpression) => boolean,
 ): readonly string[] {
   const index = new Map(variables.map((v, i) => [v.name, i]));
   const reads = new Map(
@@ -56,7 +62,7 @@ export function valuesStoredLate(
       v.name,
       v.value === undefined
         ? []
-        : [...namesRead(v.value)].filter((n) => index.has(n)),
+        : [...namesRead(v.value, isEnumerator)].filter((n) => index.has(n)),
     ]),
   );
   const late = new Set<string>();

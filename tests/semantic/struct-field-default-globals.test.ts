@@ -34,7 +34,7 @@ TYPE ST : STRUCT a : INT := K * 2; b : INT := a; END_STRUCT END_TYPE`),
         );
         expect(before.errors).toEqual([]);
         expect(before.headerCode).toContain(
-          "IEC_INT A = static_cast<IEC_INT>(4) * 2;",
+          "IEC_INT A = strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(4), 2});",
         );
         expect(before.headerCode).toContain("IEC_INT B = A;");
         const after = compile(
@@ -44,7 +44,7 @@ VAR_GLOBAL CONSTANT K : INT := J * 2; J : INT := 3; END_VAR`),
         );
         expect(after.errors).toEqual([]);
         expect(after.headerCode).toContain(
-          "IEC_INT A = static_cast<IEC_INT>(static_cast<IEC_INT>(3) * 2) + static_cast<IEC_INT>(3);",
+          "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(3), 2})), static_cast<IEC_INT>(3)});",
         );
       });
 
@@ -113,7 +113,7 @@ TYPE ST : STRUCT r : REFERENCE TO INT := REF(G); END_STRUCT END_TYPE`),
     );
     expect(result.errors).toEqual([]);
     expect(result.headerCode).toContain(
-      "IEC_INT A = static_cast<IEC_INT>(41) + 1;",
+      "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(41), 1});",
     );
   });
 });

@@ -294,7 +294,7 @@ END_FUNCTION_BLOCK`,
   });
 
   it("does not expand a pathological __VLA_ rank name", () => {
-    const r = compile(`TYPE __VLA_99999999999999999999D_INT : INT; END_TYPE
+    const r = compile(`TYPE __VLA_99999999999999999999D_INT : REAL; END_TYPE
 FUNCTION_BLOCK FB
 VAR_IN_OUT x : REFERENCE TO __VLA_99999999999999999999D_INT; END_VAR
 END_FUNCTION_BLOCK
@@ -311,7 +311,7 @@ END_PROGRAM`);
 
 describe("typeText's own pathological VLA rank", () => {
   it("clamps a signature-message rank instead of allocating it", () => {
-    const r = compile(`TYPE __VLA_99999999999999999999D_INT : INT; END_TYPE
+    const r = compile(`TYPE __VLA_99999999999999999999D_INT : REAL; END_TYPE
 FUNCTION_BLOCK Base
 METHOD M : INT
 VAR_INPUT a : __VLA_99999999999999999999D_INT; END_VAR
