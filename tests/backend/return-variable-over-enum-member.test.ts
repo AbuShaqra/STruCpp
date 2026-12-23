@@ -39,7 +39,9 @@ describe("return variable named like an enumeration member", () => {
     expect(result.cppCode).toContain(
       "ALPHA_result = strucpp::iec_add<DINT_t>({X, 1});",
     );
-    expect(result.cppCode).toContain("ALPHA_result = ALPHA_result * 2;");
+    expect(result.cppCode).toContain(
+      "ALPHA_result = strucpp::iec_mul<DINT_t>({ALPHA_result, 2});",
+    );
     expect(result.cppCode).toContain("BETA_result = 7;");
     expect(result.cppCode).toContain("GAMMA_result = 5;");
     expect(result.cppCode).not.toContain("E_MODE::ALPHA = ");

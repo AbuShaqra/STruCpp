@@ -39,12 +39,10 @@ const NO_ARITHMETIC =
   "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...) for address arithmetic";
 
 describe("S20 item 26: pointer arithmetic and conversions", () => {
-  it("accepts the ADR offsets and warns on pi := pp^ as on pi := pd", () => {
+  it("accepts the ADR offsets, and pi := pp^ as pi := pd", () => {
     const r = compile(MAIN);
     expect(r.errors).toEqual([]);
-    expect(r.warnings.map((w) => `${w.line}: ${w.message}`)).toEqual([
-      "18: Implicit narrowing conversion from DINT to INT",
-    ]);
+    expect(r.warnings).toEqual([]);
     expect(
       compile(MAIN, { strict: true }).errors.map(
         (e) => `${e.line}: ${e.message}`,

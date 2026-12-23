@@ -5715,6 +5715,7 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     this.refuseInheritedPrivateProperty(expr, scope);
+    this.refuseEnumValueSelection(expr, scope);
     // `E#a` names the enumeration E, also beside a variable named `e`
     if (expr.typedLiteral === true && expr.fieldAccess.length === 1) {
       const enumType = this.symbolTables.lookupType(expr.name)?.resolvedType;
@@ -5728,6 +5729,27 @@ export class TypeChecker {
       }
     }
     let symbol = scope.lookup(expr.name);
+    // The value a FUNCTION, METHOD or PROPERTY returns, read under its name
+    const result =
+      symbol?.kind === "variable" ||
+      expr.globalDot !== undefined ||
+      this.hasMemberAccess(expr)
+        ? undefined
+        : this.resultVariableType(expr.name);
+    if (
+      result !== undefined &&
+      (result.referenceKind ?? "none") === "none" &&
+      result.arrayDimensions === undefined
+    ) {
+      const type = this.resolveNamedType(this.aliasBase(result.name));
+      if (
+        type.typeKind === "enum" ||
+        ELEMENTARY_TYPES[typeNameUtil(type).toUpperCase()] !== undefined
+      ) {
+        expr.resolvedType = type;
+        return type;
+      }
+    }
     if (
       expr.fieldAccess.length === 1 &&
       expr.subscripts.length === 0 &&
@@ -5744,7 +5766,9 @@ export class TypeChecker {
         (symbol === undefined ||
           symbol.kind === "type" ||
           (symbol.kind === "variable" &&
-            this.symbolTables.globalScope.definedByLibrary(expr.name)))
+            // A variable of the type's name that has no members (`e1 : E1`)
+            (symbol.type?.typeKind === "enum" ||
+              this.symbolTables.globalScope.definedByLibrary(expr.name))))
       ) {
         expr.resolvedType = type;
         return type;
@@ -12220,6 +12244,95 @@ export class TypeChecker {
     return { value: wrapper, errors: [] };
   }
 
+  /** A loaded library declares a global `name`, also where another library's name took the scope's entry. */
+  private namesLibraryGlobal(name: string): boolean {
+    const upper = name.toUpperCase();
+    return this.symbolTables.resolvedLibraries.some(
+      (a) =>
+        a.manifest.globals?.some((g) => g.name.toUpperCase() === upper) ===
+        true,
+    );
+  }
+
+  /**
+   * The enumeration value `expr` starts at (`A1`, `.A1`, `E1.A1`) as
+   * written, and whether a member or element of it is named. Undefined for
+   * anything a variable, a member or the enclosing POU's result names.
+   */
+  private enumValuePath(
+    expr: VariableExpression,
+    scope: Scope,
+  ): { text: string; selects: boolean } | undefined {
+    const dotted = expr.globalDot !== undefined;
+    if (
+      expr.libraryGlobal === true ||
+      (!dotted &&
+        (this.resultVariableType(expr.name) !== undefined ||
+          this.inheritedMemberType(expr.name) !== undefined ||
+          this.hidesGlobalAsOwnProperty(expr) ||
+          expr.name.toUpperCase() === this.currentPropertyName))
+    ) {
+      return undefined;
+    }
+    const sym = (dotted ? this.symbolTables.globalScope : scope).lookup(
+      expr.name,
+    );
+    const steps = this.variableAccessSteps(expr);
+    if (
+      sym?.kind === "enumValue" ||
+      (sym === undefined &&
+        this.isEnumValueName(expr.name) &&
+        !this.isSourceTypeName(expr.name))
+    ) {
+      return { text: expr.name, selects: steps.length > 0 };
+    }
+    const type = this.symbolTables.lookupType(expr.name)?.resolvedType;
+    const first = steps[0];
+    return (sym === undefined || sym.kind === "type") &&
+      type?.typeKind === "enum" &&
+      first?.kind === "field" &&
+      (type as EnumType).values.some(
+        (v) => v.toUpperCase() === first.name.toUpperCase(),
+      )
+      ? { text: `${expr.name}.${first.name}`, selects: steps.length > 1 }
+      : undefined;
+  }
+
+  /** `A1.x`, `A1[1]`: a member or element of an enumeration value. */
+  private refuseEnumValueSelection(
+    expr: VariableExpression,
+    scope: Scope,
+  ): void {
+    if (this.variableAccessSteps(expr).length === 0) return;
+    const value = this.enumValuePath(expr, scope);
+    if (value?.selects !== true || this.namesLibraryGlobal(expr.name)) return;
+    this.addError(
+      `'${value.text}' is an enumeration value, which has no members or elements`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  /** A store into an enumeration value, or its address. True when reported. */
+  private refuseEnumValueAsVariable(
+    expr: VariableExpression,
+    scope: Scope,
+    address = false,
+  ): boolean {
+    const value = this.enumValuePath(expr, scope);
+    if (value === undefined || this.namesLibraryGlobal(expr.name)) return false;
+    this.addError(
+      address
+        ? `'${value.text}' is an enumeration value, which has no address`
+        : `'${value.text}' is an enumeration value and cannot be assigned`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
   /**
    * The named constant a variable path starts at (a VAR CONSTANT, a
    * VAR_GLOBAL CONSTANT, a library's constant) or the enumeration value it
@@ -12270,6 +12383,14 @@ export class TypeChecker {
       );
     }
     this.bindStdFunctionCallArguments(expr, scope);
+    const addressed = expr.arguments[0]?.value;
+    if (
+      ["ADR", "REF"].includes(expr.functionName.toUpperCase()) &&
+      this.findUserFunction(expr.functionName) === undefined &&
+      addressed?.kind === "VariableExpression"
+    ) {
+      this.refuseEnumValueAsVariable(addressed, scope, true);
+    }
     // A bare value of a library enumeration an input's type is: its value
     // there, before the argument is typed (`LF(Blue)` beside a user `Blue`)
     if (expr.arguments.some((a) => a.value.kind === "VariableExpression")) {
@@ -15187,6 +15308,7 @@ export class TypeChecker {
     wholeProperty = false,
   ): void {
     if (target.kind !== "VariableExpression") return;
+    if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
     const steps = target.accessChain ?? [
       ...(target.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: target.subscripts }]
@@ -20783,6 +20905,19 @@ export class TypeChecker {
           : undefined;
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
+        if (controlSym?.kind !== "variable") {
+          this.refuseEnumValueAsVariable(
+            {
+              kind: "VariableExpression",
+              sourceSpan: stmt.sourceSpan,
+              name: stmt.controlVariable,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+            },
+            scope,
+          );
+        }
         const controlType =
           controlSym?.kind === "variable" || controlSym?.kind === "constant"
             ? controlSym.type
@@ -24190,6 +24325,24 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** The casts of an in/out between an enumeration and an integer or bit string; undefined for other pairs. */
+  private integerEnumBase(
+    paramType: AccessType,
+    argType: AccessType,
+  ): { base: string; param?: string; arg?: string } | undefined {
+    const param = this.resolveNamedType(paramType.name);
+    const arg = this.resolveNamedType(argType.name);
+    const toEnum = param.typeKind === "enum";
+    if (toEnum === (arg.typeKind === "enum")) return undefined;
+    if (this.integerOrBitBase(toEnum ? arg : param) === undefined) {
+      return undefined;
+    }
+    const base = this.enumBaseElementary(toEnum ? param : arg)?.name;
+    if (base === undefined) return undefined;
+    const name = typeNameUtil(toEnum ? param : arg);
+    return toEnum ? { base, param: name } : { base, arg: name };
+  }
+
   /**
    * An enumeration value bound to an input of another type (an integer, or
    * another enumeration), or a value of another type bound to an enumeration
@@ -24755,6 +24908,15 @@ export class TypeChecker {
 
   /** Whether a library in-out argument must be passed through a temporary copy. */
   private libraryInOutNeedsTemp(value: Expression, scope: Scope): boolean {
+    // `f.GetP()^`: the variable pointed to (bindResultTarget)
+    if (
+      value.kind === "CallResultAccessExpression" &&
+      hasFeature(this.features, FEATURES.call_result_access) &&
+      value.accessChain.some((s) => s.kind === "dereference") &&
+      this.callResultAccessType(value, value.accessChain, scope) !== undefined
+    ) {
+      return false;
+    }
     if (value.kind !== "VariableExpression") return true;
     const steps =
       value.accessChain?.map((s) => (s.kind === "field" ? s.name : "")) ??
@@ -24897,6 +25059,13 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
     if (!argType) return;
+    // A REFERENCE TO is judged by the enumeration it refers to
+    const enumArgType: AccessType =
+      argType.referenceKind === "reference_to" &&
+      argType.referenceChain === undefined &&
+      (input.type.referenceKind ?? "none") === "none"
+        ? { ...argType, referenceKind: "none" }
+        : argType;
     delete value.inOutEnum;
     const strictTarget = this.resolveNamedType(input.type.name);
     if (
@@ -24911,9 +25080,9 @@ export class TypeChecker {
     ) {
       return;
     }
-    const enumMismatch = this.differentEnumAssignment(input.type, argType);
+    const enumMismatch = this.differentEnumAssignment(input.type, enumArgType);
     if (enumMismatch !== undefined) {
-      const base = this.sameBaseEnums(input.type, argType);
+      const base = this.sameBaseEnums(input.type, enumArgType);
       if (base !== undefined) {
         this.inOutDiagnostic(
           `VAR_IN_OUT '${input.name}' of type ${enumMismatch.param} is bound to a variable of type ${enumMismatch.arg}`,
@@ -25033,6 +25202,9 @@ export class TypeChecker {
       "it is passed by copy-in / copy-out, not by reference",
       value,
     );
+    // An integer variable bound to an enumeration in/out, or the reverse
+    const mixed = this.integerEnumBase(input.type, enumArgType);
+    if (mixed !== undefined) value.inOutEnum = mixed;
     arg.inOutCopy = true;
   }
 
@@ -26652,6 +26824,14 @@ export class TypeChecker {
             arg.value,
             scope,
           );
+        } else if (arg.value.kind === "CallResultAccessExpression") {
+          this.bindResultTarget(
+            `VAR_IN_OUT '${param.name}'`,
+            param.type,
+            arg.value,
+            scope,
+            true,
+          );
         }
         this.refuseArrayBinding(
           `VAR_IN_OUT '${param.name}'`,
@@ -27516,22 +27696,8 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const result = this.callResultType(value.call, scope);
-    if (result === undefined) return false;
     const reached = (steps: AccessStep[]): AccessType | undefined =>
-      resolveAccessType(
-        result,
-        {
-          kind: "VariableExpression",
-          sourceSpan: value.sourceSpan,
-          name: "",
-          fieldAccess: [],
-          subscripts: [],
-          isDereference: false,
-          accessChain: steps,
-        },
-        this.accessLookup,
-      );
+      this.callResultAccessType(value, steps, scope);
     const text = (t: AccessType): string => {
       const shape = referenceShapeOf(t);
       if (shape !== undefined && shape.chain.length > 0) {
@@ -27552,7 +27718,12 @@ export class TypeChecker {
     const last = chain[chain.length - 1]!;
     if (
       value.namedBitIndex === true ||
-      (last.kind === "field" && /^\d+$/.test(last.name))
+      (last.kind === "field" && /^\d+$/.test(last.name)) ||
+      (
+        this.callResultAccessType(value, chain, scope, this.bitAccessLookup) as
+          | TypeReference
+          | undefined
+      )?.bit === true
     ) {
       return refuse("a bit");
     }
@@ -27563,23 +27734,63 @@ export class TypeChecker {
       return owner !== undefined && this.isUnionType(owner.name);
     });
     if (inUnion) return refuse("a UNION member");
+    const mismatch = this.inOutTypeMismatch(param, type, fromLibrary);
+    const ofOneBase =
+      mismatch !== undefined && this.differOnlyInAliases(param, type);
     if (
-      this.inOutTypeMismatch(param, type, fromLibrary) !== undefined ||
+      (mismatch !== undefined && !ofOneBase) ||
       this.stringElementLengthsDiffer(param, type)
     ) {
       return refuse(`a variable of type ${text(type)}`);
     }
+    if (ofOneBase && what.startsWith("VAR_IN_OUT")) {
+      this.inOutDiagnostic(
+        `${what} of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        "both have one base type, so it is bound by reference",
+        value,
+      );
+    }
     const base = this.aliasBase(type.name).toUpperCase();
     if (
-      last.kind === "dereference" &&
+      (last.kind === "dereference" || ofOneBase) &&
       type.arrayDimensions === undefined &&
       (type.referenceKind ?? "none") === "none" &&
       (ELEMENTARY_TYPES[base] !== undefined ||
         this.resolveNamedType(type.name).typeKind === "enum")
     ) {
-      value.inOutPointee = true;
+      // A parameter of an alias of an elementary type is a plain C++ reference
+      value.inOutPointee =
+        ELEMENTARY_TYPES[base] !== undefined &&
+        param.name.toUpperCase() !== this.aliasBase(param.name).toUpperCase()
+          ? "value"
+          : true;
     }
     return true;
+  }
+
+  /** Two plain types that aliases of one elementary (or STRING(n)) type or enumeration name. */
+  private differOnlyInAliases(a: AccessType, b: AccessType): boolean {
+    const shape = (t: AccessType): string | undefined => {
+      if (
+        (t.referenceKind ?? "none") !== "none" ||
+        t.referenceChain !== undefined ||
+        t.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      const base = canonicalElementaryName(
+        this.aliasBase(t.name).toUpperCase(),
+      );
+      if (!isStringBase(base)) return base;
+      const { length } = this.stringAliasResolved({
+        chain: [],
+        base: t.name,
+        ...(t.maxLength !== undefined ? { length: t.maxLength } : {}),
+      });
+      return length === undefined ? undefined : `${base}(${length})`;
+    };
+    const base = shape(a);
+    return base !== undefined && base === shape(b);
   }
 
   /** One output binding (see checkOutputBindings). */
@@ -29133,13 +29344,16 @@ export class TypeChecker {
       ) {
         return;
       }
+      if (isUntypedZero(arg.value)) return;
+      // A function result, conversion, dereference or difference of addresses too
       if (
-        isUntypedZero(arg.value) ||
-        // A function result, conversion, dereference or difference of addresses too
-        (!this.isAddressDifference(arg.value) &&
-          !this.isIntegerValue(arg.value, scope) &&
-          this.integerValueBase(arg.value, scope) === undefined)
+        !this.isAddressDifference(arg.value) &&
+        !this.isIntegerValue(arg.value, scope) &&
+        this.integerValueBase(arg.value, scope) === undefined
       ) {
+        if (level !== "ref_to") {
+          this.refuseRealOrBoolIntoPointer(arg.value, scope);
+        }
         return;
       }
       if (level !== "ref_to" && this.integerMayPoint(arg.value, scope)) {
@@ -29648,6 +29862,56 @@ export class TypeChecker {
     });
   }
 
+  /** `yieldsAddress`, also through a returned STRUCT or pointer (`F()^.p`), an offset, MOVE, SEL or MUX. */
+  private carriesAddress(value: Expression, scope: Scope): boolean {
+    const v = unparenthesized(value);
+    if (this.yieldsAddress(v, scope)) return true;
+    if (v.kind === "BinaryExpression") {
+      return (
+        (v.operator === "+" || v.operator === "-") &&
+        (this.carriesAddress(v.left, scope) ||
+          this.carriesAddress(v.right, scope))
+      );
+    }
+    if (v.kind === "FunctionCallExpression") {
+      return (
+        ["MOVE", "SEL", "MUX"].includes(v.functionName.toUpperCase()) &&
+        this.findUserFunction(v.functionName) === undefined &&
+        v.arguments.some((a) => this.carriesAddress(a.value, scope))
+      );
+    }
+    if (v.kind !== "CallResultAccessExpression") return false;
+    const type = this.callResultAccessType(v, v.accessChain, scope);
+    if (type === undefined) return false;
+    const levels = this.referenceLevelsOfType(type);
+    const kind = levels[0] === "reference_to" ? levels[1] : levels[0];
+    return kind === "pointer_to" || kind === "ref_to";
+  }
+
+  /** The declared type `steps` reach on the result of `value`'s call. */
+  private callResultAccessType(
+    value: CallResultAccessExpression,
+    steps: AccessStep[],
+    scope: Scope,
+    lookup: AccessLookup = this.accessLookup,
+  ): AccessType | undefined {
+    const result = this.callResultType(value.call, scope);
+    if (result === undefined) return undefined;
+    return resolveAccessType(
+      result,
+      {
+        kind: "VariableExpression",
+        sourceSpan: value.sourceSpan,
+        name: "",
+        fieldAccess: [],
+        subscripts: [],
+        isDereference: false,
+        accessChain: steps,
+      },
+      lookup,
+    );
+  }
+
   /** `p := x` of a REAL, LREAL or BOOL: no address in any dialect. True when reported. */
   private refuseRealOrBoolIntoPointer(
     value: Expression,
@@ -29656,7 +29920,7 @@ export class TypeChecker {
     const v = unparenthesized(value);
     if (
       this.isPointerToValue(v, scope) ||
-      this.yieldsAddress(v, scope) ||
+      this.carriesAddress(v, scope) ||
       this.refToValueText(v, scope) !== undefined
     ) {
       return false;
@@ -31396,13 +31660,11 @@ export class TypeChecker {
     if (expr.instance !== undefined || expr.functionName.includes(".")) {
       const fbType = this.calledFbType(expr, scope);
       if (fbType !== undefined) {
-        const libraryFb = this.symbolTables.lookupFunctionBlock(
-          this.aliasBase(fbType),
-        );
-        if (libraryFb?.libraryName !== undefined) {
-          const inputs = this.fbInputsOf(fbType);
-          if (inputs !== undefined) return inputs;
-        }
+        const inputs = this.fbInputsOf(fbType);
+        if (inputs !== undefined) return inputs;
+      }
+      if (/^SUPER\.\w+$/i.test(expr.functionName)) {
+        return this.referenceMethodInputs(expr.functionName, scope);
       }
     }
     const ownMethod = this.ownMethod(expr.functionName);
@@ -32296,10 +32558,49 @@ export class TypeChecker {
     const outputs = this.fbOutputsOf(fbType);
     for (const arg of args) {
       if (!arg.isOutput || arg.name === undefined) continue;
-      if (arg.value.kind !== "VariableExpression") continue;
+      if (
+        arg.value.kind !== "VariableExpression" &&
+        arg.value.kind !== "CallResultAccessExpression"
+      ) {
+        continue;
+      }
       const upper = arg.name.toUpperCase();
       if (upper === "ENO") continue;
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
+      if (arg.value.kind === "CallResultAccessExpression") {
+        const boundType =
+          arg.value.resolvedType ?? this.resolveExprType(arg.value, scope);
+        if (
+          out === undefined ||
+          boundType === undefined ||
+          out.arrayDimensions !== undefined ||
+          (out.referenceKind ?? "none") !== "none" ||
+          !(
+            this.isEnumValueType(boundType) ||
+            this.isEnumValueType(this.resolveNamedType(out.typeName))
+          )
+        ) {
+          continue;
+        }
+        const output: VariableExpression = {
+          kind: "VariableExpression",
+          sourceSpan: arg.value.sourceSpan,
+          name: out.name,
+          fieldAccess: [],
+          subscripts: [],
+          isDereference: false,
+          resolvedType: this.resolveNamedType(out.typeName),
+        };
+        this.syntheticOutputs.add(output);
+        this.validateAssignment(
+          boundType,
+          output.resolvedType,
+          arg.value,
+          output,
+        );
+        this.captureEnum(arg.value, output);
+        continue;
+      }
       if (out !== undefined) {
         this.refuseArrayBinding(
           `VAR_OUTPUT '${out.name}'`,
@@ -36930,25 +37231,33 @@ export class TypeChecker {
       : this.functionResultType(call.functionName);
   }
 
+  /** The type whose method `expr` calls, by its object. */
+  private methodObjectType(
+    objType: IECType | undefined,
+    expr: MethodCallExpression,
+    scope: Scope,
+  ): string | undefined {
+    if (objType?.typeKind === "elementary") {
+      return (objType as ElementaryType).name;
+    }
+    if (expr.object.kind !== "VariableExpression") return undefined;
+    const sym = scope.lookup(expr.object.name);
+    if (sym?.kind === "variable") return sym.declaration?.type?.name;
+    if (sym?.kind === "program") {
+      return hasFeature(this.features, FEATURES.program_methods)
+        ? sym.name
+        : undefined;
+    }
+    return undefined;
+  }
+
   /** The input parameters of the method a method-call expression names. */
   private methodInputs(
     objType: IECType | undefined,
     expr: MethodCallExpression,
     scope: Scope,
   ): CallInput[] | undefined {
-    let typeName: string | undefined;
-    if (objType?.typeKind === "elementary") {
-      typeName = (objType as ElementaryType).name;
-    } else if (expr.object.kind === "VariableExpression") {
-      const sym = scope.lookup(expr.object.name);
-      if (sym?.kind === "variable") typeName = sym.declaration?.type?.name;
-      else if (
-        sym?.kind === "program" &&
-        hasFeature(this.features, FEATURES.program_methods)
-      ) {
-        typeName = sym.name;
-      }
-    }
+    const typeName = this.methodObjectType(objType, expr, scope);
     return this.methodInputsOf(typeName, expr.methodName);
   }
 
@@ -37130,19 +37439,7 @@ export class TypeChecker {
     expr: MethodCallExpression,
     scope: Scope,
   ): CallInput[] | undefined {
-    let typeName: string | undefined;
-    if (objType?.typeKind === "elementary") {
-      typeName = (objType as ElementaryType).name;
-    } else if (expr.object.kind === "VariableExpression") {
-      const sym = scope.lookup(expr.object.name);
-      if (sym?.kind === "variable") typeName = sym.declaration?.type?.name;
-      else if (
-        sym?.kind === "program" &&
-        hasFeature(this.features, FEATURES.program_methods)
-      ) {
-        typeName = sym.name;
-      }
-    }
+    const typeName = this.methodObjectType(objType, expr, scope);
     return (
       this.methodInputsOf(typeName, expr.methodName) ??
       (typeName !== undefined

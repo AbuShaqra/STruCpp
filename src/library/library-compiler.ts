@@ -49,7 +49,7 @@ import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import {
   RUNTIME_NAMESPACE_NAMES,
-  RUNTIME_WRAPPER_TYPE_NAMES,
+  wrapperNameIsTaken,
 } from "../backend/global-naming.js";
 import {
   conflictsWithRuntime,
@@ -2644,7 +2644,7 @@ function runtimeCollidingNames(
     const upper = d.name.toUpperCase();
     return (
       RUNTIME_NAMESPACE_NAMES.has(upper) ||
-      (d.kind === "TypeDeclaration" && RUNTIME_WRAPPER_TYPE_NAMES.has(upper))
+      (d.kind === "TypeDeclaration" && wrapperNameIsTaken(upper))
     );
   });
   const names = new Map<string, string>();

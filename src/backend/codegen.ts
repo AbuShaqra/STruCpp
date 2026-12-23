@@ -232,7 +232,7 @@ import { withLibraryMockHooks } from "./library-mock-hooks.js";
 
 /** A call to a WSTRING function the runtime no longer declares outside `legacy`. */
 const LEGACY_CALL =
-  /(?<![\w.>:])W(?:LEN|LEFT|RIGHT|MID|CONCAT|INSERT|DELETE|REPLACE|FIND)(?=\()/;
+  /(?:(?<!\w)::strucpp::|(?<![\w.>:]))W(?:LEN|LEFT|RIGHT|MID|CONCAT|INSERT|DELETE|REPLACE|FIND)(?=\()/;
 
 /** The same call, or a string, character or comment that may hold its text. */
 const LEGACY_CALL_OR_TEXT = new RegExp(
@@ -4276,7 +4276,10 @@ export class CodeGenerator {
       for (const line of declaredLater[index]!) this.emitHeader(line);
 
       for (const chunk of block.chunks) {
-        for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
+        for (const line of this.emittedLibraryChunk(
+          chunk,
+          block.archive,
+        ).header.split("\n")) {
           this.emitHeader(line);
         }
       }
@@ -4451,7 +4454,9 @@ export class CodeGenerator {
 
       this.emit(`// Library: ${archive.manifest.name}`);
       for (const chunk of reachableChunks) {
-        for (const line of this.emittedLibraryChunk(chunk).cpp.split("\n")) {
+        for (const line of this.emittedLibraryChunk(chunk, archive).cpp.split(
+          "\n",
+        )) {
           this.emit(line);
         }
       }
@@ -5923,46 +5928,63 @@ export class CodeGenerator {
    * A library chunk as this build emits it: a test build gives a function
    * block its mock hooks, as the project's own function blocks have them.
    */
-  private emittedLibraryChunk(chunk: LibraryChunk): LibraryChunk {
-    const shared = this.withLegacyCalls(this.withSharedBases(chunk));
+  private emittedLibraryChunk(
+    chunk: LibraryChunk,
+    archive: StlibArchive,
+  ): LibraryChunk {
+    const shared = this.withLegacyCalls(this.withSharedBases(chunk), archive);
     return this.options.isTestBuild ? withLibraryMockHooks(shared) : shared;
   }
 
   /**
    * Calls to the runtime's former WSTRING functions in the code of a library
    * compiled by an earlier version, unless a FUNCTION, a METHOD or a member
-   * the code names has that name.
+   * its own code names has that name.
    */
-  private withLegacyCalls(chunk: LibraryChunk): LibraryChunk {
+  private withLegacyCalls(
+    chunk: LibraryChunk,
+    archive: StlibArchive,
+  ): LibraryChunk {
     if (!LEGACY_CALL.test(chunk.cpp) && !LEGACY_CALL.test(chunk.header)) {
       return chunk;
     }
+    // Only its own library and the ones that depends on can have declared the name
+    const known = new Set<StlibArchive>();
+    const visit = (a: StlibArchive): void => {
+      if (known.has(a)) return;
+      known.add(a);
+      for (const d of a.dependencies) {
+        const dependency = this.methodArchives.find(
+          (m) => m.manifest.name === d.name,
+        );
+        if (dependency !== undefined) visit(dependency);
+      }
+    };
+    visit(archive);
+    const libraries = [...known];
     const declared = (name: string): boolean =>
-      this.ast?.functions.some((f) => f.name.toUpperCase() === name) === true ||
-      this.methodArchives.some((a) =>
-        (a.chunks ?? []).some(
-          (c) => c.kind === "function" && c.name.toUpperCase() === name,
-        ),
-      ) ||
-      (chunk.kind !== "function" &&
-        this.methodArchives.some((a) =>
-          a.manifest.functionBlocks.some((fb) =>
-            fb.methods?.some((m) => m.name.toUpperCase() === name),
-          ),
-        )) ||
-      // A variable or block instance: named other than in a call
-      new RegExp(`\\b${name}\\b(?!\\()`).test(
-        `${chunk.header}\n${chunk.cpp}`.replace(LEGACY_CALL_OR_TEXT, (text) =>
-          /^\w/.test(text) ? `${text}(` : "",
-        ),
+      libraries.some(
+        (a) =>
+          (a.chunks ?? []).some(
+            (c) => c.kind === "function" && c.name.toUpperCase() === name,
+          ) ||
+          (chunk.kind !== "function" &&
+            a.manifest.functionBlocks.some((fb) =>
+              fb.methods?.some((m) => m.name.toUpperCase() === name),
+            )),
       );
     const kept = new Map<string, boolean>();
     const qualified = (code: string): string =>
-      code.replace(LEGACY_CALL_OR_TEXT, (text) => {
-        if (!/^\w/.test(text)) return text;
-        const keep = kept.get(text) ?? declared(text);
-        kept.set(text, keep);
-        return keep ? text : `strucpp::legacy::${text}`;
+      code.replace(LEGACY_CALL_OR_TEXT, (text: string, at: number) => {
+        const name = /^(?:::strucpp::)?(\w+)$/.exec(text)?.[1];
+        if (name === undefined) return text;
+        const keep = kept.get(name) ?? declared(name);
+        kept.set(name, keep);
+        // A member named so: its call as a block instance, or its initial value
+        const line = code.slice(code.lastIndexOf("\n", at) + 1, at);
+        const member =
+          code.startsWith("()", at + text.length) || /^\s*: /.test(line);
+        return keep || member ? text : `strucpp::legacy::${name}`;
       });
     return {
       ...chunk,
@@ -8700,22 +8722,11 @@ export class CodeGenerator {
       return;
     }
     if (stmt.target.kind === "CallResultAccessExpression") {
-      const chain = stmt.target.accessChain;
-      const last = chain[chain.length - 1];
-      const callBit =
-        last?.kind === "field"
-          ? this.bitIndexCode(last.name, stmt.target.namedBitIndex === true)
-          : undefined;
-      if (callBit !== undefined) {
-        const base = this.generateCallResultAccess({
-          ...stmt.target,
-          accessChain: chain.slice(0, -1),
-        });
-        const value = this.generateExpression(stmt.value);
-        const tmp = `__gbv_${this.tempVarCounter++}`;
-        this.emit(
-          `${indent}{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value}); __gbb = (__gbb & ~(1ULL << ${callBit})) | ((${tmp} ? 1ULL : 0ULL) << ${callBit}); }`,
-        );
+      const store = this.callResultBitStore(stmt.target, () =>
+        this.generateExpression(stmt.value),
+      );
+      if (store !== undefined) {
+        this.emit(`${indent}${store}`);
         return;
       }
     }
@@ -9501,22 +9512,10 @@ export class CodeGenerator {
     copyArg: InOutCopyArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
-    // A UNION member is read and written through two proxies, so its index is read once too
-    if (
-      copyArg.sharedElement !== true &&
-      copyArg.once !== true &&
-      copyArg.value.unionMember !== true
-    ) {
-      return this.inOutCopyCore(copyArg, tmp);
-    }
+    if (copyArg.valueRef === true) return this.inOutCopyCore(copyArg, tmp);
     // `F(o => ga[Tick()])`: the index is read once, before the lock, and the
     // copy-out stores into the same element (item 139)
-    const indices = this.accessSteps(copyArg.value)
-      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
-      .filter(
-        (ix) =>
-          !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
-      );
+    const indices = this.changingIndices(copyArg.value);
     const reads = indices.map((ix) => {
       const name = `__gri_${this.tempVarCounter++}`;
       const code = this.generateExpression(ix);
@@ -9537,12 +9536,72 @@ export class CodeGenerator {
     }
   }
 
+  /** The indices of `value` that are no constants and not yet held in a snapshot. */
+  private changingIndices(value: Expression): Expression[] {
+    if (value.kind !== "VariableExpression") return [];
+    return this.accessSteps(value)
+      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+      .filter(
+        (ix) =>
+          !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
+      );
+  }
+
+  /** Read those indices once, ahead of the statements that repeat `value`; the caller releases them. */
+  private holdIndices(value: Expression, indent: string): Expression[] {
+    const indices = this.changingIndices(value);
+    for (const ix of indices) {
+      const name = `__gri_${this.tempVarCounter++}`;
+      this.emit(
+        `${indent}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+      );
+      this.argumentSnapshots.set(ix, name);
+    }
+    return indices;
+  }
+
+  /** The value a copied in/out of type `type` starts at, and the way back from it. */
+  private copiedInOut(
+    type: TypeReference | undefined,
+    value: Expression,
+  ): { copyIn: string; copyBack: (from: string) => string } {
+    const read = this.generateLvalue(value);
+    const plain =
+      value.kind === "VariableExpression" && value.unionMember === true
+        ? `union_value(${read})`
+        : read;
+    const copyIn =
+      value.inOutEnum !== undefined
+        ? this.inOutEnumCast(value, plain, true)
+        : plain === read &&
+            value.structCopyFrom !== undefined &&
+            value.structCopyTo !== undefined
+          ? this.structBaseCopyExpression(
+              read,
+              value.structCopyFrom,
+              value.structCopyTo,
+            )
+          : plain;
+    // TIME bound to an LTIME in-out (or the reverse): narrowed on the way
+    const narrowing =
+      type === undefined ? {} : this.temporalInOutNarrowing(type, value);
+    const narrow = (fn: string | undefined, v: string): string =>
+      fn === undefined ? v : `${fn}(static_cast<int64_t>(${v}))`;
+    return {
+      copyIn: narrow(narrowing.narrowIn, copyIn),
+      copyBack: (from) =>
+        this.inOutEnumCast(value, narrow(narrowing.narrowOut, from), false),
+    };
+  }
+
   /** Enumeration `name` as a body writes it: qualified where a variable of its name hides it. */
   private enumInBody(name: string): string {
     const upper = name.toUpperCase();
     const own = this.currentFBName ?? this.currentProgramName;
     const hidden =
       this.currentScopeVarTypes.has(upper) ||
+      (own !== undefined && this.accessLookup.field(own, name) !== undefined) ||
+      this.classMemberFunctionNames().has(upper) ||
       this.memberBlocks(own).some((block) =>
         block.declarations.some((d) =>
           d.names.some((n) => n.toUpperCase() === upper),
@@ -13310,12 +13369,35 @@ export class CodeGenerator {
     return "call result";
   }
 
+  /** The store of `value` into a bit of a returned variable (`f.GS()^.w.3`); undefined for no bit. */
+  private callResultBitStore(
+    target: CallResultAccessExpression,
+    value: () => string,
+  ): string | undefined {
+    const chain = target.accessChain;
+    const last = chain[chain.length - 1];
+    const bit =
+      last?.kind === "field"
+        ? this.bitIndexCode(last.name, target.namedBitIndex === true)
+        : undefined;
+    if (bit === undefined) return undefined;
+    const base = this.generateCallResultAccess({
+      ...target,
+      accessChain: chain.slice(0, -1),
+    });
+    const tmp = `__gbv_${this.tempVarCounter++}`;
+    return `{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value()}); __gbb = (__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}); }`;
+  }
+
   private generateCallResultAccess(expr: CallResultAccessExpression): string {
     // `f()^` bound to an output or VAR_IN_OUT: the target as the IECVar the parameter binds
-    if (expr.inOutPointee === true && !this.pointeeBinding.has(expr)) {
+    if (expr.inOutPointee !== undefined && !this.pointeeBinding.has(expr)) {
       this.pointeeBinding.add(expr);
       try {
-        return `::strucpp::iec_var_at(${this.generateCallResultAccess(expr)})`;
+        const variable = `::strucpp::iec_var_at(${this.generateCallResultAccess(expr)})`;
+        return expr.inOutPointee === "value"
+          ? `::strucpp::iec_value_ref(${variable})`
+          : variable;
       } finally {
         this.pointeeBinding.delete(expr);
       }
@@ -13941,7 +14023,8 @@ export class CodeGenerator {
     }
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
-    const selfProperty = this.selfPropertyAccess(expr);
+    const selfProperty =
+      expr.typedLiteral === true ? undefined : this.selfPropertyAccess(expr);
     if (selfProperty) return this.generateVariableExpression(selfProperty);
 
     const nameUpper = expr.name.toUpperCase();
@@ -15043,7 +15126,8 @@ export class CodeGenerator {
   private sharedMemberReference(
     expr: VariableExpression,
   ): MemberReferenceSplit | undefined {
-    const selfProperty = this.selfPropertyAccess(expr);
+    const selfProperty =
+      expr.typedLiteral === true ? undefined : this.selfPropertyAccess(expr);
     if (selfProperty !== undefined) expr = selfProperty;
     const upper = expr.name.toUpperCase();
     // `lr.r2`: a reference inside a locked plain reference's target
@@ -18184,6 +18268,7 @@ export class CodeGenerator {
     this.emit(`${inner}auto&& ${recv} = ${receiver};`);
     const unbinds: string[] = [];
     const copyOuts: Array<{ target: Expression; source: string }> = [];
+    const held: Expression[] = [];
     for (const { arg, name } of inputBindings) {
       const upper = name.toUpperCase();
       const member = `${recv}.${this.fbParamMemberName(upper, ownerType)}`;
@@ -18203,18 +18288,14 @@ export class CodeGenerator {
         ) {
           const tmp = `__io_${this.tempVarCounter++}`;
           this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
-          const copyIn =
-            arg.value.structCopyFrom !== undefined &&
-            arg.value.structCopyTo !== undefined
-              ? this.structBaseCopyExpression(
-                  this.generateLvalue(arg.value),
-                  arg.value.structCopyFrom,
-                  arg.value.structCopyTo,
-                )
-              : this.generateLvalue(arg.value);
+          held.push(...this.holdIndices(arg.value, inner));
+          const { copyIn, copyBack } = this.copiedInOut(
+            this.fbInOutType(ownerType, upper),
+            arg.value,
+          );
           this.emit(`${inner}${tmp} = ${copyIn};`);
           this.emit(`${inner}${member}.bind(${tmp});`);
-          copyOuts.push({ target: arg.value, source: tmp });
+          copyOuts.push({ target: arg.value, source: copyBack(tmp) });
           unbinds.push(`${inner}${member}.unbind();`);
         } else if (
           arg.inOutAliasBase === true &&
@@ -18286,6 +18367,7 @@ export class CodeGenerator {
       this.declaredEnoType(ownerType) === "BOOL",
     );
     for (const unbind of unbinds) this.emit(unbind);
+    for (const ix of held) this.argumentSnapshots.delete(ix);
     this.emit(`${indent}}`);
     return true;
   }
@@ -18757,6 +18839,13 @@ export class CodeGenerator {
       if (i >= exprCount) break; // padded temp vars have no expr to infer from
       if (argExprs[i]?.inOutTemp === true) continue; // the temp already has the parameter type
       const expr = argExprs[i]!.value;
+      // So has the temporary of an in/out or output passed by copy
+      if (
+        expr.kind === "VariableExpression" &&
+        this.globalInOutTemps.has(expr)
+      ) {
+        continue;
+      }
       const argType = this.inferExprType(expr);
       if (!argType) continue;
       const paramType = paramTypes[i]!;
@@ -19854,9 +19943,8 @@ export class CodeGenerator {
               ? `itf_ref(${instance()})`
               : reachedProgram !== undefined
                 ? this.sharedProgramInstance(reachedProgram)
-                : varType !== undefined &&
-                    (this.memberMangledNames.has(prefix.toUpperCase()) ||
-                      this.varInstMangledNames.has(prefix.toUpperCase()))
+                : this.memberMangledNames.has(prefix.toUpperCase()) ||
+                    this.varInstMangledNames.has(prefix.toUpperCase())
                   ? instance()
                   : this.scopeRefKind(prefix.toUpperCase()) ===
                         "reference_to" ||
@@ -23222,6 +23310,19 @@ export class CodeGenerator {
     indent: string,
     program?: string,
   ): void {
+    // `fbs[Next()](i := 1, o => x)`: several statements name the instance
+    if (
+      call.instance !== undefined &&
+      this.changingIndices(call.instance).length > 0
+    ) {
+      this.emit(`${indent}{`);
+      const inner = indent + this.options.indent;
+      const held = this.holdIndices(call.instance, inner);
+      this.generateFBInvocation(call, inner, program);
+      for (const ix of held) this.argumentSnapshots.delete(ix);
+      this.emit(`${indent}}`);
+      return;
+    }
     const rawName = this.resolveVariableBaseName(call.functionName);
 
     // Calling a function-block instance that is a shared global: not yet
@@ -23363,6 +23464,7 @@ export class CodeGenerator {
     const copyOuts: Array<{ target: Expression; source: string }> = [];
     const copyBacks: string[] = [];
     const unbinds: string[] = [];
+    const held: Expression[] = [];
     for (const binding of bindings) {
       const { arg, param } = binding;
       const member = `${instanceName}.${this.fbParamMemberName(param, fbTypeName)}`;
@@ -23431,6 +23533,7 @@ export class CodeGenerator {
             `${indent}${refType} ${tmp}(${this.generateLvalue(value)});`,
           );
         } else {
+          held.push(...this.holdIndices(value, indent));
           this.emit(`${indent}${refType}::target_type ${tmp}_v;`);
           this.emit(`${indent}${tmp}_v = ${this.generateExpression(value)};`);
           this.emit(`${indent}${refType} ${tmp}(${tmp}_v);`);
@@ -23464,47 +23567,15 @@ export class CodeGenerator {
         if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
-        const read = this.generateLvalue(arg.value);
-        const copyIn =
-          arg.value.inOutEnum !== undefined
-            ? this.inOutEnumCast(
-                arg.value,
-                arg.value.kind === "VariableExpression" &&
-                  arg.value.unionMember === true
-                  ? `union_value(${read})`
-                  : read,
-                true,
-              )
-            : arg.value.kind === "VariableExpression" &&
-                arg.value.unionMember === true
-              ? `union_value(${read})`
-              : arg.value.structCopyFrom !== undefined &&
-                  arg.value.structCopyTo !== undefined
-                ? this.structBaseCopyExpression(
-                    read,
-                    arg.value.structCopyFrom,
-                    arg.value.structCopyTo,
-                  )
-                : read;
-        // TIME bound to an LTIME in-out (or the reverse): narrowed on the way
-        const inOutType = this.fbInOutType(fbTypeName, param);
-        const narrowing =
-          inOutType === undefined
-            ? {}
-            : this.temporalInOutNarrowing(inOutType, arg.value);
-        const narrow = (fn: string | undefined, v: string): string =>
-          fn === undefined ? v : `${fn}(static_cast<int64_t>(${v}))`;
+        held.push(...this.holdIndices(arg.value, indent));
+        const { copyIn, copyBack } = this.copiedInOut(
+          this.fbInOutType(fbTypeName, param),
+          arg.value,
+        );
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
-        this.emit(`${indent}${tmp} = ${narrow(narrowing.narrowIn, copyIn)};`);
+        this.emit(`${indent}${tmp} = ${copyIn};`);
         this.emit(`${indent}${member}.bind(${tmp});`);
-        copyOuts.push({
-          target: arg.value,
-          source: this.inOutEnumCast(
-            arg.value,
-            narrow(narrowing.narrowOut, tmp),
-            false,
-          ),
-        });
+        copyOuts.push({ target: arg.value, source: copyBack(tmp) });
         unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref") {
         this.emit(
@@ -23591,6 +23662,7 @@ export class CodeGenerator {
       for (const line of copyBacks) this.emit(`${indent}${line}`);
     }
     for (const line of unbinds) this.emit(`${indent}${line}`);
+    for (const ix of held) this.argumentSnapshots.delete(ix);
     if (indent !== outerIndent) this.emit(`${outerIndent}}`);
     indent = outerIndent;
 
@@ -24153,7 +24225,9 @@ export class CodeGenerator {
     const bitStore =
       target.kind === "VariableExpression"
         ? this.bitStore(target, source)
-        : undefined;
+        : target.kind === "CallResultAccessExpression"
+          ? this.callResultBitStore(target, () => source)
+          : undefined;
     if (bitStore !== undefined) {
       this.emit(`${indent}${bitStore}`);
       return;

@@ -223,6 +223,22 @@ This file is the summary; that file is the detail.
   in the numeric standard functions, whose arguments are wrapped in `TO_<base>`: `enumArgumentsAsNumbers`). Checked against 137 statements
   of a TwinCAT probe; still accepted here and refused there: `e := DINT#5`, `e := ES#S1`, `by := e` (an INT enumeration into a BYTE) and
   `x : INT := S1 + 1` of a strict one. Tests: `enumeration-numbers-e2e.test.ts`.
+- **In/outs and names after the second review (branch `fix/findings-review`, merged):** an in/out passed by copy, and a called instance
+  `fi[Nx()](...)`, read their index once (`changingIndices`, `holdIndices`, `copiedInOut`, `codegen.ts`). The in/outs of an instance in an
+  array or behind a pointer and of `SUPER^.M(...)` are checked and copied as a plain instance's (`callInputs`). A returned pointer's target
+  is bound to a library callee's in/out too, and to a parameter that differs only by an alias (`differOnlyInAliases`); a BIT there is refused
+  for a FUNCTION or METHOD and stored for a block's output (`callResultBitStore`). An integer variable goes to an enumeration in/out by copy
+  (`integerEnumBase`). An enumeration value cannot be assigned, addressed or selected from (`refuseEnumValueAsVariable`), in every dialect.
+  A FUNCTION's own result has its declared type in an expression. `STRING(.K)` takes the global beside a local `K` (the name keeps its
+  dot in `maxLength`). The legacy WSTRING calls of an older archive are decided by its own library and dependencies (`withLegacyCalls`).
+  A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
+- **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F74) the earlier
+  of two values for one member of an initial value is dropped unchecked, an undeclared name in it too (`dropRepeatedElement`,
+  `standard-parameter-names.ts`); (F75) initial values of locals that name each other fail g++, of outputs read uninitialized, both
+  without a message; (F76) a METHOD returning POINTER TO a subrange fails g++ at `f.G()^`; (F77) `f.GS()^.p := ADR(i)` and
+  `f.GS()^.p^` are refused; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
+  it; (F79) a PROGRAM variable's initial value naming a later variable reads it uninitialized; (F80) one variable bound to two enumeration
+  in/outs of a call is copied twice, by reference in TwinCAT.
 - **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature

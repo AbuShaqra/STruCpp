@@ -717,6 +717,7 @@ export class ProjectModelBuilder {
         `Duplicate program declaration: ${prog.name}`,
         prog.sourceSpan.startLine,
         prog.sourceSpan.startCol,
+        prog.sourceSpan.file,
       );
       return;
     }
@@ -766,6 +767,7 @@ export class ProjectModelBuilder {
         `Duplicate function declaration: ${func.name}`,
         func.sourceSpan.startLine,
         func.sourceSpan.startCol,
+        func.sourceSpan.file,
       );
       return;
     }
@@ -849,6 +851,7 @@ export class ProjectModelBuilder {
         `Duplicate function block declaration: ${fb.name}`,
         fb.sourceSpan.startLine,
         fb.sourceSpan.startCol,
+        fb.sourceSpan.file,
       );
       return;
     }
@@ -1142,6 +1145,7 @@ export class ProjectModelBuilder {
           `Unknown program type '${instance.programType}' in program instance '${instance.instanceName}'`,
           instance.sourceSpan.startLine,
           instance.sourceSpan.startCol,
+          instance.sourceSpan.file,
         );
       }
 
@@ -1155,6 +1159,7 @@ export class ProjectModelBuilder {
             `Unknown task '${instance.taskName}' in program instance '${instance.instanceName}'`,
             instance.sourceSpan.startLine,
             instance.sourceSpan.startCol,
+            instance.sourceSpan.file,
           );
         }
       } else {
