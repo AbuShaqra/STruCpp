@@ -250,8 +250,9 @@ This file is the summary; that file is the detail.
   `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.
   Still refused with a message, assign the pointer to a variable first: `f.GS()^.ps[1]` and a character of a STRING there. Tests:
   `returned-pointer-members-e2e.test.ts`.
-- **Found there, open:** (F82) a missing `^` (`pn.k` with `pn : POINTER TO S`) or one too many (`i^`, `s.txt^`, `q^.pp^^^`) on a variable gets no
-  message and fails in g++; only a REFERENCE TO variable's `rp^` is refused.
+- **A missing or extra `^` (F82, branch `fix/findings-carets`, merged):** `pn.k` with `pn : POINTER TO S` and `i^`, `s.txt^`, `q^.pp^^^` are
+  errors in every dialect (`refuseMismatchedCaret`, `type-checker.ts`); they had no message and failed in g++. `s.pp^^ := v` checks the value.
+  Tests: `caret-mismatch.test.ts`.
 - **VAR_STAT (F81, branch `feature/twincat-var-stat`, merged):** new feature `var_stat` (TwinCAT profile only). A `VAR` block marked
   `isStatic` (`ast.ts`), a `static` local of the C++ function or a `static` class member (`emitStaticMembers`, `codegen.ts`); rules in
   `static-variables.ts`, taken from a TwinCAT probe (C0172, C0175, C0549). A FUNCTION with one counts as having effects (`STATIC`,
