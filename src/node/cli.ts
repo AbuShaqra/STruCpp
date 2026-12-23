@@ -1403,6 +1403,21 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (result.symbolTables) {
     const testErrors: CompileError[] = [];
     for (const tf of testFiles) {
+      // Read before the analysis, which gives the names their C++ spelling
+      const ambiguous = testFileAmbiguousNameWarnings(
+        tf,
+        compileOptions.libraries ?? [],
+        result.ast,
+        {
+          namespaces: hasFeature(
+            testDialect.features,
+            FEATURES.library_namespaces,
+          ),
+        },
+        sourceNameLocator(
+          new Map(testSources.map((t) => [t.fileName, t.source])),
+        ),
+      );
       const analysisResult = analyzeTestFile(
         tf,
         result.symbolTables,
@@ -1416,23 +1431,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
       );
       testErrors.push(...analysisResult.errors);
       printDiagnostics(
-        [
-          ...analysisResult.warnings,
-          ...testFileAmbiguousNameWarnings(
-            tf,
-            compileOptions.libraries ?? [],
-            result.ast,
-            {
-              namespaces: hasFeature(
-                testDialect.features,
-                FEATURES.library_namespaces,
-              ),
-            },
-            sourceNameLocator(
-              new Map(testSources.map((t) => [t.fileName, t.source])),
-            ),
-          ),
-        ],
+        [...analysisResult.warnings, ...ambiguous],
         testSources,
         "warn",
       );

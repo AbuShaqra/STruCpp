@@ -17,8 +17,10 @@ import type {
   CompilationUnit,
   FunctionDeclaration,
   TypeReference,
+  VarBlock,
   VarDeclaration,
   AssertCall,
+  BinaryExpression,
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
@@ -28,7 +30,6 @@ import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { programsReachedByName } from "../semantic/program-access.js";
-import { charLiteralUnits } from "../literal-utils.js";
 import { collectFileScopeGlobals } from "../project-model.js";
 
 export class TestCodeGenerator extends CodeGenerator {
@@ -457,7 +458,49 @@ export class TestCodeGenerator extends CodeGenerator {
 
   /** Generate a C++ expression string from an AST Expression. */
   emitExpression(expr: Expression): string {
-    return this.generateExpression(expr);
+    return this.generateApart(expr);
+  }
+
+  /**
+   * The operands of an assertion as C++ statements run in the order written,
+   * and what names each value after them. A literal needs no statement.
+   */
+  emitAssertedOperands(operands: readonly Expression[]): {
+    statements: string[];
+    values: string[];
+  } {
+    const statements: string[] = [];
+    const values = operands.map((operand, i) => {
+      const cpp = this.emitExpression(operand);
+      let inner = operand;
+      while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      if (inner.kind === "LiteralExpression") return cpp;
+      const name = `__v${i}`;
+      // By reference: a block is not copied, an INTERFACE compares its address
+      statements.push(`const auto& ${name} = strucpp::iec_snapshot(${cpp});`);
+      return name;
+    });
+    return { statements, values };
+  }
+
+  /** The comparison of an assertion, on the values its operands gave, as the operator computes it. */
+  emitAssertedComparison(
+    comparison: BinaryExpression,
+    left: string,
+    right: string,
+  ): { holds: string; structs: boolean } {
+    return {
+      holds: this.binaryExpressionCpp(comparison, left, right),
+      structs:
+        comparison.comparesReferences !== true &&
+        (this.structOperandName(comparison.left) ??
+          this.structOperandName(comparison.right)) !== undefined,
+    };
+  }
+
+  /** Initial values whose PROPERTYs are set after the instance's FB_init. */
+  markInitialValues(blocks: readonly VarBlock[]): void {
+    for (const block of blocks) this.markLateProperties(block);
   }
 
   /**
@@ -470,31 +513,17 @@ export class TestCodeGenerator extends CodeGenerator {
     cppType: string,
     stTypeName: string | undefined,
   ): string {
-    return this.generateInitializer(expr, cppType, stTypeName);
-  }
-
-  /**
-   * `a = b` / `a <> b` of two STRUCT values as C++ (memberwise), or undefined
-   * when an operand is not a STRUCT.
-   */
-  emitStructComparison(
-    operator: "=" | "<>",
-    left: Expression,
-    right: Expression,
-  ): string | undefined {
-    if (
-      this.structOperandName(left) === undefined ||
-      this.structOperandName(right) === undefined
-    ) {
-      return undefined;
+    const saved = this.outputTempFrame;
+    const temps: string[] = [];
+    this.outputTempFrame = temps;
+    try {
+      const value = this.generateInitializer(expr, cppType, stTypeName);
+      return temps.length === 0
+        ? value
+        : `[&]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
+    } finally {
+      this.outputTempFrame = saved;
     }
-    return this.generateExpression({
-      kind: "BinaryExpression",
-      operator,
-      left,
-      right,
-      sourceSpan: left.sourceSpan,
-    });
   }
 
   /**
@@ -554,31 +583,6 @@ export class TestCodeGenerator extends CodeGenerator {
     // Use mapTypeRefToCpp to handle inline array types (__INLINE_ARRAY_*)
     // with arrayDimensions and elementTypeName
     return this.mapTypeRefToCpp(typeOrName);
-  }
-
-  /**
-   * ASSERT_EQ / ASSERT_NEQ of a CHAR or WCHAR and a one-character literal:
-   * the literal is that character, as in `c = 'x'` (test bodies are not
-   * type-checked, so the assert adapts it here).
-   */
-  adaptAssertCharLiterals(a: Expression, b: Expression): void {
-    for (const [value, other] of [
-      [a, b],
-      [b, a],
-    ] as const) {
-      const t = this.inferExprType(other);
-      if (t !== "CHAR" && t !== "WCHAR") continue;
-      if (value.kind !== "LiteralExpression") continue;
-      const want = t === "CHAR" ? "STRING" : "WSTRING";
-      if (value.literalType !== want || (value.typePrefix ?? "") !== "") {
-        continue;
-      }
-      const raw = `${t}#${value.rawValue}`;
-      if (charLiteralUnits(raw).units.length !== 1) continue;
-      value.literalType = t;
-      value.rawValue = raw;
-      value.value = raw;
-    }
   }
 
   // --- Hook overrides ---

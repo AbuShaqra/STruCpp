@@ -405,7 +405,15 @@ export function runE2ETestPipeline(
   const { pous } = result.ast ? buildPOUInfoFromAST(result.ast) : { pous: [] };
 
   // 3. Parse test file (uppercase to match case-insensitive ST semantics)
-  const parseResult = parseTestFile(uppercaseSource(testST), testFileName);
+  const testDialect =
+    opts.testFeatures !== undefined
+      ? resolveDialect({ features: opts.testFeatures })
+      : undefined;
+  const parseResult = parseTestFile(
+    uppercaseSource(testST),
+    testFileName,
+    testDialect,
+  );
   if (parseResult.errors.length > 0) {
     throw new Error(
       `Test parse failed: ${parseResult.errors.map((e) => e.message).join(', ')}`,
@@ -418,9 +426,7 @@ export function runE2ETestPipeline(
       parseResult.testFile,
       result.symbolTables,
       opts.passSourceAst === true ? result.ast : undefined,
-      opts.testFeatures !== undefined
-        ? resolveDialect({ features: opts.testFeatures })
-        : undefined,
+      testDialect,
       undefined,
       result.symbolTables?.resolvedLibraries ?? result.resolvedLibraries,
     );

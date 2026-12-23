@@ -14,6 +14,7 @@
 
 import { blockNamed } from "../frontend/declaration-index.js";
 import type {
+  ASTNode,
   CompilationUnit,
   Expression,
   FunctionCallExpression,
@@ -415,6 +416,7 @@ function collectFieldProblems(
 export function validateUnionInitializers(
   ast: CompilationUnit,
   report: UnionReporter,
+  roots: readonly ASTNode[] = [ast],
 ): void {
   if (!ast.types.some((t) => isUnionDefinition(t.definition))) return;
   const index = new UnitIndex(ast);
@@ -428,7 +430,7 @@ export function validateUnionInitializers(
       report(problem.message, problem.value.sourceSpan);
     }
   };
-  walkAST(ast, (node) => {
+  const visit = (node: ASTNode): boolean | void => {
     if (node.kind === "TypeDeclaration") {
       const decl = node as TypeDeclaration;
       if (decl.defaultValue) {
@@ -448,7 +450,8 @@ export function validateUnionInitializers(
     const decl = node as VarDeclaration;
     if (decl.initialValue) check(decl.type, decl.initialValue);
     return false;
-  });
+  };
+  for (const root of roots) walkAST(root, visit);
 }
 
 /** What a name not declared in the unit is, for {@link unionLoweringErrors}. */

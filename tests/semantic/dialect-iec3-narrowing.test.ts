@@ -514,11 +514,11 @@ END_TEST
     {
       feature: "pointer_to",
       test: `TEST 'adr'
-VAR x : INT; a : ARRAY[0..10] OF INT; END_VAR
-x := a[ADR(x)];
+VAR x : INT; u : ULINT; END_VAR
+u := ADR(x);
 END_TEST
 `,
-      refusals: ["3:8: ADR needs the feature pointer_to"],
+      refusals: ["3:6: ADR needs the feature pointer_to"],
     },
   ];
 

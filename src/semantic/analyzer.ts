@@ -73,6 +73,10 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
+  declaredPouNames,
+  renamePouReferencesInTests,
+} from "../backend/pou-naming.js";
+import {
   completePartialInitializers,
   completeTestInitializer,
 } from "../frontend/type-defaults.js";
@@ -84,6 +88,7 @@ import {
   SYSTEM_TYPES_FILE,
   lowerTestFileSystemNames,
 } from "./any-inputs.js";
+import { lowerTestPropertyCalls } from "./lower-property-calls.js";
 import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
@@ -92,7 +97,7 @@ import type {
   LibraryFBEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
-import { Scope, SymbolTables } from "./symbol-table.js";
+import { DuplicateSymbolError, Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
 import {
   constantReboundAt,
@@ -143,6 +148,7 @@ import {
   fbInitAssignedNames,
   fbInitInputs,
   prepareFbInit,
+  refuseNewArguments,
   symbolTableFbInitLookup,
   validateEmptyInitParentheses,
   validateFbInitArguments,
@@ -3297,7 +3303,7 @@ export class SemanticAnalyzer {
     this.validateTypeContainmentCycles(ast);
 
     // An integer division or MOD by the constant 0
-    this.validateConstantZeroDivisors(ast);
+    this.validateConstantZeroDivisors([ast]);
 
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
@@ -3396,7 +3402,7 @@ export class SemanticAnalyzer {
     this.validateArrayShapes(ast);
 
     // Validate that structure initializers only appear where IEC allows them
-    this.validateStructInitializerPlacement(ast);
+    this.validateStructInitializerPlacement([ast]);
 
     // Validate that an enumeration type's default is one of its values
     this.validateEnumTypeDefaults(ast);
@@ -3492,10 +3498,10 @@ export class SemanticAnalyzer {
   private validateLiteralRanges(ast: CompilationUnit): void {
     this.validateStringLiteralNul(ast);
     this.validateStringLiteralLengths(ast);
-    this.validateIntegerLiteralRange(ast);
+    this.validateIntegerLiteralRange([ast]);
     this.validateStringLiteralCharset(ast);
     this.validateLtimeLiteralRange(ast);
-    this.validateRealLiteralRange(ast);
+    this.validateRealLiteralRange([ast]);
   }
 
   /**
@@ -4056,11 +4062,32 @@ export class SemanticAnalyzer {
    * resolve), so this can only ever add diagnostics for definite mistakes.
    */
   private validateArrayShapes(ast: CompilationUnit): void {
+    const checkPou = this.subscriptCountCheck(ast);
+    for (const prog of ast.programs) {
+      checkPou(prog.varBlocks, [prog.body]);
+      for (const method of prog.methods) {
+        checkPou([...prog.varBlocks, ...method.varBlocks], [method.body]);
+      }
+    }
+    for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
+    for (const fb of ast.functionBlocks) {
+      checkPou(fb.varBlocks, [fb.body]);
+      for (const method of fb.methods) {
+        // A method sees its own locals plus the FB's members.
+        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
+      }
+    }
+  }
+
+  /** Checks the subscript counts in the bodies of a POU declaring `blocks`. */
+  private subscriptCountCheck(
+    ast: CompilationUnit,
+  ): (blocks: readonly VarBlock[], bodies: Statement[][]) => void {
     // Globals are visible to every POU, and are the fallback when a name isn't
     // one of the POU's own variables.
     const globals = new Map<string, TypeReference>();
     const addDecls = (
-      blocks: VarBlock[],
+      blocks: readonly VarBlock[],
       into: NameScope<TypeReference>,
     ): void => {
       for (const block of blocks) {
@@ -4085,27 +4112,11 @@ export class SemanticAnalyzer {
       }
     }
 
-    // Per-POU: the subscript counts in its body.
-    const checkPou = (blocks: VarBlock[], bodies: Statement[][]): void => {
+    return (blocks, bodies) => {
       const scope = nestedScope(globals);
       addDecls(blocks, scope);
       for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
     };
-
-    for (const prog of ast.programs) {
-      checkPou(prog.varBlocks, [prog.body]);
-      for (const method of prog.methods) {
-        checkPou([...prog.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
-    for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
-    for (const fb of ast.functionBlocks) {
-      checkPou(fb.varBlocks, [fb.body]);
-      for (const method of fb.methods) {
-        // A method sees its own locals plus the FB's members.
-        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
   }
 
   /** Check every declaration's initializer against its array shape, everywhere a declaration can appear. */
@@ -4602,11 +4613,11 @@ export class SemanticAnalyzer {
    * (`TypeDeclaration.defaultValue`, Annex B.1.3.3) — so the legal forms, including
    * a structure initializer nested inside an array literal, are never visited.
    */
-  private validateStructInitializerPlacement(ast: CompilationUnit): void {
+  private validateStructInitializerPlacement(roots: readonly ASTNode[]): void {
     // Identity set rather than a node-kind test: only the initializer's own root
     // is legal, and pruning there covers everything beneath it.
     const declarationInitializers = new Set<Expression>();
-    walkAST(ast, (node) => {
+    walkRoots(roots, (node) => {
       if (node.kind === "VarDeclaration") {
         const decl = node as VarDeclaration;
         if (decl.initialValue) declarationInitializers.add(decl.initialValue);
@@ -4616,7 +4627,7 @@ export class SemanticAnalyzer {
       }
     });
 
-    walkAST(ast, (node) => {
+    walkRoots(roots, (node) => {
       if (declarationInitializers.has(node as Expression)) return false;
       if (node.kind !== "StructInitializerExpression") return;
       const span = node.sourceSpan;
@@ -4646,8 +4657,8 @@ export class SemanticAnalyzer {
    * above 2^53; codegen lowers from the same exact value (see
    * `formatIntegerLiteral`), so the two agree on what is representable.
    */
-  private validateIntegerLiteralRange(ast: CompilationUnit): void {
-    walkAST(ast, (node) => {
+  private validateIntegerLiteralRange(roots: readonly ASTNode[]): void {
+    walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
@@ -4779,8 +4790,8 @@ export class SemanticAnalyzer {
    * Reject an untyped real literal no LREAL can hold (`1E400`): its value would
    * be infinite, which the C++ compiler refuses.
    */
-  private validateRealLiteralRange(ast: CompilationUnit): void {
-    walkAST(ast, (node) => {
+  private validateRealLiteralRange(roots: readonly ASTNode[]): void {
+    walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
@@ -7480,6 +7491,9 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
   ): void {
     for (const stmt of stmts) {
+      for (const value of testStatementValues(stmt)) {
+        this.validateExpression(value, varTypeMap, ast);
+      }
       // Check expressions in assignments
       if (stmt.kind === "AssignmentStatement") {
         this.validateExpression(stmt.target, varTypeMap, ast);
@@ -7849,6 +7863,18 @@ export class SemanticAnalyzer {
     return params;
   }
 
+  /** Upper-case names of a FUNCTION's inputs, in/outs and outputs; undefined where its archive records none. */
+  private functionParameterNames(sym: FunctionSymbol): string[] | undefined {
+    if (sym.parameters.length > 0) {
+      return sym.parameters.map((p) => p.name.toUpperCase());
+    }
+    if (sym.libraryName !== undefined) return undefined;
+    return sym.declaration.varBlocks
+      .filter((b) => PARAMETER_BLOCKS.has(b.blockType))
+      .flatMap((b) => b.declarations)
+      .flatMap((d) => d.names.map((n) => n.toUpperCase()));
+  }
+
   /** Upper-case names of a user FUNCTION's inputs that carry an implicit-parameter attribute. */
   private implicitParameterNames(sym: FunctionSymbol): Set<string> {
     const names = new Set<string>();
@@ -7875,6 +7901,23 @@ export class SemanticAnalyzer {
     misnamed = 0,
   ): void {
     const inputParams = this.functionInputParams(sym);
+    const free = this.functionParameterNames(sym);
+    if (free !== undefined) {
+      const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
+      const extra = userArgs.filter((a) => a.name === undefined && !a.isOutput)[
+        free.filter((name) => !claimed.has(name)).length
+      ];
+      if (extra !== undefined) {
+        const at = extra.sourceSpan ?? extra.value.sourceSpan;
+        this.addError(
+          `Too many arguments: '${expr.functionName.toUpperCase()}' has ${free.length} parameter${free.length === 1 ? "" : "s"}`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
+        return;
+      }
+    }
     const required = inputParams.filter((p) => !p.optional);
     if (required.length === 0) return;
 
@@ -9561,14 +9604,17 @@ export class SemanticAnalyzer {
     if (hasFeature(this.features, FEATURES.fb_init))
       this.validateFbInitArgumentNames(ast);
     this.validateInitialValueNames(ast);
-    this.validateSubrangeInitialValues(ast);
+    this.validateSubrangeInitialValues(ast, [ast]);
   }
 
   /**
    * A constant initial value outside its subrange is refused: a variable's,
    * a STRUCT field's, an ARRAY element's and a TYPE's own default.
    */
-  private validateSubrangeInitialValues(ast: CompilationUnit): void {
+  private validateSubrangeInitialValues(
+    ast: CompilationUnit,
+    roots: readonly ASTNode[],
+  ): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
     const rangeOf = (
       name: string | undefined,
@@ -9673,9 +9719,11 @@ export class SemanticAnalyzer {
         checkValue(type.defaultValue, undefined, type.name, type.name);
       }
     }
-    walkAST(ast, (node) => {
-      if (node.kind === "VarDeclaration") checkDecl(node as VarDeclaration);
-    });
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind === "VarDeclaration") checkDecl(node as VarDeclaration);
+      });
+    }
   }
 
   /**
@@ -9822,7 +9870,7 @@ export class SemanticAnalyzer {
    * under iec-3 and --strict. `MOD 0` gives 0 (Ed. 3 Table 29): a warning.
    * Only a literal divisor (`5 / 0`, `x MOD (-0)`) of an integer division.
    */
-  private validateConstantZeroDivisors(ast: CompilationUnit): void {
+  private validateConstantZeroDivisors(roots: readonly ASTNode[]): void {
     const strict = this.iec3Rules || this.options.strict === true;
     const zero = (e: Expression): boolean => {
       while (e.kind === "ParenthesizedExpression") e = e.expression;
@@ -9837,7 +9885,7 @@ export class SemanticAnalyzer {
     const integer = (t: IECType | undefined): boolean =>
       t?.typeKind === "elementary" &&
       (isTypeInCategory(t, "ANY_INT") || isTypeInCategory(t, "ANY_BIT"));
-    walkAST(ast, (node) => {
+    walkRoots(roots, (node) => {
       if (node.kind !== "BinaryExpression") return;
       const e = node as Extract<Expression, { kind: "BinaryExpression" }>;
       if (e.operator !== "/" && e.operator !== "MOD") return;
@@ -11986,6 +12034,24 @@ export class SemanticAnalyzer {
       testFile,
       sourceAst,
     );
+    // The program's declarations have their C++ names by now
+    if (sourceAst !== undefined) {
+      renamePouReferencesInTests(sourceAst, [testFile]);
+    }
+    // `f.Prop(...)`, a REFERENCE TO property, runs through a variable as in a POU
+    if (
+      sourceAst !== undefined &&
+      hasFeature(this.features, FEATURES.reference_to) &&
+      hasFeature(this.features, FEATURES.ref_assign)
+    ) {
+      this.errors.push(
+        ...lowerTestPropertyCalls(
+          testFile,
+          sourceAst,
+          resolvedLibraries.map((l) => l.manifest),
+        ),
+      );
+    }
 
     // Build enum member map from source symbol tables for bare enum resolution
     const enumDescriptors: LibraryEnumValues[] = [];
@@ -12057,6 +12123,9 @@ export class SemanticAnalyzer {
       );
     }
     this.validateTestFbInitArguments(testFile, sourceAst);
+    if (sourceAst !== undefined) {
+      this.refuseTestAbstractInstances(testFile, sourceAst);
+    }
 
     // Build SETUP scope (parented to the test file's own types)
     const setupScope = this.buildTestScope(
@@ -12312,6 +12381,14 @@ export class SemanticAnalyzer {
       );
     }
 
+    if (
+      sourceAst !== undefined &&
+      this.errors.length === 0 &&
+      systemNameErrors.length === 0
+    ) {
+      this.checkTestBodies(testFile, typeScope, sourceAst);
+    }
+
     this.testTypeNames.clear();
     // A system name refused above stands in for the errors reported at it
     const at = (e: CompileError): string => `${e.file}:${e.line}:${e.column}`;
@@ -12365,6 +12442,10 @@ export class SemanticAnalyzer {
     const listScope = (scope: Scope): GlobalListScope => ({
       resolvesOtherwise: (name): boolean => {
         const upper = name.toUpperCase();
+        if (lists.enumValues.has(upper)) {
+          const hit = scope.lookup(upper);
+          return hit !== undefined && hit !== globalScope.lookup(upper);
+        }
         return (
           scope.lookup(upper) !== undefined ||
           this.stdRegistry.isStandardFunction(name) ||
@@ -12634,6 +12715,147 @@ export class SemanticAnalyzer {
     );
     this.errors.push(...found.errors);
     this.warnings.push(...found.warnings);
+  }
+
+  /**
+   * The rules of a POU's declarations, literals and calls beside the type
+   * check, for a test file: each finding not reported before.
+   */
+  private checkTestBodyRules(testFile: TestFile, ast: CompilationUnit): void {
+    const at = (d: CompileError): string =>
+      `${d.line}:${d.column}:${d.message}`;
+    const [errors, warnings] = [this.errors, this.warnings];
+    const seen = new Set([...errors, ...warnings].map(at));
+    this.errors = [];
+    this.warnings = [];
+    const setup = testFile.setup?.varBlocks ?? [];
+    const bodies: Array<{ own: VarBlock[]; body: readonly TestStatement[] }> = [
+      {
+        own: setup,
+        body: [
+          ...(testFile.setup?.body ?? []),
+          ...(testFile.teardown?.body ?? []),
+        ],
+      },
+      ...testFile.testCases.map((tc) => ({ own: tc.varBlocks, body: tc.body })),
+    ];
+    const checkSubscripts = this.subscriptCountCheck(ast);
+    this.typeChecker.useUnit(ast);
+    this.callOwner = {};
+    for (const { own, body } of bodies) {
+      const visible = own === setup ? setup : [...setup, ...own];
+      const statements = body as Statement[];
+      this.walkStatementsForExpressionValidation(
+        statements,
+        this.buildVarTypeMap(visible),
+        ast,
+      );
+      checkSubscripts(visible, [statements]);
+      for (const block of own) {
+        for (const decl of block.declarations) {
+          this.checkDeclarationInitializer(decl, ast);
+        }
+      }
+    }
+    const nodes = bodies.flatMap(({ own, body }): ASTNode[] => [
+      ...own,
+      ...body,
+    ]);
+    this.validateConstantZeroDivisors(nodes);
+    this.validateStructInitializerPlacement(nodes);
+    this.validateIntegerLiteralRange(nodes);
+    this.validateRealLiteralRange(nodes);
+    this.validateSubrangeInitialValues(ast, nodes);
+    validateUnionInitializers(
+      ast,
+      (message, { startLine, startCol, file }) =>
+        this.addError(message, startLine, startCol, file),
+      nodes,
+    );
+    for (const { definition } of testFile.inlineTypes ?? []) {
+      if (definition.kind === "SubrangeDefinition") {
+        this.checkSubrangeBase(definition);
+      }
+    }
+    // The one check that reads declarations and bodies together
+    this.validateStringLiteralLengths({
+      ...ast,
+      programs: bodies.map(({ own, body }, i) => ({
+        kind: "ProgramDeclaration",
+        sourceSpan: (own[0] ?? body[0] ?? ast).sourceSpan,
+        name: `__TEST${i}`,
+        varBlocks: own === setup ? setup : [...setup, ...own],
+        body: body as Statement[],
+        methods: [],
+        actions: [],
+      })),
+    });
+    const fresh = (d: CompileError): boolean => {
+      if (d.file !== undefined && d.file !== testFile.fileName) return false;
+      if (seen.has(at(d))) return false;
+      seen.add(at(d));
+      return true;
+    };
+    const found = [this.errors.filter(fresh), this.warnings.filter(fresh)];
+    this.errors = [...errors, ...found[0]!];
+    this.warnings = [...warnings, ...found[1]!];
+  }
+
+  /** Declarations and bodies of a test file, type-checked as a POU's. */
+  private checkTestBodies(
+    testFile: TestFile,
+    typeScope: Scope,
+    sourceAst: CompilationUnit,
+  ): void {
+    const setupScope = this.buildTestScope(
+      testFile.setup?.varBlocks ?? [],
+      typeScope,
+      true,
+    );
+    const ast =
+      (testFile.inlineTypes?.length ?? 0) > 0
+        ? {
+            ...sourceAst,
+            types: [...sourceAst.types, ...testFile.inlineTypes!],
+          }
+        : sourceAst;
+    const check = (
+      varBlocks: VarBlock[],
+      body: readonly TestStatement[],
+      scope: Scope,
+    ): void => {
+      const checker = new TypeChecker(
+        this.symbolTables,
+        this.stdRegistry,
+        this.options.strict === true,
+        this.features,
+        (feature, construct) => this.featureMessage(feature, construct),
+        this.iec3Rules,
+      );
+      const found = checker.checkTestBody(varBlocks, body, scope, ast);
+      this.errors.push(...found.errors);
+      // The checks before this one report some of the same
+      const at = (d: CompileError): string =>
+        `${d.line}:${d.column}:${d.message}`;
+      const reported = new Set(this.warnings.map(at));
+      this.warnings.push(...found.warnings.filter((w) => !reported.has(at(w))));
+    };
+    const own = [...this.testTypeNames].flatMap((name) => {
+      const symbol = typeScope.lookup(name);
+      return symbol === undefined ? [] : [symbol];
+    });
+    this.symbolTables.globalScope.withSymbols(own, () => {
+      check(
+        testFile.setup?.varBlocks ?? [],
+        [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
+        setupScope,
+      );
+      for (const tc of testFile.testCases) {
+        const scope = this.buildTestScope(tc.varBlocks, setupScope, true);
+        check(tc.varBlocks, tc.body, scope);
+      }
+      this.checkTestBodyRules(testFile, ast);
+    });
   }
 
   /** `=` and `<>` of two STRUCTs in test bodies, where struct_compare is off. */
@@ -13141,7 +13363,39 @@ export class SemanticAnalyzer {
     return scope;
   }
 
-  /** Init arguments in SETUP and TEST VARs, checked as a POU's (feature fb_init). */
+  /** An ABSTRACT block has no instance in a test either. */
+  private refuseTestAbstractInstances(
+    testFile: TestFile,
+    sourceAst: CompilationUnit,
+  ): void {
+    const abstractFBs = new Set(
+      sourceAst.functionBlocks
+        .filter((fb) => fb.isAbstract)
+        .map((fb) => fb.name.toUpperCase()),
+    );
+    if (abstractFBs.size === 0) return;
+    const { setup, teardown, testCases } = testFile;
+    this.checkVarBlocksForAbstractInstantiation(
+      [...(setup?.varBlocks ?? []), ...testCases.flatMap((tc) => tc.varBlocks)],
+      abstractFBs,
+    );
+    const bodies = [setup, teardown, ...testCases].flatMap(
+      (part) => part?.body ?? [],
+    ) as ASTNode[];
+    for (const root of bodies) {
+      walkAST(root, (node) => {
+        if (node.kind !== "NewExpression") return;
+        const { allocationType } = node as NewExpression;
+        this.refuseAbstractInstance(
+          allocationType,
+          abstractFBs,
+          allocationType.sourceSpan,
+        );
+      });
+    }
+  }
+
+  /** Init arguments in a test file's declarations and `__NEW`s. */
   private validateTestFbInitArguments(
     testFile: TestFile,
     sourceAst: CompilationUnit | undefined,
@@ -13150,6 +13404,11 @@ export class SemanticAnalyzer {
       ...(testFile.setup?.varBlocks ?? []),
       ...testFile.testCases.flatMap((tc) => tc.varBlocks),
     ];
+    const statements = [
+      ...(testFile.setup?.body ?? []),
+      ...(testFile.teardown?.body ?? []),
+      ...testFile.testCases.flatMap((tc) => tc.body),
+    ] as ASTNode[];
     if (!hasFeature(this.features, FEATURES.fb_init)) {
       for (const block of blocks) {
         for (const decl of block.declarations) {
@@ -13161,12 +13420,18 @@ export class SemanticAnalyzer {
           );
         }
       }
+      for (const root of [...blocks, ...statements]) {
+        refuseNewArguments(root, (construct, span) =>
+          this.requireFeature(FEATURES.fb_init, construct, span),
+        );
+      }
       return;
     }
     if (sourceAst === undefined) return;
     validateTestFbInitArguments(
       sourceAst,
       blocks,
+      statements,
       symbolTableFbInitLookup(this.symbolTables),
       (message, span) =>
         this.addError(message, span.startLine, span.startCol, span.file),
@@ -13224,10 +13489,19 @@ export class SemanticAnalyzer {
   /**
    * Build a Scope from test var blocks, parented to the given parent scope.
    */
-  private buildTestScope(varBlocks: VarBlock[], parent: Scope): Scope {
+  private buildTestScope(
+    varBlocks: VarBlock[],
+    parent: Scope,
+    /** Give the variables their types, as a POU's have. */
+    typed = false,
+  ): Scope {
     const scope = new Scope("test", parent);
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
+        const type = typed
+          ? this.testVarType(decl.type.name, parent)
+          : undefined;
+        const typing = type === undefined ? {} : { type };
         for (const varName of decl.names) {
           try {
             if (block.isConstant && block.blockType !== "VAR_IN_OUT") {
@@ -13235,12 +13509,14 @@ export class SemanticAnalyzer {
                 name: varName,
                 kind: "constant",
                 declaration: decl,
+                ...typing,
               });
             } else {
               scope.define({
                 name: varName,
                 kind: "variable",
                 declaration: decl,
+                ...typing,
                 isInput: false,
                 isOutput: false,
                 isInOut: block.blockType === "VAR_IN_OUT",
@@ -13252,13 +13528,29 @@ export class SemanticAnalyzer {
                   : {}),
               });
             }
-          } catch {
-            // Ignore duplicates within test blocks
+          } catch (e) {
+            if (typed && e instanceof DuplicateSymbolError) {
+              const span = decl.sourceSpan;
+              this.addError(
+                e.message,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+            }
           }
         }
       }
     }
     return scope;
+  }
+
+  /** The type `name` in a test file, a TYPE hoisted from its declarations included. */
+  private testVarType(name: string, scope: Scope): EnumType | ElementaryType {
+    const own = scope.lookupTypeLike(name);
+    return own?.kind === "type" && own.resolvedType !== undefined
+      ? (own.resolvedType as EnumType | ElementaryType)
+      : this.resolveVarType(name);
   }
 
   /**
@@ -13417,6 +13709,52 @@ export class SemanticAnalyzer {
   }
 }
 
+/** The sections whose variables a call gives. */
+const PARAMETER_BLOCKS: ReadonlySet<string> = new Set([
+  "VAR_INPUT",
+  "VAR_IN_OUT",
+  "VAR_OUTPUT",
+]);
+
+/** Walk each of `roots`. */
+function walkRoots(
+  roots: readonly ASTNode[],
+  visit: (node: ASTNode) => boolean | void,
+): void {
+  for (const root of roots) walkAST(root, visit);
+}
+
+/** The values a statement of a test file only takes. */
+function testStatementValues(stmt: Statement | TestStatement): Expression[] {
+  switch (stmt.kind) {
+    case "AssertCall":
+      return stmt.args;
+    case "MockFunctionStatement":
+      return [stmt.returnValue];
+    case "MockVerifyCallCountStatement":
+      return [stmt.expectedCount];
+    case "AdvanceTimeStatement":
+      return [stmt.duration];
+    default:
+      return [];
+  }
+}
+
+/** Messages name a declaration of `ast` as declared, not by the C++ name it was given. */
+function showDeclaredNames(
+  diags: readonly CompileError[],
+  ast: CompilationUnit,
+): void {
+  const declared = declaredPouNames(ast);
+  if (declared.size === 0) return;
+  for (const d of diags) {
+    d.message = d.message.replace(
+      /[A-Za-z_]\w*/g,
+      (name) => declared.get(name.toUpperCase()) ?? name,
+    );
+  }
+}
+
 /**
  * Messages name an inline array's type as written (`ARRAY OF ST_POINT`,
  * `ARRAY[*] OF INT`), not by the name the compiler gives it.
@@ -13477,6 +13815,9 @@ export function analyzeTestFile(
     sourceAst,
     libraries,
   );
+  if (sourceAst !== undefined) {
+    showDeclaredNames([...result.errors, ...result.warnings], sourceAst);
+  }
   const spellings = testFileSpellings(
     testFile,
     sourceAst !== undefined ? spellingsOf(sourceAst) : undefined,

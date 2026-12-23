@@ -5449,8 +5449,8 @@ export class ASTBuilder {
     }
     const stmtNode = getFirstNode(children.statement);
     if (stmtNode) {
-      const stmt = this.buildStatement(stmtNode);
-      if (stmt) return stmt;
+      // An empty statement, `;`, builds nothing
+      return this.buildStatement(stmtNode) ?? [];
     }
     throw new Error("Empty test statement");
   }

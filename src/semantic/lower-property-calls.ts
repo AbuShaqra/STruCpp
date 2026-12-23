@@ -27,6 +27,7 @@ import type {
   LibraryFBEntry,
   LibraryManifest,
 } from "../library/library-manifest.js";
+import type { TestFile } from "../testing/test-model.js";
 import type { CompileError } from "../types.js";
 import { rewriteStatementLists } from "./lower-super-call.js";
 
@@ -158,6 +159,11 @@ class PropertyCalls {
       const field = entry?.fields?.find((f) => f.name.toUpperCase() === upper);
       if (field !== undefined) return ofLibrary(field);
     }
+    // A PROGRAM a test declares an instance of
+    const program = this.unit.programs.find(
+      (p) => p.name.toUpperCase() === owner.toUpperCase(),
+    );
+    if (program !== undefined) return variableIn(program.varBlocks, upper);
     const seen = new Set<string>();
     const open = [owner.toUpperCase()];
     let library: string | undefined;
@@ -428,23 +434,18 @@ class PropertyCalls {
   }
 }
 
-/** Lowers every call of a function block through a PROPERTY of `unit`; refuses one of a copy behind another PROPERTY. */
-export function lowerPropertyCalls(
-  unit: CompilationUnit,
-  libraries: readonly LibraryManifest[],
-  libraryBlock: LibraryBlockLookup,
-): CompileError[] {
-  const calls = new PropertyCalls(unit, libraries, libraryBlock);
-  if (!calls.present()) return [];
-  const errors: CompileError[] = [];
+type LowerBody = (
+  body: readonly Statement[] | undefined,
+  blocks: () => VarBlock[],
+  fb: FunctionBlockDeclaration | undefined,
+  locals: readonly VarBlock[],
+  owner: string,
+) => void;
+
+/** Lowers the calls through a PROPERTY in one body; the errors go to `errors`. */
+function bodyLowering(calls: PropertyCalls, errors: CompileError[]): LowerBody {
   let count = 0;
-  const lower = (
-    body: readonly Statement[] | undefined,
-    blocks: () => VarBlock[],
-    fb: FunctionBlockDeclaration | undefined,
-    locals: readonly VarBlock[],
-    owner: string,
-  ): void => {
+  return (body, blocks, fb, locals, owner) => {
     if (body === undefined) return;
     rewriteStatementLists({ body }, (stmt) => {
       if (stmt.kind !== "FunctionCallStatement") return undefined;
@@ -516,6 +517,18 @@ export function lowerPropertyCalls(
       ];
     });
   };
+}
+
+/** Lowers every call of a function block through a PROPERTY of `unit`; refuses one of a copy behind another PROPERTY. */
+export function lowerPropertyCalls(
+  unit: CompilationUnit,
+  libraries: readonly LibraryManifest[],
+  libraryBlock: LibraryBlockLookup,
+): CompileError[] {
+  const calls = new PropertyCalls(unit, libraries, libraryBlock);
+  if (!calls.present()) return [];
+  const errors: CompileError[] = [];
+  const lower = bodyLowering(calls, errors);
   for (const program of unit.programs) {
     lower(
       program.body,
@@ -563,6 +576,64 @@ export function lowerPropertyCalls(
         fb.name,
       );
     }
+  }
+  return errors;
+}
+
+/** Lowers the calls of a function block through a PROPERTY in the bodies of a test file. */
+export function lowerTestPropertyCalls(
+  testFile: TestFile,
+  sources: CompilationUnit,
+  libraries: readonly LibraryManifest[],
+): CompileError[] {
+  const unit = {
+    ...sources,
+    types: [...sources.types, ...(testFile.inlineTypes ?? [])],
+  };
+  const calls = new PropertyCalls(unit, libraries, (upper, fromLibrary) => {
+    const own = libraries.find(
+      (l) => l.name.toUpperCase() === fromLibrary?.toUpperCase(),
+    );
+    for (const library of own !== undefined ? [own, ...libraries] : libraries) {
+      const fb = library.functionBlocks.find(
+        (f) => f.name.toUpperCase() === upper,
+      );
+      if (fb !== undefined) return { ...fb, library: library.name };
+    }
+    return undefined;
+  });
+  if (!calls.present()) return [];
+  const errors: CompileError[] = [];
+  const lower = bodyLowering(calls, errors);
+  const { setup, teardown } = testFile;
+  const shared = setup?.varBlocks ?? [];
+  if (setup !== undefined) {
+    lower(setup.body as Statement[], () => shared, undefined, shared, "SETUP");
+  }
+  if (teardown !== undefined) {
+    lower(
+      teardown.body as Statement[],
+      () => {
+        testFile.setup ??= {
+          sourceSpan: teardown.sourceSpan,
+          varBlocks: shared,
+          body: [],
+        };
+        return shared;
+      },
+      undefined,
+      shared,
+      "TEARDOWN",
+    );
+  }
+  for (const test of testFile.testCases) {
+    lower(
+      test.body as Statement[],
+      () => test.varBlocks,
+      undefined,
+      [...test.varBlocks, ...shared],
+      "TEST",
+    );
   }
   return errors;
 }

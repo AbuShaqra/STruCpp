@@ -132,6 +132,7 @@ describe.skipIf(!hasGpp)("test-file forms (e2e)", () => {
       testST: CONFIG_TEST,
       testFileName: "test_forms.st",
       tempDirPrefix: "strucpp-testforms-",
+      passSourceAst: true,
     });
     expect(stdout).toContain(
       "[PASS] a program instance reaches the configuration global",

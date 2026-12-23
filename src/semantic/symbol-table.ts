@@ -3765,6 +3765,19 @@ export class Scope {
     this.librarySymbols.delete(symbol);
   }
 
+  /** Run `body` with `symbols` defined here beside the scope's own, and take them out again. */
+  withSymbols(symbols: readonly AnySymbol[], body: () => void): void {
+    const added = symbols.filter(
+      (s) => !this.symbols.has(s.name.toUpperCase()),
+    );
+    for (const s of added) this.symbols.set(s.name.toUpperCase(), s);
+    try {
+      body();
+    } finally {
+      for (const s of added) this.symbols.delete(s.name.toUpperCase());
+    }
+  }
+
   /**
    * Look up a symbol in this scope only (not parent scopes).
    */

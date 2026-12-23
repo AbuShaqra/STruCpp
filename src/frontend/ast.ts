@@ -1552,6 +1552,8 @@ export interface AssertCall extends ASTNode {
   kind: "AssertCall";
   assertType: AssertType;
   args: Expression[];
+  /** The comparison the assert makes, as the type checker typed it. */
+  comparison?: BinaryExpression;
   message?: string;
   /** The message's STRING literal, for its source position and checks. */
   messageLiteral?: LiteralExpression;
