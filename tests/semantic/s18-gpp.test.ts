@@ -311,11 +311,11 @@ END_PROGRAM
   });
 
   const LONG = `PROGRAM Main
-VAR R1 : DINT; l : LINT; i : INT; t : LTIME; td : LTOD; dt : LDT; END_VAR
+VAR R1 : DINT; l : LINT; i : INT; t : LTIME; td : LTOD; ld : LDT; END_VAR
 FOR l := 0 TO t DO R1 := R1 + 1; END_FOR;
 FOR l := td TO 3 DO R1 := R1 + 1; END_FOR;
 FOR i := 0 TO 10 BY t DO R1 := R1 + 1; END_FOR;
-FOR l := dt TO 3 DO R1 := R1 + 1; END_FOR;
+FOR l := ld TO 3 DO R1 := R1 + 1; END_FOR;
 END_PROGRAM
 `;
   it("keeps an LTIME, LTOD or LDT bound as its raw count by default", () => {

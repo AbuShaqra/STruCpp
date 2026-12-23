@@ -19,7 +19,7 @@ const libsAvailable = fs.existsSync(path.join(LIBS_DIR, "oscat-basic.stlib"));
 
 const SOURCE = `PROGRAM Main
 VAR
-  d : DATE; old : DATE; t : TOD; lt : LTOD; dt : DT; ldt : LDT; ok : BOOL;
+  d : DATE; old : DATE; t : TOD; lt : LTOD; dm : DT; ldv : LDT; ok : BOOL;
   y : UINT; mo : USINT; dd : USINT; h : USINT; mi : USINT; s : USINT; ms : UINT;
   oy : UINT; omo : USINT; odd : USINT; sun : INT; wed : INT;
   ty : UINT; tmo : USINT; tdd : USINT; th : USINT; tmi : USINT; ts : USINT; tms : UINT;
@@ -28,11 +28,11 @@ d := CONCAT_DATE(2024, 2, 29);
 old := CONCAT_DATE(2024, 1, 17);
 t := CONCAT_TOD(12, 30, 15, 250);
 lt := CONCAT_LTOD(12, 30, 15, 250);
-dt := CONCAT_DT(2024, 2, 29, 12, 30, 15, 250);
-ldt := CONCAT_DATE_LTOD(d, lt);
+dm := CONCAT_DT(2024, 2, 29, 12, 30, 15, 250);
+ldv := CONCAT_DATE_LTOD(d, lt);
 ok := SPLIT_DATE(IN := d, YEAR => y, MONTH => mo, DAY => dd);
 ok := SPLIT_DATE(IN := old, YEAR => oy, MONTH => omo, DAY => odd);
-ok := SPLIT_LDT(IN := ldt, YEAR => ty, MONTH => tmo, DAY => tdd, HOUR => th, MINUTE => tmi, SECOND => ts, MILLISECOND => tms);
+ok := SPLIT_LDT(IN := ldv, YEAR => ty, MONTH => tmo, DAY => tdd, HOUR => th, MINUTE => tmi, SECOND => ts, MILLISECOND => tms);
 sun := DAY_OF_WEEK(D#2024-01-14);
 wed := DAY_OF_WEEK(old);
 END_PROGRAM
@@ -44,7 +44,7 @@ int main() {
     static strucpp::Program_MAIN p;
     p.run();
     std::cout << p.D.get() << " " << p.OLD.get() << " " << p.T.get() << " " << p.LT.get()
-              << " " << p.DT.get() << " " << p.LDT.get() << " "
+              << " " << p.DM.get() << " " << p.LDV.get() << " "
               << p.Y.get() << "-" << int(p.MO.get()) << "-" << int(p.DD.get()) << " "
               << p.OY.get() << "-" << int(p.OMO.get()) << "-" << int(p.ODD.get()) << " "
               << p.TY.get() << "-" << int(p.TMO.get()) << "-" << int(p.TDD.get()) << "T"
@@ -114,14 +114,14 @@ describe.skipIf(!hasGpp || !libsAvailable)(
       const result = compile(
         `PROGRAM Main
 VAR
-  d : DATE; dt : DT; ok : BOOL; wd : INT;
+  d : DATE; dm : DT; ok : BOOL; wd : INT;
   y : UINT; mo : USINT; dd : USINT; dy : UINT; dmo : USINT; ddd : USINT;
   h : USINT; mi : USINT; s : USINT; ms : UINT;
 END_VAR
 d := CONCAT_DATE(1969, 12, 31);
-dt := CONCAT_DT(1969, 12, 31, 23, 59, 58, 500);
+dm := CONCAT_DT(1969, 12, 31, 23, 59, 58, 500);
 ok := SPLIT_DATE(IN := d, YEAR => dy, MONTH => dmo, DAY => ddd);
-ok := SPLIT_DT(IN := dt, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
+ok := SPLIT_DT(IN := dm, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
 wd := DAY_OF_WEEK(d);
 END_PROGRAM
 `,
@@ -144,7 +144,7 @@ END_PROGRAM
 int main() {
     static strucpp::Program_MAIN p;
     p.run();
-    std::cout << p.D.get() << " " << p.DT.get() << " "
+    std::cout << p.D.get() << " " << p.DM.get() << " "
               << p.DY.get() << "-" << int(p.DMO.get()) << "-" << int(p.DDD.get()) << " "
               << p.Y.get() << "-" << int(p.MO.get()) << "-" << int(p.DD.get()) << "T"
               << int(p.H.get()) << ":" << int(p.MI.get()) << ":" << int(p.S.get()) << "."

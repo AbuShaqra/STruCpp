@@ -18,22 +18,22 @@ VAR
   ld2 : LDATE := LD#2024-01-20;
   lt : LTOD := LTOD#12:30:15.5;
   lt2 : LTOD := LTIME_OF_DAY#1:2:3;
-  ldt : LDT := LDT#2024-01-15-12:30:00;
+  ldv : LDT := LDT#2024-01-15-12:30:00;
   ldt2 : LDT := LDATE_AND_TIME#2024-01-16-00:00:00;
   dt1 : DT := DT#2024-01-15-12:00:00;
-  dd : LTIME; dl : LTIME; dt : LTIME; moved : LDT; next : LDATE;
-  day : LDATE; tod : LTOD; joined : LDT; fromdt : LDT; x : BOOL; n : LINT;
+  dd : LTIME; dl : LTIME; dm : LTIME; moved : LDT; next : LDATE;
+  day : LDATE; tdv : LTOD; joined : LDT; fromdt : LDT; x : BOOL; n : LINT;
 END_VAR
 dd := ld2 - ld;
 dl := lt - lt2;
-dt := ldt2 - ldt;
-moved := ldt + LT#1h + T#30m;
+dm := ldt2 - ldv;
+moved := ldv + LT#1h + T#30m;
 next := ld + LT#1d;
-day := LDT_TO_LDATE(ldt);
-tod := LDT_TO_LTOD(ldt);
+day := LDT_TO_LDATE(ldv);
+tdv := LDT_TO_LTOD(ldv);
 joined := LDATE_TO_LDT(ld);
 fromdt := dt1;
-x := ldt > dt1;
+x := ldv > dt1;
 n := LDATE_TO_LINT(ld);
 END_PROGRAM
 `;
@@ -69,9 +69,9 @@ describe.skipIf(!hasGpp)("LDATE, LTOD and LDT — g++ e2e", () => {
 int main() {
     static strucpp::Program_MAIN p;
     p.run();
-    std::cout << p.DD.get() << " " << p.DL.get() << " " << p.DT.get() << " "
+    std::cout << p.DD.get() << " " << p.DL.get() << " " << p.DM.get() << " "
               << p.MOVED.get() << " " << p.NEXT.get() << " " << p.DAY.get() << " "
-              << p.TOD.get() << " " << p.JOINED.get() << " " << p.FROMDT.get() << " "
+              << p.TDV.get() << " " << p.JOINED.get() << " " << p.FROMDT.get() << " "
               << p.X.get() << " " << p.N.get() << std::endl;
     return 0;
 }
@@ -109,7 +109,7 @@ END_CONFIGURATION`,
     expect(result.errors).toEqual([]);
     const type = (p: string): string | undefined =>
       result.debugMap!.leaves.find((l) => l.path === p)?.type;
-    expect([type("INST.LD"), type("INST.LT"), type("INST.LDT")]).toEqual([
+    expect([type("INST.LD"), type("INST.LT"), type("INST.LDV")]).toEqual([
       "LDATE",
       "LTOD",
       "LDT",

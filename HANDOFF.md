@@ -343,8 +343,8 @@ This file is the summary; that file is the detail.
   fail in g++), one of a METHOD's result (refused), and in `--test` files. (F129) NULL reaches g++ in `y > NULL`, `(g + 1) = NULL`, `SEL(b, NULL, ADR(y))`,
   `MEMCPY(...) = NULL`, `ABS(NULL)` and FOR bounds. (F130) `f.MB() = 0` for a METHOD of type POINTER TO STRING: "Cannot compare STRING with INT".
   (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY.
-  (F133) `iec-3` takes the grammar's words that are no keyword tokens here as names: `CLASS`, `NAMESPACE`, `USING`, `STEP`, `TRANSITION`, `INITIAL_STEP`,
-  `OVERLAP`, `INTERNAL`, `SINGLE`, `INTERVAL`, `PRIORITY`, `R_EDGE`, `F_EDGE`, `READ_ONLY`, `READ_WRITE`; which of them the standard reserves needs its text.
+  (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
+  `iec3-rules.ts`), the elementary type names too; other profiles take them as before. Standard function, block and input names are no keywords.
 - **Stores into a PROPERTY of type REFERENCE TO (F127, F132, branch `fix/findings-forms-6`, merged):** a value stored in it goes to the variable
   GET refers to, with or without a SET, and `P REF= x` hands SET the reference (`propertyRebind`); before, REF= bound a temporary and SET got a copy.
   Probed (Probe40, compile only): `P := x` without GET is C0143 and `P REF= x` without SET is C0018; that SET never runs for `:=` is inferred from

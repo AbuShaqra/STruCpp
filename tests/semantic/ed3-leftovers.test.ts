@@ -71,13 +71,19 @@ describe("Ed. 3 leftovers", () => {
         );
       });
 
-      it("keeps a field named overlap", () => {
+      it("keeps a field named overlap, a keyword under iec-3", () => {
         expect(
           compile(
             "TYPE T : STRUCT overlap : INT; b : INT; END_STRUCT END_TYPE\nPROGRAM Main\nVAR v : T; END_VAR\nv.overlap := 1;\nEND_PROGRAM\n",
             options,
-          ).errors,
-        ).toEqual([]);
+          ).errors.map((e) => e.message),
+        ).toEqual(
+          label === "iec-3"
+            ? [
+                "Identifier 'overlap' is not allowed in IEC 61131-3 Ed. 3: an identifier may not be a keyword; rename it",
+              ]
+            : [],
+        );
       });
 
       it("refuses an untyped real literal past LREAL", () => {

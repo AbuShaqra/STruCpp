@@ -24,15 +24,15 @@ const diags = (
 
 describe("Table 35 ADD and SUB of dates and times", () => {
   const SRC = `PROGRAM P
-VAR td : TOD; t : TIME; d : DATE; dt : DT; ltd : LTOD; r : TOD; x : TIME; i : INT; lr : LTOD; END_VAR
+VAR td : TOD; t : TIME; d : DATE; dm : DT; ltd : LTOD; r : TOD; x : TIME; i : INT; lr : LTOD; END_VAR
 r := ADD_TOD_TIME(t, t);
 r := ADD_TOD_TIME(ltd, t);
-x := SUB_DT_DT(dt);
+x := SUB_DT_DT(dm);
 d := ADD(d, t);
 x := SUB(t, i);
 r := ADD_TOD_TIME(td, T#1s, T#2s);
 r := ADD(td, t);
-x := SUB(IN1 := dt, IN2 := dt);
+x := SUB(IN1 := dm, IN2 := dm);
 lr := ADD_LTOD_LTIME(td, t);
 lr := ADD(ltd, t);
 END_PROGRAM

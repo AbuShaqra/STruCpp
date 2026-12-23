@@ -25,13 +25,13 @@ const errors = (vars: string, body: string, options: Options): string[] =>
 
 describe("unary minus on a date or time of day", () => {
   const vars =
-    "d : DATE; tod1 : TOD; dt1 : DT; ld : LDATE; ltod : LTOD; ldt : LDT; t : TIME; lt : LTIME;";
+    "d : DATE; tod1 : TOD; dt1 : DT; ld : LDATE; ltdv : LTOD; ldv : LDT; t : TIME; lt : LTIME;";
   for (const [label, options] of MODES) {
     it(`is refused (${label})`, () => {
       expect(
         errors(
           vars,
-          "d := -d;\ntod1 := -tod1;\ndt1 := -(dt1);\nld := -ld;\nltod := -ltod;\nldt := -ldt;",
+          "d := -d;\ntod1 := -tod1;\ndt1 := -(dt1);\nld := -ld;\nltdv := -ltdv;\nldv := -ldv;",
           options,
         ),
       ).toEqual(

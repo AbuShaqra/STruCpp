@@ -23,10 +23,10 @@ const libsAvailable = fs.existsSync(
 
 const SOURCE = `PROGRAM Main
 VAR
-  d : ARRAY[1..12] OF DATE; dt : ARRAY[1..8] OF DT; r : ARRAY[1..24] OF LINT;
-  tm : ARRAY[1..6] OF TIME; tod : TOD;
+  d : ARRAY[1..12] OF DATE; dm : ARRAY[1..8] OF DT; r : ARRAY[1..24] OF LINT;
+  tm : ARRAY[1..6] OF TIME; tdv : TOD;
   oneDay : TIME := T#1d; s : STRING := '1969-12-31'; ld : LDATE; ld2 : LDATE;
-  ldt : LDT; lt : LTIME; ok : BOOL; n : DINT := 2; big : LINT := 4294967296;
+  ldv : LDT; lt : LTIME; ok : BOOL; n : DINT := 2; big : LINT := 4294967296;
   um : ULINT := ULINT#18446744073709551615;
   y : UINT; mo : USINT; dd : USINT; h : USINT; mi : USINT; se : USINT; ms : UINT;
 END_VAR
@@ -45,14 +45,14 @@ d[10] := d[2] - T#1d;
 d[11] := d[9] + T#2d;
 d[12] := d[2] + T#36h;
 (* 1969-12-31-23:59:58 as a DT, by every route *)
-dt[1] := CONCAT_DT(1969, 12, 31, 23, 59, 58, 0);
-dt[2] := DT#1970-01-01-00:00:00 - T#2s;
-dt[3] := STRING_TO_DT('DT#1969-12-31-23:59:58');
-dt[4] := LDT_TO_DT(LDT#1969-12-31-23:59:58);
-dt[5] := LINT_TO_DT(-2);
-dt[6] := CONCAT_DATE_TOD(CONCAT_DATE(1969, 12, 31), TOD#23:59:58);
-dt[7] := dt[2] + T#2s;
-dt[8] := DT#2024-02-29-12:00:00 + T#1d12h;
+dm[1] := CONCAT_DT(1969, 12, 31, 23, 59, 58, 0);
+dm[2] := DT#1970-01-01-00:00:00 - T#2s;
+dm[3] := STRING_TO_DT('DT#1969-12-31-23:59:58');
+dm[4] := LDT_TO_DT(LDT#1969-12-31-23:59:58);
+dm[5] := LINT_TO_DT(-2);
+dm[6] := CONCAT_DATE_TOD(CONCAT_DATE(1969, 12, 31), TOD#23:59:58);
+dm[7] := dm[2] + T#2s;
+dm[8] := DT#2024-02-29-12:00:00 + T#1d12h;
 (* Table 35 arithmetic of the 32-bit types *)
 tm[1] := DT#2024-03-01-00:00:00 - DT#2024-02-28-12:00:00;
 tm[2] := TOD#12:00:00 - TOD#11:59:59.250;
@@ -60,7 +60,7 @@ tm[3] := D#2024-03-01 - D#2024-02-28;
 tm[4] := T#1s * 3 + T#500ms;
 tm[5] := T#10s / 4;
 tm[6] := T#1h - T#1m;
-tod := TOD#23:00:00 + T#30m;
+tdv := TOD#23:00:00 + T#30m;
 (* LDATE and LDT before 1970 *)
 ld := LDATE#1969-12-31;
 r[1] := LDATE_TO_LINT(ld);
@@ -70,13 +70,13 @@ ld2 := LDATE#1900-03-01;
 r[3] := LDATE_TO_LINT(ld2);
 lt := LDATE#1969-12-31 - LDATE#1970-01-01;
 r[4] := LTIME_TO_LINT(lt);
-ldt := LDT#1969-12-31-23:59:59.5;
-r[5] := LDT_TO_LINT(ldt);
-lt := ldt - LDT#1970-01-01-00:00:00;
+ldv := LDT#1969-12-31-23:59:59.5;
+r[5] := LDT_TO_LINT(ldv);
+lt := ldv - LDT#1970-01-01-00:00:00;
 r[6] := LTIME_TO_LINT(lt);
-ld2 := LDT_TO_LDATE(ldt);
+ld2 := LDT_TO_LDATE(ldv);
 r[7] := LDATE_TO_LINT(ld2);
-r[8] := LTOD_TO_LINT(LDT_TO_LTOD(ldt));
+r[8] := LTOD_TO_LINT(LDT_TO_LTOD(ldv));
 r[9] := LDT_TO_LINT(CONCAT_LDT(1900, 3, 1, 12, 30, 15, 250));
 ok := SPLIT_LDT(IN := LDT#1900-03-01-12:30:15.250, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => se, MILLISECOND => ms);
 r[10] := UINT_TO_LINT(y) * 10000 + USINT_TO_LINT(mo) * 100 + USINT_TO_LINT(dd);
@@ -106,10 +106,10 @@ int main() {
     p.run();
     for (int i = 1; i <= 12; ++i) std::cout << p.D[i].get().raw << " ";
     std::cout << "|";
-    for (int i = 1; i <= 8; ++i) std::cout << p.DT[i].get().raw << " ";
+    for (int i = 1; i <= 8; ++i) std::cout << p.DM[i].get().raw << " ";
     std::cout << "|";
     for (int i = 1; i <= 6; ++i) std::cout << p.TM[i].get().raw << " ";
-    std::cout << p.TOD.get().raw << "|";
+    std::cout << p.TDV.get().raw << "|";
     for (int i = 1; i <= 23; ++i) std::cout << p.R[i].get() << " ";
     std::cout << std::endl;
     return 0;

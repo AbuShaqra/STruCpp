@@ -412,7 +412,8 @@ describe("implicit widening (Figures 11 and 12)", () => {
       expect(r.warnings).toEqual([]);
       const t31 = (op: string, t: string): string =>
         `${op} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${t}; convert it with ${t}_TO_WORD or the like`;
-      const time = "9:6 Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand";
+      const time =
+        "9:6 Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand";
       expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
         label === "no dialect"
           ? [time]
@@ -454,7 +455,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
 
     it(`takes TOD and DT as their long forms in a conversion argument, the long ones into the short refused under iec-3 (${label})`, () => {
       const r = compile(
-        "PROGRAM Main\nVAR tod : TOD; td : TIME_OF_DAY; dt : DT; dat : DATE_AND_TIME; ltod : LTOD; ldt : LDT; u : ULINT; END_VAR\nu := LTOD_TO_ULINT(tod);\nu := LTIME_OF_DAY_TO_ULINT(td);\nu := LDT_TO_ULINT(dt);\nu := LDATE_AND_TIME_TO_ULINT(dat);\nu := TOD_TO_ULINT(ltod);\nu := DT_TO_ULINT(ldt);\nEND_PROGRAM\n",
+        "PROGRAM Main\nVAR tdv : TOD; td : TIME_OF_DAY; dm : DT; dat : DATE_AND_TIME; ltdv : LTOD; ldv : LDT; u : ULINT; END_VAR\nu := LTOD_TO_ULINT(tdv);\nu := LTIME_OF_DAY_TO_ULINT(td);\nu := LDT_TO_ULINT(dm);\nu := LDATE_AND_TIME_TO_ULINT(dat);\nu := TOD_TO_ULINT(ltdv);\nu := DT_TO_ULINT(ldv);\nEND_PROGRAM\n",
         options,
       );
       expect(r.errors.map((e) => e.message)).toEqual(

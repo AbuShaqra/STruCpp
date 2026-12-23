@@ -6,8 +6,8 @@
  * it and not with no dialect (the same key as the type checker's iec-3 rules).
  *
  * - Identifier spelling (IEC 61131-3 Ed. 3, 6.1.2): a declared name may not
- *   hold two consecutive underscores or end with one. Errors, at the
- *   declaration only.
+ *   hold two consecutive underscores or end with one, nor be a keyword
+ *   (6.1.3) the lexer reads as a name. Errors, at the declaration only.
  * - Forms Ed. 3 deprecates or leaves implementer-defined: warnings, one per
  *   occurrence (`{external}`, a real literal with an exponent and no decimal
  *   point, a store to a FOR control variable in its loop, `8#` literals,
@@ -63,6 +63,29 @@ const RESERVED_NAMES: ReadonlySet<string> = new Set([
 ]);
 const RESERVED_PREFIXES = ["__INLINE_", "__VLA_", "__IL_"];
 
+/**
+ * Ed. 3 keywords (6.1.3) that are no keyword tokens of the lexer, or that the
+ * parser takes as names: the grammar's structure words and the elementary types.
+ */
+const KEYWORDS_READ_AS_NAMES: ReadonlySet<string> = new Set([
+  ...["CLASS", "END_CLASS", "NAMESPACE", "END_NAMESPACE", "USING", "INTERNAL"],
+  ...[
+    "VAR_ACCESS",
+    "VAR_CONFIG",
+    "READ_ONLY",
+    "READ_WRITE",
+    "R_EDGE",
+    "F_EDGE",
+  ],
+  ...["STEP", "END_STEP", "INITIAL_STEP", "TRANSITION", "END_TRANSITION"],
+  ...["FROM", "OVERLAP", "SINGLE", "INTERVAL", "PRIORITY"],
+  ...["BOOL", "BYTE", "WORD", "DWORD", "LWORD", "REAL", "LREAL"],
+  ...["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"],
+  ...["STRING", "WSTRING", "CHAR", "WCHAR", "TIME", "LTIME", "DATE", "LDATE"],
+  ...["TOD", "LTOD", "TIME_OF_DAY", "LTIME_OF_DAY"],
+  ...["DT", "LDT", "DATE_AND_TIME", "LDATE_AND_TIME"],
+]);
+
 /** Why Ed. 3 refuses identifier `name`, or undefined when it is allowed. */
 export function iec3IdentifierProblem(name: string): string | undefined {
   const upper = name.toUpperCase();
@@ -72,6 +95,7 @@ export function iec3IdentifierProblem(name: string): string | undefined {
   ) {
     return undefined;
   }
+  if (KEYWORDS_READ_AS_NAMES.has(upper)) return "be a keyword";
   if (name.includes("__")) return "contain two consecutive underscores";
   if (name.endsWith("_")) return "end with an underscore";
   return undefined;
