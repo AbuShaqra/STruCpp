@@ -79,6 +79,7 @@ import type {
   BinaryOperator,
   UnaryOperator,
 } from "./ast.js";
+import { wholeCallResult } from "./ast.js";
 import { applyTypeDefaults } from "./type-defaults.js";
 import type { SourceSpan } from "../types.js";
 
@@ -2310,9 +2311,15 @@ export class ASTBuilder {
     if (children.callResultWriteStatement) {
       const stmtNode = getFirstNode(children.callResultWriteStatement)!;
       const stmt = stmtNode.children as CstChildren;
-      const call =
+      const built =
         this.buildPrimaryExpression(getFirstNode(stmt.callResultTarget)!) ??
         this.createDummyLiteral(stmtNode);
+      // `F() := v;`: the variable a returned REFERENCE TO refers to
+      const call: Expression =
+        built.kind === "FunctionCallExpression" ||
+        built.kind === "MethodCallExpression"
+          ? wholeCallResult(built)
+          : built;
       const sourceSpan = nodeToSourceSpan(stmtNode);
       const valueNode = getFirstNode(stmt.expression);
       const value =

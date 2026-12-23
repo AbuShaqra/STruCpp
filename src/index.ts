@@ -179,6 +179,7 @@ import {
   libraryBaseLibraries,
   makeTypeRef,
   registerLibrarySymbols,
+  settleLibraryAliases,
 } from "./library/library-loader.js";
 import { headerSubrangeLow } from "./library/library-utils.js";
 import { libraryInterfaceDeclaration } from "./library/library-methods.js";
@@ -608,6 +609,18 @@ function shakeLibraryChunks(
         typeIndex.set(upper, target);
       }
     }
+    // `LA.G` names a global by its C++ name, which its chunk does not carry
+    for (const { name, cppName } of m.globals ?? []) {
+      const target = symbolIndex.get(name.toUpperCase());
+      const upper = cppName?.toUpperCase();
+      if (
+        upper !== undefined &&
+        target?.library === libName &&
+        !symbolIndex.has(upper)
+      ) {
+        symbolIndex.set(upper, target);
+      }
+    }
   }
 
   // Seed the reachable set from names the user AST references.
@@ -678,6 +691,12 @@ function shakeLibraryChunks(
       case "FunctionCallExpression": {
         const fc = node as FunctionCallExpression;
         referencedNames.add(fc.functionName.toUpperCase());
+        // `G.M()` calls a METHOD of the global G
+        const dot = fc.functionName.indexOf(".");
+        if (dot > 0) {
+          const head = fc.functionName.slice(0, dot).toUpperCase();
+          if (!localVars.has(head)) variableNames.add(head);
+        }
         // ADR(name) of a library FUNCTION: a callback operand is a function,
         // not a variable read of that name.
         if (fc.functionName.toUpperCase() === "ADR") {
@@ -2993,6 +3012,7 @@ function runPipeline(
           libraryBaseLibraries(archive, archivesByName),
         );
       }
+      settleLibraryAliases(tables);
     }
     // Register global constants in symbol tables
     if (mergedOptions.globalConstants) {

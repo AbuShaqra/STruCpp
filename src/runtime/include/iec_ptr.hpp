@@ -188,6 +188,13 @@ public:
         return IEC_Ptr(bytes(-static_cast<std::ptrdiff_t>(n.get())));
     }
 
+    /** The bytes between two addresses. */
+    template<typename U>
+    std::uint64_t operator-(const IEC_Ptr<U>& other) const noexcept {
+        return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ptr_)
+            - reinterpret_cast<std::uintptr_t>(other.get_void()));
+    }
+
     template<typename N, std::enable_if_t<std::is_arithmetic<N>::value, int> = 0>
     IEC_Ptr& operator+=(N n) noexcept {
         ptr_ = bytes(static_cast<std::ptrdiff_t>(n));

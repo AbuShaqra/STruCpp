@@ -179,7 +179,7 @@ END_PROGRAM
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("case E::EB:");
+    expect(r.cppCode).toContain("case ::strucpp::E::EB:");
     expect(
       errors(`TYPE E : (EA, EB); END_TYPE
 PROGRAM P

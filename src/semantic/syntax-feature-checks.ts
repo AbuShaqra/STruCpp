@@ -120,7 +120,9 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
             ? "An array index on a call result"
             : access.accessChain[0]?.kind === "dereference"
               ? "A dereference of a call result"
-              : "Member access on a call result",
+              : access.accessChain.length === 0
+                ? "An assignment to a call result"
+                : "Member access on a call result",
         span: access.selectorSpan,
         hint: "; assign the result to a variable first",
       };

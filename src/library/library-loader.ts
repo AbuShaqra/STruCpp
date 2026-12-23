@@ -35,6 +35,7 @@ import type {
   ReferenceKind,
   StructDefinition,
   StructType,
+  TypeDeclaration,
   TypeReference,
   VarDeclaration,
 } from "../frontend/ast.js";
@@ -709,6 +710,40 @@ function structAliasOf<T>(
     entry = manifest.types.find((x) => manifestNameMatches(x, upper));
   }
   return undefined;
+}
+
+/**
+ * Give each alias of another library's STRUCT or enumeration the type it
+ * names. Runs once every library is registered.
+ */
+export function settleLibraryAliases(symbolTables: SymbolTables): void {
+  const own = (name: string): IECType | undefined => {
+    const type = symbolTables.lookupType(name)?.resolvedType;
+    return type?.typeKind === "struct" || type?.typeKind === "enum"
+      ? type
+      : undefined;
+  };
+  for (const symbol of symbolTables.globalScope.getAllSymbols()) {
+    if (symbol.kind !== "type" || own(symbol.name) !== undefined) continue;
+    let definition: TypeDeclaration["definition"] | undefined =
+      symbol.declaration?.definition;
+    for (let depth = 0; depth < 32; depth++) {
+      if (
+        definition?.kind !== "TypeReference" ||
+        (definition.referenceKind ?? "none") !== "none" ||
+        definition.arrayDimensions !== undefined
+      ) {
+        break;
+      }
+      const base = own(definition.name);
+      if (base !== undefined) {
+        symbol.resolvedType = base;
+        break;
+      }
+      definition = symbolTables.lookupType(definition.name)?.declaration
+        ?.definition;
+    }
+  }
 }
 
 /**

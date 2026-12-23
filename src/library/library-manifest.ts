@@ -46,8 +46,8 @@ export interface LibraryFunctionEntry {
   returnType: string;
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
   returnMaxLength?: number | string;
-  /** A POINTER TO or REF_TO result (`returnType` is its target); absent in older archives. */
-  returnReferenceKind?: "pointer_to" | "ref_to";
+  /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
+  returnReferenceKind?: "pointer_to" | "ref_to" | "reference_to";
   /** The shape of an inline ARRAY result (`returnType` is `__INLINE_ARRAY_<element>`); absent otherwise and in older archives. */
   returnArray?: Pick<
     LibraryVarType,
