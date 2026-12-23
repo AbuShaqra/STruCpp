@@ -51,6 +51,7 @@ import {
   isGlobalListName,
   nameGlobalLists,
   renameQualifiedOnlyGlobals,
+  separateEnumNames,
 } from "./semantic/global-lists.js";
 import {
   CodeGenerator,
@@ -1065,6 +1066,72 @@ function renameNeededClashes(
     if (renamed.errors.length > 0) return renamed.errors.map(libraryError);
   }
   return [];
+}
+
+/** The upper-case type names `archive`'s recorded declarations use for a member, parameter, result, element or alias. */
+function recordedTypeNames(archive: StlibArchive): Set<string> {
+  const names = new Set<string>();
+  const walk = (value: unknown, key: string): void => {
+    if (typeof value === "string") {
+      if (/type(name)?$/i.test(key)) names.add(value.toUpperCase());
+    } else if (Array.isArray(value)) {
+      for (const item of value) walk(item, key);
+    } else if (typeof value === "object" && value !== null) {
+      for (const [k, v] of Object.entries(value)) walk(v, k);
+    }
+  };
+  walk(archive.manifest, "");
+  return names;
+}
+
+/**
+ * TYPEs and FUNCTION_BLOCKs the program needs from a library while an earlier
+ * one declares the name too: the symbol table would bind the name inside the
+ * later library's declarations (a STRUCT's field) to the earlier library's.
+ * Added to `renames`; those given are already renamed.
+ */
+function addHiddenLibraryTypes(
+  ast: CompilationUnit,
+  archives: StlibArchive[],
+  renames: ClashRenames,
+): boolean {
+  const owners = new Map<string, string>();
+  const hidden = new Map<string, string>();
+  for (const { manifest } of archives) {
+    for (const { name } of [...manifest.types, ...manifest.functionBlocks]) {
+      const upper = name.toUpperCase();
+      const first = owners.get(upper);
+      if (first === undefined) owners.set(upper, manifest.name);
+      else if (first !== manifest.name) hidden.set(upper, first);
+    }
+  }
+  if (hidden.size === 0) return false;
+  const { byLibrary } = shakeLibraryChunks(
+    ast,
+    archives,
+    userDeclaredNames(ast, archives),
+  );
+  let added = false;
+  for (const archive of archives) {
+    const library = archive.manifest.name;
+    let used: Set<string> | undefined;
+    for (const name of byLibrary.get(library) ?? []) {
+      const upper = name.toUpperCase();
+      const first = hidden.get(upper);
+      if (
+        first === undefined ||
+        !(used ??= recordedTypeNames(archive)).has(upper) ||
+        first === library ||
+        first === STD_FUNCTIONS_LIBRARY ||
+        clashRenameRefusal(archive, upper) !== undefined ||
+        clashRenameTakenBy(archives, upper, library) !== undefined
+      ) {
+        continue;
+      }
+      if (addClashRename(renames, library, upper)) added = true;
+    }
+  }
+  return added;
 }
 
 /** `diagnostics` with each shared group declaration emitted under its library-scoped C++ name shown by its ST name. */
@@ -2248,7 +2315,10 @@ function runPipeline(
       );
     }
     markImplicitParameters(ast, implicitPragmas);
-    if (qualifiedOnlyEnabled) {
+    const separated =
+      hasFeature(dialect.features, FEATURES.named_global_lists) &&
+      separateEnumNames(ast);
+    if (qualifiedOnlyEnabled || separated) {
       for (const d of renameQualifiedOnlyGlobals(
         ast,
         sourcesByFile,
@@ -2569,6 +2639,25 @@ function runPipeline(
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
     }
+    const hiddenTypes: ClashRenames = new Map();
+    if (
+      mergedOptions.cppNamesAsDeclared !== true &&
+      hasFeature(dialect.features, FEATURES.library_namespaces) &&
+      namespaceErrors.length === 0 &&
+      addHiddenLibraryTypes(ast, mergedOptions.libraries ?? [], hiddenTypes)
+    ) {
+      const renamed = renameClashingDeclarations(
+        mergedOptions.libraries ?? [],
+        hiddenTypes,
+      );
+      // One it cannot rename stays as before
+      if (renamed.errors.length === 0) {
+        mergedOptions.libraries = renamed.archives;
+        for (const [library, names] of hiddenTypes) {
+          for (const name of names) addClashRename(clashRenames, library, name);
+        }
+      }
+    }
     if (
       groupMetadata !== undefined &&
       groupSharedPlan !== undefined &&
@@ -2686,6 +2775,18 @@ function runPipeline(
               dialect.features,
               FEATURES.named_global_lists,
             ),
+            ...(hasFeature(dialect.features, FEATURES.string_length_expressions)
+              ? {}
+              : {
+                  stringLengthRefusal: featureRefusalMessage(
+                    FEATURES.string_length_expressions,
+                    "a STRING length written as an expression",
+                    profilesWithFeature(
+                      dialect,
+                      FEATURES.string_length_expressions,
+                    ),
+                  ),
+                }),
             sizes: typeSizeOptions(
               dialect.features,
               mergedOptions.libraries ?? [],

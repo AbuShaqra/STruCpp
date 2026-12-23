@@ -65,6 +65,8 @@ export interface StructInitEmitter {
     fieldName: string,
     ownerTypeName: string | undefined,
   ): string | undefined;
+  /** Whether the PROPERTYs in `expr` are set later, after the instance's FB_init (propertySetsAfter). */
+  setsPropertiesLater?(expr: StructInitializerExpression): boolean;
   /** The declared type of that PROPERTY, when known. */
   propertyType?(
     fieldName: string,
@@ -358,6 +360,21 @@ function generateStructInitializer(
   return `strucpp::iec_struct_init<${cppTypeExpr}>([](auto& v${depth}) { ${body} })`;
 }
 
+/** The statement that sets the PROPERTYs of an instance's initial value on `target`; undefined without one. */
+export function propertySetsAfter(
+  expr: StructInitializerExpression,
+  target: string,
+  stTypeName: string,
+  emitter: StructInitEmitter,
+): string | undefined {
+  const elements = expr.elements.filter(
+    (e) => emitter.propertyName?.(e.name, stTypeName) !== undefined,
+  );
+  return elements.length === 0
+    ? undefined
+    : `[&](auto& v0) { ${structInPlace({ ...expr, elements }, stTypeName, emitter, 0)} }(${target});`;
+}
+
 /** The assignments of a structure initializer to the elements of `v<depth>`. */
 function structInPlace(
   expr: StructInitializerExpression,
@@ -369,6 +386,7 @@ function structInPlace(
   const assignments = expr.elements.map((element) => {
     const property = emitter.propertyName?.(element.name, stTypeName);
     if (property !== undefined) {
+      if (emitter.setsPropertiesLater?.(expr) === true) return "";
       const setter = `set_${property}`;
       const type = emitter.propertyType?.(element.name, stTypeName);
       const parameter = `typename strucpp::setter_parameter<decltype(&std::remove_reference_t<decltype(${target})>::${setter})>::type`;
@@ -439,7 +457,7 @@ function structInPlace(
     );
     return `${member} = ${rhs};`;
   });
-  return assignments.join(" ");
+  return assignments.filter((a) => a !== "").join(" ");
 }
 
 function withoutParens(value: Expression): Expression {

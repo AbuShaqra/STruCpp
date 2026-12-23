@@ -75,6 +75,8 @@ export interface TypedNode extends ASTNode {
    * "operand" keeps the value uncut, "target" casts it to enumBaseCast only.
    */
   enumWide?: "operand" | "target";
+  /** Set on `-` of an unsigned integer (feature signed_negation): the signed type of its value. */
+  signedNegation?: "DINT" | "LINT";
   /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */
   unsignedNot?: string;
   /** Set when a value is stored in an enumeration type: that C++ enum's name. */
@@ -319,6 +321,10 @@ export interface PropertyDeclaration extends ASTNode {
   visibility: Visibility;
   /** Declared INTERNAL, as for a METHOD. */
   internal?: true;
+  /** ABSTRACT: its accessors have no body, a derived block gives them one. */
+  isAbstract?: true;
+  isFinal?: true;
+  isOverride?: true;
   /** Span of a trailing `;` after the property header; needs feature property_header_semicolon. */
   headerSemicolon?: SourceSpan;
   getter?: Statement[];
@@ -384,6 +390,8 @@ export interface VarBlock extends ASTNode {
   globalListName?: string;
   /** Set by `{attribute 'qualified_only'}`: its variables are reached only qualified by the list name. */
   qualifiedOnly?: true;
+  /** The enumeration with a bare value of this block's variables' name, which made the block qualified-only. */
+  enumWithName?: string;
   /**
    * The RESOURCE that declares this block of a CONFIGURATION. A resource's
    * blocks are kept with the configuration's, so its globals are created and
@@ -664,6 +672,14 @@ export interface TypeReference extends ASTNode {
    */
   inlineDefinition?: EnumDefinition | SubrangeDefinition;
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
+  /**
+   * The length written as an expression, `STRING(GVL.n + 1)` (feature
+   * string_length_expressions): `maxLength` is {@link UNRESOLVED_LENGTH} until
+   * resolveArrayBounds folds it.
+   */
+  lengthExpression?: Expression;
+  /** {@link lengthExpression} of an inline array's element, for `elementMaxLength`. */
+  elementLengthExpression?: Expression;
   arrayDimensions?: Array<{ start: number; end: number }>; // For __INLINE_ARRAY_* types
   elementTypeName?: string; // Element type for inline arrays (e.g. "BYTE" for ARRAY[0..7] OF BYTE)
   /** The element of an inline array written as an inline ARRAY or subrange, or a result written as a subrange; see {@link InlineArrayElement}. */
@@ -1277,6 +1293,8 @@ export interface VariableExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
+  /** A name of its own list that is a value of the enumeration it is stored in (settleOwnNames). */
+  enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
@@ -1395,6 +1413,8 @@ export interface NewExpression extends TypedNode {
   kind: "NewExpression";
   allocationType: TypeReference;
   arraySize?: Expression;
+  /** `__NEW(FB_A(p := 1))`: the object as a declaration with those init arguments. */
+  init?: VarDeclaration;
 }
 
 /**

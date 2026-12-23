@@ -368,6 +368,13 @@ class BoundResolver {
   /** The POU whose declarations are being resolved (for its own METHOD names). */
   private owner: string | undefined;
   private readonly sizes: TypeSizes | undefined;
+  /** The variables of each scope table, for `SIZEOF(v)`. */
+  private readonly variablesOf = new WeakMap<
+    Constants,
+    Map<string, VarDeclaration>
+  >();
+  /** The variables being measured: one whose type names its own size has none. */
+  private readonly measuring = new Set<VarDeclaration>();
 
   constructor(
     private readonly ast: CompilationUnit,
@@ -445,6 +452,13 @@ class BoundResolver {
         def,
       });
     });
+    const listNames = new Set(
+      ast.globalVarBlocks
+        .filter((b) => b.enumWithName !== undefined)
+        .flatMap((b) => b.declarations)
+        .flatMap((d) => Object.values(d.listRenames ?? {}))
+        .map((n) => n.toUpperCase()),
+    );
     for (const entry of enums) {
       this.enumDefKey.set(entry.def, entry.key);
       if (entry.named) this.enumNames.add(entry.key);
@@ -453,6 +467,8 @@ class BoundResolver {
         const upper = member.name.toUpperCase();
         const owners = this.enumMemberOwners.get(upper) ?? new Set<string>();
         owners.add(entry.key);
+        // A list's variable has the name too: bare, it is neither
+        if (listNames.has(upper)) owners.add("");
         this.enumMemberOwners.set(upper, owners);
       }
     }
@@ -540,11 +556,13 @@ class BoundResolver {
           }
           if (entry.named && !entry.qualifiedOnly) {
             const existing = bare.get(upper);
-            if (existing !== undefined) bare.set(upper, null);
-            else bare.set(upper, value);
+            if (existing !== undefined || listNames.has(upper)) {
+              bare.set(upper, null);
+            } else bare.set(upper, value);
             const existingFallback = bareFallback.get(upper);
-            if (existingFallback !== undefined) bareFallback.set(upper, null);
-            else bareFallback.set(upper, fallback);
+            if (existingFallback !== undefined || listNames.has(upper)) {
+              bareFallback.set(upper, null);
+            } else bareFallback.set(upper, fallback);
             if (known) bareKnown.add(upper);
           }
         }
@@ -852,6 +870,10 @@ class BoundResolver {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
+          const declared: Map<string, VarDeclaration> =
+            this.variablesOf.get(into) ?? new Map<string, VarDeclaration>();
+          declared.set(upper, decl);
+          this.variablesOf.set(into, declared);
           if (external && decl.initialValue === undefined) {
             into.set(upper, this.externalConstant(upper) ?? null);
             const global = this.globalDecls.get(upper);
@@ -1272,6 +1294,16 @@ class BoundResolver {
       case "FunctionCallExpression": {
         const size = this.sizeofType(expr);
         if (size !== undefined) return BigInt(size);
+        const standard = this.standardCall(expr);
+        if (standard !== undefined) {
+          const args: bigint[] = [];
+          for (const arg of standard.args) {
+            const value = this.exact(arg, depth + 1);
+            if (value === undefined) return undefined;
+            args.push(value);
+          }
+          return standard.fold(args);
+        }
         const conv = this.conversionCall(expr);
         if (conv === undefined) return undefined;
         const value = this.exact(conv.arg, depth + 1);
@@ -1493,12 +1525,68 @@ class BoundResolver {
       : undefined;
   }
 
-  /** The value of `SIZEOF(T)` of a type whose size is known here. */
+  /** The value of `SIZEOF(T)` of a type or a variable whose size is known here. */
   private sizeofType(expr: FunctionCallExpression): number | undefined {
     const name = this.sizeofOperand(expr);
-    return name === undefined || this.namesVariable(name)
-      ? undefined
-      : this.sizes?.sizeOf(name);
+    if (name === undefined || this.sizes === undefined) return undefined;
+    const upper = name.toUpperCase();
+    const level = [...this.locals]
+      .reverse()
+      .find((l) => l.constants.has(upper));
+    const decl = this.variablesOf
+      .get(level?.constants ?? this.globals)
+      ?.get(upper);
+    if (decl === undefined) {
+      return this.namesVariable(name) ? undefined : this.sizes.sizeOf(name);
+    }
+    const { type } = decl;
+    // A local's own bounds are read in its scope: only settled ones count
+    if (
+      this.measuring.has(decl) ||
+      (level !== undefined &&
+        (type.unresolvedArray !== undefined ||
+          type.lengthExpression !== undefined ||
+          type.elementLengthExpression !== undefined ||
+          typeof type.maxLength === "string" ||
+          typeof type.elementMaxLength === "string"))
+    ) {
+      return undefined;
+    }
+    this.measuring.add(decl);
+    try {
+      return this.sizes.sizeOfVariable(type);
+    } finally {
+      this.measuring.delete(decl);
+    }
+  }
+
+  /**
+   * A call of a standard numeric function of integers, `MAX(a, b)`, with
+   * unnamed arguments; undefined for any other call, a FUNCTION or METHOD
+   * declared with the name included.
+   */
+  private standardCall(expr: FunctionCallExpression):
+    | {
+        args: Expression[];
+        fold: (values: readonly bigint[]) => bigint | undefined;
+      }
+    | undefined {
+    const name = expr.functionName.toUpperCase();
+    const standard = INTEGER_FUNCTIONS.get(name);
+    if (
+      standard === undefined ||
+      expr.instance !== undefined ||
+      expr.libraryFunction !== undefined ||
+      expr.arguments.length < standard.min ||
+      expr.arguments.length > standard.max ||
+      expr.arguments.some((a) => a.isOutput || a.name !== undefined) ||
+      this.libraryFunctions.has(name) ||
+      this.ast.functions.some((f) => f.name.toUpperCase() === name) ||
+      (this.owner !== undefined && this.ownerHasMember(this.owner, name))
+    ) {
+      return undefined;
+    }
+    return { args: expr.arguments.map((a) => a.value), fold: standard.fold };
   }
 
   private conversionCall(
@@ -1569,8 +1657,26 @@ class BoundResolver {
         if (operand !== undefined) {
           return { unknown: `${expr.functionName}(${operand})` };
         }
+        const standard = this.standardCall(expr);
+        if (standard !== undefined) {
+          const args: bigint[] = [];
+          for (const arg of standard.args) {
+            const value = this.evaluate(arg);
+            if ("unknown" in value) return value;
+            const whole = this.exact(arg) ?? safe(value);
+            if (whole === undefined)
+              return { unknown: `${expr.functionName}(...)` };
+            args.push(whole);
+          }
+          const value = standard.fold(args);
+          return value !== undefined && Number.isSafeInteger(Number(value))
+            ? { value: Number(value) }
+            : { unknown: `${expr.functionName}(...)` };
+        }
         const conv = this.conversionCall(expr);
-        if (conv === undefined) return { unknown: "the expression" };
+        if (conv === undefined) {
+          return { unknown: `${expr.functionName}(...)` };
+        }
         const arg = this.evaluate(conv.arg);
         const exactArg = this.exact(conv.arg);
         if (exactArg !== undefined) {
@@ -1713,6 +1819,49 @@ const BIT_STRING_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 
+/** The standard functions a constant expression of integers folds, by name. */
+const INTEGER_FUNCTIONS: ReadonlyMap<
+  string,
+  {
+    min: number;
+    max: number;
+    fold: (v: readonly bigint[]) => bigint | undefined;
+  }
+> = new Map([
+  ["ABS", { min: 1, max: 1, fold: (v) => (v[0]! < 0n ? -v[0]! : v[0]!) }],
+  [
+    "MAX",
+    { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => (a > b ? a : b)) },
+  ],
+  [
+    "MIN",
+    { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => (a < b ? a : b)) },
+  ],
+  [
+    "LIMIT",
+    {
+      min: 3,
+      max: 3,
+      // MIN(MAX(IN, MN), MX)
+      fold: (v): bigint => {
+        const low = v[1]! > v[0]! ? v[1]! : v[0]!;
+        return low < v[2]! ? low : v[2]!;
+      },
+    },
+  ],
+  ["ADD", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a + b) }],
+  ["MUL", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a * b) }],
+  ["SUB", { min: 2, max: 2, fold: (v) => v[0]! - v[1]! }],
+  [
+    "DIV",
+    {
+      min: 2,
+      max: 2,
+      fold: (v) => (v[1] === 0n ? undefined : v[0]! / v[1]!),
+    },
+  ],
+]);
+
 /** Integer and bit-string type names a conversion function can name. */
 const INTEGER_CONVERSION_TYPES = new Set([
   "SINT",
@@ -1755,13 +1904,15 @@ export function globalConstantValues(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
   sizes?: TypeSizeOptions,
+  /** The libraries whose constants the values may name. */
+  libraries: readonly StlibArchive[] = [],
 ): Map<string, number> {
   const resolver = new BoundResolver(
     unit,
     supplied,
+    libraryConstantTable(libraries),
     undefined,
-    undefined,
-    undefined,
+    libraryEnumValueTable(libraries),
     undefined,
     sizes,
   );
@@ -1804,6 +1955,8 @@ export interface BoundOptions {
   namedGlobalLists?: boolean;
   /** Set with the feature sizeof_bounds. */
   sizes?: TypeSizeOptions | undefined;
+  /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
+  stringLengthRefusal?: string | undefined;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -2126,6 +2279,47 @@ export function resolveArrayBounds(
       }
       return name;
     };
+    const written = (expr: Expression): number => {
+      if (options.stringLengthRefusal !== undefined) {
+        errors.push(diagnostic(expr, options.stringLengthRefusal));
+        return 1;
+      }
+      const result = evaluate(expr, "a STRING");
+      if ("value" in result && Number.isInteger(result.value)) {
+        if (result.value > 0) return result.value;
+        errors.push(
+          diagnostic(
+            expr,
+            `The length of a STRING must be at least 1, not ${result.value}`,
+          ),
+        );
+        return 1;
+      }
+      errors.push(
+        diagnostic(
+          expr,
+          `The length of a STRING must be an integer constant whose value is known here: ${
+            "unknown" in result
+              ? (sizeofNote(result.unknown) ??
+                (result.shared === true
+                  ? sharedNote(result.unknown)
+                  : result.libraryMember === true
+                    ? memberNote(result.unknown)
+                    : `'${result.unknown}' is not a constant`))
+              : `it is ${result.value}`
+          }`,
+        ),
+      );
+      return 1;
+    };
+    if (type.lengthExpression !== undefined) {
+      type.maxLength = written(type.lengthExpression);
+      delete type.lengthExpression;
+    }
+    if (type.elementLengthExpression !== undefined) {
+      type.elementMaxLength = written(type.elementLengthExpression);
+      delete type.elementLengthExpression;
+    }
     if (typeof type.maxLength === "string") {
       type.maxLength = length(type.maxLength, type.name.toUpperCase());
     }
@@ -2155,7 +2349,11 @@ export function resolveArrayBounds(
       const expr = def[key];
       // A plain literal is its own value; a typed one may be a bit pattern
       if (reported.has(expr)) continue;
-      if (expr.kind === "LiteralExpression" && expr.typePrefix === undefined) {
+      if (
+        expr.kind === "LiteralExpression" &&
+        expr.literalType === "INT" &&
+        expr.typePrefix === undefined
+      ) {
         continue;
       }
       // A bound naming a constant or with a typed literal (`INT#1 + 2`) is
@@ -2163,7 +2361,15 @@ export function resolveArrayBounds(
       let named = false;
       let typed = false;
       walkAST(expr, (node) => {
-        if (node.kind === "VariableExpression") named = true;
+        // A name, a call (`INT_TO_DINT(4)`) or a literal that is no integer
+        if (
+          node.kind === "VariableExpression" ||
+          node.kind === "FunctionCallExpression" ||
+          (node.kind === "LiteralExpression" &&
+            (node as LiteralExpression).literalType !== "INT")
+        ) {
+          named = true;
+        }
         if (
           node.kind === "LiteralExpression" &&
           (node as LiteralExpression).typePrefix !== undefined

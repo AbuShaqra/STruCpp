@@ -118,10 +118,7 @@ This file is the summary; that file is the detail.
   `dist/node/cli.js` finds the bundled libraries and the runtime on Windows.
 - **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
   `development`, then the next. New findings go to the end of the list and are done after the original batches.
-- **More findings from TwinCAT, after batch 7 (2026-12-22):** (F16) a dot before a CONFIGURATION
-  global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
-- **Found while fixing batch 4, after batch 7:** (F25) `FB_init` runs
-  after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT.
+- **Open, low:** (F16) a dot before a CONFIGURATION global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT).
 - **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
   with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
   STRUCT: the unit declaring the UNION emits its helpers (`libraryUnionHelperLines`, `union-codegen.ts`, each member typed by
@@ -173,8 +170,7 @@ This file is the summary; that file is the detail.
   type, a bit or a UNION member there is refused. The index of a UNION member given to an in/out is evaluated once, and a
   UNION's STRING(8) takes a STRING(3) output. FB_init runs for instances declared through an alias of an ARRAY (`storedInstance`);
   `FB_X.M()` on a block's type is refused in every dialect (`checkBlockTypeCall`). Tests:
-  `output-and-inout-targets-e2e.test.ts`. Still open from that review, low priority because TwinCAT refuses comparing STRUCTs:
-  (F59) `=` of a STRUCT holding a UNION, a block or an alias of an alias of an ARRAY fails g++.
+  `output-and-inout-targets-e2e.test.ts`.
 - **Pointer values in expressions (branch `fix/findings-pointers`, merged):** SEL and MUX take a METHOD's or PROPERTY's pointer
   (`selectionAccessType`), and with `integer_into_pointer` an integer beside a POINTER TO, by the width rule of a store
   (`selectsAsAddress`; `mux_address` in `iec_std_lib.hpp`). A pointer is compared with an integer variable as a 64-bit value on either
@@ -186,8 +182,6 @@ This file is the summary; that file is the detail.
   `debug-table-gen.ts`; `union_byte` in `iec_union.hpp` asserts the size); one holding a POINTER TO or REF_TO is refused. A default below a
   UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
   Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
-- **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
-  the use (C0177).
 - **Differing signatures (F23, F24, F55; branch `feature/twincat-differing-signatures`, merged):** by the feature `differing_signatures`
   (TwinCAT profile only) a PROPERTY's type and an inherited METHOD's inputs may differ from the INTERFACE's where values convert
   (`mayDiffer`, `checkRedeclaredResults`, `analyzer.ts`). C++: a class `<block>__<interface>` between the two overrides the interface's member
@@ -250,9 +244,7 @@ This file is the summary; that file is the detail.
   stores into members of its own value. `METHOD OVERRIDE` in a block extending a library's block is checked against the library's METHOD.
   Tests: `enum-loops-and-guarded-copies`, `typed-type-defaults`, `struct-default-arithmetic`, `own-value-members`,
   `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
-- **Left by the third review, open:** (F86) an enumeration, or from sources a subrange, that is a TYPE named CHAR takes no initial value
-  ("Cannot assign CHAR to CHAR__L"); XAE 4026.22 also
-  accepts a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
+- **Left by the third review, open:** XAE 4026.22 accepts a returned STRUCT's member as VAR_IN_OUT, refused here. F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
   reports no duplicate CASE label at all.
 - **After the fourth review (branch `fix/findings-review-3`, merged):** a call that changes a VAR_STAT counts as changing a global, so
   `F(Nx(), Nx())` runs in the order written (`walkBodyEffects`, `codegen.ts`); the initial value of a VAR_STAT may name the block's own and
@@ -288,7 +280,7 @@ This file is the summary; that file is the detail.
   (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
   global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
-  selection of sums of one enumeration is a number. Open: (F162, new) an FB's output target `q(ou => m[FI(k), FI(k)])` takes its indices right to left. (F140, new, speed) a program of 10,700
+  selection of sums of one enumeration is a number. Open: (F140, speed) a program of 10,700
   lines takes 13 s: `nodeToSourceSpan` is 11% and `walkAST`/`getChildren` another 11% of it; for after the findings.
   Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
@@ -309,9 +301,7 @@ This file is the summary; that file is the detail.
   Closed after probes: (F94) TwinCAT refuses a PROPERTY typed as a subrange where the INTERFACE has the base type too (C0089, C0539);
   (F131) `E_M.mb` reads the PROPERTY. Open, low: `CASE NOT e OF -8` of an enumeration matches, not in TwinCAT; `MAX(d, ud)`, `MIN` and `GT(d, ud)`
   of mixed signs go by value, TwinCAT's MAX compares signed. Open: an element of a constant array as an ARRAY bound (`ARRAY[0..KA[1]]`), an element of
-  an ARRAY OF ARRAY constant, and a STRUCT member of a library that a constant leaves at its default are refused in a STRUCT default. (F177, new)
-  `-ud` of an unsigned integer is signed of the same width in TwinCAT (`-ud < 0`, `l := -ud`; Probe69): needs its own switch, IEC keeps the type.
-  (F178, new) `x := rs` and `rs := x` with `rs` of a TYPE alias of REFERENCE TO a STRUCT are refused. (F179, new, low) `ps := pps` of a POINTER TO
+  an ARRAY OF ARRAY constant, and a STRUCT member of a library that a constant leaves at its default are refused in a STRUCT default. (F179, new, low) `ps := pps` of a POINTER TO
   POINTER TO is stored without a message. (F180, new) The bodies of TEST, SETUP and TEARDOWN are not type-checked: `ASSERT_TRUE(d < ud)` of mixed
   signs compares unsigned, and what a POU body refuses (`x := q`) reaches g++ there; F137 has the same cause. (F181, new, low) TwinCAT evaluates
   a computed step (`BY F()`) three times per iteration (Probe72), here twice; it matters only for a step with side effects.
@@ -358,8 +348,7 @@ This file is the summary; that file is the detail.
   value of a renamed TYPE as an array bound. (F123) is fixed, see "References of calls and NULL".
   (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
-- **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
-  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128 to F130) see "References of calls and NULL".
+- **From the second review of those forms:** (F128 to F130) see "References of calls and NULL", (F126) "Declarations" below.
   (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
   `iec3-rules.ts`), the elementary type names too; other profiles take them as before. Standard function, block and input names are no keywords.
 - **Stores into a PROPERTY of type REFERENCE TO (F127, F132, branch `fix/findings-forms-6`, merged):** a value stored in it goes to the variable
@@ -382,16 +371,10 @@ This file is the summary; that file is the detail.
   REFERENCE TO is taken by `__ISVALIDREF` (Probe55), an enumeration in pointer arithmetic, a POINTER TO STRING result compares with 0. No new switch:
   `iec-3` has none of these forms, NULL as a number is `null_as_number`. Tests: `references-of-calls-and-null-e2e`.
   Open: (F128) a block a METHOD's result reaches through a PROPERTY (`f.M().Cfg(...)`) is refused with a message; (F137) in a test file a 32-bit
-  enumeration's variable stored in a POINTER TO reaches g++; (F149, new) `THIS^.B S= x` and `f.M().B S= x` do not parse. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
+  enumeration's variable stored in a POINTER TO reaches g++. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
   of a DINT reach g++ (F128). (F164, done) `ADD`, `SUB`, `MUL`, `DIV` and `MOD` of numbers of different types, or of 8 or 16 bits, are built as the operator (`arithmeticAsOperator`, `type-checker.ts`).
   In a `--test` build a FUNCTION with a parameter named as its type (`f : F`) failed in g++ (`generateFunctionParamNames`), fixed.
-  (F169, new) `PO.arf[1].V := 5` (an ARRAY OF REFERENCE TO in another PROGRAM), `PO.rf.Me()` (a call through its REFERENCE TO) and `IOI(Val^)` in the SET
-  of a POINTER TO property (VAR_IN_OUT) reach g++; `f.M().P S= b` does not parse (F149).
-  (F165, new) `s.r(i := 2)` of a STRUCT's REFERENCE TO block is refused, behind a PROPERTY it reaches g++. (F166, new, low) `a.S.ca[1](...)`, `a.PD^(...)`,
-  `h.H1.ad[1](...)` run GET three times, `prop S= x` of a REFERENCE TO BOOL property twice. (F167, new) `ADR(a) + e` and `p + e + e` of an enumeration
-  are refused, `p + e` works.
-  (F126, probed, Probe54 and 55) TwinCAT accepts a global `NAME` of a named list beside an enumeration value `NAME`: `E_N.NAME` and `GVL_N.NAME`
-  build, the bare `NAME` is C0136 "Ambiguous use of name", for an enumeration target too. (F147, probed) `K1 : DINT := K1` in a STRUCT builds.
+  (F166, open, low) `prop S= x` of a REFERENCE TO BOOL property runs GET twice. (F147, probed) `K1 : DINT := K1` in a STRUCT builds.
 - **Forms library stubs use (F151 to F161, reported by the user, branch `feature/library-stub-forms`, merged):** new switches `inline_subranges` and
   `sizeof_bounds`, both in `twincat3.json`, off in `iec-3` and by default. (F151, F155) a subrange as ARRAY element and as FUNCTION, METHOD or PROPERTY
   type is a hoisted TYPE (`lower-inline-array-elements.ts`; equal ones are merged after the bounds are known, `mergeInlineElementTypes`). (F152)
@@ -406,17 +389,34 @@ This file is the summary; that file is the detail.
   through two namespaces also work in EXTENDS, IMPLEMENTS, calls and values (`outerNamespaceCount`). `SIZEOF(STRING)` is the dialect's length + 1 (81 in TwinCAT, was 255).
   (F158, closed) `T#0` without a unit is C0007 in TwinCAT too (Probe61): a stub must write `T#0ms`. (F160, closed) a bare name in two lists, one
   qualified_only, is the other list's; not reproduced, also not across files. Tests: `library-stub-forms-e2e`.
-  Open: (F163, new) `x := q` with `q : POINTER TO ST` and `x : ST` (also ARRAY and REFERENCE TO against POINTER TO of one type, a call's result) reaches g++
-  instead of being refused. (F168, new, low) TwinCAT accepts `SIZEOF(v)` of a variable and of a FUNCTION_BLOCK in a bound, `STRING(SIZEOF(T))`,
-  `POINTER TO UINT(0..3)` and an enumeration written as an ARRAY's element (`ARRAY[0..1] OF (a, b)`). (F170, new) `__NEW` of a STRUCT or block that
-  needs init arguments, and a STRUCT result that holds an instance, do not run FB_init, without a message; also for an instance directly. (F171,
-  new, low) `POINTER TO ARRAY[*] OF INT` as a STRUCT field fails in g++. (F172, new) an ARRAY of ARRAYs as VAR_IN_OUT or FUNCTION output is not
-  compared by its innermost type: `STRING(3)` given `STRING(4)`, an enumeration given INT and an alias given INT reach g++, INT(0..3) given INT(1..3) is
-  accepted. (F173, new) `TYPE QA EXTENDS LA.S1` copies fields typed `FBI`, not `FBI__LA`, when LB declares FBI too and comes first: g++. (F174, new)
-  refused though correct: a library's constant made from a dependency's (`GM : INT := LA.N + 1`) or read from an array constant, in a bound; a variable
-  `a : INT(LX.K..5)` or `a : UINT(0..SIZEOF(LX.Z))` (a TYPE works); `STRING(LibB.CB)` as ARRAY element. (F175, new) subrange bounds `INT(0.5..3)`,
-  `INT(1..MAX(3,4))` and `INT(0..INT_TO_DINT(4))` pass the check and reach g++. (F176, new, low) a pointer output to an ARRAY OF INT(0..3) is
-  accepted for one of INT(0..4).
+- **Declarations, objects and names (F25, F52, F59, F86, F126, F149, F162, F165 to F178, branch `fix/findings-declarations-2`, merged):**
+  New switches `string_length_expressions` (`STRING(GVL.n + 1)`, `STRING(SIZEOF(T))`; Ed. 3 takes only a number) and `signed_negation` (`-ud` of 32
+  or 64 bits is signed, Probe69), both in `twincat3.json`, off in `iec-3` and by default. No switch, Ed. 3 allows them: MAX, MIN, LIMIT, ABS, ADD, SUB,
+  MUL and DIV of integers in constant expressions (`INTEGER_FUNCTIONS`, `array-bounds.ts`), and AND_THEN, OR_ELSE and PROPERTY as names.
+  ABSTRACT, FINAL and OVERRIDE PROPERTYs; an ABSTRACT block's instance is refused, also in an ARRAY, through an alias, as a result and by `__NEW`,
+  and so are `SUPER^.M` of an ABSTRACT member and a block that gives one another accessor, kind or signature (`checkAbstractMembersProvided`). (F149) `THIS^.B S= x`, `f.M().B S= x`.
+  (F165 to F167, F169) blocks behind a STRUCT's or another PROGRAM's REFERENCE TO, one GET per call, enumerations in address sums. (F162) an output's
+  indices run left to right. (F25) the PROPERTY values of an initial value, also
+  those inside a STRUCT's or ARRAY's, are set after FB_init (`latePropertyLines`, `codegen.ts`; not yet in a TEST's own variables). (F86) a user type named CHAR. (F178) an alias of
+  a REFERENCE TO a STRUCT reads and stores the STRUCT. (F59, F171, F172, F175, F176) what g++ refused has a message: comparing STRUCTs that hold a
+  UNION or a block, `POINTER TO ARRAY[*]` in a STRUCT, ARRAYs of unrelated elements, bounds that are no integer. (F52) a FUNCTION and a block, TYPE or
+  PROGRAM of one name are refused in every dialect. (F173) a library's TYPE another library hides keeps its meaning in recorded declarations
+  (`addHiddenLibraryTypes`, `index.ts`; only with `library_namespaces`). (F174) a library constant made from a dependency's, and library constants in
+  inline subranges and STRING lengths. (F170) FB_init runs for what `__NEW` makes and for results (`iec_new`, `iec_new_array`, `iec_memory.hpp`;
+  `emitResultFbInit`, `codegen.ts`); `__NEW(FB(p := 1))`; an FB_init input left out without an initial value is a warning, C0138 in TwinCAT.
+  (F168) `SIZEOF(v)` of a variable in bounds. (F126) A named list's variable with the name of an enumeration value goes into a qualified-only
+  block of its own (`separateEnumNames`, `global-lists.ts`): `GVL_N.x` and `E_N.x` work, the bare `x` is ambiguous but in the list and in the enumeration
+  (Probe77). In signatures an alias is its type but in a VAR_IN_OUT, and WORD is never UINT, for an INTERFACE as for an ABSTRACT or redeclared
+  member (Probe78, Probe79; `signatureKey`, `alignSignatureAliases`); DT and DATE_AND_TIME, and two equal subranges, are one type in every dialect.
+  Tests: `reference-properties-and-abstract-members-e2e`, `alias-members-and-array-elements-e2e`, `start-up-of-new-objects-and-signs-e2e`,
+  `global-and-enumeration-names-e2e`, `initial-values-of-new-objects-e2e`, `declaration-refusals`, `alias-signatures`.
+  Open, low, each refused with a message unless said: an element of a constant array as a bound (`LC.KA[0]`); SEL and SHL in bounds; an enumeration as an ARRAY's
+  element (`ARRAY[0..1] OF (a, b)`, TwinCAT accepts it, Ed. 3 does not: needs a switch); `SIZEOF` of a block in a bound; an instance with FB_init local to a
+  FUNCTION or METHOD, in VAR_TEMP or VAR_STAT (TwinCAT accepts the local); POINTER and VAR_STAT as names in `iec-3`, where they are no keywords. Accepted here but
+  not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066), `INT(4..1)`, `__NEW` of a type without `enable_dynamic_creation` (C0263). `STRING(K)` with a
+  constant's name is accepted in `iec-3`, where Ed. 3 takes a number. `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
+  Library manifests do not record that a block is ABSTRACT. A library's variable
+  named as its enumeration's value reads as the value when written bare in the program.
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
@@ -2823,6 +2823,8 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **A dialect switch only for a form Ed. 3 does not allow (user, 2026-12-23):** look the form up in the standard before adding one; what it allows
+  works in every dialect, even where the compiler refused it.
 - **Vendor flavours are add-ons (user, 2026-12-20):** only `iec-3` and the default feature set are built-in
   profiles; TwinCAT, CODESYS and a future Siemens SCL profile ship as external profile data
   (`--dialect-file`/`--dialect-path`/library API), never compiled into the compiler.

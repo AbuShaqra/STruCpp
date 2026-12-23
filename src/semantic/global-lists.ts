@@ -37,7 +37,9 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   Statement,
+  TypeDeclaration,
   TypeReference,
+  VarDeclaration,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -107,6 +109,8 @@ export interface GlobalLists {
   lists: Map<string, GlobalList>;
   /** Upper-case variable name → names of the lists declaring it bare (two or more; qualified-only blocks excepted). */
   ambiguous: Map<string, string[]>;
+  /** Upper-case variable name → the enumeration that has a bare value of the name ({@link separateEnumNames}). */
+  enumValues: Map<string, string>;
   /** Internal names of renamed globals that the program also declares. */
   clashing: Set<string>;
 }
@@ -217,6 +221,19 @@ export function prepareGlobalLists(
       );
     }
   }
+  const enumValues = new Map<string, string>();
+  for (const [block, name] of enabled ? blocks : []) {
+    if (block.enumWithName === undefined) continue;
+    for (const decl of block.declarations) {
+      for (const varName of decl.names) {
+        const original = decl.listRenames?.[varName.toUpperCase()] ?? varName;
+        const upper = original.toUpperCase();
+        enumValues.set(upper, block.enumWithName);
+        const list = lists.get(name.toUpperCase())?.name ?? name;
+        ambiguous.set(upper, [...(ambiguous.get(upper) ?? []), list]);
+      }
+    }
+  }
   const taken = declaredNames(ast);
   for (const [block, name] of blocks) {
     const list = lists.get(name.toUpperCase());
@@ -244,7 +261,7 @@ export function prepareGlobalLists(
       });
     }
   }
-  return { lists, ambiguous, clashing };
+  return { lists, ambiguous, enumValues, clashing };
 }
 
 function sourceSpelling(
@@ -269,6 +286,15 @@ function sourceSpelling(
   return isGlobalListName(spelling) ? spelling : undefined;
 }
 
+/** Turn the bare value `V` into the typed literal `type#V`. */
+function nameEnumValue(expr: VariableExpression, type: string): void {
+  const member = expr.name;
+  expr.name = type;
+  expr.fieldAccess = [member];
+  expr.accessChain = [{ kind: "field", name: member }];
+  expr.typedLiteral = true;
+}
+
 /** What {@link settleOwnNames} asks of a target type `T`. */
 export interface OwnNameTargets<T> {
   /** The type of a STRUCT's or FUNCTION_BLOCK's member. */
@@ -277,6 +303,8 @@ export interface OwnNameTargets<T> {
   element(type: T): T | undefined;
   /** Whether `type` is an enumeration with the bare value `name`; with an unknown type, whether to read `name` as one. */
   hasValue(type: T | undefined, name: string): boolean;
+  /** The enumeration of the sources `type` is, through aliases. */
+  enumeration?(type: T): string | undefined;
 }
 
 /**
@@ -327,6 +355,9 @@ export function settleOwnNames<T>(
         targets.hasValue(type, expr.name)
       ) {
         delete expr.ownList;
+        const owner = type && targets.enumeration?.(type);
+        if (owner === undefined) expr.enumValueOfTarget = true;
+        else nameEnumValue(expr, owner);
       }
       break;
     default:
@@ -440,6 +471,14 @@ function writtenTargets(
         referenceKind: array.elementReferenceChain?.[0] ?? "none",
       };
     },
+    enumeration: (written) => {
+      const type = target(written);
+      const decl =
+        type.referenceKind === "none" && type.inlineDefinition === undefined
+          ? types.get(type.name.toUpperCase())
+          : undefined;
+      return decl?.definition.kind === "EnumDefinition" ? decl.name : undefined;
+    },
     hasValue: (written, name) => {
       const unknown = bareValues.has(name.toUpperCase());
       if (written === undefined) return unknown;
@@ -545,6 +584,91 @@ function markOwnNames(
 }
 
 /**
+ * A named list's variable with the name of a bare enumeration value goes into
+ * a qualified-only block of its own, in place, so `LIST.x` and `E.x` are told
+ * apart. The enumeration's own default stays its value. Returns whether there
+ * was one.
+ */
+export function separateEnumNames(ast: CompilationUnit): boolean {
+  const values = new Map<string, TypeDeclaration>();
+  for (const type of ast.types) {
+    if (
+      type.definition.kind !== "EnumDefinition" ||
+      type.qualifiedOnly === true ||
+      type.inline?.owner !== undefined
+    ) {
+      continue;
+    }
+    for (const member of type.definition.members) {
+      values.set(member.name.toUpperCase(), type);
+    }
+  }
+  const found = new Set<string>();
+  const enumOf = (name: string): string | undefined =>
+    values.get(name.toUpperCase())?.name;
+  ast.globalVarBlocks = ast.globalVarBlocks.flatMap((block) => {
+    const list = block.globalListName;
+    if (
+      block.blockType !== "VAR_GLOBAL" ||
+      block.qualifiedOnly === true ||
+      list === undefined ||
+      !isGlobalListName(list) ||
+      !block.declarations.some((d) => d.names.some((n) => enumOf(n)))
+    ) {
+      return [block];
+    }
+    const out: VarBlock[] = [];
+    for (const decl of block.declarations) {
+      decl.names.forEach((name, index) => {
+        const type = enumOf(name);
+        if (type !== undefined) found.add(name.toUpperCase());
+        const last = out[out.length - 1];
+        const span = decl.nameSpans?.[index];
+        const only: VarDeclaration =
+          decl.names.length === 1
+            ? decl
+            : {
+                ...decl,
+                names: [name],
+                ...(span !== undefined ? { nameSpans: [span] } : {}),
+              };
+        if (last !== undefined && last.enumWithName === type) {
+          last.declarations.push(only);
+          return;
+        }
+        out.push({
+          ...block,
+          declarations: [only],
+          ...(type !== undefined
+            ? { qualifiedOnly: true, enumWithName: type }
+            : {}),
+        });
+      });
+    }
+    return out;
+  });
+  for (const type of ast.types) {
+    const value = type.defaultValue;
+    const { definition } = type;
+    if (
+      definition.kind !== "EnumDefinition" ||
+      value?.kind !== "VariableExpression" ||
+      value.fieldAccess.length > 0
+    ) {
+      continue;
+    }
+    const upper = value.name.toUpperCase();
+    if (
+      found.has(upper) &&
+      definition.members.some((m) => m.name.toUpperCase() === upper)
+    ) {
+      nameEnumValue(value, type.name);
+    }
+  }
+  return found.size > 0;
+}
+
+/**
  * Rename the declarations of qualified-only top-level VAR_GLOBAL blocks to
  * their internal `LIST__NAME` names before pre-analysis passes read them.
  * Returns diagnostics for blocks whose list name is not an identifier.
@@ -634,7 +758,7 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
   const ambiguous = new Map(
     [...declaredBy].filter(([, owners]) => owners.length > 1),
   );
-  return { lists, ambiguous, clashing: new Set() };
+  return { lists, ambiguous, enumValues: new Map(), clashing: new Set() };
 }
 
 /** What a name is globally: a FUNCTION a call reaches, an enumeration type, or a value of one. */
@@ -711,6 +835,22 @@ export class GlobalListResolver {
     }
   }
 
+  /** Where the ambiguous `name` is declared. */
+  private places(name: string, owners: readonly string[]): string {
+    const type = this.lists.enumValues.get(name.toUpperCase());
+    return type === undefined
+      ? `declared in lists ${owners.join(" and ")}`
+      : `a variable of ${owners.join(" and ")} and a value of ${type}`;
+  }
+
+  /** The qualified names the ambiguous `name` can be written as. */
+  private choices(name: string, owners: readonly string[]): string[] {
+    const type = this.lists.enumValues.get(name.toUpperCase());
+    return [...owners, ...(type === undefined ? [] : [type])].map(
+      (o) => `${o}.${name}`,
+    );
+  }
+
   /**
    * Report a plain use of `name` (a variable, an FB call or a VAR_EXTERNAL)
    * when two or more lists declare it and nothing else in the body does.
@@ -725,7 +865,7 @@ export class GlobalListResolver {
     if (!owners || scope.resolvesOtherwise(name)) return;
     if (node !== undefined) this.refused.add(node);
     this.report({
-      message: `'${name}' is declared in lists ${owners.join(" and ")}; qualify it as ${owners.map((o) => `${o}.${name}`).join(" or ")}`,
+      message: `'${name}' is ${this.places(name, owners)}; qualify it as ${this.choices(name, owners).join(" or ")}`,
       span,
       featureRefusal: false,
     });
@@ -758,7 +898,7 @@ export class GlobalListResolver {
     }
     if (!owners) return;
     this.report({
-      message: `VAR_EXTERNAL '${name}' is ambiguous: it is declared in lists ${owners.join(" and ")}; access it as ${owners.map((o) => `${o}.${name}`).join(" or ")} instead`,
+      message: `VAR_EXTERNAL '${name}' is ambiguous: it is ${this.places(name, owners)}; access it as ${owners.map((o) => `${o}.${name}`).join(" or ")} instead`,
       span,
       featureRefusal: false,
     });
@@ -910,6 +1050,9 @@ export class GlobalListResolver {
         return expr;
       case "NewExpression":
         if (expr.arraySize) expr.arraySize = ex(expr.arraySize);
+        for (const arg of expr.init?.fbInitArguments ?? []) {
+          arg.value = ex(arg.value);
+        }
         return expr;
       case "StructInitializerExpression":
         for (const el of expr.elements) el.value = ex(el.value);
@@ -1054,6 +1197,12 @@ export class GlobalListResolver {
         ? undefined
         : { list: list.name, name, tookMember: true };
     }
+    if (this.lists.enumValues.has(upper)) {
+      const owners = this.lists.ambiguous.get(upper) ?? [];
+      return refuse(
+        `'${head}' is ${this.places(head, owners)}; qualify it as ${this.choices(head, owners).join(" or ")}`,
+      );
+    }
     if (scope.isOtherGlobal(upper)) {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
       const past = scope.pastLocal?.(upper);
@@ -1074,7 +1223,12 @@ export class GlobalListResolver {
     const owners = this.lists.ambiguous.get(upper);
     if (owners !== undefined) {
       return refuse(
-        `'${head}' is declared in lists ${owners.join(" and ")}; qualify it as ${owners.map((o) => `.${o}.${head}`).join(" or ")}`,
+        `'${head}' is ${this.places(head, owners)}; qualify it as ${this.choices(
+          head,
+          owners,
+        )
+          .map((c) => `.${c}`)
+          .join(" or ")}`,
       );
     }
     return refuse(
@@ -1134,6 +1288,9 @@ export class GlobalListResolver {
       const list =
         member === undefined ? undefined : this.listFor(expr.name, scope);
       if (member === undefined || !list) {
+        if (expr.enumValueOfTarget === true || expr.typedLiteral === true) {
+          return;
+        }
         this.checkUnqualified(expr.name, expr.sourceSpan, scope, expr);
         return;
       }

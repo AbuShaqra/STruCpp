@@ -18,7 +18,7 @@ import {
   namesOfBlocks,
   type Own,
 } from "./static-variables.js";
-import { withInlineTypeKeys } from "./inline-type-keys.js";
+import { aliasedDeclaration, withInlineTypeKeys } from "./inline-type-keys.js";
 import {
   emittedLibraryTypeName,
   typeThroughAliases,
@@ -48,6 +48,7 @@ import type {
   MethodCallExpression,
   MethodDeclaration,
   MockFunctionStatement,
+  NewExpression,
   PropertyDeclaration,
   TypeDeclaration,
   TypeDefinition,
@@ -914,6 +915,8 @@ export class SemanticAnalyzer {
         symbolTableFbInitLookup(this.symbolTables),
         (message, span) =>
           this.addError(message, span.startLine, span.startCol, span.file),
+        (message, span) =>
+          this.addWarning(message, span.startLine, span.startCol, span.file),
       );
     }
     if (this.options.strict === true) this.validateReservedNames(ast);
@@ -1343,6 +1346,14 @@ export class SemanticAnalyzer {
     ): GlobalListScope => ({
       resolvesOtherwise: (name): boolean => {
         const upper = name.toUpperCase();
+        if (lists.enumValues.has(upper)) {
+          return (
+            (scope.lookup(upper) !== undefined &&
+              scope.lookup(upper) !== globalScope.lookup(upper)) ||
+            this.isContextName(upper, ctx) ||
+            this.symbolTables.lookupType(upper) !== undefined
+          );
+        }
         return (
           scope.lookup(upper) !== undefined ||
           this.isContextName(upper, ctx) ||
@@ -1406,7 +1417,8 @@ export class SemanticAnalyzer {
     const qualifiedOnlyNames = new Map<string, string>();
     for (const list of lists.lists.values()) {
       if (list.qualifiedOnly !== true) continue;
-      for (const upper of list.variables.keys()) {
+      for (const [upper, declared] of list.variables) {
+        if (declared.toUpperCase() === upper) continue;
         qualifiedOnlyNames.set(upper, list.name);
       }
     }
@@ -5865,6 +5877,9 @@ export class SemanticAnalyzer {
         }
       }
 
+      this.checkPropertyModifiers(fb, fbMap);
+      this.checkAbstractMembersProvided(fb, fbMap);
+
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {
         if (method.isAbstract && !fb.isAbstract) {
@@ -6008,6 +6023,233 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The blocks `fb` extends that this unit declares, nearest first. */
+  private baseBlocks(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): FunctionBlockDeclaration[] {
+    const bases: FunctionBlockDeclaration[] = [];
+    for (
+      let base = fb.extends && fbMap.get(fb.extends.toUpperCase());
+      base && base !== fb && !bases.includes(base);
+      base = base.extends && fbMap.get(base.extends.toUpperCase())
+    ) {
+      bases.push(base);
+    }
+    return bases;
+  }
+
+  /** ABSTRACT, FINAL and OVERRIDE of a PROPERTY, checked as a METHOD's are. */
+  private checkPropertyModifiers(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): void {
+    for (const prop of fb.properties) {
+      const refuse = (message: string): void =>
+        this.addError(
+          message,
+          prop.sourceSpan.startLine,
+          prop.sourceSpan.startCol,
+          prop.sourceSpan.file,
+        );
+      if (prop.isAbstract === true && !fb.isAbstract) {
+        refuse(
+          `Property '${prop.name}' is ABSTRACT but FUNCTION_BLOCK '${fb.name}' is not ABSTRACT. ` +
+            `ABSTRACT properties can only appear in ABSTRACT function blocks.`,
+        );
+      }
+      if (prop.isAbstract === true && prop.isFinal === true) {
+        refuse(
+          `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and FINAL.`,
+        );
+      }
+      const upper = prop.name.toUpperCase();
+      const inherited = this.baseBlocks(fb, fbMap)
+        .flatMap((base) => base.properties)
+        .find((p) => p.name.toUpperCase() === upper);
+      if (inherited?.isFinal === true) {
+        refuse(
+          `Cannot override FINAL property '${prop.name}' from '${fb.extends}'.`,
+        );
+      }
+    }
+  }
+
+  /** A block that is not ABSTRACT gives every ABSTRACT method and property it inherits a body. */
+  private checkAbstractMembersProvided(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): void {
+    this.refuseAbstractSuper(fb, fbMap);
+    if (fb.isAbstract) return;
+    type Given = {
+      kind: string;
+      member: MethodDeclaration | PropertyDeclaration;
+      get: boolean;
+      set: boolean;
+    };
+    const given = new Map<string, Given>();
+    const refuse = (message: string, at: SourceSpan): void =>
+      this.addError(message, at.startLine, at.startCol, at.file);
+    for (const block of [fb, ...this.baseBlocks(fb, fbMap)]) {
+      for (const [kind, member] of [
+        ...block.methods.map((m) => ["method", m] as const),
+        ...block.properties.map((p) => ["property", p] as const),
+      ]) {
+        const upper = member.name.toUpperCase();
+        const own = given.get(upper);
+        const property = member.kind === "PropertyDeclaration";
+        const get = property && member.getter !== undefined;
+        const set = property && member.setter !== undefined;
+        if (own === undefined) {
+          given.set(upper, { kind, member, get, set });
+          if (member.isAbstract !== true || block === fb) continue;
+          refuse(
+            `FUNCTION_BLOCK '${fb.name}' does not provide the ABSTRACT ${kind} '${member.name}' of '${block.name}'; declare '${fb.name}' ABSTRACT or give it one`,
+            fb.sourceSpan,
+          );
+          continue;
+        }
+        if (member.isAbstract === true && own.member.isAbstract !== true) {
+          const what = `the ABSTRACT ${kind} '${member.name}' of '${block.name}'`;
+          const at = own.member.sourceSpan;
+          if (own.kind !== kind) {
+            refuse(
+              `FUNCTION_BLOCK '${fb.name}' has ${own.kind} '${own.member.name}' in place of ${what}`,
+              at,
+            );
+          } else if ((get && !own.get) || (set && !own.set)) {
+            refuse(
+              `FUNCTION_BLOCK '${fb.name}' provides ${what} without its ${get && !own.get ? "GET" : "SET"} accessor`,
+              at,
+            );
+          } else if (!this.sameMemberSignature(own.member, member)) {
+            refuse(
+              `${kind === "method" ? "Method" : "Property"} '${own.member.name}' of FUNCTION_BLOCK '${fb.name}' has another ${kind === "method" ? "signature" : "type"} than ${what}`,
+              at,
+            );
+          }
+        }
+        own.get ||= get;
+        own.set ||= set;
+      }
+    }
+  }
+
+  /** Two METHODs with the same result and parameters, or two PROPERTYs of one type, as C++ sees them. */
+  private sameMemberSignature(
+    a: MethodDeclaration | PropertyDeclaration,
+    b: MethodDeclaration | PropertyDeclaration,
+  ): boolean {
+    const keys = (
+      m: MethodDeclaration | PropertyDeclaration,
+    ): readonly string[] => {
+      if (m.kind === "PropertyDeclaration") return [this.signatureKey(m.type)];
+      return [
+        m.returnType === undefined ? "" : this.signatureKey(m.returnType),
+        ...m.varBlocks
+          .filter((v) =>
+            ["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"].includes(v.blockType),
+          )
+          .flatMap((v) =>
+            v.declarations.flatMap((d) =>
+              d.names.map(
+                () =>
+                  `${v.blockType} ${this.parameterKey(v.blockType, d.type)}`,
+              ),
+            ),
+          ),
+      ];
+    };
+    const x = keys(a);
+    const y = keys(b);
+    return (
+      x.length === y.length && x.every((key, i) => sameCppType(key, y[i]!))
+    );
+  }
+
+  /** `SUPER^.M()` and `SUPER^.P` of a member the nearest base declares ABSTRACT: nothing to run. */
+  private refuseAbstractSuper(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): void {
+    const bases = this.baseBlocks(fb, fbMap);
+    if (
+      !bases.some((b) =>
+        [...b.methods, ...b.properties].some((m) => m.isAbstract === true),
+      )
+    ) {
+      return;
+    }
+    // What a store sets needs a SET, everything else a GET
+    const stored = new Set<ASTNode>();
+    const check = (
+      name: string | undefined,
+      span: SourceSpan,
+      accessor: "getter" | "setter" = "getter",
+    ): void => {
+      const upper = name?.toUpperCase();
+      for (const base of bases) {
+        const member = [...base.methods, ...base.properties].find(
+          (m) => m.name.toUpperCase() === upper,
+        );
+        if (member === undefined) continue;
+        if (
+          member.kind === "PropertyDeclaration" &&
+          member[accessor] === undefined
+        ) {
+          continue;
+        }
+        if (member.isAbstract === true) {
+          this.addError(
+            `SUPER^.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+        }
+        return;
+      }
+    };
+    walkAST(fb, (node) => {
+      if (node.kind === "AssignmentStatement") {
+        const { target } = node as AssignmentStatement;
+        if (
+          target.kind === "VariableExpression" &&
+          target.fieldAccess.length === 1
+        ) {
+          stored.add(target);
+        }
+      }
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const [self, name, ...rest] = call.functionName.split(".");
+        if (self?.toUpperCase() === "SUPER" && rest.length === 0) {
+          check(name, call.sourceSpan);
+        }
+      } else if (node.kind === "MethodCallExpression") {
+        const call = node as MethodCallExpression;
+        const { object } = call;
+        if (
+          object.kind === "VariableExpression" &&
+          object.name.toUpperCase() === "SUPER" &&
+          object.fieldAccess.length === 0
+        ) {
+          check(call.methodName, call.sourceSpan);
+        }
+      } else if (node.kind === "VariableExpression") {
+        const read = node as VariableExpression;
+        if (read.name.toUpperCase() === "SUPER") {
+          check(
+            read.fieldAccess[0],
+            read.sourceSpan,
+            stored.has(read) ? "setter" : "getter",
+          );
+        }
+      }
+    });
+  }
+
   /** Feature differing_signatures: `a` may stand where the INTERFACE declares `b`. */
   private mayDiffer(a: TypeReference, b: TypeReference): boolean {
     return (
@@ -6102,11 +6344,20 @@ export class SemanticAnalyzer {
 
   /** The key of `type` in a signature: a library's type under its one name, aliases followed with differing_signatures. */
   private signatureKey(type: TypeReference): string {
+    if (!hasFeature(this.features, FEATURES.differing_signatures)) {
+      return this.libraryTypeKey(type);
+    }
+    const end = this.throughAliases(type);
     return this.libraryTypeKey(
-      hasFeature(this.features, FEATURES.differing_signatures)
-        ? this.throughAliases(type)
-        : type,
+      aliasedDeclaration(end, this.symbolTables) ?? end,
     );
+  }
+
+  /** The key of a METHOD's parameter: a VAR_IN_OUT binds a variable of its very type. */
+  private parameterKey(blockType: string, type: TypeReference): string {
+    return blockType === "VAR_IN_OUT"
+      ? this.libraryTypeKey(type)
+      : this.signatureKey(type);
   }
 
   /** `E_X`, `NS.E_X` and the emitted `E_X__NS` are one type of library NS. */
@@ -6209,10 +6460,11 @@ export class SemanticAnalyzer {
             );
             break;
           }
-          const compared = (type: TypeReference): string =>
-            byRef ? this.libraryTypeKey(type) : this.signatureKey(type);
           if (
-            !sameCppType(compared(a.type), compared(b.type)) &&
+            !sameCppType(
+              this.parameterKey(a.blockType, a.type),
+              this.parameterKey(b.blockType, b.type),
+            ) &&
             // TwinCAT compares the inputs of the block's own METHOD only
             (byRef ||
               fb.methods.includes(method) ||
@@ -6415,12 +6667,46 @@ export class SemanticAnalyzer {
     // Check variable declarations in function blocks
     for (const fb of ast.functionBlocks) {
       this.checkVarBlocksForAbstractInstantiation(fb.varBlocks, abstractFBs);
+      for (const method of fb.methods) {
+        this.checkVarBlocksForAbstractInstantiation(
+          method.varBlocks,
+          abstractFBs,
+        );
+      }
+    }
+    this.checkVarBlocksForAbstractInstantiation(
+      ast.globalVarBlocks,
+      abstractFBs,
+    );
+
+    for (const type of ast.types) {
+      if (type.definition.kind === "StructDefinition") {
+        this.checkAbstractInstantiation(type.definition.fields, abstractFBs);
+      }
     }
 
     // Check variable declarations in functions
     for (const func of ast.functions) {
       this.checkVarBlocksForAbstractInstantiation(func.varBlocks, abstractFBs);
     }
+
+    // Objects no declaration names: `__NEW(FA)` and results
+    walkAST(ast, (node) => {
+      let type: TypeReference | undefined;
+      if (node.kind === "NewExpression") {
+        type = (node as NewExpression).allocationType;
+      } else if (
+        node.kind === "FunctionDeclaration" ||
+        node.kind === "MethodDeclaration"
+      ) {
+        type = (node as FunctionDeclaration | MethodDeclaration).returnType;
+      } else if (node.kind === "PropertyDeclaration") {
+        type = (node as PropertyDeclaration).type;
+      }
+      if (type !== undefined) {
+        this.refuseAbstractInstance(type, abstractFBs, type.sourceSpan);
+      }
+    });
   }
 
   /**
@@ -6431,16 +6717,55 @@ export class SemanticAnalyzer {
     abstractFBs: Set<string>,
   ): void {
     for (const block of varBlocks) {
-      for (const decl of block.declarations) {
-        if (abstractFBs.has(decl.type.name.toUpperCase())) {
-          this.addError(
-            `Cannot instantiate ABSTRACT FUNCTION_BLOCK '${decl.type.name}'.`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
-          );
-        }
+      // An in/out, a POINTER TO and a REFERENCE TO reach an instance of a derived block
+      if (block.blockType === "VAR_IN_OUT") continue;
+      this.checkAbstractInstantiation(block.declarations, abstractFBs);
+    }
+  }
+
+  private checkAbstractInstantiation(
+    declarations: readonly VarDeclaration[],
+    abstractFBs: Set<string>,
+  ): void {
+    for (const decl of declarations) {
+      this.refuseAbstractInstance(decl.type, abstractFBs, decl.sourceSpan);
+    }
+  }
+
+  /** `type`, through aliases and ARRAY types, stores an instance of an ABSTRACT block. */
+  private refuseAbstractInstance(
+    type: TypeReference,
+    abstractFBs: ReadonlySet<string>,
+    at: SourceSpan,
+  ): void {
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      const chain =
+        current.elementTypeName !== undefined
+          ? current.elementReferenceChain
+          : current.referenceChain;
+      if (
+        (current.referenceKind ?? "none") !== "none" ||
+        (chain?.length ?? 0) > 0
+      ) {
+        return;
       }
+      const name = current.elementTypeName ?? current.name;
+      if (abstractFBs.has(name.toUpperCase())) {
+        this.addError(
+          `Cannot instantiate ABSTRACT FUNCTION_BLOCK '${name}'.`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
+        return;
+      }
+      const definition =
+        this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (definition?.kind === "TypeReference") current = definition;
+      else if (definition?.kind === "ArrayDefinition") {
+        current = definition.elementType;
+      } else return;
     }
   }
 
@@ -7913,6 +8238,7 @@ export class SemanticAnalyzer {
           break;
         case "NewExpression":
           push(expr.arraySize);
+          for (const arg of expr.init?.fbInitArguments ?? []) push(arg.value);
           break;
         case "ArrayLiteralExpression":
           for (const element of expr.elements) push(element);
@@ -8313,10 +8639,13 @@ export class SemanticAnalyzer {
         message = `REFERENCE TO cannot be combined with other reference levels${where}`;
       }
     } else if (
-      typeRef.referenceKind === "ref_to" &&
-      typeRef.name.toUpperCase().startsWith("__VLA_")
+      (typeRef.referenceKind === "ref_to" ||
+        typeRef.referenceKind === "pointer_to") &&
+      (typeRef.name.toUpperCase().startsWith("__VLA_") ||
+        (typeRef.arrayDimensions === undefined && vlaAlias(typeRef.name)))
     ) {
-      message = `REF_TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+      const kind = typeRef.referenceKind === "ref_to" ? "REF_TO" : "POINTER TO";
+      message = `${kind} ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
     } else if (
       (typeRef.referenceKind ?? "none") === "none" &&
       typeRef.arrayDimensions === undefined &&
@@ -10600,6 +10929,9 @@ export class SemanticAnalyzer {
         if (expr.arraySize) {
           this.checkExpressionForUndeclaredVars(expr.arraySize, scope, ctx);
         }
+        for (const arg of expr.init?.fbInitArguments ?? []) {
+          this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
+        }
         break;
     }
   }
@@ -12838,6 +13170,8 @@ export class SemanticAnalyzer {
       symbolTableFbInitLookup(this.symbolTables),
       (message, span) =>
         this.addError(message, span.startLine, span.startCol, span.file),
+      (message, span) =>
+        this.addWarning(message, span.startLine, span.startCol, span.file),
     );
   }
 
@@ -13460,7 +13794,11 @@ function signatureParams(
  * own C++ type, a STRING carries its length by value and by reference).
  */
 function cppTypeKey(type: TypeReference): string {
-  const name = type.name.toUpperCase();
+  const written = type.name.toUpperCase();
+  // An ARRAY written in place: its bounds and elements say it all
+  const name = written.startsWith("__INLINE_ARRAY_")
+    ? "ARRAY"
+    : canonicalElementaryName(written);
   const maxLength = type.maxLength;
   const dims = type.arrayDimensions;
   const element = type.elementTypeName;
@@ -13477,9 +13815,9 @@ function cppTypeKey(type: TypeReference): string {
       : `(${maxLength ?? 254})`;
   // A variable-length array keeps its element in the synthetic name only
   const vla = dims === undefined && /^__VLA_\d+D_/.test(name);
-  const elementName = (
-    element ?? (vla ? name.replace(/^__VLA_\d+D_/, "") : "")
-  ).toUpperCase();
+  const elementName = canonicalElementaryName(
+    (element ?? (vla ? name.replace(/^__VLA_\d+D_/, "") : "")).toUpperCase(),
+  );
   const elementIsString = elementName === "STRING" || elementName === "WSTRING";
   const elementLen = !elementIsString
     ? ""

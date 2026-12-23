@@ -10,11 +10,14 @@ import type {
   ASTNode,
   CompilationUnit,
   FunctionBlockDeclaration,
+  FunctionCallExpression,
   InterfaceDeclaration,
+  MethodCallExpression,
   MethodDeclaration,
   TypeReference,
   VarDeclaration,
 } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
 import type { CompileError } from "../types.js";
 import type { SymbolTables } from "./symbol-table.js";
 import { isElementaryType } from "./type-registry.js";
@@ -60,10 +63,12 @@ export function emittedLibraryTypeName(
     : name;
 }
 
-/** One type of a signature: a result, a VAR_INPUT or a property's. */
+/** One type of a signature: a result, a VAR_INPUT, a VAR_OUTPUT or a property's. */
 interface Slot {
   type: TypeReference;
   set: (type: TypeReference) => void;
+  /** `METHOD.OUTPUT` of a VAR_OUTPUT. */
+  output?: string;
   /** Compiled already: its spelling cannot change. */
   fixed: boolean;
   ofInterface: boolean;
@@ -77,7 +82,7 @@ interface Owner {
   properties: InterfaceDeclaration["properties"];
 }
 
-/** The slots of each member of `owner`, by `M.NAME` or `P.NAME`. */
+/** The slots of each member of `owner`, by `M.NAME`, `O.NAME` (a METHOD's outputs) or `P.NAME`. */
 function memberSlots(
   owner: Owner,
   fixed: boolean,
@@ -87,6 +92,7 @@ function memberSlots(
   for (const method of owner.methods) {
     if (method.fromAction === true) continue;
     const slots: Slot[] = [];
+    const outputs: Slot[] = [];
     const label = `method '${method.name}' of '${owner.name}'`;
     if (method.returnType !== undefined) {
       slots.push({
@@ -101,12 +107,18 @@ function memberSlots(
       });
     }
     for (const block of method.varBlocks) {
-      if (block.blockType !== "VAR_INPUT") continue;
+      if (block.blockType !== "VAR_INPUT" && block.blockType !== "VAR_OUTPUT") {
+        continue;
+      }
+      const into = block.blockType === "VAR_INPUT" ? slots : outputs;
       for (const decl of [...block.declarations]) {
         for (const name of decl.names) {
-          slots.push({
+          into.push({
             type: decl.type,
-            set: (type) => setInputType(block.declarations, name, type),
+            ...(into === outputs
+              ? { output: `${method.name}.${name}`.toUpperCase() }
+              : {}),
+            set: (type) => setParameterType(block.declarations, name, type),
             fixed,
             ofInterface,
             at: method,
@@ -116,6 +128,7 @@ function memberSlots(
       }
     }
     members.set(`M.${method.name.toUpperCase()}`, slots);
+    members.set(`O.${method.name.toUpperCase()}`, outputs);
   }
   for (const property of owner.properties) {
     members.set(`P.${property.name.toUpperCase()}`, [
@@ -134,8 +147,8 @@ function memberSlots(
   return members;
 }
 
-/** Give the input `name` the type `type`, in a declaration of its own when it shares one. */
-function setInputType(
+/** Give the parameter `name` the type `type`, in a declaration of its own when it shares one. */
+function setParameterType(
   declarations: VarDeclaration[],
   name: string,
   type: TypeReference,
@@ -251,6 +264,7 @@ export function alignSignatureAliases(
 
   const errors: CompileError[] = [];
   const reported = new Set<ASTNode>();
+  const changedOutputs = new Set<string>();
   for (const group of new Set(groupOf.values())) {
     const all = [...group];
     const named = (slot: Slot): boolean =>
@@ -290,7 +304,36 @@ export function alignSignatureAliases(
     for (const slot of all) {
       if (named(slot) === named(target)) continue;
       slot.set({ ...target.type, sourceSpan: slot.type.sourceSpan });
+      if (slot.output !== undefined) changedOutputs.add(slot.output);
     }
   }
+  copyChangedOutputs(ast, changedOutputs);
   return errors;
+}
+
+/** The calls that bind an output in `changed` (`METHOD.OUTPUT`) take it through a temporary of its new type. */
+function copyChangedOutputs(
+  ast: CompilationUnit,
+  changed: ReadonlySet<string>,
+): void {
+  if (changed.size === 0) return;
+  walkAST(ast, (node) => {
+    let name: string;
+    if (node.kind === "MethodCallExpression") {
+      name = (node as MethodCallExpression).methodName;
+    } else if (node.kind === "FunctionCallExpression") {
+      name = (node as FunctionCallExpression).functionName.split(".").pop()!;
+    } else {
+      return;
+    }
+    const call = node as MethodCallExpression | FunctionCallExpression;
+    for (const arg of call.arguments) {
+      if (
+        arg.isOutput &&
+        changed.has(`${name}.${arg.name ?? ""}`.toUpperCase())
+      ) {
+        arg.inOutCopy = true;
+      }
+    }
+  });
 }

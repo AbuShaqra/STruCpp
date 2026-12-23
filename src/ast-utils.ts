@@ -693,6 +693,7 @@ export function getChildren(node: ASTNode): ASTNode[] {
       const ne = node as NewExpression;
       children.push(ne.allocationType);
       if (ne.arraySize) children.push(ne.arraySize);
+      if (ne.init?.fbInitArguments) children.push(...ne.init.fbInitArguments);
       break;
     }
 

@@ -37,7 +37,9 @@ type Shape = Pick<
   | "elementTypeName"
   | "elementReferenceChain"
   | "elementMaxLength"
+  | "elementLengthExpression"
   | "maxLength"
+  | "lengthExpression"
 > & {
   name: string;
   pointer: boolean;
@@ -152,9 +154,32 @@ export class TypeSizes {
     return this.named(name)?.size;
   }
 
-  /** The size in bytes of a variable declared as `type`. */
+  /** The size in bytes of a variable declared as `type`; a REFERENCE TO has that of its target. */
   sizeOfVariable(type: TypeReference): number | undefined {
-    return this.reference(type)?.size;
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      if (current.referenceKind === "reference_to") {
+        const { referenceChain, ...target } = current;
+        const [, ...inner] = referenceChain ?? ["reference_to"];
+        const next = inner[0];
+        current = {
+          ...target,
+          referenceKind: next ?? "none",
+          ...(inner.length > 0 ? { referenceChain: inner } : {}),
+        };
+        continue;
+      }
+      // An alias of a REFERENCE TO is one
+      const alias =
+        current.referenceKind === "none" &&
+        current.elementTypeName === undefined &&
+        current.inlineDefinition === undefined
+          ? this.types.get(current.name.toUpperCase())?.definition
+          : undefined;
+      if (alias?.kind !== "TypeReference") break;
+      current = alias;
+    }
+    return this.reference(current)?.size;
   }
 
   private named(
@@ -363,7 +388,11 @@ export class TypeSizes {
   private shape(type: Shape): Layout | undefined {
     if (type.pointer) return POINTER;
     if (type.elementTypeName === undefined) {
-      return this.named(type.name, type.maxLength, type.owner);
+      return this.named(
+        type.name,
+        this.length(type.lengthExpression, type.maxLength),
+        type.owner,
+      );
     }
     const count =
       type.unresolvedArray !== undefined
@@ -372,8 +401,20 @@ export class TypeSizes {
     const element =
       type.elementReferenceChain !== undefined
         ? POINTER
-        : this.named(type.elementTypeName, type.elementMaxLength, type.owner);
+        : this.named(
+            type.elementTypeName,
+            this.length(type.elementLengthExpression, type.elementMaxLength),
+            type.owner,
+          );
     return this.array(count, element);
+  }
+
+  /** The value of a STRING length written as an expression, else the length as it is. */
+  private length(
+    written: Expression | undefined,
+    length: number | string | undefined,
+  ): number | string | undefined {
+    return written === undefined ? length : (this.value(written) ?? length);
   }
 
   private counts(

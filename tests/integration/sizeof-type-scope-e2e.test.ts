@@ -118,15 +118,11 @@ END_PROGRAM
     expect(out).toBe("1 2");
   });
 
-  it("measures the type when a FUNCTION, METHOD or ACTION has its name", () => {
+  it("measures the type when a METHOD or ACTION has its name", () => {
     const out = run(
       "hidden_by_pou",
-      `TYPE T_X : STRUCT a : LREAL; b : LREAL; END_STRUCT END_TYPE
-TYPE T_Y : STRUCT a : LREAL; b : LREAL; c : LREAL; END_STRUCT END_TYPE
+      `TYPE T_Y : STRUCT a : LREAL; b : LREAL; c : LREAL; END_STRUCT END_TYPE
 TYPE T_Z : STRUCT a : LREAL; END_STRUCT END_TYPE
-FUNCTION T_X : INT
-T_X := 1;
-END_FUNCTION
 FUNCTION_BLOCK FB_M
 VAR_OUTPUT r : UDINT; END_VAR
 METHOD T_Y : INT
@@ -135,18 +131,17 @@ END_METHOD
 r := SIZEOF(T_Y);
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR a, m, c : UDINT; fb : FB_M; END_VAR
+VAR m, c : UDINT; fb : FB_M; END_VAR
 ACTION T_Z:
 c := 0;
 END_ACTION
-a := SIZEOF(T_X);
 fb(); m := fb.r;
 c := SIZEOF(T_Z);
 END_PROGRAM
 `,
-      ["A", "M", "C"],
+      ["M", "C"],
     );
-    expect(out).toBe("16 24 8");
+    expect(out).toBe("24 8");
   });
 
   it("measures the type in a STRUCT field default when a field has its name", () => {

@@ -262,23 +262,25 @@ class PropertyCalls {
     | undefined {
     const { call } = stmt;
     let steps: AccessStep[];
+    const pathOf = (e: VariableExpression): AccessStep[] => [
+      { kind: "field", name: e.name },
+      ...(e.accessChain ?? [
+        ...(e.subscripts.length > 0
+          ? [{ kind: "subscript" as const, indices: e.subscripts }]
+          : []),
+        ...e.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+        ...(e.isDereference ? [{ kind: "dereference" as const }] : []),
+      ]),
+    ];
+    // `f.Sv.a[1](...)`, `f.P^(...)`: the call on an element or a dereference
+    const instance =
+      call.kind === "FunctionCallExpression" ? call.instance : undefined;
     if (call.kind === "MethodCallExpression") {
       const { object } = call;
       if (object.kind !== "VariableExpression") return undefined;
-      steps = [
-        { kind: "field", name: object.name },
-        ...(object.accessChain ?? [
-          ...(object.subscripts.length > 0
-            ? [{ kind: "subscript" as const, indices: object.subscripts }]
-            : []),
-          ...object.fieldAccess.map((f) => ({
-            kind: "field" as const,
-            name: f,
-          })),
-          ...(object.isDereference ? [{ kind: "dereference" as const }] : []),
-        ]),
-        { kind: "field", name: call.methodName },
-      ];
+      steps = [...pathOf(object), { kind: "field", name: call.methodName }];
+    } else if (instance?.kind === "VariableExpression") {
+      steps = pathOf(instance);
     } else {
       if (
         call.instance !== undefined ||
@@ -297,7 +299,9 @@ class PropertyCalls {
     const { globalDot } =
       call.kind === "MethodCallExpression"
         ? (call.object as VariableExpression)
-        : call;
+        : instance?.kind === "VariableExpression"
+          ? instance
+          : call;
     let at: Declared | undefined;
     let walked = rest;
     if (upper === "THIS" || upper === "SUPER") {
@@ -319,8 +323,10 @@ class PropertyCalls {
     at = this.through(at);
     // Whether a PROPERTY giving an address is behind the block called
     let behind = false;
+    let property = false;
     for (const step of walked) {
       if (at === undefined) return undefined;
+      property ||= at.isProperty === true;
       behind ||= at.isProperty === true && at.refs.length > 0;
       // A REFERENCE TO is what it refers to
       const refs: readonly string[] =
@@ -347,7 +353,11 @@ class PropertyCalls {
       at = this.through(at);
     }
     // `f.Sr.c(...)`: a block in what the PROPERTY `Sr` refers to
-    const held = behind && at?.isProperty !== true && at?.refs.length === 0;
+    // `f.Sv.rc(...)`: the block a REFERENCE TO in the STRUCT a PROPERTY gives refers to
+    const held =
+      at?.isProperty !== true &&
+      ((behind && at?.refs.length === 0) ||
+        (property && at?.refs.length === 1 && at.refs[0] === "reference_to"));
     if (
       at === undefined ||
       at.isSelf === true ||
@@ -355,7 +365,7 @@ class PropertyCalls {
         held ||
         (at.isProperty === true &&
           (at.refs.length === 0
-            ? behind
+            ? behind && instance === undefined
             : at.refs.length === 1 && at.refs[0] === "reference_to"))
       ) ||
       at.element !== undefined ||
@@ -388,8 +398,23 @@ class PropertyCalls {
 
   /** Whether any PROPERTY could be called: the work is skipped for a unit without one. */
   present(): boolean {
-    const refers = (t: { referenceKind?: string | undefined }): boolean =>
-      t.referenceKind === "reference_to";
+    const structs = new Set([
+      ...this.unit.types
+        .filter((t) => t.definition.kind === "StructDefinition")
+        .map((t) => t.name.toUpperCase()),
+      ...this.libraries.flatMap((l) =>
+        l.types
+          .filter((t) => t.kind === "struct")
+          .map((t) => t.name.toUpperCase()),
+      ),
+    ]);
+    const refers = (t: {
+      referenceKind?: string | undefined;
+      name?: string;
+      type?: string;
+    }): boolean =>
+      t.referenceKind === "reference_to" ||
+      structs.has((t.type ?? t.name ?? "").toUpperCase());
     return (
       [...this.unit.functionBlocks, ...this.unit.interfaces].some((o) =>
         o.properties.some((p) => refers(p.type)),

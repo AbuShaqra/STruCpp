@@ -146,6 +146,8 @@ accepts, refuses or does differently because TwinCAT does.
 - Never accept or refuse a form in every dialect because TwinCAT does, not even as part of a bug fix.
 - Reuse an existing switch only when the form is what that switch describes; `--strict` is no substitute for one.
 - A fix that makes the compiler follow IEC 61131-3 needs no switch.
+- Before adding a switch, look the form up in IEC 61131-3 Ed. 3 (user, 2026-12-23). A form the standard allows works in every dialect and
+  gets no switch, even when the compiler refuses it today; only a form it does not allow gets one.
 
 Keep the feature registry current in the same change as every dialect-gated behaviour:
 

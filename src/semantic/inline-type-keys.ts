@@ -12,6 +12,46 @@ import { exactIntegerValue } from "../literal-utils.js";
 import { emittedLibraryTypeName } from "./interface-signature-aliases.js";
 import type { SymbolTables } from "./symbol-table.js";
 
+/** What a TYPE that names a pointer, an ARRAY or a subrange stands for, written in place; undefined for another type. */
+export function aliasedDeclaration(
+  type: TypeReference,
+  symbolTables: SymbolTables,
+): TypeReference | undefined {
+  if (
+    (type.referenceKind ?? "none") !== "none" ||
+    type.arrayDimensions !== undefined
+  ) {
+    return undefined;
+  }
+  const range = subrangeKey(type.name, symbolTables);
+  if (range !== undefined) return { ...type, name: range };
+  const definition = symbolTables.lookupType(type.name)?.declaration
+    ?.definition;
+  if (definition?.kind === "TypeReference") return definition;
+  if (definition?.kind !== "ArrayDefinition") return undefined;
+  const arrayDimensions: Array<{ start: number; end: number }> = [];
+  for (const { start, end } of definition.dimensions) {
+    const low = start && exactIntegerValue(start);
+    const high = end && exactIntegerValue(end);
+    if (low === undefined || high === undefined) return undefined;
+    arrayDimensions.push({ start: Number(low), end: Number(high) });
+  }
+  const { elementType } = definition;
+  const levels =
+    elementType.referenceChain ??
+    (elementType.referenceKind === "none" ? [] : [elementType.referenceKind]);
+  return {
+    ...type,
+    name: `__INLINE_ARRAY_${elementType.name}`,
+    arrayDimensions,
+    elementTypeName: elementType.name,
+    ...(elementType.maxLength !== undefined
+      ? { elementMaxLength: elementType.maxLength }
+      : {}),
+    ...(levels.length > 0 ? { elementReferenceChain: levels } : {}),
+  };
+}
+
 const LEVELS: Readonly<Record<string, string>> = {
   pointer_to: "POINTER TO ",
   reference_to: "REFERENCE TO ",
@@ -80,7 +120,12 @@ export function withInlineTypeKeys(
   symbolTables: SymbolTables,
 ): string {
   return text.replace(
-    /__INLINE_ELEMENT_\w+/gi,
-    (name) => inlineTypeKey(name, symbolTables) ?? name,
+    /__INLINE_(?:ELEMENT|SUBRANGE)_\w+/gi,
+    (name) =>
+      inlineTypeKey(name, symbolTables) ??
+      (/^__INLINE_SUBRANGE_/i.test(name)
+        ? subrangeKey(name, symbolTables)
+        : undefined) ??
+      name,
   );
 }

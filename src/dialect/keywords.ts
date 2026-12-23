@@ -137,7 +137,6 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
     feature: "short_circuit_boolean_ops",
     contextual: true,
     identifierCategory: true,
-    nameFeature: "contextual_keyword_names",
     operator: true,
   },
   {
@@ -146,7 +145,6 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
     feature: "short_circuit_boolean_ops",
     contextual: true,
     identifierCategory: true,
-    nameFeature: "contextual_keyword_names",
     operator: true,
   },
   {
@@ -240,7 +238,6 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
     name: "PROPERTY",
     pattern: /PROPERTY/i,
     nameByPosition: true,
-    nameFeature: "contextual_keyword_names",
   },
   {
     name: "ABSTRACT",

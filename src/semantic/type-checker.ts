@@ -1573,6 +1573,22 @@ export class TypeChecker {
     private readonly inOutErrors = false,
   ) {}
 
+  private shownElementaryTypes?: Readonly<Record<string, ElementaryType>>;
+
+  /** ELEMENTARY_TYPES without CHAR and WCHAR where the sources or a library declare a type or block of that name. */
+  private get elementaryTypes(): Readonly<Record<string, ElementaryType>> {
+    this.shownElementaryTypes ??= Object.fromEntries(
+      Object.entries(ELEMENTARY_TYPES).filter(
+        ([name]) =>
+          (name !== "CHAR" && name !== "WCHAR") ||
+          !["type", "functionBlock", "interface"].includes(
+            this.symbolTables.globalScope.lookup(name)?.kind ?? "",
+          ),
+      ),
+    );
+    return this.shownElementaryTypes;
+  }
+
   /** Checking a TEST, SETUP or TEARDOWN body: the project's blocks' internals are open to it. */
   private testBody = false;
 
@@ -1762,7 +1778,7 @@ export class TypeChecker {
       }
       if (
         !/^[A-Za-z_][A-Za-z0-9_]*$/.test(step.name) ||
-        ELEMENTARY_TYPES[canonicalElementaryName(owner)] !== undefined
+        this.elementaryTypes[canonicalElementaryName(owner)] !== undefined
       ) {
         return;
       }
@@ -1956,7 +1972,7 @@ export class TypeChecker {
         declaredType !== undefined &&
         (declaredType.referenceKind ?? "none") === "none" &&
         declaredType.arrayDimensions === undefined
-          ? ELEMENTARY_TYPES[
+          ? this.elementaryTypes[
               canonicalElementaryName(this.aliasBase(declaredType.name))
             ]
           : undefined;
@@ -2154,7 +2170,7 @@ export class TypeChecker {
 
   /** The integer type of a test-body expression, its variables typed from declarations. */
   private testIntegerType(e0: Expression, scope: Scope): string | undefined {
-    const bits = (n: string): number => ELEMENTARY_TYPES[n]?.sizeBits ?? 32;
+    const bits = (n: string): number => this.elementaryTypes[n]?.sizeBits ?? 32;
     const intType = (e: Expression): string | undefined => {
       switch (e.kind) {
         case "LiteralExpression":
@@ -2439,7 +2455,7 @@ export class TypeChecker {
           const kind = this.untypedConstantKind(inner);
           return (
             this.knownOperandType(e, scope) ??
-            (kind !== undefined ? ELEMENTARY_TYPES[kind] : undefined)
+            (kind !== undefined ? this.elementaryTypes[kind] : undefined)
           );
         };
         // Table 35 in a STRUCT field default or an initializer element
@@ -2528,9 +2544,17 @@ export class TypeChecker {
     }
   }
 
-  /** `NOT(x)` in a STRUCT default, which no other pass types (feature unsigned_not). */
+  /** `NOT(x)` and `-x` in a STRUCT default, which no other pass types (features unsigned_not, signed_negation). */
   private typeDefaultNotCalls(value: Expression, scope: Scope): void {
     walkAST(value, (node) => {
+      if (node.kind === "UnaryExpression") {
+        const sign = node as UnaryExpression;
+        const type =
+          sign.operand.resolvedType ??
+          this.knownOperandType(sign.operand, scope);
+        if (type !== undefined) this.signedNegationType(sign, type);
+        return;
+      }
       if (
         node.kind !== "FunctionCallExpression" ||
         (node as FunctionCallExpression).functionName.toUpperCase() !== "NOT"
@@ -2643,7 +2667,7 @@ export class TypeChecker {
         type =
           expr.resolvedType ??
           (expr.typePrefix !== undefined
-            ? ELEMENTARY_TYPES[expr.typePrefix.toUpperCase()]
+            ? this.elementaryTypes[expr.typePrefix.toUpperCase()]
             : undefined);
         break;
       case "UnaryExpression":
@@ -2687,7 +2711,7 @@ export class TypeChecker {
     if (expr.resolvedType !== undefined) return expr.resolvedType;
     if (expr.kind === "LiteralExpression") {
       return expr.literalType === "STRING" || expr.literalType === "WSTRING"
-        ? ELEMENTARY_TYPES[expr.literalType]
+        ? this.elementaryTypes[expr.literalType]
         : undefined;
     }
     if (
@@ -2907,7 +2931,7 @@ export class TypeChecker {
       if (def?.kind === "ArrayDefinition") return "array";
       return def === undefined &&
         (upper !== "__XWORD" || expr === target) &&
-        ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined
+        this.elementaryTypes[canonicalElementaryName(upper)] !== undefined
         ? "scalar"
         : undefined;
     };
@@ -3469,7 +3493,9 @@ export class TypeChecker {
     let what: string | undefined;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
-    } else if (ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined) {
+    } else if (
+      this.elementaryTypes[canonicalElementaryName(upper)] !== undefined
+    ) {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
@@ -4401,7 +4427,7 @@ export class TypeChecker {
     const upper = this.aliasTarget(type.name).toUpperCase();
     const pointer =
       type.referenceKind === "pointer_to" || type.referenceKind === "ref_to";
-    if (ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined) {
+    if (this.elementaryTypes[canonicalElementaryName(upper)] !== undefined) {
       return pointer ? `a pointer to '${upper}'` : `a value of type '${upper}'`;
     }
     if (pointer && this.knownFunctionBlockName(upper)) {
@@ -4426,7 +4452,7 @@ export class TypeChecker {
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
     const t = canonicalElementaryName(this.elementaryAliasName(targetName));
-    if (ELEMENTARY_TYPES[t] === undefined) return;
+    if (this.elementaryTypes[t] === undefined) return;
     const strictOrIec = this.strict || this.inOutErrors;
     const constant = untypedIntegerConstant(value);
     if (
@@ -4461,7 +4487,7 @@ export class TypeChecker {
     }
     if (vName === undefined) return;
     const v = canonicalElementaryName(this.elementaryAliasName(vName));
-    if (v === t || ELEMENTARY_TYPES[v] === undefined) return;
+    if (v === t || this.elementaryTypes[v] === undefined) return;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
     if (tKind === undefined || vKind === undefined) return;
@@ -4525,7 +4551,7 @@ export class TypeChecker {
         LDATE_AND_TIME: "LDT",
       })[upper] ?? upper;
     const kindOf = (upper: string): string | undefined => {
-      if (ELEMENTARY_TYPES[upper] === undefined) return undefined;
+      if (this.elementaryTypes[upper] === undefined) return undefined;
       const short = shortName(upper);
       if (short === "STRING" || short === "WSTRING") return short;
       if (short === "CHAR" || short === "WCHAR") return "char";
@@ -4567,7 +4593,7 @@ export class TypeChecker {
     }
     if (valueName === undefined) return;
     const source = canonicalElementaryName(this.elementaryAliasName(valueName));
-    const valueType = ELEMENTARY_TYPES[source];
+    const valueType = this.elementaryTypes[source];
     const valueKind = kindOf(source);
     if (valueType === undefined || valueKind === undefined) return;
     const span = value.sourceSpan;
@@ -4770,7 +4796,7 @@ export class TypeChecker {
         },
       ],
     };
-    const type = ELEMENTARY_TYPES[resultType];
+    const type = this.elementaryTypes[resultType];
     if (type !== undefined) call.resolvedType = type;
     Object.assign(node, call);
   }
@@ -4925,7 +4951,7 @@ export class TypeChecker {
     value: Expression,
   ): void {
     const targetType =
-      ELEMENTARY_TYPES[
+      this.elementaryTypes[
         canonicalElementaryName(this.subrangeBase(this.aliasBase(targetName)))
       ];
     if (targetType === undefined) return;
@@ -5023,8 +5049,9 @@ export class TypeChecker {
     const known =
       valueType.typeKind === "enum" ||
       (valueType.typeKind === "elementary" &&
-        ELEMENTARY_TYPES[(valueType as ElementaryType).name.toUpperCase()] !==
-          undefined);
+        this.elementaryTypes[
+          (valueType as ElementaryType).name.toUpperCase()
+        ] !== undefined);
     if (!sameEnum && known) {
       fail(
         `Cannot assign ${typeNameUtil(valueType)} to ${typeNameUtil(target)}`,
@@ -5177,7 +5204,7 @@ export class TypeChecker {
   private libraryStructResult(type: IECType): IECType {
     if (type.typeKind !== "elementary") return type;
     const name = (type as ElementaryType).name;
-    if (ELEMENTARY_TYPES[name.toUpperCase()] !== undefined) return type;
+    if (this.elementaryTypes[name.toUpperCase()] !== undefined) return type;
     const named = this.symbolTables.lookupType(name)?.resolvedType;
     return named?.typeKind === "struct" || named?.typeKind === "enum"
       ? named
@@ -5195,7 +5222,7 @@ export class TypeChecker {
    */
   private resolveNamedType(name: string): IECType {
     return (
-      ELEMENTARY_TYPES[name.toUpperCase()] ??
+      this.elementaryTypes[name.toUpperCase()] ??
       this.symbolTables.lookupType(name)?.resolvedType ??
       ({ typeKind: "elementary", name, sizeBits: 0 } as ElementaryType)
     );
@@ -5316,8 +5343,10 @@ export class TypeChecker {
         return undefined;
       }
       case "NewExpression": {
+        if (expr.arraySize) this.resolveExprType(expr.arraySize, scope);
+        if (expr.init) this.checkFbInitArguments(expr.init, scope);
         const allocType =
-          ELEMENTARY_TYPES[expr.allocationType.name.toUpperCase()];
+          this.elementaryTypes[expr.allocationType.name.toUpperCase()];
         if (allocType) {
           const refType: ReferenceType = {
             typeKind: "reference",
@@ -5343,7 +5372,7 @@ export class TypeChecker {
    */
   private inferLiteralType(expr: LiteralExpression): IECType | undefined {
     if (expr.typePrefix) {
-      const prefixType = ELEMENTARY_TYPES[expr.typePrefix.toUpperCase()];
+      const prefixType = this.elementaryTypes[expr.typePrefix.toUpperCase()];
       if (prefixType) {
         expr.resolvedType = prefixType;
         return prefixType;
@@ -5545,7 +5574,7 @@ export class TypeChecker {
     for (const [param, targetName] of numericParams) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
-      const targetType = ELEMENTARY_TYPES[targetName];
+      const targetType = this.elementaryTypes[targetName];
       if (targetType === undefined) continue;
       const value = arg.value;
       if (this.untypedConstantKind(value) === "INT") {
@@ -6140,7 +6169,7 @@ export class TypeChecker {
       const type = this.resolveNamedType(this.aliasBase(result.name));
       if (
         type.typeKind === "enum" ||
-        ELEMENTARY_TYPES[typeNameUtil(type).toUpperCase()] !== undefined
+        this.elementaryTypes[typeNameUtil(type).toUpperCase()] !== undefined
       ) {
         expr.resolvedType = type;
         return type;
@@ -6316,7 +6345,8 @@ export class TypeChecker {
               fieldDecl.type.referenceKind === "ref_to") &&
             (fieldDecl.type.referenceChain?.length ?? 1) === 1 &&
             fieldDecl.type.arrayDimensions === undefined &&
-            ELEMENTARY_TYPES[this.aliasBase(fieldDecl.type.name)] === undefined
+            this.elementaryTypes[this.aliasBase(fieldDecl.type.name)] ===
+              undefined
               ? this.aliasBase(fieldDecl.type.name)
               : undefined;
           const fieldType =
@@ -6392,7 +6422,7 @@ export class TypeChecker {
             if (selfAccess) annotatedSelfAccess = true;
             const targetUpper = target.name.toUpperCase();
             const base = this.aliasBase(target.name);
-            const elementary = ELEMENTARY_TYPES[base] !== undefined;
+            const elementary = this.elementaryTypes[base] !== undefined;
             const alias = base !== targetUpper;
             const targetKind = target.referenceKind ?? "none";
             const wrapped =
@@ -6476,7 +6506,7 @@ export class TypeChecker {
                 if (
                   lastStep &&
                   !charLike &&
-                  ELEMENTARY_TYPES[this.aliasBase(name)] !== undefined
+                  this.elementaryTypes[this.aliasBase(name)] !== undefined
                 ) {
                   const frame =
                     this.dereferenceFrames[this.dereferenceFrames.length - 1];
@@ -6551,8 +6581,9 @@ export class TypeChecker {
               // the alias; another (FB, struct, union) keeps the alias
               const base = this.aliasBase(reached.name);
               const pointee =
-                ELEMENTARY_TYPES[base] !== undefined ||
-                ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined
+                this.elementaryTypes[base] !== undefined ||
+                this.elementaryTypes[canonicalElementaryName(base)] !==
+                  undefined
                   ? base
                   : reached.name;
               currentTypeName =
@@ -6571,7 +6602,7 @@ export class TypeChecker {
               if (
                 last &&
                 reached.arrayDimensions === undefined &&
-                ELEMENTARY_TYPES[this.aliasBase(reached.name)] !== undefined
+                this.elementaryTypes[this.aliasBase(reached.name)] !== undefined
               ) {
                 const frame =
                   this.dereferenceFrames[this.dereferenceFrames.length - 1];
@@ -6586,7 +6617,8 @@ export class TypeChecker {
                   declared.referenceKind === "ref_to") &&
                 (declared.referenceChain?.length ?? 1) === 1 &&
                 declared.arrayDimensions === undefined &&
-                ELEMENTARY_TYPES[this.aliasBase(declared.name)] === undefined
+                this.elementaryTypes[this.aliasBase(declared.name)] ===
+                  undefined
                   ? this.aliasBase(declared.name)
                   : undefined;
               // `h.ps^`: the previous field's own POINTER TO target
@@ -7231,7 +7263,7 @@ export class TypeChecker {
     const unknown =
       def?.kind === "TypeReference" && def.name.toUpperCase() === base;
     const known =
-      ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined ||
+      this.elementaryTypes[canonicalElementaryName(base)] !== undefined ||
       base === "STRING" ||
       base === "WSTRING" ||
       (def !== undefined && !unknown) ||
@@ -7904,7 +7936,7 @@ export class TypeChecker {
       const kind = table35ResultKind(row);
       const long = LONG_TYPES.has(n1) || LONG_TYPES.has(n2);
       expr.durationOperator = operator;
-      return ELEMENTARY_TYPES[long ? TABLE35_LONG[kind]! : kind];
+      return this.elementaryTypes[long ? TABLE35_LONG[kind]! : kind];
     }
     // A typed name: each argument is its row's type (a long name also takes the short form)
     const accepts = (n: string | undefined, kind: string): boolean =>
@@ -7949,7 +7981,7 @@ export class TypeChecker {
     if (typed.long && !LONG_TYPES.has(n1!) && !LONG_TYPES.has(n2!)) {
       expr.temporalWidenLeft = `${n1}_TO_${TABLE35_LONG[n1!]}`;
     }
-    return ELEMENTARY_TYPES[typed.long ? TABLE35_LONG[kind]! : kind];
+    return this.elementaryTypes[typed.long ? TABLE35_LONG[kind]! : kind];
   }
 
   /**
@@ -8155,7 +8187,7 @@ export class TypeChecker {
     const bits = [leftType, rightType].flatMap((t) => {
       if (t.typeKind !== "elementary") return [];
       const name = this.aliasBase((t as ElementaryType).name);
-      return STRICT_BIT_STRINGS.has(name) ? [ELEMENTARY_TYPES[name]!] : [];
+      return STRICT_BIT_STRINGS.has(name) ? [this.elementaryTypes[name]!] : [];
     });
     // A signed integer with a bit string: the wider type, the bit string
     // at equal width (INT with BYTE is an INT, DINT with DWORD a DWORD)
@@ -8169,7 +8201,7 @@ export class TypeChecker {
         other.typeKind === "elementary"
           ? this.aliasBase((other as ElementaryType).name).toUpperCase()
           : "";
-      const signed = ELEMENTARY_TYPES[otherName];
+      const signed = this.elementaryTypes[otherName];
       if (
         ["SINT", "INT", "DINT", "LINT"].includes(otherName) &&
         signed !== undefined &&
@@ -8216,7 +8248,7 @@ export class TypeChecker {
       bitsOf[unsignedName.slice(1)]! * 2,
     );
     const fit = ["SINT", "INT", "DINT", "LINT"].find((n) => bitsOf[n]! >= need);
-    return ELEMENTARY_TYPES[fit ?? "LINT"];
+    return this.elementaryTypes[fit ?? "LINT"];
   }
 
   private isIntegerType(t: IECType): boolean {
@@ -8800,7 +8832,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const t = ELEMENTARY_TYPES[this.aliasBase(type.name)];
+    const t = this.elementaryTypes[this.aliasBase(type.name)];
     return t;
   }
 
@@ -8919,7 +8951,7 @@ export class TypeChecker {
       if (known.typeKind !== "elementary") return undefined;
       const name = this.aliasBase((known as ElementaryType).name);
       if (name === "REAL" || name === "LREAL") return name;
-      const t = ELEMENTARY_TYPES[canonicalElementaryName(name)];
+      const t = this.elementaryTypes[canonicalElementaryName(name)];
       return t !== undefined &&
         (_isTypeInCategory(t, "ANY_INT") || _isTypeInCategory(t, "ANY_BIT"))
         ? "INT"
@@ -8943,7 +8975,7 @@ export class TypeChecker {
       case "LiteralExpression": {
         const prefix = expr.typePrefix;
         if (prefix !== undefined) {
-          const t = ELEMENTARY_TYPES[prefix.toUpperCase()];
+          const t = this.elementaryTypes[prefix.toUpperCase()];
           return t === undefined
             ? undefined
             : this.numericOperandKind(expr, t, scope);
@@ -9479,7 +9511,7 @@ export class TypeChecker {
     const base = this.aliasBase(name);
     const size = elementarySize(base);
     if (size !== undefined) {
-      return ELEMENTARY_TYPES[base]?.sizeBits === 0 ? undefined : size;
+      return this.elementaryTypes[base]?.sizeBits === 0 ? undefined : size;
     }
     return this.compositeAlignment(base, depth);
   }
@@ -9965,7 +9997,7 @@ export class TypeChecker {
     if (this.untypedConstantKind(inArg.value) !== "INT") return undefined;
     const v = this.constantIntegerValue(inArg.value);
     if (v === undefined) return undefined;
-    const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
+    const bits = BIT_STRING_BITS[name] ?? this.elementaryTypes[name]?.sizeBits;
     if (
       bits === undefined ||
       bits === 16 ||
@@ -10007,9 +10039,11 @@ export class TypeChecker {
       const name = this.subrangeBase(
         this.aliasBase((otherType as ElementaryType).name),
       ).toUpperCase();
-      const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
+      const bits =
+        BIT_STRING_BITS[name] ?? this.elementaryTypes[name]?.sizeBits;
       if (bits === undefined || bits <= 16) continue;
-      const resolved = ELEMENTARY_TYPES[name] ?? (otherType as ElementaryType);
+      const resolved =
+        this.elementaryTypes[name] ?? (otherType as ElementaryType);
       this.markConstantRotate(resolved, one);
       this.markWideConstantShifts(resolved, one);
     }
@@ -10039,10 +10073,10 @@ export class TypeChecker {
         this.aliasBase((type as ElementaryType).name),
       ).toUpperCase();
       const size =
-        BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits ?? 0;
+        BIT_STRING_BITS[name] ?? this.elementaryTypes[name]?.sizeBits ?? 0;
       if (size > bits) {
         bits = size;
-        target = ELEMENTARY_TYPES[name] ?? (type as ElementaryType);
+        target = this.elementaryTypes[name] ?? (type as ElementaryType);
       }
     }
     if (target === undefined) return;
@@ -10420,7 +10454,7 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const bits = ELEMENTARY_TYPES[name]?.sizeBits;
+    const bits = this.elementaryTypes[name]?.sizeBits;
     return bits !== undefined && v >= 0n && v < 1n << BigInt(bits);
   }
 
@@ -10537,8 +10571,8 @@ export class TypeChecker {
     l: string | undefined,
     r: string | undefined,
   ): string | undefined {
-    const lt = l === undefined ? undefined : ELEMENTARY_TYPES[l];
-    const rt = r === undefined ? undefined : ELEMENTARY_TYPES[r];
+    const lt = l === undefined ? undefined : this.elementaryTypes[l];
+    const rt = r === undefined ? undefined : this.elementaryTypes[r];
     const common =
       lt !== undefined && rt !== undefined ? getCommonType(lt, rt) : undefined;
     const name =
@@ -10546,7 +10580,7 @@ export class TypeChecker {
         ? (common as ElementaryType).name.toUpperCase()
         : (l ?? r);
     if (name === undefined) return undefined;
-    const bits = ELEMENTARY_TYPES[name]?.sizeBits;
+    const bits = this.elementaryTypes[name]?.sizeBits;
     return bits !== undefined && bits < 32 ? "DINT" : name;
   }
 
@@ -10740,7 +10774,7 @@ export class TypeChecker {
     const canonical = canonicalElementaryName(
       this.subrangeBase(this.aliasBase(base)),
     );
-    return ELEMENTARY_TYPES[canonical];
+    return this.elementaryTypes[canonical];
   }
 
   /** The expression carrying an enumeration arithmetic result, through parentheses. */
@@ -10777,6 +10811,26 @@ export class TypeChecker {
     return true;
   }
 
+  /** The signed type `-` of the unsigned integer `type` gives (feature signed_negation). */
+  private signedNegationType(
+    expr: UnaryExpression,
+    type: IECType,
+  ): IECType | undefined {
+    delete expr.signedNegation;
+    if (
+      expr.operator !== "-" ||
+      !hasFeature(this.features, FEATURES.signed_negation) ||
+      isUntypedIntegerConstant(expr.operand)
+    ) {
+      return undefined;
+    }
+    const base = this.integerOrBitBase(type);
+    if (base === "UDINT" || base === "DWORD") expr.signedNegation = "DINT";
+    else if (base === "ULINT" || base === "LWORD") expr.signedNegation = "LINT";
+    else return undefined;
+    return this.elementaryTypes[expr.signedNegation];
+  }
+
   /** The unsigned type NOT of the signed integer `operand` gives (feature unsigned_not). */
   private unsignedNotType(
     expr: Expression,
@@ -10795,7 +10849,7 @@ export class TypeChecker {
       return undefined;
     }
     expr.unsignedNot = `U${base}`;
-    return ELEMENTARY_TYPES[expr.unsignedNot];
+    return this.elementaryTypes[expr.unsignedNot];
   }
 
   /**
@@ -10830,7 +10884,7 @@ export class TypeChecker {
     const canonical = canonicalElementaryName(
       this.ordinalBase((type as ElementaryType).name),
     );
-    const elementary = ELEMENTARY_TYPES[canonical];
+    const elementary = this.elementaryTypes[canonical];
     if (elementary === undefined) return undefined;
     return this.isIntegerType(elementary) || this.isBitStringTarget(elementary)
       ? canonical
@@ -10869,7 +10923,7 @@ export class TypeChecker {
       if (type === undefined || type.typeKind === "enum") return false;
       const name = this.integerOrBitBase(type);
       const bits =
-        name === undefined ? undefined : ELEMENTARY_TYPES[name]?.sizeBits;
+        name === undefined ? undefined : this.elementaryTypes[name]?.sizeBits;
       if (bits === undefined || bits <= base.sizeBits) return false;
       if (this.untypedConstantKind(operand) !== "INT") return true;
       const value = this.constantIntegerValue(operand);
@@ -11303,6 +11357,22 @@ export class TypeChecker {
     if (!arithmetic && !bitwise && !comparison) return undefined;
     const numeric = (t: IECType): boolean =>
       this.integerOrBitBase(t) !== undefined;
+    // `ADR(a) + e`: an address moved by the enumeration's number
+    if (
+      (op === "+" || op === "-") &&
+      leftEnum !== rightEnum &&
+      this.aliasBase(
+        typeNameUtil(leftEnum ? rightType : leftType),
+      ).toUpperCase() === "__XWORD"
+    ) {
+      const side = leftEnum ? expr.left : expr.right;
+      const base = this.castEnumOperand(side, leftEnum ? leftType : rightType);
+      if (base === undefined) return undefined;
+      this.keepEnumArithmeticWide(side, "operand");
+      return leftEnum
+        ? { left: base, right: rightType }
+        : { left: leftType, right: base };
+    }
     if (comparison) {
       // The same enumeration keeps its direct comparison; different ones compare by base.
       if (leftEnum && rightEnum) {
@@ -11477,7 +11547,7 @@ export class TypeChecker {
         ? typeNameUtil(leftType).toUpperCase() !==
           typeNameUtil(rightType).toUpperCase()
         : other.typeKind === "elementary" &&
-          ELEMENTARY_TYPES[(other as ElementaryType).name.toUpperCase()] !==
+          this.elementaryTypes[(other as ElementaryType).name.toUpperCase()] !==
             undefined;
     if (differs) {
       fail(
@@ -12118,8 +12188,8 @@ export class TypeChecker {
         );
       }
     } else {
-      // Unary + and - preserve the operand type
-      type = operandType;
+      // Unary + and - preserve the operand type (Table 71)
+      type = this.signedNegationType(expr, operandType) ?? operandType;
     }
 
     if (enumUnaryResult !== undefined) {
@@ -12153,7 +12223,7 @@ export class TypeChecker {
     if (this.checkTemporalFunction(expr, scope)) return undefined;
     const charType = this.charSelectionType(expr);
     if (charType === undefined) return type;
-    expr.resolvedType = ELEMENTARY_TYPES[charType]!;
+    expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
   }
 
@@ -12721,7 +12791,7 @@ export class TypeChecker {
       const base = this.subrangeBase(this.aliasBase(upper));
       const baseUpper = base.toUpperCase();
       if (
-        ELEMENTARY_TYPES[baseUpper] !== undefined ||
+        this.elementaryTypes[baseUpper] !== undefined ||
         baseUpper === "PVOID" ||
         baseUpper === "__XWORD"
       ) {
@@ -13528,8 +13598,8 @@ export class TypeChecker {
             (firstArgType.name as string).toUpperCase(),
             this.features,
           );
-        if (mappedName && ELEMENTARY_TYPES[mappedName]) {
-          returnType = ELEMENTARY_TYPES[mappedName];
+        if (mappedName && this.elementaryTypes[mappedName]) {
+          returnType = this.elementaryTypes[mappedName];
         } else if (desc?.returnMatchesFirstParam) {
           if (firstArgType) {
             returnType =
@@ -13565,7 +13635,7 @@ export class TypeChecker {
       // Check conversion functions (e.g., INT_TO_REAL → REAL)
       const conv = this.stdRegistry.resolveConversion(nameUpper);
       if (conv) {
-        const retType = ELEMENTARY_TYPES[conv.toType.toUpperCase()];
+        const retType = this.elementaryTypes[conv.toType.toUpperCase()];
         if (retType) {
           expr.resolvedType = retType;
           return retType;
@@ -13585,7 +13655,7 @@ export class TypeChecker {
         // Specific return type
         if (desc.specificReturnType) {
           const retType =
-            ELEMENTARY_TYPES[desc.specificReturnType.toUpperCase()];
+            this.elementaryTypes[desc.specificReturnType.toUpperCase()];
           if (retType) {
             expr.resolvedType = retType;
             return retType;
@@ -13598,7 +13668,7 @@ export class TypeChecker {
             first && "name" in first ? (first.name as string) : undefined;
           const mapped =
             name && desc.returnTypeFor(name.toUpperCase(), this.features);
-          const retType = mapped ? ELEMENTARY_TYPES[mapped] : undefined;
+          const retType = mapped ? this.elementaryTypes[mapped] : undefined;
           if (retType) {
             expr.resolvedType = retType;
             return retType;
@@ -13679,7 +13749,7 @@ export class TypeChecker {
     if (base.typeKind !== "elementary") return undefined;
     if (_isTypeInCategory(base, "ANY_INT")) return base;
     const sub =
-      ELEMENTARY_TYPES[
+      this.elementaryTypes[
         this.subrangeBase(this.aliasBase((base as ElementaryType).name))
       ];
     return sub !== undefined && _isTypeInCategory(sub, "ANY_INT")
@@ -13725,7 +13795,7 @@ export class TypeChecker {
     }
     expr.integerAsLreal = true;
     if (nameUpper === "TRUNC") {
-      return ELEMENTARY_TYPES[
+      return this.elementaryTypes[
         hasFeature(this.features, FEATURES.trunc_dint) ? "DINT" : "LINT"
       ];
     }
@@ -14403,7 +14473,7 @@ export class TypeChecker {
     const upper = this.aliasBase(type.name);
     const def = typeNamed(this.ast, upper)?.definition;
     if (
-      ELEMENTARY_TYPES[upper] !== undefined ||
+      this.elementaryTypes[upper] !== undefined ||
       upper === "STRING" ||
       upper === "WSTRING" ||
       (def !== undefined && def.kind !== "TypeReference")
@@ -14973,7 +15043,7 @@ export class TypeChecker {
     const isPlainValue =
       owner.referenceKind !== "none" ||
       owner.arrayDimensions !== undefined ||
-      ELEMENTARY_TYPES[upper] !== undefined ||
+      this.elementaryTypes[upper] !== undefined ||
       typeNamed(this.ast, upper) !== undefined;
     if ((!isFb && !isInterface && !isLibraryFb) || isPlainValue) {
       if (isPlainValue) {
@@ -15391,7 +15461,7 @@ export class TypeChecker {
             if (call.vendorOperator !== undefined) hasOperator = true;
           });
           const targetType =
-            ELEMENTARY_TYPES[decl.type.name.toUpperCase()] ??
+            this.elementaryTypes[decl.type.name.toUpperCase()] ??
             this.integerTakingEnumValue(decl.type, value, scope);
           // NOT of an untyped constant takes the global's bit string type
           if (decl.type.arrayDimensions === undefined) {
@@ -15846,7 +15916,7 @@ export class TypeChecker {
         expr.sourceSpan.file,
       );
     }
-    const type = ELEMENTARY_TYPES[vendorOperatorResultType(op)]!;
+    const type = this.elementaryTypes[vendorOperatorResultType(op)]!;
     expr.resolvedType = type;
     return type;
   }
@@ -16024,7 +16094,7 @@ export class TypeChecker {
 
   /** The elementary type `name` is or aliases, when it is no STRING, WSTRING, CHAR or WCHAR. */
   private nonTextElementary(name: string): ElementaryType | undefined {
-    const elementary = ELEMENTARY_TYPES[this.aliasBase(name)];
+    const elementary = this.elementaryTypes[this.aliasBase(name)];
     return elementary === undefined ||
       /^W?(STRING|CHAR)$/.test(elementary.name.toUpperCase())
       ? undefined
@@ -16544,8 +16614,9 @@ export class TypeChecker {
     const elementary =
       (type.referenceKind ?? "none") === "none" &&
       type.arrayDimensions === undefined &&
-      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(type.name))] !==
-        undefined;
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(type.name))
+      ] !== undefined;
     if (!pointer && !elementary) return;
     // Without pointer_to THIS stays the instance, which no elementary type holds
     const bare = unparenthesized(value);
@@ -16679,7 +16750,7 @@ export class TypeChecker {
         t?.typeKind === "reference" ||
         (t?.typeKind === "elementary" &&
           this.interfaceTypeOf(t) === undefined &&
-          ELEMENTARY_TYPES[
+          this.elementaryTypes[
             canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
           ] !== undefined)
       );
@@ -18946,7 +19017,7 @@ export class TypeChecker {
           continue;
         }
         const targetType =
-          ELEMENTARY_TYPES[decl.type.name.toUpperCase()] ??
+          this.elementaryTypes[decl.type.name.toUpperCase()] ??
           this.integerTakingEnumValue(decl.type, decl.initialValue, scope);
         if (!targetType) continue; // Non-elementary types — handled elsewhere
         // A CHAR initial value refused already (checkCharInitialValue).
@@ -19231,7 +19302,7 @@ export class TypeChecker {
     const named =
       subrange !== undefined ? this.subrangeBase(subrange) : type.name;
     const base =
-      ELEMENTARY_TYPES[
+      this.elementaryTypes[
         canonicalElementaryName(this.aliasBase(named)).toUpperCase()
       ];
     return base !== undefined &&
@@ -20420,8 +20491,8 @@ export class TypeChecker {
         ? to === "TIME" && from === "LTIME"
         : !short32(from) ||
           ["LTIME", "LDATE", "LTOD", "LDT", "LINT"].includes(to)) &&
-      ELEMENTARY_TYPES[to] !== undefined &&
-      ELEMENTARY_TYPES[from] !== undefined;
+      this.elementaryTypes[to] !== undefined &&
+      this.elementaryTypes[from] !== undefined;
     if (!builds || dereferenceCopyRunsWrong(to, from)) return;
     const refused = this.strict || this.inOutErrors;
     for (const e of refused
@@ -20823,7 +20894,7 @@ export class TypeChecker {
           continue;
         }
         const target =
-          ELEMENTARY_TYPES[input.type.name.toUpperCase()] ??
+          this.elementaryTypes[input.type.name.toUpperCase()] ??
           this.symbolTables.lookupType(input.type.name)?.resolvedType;
         // An LTIME into a TIME input: converted (LTIME_TO_TIME), a warning by default
         this.ltimeCaptures.add(arg.value);
@@ -21118,8 +21189,9 @@ export class TypeChecker {
     }
     // An elementary context: not a STRUCT, FB or ARRAY global
     if (
-      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(typeName))] !==
-      undefined
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(typeName))
+      ] !== undefined
     ) {
       this.settleValueBesideNonElementaryGlobal(value, scope);
     }
@@ -21197,7 +21269,7 @@ export class TypeChecker {
       value.value = 0;
       value.rawValue = "0";
     } else if (
-      ELEMENTARY_TYPES[base] !== undefined ||
+      this.elementaryTypes[base] !== undefined ||
       kind === "enum" ||
       kind === "struct" ||
       typeNamed(this.ast, base)?.definition.kind === "StructDefinition"
@@ -21260,7 +21332,7 @@ export class TypeChecker {
     }
     if ((declared.referenceKind ?? "none") !== "none") return undefined;
     const base = this.aliasBase(declared.name);
-    if (ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined) {
+    if (this.elementaryTypes[canonicalElementaryName(base)] !== undefined) {
       return { name: base, kind: "elementary" };
     }
     if (this.symbolTables.lookupFunctionBlock(base) !== undefined) {
@@ -21554,9 +21626,9 @@ export class TypeChecker {
     const raw = (name: string): boolean => {
       const b = base(name);
       return (
-        ELEMENTARY_TYPES[b] !== undefined &&
+        this.elementaryTypes[b] !== undefined &&
         !TEMPORAL32_NAMES.has(b) &&
-        this.stringKindOf(ELEMENTARY_TYPES[b]) === undefined &&
+        this.stringKindOf(this.elementaryTypes[b]) === undefined &&
         b !== "CHAR" &&
         b !== "WCHAR"
       );
@@ -21760,7 +21832,7 @@ export class TypeChecker {
           const ret = this.currentReturn.type;
           targetType =
             (this.strict
-              ? ELEMENTARY_TYPES[ret.name.toUpperCase()]
+              ? this.elementaryTypes[ret.name.toUpperCase()]
               : undefined) ??
             ((ret.referenceKind === undefined ||
               ret.referenceKind === "none") &&
@@ -22248,7 +22320,7 @@ export class TypeChecker {
           // An alias or a subrange steps as the integer it names
           const stepped =
             ctrlType &&
-            (ELEMENTARY_TYPES[
+            (this.elementaryTypes[
               this.subrangeAsBase(typeNameUtil(ctrlType))?.toUpperCase() ?? ""
             ] ??
               ctrlType);
@@ -22690,7 +22762,7 @@ export class TypeChecker {
     const arithmeticType = (e: Expression): IECType | undefined => {
       const enumBase = e.enumResultBase ?? e.enumBaseCast;
       if (enumBase !== undefined) {
-        return ELEMENTARY_TYPES[
+        return this.elementaryTypes[
           canonicalElementaryName(this.elementaryAliasName(enumBase))
         ];
       }
@@ -22821,7 +22893,7 @@ export class TypeChecker {
 
   /** The wider of the integer types `target` and `own` (`target` on a tie); DINT when both are narrower. */
   private powerComputeType(target: string, own: string): string {
-    const bits = (n: string): number => ELEMENTARY_TYPES[n]?.sizeBits ?? 32;
+    const bits = (n: string): number => this.elementaryTypes[n]?.sizeBits ?? 32;
     const wider = bits(own) > bits(target) ? own : target;
     return bits(wider) < 32 ? "DINT" : wider;
   }
@@ -23686,10 +23758,10 @@ export class TypeChecker {
       this.subrangeBase(this.aliasBase(shape!.base)),
     ).toUpperCase();
     // A STRING pointee's length is not compared here
-    if (ELEMENTARY_TYPES[base] === undefined || isStringBase(base)) {
+    if (this.elementaryTypes[base] === undefined || isStringBase(base)) {
       return undefined;
     }
-    return ELEMENTARY_TYPES[base];
+    return this.elementaryTypes[base];
   }
 
   /** A target type's display name for a value-use diagnostic. */
@@ -23854,7 +23926,7 @@ export class TypeChecker {
   private fallbackElementIEC(name: string): IECType {
     return (
       this.resolveNamedType(name) ??
-      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(name))] ??
+      this.elementaryTypes[canonicalElementaryName(this.aliasBase(name))] ??
       ({
         typeKind: "elementary",
         name,
@@ -24425,6 +24497,24 @@ export class TypeChecker {
     );
   }
 
+  /** The STRUCT an alias of REFERENCE TO it reads and writes; any other type as is. */
+  private referencedStructType(type: IECType): IECType {
+    if (type.typeKind !== "elementary") return type;
+    const alias = this.referenceAliasTarget((type as ElementaryType).name);
+    if (
+      alias?.levels.length !== 1 ||
+      alias.levels[0] !== "reference_to" ||
+      alias.target.arrayDimensions !== undefined
+    ) {
+      return type;
+    }
+    const target = this.resolveNamedType(this.aliasBase(alias.target.name));
+    return target.typeKind === "struct" ||
+      this.isStructType(typeNameUtil(target))
+      ? target
+      : type;
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
@@ -24480,7 +24570,7 @@ export class TypeChecker {
       if (
         selected !== undefined &&
         target.typeKind === "elementary" &&
-        ELEMENTARY_TYPES[(target as ElementaryType).name.toUpperCase()] !==
+        this.elementaryTypes[(target as ElementaryType).name.toUpperCase()] !==
           undefined &&
         this.stringKindOf(target) === undefined &&
         this.charTypeOf(target) === undefined
@@ -24501,6 +24591,8 @@ export class TypeChecker {
         this.dereferencedStores.set(value, valueType);
     }
     if (!targetType || !valueType) return;
+    targetType = this.referencedStructType(targetType);
+    valueType = this.referencedStructType(valueType);
     // A POINTER TO takes any other, whatever they point to
     const pointerScope = this.lastResolvedScope;
     if (
@@ -24518,14 +24610,15 @@ export class TypeChecker {
     // one is checked as into that base (C++ has no conversion)
     if (
       targetType.typeKind === "elementary" &&
-      ELEMENTARY_TYPES[(targetType as ElementaryType).name.toUpperCase()] ===
-        undefined &&
+      this.elementaryTypes[
+        (targetType as ElementaryType).name.toUpperCase()
+      ] === undefined &&
       valueType.typeKind === "elementary" &&
       (_isTypeInCategory(valueType, "ANY_DATE") ||
         _isTypeInCategory(valueType, "ANY_STRING"))
     ) {
       const base =
-        ELEMENTARY_TYPES[
+        this.elementaryTypes[
           this.ordinalBase((targetType as ElementaryType).name).toUpperCase()
         ];
       if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
@@ -24535,14 +24628,14 @@ export class TypeChecker {
     // A subrange into a duration, date or string is checked as its base
     if (
       valueType.typeKind === "elementary" &&
-      ELEMENTARY_TYPES[(valueType as ElementaryType).name.toUpperCase()] ===
+      this.elementaryTypes[(valueType as ElementaryType).name.toUpperCase()] ===
         undefined &&
       targetType.typeKind === "elementary" &&
       (_isTypeInCategory(targetType, "ANY_DATE") ||
         _isTypeInCategory(targetType, "ANY_STRING"))
     ) {
       const base =
-        ELEMENTARY_TYPES[
+        this.elementaryTypes[
           this.subrangeBase(
             this.aliasBase((valueType as ElementaryType).name),
           ).toUpperCase()
@@ -24683,8 +24776,8 @@ export class TypeChecker {
         const vIsFbOrStruct = this.isKnownCompositeType(vDisplay);
         if (!tIsFbOrStruct && !vIsFbOrStruct) {
           if (
-            !ELEMENTARY_TYPES[tName] ||
-            !ELEMENTARY_TYPES[vName] ||
+            !this.elementaryTypes[tName] ||
+            !this.elementaryTypes[vName] ||
             this.isUserTypeOfEd3Name(tDisplay) ||
             this.isUserTypeOfEd3Name(vDisplay)
           ) {
@@ -24693,7 +24786,10 @@ export class TypeChecker {
           if (
             (tName !== tDisplay.toUpperCase() ||
               vName !== vDisplay.toUpperCase()) &&
-            _isAssignable(ELEMENTARY_TYPES[tName], ELEMENTARY_TYPES[vName])
+            _isAssignable(
+              this.elementaryTypes[tName],
+              this.elementaryTypes[vName],
+            )
           ) {
             return;
           }
@@ -24818,7 +24914,7 @@ export class TypeChecker {
    */
   private maskedByBitString(value: Expression, target: string): boolean {
     const t = target.toUpperCase();
-    const targetBits = ELEMENTARY_TYPES[t]?.sizeBits;
+    const targetBits = this.elementaryTypes[t]?.sizeBits;
     if (
       targetBits === undefined ||
       !(
@@ -24841,7 +24937,7 @@ export class TypeChecker {
       const name = this.aliasBase((ot as ElementaryType).name).toUpperCase();
       return (
         STRICT_BIT_STRINGS.has(name) &&
-        (ELEMENTARY_TYPES[name]?.sizeBits ?? 64) <= targetBits
+        (this.elementaryTypes[name]?.sizeBits ?? 64) <= targetBits
       );
     });
   }
@@ -24886,13 +24982,13 @@ export class TypeChecker {
   private elementaryAliasBase(type: IECType): IECType {
     if (type.typeKind !== "elementary") return type;
     const name = (type as ElementaryType).name;
-    if (ELEMENTARY_TYPES[name.toUpperCase()] !== undefined) return type;
+    if (this.elementaryTypes[name.toUpperCase()] !== undefined) return type;
     if (this.isUserTypeOfEd3Name(name)) return type;
     const base = this.aliasBase(name);
     if (base === name.toUpperCase() || this.isUserTypeOfEd3Name(base)) {
       return type;
     }
-    return ELEMENTARY_TYPES[base] ?? type;
+    return this.elementaryTypes[base] ?? type;
   }
 
   /** Whether interface `name` or one it extends comes from a library archive. */
@@ -25164,7 +25260,7 @@ export class TypeChecker {
         false) ||
       this.symbolTables.lookupType(sourceName)?.resolvedType?.typeKind ===
         "struct";
-    return ELEMENTARY_TYPES[upper] !== undefined ||
+    return this.elementaryTypes[upper] !== undefined ||
       isStruct ||
       this.symbolTables.lookupType(sourceName)?.resolvedType?.typeKind ===
         "enum"
@@ -25381,7 +25477,7 @@ export class TypeChecker {
     if (this.isUnionType(target)) return true;
     if (!this.isUnionType(source)) return false;
     return (
-      ELEMENTARY_TYPES[target.toUpperCase()] !== undefined ||
+      this.elementaryTypes[target.toUpperCase()] !== undefined ||
       this.isStructType(target)
     );
   }
@@ -25474,7 +25570,6 @@ export class TypeChecker {
     right: IECType | undefined,
     scope: Scope,
   ): void {
-    if (hasFeature(this.features, FEATURES.struct_compare)) return;
     if (expr.operator !== "=" && expr.operator !== "<>") return;
     // A POINTER TO or REF_TO itself compares the reference, not the STRUCT.
     if (
@@ -25490,14 +25585,20 @@ export class TypeChecker {
     ) {
       return;
     }
-    const upper = leftName.toUpperCase();
-    const isUnion =
-      this.ast?.types.some(
-        (t) =>
-          t.name.toUpperCase() === upper &&
-          t.definition.kind === "StructDefinition" &&
-          t.definition.isUnion === true,
-      ) ?? false;
+    const isUnion = this.isUnionStorageType(leftName);
+    if (hasFeature(this.features, FEATURES.struct_compare)) {
+      const why = isUnion
+        ? "is a UNION"
+        : this.uncomparableMember(leftName, new Set());
+      if (why === undefined) return;
+      this.addError(
+        `${expr.operator} cannot compare two values of ${leftName.toUpperCase()}, which ${why}; compare its members`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     this.addError(
       this.featureMessage(
         FEATURES.struct_compare,
@@ -25509,6 +25610,46 @@ export class TypeChecker {
     );
     const added = this.errors[this.errors.length - 1];
     if (added !== undefined) this.refusals.add(added);
+  }
+
+  /** What a STRUCT holds, at any depth, that has no comparison: an instance or a UNION. */
+  private uncomparableMember(
+    typeName: string,
+    seen: Set<string>,
+  ): string | undefined {
+    const upper = this.aliasTarget(typeName).toUpperCase();
+    if (seen.has(upper)) return undefined;
+    seen.add(upper);
+    const definition =
+      this.symbolTables.lookupType(upper)?.declaration?.definition ??
+      typeNamed(this.ast, upper)?.definition;
+    if (definition?.kind === "ArrayDefinition") {
+      const { elementType } = definition;
+      return (elementType.referenceKind ?? "none") === "none"
+        ? this.uncomparableMember(elementType.name, seen)
+        : undefined;
+    }
+    if (definition?.kind !== "StructDefinition") return undefined;
+    for (const field of definition.fields) {
+      const { type } = field;
+      if (
+        (type.referenceKind ?? "none") !== "none" ||
+        (type.elementReferenceChain?.length ?? 0) > 0
+      ) {
+        continue;
+      }
+      const name = this.aliasTarget(type.elementTypeName ?? type.name);
+      const member = field.names[0] ?? "";
+      if (this.isUnionStorageType(name)) {
+        return `holds a UNION ('${member}')`;
+      }
+      if (this.isFbTypeName(name)) {
+        return `holds an instance of FUNCTION_BLOCK '${name.toUpperCase()}' ('${member}')`;
+      }
+      const inner = this.uncomparableMember(name, seen);
+      if (inner !== undefined) return inner;
+    }
+    return undefined;
   }
 
   /**
@@ -26445,6 +26586,26 @@ export class TypeChecker {
     return sym === undefined || sym.kind !== "variable";
   }
 
+  /** `p^` of an elementary or enumeration target is a raw C++ value: bound as the variable it is. */
+  private markInOutPointee(
+    value: VariableExpression,
+    type: AccessType | undefined,
+  ): void {
+    delete value.inOutPointee;
+    if (type === undefined) return;
+    const base = this.aliasBase(type.name).toUpperCase();
+    if (
+      this.endsWithDereference(value) &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      ((type.name.toUpperCase() === base &&
+        this.elementaryTypes[base] !== undefined) ||
+        this.resolveNamedType(type.name).typeKind === "enum")
+    ) {
+      value.inOutPointee = true;
+    }
+  }
+
   /** One argument bound to an in-out (see validateInOutArguments). */
   private validateInOutArgument(
     input: CallInput,
@@ -26545,15 +26706,24 @@ export class TypeChecker {
       fail("an enumeration value");
       return;
     }
-    if (!sym || sym.kind !== "variable") return;
+    // `Val^` in the PROPERTY's own accessor: its value, no variable of the scope
+    const variable = sym?.kind === "variable" ? sym : undefined;
+    const declaredType =
+      variable !== undefined
+        ? (variable.declaration as VarDeclaration | undefined)?.type
+        : upper === this.currentPropertyName
+          ? this.currentPropertyType
+          : undefined;
     if (
-      sym.isInput &&
-      !sym.isGlobal &&
-      !sym.isExternal &&
-      (sym.declaration as VarDeclaration | undefined)?.type.referenceKind !==
-        "reference_to"
+      variable?.isInput === true &&
+      !variable.isGlobal &&
+      !variable.isExternal &&
+      declaredType?.referenceKind !== "reference_to" &&
+      // `p^`: what the input points to is the caller's
+      !value.isDereference &&
+      value.accessChain?.some((s) => s.kind === "dereference") !== true
     ) {
-      const inputType = (sym.declaration as VarDeclaration | undefined)?.type;
+      const inputType = declaredType;
       if (inputType !== undefined && this.isVariableLengthType(inputType)) {
         // An ARRAY[*] input is the caller's array: the callee would write it
         this.addError(
@@ -26570,11 +26740,10 @@ export class TypeChecker {
         );
       }
     }
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return;
+    if (declaredType === undefined) return;
     const argType = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
-      : declared.type;
+      ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
+      : declaredType;
     if (!argType) return;
     // A REFERENCE TO is judged by the enumeration it refers to
     const enumArgType: AccessType =
@@ -26625,7 +26794,17 @@ export class TypeChecker {
       scope,
       true,
     );
-    if (this.stringElementLengthsDiffer(input.type, argType)) {
+    const aliasElements = this.aliasElementsDiffer(input.type, argType);
+    if (aliasElements) {
+      const { startLine, startCol, file } = value.sourceSpan;
+      this.addWarning(
+        `VAR_IN_OUT '${input.name}' has elements of a TYPE alias, those of the variable are of its base type; it is passed by copy-in / copy-out, not by reference`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+    if (aliasElements || this.stringElementLengthsDiffer(input.type, argType)) {
       // Another C++ element type: passed by copy, as before lengths were kept.
       arg.inOutCopy = true;
       return;
@@ -26680,19 +26859,7 @@ export class TypeChecker {
         this.symbolTables.globalScope.definedByLibrary(value.name),
     );
     if (mismatch === undefined) {
-      // `p^` of an elementary or enumeration target is a raw C++ value: bound as the variable it is
-      delete value.inOutPointee;
-      const base = this.aliasBase(argType.name).toUpperCase();
-      if (
-        this.endsWithDereference(value) &&
-        argType.arrayDimensions === undefined &&
-        (argType.referenceKind ?? "none") === "none" &&
-        ((argType.name.toUpperCase() === base &&
-          ELEMENTARY_TYPES[base] !== undefined) ||
-          this.resolveNamedType(argType.name).typeKind === "enum")
-      ) {
-        value.inOutPointee = true;
-      }
+      this.markInOutPointee(value, argType);
       return;
     }
     // STRING and STRING of two default lengths (80 and 254): copied, unremarked
@@ -26702,7 +26869,7 @@ export class TypeChecker {
     }
     if (
       this.isAliasOfItsArgument(input.type, argType) &&
-      this.bindsAliasValue(value, sym.isExternal, declared)
+      this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
     ) {
       // A TYPE alias in-out given a variable of its base type: one C++ value type
       this.inOutDiagnostic(
@@ -26823,7 +26990,8 @@ export class TypeChecker {
     if (
       (input.type.referenceKind ?? "none") !== "none" ||
       (argType.referenceKind ?? "none") !== "none" ||
-      this.stringElementLengthsDiffer(input.type, argType)
+      this.stringElementLengthsDiffer(input.type, argType) ||
+      this.aliasElementsDiffer(input.type, argType)
     ) {
       byTemp();
       return;
@@ -26842,7 +27010,7 @@ export class TypeChecker {
         this.endsWithDereference(value) &&
         argType.arrayDimensions === undefined &&
         ((argType.name.toUpperCase() === base &&
-          ELEMENTARY_TYPES[base] !== undefined) ||
+          this.elementaryTypes[base] !== undefined) ||
           this.resolveNamedType(argType.name).typeKind === "enum")
       ) {
         value.inOutPointee = true;
@@ -27147,7 +27315,7 @@ export class TypeChecker {
   private bindsAliasValue(
     value: VariableExpression,
     external: boolean,
-    declared: VarDeclaration,
+    type: TypeReference,
   ): boolean {
     if (value.unionMember === true) return false;
     const last =
@@ -27162,11 +27330,11 @@ export class TypeChecker {
         : value.fieldAccess[value.fieldAccess.length - 1];
     if (lastField !== undefined && /^\d+$/.test(lastField)) return false;
     if (!external) return true;
-    const type = declared.type;
     return (
       type.arrayDimensions === undefined &&
-      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(type.name))] !==
-        undefined
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(type.name))
+      ] !== undefined
     );
   }
 
@@ -27182,7 +27350,7 @@ export class TypeChecker {
       t.arrayDimensions === undefined;
     if (!plain(param) || !plain(arg)) return false;
     const argName = canonicalElementaryName(arg.name.toUpperCase());
-    if (ELEMENTARY_TYPES[argName] === undefined) return false;
+    if (this.elementaryTypes[argName] === undefined) return false;
     // The alias chain (this compile's TYPEs, else a library's): base and length
     let upper = param.name.toUpperCase();
     let length: number | string | undefined = param.maxLength;
@@ -27235,7 +27403,7 @@ export class TypeChecker {
     }
     const simple = (t: AccessType): boolean => {
       const upper = t.name.toUpperCase();
-      if (ELEMENTARY_TYPES[canonicalElementaryName(upper)]) return true;
+      if (this.elementaryTypes[canonicalElementaryName(upper)]) return true;
       // This compile's TYPE, else a library's.
       const def =
         typeNamed(this.ast, upper)?.definition ??
@@ -27251,8 +27419,11 @@ export class TypeChecker {
     const describe = (t: AccessType): string => {
       const levels = referenceShapeOf(t)?.chain ?? [];
       const length = t.maxLength;
-      const base =
-        length !== undefined ? `${t.name}(${String(length)})` : t.name;
+      // A subrange written in place is its text, not the name it was given
+      const name = /^__INLINE_SUBRANGE_/i.test(t.name)
+        ? (subrangeKey(t.name, this.symbolTables) ?? t.name)
+        : t.name;
+      const base = length !== undefined ? `${name}(${String(length)})` : name;
       return describeReferenceShape({ chain: levels, base });
     };
     // A STRING / WSTRING a variable of this compile declares without a length
@@ -27893,7 +28064,10 @@ export class TypeChecker {
   /** CHAR or WCHAR when the named type is one of them, through aliases. */
   private charTypeOfName(name: string): "CHAR" | "WCHAR" | undefined {
     const base = this.aliasBase(name);
-    return base === "CHAR" || base === "WCHAR" ? base : undefined;
+    return (base === "CHAR" || base === "WCHAR") &&
+      this.elementaryTypes[base] !== undefined
+      ? base
+      : undefined;
   }
 
   /**
@@ -28042,7 +28216,10 @@ export class TypeChecker {
   private charTypeOf(type: IECType | undefined): "CHAR" | "WCHAR" | undefined {
     if (type?.typeKind !== "elementary") return undefined;
     const base = this.aliasBase((type as ElementaryType).name);
-    return base === "CHAR" || base === "WCHAR" ? base : undefined;
+    return (base === "CHAR" || base === "WCHAR") &&
+      this.elementaryTypes[base] !== undefined
+      ? base
+      : undefined;
   }
 
   /**
@@ -28056,7 +28233,7 @@ export class TypeChecker {
     if (charType === undefined) return false;
     if (expr.kind === "ParenthesizedExpression") {
       if (!this.adaptCharLiteral(expr.expression, charType)) return false;
-      expr.resolvedType = ELEMENTARY_TYPES[charType]!;
+      expr.resolvedType = this.elementaryTypes[charType]!;
       return true;
     }
     if (expr.kind === "FunctionCallExpression") {
@@ -28071,7 +28248,7 @@ export class TypeChecker {
         this.checkCharStdArguments(expr);
         return false;
       }
-      expr.resolvedType = ELEMENTARY_TYPES[charType]!;
+      expr.resolvedType = this.elementaryTypes[charType]!;
       return true;
     }
     if (expr.kind !== "LiteralExpression") return false;
@@ -28083,7 +28260,7 @@ export class TypeChecker {
     lit.literalType = charType;
     lit.rawValue = raw;
     lit.value = raw;
-    lit.resolvedType = ELEMENTARY_TYPES[charType]!;
+    lit.resolvedType = this.elementaryTypes[charType]!;
     return true;
   }
 
@@ -28299,6 +28476,10 @@ export class TypeChecker {
         );
       }
       this.checkOutputBinding(param.type, arg, scope);
+      const bound = this.accessedDeclaredType(arg.value, scope);
+      if (bound !== undefined && this.aliasElementsDiffer(param.type, bound)) {
+        arg.inOutCopy = true;
+      }
     }
   }
 
@@ -28476,6 +28657,7 @@ export class TypeChecker {
         sameChain &&
         (withInlineTypeKeys(actual.base, this.symbolTables) ===
           withInlineTypeKeys(expected.base, this.symbolTables) ||
+          this.sameSubranges(actual.base, expected.base) ||
           (actual.chain.length === 0 &&
             this.sameElementArrays(expected.base, actual.base)))
           ? "same"
@@ -28693,8 +28875,8 @@ export class TypeChecker {
     let error =
       !dims || this.strict || distinctEnums || (throughDereference && !same);
     if (!error) {
-      const t = ELEMENTARY_TYPES[tBase];
-      const v = ELEMENTARY_TYPES[vBase];
+      const t = this.elementaryTypes[tBase];
+      const v = this.elementaryTypes[vBase];
       if (
         expected.chain.length !== 0 ||
         actual.chain.length !== 0 ||
@@ -28720,9 +28902,9 @@ export class TypeChecker {
           );
           return true;
         }
-        // Elements of other STRUCT, FB, pointer or alias types: left as before,
-        // but a whole ARRAY through a pointer must be the target's own type
-        if (throughDereference) {
+        // Elements of other pointer or alias types: left as before, but a whole
+        // ARRAY through a pointer must be the target's own type
+        if (throughDereference || this.unrelatedElements(tBase, vBase)) {
           const span = value.sourceSpan;
           this.addError(
             `Cannot store ${describe(actual)} in ${
@@ -28776,12 +28958,93 @@ export class TypeChecker {
       this.bindingShapeOf({ name, referenceKind: "none" });
     const x = shape(a);
     const y = shape(b);
+    if (
+      x?.kind !== "array" ||
+      y?.kind !== "array" ||
+      x.dims === undefined ||
+      y.dims === undefined ||
+      this.elementArraysDiffer(a, b)
+    ) {
+      return false;
+    }
+    // The innermost elements too: `INT(0..3)` and `INT`, `STRING(3)` and `STRING(4)`
+    const p = this.arrayIdentity({ name: a, referenceKind: "none" });
+    const q = this.arrayIdentity({ name: b, referenceKind: "none" });
     return (
-      x?.kind === "array" &&
-      y?.kind === "array" &&
-      x.dims !== undefined &&
-      y.dims !== undefined &&
-      !this.elementArraysDiffer(a, b)
+      p === undefined ||
+      q === undefined ||
+      p.type === q.type ||
+      this.sameSubranges(p.type, q.type)
+    );
+  }
+
+  /** `a` and `b` differ only in how a subrange of the same bounds is written (`Z` with `TYPE Z : INT(0..3)`). */
+  private sameSubranges(a: string, b: string): boolean {
+    const written = (text: string): string =>
+      text.replace(
+        /[A-Z_]\w*/gi,
+        (name) => subrangeKey(name, this.symbolTables) ?? name,
+      );
+    return written(a) === written(b);
+  }
+
+  /**
+   * The innermost elements of two ARRAYs have no conversion: an enumeration,
+   * a STRUCT or a UNION beside another type that is no base of it.
+   */
+  private unrelatedElements(target: string, value: string): boolean {
+    const innermost = (name: string): string => {
+      let current = name;
+      for (let depth = 0; depth < 32; depth++) {
+        const shape = this.bindingShapeOf({
+          name: current,
+          referenceKind: "none",
+        });
+        if (shape?.kind !== "array") break;
+        if (shape.chain.length > 0) return "";
+        current = this.subrangeBase(shape.base);
+      }
+      return this.aliasTarget(current).toUpperCase();
+    };
+    const t = innermost(target);
+    const v = innermost(value);
+    if (t === "" || v === "" || t === v) return false;
+    const own = (name: string): boolean =>
+      this.resolveNamedType(name).typeKind === "enum" ||
+      this.isStructType(name);
+    const elementary = (name: string): boolean =>
+      this.elementaryTypes[canonicalElementaryName(name)] !== undefined;
+    return (own(t) && (own(v) || elementary(v))) || (own(v) && elementary(t));
+  }
+
+  /** An ARRAY type as written out through its aliases, and the C++ type it is stored as. */
+  private arrayIdentity(
+    type: AccessType,
+  ): { type: string; storage: string } | undefined {
+    const identity = this.arrayStorageIdentityFromType(type);
+    if (identity === undefined) return undefined;
+    const storage = withInlineTypeKeys(identity, this.symbolTables);
+    return { type: storage.replace(/\bRAW /g, ""), storage };
+  }
+
+  /**
+   * Two ARRAYs of one type that C++ stores differently: elements of a TYPE
+   * alias (`TYPE AI : INT`) are plain values, those of INT itself are IECVars.
+   */
+  private aliasElementsDiffer(a: AccessType, b: AccessType): boolean {
+    if (
+      (a.referenceKind ?? "none") !== "none" ||
+      (b.referenceKind ?? "none") !== "none"
+    ) {
+      return false;
+    }
+    const x = this.arrayIdentity(a);
+    const y = this.arrayIdentity(b);
+    return (
+      x !== undefined &&
+      y !== undefined &&
+      x.type === y.type &&
+      x.storage !== y.storage
     );
   }
 
@@ -28808,8 +29071,8 @@ export class TypeChecker {
     const xBase = this.subrangeBase(x.base);
     const yBase = this.subrangeBase(y.base);
     if (xBase === yBase) return false;
-    if (ELEMENTARY_TYPES[xBase] !== undefined) {
-      return ELEMENTARY_TYPES[yBase] !== undefined;
+    if (this.elementaryTypes[xBase] !== undefined) {
+      return this.elementaryTypes[yBase] !== undefined;
     }
     return depth < 32 && this.elementArraysDiffer(xBase, yBase, depth + 1);
   }
@@ -28928,7 +29191,7 @@ export class TypeChecker {
     if (want === undefined || have === undefined) return;
     const wantBase = canonicalElementaryName(this.aliasBase(want));
     const haveBase = canonicalElementaryName(this.aliasBase(have));
-    if (wantBase !== haveBase || ELEMENTARY_TYPES[wantBase] === undefined) {
+    if (wantBase !== haveBase || this.elementaryTypes[wantBase] === undefined) {
       return;
     }
     const spellingDiffers =
@@ -29055,7 +29318,7 @@ export class TypeChecker {
       name = def.name.toUpperCase();
     }
     const base = canonicalElementaryName(this.aliasBase(t.name));
-    if (ELEMENTARY_TYPES[base] === undefined) return undefined;
+    if (this.elementaryTypes[base] === undefined) return undefined;
     return {
       kind: "scalar",
       text: describeReferenceShape({
@@ -29300,7 +29563,8 @@ export class TypeChecker {
       mismatch !== undefined && this.differOnlyInAliases(param, type);
     if (
       (mismatch !== undefined && !ofOneBase) ||
-      this.stringElementLengthsDiffer(param, type)
+      this.stringElementLengthsDiffer(param, type) ||
+      this.aliasElementsDiffer(param, type)
     ) {
       return refuse(`a variable of type ${text(type)}`);
     }
@@ -29316,12 +29580,12 @@ export class TypeChecker {
       (last === undefined || last.kind === "dereference" || ofOneBase) &&
       type.arrayDimensions === undefined &&
       (type.referenceKind ?? "none") === "none" &&
-      (ELEMENTARY_TYPES[base] !== undefined ||
+      (this.elementaryTypes[base] !== undefined ||
         this.resolveNamedType(type.name).typeKind === "enum")
     ) {
       // A parameter of an alias of an elementary type is a plain C++ reference
       value.inOutPointee =
-        ELEMENTARY_TYPES[base] !== undefined &&
+        this.elementaryTypes[base] !== undefined &&
         param.name.toUpperCase() !== this.aliasBase(param.name).toUpperCase()
           ? "value"
           : true;
@@ -29664,7 +29928,7 @@ export class TypeChecker {
    */
   private storageKey(name: string): string | undefined {
     const base = this.aliasBase(name);
-    if (ELEMENTARY_TYPES[base] === undefined) {
+    if (this.elementaryTypes[base] === undefined) {
       // A type a library declares (`TYPE LU : USINT` of a -L library): its
       // manifest gives no base, so it is its own storage.
       const resolved = this.symbolTables.lookupType(base)?.resolvedType;
@@ -29791,7 +30055,7 @@ export class TypeChecker {
     const base = canonicalElementaryName(this.aliasBase(declared.name));
     return base === "CHAR" || base === "WCHAR"
       ? undefined
-      : ELEMENTARY_TYPES[base];
+      : this.elementaryTypes[base];
   }
 
   private aliasBase(name: string): string {
@@ -29817,7 +30081,7 @@ export class TypeChecker {
   /** The elementary type an alias stands for (upper-cased), else the name upper-cased. */
   private elementaryAliasName(name: string): string {
     const base = canonicalElementaryName(this.aliasBase(name));
-    return ELEMENTARY_TYPES[base] !== undefined ? base : name.toUpperCase();
+    return this.elementaryTypes[base] !== undefined ? base : name.toUpperCase();
   }
 
   /** A library type's alias definition, when it records its base; undefined otherwise. */
@@ -30420,7 +30684,7 @@ export class TypeChecker {
     const subrange = this.subrangeThroughAliases(shape.base);
     if (subrange !== undefined) {
       const base = this.subrangeBase(subrange).toUpperCase();
-      if (ELEMENTARY_TYPES[base] === undefined) return undefined;
+      if (this.elementaryTypes[base] === undefined) return undefined;
       const canonical = canonicalElementaryName(base).toUpperCase();
       return { storage: canonical, exact: `RAW ${canonical}` };
     }
@@ -30469,7 +30733,7 @@ export class TypeChecker {
     const upper = canonicalElementaryName(
       this.aliasBase(base.base),
     ).toUpperCase();
-    if (ELEMENTARY_TYPES[upper] === undefined) return undefined;
+    if (this.elementaryTypes[upper] === undefined) return undefined;
     if (XWORD_NAMES.includes(upper)) return undefined;
     if (upper === "STRING" || upper === "WSTRING") {
       const length =
@@ -30702,12 +30966,12 @@ export class TypeChecker {
         });
         const baseName = resolved.base.toUpperCase();
         const canonical =
-          ELEMENTARY_TYPES[baseName] !== undefined
+          this.elementaryTypes[baseName] !== undefined
             ? canonicalElementaryName(baseName)
             : baseName;
         const raw =
           this.subrangeThroughAliases(element) !== undefined ||
-          ((ELEMENTARY_TYPES[elementAlias] !== undefined ||
+          ((this.elementaryTypes[elementAlias] !== undefined ||
             isStringBase(elementAlias)) &&
             element.toUpperCase() !== elementAlias);
         key = `array[${bounds}]|${canonical}|${resolved.length ?? type.elementMaxLength ?? ""}|${raw ? "raw" : "wrap"}`;
@@ -30723,14 +30987,14 @@ export class TypeChecker {
         });
         const baseName = resolved.base.toUpperCase();
         const canonical =
-          ELEMENTARY_TYPES[baseName] !== undefined
+          this.elementaryTypes[baseName] !== undefined
             ? canonicalElementaryName(baseName)
             : baseName;
         const aliasBase = this.aliasBase(declaredBase).toUpperCase();
         const raw =
           chain.length === 0 &&
           (this.subrangeThroughAliases(declaredBase) !== undefined ||
-            ((ELEMENTARY_TYPES[aliasBase] !== undefined ||
+            ((this.elementaryTypes[aliasBase] !== undefined ||
               isStringBase(aliasBase)) &&
               declaredBase.toUpperCase() !== aliasBase));
         key = `${chain.join(",")}|${canonical}|${resolved.length ?? ""}|${raw ? "raw" : "wrap"}`;
@@ -31125,7 +31389,7 @@ export class TypeChecker {
       if (
         (type.referenceKind ?? "none") !== "none" ||
         type.arrayDimensions !== undefined ||
-        ELEMENTARY_TYPES[base] === undefined ||
+        this.elementaryTypes[base] === undefined ||
         this.isPointerAlias(type)
       ) {
         return;
@@ -32336,7 +32600,7 @@ export class TypeChecker {
     if (!last) {
       if (reached.arrayDimensions !== undefined) return reached.name;
       const base = this.aliasBase(reached.name);
-      return ELEMENTARY_TYPES[base] === undefined ? base : undefined;
+      return this.elementaryTypes[base] === undefined ? base : undefined;
     }
     if (this.untypedDereferences || reached.arrayDimensions !== undefined) {
       return undefined;
@@ -32370,7 +32634,7 @@ export class TypeChecker {
   private elementaryPointee(name: string): string | undefined {
     const base = canonicalElementaryName(this.aliasBase(name));
     // A CHAR pointee keeps its own store rules (adaptDereferencedCharStore)
-    return ELEMENTARY_TYPES[base] !== undefined &&
+    return this.elementaryTypes[base] !== undefined &&
       base !== "CHAR" &&
       base !== "WCHAR"
       ? base
@@ -33198,7 +33462,7 @@ export class TypeChecker {
       const key = `${canonical}(${String(resolved).toUpperCase()})`;
       return aliased && !underReference ? `RAW ${key}` : key;
     }
-    if (ELEMENTARY_TYPES[canonical] !== undefined) {
+    if (this.elementaryTypes[canonical] !== undefined) {
       return aliased && !underReference ? `RAW ${canonical}` : canonical;
     }
     return upper;
@@ -35050,7 +35314,7 @@ export class TypeChecker {
       const upper = input.type.name.toUpperCase();
       return (
         isStringBase(upper) ||
-        ELEMENTARY_TYPES[upper] !== undefined ||
+        this.elementaryTypes[upper] !== undefined ||
         this.libraryAliasDefinition(upper) !== undefined ||
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
@@ -35244,7 +35508,7 @@ export class TypeChecker {
 
   /** An elementary type, or a struct, FB or enum this compile declares. */
   private isExactlyKnownType(name: string): boolean {
-    if (ELEMENTARY_TYPES[canonicalElementaryName(name.toUpperCase())]) {
+    if (this.elementaryTypes[canonicalElementaryName(name.toUpperCase())]) {
       return true;
     }
     if (this.isKnownCompositeType(name)) return true;
@@ -35288,10 +35552,10 @@ export class TypeChecker {
     stmt: AssignmentStatement,
     targetType: IECType | undefined,
   ): boolean {
-    if (stmt.setReset === undefined || stmt.value.kind !== "BinaryExpression") {
-      return false;
-    }
-    const { right } = stmt.value;
+    if (stmt.setReset === undefined) return false;
+    // On a call's result the value is an IF's condition, TRUE or FALSE the store
+    const right =
+      stmt.value.kind === "BinaryExpression" ? stmt.value.right : stmt.value;
     const condition =
       stmt.setReset === "R" && right.kind === "UnaryExpression"
         ? right.operand
@@ -35568,7 +35832,7 @@ export class TypeChecker {
           // A test file's variables carry their declaration only
           type =
             enumNamed(declared.name) ??
-            ELEMENTARY_TYPES[
+            this.elementaryTypes[
               canonicalElementaryName(this.aliasBase(declared.name))
             ];
         }
@@ -35648,7 +35912,7 @@ export class TypeChecker {
           current = { name: libDef.name, referenceKind: "none" };
           continue;
         }
-        const elementary = ELEMENTARY_TYPES[canonicalElementaryName(upper)];
+        const elementary = this.elementaryTypes[canonicalElementaryName(upper)];
         return elementary ? { refused: elementary.name } : undefined;
       }
       if (def.kind === "ArrayDefinition") {
@@ -35752,7 +36016,7 @@ export class TypeChecker {
     const [a, b] = [...names] as [string, string];
     const long =
       LONG_TEMPORAL_OF[a] === b ? b : LONG_TEMPORAL_OF[b] === a ? a : undefined;
-    return long !== undefined ? ELEMENTARY_TYPES[long] : undefined;
+    return long !== undefined ? this.elementaryTypes[long] : undefined;
   }
 
   /** `5 - ldt` already warned. */
@@ -36244,7 +36508,7 @@ export class TypeChecker {
     // An alias of an elementary type is checked as that type.
     const base =
       selectorType.typeKind === "elementary"
-        ? (ELEMENTARY_TYPES[
+        ? (this.elementaryTypes[
             this.ordinalBase((selectorType as ElementaryType).name)
           ] ?? selectorType)
         : selectorType;
@@ -36352,7 +36616,7 @@ export class TypeChecker {
           ).toUpperCase();
     const baseText = `${canonicalBase}${lengthSuffix}`;
     const baseElementary =
-      canonicalBase !== "" && ELEMENTARY_TYPES[canonicalBase] !== undefined;
+      canonicalBase !== "" && this.elementaryTypes[canonicalBase] !== undefined;
     const resolved =
       type?.typeKind === "elementary"
         ? (this.resolveNamedType(typeNameUtil(type)) ?? type)
@@ -36364,7 +36628,7 @@ export class TypeChecker {
     const canonicalValue =
       valueName === undefined
         ? undefined
-        : ELEMENTARY_TYPES[
+        : this.elementaryTypes[
               canonicalElementaryName(
                 this.subrangeBase(this.aliasBase(valueName)),
               ).toUpperCase()
@@ -36831,7 +37095,7 @@ export class TypeChecker {
           : JSON.stringify([access.arrayDimensions, element]);
       }
       return access.arrayDimensions === undefined &&
-        ELEMENTARY_TYPES[
+        this.elementaryTypes[
           canonicalElementaryName(this.aliasBase(access.name))
         ] !== undefined
         ? "scalar"
@@ -37094,7 +37358,7 @@ export class TypeChecker {
     const elementary = canonicalElementaryName(
       this.subrangeBase(upper),
     ).toUpperCase();
-    return ELEMENTARY_TYPES[elementary] !== undefined ? elementary : upper;
+    return this.elementaryTypes[elementary] !== undefined ? elementary : upper;
   }
 
   /**
@@ -37431,7 +37695,7 @@ export class TypeChecker {
       if (param.constraint === "specific" && param.specificType) {
         const specUpper = param.specificType.toUpperCase();
         if (argTypeName.toUpperCase() !== specUpper) {
-          const specType = ELEMENTARY_TYPES[specUpper];
+          const specType = this.elementaryTypes[specUpper];
           // Allow implicit widening to the specific type
           if (specType && !_isAssignable(specType, argType)) {
             // Check if it's a narrowing (warning) vs truly incompatible (error)
@@ -37560,7 +37824,7 @@ export class TypeChecker {
     const upper = typeName.toUpperCase();
     // ANY_REAL: integer types can be implicitly promoted to REAL
     if (constraint === "ANY_REAL") {
-      const elemType: ElementaryType = ELEMENTARY_TYPES[upper] ?? {
+      const elemType: ElementaryType = this.elementaryTypes[upper] ?? {
         typeKind: "elementary" as const,
         name: upper,
         sizeBits: 0,
@@ -37569,7 +37833,7 @@ export class TypeChecker {
     }
     // ANY_NUM: bit types can be promoted to numeric
     if (constraint === "ANY_NUM") {
-      const elemType: ElementaryType = ELEMENTARY_TYPES[upper] ?? {
+      const elemType: ElementaryType = this.elementaryTypes[upper] ?? {
         typeKind: "elementary" as const,
         name: upper,
         sizeBits: 0,
@@ -37578,7 +37842,7 @@ export class TypeChecker {
     }
     // ANY_BIT: integer types can be used in bit operations (CODESYS compat)
     if (constraint === "ANY_BIT") {
-      const elemType: ElementaryType = ELEMENTARY_TYPES[upper] ?? {
+      const elemType: ElementaryType = this.elementaryTypes[upper] ?? {
         typeKind: "elementary" as const,
         name: upper,
         sizeBits: 0,
@@ -38847,7 +39111,7 @@ export class TypeChecker {
     const conv = this.stdRegistry?.resolveConversion(
       expr.functionName.toUpperCase(),
     );
-    const from = conv ? ELEMENTARY_TYPES[conv.fromType] : undefined;
+    const from = conv ? this.elementaryTypes[conv.fromType] : undefined;
     const arg = stripEnEno(expr.arguments)[0];
     if (from === undefined || arg === undefined) return;
     if (this.checkStrictConversion(from, arg.value)) return;
@@ -38859,11 +39123,12 @@ export class TypeChecker {
       this.aliasBase((value as ElementaryType).name),
     );
     const t = canonicalElementaryName(conv!.fromType);
-    if (v === t || ELEMENTARY_TYPES[v] === undefined) return;
+    if (v === t || this.elementaryTypes[v] === undefined) return;
     // An address into a narrower type: checkAddressConversion reports it
     if (v === "__XWORD" && truncatesAddress(t)) return;
     if (strictKind(v) !== undefined && strictKind(t) !== undefined) return;
-    if (_isAssignable(from, ELEMENTARY_TYPES[v]) && isLongFormOf(t, v)) return;
+    if (_isAssignable(from, this.elementaryTypes[v]) && isLongFormOf(t, v))
+      return;
     this.addStrictError(strictConversionMessage(v, t), arg.value);
   }
 
@@ -38902,8 +39167,8 @@ export class TypeChecker {
     const display = (value as ElementaryType).name;
     const a = canonicalElementaryName(this.aliasBase(display));
     const x = canonicalElementaryName(conv.fromType);
-    const from = ELEMENTARY_TYPES[x];
-    const actual = ELEMENTARY_TYPES[a];
+    const from = this.elementaryTypes[x];
+    const actual = this.elementaryTypes[a];
     if (a === x || from === undefined || actual === undefined) return;
     if (_isAssignable(from, actual)) return;
     const aTemporal = TEMPORAL_ANY_NAMES.has(a);
@@ -38994,7 +39259,7 @@ export class TypeChecker {
       if (input.type.arrayDimensions !== undefined) return;
       if (input.inOut) {
         // A VAR_IN_OUT mismatch has its own diagnostic (validateInOutArguments)
-        const declared = ELEMENTARY_TYPES[input.type.name.toUpperCase()];
+        const declared = this.elementaryTypes[input.type.name.toUpperCase()];
         if (this.strict && declared) {
           this.checkStrictConversion(declared, arg.value);
         }
@@ -39051,7 +39316,7 @@ export class TypeChecker {
       const base = canonicalElementaryName(
         this.aliasBase((value.resolvedType as ElementaryType).name),
       );
-      if (ELEMENTARY_TYPES[base] !== undefined)
+      if (this.elementaryTypes[base] !== undefined)
         what = `a value of type ${base}`;
     }
     if (what === undefined) return false;
@@ -39085,7 +39350,7 @@ export class TypeChecker {
     const target =
       type.arrayDimensions !== undefined || composite === "ARRAY"
         ? "array"
-        : ELEMENTARY_TYPES[elementaryBase] !== undefined &&
+        : this.elementaryTypes[elementaryBase] !== undefined &&
             !this.isUserTypeOfEd3Name(elementaryBase)
           ? "elementary"
           : composite === "STRUCT"
@@ -39232,7 +39497,7 @@ export class TypeChecker {
   ): void {
     if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
     const base = canonicalElementaryName(this.aliasBase(typeName));
-    const target = ELEMENTARY_TYPES[base];
+    const target = this.elementaryTypes[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
     // CHAR and WCHAR inputs have their own check (adaptCharArguments).
     if (base === "CHAR" || base === "WCHAR") return;
@@ -39260,14 +39525,14 @@ export class TypeChecker {
       this.aliasBase((valueType as ElementaryType).name),
     );
     if (this.isUserTypeOfEd3Name(valueBase)) return;
-    if (ELEMENTARY_TYPES[valueBase] === undefined) return;
+    if (this.elementaryTypes[valueBase] === undefined) return;
     // An untyped constant adapts as in the assignment; into a BOOL input it
     // gets no narrowing warning.
     const untypedConstant = this.untypedConstantKind(value) !== undefined;
     const strictMode = this.strict || this.inOutErrors;
     this.validateAssignment(
       target,
-      ELEMENTARY_TYPES[valueBase],
+      this.elementaryTypes[valueBase],
       { ...ARGUMENT_TARGET, sourceSpan: value.sourceSpan },
       value,
       {
@@ -39297,7 +39562,7 @@ export class TypeChecker {
     const intoSubrange = targetBase !== this.aliasBase(typeName);
     const fromSubrange = valueBase !== this.aliasBase(valueName);
     if (intoSubrange === fromSubrange) return false;
-    const other = ELEMENTARY_TYPES[intoSubrange ? valueBase : targetBase];
+    const other = this.elementaryTypes[intoSubrange ? valueBase : targetBase];
     if (
       other === undefined ||
       !(

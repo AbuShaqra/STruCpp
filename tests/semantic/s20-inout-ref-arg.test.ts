@@ -32,9 +32,9 @@ FUNCTION Fn : DINT
 VAR_IN_OUT v : REFERENCE TO DINT; END_VAR
 Fn := v;
 END_FUNCTION
-FUNCTION Fb : DINT
+FUNCTION Fref : DINT
 VAR_IN_OUT v : REFERENCE TO FBase; END_VAR
-Fb := v.q;
+Fref := v.q;
 END_FUNCTION
 `;
 
@@ -112,7 +112,7 @@ ${program("s : SR;", "s.r REF= x; n := Fn(v := s.r); f(io := s.r);")}`);
       errors(
         program(
           "pr : REF_TO DINT; pp : POINTER TO DINT; d : FDer; rd : REFERENCE TO FDer;",
-          "rd REF= d; n := Fn(v := pr); n := Fn(v := pp); n := Fb(v := rd); n := Fb(v := d);",
+          "rd REF= d; n := Fn(v := pr); n := Fn(v := pp); n := Fref(v := rd); n := Fref(v := d);",
         ),
       ),
     ).toEqual([
@@ -127,11 +127,11 @@ ${program("s : SR;", "s.r REF= x; n := Fn(v := s.r); f(io := s.r);")}`);
     const r = compile(
       program(
         "b : FBase; rb : REFERENCE TO FBase;",
-        "rb REF= b; n := Fb(v := rb);",
+        "rb REF= b; n := Fref(v := rb);",
       ),
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("N = FB(RB);");
+    expect(r.cppCode).toContain("N = FREF(RB);");
   });
 
   it("checks and binds a library METHOD's REFERENCE TO in-out", () => {

@@ -805,8 +805,8 @@ export class ProjectModelBuilder {
   }
 
   /**
-   * TYPEs, FUNCTION_BLOCKs and INTERFACEs share one set of names, which the
-   * elementary types are part of.
+   * TYPEs, INTERFACEs and POUs share one set of names. A TYPE, INTERFACE or
+   * FUNCTION_BLOCK has no elementary type's name either.
    */
   private checkTypeNames(ast: CompilationUnit): void {
     const declared = new Map<string, string>();
@@ -816,13 +816,15 @@ export class ProjectModelBuilder {
     ): void => {
       const upper = name.toUpperCase();
       const other = declared.get(upper);
-      const message = RESERVED_TYPE_NAMES.has(upper)
-        ? `${what} '${name}' has the name of an elementary type; rename it`
-        : other === what
-          ? `Duplicate ${what} declaration: ${name}`
-          : other !== undefined
-            ? `'${name}' names two declarations: ${other} and ${what}`
-            : undefined;
+      const callable = what === "FUNCTION" || what === "PROGRAM";
+      const message =
+        !callable && RESERVED_TYPE_NAMES.has(upper)
+          ? `${what} '${name}' has the name of an elementary type; rename it`
+          : other === what
+            ? `Duplicate ${what} declaration: ${name}`
+            : other !== undefined
+              ? `'${name}' names two declarations: ${other} and ${what}`
+              : undefined;
       if (message !== undefined) {
         const { startLine, startCol, file } = sourceSpan;
         this.addError(message, startLine, startCol, file);
@@ -837,6 +839,18 @@ export class ProjectModelBuilder {
       if (blocks.has(fb.name.toUpperCase())) continue;
       blocks.add(fb.name.toUpperCase());
       check("FUNCTION_BLOCK", fb);
+    }
+    // Two FUNCTIONs or PROGRAMs of one name have their own errors
+    for (const [what, pous] of [
+      ["FUNCTION", ast.functions],
+      ["PROGRAM", ast.programs],
+    ] as const) {
+      const seen = new Set<string>();
+      for (const pou of pous) {
+        if (seen.has(pou.name.toUpperCase())) continue;
+        seen.add(pou.name.toUpperCase());
+        check(what, pou);
+      }
     }
   }
 
