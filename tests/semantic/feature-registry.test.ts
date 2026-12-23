@@ -45,6 +45,7 @@ const EXPECTED_FEATURE_IDS = [
   "bare_self_caret",
   "enum_dot_qualify",
   "struct_compare",
+  "var_stat",
   "dynamic_memory",
   "var_inst",
   "call_result_access",

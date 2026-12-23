@@ -10,6 +10,7 @@
 import { nestedScope, type NameScope } from "./nested-scope.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import { convertibleInSignature } from "./differing-signatures.js";
+import { checkStaticVariables } from "./static-variables.js";
 import { typeThroughAliases } from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
@@ -3289,6 +3290,21 @@ export class SemanticAnalyzer {
 
     // Variable access specifiers only on a FUNCTION_BLOCK's VAR sections
     this.validateVarAccessSpecifiers(ast);
+    if (hasFeature(this.features, FEATURES.var_stat)) {
+      checkStaticVariables(
+        ast,
+        {
+          isVariableGlobal: (name) => {
+            const symbol = this.symbolTables.globalScope.lookup(name);
+            return symbol?.kind === "variable" && !isConstantSymbol(symbol);
+          },
+          isUserFunction: (name) =>
+            this.symbolTables.lookupFunction(name) !== undefined,
+        },
+        (message, { startLine, startCol, file }) =>
+          this.addError(message, startLine, startCol, file),
+      );
+    }
 
     // Validate access modifier enforcement
     this.validateAccessModifiers(ast);
@@ -5543,6 +5559,15 @@ export class SemanticAnalyzer {
     }
 
     // ---- RETAIN -----------------------------------------------------------
+    if (block.isRetain && block.isStatic === true) {
+      this.addError(
+        "VAR_STAT cannot be RETAIN or PERSISTENT",
+        block.sourceSpan.startLine,
+        block.sourceSpan.startCol,
+        block.sourceSpan.file,
+      );
+      return;
+    }
     if (block.isRetain) {
       // No instance, no state to retain. A FUNCTION is re-entered from scratch
       // on every call and a METHOD's locals live on the stack, so RETAIN there

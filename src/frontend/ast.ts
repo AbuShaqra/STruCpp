@@ -362,6 +362,8 @@ export interface VarBlock extends ASTNode {
    * can be reported as the contradiction it is.
    */
   isNonRetain: boolean;
+  /** A `VAR_STAT` (feature var_stat), whose blockType is `VAR`: one for all calls and instances. */
+  isStatic?: true;
   declarations: VarDeclaration[];
   /** Global variable list of a top-level VAR_GLOBAL block (feature named_global_lists). */
   globalListName?: string;

@@ -15,6 +15,7 @@ import type {
   EnumDefinition,
   FunctionCallExpression,
   PropertyDeclaration,
+  VarBlock,
   VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -76,6 +77,24 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
             construct: "VAR_INST",
             span: block.sourceSpan,
           }));
+    },
+  },
+  {
+    feature: FEATURES.var_stat,
+    match: (node) => {
+      const blocks =
+        node.kind === "VarBlock"
+          ? [node as VarBlock]
+          : node.kind === "PropertyDeclaration"
+            ? [
+                ...((node as PropertyDeclaration).getterVarBlocks ?? []),
+                ...((node as PropertyDeclaration).setterVarBlocks ?? []),
+              ]
+            : [];
+      const found = blocks.filter((b) => b.isStatic === true);
+      return found.length === 0
+        ? undefined
+        : found.map((b) => ({ construct: "VAR_STAT", span: b.sourceSpan }));
     },
   },
   {

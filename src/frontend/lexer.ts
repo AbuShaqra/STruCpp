@@ -340,6 +340,7 @@ export const VAR_EXTERNAL = keywordToken("VAR_EXTERNAL");
 export const VAR_GLOBAL = keywordToken("VAR_GLOBAL");
 export const VAR_TEMP = keywordToken("VAR_TEMP");
 export const VAR_INST = keywordToken("VAR_INST");
+export const VAR_STAT = keywordToken("VAR_STAT");
 export const VAR = keywordToken("VAR");
 export const CONSTANT = keywordToken("CONSTANT");
 export const RETAIN = keywordToken("RETAIN");

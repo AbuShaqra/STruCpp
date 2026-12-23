@@ -1100,6 +1100,8 @@ export function fbInitLoweringErrors(
       }
       if (block.blockType === "VAR_TEMP") {
         refuse(decl, "it is in VAR_TEMP");
+      } else if (block.isStatic === true) {
+        refuse(decl, "it is in VAR_STAT");
       }
     }
   }

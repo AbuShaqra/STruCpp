@@ -71,6 +71,7 @@
     "bit_variables",
     "differing_signatures",
     "enum_as_number",
+    "var_stat",
     "strict_enumerations"
   ],
   "semantics": {}
