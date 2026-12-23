@@ -12772,7 +12772,7 @@ export class CodeGenerator {
     if (expr.enumTargetCast !== undefined) {
       code = `static_cast<${expr.enumTargetCast}>(${code})`;
     }
-    if (expr.selectedAddress === true) {
+    if (expr.selectedAddress === true || expr.integerAddress === true) {
       return `strucpp::selected_address(${code})`;
     }
     return expr.addressInto === undefined
@@ -13235,15 +13235,41 @@ export class CodeGenerator {
         : {}),
     };
     try {
-      return this.generateInitializer(
+      const code = this.generateInitializer(
         decl.initialValue,
         this.mapTypeRefToCpp(type),
         type.name,
         type,
       );
+      // An archive's default, which the type checker does not see
+      const integer = exactIntegerValue(decl.initialValue);
+      return integer !== undefined &&
+        integer !== 0n &&
+        decl.initialValue.integerAddress !== true &&
+        this.isPointerThroughAliases(type)
+        ? `strucpp::selected_address(${code})`
+        : code;
     } finally {
       this.defaultEvalContext = saved;
     }
+  }
+
+  /** Whether `type`, through aliases of the unit and its libraries, is a POINTER TO. */
+  private isPointerThroughAliases(type: TypeReference): boolean {
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      if (current.arrayDimensions !== undefined) return false;
+      if ((current.referenceKind ?? "none") !== "none") {
+        return current.referenceKind === "pointer_to";
+      }
+      const upper = current.name.toUpperCase();
+      const def =
+        typeNamed(this.ast, upper)?.definition ??
+        this.libraryTypeDefinitions.get(upper);
+      if (def?.kind !== "TypeReference") return false;
+      current = def;
+    }
+    return false;
   }
 
   /** The value of a supplied argument for a parameter, adapted for an interface target. */

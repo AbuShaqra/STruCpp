@@ -42,8 +42,13 @@ This file is the summary; that file is the detail.
   FUNCTION_BLOCK per question, called from MAIN. A syntax or declaration error anywhere stops the type check of every body, so
   "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.22 used below: C0xxx.
 - **User decisions (2026-12-22), TwinCAT mode only, one PR each before batch 7:** (6a) an integer stored in a POINTER TO is a
-  warning, not an error (elsewhere it stays an error); (6b) errors in the body of a block no PROGRAM reaches are warnings, as
+  warning, not an error (elsewhere it stays an error): done, see `integer_into_pointer`; (6b) errors in the body of a block no PROGRAM reaches are warnings, as
   TwinCAT does not compile such a block. Not started.
+- **`integer_into_pointer` (2026-12-22, `feature/twincat-integer-into-pointer`, merged; TwinCAT profile only):** follows XAE
+  4026.22, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
+  `type-checker.ts`), with a warning by the user's ruling (TwinCAT warns, C0195, only for signed ones); 64-bit ones without one, now
+  also as inputs; 32-bit variables (DINT, UDINT, DWORD) and address differences stay errors, as TwinCAT gives C0032 for them.
+  Every accepted integer is marked (`integerAddress`) and emitted through `selected_address`. Tests: `integer-into-pointer-e2e.test.ts`.
 - **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) done, see the next entry;
   (5) done, see "Identical declarations of several libraries";
@@ -131,7 +136,10 @@ This file is the summary; that file is the detail.
   at all (STRING(80) for STRING(255), DWORD for a DINT alias), we refuse; (F24) OVERRIDE compares types exactly, aliases not asked;
   (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
-  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
+  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
+  (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
+  pointer with a DINT (C0066); (F32) `p = lw` with an LWORD variable gives C++ that g++ rejects; (F33) `q : POINTER TO INT := 5` and
+  a constant selection `SEL(g, p2, 5)` are valid in TwinCAT, we refuse them; `p := pr` of another pointee warns of a narrowing.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F34) **wrong value:** the default of a library's alias of
   a STRUCT is lost; (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
   FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) a PROPERTY a block inherits from a library's block does not count for an
@@ -139,7 +147,12 @@ This file is the summary; that file is the detail.
   own FUNCTION; (F39) a STRUCT field default of a UNION type naming a BIT member fails g++, without libraries too; (F40) a UNION
   member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a library's UNION naming two members is accepted;
   (F42) RETAIN of a library's alias of a STRUCT holding a UNION is accepted; (F43) in a test file `LA.I_A` is refused as a
-  variable's type, and `FT(...).x` with a BIT `x` fails g++. F31 to F33 come with batch 6a.
+  variable's type, and `FT(...).x` with a BIT `x` fails g++.
+- **Found by the review of batch 6a, after batch 7:** (F45) 32-bit constant expressions other than `+ - *` and names (`KD / 2`, `KD MOD 5`,
+  `TO_DINT(5)`, `SIZEOF(i)`) are refused in a POINTER TO, not asked of TwinCAT; (F46) `SEL(g, p2, ui)` and `MUX(k, p2, ui)` with a pointer
+  variable are refused, with `ADR(i)` accepted; (F47) `IF q = 5` with a POINTER TO, and `TO_LWORD(f.Q)` of a PROPERTY of a pointer alias,
+  fail g++; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++; (F49) **wrong value:** the initial value of a FUNCTION's
+  or METHOD's VAR_OUTPUT (`o : UINT := 5`) is ignored, the caller gets 0.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)

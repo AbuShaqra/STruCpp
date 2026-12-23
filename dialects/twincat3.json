@@ -52,6 +52,7 @@
     "repeated_semicolons",
     "case_else_anywhere",
     "repeated_named_args",
+    "integer_into_pointer",
     "memory_builtins",
     "library_inout_arguments",
     "reference_property_writes",

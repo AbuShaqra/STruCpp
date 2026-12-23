@@ -38,6 +38,7 @@ const EXPECTED_FEATURES = [
   "generic_inputs",
   "global_scope_operator",
   "inline_array_result",
+  "integer_into_pointer",
   "interface_zero",
   "library_inout_arguments",
   "library_namespaces",

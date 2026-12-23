@@ -295,6 +295,12 @@ export const FEATURES = Object.freeze(
         "a parameter given more than once in a call: a warning, the last value is passed",
       constructs: ["Parameter given more than once"],
     },
+    integer_into_pointer: {
+      docs: "an integer stored in a `POINTER TO`: assignments, initial values, input arguments and captured outputs take 8-, 16- and 64-bit integers and integer constants, with a warning unless the integer is 64 bits wide; 32-bit variables and differences of addresses stay errors",
+      summary:
+        "an integer stored in a POINTER TO, with a warning; 32-bit variables stay errors",
+      constructs: ["Integer stored in a POINTER TO"],
+    },
     enum_conversions: {
       docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`)",
       summary:

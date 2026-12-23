@@ -148,6 +148,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `repeated_semicolons`         | a repeated `;` after a declaration or a PROPERTY header, `x : INT;;`                                                                                                                                                                                                                                            |
 | `case_else_anywhere`          | labels after the `ELSE` branch of a `CASE`, or an `ELSE` before the first one; the branch still runs only when no label matches                                                                                                                                                                                 |
 | `repeated_named_args`         | a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, or an output given twice in any call: a warning, and the last value is the one passed; the others are still checked                                                                                                           |
+| `integer_into_pointer`        | an integer stored in a `POINTER TO`: assignments, initial values, input arguments and captured outputs take 8-, 16- and 64-bit integers and integer constants, with a warning unless the integer is 64 bits wide; 32-bit variables and differences of addresses stay errors                                     |
 | `enum_conversions`            | a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`) |
 | `memory_builtins`             | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                                                                                                                                 |
 | `library_inout_arguments`     | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                                                                                                                                |
@@ -462,8 +463,9 @@ that build in C++ but lose or misread a value are errors; with no dialect flag a
 and an argument of a type the assignment refuses but C++ converts (`F_UI(si)` with a SINT into a UINT input:
 `Cannot assign SINT to UINT`). An integer narrower than an address or a difference of two addresses assigned
 to a POINTER TO, stored in a STRUCT initializer field or an element of an ARRAY OF POINTER TO literal
-(`An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0`) is an error in every
-dialect.
+(`An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0`) is an error, unless
+`integer_into_pointer` is on: then 8- and 16-bit integers and integer constants of any width are taken with a
+warning, 64-bit ones without, also as a POINTER TO input; 32-bit variables and differences stay errors.
 
 **Warnings.** Forms Ed. 3 deprecates or leaves to the implementer are accepted with a warning, one per
 occurrence:
