@@ -12,9 +12,13 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { RUNTIME_NAMESPACE_NAMES } from "../../src/backend/global-naming.js";
+import {
+  RUNTIME_NAMESPACE_NAMES,
+  RUNTIME_WRAPPER_TYPE_NAMES,
+} from "../../src/backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "../../src/semantic/runtime-functions.js";
 import { StdFunctionRegistry } from "../../src/semantic/std-function-registry.js";
+import { isElementaryType } from "../../src/semantic/type-registry.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 // Typed truncations are resolved by pattern, not registered by name.
@@ -77,6 +81,56 @@ describe.skipIf(!hasGpp)("global named like a runtime name — g++", () => {
       if (name !== undefined) rejected.add(name);
     }
     expect([...rejected].sort()).toEqual([...RUNTIME_NAMESPACE_NAMES].sort());
+  });
+
+  it("lists exactly the TYPE names whose wrapper the runtime declares", () => {
+    const headers = fs
+      .readdirSync(RUNTIME_INCLUDE)
+      .filter((f) => /^iec_.*\.hpp$/.test(f));
+    const mentioned = new Set(
+      headers.flatMap((f) =>
+        [
+          ...fs
+            .readFileSync(path.join(RUNTIME_INCLUDE, f), "utf-8")
+            .matchAll(/\bIEC_([A-Z][A-Z0-9_]*)\b/g),
+        ].map((m) => m[1] ?? ""),
+      ),
+    );
+    // The names a TYPE may have: no elementary type or keyword
+    const candidates = [...mentioned].filter(
+      (n) =>
+        !isElementaryType(n) &&
+        compile(`TYPE ${n} : STRUCT a : INT; END_STRUCT END_TYPE`, {
+          headerFileName: "generated.hpp",
+        }).errors.length === 0,
+    );
+    const lines = headers.map((f) => `#include "${f}"`);
+    lines.push("namespace strucpp { struct OwnType {};");
+    const lineOf = new Map<number, string>();
+    for (const name of candidates) {
+      lines.push(`using IEC_${name} = OwnType;`);
+      lineOf.set(lines.length, name);
+    }
+    lines.push("}");
+    const file = path.join(tempDir, "wrappers.cpp");
+    fs.writeFileSync(file, lines.join("\n") + "\n");
+    let output = "";
+    try {
+      execSync(
+        `g++ -std=c++17 -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} ${file}`,
+        { encoding: "utf-8", stdio: "pipe" },
+      );
+    } catch (e) {
+      output = String((e as { stderr?: unknown }).stderr ?? "");
+    }
+    const rejected = new Set<string>();
+    for (const m of output.matchAll(/wrappers\.cpp:(\d+):\d+: error/g)) {
+      const name = lineOf.get(Number(m[1]));
+      if (name !== undefined) rejected.add(name);
+    }
+    expect([...rejected].sort()).toEqual(
+      [...RUNTIME_WRAPPER_TYPE_NAMES].sort(),
+    );
   });
 
   it("builds and runs a file-level global and a local of such names", () => {

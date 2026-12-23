@@ -74,6 +74,7 @@ import type {
   VarDeclaration,
   AccessStep,
   TypeDefinition,
+  StructElementInitializer,
 } from "../frontend/ast.js";
 import type {
   AnySymbol,
@@ -3572,6 +3573,7 @@ export class TypeChecker {
         el.value = this.ltimeElementIntoTime(field.type, el.value);
         continue;
       }
+      if (this.checkInitializedProperty(upper, el, context)) continue;
       // A library block's or STRUCT's member (`t : TON := (PT := 5)`): checked as a field
       const libraryMember =
         this.libraryMemberDeclaredType(upper, el.name) ??
@@ -3599,6 +3601,20 @@ export class TypeChecker {
         this.isClosedFunctionBlock(upper, memberUpper)
       ) {
         what = `Function block '${upper}'`;
+      } else if (
+        memberUpper !== "EN" &&
+        memberUpper !== "ENO" &&
+        this.isClosedFunctionBlock(upper, "")
+      ) {
+        // Closed but for this name: a METHOD or an ACTION
+        const at = el.sourceSpan;
+        this.addError(
+          `'${el.name}' of '${upper}' is a METHOD or ACTION: an initial value cannot set it`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
+        continue;
       }
       if (what === undefined) continue;
       const span = el.sourceSpan;
@@ -3612,6 +3628,39 @@ export class TypeChecker {
         span.file,
       );
     }
+  }
+
+  /**
+   * An initializer element naming a PROPERTY of block `owner`: its value is
+   * given to the setter, so it needs one and has the PROPERTY's type.
+   */
+  private checkInitializedProperty(
+    owner: string,
+    el: StructElementInitializer,
+    context: Parameters<TypeChecker["checkInitializerElements"]>[2],
+  ): boolean {
+    const prop = this.fbPropertyDeclaration(owner, el.name);
+    if (prop === undefined) return false;
+    const refuse = (message: string): void => {
+      const span = el.sourceSpan;
+      this.addError(message, span.startLine, span.startCol, span.file);
+    };
+    if (
+      this.referenceShapeOfType(prop.type)?.chain[0] === "reference_to" ||
+      this.isReferenceToAlias(prop.type)
+    ) {
+      refuse(
+        `Property '${prop.name}' of '${owner}' is a REFERENCE TO: assign it in a statement, not in an initial value`,
+      );
+    } else if (prop.setter === undefined) {
+      refuse(
+        `Property '${prop.name}' of '${owner}' is read-only (no SET accessor).`,
+      );
+    } else {
+      this.checkInitializerElements(prop.type, el.value, context, true);
+      el.value = this.ltimeElementIntoTime(prop.type, el.value);
+    }
+    return true;
   }
 
   /** The element type of an ARRAY type; undefined for pointers and references, and for any other type. */

@@ -44,7 +44,10 @@ import { headerSubrangeLow, structBitMemberErrors } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
-import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
+import {
+  RUNTIME_NAMESPACE_NAMES,
+  RUNTIME_WRAPPER_TYPE_NAMES,
+} from "../backend/global-naming.js";
 import {
   conflictsWithRuntime,
   cppParameterType,
@@ -2303,7 +2306,13 @@ function runtimeCollidingNames(
     ...ast.functionBlocks,
     ...ownInterfaces(ast),
     ...ast.types,
-  ].filter((d) => RUNTIME_NAMESPACE_NAMES.has(d.name.toUpperCase()));
+  ].filter((d) => {
+    const upper = d.name.toUpperCase();
+    return (
+      RUNTIME_NAMESPACE_NAMES.has(upper) ||
+      (d.kind === "TypeDeclaration" && RUNTIME_WRAPPER_TYPE_NAMES.has(upper))
+    );
+  });
   const names = new Map<string, string>();
   if (colliding.length === 0) return names;
   const taken = new Set<string>([

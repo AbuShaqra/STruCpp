@@ -316,6 +316,33 @@ struct union_traits<IECStringVar<N>, void>
     }
 };
 
+/**
+ * Member of an alias of STRING(N) or WSTRING(N) (plain IECString<N>): the
+ * bytes of the string it names.
+ */
+namespace detail {
+template<typename S, typename Var>
+struct union_alias_string_traits
+    : union_scalar_traits_base<S, typename union_traits<Var>::plain> {
+    using scalar = S;
+    static S load(const unsigned char* p) noexcept {
+        return union_traits<Var>::load(p).get();
+    }
+    static void store(unsigned char* p, const S& v) noexcept {
+        union_traits<Var>::store(p, Var(v));
+    }
+    static S to_scalar(const S& v) noexcept { return v; }
+};
+}  // namespace detail
+
+template<std::size_t N>
+struct union_traits<IECString<N>, void>
+    : detail::union_alias_string_traits<IECString<N>, IECStringVar<N>> {};
+
+template<std::size_t N>
+struct union_traits<IECWString<N>, void>
+    : detail::union_alias_string_traits<IECWString<N>, IECWStringVar<N>> {};
+
 /** WSTRING(N) member: plain NUL-terminated char16_t[N+1]. */
 template<std::size_t N>
 struct union_traits<IECWStringVar<N>, void>

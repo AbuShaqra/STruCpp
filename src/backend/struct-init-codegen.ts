@@ -25,6 +25,7 @@
  */
 
 import type {
+  ArrayLiteralExpression,
   Expression,
   ReferenceKind,
   StructInitializerExpression,
@@ -59,6 +60,16 @@ export interface StructInitEmitter {
    * including the `_` collision mangle generated members may carry.
    */
   memberName(fieldName: string, ownerTypeName: string | undefined): string;
+  /** The PROPERTY `fieldName` of block `ownerTypeName`, as declared; undefined when it names none. */
+  propertyName?(
+    fieldName: string,
+    ownerTypeName: string | undefined,
+  ): string | undefined;
+  /** The declared type of that PROPERTY, when known. */
+  propertyType?(
+    fieldName: string,
+    ownerTypeName: string | undefined,
+  ): ArrayInitTypeInfo | undefined;
   /** ST type name of `fieldName` on `ownerTypeName`, when resolvable. */
   fieldTypeName(
     fieldName: string,
@@ -153,6 +164,21 @@ export function generateInitializerValue(
   }
 
   if (value.kind === "ArrayLiteralExpression") {
+    if (
+      cppTypeExpr !== undefined &&
+      cppTypeExpr !== "" &&
+      runsSetter(value, stTypeName, emitter)
+    ) {
+      const body = arrayInPlace(
+        value,
+        `v${depth}`,
+        stTypeName,
+        emitter,
+        depth,
+        context,
+      );
+      return `strucpp::iec_struct_init<${cppTypeExpr}>([](auto& v${depth}) { ${body} })`;
+    }
     // `typename <array type>::element_type` names the element type of every
     // Array1D/2D/3D, so an array of STRUCTs needs no metadata lookup.
     //
@@ -323,8 +349,33 @@ function generateStructInitializer(
     return "{}";
   }
 
+  const body = structInPlace(expr, stTypeName, emitter, depth);
+  return `strucpp::iec_struct_init<${cppTypeExpr}>([](auto& v${depth}) { ${body} })`;
+}
+
+/** The assignments of a structure initializer to the elements of `v<depth>`. */
+function structInPlace(
+  expr: StructInitializerExpression,
+  stTypeName: string | undefined,
+  emitter: StructInitEmitter,
+  depth: number,
+): string {
   const target = `v${depth}`;
   const assignments = expr.elements.map((element) => {
+    const property = emitter.propertyName?.(element.name, stTypeName);
+    if (property !== undefined) {
+      const setter = `set_${property}`;
+      const type = emitter.propertyType?.(element.name, stTypeName);
+      const value = generateInitializerValue(
+        element.value,
+        `typename strucpp::setter_parameter<decltype(&std::remove_reference_t<decltype(${target})>::${setter})>::type`,
+        type?.name,
+        emitter,
+        depth + 1,
+        type === undefined ? undefined : { declaredType: type },
+      );
+      return `${target}.${setter}(${value});`;
+    }
     const member = `${target}.${emitter.memberName(element.name, stTypeName)}`;
     // A REFERENCE TO element given REF(x) is bound to x (NULL leaves it unbound)
     if (emitter.fieldIsReference?.(element.name, stTypeName) === true) {
@@ -348,21 +399,143 @@ function generateStructInitializer(
       }
     }
     const memberStType = emitter.fieldTypeName(element.name, stTypeName);
+    const context: StructInitContext = {
+      ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
+      fieldName: element.name,
+    };
+    if (runsSetter(element.value, memberStType, emitter)) {
+      return valueInPlace(
+        element.value,
+        member,
+        memberStType,
+        emitter,
+        depth + 1,
+        context,
+      );
+    }
     const rhs = generateInitializerValue(
       element.value,
       `decltype(${member})`,
       memberStType,
       emitter,
       depth + 1,
-      {
-        ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
-        fieldName: element.name,
-      },
+      context,
     );
     return `${member} = ${rhs};`;
   });
+  return assignments.join(" ");
+}
 
-  return `strucpp::iec_struct_init<${cppTypeExpr}>([](auto& ${target}) { ${assignments.join(" ")} })`;
+function withoutParens(value: Expression): Expression {
+  let e = value;
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  return e;
+}
+
+/** True when initializing with `value` calls the SET of a PROPERTY. */
+function runsSetter(
+  value: Expression,
+  stTypeName: string | undefined,
+  emitter: StructInitEmitter,
+): boolean {
+  const v = withoutParens(value);
+  if (v.kind === "StructInitializerExpression") {
+    return v.elements.some(
+      (e) =>
+        emitter.propertyName?.(e.name, stTypeName) !== undefined ||
+        runsSetter(e.value, emitter.fieldTypeName(e.name, stTypeName), emitter),
+    );
+  }
+  if (v.kind !== "ArrayLiteralExpression") return false;
+  const elementType =
+    isArrayLiteralOf(v) && v.elementsAreArrays !== true
+      ? stTypeName
+      : emitter.arrayElementTypeName(stTypeName);
+  return [
+    ...v.elements,
+    ...(v.fillRest !== undefined ? [v.fillRest] : []),
+  ].some((e) => runsSetter(e, elementType, emitter));
+}
+
+/**
+ * A statement initializing `target` where it stands: a SET may keep the
+ * address of its block, which a copied value would leave dangling.
+ */
+function valueInPlace(
+  value: Expression,
+  target: string,
+  stTypeName: string | undefined,
+  emitter: StructInitEmitter,
+  depth: number,
+  context: StructInitContext | undefined,
+): string {
+  const v = withoutParens(value);
+  if (v.kind === "StructInitializerExpression") {
+    const body = structInPlace(v, stTypeName, emitter, depth);
+    return `strucpp::iec_init_at(${target}, [](auto& v${depth}) { ${body} });`;
+  }
+  if (v.kind === "ArrayLiteralExpression") {
+    const body = arrayInPlace(
+      v,
+      `v${depth}`,
+      stTypeName,
+      emitter,
+      depth,
+      context,
+    );
+    return `strucpp::iec_init_at(${target}, [](auto& v${depth}) { ${body} });`;
+  }
+  const cpp = generateInitializerValue(
+    v,
+    `std::remove_reference_t<decltype(${target})>`,
+    stTypeName,
+    emitter,
+    depth,
+    context,
+  );
+  return `${target} = ${cpp};`;
+}
+
+/** The assignments of an array literal to the elements of the array `target`. */
+function arrayInPlace(
+  value: ArrayLiteralExpression,
+  target: string,
+  stTypeName: string | undefined,
+  emitter: StructInitEmitter,
+  depth: number,
+  context: StructInitContext | undefined,
+): string {
+  const statements: string[] = [];
+  const visit = (
+    literal: ArrayLiteralExpression,
+    path: readonly number[],
+  ): void => {
+    const rows =
+      isArrayLiteralOf(literal) && literal.elementsAreArrays !== true;
+    const elementType = emitter.arrayElementTypeName(stTypeName);
+    const each = (from: number, e: Expression): string =>
+      `strucpp::iec_each_from(${target}, ${from}, [](auto& v${depth + 1}) { ${valueInPlace(e, `v${depth + 1}`, elementType, emitter, depth + 2, context)} });`;
+    if (literal.fill === true && literal.elements.length === 1) {
+      statements.push(each(0, literal.elements[0]!));
+      return;
+    }
+    literal.elements.forEach((e, i) => {
+      const row = withoutParens(e);
+      if (rows && row.kind === "ArrayLiteralExpression") {
+        visit(row, [...path, i]);
+        return;
+      }
+      const slot = `strucpp::iec_array_at(${target}, ${[...path, i].join(", ")})`;
+      statements.push(
+        valueInPlace(e, slot, elementType, emitter, depth + 1, context),
+      );
+    });
+    if (literal.fillRest !== undefined) {
+      statements.push(each(literal.elements.length, literal.fillRest));
+    }
+  };
+  visit(value, []);
+  return statements.join(" ");
 }
 
 /**
