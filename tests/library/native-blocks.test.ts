@@ -346,7 +346,9 @@ describe("duplicate exports", () => {
   ])("rejects a name claimed by %s", (_label, files) => {
     const res = build(files as Array<[string, string]>);
     expect(res.success).toBe(false);
-    expect(res.errors[0]?.message).toContain('"FOO" is exported 2 times');
+    expect(res.errors[0]?.message).toMatch(
+      /"FOO" is exported 2 times|^'FOO' names two declarations: TYPE and FUNCTION_BLOCK$/,
+    );
     expect(res.manifest.functionBlocks).toEqual([]);
   });
 

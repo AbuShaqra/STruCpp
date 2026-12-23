@@ -118,12 +118,9 @@ This file is the summary; that file is the detail.
   `dist/node/cli.js` finds the bundled libraries and the runtime on Windows.
 - **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
   `development`, then the next. New findings go to the end of the list and are done after the original batches.
-- **More findings from TwinCAT, after batch 7 (2026-12-22):** (F12) `.FN()`, `.E_A.A1` and other POUs, types and enumeration values
-  reached past a local of their name are valid, we refuse them (`dotTarget`); (F13) `STRING(.K)` is valid, we refuse it; (F16) a dot before a CONFIGURATION
+- **More findings from TwinCAT, after batch 7 (2026-12-22):** (F16) a dot before a CONFIGURATION
   global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
-- **Found while fixing batch 4, after batch 7:** (F17) an element given twice in an initial value (`f : FB := (Pr := 3, Pr := 4)`)
-  is valid in TwinCAT, we refuse it also with `repeated_named_args`; (F18) `TYPE BOOL : STRUCT ...` is accepted and gives C++
-  that g++ rejects; (F25) `FB_init` runs
+- **Found while fixing batch 4, after batch 7:** (F25) `FB_init` runs
   after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT.
 - **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
   with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
@@ -192,8 +189,24 @@ This file is the summary; that file is the detail.
   Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
 - **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
   the use (C0177); (F55) TwinCAT accepts an inherited METHOD whose input
-  type differs from the interface's (DINT for INT), we refuse it for own blocks; (F56) two TYPEs of one
-  name in a program are not reported (two FUNCTIONs are), the TwinCAT rule not asked.
+  type differs from the interface's (DINT for INT), we refuse it for own blocks.
+- **Found by the review of the findings branches (2026-12-23), open, older than those branches:**
+  (F63) a library type's default naming an element or field of a constant (`KA[1]`, `KSS.a`) or computing with a qualified one
+  (`LA.K2 * KNEG`) is dropped without a message and reads 0 (`structuredDefaultText`, `library-compiler.ts`);
+  (F64) `NOT 16#0F` (untyped) reads 0 in a loaded library's STRUCT value, omitted input and alias default, 16#FFF0 in one compile;
+  (F65) SEL or MUX of a call or PROPERTY result declared by a pointer alias beside an integer literal fails g++ (`selectionPointerSignature`);
+  (F66) a pointer stored in an alias of an integer (`TYPE AL : LWORD`) fails g++, for a library's alias in every form, and in a library's
+  enumeration; (F67) an enumeration output captured into an integer member of a UNION fails g++; (F68) a global's STRUCT value or FB_init
+  argument calling a FUNCTION with an omitted output fails g++ (`withInitializerTemps`), the STRUCT one in a PROGRAM too; (F69) a library
+  FUNCTION's enumeration result stored in an INT fails g++; (F70) a FINAL METHOD inherited from a library block for an INTERFACE fails g++;
+  (F71) nested SEL of pointers, `SEL(g, p, q) + 2`, `lw = p + 2`, `lw := f.GP() + 2` with an alias result and a METHOD's pointer output
+  captured into a pointer to another type fail g++; (F72) `SEL(g, SEL(g, ADR(i), 0), p)` is refused as a mix of __XWORD and POINTER.
+- **Names (branch `fix/findings-names`, merged):** `.FN()`, `.A1` and `.E_A.A1` reach past a local of the name, an enumeration value
+  as its typed literal (`dotTarget`, `global-lists.ts`), and `STRING(.K)` is read, all with `global_scope_operator`; a dot before a value of two
+  enumerations or a FUNCTION hidden by a block instance stays an error. A member given twice in an initial value keeps the last value
+  (`dropRepeatedElement`, `repeated_named_args`), except where an earlier one calls something. A TYPE, FUNCTION_BLOCK or INTERFACE named as an
+  elementary type or as another one is an error in every dialect (`checkTypeNames`, `project-model.ts`), not asked after a syntax
+  error. `enumInBody` qualifies an enumeration a variable hides in C++. Tests: `names-and-elements-e2e.test.ts`.
 - **A library's values in a program (branch `fix/findings-accepted-forms`, merged):** a global whose initial value calls a library
   FUNCTION is set after the library's code is declared (`usesLateLibraryCode`, `codegen.ts`); such a call in a STRUCT field's default is
   refused as the program's own is; `=` and `<>` compare library STRUCTs field by field (`comparedFieldsOf`); a UNION member goes to a

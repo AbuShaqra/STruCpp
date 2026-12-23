@@ -670,6 +670,35 @@ class StandardParameterNames {
   }
 
   /**
+   * With repeated_named_args, take the earlier of two elements of a structure
+   * initializer for one member out of `parts`; a PROPERTY keeps both, as each
+   * runs its setter. False where leaving it out could lose a call.
+   */
+  private dropRepeatedElement(
+    parts: Array<{ name?: string; value?: Expression }>,
+    key: string,
+    later: { sourceSpan: SourceSpan },
+    typeName: string,
+  ): boolean {
+    if (this.repeatWarnings === undefined) return false;
+    if (!this.namesProperty(key)) {
+      const first = parts.findIndex((e) => e.name?.toUpperCase() === key);
+      const value = parts[first]?.value;
+      if (value === undefined || this.callsAnything(value)) return false;
+      parts.splice(first, 1);
+    }
+    const span = later.sourceSpan;
+    this.repeatWarnings.push({
+      message: `Member '${key}' of '${typeName}' is given more than once: the last value is kept`,
+      line: span.startLine,
+      column: span.startCol,
+      severity: "warning",
+      ...(span.file !== undefined ? { file: span.file } : {}),
+    });
+    return true;
+  }
+
+  /**
    * Whether `value` calls more than conversions, or may read a PROPERTY, so
    * leaving it out may change something.
    */
@@ -707,7 +736,7 @@ class StandardParameterNames {
 
   private renameAll(
     type: AccessType,
-    parts: ReadonlyArray<{ name?: string; sourceSpan: SourceSpan }>,
+    parts: Array<{ name?: string; value?: Expression; sourceSpan: SourceSpan }>,
     /** The same list, when it is a call's. */
     args?: Argument[],
   ): void {
@@ -721,7 +750,9 @@ class StandardParameterNames {
       const before = given.get(key);
       if (
         before !== undefined &&
-        !(args && this.dropRepeated(args, key, part, this.value(type).name))
+        !(args
+          ? this.dropRepeated(args, key, part, this.value(type).name)
+          : this.dropRepeatedElement(parts, key, part, this.value(type).name))
       ) {
         const span = part.sourceSpan;
         this.errors.push({
