@@ -10,6 +10,7 @@
  * constant by its value. A global that is not a constant is an error.
  */
 
+import { StdFunctionRegistry } from "./std-function-registry.js";
 import { typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
@@ -37,7 +38,7 @@ interface Globals {
   lists: Set<string>;
   /** A constant's declared elementary type name, upper case, when it has one. */
   types: Map<string, string>;
-  /** Upper-case names of the unit's FUNCTIONs. */
+  /** Upper-case names of the unit's FUNCTIONs, and of the libraries' that share no standard function's name. */
   functions: Set<string>;
   /** Upper-case enumeration type names -> their upper-case member names. */
   enumMembers: Map<string, Set<string>>;
@@ -507,12 +508,18 @@ export function foldStructFieldDefaults(
   libraries: readonly StlibArchive[] = [],
   namedGlobalLists = true,
 ): CompileError[] {
+  const standard = new StdFunctionRegistry();
   const globals: Globals = {
     constants: new Map(),
     variables: new Set(),
     lists: new Set(),
     types: new Map(),
-    functions: new Set(unit.functions.map((f) => f.name.toUpperCase())),
+    functions: new Set([
+      ...unit.functions.map((f) => f.name.toUpperCase()),
+      ...libraries
+        .flatMap((a) => a.manifest.functions.map((f) => f.name.toUpperCase()))
+        .filter((name) => !standard.isStandardFunction(name)),
+    ]),
     enumMembers: new Map<string, Set<string>>(),
     hiddenInternal: new Set<string>(),
   };

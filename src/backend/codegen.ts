@@ -1761,6 +1761,9 @@ export class CodeGenerator {
   private lateLibraryTypes: Set<string> = new Set();
   /** Upper-cased declared names of the library globals emitted after this compile's types (not early-capable). */
   private lateLibraryGlobals: Set<string> = new Set();
+
+  /** Upper-case names of the loaded libraries' FUNCTIONs, declared after this compile's types. */
+  private libraryFunctionNames: Set<string> = new Set();
   /** The reachable early-capable chunks in dependency order (computed for the header). */
   private earlyLibraryTypeOrder: Array<{
     archive: StlibArchive;
@@ -1810,6 +1813,9 @@ export class CodeGenerator {
           }
         } else if (c.kind === "type" || c.kind === "functionBlock") {
           this.lateLibraryTypes.add(c.name.toUpperCase());
+        }
+        if (c.kind === "function") {
+          this.libraryFunctionNames.add(c.name.toUpperCase());
         }
       }
       for (const g of archive.manifest.globals ?? []) {
@@ -4555,13 +4561,25 @@ export class CodeGenerator {
     return names;
   }
 
-  /** Whether `expr` names a library global emitted after this compile's types (not one `declared` hides). */
-  private readsLateLibraryGlobal(
+  /** Whether `expr` reads a library global emitted after this compile's types (not one `declared` hides), or calls a library FUNCTION. */
+  private usesLateLibraryCode(
     expr: Expression,
     declared: ReadonlySet<string>,
   ): boolean {
     let found = false;
     walkAST(expr, (n) => {
+      if (n.kind === "FunctionCallExpression") {
+        const called = (n as FunctionCallExpression).functionName;
+        if (
+          this.libraryFunctionNames.has(called.toUpperCase()) &&
+          !this.ast?.functions.some(
+            (f) => f.name.toUpperCase() === called.toUpperCase(),
+          )
+        ) {
+          found = true;
+        }
+        return;
+      }
       if (n.kind !== "VariableExpression") return;
       const upper = (n as VariableExpression).name.toUpperCase();
       if (this.lateLibraryGlobals.has(upper) && !declared.has(upper)) {
@@ -4607,7 +4625,7 @@ export class CodeGenerator {
           !ownTypes.has(n.toUpperCase()),
       ) ||
       (item.decl.initialValue !== undefined &&
-        this.readsLateLibraryGlobal(item.decl.initialValue, declaredGlobals));
+        this.usesLateLibraryCode(item.decl.initialValue, declaredGlobals));
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
@@ -9474,6 +9492,27 @@ export class CodeGenerator {
     }
   }
 
+  /** `code` cast to the base of the enumeration `from`, then to the enumeration `target`. */
+  private enumCasts(
+    code: string,
+    base: string | undefined,
+    from: string | undefined,
+    target: string | undefined,
+  ): string {
+    let cast = code;
+    if (base !== undefined) {
+      const inner = from !== undefined ? `static_cast<${from}>(${cast})` : cast;
+      cast = `static_cast<${this.typeCodeGen.mapTypeToCpp(base)}>(${inner})`;
+    }
+    return target === undefined ? cast : `static_cast<${target}>(${cast})`;
+  }
+
+  /** An output's value `code` as the capture target `arg` stores it (enumCapture). */
+  private capturedEnum(arg: Expression, code: string): string {
+    const { base, from, target } = arg.enumCapture ?? {};
+    return this.enumCasts(code, base, from, target);
+  }
+
   private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
@@ -9518,7 +9557,7 @@ export class CodeGenerator {
     if (propWrite !== undefined && cppType !== undefined) {
       const outValue = capture
         ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
-        : tmp;
+        : this.capturedEnum(arg, tmp);
       return {
         declaration: `${cppType} ${tmp};`,
         copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
@@ -9539,8 +9578,15 @@ export class CodeGenerator {
             : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
-    if (addressInto !== undefined && cppType !== undefined) {
-      const out = this.addressAsInteger(addressInto, tmp);
+    // An enumeration output into another type, or the reverse: its value cast.
+    if (
+      (addressInto !== undefined || arg.enumCapture !== undefined) &&
+      cppType !== undefined
+    ) {
+      const out =
+        addressInto !== undefined
+          ? this.addressAsInteger(addressInto, tmp)
+          : this.capturedEnum(arg, tmp);
       const store = copyArg.sharedElement
         ? this.compositeGlobalStore(arg, out)
         : (this.bitStore(arg, out) ??
@@ -11511,7 +11557,8 @@ export class CodeGenerator {
           a.inOutBindsTarget === true ||
           (a.value.kind === "VariableExpression" &&
             a.value.inOutReference === true) ||
-          (a.isOutput && isProperty(a.value)),
+          (a.isOutput && isProperty(a.value)) ||
+          isUnionMember(a.value),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
         : undefined);
@@ -13025,17 +13072,12 @@ export class CodeGenerator {
       }
       code = `static_cast<${expr.enumResultCast}>(${code})`;
     }
-    if (expr.enumBaseCast !== undefined) {
-      const base = this.typeCodeGen.mapTypeToCpp(expr.enumBaseCast);
-      const inner =
-        expr.enumBaseFrom !== undefined
-          ? `static_cast<${expr.enumBaseFrom}>(${code})`
-          : code;
-      code = `static_cast<${base}>(${inner})`;
-    }
-    if (expr.enumTargetCast !== undefined) {
-      code = `static_cast<${expr.enumTargetCast}>(${code})`;
-    }
+    code = this.enumCasts(
+      code,
+      expr.enumBaseCast,
+      expr.enumBaseFrom,
+      expr.enumTargetCast,
+    );
     if (expr.selectedAddress === true || expr.integerAddress === true) {
       return `strucpp::selected_address(${code})`;
     }
@@ -17528,7 +17570,7 @@ export class CodeGenerator {
     }
     const rt = expr.resolvedType;
     if (rt !== undefined && "name" in rt && typeof rt.name === "string") {
-      if (this.structFieldsOf(rt.name) !== undefined) return rt.name;
+      if (this.comparedFieldsOf(rt.name) !== undefined) return rt.name;
     }
     if (expr.kind !== "VariableExpression") return undefined;
     const upper = expr.name.toUpperCase();
@@ -17550,7 +17592,29 @@ export class CodeGenerator {
     if (kind !== "none" && !(kind === "reference_to" && !hasAccess)) {
       return undefined;
     }
-    return this.structFieldsOf(type.name) !== undefined ? type.name : undefined;
+    return this.comparedFieldsOf(type.name) !== undefined
+      ? type.name
+      : undefined;
+  }
+
+  /**
+   * The fields a value of the STRUCT `typeName` is compared by, and the
+   * library whose names their types are, for a library's STRUCT.
+   */
+  private comparedFieldsOf(
+    typeName: string,
+    library?: string,
+  ): { fields: readonly VarDeclaration[]; library?: string } | undefined {
+    const fields =
+      library === undefined ? this.structFieldsOf(typeName) : undefined;
+    if (fields !== undefined) return { fields };
+    if (this.arrayElementShape({ name: typeName }) !== undefined) {
+      return undefined;
+    }
+    const struct = this.libraryStructOf(typeName, library);
+    return struct === undefined || struct.definition.isUnion === true
+      ? undefined
+      : { fields: struct.definition.fields, library: struct.library };
   }
 
   /** A STRUCT operand as its value: a plain REFERENCE TO is its target. */
@@ -17577,9 +17641,11 @@ export class CodeGenerator {
     l: string,
     r: string,
     depth: number,
+    from?: string,
   ): string {
-    const fields = this.structFieldsOf(typeName);
-    if (fields === undefined) return `(${l} == ${r})`;
+    const compared = this.comparedFieldsOf(typeName, from);
+    if (compared === undefined) return `(${l} == ${r})`;
+    const { fields, library } = compared;
     const parts: string[] = [];
     for (const field of fields) {
       for (const name of field.names) {
@@ -17590,17 +17656,22 @@ export class CodeGenerator {
             : name);
         const fl = `${l}.${member}`;
         const fr = `${r}.${member}`;
-        const element = this.arrayElementTypeOf(field.type);
+        const element =
+          library === undefined
+            ? this.arrayElementTypeOf(field.type)
+            : this.arrayElementShape(field.type)?.name;
         if (element !== undefined) {
           const x = `__x${depth}`;
           const y = `__y${depth}`;
           parts.push(
-            `::strucpp::iec_equal_each(${fl}, ${fr}, [&](const auto& ${x}, const auto& ${y}) { return ${this.memberwiseEqual(element, x, y, depth + 1)}; })`,
+            `::strucpp::iec_equal_each(${fl}, ${fr}, [&](const auto& ${x}, const auto& ${y}) { return ${this.memberwiseEqual(element, x, y, depth + 1, library)}; })`,
           );
         } else if (field.type.referenceKind !== "none") {
           parts.push(`(${fl} == ${fr})`);
         } else {
-          parts.push(this.memberwiseEqual(field.type.name, fl, fr, depth));
+          parts.push(
+            this.memberwiseEqual(field.type.name, fl, fr, depth, library),
+          );
         }
       }
     }
@@ -23882,6 +23953,7 @@ export class CodeGenerator {
     source: string,
     indent: string,
   ): void {
+    source = this.capturedEnum(target, source);
     if (
       target.structCaptureFrom !== undefined &&
       target.structCaptureTo !== undefined
@@ -24935,8 +25007,9 @@ export class CodeGenerator {
       const value = decl.initialValue;
       const binds =
         (decl.referenceKind === "pointer_to" &&
-          value?.kind === "FunctionCallExpression" &&
-          value.functionName.toUpperCase() === "ADR") ||
+          (value?.integerAddress === true ||
+            (value?.kind === "FunctionCallExpression" &&
+              value.functionName.toUpperCase() === "ADR"))) ||
         (decl.referenceKind === "ref_to" && value?.kind === "RefExpression");
       if (
         decl.referenceKind === "reference_to" &&

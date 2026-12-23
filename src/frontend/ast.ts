@@ -81,6 +81,8 @@ export interface TypedNode extends ASTNode {
   /** Set on an output capture target: derived output STRUCT type -> base target STRUCT type. */
   structCaptureFrom?: string;
   structCaptureTo?: string;
+  /** Set on an output capture target of another type than the output, one of them an enumeration: the casts of the captured value. */
+  enumCapture?: { base?: string; from?: string; target?: string };
 }
 
 // =============================================================================
