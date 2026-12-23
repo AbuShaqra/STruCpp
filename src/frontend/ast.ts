@@ -84,7 +84,7 @@ export interface TypedNode extends ASTNode {
   /** Set on an output capture target of another type than the output, one of them an enumeration: the casts of the captured value. */
   enumCapture?: { base?: string; from?: string; target?: string };
   /** Set on a VAR_IN_OUT argument of another enumeration of the same base type: both types and the base. */
-  inOutEnum?: { base: string; param: string; arg: string };
+  inOutEnum?: { base: string; param?: string; arg?: string };
 }
 
 // =============================================================================
@@ -1135,7 +1135,7 @@ export interface CallResultAccessExpression extends TypedNode {
   /** The selectors after the call, in source order (fields and subscripts only). */
   accessChain: AccessStep[];
   /** Set by the type checker: `f()^` of an elementary target bound to an output or VAR_IN_OUT (iec_var_at). */
-  inOutPointee?: true;
+  inOutPointee?: true | "value";
   /** Where the first selector's `.` or `[` is written; a refusal is reported there. */
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */

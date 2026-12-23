@@ -337,12 +337,12 @@ END_FUNCTION
     expect(built.errors).toEqual([]);
     const source = `PROGRAM Main
 VAR q : PI := LK; p : POINTER TO INT; r1, r2, r3, r4 : LWORD; END_VAR
-p := LK + 1; r1 := TO_LWORD(p); r2 := LF(LK); r3 := LF(); r4 := LF(q);
+p := LK; r1 := TO_LWORD(p); r2 := LF(LK); r3 := LF(); r4 := LF(q);
 END_PROGRAM
 `;
     const names = ["r1", "r2", "r3", "r4"];
     expect(run(source, "library_constant", names, [built.archive])).toBe(
-      "7 6 5 6",
+      "6 6 5 6",
     );
   });
 

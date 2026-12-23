@@ -1137,6 +1137,10 @@ class BoundResolver {
    * C++ names it) or anything else.
    */
   stringLength(name: string, ownList?: string): number | undefined {
+    if (name.startsWith(".")) {
+      const global = this.constant(name.slice(1), "dotted");
+      return "value" in global ? global.value : undefined;
+    }
     const upper = name.toUpperCase();
     const own = this.ownConstant(name, ownList);
     if (own !== undefined) return "value" in own ? own.value : undefined;
@@ -1912,6 +1916,12 @@ export function resolveArrayBounds(
     const length = (name: string, written: string): number | string => {
       const value = resolver.stringLength(name, type.ownList);
       if (value !== undefined) return value;
+      if (name.startsWith(".")) {
+        const bare = name.slice(1);
+        if (!resolver.namesLocal(bare) && !resolver.namesLocalVariable(bare)) {
+          return length(bare, written);
+        }
+      }
       if (resolver.isOwnName(name, type.ownList)) {
         errors.push(
           diagnostic(
@@ -1935,6 +1945,7 @@ export function resolveArrayBounds(
       // The C++ template argument must be a constant expression, which the
       // C++ of no declared name is (a supplied constant's is)
       if (
+        name.startsWith(".") ||
         resolver.namesLocal(name) ||
         resolver.namesLocalVariable(name) ||
         (resolver.namesSourceGlobal(name) &&

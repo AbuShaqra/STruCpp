@@ -186,6 +186,7 @@ export function takeGlobalScopeDots(
 ): GlobalScopeTokens {
   const out: IToken[] = [];
   const dots = new Map<string, IToken>();
+  const lengths = new Map<IToken, IToken>();
   input.forEach((token, i) => {
     const before = input[i - 1];
     const next = input[i + 1];
@@ -197,11 +198,14 @@ export function takeGlobalScopeDots(
       ((!isName(input, i - 1) && !isOne(before, OPERAND_ENDS)) ||
         afterHeader(input, i))
     ) {
-      if (!beforeStringLength(input, i)) {
+      if (beforeStringLength(input, i)) {
+        // The length keeps the dot in its name: `.K` (array-bounds.ts)
+        lengths.set(next, { ...next, image: `.${next.image}` });
+      } else {
         dots.set(at(next.startLine, next.startColumn), token);
       }
     } else {
-      out.push(token);
+      out.push(lengths.get(token) ?? token);
     }
   });
   return { tokens: out, dots };

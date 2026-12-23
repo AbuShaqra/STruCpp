@@ -1352,6 +1352,8 @@ export class SemanticAnalyzer {
         // A block instance or a member's call would still be taken for the local
         if (local?.kind !== "variable") return undefined;
         if (this.symbolTables.lookupFunction(upper) !== undefined) {
+          // The call would reach a METHOD of that name
+          if (this.declaresMethod(upper, ctx)) return undefined;
           return this.symbolTables.lookupFunctionBlock(
             local.declaration?.type?.name ?? "",
           ) !== undefined
@@ -10221,7 +10223,12 @@ export class SemanticAnalyzer {
           );
           this.checkNameDeclared(objName, scope, ctx, expr.sourceSpan);
           if (!expr.instance) {
-            this.checkBlockTypeCall(expr, scope, ctx);
+            this.checkBlockTypeCall(
+              expr.functionName,
+              expr.sourceSpan,
+              scope,
+              ctx,
+            );
             this.checkSelfQualifiedCall(expr, scope, ctx);
           }
         }
@@ -10246,6 +10253,20 @@ export class SemanticAnalyzer {
         }
         break;
       case "MethodCallExpression":
+        if (
+          expr.object.kind === "VariableExpression" &&
+          expr.object.fieldAccess.length === 0 &&
+          expr.object.subscripts.length === 0 &&
+          !expr.object.isDereference &&
+          this.checkBlockTypeCall(
+            `${expr.object.name}.${expr.methodName}`,
+            expr.sourceSpan,
+            scope,
+            ctx,
+          )
+        ) {
+          break;
+        }
         this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
         for (const arg of expr.arguments) {
           this.checkOutputTarget(arg);
@@ -10867,28 +10888,30 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** `FB_X.M()` on the block's type: a method runs on an instance. */
+  /** `FB_X.M()` on the block's type: a method runs on an instance. True when reported. */
   private checkBlockTypeCall(
-    expr: FunctionCallExpression,
+    called: string,
+    span: SourceSpan,
     scope: Scope,
     ctx: UndeclaredVarContext,
-  ): void {
-    const parts = expr.functionName.split(".");
-    if (parts.length < 2) return;
+  ): boolean {
+    const parts = called.split(".");
+    if (parts.length < 2) return false;
     const name = parts[0]!;
     if (
       scope.lookup(name)?.kind !== "functionBlock" ||
       this.inheritsMember(name.toUpperCase(), ctx) ||
       this.isFbProperty(name.toUpperCase(), ctx, parts[1]!)
     ) {
-      return;
+      return false;
     }
     this.addError(
       `Cannot call '${parts.slice(1).join(".")}' of function block '${name}' directly — declare a variable of type '${name}' first.`,
-      expr.sourceSpan.startLine,
-      expr.sourceSpan.startCol,
-      expr.sourceSpan.file,
+      span.startLine,
+      span.startCol,
+      span.file,
     );
+    return true;
   }
 
   /** Whether `upper` is also a function: `TIME()` beside the type TIME. */

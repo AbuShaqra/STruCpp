@@ -320,6 +320,15 @@ export const RUNTIME_WRAPPER_TYPE_NAMES: ReadonlySet<string> = new Set([
   "XWORD",
 ]);
 
+/** Whether a TYPE named `upper` needs another C++ name for its variable wrapper; CHAR and WCHAR are free in TwinCAT. */
+export function wrapperNameIsTaken(upper: string): boolean {
+  return (
+    RUNTIME_WRAPPER_TYPE_NAMES.has(upper) ||
+    upper === "CHAR" ||
+    upper === "WCHAR"
+  );
+}
+
 /** True when {@link globalCppName} gives `name` another C++ name. */
 export function globalIsRenamed(name: string): boolean {
   const upper = name.toUpperCase();
