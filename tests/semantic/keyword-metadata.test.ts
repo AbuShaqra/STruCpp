@@ -55,7 +55,7 @@ describe("keyword metadata", () => {
       }
       if (spec.nameFeature !== undefined) {
         expect(Object.keys(FEATURES)).toContain(spec.nameFeature);
-        expect(spec.contextual).toBe(true);
+        expect(spec.contextual ?? spec.nameByPosition).toBe(true);
       }
     }
   });

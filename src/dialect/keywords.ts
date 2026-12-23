@@ -19,6 +19,8 @@ export interface KeywordSpec {
   readonly nameFeature?: FeatureId;
   /** Accepted as a name by the parser's `identifierOrKeyword` rule. */
   readonly contextual?: boolean;
+  /** A name where no declaration can start (`keyword-names.ts`), not a parser choice. */
+  readonly nameByPosition?: boolean;
   /** Acts as an Identifier through Chevrotain CATEGORIES. */
   readonly identifierCategory?: boolean;
   /** Operator keyword that cannot stand as a CASE label operand. */
@@ -42,9 +44,24 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
   { name: "END_REPEAT", pattern: /END_REPEAT/i },
   { name: "FUNCTION_BLOCK", pattern: /FUNCTION_BLOCK/i },
   { name: "FUNCTION", pattern: /FUNCTION/i },
-  { name: "PROGRAM", pattern: /PROGRAM/i },
-  { name: "CONFIGURATION", pattern: /CONFIGURATION/i },
-  { name: "RESOURCE", pattern: /RESOURCE/i },
+  {
+    name: "PROGRAM",
+    pattern: /PROGRAM/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
+  {
+    name: "CONFIGURATION",
+    pattern: /CONFIGURATION/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
+  {
+    name: "RESOURCE",
+    pattern: /RESOURCE/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "VAR_INPUT", pattern: /VAR_INPUT/i },
   { name: "VAR_OUTPUT", pattern: /VAR_OUTPUT/i },
   { name: "VAR_IN_OUT", pattern: /VAR_IN_OUT/i },
@@ -56,9 +73,19 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
   { name: "VAR", pattern: /VAR/i },
   { name: "CONSTANT", pattern: /CONSTANT/i },
   { name: "RETAIN", pattern: /RETAIN/i },
-  { name: "NON_RETAIN", pattern: /NON_RETAIN/i },
+  {
+    name: "NON_RETAIN",
+    pattern: /NON_RETAIN/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "PERSISTENT", pattern: /PERSISTENT/i },
-  { name: "TYPE", pattern: /TYPE/i },
+  {
+    name: "TYPE",
+    pattern: /TYPE/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "STRUCT", pattern: /STRUCT/i },
   { name: "ARRAY", pattern: /ARRAY/i },
   { name: "OF", pattern: /OF/i },
@@ -137,7 +164,12 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
     identifierCategory: true,
     nameFeature: "contextual_keyword_names",
   },
-  { name: "NULL", pattern: /NULL/i },
+  {
+    name: "NULL",
+    pattern: /NULL/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "__NEW", pattern: /__NEW/i, feature: "dynamic_memory" },
   { name: "__DELETE", pattern: /__DELETE/i, feature: "dynamic_memory" },
   { name: "END_METHOD", pattern: /END_METHOD/i },
@@ -152,13 +184,28 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
   { name: "END_PROPERTY", pattern: /END_PROPERTY/i },
   { name: "END_GET", pattern: /END_GET/i },
   { name: "END_SET", pattern: /END_SET/i },
-  { name: "METHOD", pattern: /METHOD/i },
-  { name: "INTERFACE", pattern: /INTERFACE/i },
+  {
+    name: "METHOD",
+    pattern: /METHOD/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
+  {
+    name: "INTERFACE",
+    pattern: /INTERFACE/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "EXTENDS", pattern: /EXTENDS/i },
   { name: "IMPLEMENTS", pattern: /IMPLEMENTS/i },
   { name: "THIS", pattern: /THIS/i },
   { name: "SUPER", pattern: /SUPER/i },
-  { name: "PROPERTY", pattern: /PROPERTY/i },
+  {
+    name: "PROPERTY",
+    pattern: /PROPERTY/i,
+    nameByPosition: true,
+    nameFeature: "contextual_keyword_names",
+  },
   { name: "ABSTRACT", pattern: /ABSTRACT/i, contextual: true },
   { name: "FINAL", pattern: /FINAL/i, contextual: true },
   {

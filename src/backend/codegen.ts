@@ -100,6 +100,8 @@ import {
   fbInitChain,
   fbInitInput,
   fbInitInputs,
+  initArgumentLists,
+  placedBlocks,
   libraryFbInitBlock,
   creationFbInitReads,
   libraryGlobalsFbInitName,
@@ -1289,6 +1291,8 @@ export class CodeGenerator {
   private cppStLineActive = false;
 
   private headerOutput: string[] = [];
+  /** The blank line of the header that undefines the macro NULL where a name needs it. */
+  private nullMacroLine = 0;
   private lineMap: Map<number, LineMapEntry> = new Map();
   private headerLineMap: Map<number, LineMapEntry> = new Map();
   private currentHeaderLine = 1;
@@ -4015,6 +4019,20 @@ export class CodeGenerator {
     // Generate implementation
     this.generateImplementation(ast);
 
+    // A name NULL: the program's, or a member or enumeration value of a library
+    if (
+      placedBlocks(ast).some(({ block }) =>
+        block.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === "NULL"),
+        ),
+      ) ||
+      this.headerOutput.some((line) =>
+        /\bNULL\b/.test(line.replace(/"(?:\\.|[^"\\])*"|\/\/.*$/g, "")),
+      )
+    ) {
+      this.headerOutput[this.nullMacroLine] = "#undef NULL";
+    }
+
     const eol = this.options.lineEnding;
     // `#line` resets are placeholders until here: each output numbers and
     // names them for itself (a per-TU file is not the concatenated cppCode).
@@ -4144,6 +4162,7 @@ export class CodeGenerator {
     // (`<avr/io.h>`'s `SP` macro used to need the same treatment, but
     // post the Arduino-glue split no TU that parses `generated.hpp`
     // also pulls in `<avr/io.h>`, so the SP undef was retired.)
+    this.nullMacroLine = this.headerOutput.length;
     this.emitHeader("");
     this.emitHeader("#undef OVERFLOW");
 
@@ -8017,12 +8036,34 @@ export class CodeGenerator {
     const savedFrame = this.outputTempFrame;
     this.outputTempFrame = temps;
     try {
-      const body = this.fbInitCallLines(
-        decl,
-        stored.dims > 0 ? "__e" : cppName,
-        fb.name,
-        plan,
+      const byElement = decl.fbInitLists !== undefined && stored.dims > 0;
+      const lists = initArgumentLists(decl).map((args) =>
+        this.fbInitCallLines(
+          decl,
+          args,
+          stored.dims > 0 ? "__e" : cppName,
+          fb.name,
+          plan,
+        ),
       );
+      if (byElement) {
+        return [
+          "{",
+          "    size_t __n = 0;",
+          `    ::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+          ...temps.map((line) => `        ${line}`),
+          "        switch (__n++) {",
+          ...lists.flatMap((lines, i) => [
+            `            case ${i}:`,
+            ...lines.map((line) => `                ${line}`),
+            "                break;",
+          ]),
+          "        }",
+          "    });",
+          "}",
+        ];
+      }
+      const body = lists[0]!;
       if (stored.dims === 0) return [...temps, ...body];
       return [
         `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
@@ -8037,15 +8078,14 @@ export class CodeGenerator {
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
   private fbInitCallLines(
     decl: VarDeclaration,
+    list: readonly Argument[],
     target: string,
     fbName: string,
     plan: NonNullable<typeof this.fbInitPlan>,
   ): string[] {
     const body: string[] = [];
     const span = decl.fbInitSpan ?? decl.sourceSpan;
-    const named = (decl.fbInitArguments ?? []).filter(
-      (a) => a.name !== undefined && !a.isOutput,
-    );
+    const named = list.filter((a) => a.name !== undefined && !a.isOutput);
     const membersOwner = this.fbInitMembersOwner(fbName);
     if (membersOwner) {
       const inputs = this.fbInitInputBlock(membersOwner.name);
@@ -24864,6 +24904,10 @@ export class CodeGenerator {
       value = value.expression;
     }
     if (this.isNullReferenceArgument(value)) return `${refCpp}()`;
+    // `F('abc')`: a block may keep the reference, so the copy is never freed
+    if (value?.kind === "LiteralExpression") {
+      return `ref_bind([]() -> auto& { static ${refCpp}::target_type __s = ${generated}; return __s; }())`;
+    }
     if (value?.kind === "RefExpression") {
       return this.referenceInputArgument(
         value.operand,

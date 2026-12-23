@@ -446,6 +446,8 @@ export interface VarDeclaration extends ASTNode {
   nameSpans?: SourceSpan[];
   /** Init arguments `fb : FB_A(p := 1)` in source order (feature fb_init). */
   fbInitArguments?: Argument[];
+  /** The number of lists of `ARRAY[0..1] OF FB[(1), (2)]`; each argument has its `initElement`. */
+  fbInitLists?: number;
   /** Upper-case earlier globals whose FB_init runs before this declaration is created. */
   fbInitBeforeGlobals?: string[];
   /** Span of the `(` that opens {@link fbInitArguments}. */
@@ -1170,6 +1172,8 @@ export interface Argument extends ASTNode {
   omitted?: true;
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
+  /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */
+  initElement?: number;
   /**
    * Set by the type checker on an argument bound to a VAR_IN_OUT of another
    * type (a warning outside the IEC profile): codegen passes it by copy-in /

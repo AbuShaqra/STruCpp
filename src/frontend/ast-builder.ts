@@ -1923,24 +1923,37 @@ export class ASTBuilder {
     }
 
     // Init arguments of an FB instance (feature fb_init)
-    const fbInitNode = getFirstNode(children.fbInitArguments);
+    const fbInitLists = getFirstNode(children.fbInitArgumentLists);
+    const fbInitNodes = getAllNodes(
+      fbInitLists !== undefined
+        ? (fbInitLists.children as CstChildren).fbInitArguments
+        : children.fbInitArguments,
+    );
     let fbInitArguments: Argument[] | undefined;
     let fbInitSpan: SourceSpan | undefined;
     let omittedInitArguments: Argument[] | undefined;
     let initTrailingComma: SourceSpan | undefined;
     let emptyInitParens = false;
-    if (fbInitNode) {
+    for (const [element, fbInitNode] of fbInitNodes.entries()) {
       const fbInitChildren = fbInitNode.children as CstChildren;
       const listNode = getFirstNode(fbInitChildren.argumentList);
       const open = getFirstToken(fbInitChildren.LParen);
-      fbInitSpan = open
+      fbInitSpan ??= open
         ? tokenToSourceSpan(open)
         : nodeToSourceSpan(fbInitNode);
       if (listNode !== undefined) {
-        fbInitArguments = this.buildArguments(listNode);
+        const args = this.buildArguments(listNode);
         const omitted = this.buildOmittedArguments(listNode);
-        if (omitted.length > 0) omittedInitArguments = omitted;
-        initTrailingComma = this.argumentListTrailingComma(listNode);
+        if (fbInitLists !== undefined) {
+          for (const arg of [...args, ...omitted]) arg.initElement = element;
+        }
+        fbInitArguments = [...(fbInitArguments ?? []), ...args];
+        if (omitted.length > 0) {
+          omittedInitArguments = [...(omittedInitArguments ?? []), ...omitted];
+        }
+        initTrailingComma ??= this.argumentListTrailingComma(listNode);
+      } else if (fbInitLists !== undefined) {
+        fbInitArguments ??= [];
       } else {
         emptyInitParens = true;
       }
@@ -1959,6 +1972,7 @@ export class ASTBuilder {
       ...(addressSpan !== undefined ? { addressSpan } : {}),
       ...(nameSpans.length > 0 ? { nameSpans } : {}),
       ...(fbInitArguments !== undefined ? { fbInitArguments } : {}),
+      ...(fbInitLists !== undefined ? { fbInitLists: fbInitNodes.length } : {}),
       ...(omittedInitArguments !== undefined ? { omittedInitArguments } : {}),
       ...(initTrailingComma !== undefined ? { initTrailingComma } : {}),
       ...(emptyInitParens ? { emptyInitParens: true as const } : {}),

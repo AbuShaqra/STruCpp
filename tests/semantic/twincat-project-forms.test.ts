@@ -198,3 +198,70 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("init argument lists for each array element (fb_init)", () => {
+  const source = (type: string): string => `FUNCTION_BLOCK FA
+VAR a : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; ia : INT; END_VAR
+a := ia;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR v : ${type}; END_VAR
+END_PROGRAM
+`;
+  it("takes one list for each element, or one for an instance", () => {
+    expect(twincat(source("ARRAY[0..1] OF FA[(1), (ia := 2)]"))).toEqual([]);
+    expect(
+      twincat(source("ARRAY[0..1, 0..1] OF FA[(1), (2), (3), (4)]")),
+    ).toEqual([]);
+    expect(twincat(source("ARRAY[0..1] OF FA[(1), ()]"))).toEqual([]);
+    expect(twincat(source("FA[(1)]"))).toEqual([]);
+  });
+
+  it("refuses another number of lists, and errors inside one", () => {
+    expect(twincat(source("ARRAY[0..2] OF FA[(1), (2)]"))).toEqual([
+      "'v' has 3 instances but 2 lists of init arguments",
+    ]);
+    expect(twincat(source("FA[(1), (2)]"))).toEqual([
+      "'v' has 1 instance but 2 lists of init arguments",
+    ]);
+    expect(twincat(source("ARRAY[0..1] OF FA[(1), (2, 3)]"))).toEqual([
+      "Too many init arguments: FB_init takes 1",
+    ]);
+    expect(twincat(source("ARRAY[0..1] OF FA[(1), ('a')]"))).toHaveLength(1);
+  });
+
+  it("needs the feature", () => {
+    expect(iec(source("ARRAY[0..1] OF FA[(1), (2)]"))).toContain(
+      "The init argument list of 'v' needs the feature fb_init",
+    );
+  });
+});
+
+describe("a string literal for a REFERENCE TO STRING input (literal_references)", () => {
+  const source = (literal: string, type: string): string => `FUNCTION F : INT
+VAR_INPUT t : REFERENCE TO ${type}; END_VAR
+F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; END_VAR
+i := F(${literal});
+END_PROGRAM
+`;
+  const message =
+    "REFERENCE TO input 't' needs a variable to refer to, not an expression";
+  it("is accepted for TwinCAT and refused elsewhere", () => {
+    expect(twincat(source("'abc'", "STRING"))).toEqual([]);
+    expect(iec(source("'abc'", "STRING"))).toContain(message);
+    expect(
+      compile(source("'abc'", "STRING")).errors.map((e) => e.message),
+    ).toEqual([message]);
+  });
+
+  it("still refuses another kind of literal", () => {
+    expect(twincat(source('"abc"', "STRING"))).toEqual([message]);
+    expect(twincat(source("3", "INT"))).toEqual([message]);
+  });
+});

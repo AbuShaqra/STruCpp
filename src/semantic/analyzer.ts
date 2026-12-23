@@ -1663,7 +1663,12 @@ export class SemanticAnalyzer {
           const upper = arg.name?.toUpperCase();
           const input =
             upper === undefined
-              ? inputs[i]
+              ? inputs[
+                  arg.initElement === undefined
+                    ? i
+                    : i -
+                      args.findIndex((a) => a.initElement === arg.initElement)
+                ]
               : inputs.find((d) =>
                   d.names.some((n) => n.toUpperCase() === upper),
                 );

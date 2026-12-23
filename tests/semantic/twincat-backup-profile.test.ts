@@ -48,6 +48,7 @@ const EXPECTED_FEATURES = [
   "interface_zero",
   "library_inout_arguments",
   "library_namespaces",
+  "literal_references",
   "memory_builtins",
   "mixed_pointer_selection",
   "named_global_lists",

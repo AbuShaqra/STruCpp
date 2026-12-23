@@ -40,7 +40,11 @@ import {
   type FunctionBlockSymbol,
   type SymbolTables,
 } from "./symbol-table.js";
-import { ELEMENTARY_TYPES } from "./type-utils.js";
+import {
+  ELEMENTARY_TYPES,
+  arrayTotalSize,
+  resolveArrayShape,
+} from "./type-utils.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -628,7 +632,7 @@ interface PlacedBlock {
   localTo?: string;
 }
 
-function placedBlocks(ast: CompilationUnit): PlacedBlock[] {
+export function placedBlocks(ast: CompilationUnit): PlacedBlock[] {
   const out: PlacedBlock[] = [];
   for (const block of ast.globalVarBlocks) out.push({ block });
   for (const config of ast.configurations) {
@@ -848,6 +852,15 @@ export function validateEmptyInitParentheses(
   }
 }
 
+/** The init arguments of `decl` by list: one, or one for each element (`FB[(1), (2)]`). */
+export function initArgumentLists(decl: VarDeclaration): Argument[][] {
+  const args = decl.fbInitArguments ?? [];
+  if (decl.fbInitLists === undefined) return [args];
+  return Array.from({ length: decl.fbInitLists }, (_, element) =>
+    args.filter((a) => a.initElement === element),
+  );
+}
+
 /**
  * `fb : FB_A(1, 2)`: name the leading positional arguments after the inputs of
  * the nearest FB_init that declares any, in order. Returns the first one that
@@ -941,10 +954,28 @@ function fbInitArgumentChecker(
       }
       return name;
     };
+    if (decl.fbInitLists !== undefined) {
+      const shape = resolveArrayShape(decl.type, ast);
+      const size =
+        shape !== undefined && shape.dims.length === stored?.dims
+          ? arrayTotalSize(shape.dims)
+          : undefined;
+      // `fb : FB[(1, 2)]`: one instance takes one list
+      const expected = stored?.dims === 0 ? 1 : size;
+      if (expected !== undefined && expected !== decl.fbInitLists) {
+        error(
+          `'${decl.names[0] ?? ""}' has ${expected} instance${expected === 1 ? "" : "s"} but ${decl.fbInitLists} lists of init arguments`,
+          at,
+        );
+        return;
+      }
+    }
     const seen = new Set<string>();
-    const excess = namePositionalInitArguments(args, inits);
-    if (excess !== undefined) {
-      error(excess.message, excess.argument.sourceSpan);
+    for (const list of initArgumentLists(decl)) {
+      const excess = namePositionalInitArguments(list, inits);
+      if (excess !== undefined) {
+        error(excess.message, excess.argument.sourceSpan);
+      }
     }
     for (const arg of [...args, ...(decl.omittedInitArguments ?? [])]) {
       if (arg.name === undefined) continue;
@@ -963,11 +994,12 @@ function fbInitArgumentChecker(
         );
         continue;
       }
-      if (seen.has(name)) {
+      const key = `${arg.initElement ?? ""}:${name}`;
+      if (seen.has(key)) {
         error(`Duplicate init argument '${spelled(name)}'`, arg.sourceSpan);
         continue;
       }
-      seen.add(name);
+      seen.add(key);
       if (!inits.some((i) => fbInitInput(i.method, name))) {
         error(
           `'${declaredLibraryName(fbs.get(upper)!)}' has no FB_init input '${name}'`,
