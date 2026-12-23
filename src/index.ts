@@ -8,6 +8,13 @@
  */
 
 import {
+  declarationAt,
+  unusedDeclarations,
+  withDependents,
+  withoutDeclarations,
+  type UnusedDeclaration,
+} from "./semantic/unused-declarations.js";
+import {
   CompileOptions,
   CompileResult,
   CompileError,
@@ -1787,6 +1794,7 @@ function runPipeline(
   source: string,
   options: Partial<CompileOptions>,
   continueOnError: boolean,
+  unused?: UnusedPass,
 ): PipelineResult {
   const mergedOptions = { ...defaultOptions, ...options };
   validateCompileOptions(mergedOptions);
@@ -2167,6 +2175,21 @@ function runPipeline(
     }
 
     ast = mergeCompilationUnits(units);
+    if (
+      unused !== undefined &&
+      // A repaired tree may lack the use of a declaration
+      !recovered &&
+      hasFeature(dialect.features, FEATURES.unused_declarations) &&
+      mergedOptions.emitChunkMarkers !== true &&
+      (mergedOptions.usedNames !== undefined ||
+        (ast.programs.length > 0 && mergedOptions.isTestBuild !== true))
+    ) {
+      unused.found = unusedDeclarations(ast, mergedOptions.usedNames ?? []);
+      withoutDeclarations(
+        ast,
+        unused.found.filter((d) => unused.leftOut.has(d.text)),
+      );
+    }
     markImplicitParameters(ast, implicitPragmas);
     if (qualifiedOnlyEnabled) {
       for (const d of renameQualifiedOnlyGlobals(
@@ -3268,7 +3291,85 @@ export function compile(
   source: string,
   options: Partial<CompileOptions> = {},
 ): CompileResult {
-  const pipeline = runPipeline(source, options, false);
+  return withoutUnused(options, (unused) =>
+    compileOnce(source, options, unused),
+  ).result;
+}
+
+/** One run of the pipeline: what it finds unused, and what it is to leave out. */
+interface UnusedPass {
+  found: UnusedDeclaration[];
+  /** By {@link UnusedDeclaration.text}. */
+  leftOut: ReadonlySet<string>;
+}
+
+/**
+ * `run`, and again without the declarations no PROGRAM reaches that have
+ * errors (feature `unused_declarations`), these errors as warnings. `first` is
+ * the result with every declaration.
+ */
+function withoutUnused<
+  R extends { errors: CompileError[]; warnings: CompileError[] },
+>(
+  options: Partial<CompileOptions>,
+  run: (unused: UnusedPass) => R,
+): { first: R; result: R } {
+  const primaryFile = options.fileName ?? defaultOptions.fileName ?? "main.st";
+  const pass: UnusedPass = { found: [], leftOut: new Set() };
+  const first = run(pass);
+  let result = first;
+  const reported = new Map<string, CompileError>();
+  const keyOf = (e: CompileError): string =>
+    `${e.file}:${e.line}:${e.column}:${e.message}`;
+  const leftOut = new Set<string>();
+  // The errors of later stages show once those of earlier ones are gone
+  while (result.errors.length > 0) {
+    const failing = new Set<UnusedDeclaration>();
+    const left = withDependents(
+      new Set(pass.found.filter((d) => leftOut.has(d.text))),
+      pass.found,
+    );
+    for (const error of result.errors) {
+      const at = declarationAt(pass.found, error, primaryFile);
+      if (at === undefined || leftOut.has(at.text)) continue;
+      failing.add(at);
+      reported.set(keyOf(error), {
+        ...error,
+        severity: "warning",
+        message: `${error.message} (a warning: no PROGRAM uses ${at.text}, so it is not compiled)`,
+      });
+    }
+    if (failing.size === 0) break;
+    for (const d of withDependents(
+      new Set([...left, ...failing]),
+      pass.found,
+    )) {
+      leftOut.add(d.text);
+    }
+    pass.leftOut = leftOut;
+    const next = run(pass);
+    const gone = pass.found.filter((d) => leftOut.has(d.text));
+    for (const w of result.warnings) {
+      if (declarationAt(gone, w, primaryFile) !== undefined) {
+        reported.set(keyOf(w), w);
+      }
+    }
+    result = next;
+  }
+  // What the last run still reports is not of a declaration left out
+  for (const d of [...result.errors, ...result.warnings]) {
+    reported.delete(keyOf(d));
+  }
+  result.warnings.push(...reported.values());
+  return { first, result };
+}
+
+function compileOnce(
+  source: string,
+  options: Partial<CompileOptions>,
+  unused: UnusedPass,
+): CompileResult {
+  const pipeline = runPipeline(source, options, false, unused);
   attributeLibraryGroupDiagnostics(pipeline.errors, pipeline.libraryOwnership);
   attributeLibraryGroupDiagnostics(
     pipeline.warnings,
@@ -3736,7 +3837,19 @@ export function analyze(
   source: string,
   options: Partial<CompileOptions> = {},
 ): AnalysisResult {
-  const pipeline = runPipeline(source, options, true);
+  const { first, result } = withoutUnused(options, (unused) =>
+    analyzeOnce(source, options, unused),
+  );
+  // Editors look names up in the declarations left out too
+  return { ...first, errors: result.errors, warnings: result.warnings };
+}
+
+function analyzeOnce(
+  source: string,
+  options: Partial<CompileOptions>,
+  unused: UnusedPass,
+): AnalysisResult {
+  const pipeline = runPipeline(source, options, true, unused);
   attributeLibraryGroupDiagnostics(pipeline.errors, pipeline.libraryOwnership);
   attributeLibraryGroupDiagnostics(
     pipeline.warnings,
@@ -4043,6 +4156,7 @@ export type {
 } from "./frontend/conditional-pragmas.js";
 
 // Re-export library system
+export { wordsInText } from "./semantic/unused-declarations.js";
 export {
   checkLibraries,
   compileLibrary,
