@@ -313,6 +313,7 @@ export const RUNTIME_WRAPPER_TYPE_NAMES: ReadonlySet<string> = new Set([
   "LONG_DATE_AND_TIME",
   "LONG_TIME_OF_DAY",
   "NS_PER_DAY",
+  "NULL",
   "RAW",
   "SECONDS_PER_DAY",
   "SIZEOF",

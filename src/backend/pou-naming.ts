@@ -249,7 +249,12 @@ export function archivesWithCppNames(
         ...m,
         functions: m.functions.map(entry),
         functionBlocks: m.functionBlocks.map(entry),
-        types: m.types.map(entry),
+        types: m.types.map((t) => {
+          const mapped = entry(t);
+          return mapped.name === t.name
+            ? mapped
+            : { ...mapped, declaredName: t.declaredName ?? t.name };
+        }),
         ...(m.globals !== undefined
           ? { globals: m.globals.map((g) => mapTypes(g) as typeof g) }
           : {}),

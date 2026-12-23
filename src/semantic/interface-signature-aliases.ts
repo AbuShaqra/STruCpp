@@ -18,6 +18,7 @@ import type {
 import type { CompileError } from "../types.js";
 import type { SymbolTables } from "./symbol-table.js";
 import { isElementaryType } from "./type-registry.js";
+import { typeName } from "./type-utils.js";
 
 function isPlain(type: TypeReference): boolean {
   return (
@@ -44,6 +45,17 @@ export function typeThroughAliases(
     current = definition;
   }
   return current;
+}
+
+/** The one name a loaded library's STRUCT or enumeration type has, from its declared or emitted name. */
+export function emittedLibraryTypeName(
+  name: string,
+  symbolTables: SymbolTables,
+): string {
+  const type = symbolTables.lookupType(name)?.resolvedType;
+  return type?.typeKind === "struct" || type?.typeKind === "enum"
+    ? typeName(type)
+    : name;
 }
 
 /** One type of a signature: a result, a VAR_INPUT or a property's. */

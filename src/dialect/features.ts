@@ -236,7 +236,7 @@ export const FEATURES = Object.freeze(
       constructs: ["AND_THEN", "OR_ELSE"],
     },
     contextual_keyword_names: {
-      docs: "keywords used as ordinary names, enumeration values included: `Task`, `Ref`, `ON`, `WITH`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`, `PROGRAM`, `CONFIGURATION`, `RESOURCE`, `TYPE`, `INTERFACE`, `METHOD`, `PROPERTY`, `NON_RETAIN`, and `NULL` for a value or member",
+      docs: "keywords used as ordinary names, enumeration values included: `Task`, `Ref`, `ON`, `WITH`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`, `PROGRAM`, `CONFIGURATION`, `RESOURCE`, `TYPE`, `INTERFACE`, `METHOD`, `PROPERTY`, `NON_RETAIN`, `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, the operators `AND`, `OR`, `XOR`, `NOT` and `MOD`, and `NULL` for a value or member",
       summary:
         "keywords such as Task, Ref, ON, TYPE, METHOD, RESOURCE or OVERRIDE used as ordinary names",
       constructs: ["Keyword used as a name"],
@@ -406,13 +406,14 @@ export const FEATURES = Object.freeze(
       ],
     },
     differing_signatures: {
-      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
+      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
       summary:
         "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's",
       constructs: [
         "PROPERTY of another type than the INTERFACE's",
         "Inherited METHOD with inputs of other types than the INTERFACE's",
         "METHOD or PROPERTY redeclared with another result type",
+        "Alias for its type in a METHOD's inputs or result",
       ],
     },
     accessor_parameters: {
@@ -430,6 +431,11 @@ export const FEATURES = Object.freeze(
       docs: "a string literal passed to a `REFERENCE TO STRING` or `REFERENCE TO WSTRING` input, which refers to a constant copy of it",
       summary: "a string literal passed to a REFERENCE TO STRING input",
       constructs: ["String literal as a REFERENCE TO argument"],
+    },
+    null_as_number: {
+      docs: "`NULL` as a 64-bit zero: stored in LWORD, LINT, ULINT, REAL or LREAL and compared with any number; without the feature it is only the null address",
+      summary: "NULL stored in 64-bit numbers and compared with numbers",
+      constructs: ["NULL as a number"],
     },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",

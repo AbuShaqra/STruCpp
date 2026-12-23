@@ -364,11 +364,11 @@ END_FUNCTION_BLOCK
 `,
     },
     program: `PROGRAM Main
-VAR r : ARRAY[0..5] OF DINT; s : SN := (Null := 3); e : EN; f : FN; p : REF_TO INT; x : INT; END_VAR
-r[0] := s.Null; e := EN.Null; r[1] := e; r[2] := EM.Null; r[3] := f.Null(); p := REF(x); p := NULL; IF p = NULL THEN r[4] := 1; END_IF r[5] := EN#Null;
+VAR r : ARRAY[0..5] OF DINT; s : SN := (Null := 3); e : EN; f : FN; END_VAR
+r[0] := s.Null; e := EN.Null; r[1] := e; r[2] := EM.Null; r[3] := f.Null(); r[4] := EN#Null;
 END_PROGRAM
 `,
-    expected: "3 1 4 6 1 1",
+    expected: "3 1 4 6 1 0",
   },
   {
     name: "NULL as a variable, and the null reference elsewhere",

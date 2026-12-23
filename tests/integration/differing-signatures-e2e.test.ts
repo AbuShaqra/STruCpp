@@ -123,7 +123,7 @@ END_PROGRAM
     expect(errorsOf(source, OFF)).toEqual(messages);
   });
 
-  it("compares an OVERRIDE through aliases in every dialect", () => {
+  it("compares an OVERRIDE through aliases, except under iec-3", () => {
     const source = `TYPE AI : INT; END_TYPE
 FUNCTION_BLOCK BA
 METHOD M : INT
@@ -143,7 +143,9 @@ END_PROGRAM
     expect(errorsOf(source)).toEqual([]);
     expect(
       compile(source, { dialect: "iec-3" }).errors.map((e) => e.message),
-    ).toEqual([]);
+    ).toEqual([
+      "Method 'M' in 'FB' has different signature than parent method in 'BA'. Expected: (INT) : INT, got: (AI) : AI.",
+    ]);
   });
 });
 

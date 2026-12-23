@@ -90,6 +90,7 @@ const EXPECTED_FEATURE_IDS = [
   "accessor_parameters",
   "string_reference_lengths",
   "literal_references",
+  "null_as_number",
   "action_override",
   "enum_as_number",
   "strict_enumerations",

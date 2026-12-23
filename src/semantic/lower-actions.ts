@@ -26,7 +26,27 @@ import type {
   ProgramDeclaration,
   VarBlock,
 } from "../frontend/ast.js";
+import type { LibraryFBEntry } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
+
+/** A library's FUNCTION_BLOCK; the base of one is looked up from its library. */
+export type LibraryBaseLookup = (
+  upper: string,
+  fromLibrary?: string,
+  fromBlock?: string,
+) => (LibraryFBEntry & { library: string }) | undefined;
+
+/** A base block, of the sources or a library, as the inheritance checks read it. */
+interface BaseBlock {
+  name: string;
+  methods: ReadonlyArray<{
+    name: string;
+    fromAction: boolean;
+    /** It has a result or parameters, which an ACTION cannot have. */
+    returnsOrTakes: boolean;
+  }>;
+  declares(upper: string): boolean;
+}
 
 type Owner = ProgramDeclaration | FunctionBlockDeclaration;
 
@@ -55,8 +75,9 @@ function declaresVariable(blocks: readonly VarBlock[], upper: string): boolean {
 function baseChain(
   fb: FunctionBlockDeclaration,
   fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
-): FunctionBlockDeclaration[] {
-  const chain: FunctionBlockDeclaration[] = [];
+  libraryBase: LibraryBaseLookup | undefined,
+): BaseBlock[] {
+  const chain: BaseBlock[] = [];
   const seen = new Set<string>([fb.name.toUpperCase()]);
   let next = fb.extends;
   while (next !== undefined) {
@@ -64,9 +85,62 @@ function baseChain(
     if (seen.has(upper)) break;
     seen.add(upper);
     const base = fbs.get(upper);
-    if (!base) break;
-    chain.push(base);
+    if (!base) {
+      chain.push(...libraryChain(upper, libraryBase));
+      break;
+    }
+    chain.push({
+      name: base.name,
+      methods: base.methods.map((m) => ({
+        name: m.name,
+        fromAction: m.fromAction === true,
+        returnsOrTakes: returnsOrTakes(m),
+      })),
+      declares: (name) => declaresVariable(base.varBlocks, name),
+    });
     next = base.extends;
+  }
+  return chain;
+}
+
+/** Library block `name` and the blocks it extends. */
+function libraryChain(
+  name: string,
+  libraryBase: LibraryBaseLookup | undefined,
+): BaseBlock[] {
+  const chain: BaseBlock[] = [];
+  const seen = new Set<string>();
+  let library: string | undefined;
+  let from: string | undefined;
+  let next: string | undefined = name;
+  while (next !== undefined && !seen.has(next)) {
+    seen.add(next);
+    const block: ReturnType<LibraryBaseLookup> = libraryBase?.(
+      next,
+      library,
+      from,
+    );
+    if (block === undefined) break;
+    const variables = new Set(
+      [
+        ...block.inputs,
+        ...block.outputs,
+        ...block.inouts,
+        ...(block.locals ?? []),
+      ].map((v) => v.name.toUpperCase()),
+    );
+    chain.push({
+      name: block.name,
+      methods: (block.methods ?? []).map((m) => ({
+        name: m.name,
+        fromAction: m.fromAction === true,
+        returnsOrTakes: m.returnType !== undefined || m.parameters.length > 0,
+      })),
+      declares: (upper) => variables.has(upper),
+    });
+    library = block.library;
+    from = next;
+    next = block.extends?.toUpperCase();
   }
   return chain;
 }
@@ -133,14 +207,15 @@ function checkInheritance(
   fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
   overrides: boolean,
   errors: CompileError[],
+  libraryBase: LibraryBaseLookup | undefined,
 ): void {
   for (const fb of unit.functionBlocks) {
-    const chain = baseChain(fb, fbs);
+    const chain = baseChain(fb, fbs, libraryBase);
     if (chain.length === 0) continue;
     for (const method of fb.methods) {
       const upper = method.name.toUpperCase();
       let inherited:
-        | { base: FunctionBlockDeclaration; m: MethodDeclaration }
+        | { base: BaseBlock; m: BaseBlock["methods"][number] }
         | undefined;
       for (const base of chain) {
         const m = base.methods.find((x) => x.name.toUpperCase() === upper);
@@ -152,13 +227,13 @@ function checkInheritance(
       if (
         inherited !== undefined &&
         overrides &&
-        (method.fromAction === true || inherited.m.fromAction === true) &&
+        (method.fromAction === true || inherited.m.fromAction) &&
         !returnsOrTakes(method) &&
-        !returnsOrTakes(inherited.m)
+        !inherited.m.returnsOrTakes
       ) {
         continue;
       }
-      if (inherited?.m.fromAction === true) {
+      if (inherited !== undefined && inherited.m.fromAction) {
         const kind = method.fromAction === true ? "an ACTION" : "a METHOD";
         errors.push(
           error(
@@ -175,7 +250,7 @@ function checkInheritance(
         );
       } else if (
         method.fromAction === true &&
-        chain.some((base) => declaresVariable(base.varBlocks, upper))
+        chain.some((base) => base.declares(upper))
       ) {
         errors.push(
           error(
@@ -196,6 +271,7 @@ function checkInheritance(
 export function lowerActions(
   unit: CompilationUnit,
   overrides = false,
+  libraryBase?: LibraryBaseLookup,
 ): CompileError[] {
   const errors: CompileError[] = [];
   const owners = new Map<string, Owner>();
@@ -226,6 +302,6 @@ export function lowerActions(
     lowerOne(owner, action, errors);
   }
 
-  checkInheritance(unit, fbs, overrides, errors);
+  checkInheritance(unit, fbs, overrides, errors, libraryBase);
   return errors;
 }

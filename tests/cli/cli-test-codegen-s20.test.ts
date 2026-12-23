@@ -280,10 +280,10 @@ END_FUNCTION_BLOCK
 
   for (const [form, decl, column, message] of [
     [
-      "positional",
-      "Counter(9)",
-      18,
-      "Init arguments must be named: write 'input := value'",
+      "surplus positional",
+      "Counter(9, 8)",
+      21,
+      "Too many init arguments: FB_init takes 1",
     ],
     [
       "misspelled",

@@ -3802,7 +3802,7 @@ export function parseTestSource(source: string): {
   const lexResult = tokens.tokenizeTest(source);
 
   const testParser = getTestParser();
-  testParser.input = lexResult.tokens;
+  testParser.input = keywordsAsNames(lexResult.tokens);
   const cst = testParser.testFile();
 
   return {

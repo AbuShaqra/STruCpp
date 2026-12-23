@@ -5,6 +5,7 @@
  * feature is off, and still keywords where a declaration starts.
  */
 import { describe, expect, it } from "vitest";
+import { KEYWORD_SPECS } from "../../src/dialect/keywords.js";
 import { compile } from "../../src/index.js";
 
 const NAMES = [
@@ -35,6 +36,21 @@ END_PROGRAM
       `Keyword '${name}' used as a name needs the feature contextual_keyword_names`,
     ]);
   });
+
+  // Every keyword the parser takes as a name, the ones added later included
+  it.each(KEYWORD_SPECS.map((k) => k.name))(
+    "iec-3 takes no variable, value or member named %s",
+    (name) => {
+      const sources = [
+        `PROGRAM Main VAR ${name} : INT; END_VAR END_PROGRAM`,
+        `TYPE E_A : (${name}, Zz); END_TYPE PROGRAM Main VAR e : E_A; END_VAR END_PROGRAM`,
+        `TYPE S_A : STRUCT ${name} : INT; END_STRUCT END_TYPE PROGRAM Main VAR e : S_A; END_VAR END_PROGRAM`,
+      ];
+      for (const source of sources) {
+        expect(errorsOf(source, "iec-3"), source).not.toEqual([]);
+      }
+    },
+  );
 
   it("gates NULL as an enumeration value", () => {
     const source = `TYPE E : (A, NULL); END_TYPE

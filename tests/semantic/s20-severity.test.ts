@@ -65,11 +65,11 @@ describe("S20 item 7: a query source that does not extend the marker", () => {
   });
 
   it("still refuses a source that is no interface variable", () => {
-    const r = compile(plainSource("ok := __QUERYINTERFACE(f, b);"), {
+    const r = compile(plainSource("ok := __QUERYINTERFACE(ok, b);"), {
       features: QUERY_FEATURES,
     });
     expect(r.errors.map((e) => e.message)).toEqual([
-      "__QUERYINTERFACE needs an interface variable as its source",
+      "__QUERYINTERFACE needs an interface variable or a FUNCTION_BLOCK instance as its source",
     ]);
   });
 });

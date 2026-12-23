@@ -375,6 +375,8 @@ export interface LibraryInterfaceEntry {
 export interface LibraryTypeEntry {
   /** Type name */
   name: string;
+  /** The name it is declared under, where this compile gave it another. Never written to an archive. */
+  declaredName?: string;
   /** For an alias of `REFERENCE TO ARRAY[..] OF T`: that type. Such an alias has no C++ of its own: a consumer writes the inline form for it. */
   referenceArray?: LibraryVarType;
   /** An alias of several reference levels (`TYPE PP : POINTER TO POINTER TO INT`);

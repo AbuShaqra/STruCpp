@@ -62,7 +62,10 @@ analysis or codegen.
    `contextual: true` and (when its CATEGORIES should include `Identifier`) set
    `identifierCategory: true`. To gate using it as an ordinary name, set
    `nameFeature` to the feature id; the analyzer derives the refused names from
-   that metadata. Do not edit lexer/parser name lists by hand.
+   that metadata. Every keyword the parser takes as a name needs one:
+   `tests/semantic/declaration-keyword-names.test.ts` goes through the whole
+   table under `iec-3`. A word without an entry (`GET`, `INTERNAL`) is an
+   Identifier the parser compares, and stays a name everywhere. Do not edit lexer/parser name lists by hand.
 
 4. **Implement the parser shape and semantic gate.**
    - Parse the syntax as a superset where possible.

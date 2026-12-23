@@ -19,6 +19,8 @@ import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const features = ["+library_namespaces", "+property"];
+/** An alias and its type in a signature are one type. */
+const aliased = [...features, "+differing_signatures"];
 
 const group = (libraries: Record<string, string>) => {
   const names = Object.keys(libraries);
@@ -233,7 +235,12 @@ describe("a signature matching its interface through an alias", () => {
     ["DINT", "HR"],
     ["T80", "STRING(80)"],
   ])("accepts %s for %s", (wanted, own) => {
-    expect(messages(compile(signature(wanted, own), { features }))).toEqual([]);
+    expect(
+      messages(compile(signature(wanted, own), { features: aliased })),
+    ).toEqual([]);
+    expect(messages(compile(signature(wanted, own), { features }))).not.toEqual(
+      [],
+    );
   });
 
   it.each([
@@ -278,7 +285,7 @@ END_FUNCTION_BLOCK
     ).archive;
     const r = compile(
       "FUNCTION_BLOCK FBA IMPLEMENTS IA, IB\nMETHOD M : DINT\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
-      { libraries: [la, lb], features },
+      { libraries: [la, lb], features: aliased },
     );
     expect(messages(r)).toEqual([
       expect.stringContaining("one C++ method cannot be both"),
@@ -306,7 +313,7 @@ describe.skipIf(!hasGpp)("merged declarations and aliases — g++ e2e", () => {
     const r = compile(source, {
       headerFileName: "generated.hpp",
       libraries,
-      features,
+      features: aliased,
     });
     expect(messages(r)).toEqual([]);
     return compileAndRunStandalone({

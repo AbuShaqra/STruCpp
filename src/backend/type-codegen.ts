@@ -1202,7 +1202,9 @@ export class TypeCodeGenerator {
   private expressionToCppRaw(expr: Expression): string {
     switch (expr.kind) {
       case "LiteralExpression":
-        return this.literalToCpp(expr);
+        return expr.literalType === "NULL"
+          ? "IEC_NULL"
+          : this.literalToCpp(expr);
       case "VariableExpression":
         return this.variableToCpp(expr);
       case "BinaryExpression":

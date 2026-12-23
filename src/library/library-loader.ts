@@ -972,6 +972,7 @@ export function registerLibrarySymbols(
       kind: "type",
       declaration: typeDeclaration,
       resolvedType,
+      ...(t.declaredName !== undefined ? { declaredName: t.declaredName } : {}),
       ...(Array.isArray(t.fbInitReads)
         ? { fbInitReads: [...t.fbInitReads] }
         : {}),
@@ -989,16 +990,13 @@ export function registerLibrarySymbols(
           ? ({ ...resolvedType, name: t.cppName } as IECType)
           : resolvedType;
       const aliasDeclaration = { ...typeDeclaration, name: t.cppName };
-      const bareType = symbolTables.globalScope.lookupTypeLikeLocal(t.name);
       try {
         defineLibraryDeclaration(symbolTables, manifest.name, t, {
           ...typeSymbol,
           name: t.cppName,
           declaration: aliasDeclaration,
           resolvedType: emittedResolvedType,
-          ...(bareType !== undefined && bareType !== typeSymbol
-            ? { hiddenByLibrary: true }
-            : {}),
+          declaredName: t.name,
         } as AnySymbol);
       } catch (e) {
         if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -1012,6 +1010,9 @@ export function registerLibrarySymbols(
       Array.isArray(t.members) &&
       t.qualifiedOnly !== true
     ) {
+      const bareType = symbolTables.globalScope.lookupTypeLikeLocal(t.name);
+      const enumType =
+        t.cppName !== undefined && bareType !== typeSymbol ? t.cppName : t.name;
       // A value without one written follows the one before it.
       let next = 0;
       t.members.forEach((m) => {
@@ -1022,7 +1023,7 @@ export function registerLibrarySymbols(
             {
               name: m.name,
               kind: "enumValue",
-              enumType: t.name,
+              enumType,
               value,
             },
             manifest.name,

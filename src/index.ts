@@ -107,7 +107,9 @@ import {
   lowerInputDefaults,
 } from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import { lowerPropertyCalls } from "./semantic/lower-property-calls.js";
 import { qualifyOwnPropertyNames } from "./semantic/own-property-names.js";
+import { nameDeclaredNulls } from "./semantic/null-names.js";
 import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
 import { lowerPlatformTypes } from "./semantic/platform-types.js";
@@ -2734,6 +2736,7 @@ function runPipeline(
       ...lowerActions(
         ast,
         hasFeature(dialect.features, FEATURES.action_override),
+        libraryFbFor,
       ),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
@@ -2745,12 +2748,22 @@ function runPipeline(
           ? warnings
           : undefined,
       ),
+      // Before the accessors are lowered: one with a call gets a variable
+      ...(hasFeature(dialect.features, FEATURES.reference_to) &&
+      hasFeature(dialect.features, FEATURES.ref_assign)
+        ? lowerPropertyCalls(
+            ast,
+            (mergedOptions.libraries ?? []).map((l) => l.manifest),
+            libraryFbFor,
+          )
+        : []),
       // Before the accessors are lowered: one sharing its name runs as a method
       ...qualifyOwnPropertyNames(
         ast,
         (mergedOptions.libraries ?? []).map((l) => l.manifest),
         libraryFbFor,
       ),
+      ...nameDeclaredNulls(ast, libraryFbFor),
       ...lowerAccessorLocals(
         ast,
         (upper, fromLibrary, fromBlock) => {
