@@ -15,7 +15,10 @@ import {
   namesOfBlocks,
   type Own,
 } from "./static-variables.js";
-import { typeThroughAliases } from "./interface-signature-aliases.js";
+import {
+  emittedLibraryTypeName,
+  typeThroughAliases,
+} from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
 import type {
@@ -156,6 +159,8 @@ import {
   resolveArrayElementType,
   resolveFieldDeclaration,
   buildEnumMemberMap,
+  firstLibraryValues,
+  type LibraryEnumValues,
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
   describeType,
@@ -2847,13 +2852,15 @@ export class SemanticAnalyzer {
           sym.name.toUpperCase() &&
         (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !==
           true &&
-        sym.hiddenByLibrary !== true &&
         !ownTypes.has(sym.name.toUpperCase()) &&
         this.symbolTables.globalScope.definedByLibrary(sym.name)
           ? [
               {
                 name: sym.name,
                 members: (sym.resolvedType as EnumType).values,
+                ...(sym.declaredName !== undefined
+                  ? { declaredName: sym.declaredName }
+                  : {}),
               },
             ]
           : [],
@@ -3117,6 +3124,7 @@ export class SemanticAnalyzer {
           ownerName,
           false,
         );
+        this.refuseSelfReadingInstances(method);
         if (method.returnType) {
           const retType = this.resolveVarType(method.returnType.name);
           methodScope.define({
@@ -6016,7 +6024,7 @@ export class SemanticAnalyzer {
     const text = (t: TypeReference | undefined): string =>
       t === undefined ? "nothing" : typeText(t);
     const key = (t: TypeReference | undefined): string =>
-      t === undefined ? "" : cppTypeKey(this.throughAliases(t));
+      t === undefined ? "" : this.signatureKey(t);
     const check = (
       kind: "Method" | "Property",
       own: MethodDeclaration | PropertyDeclaration,
@@ -6086,6 +6094,51 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The key of `type` in a signature: a library's type under its one name, aliases followed with differing_signatures. */
+  private signatureKey(type: TypeReference): string {
+    return this.libraryTypeKey(
+      hasFeature(this.features, FEATURES.differing_signatures)
+        ? this.throughAliases(type)
+        : type,
+    );
+  }
+
+  /** `E_X`, `NS.E_X` and the emitted `E_X__NS` are one type of library NS. */
+  private libraryTypeKey(type: TypeReference): string {
+    const emitted = (name: string): string =>
+      emittedLibraryTypeName(name, this.symbolTables);
+    return cppTypeKey({
+      ...type,
+      name: emitted(type.name),
+      ...(type.elementTypeName !== undefined
+        ? { elementTypeName: emitted(type.elementTypeName) }
+        : {}),
+    });
+  }
+
+  /** `VAR_INST q : INT := q + 1;`: the name is the variable itself, not yet set. */
+  private refuseSelfReadingInstances(method: MethodDeclaration): void {
+    for (const block of method.varBlocks) {
+      if (block.blockType !== "VAR_INST") continue;
+      for (const decl of block.declarations) {
+        if (decl.initialValue === undefined) continue;
+        const names = new Set(decl.names.map((n) => n.toUpperCase()));
+        walkAST(decl.initialValue, (node) => {
+          if (node.kind !== "VariableExpression") return undefined;
+          const { name, sourceSpan } = node as VariableExpression;
+          if (!names.has(name.toUpperCase())) return undefined;
+          this.addError(
+            `The initial value of VAR_INST variable '${name}' reads the variable itself`,
+            sourceSpan.startLine,
+            sourceSpan.startCol,
+            sourceSpan.file,
+          );
+          return false;
+        });
+      }
+    }
+  }
+
   /** {@link typeThroughAliases} with this analysis's symbols. */
   private throughAliases(type: TypeReference): TypeReference {
     return typeThroughAliases(type, this.symbolTables);
@@ -6122,10 +6175,10 @@ export class SemanticAnalyzer {
         const own = signatureParams(method);
         const want = signatureParams(required);
         const ownRet = method.returnType
-          ? cppTypeKey(this.throughAliases(method.returnType))
+          ? this.signatureKey(method.returnType)
           : "";
         const wantRet = required.returnType
-          ? cppTypeKey(this.throughAliases(required.returnType))
+          ? this.signatureKey(required.returnType)
           : "";
         if (!sameCppType(ownRet, wantRet)) {
           fail(
@@ -6150,7 +6203,7 @@ export class SemanticAnalyzer {
             break;
           }
           const compared = (type: TypeReference): string =>
-            cppTypeKey(byRef ? type : this.throughAliases(type));
+            byRef ? this.libraryTypeKey(type) : this.signatureKey(type);
           if (
             !sameCppType(compared(a.type), compared(b.type)) &&
             // TwinCAT compares the inputs of the block's own METHOD only
@@ -6285,10 +6338,10 @@ export class SemanticAnalyzer {
     // Compare return types by the C++ type they spell: an inline ARRAY's
     // bounds and element shape are in the type, not in its synthetic name
     const childReturn = method.returnType
-      ? cppTypeKey(this.throughAliases(method.returnType))
+      ? this.signatureKey(method.returnType)
       : "";
     const parentReturn = parentMethod.returnType
-      ? cppTypeKey(this.throughAliases(parentMethod.returnType))
+      ? this.signatureKey(parentMethod.returnType)
       : "";
     if (!sameCppType(childReturn, parentReturn)) {
       mismatch = true;
@@ -6325,7 +6378,7 @@ export class SemanticAnalyzer {
             params.push({
               name,
               type: typeText(decl.type),
-              key: cppTypeKey(this.throughAliases(decl.type)),
+              key: this.signatureKey(decl.type),
             });
           }
         }
@@ -11508,24 +11561,30 @@ export class SemanticAnalyzer {
     );
 
     // Build enum member map from source symbol tables for bare enum resolution
-    const enumDescriptors: Array<{ name: string; members: string[] }> = [];
+    const enumDescriptors: LibraryEnumValues[] = [];
     for (const sym of sourceSymbolTables.globalScope.getAllSymbols()) {
       if (
         sym.kind === "type" &&
         sym.resolvedType?.typeKind === "enum" &&
         (sym.declaration as TypeDeclaration | undefined)?.inline?.owner ===
           undefined &&
-        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !==
-          true &&
-        sym.hiddenByLibrary !== true
+        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !== true
       ) {
         const enumType = sym.resolvedType as EnumType;
         // An alias of an enumeration adds no values of its own
         if (enumType.name.toUpperCase() !== sym.name.toUpperCase()) continue;
-        enumDescriptors.push({ name: enumType.name, members: enumType.values });
+        enumDescriptors.push({
+          name: enumType.name,
+          members: enumType.values,
+          ...(sym.declaredName !== undefined
+            ? { declaredName: sym.declaredName }
+            : {}),
+        });
       }
     }
-    this.enumMemberMap = buildEnumMemberMap(enumDescriptors);
+    this.enumMemberMap = buildEnumMemberMap(
+      firstLibraryValues(enumDescriptors),
+    );
 
     // A platform type lowered by the test parser that the sources declare.
     restoreDeclaredPlatformTypes(testFile, (name) => {

@@ -214,7 +214,7 @@ function lowerCall(
 }
 
 /** Rewrite every statement list under `node` in place. */
-function rewriteStatementLists(
+export function rewriteStatementLists(
   node: unknown,
   rewrite: (stmt: Statement) => Statement[] | undefined,
 ): void {

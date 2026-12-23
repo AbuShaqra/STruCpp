@@ -29,7 +29,10 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
-import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import {
+  STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
+} from "../library/library-manifest.js";
 import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
 import type { CompileError, SourceSpan } from "../types.js";
@@ -41,6 +44,27 @@ import {
   clashRenamedName,
   type ClashRenames,
 } from "../library/clash-renames.js";
+
+/** The vendors' libraries of the IEC 61131-3 standard blocks and FUNCTIONs. */
+const STANDARD_LIBRARIES: ReadonlySet<string> = new Set([
+  "TC2_STANDARD",
+  "STANDARD",
+]);
+
+/** What those libraries declare, as far as the bundled ones have it. */
+const STANDARD_NAMES: ReadonlySet<string> = new Set(
+  (
+    "TON TOF TP LTON LTOF LTP R_TRIG F_TRIG CTU CTD CTUD SR RS " +
+    "CONCAT DELETE FIND INSERT LEFT LEN MID REPLACE RIGHT " +
+    "WCONCAT WDELETE WFIND WINSERT WLEFT WLEN WMID WREPLACE WRIGHT"
+  ).split(" "),
+);
+
+/** The bundled libraries that hold them here. */
+const BUILT_IN_LIBRARIES: ReadonlySet<string> = new Set([
+  STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
+]);
 
 /** The ST namespace of a library archive (manifest `stNamespace`, else from its name). */
 export function libraryStNamespace(archive: StlibArchive): string {
@@ -534,6 +558,17 @@ export function lowerLibraryNamespaces(
     pushDiagnostic(message, span);
   };
 
+  /** The compiler's own standard block or FUNCTION `upper` is that of `info`, whose archive lacks it. */
+  const standsForStandard = (info: NamespaceInfo, upper: string): boolean =>
+    !info.names.has(upper) &&
+    STANDARD_NAMES.has(upper) &&
+    STANDARD_LIBRARIES.has(info.library.toUpperCase()) &&
+    BUILT_IN_LIBRARIES.has(owner.get(upper) ?? "") &&
+    // Another library's block of the name replaces the bundled one
+    ![...namespaces.values()].some(
+      (n) => n.names.has(upper) && !BUILT_IN_LIBRARIES.has(n.library),
+    );
+
   /**
    * The bare name for `ns.name`, or undefined (not a namespace, or refused).
    * `locals` are the variable names of the POU the reference is in.
@@ -575,6 +610,13 @@ export function lowerLibraryNamespaces(
         return name;
       }
       return undefined;
+    }
+    if (
+      standsForStandard(info, upper) &&
+      !locals.has(upper) &&
+      !ownDeclared.has(upper)
+    ) {
+      return name;
     }
     if (!info.names.has(upper)) {
       report(
@@ -796,7 +838,10 @@ export function lowerLibraryNamespaces(
           if (bare !== undefined) {
             const info = namespaces.get(ns.toUpperCase())!;
             // A refused call stays qualified: no check of it follows
-            if (!info.functions.has(written.toUpperCase())) {
+            if (
+              !info.functions.has(written.toUpperCase()) &&
+              !standsForStandard(info, written.toUpperCase())
+            ) {
               if (options.enabled) {
                 reportTypeCall(info, ns, written, call.sourceSpan);
               }
@@ -804,7 +849,12 @@ export function lowerLibraryNamespaces(
               break;
             }
             call.functionName = bare;
-            if (info.source !== true) call.namespaceLibrary = info.library;
+            if (
+              info.source !== true &&
+              !standsForStandard(info, written.toUpperCase())
+            ) {
+              call.namespaceLibrary = info.library;
+            }
           } else {
             const nsUpper = ns.toUpperCase();
             const info = namespaces.get(nsUpper);

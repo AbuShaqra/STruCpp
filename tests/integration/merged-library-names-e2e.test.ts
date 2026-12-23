@@ -287,6 +287,8 @@ M := a + b;
 END_METHOD
 END_FUNCTION_BLOCK
 `,
+      [],
+      [...FEATURES, "+differing_signatures"],
     );
     expect(
       run(

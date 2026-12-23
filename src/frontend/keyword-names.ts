@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * Declaration keywords used as names (feature contextual_keyword_names):
- * `Type : INT`, `f.Method`, `x := Resource;`. Each starts a declaration only
- * before the declared name, so anywhere else its token becomes an Identifier.
- * The analyzer refuses the declared name where the feature is off.
+ * `Type : INT`, `f.Method`, `x := Resource;`. No declaration starts after a
+ * colon or an operator, nor goes on with `:=` or `.`: there the keyword's token
+ * becomes an Identifier. The analyzer refuses the declared name where the
+ * feature is off.
  */
 
-import { tokenMatcher, type IToken, type TokenType } from "chevrotain";
+import { EOF, tokenMatcher, type IToken, type TokenType } from "chevrotain";
 import * as tokens from "./lexer.js";
 
 /** Keywords followed by the name they declare, or by its modifiers. */
@@ -51,11 +52,86 @@ const VAR_KEYWORDS: ReadonlySet<TokenType> = new Set([
   tokens.VAR_STAT,
 ]);
 
-/** What NON_RETAIN follows as a keyword. */
+/** What NON_RETAIN follows as a keyword, or an access modifier. */
 const VAR_BLOCKS: ReadonlySet<TokenType> = new Set([
   ...VAR_KEYWORDS,
   tokens.CONSTANT,
   tokens.PERSISTENT,
+  tokens.RETAIN,
+]);
+
+/** After one of these a type, a value or a member stands, never a declaration. */
+const BEFORE_NAME: ReadonlySet<TokenType> = new Set([
+  tokens.Dot,
+  tokens.DoubleDot,
+  tokens.Colon,
+  tokens.Comma,
+  tokens.LParen,
+  tokens.LBracket,
+  tokens.Assign,
+  tokens.OutputAssign,
+  tokens.RefAssign,
+  tokens.Equal,
+  tokens.NotEqual,
+  tokens.Less,
+  tokens.LessEqual,
+  tokens.Greater,
+  tokens.GreaterEqual,
+  tokens.Plus,
+  tokens.Minus,
+  tokens.Star,
+  tokens.Slash,
+  tokens.Power,
+  tokens.Ampersand,
+  tokens.AND,
+  tokens.AND_THEN,
+  tokens.OR,
+  tokens.OR_ELSE,
+  tokens.XOR,
+  tokens.NOT,
+  tokens.MOD,
+  tokens.OF,
+  tokens.TO,
+  tokens.BY,
+  tokens.FOR,
+  tokens.IF,
+  tokens.ELSIF,
+  tokens.CASE,
+  tokens.WHILE,
+  tokens.UNTIL,
+  tokens.WITH,
+  tokens.ON,
+  tokens.EXTENDS,
+  tokens.IMPLEMENTS,
+  tokens.REFERENCE_TO,
+  tokens.REF_TO,
+]);
+
+/** What a statement or an argument that starts with a name goes on with. */
+const AFTER_NAME: ReadonlySet<TokenType> = new Set([
+  tokens.Dot,
+  tokens.DoubleDot,
+  tokens.Assign,
+  tokens.OutputAssign,
+  tokens.RefAssign,
+  tokens.LParen,
+  tokens.LBracket,
+  tokens.Caret,
+  tokens.Semicolon,
+  tokens.Comma,
+]);
+
+/** What only another declaration follows. */
+const DECLARATION_ENDS: ReadonlySet<TokenType> = new Set([
+  tokens.END_PROGRAM,
+  tokens.END_FUNCTION,
+  tokens.END_FUNCTION_BLOCK,
+  tokens.END_INTERFACE,
+  tokens.END_CONFIGURATION,
+  tokens.END_TYPE,
+  tokens.END_TEST,
+  tokens.END_SETUP,
+  tokens.END_TEARDOWN,
 ]);
 
 const is = (token: IToken | undefined, type: TokenType): boolean =>
@@ -77,41 +153,103 @@ function startsDeclaredName(token: IToken): boolean {
   );
 }
 
-const POU_ENDS: ReadonlySet<TokenType> = new Set([
-  tokens.END_PROGRAM,
-  tokens.END_FUNCTION,
-  tokens.END_FUNCTION_BLOCK,
-  tokens.END_INTERFACE,
-]);
+/** `S=` or `R=` (feature set_reset_assignments): an Identifier beside an Equal. */
+function isSetReset(
+  token: IToken | undefined,
+  after: IToken | undefined,
+): boolean {
+  return (
+    token !== undefined &&
+    after !== undefined &&
+    /^[SR]$/i.test(token.image) &&
+    is(after, tokens.Equal) &&
+    after.startOffset === token.startOffset + 1
+  );
+}
 
-/** The NULL tokens of each POU that declares a variable of that name. */
+/** Whether the NULL at `i` of a variable block is a declared name. */
+function declaresNull(input: readonly IToken[], i: number): boolean {
+  const next = input[i + 1];
+  if (is(next, tokens.Colon) || is(next, tokens.AT)) return true;
+  // `Null, b : INT` or `a, Null, b : INT`: a name list up to its colon
+  let at = i + 1;
+  while (is(input[at], tokens.Comma) && input[at + 1] !== undefined) at += 2;
+  if (at === i + 1 || !is(input[at], tokens.Colon)) return false;
+  let start = i - 1;
+  while (is(input[start], tokens.Comma)) start -= 2;
+  const before = input[start];
+  return (
+    before !== undefined &&
+    (is(before, tokens.Semicolon) ||
+      is(before, tokens.STRUCT) ||
+      is(before, tokens.NON_RETAIN) ||
+      VAR_BLOCKS.has(before.tokenType) ||
+      MODIFIERS.has(before.image.toUpperCase()) ||
+      isWord(before, "UNION"))
+  );
+}
+
+/** Whether the NULL at `i` is in a list of CASE labels (`Null, Bb:`, `Aa, Null:`). */
+function isCaseLabel(input: readonly IToken[], i: number): boolean {
+  let at = i + 1;
+  while (is(input[at], tokens.Comma) || is(input[at], tokens.DoubleDot)) {
+    at += 2;
+    while (is(input[at], tokens.Dot)) at += 2;
+  }
+  return is(input[at], tokens.Colon);
+}
+
+/** The NULL tokens in the scope of a variable of that name: a METHOD's, a POU's or a global's. */
 function nullVariables(input: readonly IToken[]): Set<IToken> {
+  interface Scope {
+    tokens: IToken[];
+    declared: boolean;
+  }
   const out = new Set<IToken>();
-  let pou: IToken[] = [];
-  let inVarBlock = false;
-  let declared = false;
+  const file: Scope = { tokens: [], declared: false };
+  let pou: Scope | undefined;
+  let member: Scope | undefined;
+  let block: TokenType | undefined;
+  const close = (scope: Scope | undefined, outer: Scope): undefined => {
+    if (scope === undefined) return undefined;
+    if (scope.declared) for (const t of scope.tokens) out.add(t);
+    else outer.tokens.push(...scope.tokens);
+    return undefined;
+  };
   input.forEach((token, i) => {
     const type = token.tokenType;
-    if (VAR_KEYWORDS.has(type)) inVarBlock = true;
-    if (type === tokens.END_VAR) inVarBlock = false;
-    if (type === tokens.NULL) {
-      pou.push(token);
-      // `Null : INT`, `a, Null : INT`: no value stands there
-      const before = input[i - 1];
-      declared ||=
-        inVarBlock &&
-        (is(input[i + 1], tokens.Colon) ||
-          (is(input[i + 1], tokens.Comma) &&
-            before !== undefined &&
-            (VAR_KEYWORDS.has(before.tokenType) ||
-              is(before, tokens.Semicolon))));
+    if (VAR_KEYWORDS.has(type)) block = type;
+    else if (type === tokens.END_VAR) block = undefined;
+    else if (
+      type === tokens.END_METHOD ||
+      type === tokens.END_PROPERTY ||
+      type === tokens.END_GET ||
+      type === tokens.END_SET
+    ) {
+      member = close(member, (pou ??= { tokens: [], declared: false }));
+    } else if (DECLARATION_ENDS.has(type)) {
+      if (pou !== undefined) member = close(member, pou);
+      pou = close(pou, file);
+    } else if (
+      (type === tokens.METHOD || type === tokens.PROPERTY) &&
+      !BEFORE_NAME.has(input[i - 1]?.tokenType ?? EOF)
+    ) {
+      pou ??= { tokens: [], declared: false };
+      if (member !== undefined && type === tokens.METHOD) close(member, pou);
+      member = { tokens: [], declared: false };
     }
-    if (POU_ENDS.has(type)) {
-      if (declared) for (const t of pou) out.add(t);
-      pou = [];
-      declared = false;
-    }
+    if (type !== tokens.NULL) return;
+    const scope =
+      member ??
+      (block === tokens.VAR_GLOBAL
+        ? file
+        : (pou ??= { tokens: [], declared: false }));
+    scope.tokens.push(token);
+    if (block !== undefined && declaresNull(input, i)) scope.declared = true;
   });
+  if (pou !== undefined) close(member, pou);
+  close(pou, file);
+  if (file.declared) for (const t of file.tokens) out.add(t);
   return out;
 }
 
@@ -121,6 +259,7 @@ export function keywordsAsNames(input: IToken[]): IToken[] {
   let awaitsName = false;
   let inVarBlock = false;
   let inStruct = false;
+  let inType = false;
   let caseDepth = 0;
   // Parentheses open since the one of `TYPE E : (`, 0 outside
   let enumDepth = 0;
@@ -141,10 +280,12 @@ export function keywordsAsNames(input: IToken[]): IToken[] {
     if (type === tokens.END_STRUCT || type === tokens.END_TYPE) {
       inStruct = false;
     }
+    if (type === tokens.END_TYPE) inType = false;
     if (type === tokens.CASE) caseDepth++;
     if (type === tokens.END_CASE && caseDepth > 0) caseDepth--;
     // A header without its name must not take the next line's keyword
-    const names = awaitsName && before?.endLine === token.startLine;
+    const sameLine = before?.endLine === token.startLine;
+    const names = awaitsName && sameLine;
     const member = is(before, tokens.Dot);
     const declares = DECLARING.has(type);
     let isName = false;
@@ -153,31 +294,45 @@ export function keywordsAsNames(input: IToken[]): IToken[] {
         is(next, tokens.Colon) ||
         is(next, tokens.Assign) ||
         is(next, tokens.OutputAssign);
-      if (names || member) {
+      if (names || (member && !declares)) {
         isName = true;
       } else if (declares) {
-        // `METHOD : INT` and `TYPE END_TYPE` lack the name
         isName =
+          before !== undefined &&
           next !== undefined &&
-          !startsDeclaredName(next) &&
-          !next.tokenType.name.startsWith("END_") &&
-          (!is(next, tokens.Colon) || inVarBlock || inStruct || caseDepth > 0);
+          !DECLARATION_ENDS.has(before.tokenType) &&
+          (BEFORE_NAME.has(before.tokenType)
+            ? // An unfinished line must not take the next one's declaration
+              sameLine || !startsDeclaredName(next)
+            : is(next, tokens.Colon)
+              ? inVarBlock || inStruct || inType || caseDepth > 0
+              : AFTER_NAME.has(next.tokenType) ||
+                (is(next, tokens.AT) && inVarBlock) ||
+                isSetReset(next, input[i + 2]));
       } else if (type === tokens.NON_RETAIN) {
         isName =
           assigned ||
           is(next, tokens.Comma) ||
-          (before !== undefined && !VAR_BLOCKS.has(before.tokenType));
+          (before !== undefined &&
+            !VAR_BLOCKS.has(before.tokenType) &&
+            !MODIFIERS.has(before.image.toUpperCase()));
       } else {
         // A bare NULL is the null reference where no variable has the name
         isName =
           variables.has(token) ||
-          (assigned && !inVarBlock) ||
+          (assigned && (!inVarBlock || inStruct)) ||
+          is(next, tokens.Dot) ||
+          is(next, tokens.LBracket) ||
+          is(next, tokens.Caret) ||
+          (inStruct && declaresNull(input, i)) ||
+          (caseDepth > 0 && isCaseLabel(input, i)) ||
           ((enumDepth === 1 || is(next, tokens.Assign)) &&
             (is(before, tokens.LParen) || is(before, tokens.Comma)));
       }
     }
-    if (!isName && !member && HEADERS.has(type)) {
+    if (!isName && HEADERS.has(type)) {
       awaitsName = true;
+      if (type === tokens.TYPE) inType = true;
     } else if (!MODIFIERS.has(token.image.toUpperCase())) {
       awaitsName = false;
     }

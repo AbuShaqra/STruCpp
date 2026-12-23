@@ -40,11 +40,7 @@ import {
   type FunctionBlockSymbol,
   type SymbolTables,
 } from "./symbol-table.js";
-import {
-  ELEMENTARY_TYPES,
-  arrayTotalSize,
-  resolveArrayShape,
-} from "./type-utils.js";
+import { ELEMENTARY_TYPES, evalIntConst } from "./type-utils.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -578,6 +574,8 @@ export function fbInitAssignedNames(fbs: FbLookup, name: string): Set<string> {
 export interface StoredInstance {
   name: string;
   dims: number;
+  /** How many instances it stores; undefined when a bound is not known here. */
+  count?: number;
 }
 
 /**
@@ -592,10 +590,22 @@ export function storedInstance(
 ): StoredInstance | undefined {
   if ((ref.referenceKind ?? "none") !== "none") return undefined;
   let dims = 0;
+  let count: number | undefined = 1;
   let name = ref.name;
+  const times = (
+    bounds: ReadonlyArray<{ start?: number; end?: number }>,
+  ): void => {
+    for (const { start, end } of bounds) {
+      count =
+        count === undefined || start === undefined || end === undefined
+          ? undefined
+          : count * (end - start + 1);
+    }
+  };
   if (ref.arrayDimensions) {
     if ((ref.elementReferenceChain ?? []).length > 0) return undefined;
     dims = ref.arrayDimensions.length;
+    times(ref.arrayDimensions);
     name = ref.elementTypeName ?? ref.name;
   }
   const seen = new Set<string>();
@@ -608,11 +618,21 @@ export function storedInstance(
     if (def?.kind !== "ArrayDefinition" && def?.kind !== "TypeReference") break;
     const element = def.kind === "ArrayDefinition" ? def.elementType : def;
     if ((element.referenceKind ?? "none") !== "none") return undefined;
-    if (def.kind === "ArrayDefinition") dims += def.dimensions.length;
+    if (def.kind === "ArrayDefinition") {
+      dims += def.dimensions.length;
+      times(
+        def.dimensions.map((d) => {
+          const start = evalIntConst(d.start);
+          const end = evalIntConst(d.end);
+          return start === undefined || end === undefined ? {} : { start, end };
+        }),
+      );
+    }
     name = element.elementTypeName ?? element.name;
     dims += element.arrayDimensions?.length ?? 0;
+    times(element.arrayDimensions ?? []);
   }
-  return { name, dims };
+  return { name, dims, ...(count !== undefined ? { count } : {}) };
 }
 
 /** The definition of TYPE `upper`: the unit's, else a library's. */
@@ -955,13 +975,8 @@ function fbInitArgumentChecker(
       return name;
     };
     if (decl.fbInitLists !== undefined) {
-      const shape = resolveArrayShape(decl.type, ast);
-      const size =
-        shape !== undefined && shape.dims.length === stored?.dims
-          ? arrayTotalSize(shape.dims)
-          : undefined;
       // `fb : FB[(1, 2)]`: one instance takes one list
-      const expected = stored?.dims === 0 ? 1 : size;
+      const expected = stored?.count;
       if (expected !== undefined && expected !== decl.fbInitLists) {
         error(
           `'${decl.names[0] ?? ""}' has ${expected} instance${expected === 1 ? "" : "s"} but ${decl.fbInitLists} lists of init arguments`,

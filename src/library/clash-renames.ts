@@ -255,6 +255,10 @@ function renamedManifest(
       if (own.has(upper)) d.name = names.get(upper)!;
     }
   }
+  for (const [i, t] of copy.types.entries()) {
+    const declared = manifest.types[i]!.name;
+    if (t.name !== declared) t.declaredName ??= declared;
+  }
   return copy;
 }
 

@@ -192,7 +192,7 @@ This file is the summary; that file is the detail.
   (TwinCAT profile only) a PROPERTY's type and an inherited METHOD's inputs may differ from the INTERFACE's where values convert
   (`mayDiffer`, `checkRedeclaredResults`, `analyzer.ts`). C++: a class `<block>__<interface>` between the two overrides the interface's member
   and converts (`signature-adapters.ts`, `emitSignatureAdapters`); a name with more than one result type gets a defaulted `own_type<T>`
-  parameter, in the emitted copy of a library's classes too (`withOwnTypes`). OVERRIDE is compared through aliases in every dialect. Left: an
+  parameter, in the emitted copy of a library's classes too (`withOwnTypes`). OVERRIDE is compared through aliases with `differing_signatures`, not under `iec-3`. Left: an
   inherited METHOD with another number of parameters or other outputs, which TwinCAT accepts, stays refused; a member redeclared with
   another result type hides the base's instead of overriding it, with a warning. Tests: `differing-signatures-e2e.test.ts`.
 - **Library defaults and pointer results (F63 to F72, branch `fix/findings-library-values`, merged):** a library TYPE's default is
@@ -297,6 +297,49 @@ This file is the summary; that file is the detail.
   parser; `nameByPosition`, `keywords.ts`), gated by `contextual_keyword_names`. A bare NULL is the null reference
   except in a POU that declares a variable NULL; the header undefines the C++ macro where a name needs it. Tests: `declaration-keyword-names.test.ts`,
   `keyword-names-e2e.test.ts`.
+- **Review of the third project's forms (F119 to F121, branch `fix/findings-forms-5`, merged):** (F119) a library TYPE under its bare and its
+  qualified name is one type in METHOD signatures and results (`signatureKey`, `libraryTypeKey`, `analyzer.ts`), and a member stored in a
+  METHOD's library STRUCT result is typed (`resultVariableType`). (F120) `Cfg(i := 4)`, `THIS^.Cfg(...)` and `a.b[1].Cfg(...)` call the block a
+  PROPERTY of type REFERENCE TO refers to: a VAR_TEMP is bound to it first (`lower-property-calls.ts`); the instance may be in a global list, a PROGRAM,
+  a STRUCT, an ARRAY, behind a pointer, an interface or an alias, of the sources or a library. A member a library STRUCT does not have is refused
+  (`isClosedStruct`); before, g++ failed. Before, g++ failed, or with an
+  enumeration of the PROPERTY's name nothing was called. TwinCAT accepts all of them (Probe39). A PROPERTY goes before any TYPE or block of
+  its name, and a STRUCT variable's member before the value of an enumeration of the variable's name (`variableHasMember`). (F121) NULL is a
+  64-bit zero: stored in LWORD, LINT, ULINT, REAL, LREAL or a pointer, compared with any integer, refused elsewhere (`settleNull`; TwinCAT
+  C0032); as a number it needs the switch `null_as_number`, on in `dialects/twincat3.json`, off under `iec-3`. An enumeration value or global of the
+  sources, or an inherited variable, named Null hides it (`null-names.ts`), as in TwinCAT (Probe36); a library's value is taken only where its
+  enumeration is needed (not probed). An enumeration's number goes into a POINTER TO, an argument or a result with a warning (C0195) and into no interface. Also fixed: a call computed before its statement
+  keeps its output copies to itself (`generateApart`; an output into the block's own PROPERTY inside an index gave 0); a literal for a REFERENCE TO
+  STRING is copied again at each call; `p^` and a declaration `:= a` bind a string of another length; a returned REFERENCE TO goes into
+  conversions and STRINGs; init lists are counted through nested arrays and aliases (`StoredInstance.count`); a VAR_INST initial value reading itself
+  is refused (C0536) and one with a call builds (`VarInstMember.computed`); `f.q.x` through a library block's REFERENCE TO input
+  (`isReferenceMember`); ACTIONs over a library's METHODs follow the rules of the sources' (`libraryChain`, `lower-actions.ts`); an ARRAY OF PVOID
+  element is an address; `Tc2_Standard.TON` and `Tc2_Standard.LEN` name the compiler's own standard blocks and FUNCTIONs, which the pack of that
+  library leaves out (`standsForStandard`, `library-namespaces.ts`: the names in `STANDARD_NAMES`, unless another library replaces the bundled block). Tests: `library-types-in-signatures-e2e`, `property-instance-calls-e2e`,
+  `names-and-null-e2e`, `null-and-init-refusals`, `standard-library-namespace`.
+- **Open from that review, each with an error and none with a wrong value unless said:** (F122) two libraries declaring one TYPE name, `-L` only:
+  the checker reads a member of the second library's global (`gd.e`) or nested array (`dd.a[1]`) as the first library's type, so g++ or the
+  checker refuses it; a value only the second library's enumeration has needs its namespace; a library group takes no enumeration
+  value of a renamed TYPE as an array bound. (F123) `r REF= f.GetRef()` does not parse (assign the reference to a PROPERTY or go through an input);
+  `SIZEOF(f.GetRef())` gives the size of a pointer (wrong value; what TwinCAT gives is not probed); `LEN(P)` in the accessor of a REFERENCE TO STRING PROPERTY and
+  `NULL + 1` reach g++. (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
+  base type is accepted in a POINTER TO; what TwinCAT does is not probed.
+- **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
+  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F127, **wrong value**) A PROPERTY of type REFERENCE TO
+  with a SET: `f.Cfg REF= c` binds a temporary of the getter and SET never runs; `f.Cfg := c` hands SET a reference to a copy, which dangles when SET
+  keeps it. (F128) Calls through a PROPERTY not lowered: a PROPERTY behind a PROPERTY (`f.H1.Cfg(...)`), one whose type is an alias of a REFERENCE TO (both
+  fail in g++), one of a METHOD's result (refused), and in `--test` files. (F129) NULL reaches g++ in `y > NULL`, `(g + 1) = NULL`, `SEL(b, NULL, ADR(y))`,
+  `MEMCPY(...) = NULL`, `ABS(NULL)` and FOR bounds. (F130) `f.MB() = 0` for a METHOD of type POINTER TO STRING: "Cannot compare STRING with INT".
+  (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY. (F132) Reading a PROPERTY that has no GET fails in g++.
+  (F133) `iec-3` takes the grammar's words that are no keyword tokens here as names: `CLASS`, `NAMESPACE`, `USING`, `STEP`, `TRANSITION`, `INITIAL_STEP`,
+  `OVERLAP`, `INTERNAL`, `SINGLE`, `INTERVAL`, `PRIORITY`, `R_EDGE`, `F_EDGE`, `READ_ONLY`, `READ_WRITE`; which of them the standard reserves needs its text.
+- **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
+  `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
+  accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
+  (`contextual_keyword_names`; the operators were accepted before this work too), and an alias for its type in a METHOD's signature
+  (`differing_signatures`, `signatureKey`). What else `iec-3` accepts newly is a corrected error of the compiler. The audit compares errors, not
+  values, and leaves out what only a run shows. `declaration-keyword-names.test.ts` goes through the whole keyword table. Every id of
+  `FEATURES` is in `dialects/twincat3.json` but `conditional_return` (CODESYS only).
 - **Init arguments for each array element (branch `fix/findings-forms-4`, merged):** `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`, row by row, with
   `fb_init`; each argument has its `initElement`, the declaration its `fbInitLists` (`initArgumentLists`, `fb-init.ts`; `fbInitInstanceLines`,
   `codegen.ts`). TwinCAT refuses another number of lists (C0395) and accepts one list on a single instance. Tests:
@@ -304,7 +347,7 @@ This file is the summary; that file is the detail.
 - **More forms of the third project and its library (F113 to F118, branch `fix/findings-remaining`, merged):** (F113) a library TYPE with a
   `cppName` was two types, one per name: every value of it was an "Ambiguous enum member" and a STRUCT of it did not fit its own library's
   inputs. Both names now give the type named as emitted (`library-loader.ts`, `emittedLibraryTypeName`, `type-checker.ts`), and the values
-  of an enumeration whose name an earlier library has are reached through the namespace only (`hiddenByLibrary`). (F114) `NS.Value` names an enumeration
+  of an enumeration whose name an earlier library has are reached through the namespace only (`declaredName`, `firstLibraryValues`). (F114) `NS.Value` names an enumeration
   value without its TYPE (`library_namespaces`, `nameEnumeration`, `library-namespaces.ts`). (F115) what a block's own interface PROPERTY returns
   is an instance: `P.x`, `P.x := v`, `P.Q.M()`, also through THIS^ and SUPER^ (`instanceObject`, `codegen.ts`); a getter returning a library
   interface runs as a method (`namesInterface`, `lower-accessor-locals.ts`). (F116) a block's PROPERTY goes before a global, TYPE or enumeration value of

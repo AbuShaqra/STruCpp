@@ -536,6 +536,11 @@ public:
      * Constructor - initialize bound to a variable (REFERENCE TO X := target)
      */
     explicit IEC_REFERENCE_TO(target_type& var) noexcept : ptr_(&var) {}
+    /** Bound to a string variable of another length. */
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value &&
+                                     !detail::is_string_value<U>::value, int>::type = 0>
+    explicit IEC_REFERENCE_TO(U& var) noexcept : ptr_(view(var)) {}
 
     // Copy/move - default is fine
     IEC_REFERENCE_TO(const IEC_REFERENCE_TO&) = default;
@@ -933,6 +938,16 @@ template<typename T,
          typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
 inline std::uintptr_t address_bits(T v) noexcept {
     return static_cast<std::uintptr_t>(v);
+}
+/** An enumeration's number, stored as an address. */
+template<typename T,
+         typename std::enable_if<std::is_enum<T>::value, long>::type = 0>
+inline std::uintptr_t address_bits(T v) noexcept {
+    return static_cast<std::uintptr_t>(v);
+}
+template<typename T>
+inline std::uintptr_t address_bits(const IEC_ENUM_Var<T>& v) noexcept {
+    return static_cast<std::uintptr_t>(static_cast<T>(v.get()));
 }
 
 /**
@@ -1772,6 +1787,15 @@ inline IEC_REFERENCE_TO<IECString<N>> ref_bind(IECStringVar<N>& var) noexcept {
 template<size_t N>
 inline IEC_REFERENCE_TO<IECWString<N>> ref_bind(IECWStringVar<N>& var) noexcept {
     return IEC_REFERENCE_TO<IECWString<N>>(var);
+}
+/** `p^` of a POINTER TO STRING: the characters a string variable starts with. */
+template<size_t N>
+inline IEC_REFERENCE_TO<IECString<N>> ref_bind(IECString<N>& text) noexcept {
+    return IEC_REFERENCE_TO<IECString<N>>(reinterpret_cast<IECStringVar<N>&>(text));
+}
+template<size_t N>
+inline IEC_REFERENCE_TO<IECWString<N>> ref_bind(IECWString<N>& text) noexcept {
+    return IEC_REFERENCE_TO<IECWString<N>>(reinterpret_cast<IECWStringVar<N>&>(text));
 }
 
 /**

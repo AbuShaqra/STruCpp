@@ -60,9 +60,17 @@ function outerNames(
     }
     names.set(name.toUpperCase(), { values: new Set(uppers) });
   };
-  for (const { types, globals } of libraries) {
+  // A type or block of the name: the value read is the PROPERTY's
+  for (const { name } of [...unit.types, ...unit.functionBlocks]) {
+    names.set(name.toUpperCase(), {});
+  }
+  for (const { types, globals, functionBlocks } of libraries) {
+    for (const { name } of functionBlocks) names.set(name.toUpperCase(), {});
     for (const t of types) {
-      if (t.kind !== "enum") continue;
+      if (t.kind !== "enum") {
+        names.set(t.name.toUpperCase(), {});
+        continue;
+      }
       addEnumeration(
         t.name,
         (t.members ?? []).map((m) => m.name),

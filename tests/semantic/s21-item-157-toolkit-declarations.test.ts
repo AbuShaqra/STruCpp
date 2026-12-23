@@ -164,9 +164,7 @@ VAR f : FB; END_VAR
 f();
 END_PROGRAM
 `),
-    ).toEqual([
-      "Cannot access members of type 'P' directly — declare a variable of type 'P' first.",
-    ]);
+    ).toEqual(["A value of type 'BOOL' has no member 'x'"]);
   });
 
   it("allows a STRUCT property named like its type and unwraps reference aliases", () => {
@@ -273,9 +271,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
       compile(libSource("nope"), { libraries: [lib.archive] }).errors.map(
         (e) => e.message,
       ),
-    ).toEqual([
-      "Cannot access members of type 'LibS' directly — declare a variable of type 'LibS' first.",
-    ]);
+    ).toEqual(["STRUCT 'LibS' has no member 'nope'"]);
     // A library alias of REFERENCE TO and a library FB's PROPERTY resolve too
     const libRef = (type: string): string => `FUNCTION_BLOCK FB
 VAR s : LibR; r : INT; END_VAR
@@ -330,9 +326,7 @@ END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
 `),
-    ).toEqual([
-      "Cannot access members of type 'P' directly — declare a variable of type 'P' first.",
-    ]);
+    ).toEqual(["STRUCT 'ST_O' has no member 'x'"]);
   });
 
   it("does not warn on a lowered getter of a REFERENCE TO property", () => {

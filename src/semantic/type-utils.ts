@@ -1091,11 +1091,11 @@ export interface EnumMemberEntry {
  */
 export function withLibraryEnumMembers(
   own: Map<string, EnumMemberEntry>,
-  libraryEnums: Iterable<{ name: string; members: string[] }>,
+  libraryEnums: Iterable<LibraryEnumValues>,
   taken: ReadonlySet<string>,
 ): Map<string, EnumMemberEntry> {
   const library = buildEnumMemberMap(
-    [...libraryEnums].map((e) => ({
+    firstLibraryValues(libraryEnums).map((e) => ({
       name: e.name,
       members: e.members.filter(
         (m) => !taken.has(m.toUpperCase()) && !own.has(m.toUpperCase()),
@@ -1105,6 +1105,31 @@ export function withLibraryEnumMembers(
   const merged = new Map(own);
   for (const [name, entry] of library) merged.set(name, entry);
   return merged;
+}
+
+/** An enumeration of a library, by its emitted name and the one it is declared under. */
+export interface LibraryEnumValues {
+  name: string;
+  members: string[];
+  declaredName?: string;
+}
+
+/**
+ * Of several libraries' enumerations declared under one name, a bare value
+ * is the first library's that has it, as the bare TYPE name is.
+ */
+export function firstLibraryValues(
+  enums: Iterable<LibraryEnumValues>,
+): LibraryEnumValues[] {
+  const taken = new Set<string>();
+  return [...enums].map((e) => {
+    const declared = (e.declaredName ?? e.name).toUpperCase();
+    const members = e.members.filter(
+      (m) => !taken.has(`${declared}.${m.toUpperCase()}`),
+    );
+    for (const m of members) taken.add(`${declared}.${m.toUpperCase()}`);
+    return { ...e, members };
+  });
 }
 
 /**

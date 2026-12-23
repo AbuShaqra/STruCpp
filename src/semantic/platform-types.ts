@@ -29,6 +29,9 @@ const PLATFORM_TYPES: ReadonlyMap<string, string> = new Map([
   ["PVOID", "__XWORD"],
 ]);
 
+/** Prefix of the name an inline array type has, before its element's. */
+const INLINE_ARRAY = "__INLINE_ARRAY_";
+
 /** The type a platform type name (any case) stands for, or undefined. */
 export function platformTypeTarget(name: string): string | undefined {
   return PLATFORM_TYPES.get(name.toUpperCase());
@@ -92,8 +95,14 @@ export function lowerPlatformTypes(
   forEachTypeReference(ast, (node) => {
     const name = target(node.name);
     if (name !== undefined) node.name = name;
-    const element = target(node.elementTypeName);
-    if (element !== undefined) node.elementTypeName = element;
+    const written = node.elementTypeName;
+    const element = target(written);
+    if (written === undefined || element === undefined) return;
+    node.elementTypeName = element;
+    // An element read by the array's own name has the type too
+    if (node.name === `${INLINE_ARRAY}${written}`) {
+      node.name = `${INLINE_ARRAY}${element}`;
+    }
   });
 }
 

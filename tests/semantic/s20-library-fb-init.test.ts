@@ -217,10 +217,15 @@ describe("review of item 97", () => {
       symbolTableFbInitLookup(r.symbolTables),
     );
     const decl = r.ast!.programs[0]!.varBlocks[0]!.declarations[0]!;
-    expect(plan.storedInstance(decl.type)).toEqual({ name: "FB_P", dims: 1 });
+    expect(plan.storedInstance(decl.type)).toEqual({
+      name: "FB_P",
+      dims: 1,
+      count: 2,
+    });
     expect(new FbInitPlan(r.ast!).storedInstance(decl.type)).toEqual({
       name: "ARRP",
       dims: 0,
+      count: 1,
     });
     const lib = fbInitLibrary(
       "LS",
