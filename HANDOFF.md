@@ -22,6 +22,8 @@ This file is the summary; that file is the detail.
   (`dropRepeated`, `standard-parameter-names.ts`: a warning, the last value is passed; an error still for an input of a FUNCTION or
   METHOD, as in TwinCAT, and, stricter than TwinCAT, when the dropped argument holds a call other than a conversion or an output
   goes to two variables), all in `dialects/twincat3.json` only. Not covered: `--test` files.
+  An overridden argument is kept, marked `overridden`, until the analysis has checked it (`dropOverriddenArguments`). `GVL.Act()`
+  now runs the global instance where the block has a METHOD or ACTION `Act` too (`declaresMethod`, `analyzer.ts`), in every dialect.
   (c) An integer stored into a POINTER TO stays an error in every dialect (TwinCAT takes it, at most with warning C0195). CASE
   labels after ELSE are accepted in TwinCAT only (user, 2026-12-22, replacing the earlier refusal): feature `case_else_anywhere`.
   Review fixes: an output captured into another enumeration (`f(e => b)`) stays refused (`syntheticOutputs`; the capture has no
@@ -37,14 +39,11 @@ This file is the summary; that file is the detail.
   batch 7: whether bodies never reached from a PROGRAM should report warnings only. Toolkit library declarations, not this
   repository: `ROUND(in := x, N := 1)` of a library (3 in each), `FB_init` arguments of a library block (1), a pointer to an ARRAY
   of STRUCT read as the STRUCT (1), a bare `PI` beside a qualified-only library list (1); listed in the tctoolkit-team HANDOFF.md.
-  An overridden argument is kept, marked `overridden`, until the analysis has checked it (`dropOverriddenArguments`). `GVL.Act()`
-  now runs the global instance where the block has a METHOD or ACTION `Act` too (`declaresMethod`, `analyzer.ts`), in every dialect.
 - **Ask TwinCAT, do not guess (user, 2026-12-22):** a throwaway XAE project may be built to see what TwinCAT accepts. One
   FUNCTION_BLOCK per question, called from MAIN. A syntax or declaration error anywhere stops the type check of every body, so
   "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.22 used below: C0xxx.
 - **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
-  only; (4) accepted ST that gives invalid C++: a constant used as a function in a STRUCT default, a UNION over an ARRAY of a
-  STRING alias, an INTERFACE reached twice as a C++ base, a type named `ENUM`, a PROPERTY initialiser (`f : FB := (Pr := 3)`);
+  only; (4) done, see the next entry;
   (5) libraries: same-named types of two libraries are incompatible and the message prints one name twice, a bare duplicated
   name in a group compile is `Undefined type`, a single-library compile clashes with a renamed declaration of a `-L` archive;
   (5b) library features refused today: a library STRUCT in a UNION, a library INTERFACE reached more than once, exporting a
@@ -52,6 +51,16 @@ This file is the summary; that file is the detail.
   analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
   `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
   UNION and a BIT-field STRUCT initialiser that fail g++.
+- **Accepted ST that gave invalid C++ (2026-12-22, `fix/accepted-st-invalid-cpp`, merged):** a call of a constant, variable
+  or type in a TYPE's or STRUCT field's default is refused (`refuseCallee`, `analyzer.ts`), a call of a type everywhere; a UNION
+  takes aliases of STRING and WSTRING, alone or as ARRAY elements (`union_alias_string_traits`, `iec_union.hpp`); an INTERFACE
+  listed twice in one IMPLEMENTS or EXTENDS is one base (`distinctNames`, `codegen.ts`; reached by two routes it already built);
+  a TYPE whose `IEC_<name>` the runtime declares (`ENUM`, `RAW`, `SUBRANGE`) is emitted as `NAME_`, `NAME__L` in a library
+  (`RUNTIME_WRAPPER_TYPE_NAMES`, re-derived with g++ in `global-naming.test.ts`); a PROPERTY in an initial value calls its SET
+  (`propertyName`, `struct-init-codegen.ts`) and is checked (`checkInitializedProperty`): no SET, a METHOD or another type is an
+  error, as in TwinCAT, and a REFERENCE TO property is refused (not asked of TwinCAT). Where a value names a PROPERTY the array
+  element or nested block is initialized where it stands (`iec_init_at`, `arrayInPlace`), so an address its SET keeps stays valid;
+  `call-reads.ts` counts that SET when ordering globals. Tests: `accepted-st-builds-e2e.test.ts`, `property-initializer-e2e.test.ts`.
 - **`qualified_only_attribute` own names (2026-12-22, `fix/qualified-only-own-names`, merged):** a qualified-only enumeration
   takes its bare default (`TYPE E : (Idle, Run) := Run;`; `qualifyOwnDefault`, `qualified-only.ts`). A list's declarations name
   its own variables bare: `markOwnNames` (`global-lists.ts`) sets `ownList` on those nodes and leaves the text alone;
@@ -79,6 +88,12 @@ This file is the summary; that file is the detail.
   `f(o => b)` into another enumeration (C0327) and `f(o => i)` of an enumeration into an INT are valid: the first is refused, the
   second gives C++ that g++ rejects; (F15) two equal CASE labels are an error (C0216), we warn; (F16) a dot before a CONFIGURATION
   global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
+- **Found while fixing batch 4, after batch 7:** (F17) an element given twice in an initial value (`f : FB := (Pr := 3, Pr := 4)`)
+  is valid in TwinCAT, we refuse it also with `repeated_named_args`; (F18) `TYPE BOOL : STRUCT ...` is accepted and gives C++
+  that g++ rejects; (F19) a FUNCTION_BLOCK's type called as a value (`x := FB();`) is accepted and fails g++; (F25) `FB_init` runs
+  after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT; (F26) a literal too wide for its
+  INT target in an initial value is a warning, TwinCAT gives C0032; (F27) `H2(cnt, Fu(), cnt)`, `Fu` changing the global `cnt`
+  through a PROPERTY of a local instance, reads the first `cnt` after the call.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)

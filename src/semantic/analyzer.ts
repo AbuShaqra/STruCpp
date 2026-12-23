@@ -529,6 +529,8 @@ interface UndeclaredVarContext {
   checkContinue?: boolean;
   /** Loops enclosing the statements being walked. */
   loopDepth?: number;
+  /** The default of a TYPE or of a STRUCT field, which the type checker does not walk for calls. */
+  typeDefault?: boolean;
 }
 
 /**
@@ -9025,6 +9027,29 @@ export class SemanticAnalyzer {
     };
     const global = this.symbolTables.globalScope;
     check(ast.globalVarBlocks, global, {});
+    // The rest of a TYPE's default is checked where a variable takes it
+    const values = ast.types.flatMap((type) => {
+      const def = type.definition;
+      return [
+        ...(type.defaultValue !== undefined ? [type.defaultValue] : []),
+        ...(def.kind === "SubrangeDefinition"
+          ? [def.lowerBound, def.upperBound]
+          : []),
+      ];
+    });
+    for (const value of values) {
+      walkAST(value, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        const call = node as FunctionCallExpression;
+        const kind = global.lookup(call.functionName)?.kind;
+        if (
+          (kind === "constant" || kind === "variable" || kind === "type") &&
+          !this.namesFunction(call.functionName.toUpperCase())
+        ) {
+          this.refuseCallee(call, `a ${kind}`);
+        }
+      });
+    }
     // A CONFIGURATION global's `SIZEOF(T)` measures the type, as a plain global's
     for (const config of ast.configurations) {
       for (const block of config.varBlocks) {
@@ -9102,7 +9127,7 @@ export class SemanticAnalyzer {
           this.checkInitialValueNames(
             field.initialValue,
             global,
-            {},
+            { typeDefault: true },
             ast,
             this.declaredTypeName(field.type),
           );
@@ -10748,6 +10773,35 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** Whether `upper` is also a function: `TIME()` beside the type TIME. */
+  private namesFunction(upper: string): boolean {
+    return (
+      isElementaryType(upper) ||
+      this.stdRegistry.isStandardFunction(upper) ||
+      this.symbolTables.lookupFunction(upper) !== undefined ||
+      RUNTIME_CALLABLE_NAMES.has(upper) ||
+      TABLE35_FUNCTIONS.has(upper)
+    );
+  }
+
+  /** Refuse a call of `what`, which is no function or block instance. */
+  private refuseCallee(call: FunctionCallExpression, what: string): void {
+    const span = call.sourceSpan;
+    const reported = this.errors.some(
+      (e) =>
+        e.line === span.startLine &&
+        e.column === span.startCol &&
+        e.file === span.file,
+    );
+    if (reported) return;
+    this.addError(
+      `Cannot call '${call.functionName}': it is ${what}, not a function or function block instance`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
   /**
    * Error on a bare call whose name is no function, function block instance,
    * method, standard function or other declared callable in scope (C++
@@ -10816,8 +10870,29 @@ export class SemanticAnalyzer {
         }
         // A scalar variable named Ref does not shadow FUNCTION Ref or the
         // REF operator diagnosis; other scalar variables keep the old silence.
-        if (upper !== "REF") return;
+        if (upper !== "REF") {
+          if (ctx.typeDefault === true && !this.namesFunction(upper)) {
+            this.refuseCallee(call, "a variable");
+          }
+          return;
+        }
+      } else if (hit.kind === "type") {
+        if (
+          !this.namesFunction(upper) &&
+          !this.isContextName(upper, ctx) &&
+          !this.isOwnMethod(upper, ctx)
+        ) {
+          this.refuseCallee(call, "a type");
+        }
+        return;
       } else if (hit.kind !== "constant" || upper !== "REF") {
+        if (
+          hit.kind === "constant" &&
+          ctx.typeDefault === true &&
+          !this.namesFunction(upper)
+        ) {
+          this.refuseCallee(call, "a constant");
+        }
         return;
       }
     }

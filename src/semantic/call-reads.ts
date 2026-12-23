@@ -270,7 +270,7 @@ export class CallReadTracer {
         decl.initialValue &&
         !this.bindsInterface(this.tyOf(decl.type), decl.initialValue)
       ) {
-        this.walk(decl.initialValue, ctx, unit);
+        this.initializer(decl.initialValue, decl.type, ctx, unit);
       }
       if (args) {
         for (const a of decl.fbInitArguments ?? []) {
@@ -543,7 +543,9 @@ export class CallReadTracer {
     );
     for (const block of ctx.blocks) {
       for (const decl of block.declarations) {
-        if (decl.initialValue) this.walk(decl.initialValue, full, unit);
+        if (decl.initialValue) {
+          this.initializer(decl.initialValue, decl.type, full, unit);
+        }
         // A local instance is created on each call
         if (
           block.blockType !== "VAR_EXTERNAL" &&
@@ -653,7 +655,9 @@ export class CallReadTracer {
           const unit = this.newUnit();
           const ctx: Context = { blocks: [], writes: new Set() };
           for (const field of struct.fields) {
-            if (field.initialValue) this.walk(field.initialValue, ctx, unit);
+            if (field.initialValue) {
+              this.initializer(field.initialValue, field.type, ctx, unit);
+            }
             for (const k of this.typeUnits(this.tyOf(field.type))) {
               unit.runs.add(k);
             }
@@ -687,7 +691,9 @@ export class CallReadTracer {
           continue;
         }
         for (const decl of block.declarations) {
-          if (decl.initialValue) this.walk(decl.initialValue, ctx, unit);
+          if (decl.initialValue) {
+            this.initializer(decl.initialValue, decl.type, ctx, unit);
+          }
           for (const a of decl.fbInitArguments ?? []) {
             this.walk(a.value, ctx, unit);
           }
@@ -712,6 +718,51 @@ export class CallReadTracer {
       value.kind === "VariableExpression" &&
       stepsOf(value).length === 0
     );
+  }
+
+  private initializer(
+    value: Expression,
+    type: TypeReference,
+    ctx: Context,
+    unit: Unit,
+  ): void {
+    this.walk(value, ctx, unit);
+    this.initializedProperties(value, this.tyOf(type), unit);
+  }
+
+  /** Run the SET of each PROPERTY `value`, an initial value of type `ty`, names. */
+  private initializedProperties(
+    value: Expression,
+    ty: Typed,
+    unit: Unit,
+  ): void {
+    if (value.kind === "ParenthesizedExpression") {
+      this.initializedProperties(value.expression, ty, unit);
+      return;
+    }
+    if (ty === undefined || ty === UNKNOWN) return;
+    const base = this.deAlias(ty);
+    if (base === undefined || base === UNKNOWN) return;
+    if (value.kind === "ArrayLiteralExpression") {
+      if (!("array" in base)) return;
+      // The rows of a multi-dimensional array hold its elements
+      const element = base.array;
+      for (const e of value.elements) {
+        const row =
+          e.kind === "ArrayLiteralExpression" &&
+          value.elementsAreArrays !== true;
+        this.initializedProperties(e, row ? base : element, unit);
+      }
+      return;
+    }
+    if (value.kind !== "StructInitializerExpression") return;
+    const fb = "array" in base ? undefined : this.fbs.get(base.name);
+    const holder: Receiver =
+      fb !== undefined ? this.exactly(fb) : { ty: base, dynamic: false };
+    for (const e of value.elements) {
+      const member = this.field(holder, e.name, true, value, unit);
+      this.initializedProperties(e.value, member.ty, unit);
+    }
   }
 
   private walk(root: ASTNode, ctx: Context, unit: Unit): void {

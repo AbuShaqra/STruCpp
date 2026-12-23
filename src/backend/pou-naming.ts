@@ -45,7 +45,10 @@ import type {
   ProjectVarDeclaration,
   VarExternalDeclaration,
 } from "../project-model.js";
-import { RUNTIME_NAMESPACE_NAMES } from "./global-naming.js";
+import {
+  RUNTIME_NAMESPACE_NAMES,
+  RUNTIME_WRAPPER_TYPE_NAMES,
+} from "./global-naming.js";
 
 /** The C++ name of a user POU or type named like a runtime function. */
 function renamed(name: string): string {
@@ -342,9 +345,14 @@ class PouRenamer {
           break;
         case "StructDefinition":
           // Fields inherited through EXTENDS are not walked: rename them here.
-          for (const field of (n as StructDefinition).fields) {
+          (n as StructDefinition).fields.forEach((field, i) => {
             this.renameTypeRef(field.type);
-          }
+            const inherited =
+              i < ((n as StructDefinition).inheritedDeclarations ?? 0);
+            if (inherited && field.initialValue !== undefined) {
+              this.visit(field.initialValue);
+            }
+          });
           break;
         case "FunctionCallExpression":
         case "MockFunctionStatement": {
@@ -475,7 +483,9 @@ export function ownCppNames(
   for (const d of own) {
     const upper = d.name.toUpperCase();
     if (names.has(upper)) continue;
-    const runtime = RUNTIME_NAMESPACE_NAMES.has(upper);
+    const runtime =
+      RUNTIME_NAMESPACE_NAMES.has(upper) ||
+      (d.kind === "TypeDeclaration" && RUNTIME_WRAPPER_TYPE_NAMES.has(upper));
     let cpp = runtime ? renamed(d.name) : d.name;
     const library = libraryCppNames.get(cpp.toUpperCase());
     // `Div` → `Div_` must not take a name another declaration has (`Div_`)

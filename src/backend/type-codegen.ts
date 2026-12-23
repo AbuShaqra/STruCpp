@@ -107,6 +107,22 @@ export interface TypeCodeGenOptions {
   callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
   /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
   structCppName?: ((typeName: string) => string | undefined) | undefined;
+  /** The PROPERTY `field` of block `owner`, as declared; undefined when it names none. */
+  propertyName?:
+    | ((field: string, owner: string | undefined) => string | undefined)
+    | undefined;
+  /** The declared type of that PROPERTY. */
+  propertyType?:
+    | ((field: string, owner: string | undefined) => TypeReference | undefined)
+    | undefined;
+  /** The C++ name of member `field` of `owner`. */
+  memberCppName?:
+    | ((field: string, owner: string | undefined) => string)
+    | undefined;
+  /** Member `field` of `owner` is a REFERENCE TO. */
+  memberIsReference?:
+    | ((field: string, owner: string | undefined) => boolean)
+    | undefined;
 }
 
 /**
@@ -269,7 +285,15 @@ export class TypeCodeGenerator {
   private structInitEmitter: StructInitEmitter = {
     emitValue: (value: Expression): string => this.expressionToCpp(value),
     memberName: (fieldName: string, owner: string | undefined): string =>
-      this.bitInitMember(fieldName, owner) ?? fieldName,
+      this.bitInitMember(fieldName, owner) ??
+      this.options.memberCppName?.(fieldName, owner) ??
+      fieldName,
+    fieldIsReference: (fieldName: string, owner: string | undefined): boolean =>
+      this.options.memberIsReference?.(fieldName, owner) === true,
+    propertyName: (fieldName: string, owner: string | undefined) =>
+      this.options.propertyName?.(fieldName, owner),
+    propertyType: (fieldName: string, owner: string | undefined) =>
+      this.options.propertyType?.(fieldName, owner),
     fieldTypeName: (fieldName: string, owner: string | undefined) =>
       this.bitInitFieldType(fieldName, owner),
     arrayElementTypeName: (typeName: string | undefined) =>

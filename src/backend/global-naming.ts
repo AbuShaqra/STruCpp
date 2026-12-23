@@ -303,6 +303,32 @@ export function withGlobalCppNames<T>(
   }
 }
 
+/**
+ * Upper-case ST type names whose variable wrapper `IEC_<name>` the runtime
+ * headers already declare. `tests/integration/global-naming.test.ts`
+ * re-derives the set with g++ and fails when it drifts.
+ */
+export const RUNTIME_WRAPPER_TYPE_NAMES: ReadonlySet<string> = new Set([
+  "ARRAY_1D",
+  "ARRAY_2D",
+  "ARRAY_3D",
+  "ENUM",
+  "INOUT",
+  "ITF",
+  "KIND_DATE",
+  "KIND_DT",
+  "KIND_TIME",
+  "KIND_TOD",
+  "LONG_DATE_AND_TIME",
+  "LONG_TIME_OF_DAY",
+  "NS_PER_DAY",
+  "RAW",
+  "SECONDS_PER_DAY",
+  "SIZEOF",
+  "SUBRANGE",
+  "XWORD",
+]);
+
 /** True when {@link globalCppName} gives `name` another C++ name. */
 export function globalIsRenamed(name: string): boolean {
   const upper = name.toUpperCase();

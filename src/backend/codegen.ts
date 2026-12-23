@@ -381,6 +381,17 @@ interface LocatedVarDescriptor {
   elementIndex?: number;
 }
 
+/** `names` without the repeats, ignoring case (`IMPLEMENTS I_A, I_A` names one base). */
+function distinctNames(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return names.filter((name) => {
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    return true;
+  });
+}
+
 /**
  * Physical lines one emitted string occupies in the joined output: one, plus
  * one for each newline inside it (a library chunk or a type block may carry
@@ -4153,6 +4164,14 @@ export class CodeGenerator {
         ),
       ),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
+      propertyName: (field, owner): string | undefined =>
+        this.resolvePropertyName(owner, field),
+      propertyType: (field, owner): TypeReference | undefined =>
+        this.resolvePropertyType(owner, field),
+      memberCppName: (field, owner): string =>
+        this.getStructInitEmitter().memberName(field, owner),
+      memberIsReference: (field, owner): boolean =>
+        this.isReferenceMember(owner, field, true),
     });
     if (ast.types.length > 0) {
       const lateStructNames = new Set(lateStructs.map((n) => n.toUpperCase()));
@@ -5002,7 +5021,7 @@ export class CodeGenerator {
     }
     if (fb.implements) {
       const inherited = this.inheritedImplements.get(fb.name.toUpperCase());
-      for (const iface of fb.implements) {
+      for (const iface of distinctNames(fb.implements)) {
         if (inherited?.has(iface.toUpperCase()) === true) continue;
         bases.push(this.interfaceBaseSpec(iface));
       }
@@ -5542,7 +5561,9 @@ export class CodeGenerator {
   ): void {
     const extendsClause =
       iface.extends && iface.extends.length > 0
-        ? ` : ${iface.extends.map((e) => this.interfaceBaseSpec(e)).join(", ")}`
+        ? ` : ${distinctNames(iface.extends)
+            .map((e) => this.interfaceBaseSpec(e))
+            .join(", ")}`
         : "";
 
     this.emitHeaderLineDirective(iface.sourceSpan.startLine);
@@ -21408,6 +21429,19 @@ export class CodeGenerator {
     return methodName;
   }
 
+  /** The declared type of PROPERTY `fieldName` of block `typeName`, own, inherited or a library's. */
+  private resolvePropertyType(
+    typeName: string | undefined,
+    fieldName: string,
+  ): TypeReference | undefined {
+    const tables = this._symbolTables;
+    if (typeName === undefined || tables === undefined) return undefined;
+    const block = tables.lookupFunctionBlock(
+      this.resolvedTypeName(typeName) ?? typeName,
+    );
+    return tables.propertyInChain(block, fieldName)?.property.type;
+  }
+
   /**
    * Resolve a property name from the property name map.
    * Returns the declared property name if the field is a property, undefined otherwise.
@@ -25155,6 +25189,16 @@ export class CodeGenerator {
         )
           ? `${fieldName}_`
           : fieldName),
+      propertyName: (
+        fieldName: string,
+        ownerTypeName: string | undefined,
+      ): string | undefined =>
+        this.resolvePropertyName(ownerTypeName, fieldName),
+      propertyType: (
+        fieldName: string,
+        ownerTypeName: string | undefined,
+      ): TypeReference | undefined =>
+        this.resolvePropertyType(ownerTypeName, fieldName),
       fieldTypeName: (
         fieldName: string,
         ownerTypeName: string | undefined,
