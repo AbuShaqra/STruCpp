@@ -747,6 +747,20 @@ export function settleLibraryAliases(symbolTables: SymbolTables): void {
         ?.definition;
     }
   }
+  // A library's variables of such an alias
+  for (const symbol of symbolTables.globalScope.getAllSymbols()) {
+    if (symbol.kind !== "variable") continue;
+    const type = symbol.declaration?.type;
+    if (
+      type === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined
+    ) {
+      continue;
+    }
+    const settled = own(type.name);
+    if (settled !== undefined) symbol.type = settled;
+  }
 }
 
 /**
@@ -860,12 +874,13 @@ export function registerLibrarySymbols(
   // For a struct with exported fields, register a real StructType carrying its
   // member types, so member access on a dependency struct (e.g. `MATH.PI`)
   // resolves to the field's type rather than staying untyped.
+  // A type's declared and emitted name are one type, named as emitted
   const structTypes = new Map<string, StructType>();
   for (const t of manifest.types) {
     if ((t.kind !== "struct" && t.kind !== "union") || !t.fields) continue;
     const struct: StructType = {
       typeKind: "struct",
-      name: t.name,
+      name: t.cppName ?? t.name,
       fields: new Map<string, IECType>(
         t.fields.map((f) => [
           f.name,
@@ -879,11 +894,8 @@ export function registerLibrarySymbols(
       ),
     } as StructType;
     structTypes.set(t.name.toUpperCase(), struct);
-    if (t.cppName !== undefined && t.cppName !== t.name) {
-      structTypes.set(t.cppName.toUpperCase(), {
-        ...struct,
-        name: t.cppName,
-      } as StructType);
+    if (t.cppName !== undefined) {
+      structTypes.set(t.cppName.toUpperCase(), struct);
     }
   }
 
@@ -893,15 +905,12 @@ export function registerLibrarySymbols(
     if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
     const enumType: EnumType = {
       typeKind: "enum",
-      name: t.name,
+      name: t.cppName ?? t.name,
       values: t.members.map((m) => m.name),
     } as EnumType;
     enumTypes.set(t.name.toUpperCase(), enumType);
-    if (t.cppName !== undefined && t.cppName !== t.name) {
-      enumTypes.set(t.cppName.toUpperCase(), {
-        ...enumType,
-        name: t.cppName,
-      } as EnumType);
+    if (t.cppName !== undefined) {
+      enumTypes.set(t.cppName.toUpperCase(), enumType);
     }
   }
 
@@ -980,12 +989,16 @@ export function registerLibrarySymbols(
           ? ({ ...resolvedType, name: t.cppName } as IECType)
           : resolvedType;
       const aliasDeclaration = { ...typeDeclaration, name: t.cppName };
+      const bareType = symbolTables.globalScope.lookupTypeLikeLocal(t.name);
       try {
         defineLibraryDeclaration(symbolTables, manifest.name, t, {
           ...typeSymbol,
           name: t.cppName,
           declaration: aliasDeclaration,
           resolvedType: emittedResolvedType,
+          ...(bareType !== undefined && bareType !== typeSymbol
+            ? { hiddenByLibrary: true }
+            : {}),
         } as AnySymbol);
       } catch (e) {
         if (!(e instanceof DuplicateSymbolError)) throw e;

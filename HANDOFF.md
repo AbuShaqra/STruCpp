@@ -239,8 +239,7 @@ This file is the summary; that file is the detail.
   A FUNCTION's own result has its declared type in an expression. `STRING(.K)` takes the global beside a local `K` (the name keeps its
   dot in `maxLength`). The legacy WSTRING calls of an older archive are decided by its own library and dependencies (`withLegacyCalls`).
   A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
-- **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F80) one
-  variable bound to two enumeration in/outs of a call is copied twice, by reference in TwinCAT.
+- **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION.
 - **After the third review (branch `fix/findings-review-2`, merged):** the right operand of AND_THEN and OR_ELSE no longer runs when the
   left one decides and both touch the same variable (`sequencedBinaries`), and an in/out passed by copy there, or beside a call changing its
   index, is copied where it is called (`globalInOutCallWraps`). A FOR over an enumeration takes any integer start, counts in a FUNCTION's own
@@ -280,12 +279,54 @@ This file is the summary; that file is the detail.
 - **Left by the fifth review, open, low:** (F95) a STRUCT field's default `KD + KD` into a LINT, and `NOT V7` of an enumeration value,
   differ from the same expression in a body (`struct-defaults.ts`, `type-codegen.ts`); (F96) `fa[FX(e)] := FX(e)` with a copied
   enumeration in/out loses an update; (F97) `LIMIT(0, ki, 200) + k2` wraps at 16 bits; (F98) `U2 + U2` of a USINT enumeration is 146 in a
-  body and 402 as a library default; (F99) a METHOD's VAR_INST naming another VAR_INST in its initial value fails g++; (F100) a
-  VAR_INST named as another METHOD of the block fails g++; (F101) an initial value `.gx` in a library's block fails g++ in its consumer
-  (`LA__GX` not declared). On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
+  body and 402 as a library default. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
-- **Left by the fourth review, open, low:** (F92) `b[Nx()] S= v`, `R=` and `a := b[Nx()] := v` evaluate the index twice, so the wrong
-  element is read or set (`buildAssignmentStatement`, `ast-builder.ts`, repeats the target); (F94) a PROPERTY typed as a subrange where the INTERFACE has its base type is
+- **Forms of a third project (branch `fix/findings-remaining`, merged), each checked in a TwinCAT probe build:** INTERNAL METHODs and
+  PROPERTYs are PUBLIC in the project and not reachable for a library's consumer (`internal`, `ast-builder.ts`; `manifestVisibility`,
+  `library-compiler.ts`); accessors declare VAR_INST (`var_inst`), VAR_INPUT and VAR_OUTPUT, the last two as locals (new switch
+  `accessor_parameters`, TwinCAT only, `lower-accessor-locals.ts`); init arguments without names, `FB(1, 2)` (`fb_init`, `namePositionalInitArguments`, `fb-init.ts`);
+  `__QUERYINTERFACE` and `__QUERYPOINTER` of an instance, a REFERENCE TO an interface, a PROPERTY or a call result, and
+  `__ISVALIDREF` of the last two (`queryAccessType`, `queryInstanceBlock`, `type-checker.ts`; `query_source`, `iec_pointer.hpp`); a PVOID
+  passed to a POINTER TO input; ON and WITH as enumeration values and names (`contextual_keyword_names`); an ACTION redeclared in a
+  derived block (new switch `action_override`, TwinCAT only, `lower-actions.ts`; that TwinCAT dispatches it like a METHOD is an
+  assumption: a build cannot show it and its documentation does not say); `P.M()` through the block's own REFERENCE TO PROPERTY `P`, also one
+  with the name of its block type (`ownPropertyReceiver`); a METHOD input with the name of an INTERFACE METHOD failed g++. Tests:
+  `twincat-project-forms.test.ts`, `twincat-project-forms-e2e.test.ts`. Not yet: the names RESOURCE, CONFIGURATION, PROGRAM, TYPE,
+  INTERFACE, METHOD, PROPERTY, NULL and NON_RETAIN, and init lists for each element, `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`.
+- **More forms of the third project and its library (F113 to F118, branch `fix/findings-remaining`, merged):** (F113) a library TYPE with a
+  `cppName` was two types, one per name: every value of it was an "Ambiguous enum member" and a STRUCT of it did not fit its own library's
+  inputs. Both names now give the type named as emitted (`library-loader.ts`, `emittedLibraryTypeName`, `type-checker.ts`), and the values
+  of an enumeration whose name an earlier library has are reached through the namespace only (`hiddenByLibrary`). (F114) `NS.Value` names an enumeration
+  value without its TYPE (`library_namespaces`, `nameEnumeration`, `library-namespaces.ts`). (F115) what a block's own interface PROPERTY returns
+  is an instance: `P.x`, `P.x := v`, `P.Q.M()`, also through THIS^ and SUPER^ (`instanceObject`, `codegen.ts`); a getter returning a library
+  interface runs as a method (`namesInterface`, `lower-accessor-locals.ts`). (F116) a block's PROPERTY goes before a global, TYPE or enumeration value of
+  its name (`own-property-names.ts`), and a variable named like an enumeration TYPE may be a STRUCT. (F117) a REFERENCE TO STRING(n) refers to a string
+  of another length (new switch `string_reference_lengths`, TwinCAT only): strings start alike and end at a NUL, so it is the same variable
+  seen with another length. (F118) `p^ := q^` and stores through such a reference copy up to the NUL (`iec_store_string`): a whole copy
+  overwrote what follows a shorter variable. Refused still, accepted by TwinCAT: a string literal for a REFERENCE TO STRING input, and
+  `fb(r REF= x)` as an argument. Tests: `interface-properties`, `library-type-names`, `string-reference-lengths` (`-e2e.test.ts`).
+  With its real library sources the project's library has no compiler gap left; what remains comes from declarations its stub packs lack.
+- **What initial values read (F102 to F105, branch `fix/findings-remaining`, merged):** a METHOD's own input or local is no longer taken
+  for the block's variable of its name (a regression of `fix/findings-review-4`), a REFERENCE TO bound to `a[i]` waits for a later `i`,
+  accessors with variables are looked into, and `pp^^` counts what each pointer points to (`initial-value-order.ts`). Test:
+  `initial-value-reads-e2e.test.ts`.
+- **The sixth review (F101, F106 to F112, branch `fix/findings-remaining`, merged):** `.gx` in a library's code where a local or PROPERTY has
+  that name is a dependency of its chunk (`listedGlobalName`, `library-chunks.ts`); an alias of another library's enumeration keeps its
+  default (`enumAliasDefault`) and types a library's global (`settleLibraryAliases`); a METHOD input default `ADR(K)` of a block's constant
+  points to a static copy (`lower-input-defaults.ts`), and one reaching `a[i]` or `s.k` of a base block from a library names the member
+  (`generateVariableExpression`); `f : FI := (a := Cnt())` with an own METHOD (`namesLocalVariable`); a returned REFERENCE TO passed as a value,
+  `VI(f.GI())`, `ABS(f.GI())` (`readReturnedReferences`); `q : POINTER TO INT := G()` and `q3 : PA := q` with PA an alias of POINTER TO ARRAY.
+  Test: `library-and-default-values-e2e.test.ts`. `NOT 1` as a BOOL field's default was TRUE (`notToCpp`, `type-codegen.ts`, fixed in
+  `fix/findings-review-2`).
+- **VAR_INST initial values (F99, F100, branch `fix/findings-remaining`, merged):** a METHOD's VAR_INST initial value reads the
+  VAR_INST names of that METHOD, a later one too: the members are declared in the order they read each other
+  (`collectVarInstMembers`, `nameVarInst`, `codegen.ts`). Before, the C++ named the bare variable and failed in g++. Test:
+  `var-inst-initial-values-e2e.test.ts`.
+- **Indices and in/outs named once (F80, F92, branch `fix/findings-remaining`, merged):** `b[Nx()] S= v`, `R=` and
+  `a := b[Nx()] := v` compute the index once (`computedOnce`, `shareIndices`, `ast-builder.ts`; `generateOnceComputed`, `codegen.ts`), and
+  two in/outs of a call bound to one variable by copy share the copy (`sharesInOutCopy`). Not covered: one of them bound by reference.
+  Test: `targets-evaluated-once-e2e.test.ts`.
+- **Left by the fourth review, open, low:** (F94) a PROPERTY typed as a subrange where the INTERFACE has its base type is
   refused with `differing_signatures`.
 - **Results and names of libraries (F74, F78, F85, F88 to F91, branch `fix/findings-library-names-2`, merged):** a call returning
   REFERENCE TO is a variable itself: `f.GI() := 9` (with `call_result_access`; `wholeCallResult`, `ast.ts`) and `FIO(f.GI())`; an archive

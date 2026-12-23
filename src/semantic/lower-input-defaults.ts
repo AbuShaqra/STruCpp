@@ -83,6 +83,8 @@ type Use = VariableExpression | FunctionCallExpression;
 interface Copied {
   blockType: VarBlockType;
   isConstant: boolean;
+  /** A constant whose address the default takes: it must outlive the FUNCTION. */
+  isStatic?: true;
   decl: VarDeclaration;
 }
 
@@ -384,6 +386,9 @@ class InputDefaults {
           // Its own value reads it
           return false;
         }
+        if (copy?.blockType === "VAR" && referred.has(use)) {
+          copy.isStatic = true;
+        }
         meanings.set(name, (meanings.get(name) ?? new Set()).add(copy));
         if (copy !== undefined) bound.push({ use, copy });
       }
@@ -581,9 +586,10 @@ class InputDefaults {
     });
     // A reference is bound, every other value is assigned
     const bound = this.isReferenceTo(decl.type);
-    const blocks = locals.copies.map((l) =>
-      varBlock(l.blockType, l.isConstant, l.decl, span),
-    );
+    const blocks = locals.copies.map((l) => ({
+      ...varBlock(l.blockType, l.isConstant, l.decl, span),
+      ...(l.isStatic === true ? { isStatic: true as const } : {}),
+    }));
     for (const param of locals.params) {
       blocks.push(
         varBlock(
@@ -672,9 +678,10 @@ class InputDefaults {
         : {}),
     });
     const bound = this.isReferenceTo(decl.type);
-    const blocks = locals.copies.map((l) =>
-      varBlock(l.blockType, l.isConstant, l.decl, span),
-    );
+    const blocks = locals.copies.map((l) => ({
+      ...varBlock(l.blockType, l.isConstant, l.decl, span),
+      ...(l.isStatic === true ? { isStatic: true as const } : {}),
+    }));
     for (const param of locals.params) {
       blocks.push(
         varBlock(

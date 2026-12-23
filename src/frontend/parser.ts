@@ -1083,7 +1083,7 @@ export class STParser extends CstParser {
    * Enumeration member: NAME or NAME := value
    */
   public enumMember = this.RULE("enumMember", () => {
-    this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
     this.OPTION(() => {
       this.CONSUME(tokens.Assign);
       this.SUBRULE(this.expression);

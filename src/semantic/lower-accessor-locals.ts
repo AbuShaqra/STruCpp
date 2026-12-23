@@ -39,12 +39,27 @@ import type {
 } from "../frontend/ast.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { FEATURES } from "../dialect/features.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 
 const ACCESSOR_BLOCKS: ReadonlySet<VarBlockType> = new Set<VarBlockType>([
   "VAR",
   "VAR_TEMP",
+  "VAR_INST",
 ]);
+
+/** The blocks feature accessor_parameters adds. */
+const PARAMETER_BLOCKS: ReadonlySet<VarBlockType> = new Set<VarBlockType>([
+  "VAR_INPUT",
+  "VAR_OUTPUT",
+]);
+
+/** No call reaches an accessor's own VAR_INPUT or VAR_OUTPUT: they are locals. */
+function asLocals(block: VarBlock): VarBlock {
+  return block.blockType === "VAR_INPUT" || block.blockType === "VAR_OUTPUT"
+    ? { ...block, blockType: "VAR" }
+    : block;
+}
 
 /** The name of the method that holds an accessor's body. */
 export function accessorMethodName(
@@ -62,11 +77,19 @@ function lowerOne(
   blocks: VarBlock[],
   body: Statement[],
   errors: CompileError[],
+  parameters: boolean,
 ): string | undefined {
-  const refused = blocks.find((b) => !ACCESSOR_BLOCKS.has(b.blockType));
+  const refused = blocks.find(
+    (b) =>
+      !ACCESSOR_BLOCKS.has(b.blockType) &&
+      !(parameters && PARAMETER_BLOCKS.has(b.blockType)),
+  );
   if (refused) {
+    const hint = PARAMETER_BLOCKS.has(refused.blockType)
+      ? `; ${refused.blockType} needs the feature ${FEATURES.accessor_parameters.id}`
+      : "";
     errors.push({
-      message: `A property accessor declares only VAR or VAR_TEMP variables, not ${refused.blockType} (${accessor} of '${prop.name}')`,
+      message: `A property accessor declares only VAR, VAR_TEMP or VAR_INST variables, not ${refused.blockType} (${accessor} of '${prop.name}')${hint}`,
       line: refused.sourceSpan.startLine,
       column: refused.sourceSpan.startCol,
       severity: "error",
@@ -108,12 +131,45 @@ function lowerOne(
     isAbstract: false,
     isFinal: false,
     isOverride: false,
-    varBlocks: [value, ...blocks],
+    varBlocks: [value, ...blocks.map(asLocals)],
     body,
     fromAccessor: true,
   };
   fb.methods.push(method);
   return name;
+}
+
+/** Whether `type` is an INTERFACE of the unit or a library, by name or through plain aliases. */
+function namesInterface(
+  unit: CompilationUnit,
+  type: TypeReference,
+  libraryInterface: (upper: string) => boolean,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
+): boolean {
+  const seen = new Set<string>();
+  let current = type;
+  for (;;) {
+    const upper = current.name.toUpperCase();
+    if (
+      (current.referenceKind ?? "none") !== "none" ||
+      current.arrayDimensions !== undefined ||
+      seen.has(upper)
+    ) {
+      return false;
+    }
+    seen.add(upper);
+    const own = unit.interfaces.some(
+      (i) =>
+        i.name.toUpperCase() === upper ||
+        i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+    );
+    if (own) return true;
+    const alias = typeNamed(unit, upper)?.definition;
+    if (alias === undefined && libraryInterface(upper)) return true;
+    const next = alias ?? libraryTypeDefinition?.(upper);
+    if (next?.kind !== "TypeReference") return false;
+    current = next;
+  }
 }
 
 /** A library FUNCTION_BLOCK as a GET body sees it through EXTENDS. */
@@ -140,6 +196,8 @@ export function lowerAccessorLocals(
     fromBlock?: string,
   ) => LibraryBaseShape | undefined = () => undefined,
   libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
+  parameters = false,
+  libraryInterface: (upper: string) => boolean = () => false,
 ): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
@@ -156,6 +214,7 @@ export function lowerAccessorLocals(
           prop,
           libraryBase,
           libraryTypeDefinition,
+          libraryInterface,
         )
       ) {
         prop.getterVarBlocks = [];
@@ -168,6 +227,7 @@ export function lowerAccessorLocals(
           prop.getterVarBlocks,
           prop.getter,
           errors,
+          parameters,
         );
         if (name !== undefined) {
           prop.getter = [];
@@ -182,6 +242,7 @@ export function lowerAccessorLocals(
           prop.setterVarBlocks,
           prop.setter,
           errors,
+          parameters,
         );
         if (name !== undefined) {
           prop.setter = [];
@@ -293,6 +354,7 @@ function getterChangesInstance(
     fromBlock?: string,
   ) => LibraryBaseShape | undefined,
   libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
+  libraryInterface: (upper: string) => boolean = () => false,
 ): boolean {
   const members = new Set<string>();
   const methods = new Set<string>();
@@ -329,20 +391,8 @@ function getterChangesInstance(
   }
   // An interface result refers to an instance: bound in a const getter, the
   // instance would be const (`PJ := inner`).
-  const type = prop.type;
-  if (
-    (type.referenceKind === undefined || type.referenceKind === "none") &&
-    type.arrayDimensions === undefined &&
-    unit.interfaces.some(
-      (i) =>
-        i.name.toUpperCase() === type.name.toUpperCase() ||
-        i.aliases?.some(
-          (alias) => alias.toUpperCase() === type.name.toUpperCase(),
-        ) === true,
-    )
-  ) {
+  if (namesInterface(unit, prop.type, libraryInterface, libraryTypeDefinition))
     return true;
-  }
   const self = prop.name.toUpperCase();
   const rootOf = (name: string): string => name.split(".")[0]!.toUpperCase();
   const isInstance = (root: string): boolean =>

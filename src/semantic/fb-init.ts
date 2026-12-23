@@ -18,6 +18,7 @@ import {
   typeNamed,
 } from "../frontend/declaration-index.js";
 import type {
+  Argument,
   AssignmentStatement,
   CompilationUnit,
   ElementaryType,
@@ -847,6 +848,54 @@ export function validateEmptyInitParentheses(
   }
 }
 
+/**
+ * `fb : FB_A(1, 2)`: name the leading positional arguments after the inputs of
+ * the nearest FB_init that declares any, in order. Returns the first one that
+ * no input takes, or that follows a named one.
+ */
+function namePositionalInitArguments(
+  args: readonly Argument[],
+  inits: ReturnType<typeof fbInitChain>,
+): { argument: Argument; message: string } | undefined {
+  if (args.every((a) => a.name !== undefined)) return undefined;
+  const inputs = inits
+    .map(({ method }) =>
+      method.varBlocks
+        .filter((b) => b.blockType === "VAR_INPUT")
+        .flatMap((b) => b.declarations)
+        .flatMap((d) => d.names)
+        .filter(
+          (n) =>
+            !(FB_INIT_FLAGS as readonly string[]).includes(n.toUpperCase()),
+        ),
+    )
+    .filter((names) => names.length > 0)
+    .at(-1);
+  let named = false;
+  for (const [i, argument] of args.entries()) {
+    if (argument.name !== undefined) {
+      named = true;
+      continue;
+    }
+    if (named) {
+      return {
+        argument,
+        message:
+          "A positional init argument cannot follow a named one: write 'input := value'",
+      };
+    }
+    const name = inputs?.[i];
+    if (name === undefined) {
+      return {
+        argument,
+        message: `Too many init arguments: FB_init takes ${inputs?.length ?? 0}`,
+      };
+    }
+    argument.name = name;
+  }
+  return undefined;
+}
+
 /** The check of one declaration's init arguments, in the block it stands in. */
 function fbInitArgumentChecker(
   ast: CompilationUnit,
@@ -893,14 +942,12 @@ function fbInitArgumentChecker(
       return name;
     };
     const seen = new Set<string>();
+    const excess = namePositionalInitArguments(args, inits);
+    if (excess !== undefined) {
+      error(excess.message, excess.argument.sourceSpan);
+    }
     for (const arg of [...args, ...(decl.omittedInitArguments ?? [])]) {
-      if (arg.name === undefined) {
-        error(
-          "Init arguments must be named: write 'input := value'",
-          arg.sourceSpan,
-        );
-        continue;
-      }
+      if (arg.name === undefined) continue;
       const name = arg.name.toUpperCase();
       if (arg.isOutput) {
         error(

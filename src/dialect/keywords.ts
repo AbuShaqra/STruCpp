@@ -70,7 +70,12 @@ export const KEYWORD_SPECS: readonly KeywordSpec[] = [
     identifierCategory: true,
     nameFeature: "contextual_keyword_names",
   },
-  { name: "WITH", pattern: /WITH/i },
+  {
+    name: "WITH",
+    pattern: /WITH/i,
+    contextual: true,
+    nameFeature: "contextual_keyword_names",
+  },
   {
     name: "ON",
     pattern: /ON/i,

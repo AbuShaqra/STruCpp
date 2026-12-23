@@ -909,14 +909,25 @@ function enumAliasDefault(
   base: string,
   value: Expression,
   ast: CompilationUnit,
+  dependencies: readonly StlibArchive[] = [],
 ): string | undefined {
-  let enumType: TypeDeclaration | undefined;
+  let enumType: string | undefined;
   let current = base.toUpperCase();
   for (let depth = 0; depth < 32 && enumType === undefined; depth++) {
     const upper = current;
     const t = ast.types.find((x) => x.name.toUpperCase() === upper);
-    if (t === undefined) return undefined;
-    if (t.definition.kind === "EnumDefinition") enumType = t;
+    if (t === undefined) {
+      // An enumeration of a library this one uses, or an alias of one there
+      const entry = dependencies
+        .flatMap((d) => d.manifest.types)
+        .find((x) => x.name.toUpperCase() === upper);
+      if (entry?.kind === "enum") enumType = entry.name;
+      else if (entry?.kind === "alias" && entry.baseType !== undefined)
+        current = entry.baseType.toUpperCase();
+      else return undefined;
+      continue;
+    }
+    if (t.definition.kind === "EnumDefinition") enumType = t.name;
     else if (t.definition.kind === "TypeReference")
       current = t.definition.name.toUpperCase();
     else return undefined;
@@ -931,7 +942,7 @@ function enumAliasDefault(
         ? value.fieldAccess[0]
         : undefined;
   return member !== undefined && value.subscripts.length === 0
-    ? `${enumType.name}#${member}`
+    ? `${enumType}#${member}`
     : undefined;
 }
 
@@ -1358,6 +1369,16 @@ function parameterDirection(
   }
 }
 
+/** The visibility a program that loads the library sees, when not PUBLIC. */
+function manifestVisibility(member: MethodDeclaration | PropertyDeclaration): {
+  visibility?: "PRIVATE" | "PROTECTED";
+} {
+  if (member.internal === true) return { visibility: "PROTECTED" };
+  return member.visibility === "PUBLIC"
+    ? {}
+    : { visibility: member.visibility };
+}
+
 /** A property of a library FB for the manifest: its type, accessors and visibility when not PUBLIC. */
 function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
@@ -1365,7 +1386,7 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
     type: serializeVarType(prop.name, prop.type),
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
-    ...(prop.visibility !== "PUBLIC" ? { visibility: prop.visibility } : {}),
+    ...manifestVisibility(prop),
   };
 }
 
@@ -1418,9 +1439,7 @@ function serializeMethod(
       ? { returnType: serializeVarType(method.name, method.returnType) }
       : {}),
     parameters,
-    ...(method.visibility !== "PUBLIC"
-      ? { visibility: method.visibility }
-      : {}),
+    ...manifestVisibility(method),
     ...(method.fromAction === true ? { fromAction: true as const } : {}),
     ...(method.isFinal ? { isFinal: true as const } : {}),
   };
@@ -2035,7 +2054,12 @@ function buildLibraryManifest(
             // object of that name instead.
             const enumText = isGlobalReference(written, ast)
               ? undefined
-              : enumAliasDefault(t.definition.name, written, ast);
+              : enumAliasDefault(
+                  t.definition.name,
+                  written,
+                  ast,
+                  input.dependencies,
+                );
             const inline =
               enumText === undefined &&
               written.kind === "VariableExpression" &&

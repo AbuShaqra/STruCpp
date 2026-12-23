@@ -38,6 +38,8 @@ export interface ASTNode {
  * Base interface for typed AST nodes (after semantic analysis).
  */
 export interface TypedNode extends ASTNode {
+  /** An index with a call, written once but used by several expressions of this number: computed once. */
+  computedOnce?: number;
   /** Set by the type checker on a POINTER TO read through a call or PROPERTY in a + / - chain. */
   pointerTerm?: true;
   /** Resolved type after type checking */
@@ -256,6 +258,8 @@ export interface MethodDeclaration extends ASTNode {
   kind: "MethodDeclaration";
   name: string;
   visibility: Visibility;
+  /** Declared INTERNAL: PUBLIC where declared, PROTECTED to the programs that load the library. */
+  internal?: true;
   isAbstract: boolean;
   isFinal: boolean;
   isOverride: boolean;
@@ -306,6 +310,8 @@ export interface PropertyDeclaration extends ASTNode {
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   visibility: Visibility;
+  /** Declared INTERNAL, as for a METHOD. */
+  internal?: true;
   /** Span of a trailing `;` after the property header; needs feature property_header_semicolon. */
   headerSemicolon?: SourceSpan;
   getter?: Statement[];
@@ -1066,6 +1072,8 @@ export interface FunctionCallExpression extends TypedNode {
   vendorOperator?: VendorOperator;
   /** Set by the type checker: a `__QUERYPOINTER` whose pointee is no function block binds the instance's address. */
   queryPointerAddress?: true;
+  /** Set by the type checker: a query whose source is a FUNCTION_BLOCK instance or a REFERENCE TO an interface. */
+  queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
   /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, built as this comparison. */

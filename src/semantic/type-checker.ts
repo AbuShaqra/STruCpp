@@ -12709,6 +12709,17 @@ export class TypeChecker {
       }
       this.resolveExprType(arg.value, scope);
     }
+    const readsValues =
+      this.isStandardFunctionCall(expr, scope) &&
+      this.stdRegistry
+        ?.lookup(expr.functionName)
+        ?.params.every((p) => !p.isByRef) === true;
+    const valueInputs = readsValues
+      ? undefined
+      : this.argumentInputs(expr, scope);
+    if (readsValues || valueInputs !== undefined) {
+      this.readReturnedReferences(expr.arguments, valueInputs, scope);
+    }
     this.enumArgumentsAsNumbers(expr, scope);
     const callParams = this.callParameters(expr, scope);
     const callBinding =
@@ -14860,15 +14871,71 @@ export class TypeChecker {
     scope: Scope,
   ): AccessType | undefined {
     const inner = unparenthesized(expr);
-    if (inner.kind !== "VariableExpression") return undefined;
-    if (this.isSelfMember(inner)) {
-      return resolveAccessType(
-        { name: this.currentFBName!, referenceKind: "none" },
-        inner,
-        this.accessLookup,
+    // A METHOD's or FUNCTION's result, or a PROPERTY's value
+    if (inner.kind !== "VariableExpression") {
+      return (
+        this.memberResultType(inner, scope) ?? this.callResultType(inner, scope)
       );
     }
-    return this.accessedType(inner, scope);
+    // `THIS` and `THIS^`: the instance itself
+    if (
+      inner.name.toUpperCase() === "THIS" &&
+      this.currentFBName !== undefined &&
+      inner.fieldAccess.length === 0 &&
+      inner.subscripts.length === 0
+    ) {
+      return { name: this.currentFBName, referenceKind: "none" };
+    }
+    const stored = this.isSelfMember(inner)
+      ? resolveAccessType(
+          { name: this.currentFBName!, referenceKind: "none" },
+          inner,
+          this.accessLookup,
+        )
+      : this.accessedType(inner, scope);
+    return stored ?? this.accessedDeclaredType(inner, scope);
+  }
+
+  /** The reference shape of a PROPERTY's value or a call's result. */
+  private queryReferenceShape(
+    expr: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const type = this.queryAccessType(expr, scope);
+    return type === undefined ? undefined : this.pointerShapeOfType(type);
+  }
+
+  /** The FUNCTION_BLOCK whose instance a query operator's source is: `x`, `p^`, `THIS^`. */
+  private queryInstanceBlock(
+    expr: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const type = this.queryAccessType(expr, scope);
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      !["none", "reference_to"].includes(type.referenceKind ?? "none")
+    ) {
+      return undefined;
+    }
+    return this.symbolTables.lookupFunctionBlock(this.aliasBase(type.name))
+      ?.name;
+  }
+
+  /** The interfaces a block implements that a query may start from. */
+  private queryableInterfacesOf(block: string): string[] {
+    const found: string[] = [];
+    let fb = this.symbolTables.lookupFunctionBlock(block);
+    for (let depth = 0; fb !== undefined && depth < 32; depth++) {
+      for (const name of fb.declaration.implements ?? []) {
+        const itf = interfaceNamedIn(name, this.ast!);
+        if (itf !== undefined && interfaceIsQueryable(itf, this.ast!)) {
+          found.push(itf.name);
+        }
+      }
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    return found;
   }
 
   /** The source or destination interface a query operator argument names. */
@@ -14879,7 +14946,7 @@ export class TypeChecker {
     const type = this.queryAccessType(expr, scope);
     if (
       type === undefined ||
-      (type.referenceKind ?? "none") !== "none" ||
+      !["none", "reference_to"].includes(type.referenceKind ?? "none") ||
       type.arrayDimensions !== undefined
     ) {
       return undefined;
@@ -14927,9 +14994,34 @@ export class TypeChecker {
       );
       return;
     }
-    const sourceItf = this.queryInterfaceName(args[0]!.value, scope);
+    const source = unparenthesized(args[0]!.value);
+    const block = this.queryInstanceBlock(source, scope);
+    if (
+      block !== undefined ||
+      this.queryAccessType(source, scope)?.referenceKind === "reference_to"
+    ) {
+      expr.queryInstance = true;
+    }
+    const queryable =
+      block === undefined ? [] : this.queryableInterfacesOf(block);
+    const sourceItf =
+      block === undefined
+        ? this.queryInterfaceName(source, scope)
+        : queryable[0];
     if (sourceItf === undefined) {
-      report(`${op} needs an interface variable as its source`);
+      // An undeclared name has its own error
+      if (
+        source.kind === "VariableExpression" &&
+        scope.lookup(source.name) === undefined &&
+        this.queryAccessType(source, scope) === undefined
+      ) {
+        return;
+      }
+      report(
+        block === undefined
+          ? `${op} needs an interface variable or a FUNCTION_BLOCK instance as its source`
+          : `The source '${block}' of ${op} implements no interface that EXTENDS __SYSTEM.IQueryInterface`,
+      );
       return;
     }
     const sourceDecl = interfaceNamedIn(sourceItf, this.ast!);
@@ -15090,8 +15182,12 @@ export class TypeChecker {
     }
     const error = vendorOperatorArgumentError(expr, op, (arg) => {
       const value = arg.value;
-      if (value.kind !== "VariableExpression")
-        return "an expression is not one";
+      if (value.kind !== "VariableExpression") {
+        const chain = this.queryReferenceShape(value, scope)?.chain;
+        return chain?.length === 1 && chain[0] === "reference_to"
+          ? true
+          : "an expression is not one";
+      }
       const name = [value.name, ...value.fieldAccess].join(".").toUpperCase();
       // `THIS.r` / `THIS^.r`: a member of the enclosing FB.
       if (this.isSelfMember(value)) {
@@ -15110,7 +15206,9 @@ export class TypeChecker {
           ? `'${name}' is not a variable here`
           : `'${name}' is declared ${describeReferenceShape(referenceShapeOf(type as TypeReference) ?? { chain: [], base: type.name })}`;
       }
-      const shape = this.declaredReferenceShape(value, scope);
+      const shape =
+        this.declaredReferenceShape(value, scope) ??
+        this.queryReferenceShape(value, scope);
       if (shape?.chain.length === 1 && shape.chain[0] === "reference_to") {
         return true;
       }
@@ -15583,7 +15681,7 @@ export class TypeChecker {
       ...target.fieldAccess.map((name) => ({ kind: "field" as const, name })),
       ...(target.isDereference ? [{ kind: "dereference" as const }] : []),
     ];
-    if (steps.length === 0) return;
+    if (steps.length === 0 && !wholeProperty) return;
     const fbName = this.currentFBName;
     const root = target.name.toUpperCase();
     // In the accessors the PROPERTY's name is their own variable
@@ -15655,6 +15753,10 @@ export class TypeChecker {
     for (let index = 0; index < steps.length; index++) {
       const step = steps[index]!;
       const last = index === steps.length - 1;
+      // An interface value refers to its instance, whose member is stored into
+      if (current !== undefined && this.isInterfaceDeclType(current)) {
+        inCopy = false;
+      }
       if (step.kind === "dereference") {
         if (current !== undefined) {
           const shape = refShape(current);
@@ -18519,6 +18621,11 @@ export class TypeChecker {
   ): boolean {
     let own = this.declaredReferenceShape(unparenthesized(value), scope);
     if (own?.chain.length === 0) own = this.aliasExpandedShape(own);
+    if (own?.arrayKey === undefined) {
+      // `q : POINTER TO ARRAY[0..2] OF INT` declared in full
+      const type = this.accessedStorageType(value, scope);
+      own = (type && this.pointerShapeOfType(type)) ?? own;
+    }
     return own !== undefined && this.sameReferenceShape(shape, own);
   }
 
@@ -18706,7 +18813,8 @@ export class TypeChecker {
               kind = "pointer_to";
             } else {
               kind = shapeKindOf(
-                this.findUserFunction(value.functionName)?.returnType ??
+                this.ownMethod(value.functionName)?.returnType ??
+                  this.findUserFunction(value.functionName)?.returnType ??
                   this.symbolTables.lookupFunction(value.functionName)
                     ?.declaration.returnType,
               );
@@ -24524,10 +24632,19 @@ export class TypeChecker {
         def.arrayDimensions !== undefined ||
         (def.referenceKind ?? "none") !== "none"
       ) {
-        return current;
+        return this.emittedLibraryTypeName(current);
       }
       current = def.name;
     }
+  }
+
+  /** The one name a loaded library's STRUCT or enumeration type has, from its declared or emitted name. */
+  private emittedLibraryTypeName(name: string): string {
+    if (typeNamed(this.ast, name.toUpperCase()) !== undefined) return name;
+    const type = this.symbolTables.lookupType(name)?.resolvedType;
+    return type?.typeKind === "struct" || type?.typeKind === "enum"
+      ? typeNameUtil(type)
+      : name;
   }
 
   /**
@@ -25045,6 +25162,14 @@ export class TypeChecker {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
         if (isStringBase(t.base) && stringLengthsDiffer(t, v)) {
+          // Characters up to a terminator at any length: seen as the reference's own
+          if (
+            target.chain.length === 1 &&
+            target.chain[0] === "reference_to" &&
+            hasFeature(this.features, FEATURES.string_reference_lengths)
+          ) {
+            return undefined;
+          }
           return `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable`;
         }
         if (target.chain[0] === "reference_to") {
@@ -25308,6 +25433,46 @@ export class TypeChecker {
     return arg.value;
   }
 
+  /**
+   * `VI(f.GI())`, `ABS(f.GI())`: a returned REFERENCE TO passed where a value
+   * is read becomes the variable it refers to.
+   */
+  private readReturnedReferences(
+    args: readonly Argument[],
+    inputs: readonly CallInput[] | undefined,
+    scope: Scope,
+  ): void {
+    stripEnEno([...args]).forEach((arg, i) => {
+      if (arg.isOutput) return;
+      const call = unparenthesized(arg.value);
+      if (
+        call.kind !== "FunctionCallExpression" &&
+        call.kind !== "MethodCallExpression"
+      ) {
+        return;
+      }
+      if (inputs !== undefined) {
+        const input = boundInput(inputs, arg, i);
+        if (
+          input === undefined ||
+          input.inOut ||
+          this.referenceLevelsOfType(input.type).length > 0 ||
+          input.type.anyConstraint !== undefined
+        ) {
+          return;
+        }
+      }
+      if (
+        this.callResultReferenceShape(call, scope)?.chain[0] !== "reference_to"
+      ) {
+        return;
+      }
+      const variable = wholeCallResult(call);
+      arg.value = variable;
+      this.resolveExprType(variable, scope);
+    });
+  }
+
   /** Whether a library in-out argument must be passed through a temporary copy. */
   private libraryInOutNeedsTemp(value: Expression, scope: Scope): boolean {
     // `f.GetP()^`: the variable pointed to (bindResultTarget)
@@ -25406,7 +25571,10 @@ export class TypeChecker {
       fail("a bit of a variable");
       return;
     }
-    if (this.hidesGlobalAsOwnProperty(value)) return;
+    if (this.hidesGlobalAsOwnProperty(value)) {
+      this.refuseStoreIntoPropertyValue(value, scope, true, true);
+      return;
+    }
     const constant = this.writeTargetInfo(value, scope);
     if (constant !== undefined) {
       fail(`the constant '${constant.root ? value.name : constant.path}'`);
@@ -29816,6 +29984,16 @@ export class TypeChecker {
         return;
       }
       if (isUntypedZero(arg.value)) return;
+      if (level !== "ref_to") {
+        // A PVOID or XWORD holds an address, as in a store
+        if (arg.value.resolvedType === undefined) {
+          this.resolveExprType(arg.value, scope);
+        }
+        if (!this.isAddressDifference(arg.value)) {
+          this.markXwordAddress(arg.value);
+        }
+        if (arg.value.integerAddress === true) return;
+      }
       // A function result, conversion, dereference or difference of addresses too
       if (
         !this.isAddressDifference(arg.value) &&
@@ -30433,7 +30611,7 @@ export class TypeChecker {
           return ofLiterals(v.left) && ofLiterals(v.right);
         case "FunctionCallExpression":
           return (
-            v.instance === undefined &&
+            this.isStandardFunctionCall(v, scope) &&
             this.isStandardFunctionName(v.functionName.toUpperCase()) &&
             (v.functionName.toUpperCase() === "SIZEOF" ||
               (!v.functionName.includes(".") &&

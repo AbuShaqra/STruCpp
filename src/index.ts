@@ -107,6 +107,7 @@ import {
   lowerInputDefaults,
 } from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import { qualifyOwnPropertyNames } from "./semantic/own-property-names.js";
 import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
 import { lowerPlatformTypes } from "./semantic/platform-types.js";
@@ -2730,7 +2731,10 @@ function runPipeline(
         mergedOptions.libraries ?? [],
         hasFeature(dialect.features, FEATURES.named_global_lists),
       ),
-      ...lowerActions(ast),
+      ...lowerActions(
+        ast,
+        hasFeature(dialect.features, FEATURES.action_override),
+      ),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,
@@ -2740,6 +2744,12 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.repeated_named_args)
           ? warnings
           : undefined,
+      ),
+      // Before the accessors are lowered: one sharing its name runs as a method
+      ...qualifyOwnPropertyNames(
+        ast,
+        (mergedOptions.libraries ?? []).map((l) => l.manifest),
+        libraryFbFor,
       ),
       ...lowerAccessorLocals(
         ast,
@@ -2775,6 +2785,15 @@ function runPipeline(
           }
           return undefined;
         },
+        hasFeature(dialect.features, FEATURES.accessor_parameters),
+        (upper) =>
+          (mergedOptions.libraries ?? []).some((archive) =>
+            archive.manifest.interfaces?.some(
+              (i) =>
+                i.name.toUpperCase() === upper ||
+                i.cppName?.toUpperCase() === upper,
+            ),
+          ),
       ),
       ...lowerSuperCallArguments(
         ast,

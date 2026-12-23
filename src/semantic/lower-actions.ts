@@ -14,7 +14,7 @@
  * top-level `ACTION Owner.Name` finds an owner declared in another file.
  *
  * An action is not part of the OOP surface: it cannot override or be
- * overridden, and it never implements an INTERFACE method (the analyzer's
+ * overridden (but see feature action_override), and it never implements an INTERFACE method (the analyzer's
  * interface check skips `fromAction` methods).
  */
 
@@ -113,14 +113,25 @@ function lowerOne(
   owner.methods.push(method);
 }
 
+/** The METHOD has a result or parameters, which an ACTION cannot have. */
+function returnsOrTakes(method: MethodDeclaration): boolean {
+  return (
+    method.returnType !== undefined ||
+    method.varBlocks.some((b) =>
+      ["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"].includes(b.blockType),
+    )
+  );
+}
+
 /**
- * Inheritance checks once every action is lowered: a base action is never
- * overridden (by a METHOD or an ACTION), and an action does not take the name
- * of an inherited METHOD or variable.
+ * Inheritance checks once every action is lowered: without `overrides` a base
+ * action is never overridden (by a METHOD or an ACTION), and an action does not
+ * take the name of an inherited METHOD; never that of an inherited variable.
  */
 function checkInheritance(
   unit: CompilationUnit,
   fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
+  overrides: boolean,
   errors: CompileError[],
 ): void {
   for (const fb of unit.functionBlocks) {
@@ -137,6 +148,15 @@ function checkInheritance(
           inherited = { base, m };
           break;
         }
+      }
+      if (
+        inherited !== undefined &&
+        overrides &&
+        (method.fromAction === true || inherited.m.fromAction === true) &&
+        !returnsOrTakes(method) &&
+        !returnsOrTakes(inherited.m)
+      ) {
+        continue;
       }
       if (inherited?.m.fromAction === true) {
         const kind = method.fromAction === true ? "an ACTION" : "a METHOD";
@@ -173,7 +193,10 @@ function checkInheritance(
  * `methods` as a `fromAction` method. Mutates `unit`. Returns the owner and
  * name errors it found; an action with an error is not lowered.
  */
-export function lowerActions(unit: CompilationUnit): CompileError[] {
+export function lowerActions(
+  unit: CompilationUnit,
+  overrides = false,
+): CompileError[] {
   const errors: CompileError[] = [];
   const owners = new Map<string, Owner>();
   const fbs = new Map<string, FunctionBlockDeclaration>();
@@ -203,6 +226,6 @@ export function lowerActions(unit: CompilationUnit): CompileError[] {
     lowerOne(owner, action, errors);
   }
 
-  checkInheritance(unit, fbs, errors);
+  checkInheritance(unit, fbs, overrides, errors);
   return errors;
 }

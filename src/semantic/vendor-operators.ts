@@ -88,11 +88,13 @@ export function vendorOperatorCpp(
   op: VendorOperator,
   args: readonly string[],
   queryPointerAddress = false,
+  queryInstance = false,
 ): string {
   const query = queryOperatorCpp(op);
   if (query !== undefined) {
     const helper = queryPointerAddress ? "query_pointer_address" : query;
-    return `static_cast<IEC_BOOL>(strucpp::${helper}(${args.join(", ")}))`;
+    const [source = "", ...rest] = args;
+    return `static_cast<IEC_BOOL>(strucpp::${helper}(${[queryInstance ? `strucpp::query_source(${source})` : source, ...rest].join(", ")}))`;
   }
   const arg = args[0] ?? "";
   return op === "XSIZEOF"

@@ -15,7 +15,9 @@ const DIALECT_DIR = resolve(__dirname, "../../dialects");
 const PROFILE = resolve(DIALECT_DIR, "twincat3.json");
 
 const EXPECTED_FEATURES = [
+  "accessor_parameters",
   "action_arguments",
+  "action_override",
   "array_of_arrays",
   "bare_self_caret",
   "bit_type",
@@ -72,6 +74,7 @@ const EXPECTED_FEATURES = [
   "statement_labels",
   "strict_enumerations",
   "string_default_80",
+  "string_reference_lengths",
   "struct_compare",
   "struct_extends",
   "trailing_call_commas",

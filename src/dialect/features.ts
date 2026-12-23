@@ -81,8 +81,9 @@ export const FEATURES = Object.freeze(
       constructs: ["UNION type"],
     },
     fb_init: {
-      docs: "init arguments `fb : FB_A(p := 1)`, and FB_init at start-up",
-      summary: "init arguments fb : FB_A(p := 1), and FB_init at start-up",
+      docs: "init arguments `fb : FB_A(p := 1)` or `fb : FB_A(1)`, and FB_init at start-up",
+      summary:
+        "init arguments fb : FB_A(p := 1) or fb : FB_A(1), and FB_init at start-up",
       constructs: ["The init argument list", "FB_init"],
     },
     trunc_dint: {
@@ -175,8 +176,8 @@ export const FEATURES = Object.freeze(
       constructs: ["__NEW", "__DELETE"],
     },
     var_inst: {
-      docs: "`VAR_INST` blocks in a METHOD",
-      summary: "VAR_INST blocks in a METHOD",
+      docs: "`VAR_INST` blocks in a METHOD or a property accessor",
+      summary: "VAR_INST blocks in a METHOD or a property accessor",
       constructs: ["VAR_INST"],
     },
     call_result_access: {
@@ -235,9 +236,9 @@ export const FEATURES = Object.freeze(
       constructs: ["AND_THEN", "OR_ELSE"],
     },
     contextual_keyword_names: {
-      docs: "`Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names",
+      docs: "`Task`, `Ref`, `ON`, `WITH`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names, enumeration values included",
       summary:
-        "Task, Ref, ON, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
+        "Task, Ref, ON, WITH, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
       constructs: ["Keyword used as a name"],
     },
     statement_labels: {
@@ -412,6 +413,26 @@ export const FEATURES = Object.freeze(
         "PROPERTY of another type than the INTERFACE's",
         "Inherited METHOD with inputs of other types than the INTERFACE's",
         "METHOD or PROPERTY redeclared with another result type",
+      ],
+    },
+    accessor_parameters: {
+      docs: "`VAR_INPUT` and `VAR_OUTPUT` blocks in a property accessor, which are its local variables: no call can pass them",
+      summary: "VAR_INPUT and VAR_OUTPUT blocks in a property accessor",
+      constructs: ["VAR_INPUT or VAR_OUTPUT in a property accessor"],
+    },
+    string_reference_lengths: {
+      docs: "a `REFERENCE TO STRING(n)` or `REFERENCE TO WSTRING(n)` bound to a string variable of another length, which it reads and writes as a string of its own length",
+      summary:
+        "a REFERENCE TO STRING(n) bound to a STRING variable of another length",
+      constructs: ["REFERENCE TO a string of another length"],
+    },
+    action_override: {
+      docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",
+      summary:
+        "an ACTION of a derived FUNCTION_BLOCK that overrides its base block's",
+      constructs: [
+        "ACTION with the name of a base block's ACTION or METHOD",
+        "METHOD with the name of a base block's ACTION",
       ],
     },
     enum_as_number: {

@@ -210,6 +210,8 @@ export interface TypeSymbol extends BaseSymbol {
   resolvedType: IECType;
   /** A library TYPE: the global instances with FB_init work creating one reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
+  /** A library TYPE under its emitted name whose declared name is an earlier library's TYPE: no bare name reaches its values. */
+  hiddenByLibrary?: true;
 }
 
 /**

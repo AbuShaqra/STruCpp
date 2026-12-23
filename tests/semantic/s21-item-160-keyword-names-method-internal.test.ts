@@ -68,7 +68,7 @@ describe("S21 item 160: keyword names and METHOD INTERNAL", () => {
     expect(r.headerCode).toContain("IEC_INT get_OVERRIDE()");
   });
 
-  it("refuses INTERNAL methods and properties outside the block and its descendants", () => {
+  it("reaches INTERNAL methods and properties from the whole project", () => {
     const source = `FUNCTION_BLOCK FB
 VAR x : INT; END_VAR
 PROPERTY INTERNAL PVal : INT
@@ -90,10 +90,7 @@ w := fb.PVal;
 w := d.ViaDerived();
 END_PROGRAM`;
     const r = compile(source, { headerFileName: "generated.hpp" });
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot access PROTECTED property 'PVal' of 'FB' from 'PROGRAM'.",
-      "Cannot call PROTECTED method 'M' of 'FB' from 'PROGRAM'.",
-    ]);
+    expect(r.errors.map((e) => e.message)).toEqual([]);
   });
 
   it("keeps a PROPERTY named INTERNAL", () => {
