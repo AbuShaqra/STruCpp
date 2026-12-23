@@ -613,6 +613,138 @@ export function generateDebugTable(
     }
   };
 
+  /**
+   * The size and alignment of `typeRef` stored in a UNION, with the widest
+   * alignment a target uses; undefined when the walk cannot tell.
+   */
+  const storedLayout = (
+    typeRef: TypeReference,
+    depth = 0,
+  ): { size: number; align: number } | undefined => {
+    if (depth > 32 || (typeRef.referenceKind ?? "none") !== "none") {
+      return undefined;
+    }
+    const times = (
+      element: TypeReference,
+      dims: ReadonlyArray<{ start: unknown; end: unknown }>,
+    ): { size: number; align: number } | undefined => {
+      const one = storedLayout(element, depth + 1);
+      if (one === undefined) return undefined;
+      let count = 1;
+      for (const { start, end } of dims) {
+        if (typeof start !== "number" || typeof end !== "number") {
+          return undefined;
+        }
+        count *= end - start + 1;
+      }
+      return { size: one.size * count, align: one.align };
+    };
+    if (typeRef.arrayDimensions && typeRef.elementTypeName !== undefined) {
+      if ((typeRef.elementReferenceChain ?? []).length > 0) return undefined;
+      return times(
+        {
+          kind: "TypeReference",
+          sourceSpan: typeRef.sourceSpan,
+          name: typeRef.elementTypeName,
+          isReference: false,
+          referenceKind: "none",
+          ...(typeRef.elementMaxLength !== undefined
+            ? { maxLength: typeRef.elementMaxLength }
+            : {}),
+        },
+        typeRef.arrayDimensions,
+      );
+    }
+    const name = typeRef.name.toUpperCase();
+    if (name === "STRING" || name === "WSTRING") {
+      const length =
+        typeRef.maxLength === undefined
+          ? stringDefault
+          : lengthValue(typeRef.maxLength);
+      if (length === undefined) return undefined;
+      const unit = name === "STRING" ? 1 : 2;
+      return { size: (length + 1) * unit, align: unit };
+    }
+    const elementary = IEC_NAME_TO_SIZE[name];
+    if (elementary !== undefined)
+      return { size: elementary, align: elementary };
+    const def = symbolTables.lookupType(name)?.declaration?.definition;
+    const named = (base: string): { size: number; align: number } | undefined =>
+      storedLayout({ ...typeRef, name: base }, depth + 1);
+    switch (def?.kind) {
+      case "TypeReference":
+        return def.name.toUpperCase() === name && !def.arrayDimensions
+          ? undefined
+          : storedLayout(def, depth + 1);
+      case "EnumDefinition":
+        return named(def.baseType?.name ?? implicitEnumBaseName(def.members));
+      case "SubrangeDefinition":
+        return named(def.baseType.name);
+      case "ArrayDefinition":
+        return times(
+          def.elementType,
+          def.dimensions.map((d) => ({
+            start: evalIntConst(d.start),
+            end: evalIntConst(d.end),
+          })),
+        );
+      case "StructDefinition": {
+        let size = 0;
+        let align = 1;
+        const runs = new Set<number>();
+        for (const field of def.fields) {
+          for (const fieldName of field.names) {
+            const run = field.type.bit
+              ? bitPlaceOf(def.fields, fieldName.toUpperCase())?.run
+              : undefined;
+            if (run !== undefined && runs.has(run)) continue;
+            if (run !== undefined) runs.add(run);
+            const one =
+              run !== undefined
+                ? { size: 1, align: 1 }
+                : storedLayout(field.type, depth + 1);
+            if (one === undefined) return undefined;
+            align = Math.max(align, one.align);
+            size =
+              def.isUnion === true
+                ? Math.max(size, one.size)
+                : Math.ceil(size / one.align) * one.align + one.size;
+          }
+        }
+        return { size: Math.ceil(size / align) * align, align };
+      }
+      default:
+        return undefined;
+    }
+  };
+
+  /** A retained UNION is saved as the bytes of its storage. */
+  const addUnionBytes = (
+    path: string,
+    cppExpr: string,
+    typeRef: TypeReference,
+    flags: number,
+  ): void => {
+    const size = storedLayout(typeRef)?.size;
+    if (size === undefined) {
+      incomplete.push({
+        path,
+        reason:
+          `RETAIN: the size of UNION ${typeRef.name} is not known, so its ` +
+          `value is not retained.`,
+      });
+      return;
+    }
+    for (let i = 0; i < size; i++) {
+      addLeaf(
+        `${path}[${i}]`,
+        `::strucpp::union_byte<${i}, ${size}>(${cppExpr})`,
+        "BYTE",
+        flags,
+      );
+    }
+  };
+
   /** A BIT member: the byte `cppExpr` addresses, bit `bit` of it (feature bit_type). */
   const addBitLeaf = (
     path: string,
@@ -1091,6 +1223,9 @@ export function generateDebugTable(
               `UNION ${typeRef.name}: its members share one storage, which ` +
               `the debugger cannot address (not supported yet); they cannot be forced.`,
           });
+          if (flags & LEAF_FLAG_RETAIN) {
+            addUnionBytes(path, cppExpr, typeRef, flags);
+          }
           return;
         }
         if (symbolTables.globalScope.definedByLibrary(name)) {

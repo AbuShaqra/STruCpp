@@ -52,6 +52,8 @@ describe.skipIf(!hasGpp)("UNION initial values — g++ e2e", () => {
         td : T_U;
         ud : U_D;
         fb : FB_H;
+        o1 : U_A := (i := 16#01020304, b := [9]);
+        o2 : U_A := (b := [9], i := 16#01020304);
       END_VAR
       END_PROGRAM
     `,
@@ -75,13 +77,17 @@ int main() {
               << prog.US.ST.X.get() << " " << prog.US.ST.Y.get() << " " << (prog.US.W.get() >> 32) << " "
               << prog.UN.INNER.I.get() << " " << (prog.UN.L.get() >> 32) << " "
               << prog.TD.I.get() << " " << prog.UD.I.get() << " " << prog.FB.M.I.get() << " "
-              << prog.WS[0].A.get() << " " << prog.WS[0].U.I.get() << " " << std::hex << prog.WS[1].U.I.get() << std::endl;
+              << prog.WS[0].A.get() << " " << prog.WS[0].U.I.get() << " " << std::hex << prog.WS[1].U.I.get() << " "
+              << prog.O1.I.get() << " " << prog.O2.I.get() << std::endl;
     return 0;
 }
 `,
     });
     // 1.0f is 0x3f800000; b := [16#11, 16#22] leaves the upper bytes zero.
-    expect(stdout).toBe("3f800000 8721 3 2 2 1 9 15 1 2 0 5 0 7 21 33 2 15 3f800000");
+    // o1, o2: the member written last sets the bytes both share.
+    expect(stdout).toBe(
+      "3f800000 8721 3 2 2 1 9 15 1 2 0 5 0 7 21 33 2 15 3f800000 9 1020304",
+    );
   });
 
   it("initialises a global, a function local and an FB instance input", () => {

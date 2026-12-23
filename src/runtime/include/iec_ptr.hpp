@@ -286,7 +286,11 @@ public:
         return reinterpret_cast<uintptr_t>(ptr_) != static_cast<uintptr_t>(other.get());
     }
 
-    // Ordering against a computed integer (`FOR p := ADR(x) TO n + 1`)
+    // Comparison with a constant or computed integer (`p = 5`, `FOR p := ADR(x) TO n + 1`)
+    template<typename N, std::enable_if_t<std::is_integral<N>::value, int> = 0>
+    bool operator==(N n) const noexcept { return to_addr() == static_cast<uintptr_t>(n); }
+    template<typename N, std::enable_if_t<std::is_integral<N>::value, int> = 0>
+    bool operator!=(N n) const noexcept { return to_addr() != static_cast<uintptr_t>(n); }
     template<typename N, std::enable_if_t<std::is_integral<N>::value, int> = 0>
     bool operator<(N n) const noexcept { return to_addr() < static_cast<uintptr_t>(n); }
     template<typename N, std::enable_if_t<std::is_integral<N>::value, int> = 0>

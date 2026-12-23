@@ -158,7 +158,11 @@ import {
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import { libraryOverloadFor } from "./library-overload.js";
-import { charLiteralUnits, stringBodyBeforeNul } from "../literal-utils.js";
+import {
+  exactIntegerValue,
+  charLiteralUnits,
+  stringBodyBeforeNul,
+} from "../literal-utils.js";
 import type { NameLocator } from "./iec3-rules.js";
 import {
   vendorOperatorArgumentError,
@@ -1420,6 +1424,11 @@ const UNSIGNED_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 const BIT_STRING_NAMES = new Set(["BYTE", "WORD", "DWORD", "LWORD"]);
+/** The inputs of SEL or MUX that give the result its type: not the selector, nor an integer taken as an address. */
+function selectedInputs(args: readonly Argument[]): Argument[] {
+  return args.slice(1).filter((a) => a.value.integerAddress !== true);
+}
+
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
   SINT: 8,
@@ -12206,7 +12215,8 @@ export class TypeChecker {
           if (firstArgType) returnType = firstArgType;
         } else if (desc && (nameUpper === "SEL" || nameUpper === "MUX")) {
           returnType =
-            this.selectedInputsType(userArgs.slice(1), scope) ?? returnType;
+            this.selectedInputsType(selectedInputs(userArgs), scope) ??
+            returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
           returnType = this.bitwiseCallType(userArgs) ?? returnType;
@@ -12279,7 +12289,7 @@ export class TypeChecker {
         // SEL / MUX: the type of the inputs selected from
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           const selected = this.selectedInputsType(
-            stripEnEno(expr.arguments).slice(1),
+            selectedInputs(stripEnEno(expr.arguments)),
             scope,
           );
           if (selected) {
@@ -28233,6 +28243,7 @@ export class TypeChecker {
     const isAddress = (e: Expression): boolean =>
       this.isReferenceItself(e, scope) ||
       this.isPointerAliasTarget(e, scope) ||
+      this.isPointerResult(e, scope) ||
       addressSource(e, user, this.isPointerRead) !== undefined;
     const equality = expr.operator === "=" || expr.operator === "<>";
     const adrKey = (
@@ -28355,9 +28366,10 @@ export class TypeChecker {
         b.addressInto ??= "LWORD";
         continue;
       }
-      // A POINTER TO variable on the left compares with an integer as it is (IEC_Ptr's operators).
+      // A POINTER TO variable on the left compares with a constant as it is (IEC_Ptr's operators).
       if (
         a === expr.left &&
+        exactIntegerValue(b) !== undefined &&
         addressSource(a, user, this.isPointerRead) === undefined &&
         (this.declaredReferenceShape(a, scope)?.chain[0] === "pointer_to" ||
           this.isPointerAliasTarget(a, scope))
@@ -28413,11 +28425,23 @@ export class TypeChecker {
         // `TO_UDINT(p)`: a POINTER TO or REF_TO variable converts by its address
         (conversion &&
           (this.isReferenceItself(unparenthesized(arg.value), scope) ||
-            this.isPointerAliasTarget(arg.value, scope)))
+            this.isPointerAliasTarget(arg.value, scope) ||
+            this.isPointerResult(arg.value, scope)))
       ) {
         arg.value.addressInto ??= "__XWORD";
       }
     }
+  }
+
+  /** Whether `e` is a variable, PROPERTY or call declared a POINTER TO or REF_TO, through TYPE aliases. */
+  private isPointerResult(e: Expression, scope: Scope): boolean {
+    const kind = unparenthesized(e).kind;
+    return (
+      (kind === "VariableExpression" ||
+        kind === "MethodCallExpression" ||
+        kind === "FunctionCallExpression") &&
+      this.selectionPointerSignature(e, scope) !== undefined
+    );
   }
 
   private isReferenceItself(expr: Expression, scope: Scope): boolean {
@@ -33366,6 +33390,19 @@ export class TypeChecker {
     return false;
   }
 
+  /** Feature `integer_into_pointer`: whether `value` beside a POINTER TO in SEL or MUX is taken as an address. */
+  private selectsAsAddress(value: Expression, scope: Scope): boolean {
+    if (value.integerAddress === true) return true;
+    if (
+      isUntypedZero(value) &&
+      hasFeature(this.features, FEATURES.integer_into_pointer)
+    ) {
+      value.integerAddress = true;
+      return true;
+    }
+    return this.integerMayPoint(value, scope);
+  }
+
   /**
    * SEL and MUX of POINTER TO values: one type only. Same-type pointers build;
    * mixing pointer types (or a pointer and a value) has no C++ common type.
@@ -33404,6 +33441,9 @@ export class TypeChecker {
     const signatures = values.map(
       (value, i) =>
         pointerSignatures[i] ??
+        (first.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
+          ? first
+          : undefined) ??
         this.selectionAddressSignature(value, scope, legacy) ??
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
@@ -33727,7 +33767,7 @@ export class TypeChecker {
 
   /**
    * The declared type of a variable access path (`p`, `s.p`, `ap[0]`, `pp^`),
-   * of `ADR(...)` or `REF(...)` of one, or of a user FUNCTION's result.
+   * of `ADR(...)` or `REF(...)` of one, or of a FUNCTION's or METHOD's result.
    */
   private selectionAccessType(
     value: Expression,
@@ -33751,13 +33791,7 @@ export class TypeChecker {
     }
     if (inner.kind === "FunctionCallExpression") {
       if (!isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
-        const fn =
-          inner.instance === undefined
-            ? this.findUserFunction(inner.functionName)
-            : undefined;
-        return fn !== undefined && accessLevels(fn.returnType).length > 0
-          ? fn.returnType
-          : undefined;
+        return this.pointerCallResult(inner, scope);
       }
       const args = stripEnEno([...inner.arguments]);
       if (args.length !== 1) return undefined;
@@ -33774,14 +33808,28 @@ export class TypeChecker {
         referenceChain: ["pointer_to", ...rest],
       };
     }
+    if (inner.kind === "MethodCallExpression") {
+      return this.pointerCallResult(inner, scope);
+    }
     if (inner.kind !== "VariableExpression") return undefined;
     const symbol = scope.lookup(inner.name);
     if (symbol?.kind !== "variable") return undefined;
     const declared = (symbol.declaration as VarDeclaration | undefined)?.type;
     if (declared === undefined) return undefined;
     return this.hasMemberAccess(inner)
-      ? resolveAccessType(declared, inner, this.accessLookup)
+      ? resolveAccessType(declared, inner, this.memberOrPropertyLookup)
       : declared;
+  }
+
+  /** The declared result of a call that returns a pointer or reference, else undefined. */
+  private pointerCallResult(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const declared = this.declaredCallResult(call, scope);
+    if (declared === undefined) return undefined;
+    const type = this.expandAccessAlias(declared);
+    return accessLevels(type).length > 0 ? type : undefined;
   }
 
   /**
@@ -33789,20 +33837,9 @@ export class TypeChecker {
    * expanded (`POINTER TO STRING(254)`), else undefined.
    */
   private selectionKey(value: Expression, scope: Scope): string | undefined {
-    let type = this.selectionAccessType(value, scope);
-    // A TYPE alias of a pointer (`TYPE PI : POINTER TO INT`) is its levels
-    for (let i = 0; i < 32 && type !== undefined; i++) {
-      if (accessLevels(type).length > 0 || type.arrayDimensions !== undefined) {
-        break;
-      }
-      const name = type.name.toUpperCase();
-      const def = typeNamed(this.ast, name)?.definition;
-      if (def?.kind !== "TypeReference" || accessLevels(def).length === 0) {
-        break;
-      }
-      type = def;
-    }
-    if (type === undefined) return undefined;
+    const declared = this.selectionAccessType(value, scope);
+    if (declared === undefined) return undefined;
+    const type = this.expandAccessAlias(declared);
     const base = this.selectionBaseKey(type, 0);
     if (base === undefined) return undefined;
     const levels = accessLevels(type).map((k) =>
@@ -33924,8 +33961,9 @@ export class TypeChecker {
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
     // A user FUNCTION's result has its declared type, a STRING's length included
     const declaredCall =
-      inner.kind === "FunctionCallExpression" &&
-      !isAdrCall(inner, this.findUserFunction("ADR") !== undefined);
+      inner.kind === "MethodCallExpression" ||
+      (inner.kind === "FunctionCallExpression" &&
+        !isAdrCall(inner, this.findUserFunction("ADR") !== undefined));
     if (
       legacy === undefined &&
       (inner.kind === "VariableExpression" || declaredCall)
@@ -36077,11 +36115,32 @@ export class TypeChecker {
       return undefined;
     }
     if (scope.lookup(call.functionName)?.kind === "variable") return undefined;
-    const declared =
-      this.findUserFunction(call.functionName)?.returnType ??
-      this.symbolTables.lookupFunction(call.functionName)?.declaration
-        ?.returnType;
-    return declared?.referenceKind;
+    return this.functionResultType(call.functionName)?.referenceKind;
+  }
+
+  /** The declared result of the user or library FUNCTION `name`. */
+  private functionResultType(name: string): AccessType | undefined {
+    return (
+      this.findUserFunction(name)?.returnType ??
+      this.symbolTables.lookupFunction(name)?.declaration?.returnType
+    );
+  }
+
+  /** A call's declared result type (FUNCTION or METHOD, user, library or an INTERFACE's). */
+  private declaredCallResult(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const member = this.memberResultType(call, scope);
+    if (member !== undefined || call.kind === "MethodCallExpression") {
+      return member;
+    }
+    if (call.instance !== undefined || call.functionName.includes(".")) {
+      return undefined;
+    }
+    return scope.lookup(call.functionName)?.kind === "variable"
+      ? undefined
+      : this.functionResultType(call.functionName);
   }
 
   /** The input parameters of the method a method-call expression names. */

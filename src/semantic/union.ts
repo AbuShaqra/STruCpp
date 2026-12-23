@@ -348,18 +348,14 @@ function collectNamedProblems(
       });
       return;
     }
-    if (value.elements.length !== 1) {
-      out.push({
-        value,
-        message: `The initial value for ${unionWord(decl)} '${decl.name}' names ${value.elements.length} members: a UNION initial value sets one member`,
-      });
-      return;
-    }
-    const named = value.elements[0]!.name;
-    const upper = named.toUpperCase();
-    if (
-      !def.fields.some((f) => f.names.some((n) => n.toUpperCase() === upper))
-    ) {
+    // Several members are stored in the order written: the last one's bytes win
+    const members = new Set(
+      def.fields.flatMap((f) => f.names.map((n) => n.toUpperCase())),
+    );
+    const named = value.elements.find(
+      (e) => !members.has(e.name.toUpperCase()),
+    )?.name;
+    if (named !== undefined) {
       out.push({
         value,
         message: `${unionWord(decl)} '${decl.name}' has no member '${named}'`,
@@ -482,7 +478,7 @@ function isReferenceTo(ref: TypeReference): boolean {
  * What compile cannot lower yet although analysis accepts it (feature union),
  * one message per place: a REF(), REF_LINK() or REF= of a UNION member, a
  * REFERENCE TO or library STRUCT stored in a UNION, and a RETAIN or
- * PERSISTENT variable that is or holds a UNION.
+ * PERSISTENT variable that is or holds a UNION with an address.
  */
 export function unionLoweringErrors(
   ast: CompilationUnit,
@@ -545,6 +541,15 @@ export function unionLoweringErrors(
     }
   };
 
+  // What an alias of a reference, pointer or ARRAY names; else the type itself.
+  const throughAlias = (type: TypeReference): TypeReference => {
+    if (type.arrayDimensions || (type.referenceKind ?? "none") !== "none") {
+      return type;
+    }
+    const def = index.resolve(type.name)?.definition;
+    return def?.kind === "TypeReference" ? def : type;
+  };
+
   // Members of UNIONs and the STRUCT fields stored in them.
   const checkStored = (
     unionName: string,
@@ -553,14 +558,15 @@ export function unionLoweringErrors(
   ): void => {
     for (const field of fields) {
       const member = field.names[0] ?? "";
-      if (isReferenceTo(field.type)) {
+      const type = throughAlias(field.type);
+      if (isReferenceTo(type)) {
         report(
           `Member '${member}' stored in UNION '${unionName}' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet`,
           field.type.sourceSpan,
         );
         continue;
       }
-      const name = storedName(field.type);
+      const name = storedName(type);
       if (name === undefined) continue;
       const upper = name.toUpperCase();
       if (seen.has(upper)) continue;
@@ -583,7 +589,24 @@ export function unionLoweringErrors(
     checkStored(t.name, t.definition.fields, new Set([t.name.toUpperCase()]));
   }
 
-  // The UNION a type is or holds (arrays, aliases, STRUCT fields, FB members).
+  // Whether a value of the type holds an address, which a restart makes stale.
+  const holdsAddress = (ref: TypeReference, seen: Set<string>): boolean => {
+    const name = storedName(ref);
+    if (name === undefined) return true;
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    const def = index.resolve(name)?.definition ?? lookup(upper);
+    if (def?.kind === "StructDefinition") {
+      return def.fields.some((f) => holdsAddress(f.type, seen));
+    }
+    if (def?.kind === "ArrayDefinition") {
+      return holdsAddress(def.elementType, seen);
+    }
+    return def?.kind === "TypeReference" && holdsAddress(def, seen);
+  };
+
+  // The UNION with an address a type is or holds (arrays, aliases, STRUCT fields, FB members).
   const heldUnion = (
     ref: TypeReference,
     seen: Set<string>,
@@ -594,7 +617,9 @@ export function unionLoweringErrors(
     if (seen.has(upper)) return undefined;
     seen.add(upper);
     const union = isUnionName(name);
-    if (union !== undefined) return union;
+    if (union !== undefined) {
+      return holdsAddress(ref, new Set()) ? union : undefined;
+    }
     const decl = index.resolve(name);
     const def = decl?.definition ?? lookup(upper);
     let fields: VarDeclaration[] = [];
@@ -631,7 +656,7 @@ export function unionLoweringErrors(
         const union = heldUnion(decl.type, new Set());
         if (union === undefined) continue;
         report(
-          `RETAIN of a UNION is not supported yet: '${decl.names[0] ?? ""}' is or holds UNION '${union}'`,
+          `RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: '${decl.names[0] ?? ""}' is or holds UNION '${union}'`,
           decl.sourceSpan,
         );
       }

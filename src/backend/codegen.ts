@@ -5252,13 +5252,42 @@ export class CodeGenerator {
       name: string | undefined,
     ): CompilationUnit["functionBlocks"][number] | undefined =>
       name === undefined ? undefined : blockNamed(ast, name.toUpperCase());
-    const ancestors: CompilationUnit["functionBlocks"] = [];
+    const ancestors: Array<{
+      name: string;
+      cppName: string;
+      methods: readonly MethodDeclaration[];
+      properties: readonly PropertyDeclaration[];
+      implements?: readonly string[];
+    }> = [];
+    const seen = new Set([fb.name.toUpperCase()]);
+    let baseName = fb.extends;
     for (
-      let a = fbNamed(fb.extends);
-      a !== undefined && !ancestors.includes(a) && a !== fb;
-      a = fbNamed(a.extends)
+      let a = fbNamed(baseName);
+      a !== undefined && !seen.has(a.name.toUpperCase());
+      a = fbNamed(baseName)
     ) {
-      ancestors.push(a);
+      seen.add(a.name.toUpperCase());
+      ancestors.push({ ...a, cppName: a.name });
+      baseName = a.extends;
+    }
+    // Then the library blocks the last of them extends
+    for (
+      let base =
+        baseName === undefined
+          ? undefined
+          : this._symbolTables?.lookupFunctionBlock(baseName);
+      base?.libraryName !== undefined && ancestors.length < 64;
+      base = this._symbolTables?.lookupFunctionBlockBase(base)
+    ) {
+      ancestors.push({
+        name: base.name,
+        cppName: base.cppName ?? base.name,
+        methods: base.libraryMethods?.() ?? [],
+        properties: base.declaration.properties,
+        ...(base.declaration.implements !== undefined
+          ? { implements: base.declaration.implements }
+          : {}),
+      });
     }
     if (ancestors.length === 0) return;
     // Interfaces reached from IMPLEMENTS lists, with their EXTENDS bases
@@ -5296,14 +5325,19 @@ export class CodeGenerator {
           if (!base) continue;
           if (!base.isAbstract && !base.isFinal) {
             done.add(key);
-            lines.push(this.forwardingMethod(base, a.name));
+            lines.push(
+              this.forwardingMethod(
+                m,
+                iface.name,
+                `${a.cppName}::${this.methodCppName(a.name, base.name)}`,
+              ),
+            );
           }
           break;
         }
       }
       for (const p of iface.properties) {
         const key = `.${p.name.toUpperCase()}`;
-        if (done.has(key)) continue;
         if (fb.properties.some((x) => `.${x.name.toUpperCase()}` === key)) {
           continue;
         }
@@ -5314,16 +5348,17 @@ export class CodeGenerator {
           (x) => `.${x.name.toUpperCase()}` === key,
         );
         if (!owner || !base) continue;
-        done.add(key);
-        const type = this.mapTypeRefToCpp(base.type);
-        if (p.getter && base.getter) {
+        const type = this.mapTypeRefToCpp(p.type);
+        if (p.getter && base.getter && !done.has(`GET${key}`)) {
+          done.add(`GET${key}`);
           lines.push(
-            `    ${type} get_${base.name}() const override { return ${owner.name}::get_${base.name}(); }`,
+            `    ${type} get_${base.name}() const override { return ${owner.cppName}::get_${base.name}(); }`,
           );
         }
-        if (p.setter && base.setter) {
+        if (p.setter && base.setter && !done.has(`SET${key}`)) {
+          done.add(`SET${key}`);
           lines.push(
-            `    void set_${base.name}(${type} ${base.name}) override { ${owner.name}::set_${base.name}(${base.name}); }`,
+            `    void set_${base.name}(${type} ${base.name}) override { ${owner.cppName}::set_${base.name}(${base.name}); }`,
           );
         }
       }
@@ -5334,8 +5369,12 @@ export class CodeGenerator {
     for (const line of lines) this.emitHeader(line);
   }
 
-  /** An inline override of `method` that calls the one `owner` declares. */
-  private forwardingMethod(method: MethodDeclaration, owner: string): string {
+  /** An inline override of interface `owner`'s `method` that calls `target`. */
+  private forwardingMethod(
+    method: MethodDeclaration,
+    owner: string,
+    target: string,
+  ): string {
     const returnType = method.returnType
       ? this.mapTypeRefToCpp(method.returnType)
       : "void";
@@ -5358,7 +5397,7 @@ export class CodeGenerator {
         ),
       );
     const name = this.methodCppName(owner, method.name);
-    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner)}) override { return ${owner}::${name}(${args.join(", ")}); }`;
+    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner)}) override { return ${target}(${args.join(", ")}); }`;
   }
 
   /**
@@ -18847,6 +18886,7 @@ export class CodeGenerator {
   private widenMuxInputs(args: string[], expr: FunctionCallExpression): void {
     const all = expr.arguments;
     if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
+    if (all.some((a) => a.value.integerAddress === true)) return;
     // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
     const types = all.slice(1).map((a) => {
       const t = (
@@ -20050,7 +20090,12 @@ export class CodeGenerator {
           args[0] = this.atRealType(args[0]!, expr.arguments[0]?.value);
           if (this.truncToDint(expr)) return `TRUNC_DINT(${args.join(", ")})`;
         }
-        return `${stdFunc.cppName}(${args.join(", ")})`;
+        const selector =
+          nameUpper === "MUX" &&
+          expr.arguments.some((a) => a.value.integerAddress === true)
+            ? "strucpp::mux_address"
+            : stdFunc.cppName;
+        return `${selector}(${args.join(", ")})`;
       }
 
       // 2b. Typed truncation (TRUNC_INT, REAL_TRUNC_INT): runtime helpers of

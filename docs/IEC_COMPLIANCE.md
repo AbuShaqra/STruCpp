@@ -46,7 +46,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 
 | Type | Notes |
 |------|-------|
-| UNION | An extension (IEC 61131-3 Ed. 3 has no UNION; its overlay form is `STRUCT OVERLAP`, see that row): the feature `union` (refused with no dialect flag and under `--dialect iec-3`). Parsed, analysed and compiled to C++ as one shared storage (host byte order, little-endian assumed). Members must be data and take no initial value in the declaration; an initial value of a UNION names one member, `(f := 1.0)`, written into zeroed storage; a UNION is assignment-compatible only with itself. Not supported yet at compile: REF/REF= of a member, a REFERENCE TO stored in a UNION, a library STRUCT member, RETAIN; members cannot be forced and the debug table leaves a UNION out, see [DIALECTS.md](DIALECTS.md) |
+| UNION | An extension (IEC 61131-3 Ed. 3 has no UNION; its overlay form is `STRUCT OVERLAP`, see that row): the feature `union` (refused with no dialect flag and under `--dialect iec-3`). Parsed, analysed and compiled to C++ as one shared storage (host byte order, little-endian assumed). Members must be data and take no initial value in the declaration; an initial value of a UNION names its members, `(f := 1.0)`, written into zeroed storage in the order given; a UNION is assignment-compatible only with itself. Not supported yet at compile: REF/REF= of a member, a REFERENCE TO stored in a UNION, RETAIN of a UNION that holds a POINTER TO or REF_TO; members cannot be forced and the debug table leaves a UNION out, see [DIALECTS.md](DIALECTS.md) |
 
 ## Program Organization Units
 
@@ -284,7 +284,7 @@ edges on `CU` and `CD` leave `CV` unchanged. CODESYS does not document that case
 
 | Feature | Notes |
 |---------|-------|
-| UNION (parts) | Member initial values in the UNION declaration, an initial value other than one named member, forcing and debugging of members, RETAIN, REF/REF= of a member, REFERENCE TO members (see above) |
+| UNION (parts) | Member initial values in the UNION declaration, an initial value other than named members, forcing and debugging of members, RETAIN with a POINTER TO or REF_TO member, REF/REF= of a member, REFERENCE TO members (see above) |
 | FB_exit | Destructor lifecycle method (FB_init is supported with the feature `fb_init`, see above) |
 | Bit access (var.%X0) | Individual bit addressing |
 | TRY/CATCH/FINALLY | Exception handling |
