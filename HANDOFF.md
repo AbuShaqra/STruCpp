@@ -142,7 +142,7 @@ This file is the summary; that file is the detail.
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
   (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
-  pointer with a DINT (C0066); (F33) `p := pr` of another pointee warns of a narrowing.
+  pointer with a DINT (C0066).
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
@@ -185,8 +185,7 @@ This file is the summary; that file is the detail.
   UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
   Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
 - **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
-  the use (C0177); (F53) `e.GetP()^` of a METHOD returning `POINTER TO INT` is valid in TwinCAT, we ask for a variable first; (F54)
-  `SEL(g, p, pr)` of pointers to other types is valid in TwinCAT, we refuse it; (F55) TwinCAT accepts an inherited METHOD whose input
+  the use (C0177); (F55) TwinCAT accepts an inherited METHOD whose input
   type differs from the interface's (DINT for INT), we refuse it for own blocks; (F56) two TYPEs of one
   name in a program are not reported (two FUNCTIONs are), the TwinCAT rule not asked.
 - **A library's values in a program (branch `fix/findings-accepted-forms`, merged):** a global whose initial value calls a library
@@ -207,9 +206,14 @@ This file is the summary; that file is the detail.
 - **New findings, after batch 7:** (F3) `line-directives` fails on
   Windows, cause unknown; (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
   arithmetic on such an enumeration and stores of other types into it.
-- **What is left of finding F6, after batch 7:** `h.GetPS() = 0` of a METHOD returning a `POINTER TO` STRUCT fails g++, and `EQ(h.P, 0)` is
-  refused though valid. Widening `isAddressArgument` is not the fix: a review found programs newly accepted with bad C++
-  (`GT(h.P, l)`, `t := h.GetP() + 2`).
+- **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
+  (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
+  stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature
+  `mixed_pointer_selection` (TwinCAT profile only). `EQ(f.P, 0)` stays refused: TwinCAT has no `EQ()` in ST (C0189). Tests:
+  `pointer-results-e2e.test.ts`.
+- **Asked of TwinCAT on 2026-12-23 (XAE 4026.22):** `=` of two STRUCTs is C0066 and of two ARRAYs C0068, whatever they hold;
+  `FB_X.M()` on a block's type is C0080; a STRING(3) output into a UNION's STRING(8) member and an output into `f.GetP()^` are valid;
+  a POINTER TO into an enumeration, BOOL, BYTE or INT is C0032, into a REAL it is accepted.
 - **Stale baseline tests fixed (2026-12-22, `fix/stale-baseline-tests`):** `tests/frontend/testing-doc-examples.test.ts` normalizes `docs/TESTING.md` line endings to LF before matching fenced blocks (Windows CRLF checkouts); `tests/semantic/s21-item-121-struct-default-globals.test.ts` and `tests/semantic/s20-library-fb-init.test.ts` now expect the `'LH.q'`/`'lg.q'` member paths emitted by `struct-defaults.ts` since PR #562. `tests/semantic` + `tests/frontend`: 338 files / 7800 tests pass; lint/typecheck/purity/prettier pass.
 - **Doubled `;;` in a declaration reports one parse error (2026-12-22, `fix/double-semicolon-declaration-diagnostic`):** `parser.ts` `varDeclaration` and the optional `PROPERTY` header semicolon consume any extra semicolons with one `MismatchedTokenException` at the first extra `;` (`Unexpected extra ';' after a declaration/property header; remove the duplicate ';'`) instead of block/POU cascades (`Expected END_VAR, found ';'` then `Expected END_PROGRAM, found END_VAR`, or the property `GET`/`END_PROPERTY` cascade); still rejected in VAR, VAR_INPUT, VAR_OUTPUT, VAR_INST, VAR_GLOBAL, METHOD, PROPERTY header and STRUCT field blocks, and valid single-semicolon declarations are unchanged. Added `tests/frontend/double-semicolon-declaration.test.ts` (10 tests covering parse and compile positions, several extras with later declarations still parsed, PROPERTY headers with `;;`/`;;;`, and single-semicolon acceptance).
 - **CASE ELSE stays accepted (2026-12-22, `fix/case-else-regression`):** no compiler change; `ELSE` as the default branch after case labels, with multiple labels, with no labels, in an empty branch and in a nested CASE already parsed and code-generated `default:`; added `tests/semantic/case-else.test.ts` (7 tests across default, `--strict` and `--dialect iec-3`, plus enumeration) and `tests/integration/case-else-e2e.test.ts` (2 g++ runs in default and `--strict`; prints `20 2 3 0 5 6`).

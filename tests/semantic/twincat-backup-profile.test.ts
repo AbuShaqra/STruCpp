@@ -43,6 +43,7 @@ const EXPECTED_FEATURES = [
   "library_inout_arguments",
   "library_namespaces",
   "memory_builtins",
+  "mixed_pointer_selection",
   "named_global_lists",
   "omitted_named_args",
   "permissive_for",

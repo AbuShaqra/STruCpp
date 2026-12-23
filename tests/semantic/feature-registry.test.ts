@@ -69,6 +69,7 @@ const EXPECTED_FEATURE_IDS = [
   "case_else_anywhere",
   "repeated_named_args",
   "integer_into_pointer",
+  "mixed_pointer_selection",
   "unused_declarations",
   "enum_conversions",
   "memory_builtins",
