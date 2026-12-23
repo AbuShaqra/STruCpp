@@ -2576,6 +2576,17 @@ export class TypeChecker {
       if (cached !== undefined) expr.resolvedType = cached;
       return cached;
     }
+    // A named constant folded into a STRUCT default keeps its declared type
+    if (
+      expr.kind === "ParenthesizedExpression" &&
+      expr.foldedConstant === true &&
+      expr.resolvedType !== undefined
+    ) {
+      const declared = expr.resolvedType;
+      this.inferType(expr, scope);
+      expr.resolvedType = declared;
+      return declared;
+    }
     const type = this.inferType(expr, scope);
     if (type) {
       expr.resolvedType = type;
@@ -3321,6 +3332,7 @@ export class TypeChecker {
             decl.initialValue,
           );
           this.typeInitializerNots(decl.type, decl.initialValue);
+          this.typeInitializerValues(decl.initialValue);
         }
       });
     // Each POU's declarations with its scope (its constants read there)
@@ -3371,6 +3383,9 @@ export class TypeChecker {
           t.name,
           this.symbolTables.globalScope,
         );
+      }
+      if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
+        this.checkEnumElementAssignment(t.name, t.defaultValue);
       }
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
@@ -3438,7 +3453,33 @@ export class TypeChecker {
           { name: t.name, referenceKind: "none" },
           t.defaultValue,
         );
+        this.typeInitializerValues(t.defaultValue);
       }
+    }
+  }
+
+  /**
+   * Type the elements of an initial value that have no type yet, so `NOT KB`
+   * and `KU + KU` in one compute as they do in a statement.
+   */
+  private typeInitializerValues(value: Expression): void {
+    if (value.kind === "ArrayLiteralExpression") {
+      for (const e of value.elements) this.typeInitializerValues(e);
+      if (value.fillRest !== undefined) {
+        this.typeInitializerValues(value.fillRest);
+      }
+    } else if (value.kind === "StructInitializerExpression") {
+      for (const e of value.elements) this.typeInitializerValues(e.value);
+    } else if (
+      value.resolvedType === undefined &&
+      (value.kind === "UnaryExpression" ||
+        value.kind === "BinaryExpression" ||
+        value.kind === "ParenthesizedExpression")
+    ) {
+      this.resolveExprType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
     }
   }
 
@@ -10456,7 +10497,10 @@ export class TypeChecker {
         this.castEnumOperand(bound, boundType);
       }
       if (isEnum || this.integerOrBitBase(boundType) !== undefined) {
-        if (label === "start" && !same) bound.enumTargetCast = type;
+        if (label === "start" && !same) {
+          if (!isEnum) bound.enumBaseCast = stmt.enumControl.base;
+          bound.enumTargetCast = type;
+        }
         continue;
       }
       this.addError(
@@ -15499,6 +15543,8 @@ export class TypeChecker {
     if (steps.length === 0) return;
     const fbName = this.currentFBName;
     const root = target.name.toUpperCase();
+    // In the accessors the PROPERTY's name is their own variable
+    if (root === this.currentPropertyName) return;
     const sym = scope.lookup(target.name);
     const refShape = (type: AccessType): ReferenceShape | undefined => {
       const shape = this.referenceShapeOfType(type);
@@ -19846,7 +19892,7 @@ export class TypeChecker {
             .filter((p) => p.output)
             .map((p) => ({
               name: p.name,
-              kind: p.type.referenceKind ?? "none",
+              kind: this.expandAccessAlias(p.type).referenceKind ?? "none",
             }));
     for (const arg of args) {
       const outName =
@@ -21116,7 +21162,18 @@ export class TypeChecker {
         const controlType =
           controlSym?.kind === "variable" || controlSym?.kind === "constant"
             ? controlSym.type
-            : undefined;
+            : // The FUNCTION's or METHOD's own result
+              this.resolveExprType(
+                {
+                  kind: "VariableExpression",
+                  sourceSpan: stmt.sourceSpan,
+                  name: stmt.controlVariable,
+                  subscripts: [],
+                  fieldAccess: [],
+                  isDereference: false,
+                },
+                scope,
+              );
         // An enumeration bound does not fit the integer control variable,
         // except under enum_integer_ops where start and end cast to its base.
         const relaxEnumBound =
@@ -21133,10 +21190,11 @@ export class TypeChecker {
           ["step", stmt.step, stepType],
         ];
         const enumControl =
-          controlSym?.kind === "variable" &&
+          controlSym?.kind !== "constant" &&
           controlType?.typeKind === "enum" &&
-          ((controlSym.declaration as VarDeclaration | undefined)?.type
-            .referenceKind ?? "none") === "none" &&
+          (controlSym?.kind !== "variable" ||
+            ((controlSym.declaration as VarDeclaration | undefined)?.type
+              .referenceKind ?? "none") === "none") &&
           this.enumsAreNumbers();
         if (enumControl) this.checkEnumFor(stmt, controlType, bounds);
         for (const [label, bound, boundType] of enumControl ? [] : bounds) {

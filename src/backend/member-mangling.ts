@@ -174,6 +174,10 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     for (const name of decl.names) {
       scope.push({ name: name.toUpperCase(), type: typeNameOf(decl.type) });
     }
+    // An inline ARRAY's initializer spells its element type in that scope too
+    if (decl.type.arrayDimensions !== undefined) {
+      scope.push({ type: typeNameOf(decl.type) });
+    }
   };
   const typeNameOf = (type: TypeReference): string =>
     (type.arrayDimensions !== undefined && type.elementTypeName !== undefined

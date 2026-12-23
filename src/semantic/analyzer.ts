@@ -5855,7 +5855,13 @@ export class SemanticAnalyzer {
               method.sourceSpan.file,
             );
           } else {
-            const parentMethod = parentMethods.get(method.name.toUpperCase());
+            const upper = method.name.toUpperCase();
+            const libraryMethods = this.libraryBaseMethods(fb, fbMap);
+            const parentMethod =
+              parentMethods.get(upper) ??
+              libraryMethods?.find((m) => m.name.toUpperCase() === upper);
+            // An archive that lists no methods may have this one
+            if (!parentMethod && libraryMethods === undefined) continue;
             if (!parentMethod) {
               this.addError(
                 `Method '${method.name}' in '${fb.name}' is marked OVERRIDE but no method '${method.name}' exists in parent '${fb.extends}'.`,

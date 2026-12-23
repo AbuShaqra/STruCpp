@@ -43,6 +43,8 @@ import {
   isNonZeroIntegerLiteral,
   literalTemporalType,
   translateIECString,
+  WRAPPING_ARITHMETIC,
+  WRAPPING_COMPUTE_TYPE,
 } from "./codegen-utils.js";
 import { wrapReferenceChain } from "./reference-types.js";
 import { mangledMemberName } from "./member-mangling.js";
@@ -73,7 +75,11 @@ import {
   type LibraryStruct,
   type UnionMemberSpelling,
 } from "./union-codegen.js";
-import { untypedNotCpp, untypedNotTarget } from "../semantic/untyped-not.js";
+import {
+  isUntypedIntegerConstant,
+  untypedNotCpp,
+  untypedNotTarget,
+} from "../semantic/untyped-not.js";
 
 /**
  * Options for type code generation
@@ -1460,7 +1466,51 @@ export class TypeCodeGenerator {
     if (expr.operator === "MOD" && !isNonZeroIntegerLiteral(expr.right)) {
       return `iec_mod(${left}, ${right})`;
     }
+    const wrapped = WRAPPING_ARITHMETIC[expr.operator];
+    const computed = wrapped === undefined ? undefined : this.computeType(expr);
+    if (computed !== undefined) {
+      return `strucpp::${wrapped}<${computed}_t>({${left}, ${right}})`;
+    }
     return `${left} ${cppOp} ${right}`;
+  }
+
+  /**
+   * The type +, - and * of integers with a typed operand are computed in, as in
+   * a body; undefined for literals only, which C++ computes as written.
+   */
+  private computeType(expr: Expression): string | undefined {
+    let typed = false;
+    let integers = true;
+    let wide = false;
+    const visit = (e: Expression): void => {
+      if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
+        visit(e.expression);
+      } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
+        visit(e.operand);
+      } else if (
+        e.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD"].includes(e.operator)
+      ) {
+        visit(e.left);
+        visit(e.right);
+      } else {
+        const literal =
+          e.kind === "ParenthesizedExpression"
+            ? undefined
+            : untypedIntegerConstant(e)?.value;
+        const base = this.elementaryBase(e) ?? "";
+        if (literal !== undefined) {
+          wide ||= literal > 2147483647n || literal < -2147483648n;
+        } else {
+          typed = true;
+          if (WRAPPING_COMPUTE_TYPE[base] === undefined) integers = false;
+          wide ||= base === "LINT";
+        }
+      }
+    };
+    visit(expr);
+    if (!integers || !typed) return undefined;
+    return wide ? "LINT" : "DINT";
   }
 
   /**
@@ -1468,7 +1518,10 @@ export class TypeCodeGenerator {
    * complement in that width, as in a body; any other operand keeps `!`.
    */
   private notToCpp(operandExpr: Expression, operand: string): string {
-    const base = this.operandBitString(operandExpr);
+    // NOT of an untyped constant that untypedNotTarget gives no type is logical
+    const base = isUntypedIntegerConstant(operandExpr)
+      ? undefined
+      : this.operandBitString(operandExpr);
     // NOT of an integer is its complement in its type, as in a body
     return base === undefined
       ? `!${operand}`
@@ -1534,6 +1587,11 @@ export class TypeCodeGenerator {
       "+": "+",
     };
 
+    const computed =
+      expr.operator === "-" ? this.computeType(expr.operand) : undefined;
+    if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
+      return `strucpp::iec_neg<${computed}_t>(${operand})`;
+    }
     const cppOp = opMap[expr.operator] ?? expr.operator;
     return `${cppOp}${operand}`;
   }

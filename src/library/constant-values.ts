@@ -37,6 +37,13 @@ export interface ConstantLookup {
   /** The elementary type `name` ends at through aliases and subranges, upper case. */
   elementary: (name: string) => string;
   withoutNamespace: (value: Expression) => Expression;
+  /** The length of a STRING or WSTRING `type`, through aliases. */
+  stringLength: (type: TypeReference) => number | undefined;
+  /** The number of `member` in enumeration `type`, and the enumeration's base. */
+  enumMember: (
+    type: string,
+    member: string,
+  ) => { value: bigint; base: string } | undefined;
 }
 
 const FUNCTIONS = new StdFunctionRegistry();
@@ -61,6 +68,10 @@ function integerOf(e: Expression): bigint | undefined {
       return left - right;
     case "*":
       return left * right;
+    case "/":
+      return right === 0n ? undefined : left / right;
+    case "MOD":
+      return right === 0n ? undefined : left % right;
     default:
       return undefined;
   }
@@ -76,6 +87,8 @@ export function withConstantValues(
   lookup: ConstantLookup,
 ): Expression | undefined {
   const active = new Set<VarDeclaration>();
+  // Whether an enumeration's value is read as its number here
+  let numeric = false;
 
   const integer = (e: Expression, n: bigint): LiteralExpression => ({
     kind: "LiteralExpression",
@@ -156,6 +169,22 @@ export function withConstantValues(
       : grouped(e);
   };
 
+  /** The number of `e`, a value of enumeration `type`, where one is read; else `e`. */
+  const enumNumber = (
+    e: Expression,
+    type: string | undefined,
+    operand: boolean,
+  ): Expression => {
+    if (!numeric || type === undefined || e.kind !== "VariableExpression") {
+      return e;
+    }
+    const name = e.fieldAccess[e.fieldAccess.length - 1] ?? e.name;
+    const found = lookup.enumMember(type, name);
+    if (found === undefined) return e;
+    const literal = integer(e, found.value);
+    return operand ? typed(literal, found.base) : literal;
+  };
+
   /** The value a constant's path ends at and its type, before its own names are read. */
   const constantAt = (
     path: VariableExpression,
@@ -203,7 +232,10 @@ export function withConstantValues(
         }
         let place = 0n;
         for (const [i, index] of step.indices.entries()) {
+          const outer = numeric;
+          numeric = true;
           const read = visit(index, undefined, true);
+          numeric = outer;
           const n = read === undefined ? undefined : integerOf(read);
           const [low, high] = array.bounds[i]!;
           if (n === undefined || n < low || n > high) return undefined;
@@ -230,6 +262,7 @@ export function withConstantValues(
   ): Expression | undefined => {
     const base =
       target === undefined ? undefined : lookup.elementary(target.name);
+    if (!operand) numeric = base !== undefined && NUMBERS.has(base);
     if (!operand && base !== undefined) typeUntypedNot(e, base);
     const notType = untypedNotTarget(e);
     if (notType !== undefined) {
@@ -241,22 +274,36 @@ export function withConstantValues(
         const path = lookup.withoutNamespace(e);
         if (path.kind !== "VariableExpression" || path.isDereference) return e;
         const root = path.typedLiteral ? undefined : lookup.global(path.name);
-        if (root === undefined) return path;
+        if (root === undefined) {
+          const own = e.resolvedType;
+          return enumNumber(
+            path,
+            own?.typeKind === "enum" && "name" in own
+              ? String(own.name)
+              : undefined,
+            operand,
+          );
+        }
         const at = constantAt(path, root);
         if (at === undefined || active.has(root)) return undefined;
         // Cut to its declared length, which no default text can say
+        const length = lookup.stringLength(at.type);
         if (
-          typeof at.type.maxLength === "number" &&
+          length !== undefined &&
           at.value.kind === "LiteralExpression" &&
-          String(at.value.value).length > at.type.maxLength
+          String(at.value.value).length > length
         ) {
           return undefined;
         }
         active.add(root);
+        const outer = numeric;
         const read = visit(at.value, at.type, false);
+        numeric = outer;
         active.delete(root);
         if (read === undefined) return undefined;
         const own = lookup.elementary(at.type.name);
+        const number = enumNumber(read, own, operand);
+        if (number !== read) return number;
         const same =
           own === base ||
           (!REALS.has(own) && !(base !== undefined && REALS.has(base)));
@@ -280,10 +327,13 @@ export function withConstantValues(
           : { ...e, left, right };
       }
       case "FunctionCallExpression": {
+        const outer = numeric;
+        numeric = false;
         const args = e.arguments.map((a) => {
           const read = visit(a.value, undefined, true);
           return read === undefined ? undefined : { ...a, value: read };
         });
+        numeric = outer;
         return args.includes(undefined)
           ? undefined
           : { ...e, arguments: args as typeof e.arguments };

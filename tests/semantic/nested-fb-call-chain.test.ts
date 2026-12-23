@@ -44,8 +44,12 @@ describe("function block call through a member chain", () => {
     expect(r.errors).toEqual([]);
     expect(withoutSites(r.cppCode)).toContain("A.H.SUB.K = 3;\n    A.H.SUB();");
     expect(withoutSites(r.cppCode)).toContain("A.H.S.F.K = 4;\n    A.H.S.F();");
-    expect(withoutSites(r.cppCode)).toContain("A.H.ARR.at(I).F.K = 5;");
-    expect(withoutSites(r.cppCode)).toContain("this->H.SUB.K = 1;\n    this->H.SUB();");
+    expect(withoutSites(r.cppCode)).toMatch(
+      /A\.H\.ARR\.at\((\w+)\)\.F\.K = 5;\s+A\.H\.ARR\.at\(\1\)\.F\(\);/,
+    );
+    expect(withoutSites(r.cppCode)).toContain(
+      "this->H.SUB.K = 1;\n    this->H.SUB();",
+    );
   });
 
   it("still refuses a member that is not a function block instance", () => {

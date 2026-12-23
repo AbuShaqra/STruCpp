@@ -340,6 +340,23 @@ class PouRenamer {
       if (casts.enumResultBase !== undefined) {
         casts.enumResultBase = this.typeName(casts.enumResultBase);
       }
+      const nested = n as ASTNode & {
+        enumControl?: { type: string; base: string };
+        inOutEnum?: { base: string; param?: string; arg?: string };
+        enumCapture?: { base?: string; from?: string; target?: string };
+      };
+      for (const names of [
+        nested.enumControl,
+        nested.inOutEnum,
+        nested.enumCapture,
+      ]) {
+        if (names === undefined) continue;
+        for (const [key, name] of Object.entries(names)) {
+          if (name !== undefined) {
+            (names as Record<string, string>)[key] = this.typeName(name);
+          }
+        }
+      }
       switch (n.kind) {
         case "TypeReference":
           this.renameTypeRef(n as TypeReference);

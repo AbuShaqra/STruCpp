@@ -153,6 +153,8 @@ import {
   iecBaseToCppLiteral,
   isComparison,
   isBoolLogic,
+  WRAPPING_ARITHMETIC,
+  WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
   stringComparisonCpp,
   stringLiteralLength,
@@ -247,6 +249,18 @@ const LEGACY_CALL_OR_TEXT = new RegExp(
   `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|//[^\\n]*|/\\*[^]*?\\*/|${LEGACY_CALL.source}`,
   "g",
 );
+
+/** Whether what follows `line`, the start of a constructor's initializer list, names a member. */
+function startsMember(line: string): boolean {
+  if (!/^\s*: /.test(line)) return false;
+  const code = line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+  let depth = 0;
+  for (const c of code) {
+    if ("({[".includes(c)) depth++;
+    else if (")}]".includes(c)) depth--;
+  }
+  return depth === 0 && /[:,] $/.test(code);
+}
 
 /** `__VLA_<rank>D_<ElementType>`, the AST builder's name for an `ARRAY [*]`. */
 const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
@@ -1165,29 +1179,6 @@ function mixesSign(a: string, b: string): boolean {
     (UNSIGNED_INTEGER_NAMES.has(ua) && SIGNED_INTEGER_NAMES.has(ub))
   );
 }
-
-/** The runtime helper that computes +, - or * so that it wraps instead of overflowing. */
-const WRAPPING_ARITHMETIC: Readonly<Record<string, string>> = {
-  "+": "iec_add",
-  "-": "iec_sub",
-  "*": "iec_mul",
-};
-
-/**
- * The integer type +, -, * and unary minus are computed in, by the operand
- * type: DINT and LINT in their own width, the narrow types in DINT (they are
- * cut only where the result is stored). Unsigned 32/64-bit types need none.
- */
-const WRAPPING_COMPUTE_TYPE: Readonly<Record<string, string>> = {
-  SINT: "DINT",
-  INT: "DINT",
-  USINT: "DINT",
-  UINT: "DINT",
-  BYTE: "DINT",
-  WORD: "DINT",
-  DINT: "DINT",
-  LINT: "LINT",
-};
 
 /** Width of each integer type an integer `**` may be computed in. */
 const INTEGER_BITS: Readonly<Record<string, number>> = {
@@ -6190,7 +6181,7 @@ export class CodeGenerator {
         // A member named so: its call as a block instance, or its initial value
         const line = code.slice(code.lastIndexOf("\n", at) + 1, at);
         const member =
-          code.startsWith("()", at + text.length) || /^\s*: /.test(line);
+          code.startsWith("()", at + text.length) || startsMember(line);
         return keep || member ? text : `strucpp::legacy::${name}`;
       });
     return {
@@ -10508,14 +10499,25 @@ export class CodeGenerator {
           ok = true;
         }
         note(w, ok);
-        note(copyOwner.get(x), ok);
+        for (const n of xChain) note(copyOwner.get(n), ok);
       }
     }
+    // In the right operand of AND_THEN or OR_ELSE, which may not run
+    const guarded = (call: Expression): boolean =>
+      chain(call).some((n) => {
+        const p = parent.get(n) as BinaryExpression | undefined;
+        return (
+          p?.kind === "BinaryExpression" &&
+          (p.operator === "AND_THEN" || p.operator === "OR_ELSE") &&
+          p.right === n
+        );
+      });
     for (const { call, args } of copyCalls) {
       // A call with EN/ENO is emitted from a copy of its node: copied around the statement
       const callArgs = (call as FunctionCallExpression | MethodCallExpression)
         .arguments;
-      if (verdict.get(call) !== true || this.hasEnEno(callArgs)) continue;
+      if (this.hasEnEno(callArgs)) continue;
+      if (verdict.get(call) !== true && !guarded(call)) continue;
       this.globalInOutCallWraps.set(call, args);
       wrapped.push(call);
     }
@@ -13339,9 +13341,10 @@ export class CodeGenerator {
       const { type, base } = stmt.enumControl;
       const now = this.enumCasts(varName, base, type, undefined);
       const step = stmt.step ? this.sharedReadsOnce(stmt.step) : "1";
-      const down = stmt.step
-        ? (this.literalIntSign(stmt.step) ?? 1) < 0
-        : false;
+      const down =
+        stmt.step !== undefined &&
+        !/^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(base) &&
+        (this.literalIntSign(stmt.step) ?? 1) < 0;
       const next = this.enumCasts(`${now} + ${step}`, base, undefined, type);
       this.emit(
         `${indent}for (${varName} = ${start}; ${now} ${down ? ">=" : "<="} ${end}; ${varName} = ${next}) {`,
@@ -14859,7 +14862,15 @@ export class CodeGenerator {
       // A REFERENCE TO read or written: its target, an unbound one a fault
       return this.refTarget(result, expr.name, expr);
     }
-    const rendered = this.renderAccessTail(result, expr, nameUpper);
+    const rendered = this.renderAccessTail(
+      result,
+      expr,
+      nameUpper,
+      // The result's own type, for members with another C++ name
+      this.isCurrentFunctionResult(nameUpper)
+        ? this.currentFunctionResultType
+        : undefined,
+    );
     // A REFERENCE TO reached as a member, an element or another FB's input
     if (!this.keepReferenceWrapper && this.accessEndsInReference(expr)) {
       return this.refTarget(
@@ -17480,7 +17491,12 @@ export class CodeGenerator {
   ): string {
     // Operands evaluated left to right, as ST does: the right one holds a
     // call that writes what the left one reads (registerEvaluationOrder)
-    if (this.sequencedBinaries.has(expr)) {
+    // `&&` and `||` run the left one first, and the right one only if needed
+    if (
+      this.sequencedBinaries.has(expr) &&
+      expr.operator !== "AND_THEN" &&
+      expr.operator !== "OR_ELSE"
+    ) {
       // A helper taking `{left, right}`: a braced list is evaluated in order
       const plain = this.binaryExpressionCpp(expr, left, right);
       if (plain.includes(`({${left}, ${right}})`)) return plain;
