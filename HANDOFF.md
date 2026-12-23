@@ -241,15 +241,18 @@ This file is the summary; that file is the detail.
   A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
 - **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F74) the earlier
   of two values for one member of an initial value is dropped unchecked, an undeclared name in it too (`dropRepeatedElement`,
-  `standard-parameter-names.ts`); (F75) initial values of locals that name each other fail g++, of outputs read uninitialized, both
-  without a message; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
-  it; (F79) a PROGRAM variable's initial value naming a later variable reads it uninitialized; (F80) one variable bound to two enumeration
+  `standard-parameter-names.ts`); (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
+  it; (F80) one variable bound to two enumeration
   in/outs of a call is copied twice, by reference in TwinCAT.
 - **Returned pointers (F76, F77, branch `fix/findings-returned-pointers`, merged):** pointer and reference members behind a returned
   pointer (`f.GS()^.p := ADR(i)`, `f.GS()^.ps^.k`, `f.GS()^.pa^[1]`) are typed and stored as on a pointer variable (`inferCallResultAccessType`,
   `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.
   Still refused with a message, assign the pointer to a variable first: `f.GS()^.ps[1]` and a character of a STRING there. Tests:
   `returned-pointer-members-e2e.test.ts`.
+- **Initial values naming other variables (F75, F79, branch `fix/findings-initial-values`, merged):** a value naming a variable declared
+  later uses that variable's initial value, in a FUNCTION as before and now in a FUNCTION_BLOCK or PROGRAM too, where it read uninitialized
+  memory (`initial-value-order.ts`, stored in the constructor's body); variables naming each other in a cycle start at the type's default.
+  TwinCAT accepts all of these (probe of 2026-12-23); the values it gives at run time are not known. Tests: `initial-value-order-e2e.test.ts`.
 - **A missing or extra `^` (F82, branch `fix/findings-carets`, merged):** `pn.k` with `pn : POINTER TO S` and `i^`, `s.txt^`, `q^.pp^^^` are
   errors in every dialect (`refuseMismatchedCaret`, `type-checker.ts`); they had no message and failed in g++. `s.pp^^ := v` checks the value.
   Tests: `caret-mismatch.test.ts`.
