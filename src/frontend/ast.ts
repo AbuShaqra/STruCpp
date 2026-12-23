@@ -1039,6 +1039,8 @@ export interface FunctionCallExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
+  /** The leading dot (feature global_scope_operator): the name is a global's. */
+  globalDot?: SourceSpan;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1137,6 +1139,8 @@ export interface Argument extends ASTNode {
   value: Expression;
   /** Written with no value (`X := ,`, `Y => )`), so the argument is omitted. */
   omitted?: true;
+  /** Another argument of this name follows (repeated_named_args): checked, not passed. */
+  overridden?: true;
   /**
    * Set by the type checker on an argument bound to a VAR_IN_OUT of another
    * type (a warning outside the IEC profile): codegen passes it by copy-in /
@@ -1217,6 +1221,8 @@ export interface VariableExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
+  /** The leading dot (feature global_scope_operator): the name is a global's. */
+  globalDot?: SourceSpan;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**

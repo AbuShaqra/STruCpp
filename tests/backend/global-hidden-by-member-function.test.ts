@@ -173,7 +173,7 @@ END_FUNCTION_BLOCK
       },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("O = ::strucpp::RESET;");
+    expect(r.cppCode).toContain("O = GVL_A__RESET;");
     expect(r.cppCode).toContain("RESET_result = GVL_A__RESET;");
   });
 

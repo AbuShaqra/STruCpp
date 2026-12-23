@@ -115,13 +115,45 @@ class Folder {
     private readonly namedGlobalLists = true,
   ) {}
 
+  /** Whether a field of the STRUCT hides the global `upper` that `expr` names. */
+  private hides(expr: VariableExpression, upper: string): boolean {
+    return expr.globalDot === undefined && this.shadowed.has(upper);
+  }
+
+  /** Refuse `.x` naming a field, or nothing at all: true when refused. */
+  private refuseDottedField(expr: VariableExpression): boolean {
+    const upper = expr.name.toUpperCase();
+    const { constants, variables, lists } = this.globals;
+    if (
+      expr.globalDot === undefined ||
+      !this.shadowed.has(upper) ||
+      constants.has(upper) ||
+      variables.has(upper) ||
+      lists.has(upper) ||
+      Object.keys(this.supplied).some((key) => key.toUpperCase() === upper)
+    ) {
+      return false;
+    }
+    this.errors.push({
+      message: `'.${expr.name}' names no global variable: '${expr.name}' is a field of the STRUCT`,
+      line: expr.sourceSpan.startLine,
+      column: expr.sourceSpan.startCol,
+      severity: "error",
+      ...(expr.sourceSpan.file !== undefined
+        ? { file: expr.sourceSpan.file }
+        : {}),
+    });
+    return true;
+  }
+
   /** `expr` with every global constant it names replaced by its value. */
   fold(expr: Expression, field: string): Expression {
     switch (expr.kind) {
       case "VariableExpression": {
+        if (this.refuseDottedField(expr)) return expr;
         if (
           this.globals.hiddenInternal.has(expr.name.toUpperCase()) &&
-          !this.shadowed.has(expr.name.toUpperCase())
+          !this.hides(expr, expr.name.toUpperCase())
         ) {
           this.errors.push({
             message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.name}' is not a constant`,
@@ -144,7 +176,7 @@ class Folder {
           const root = expr.name.toUpperCase();
           const member = expr.fieldAccess[0]!.toUpperCase();
           if (
-            !this.shadowed.has(root) &&
+            !this.hides(expr, root) &&
             this.globals.enumMembers.get(root)?.has(member) === true
           ) {
             return expr;
@@ -183,7 +215,7 @@ class Folder {
             } else {
               this.refuseConstantAccess(member, expr, field);
             }
-          } else if (!this.shadowed.has(root)) {
+          } else if (!this.hides(expr, root)) {
             if (this.globals.variables.has(root)) {
               this.constant(root, expr, field);
             } else {
@@ -192,7 +224,7 @@ class Folder {
           }
           return expr;
         }
-        if (expr.fieldAccess.length === 0 && this.shadowed.has(name)) {
+        if (expr.fieldAccess.length === 0 && this.hides(expr, name)) {
           return expr;
         }
         const value = this.constant(name, expr, field);
@@ -269,7 +301,7 @@ class Folder {
     if (name === undefined || !this.globals.constants.has(name)) {
       return undefined;
     }
-    if (owner.fieldAccess.length === 0 && this.shadowed.has(name)) {
+    if (owner.fieldAccess.length === 0 && this.hides(owner, name)) {
       return undefined;
     }
     const value = this.constant(name, owner, field);

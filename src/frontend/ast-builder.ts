@@ -2702,7 +2702,9 @@ export class ASTBuilder {
     const elseTokens = getAllTokens(children.ELSE);
     let elseStatements: Statement[] = [];
     if (elseTokens.length > 0) {
-      const stmtListNode = getFirstNode(children.statementList);
+      const stmtListNode =
+        getFirstNode(children.statementList) ??
+        getFirstNode(children.caseStatementList);
       elseStatements = this.extractStatementsFromList(stmtListNode);
     }
 

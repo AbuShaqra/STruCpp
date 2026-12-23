@@ -16,6 +16,7 @@ import {
   type TokenType,
 } from "chevrotain";
 import * as tokens from "./lexer.js";
+import { takeGlobalScopeDots } from "./global-scope-operator.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -587,12 +588,19 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier);
   });
 
+  /** Feature repeated_semicolons, for the parse in progress. */
+  repeatedSemicolons = false;
+
+  /** Feature case_else_anywhere, for the parse in progress. */
+  caseElseAnywhere = false;
+
   /** Record one parse error at the first extra `;` after a declaration or header. */
   private recordExtraDeclarationSemicolon(
     extra: IToken,
     previous: IToken,
     what: string,
   ): void {
+    if (this.repeatedSemicolons) return;
     this.errors = [
       ...this.errors,
       new MismatchedTokenException(
@@ -2600,9 +2608,24 @@ export class STParser extends CstParser {
       GATE: () => this.isCaseLabelStart(),
       DEF: () => this.SUBRULE(this.caseElement),
     });
-    this.OPTION(() => {
-      this.CONSUME(tokens.ELSE);
-      this.SUBRULE(this.statementList);
+    // Feature case_else_anywhere: more labels may follow the ELSE branch
+    this.OPTION3({
+      GATE: () => this.caseElseAnywhere,
+      DEF: () => {
+        this.CONSUME2(tokens.ELSE);
+        this.SUBRULE(this.caseStatementList);
+        this.MANY2({
+          GATE: () => this.isCaseLabelStart(),
+          DEF: () => this.SUBRULE2(this.caseElement),
+        });
+      },
+    });
+    this.OPTION({
+      GATE: () => !this.caseElseAnywhere,
+      DEF: () => {
+        this.CONSUME(tokens.ELSE);
+        this.SUBRULE(this.statementList);
+      },
     });
     this.CONSUME(tokens.END_CASE);
     this.OPTION2(() => {
@@ -3664,6 +3687,16 @@ export function getTestParser(): STParser {
   return testParserInstance;
 }
 
+/** Dialect features the parser itself reads. */
+export interface ParseOptions {
+  /** Feature global_scope_operator. */
+  globalScopeOperator?: boolean;
+  /** Feature repeated_semicolons. */
+  repeatedSemicolons?: boolean;
+  /** Feature case_else_anywhere. */
+  caseElseAnywhere?: boolean;
+}
+
 /**
  * Parse ST source code into a CST.
  *
@@ -3672,18 +3705,30 @@ export function getTestParser(): STParser {
  * lexer errors followed by the parser's, and the CST of what was recognised.
  *
  * @param source - The ST source code to parse
+ * @param options - The dialect features that change what parses
  * @returns Parse result with CST, any errors (lexer errors first), the
  *   skipped pragma tokens and the lexer's tokens (offsets into `source`)
  */
-export function parse(source: string): {
+export function parse(
+  source: string,
+  options: ParseOptions = {},
+): {
   cst: CstNode | null;
   errors: unknown[];
   pragmas: IToken[];
   tokens: IToken[];
+  /** The leading dots taken out (feature global_scope_operator), for markGlobalScopeDots. */
+  globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenize(source);
+  const scoped =
+    options.globalScopeOperator === true
+      ? takeGlobalScopeDots(lexResult.tokens)
+      : { tokens: lexResult.tokens, dots: new Map<string, IToken>() };
 
-  parser.input = lexResult.tokens;
+  parser.input = scoped.tokens;
+  parser.repeatedSemicolons = options.repeatedSemicolons === true;
+  parser.caseElseAnywhere = options.caseElseAnywhere === true;
   const cst = parser.compilationUnit();
 
   return {
@@ -3691,6 +3736,7 @@ export function parse(source: string): {
     errors: [...lexResult.errors, ...parser.errors],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
+    globalDots: scoped.dots,
   };
 }
 
