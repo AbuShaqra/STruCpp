@@ -71,6 +71,7 @@ const EXPECTED_FEATURES = [
   "reference_zero",
   "repeated_named_args",
   "repeated_semicolons",
+  "same_width_comparison",
   "self_caret",
   "set_reset_assignments",
   "short_circuit_boolean_ops",

@@ -81,7 +81,7 @@ for (const strict of [false, true]) {
 
     it("keeps the assignment's own text for `t.rt := f`", () => {
       expect(errors("t.rt := f;")).toEqual([
-        `28:9 Cannot assign FB1 to REF_TO FB1: ${REF_TAIL}`,
+        "28:9 Cannot assign FB1 to REF_TO FB1: take the variable's address with REF(...)",
       ]);
     });
 

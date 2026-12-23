@@ -41,12 +41,15 @@
 import { isElementaryType } from "../semantic/type-registry.js";
 import type {
   CompilationUnit,
+  FunctionCallExpression,
   InterfaceDeclaration,
   MethodDeclaration,
   TypeReference,
   VarBlock,
   VarDeclaration,
+  VariableExpression,
 } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
 
 /**
  * Upper-cased names of every user-defined type in a compilation unit — function
@@ -213,10 +216,53 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
   for (const fn of ast.functions) {
     scopes.push(withMethods(fn.varBlocks, [], [fn.returnType]));
   }
+  const enumTypes = new Set<string>();
+  const enumOwners = new Map<string, string[]>();
+  for (const { name, definition } of ast.types) {
+    if (definition.kind !== "EnumDefinition") continue;
+    const upper = name.toUpperCase();
+    enumTypes.add(upper);
+    for (const member of definition.members) {
+      const value = member.name.toUpperCase();
+      enumOwners.set(value, [...(enumOwners.get(value) ?? []), upper]);
+    }
+  }
   for (const type of ast.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     const scope: ScopeDeclarations = [];
-    for (const decl of type.definition.fields) addDecl(scope, decl);
+    for (const decl of type.definition.fields) {
+      addDecl(scope, decl);
+      // A default's enumeration value is written with its type's name there
+      if (decl.initialValue === undefined) continue;
+      const measured = new Set<unknown>();
+      walkAST(decl.initialValue, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        const call = node as FunctionCallExpression;
+        if (/^X?SIZEOF$/i.test(call.functionName)) {
+          measured.add(call.arguments[0]?.value);
+        }
+      });
+      walkAST(decl.initialValue, (node) => {
+        if (node.kind !== "VariableExpression") return;
+        const { name, enumType } = node as VariableExpression;
+        const upper = name.toUpperCase();
+        // `KI : INT := KI` reads a library's constant, not the field
+        if (
+          !measured.has(node) &&
+          decl.names.some((n) => n.toUpperCase() === upper)
+        ) {
+          scope.push({ type: upper });
+        }
+        for (const used of [enumType?.toUpperCase(), upper]) {
+          if (used !== undefined && enumTypes.has(used)) {
+            scope.push({ type: used });
+          }
+        }
+        for (const owner of enumOwners.get(upper) ?? []) {
+          scope.push({ type: owner });
+        }
+      });
+    }
     scopes.push(scope);
   }
   for (const scope of scopes) {

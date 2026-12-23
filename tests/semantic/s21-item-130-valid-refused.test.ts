@@ -422,7 +422,7 @@ END_PROGRAM
 `),
     ).toEqual([
       "4: Cannot assign REF_TO ARRAY[0..1] OF INT to INT: dereference the REF_TO ARRAY with ^ first",
-      "5: Cannot assign REF_TO ARRAY[0..1] OF INT to an ARRAY: dereference the REF_TO ARRAY with ^ first",
+      "5: Cannot assign REF_TO ARRAY[0..1] OF INT to ARRAY[0..1] OF INT: write '^' after the pointer to take what it points to",
     ]);
   });
 

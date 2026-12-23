@@ -876,6 +876,8 @@ export interface ForStatement extends ASTNode {
   /** Set by the type checker for an enumeration as control variable: it steps by its numbers. */
   enumControl?: { type: string; base: string };
   unterminated?: UnterminatedEnd;
+  /** Set by the type checker: the type the variable and the end are compared in (feature same_width_comparison). */
+  compareAs?: string;
   controlVariable: string;
   start: Expression;
   end: Expression;

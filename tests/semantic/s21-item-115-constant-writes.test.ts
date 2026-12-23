@@ -1436,7 +1436,6 @@ PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`;
     }
     for (const getter of [
       "PB := THIS^.p;",
-      "PB := THIS^.p^;",
       "PB := THIS^.s.p;",
       "PB := THIS^.pa[0];",
       "PB := THIS^.alias;",

@@ -7,6 +7,7 @@
  */
 import type {
   AccessStep,
+  ArrayLiteralExpression,
   Expression,
   LiteralExpression,
   TypeReference,
@@ -35,6 +36,8 @@ export interface ConstantLookup {
   array: (
     type: TypeReference,
   ) => { bounds: Array<[bigint, bigint]>; element: TypeReference } | undefined;
+  /** Whether TYPE `name`, or one it is an alias of, declares a default. */
+  hasDefault: (name: string) => boolean;
   /** The elementary type `name` ends at through aliases and subranges, upper case. */
   elementary: (name: string) => string;
   withoutNamespace: (value: Expression) => Expression;
@@ -57,6 +60,17 @@ const NUMBERS: ReadonlySet<string> = new Set([
   ...["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"],
   ...["BYTE", "WORD", "DWORD", "LWORD"],
 ]);
+
+/** The literals other elementary types start with. */
+const DEFAULTS: Readonly<
+  Record<string, Pick<LiteralExpression, "literalType" | "value" | "rawValue">>
+> = {
+  BOOL: { literalType: "BOOL", value: false, rawValue: "FALSE" },
+  STRING: { literalType: "STRING", value: "", rawValue: "''" },
+  WSTRING: { literalType: "WSTRING", value: "", rawValue: '""' },
+  TIME: { literalType: "TIME", value: "T#0ms", rawValue: "T#0ms" },
+  LTIME: { literalType: "LTIME", value: "LTIME#0ns", rawValue: "LTIME#0ns" },
+};
 
 /** Standard functions whose result is one of their arguments, or its size. */
 const SELECTING: ReadonlySet<string> = new Set([
@@ -86,6 +100,16 @@ function integerOf(e: Expression): bigint | undefined {
   }
 }
 
+/** The item of a list of one per index at `place`; undefined past its end. */
+function itemAt(
+  list: ArrayLiteralExpression,
+  place: number,
+): Expression | undefined {
+  return list.fill === true
+    ? list.elements[0]
+    : (list.elements[place] ?? list.fillRest);
+}
+
 /**
  * `value`, a default of `type`, with each constant's value in place of its
  * name; undefined when one has no such value. Names that are no global stay.
@@ -95,6 +119,67 @@ export function withConstantValues(
   type: TypeReference | undefined,
   lookup: ConstantLookup,
 ): Expression | undefined {
+  return constantReader(lookup).visit(value, type, false);
+}
+
+/** The value of the global constant, member or element `path` names, and its type. */
+export function constantPathValue(
+  path: VariableExpression,
+  lookup: ConstantLookup,
+): { value: Expression; type: TypeReference } | undefined {
+  const { visit, constantAt } = constantReader(lookup);
+  const root = lookup.global(path.name);
+  const at = root === undefined ? undefined : constantAt(path, root);
+  const value = at === undefined ? undefined : visit(path, undefined, false);
+  return at === undefined || value === undefined
+    ? undefined
+    : { value, type: at.type };
+}
+
+/** The type of the global constant, member or element `path` names. */
+export function constantPathType(
+  path: VariableExpression,
+  lookup: ConstantLookup,
+): TypeReference | undefined {
+  let type = lookup.global(path.name)?.type;
+  for (const step of accessSteps(path)) {
+    if (type === undefined) return undefined;
+    if (step.kind === "field") type = lookup.member(type, step.name)?.type;
+    else if (step.kind === "subscript") {
+      const array = lookup.array(type);
+      type =
+        array?.bounds.length === step.indices.length
+          ? array.element
+          : undefined;
+    } else return undefined;
+  }
+  return type;
+}
+
+function accessSteps(path: VariableExpression): readonly AccessStep[] {
+  return (
+    path.accessChain ??
+    (path.subscripts.length > 0
+      ? path.fieldAccess.length === 0
+        ? [{ kind: "subscript", indices: path.subscripts }]
+        : [{ kind: "dereference" }]
+      : path.fieldAccess.map((name) => ({ kind: "field", name })))
+  );
+}
+
+interface ConstantReader {
+  visit: (
+    e: Expression,
+    target: TypeReference | undefined,
+    operand: boolean,
+  ) => Expression | undefined;
+  constantAt: (
+    path: VariableExpression,
+    root: VarDeclaration,
+  ) => { value: Expression; type: TypeReference } | undefined;
+}
+
+function constantReader(lookup: ConstantLookup): ConstantReader {
   const active = new Set<VarDeclaration>();
   // Whether an enumeration's value is read as its number here
   let numeric = false;
@@ -193,18 +278,25 @@ export function withConstantValues(
     return operand ? typed(literal, found.base) : literal;
   };
 
+  /** What a variable of elementary type `base` starts with. */
+  const defaultOf = (base: string, at: Expression): Expression | undefined => {
+    if (NUMBERS.has(base)) return integer(at, 0n);
+    const literal = DEFAULTS[base];
+    return literal === undefined
+      ? undefined
+      : {
+          kind: "LiteralExpression",
+          sourceSpan: at.sourceSpan,
+          ...literal,
+        };
+  };
+
   /** The value a constant's path ends at and its type, before its own names are read. */
   const constantAt = (
     path: VariableExpression,
     root: VarDeclaration,
   ): { value: Expression; type: TypeReference } | undefined => {
-    const steps: readonly AccessStep[] =
-      path.accessChain ??
-      (path.subscripts.length > 0
-        ? path.fieldAccess.length === 0
-          ? [{ kind: "subscript", indices: path.subscripts }]
-          : [{ kind: "dereference" }]
-        : path.fieldAccess.map((name) => ({ kind: "field", name })));
+    const steps = accessSteps(path);
     let at: { value: Expression | undefined; type: TypeReference } = {
       value: root.initialValue,
       type: root.type,
@@ -219,10 +311,12 @@ export function withConstantValues(
                 (e) => e.name.toUpperCase() === step.name.toUpperCase(),
               )?.value
             : undefined;
-        // A value that is no list, as a call's result, has no member to read
+        // A value that is no list, as a call's result, has no member to read;
+        // a library STRUCT's default is not recorded
         if (
-          at.value !== undefined &&
-          at.value.kind !== "StructInitializerExpression"
+          (given === undefined && member.libraryDefault !== undefined) ||
+          (at.value !== undefined &&
+            at.value.kind !== "StructInitializerExpression")
         ) {
           return undefined;
         }
@@ -230,14 +324,25 @@ export function withConstantValues(
       } else if (step.kind === "subscript") {
         const array = lookup.array(at.type);
         const list = at.value;
+        // An ARRAY written without a value holds its elements' defaults
+        const unset =
+          list === undefined &&
+          (at.type.arrayDimensions !== undefined ||
+            !lookup.hasDefault(at.type.name));
         if (
           array === undefined ||
-          list?.kind !== "ArrayLiteralExpression" ||
-          list.listForm === "rows" ||
+          (!unset && list?.kind !== "ArrayLiteralExpression") ||
           step.indices.length !== array.bounds.length
         ) {
           return undefined;
         }
+        // `[[1, 2], [3, 4]]` lists the rows of an ARRAY[..., ...]
+        const inRows =
+          array.bounds.length > 1 &&
+          list?.kind === "ArrayLiteralExpression" &&
+          lookup.array(array.element) === undefined &&
+          list.elements.some((e) => e.kind === "ArrayLiteralExpression");
+        let row: Expression | undefined = list;
         let place = 0n;
         for (const [i, index] of step.indices.entries()) {
           const outer = numeric;
@@ -248,19 +353,31 @@ export function withConstantValues(
           const [low, high] = array.bounds[i]!;
           if (n === undefined || n < low || n > high) return undefined;
           place = place * (high - low + 1n) + (n - low);
+          if (inRows && row !== undefined) {
+            if (row.kind !== "ArrayLiteralExpression") return undefined;
+            row = itemAt(row, Number(n - low));
+          }
         }
         at = {
           value:
-            list.fill === true
-              ? list.elements[0]
-              : (list.elements[Number(place)] ?? list.fillRest),
+            list?.kind !== "ArrayLiteralExpression"
+              ? undefined
+              : inRows
+                ? row
+                : itemAt(list, Number(place)),
           type: array.element,
         };
       } else return undefined;
     }
-    return at.value === undefined
-      ? undefined
-      : { value: at.value, type: at.type };
+    if (at.value !== undefined) return { value: at.value, type: at.type };
+    // A TYPE's name may have its own default
+    const unset =
+      at.type.arrayDimensions === undefined &&
+      (at.type.referenceKind ?? "none") === "none" &&
+      !lookup.hasDefault(at.type.name)
+        ? defaultOf(lookup.elementary(at.type.name), path)
+        : undefined;
+    return unset === undefined ? undefined : { value: unset, type: at.type };
   };
 
   const visit = (
@@ -377,5 +494,5 @@ export function withConstantValues(
         return e;
     }
   };
-  return visit(value, type, false);
+  return { visit, constantAt };
 }

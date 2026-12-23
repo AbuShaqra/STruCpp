@@ -5,6 +5,7 @@
  */
 
 import type {
+  BinaryExpression,
   ElementaryType,
   Expression,
   ParenthesizedExpression,
@@ -36,6 +37,37 @@ const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([
 /** True for the six ST comparison operators. */
 export function isComparison(operator: string): boolean {
   return COMPARISON_OPERATORS.has(operator);
+}
+
+/** The runtime's by-value compare of a signed and an unsigned integer, by operator. */
+export const BY_VALUE_COMPARE: Readonly<Record<string, string>> = {
+  ">": "iec_cmp_gt",
+  ">=": "iec_cmp_ge",
+  "=": "iec_cmp_eq",
+  "<=": "iec_cmp_le",
+  "<": "iec_cmp_lt",
+  "<>": "iec_cmp_ne",
+};
+
+/** A comparison of an unsigned and a signed integer in the type the checker chose; undefined for any other. */
+export function mixedSignComparisonCpp(
+  expr: BinaryExpression,
+  left: string,
+  right: string,
+  cppOp: string,
+): string | undefined {
+  if (expr.compareAs !== undefined) {
+    const t = `${expr.compareAs}_t`;
+    return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
+  }
+  // 64 bits unsigned beside signed: no wider type, the runtime's by-value compare
+  if (expr.compareByValue !== undefined) {
+    const fn = BY_VALUE_COMPARE[expr.operator]!;
+    const [lt, rt] =
+      expr.compareByValue === "left" ? ["ULINT", "LINT"] : ["LINT", "ULINT"];
+    return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
+  }
+  return undefined;
 }
 
 /** True when `expr` is an unparenthesised comparison. */
@@ -635,6 +667,8 @@ export function literalTemporalType(expr: Expression): string | undefined {
 
 /** The integer and bit string types (BOOL aside) a folded constant is cast to. */
 const FOLDED_CAST_TYPES: ReadonlySet<string> = new Set([
+  "REAL",
+  "LREAL",
   "BYTE",
   "WORD",
   "DWORD",
