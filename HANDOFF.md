@@ -119,13 +119,12 @@ This file is the summary; that file is the detail.
 - **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
   `development`, then the next. New findings go to the end of the list and are done after the original batches.
 - **More findings from TwinCAT, after batch 7 (2026-12-22):** (F12) `.FN()`, `.E_A.A1` and other POUs, types and enumeration values
-  reached past a local of their name are valid, we refuse them (`dotTarget`); (F13) `STRING(.K)` is valid, we refuse it; (F15) two equal CASE labels are an error (C0216), we warn; (F16) a dot before a CONFIGURATION
+  reached past a local of their name are valid, we refuse them (`dotTarget`); (F13) `STRING(.K)` is valid, we refuse it; (F16) a dot before a CONFIGURATION
   global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
 - **Found while fixing batch 4, after batch 7:** (F17) an element given twice in an initial value (`f : FB := (Pr := 3, Pr := 4)`)
   is valid in TwinCAT, we refuse it also with `repeated_named_args`; (F18) `TYPE BOOL : STRUCT ...` is accepted and gives C++
   that g++ rejects; (F25) `FB_init` runs
-  after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT; (F26) a literal too wide for its
-  INT target in an initial value is a warning, TwinCAT gives C0032.
+  after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT.
 - **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
   with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
   STRUCT: the unit declaring the UNION emits its helpers (`libraryUnionHelperLines`, `union-codegen.ts`, each member typed by
@@ -140,17 +139,12 @@ This file is the summary; that file is the detail.
   at all (STRING(80) for STRING(255), DWORD for a DINT alias), we refuse; (F24) OVERRIDE compares types exactly, aliases not asked;
   (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
-  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
-  (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
-  pointer with a DINT (C0066).
+  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
   own FUNCTION; (F43) in a test file `LA.I_A` is refused as a
   variable's type, and `FT(...).x` with a BIT `x` fails g++.
-- **Found by the review of batch 6a, after batch 7:** (F45) constant expressions in a POINTER TO: TwinCAT takes
-  `DINT#12 / 2`, `TO_DINT(5)`, `SHL(DINT#1, 3)`, `SIZEOF(i)`, which we refuse, and refuses (C0032) a named 32-bit constant in an operation
-  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning.
 - **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
   ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
   values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
@@ -169,6 +163,15 @@ This file is the summary; that file is the detail.
   in `strucpp::legacy`, called only by the code of older archives (`withLegacyCalls`).
 - **Rule (user, 2026-12-23, #578):** every TwinCAT behaviour that differs from IEC 61131-3 gets its own feature switch (`CLAUDE.md`,
   "Dialect feature registry").
+- **TwinCAT type rules (branch `fix/findings-twincat-types`, merged):** `ADR()` of a constant needs the new feature
+  `constant_addresses` (TwinCAT profile only, not under `--strict`). With `enum_conversions` an in/out takes a variable of another
+  enumeration of its base type, by copy (`inOutEnum`). An integer stored in an enumeration warns as a store into its base type does
+  (`warnIntegerIntoEnum`). A REAL or BOOL in a POINTER TO is refused in every dialect, also beside an address in SEL and MUX
+  (`refuseSelectedNonAddress`); with `integer_into_pointer` expressions of literals are taken and a named 32-bit constant in an
+  operation is not (`pointsAsConstant`). Tests: `twincat-type-rules-e2e.test.ts`.
+- **Kept different from TwinCAT, which refuses them (C0032, C0216, C0066):** a narrowing store, a literal too wide for its target and two
+  equal CASE labels are warnings here in every dialect; an enumeration without a base type becomes DINT when a value needs it; a
+  pointer compares with a DINT; `p := KI + 70000` with an INT constant is taken with the warning.
 - **Targets of outputs and in/outs (branch `fix/findings-outputs-and-instances`, merged):** `F(o => fb.GetP()^)`, `F(fb.GetS()^.a)`
   bind the variable a returned pointer points to (`bindResultTarget`, `type-checker.ts`), with `call_result_access`; one of another
   type, a bit or a UNION member there is refused. The index of a UNION member given to an in/out is evaluated once, and a
@@ -199,9 +202,7 @@ This file is the summary; that file is the detail.
   an enumeration (`captureEnum`, `enumCapture` in `ast.ts`), another enumeration only with `enum_conversions`. An integer literal is an
   initial value of a POINTER TO (`startsAtInteger`) also in a STRUCT or global, and of a pointer input of FB_init; named constants stay
   refused, as in TwinCAT. Tests: `enum-output-captures-e2e.test.ts`.
-- **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
-  enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
-  C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
+- **New findings from TwinCAT, after batch 7:** (F11)
   `BIT` is allowed in a STRUCT and a FUNCTION_BLOCK's variables only: not in a GVL or a FUNCTION (C0203), nor as ARRAY element
   (C0206), POINTER (C0205) or REFERENCE target (C0272); this settles the open question of BIT outside STRUCTs. For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so

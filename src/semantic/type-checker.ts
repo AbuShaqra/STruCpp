@@ -10105,6 +10105,41 @@ export class TypeChecker {
     value.enumTargetCast = typeNameUtil(to).toUpperCase();
   }
 
+  private readonly enumNarrowWarned = new WeakSet<Expression>();
+
+  /** An integer stored in an enumeration: the warnings its store into the base type gives. */
+  private warnIntegerIntoEnum(
+    target: IECType,
+    valueType: IECType,
+    value: Expression,
+  ): void {
+    const base = this.enumBaseElementary(target);
+    const from = this.integerOrBitBase(valueType);
+    if (
+      base === undefined ||
+      from === undefined ||
+      this.enumNarrowWarned.has(value)
+    ) {
+      return;
+    }
+    this.enumNarrowWarned.add(value);
+    this.warnConstantOverflow(base, value);
+    if (
+      this.wrapWarned.has(value) ||
+      !isNarrowingConversion(base.name, from) ||
+      this.constantIntegerValue(value) !== undefined ||
+      this.valueFitsNarrowTarget(value, base.name)
+    ) {
+      return;
+    }
+    this.addWarning(
+      `Implicit narrowing conversion from ${from} to ${typeNameUtil(target)} (${base.name})`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+  }
+
   /**
    * TwinCAT/CODESYS assignments between an enumeration and an integer or a bit
    * string, in either direction; refused under iec-3 and --strict. Different
@@ -10141,6 +10176,7 @@ export class TypeChecker {
           value.enumBaseCast = targetBase.toUpperCase();
         }
         value.enumTargetCast = targetName;
+        this.warnIntegerIntoEnum(targetType, valueType, value);
         return true;
       }
       return false;
@@ -22694,7 +22730,7 @@ export class TypeChecker {
       !this.strict &&
       pointerScope !== undefined &&
       this.isPointerToValue(target, pointerScope) &&
-      this.isPointerToValue(value, pointerScope)
+      this.isPointerToValue(unparenthesized(value), pointerScope)
     ) {
       return;
     }
@@ -23769,6 +23805,23 @@ export class TypeChecker {
   }
 
   /**
+   * The base type two different enumerations share, with enum_conversions: one
+   * may then be bound to a VAR_IN_OUT of the other. Undefined otherwise.
+   */
+  private sameBaseEnums(
+    paramType: AccessType,
+    argType: AccessType,
+  ): string | undefined {
+    const param = this.resolveNamedType(paramType.name);
+    const arg = this.resolveNamedType(argType.name);
+    if (!this.enumFitsEnum(param, arg)) return undefined;
+    const base = this.enumBaseElementary(param)?.name;
+    return base !== undefined && base === this.enumBaseElementary(arg)?.name
+      ? base
+      : undefined;
+  }
+
+  /**
    * An enumeration value bound to an input of another type (an integer, or
    * another enumeration), or a value of another type bound to an enumeration
    * input: the C++ enum class converts neither way.
@@ -24475,8 +24528,20 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
     if (!argType) return;
+    delete value.inOutEnum;
     const enumMismatch = this.differentEnumAssignment(input.type, argType);
     if (enumMismatch !== undefined) {
+      const base = this.sameBaseEnums(input.type, argType);
+      if (base !== undefined) {
+        this.inOutDiagnostic(
+          `VAR_IN_OUT '${input.name}' of type ${enumMismatch.param} is bound to a variable of type ${enumMismatch.arg}`,
+          "it is passed by copy-in / copy-out, not by reference",
+          value,
+        );
+        value.inOutEnum = { base, ...enumMismatch };
+        arg.inOutCopy = true;
+        return;
+      }
       this.addError(
         `Cannot assign ${enumMismatch.arg} to parameter '${input.name}' of type ${enumMismatch.param}`,
         value.sourceSpan.startLine,
@@ -25587,6 +25652,13 @@ export class TypeChecker {
       return;
     }
     if (name === "ADR" && this.readOnlyConstantAddresses.has(expr)) return;
+    if (
+      name === "ADR" &&
+      !this.strict &&
+      hasFeature(this.features, FEATURES.constant_addresses)
+    ) {
+      return;
+    }
     // `ADR()` of a VAR_IN_OUT CONSTANT is the caller's storage: read-only in the callee,
     // but its address is a normal operand; REF()/REF_LINK() stay refused.
     if (
@@ -29118,11 +29190,14 @@ export class TypeChecker {
     if (isUntypedZero(value)) return false;
     // One diagnostic for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
+    if (this.refuseSelectedNonAddress(value, scope)) return true;
     const difference = this.isAddressDifference(value);
     const integer = difference
       ? undefined
       : this.storedIntegerBase(value, scope);
-    if (!difference && integer === undefined) return false;
+    if (!difference && integer === undefined) {
+      return this.refuseRealOrBoolIntoPointer(value, scope);
+    }
     if (this.integerMayPoint(value, scope)) return true;
     const span = value.sourceSpan;
     // A 64-bit integer may hold an address: no narrowing to the target type.
@@ -29137,6 +29212,110 @@ export class TypeChecker {
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
     this.addError(message, span.startLine, span.startCol, span.file);
     return true;
+  }
+
+  /**
+   * `p := SEL(g, ADR(a), di)`: a selected value beside an address must be one
+   * a POINTER TO takes by itself. True when reported.
+   */
+  private refuseSelectedNonAddress(value: Expression, scope: Scope): boolean {
+    const call = unparenthesized(value);
+    if (
+      call.kind !== "FunctionCallExpression" ||
+      call.instance !== undefined ||
+      !["SEL", "MUX"].includes(call.functionName.toUpperCase()) ||
+      !this.isStandardFunctionName(call.functionName.toUpperCase())
+    ) {
+      return false;
+    }
+    const inputs = stripEnEno([...call.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(1)
+      .map((a) => a.value);
+    if (!inputs.some((v) => this.yieldsAddress(v, scope))) return false;
+    return inputs.some((v) => {
+      if (isUntypedZero(v) || this.yieldsAddress(v, scope)) return false;
+      if (this.refuseSelectedNonAddress(v, scope)) return true;
+      const base = this.storedIntegerBase(v, scope);
+      if (base === undefined) return this.refuseRealOrBoolIntoPointer(v, scope);
+      if (
+        addressFit(base, []) === "wide" ||
+        XWORD_NAMES.includes(base) ||
+        this.pointsAsInteger(base) ||
+        (hasFeature(this.features, FEATURES.integer_into_pointer) &&
+          this.pointsAsConstant(v, scope))
+      ) {
+        return false;
+      }
+      this.addError(
+        "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+        v.sourceSpan.startLine,
+        v.sourceSpan.startCol,
+        v.sourceSpan.file,
+      );
+      return true;
+    });
+  }
+
+  /** `p := x` of a REAL, LREAL or BOOL: no address in any dialect. True when reported. */
+  private refuseRealOrBoolIntoPointer(
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const v = unparenthesized(value);
+    if (
+      this.isPointerToValue(v, scope) ||
+      this.yieldsAddress(v, scope) ||
+      this.refToValueText(v, scope) !== undefined
+    ) {
+      return false;
+    }
+    const type = value.resolvedType ?? this.resolveExprType(value, scope);
+    if (type?.typeKind !== "elementary") return false;
+    const base = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    );
+    if (base !== "REAL" && base !== "LREAL" && base !== "BOOL") return false;
+    this.addError(
+      `A ${base} is not an address; a POINTER TO takes ADR(...), another pointer or 0`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * A constant of any width taken as an address: a named constant by itself,
+   * or an expression of literals. A named constant in an operation is judged
+   * by the operation's type, as a variable is.
+   */
+  private pointsAsConstant(value: Expression, scope: Scope): boolean {
+    const ofLiterals = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      switch (v.kind) {
+        case "LiteralExpression":
+          return true;
+        case "UnaryExpression":
+          return ofLiterals(v.operand);
+        case "BinaryExpression":
+          return ofLiterals(v.left) && ofLiterals(v.right);
+        case "FunctionCallExpression":
+          return (
+            v.instance === undefined &&
+            this.isStandardFunctionName(v.functionName.toUpperCase()) &&
+            (v.functionName.toUpperCase() === "SIZEOF" ||
+              v.arguments.every((a) => !a.isOutput && ofLiterals(a.value)))
+          );
+        default:
+          return false;
+      }
+    };
+    return (
+      ofLiterals(value) ||
+      (unparenthesized(value).kind === "VariableExpression" &&
+        this.foldIntegerConstant(value, scope, 0) !== undefined)
+    );
   }
 
   /** Whether feature `integer_into_pointer` takes a variable of integer type `base` as an address. */
@@ -29159,7 +29338,7 @@ export class TypeChecker {
     if (value.resolvedType === undefined) this.resolveExprType(value, scope);
     const base = this.storedIntegerBase(value, scope);
     if (base === undefined) return false;
-    const constant = this.foldIntegerConstant(value, scope, 0) !== undefined;
+    const constant = this.pointsAsConstant(value, scope);
     if (!constant && !this.pointsAsInteger(base)) return false;
     value.integerAddress = true;
     if (constant || elementarySize(base)?.bytes !== 8n) {

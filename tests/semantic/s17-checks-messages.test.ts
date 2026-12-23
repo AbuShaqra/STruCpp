@@ -519,7 +519,7 @@ END_PROGRAM
     ).toEqual({ errors: [], warnings: [] });
   });
 
-  it("checks a long date or time, a REAL or a BOOL into `pp^` against the alias's target", () => {
+  it("checks a long date or time, and refuses a REAL or a BOOL, into `pp^` of a pointer alias", () => {
     const source = (v: string): string => `TYPE PI : POINTER TO INT; END_TYPE
 PROGRAM Main
 VAR p : PI; v : ${v}; pp : POINTER TO PI; END_VAR
@@ -533,13 +533,13 @@ END_PROGRAM
     expect(diagnostics(source("LDT")).errors).toEqual([
       "Cannot assign LDT to INT",
     ]);
-    expect(diagnostics(source("REAL")).warnings).toEqual([
-      "Implicit narrowing conversion from REAL to INT",
+    expect(diagnostics(source("REAL")).errors).toEqual([
+      "A REAL is not an address; a POINTER TO takes ADR(...), another pointer or 0",
     ]);
     expect(
       diagnostics(source("BOOL"), { strict: true, features: FEATURES }).errors,
     ).toEqual([
-      "Implicit conversion from BOOL to INT is not allowed; use BOOL_TO_INT",
+      "A BOOL is not an address; a POINTER TO takes ADR(...), another pointer or 0",
     ]);
   });
 
