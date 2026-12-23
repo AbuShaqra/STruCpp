@@ -3201,6 +3201,9 @@ export class CodeGenerator {
     }
   }
 
+  /** The library types registerLibraryTypes has taken, by upper-case name. */
+  private readonly registeredLibraryTypes = new Set<string>();
+
   /**
    * Register type info from library manifests (enum types for :: emission,
    * struct types for known-type detection). Private — use registerLibraryArchives().
@@ -3238,8 +3241,14 @@ export class CodeGenerator {
         .filter((c) => c.kind === "type")
         .map((c) => [c.name.toUpperCase(), c.header]),
     );
-    for (const t of types) {
-      const nameUpper = t.name.toUpperCase();
+    // The first library's declaration of a name, as the name resolves; each also by its C++ name
+    const entries = types.flatMap((t) =>
+      [...new Set([t.name, t.cppName ?? t.name].map((n) => n.toUpperCase()))]
+        .filter((key) => !this.registeredLibraryTypes.has(key))
+        .map((nameUpper) => ({ t, nameUpper })),
+    );
+    for (const { t, nameUpper } of entries) {
+      this.registeredLibraryTypes.add(nameUpper);
       if (typeof t.subrangeLow === "string") {
         this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
       }
@@ -3250,7 +3259,7 @@ export class CodeGenerator {
           : undefined;
       const bounds = headerSubrangeBounds(header, t.cppName ?? t.name);
       if (typeof t.subrangeLow === "string" || bounds !== undefined) {
-        this.librarySubrangeNames.set(nameUpper, t.name);
+        this.librarySubrangeNames.set(nameUpper, t.cppName ?? t.name);
       }
       // No `subrangeLow` (an older archive): the low bound its header's `_MIN` writes
       const headerLow =
@@ -3339,7 +3348,11 @@ export class CodeGenerator {
             nameUpper,
             new Set(members.map((m) => m.toUpperCase())),
           );
-          if (members.length > 0 && t.qualifiedOnly !== true) {
+          if (
+            members.length > 0 &&
+            t.qualifiedOnly !== true &&
+            nameUpper === t.name.toUpperCase()
+          ) {
             this.libraryEnums.push({
               name: t.name,
               members,
@@ -8442,6 +8455,34 @@ export class CodeGenerator {
     ];
   }
 
+  /** The parts of an FB_init argument to compute once: itself, or the elements of a `[...]`, which has no C++ type of its own. */
+  private heldParts(value: Expression): Expression[] {
+    if (value.kind === "ParenthesizedExpression") {
+      return this.heldParts(value.expression);
+    }
+    if (value.kind === "ArrayLiteralExpression") {
+      return value.elements.flatMap((e) => this.heldParts(e));
+    }
+    if (value.kind === "StructInitializerExpression") {
+      return value.elements.flatMap((e) => this.heldParts(e.value));
+    }
+    return this.isConstantExpression(value) ||
+      (value.kind === "VariableExpression" && !this.runsCode(value))
+      ? []
+      : [value];
+  }
+
+  /** Whether reading `value` runs code: a call in it, or a PROPERTY. */
+  private runsCode(value: Expression): boolean {
+    let runs = holdsCall(value);
+    walkAST(value, (n) => {
+      runs ||=
+        n.kind === "VariableExpression" &&
+        this.isPropertyValueRead(n as VariableExpression);
+    });
+    return runs;
+  }
+
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
   private fbInitCallLines(
     decl: VarDeclaration,
@@ -8454,6 +8495,48 @@ export class CodeGenerator {
     const span = decl.fbInitSpan ?? decl.sourceSpan;
     const named = list.filter((a) => a.name !== undefined && !a.isOutput);
     const membersOwner = this.fbInitMembersOwner(fbName);
+    // A call in an argument that more than one of the calls below takes runs once
+    const chain = fbInitChain(plan.chainFbs, fbName);
+    const memberInputs = membersOwner
+      ? this.fbInitInputBlock(membersOwner.name).declarations
+      : [];
+    const takersOf = (name: string | undefined): VarDeclaration[] => {
+      const upper = (name ?? "").toUpperCase();
+      return [
+        ...memberInputs.filter((d) => d.names[0]?.toUpperCase() === upper),
+        ...chain.flatMap(({ method }) => fbInitInput(method, upper) ?? []),
+      ];
+    };
+    const holdable = named.map(({ name, value }) => {
+      const takers = takersOf(name);
+      const isReference = (d: VarDeclaration): boolean =>
+        d.type.referenceKind === "reference_to";
+      // A variable stays the one a REFERENCE TO refers to
+      const values = !takers.some(isReference)
+        ? this.heldParts(value)
+        : value.kind === "VariableExpression"
+          ? this.accessSteps(value)
+              .flatMap((s) => (s.kind === "subscript" ? s.indices : []))
+              .filter((index) => this.runsCode(index))
+          : memberInputs.some((d) => takers.includes(d) && isReference(d))
+            ? []
+            : this.heldParts(value);
+      return { shared: takers.length > 1, values };
+    });
+    // One written before a shared argument that calls keeps its place
+    const last = holdable
+      .map((a) => a.shared && a.values.some((v) => this.runsCode(v)))
+      .lastIndexOf(true);
+    const held = holdable.flatMap(({ shared, values }, i) =>
+      shared ? values : i < last ? values.filter((v) => this.runsCode(v)) : [],
+    );
+    for (const value of held) {
+      const tmp = `__fia_${this.tempVarCounter++}`;
+      body.push(
+        `const auto ${tmp} = strucpp::iec_snapshot(${this.generateApart(value)});`,
+      );
+      this.argumentSnapshots.set(value, tmp);
+    }
     if (membersOwner) {
       const inputs = this.fbInitInputBlock(membersOwner.name);
       const names = new Set(
@@ -8467,7 +8550,7 @@ export class CodeGenerator {
       );
       body.push(`${target}.__fb_init_members(${values.join(", ")});`);
     }
-    for (const { fb: owner, method } of fbInitChain(plan.chainFbs, fbName)) {
+    for (const { fb: owner, method } of chain) {
       const args: Argument[] = FB_INIT_FLAGS.map((flag) => ({
         kind: "Argument",
         sourceSpan: span,
@@ -8494,7 +8577,9 @@ export class CodeGenerator {
         `${target}.${owner.name}::${this.methodCppName(owner.name, method.name)}(${values.join(", ")});`,
       );
     }
-    return body;
+    for (const value of held) this.argumentSnapshots.delete(value);
+    // In a block: a `case` of an ARRAY's elements cannot jump past a declaration
+    return held.length === 0 ? body : ["{", ...body, "}"];
   }
 
   /**

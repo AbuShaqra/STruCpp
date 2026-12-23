@@ -151,6 +151,8 @@ import {
 } from "./library/library-merged-declarations.js";
 import {
   applySharedDeclarationNames,
+  besideLoadedLibraries,
+  separateFromDependencies,
   planSharedDeclarationNames,
   type NamedElsewhere,
   type SharedDeclarationPlan,
@@ -160,6 +162,7 @@ import {
   clashRenameRefusal,
   clashRenameTakenBy,
   clashRenamedName,
+  declaredNameOfEmitted,
   declaredSpelling,
   renameClashingDeclarations,
   type ClashRenames,
@@ -353,7 +356,8 @@ function collectUsedSymbols(
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
   fbInit = false,
 ): Map<string, Set<string>> {
-  const shadowed = userDeclaredNames(ast, archives);
+  // A test file may name what a declaration of the program hides, where its C++ name differs
+  const shadowed = userDeclaredNames(ast, archives, includeEverything);
   // When asked to include everything (test builds), short-circuit, leaving out
   // the library chunks a user declaration shadows and every chunk needing one,
   // or needing a bundled declaration a user library replaces incompatibly.
@@ -431,6 +435,8 @@ function libraryClashLosers(
 function userDeclaredNames(
   ast: CompilationUnit,
   archives: readonly StlibArchive[],
+  /** Only what the sources declare under the library's C++ name. */
+  collidingOnly = false,
 ): Set<string> {
   const names = new Set<string>();
   const add = (n: string): void => {
@@ -462,7 +468,7 @@ function userDeclaredNames(
       shadowed.add(n);
     }
   }
-  for (const [cpp, declared] of cppNames) {
+  for (const [cpp, declared] of collidingOnly ? [] : cppNames) {
     if (names.has(declared)) shadowed.add(cpp);
   }
   return shadowed;
@@ -539,7 +545,11 @@ function shakeLibraryChunks(
     declared?: string[];
     cppName?: string;
   }>;
+  /** What reachable chunks need of libraries that are not loaded, by library. */
+  missing: Map<string, { name: string; needer: string }>;
 } {
+  const missing = new Map<string, { name: string; needer: string }>();
+  const loaded = new Set(archives.map((a) => a.manifest.name));
   const conflicts: ShadowConflict[] = [];
   const overrideConflicts: Array<{
     mismatch: OverrideMismatch;
@@ -922,7 +932,20 @@ function shakeLibraryChunks(
           continue;
         }
         const targets = chunkByKey.get(depKey);
-        if (!targets || targets.length === 0) continue;
+        if (!targets || targets.length === 0) {
+          if (
+            !loaded.has(dep.library) &&
+            !missing.has(dep.library) &&
+            // The sources declare it themselves
+            !shadowed.has(dep.name.toUpperCase())
+          ) {
+            missing.set(dep.library, {
+              name: dep.name,
+              needer: cur.library,
+            });
+          }
+          continue;
+        }
         if (shadowed.has(dep.name.toUpperCase())) {
           conflicts.push({
             name: dep.name,
@@ -962,7 +985,7 @@ function shakeLibraryChunks(
       : {}),
   }));
 
-  return { byLibrary, conflicts, overrideConflicts, clashes };
+  return { byLibrary, conflicts, overrideConflicts, clashes, missing };
 }
 
 /**
@@ -1046,15 +1069,19 @@ function renameNeededClashes(
       for (const lib of clash.libraries) {
         if (lib === first.manifest.name) continue;
         const archive = archives.find((a) => a.manifest.name === lib);
+        const declared =
+          archive === undefined
+            ? clash.name
+            : declaredNameOfEmitted(archive, clash.name);
         // Not renamable, or its new name taken: the clash is reported as before
         if (
           archive === undefined ||
-          clashRenameRefusal(archive, clash.name) !== undefined ||
-          clashRenameTakenBy(archives, clash.name, lib) !== undefined
+          clashRenameRefusal(archive, declared, archives) !== undefined ||
+          clashRenameTakenBy(archives, declared, lib) !== undefined
         ) {
           continue;
         }
-        addClashRename(more, lib, clash.name);
+        addClashRename(more, lib, declared);
       }
     }
     if (more.size === 0) return [];
@@ -1088,6 +1115,7 @@ function recordedTypeNames(archive: StlibArchive): Set<string> {
  * TYPEs and FUNCTION_BLOCKs the program needs from a library while an earlier
  * one declares the name too: the symbol table would bind the name inside the
  * later library's declarations (a STRUCT's field) to the earlier library's.
+ * Likewise what the program needs of a library whose name it declares itself.
  * Added to `renames`; those given are already renamed.
  */
 function addHiddenLibraryTypes(
@@ -1098,6 +1126,8 @@ function addHiddenLibraryTypes(
   const owners = new Map<string, string>();
   const hidden = new Map<string, string>();
   for (const { manifest } of archives) {
+    // A bundled block of the name is replaced, not hidden (withLibraryOverrides)
+    if (manifest.isBuiltin) continue;
     for (const { name } of [...manifest.types, ...manifest.functionBlocks]) {
       const upper = name.toUpperCase();
       const first = owners.get(upper);
@@ -1105,25 +1135,50 @@ function addHiddenLibraryTypes(
       else if (first !== manifest.name) hidden.set(upper, first);
     }
   }
-  if (hidden.size === 0) return false;
-  const { byLibrary } = shakeLibraryChunks(
-    ast,
-    archives,
-    userDeclaredNames(ast, archives),
-  );
   let added = false;
+  const own = userDeclaredNames(ast, archives);
+  const { byLibrary, conflicts } = shakeLibraryChunks(ast, archives, own);
+  for (const { name, library } of conflicts) {
+    const archive = archives.find((a) => a.manifest.name === library);
+    if (archive === undefined || library === STD_FUNCTIONS_LIBRARY) continue;
+    const upper = declaredNameOfEmitted(archive, name.toUpperCase());
+    if (
+      clashRenameRefusal(archive, upper, archives, true) !== undefined ||
+      clashRenameTakenBy(archives, upper, library) !== undefined ||
+      // Its own C++ name already, or one the sources declare
+      (name.toUpperCase() !== clashRenamedName(upper, library) &&
+        own.has(clashRenamedName(upper, library)))
+    ) {
+      continue;
+    }
+    if (addClashRename(renames, library, upper)) added = true;
+  }
+  if (hidden.size === 0) return added;
+  // The type names the recorded declarations of each library or of one that
+  // depends on it use
+  const used = new Map<string, Set<string>>();
+  for (const archive of archives) {
+    const names = recordedTypeNames(archive);
+    for (const library of new Set([
+      archive.manifest.name,
+      ...(archive.chunks ?? []).flatMap((c) => c.deps.map((d) => d.library)),
+    ])) {
+      const all = used.get(library) ?? new Set<string>();
+      for (const name of names) all.add(name);
+      used.set(library, all);
+    }
+  }
   for (const archive of archives) {
     const library = archive.manifest.name;
-    let used: Set<string> | undefined;
     for (const name of byLibrary.get(library) ?? []) {
-      const upper = name.toUpperCase();
+      const upper = declaredNameOfEmitted(archive, name.toUpperCase());
       const first = hidden.get(upper);
       if (
         first === undefined ||
-        !(used ??= recordedTypeNames(archive)).has(upper) ||
+        used.get(library)?.has(upper) !== true ||
         first === library ||
         first === STD_FUNCTIONS_LIBRARY ||
-        clashRenameRefusal(archive, upper) !== undefined ||
+        clashRenameRefusal(archive, upper, archives) !== undefined ||
         clashRenameTakenBy(archives, upper, library) !== undefined
       ) {
         continue;
@@ -1175,6 +1230,22 @@ function respellClashRenames(
       shown.set(
         clashRenamedName(upper, lib),
         `${libraryStNamespace(archive)}.${declared}`,
+      );
+    }
+  }
+  // Of one group compile, two libraries' declarations of a name are recorded so
+  for (const archive of archives) {
+    const { name: lib, functions, functionBlocks, types } = archive.manifest;
+    for (const { name, cppName } of [
+      ...functions,
+      ...functionBlocks,
+      ...types,
+    ]) {
+      const renamed = clashRenamedName(name, lib);
+      if (cppName !== renamed || shown.has(renamed)) continue;
+      shown.set(
+        renamed,
+        `${libraryStNamespace(archive)}.${declaredSpelling(archive, name.toUpperCase())}`,
       );
     }
   }
@@ -1290,6 +1361,8 @@ function libraryShadowErrors(
   reportedNames: ReadonlySet<string> = new Set(),
   /** A library is being compiled: it, not a program, needs the declarations. */
   compilingLibrary = false,
+  /** The libraries' global instances run their FB_init. */
+  fbInit = false,
 ): CompileError[] {
   const needer = compilingLibrary
     ? "the library being compiled needs"
@@ -1299,6 +1372,7 @@ function libraryShadowErrors(
     archives,
     userDeclaredNames(ast, archives),
     blocked,
+    fbInit,
   );
   // Two libraries' declarations of one name the program needs from both
   // (one refused already as declared by two libraries is not reported again)
@@ -1315,8 +1389,16 @@ function libraryShadowErrors(
       column: 0,
       severity: "error" as const,
     }));
+  const missingErrors = compilingLibrary
+    ? []
+    : [...shake.missing].map(([library, { name, needer: by }]) =>
+        libraryError(
+          `Library '${by}', which this program uses, needs '${name}' of library '${library}', which is not loaded: load '${library}' too`,
+        ),
+      );
   return [
     ...clashErrors,
+    ...missingErrors,
     ...staleReexportErrors(archives),
     ...libraryOverrideErrors(shake.overrideConflicts, archives),
     ...libraryShadowErrorsOnly(ast, archives, compilingLibrary),
@@ -2429,7 +2511,9 @@ function runPipeline(
         outsideOfGroup(archives, 0).resolve("", upper) !== undefined ||
         (kind === "function" && isStandardFunctionName(upper));
       groupSharedPlan = planSharedDeclarationNames(
-        groupOwnership,
+        hasFeature(dialect.features, FEATURES.library_namespaces)
+          ? besideLoadedLibraries(groupOwnership, archives)
+          : groupOwnership,
         groupMetadata,
         identicalDeclarations(
           ast,
@@ -2599,6 +2683,31 @@ function runPipeline(
             groupMetadata,
             siblingEmittedNames,
           );
+    // Before `NS.X` is lowered: a bare name is still the library's own
+    if (
+      groupMetadata !== undefined &&
+      groupSharedPlan !== undefined &&
+      groupSharedPlan.renames.length > 0
+    ) {
+      applySharedDeclarationNames(
+        ast,
+        groupMetadata,
+        groupSharedPlan,
+        mergedOptions.libraries ?? [],
+      );
+    } else if (
+      groupMetadata === undefined &&
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined &&
+      hasFeature(dialect.features, FEATURES.library_namespaces)
+    ) {
+      groupSharedPlan = separateFromDependencies(
+        ast,
+        mergedOptions.libraryName,
+        sourcesByFile,
+        mergedOptions.libraries ?? [],
+      );
+    }
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const namespaceErrors = lowerLibraryNamespaces(
@@ -2639,36 +2748,27 @@ function runPipeline(
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
     }
-    const hiddenTypes: ClashRenames = new Map();
-    if (
-      mergedOptions.cppNamesAsDeclared !== true &&
-      hasFeature(dialect.features, FEATURES.library_namespaces) &&
-      namespaceErrors.length === 0 &&
-      addHiddenLibraryTypes(ast, mergedOptions.libraries ?? [], hiddenTypes)
-    ) {
+    // What a renamed declaration depends on may be hidden in turn: a few rounds
+    for (let round = 0; round < 8; round++) {
+      const hiddenTypes: ClashRenames = new Map();
+      if (
+        mergedOptions.cppNamesAsDeclared === true ||
+        !hasFeature(dialect.features, FEATURES.library_namespaces) ||
+        namespaceErrors.length > 0 ||
+        !addHiddenLibraryTypes(ast, mergedOptions.libraries ?? [], hiddenTypes)
+      ) {
+        break;
+      }
       const renamed = renameClashingDeclarations(
         mergedOptions.libraries ?? [],
         hiddenTypes,
       );
       // One it cannot rename stays as before
-      if (renamed.errors.length === 0) {
-        mergedOptions.libraries = renamed.archives;
-        for (const [library, names] of hiddenTypes) {
-          for (const name of names) addClashRename(clashRenames, library, name);
-        }
+      if (renamed.errors.length > 0) break;
+      mergedOptions.libraries = renamed.archives;
+      for (const [library, names] of hiddenTypes) {
+        for (const name of names) addClashRename(clashRenames, library, name);
       }
-    }
-    if (
-      groupMetadata !== undefined &&
-      groupSharedPlan !== undefined &&
-      groupSharedPlan.renames.length > 0
-    ) {
-      applySharedDeclarationNames(
-        ast,
-        groupMetadata,
-        groupSharedPlan,
-        mergedOptions.libraries ?? [],
-      );
     }
     // A refused `NS.N` bound is not reported again as no constant
     const refusedAt = new Set(
@@ -3197,6 +3297,7 @@ function runPipeline(
     if (tables !== undefined) {
       tables.resolvedLibraries =
         namespaceLibraries.length > 0 ? namespaceLibraries : allArchives;
+      tables.clashRenames = clashRenames;
     }
     return tables;
   };
@@ -3289,6 +3390,7 @@ function runPipeline(
       overridden.blocked,
       new Set(duplicateNames.map((d) => d.name.toUpperCase())),
       mergedOptions.cppNamesAsDeclared === true,
+      hasFeature(dialect.features, FEATURES.fb_init),
     ),
   );
   const primaryFile = mergedOptions.fileName ?? "main.st";
@@ -3388,8 +3490,10 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
         .filter((c) => c.kind === "type")
         .map((c) => [c.name.toUpperCase(), c.header]),
     );
-    for (const t of archive.manifest.types) {
-      const key = t.name.toUpperCase();
+    // A bare name two libraries declare is written as its C++ name
+    for (const { t, key } of archive.manifest.types.flatMap((t) =>
+      typeKeys(t).map((key) => ({ t, key })),
+    )) {
       if (
         t.kind === "alias" &&
         t.arrayDimensions !== undefined &&
@@ -3438,6 +3542,13 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
     }
   }
   return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** The names a library type is found by: its own and its C++ name, upper-cased. */
+function typeKeys(t: { name: string; cppName?: string }): string[] {
+  return [
+    ...new Set([t.name, t.cppName ?? t.name].map((n) => n.toUpperCase())),
+  ];
 }
 
 /** The integer literal of decimal `text` (negated when below 0), as the AST builder writes one. */

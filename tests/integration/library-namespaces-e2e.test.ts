@@ -85,7 +85,7 @@ END_PROGRAM
     expect(errorsOf(src, library(), { dialect: "iec-3" })).toEqual([message]);
   });
 
-  it("refuses a name the library does not declare, one the sources hide and another library's", () => {
+  it("refuses a name the library does not declare and another library's, not one the sources declare too", () => {
     expect(
       errorsOf(
         `FUNCTION F_R : INT VAR_INPUT x : INT; END_VAR F_R := x; END_FUNCTION
@@ -100,7 +100,6 @@ END_PROGRAM
       ),
     ).toEqual([
       "3: Library my-lib (namespace 'my_lib') declares no 'F_X'",
-      "4: 'my_lib.F_R' names the 'F_R' of library my-lib, which a declaration of the same name hides here",
       "5: Library oscat-basic (namespace 'oscat_basic') declares no 'F_R'",
     ]);
   });

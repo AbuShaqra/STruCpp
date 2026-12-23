@@ -3853,6 +3853,9 @@ export class SymbolTables {
   /** The resolved library archives, for a `--test` file's analysis. */
   resolvedLibraries: readonly StlibArchive[] = [];
 
+  /** The library declarations the program's C++ holds under a name beside another declaration, by library. */
+  clashRenames: ReadonlyMap<string, ReadonlySet<string>> = new Map();
+
   /** The test file whose bodies the current analysis adds to getter points-to. */
   getterTestFile: TestFile | undefined;
 

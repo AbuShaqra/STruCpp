@@ -199,6 +199,10 @@ export function libraryEnumValueTable(
     for (const t of m.types ?? []) {
       if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
       const names = [t.name, ...(namesOf.get(t.name.toUpperCase()) ?? [])];
+      // Lowered from `NS.E` it is named by its C++ name
+      if (t.cppName !== undefined && t.cppName !== t.name) {
+        names.push(t.cppName);
+      }
       let next = 0;
       let known = true;
       for (const member of t.members) {

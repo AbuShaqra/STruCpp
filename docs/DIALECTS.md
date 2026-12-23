@@ -318,8 +318,11 @@ its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a 
 and the references to it in the chunks of every library that depends on it, so each library's own calls reach
 its own declaration; a member of the name (`s.F_X` of another library's STRUCT) is kept. Diagnostics show it as
 `NS.F_X`. A program needing no such pair compiles as before. Not renamed, and refused as below when renamed at
-load time: a global or an INTERFACE two libraries declare, a declaration its archive emits under a C++ name of
-its own, and one beside a standard function of its name. A library being compiled renames nothing: its archive
+load time: a global or an INTERFACE two libraries declare, and one beside a standard function of its name.
+The program's own declaration is told from a library's the same way: beside a `TYPE SH` of the sources (or a local
+variable of that name) `LA.SH` is LA's, and what LA's own FUNCTIONs and blocks use stays LA's. A library being compiled that
+declares `SH` itself and names `LA.SH` of a dependency emits its own as `SH__LIB` (`cppName` in the manifest).
+Otherwise a library being compiled renames nothing: its archive
 would record the new names, so there `NS.X` past the first library's is refused (`a library being compiled can use
 only the first library's declaration of a name two libraries declare`). Refused too when a library or the sources
 already declare the name `X__NS` it would take. Refused with an error of its own: a library with a
@@ -335,6 +338,12 @@ assigned and passed for each other. Its archive also carries a copy of the C++, 
 loaded. Two declarations that differ stay two types, and a message with both names them
 `LA.T` and `LB.T`. Not merged: a FUNCTION_BLOCK, FUNCTION or global, and a type whose bounds or lengths name a
 constant of its own library.
+
+Inside a group an INTERNAL METHOD or PROPERTY is open to its own library only: `Cannot call INTERNAL method 'M' of
+'FB' from library 'LB': it is open to library 'LA' only`.
+
+A program that uses a library whose dependency is not loaded is refused: `Library 'LB', which this program uses,
+needs 'SS' of library 'LA', which is not loaded: load 'LA' too`.
 
 Inside a group a bare name the library does not declare is the first declaring library's. When two siblings declare it
 differently it warns as above.
@@ -385,7 +394,7 @@ access), with the feature on or off. Refused (each an error):
 | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `NS.F(1)`, the feature off                  | `Qualifying 'F' by the namespace of library L needs the feature library_namespaces`      |
 | `NS.X`, X not declared by the library       | `Library L (namespace 'NS') declares no 'X'`                                              |
-| `NS.F`, F also declared by the sources      | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here`     |
+| `NS.F`, F a global, an INTERFACE or a standard function also declared by the sources | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here` |
 | `NS.F`, F a global, an INTERFACE or a standard function also declared by an earlier library | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
 | `NS.T(1)`, T a TYPE or FUNCTION_BLOCK of L  | `'NS.T' calls 'T' of library L, which is not a FUNCTION`                                  |
 

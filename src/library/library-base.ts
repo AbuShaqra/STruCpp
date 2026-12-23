@@ -220,10 +220,7 @@ export function libraryBaseLibraries(
     };
     const base = fb.extends?.toUpperCase();
     if (base === undefined) continue;
-    if (declares(archive, base)) {
-      recordOwner(archive.manifest.name);
-      continue;
-    }
+    const own = archive.manifest.name.toUpperCase();
     let owner: StlibArchive | undefined;
     const emittedName = (fb.cppName ?? fb.name).toUpperCase();
     const chunk = archive.chunks.find(
@@ -231,11 +228,20 @@ export function libraryBaseLibraries(
     );
     for (const dep of chunk?.deps ?? []) {
       if (dep.name.toUpperCase() !== base) continue;
+      if (dep.library.toUpperCase() === own) continue;
       const candidate = byUpper.get(dep.library.toUpperCase());
       if (candidate !== undefined && declares(candidate, base)) {
         owner = candidate;
         break;
       }
+    }
+    // Its own block, unless that one's C++ name is another and the base's is a dependency's
+    const ownEmits = archive.manifest.functionBlocks.some(
+      (b) => (b.cppName ?? b.name).toUpperCase() === base,
+    );
+    if (ownEmits || (owner === undefined && declares(archive, base))) {
+      recordOwner(archive.manifest.name);
+      continue;
     }
     owner ??= dependencyArchives.find((candidate) => declares(candidate, base));
     if (owner !== undefined) {
