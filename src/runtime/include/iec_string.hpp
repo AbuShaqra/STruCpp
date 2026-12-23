@@ -110,6 +110,12 @@ public:
     template<size_t OtherLen>
     inline IECString& operator=(const IECStringVar<OtherLen>& other) noexcept;
 
+    /**
+     * Store `v` up to its terminator, for a REFERENCE TO of another length:
+     * nothing past it is written, as the variable may be shorter.
+     */
+    void store(const IECString& v) noexcept { assign(v.c_str(), v.length()); }
+
     /** Characters before the first NUL, at most MaxLen. */
     size_t length() const noexcept {
         const void* nul = std::memchr(data_, 0, MaxLen);
@@ -646,6 +652,20 @@ inline bool operator>=(const IECString<Len1>& a, const IECStringVar<Len2>& b) no
 template<size_t Len1, size_t Len2>
 inline bool operator>=(const IECStringVar<Len1>& a, const IECString<Len2>& b) noexcept {
     return !(a < b);
+}
+
+/** `p^ := v` or `r := v`: up to its terminator only, as the variable behind the address may be a shorter one. */
+template<size_t N, typename V>
+inline void iec_store_string(IECStringVar<N>& target, const V& v) noexcept {
+    IECStringVar<N> value;
+    value = v;
+    target.raw_ptr()->store(value.get());
+}
+template<size_t N, typename V>
+inline void iec_store_string(IECString<N>& target, const V& v) noexcept {
+    IECString<N> value;
+    value = v;
+    target.store(value);
 }
 
 // Non-template alias for codegen: IEC_STRING = IECStringVar<254>

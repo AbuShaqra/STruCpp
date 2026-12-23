@@ -2842,6 +2842,7 @@ export class SemanticAnalyzer {
           sym.name.toUpperCase() &&
         (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !==
           true &&
+        sym.hiddenByLibrary !== true &&
         !ownTypes.has(sym.name.toUpperCase()) &&
         this.symbolTables.globalScope.definedByLibrary(sym.name)
           ? [
@@ -10797,10 +10798,28 @@ export class SemanticAnalyzer {
           i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
       );
       if (iface !== undefined) {
-        return (
-          iface.methods.some((m) => m.name.toUpperCase() === fu) ||
-          iface.properties.some((p) => p.name.toUpperCase() === fu)
-        );
+        // Its own members and those of the interfaces it extends
+        const pending = [iface];
+        for (const i of pending) {
+          if (
+            i.methods.some((m) => m.name.toUpperCase() === fu) ||
+            i.properties.some((p) => p.name.toUpperCase() === fu)
+          ) {
+            return true;
+          }
+          for (const base of i.extends ?? []) {
+            const b = base.toUpperCase();
+            const found = ast?.interfaces.find(
+              (x) =>
+                x.name.toUpperCase() === b ||
+                x.aliases?.some((alias) => alias.toUpperCase() === b) === true,
+            );
+            if (found !== undefined && !pending.includes(found)) {
+              pending.push(found);
+            }
+          }
+        }
+        return false;
       }
       if (ELEMENTARY_TYPES[upper] !== undefined) return false;
       const resolved = this.symbolTables.lookupType(upper)?.resolvedType;
@@ -11491,7 +11510,9 @@ export class SemanticAnalyzer {
         sym.resolvedType?.typeKind === "enum" &&
         (sym.declaration as TypeDeclaration | undefined)?.inline?.owner ===
           undefined &&
-        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !== true
+        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !==
+          true &&
+        sym.hiddenByLibrary !== true
       ) {
         const enumType = sym.resolvedType as EnumType;
         // An alias of an enumeration adds no values of its own

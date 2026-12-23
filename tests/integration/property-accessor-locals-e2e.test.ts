@@ -155,7 +155,7 @@ END_PROPERTY`),
     ).toEqual(["Cannot assign STRING to INT"]);
   });
 
-  it("refuses a block other than VAR or VAR_TEMP", () => {
+  it("refuses a block other than VAR, VAR_TEMP or VAR_INST", () => {
     for (const kind of ["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]) {
       expect(
         errorsFor(`PROPERTY Value : INT
@@ -165,7 +165,7 @@ ${kind} t : INT; END_VAR
 END_GET
 END_PROPERTY`),
       ).toEqual([
-        `A property accessor declares only VAR or VAR_TEMP variables, not ${kind} (GET of 'Value')`,
+        `A property accessor declares only VAR, VAR_TEMP or VAR_INST variables, not ${kind} (GET of 'Value')${kind === "VAR_IN_OUT" ? "" : `; ${kind} needs the feature accessor_parameters`}`,
       ]);
     }
   });

@@ -175,9 +175,10 @@ PROGRAM MAIN VAR g : G; END_VAR g(); END_PROGRAM
     ).toEqual([]);
   });
 
-  it("accepts a METHOD's PROPERTY named like a global constant", () => {
-    expect(
-      errors(`VAR_GLOBAL CONSTANT P : INT := 6; END_VAR
+  it("takes a METHOD's PROPERTY before a global constant of its name", () => {
+    const source = (
+      statement: string,
+    ): string => `VAR_GLOBAL CONSTANT P : INT := 6; END_VAR
 FUNCTION Inc : INT
 VAR_IN_OUT x : INT; END_VAR
 x := x + 1; Inc := x;
@@ -191,12 +192,17 @@ END_PROPERTY
 METHOD M
 v := P;
 P := 3;
-v := Inc(P);
+${statement}
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM MAIN VAR f : FB; END_VAR f(); END_PROGRAM
-`),
-    ).toEqual([]);
+`;
+    expect(errors(source(""))).toEqual([]);
+    // Its getter returns a copy: no variable for a VAR_IN_OUT
+    expect(errors(source("v := Inc(P);"))).toHaveLength(1);
+    expect(
+      errors(source("v := Inc(P);").replace(/^VAR_GLOBAL.*\n/, "")),
+    ).toHaveLength(1);
   });
 
   it("accepts a VAR_EXTERNAL of a library global and checks its type and constness", () => {

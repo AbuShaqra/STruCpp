@@ -67,6 +67,8 @@ interface NamespaceInfo {
   enums: Set<string>;
   /** Upper-cased enumeration name -> upper-cased member names. */
   enumMembers: Map<string, Set<string>>;
+  /** Upper-cased names of its qualified_only enumerations, whose values no bare name reaches. */
+  qualifiedOnlyEnums: Set<string>;
   /** Upper-cased FUNCTION and global names: what a qualified call can name. */
   functions: Set<string>;
   /** Upper-cased names the archive emits under a `cppName`. */
@@ -99,6 +101,7 @@ export interface SiblingLibraryNamespace {
   names: ReadonlySet<string>;
   enums: ReadonlySet<string>;
   enumMembers?: ReadonlyMap<string, ReadonlySet<string>>;
+  qualifiedOnlyEnums?: ReadonlySet<string>;
   functions: ReadonlySet<string>;
   nonFunctionNames: ReadonlySet<string>;
   cppNamed?: ReadonlySet<string>;
@@ -154,6 +157,7 @@ export function buildSiblingLibraryNamespaces(
     names: Set<string>;
     enums: Set<string>;
     enumMembers: Map<string, Set<string>>;
+    qualifiedOnlyEnums: Set<string>;
     functions: Set<string>;
     nonFunctionNames: Set<string>;
     span?: SourceSpan;
@@ -165,6 +169,7 @@ export function buildSiblingLibraryNamespaces(
       names: new Set<string>(),
       enums: new Set<string>(),
       enumMembers: new Map<string, Set<string>>(),
+      qualifiedOnlyEnums: new Set<string>(),
       functions: new Set<string>(),
       nonFunctionNames: new Set<string>(),
     });
@@ -229,6 +234,7 @@ export function buildSiblingLibraryNamespaces(
       if (targetSet !== undefined) {
         const name = type.name.toUpperCase();
         targetSet.enums.add(name);
+        if (type.qualifiedOnly === true) targetSet.qualifiedOnlyEnums.add(name);
         targetSet.enumMembers.set(
           name,
           new Set(type.definition.members.map((m) => m.name.toUpperCase())),
@@ -271,6 +277,7 @@ export function buildSiblingLibraryNamespaces(
       names: set.names,
       enums: set.enums,
       enumMembers: set.enumMembers,
+      qualifiedOnlyEnums: set.qualifiedOnlyEnums,
       functions: set.functions,
       nonFunctionNames: set.nonFunctionNames,
       ...(set.span !== undefined ? { span: set.span } : {}),
@@ -349,6 +356,7 @@ export function lowerLibraryNamespaces(
       names: new Set<string>(),
       enums: new Set<string>(),
       enumMembers: new Map<string, Set<string>>(),
+      qualifiedOnlyEnums: new Set<string>(),
       functions: new Set<string>(),
       cppNamed: new Set<string>(),
       emittedTypeNames: new Map<string, string>(),
@@ -397,6 +405,7 @@ export function lowerLibraryNamespaces(
       if (t.kind === "enum") {
         const upper = t.name.toUpperCase();
         info.enums.add(upper);
+        if (t.qualifiedOnly === true) info.qualifiedOnlyEnums.add(upper);
         info.enumMembers.set(
           upper,
           new Set((t.members ?? []).map((m) => m.name.toUpperCase())),
@@ -427,6 +436,7 @@ export function lowerLibraryNamespaces(
       names: new Set<string>(),
       enums: new Set<string>(),
       enumMembers: new Map<string, Set<string>>(),
+      qualifiedOnlyEnums: new Set<string>(),
       functions: new Set<string>(),
       cppNamed: new Set<string>(),
       emittedTypeNames: new Map<string, string>(),
@@ -444,6 +454,9 @@ export function lowerLibraryNamespaces(
     for (const name of sibling.functions) info.functions.add(name);
     for (const name of sibling.names) info.names.add(name);
     for (const name of sibling.enums) info.enums.add(name);
+    for (const name of sibling.qualifiedOnlyEnums ?? []) {
+      info.qualifiedOnlyEnums.add(name);
+    }
     for (const [name, members] of sibling.enumMembers ?? []) {
       info.enumMembers.set(name.toUpperCase(), new Set(members));
     }
@@ -680,6 +693,35 @@ export function lowerLibraryNamespaces(
     );
   };
 
+  /** `NS.Value`: the one enumeration of the library whose value a bare name reaches, written in as `NS.E.Value`. */
+  const nameEnumeration = (
+    v: VariableExpression,
+    locals: ReadonlySet<string>,
+  ): void => {
+    const nsUpper = v.name.toUpperCase();
+    const upper = v.fieldAccess[0]!.toUpperCase();
+    const info = declaringNamespace(nsUpper, upper);
+    if (
+      info === undefined ||
+      info.names.has(upper) ||
+      v.typedLiteral === true ||
+      locals.has(nsUpper) ||
+      takenForSpan(v.sourceSpan).has(nsUpper)
+    ) {
+      return;
+    }
+    const owners = [...info.enumMembers].filter(
+      ([name, members]) =>
+        members.has(upper) && !info.qualifiedOnlyEnums.has(name),
+    );
+    if (owners.length !== 1) return;
+    const name = owners[0]![0];
+    v.fieldAccess = [name, ...v.fieldAccess];
+    if (v.accessChain !== undefined) {
+      v.accessChain = [{ kind: "field", name }, ...v.accessChain];
+    }
+  };
+
   const none: ReadonlySet<string> = new Set();
   /**
    * `bound`: an inline ARRAY bound, where a `LIST.K` naming a declaration of
@@ -778,14 +820,15 @@ export function lowerLibraryNamespaces(
         }
         case "VariableExpression": {
           const v = n as VariableExpression;
-          const first = v.fieldAccess[0];
           const step = v.accessChain?.[0];
           if (
-            first === undefined ||
+            v.fieldAccess[0] === undefined ||
             (step !== undefined && step.kind !== "field")
           ) {
             break;
           }
+          if (!bound) nameEnumeration(v, locals);
+          const first = v.fieldAccess[0];
           const upper = first.toUpperCase();
           if (
             bound &&

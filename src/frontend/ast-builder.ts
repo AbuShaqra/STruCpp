@@ -7,6 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
+import { holdsCall } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
@@ -821,13 +822,11 @@ export class ASTBuilder {
       : undefined;
     const name = nameToken?.image ?? "";
 
-    // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
+    // INTERNAL: the namespace is the program, or the library that declares it
     let visibility: Visibility = "PUBLIC";
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else if (getFirstNode(children.internalVisibility)) {
-      visibility = "PROTECTED";
-    }
+    const internal = getFirstNode(children.internalVisibility) !== undefined;
 
     // Modifiers
     const isAbstract = !!children.ABSTRACT;
@@ -866,6 +865,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       visibility,
+      ...(internal ? { internal: true as const } : {}),
       isAbstract,
       isFinal,
       isOverride,
@@ -926,13 +926,11 @@ export class ASTBuilder {
       : undefined;
     const name = nameToken?.image ?? "";
 
-    // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
+    // INTERNAL: the namespace is the program, or the library that declares it
     let visibility: Visibility = "PUBLIC";
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else if (getFirstNode(children.internalVisibility)) {
-      visibility = "PROTECTED";
-    }
+    const internal = getFirstNode(children.internalVisibility) !== undefined;
 
     const headerSemicolonToken = getFirstToken(children.Semicolon);
     const headerSemicolon = headerSemicolonToken
@@ -984,6 +982,7 @@ export class ASTBuilder {
       name,
       type,
       visibility,
+      ...(internal ? { internal: true as const } : {}),
       ...(headerSemicolon !== undefined ? { headerSemicolon } : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
@@ -1270,8 +1269,9 @@ export class ASTBuilder {
    */
   buildEnumMember(node: CstNode): EnumMember {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
-    const name = nameToken?.image ?? "";
+    const nameNode = getFirstNode(children.identifierOrKeyword);
+    const name =
+      nameNode === undefined ? "" : getIdentifierOrKeywordImage(nameNode);
 
     // Check for explicit value: := expression
     let value: Expression | undefined;
@@ -2446,6 +2446,8 @@ export class ASTBuilder {
         this.createDummyVariable(node);
       const sourceSpan = nodeToSourceSpan(node);
       const read = buildTarget(targetNode);
+      const target = buildTarget(targetNode);
+      this.shareIndices(target, read);
       const valueExpr: BinaryExpression = set
         ? {
             kind: "BinaryExpression",
@@ -2470,7 +2472,7 @@ export class ASTBuilder {
         {
           kind: "AssignmentStatement",
           sourceSpan,
-          target: buildTarget(targetNode),
+          target,
           value: valueExpr,
           setReset: set ? ("S" as const) : ("R" as const),
         },
@@ -2505,18 +2507,42 @@ export class ASTBuilder {
     //   tn := expr;  t(n-1) := tn;  …  t0 := t1;
     // (each later target is read fresh as the RHS of the next-left assignment).
     const out: AssignmentStatement[] = [];
+    let stored: Expression | undefined;
     for (let i = targetNodes.length - 1; i >= 0; i--) {
+      const target = buildTarget(targetNodes[i]);
+      const read =
+        stored === undefined ? value : buildTarget(targetNodes[i + 1]);
+      if (stored !== undefined) this.shareIndices(stored, read);
       out.push({
         kind: "AssignmentStatement",
         sourceSpan: nodeToSourceSpan(node),
-        target: buildTarget(targetNodes[i]),
-        value:
-          i === targetNodes.length - 1
-            ? value
-            : buildTarget(targetNodes[i + 1]),
+        target,
+        value: read,
       });
+      stored = target;
     }
     return out;
+  }
+
+  /** Numbers given by {@link shareIndices}. */
+  private sharedIndexCount = 0;
+
+  /** Mark the indices with calls of two copies of one target, to be computed once. */
+  private shareIndices(target: Expression, copy: Expression): void {
+    const indices = (e: Expression): Expression[] =>
+      e.kind !== "VariableExpression"
+        ? []
+        : e.accessChain !== undefined
+          ? e.accessChain.flatMap((s) =>
+              s.kind === "subscript" ? s.indices : [],
+            )
+          : e.subscripts;
+    const copies = indices(copy);
+    for (const [i, index] of indices(target).entries()) {
+      const other = copies[i];
+      if (other === undefined || !holdsCall(index)) continue;
+      index.computedOnce = other.computedOnce = ++this.sharedIndexCount;
+    }
   }
 
   /**

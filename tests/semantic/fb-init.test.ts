@@ -255,15 +255,15 @@ describe("fb_init on: analysis errors", () => {
     expect(
       check(
         program(
-          "a : FB_A(x := 1); b : FB_A(bInitRetains := TRUE); c : FB_A(p := 1, P := 2); d : FB_A(1); e : FB_A(p => i); i : INT;",
+          "a : FB_A(x := 1); b : FB_A(bInitRetains := TRUE); c : FB_A(p := 1, P := 2); d : FB_A(p := 1, 2); e : FB_A(p => i); i : INT;",
         ),
       ),
     ).toEqual([
       "9:14 'FB_A' has no FB_init input 'X'",
       "9:32 'bInitRetains' is set by the compiler and cannot be an init argument",
       "9:72 Duplicate init argument 'P'",
-      "9:90 Init arguments must be named: write 'input := value'",
-      "9:103 Init argument 'P' must use ':=': init arguments set FB_init inputs",
+      "9:98 A positional init argument cannot follow a named one: write 'input := value'",
+      "9:111 Init argument 'P' must use ':=': init arguments set FB_init inputs",
     ]);
   });
 

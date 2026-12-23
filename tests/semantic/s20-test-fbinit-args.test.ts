@@ -36,11 +36,9 @@ describe("init arguments in a test file (feature fb_init)", () => {
     expect(diagnostics(inBoth("Counter(start := 9)"), true)).toEqual([]);
   });
 
-  it("refuses a positional argument", () => {
-    expect(diagnostics(inBoth("Counter(9)"), true)).toEqual([
-      "t.test.st:2:18 Init arguments must be named: write 'input := value'",
-      "t.test.st:5:18 Init arguments must be named: write 'input := value'",
-    ]);
+  it("takes a positional argument, but no more than FB_init has inputs", () => {
+    expect(diagnostics(inBoth("Counter(9)"), true)).toEqual([]);
+    expect(diagnostics(inBoth("Counter(9, 10)"), true)).toHaveLength(2);
   });
 
   it("refuses a name the FB_init does not declare", () => {

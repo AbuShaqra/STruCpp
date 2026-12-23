@@ -70,6 +70,9 @@
     "var_in_out_constant",
     "bit_variables",
     "differing_signatures",
+    "accessor_parameters",
+    "string_reference_lengths",
+    "action_override",
     "enum_as_number",
     "var_stat",
     "strict_enumerations"

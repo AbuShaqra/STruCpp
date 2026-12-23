@@ -96,6 +96,21 @@ export function stripEnEno(args: Argument[]): Argument[] {
   return args.filter((a) => !isEnEnoArgument(a));
 }
 
+/** Whether a FUNCTION, METHOD or instance is called in `root`. */
+export function holdsCall(root: ASTNode): boolean {
+  let found = false;
+  walkAST(root, (n) => {
+    if (
+      n.kind === "FunctionCallExpression" ||
+      n.kind === "MethodCallExpression"
+    ) {
+      found = true;
+    }
+    return !found;
+  });
+  return found;
+}
+
 /**
  * Recursively walk an AST subtree, calling visitor for each node.
  * If visitor returns false, children of that node are skipped.

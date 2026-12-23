@@ -102,6 +102,16 @@ public:
         return *this;
     }
 
+    /**
+     * Store `v` up to its terminator, for a REFERENCE TO of another length:
+     * nothing past it is written, as the variable may be shorter.
+     */
+    void store(const IECWString& v) noexcept {
+        const size_t n = v.len_();
+        for (size_t i = 0; i < n; ++i) data_[i] = v.data_[i];
+        data_[n] = u'\0';
+    }
+
     size_t length() const noexcept { return len_(); }
     size_t size() const noexcept { return len_(); }
     constexpr size_t capacity() const noexcept { return MaxLen; }
@@ -517,6 +527,20 @@ inline IECWStringVar<MaxLen>& iec_var_at(IECWStringVar<MaxLen>& target) noexcept
 
 
 using WSTRING_VAR = IECWStringVar<254>;
+
+/** `p^ := v` or `r := v`: up to its terminator only, as the variable behind the address may be a shorter one. */
+template<size_t N, typename V>
+inline void iec_store_string(IECWStringVar<N>& target, const V& v) noexcept {
+    IECWStringVar<N> value;
+    value = v;
+    target.raw_ptr()->store(value.get());
+}
+template<size_t N, typename V>
+inline void iec_store_string(IECWString<N>& target, const V& v) noexcept {
+    IECWString<N> value;
+    value = v;
+    target.store(value);
+}
 
 // Non-template alias for codegen: IEC_WSTRING = IECWStringVar<254>
 // For parameterized WSTRING(N), codegen emits IECWStringVar<N> directly

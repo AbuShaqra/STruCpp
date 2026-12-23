@@ -364,10 +364,16 @@ function collectReferencedNames(
         }
         if (upper.includes(".")) {
           const root = upper.split(".")[0]!;
-          if (!locals.reads.has(root) && !locals.instances.has(root)) {
-            out.variables.add(root);
+          if (
+            call.globalDot !== undefined ||
+            (!locals.reads.has(root) && !locals.instances.has(root))
+          ) {
+            out.variables.add(listedGlobalName(root, call));
           }
-        } else if (!locals.instances.has(upper)) {
+        } else if (
+          call.globalDot !== undefined ||
+          !locals.instances.has(upper)
+        ) {
           out.names.add(upper);
         }
         break;
@@ -393,7 +399,8 @@ function collectReferencedNames(
           ve.fieldAccess.length === 0 &&
           ve.subscripts.length === 0 &&
           (ve.accessChain?.length ?? 0) === 0;
-        if (!locals.reads.has(upper)) {
+        // `.gx` is the global, whatever local has its name
+        if (ve.globalDot !== undefined || !locals.reads.has(upper)) {
           if (
             bare &&
             enumMembers.ownerOf.has(upper) &&
@@ -402,7 +409,7 @@ function collectReferencedNames(
             const owner = enumMembers.ownerOf.get(upper);
             if (owner !== undefined) out.types.add(owner);
           } else {
-            out.variables.add(upper);
+            out.variables.add(listedGlobalName(upper, ve));
           }
           // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
           const steps =
@@ -785,6 +792,17 @@ function chunkDepIndex(
     interfaces: firstByName(ast.interfaces),
     globals,
   };
+}
+
+/** The name a global is declared by, where `.gx` past a local was given its list's: `LA__GX`. */
+function listedGlobalName(
+  upper: string,
+  use: Pick<VariableExpression, "globalDot" | "globalList">,
+): string {
+  const prefix = `${use.globalList?.toUpperCase()}__`;
+  return use.globalDot !== undefined && upper.startsWith(prefix)
+    ? upper.slice(prefix.length)
+    : upper;
 }
 
 /**

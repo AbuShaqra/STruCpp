@@ -175,6 +175,26 @@ template<typename U> struct ref_value<IEC_RAW<U>> { using type = U; };
 /** T is an IEC_REFERENCE_TO, which bind() takes by what it is bound to. */
 template<typename T> struct is_reference_to : std::false_type {};
 template<typename U> struct is_reference_to<IEC_REFERENCE_TO<U>> : std::true_type {};
+
+/** T is a STRING or WSTRING value. */
+template<typename T> struct is_string_value : std::false_type {};
+template<size_t N> struct is_string_value<IECString<N>> : std::true_type {};
+template<size_t N> struct is_string_value<IECWString<N>> : std::true_type {};
+
+/**
+ * U is a string (or its variable) of the kind of the string T, of another
+ * length. All lengths start alike, NUL-terminated characters, so a REFERENCE
+ * TO STRING(n) refers to one as it is, seeing its first n characters.
+ */
+template<typename T, typename U> struct string_of_other_length : std::false_type {};
+template<size_t N, size_t M>
+struct string_of_other_length<IECString<N>, IECString<M>> : std::integral_constant<bool, N != M> {};
+template<size_t N, size_t M>
+struct string_of_other_length<IECString<N>, IECStringVar<M>> : std::integral_constant<bool, N != M> {};
+template<size_t N, size_t M>
+struct string_of_other_length<IECWString<N>, IECWString<M>> : std::integral_constant<bool, N != M> {};
+template<size_t N, size_t M>
+struct string_of_other_length<IECWString<N>, IECWStringVar<M>> : std::integral_constant<bool, N != M> {};
 }  // namespace detail
 
 /**
@@ -523,6 +543,40 @@ public:
     IEC_REFERENCE_TO& operator=(const IEC_REFERENCE_TO&) = default;
     IEC_REFERENCE_TO& operator=(IEC_REFERENCE_TO&&) = default;
 
+    /** A REFERENCE TO a string of another length: the same variable, seen with this length. */
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value &&
+                                     detail::is_string_value<U>::value, int>::type = 0>
+    IEC_REFERENCE_TO(const IEC_REFERENCE_TO<U>& other) noexcept : ptr_(nullptr) {
+        bind(other);
+    }
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value &&
+                                     detail::is_string_value<U>::value, int>::type = 0>
+    IEC_REFERENCE_TO& operator=(const IEC_REFERENCE_TO<U>& other) noexcept {
+        bind(other);
+        return *this;
+    }
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value &&
+                                     detail::is_string_value<U>::value, int>::type = 0>
+    void bind(const IEC_REFERENCE_TO<U>& other) noexcept {
+        ptr_ = other.is_null() ? nullptr : view(other.target());
+#ifdef STRUCPP_THREADED
+        lock_ = other.shared_lock();
+#endif
+    }
+    /** A string variable of another length. */
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value &&
+                                     !detail::is_string_value<U>::value, int>::type = 0>
+    void bind(const U& var) noexcept {
+        ptr_ = view(var);
+#ifdef STRUCPP_THREADED
+        lock_ = nullptr;
+#endif
+    }
+
     /** A reference to a derived function block binds to its base (TwinCAT). */
     template<typename U,
              typename std::enable_if<std::is_base_of<target_type, U>::value, int>::type = 0>
@@ -580,6 +634,7 @@ public:
                  !std::is_same<U, target_type>::value &&
                  !std::is_base_of<target_type, U>::value &&
                  !std::is_convertible<U&, target_type&>::value &&
+                 !detail::string_of_other_length<T, U>::value &&
                  !detail::is_reference_to<U>::value, int>::type = 0>
     void bind(const U& var) = delete;
 
@@ -597,6 +652,12 @@ public:
     /** Bind to `var`, which lives in the shared global whose lock is `lock`. */
     void bind_shared(target_type& var, std::recursive_mutex& lock) noexcept {
         ptr_ = &var;
+        lock_ = &lock;
+    }
+    template<typename U,
+             typename std::enable_if<detail::string_of_other_length<T, U>::value, int>::type = 0>
+    void bind_shared(const U& var, std::recursive_mutex& lock) noexcept {
+        ptr_ = view(var);
         lock_ = &lock;
     }
 
@@ -644,10 +705,24 @@ public:
 private:
     /** The target is the T itself (a pointer, STRUCT or FB), not an IECVar<T> around it. */
     using holds_itself = std::is_same<target_type, value_type>;
+    using is_string = detail::is_string_value<T>;
     value_type read(std::true_type) const { return bound(); }
-    value_type read(std::false_type) const { return bound().get(); }
+    value_type read(std::false_type) const { return read_value(is_string{}); }
     void write(const value_type& value, std::true_type) { bound() = value; }
-    void write(const value_type& value, std::false_type) { bound().set(value); }
+    void write(const value_type& value, std::false_type) { write_value(value, is_string{}); }
+    value_type read_value(std::false_type) const { return bound().get(); }
+    void write_value(const value_type& value, std::false_type) { bound().set(value); }
+    // A string up to its terminator: the variable may be shorter than T
+    value_type read_value(std::true_type) const {
+        const value_type& v = bound().get();
+        return value_type(v.c_str(), v.length());
+    }
+    void write_value(const value_type& value, std::true_type) { bound().raw_ptr()->store(value); }
+
+    template<typename U>
+    static pointer_type view(const U& var) noexcept {
+        return reinterpret_cast<pointer_type>(const_cast<U*>(&var));
+    }
 
     /**
      * The bound target; an unbound reference raises the NullReference fault
@@ -1556,6 +1631,22 @@ class IQueryInterface {
 public:
     virtual ~IQueryInterface() = default;
 };
+
+/** The source of a query: an interface variable, a reference to one, or a function block instance. */
+template<typename I>
+inline IEC_ITF<I> query_source(const IEC_ITF<I>& source) noexcept { return source; }
+template<typename T>
+inline IEC_ITF<T> query_source(T& instance) noexcept {
+    return IEC_ITF<T>(instance);
+}
+template<typename T>
+inline auto query_source(IEC_REFERENCE_TO<T>& source) {
+    return query_source(source.target());
+}
+template<typename T>
+inline auto query_source(IEC_REFERENCE_TO<T>&& source) {
+    return query_source(source.target());
+}
 
 /**
  * `__QUERYINTERFACE(itfSource, itfDest)`: bind `itfDest` to the instance

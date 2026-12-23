@@ -104,14 +104,25 @@ describe.skipIf(!hasGpp)("plain STRING VAR_IN_OUT — g++ e2e", () => {
     });
   };
 
+  /** The variables passed by copy, by their copy-outs. */
+  const copied = (source: string, features: string[]): string[] =>
+    [
+      ...compile(source, { features }).cppCode.matchAll(
+        /^ *(\w+) = __gio_\d+;$/gm,
+      ),
+    ].map((m) => m[1]!);
+
   it("binds a STRING(254) and a WSTRING(254) by reference, and copies the 80 ones (254)", () => {
-    expect(run(ALIAS, [], "plainstr_alias_254")).toBe("4 1 4 1");
+    // Two in/outs of one variable see each other either way
+    expect(run(ALIAS, [], "plainstr_alias_254")).toBe("1 1 1 1");
+    expect(copied(ALIAS, [])).toEqual(["A80", "W80"]);
   });
 
   it("binds a STRING(80) and a WSTRING(80) by reference, and copies the 254 ones (string_default_80)", () => {
     expect(run(ALIAS, ["+string_default_80"], "plainstr_alias_80")).toBe(
-      "1 4 1 4",
+      "1 1 1 1",
     );
+    expect(copied(ALIAS, ["+string_default_80"])).toEqual(["A254", "W254"]);
   });
 
   it("copies a STRING(12) in and out of a FUNCTION, FUNCTION_BLOCK and METHOD, cut at its length", () => {
