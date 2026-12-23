@@ -242,10 +242,16 @@ This file is the summary; that file is the detail.
 - **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F74) the earlier
   of two values for one member of an initial value is dropped unchecked, an undeclared name in it too (`dropRepeatedElement`,
   `standard-parameter-names.ts`); (F75) initial values of locals that name each other fail g++, of outputs read uninitialized, both
-  without a message; (F76) a METHOD returning POINTER TO a subrange fails g++ at `f.G()^`; (F77) `f.GS()^.p := ADR(i)` and
-  `f.GS()^.p^` are refused; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
+  without a message; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
   it; (F79) a PROGRAM variable's initial value naming a later variable reads it uninitialized; (F80) one variable bound to two enumeration
   in/outs of a call is copied twice, by reference in TwinCAT.
+- **Returned pointers (F76, F77, branch `fix/findings-returned-pointers`, merged):** pointer and reference members behind a returned
+  pointer (`f.GS()^.p := ADR(i)`, `f.GS()^.ps^.k`, `f.GS()^.pa^[1]`) are typed and stored as on a pointer variable (`inferCallResultAccessType`,
+  `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.
+  Still refused with a message, assign the pointer to a variable first: `f.GS()^.ps[1]` and a character of a STRING there. Tests:
+  `returned-pointer-members-e2e.test.ts`.
+- **Found there, open:** (F82) a missing `^` (`pn.k` with `pn : POINTER TO S`) or one too many (`i^`, `s.txt^`, `q^.pp^^^`) on a variable gets no
+  message and fails in g++; only a REFERENCE TO variable's `rp^` is refused.
 - **VAR_STAT (F81, branch `feature/twincat-var-stat`, merged):** new feature `var_stat` (TwinCAT profile only). A `VAR` block marked
   `isStatic` (`ast.ts`), a `static` local of the C++ function or a `static` class member (`emitStaticMembers`, `codegen.ts`); rules in
   `static-variables.ts`, taken from a TwinCAT probe (C0172, C0175, C0549). A FUNCTION with one counts as having effects (`STATIC`,

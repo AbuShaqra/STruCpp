@@ -1465,6 +1465,8 @@ export class CodeGenerator {
   private faultOwner: string | undefined;
   /** The declared result type of the current FUNCTION, METHOD or PROPERTY. */
   private currentFunctionResultType: string | undefined;
+  /** The same result with its reference levels. */
+  private currentFunctionResult: TypeReference | undefined;
   /** The declared type of the property whose SET accessor is being generated. */
   private currentSetterPropertyType: string | undefined;
 
@@ -6499,6 +6501,7 @@ export class CodeGenerator {
       );
       this.currentFunctionName = method.name;
       this.currentFunctionResultType = method.returnType?.name;
+      this.currentFunctionResult = method.returnType;
     }
 
     // Set up VAR_INST name mangling
@@ -6591,6 +6594,7 @@ export class CodeGenerator {
       );
       this.currentFunctionName = prop.name;
       this.currentFunctionResultType = prop.type.name;
+      this.currentFunctionResult = prop.type;
       if (prop.getterMethod !== undefined) {
         // The body declares locals, so it is a method: the getter is const
         // to be readable through a const instance, the method is not.
@@ -7092,6 +7096,7 @@ export class CodeGenerator {
         );
         this.currentFunctionName = func.name;
         this.currentFunctionResultType = func.returnType.name;
+        this.currentFunctionResult = func.returnType;
         this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
         // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
@@ -9065,7 +9070,11 @@ export class CodeGenerator {
     valueExpr?: Expression,
   ): string | undefined {
     const declared = this.declaredStoreType(target);
-    if (declared === undefined || target.kind !== "VariableExpression") {
+    if (
+      declared === undefined ||
+      (target.kind !== "VariableExpression" &&
+        target.kind !== "CallResultAccessExpression")
+    ) {
       return undefined;
     }
     // A store through a REFERENCE TO lands in its target: checked as a store into it
@@ -9074,7 +9083,15 @@ export class CodeGenerator {
       (declared.referenceChain?.length ?? 1) === 1
         ? { ...declared, referenceKind: "none" }
         : declared;
-    const shown = [target.name, ...target.fieldAccess].join(".");
+    const shown =
+      target.kind === "VariableExpression"
+        ? [target.name, ...target.fieldAccess].join(".")
+        : [
+            this.callResultName(target.call),
+            ...target.accessChain.flatMap((s) =>
+              s.kind === "field" ? [s.name] : [],
+            ),
+          ].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
     // A whole ARRAY OF a subrange from an array of another element type: each element checked
@@ -9128,6 +9145,7 @@ export class CodeGenerator {
 
   /** The declared type of a variable expression (a local, member, result field or global, through its accesses). */
   private declaredStoreType(target: Expression): TypeShape | undefined {
+    if (target.kind === "CallResultAccessExpression") return target.storeType;
     if (target.kind !== "VariableExpression") return undefined;
     const upper = target.name.toUpperCase();
     const hasAccess =
@@ -9145,12 +9163,8 @@ export class CodeGenerator {
     const root =
       selfType ??
       this.currentScopeVarTypeRefs.get(upper) ??
-      (this.currentFunctionName?.toUpperCase() === upper &&
-      this.currentFunctionResultType !== undefined
-        ? {
-            name: this.currentFunctionResultType,
-            referenceKind: "none" as const,
-          }
+      (this.currentFunctionName?.toUpperCase() === upper
+        ? this.currentFunctionResult
         : undefined) ??
       this.globalVarTypeRef(upper) ??
       this.libraryGlobalTypes.get(upper);

@@ -6425,7 +6425,61 @@ export class TypeChecker {
       }
     }
     const steps = expr.accessChain;
+    /** The reference levels of what `steps` reach up to `count`, when it is a pointer. */
+    const referenceAt = (count: number): ReferenceShape | undefined => {
+      const type = this.callResultAccessType(
+        expr,
+        steps.slice(0, count),
+        scope,
+      );
+      if (type === undefined) return undefined;
+      const chain = this.referenceLevelsOfType(type);
+      if (chain.length === 0) return undefined;
+      const shape = this.referenceShapeOfType(type);
+      const expanded =
+        shape?.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
+      return { base: type.name, ...expanded, chain };
+    };
     for (let i = start; i < steps.length; i++) {
+      // A pointer or reference member or element: its levels, then the target
+      const reached = i > start ? referenceAt(i) : undefined;
+      if (reached !== undefined) {
+        const implicit = reached.chain[0] === "reference_to" ? 1 : 0;
+        let level = implicit;
+        while (
+          level < reached.chain.length &&
+          steps[i + level - implicit]?.kind === "dereference"
+        ) {
+          level++;
+        }
+        i += level - implicit;
+        const left = reached.chain.slice(level);
+        if (left.length > 0) {
+          if (i < steps.length) return refuse("field", "a POINTER TO");
+          currentType = this.referenceShapeType({ ...reached, chain: left });
+          break;
+        }
+        // An inline ARRAY target is known by its element, as on a variable
+        const target = this.callResultAccessType(
+          expr,
+          steps.slice(0, i),
+          scope,
+        );
+        const array =
+          target?.arrayDimensions !== undefined &&
+          accessLevels(target).every((k) => k === "reference_to");
+        currentTypeName = array
+          ? `__INLINE_ARRAY_${target.elementTypeName ?? target.name}`
+          : reached.base;
+        currentType = array
+          ? ({
+              typeKind: "elementary",
+              name: currentTypeName,
+              sizeBits: 0,
+            } as ElementaryType)
+          : this.resolveNamedType(reached.base);
+        if (i >= steps.length) break;
+      }
       const step = steps[i]!;
       if (currentTypeName === undefined) {
         return currentType === undefined
@@ -6453,6 +6507,16 @@ export class TypeChecker {
           canonicalElementaryName(this.aliasBase(currentTypeName)),
         );
         if (bits === undefined) return refuse("bit", currentTypeName);
+        if (Number(step.name) >= bits) {
+          const { startLine, startCol, file } = expr.selectorSpan;
+          this.addError(
+            `Bit index ${step.name} is out of range for type ${currentTypeName} (0..${bits - 1})`,
+            startLine,
+            startCol,
+            file,
+          );
+          return undefined;
+        }
         currentType = ELEMENTARY_TYPES["BOOL"];
         currentTypeName = "BOOL";
         continue;
@@ -6479,6 +6543,20 @@ export class TypeChecker {
       }
       currentTypeName = fieldType;
       currentType = this.resolveNamedType(fieldType);
+    }
+    if (written) {
+      const stored = this.callResultAccessType(expr, steps, scope);
+      if (stored !== undefined) expr.storeType = stored;
+    }
+    // The last step itself is a pointer or reference
+    const last = steps.length > start ? referenceAt(steps.length) : undefined;
+    if (last !== undefined) {
+      const chain =
+        last.chain[0] === "reference_to" ? last.chain.slice(1) : last.chain;
+      currentType =
+        chain.length > 0
+          ? this.referenceShapeType({ ...last, chain })
+          : this.resolveNamedType(last.base);
     }
     if (currentType) expr.resolvedType = currentType;
     return currentType;
@@ -8372,6 +8450,11 @@ export class TypeChecker {
       return (
         this.ast?.functions.some((f) => f.name.toUpperCase() === "ADR") !== true
       );
+    }
+    if (e.kind === "CallResultAccessExpression") {
+      if (!this.isPointerToValue(e, scope)) return false;
+      this.pointerAddressReads.add(e);
+      return true;
     }
     if (e.kind !== "VariableExpression") return false;
     const declared = this.declaredVariableType(e, scope);
@@ -18753,6 +18836,10 @@ export class TypeChecker {
       type = resolveAccessType(declared, v, this.memberOrPropertyLookup);
       if (type !== undefined) type = this.expandAccessAlias(type);
       kind = type?.referenceKind;
+    } else if (v.kind === "CallResultAccessExpression") {
+      type = this.callResultAccessType(v, v.accessChain, scope);
+      if (type !== undefined) type = this.expandAccessAlias(type);
+      kind = type?.referenceKind;
     } else if (this.isPointerSum(v, scope)) {
       // `lw := p + 2` into an alias of a 64-bit integer
       if (
@@ -19113,6 +19200,11 @@ export class TypeChecker {
     ) {
       return declared.name;
     }
+    // The result's own type name, an alias included
+    const result = this.resultTargetType(target);
+    if (result !== undefined && result.arrayDimensions === undefined) {
+      return result.name;
+    }
     // A library's alias, subrange or enumeration resolves to its base
     if (
       declared !== undefined &&
@@ -19134,6 +19226,9 @@ export class TypeChecker {
     target: Expression,
     scope: Scope,
   ): AccessType | undefined {
+    if (target.kind === "CallResultAccessExpression") {
+      return this.callResultAccessType(target, target.accessChain, scope);
+    }
     return (
       this.resultTargetType(target) ??
       this.accessedType(target, scope) ??
@@ -20648,7 +20743,10 @@ export class TypeChecker {
           break;
         }
         {
-          const declared = this.accessedDeclaredType(stmt.target, scope);
+          const declared =
+            stmt.target.kind === "CallResultAccessExpression"
+              ? stmt.target.storeType
+              : this.accessedDeclaredType(stmt.target, scope);
           if (
             declared !== undefined &&
             this.checkArrayValue(undefined, declared, stmt.value, scope)
@@ -27116,6 +27214,11 @@ export class TypeChecker {
         declared !== undefined && bare.accessChain !== undefined
           ? resolveAccessType(declared, bare, this.accessLookup)
           : undefined;
+    } else if (bare.kind === "CallResultAccessExpression") {
+      throughDereference = bare.accessChain.some(
+        (st) => st.kind === "dereference",
+      );
+      arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
       arg = this.accessedDeclaredType(bare, scope);
@@ -29310,7 +29413,12 @@ export class TypeChecker {
   }
 
   private isReferenceItself(expr: Expression, scope: Scope): boolean {
-    if (expr.kind !== "VariableExpression") return false;
+    if (
+      expr.kind !== "VariableExpression" &&
+      expr.kind !== "CallResultAccessExpression"
+    ) {
+      return false;
+    }
     const outer = this.declaredReferenceShape(expr, scope)?.chain[0];
     return outer === "pointer_to" || outer === "ref_to";
   }
@@ -31484,6 +31592,13 @@ export class TypeChecker {
           ? this.aliasExpandedShape(shape)
           : shape;
       }
+    }
+    // `f.GS()^.p`: the member's declared type
+    if (expr.kind === "CallResultAccessExpression") {
+      const type = this.callResultAccessType(expr, expr.accessChain, scope);
+      const shape =
+        type === undefined ? undefined : this.referenceShapeOfType(type);
+      return shape?.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
     }
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
