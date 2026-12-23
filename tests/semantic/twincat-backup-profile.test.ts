@@ -28,6 +28,7 @@ const EXPECTED_FEATURES = [
   "empty_array_literals",
   "empty_init_parens",
   "end_semicolon_optional",
+  "enum_conversions",
   "enum_dot_qualify",
   "enum_integer_ops",
   "fb_init",

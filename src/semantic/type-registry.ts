@@ -57,7 +57,11 @@ import {
   typeNamesHeldByValue,
 } from "./type-utils.js";
 import { walkAST } from "../ast-utils.js";
-import type { ASTNode, VariableExpression } from "../frontend/ast.js";
+import type {
+  ASTNode,
+  LiteralExpression,
+  VariableExpression,
+} from "../frontend/ast.js";
 
 /**
  * Check if a type name is an elementary type
@@ -273,6 +277,7 @@ export class TypeRegistry {
           typeNamesHeldByValue(field.type).forEach(complete);
           if (field.initialValue !== undefined) {
             sizeofTypeOperands(field.initialValue).forEach(complete);
+            this.enumerationsNamedBy(field.initialValue).forEach(complete);
           }
         }
         break;
@@ -289,6 +294,9 @@ export class TypeRegistry {
         name(def.baseType.name);
         break;
     }
+    if (type.defaultValue !== undefined) {
+      this.enumerationsNamedBy(type.defaultValue).forEach(complete);
+    }
     const own = type.name.toUpperCase();
     before.delete(own);
     declared.delete(own);
@@ -301,6 +309,11 @@ export class TypeRegistry {
   getTypeDependencies(type: TypeDeclaration): string[] {
     const deps: string[] = [];
     this.collectDependencies(type.definition, deps);
+    if (type.defaultValue !== undefined) {
+      for (const name of this.enumerationsNamedBy(type.defaultValue)) {
+        if (name !== type.name && !deps.includes(name)) deps.push(name);
+      }
+    }
     return deps.filter((dep) => !isElementaryType(dep));
   }
 
@@ -353,7 +366,37 @@ export class TypeRegistry {
           deps.push(declared);
         }
       }
+      for (const name of this.enumerationsNamedBy(decl.initialValue)) {
+        if (!deps.includes(name)) deps.push(name);
+      }
     }
+  }
+
+  /**
+   * The registered enumerations a default value names: `E.V`, `E#V`, or a
+   * bare `V` (every enumeration that has it).
+   */
+  private enumerationsNamedBy(expr: ASTNode): string[] {
+    const heads = new Set<string>();
+    const bare = new Set<string>();
+    walkAST(expr, (node) => {
+      if (node.kind === "VariableExpression") {
+        const v = node as VariableExpression;
+        (v.fieldAccess.length > 0 ? heads : bare).add(v.name.toUpperCase());
+      } else if (node.kind === "LiteralExpression") {
+        const prefix = (node as LiteralExpression).typePrefix;
+        if (prefix !== undefined) heads.add(prefix.toUpperCase());
+      }
+    });
+    if (heads.size === 0 && bare.size === 0) return [];
+    return [...this.types]
+      .filter(
+        ([name, { definition }]) =>
+          definition.kind === "EnumDefinition" &&
+          (heads.has(name.toUpperCase()) ||
+            definition.members.some((m) => bare.has(m.name.toUpperCase()))),
+      )
+      .map(([name]) => name);
   }
 
   private collectEnumDependencies(def: EnumDefinition, deps: string[]): void {
