@@ -647,7 +647,7 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
         PROGRAM Main END_PROGRAM
       `);
 
-      expect(result.headerCode).toContain("virtual void SEAL() final;");
+      expect(result.headerCode).toContain("virtual void SEAL();");
     });
 
     it("should generate final class for FINAL FB", () => {

@@ -190,17 +190,14 @@ This file is the summary; that file is the detail.
 - **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
   the use (C0177); (F55) TwinCAT accepts an inherited METHOD whose input
   type differs from the interface's (DINT for INT), we refuse it for own blocks.
-- **Found by the review of the findings branches (2026-12-23), open, older than those branches:**
-  (F63) a library type's default naming an element or field of a constant (`KA[1]`, `KSS.a`) or computing with a qualified one
-  (`LA.K2 * KNEG`) is dropped without a message and reads 0 (`structuredDefaultText`, `library-compiler.ts`);
-  (F64) `NOT 16#0F` (untyped) reads 0 in a loaded library's STRUCT value, omitted input and alias default, 16#FFF0 in one compile;
-  (F65) SEL or MUX of a call or PROPERTY result declared by a pointer alias beside an integer literal fails g++ (`selectionPointerSignature`);
-  (F66) a pointer stored in an alias of an integer (`TYPE AL : LWORD`) fails g++, for a library's alias in every form, and in a library's
-  enumeration; (F67) an enumeration output captured into an integer member of a UNION fails g++; (F68) a global's STRUCT value or FB_init
-  argument calling a FUNCTION with an omitted output fails g++ (`withInitializerTemps`), the STRUCT one in a PROGRAM too; (F69) a library
-  FUNCTION's enumeration result stored in an INT fails g++; (F70) a FINAL METHOD inherited from a library block for an INTERFACE fails g++;
-  (F71) nested SEL of pointers, `SEL(g, p, q) + 2`, `lw = p + 2`, `lw := f.GP() + 2` with an alias result and a METHOD's pointer output
-  captured into a pointer to another type fail g++; (F72) `SEL(g, SEL(g, ADR(i), 0), p)` is refused as a mix of __XWORD and POINTER.
+- **Library defaults and pointer results (F63 to F72, branch `fix/findings-library-values`, merged):** a library TYPE's default is
+  written to the manifest with its constants' values, each by its declared type (`KA[1]`, `KS.a`, `LA.K * 2`, `KR / 2` of a REAL;
+  `src/library/constant-values.ts`), `NOT 16#0F` as its value in the element's type; one that cannot be written gives a warning, where it
+  read 0 without a message. A FINAL method or block is recorded in the archive (`isFinal`) and checked by the analyzer with or without
+  OVERRIDE; the C++ no longer says `final` for a method, since a derived block forwards an INTERFACE's method to it. An archive built before
+  this keeps `final` in its C++, and such a forward still fails g++. A call in a STRUCT value or an FB_init argument declares the variables of
+  its omitted outputs itself (`withOwnOutputTemps`, `fbInitCallLines`). A library's alias, subrange or enumeration is the target type of a
+  pointer store (`storeTargetTypeName`). Tests: `library-default-values-e2e.test.ts`.
 - **Names (branch `fix/findings-names`, merged):** `.FN()`, `.A1` and `.E_A.A1` reach past a local of the name, an enumeration value
   as its typed literal (`dotTarget`, `global-lists.ts`), and `STRING(.K)` is read, all with `global_scope_operator`; a dot before a value of two
   enumerations or a FUNCTION hidden by a block instance stays an error. A member given twice in an initial value keeps the last value
@@ -220,8 +217,7 @@ This file is the summary; that file is the detail.
   (C0206), POINTER (C0205) or REFERENCE target (C0272); this settles the open question of BIT outside STRUCTs. For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
-- **New findings, after batch 7:** (F3) `line-directives` fails on
-  Windows, cause unknown; (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
+- **New findings, after batch 7:** (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
   arithmetic on such an enumeration and stores of other types into it.
 - **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
@@ -2507,8 +2503,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   `System32/timeout.exe`), `runProgramRaw` starts programs directly and 2304 is gone; do not drop `/usr/bin` from PATH, the g++
   check then skips every e2e test. `did not finish within 5000 ms` stays: a new program's first start takes up to 16 s there
   (about 1 in 12, any version), always with the right output; a 60 s limit clears it. Failing on an unchanged head too:
-  `line-directives` (1), `bool-logic-of-comparisons-e2e` (1), `s20-ref-fault-name-e2e` (1), `cli-dialect` (1, symlink EPERM),
-  and nothing else once started that way (2026-12-22).
+  `bool-logic-of-comparisons-e2e` (1), `s20-ref-fault-name-e2e` (1), `cli-dialect` (1, symlink EPERM),
+  and nothing else once started that way (2026-12-22). `line-directives` and the documentation tests failed on files checked out with CRLF:
+  `.gitattributes` gives them LF; a checkout from before it needs those files deleted and checked out again.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Editing `src/`
   during a run does the same: the rebuild happened at the start, later files see the edit, and the gate result is

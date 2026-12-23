@@ -217,6 +217,7 @@ import { pointerReadTarget } from "../semantic/address-store.js";
 import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
   isUntypedIntegerConstant,
+  typeUntypedNot,
   untypedNotCpp,
   untypedNotTarget,
 } from "../semantic/untyped-not.js";
@@ -4807,6 +4808,21 @@ export class CodeGenerator {
     }
   }
 
+  /** An element of a structure's initial value: its calls' omitted outputs are local to it. */
+  private withOwnOutputTemps(make: () => string): string {
+    const saved = this.outputTempFrame;
+    const temps: string[] = [];
+    this.outputTempFrame = temps;
+    try {
+      const value = make();
+      return temps.length === 0
+        ? value
+        : `[&]() { ${temps.join(" ")} return ${value}; }()`;
+    } finally {
+      this.outputTempFrame = saved;
+    }
+  }
+
   /** The C++ initial-value expression of a global declaration. */
   private globalInitializerExpression(
     decl: VarDeclaration,
@@ -5341,7 +5357,7 @@ export class CodeGenerator {
             (x) => x.name.toUpperCase() === key && x.fromAction !== true,
           );
           if (!base) continue;
-          if (!base.isAbstract && !base.isFinal) {
+          if (!base.isAbstract) {
             done.add(key);
             lines.push(
               this.forwardingMethod(
@@ -6068,10 +6084,11 @@ export class CodeGenerator {
         } else if (method.isOverride) {
           prefix = "";
           suffix = " override";
-          if (method.isFinal) suffix += " final";
         } else {
+          // No C++ `final` for FINAL, which the analyzer checks: a derived
+          // block forwards an INTERFACE's method to it (emitInheritedInterfaceOverrides)
           prefix = "virtual ";
-          suffix = method.isFinal ? " final" : "";
+          suffix = "";
         }
 
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
@@ -7445,13 +7462,41 @@ export class CodeGenerator {
       ? plan.chainFbs.get(stored.name.toUpperCase())
       : undefined;
     if (!stored || !fb || !plan.needs(fb.name)) return [];
-    const target = stored.dims > 0 ? "__e" : cppName;
+    // The omitted outputs of calls in the arguments are declared before them
+    const temps: string[] = [];
+    const savedFrame = this.outputTempFrame;
+    this.outputTempFrame = temps;
+    try {
+      const body = this.fbInitCallLines(
+        decl,
+        stored.dims > 0 ? "__e" : cppName,
+        fb.name,
+        plan,
+      );
+      if (stored.dims === 0) return [...temps, ...body];
+      return [
+        `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+        ...[...temps, ...body].map((line) => `    ${line}`),
+        "});",
+      ];
+    } finally {
+      this.outputTempFrame = savedFrame;
+    }
+  }
+
+  /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
+  private fbInitCallLines(
+    decl: VarDeclaration,
+    target: string,
+    fbName: string,
+    plan: NonNullable<typeof this.fbInitPlan>,
+  ): string[] {
     const body: string[] = [];
     const span = decl.fbInitSpan ?? decl.sourceSpan;
     const named = (decl.fbInitArguments ?? []).filter(
       (a) => a.name !== undefined && !a.isOutput,
     );
-    const membersOwner = this.fbInitMembersOwner(fb.name);
+    const membersOwner = this.fbInitMembersOwner(fbName);
     if (membersOwner) {
       const inputs = this.fbInitInputBlock(membersOwner.name);
       const names = new Set(
@@ -7465,7 +7510,7 @@ export class CodeGenerator {
       );
       body.push(`${target}.__fb_init_members(${values.join(", ")});`);
     }
-    for (const { fb: owner, method } of fbInitChain(plan.chainFbs, fb.name)) {
+    for (const { fb: owner, method } of fbInitChain(plan.chainFbs, fbName)) {
       const args: Argument[] = FB_INIT_FLAGS.map((flag) => ({
         kind: "Argument",
         sourceSpan: span,
@@ -7492,12 +7537,7 @@ export class CodeGenerator {
         `${target}.${owner.name}::${this.methodCppName(owner.name, method.name)}(${values.join(", ")});`,
       );
     }
-    if (stored.dims === 0) return body;
-    return [
-      `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
-      ...body.map((line) => `    ${line}`),
-      "});",
-    ];
+    return body;
   }
 
   /**
@@ -13581,6 +13621,8 @@ export class CodeGenerator {
     valueTypes?: ReadonlyMap<string, string>,
   ): string {
     if (decl.initialValue === undefined) return this.typeDefaultArgument(type);
+    // An archive's default, which the type checker does not see
+    typeUntypedNot(decl.initialValue, this.elementaryThroughAliases(type.name));
     const substitutions = new Map(values);
     if (excludeName !== undefined)
       substitutions.delete(excludeName.toUpperCase());
@@ -25559,7 +25601,7 @@ export class CodeGenerator {
             ? undefined
             : this.elementaryThroughAliases(stTypeName),
           value,
-          this.generateExpression(value),
+          this.withOwnOutputTemps(() => this.generateExpression(value)),
         ),
       memberName: (
         fieldName: string,

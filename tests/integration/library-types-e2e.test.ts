@@ -518,7 +518,7 @@ TYPE LCST : INT := LC; END_TYPE
     const archive = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
     expect(
       archive.manifest.types.find((t) => t.name === "LCST")?.defaultValue,
-    ).toBe("(11)");
+    ).toBe("11");
     const { stdout } = run(
       `FUNCTION_BLOCK FB
 VAR CONSTANT LC : INT := 77; END_VAR

@@ -1,0 +1,5 @@
+# Compared byte for byte with generated text, also on Windows
+tests/fixtures/line-directives/** text eol=lf
+docs/DIALECTS.md text eol=lf
+docs/DIALECT_FEATURES.md text eol=lf
+docs/CLI.md text eol=lf
