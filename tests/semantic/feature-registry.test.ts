@@ -64,6 +64,7 @@ const EXPECTED_FEATURE_IDS = [
   "trailing_enum_commas",
   "set_reset_assignments",
   "enum_integer_ops",
+  "enum_conversions",
   "memory_builtins",
   "library_inout_arguments",
   "reference_property_writes",

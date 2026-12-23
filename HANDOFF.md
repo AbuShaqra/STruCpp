@@ -11,13 +11,27 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
-- **Decisions (user, 2026-12-22), not implemented yet.** (a) TwinCAT only: an enumeration may be assigned, passed or used as
-  a CASE label where another enumeration *of the same base type* is expected; different base types stay refused, and the other
-  dialects keep the #571 refusal. (b) TwinCAT only: a leading dot (`.x`, the global namespace operator) and a doubled `;` in a
+- **Decisions (user, 2026-12-22).** (a) TwinCAT only: an enumeration may be assigned, passed or used as a CASE label where
+  another one is expected when its base type is no wider (checked with TwinCAT 4026.22: warning C0327, or C0032 when wider), and
+  the other dialects keep the #571 refusal. Done: feature `enum_conversions` (`dialects/twincat3.json`, not in the default set; `enumFitsEnum`,
+  `type-checker.ts`), which also lets `+`, AND and the like combine two enumerations, of different base types too, giving an integer. A VAR_IN_OUT and a whole ARRAY
+  still need the same enumeration. (b), not implemented yet: TwinCAT only: a leading dot (`.x`, the global namespace operator) and a doubled `;` in a
   declaration are accepted; this reverses the 2026-12-19 ruling for TwinCAT, and the other dialects keep refusing both.
   (c) An integer stored into a POINTER TO and CASE labels after ELSE stay errors in every dialect.
-- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) the enumeration rule above, and enumeration + enumeration
-  arithmetic following Beckhoff's `strict` attribute; (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
+  Review fixes: an output captured into another enumeration (`f(e => b)`) stays refused (`syntheticOutputs`; the capture has no
+  cast to emit); a type whose default names an enumeration comes after it (`enumerationsNamedBy`, `type-registry.ts`); labels that
+  are one number in the selector's base type warn (`inSelectorBase`); an enumeration with a wider integer computes in the wider
+  type (`widerThanEnum`; `100000 + EA.A1` gave -31071). Left, to fix after batch 7: a variable named like an enumeration type
+  hides the type (`z := EB.B7` with `eb : EB` fails g++); two CASE labels of one enumeration value only warn, then g++ reports a
+  duplicate case; an enumeration output captured into an INT fails g++; `OR(EA.A, EB.B)` is refused where `EA.A OR EB.B` is not.
+- **Errors left in the two local-only sample projects, replayed in TwinCAT (2026-12-22; 5 and 19 errors with batch 3).** Compiler:
+  `ADR()` of a constant list array is refused, TwinCAT takes it (1). By ruling: `p := bytes[i]` into a POINTER TO, which TwinCAT
+  takes without a message (1 in each). Real errors in the code: 12 names missing from a global list for the active define; TwinCAT
+  reports them (C0004) only when the FUNCTION_BLOCK is instantiated, and that one is not, so its build stays clean. To decide after
+  batch 7: whether bodies never reached from a PROGRAM should report warnings only. Toolkit library declarations, not this
+  repository: `ROUND(in := x, N := 1)` of a library (3 in each), `FB_init` arguments of a library block (1), a pointer to an ARRAY
+  of STRUCT read as the STRUCT (1), a bare `PI` beside a qualified-only library list (1); listed in the tctoolkit-team HANDOFF.md.
+- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) accepted ST that gives invalid C++: a constant used as a function in a STRUCT default, a UNION over an ARRAY of a
   STRING alias, an INTERFACE reached twice as a C++ base, a type named `ENUM`, a PROPERTY initialiser (`f : FB := (Pr := 3)`);
   (5) libraries: same-named types of two libraries are incompatible and the message prints one name twice, a bare duplicated
@@ -52,7 +66,8 @@ This file is the summary; that file is the detail.
 - **New findings, after batch 7:** (F1) `SEL(TRUE, t, g.GetP())` with a METHOD result that is a pointer is refused as mixing
   `POINTER TO INT and INT`; (F2) `k := FP();` stores a POINTER TO result in an INT with no error; (F3) `line-directives` fails on
   Windows, cause unknown; (F4) a library FUNCTION called in a global's initial value (`v : INT := LF(1, X)`) gives C++ that g++
-  rejects (`'LF' was not declared in this scope`).
+  rejects (`'LF' was not declared in this scope`); (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
+  arithmetic on such an enumeration and stores of other types into it.
 - **New finding F6, after batch 7:** a pointer result of a METHOD or PROPERTY is not seen as an address outside stores, pointer
   inputs, narrowing conversions, FOR bounds and STRUCT inputs (`yieldsAddress` in `type-checker.ts`). Accepted, but g++ rejects
   the C++: `h.GetP() = t`, `h.GetPS() = 0` (STRUCT target), and without `--strict` a BOOL/INT/LWORD input given `h.GetP()`.

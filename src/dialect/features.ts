@@ -264,7 +264,7 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings; different enumerations compare but cannot be assigned to each other or combined arithmetically/bitwise",
+      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings; different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise",
       summary:
         "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, array indexes and FOR bounds",
       constructs: [
@@ -272,6 +272,14 @@ export const FEATURES = Object.freeze(
         "Comparison of two enumerations",
         "Bitwise AND, OR or XOR on an enumeration",
         "An enumeration as a FOR bound",
+      ],
+    },
+    enum_conversions: {
+      docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`)",
+      summary:
+        "a value of one enumeration used as another whose base type is no narrower, in assignments, inputs, CASE labels and arithmetic",
+      constructs: [
+        "Enumeration value of another enumeration whose base type is no wider",
       ],
     },
     memory_builtins: {

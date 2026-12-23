@@ -9975,15 +9975,99 @@ export class TypeChecker {
   }
 
   /**
+   * Whether enum_conversions lets the enumeration `from` stand for another one,
+   * `to`: as TwinCAT, when its base type is no wider (C0032 otherwise).
+   */
+  private enumFitsEnum(to: IECType, from: IECType): boolean {
+    if (this.strict || !hasFeature(this.features, FEATURES.enum_conversions)) {
+      return false;
+    }
+    if (to.typeKind !== "enum" || from.typeKind !== "enum") return false;
+    const target = this.enumBaseElementary(to);
+    const source = this.enumBaseElementary(from);
+    return (
+      target !== undefined &&
+      source !== undefined &&
+      source.sizeBits <= target.sizeBits &&
+      typeNameUtil(to).toUpperCase() !== typeNameUtil(from).toUpperCase()
+    );
+  }
+
+  /**
+   * Whether an integer operand of `expr` has more bits than the base type of
+   * `enumeration`: the result is then that integer's type. An untyped constant
+   * the base type holds adapts to it.
+   */
+  private widerThanEnum(expr: BinaryExpression, enumeration: IECType): boolean {
+    const base = this.enumBaseElementary(enumeration);
+    if (base === undefined) return false;
+    return [expr.left, expr.right].some((operand) => {
+      const type = operand.resolvedType;
+      if (type === undefined || type.typeKind === "enum") return false;
+      const name = this.integerOrBitBase(type);
+      const bits =
+        name === undefined ? undefined : ELEMENTARY_TYPES[name]?.sizeBits;
+      if (bits === undefined || bits <= base.sizeBits) return false;
+      if (this.untypedConstantKind(operand) !== "INT") return true;
+      const value = this.constantIntegerValue(operand);
+      const range = integerTypeRange(base.name);
+      return (
+        value !== undefined &&
+        range !== undefined &&
+        (value < range.min || value > range.max)
+      );
+    });
+  }
+
+  /** `value` as the base type of the enumeration `selector` stores it. */
+  private inSelectorBase(
+    value: number | undefined,
+    selector: IECType | undefined,
+  ): number | undefined {
+    if (value === undefined || selector?.typeKind !== "enum") return value;
+    const base = this.enumBaseElementary(selector);
+    const range = base && integerTypeRange(base.name);
+    if (!base || !range || !Number.isSafeInteger(value)) return value;
+    const bits = base.sizeBits;
+    return Number(
+      Number(range.min) < 0
+        ? BigInt.asIntN(bits, BigInt(value))
+        : BigInt.asUintN(bits, BigInt(value)),
+    );
+  }
+
+  /** Emit `value`, of the enumeration `from`, as a value of the enumeration `to`. */
+  private castToEnum(value: Expression, from: IECType, to: IECType): void {
+    this.castEnumOperand(value, from);
+    value.enumTargetCast = typeNameUtil(to).toUpperCase();
+  }
+
+  /**
    * TwinCAT/CODESYS assignments between an enumeration and an integer or a bit
    * string, in either direction; refused under iec-3 and --strict. Different
-   * enumerations do not convert to each other.
+   * enumerations convert to each other under enum_conversions only.
    */
   private relaxedEnumConversion(
     targetType: IECType,
     valueType: IECType,
     value: Expression,
   ): boolean {
+    // An output capture has no expression to cast: it stays refused
+    if (
+      this.enumFitsEnum(targetType, valueType) &&
+      !this.syntheticOutputs.has(value)
+    ) {
+      if (value.enumTargetCast === undefined) {
+        this.addWarning(
+          `Implicit conversion from one enumeration type (${typeNameUtil(valueType)}) to another (${typeNameUtil(targetType)})`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+      }
+      this.castToEnum(value, valueType, targetType);
+      return true;
+    }
     if (this.strict || !hasFeature(this.features, FEATURES.enum_integer_ops)) {
       return false;
     }
@@ -10051,7 +10135,8 @@ export class TypeChecker {
         leftEnum &&
         rightEnum &&
         typeNameUtil(leftType).toUpperCase() !==
-          typeNameUtil(rightType).toUpperCase()
+          typeNameUtil(rightType).toUpperCase() &&
+        !hasFeature(this.features, FEATURES.enum_conversions)
       ) {
         return undefined;
       }
@@ -10079,7 +10164,7 @@ export class TypeChecker {
             typeNameUtil(t).toUpperCase() ===
             typeNameUtil(enumTypes[0]!).toUpperCase(),
         );
-      if (sameEnum) {
+      if (sameEnum && !this.widerThanEnum(expr, enumTypes[0]!)) {
         resultEnum = enumTypes[0];
       }
     }
@@ -33001,6 +33086,12 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (this.enumFitsEnum(selectorType, labelType)) {
+      this.castToEnum(label, labelType, selectorType);
+      // Two labels may be one number: the first that matches runs
+      label.caseCompare = true;
+      return;
+    }
     const other = selectorEnum ? labelType : selectorType;
     if (other.typeKind !== "enum" && other.typeKind !== "elementary") return;
     this.addError(
@@ -34364,11 +34455,15 @@ export class TypeChecker {
         let duplicate = false;
         let text = "";
         if (typeof lo === "string" && lo === hi && label.end === undefined) {
-          const value = this.namedLabelValue(label.start, scope);
+          const value = this.inSelectorBase(
+            this.namedLabelValue(label.start, scope),
+            stmt.selector.resolvedType,
+          );
           const over = ranges.filter(
             (r) => value !== undefined && value >= r.lo && value <= r.hi,
           );
-          duplicate = enums.has(lo) || over.length > 0;
+          // Two enumerations may give one name different numbers
+          duplicate = value === undefined ? enums.has(lo) : over.length > 0;
           named ||= over.some((r) => r.named);
           enums.add(lo);
           if (value !== undefined) ranges.push({ lo: value, hi: value, named });
