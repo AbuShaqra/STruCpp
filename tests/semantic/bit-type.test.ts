@@ -243,17 +243,18 @@ END_CONFIGURATION
 });
 
 describe("bit_type — libraries", () => {
-  it("refuses a library that would export BIT members", () => {
+  it("records the BIT members of an exported STRUCT", () => {
     const r = compileStlib([{ source: STRUCT, fileName: "lib.st" }], {
       name: "bits",
       version: "1.0.0",
       namespace: "bits",
       features: ["+bit_type"],
     });
-    expect(r.success).toBe(false);
-    expect(r.errors.map((e) => e.message)).toContain(
-      "STRUCT 'ST_B' has BIT members: a library cannot export BIT members yet",
-    );
+    expect(r.errors).toEqual([]);
+    const fields = r.archive.manifest.types.find(
+      (t) => t.name === "ST_B",
+    )?.fields;
+    expect(fields?.some((f) => f.bit === true && f.type === "BOOL")).toBe(true);
   });
 });
 

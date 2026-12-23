@@ -7,38 +7,6 @@
  * `src/node/library-utils.ts`.  This module stays browser-safe.
  */
 
-import type { CompilationUnit } from "../frontend/ast.js";
-import type { CompileError } from "../types.js";
-
-/**
- * The library-export refusals for STRUCTs with BIT members (feature bit_type).
- * `libraryOf` attributes a group diagnostic to the member's owning library.
- */
-export function structBitMemberErrors(
-  ast: CompilationUnit,
-  libraryOf?: (file: string | undefined) => string | undefined,
-): CompileError[] {
-  const errors: CompileError[] = [];
-  for (const t of ast.types) {
-    const def = t.definition;
-    const bit =
-      def.kind === "StructDefinition"
-        ? def.fields.find((f) => f.type.bit)
-        : undefined;
-    if (bit === undefined) continue;
-    const library = libraryOf?.(bit.sourceSpan.file);
-    errors.push({
-      message: `STRUCT '${t.name.toUpperCase()}' has BIT members: a library cannot export BIT members yet`,
-      line: bit.sourceSpan.startLine,
-      column: bit.sourceSpan.startCol,
-      severity: "error",
-      ...(bit.sourceSpan.file ? { file: bit.sourceSpan.file } : {}),
-      ...(library !== undefined ? { library } : {}),
-    });
-  }
-  return errors;
-}
-
 /**
  * Extract the body inside `namespace ... { ... }` from generated C++ code.
  * Strips includes, pragma once, and the namespace wrapper.

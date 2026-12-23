@@ -65,9 +65,12 @@ import {
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
 import {
+  libraryStructsStored,
+  libraryUnionHelperLines,
   unionHelperLines,
   unionStoredTypes,
   unionTypeLines,
+  type LibraryStruct,
   type UnionMemberSpelling,
 } from "./union-codegen.js";
 import { untypedNotCpp, untypedNotTarget } from "../semantic/untyped-not.js";
@@ -110,6 +113,10 @@ export interface TypeCodeGenOptions {
   /** The PROPERTY `field` of block `owner`, as declared; undefined when it names none. */
   propertyName?:
     | ((field: string, owner: string | undefined) => string | undefined)
+    | undefined;
+  /** The library STRUCT or UNION a type name stands for, as `library` names it. */
+  libraryStruct?:
+    | ((name: string, library?: string) => LibraryStruct | undefined)
     | undefined;
   /** The declared type of that PROPERTY. */
   propertyType?:
@@ -269,6 +276,8 @@ export class TypeCodeGenerator {
   private enumMemberToType: Map<string, EnumMemberEntry> = new Map();
   /** STRUCTs and UNIONs stored inside a UNION (upper case), see union-codegen.ts. */
   private unionStored: Set<string> = new Set();
+  /** Library STRUCTs whose UNION helpers were emitted. */
+  private readonly libraryUnionHelpers = new Set<string>();
 
   /**
    * Hooks for structure-initializer lowering (a STRUCT element whose own default
@@ -431,7 +440,11 @@ export class TypeCodeGenerator {
       if (def?.kind === "StructDefinition") {
         return def.isUnion === true ? undefined : def;
       }
-      if (def?.kind !== "TypeReference") return undefined;
+      if (def === undefined) {
+        const found = this.options.libraryStruct?.(name)?.definition;
+        return found?.isUnion === true ? undefined : found;
+      }
+      if (def.kind !== "TypeReference") return undefined;
       name = def.name;
     }
     return undefined;
@@ -449,7 +462,7 @@ export class TypeCodeGenerator {
     const decl = def.fields.find((f) =>
       f.names.some((n) => n.toUpperCase() === fieldName.toUpperCase()),
     )!;
-    return `${bitRunMemberName(place.run)}.${this.structFieldEmitName(fieldName, decl.type, owner)}`;
+    return `${bitRunMemberName(place.run)}.${decl.libraryCppName ?? this.structFieldEmitName(fieldName, decl.type, owner)}`;
   }
 
   /** The type of member `fieldName` of `owner`, to find BIT members below it. */
@@ -475,6 +488,8 @@ export class TypeCodeGenerator {
       }
       const def = this.typesByName.get(name.toUpperCase())?.definition;
       if (def?.kind === "ArrayDefinition") return def.elementType.name;
+      // `libraryStruct` looks through a library's ARRAY types itself
+      if (def === undefined && this.options.libraryStruct?.(name)) return name;
       if (def?.kind !== "TypeReference") return undefined;
       name = def.name;
     }
@@ -565,6 +580,24 @@ export class TypeCodeGenerator {
    */
   private generateTypeDeclaration(type: TypeDeclaration): void {
     const def = type.definition;
+    const lookup = this.options.libraryStruct;
+    if (
+      lookup !== undefined &&
+      def.kind === "StructDefinition" &&
+      (def.isUnion === true || this.unionStored.has(type.name.toUpperCase()))
+    ) {
+      for (const struct of libraryStructsStored(def, lookup)) {
+        if (this.libraryUnionHelpers.has(struct.cppName)) continue;
+        this.libraryUnionHelpers.add(struct.cppName);
+        for (const line of libraryUnionHelperLines(
+          struct,
+          this.unionSpelling,
+          this.options.indent,
+        )) {
+          this.emit(line);
+        }
+      }
+    }
 
     switch (def.kind) {
       case "StructDefinition":
@@ -587,12 +620,21 @@ export class TypeCodeGenerator {
           def.isUnion === true ||
           this.unionStored.has(type.name.toUpperCase())
         ) {
-          for (const line of unionHelperLines(
-            type.name,
-            def,
-            this.unionSpelling,
-            this.options.indent,
-          )) {
+          const helpers =
+            this.options.emitChunkMarkers && def.isUnion !== true
+              ? libraryUnionHelperLines(
+                  { cppName: type.name, definition: def },
+                  this.unionSpelling,
+                  this.options.indent,
+                  true,
+                )
+              : unionHelperLines(
+                  type.name,
+                  def,
+                  this.unionSpelling,
+                  this.options.indent,
+                );
+          for (const line of helpers) {
             this.emit(line);
           }
         }
@@ -812,9 +854,12 @@ export class TypeCodeGenerator {
     const inits: string[] = [];
     this.emit(`struct STRUCPP_MAY_ALIAS ${type} {`);
     for (const { field, name: fieldName } of run.members) {
-      const value = field.initialValue
-        ? `static_cast<bool>(${this.expressionToCpp(field.initialValue)})`
-        : "false";
+      const value = field.libraryDefault
+        ? // Inherited from a library STRUCT, whose bits lie at the same places
+          `${this.mapTypeRefToCpp({ name: field.libraryDefault.struct })}{}.${bitRunMemberName(run.index)}.${field.libraryDefault.field}`
+        : field.initialValue
+          ? `static_cast<bool>(${this.expressionToCpp(field.initialValue)})`
+          : "false";
       const member = this.structFieldEmitName(fieldName, field.type, owner);
       this.emit(`${this.options.indent}bool ${member} : 1;`);
       inits.push(`${member} = ${value};`);

@@ -251,7 +251,7 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("refuses a library interface reached twice through a library's declaration", () => {
+  it("shares a library interface reached twice through a library's declaration", () => {
     const r = compile(
       `INTERFACE I_V EXTENDS I_Base
 METHOD Q : INT
@@ -268,8 +268,8 @@ END_FUNCTION_BLOCK
 `,
       { libraries: [...BUNDLED, library(LIB)] },
     );
-    expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
-      "5: 'UV' reaches interface 'I_Base' more than once, through a library's declaration: a library interface reached twice is not supported yet",
-    ]);
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/class I_T : public virtual I_Base \{/i);
+    expect(r.headerCode).toMatch(/class I_V : public virtual I_Base \{/i);
   });
 });

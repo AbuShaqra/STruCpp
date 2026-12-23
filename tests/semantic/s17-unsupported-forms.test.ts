@@ -590,7 +590,7 @@ END_FUNCTION_BLOCK`,
   );
 });
 
-describe("a library interface reached twice: a documented limit", () => {
+describe("a library interface reached twice", () => {
   const LIB = `INTERFACE I_A
 METHOD M : INT
 END_METHOD
@@ -609,7 +609,7 @@ M := 5;
 END_METHOD
 END_FUNCTION_BLOCK`;
   it.each(MODES)(
-    "is refused in every mode, by either path (%s)",
+    "is one virtual base in every mode, by either path (%s)",
     (_mode, options) => {
       const lib = library(LIB, "ldi");
       const both = run(
@@ -627,9 +627,11 @@ END_FUNCTION_BLOCK`,
         options,
         [lib],
       );
-      expect(both.errors).toEqual([
-        "'X' reaches interface 'I_A' more than once, through a library's declaration: a library interface reached twice is not supported yet",
-      ]);
+      expect(both.errors).toEqual([]);
+      expect(both.cpp).toMatch(
+        /class LD : public virtual I_A \{|class I_B : public virtual I_A \{/,
+      );
+      expect(both.cpp).toMatch(/class I_[CV] : public virtual I_A \{/);
       const derived = run(
         `INTERFACE I_V EXTENDS I_A
 METHOD V : INT
@@ -643,9 +645,11 @@ END_FUNCTION_BLOCK`,
         options,
         [lib],
       );
-      expect(derived.errors).toEqual([
-        "'X' reaches interface 'I_A' more than once, through a library's declaration: a library interface reached twice is not supported yet",
-      ]);
+      expect(derived.errors).toEqual([]);
+      expect(derived.cpp).toMatch(
+        /class LD : public virtual I_A \{|class I_B : public virtual I_A \{/,
+      );
+      expect(derived.cpp).toMatch(/class I_[CV] : public virtual I_A \{/);
     },
   );
 });

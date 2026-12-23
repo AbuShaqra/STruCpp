@@ -215,6 +215,7 @@ export function buildLibraryTypeDefinition(
       fields: t.fields.map((f) => {
         // ARRAY and reference shapes too (archives that record them)
         const type = makeTypeRef(f, stringDefaultLength);
+        if (f.bit === true) type.bit = true;
         return {
           kind: "VarDeclaration" as const,
           sourceSpan: createDefaultSourceSpan(),
@@ -1596,10 +1597,11 @@ export function loadStlibArchive(json: unknown): StlibArchive {
   if (
     obj.formatVersion !== 1 &&
     obj.formatVersion !== 2 &&
-    obj.formatVersion !== 3
+    obj.formatVersion !== 3 &&
+    obj.formatVersion !== 4
   ) {
     throw new LibraryManifestError(
-      "Invalid stlib archive: 'formatVersion' must be 1, 2 or 3",
+      "Invalid stlib archive: 'formatVersion' must be 1, 2, 3 or 4",
     );
   }
   const formatVersion = obj.formatVersion;

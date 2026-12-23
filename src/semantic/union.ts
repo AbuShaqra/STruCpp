@@ -33,12 +33,15 @@ export type UnionReporter = (message: string, span: SourceSpan) => void;
 
 /**
  * What a name that no TYPE or POU of the compilation unit declares is: an
- * instance kind (`"FUNCTION_BLOCK"`), the exported fields of a library STRUCT,
- * or undefined (elementary, another library type, or unknown).
+ * instance kind (`"FUNCTION_BLOCK"`), what a library STRUCT, ARRAY type or
+ * alias holds, or undefined (elementary, another library type, or unknown).
  */
 export type UnionExternalLookup = (
   upperName: string,
-) => { instance: string } | { fields: VarDeclaration[] } | undefined;
+) =>
+  | { instance: string }
+  | { fields: Pick<VarDeclaration, "type">[] }
+  | undefined;
 
 /** True when `def` is a UNION. */
 /** How a diagnostic names the type: Ed. 3 STRUCT OVERLAP or the UNION extension. */
@@ -495,6 +498,52 @@ export function unionLoweringErrors(
     return def !== undefined && isUnionDefinition(def) ? name : undefined;
   };
 
+  // A library type stored in a UNION, with what its archive records of it.
+  const checkLibraryStored = (
+    unionName: string,
+    member: string,
+    at: TypeReference,
+    name: string,
+    seen: Set<string>,
+  ): void => {
+    const def = lookup(name.toUpperCase());
+    if (def === undefined) return;
+    if (
+      def.kind === "TypeReference" &&
+      def.name.toUpperCase() === name.toUpperCase() &&
+      def.arrayDimensions === undefined
+    ) {
+      report(
+        `Member '${member}' stored in UNION '${unionName}' is of library type '${name}', whose archive does not record what it holds; recompile the library`,
+        at.sourceSpan,
+      );
+      return;
+    }
+    const held =
+      def.kind === "StructDefinition"
+        ? def.isUnion === true
+          ? []
+          : def.fields.map((f) => f.type)
+        : def.kind === "ArrayDefinition"
+          ? [def.elementType]
+          : def.kind === "TypeReference"
+            ? [def]
+            : [];
+    for (const type of held) {
+      if (isReferenceTo(type)) {
+        report(
+          `Member '${member}' stored in UNION '${unionName}' holds a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet`,
+          at.sourceSpan,
+        );
+        return;
+      }
+      const inner = storedName(type);
+      if (inner === undefined || seen.has(inner.toUpperCase())) continue;
+      seen.add(inner.toUpperCase());
+      checkLibraryStored(unionName, member, at, inner, seen);
+    }
+  };
+
   // Members of UNIONs and the STRUCT fields stored in them.
   const checkStored = (
     unionName: string,
@@ -518,13 +567,7 @@ export function unionLoweringErrors(
       const decl = index.resolve(name);
       const def = decl?.definition;
       if (def === undefined) {
-        const ext = lookup(upper);
-        if (ext?.kind === "StructDefinition" && ext.isUnion !== true) {
-          report(
-            `Member '${member}' stored in UNION '${unionName}' is of library STRUCT type '${name}': a library STRUCT in a UNION is not supported yet`,
-            field.type.sourceSpan,
-          );
-        }
+        checkLibraryStored(unionName, member, field.type, name, seen);
         continue;
       }
       if (def.kind === "StructDefinition") {
