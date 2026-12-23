@@ -96,7 +96,9 @@ import {
 } from "./semantic/array-bounds.js";
 import {
   markQualifiedOnly,
+  markStrictEnums,
   qualifiedOnlyPragmas,
+  strictEnumPragmas,
 } from "./semantic/qualified-only.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
@@ -1861,6 +1863,11 @@ function runPipeline(
     FEATURES.qualified_only_attribute,
   );
 
+  const strictEnumsEnabled = hasFeature(
+    dialect.features,
+    FEATURES.strict_enumerations,
+  );
+
   /** The rules of the built-in iec-3 profile itself (not of one extending it). */
   const iec3Rules = dialect.id === IEC_PROFILE.id;
   const prep = sourcePrepFor(dialect, mergedOptions.pragmaDefines);
@@ -1951,6 +1958,19 @@ function runPipeline(
       mergedOptions.fileName,
     ),
   );
+  /** Mark the enumerations a file declares strict. */
+  const applyStrictEnums = (
+    unit: CompilationUnit,
+    parsed: typeof parseResult,
+    source: string,
+    fileName: string,
+    warnedAs: string | undefined,
+  ): void => {
+    if (!strictEnumsEnabled) return;
+    const pragmas = strictEnumPragmas(parsed.pragmas, source, fileName);
+    const applied = markStrictEnums(unit, pragmas, source, parsed.tokens);
+    dropAppliedQualifiedOnlyWarnings(pragmas, applied, warnedAs);
+  };
   const dropAppliedQualifiedOnlyWarnings = (
     pragmas: ReturnType<typeof qualifiedOnlyPragmas>,
     applied: ReadonlySet<number>,
@@ -2039,6 +2059,13 @@ function runPipeline(
         mergedOptions.fileName,
       );
     }
+    applyStrictEnums(
+      primaryAst,
+      parseResult,
+      effectiveSource,
+      primaryFileName,
+      mergedOptions.fileName,
+    );
     nameGlobalLists(
       primaryAst,
       mergedOptions.globalListName ?? defaultGlobalListName(primaryFileName),
@@ -2141,6 +2168,13 @@ function runPipeline(
                 addlSource.fileName,
               );
             }
+            applyStrictEnums(
+              addlAst,
+              addlParseResult,
+              effectiveAddlSource,
+              addlSource.fileName,
+              addlSource.fileName,
+            );
             nameGlobalLists(
               addlAst,
               addlSource.globalListName ??

@@ -67,7 +67,9 @@
     "fb_input_read",
     "default_var_external_access",
     "qualified_only_attribute",
-    "var_in_out_constant"
+    "var_in_out_constant",
+    "enum_as_number",
+    "strict_enumerations"
   ],
   "semantics": {}
 }

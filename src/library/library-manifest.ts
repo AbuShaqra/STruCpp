@@ -414,6 +414,8 @@ export interface LibraryTypeEntry {
   members?: Array<{ name: string; value?: number }>;
   /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
   qualifiedOnly?: true;
+  /** Set by `{attribute 'strict'}`: the enumeration takes its own values only. */
+  strict?: true;
   /** The value an enumeration declares as its default (`:= T2`); absent
    *  without one and in older archives. */
   defaultMember?: string;

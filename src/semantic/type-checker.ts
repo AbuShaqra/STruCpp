@@ -41,6 +41,7 @@ import type {
   RefExpression,
   VarAccess,
   AssignmentStatement,
+  CaseStatement,
   ForStatement,
   DeleteStatement,
   Expression,
@@ -1185,6 +1186,40 @@ const COMPARISON_OPS: ReadonlySet<string> = new Set([
 ]);
 
 /** The error for an arithmetic or logic operator given an enumeration. */
+/** Standard functions that take an enumeration's number (feature enum_as_number). */
+const ENUM_NUMBER_FUNCTIONS: ReadonlySet<string> = new Set([
+  "ABS",
+  "SQRT",
+  "LN",
+  "LOG",
+  "EXP",
+  "EXPT",
+  "SIN",
+  "COS",
+  "TAN",
+  "ASIN",
+  "ACOS",
+  "ATAN",
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+  "SEL",
+  "MUX",
+  "MAX",
+  "MIN",
+  "LIMIT",
+]);
+
+/** Those that keep the enumeration when every value is of it. */
+const ENUM_KEEPING_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SEL",
+  "MUX",
+  "MAX",
+  "MIN",
+  "LIMIT",
+]);
+
 function enumOperatorMessage(operator: string, enumType: IECType): string {
   return `Operator '${operator}' cannot be applied to the enumeration ${typeNameUtil(enumType)}; convert it first, for example with TO_INT`;
 }
@@ -3478,6 +3513,7 @@ export class TypeChecker {
             visit(e, above - 1);
             return;
           }
+          this.arrayElementDepth++;
           this.checkInitializerElements(
             element,
             e,
@@ -3485,6 +3521,7 @@ export class TypeChecker {
             true,
             fieldDefault,
           );
+          this.arrayElementDepth--;
           list.elements[i] = this.ltimeElementIntoTime(element, e);
         });
       };
@@ -10099,6 +10136,277 @@ export class TypeChecker {
     );
   }
 
+  /** Whether an enumeration's number stands where a number is expected. */
+  private enumsAreNumbers(): boolean {
+    return !this.strict && hasFeature(this.features, FEATURES.enum_as_number);
+  }
+
+  /** Convert the enumeration arguments of a numeric standard function to integers. */
+  private enumArgumentsAsNumbers(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    if (!ENUM_NUMBER_FUNCTIONS.has(upper) || !this.enumsAreNumbers()) return;
+    if (!this.isStandardFunctionCall(expr, scope)) return;
+    const inputs = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const values =
+      upper === "SEL" || upper === "MUX" ? inputs.slice(1) : inputs;
+    const first = values[0]?.value.resolvedType;
+    const oneEnum =
+      ENUM_KEEPING_FUNCTIONS.has(upper) &&
+      first?.typeKind === "enum" &&
+      values.every(
+        ({ value: { resolvedType: t } }) =>
+          t?.typeKind === "enum" &&
+          typeNameUtil(t).toUpperCase() === typeNameUtil(first).toUpperCase(),
+      );
+    for (const arg of upper === "MUX" ? inputs : values) {
+      const type = arg.value.resolvedType;
+      if (type?.typeKind !== "enum") continue;
+      if (oneEnum && values.includes(arg)) continue;
+      const base = this.enumBaseElementary(type);
+      if (base === undefined) continue;
+      arg.value = {
+        kind: "FunctionCallExpression",
+        sourceSpan: arg.value.sourceSpan,
+        functionName: `TO_${base.name.toUpperCase()}`,
+        arguments: [
+          {
+            kind: "Argument",
+            sourceSpan: arg.value.sourceSpan,
+            value: arg.value,
+            isOutput: false,
+          },
+        ],
+      };
+      this.resolveExprType(arg.value, scope);
+    }
+  }
+
+  /**
+   * An enumeration selector with an integer label, or an integer selector with
+   * an enumeration value as label: compared as integers. True when handled.
+   */
+  private caseLabelsAsNumbers(
+    stmt: CaseStatement,
+    selectorType: IECType | undefined,
+  ): boolean {
+    if (selectorType === undefined || !this.enumsAreNumbers()) return false;
+    const labels = stmt.cases.flatMap((c) =>
+      c.labels.flatMap((l) => (l.end ? [l.start, l.end] : [l.start])),
+    );
+    const isEnum = (e: Expression): boolean =>
+      e.resolvedType?.typeKind === "enum";
+    const isInteger = (e: Expression): boolean =>
+      e.resolvedType !== undefined &&
+      this.integerOrBitBase(e.resolvedType) !== undefined;
+    const enumSelector = selectorType.typeKind === "enum";
+    if (
+      !labels.every((e) => isEnum(e) || isInteger(e)) ||
+      !labels.some(enumSelector ? isInteger : isEnum) ||
+      (!enumSelector && this.integerOrBitBase(selectorType) === undefined)
+    ) {
+      return false;
+    }
+    if (enumSelector) {
+      for (const c of stmt.cases) {
+        for (const label of c.labels) {
+          const type = label.start.resolvedType;
+          if (label.end === undefined && type !== undefined) {
+            this.refuseStrictEnumStore(selectorType, type, label.start);
+          }
+        }
+      }
+      this.castEnumOperand(stmt.selector, selectorType);
+    }
+    for (const label of labels) {
+      if (!isEnum(label)) continue;
+      this.castEnumOperand(label, label.resolvedType!);
+      label.caseCompare = true;
+    }
+    return true;
+  }
+
+  /** The bounds of a FOR over an enumeration's numbers. */
+  private checkEnumFor(
+    stmt: ForStatement,
+    control: IECType,
+    bounds: ReadonlyArray<
+      readonly [
+        "start" | "end" | "step",
+        Expression | undefined,
+        IECType | undefined,
+      ]
+    >,
+  ): void {
+    const type = typeNameUtil(control).toUpperCase();
+    const base = this.enumBaseElementary(control);
+    if (base === undefined) return;
+    stmt.enumControl = { type, base: base.name.toUpperCase() };
+    for (const [label, bound, boundType] of bounds) {
+      if (bound === undefined || boundType === undefined) continue;
+      const isEnum = boundType.typeKind === "enum";
+      const same = isEnum && typeNameUtil(boundType).toUpperCase() === type;
+      if (isEnum && (label !== "start" || !same)) {
+        this.castEnumOperand(bound, boundType);
+      }
+      if (isEnum || this.integerOrBitBase(boundType) !== undefined) {
+        if (label === "start" && !same) bound.enumTargetCast = type;
+        continue;
+      }
+      this.addError(
+        `Cannot assign ${typeNameUtil(boundType)} to ${typeNameUtil(control)}`,
+        bound.sourceSpan.startLine,
+        bound.sourceSpan.startCol,
+        bound.sourceSpan.file,
+      );
+    }
+  }
+
+  /** The declaration of the enumeration `type`. */
+  private enumDeclaration(type: IECType): TypeDeclaration | undefined {
+    if (type.typeKind !== "enum") return undefined;
+    const upper = typeNameUtil(type).toUpperCase();
+    return (
+      typeNamed(this.ast, upper) ??
+      this.symbolTables.lookupType(upper)?.declaration
+    );
+  }
+
+  /** An enumeration declared with `{attribute 'strict'}`. */
+  private isStrictEnum(type: IECType): boolean {
+    return this.enumDeclaration(type)?.strictEnum === true;
+  }
+
+  /**
+   * The integer a constant expression has: literals, constants and enumeration
+   * values. null when it is constant but its value is not known here, undefined
+   * when it is not constant.
+   */
+  private constantOrdinal(e: Expression): number | null | undefined {
+    if (e.kind === "ParenthesizedExpression") {
+      return this.constantOrdinal(e.expression);
+    }
+    if (e.kind === "LiteralExpression") {
+      if (e.literalType !== "INT") return undefined;
+      const value = this.constantIntegerValue(e);
+      return value === undefined ? null : Number(value);
+    }
+    if (e.kind === "UnaryExpression") {
+      if (e.operator !== "-" && e.operator !== "+") return undefined;
+      const value = this.constantOrdinal(e.operand);
+      return typeof value === "number" && e.operator === "-" ? -value : value;
+    }
+    if (e.kind === "BinaryExpression") {
+      const l = this.constantOrdinal(e.left);
+      const r = this.constantOrdinal(e.right);
+      if (l === undefined || r === undefined) return undefined;
+      if (l === null || r === null) return null;
+      switch (e.operator) {
+        case "+":
+          return l + r;
+        case "-":
+          return l - r;
+        case "*":
+          return l * r;
+        case "/":
+          return r === 0 ? null : Math.trunc(l / r);
+        case "MOD":
+          return r === 0 ? null : l % r;
+        default:
+          return undefined;
+      }
+    }
+    if (e.kind !== "VariableExpression" || e.isDereference) return undefined;
+    const scope =
+      this.initializerScope ??
+      this.lastResolvedScope ??
+      this.symbolTables.globalScope;
+    const value = this.namedLabelValue(e, scope);
+    if (value !== undefined) return value;
+    const written = this.writtenConstant(e, scope);
+    return written !== undefined ? null : undefined;
+  }
+
+  /** The numbers of an enumeration's values; undefined when one is not known. */
+  private enumOrdinals(type: IECType): Set<number> | undefined {
+    const def = this.enumDeclaration(type)?.definition;
+    if (def?.kind !== "EnumDefinition") return undefined;
+    const values = new Set<number>();
+    let next = 0;
+    for (const m of def.members) {
+      const v = m.value === undefined ? next : evalIntConst(m.value);
+      if (v === undefined) return undefined;
+      values.add(v);
+      next = v + 1;
+    }
+    return values;
+  }
+
+  private readonly strictEnumChecked = new WeakMap<Expression, boolean>();
+  /** Depth of array literals whose elements are being checked. */
+  private arrayElementDepth = 0;
+
+  /**
+   * A strict enumeration takes its own values and constants equal to one of
+   * them. True when `value` was refused.
+   */
+  private refuseStrictEnumStore(
+    target: IECType,
+    valueType: IECType,
+    value: Expression,
+  ): boolean {
+    if (!this.isStrictEnum(target)) return false;
+    const name = typeNameUtil(target);
+    if (
+      valueType.typeKind === "enum" &&
+      typeNameUtil(valueType).toUpperCase() === name.toUpperCase()
+    ) {
+      return false;
+    }
+    const known = this.strictEnumChecked.get(value);
+    if (known !== undefined) return known;
+    const constant = this.constantOrdinal(value);
+    const ordinals = this.enumOrdinals(target);
+    const allowed =
+      constant === null ||
+      (constant !== undefined &&
+        (ordinals === undefined || ordinals.has(constant)));
+    // An array literal's element: a warning, as TwinCAT does not check it
+    const refused = !allowed && this.arrayElementDepth === 0;
+    this.strictEnumChecked.set(value, refused);
+    if (allowed) return false;
+    const what =
+      constant === undefined
+        ? `a value of ${typeNameUtil(valueType)}`
+        : constant;
+    const message = `Cannot store ${what} in ${name}: with {attribute 'strict'} an enumeration takes its own values only`;
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (refused) this.addError(message, startLine, startCol, file);
+    else this.addWarning(message, startLine, startCol, file);
+    return refused;
+  }
+
+  /** Arithmetic with a strict enumeration's variable; its values are constants. */
+  private refuseStrictEnumArithmetic(
+    operator: string,
+    operands: ReadonlyArray<readonly [Expression, IECType]>,
+    at: Expression,
+  ): void {
+    const strict = operands.find(
+      ([e, type]) =>
+        this.isStrictEnum(type) && this.constantOrdinal(e) === undefined,
+    );
+    if (strict === undefined) return;
+    this.addError(
+      `Operator '${operator}' cannot be applied to ${typeNameUtil(strict[1])}: with {attribute 'strict'} an enumeration takes no arithmetic; convert it first, for example with TO_INT`,
+      at.sourceSpan.startLine,
+      at.sourceSpan.startCol,
+      at.sourceSpan.file,
+    );
+  }
+
   /** Emit `value`, of the enumeration `from`, as a value of the enumeration `to`. */
   private castToEnum(value: Expression, from: IECType, to: IECType): void {
     this.castEnumOperand(value, from);
@@ -10150,6 +10458,7 @@ export class TypeChecker {
     valueType: IECType,
     value: Expression,
   ): boolean {
+    if (this.refuseStrictEnumStore(targetType, valueType, value)) return true;
     if (this.enumFitsEnum(targetType, valueType)) {
       if (value.enumTargetCast === undefined) {
         this.addWarning(
@@ -10182,7 +10491,13 @@ export class TypeChecker {
       return false;
     }
     if (valueType.typeKind !== "enum") return false;
-    const targetBase = this.integerOrBitBase(targetType);
+    const targetBase =
+      this.integerOrBitBase(targetType) ??
+      (this.enumsAreNumbers() && this.isRealTarget(targetType)
+        ? canonicalElementaryName(
+            this.aliasBase((targetType as ElementaryType).name),
+          )
+        : undefined);
     if (targetBase === undefined) return false;
     value.enumBaseCast = targetBase;
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
@@ -10259,7 +10574,21 @@ export class TypeChecker {
             typeNameUtil(t).toUpperCase() ===
             typeNameUtil(enumTypes[0]!).toUpperCase(),
         );
-      if (sameEnum && !this.widerThanEnum(expr, enumTypes[0]!)) {
+      if (arithmetic) {
+        this.refuseStrictEnumArithmetic(
+          op,
+          [
+            [expr.left, leftType],
+            [expr.right, rightType],
+          ],
+          expr,
+        );
+      }
+      if (
+        sameEnum &&
+        !this.isStrictEnum(enumTypes[0]!) &&
+        !this.widerThanEnum(expr, enumTypes[0]!)
+      ) {
         resultEnum = enumTypes[0];
       }
     }
@@ -10322,8 +10651,12 @@ export class TypeChecker {
       if (type.typeKind !== "enum") continue;
       if (this.castEnumOperand(args[i]!.value, type) === undefined) return null;
     }
-    const baseName =
-      this.enumBaseElementary(first)?.name ?? this.enumBaseName(first);
+    const base = this.enumBaseElementary(first);
+    if (base !== undefined && this.isStrictEnum(first)) {
+      expr.resolvedType = base;
+      return base;
+    }
+    const baseName = base?.name ?? this.enumBaseName(first);
     expr.enumResultCast = typeNameUtil(first).toUpperCase();
     if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
     expr.resolvedType = first;
@@ -10951,7 +11284,17 @@ export class TypeChecker {
         : undefined;
       if (base !== undefined) {
         operandType = base;
-        enumUnaryResult = originalEnum;
+        if (this.isStrictEnum(originalEnum)) {
+          if (expr.operator === "-") {
+            this.refuseStrictEnumArithmetic(
+              "-",
+              [[expr.operand, originalEnum]],
+              expr,
+            );
+          }
+        } else {
+          enumUnaryResult = originalEnum;
+        }
       } else {
         this.addError(
           enumOperatorMessage(expr.operator, operandType),
@@ -11980,6 +12323,7 @@ export class TypeChecker {
       }
       this.resolveExprType(arg.value, scope);
     }
+    this.enumArgumentsAsNumbers(expr, scope);
     const callParams = this.callParameters(expr, scope);
     const callBinding =
       callParams === undefined
@@ -20377,6 +20721,7 @@ export class TypeChecker {
           selectorType?.typeKind === "enum"
             ? typeNameUtil(selectorType)
             : undefined;
+        const compared: Array<() => void> = [];
         for (const c of stmt.cases) {
           for (const label of c.labels) {
             // A label of an enumeration selector is that enumeration's value
@@ -20404,10 +20749,17 @@ export class TypeChecker {
               }
               continue;
             }
-            this.validateCaseLabelType(selectorType, label.start);
-            if (label.end) this.validateCaseLabelType(selectorType, label.end);
+            compared.push(() => {
+              this.validateCaseLabelType(selectorType, label.start);
+              if (label.end) {
+                this.validateCaseLabelType(selectorType, label.end);
+              }
+            });
           }
           this.checkStatements(c.statements, scope);
+        }
+        if (!this.caseLabelsAsNumbers(stmt, selectorType)) {
+          for (const check of compared) check();
         }
         this.checkDuplicateLabels(stmt, scope);
         this.checkStatements(stmt.elseStatements, scope);
@@ -20450,7 +20802,14 @@ export class TypeChecker {
           ["end", stmt.end, endType],
           ["step", stmt.step, stepType],
         ];
-        for (const [label, bound, boundType] of bounds) {
+        const enumControl =
+          controlSym?.kind === "variable" &&
+          controlType?.typeKind === "enum" &&
+          ((controlSym.declaration as VarDeclaration | undefined)?.type
+            .referenceKind ?? "none") === "none" &&
+          this.enumsAreNumbers();
+        if (enumControl) this.checkEnumFor(stmt, controlType, bounds);
+        for (const [label, bound, boundType] of enumControl ? [] : bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
           if (relaxEnumBound && label !== "step") {
             const base =
@@ -20528,6 +20887,7 @@ export class TypeChecker {
           } else if (
             level === "none" &&
             ctrlType &&
+            !enumControl &&
             !_isTypeInCategory(ctrlType, "ANY_INT") &&
             !(
               !this.strict &&
@@ -24538,6 +24898,19 @@ export class TypeChecker {
       : declared.type;
     if (!argType) return;
     delete value.inOutEnum;
+    const strictTarget = this.resolveNamedType(input.type.name);
+    if (
+      input.type.arrayDimensions === undefined &&
+      (input.type.referenceKind ?? "none") === "none" &&
+      argType.arrayDimensions === undefined &&
+      this.refuseStrictEnumStore(
+        strictTarget,
+        this.resolveNamedType(argType.name),
+        value,
+      )
+    ) {
+      return;
+    }
     const enumMismatch = this.differentEnumAssignment(input.type, argType);
     if (enumMismatch !== undefined) {
       const base = this.sameBaseEnums(input.type, argType);
@@ -33518,6 +33891,7 @@ export class TypeChecker {
       return;
     }
     if (this.enumFitsEnum(selectorType, labelType)) {
+      if (this.refuseStrictEnumStore(selectorType, labelType, label)) return;
       this.castToEnum(label, labelType, selectorType);
       // Two labels may be one number: the first that matches runs
       label.caseCompare = true;

@@ -12863,6 +12863,16 @@ export class CodeGenerator {
       varName.toUpperCase() === this.currentFunctionName.toUpperCase()
     ) {
       varName = `${this.currentFunctionName}_result`;
+    } else if (stmt.enumControl !== undefined) {
+      // A variable named as its own type has another C++ name
+      varName = this.generateVariableExpression({
+        kind: "VariableExpression",
+        sourceSpan: stmt.sourceSpan,
+        name: stmt.controlVariable,
+        subscripts: [],
+        fieldAccess: [],
+        isDereference: false,
+      });
     }
     const start = this.sharedReadsOnce(stmt.start);
     const end = this.sharedReadsOnce(stmt.end);
@@ -12875,7 +12885,18 @@ export class CodeGenerator {
     const unsignedControl =
       control !== undefined &&
       /^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(control);
-    if (stmt.step) {
+    if (stmt.enumControl !== undefined) {
+      const { type, base } = stmt.enumControl;
+      const now = this.enumCasts(varName, base, type, undefined);
+      const step = stmt.step ? this.sharedReadsOnce(stmt.step) : "1";
+      const down = stmt.step
+        ? (this.literalIntSign(stmt.step) ?? 1) < 0
+        : false;
+      const next = this.enumCasts(`${now} + ${step}`, base, undefined, type);
+      this.emit(
+        `${indent}for (${varName} = ${start}; ${now} ${down ? ">=" : "<="} ${end}; ${varName} = ${next}) {`,
+      );
+    } else if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
