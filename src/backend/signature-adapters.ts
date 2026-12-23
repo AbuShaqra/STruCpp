@@ -113,17 +113,24 @@ export function planSignatures(
     }
 
     const done = new Set<object>();
+    /** Whether a base stands for `owner` and provides the member: its override is the one there is. */
+    const settled = (
+      owner: InterfaceDeclaration,
+      provides: (c: BlockAncestor) => boolean,
+    ): boolean =>
+      chain.slice(1).some((c) => reach(c.implements ?? []).includes(owner)) &&
+      chain.slice(1).some(provides);
     const own: SignatureAdapter[] = [];
     for (const base of ownInterfaces(fb)) {
       const members: SignatureAdapter["members"] = [];
       for (const owner of reach([base])) {
         for (const wanted of owner.methods) {
           const upper = wanted.name.toUpperCase();
-          const from = chain.find((c) =>
+          const provides = (c: BlockAncestor): boolean =>
             c.methods.some(
               (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
-            ),
-          );
+            );
+          const from = chain.find(provides);
           const provided = from?.methods.find(
             (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
           );
@@ -132,6 +139,7 @@ export function planSignatures(
           const have = inputTypes(provided).map(cppType);
           if (
             done.has(wanted) ||
+            settled(owner, provides) ||
             want.length !== have.length ||
             want.every((t, i) => t === have[i])
           ) {
@@ -147,12 +155,15 @@ export function planSignatures(
           const upper = wanted.name.toUpperCase();
           const has = (p: PropertyDeclaration): boolean =>
             p.name.toUpperCase() === upper;
-          const from = chain.find((c) => c.properties.some(has));
+          const provides = (c: BlockAncestor): boolean =>
+            c.properties.some(has);
+          const from = chain.find(provides);
           const provided = from?.properties.find(has);
           if (
             from === undefined ||
             provided === undefined ||
             done.has(wanted) ||
+            settled(owner, provides) ||
             cppType(wanted.type) === cppType(provided.type)
           ) {
             continue;

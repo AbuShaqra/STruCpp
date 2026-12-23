@@ -2815,6 +2815,8 @@ function runPipeline(
       }
       lowerPlatformTypes(ast, (name) => libraryTypes.has(name));
     }
+    // A library alias TYPE's default, onto this compile's declarations of it
+    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
     loweringErrors.push(
       ...lowerBitType(
         ast,
@@ -2829,10 +2831,13 @@ function runPipeline(
             ),
           ),
         (feature) => profilesWithFeature(dialect, feature),
+        (mergedOptions.libraries ?? []).flatMap((a) =>
+          a.manifest.types
+            .filter((t) => t.bit)
+            .map((t) => t.name.toUpperCase()),
+        ),
       ),
     );
-    // A library alias TYPE's default, onto this compile's declarations of it
-    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
     errors.push(...loweringErrors);
     echoed.push(...loweringErrors);
     if (groupMetadata !== undefined) {

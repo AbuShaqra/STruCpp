@@ -2379,7 +2379,7 @@ export class STParser extends CstParser {
    * top-level `:=` or `REF=`; or to the result itself (`F() := v;`).
    */
   private isCallResultWriteAhead(): boolean {
-    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
+    if (!this.isStatementRootAhead()) return false;
     const MAX_LOOKAHEAD = 200;
     let depth = 0;
     let callClosed = false;
@@ -2421,8 +2421,18 @@ export class STParser extends CstParser {
    * other call statements do not take: `F().M();`, `fb.M().a.N();`,
    * `FP()^.f.M();`. It ends with `)` and has no top-level `:=` or `REF=`.
    */
+  /** A name, THIS or SUPER, which a call statement or its selectors start with. */
+  private isStatementRootAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    return (
+      first === tokens.THIS ||
+      this.isIdentifierToken(first) ||
+      this.isSuperAhead()
+    );
+  }
+
   private isCallSelectorStatementAhead(): boolean {
-    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
+    if (!this.isStatementRootAhead()) return false;
     const plainCall = this.LA(2).tokenType === tokens.LParen;
     let depth = 0;
     let callClosed = false;
@@ -2507,6 +2517,14 @@ export class STParser extends CstParser {
       {
         GATE: (): boolean => this.isMemberChainCallAhead(),
         ALT: (): CstNode => this.SUBRULE(this.memberChainCall),
+      },
+      {
+        GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
+        ALT: (): CstNode => this.SUBRULE(this.thisAccess),
+      },
+      {
+        GATE: (): boolean => this.isSuperAhead(),
+        ALT: (): CstNode => this.SUBRULE(this.superAccess),
       },
       {
         GATE: (): boolean => this.isMethodCallAhead(),

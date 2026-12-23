@@ -8621,15 +8621,17 @@ export class TypeChecker {
     ) {
       if (!this.isPointerToValue(e, scope)) return false;
       this.pointerAddressReads.add(e);
+      e.pointerTerm = true;
       return true;
     }
     if (e.kind !== "VariableExpression") return false;
     const declared = this.declaredVariableType(e, scope);
-    if (
-      declared === undefined ||
-      pointerReadTarget(declared, e) === undefined
-    ) {
-      return false;
+    if (declared === undefined) return false;
+    if (pointerReadTarget(declared, e) === undefined) {
+      // `f.Q^.p` through a PROPERTY Q
+      const read = this.accessedType(e, scope, this.memberOrPropertyLookup);
+      if (read?.referenceKind !== "pointer_to") return false;
+      e.pointerTerm = true;
     }
     this.pointerAddressReads.add(e);
     return true;
@@ -19417,7 +19419,9 @@ export class TypeChecker {
     return (
       this.resultTargetType(target) ??
       this.accessedType(target, scope) ??
-      this.propertyTargetType(target, scope)
+      this.propertyTargetType(target, scope) ??
+      // `f.Q^.p` through a PROPERTY Q
+      this.accessedType(target, scope, this.memberOrPropertyLookup)
     );
   }
 
@@ -33843,7 +33847,7 @@ export class TypeChecker {
     if (!condType) return;
 
     // Conditions must be ANY_BIT (BOOL, BYTE, WORD, etc.)
-    if (!_isTypeInCategory(condType, "ANY_BIT")) {
+    if (!_isTypeInCategory(this.elementaryAliasBase(condType), "ANY_BIT")) {
       this.addError(
         `Condition must be a boolean or bit type, got ${typeNameUtil(condType)}`,
         condExpr.sourceSpan.startLine,

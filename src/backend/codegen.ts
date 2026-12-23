@@ -234,7 +234,10 @@ import {
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
-import { valuesStoredLate } from "./initial-value-order.js";
+import {
+  valuesAfterTheirReads,
+  valuesStoredLate,
+} from "./initial-value-order.js";
 
 // =============================================================================
 // Located Variable Support
@@ -2873,6 +2876,7 @@ export class CodeGenerator {
 
   /** A POINTER TO variable or ARRAY OF POINTER TO element, read whole: an address term (pointerReadTarget, as the type checker). */
   private isPointerVariable(e: Expression): boolean {
+    if (e.pointerTerm === true) return true;
     if (e.kind !== "VariableExpression") return false;
     const upper = e.name.toUpperCase();
     const type =
@@ -5403,6 +5407,7 @@ export class CodeGenerator {
     const adapters = this.signaturePlan().adapters.get(fb.name.toUpperCase());
     if (adapters === undefined) return;
     if (declared) this.emitHeader(`class ${fb.name};`);
+    const saved = this.hiddenTypeNames;
     for (const adapter of adapters) {
       const name = adapterName(fb.name, adapter.base);
       const lines: string[] = [];
@@ -5414,6 +5419,16 @@ export class CodeGenerator {
         );
       };
       for (const { owner, member } of adapter.members) {
+        // Its parameters hide the types of their names
+        this.hiddenTypeNames = new Set([
+          ...saved,
+          ...(member.kind === "property"
+            ? [member.wanted.name]
+            : member.wanted.varBlocks.flatMap((b) =>
+                b.declarations.flatMap((d) => d.names),
+              )
+          ).map((n) => n.toUpperCase()),
+        ]);
         if (member.kind === "property") {
           const { wanted, provided } = member;
           const type = this.mapTypeRefToCpp(wanted.type);
@@ -5464,6 +5479,7 @@ export class CodeGenerator {
           `return static_cast<${fb.name}&>(*this).${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
         );
       }
+      this.hiddenTypeNames = saved;
       if (declared) {
         this.emitHeader(
           `struct ${name} : ${this.interfaceBaseSpec(adapter.base)} {`,
@@ -5940,7 +5956,7 @@ export class CodeGenerator {
    * Properties an interface declares, its own first, then each EXTENDS
    * base's (nearest wins).
    */
-  private interfacePropertiesOf(
+  protected interfacePropertiesOf(
     name: string,
     ast: CompilationUnit,
   ): PropertyDeclaration[] {
@@ -6774,20 +6790,98 @@ export class CodeGenerator {
 
   /** The definitions of a block's VAR_STAT variables, with their initial values. */
   private emitStaticMembers(fb: CompilationUnit["functionBlocks"][0]): void {
-    for (const block of fb.varBlocks) {
-      if (block.isStatic !== true) continue;
-      for (const decl of block.declarations) {
-        const cppType = this.mapTypeRefToCpp(decl.type);
-        const init = decl.initialValue
-          ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
-          : this.scalarTypeInit(decl.type);
-        for (const name of decl.names) {
-          this.emit(
-            `${cppType} ${fb.name}::${this.mangleMemberIfNeeded(name, decl.type.name)}${init};`,
-          );
+    if (!fb.varBlocks.some((b) => b.isStatic === true)) return;
+    const declared = new Map<
+      string,
+      { decl: VarDeclaration; isStatic: boolean; cppName?: string }
+    >();
+    const bases = this.sourceBases(fb);
+    for (const { varBlocks } of [fb, ...bases]) {
+      for (const block of varBlocks) {
+        const own = varBlocks === fb.varBlocks;
+        if (block.isStatic === true ? !own : !block.isConstant) continue;
+        for (const decl of block.declarations) {
+          for (const n of decl.names) {
+            const key = n.toUpperCase();
+            const isStatic = block.isStatic === true;
+            if (!declared.has(key)) declared.set(key, { decl, isStatic });
+          }
         }
       }
     }
+    // Then the integer constants of the library blocks they extend
+    const last = bases.at(-1) ?? fb;
+    for (
+      let base = last.extends
+        ? this._symbolTables?.lookupFunctionBlock(last.extends)
+        : undefined;
+      base?.libraryName !== undefined;
+      base = this._symbolTables?.lookupFunctionBlockBase(base)
+    ) {
+      for (const v of base.locals) {
+        const key = v.name.toUpperCase();
+        if (v.declaration.initialValue === undefined || declared.has(key)) {
+          continue;
+        }
+        declared.set(key, {
+          decl: v.declaration,
+          isStatic: false,
+          cppName: v.cppName ?? key,
+        });
+      }
+    }
+    const order = valuesAfterTheirReads(
+      [...declared].map(([name, { decl }]) => ({
+        name,
+        value: decl.initialValue,
+      })),
+      this.enumeratorAmong([...declared.values()].map((d) => d.decl)),
+    );
+    const cppNameOf = (key: string): string => {
+      const { decl, cppName } = declared.get(key)!;
+      const name = decl.names.find((n) => n.toUpperCase() === key)!;
+      return cppName ?? this.mangleMemberIfNeeded(name, decl.type.name);
+    };
+    const definition = (key: string, scope: string): string => {
+      const { decl } = declared.get(key)!;
+      const cppType = this.mapTypeRefToCpp(decl.type);
+      const init = decl.initialValue
+        ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
+        : this.scalarTypeInit(decl.type);
+      return `${cppType} ${scope}${cppNameOf(key)}${init};`;
+    };
+    for (const { name, reads } of order) {
+      const { decl, isStatic } = declared.get(name)!;
+      if (!isStatic) continue;
+      // A constant that is a member of each instance is declared for the value alone
+      const constants = reads.filter((r) => !declared.get(r)!.isStatic);
+      if (constants.length === 0) {
+        this.emit(definition(name, `${fb.name}::`));
+        continue;
+      }
+      const cppType = this.mapTypeRefToCpp(decl.type);
+      const cppName = cppNameOf(name);
+      this.emit(`${cppType} ${fb.name}::${cppName} = []() -> ${cppType} {`);
+      for (const c of constants) this.emit(`    const ${definition(c, "")}`);
+      this.emit(`    ${definition(name, "")}`);
+      this.emit(`    return ${cppName};`);
+      this.emit("}();");
+    }
+  }
+
+  /** The blocks of the sources that `fb` extends, nearest first. */
+  private sourceBases(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): CompilationUnit["functionBlocks"] {
+    const bases: CompilationUnit["functionBlocks"] = [];
+    let at = fb;
+    while (this.ast && at.extends !== undefined) {
+      const base = blockNamed(this.ast, at.extends.toUpperCase());
+      if (base === undefined || base === fb || bases.includes(base)) break;
+      bases.push(base);
+      at = base;
+    }
+    return bases;
   }
 
   /**
@@ -9235,6 +9329,7 @@ export class CodeGenerator {
       (this.currentFunctionName?.toUpperCase() === upper
         ? this.currentFunctionResult
         : undefined) ??
+      this.inheritedMemberTypeRef(upper) ??
       this.globalVarTypeRef(upper) ??
       this.libraryGlobalTypes.get(upper);
     if (root === undefined) return undefined;
@@ -11539,7 +11634,17 @@ export class CodeGenerator {
   ): BodyEffects {
     const key = name.toUpperCase();
     const locals = new Map<string, TypeReference>();
+    // A VAR_STAT is shared by all calls and instances, as a global is
+    const shared = new Set<string>();
+    const isShared = (block: VarBlock): boolean =>
+      block.isStatic === true && !block.isConstant;
     for (const block of [...varBlocks, ...members]) {
+      if (isShared(block)) {
+        for (const n of block.declarations.flatMap((d) => d.names)) {
+          if (!locals.has(n.toUpperCase())) shared.add(n.toUpperCase());
+        }
+        continue;
+      }
       // A block's in-out member refers to its caller's variable
       if (
         block.blockType === "VAR_EXTERNAL" ||
@@ -11549,7 +11654,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         for (const n of decl.names) {
-          if (!locals.has(n.toUpperCase()))
+          if (!locals.has(n.toUpperCase()) && !shared.has(n.toUpperCase()))
             locals.set(n.toUpperCase(), decl.type);
         }
       }
@@ -11559,7 +11664,8 @@ export class CodeGenerator {
     for (const block of members) {
       if (
         block.blockType === "VAR_EXTERNAL" ||
-        block.blockType === "VAR_IN_OUT"
+        block.blockType === "VAR_IN_OUT" ||
+        isShared(block)
       ) {
         continue;
       }
@@ -11691,7 +11797,12 @@ export class CodeGenerator {
           n.kind === "RefAssignStatement"
         ) {
           const t = (n as AssignmentStatement | RefAssignStatement).target;
-          if (t.kind !== "VariableExpression" || through(t)) {
+          if (
+            t.kind !== "VariableExpression" ||
+            through(t) ||
+            // THIS^.n of a VAR_STAT n
+            shared.has(t.fieldAccess[0]?.toUpperCase() ?? "")
+          ) {
             result.writes = true;
           } else if (intoInstance(t.name.toUpperCase())) {
             result.instance = true;
@@ -11739,7 +11850,8 @@ export class CodeGenerator {
           if (
             through(v) ||
             (nonLocal(v) &&
-              this.globalVarTypeRef(v.name.toUpperCase()) !== undefined)
+              (shared.has(v.name.toUpperCase()) ||
+                this.globalVarTypeRef(v.name.toUpperCase()) !== undefined))
           ) {
             result.reads = true;
           }
@@ -12939,11 +13051,7 @@ export class CodeGenerator {
   }
 
   /** Declared type of a member the current FB inherits from a base, local or library. */
-  private inheritedMemberTypeRef(
-    upper: string,
-  ):
-    | Pick<TypeReference, "name" | "referenceKind" | "referenceChain">
-    | undefined {
+  private inheritedMemberTypeRef(upper: string): AccessType | undefined {
     const seen = new Set<string>();
     let current = this.currentFBExtends;
     while (current !== undefined && !seen.has(current.toUpperCase())) {
@@ -12980,6 +13088,15 @@ export class CodeGenerator {
               referenceKind: declared.referenceKind,
               ...(declared.referenceChain !== undefined
                 ? { referenceChain: declared.referenceChain }
+                : {}),
+              ...(declared.arrayDimensions !== undefined
+                ? { arrayDimensions: declared.arrayDimensions }
+                : {}),
+              ...(declared.elementTypeName !== undefined
+                ? { elementTypeName: declared.elementTypeName }
+                : {}),
+              ...(declared.elementReferenceChain !== undefined
+                ? { elementReferenceChain: declared.elementReferenceChain }
                 : {}),
             };
           }

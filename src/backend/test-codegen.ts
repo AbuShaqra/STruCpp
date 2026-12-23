@@ -225,6 +225,12 @@ export class TestCodeGenerator extends CodeGenerator {
         iface.name.toUpperCase(),
         ifaceMethods,
       );
+      for (const prop of this.interfacePropertiesOf(iface.name, ast)) {
+        this.propertyNameMap.set(
+          `${iface.name.toUpperCase()}.${prop.name.toUpperCase()}`,
+          prop.name,
+        );
+      }
     }
     for (const fb of ast.functionBlocks) {
       this.knownFBTypes.add(fb.name.toUpperCase());

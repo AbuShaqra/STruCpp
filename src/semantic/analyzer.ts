@@ -10,7 +10,11 @@
 import { nestedScope, type NameScope } from "./nested-scope.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import { convertibleInSignature } from "./differing-signatures.js";
-import { checkStaticVariables } from "./static-variables.js";
+import {
+  checkStaticVariables,
+  namesOfBlocks,
+  type Own,
+} from "./static-variables.js";
 import { typeThroughAliases } from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
@@ -3300,6 +3304,41 @@ export class SemanticAnalyzer {
           },
           isUserFunction: (name) =>
             this.symbolTables.lookupFunction(name) !== undefined,
+          inherited: (fb) => {
+            const names = new Map<string, Own>();
+            const add = (of: ReadonlyMap<string, Own>): void => {
+              for (const [n, kind] of of) if (!names.has(n)) names.set(n, kind);
+            };
+            const own = this.symbolTables.lookupFunctionBlock(fb.name);
+            for (
+              let base = own && this.symbolTables.lookupFunctionBlockBase(own);
+              base !== undefined && base !== own;
+              base = this.symbolTables.lookupFunctionBlockBase(base)
+            ) {
+              if (base.libraryName === undefined) {
+                add(namesOfBlocks(base.declaration.varBlocks));
+                continue;
+              }
+              // A library's constant has its value only when it is an integer
+              for (const v of [
+                ...base.inputs,
+                ...base.outputs,
+                ...base.inouts,
+                ...base.locals,
+              ]) {
+                const known = v.declaration.initialValue !== undefined;
+                add(
+                  new Map([
+                    [
+                      v.name.toUpperCase(),
+                      isConstantSymbol(v) && known ? "constant" : "variable",
+                    ],
+                  ]),
+                );
+              }
+            }
+            return names;
+          },
         },
         (message, { startLine, startCol, file }) =>
           this.addError(message, startLine, startCol, file),
@@ -6009,6 +6048,14 @@ export class SemanticAnalyzer {
         own.length !== theirs.length ||
         !own.every((k, i) => sameCppType(k, theirs[i]!))
       ) {
+        // Each block of a chain has its own FB_init
+        if (upper === "FB_INIT") continue;
+        this.addWarning(
+          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares: a call through the base block runs the base's`,
+          method.sourceSpan.startLine,
+          method.sourceSpan.startCol,
+          method.sourceSpan.file,
+        );
         continue;
       }
       check("Method", method, method.returnType, base.returnType);

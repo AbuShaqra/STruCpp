@@ -47,6 +47,35 @@ function namesRead(
 }
 
 /**
+ * `variables`, each after the ones its initial value reads, with those and the
+ * ones their values read in turn, in the same order.
+ */
+export function valuesAfterTheirReads(
+  variables: readonly InitialValue[],
+  /** A name that is an enumeration value, whatever variable shares it. */
+  isEnumerator: (v: VariableExpression) => boolean,
+): Array<{ name: string; reads: string[] }> {
+  const byName = new Map(variables.map((v) => [v.name, v]));
+  const visit = (name: string, seen: Set<string>, into: string[]): void => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const value = byName.get(name)?.value;
+    for (const n of value ? namesRead(value, isEnumerator) : []) {
+      if (byName.has(n)) visit(n, seen, into);
+    }
+    into.push(name);
+  };
+  const ordered: string[] = [];
+  const all = new Set<string>();
+  for (const { name } of variables) visit(name, all, ordered);
+  return ordered.map((name) => {
+    const reads: string[] = [];
+    visit(name, new Set(), reads);
+    return { name, reads: reads.filter((r) => r !== name) };
+  });
+}
+
+/**
  * Of `variables`, in declaration order, the ones whose initial value reads a
  * variable declared later, itself, or another of these: in the order to store
  * them. Variables naming each other in a cycle read the type's default value.

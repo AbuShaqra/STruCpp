@@ -38,6 +38,8 @@ export interface ASTNode {
  * Base interface for typed AST nodes (after semantic analysis).
  */
 export interface TypedNode extends ASTNode {
+  /** Set by the type checker on a POINTER TO read through a call or PROPERTY in a + / - chain. */
+  pointerTerm?: true;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /**

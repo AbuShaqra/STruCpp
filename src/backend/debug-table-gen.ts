@@ -908,6 +908,7 @@ export function generateDebugTable(
    * qualified name (`INST.FB_A::Y`, C++ `inst.FB_A::Y`), so each has one entry.
    * `seen` holds the blocks walked already, so a cyclic chain ends.
    */
+  const openStatics = new Set<string>();
   const visitFunctionBlock = (
     path: string,
     cppExpr: string,
@@ -996,7 +997,7 @@ export function generateDebugTable(
         // does for a user-defined block.
         const instanceRetained = (flags & LEAF_FLAG_RETAIN) !== 0;
         const localsToWalk = instanceRetained
-          ? fbSym.locals
+          ? fbSym.locals.filter((v) => v.isStatic !== true)
           : fbSym.locals.filter((v) => v.isRetain);
         if (localsToWalk.length > 0 || instanceRetained) {
           if (
@@ -1046,9 +1047,19 @@ export function generateDebugTable(
           // instance of it, and a `VAR RETAIN` member is retained in every
           // instance, so the block's own qualifiers are folded in here rather
           // than only at the program level.
-          const memberFlags = applyBlockFlags(flags, block);
+          // A VAR_STAT belongs to no instance: a RETAIN one does not keep it
+          const memberFlags = applyBlockFlags(
+            block.isStatic === true ? flags & ~LEAF_FLAG_RETAIN : flags,
+            block,
+          );
           for (const fieldDecl of block.declarations) {
             for (const fieldName of fieldDecl.names) {
+              // Its own type's instance may hold it again: listed once
+              const shared = `${name}.${fieldName.toUpperCase()}`;
+              if (block.isStatic === true) {
+                if (openStatics.has(shared)) continue;
+                openStatics.add(shared);
+              }
               const [seg, cpp] = step(
                 fieldName.toUpperCase(),
                 memberCppName(fieldName, fieldDecl.type, name),
@@ -1061,6 +1072,7 @@ export function generateDebugTable(
                   memberFlags,
                 ),
               );
+              openStatics.delete(shared);
             }
           }
         }
