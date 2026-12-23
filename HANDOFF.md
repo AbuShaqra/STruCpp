@@ -256,6 +256,20 @@ This file is the summary; that file is the detail.
   ("not folded": `foldStructFieldDefaults` lacks the library compiler's `ConstantLookup`), a library's is accepted; XAE 4026.22 also
   accepts a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
   reports no duplicate CASE label at all.
+- **After the fourth review (branch `fix/findings-review-3`, merged):** a call that changes a VAR_STAT counts as changing a global, so
+  `F(Nx(), Nx())` runs in the order written (`walkBodyEffects`, `codegen.ts`); the initial value of a VAR_STAT may name the block's own and
+  inherited VAR CONSTANTs and later VAR_STAT CONSTANTs (`valuesAfterTheirReads`, `initial-value-order.ts`), and `THIS`, an inherited
+  variable or `ADR()` of one of an instance is refused; the debug table ends at a VAR_STAT of the block's own type, and a RETAIN instance
+  does not retain VAR_STATs (archives: `static`). BIT: a PROPERTY whose accessors declare variables, an alias of BIT from a library, and
+  its default as a result (archives: `bit`). A block extending one with adapters may implement an interface extending the base's
+  (`settled`, `signature-adapters.ts`). A METHOD redeclared with other parameters has a warning. `f.Q^.p := ADR(j)` through a PROPERTY,
+  `f.G()^.p - p` (`pointerTerm`) and `THIS^.G()^.k := 1` work. A store into an inherited subrange variable was not range-checked, and
+  binding a reference to an inherited variable of an alias failed g++ (`declaredStoreType` now looks inherited members up). A METHOD
+  returning an alias of BOOL is a condition. A TEST body reaches a PROPERTY through an INTERFACE variable (`initFromAST`). Tests: `static-variable-values.test.ts`; `static-variable-effects`, `bit-results`,
+  `interface-adapters-inherited`, `pointers-behind-properties` (`-e2e.test.ts`); `cli-test-interface-properties.test.ts`.
+- **Left by the fourth review, open, low:** (F92) `b[Nx()] S= v`, `R=` and `a := b[Nx()] := v` evaluate the index twice, so the wrong
+  element is read or set (`buildAssignmentStatement`, `ast-builder.ts`, repeats the target); (F94) a PROPERTY typed as a subrange where the INTERFACE has its base type is
+  refused with `differing_signatures`.
 - **Results and names of libraries (F74, F78, F85, F88 to F91, branch `fix/findings-library-names-2`, merged):** a call returning
   REFERENCE TO is a variable itself: `f.GI() := 9` (with `call_result_access`; `wholeCallResult`, `ast.ts`) and `FIO(f.GI())`; an archive
   records it for a FUNCTION too (`returnReferenceKind`). The value of a member given twice that is not kept is still checked

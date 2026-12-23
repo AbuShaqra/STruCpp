@@ -1512,7 +1512,7 @@ TwinCAT does not compare all of them. With `differing_signatures` (TwinCAT profi
 
 - A PROPERTY may have another type than the INTERFACE's, and a METHOD inherited from a base block other types
   of its `VAR_INPUT`s, when the values convert: integers and bit strings, REAL and LREAL, STRINGs or WSTRINGs of
-  other lengths. A call through the INTERFACE converts them, cutting off what the narrower type cannot hold.
+  other lengths, but no subrange. A call through the INTERFACE converts them, cutting off what the narrower type cannot hold.
   The block's own METHOD must still match (TwinCAT: C0539), as must result types, the number of parameters,
   `VAR_OUTPUT` and `VAR_IN_OUT`; TwinCAT accepts those of an inherited METHOD, this compiler does not.
 - A METHOD or PROPERTY may be redeclared in a derived block with another result type, with a warning: a call

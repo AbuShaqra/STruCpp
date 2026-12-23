@@ -174,6 +174,10 @@ export interface LibraryVarType {
   /** The declaring block was `VAR RETAIN`: retained in every instance, whether
    *  or not the instance itself was declared RETAIN. */
   retain?: true;
+  /** A BIT variable (`type` BOOL), which has no address. */
+  bit?: true;
+  /** The variable is a `VAR_STAT`, one for all instances. */
+  static?: true;
   /** The declaring `VAR` section's access specifier, when PUBLIC or PRIVATE
    *  (PROTECTED, the default, and INTERNAL are left out). */
   access?: "PUBLIC" | "PRIVATE";
@@ -414,6 +418,8 @@ export interface LibraryTypeEntry {
   members?: Array<{ name: string; value?: number }>;
   /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
   qualifiedOnly?: true;
+  /** An alias of BIT (`baseType` BOOL); absent in older archives. */
+  bit?: true;
   /** Set by `{attribute 'strict'}`: the enumeration takes its own values only. */
   strict?: true;
   /** The value an enumeration declares as its default (`:= T2`); absent

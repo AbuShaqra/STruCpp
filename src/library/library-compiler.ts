@@ -642,6 +642,7 @@ function serializeVarType(
     typeRef.anyConstraint !== undefined
       ? { name, type: typeRef.anyConstraint, anyInput: true }
       : { name, type: typeRef.name };
+  if (typeRef.bitVariable === true) entry.bit = true;
   if (typeRef.arrayDimensions && typeRef.arrayDimensions.length > 0) {
     entry.arrayDimensions = typeRef.arrayDimensions;
   }
@@ -1426,6 +1427,7 @@ function serializeLocal(
     if (value !== undefined) entry.value = value;
   }
   if (block.isRetain) entry.retain = true;
+  if (block.isStatic === true) entry.static = true;
   const access = block.access?.[0];
   if (access === "PUBLIC" || access === "PRIVATE") entry.access = access;
   return entry;
@@ -1882,6 +1884,12 @@ function buildLibraryManifest(
             ) {
               entry.referenceKind = t.definition.referenceKind;
             }
+          }
+          if (
+            t.definition.kind === "TypeReference" &&
+            t.definition.bitVariable === true
+          ) {
+            entry.bit = true;
           }
           Object.assign(entry, aliasBase(t.definition));
           // The default with its constants' values; a list as written, since a

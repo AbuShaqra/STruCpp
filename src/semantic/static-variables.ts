@@ -12,6 +12,7 @@ import type {
   ASTNode,
   CompilationUnit,
   Expression,
+  FunctionBlockDeclaration,
   FunctionCallExpression,
   VarBlock,
   VariableExpression,
@@ -23,37 +24,88 @@ export interface StaticVariableLookup {
   isVariableGlobal: (name: string) => boolean;
   /** A FUNCTION of the sources or of a library. */
   isUserFunction: (name: string) => boolean;
+  /** What the names `fb` inherits stand for; the nearest base's one wins. */
+  inherited: (fb: FunctionBlockDeclaration) => ReadonlyMap<string, Own>;
 }
+
+/** What a name of the POU stands for in an initial value. */
+export type Own = "constant" | "static" | "variable";
+
+/** What the variables of `blocks` stand for, by upper-cased name. */
+export function namesOfBlocks(
+  blocks: readonly VarBlock[],
+  into = new Map<string, Own>(),
+): Map<string, Own> {
+  for (const block of blocks) {
+    const kind = block.isStatic === true ? "static" : "variable";
+    for (const d of block.declarations) {
+      for (const n of d.names) {
+        into.set(n.toUpperCase(), block.isConstant ? "constant" : kind);
+      }
+    }
+  }
+  return into;
+}
+
+/** Functions whose operand is measured or typed, not read. */
+const MEASURES: ReadonlySet<string> = new Set([
+  "SIZEOF",
+  "XSIZEOF",
+  "LOWER_BOUND",
+  "UPPER_BOUND",
+]);
 
 /** What makes `value` no constant: a variable's value read, or a FUNCTION called. */
 function changingPart(
   value: Expression,
-  own: ReadonlyMap<string, boolean>,
+  own: ReadonlyMap<string, Own>,
   lookup: StaticVariableLookup,
 ): string | undefined {
-  const addressed = new Set<ASTNode>();
+  const settled = new Set<ASTNode>();
   let found: string | undefined;
+  // The address of a variable each instance or call has its own of
+  const address = (operand: ASTNode): void => {
+    if (operand.kind !== "VariableExpression") return;
+    settled.add(operand);
+    const { name } = operand as VariableExpression;
+    const kind = own.get(name.toUpperCase());
+    if (kind === "variable" || kind === "constant" || isInstance(name)) {
+      found ??= name;
+    }
+  };
   walkAST(value, (node) => {
     if (node.kind === "RefExpression") {
-      addressed.add((node as unknown as { operand: ASTNode }).operand);
+      address((node as unknown as { operand: ASTNode }).operand);
     } else if (node.kind === "FunctionCallExpression") {
       const call = node as FunctionCallExpression;
-      if (["ADR", "REF"].includes(call.functionName.toUpperCase())) {
-        for (const a of call.arguments) addressed.add(a.value);
+      const callee = call.functionName.toUpperCase();
+      if (callee === "ADR" || callee === "REF") {
+        for (const a of call.arguments) address(a.value);
+      } else if (MEASURES.has(callee)) {
+        for (const a of call.arguments) settled.add(a.value);
       } else if (lookup.isUserFunction(call.functionName)) {
         found ??= call.functionName;
       }
     } else if (node.kind === "MethodCallExpression") {
       found ??= "a METHOD call";
-    } else if (node.kind === "VariableExpression" && !addressed.has(node)) {
+    } else if (node.kind === "VariableExpression" && !settled.has(node)) {
       const { name } = node as VariableExpression;
-      const constant = own.get(name.toUpperCase());
-      if (constant === undefined ? lookup.isVariableGlobal(name) : !constant) {
+      const kind = own.get(name.toUpperCase());
+      if (
+        isInstance(name) ||
+        (kind === undefined
+          ? lookup.isVariableGlobal(name)
+          : kind !== "constant")
+      ) {
         found ??= name;
       }
     }
   });
   return found;
+}
+
+function isInstance(name: string): boolean {
+  return ["THIS", "SUPER"].includes(name.toUpperCase());
 }
 
 export function checkStaticVariables(
@@ -62,13 +114,11 @@ export function checkStaticVariables(
   report: (message: string, span: SourceSpan) => void,
 ): void {
   const allowed = new Set<VarBlock>();
-  const checkPou = (blocks: readonly VarBlock[], outer = blocks): void => {
-    const own = new Map<string, boolean>();
-    for (const block of [...outer, ...blocks]) {
-      for (const d of block.declarations) {
-        for (const n of d.names) own.set(n.toUpperCase(), block.isConstant);
-      }
-    }
+  const checkPou = (
+    blocks: readonly VarBlock[],
+    outer: ReadonlyMap<string, Own> = new Map(),
+  ): void => {
+    const own = namesOfBlocks(blocks, new Map(outer));
     for (const block of blocks) {
       allowed.add(block);
       if (block.isStatic !== true) continue;
@@ -85,14 +135,16 @@ export function checkStaticVariables(
   };
   for (const f of ast.functions) checkPou(f.varBlocks);
   for (const p of ast.programs) {
-    for (const m of p.methods) checkPou(m.varBlocks, p.varBlocks);
+    const members = namesOfBlocks(p.varBlocks);
+    for (const m of p.methods) checkPou(m.varBlocks, members);
   }
   for (const fb of ast.functionBlocks) {
-    checkPou(fb.varBlocks);
-    for (const m of fb.methods) checkPou(m.varBlocks, fb.varBlocks);
+    const members = namesOfBlocks(fb.varBlocks, new Map(lookup.inherited(fb)));
+    checkPou(fb.varBlocks, members);
+    for (const m of fb.methods) checkPou(m.varBlocks, members);
     for (const p of fb.properties) {
-      checkPou(p.getterVarBlocks ?? [], fb.varBlocks);
-      checkPou(p.setterVarBlocks ?? [], fb.varBlocks);
+      checkPou(p.getterVarBlocks ?? [], members);
+      checkPou(p.setterVarBlocks ?? [], members);
     }
   }
   walkAST(ast, (node) => {

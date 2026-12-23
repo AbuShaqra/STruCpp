@@ -61,10 +61,11 @@ function structs(ast: CompilationUnit): StructDefinition[] {
 /** The blocks of a FUNCTION_BLOCK whose variables may be a BIT. */
 const BIT_BLOCKS: readonly string[] = ["VAR", "VAR_INPUT", "VAR_OUTPUT"];
 
+const RESULT = "BIT as the result of a METHOD or PROPERTY";
+
 /** The types a FUNCTION_BLOCK or INTERFACE may write as BIT, with what each is. */
 function blockTypes(ast: CompilationUnit): Array<[TypeReference, string]> {
   const out: Array<[TypeReference, string]> = [];
-  const result = "BIT as the result of a METHOD or PROPERTY";
   for (const fb of ast.functionBlocks) {
     for (const block of fb.varBlocks) {
       if (!BIT_BLOCKS.includes(block.blockType)) continue;
@@ -75,16 +76,27 @@ function blockTypes(ast: CompilationUnit): Array<[TypeReference, string]> {
   }
   for (const owner of [...ast.functionBlocks, ...ast.interfaces]) {
     for (const m of owner.methods) {
-      if (m.returnType !== undefined) out.push([m.returnType, result]);
+      if (m.returnType !== undefined) out.push([m.returnType, RESULT]);
+      if (m.fromAccessor !== true) continue;
+      // The value of a PROPERTY whose accessor runs as a METHOD
+      const value = m.varBlocks[0]?.declarations[0];
+      if (value !== undefined) out.push([value.type, RESULT]);
     }
-    for (const p of owner.properties ?? []) out.push([p.type, result]);
+    for (const p of owner.properties ?? []) out.push([p.type, RESULT]);
   }
   return out;
 }
 
-/** Write `BIT` where a TYPE that is a plain BIT (`TYPE AL_B : BIT`) is named, and drop its own BIT. */
-function expandBitAliases(ast: CompilationUnit): Set<TypeReference> {
-  const aliases = new Set<string>();
+/**
+ * Write `BIT` where a TYPE that is a plain BIT (`TYPE AL_B : BIT`) is named,
+ * and drop its own BIT. `libraryAliases` are such TYPEs of the libraries.
+ */
+function expandBitAliases(
+  ast: CompilationUnit,
+  libraryAliases: Iterable<string>,
+): void {
+  const own = new Set(ast.types.map((t) => t.name.toUpperCase()));
+  const aliases = new Set([...libraryAliases].filter((n) => !own.has(n)));
   const definitions = new Set<TypeReference>();
   for (let found = true; found; ) {
     found = false;
@@ -103,16 +115,28 @@ function expandBitAliases(ast: CompilationUnit): Set<TypeReference> {
       }
     }
   }
-  if (aliases.size === 0) return definitions;
+  if (aliases.size === 0) return;
+  const kept = new Set(
+    blockTypes(ast).flatMap(([type, what]) => (what === RESULT ? type : [])),
+  );
   visitTypes(ast, (ref) => {
     if (definitions.has(ref)) return;
-    if (aliases.has(ref.name.toUpperCase())) ref.name = "BIT";
+    if (aliases.has(ref.name.toUpperCase())) {
+      // A result keeps the TYPE's name, for its default value
+      if (kept.has(ref) && isPlainBit({ ...ref, name: "BIT" })) {
+        ref.bitVariable = true;
+        return;
+      }
+      ref.name = "BIT";
+    }
     if (aliases.has(ref.elementTypeName?.toUpperCase() ?? "")) {
       ref.elementTypeName = "BIT";
     }
   });
-  for (const def of definitions) def.name = "BOOL";
-  return definitions;
+  for (const def of definitions) {
+    def.name = "BOOL";
+    def.bitVariable = true;
+  }
 }
 
 function visitTypes(root: object, on: (ref: TypeReference) => void): void {
@@ -143,6 +167,8 @@ export function lowerBitType(
   enabled: { members: boolean; variables: boolean },
   declaredElsewhere: (nameUpper: string) => boolean,
   profilesOf: (feature: FeatureDef) => readonly string[] = () => [],
+  /** Upper-cased TYPEs of the libraries that are a plain BIT. */
+  libraryAliases: Iterable<string> = [],
 ): CompileError[] {
   const declared = [
     ...ast.types,
@@ -153,7 +179,7 @@ export function lowerBitType(
   if (declared || declaredElsewhere("BIT")) return [];
   const errors: CompileError[] = [];
   const members = new Set<TypeReference>();
-  if (enabled.variables) expandBitAliases(ast);
+  if (enabled.variables) expandBitAliases(ast, libraryAliases);
   for (const def of structs(ast)) {
     for (const field of def.fields) {
       if (!isPlainBit(field.type) || members.has(field.type)) continue;
