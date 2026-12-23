@@ -16,6 +16,7 @@ import type {
   TypeReference,
   Expression,
   LiteralExpression,
+  AccessStep,
   VariableExpression,
   BinaryExpression,
   UnaryExpression,
@@ -1347,12 +1348,19 @@ export class TypeCodeGenerator {
       return `${expr.name}::${expr.fieldAccess[0]}`;
     }
 
-    for (const subscript of expr.subscripts) {
-      result += `[${this.expressionToCpp(subscript)}]`;
-    }
-
-    for (const field of expr.fieldAccess) {
-      result += `.${field}`;
+    const steps: readonly AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ];
+    for (const step of steps) {
+      if (step.kind === "field") result += `.${step.name}`;
+      else if (step.kind === "subscript") {
+        const indices = step.indices.map((i) => this.expressionToCpp(i));
+        result +=
+          indices.length === 1 ? `[${indices[0]!}]` : `(${indices.join(", ")})`;
+      }
     }
 
     if (expr.isDereference) {

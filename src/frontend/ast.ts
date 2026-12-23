@@ -1399,6 +1399,8 @@ export interface StructElementInitializer extends ASTNode {
   /** Structure element (field) name, as written in the source. */
   name: string;
   value: Expression;
+  /** A later element gives this member's value: checked, then taken out (repeated_named_args). */
+  overridden?: true;
 }
 
 /**
@@ -1586,5 +1588,18 @@ export function createCompilationUnit(): CompilationUnit {
     configurations: [],
     globalVarBlocks: [],
     actions: [],
+  };
+}
+
+/** The result of `call` as a variable, without selectors: what a returned REFERENCE TO refers to. */
+export function wholeCallResult(
+  call: FunctionCallExpression | MethodCallExpression,
+): CallResultAccessExpression {
+  return {
+    kind: "CallResultAccessExpression",
+    sourceSpan: { ...call.sourceSpan },
+    call,
+    accessChain: [],
+    selectorSpan: { ...call.sourceSpan },
   };
 }

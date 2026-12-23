@@ -2376,7 +2376,7 @@ export class STParser extends CstParser {
   /**
    * A statement writing to a member of a call result (`F().a := v;`,
    * `F().a REF= v;`): a call followed by `.` or `[` before the first
-   * top-level `:=` or `REF=`.
+   * top-level `:=` or `REF=`; or to the result itself (`F() := v;`).
    */
   private isCallResultWriteAhead(): boolean {
     if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
@@ -2401,7 +2401,12 @@ export class STParser extends CstParser {
         // A CASE label `C_A:` ends the statement start.
         if (type === tokens.Colon) return false;
         if (type === tokens.Assign || type === tokens.RefAssign) {
-          return selectorAfterCall;
+          return (
+            selectorAfterCall ||
+            (callClosed &&
+              type === tokens.Assign &&
+              this.LA(i - 1).tokenType === tokens.RParen)
+          );
         }
         if (callClosed && (type === tokens.Dot || type === tokens.Caret)) {
           selectorAfterCall = true;

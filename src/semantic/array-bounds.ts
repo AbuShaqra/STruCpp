@@ -162,8 +162,9 @@ export function libraryConstantTable(
 }
 
 /**
- * The recorded values of library enumeration members by upper-case name.
- * `null` means a name is ambiguous or its value is not recorded.
+ * The recorded values of library enumeration members by upper-case name, and
+ * by `TYPE.MEMBER`, aliases of the type included. `null` means a name is
+ * ambiguous or its value is not recorded.
  */
 export function libraryEnumValueTable(
   archives: readonly StlibArchive[],
@@ -177,10 +178,25 @@ export function libraryEnumValueTable(
     }
     out.set(upper, value ?? null);
   };
+  /** Each enumeration's names: its own and those of its aliases. */
+  const namesOf = new Map<string, string[]>();
+  const aliased = new Map<string, string>();
+  for (const { manifest: m } of archives) {
+    for (const t of m.types ?? []) {
+      if (t.kind === "alias" && typeof t.baseType === "string") {
+        aliased.set(t.name.toUpperCase(), t.baseType.toUpperCase());
+      }
+    }
+  }
+  for (const alias of aliased.keys()) {
+    let base = alias;
+    for (let i = 0; i < 32 && aliased.has(base); i++) base = aliased.get(base)!;
+    namesOf.set(base, [...(namesOf.get(base) ?? []), alias]);
+  }
   for (const { manifest: m } of archives) {
     for (const t of m.types ?? []) {
       if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
-      if (t.qualifiedOnly === true) continue;
+      const names = [t.name, ...(namesOf.get(t.name.toUpperCase()) ?? [])];
       let next = 0;
       let known = true;
       for (const member of t.members) {
@@ -197,7 +213,8 @@ export function libraryEnumValueTable(
           next = value + 1;
           known = true;
         }
-        add(member.name, value);
+        if (t.qualifiedOnly !== true) add(member.name, value);
+        for (const name of names) add(`${name}.${member.name}`, value);
       }
     }
   }
@@ -731,8 +748,15 @@ class BoundResolver {
     if (v.subscripts.length > 0 || v.isDereference) return undefined;
     if (v.fieldAccess.length === 1) {
       const head = v.name.toUpperCase();
-      if (!this.enumNames.has(head)) return undefined;
       const key = `${head}.${v.fieldAccess[0]!.toUpperCase()}`;
+      if (!this.enumNames.has(head)) {
+        const value = this.libraryEnumMember(v);
+        return value === undefined
+          ? undefined
+          : value === null
+            ? { known: false, library: true }
+            : { known: true, value, library: true };
+      }
       const own = head === this.enumContextKey;
       if (this.enumKnown.has(key)) {
         return { known: true, value: this.enumValues.get(key)!, own, key };
@@ -1114,6 +1138,20 @@ class BoundResolver {
     return "value" in result ? result : { ...result, unknown: upper };
   }
 
+  /** The value of `LA_E.V0`, a library's enumeration value; null when it records none, undefined for any other name. */
+  private libraryEnumMember(v: VariableExpression): number | null | undefined {
+    const head = v.name.toUpperCase();
+    if (
+      v.fieldAccess.length !== 1 ||
+      this.enumNames.has(head) ||
+      this.globalListNames.has(head) ||
+      (v.globalDot === undefined && this.namesVariable(head))
+    ) {
+      return undefined;
+    }
+    return this.libraryEnum.get(`${head}.${v.fieldAccess[0]!.toUpperCase()}`);
+  }
+
   /** The value of `v` where it is a name its own list declares; undefined for any other. */
   ownValue(v: VariableExpression): Evaluated | undefined {
     const upper = v.name.toUpperCase();
@@ -1248,6 +1286,7 @@ class BoundResolver {
         if (
           expr.fieldAccess.length === 1 &&
           !this.enumNames.has(expr.name.toUpperCase()) &&
+          this.libraryEnumMember(expr) === undefined &&
           (expr.globalDot !== undefined || !this.namesVariable(expr.name))
         ) {
           // `LIST.K`: a constant of a global variable list, global scope
@@ -1582,6 +1621,12 @@ class BoundResolver {
             return { value: this.enumFallback.get(dotted)! };
           }
           return { unknown: dotted };
+        }
+        const libraryValue = this.libraryEnumMember(expr);
+        if (libraryValue !== undefined) {
+          return libraryValue === null
+            ? { unknown: dotted }
+            : { value: libraryValue };
         }
         // `s.K`: a member of a variable is no constant
         if (expr.globalDot === undefined && this.namesVariable(head)) {

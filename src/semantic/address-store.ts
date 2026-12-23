@@ -192,12 +192,23 @@ export function addressMisuse(
 ): boolean {
   const sourceCache = new Map<Expression, AddressSource | undefined>();
   const addressCache = new Map<Expression, boolean>();
+  /** `(F(p) + 4)`: a pointer read with an offset. */
+  const isOffsetPointer = (e: Expression): boolean => {
+    let sum = e;
+    while (sum.kind === "ParenthesizedExpression") sum = sum.expression;
+    if (sum.kind !== "BinaryExpression") return false;
+    if (sum.operator === "+") {
+      return isAddress(sum.left) !== isAddress(sum.right);
+    }
+    return sum.operator === "-" && isAddress(sum.left) && !isAddress(sum.right);
+  };
   const isAddress = (e: Expression): boolean => {
     const hit = addressCache.get(e);
     if (hit !== undefined) return hit;
     const value =
       addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
-      pointerRead(e);
+      pointerRead(e) ||
+      isOffsetPointer(e);
     addressCache.set(e, value);
     return value;
   };

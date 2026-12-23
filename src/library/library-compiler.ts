@@ -1157,7 +1157,7 @@ function returnShape(
   const kind = type.referenceChain === undefined ? type.referenceKind : "none";
   return {
     ...(maxLength !== undefined ? { returnMaxLength: maxLength } : {}),
-    ...(kind === "pointer_to" || kind === "ref_to"
+    ...(kind !== undefined && kind !== "none"
       ? { returnReferenceKind: kind }
       : {}),
     ...(type.arrayDimensions !== undefined && type.elementTypeName !== undefined

@@ -670,22 +670,25 @@ class StandardParameterNames {
   }
 
   /**
-   * With repeated_named_args, take the earlier of two elements of a structure
-   * initializer for one member out of `parts`; a PROPERTY keeps both, as each
+   * With repeated_named_args, mark the earlier of two elements of a structure
+   * initializer for one member as overridden; a PROPERTY keeps both, as each
    * runs its setter. False where leaving it out could lose a call.
    */
   private dropRepeatedElement(
-    parts: Array<{ name?: string; value?: Expression }>,
+    parts: Array<{ name?: string; value?: Expression; overridden?: true }>,
     key: string,
     later: { sourceSpan: SourceSpan },
     typeName: string,
   ): boolean {
     if (this.repeatWarnings === undefined) return false;
     if (!this.namesProperty(key)) {
-      const first = parts.findIndex((e) => e.name?.toUpperCase() === key);
-      const value = parts[first]?.value;
-      if (value === undefined || this.callsAnything(value)) return false;
-      parts.splice(first, 1);
+      const first = parts.find(
+        (e) => e.name?.toUpperCase() === key && e.overridden !== true,
+      );
+      if (first?.value === undefined || this.callsAnything(first.value)) {
+        return false;
+      }
+      first.overridden = true;
     }
     const span = later.sourceSpan;
     this.repeatWarnings.push({
@@ -1285,9 +1288,15 @@ export function lowerStandardParameterNames(
   return pass.lowerSources();
 }
 
-/** Take out the arguments a later one of the same name overrides, once they are checked. */
+/** Take out the arguments and structure elements a later one of the same name overrides, once they are checked. */
 export function dropOverriddenArguments(ast: CompilationUnit): void {
   walkAST(ast, (node) => {
+    if (node.kind === "StructInitializerExpression") {
+      const list = node as StructInitializerExpression;
+      if (list.elements.some((e) => e.overridden === true)) {
+        list.elements = list.elements.filter((e) => e.overridden !== true);
+      }
+    }
     const call = node as { arguments?: Argument[] };
     if (call.arguments?.some((a) => a.overridden === true) === true) {
       call.arguments = call.arguments.filter((a) => a.overridden !== true);

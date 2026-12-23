@@ -78,6 +78,7 @@ import type {
   TypeDefinition,
   StructElementInitializer,
 } from "../frontend/ast.js";
+import { wholeCallResult } from "../frontend/ast.js";
 import type {
   AnySymbol,
   FunctionBlockSymbol,
@@ -4941,6 +4942,13 @@ export class TypeChecker {
           );
           return undefined;
         }
+        if (
+          expr.operand.kind === "VariableExpression" &&
+          !this.referenceToInitializers.has(expr) &&
+          this.refuseEnumValueAsVariable(expr.operand, scope, true)
+        ) {
+          return undefined;
+        }
         const operandType = this.resolveExprType(expr.operand, scope);
         if (this.refuseStringElement(expr.operand, "REF() cannot take")) {
           return undefined;
@@ -5771,12 +5779,23 @@ export class TypeChecker {
     }
     let symbol = scope.lookup(expr.name);
     // The value a FUNCTION, METHOD or PROPERTY returns, read under its name
-    const result =
+    let result =
       symbol?.kind === "variable" ||
       expr.globalDot !== undefined ||
       this.hasMemberAccess(expr)
         ? undefined
         : this.resultVariableType(expr.name);
+    // The block's own PROPERTY hides a global, an enumeration value or a type
+    if (
+      result === undefined &&
+      symbol !== undefined &&
+      expr.globalDot === undefined &&
+      this.currentFBName !== undefined &&
+      symbol === this.symbolTables.globalScope.lookup(expr.name) &&
+      this.hidesGlobalAsOwnProperty(expr)
+    ) {
+      result = this.fbPropertyType(this.currentFBName, expr.name);
+    }
     if (
       result !== undefined &&
       (result.referenceKind ?? "none") === "none" &&
@@ -6372,6 +6391,12 @@ export class TypeChecker {
     if (!hasFeature(this.features, FEATURES.call_result_access))
       return undefined;
     if (callType === undefined || !this.ast) return undefined;
+    if (expr.accessChain.length === 0) {
+      if (implicitReference) expr.implicitReference = true;
+      return callType.typeKind === "reference"
+        ? (callType as ReferenceType).referencedType
+        : callType;
+    }
     let currentType: IECType | undefined = callType;
     let currentTypeName: string | undefined =
       callType.typeKind === "elementary" ||
@@ -8589,7 +8614,11 @@ export class TypeChecker {
         this.ast?.functions.some((f) => f.name.toUpperCase() === "ADR") !== true
       );
     }
-    if (e.kind === "CallResultAccessExpression") {
+    if (
+      e.kind === "CallResultAccessExpression" ||
+      e.kind === "FunctionCallExpression" ||
+      e.kind === "MethodCallExpression"
+    ) {
       if (!this.isPointerToValue(e, scope)) return false;
       this.pointerAddressReads.add(e);
       return true;
@@ -12607,7 +12636,8 @@ export class TypeChecker {
       );
     }
     this.bindStdFunctionCallArguments(expr, scope);
-    const addressed = expr.arguments[0]?.value;
+    const addressed =
+      expr.arguments[0] && unparenthesized(expr.arguments[0].value);
     if (
       ["ADR", "REF"].includes(expr.functionName.toUpperCase()) &&
       this.findUserFunction(expr.functionName) === undefined &&
@@ -25185,6 +25215,22 @@ export class TypeChecker {
     );
   }
 
+  /** `arg`'s value; a call that returns a REFERENCE TO becomes the variable it refers to. */
+  private returnedReferenceAsVariable(arg: Argument, scope: Scope): Expression {
+    const call = unparenthesized(arg.value);
+    if (
+      (call.kind === "FunctionCallExpression" ||
+        call.kind === "MethodCallExpression") &&
+      hasFeature(this.features, FEATURES.call_result_access) &&
+      this.callResultReferenceShape(call, scope)?.chain[0] === "reference_to"
+    ) {
+      const variable = wholeCallResult(call);
+      arg.value = variable;
+      this.resolveExprType(variable, scope);
+    }
+    return arg.value;
+  }
+
   /** Whether a library in-out argument must be passed through a temporary copy. */
   private libraryInOutNeedsTemp(value: Expression, scope: Scope): boolean {
     // `f.GetP()^`: the variable pointed to (bindResultTarget)
@@ -25219,7 +25265,7 @@ export class TypeChecker {
   ): void {
     delete arg.inOutCopy;
     delete arg.inOutBindsTarget;
-    const value = arg.value;
+    let value = arg.value;
     if (value.kind === "VariableExpression") {
       delete value.inOutInterfaceHold;
       delete value.inOutReference;
@@ -25241,6 +25287,7 @@ export class TypeChecker {
       this.validateReadOnlyInOutArgument(input, arg, scope);
       return;
     }
+    value = this.returnedReferenceAsVariable(arg, scope);
     if (
       input.library === true &&
       !this.strict &&
@@ -27121,6 +27168,7 @@ export class TypeChecker {
           : params.find((p) => p.name.toUpperCase() === argName);
       if (param === undefined) continue;
       if (inOuts && param.inOut && !arg.isOutput) {
+        this.returnedReferenceAsVariable(arg, scope);
         if (
           !this.strict &&
           hasFeature(this.features, FEATURES.library_inout_arguments) &&
@@ -28034,10 +28082,10 @@ export class TypeChecker {
       );
       return true;
     };
-    const last = chain[chain.length - 1]!;
+    const last = chain[chain.length - 1];
     if (
       value.namedBitIndex === true ||
-      (last.kind === "field" && /^\d+$/.test(last.name)) ||
+      (last?.kind === "field" && /^\d+$/.test(last.name)) ||
       (
         this.callResultAccessType(value, chain, scope, this.bitAccessLookup) as
           | TypeReference
@@ -28071,7 +28119,7 @@ export class TypeChecker {
     }
     const base = this.aliasBase(type.name).toUpperCase();
     if (
-      (last.kind === "dereference" || ofOneBase) &&
+      (last === undefined || last.kind === "dereference" || ofOneBase) &&
       type.arrayDimensions === undefined &&
       (type.referenceKind ?? "none") === "none" &&
       (ELEMENTARY_TYPES[base] !== undefined ||
@@ -30243,6 +30291,11 @@ export class TypeChecker {
   ): AccessType | undefined {
     const result = this.callResultType(value.call, scope);
     if (result === undefined) return undefined;
+    if (steps.length === 0 && result.referenceKind === "reference_to") {
+      const target: AccessType = { ...result, referenceKind: "none" };
+      delete target.referenceChain;
+      return target;
+    }
     return resolveAccessType(
       result,
       {
@@ -30337,6 +30390,8 @@ export class TypeChecker {
     if (!hasFeature(this.features, FEATURES.integer_into_pointer)) return false;
     if (this.isAddressDifference(value)) return false;
     if (value.resolvedType === undefined) this.resolveExprType(value, scope);
+    // `fb.PT(0) + 2`: a returned pointer with an offset is an address
+    if (this.addressChainSummary(value, scope).net === 1) return true;
     const base = this.storedIntegerBase(value, scope);
     if (base === undefined) return false;
     const constant = this.pointsAsConstant(value, scope);

@@ -239,11 +239,8 @@ This file is the summary; that file is the detail.
   A FUNCTION's own result has its declared type in an expression. `STRING(.K)` takes the global beside a local `K` (the name keeps its
   dot in `maxLength`). The legacy WSTRING calls of an older archive are decided by its own library and dependencies (`withLegacyCalls`).
   A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
-- **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F74) the earlier
-  of two values for one member of an initial value is dropped unchecked, an undeclared name in it too (`dropRepeatedElement`,
-  `standard-parameter-names.ts`); (F78) a library's global named as its own block type fails g++ when a METHOD is called on
-  it (TwinCAT refuses the same of a PROPERTY, C0185); (F80) one variable bound to two enumeration
-  in/outs of a call is copied twice, by reference in TwinCAT.
+- **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F80) one
+  variable bound to two enumeration in/outs of a call is copied twice, by reference in TwinCAT.
 - **After the third review (branch `fix/findings-review-2`, merged):** the right operand of AND_THEN and OR_ELSE no longer runs when the
   left one decides and both touch the same variable (`sequencedBinaries`), and an in/out passed by copy there, or beside a call changing its
   index, is copied where it is called (`globalInOutCallWraps`). A FOR over an enumeration takes any integer start, counts in a FUNCTION's own
@@ -254,13 +251,20 @@ This file is the summary; that file is the detail.
   stores into members of its own value. `METHOD OVERRIDE` in a block extending a library's block is checked against the library's METHOD.
   Tests: `enum-loops-and-guarded-copies`, `typed-type-defaults`, `struct-default-arithmetic`, `own-value-members`,
   `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
-- **Left by the third review, open:** (F85) `p := REF(A1)` and `p := ADR((A1))` of an enumeration value fail g++; (F86) a TYPE named
-  CHAR takes no initial value ("Cannot assign CHAR to CHAR"); (F88) a STRUCT field's default `LA.KS.b[0]`, an ARRAY bound `LA.E.V0` of a
-  library's enumeration and a difference of returned pointers (`(F(p) + 4) - F(p)`) are refused; (F89) an alias in one library of an
-  enumeration in another is not seen as that enumeration; (F90) a METHOD reading a PROPERTY named as an enumeration value or type; (F91)
-  a call returning REFERENCE TO used as a variable itself: `FIO(f.GI())` is refused from the sources and fails g++ with a library, and
-  `f.GI() := 9` is a syntax error; XAE 4026.22 accepts both, and a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels
-  through enumeration values not reported) is closed: XAE reports no duplicate CASE label at all.
+- **Left by the third review, open:** (F86) an enumeration, or from sources a subrange, that is a TYPE named CHAR takes no initial value
+  ("Cannot assign CHAR to CHAR__L"); (F88) a STRUCT field's default `KS.b[0]` reading a member of a constant is refused from sources
+  ("not folded": `foldStructFieldDefaults` lacks the library compiler's `ConstantLookup`), a library's is accepted; XAE 4026.22 also
+  accepts a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
+  reports no duplicate CASE label at all.
+- **Results and names of libraries (F74, F78, F85, F88 to F91, branch `fix/findings-library-names-2`, merged):** a call returning
+  REFERENCE TO is a variable itself: `f.GI() := 9` (with `call_result_access`; `wholeCallResult`, `ast.ts`) and `FIO(f.GI())`; an archive
+  records it for a FUNCTION too (`returnReferenceKind`). The value of a member given twice that is not kept is still checked
+  (`overridden`). `REF(A1)` and `ADR((A1))` of an enumeration value have a message. An ARRAY bound may be `LA.E.V0`
+  (`libraryEnumMember`), and returned pointers may be subtracted (`IEC_Ptr operator-`). An alias of another library's enumeration is that
+  enumeration (`settleLibraryAliases`). A METHOD reads its block's PROPERTY before an enumeration value, type or global of the name. A
+  program that only calls a METHOD of a library's global pulls that global in (`src/index.ts`). Tests:
+  `findings-names-and-results.test.ts`; `returned-reference-stores`, `returned-pointer-differences`, `properties-named-as-enum-values`,
+  `repeated-structure-members`, `library-enum-alias-across-libraries`, `library-global-method-call` (`-e2e.test.ts`).
 - **Initial values of pointers (F83, F84, branch `fix/findings-pointer-values`, merged):** a POINTER TO's initial value is checked as
   `p := value` is (`checkPointerInitialValue`, `type-checker.ts`): another pointer, `ADR(x) + 2`, a call, a PVOID, also array elements and
   globals; a named constant's stays refused. `l : LWORD := p` works too. A member behind a returned REFERENCE TO is bound to an in/out as a
