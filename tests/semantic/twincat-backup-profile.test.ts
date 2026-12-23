@@ -67,6 +67,7 @@ const EXPECTED_FEATURES = [
   "ref_assign",
   "reference_property_writes",
   "reference_to",
+  "reference_zero",
   "repeated_named_args",
   "repeated_semicolons",
   "self_caret",

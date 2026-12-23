@@ -2309,10 +2309,25 @@ export class STParser extends CstParser {
    */
   /**
    * The source of `REF=`: a variable, or `THIS^` / `THIS.x` (the own instance
-   * or one of its members). `idx` is the caller's next free SUBRULE index.
+   * or one of its members), or a constant the type checker judges.
+   * `idx` is the caller's next free SUBRULE index.
    */
   private refSource(idx: 1 | 2): void {
     let viaThis = false;
+    const constant = {
+      GATE: (): boolean =>
+        this.LA(1).tokenType === tokens.IntegerLiteral ||
+        this.LA(1).tokenType === tokens.TypedLiteral ||
+        this.LA(1).tokenType === tokens.Minus ||
+        this.LA(1).tokenType === tokens.LParen,
+      DEF: (): void => {
+        if (idx === 1) this.SUBRULE8(this.expression);
+        else this.SUBRULE9(this.expression);
+        viaThis = true;
+      },
+    };
+    if (idx === 1) this.OPTION7(constant);
+    else this.OPTION6(constant);
     const self = {
       GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
       DEF: (): void => {

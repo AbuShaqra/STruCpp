@@ -378,6 +378,13 @@ type ArrayShape =
 
 /** Comparison functions whose C++ templates take no NULL argument. */
 /** Arithmetic whose result stays a pointer in the C++ when an operand is one. */
+/** The sources of `REF=` the grammar takes as a constant. */
+const REF_ASSIGN_CONSTANTS: ReadonlySet<Expression["kind"]> = new Set([
+  "LiteralExpression",
+  "ParenthesizedExpression",
+  "UnaryExpression",
+  "BinaryExpression",
+] as const);
 const POINTER_ARITHMETIC_OPS = new Set(["+", "-", "*", "/", "MOD"]);
 
 const NULL_REFUSING_FUNCTIONS: ReadonlySet<string> = new Set([
@@ -1588,6 +1595,7 @@ export class TypeChecker {
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
+    this.collectWriteTargets(roots);
     for (const root of roots) {
       walkAST(root, (node) => {
         if (node.kind === "VariableExpression") {
@@ -1596,6 +1604,28 @@ export class TypeChecker {
       });
     }
     return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** Record what the statements below `roots` write, rebind and take references to. */
+  private collectWriteTargets(roots: readonly ASTNode[]): void {
+    this.writeTargets = new Set();
+    this.referenceSources = new Set();
+    this.rebindTargets = new Set();
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          this.writeTargets.add((node as AssignmentStatement).target);
+        } else if (node.kind === "RefAssignStatement") {
+          this.writeTargets.add((node as RefAssignStatement).target);
+          this.rebindTargets.add((node as RefAssignStatement).target);
+          this.referenceSources.add((node as RefAssignStatement).source);
+        } else if (node.kind === "RefExpression") {
+          this.referenceSources.add((node as RefExpression).operand);
+        } else if (node.kind === "Argument" && (node as Argument).isOutput) {
+          this.writeTargets.add((node as Argument).value);
+        }
+      });
+    }
   }
 
   /** One test member path, step by step from its variable or `PROGRAM.member`. */
@@ -1648,6 +1678,12 @@ export class TypeChecker {
         return;
       }
       this.refuseHiddenProperty(owner, step.name, expr, undefined);
+      this.refuseMissingAccessor(
+        owner,
+        step.name,
+        expr,
+        step === steps[steps.length - 1],
+      );
       const field = resolveFieldDeclaration(owner, step.name, this.ast);
       if (
         field !== undefined &&
@@ -1733,6 +1769,7 @@ export class TypeChecker {
           if (source.kind === "VariableExpression") {
             this.refuseReferenceToUnbindable(source, "REF=", scope, false);
           }
+          this.settleRefAssignConstant(node as RefAssignStatement, scope);
         }
       });
     }
@@ -2140,20 +2177,7 @@ export class TypeChecker {
     this.addressStoresReported.clear();
     this.misalignedReported.clear();
     this.ast = ast;
-    this.writeTargets = new Set();
-    this.referenceSources = new Set();
-    walkAST(ast, (node) => {
-      if (node.kind === "AssignmentStatement") {
-        this.writeTargets.add((node as AssignmentStatement).target);
-      } else if (node.kind === "RefAssignStatement") {
-        this.writeTargets.add((node as RefAssignStatement).target);
-        this.referenceSources.add((node as RefAssignStatement).source);
-      } else if (node.kind === "RefExpression") {
-        this.referenceSources.add((node as RefExpression).operand);
-      } else if (node.kind === "Argument" && (node as Argument).isOutput) {
-        this.writeTargets.add((node as Argument).value);
-      }
-    });
+    this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
     this.checkAllInitializerElements(ast);
 
@@ -3021,12 +3045,8 @@ export class TypeChecker {
     }
     const owner = this.internalMemberOwner(this.aliasBase(typeName), member);
     if (owner === undefined) {
-      this.refuseHiddenProperty(
-        this.aliasBase(typeName),
-        member,
-        expr,
-        context,
-      );
+      const base = this.aliasBase(typeName);
+      this.refuseHiddenProperty(base, member, expr, context);
       return true;
     }
     // An instance initializer writes; an access path writes when it is the target.
@@ -3090,6 +3110,86 @@ export class TypeChecker {
       return true;
     }
     this.addError(message, span.startLine, span.startCol, span.file);
+    return false;
+  }
+
+  /**
+   * A block's PROPERTY `member` without the accessor `expr` runs: SET for
+   * `P REF= x`, GET for a read, a step to a member, and a value stored in a
+   * REFERENCE TO property. A value stored in another one is checked elsewhere,
+   * except one of a returned block (`f.Me().V := 4`), which runs SET too.
+   */
+  private refuseMissingAccessor(
+    typeName: string,
+    member: string,
+    expr: VariableExpression | CallResultAccessExpression,
+    /** Whether the access path ends at `member`. */
+    isLast: boolean,
+  ): void {
+    const prop = this.fbPropertyDeclaration(typeName, member);
+    if (prop === undefined) return;
+    const reference =
+      this.referenceShapeOfType(prop.type)?.chain[0] === "reference_to" ||
+      this.isReferenceToAlias(prop.type);
+    const written = isLast && this.writeTargets.has(expr);
+    if (written && !reference && expr.kind === "VariableExpression") return;
+    const rebinds = written && (!reference || this.rebindTargets.has(expr));
+    if (this.hasAccessor(typeName, member, rebinds ? "setter" : "getter")) {
+      if (rebinds && expr.kind === "CallResultAccessExpression") {
+        expr.reboundProperty = prop.name;
+      }
+      return;
+    }
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:accessor:${member.toUpperCase()}`;
+    if (this.unknownMemberReported.has(key)) return;
+    this.unknownMemberReported.add(key);
+    const itf = this.interfaceNamed(typeName);
+    const accessor = rebinds ? "SET accessor" : "GET accessor";
+    this.addError(
+      itf !== undefined
+        ? `Property '${prop.name}' of INTERFACE '${itf.name}' has no ${accessor}; it cannot be ${rebinds ? "written" : "read"} through the interface.`
+        : `Property '${prop.name}' of '${typeName.toUpperCase()}' has no ${accessor}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** Whether block or interface `typeName` or a base declares that accessor of PROPERTY `member`. */
+  private hasAccessor(
+    typeName: string,
+    member: string,
+    accessor: "getter" | "setter",
+  ): boolean {
+    const upper = member.toUpperCase();
+    if (this.interfaceNamed(typeName) !== undefined) {
+      const pending = [typeName];
+      const names = new Set<string>();
+      for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+        if (names.has(name.toUpperCase())) continue;
+        names.add(name.toUpperCase());
+        const itf = this.interfaceNamed(name);
+        const prop = itf?.properties.find(
+          (p) => p.name.toUpperCase() === upper,
+        );
+        if (prop?.[accessor] !== undefined) return true;
+        pending.push(...(itf?.extends ?? []));
+      }
+      return false;
+    }
+    const seen = new Set<FunctionBlockSymbol>();
+    let block = this.symbolTables.lookupFunctionBlock(typeName);
+    // Unknown block: nothing to say
+    if (block === undefined) return true;
+    while (block !== undefined && !seen.has(block)) {
+      seen.add(block);
+      const prop = block.declaration.properties.find(
+        (p) => p.name.toUpperCase() === upper,
+      );
+      if (prop?.[accessor] !== undefined) return true;
+      block = this.symbolTables.lookupFunctionBlockBase(block);
+    }
     return false;
   }
 
@@ -3186,7 +3286,7 @@ export class TypeChecker {
     const steps =
       expr.accessChain ??
       expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-    for (const step of steps) {
+    for (const [index, step] of steps.entries()) {
       if (type === undefined || step.kind === "dereference") return;
       if (step.kind === "subscript") {
         type =
@@ -3196,12 +3296,21 @@ export class TypeChecker {
         continue;
       }
       this.refuseInternalMember(type, step.name, expr);
+      this.refuseMissingAccessor(
+        this.aliasBase(type),
+        step.name,
+        expr,
+        index === steps.length - 1,
+      );
       type = this.resolveFieldTypeAnywhere(this.aliasBase(type), step.name);
     }
   }
 
   /** Assignment and REF= targets and `=>` output targets of the unit: the access paths that write. */
   private writeTargets = new Set<Expression>();
+
+  /** The targets of the unit's `REF=` statements. */
+  private rebindTargets = new Set<Expression>();
 
   /** The sources of the unit's `REF=` statements and the operands of its `REF()`. */
   private referenceSources = new Set<Expression>();
@@ -5806,6 +5915,21 @@ export class TypeChecker {
       }
     }
     let symbol = scope.lookup(expr.name);
+    // A PROPERTY of the enclosing block under its bare name
+    if (
+      this.currentFBName !== undefined &&
+      expr.globalDot === undefined &&
+      expr.name.toUpperCase() !== this.currentPropertyName &&
+      (symbol === undefined ||
+        symbol === this.symbolTables.globalScope.lookup(expr.name))
+    ) {
+      this.refuseMissingAccessor(
+        this.currentFBName,
+        expr.name,
+        expr,
+        !this.hasMemberAccess(expr),
+      );
+    }
     // The value a FUNCTION, METHOD or PROPERTY returns, read under its name
     let result =
       symbol?.kind === "variable" ||
@@ -5955,6 +6079,12 @@ export class TypeChecker {
       let fieldPointee: string | undefined;
       for (const [index, step] of expr.accessChain.entries()) {
         if (pointee !== undefined && step.kind === "field") {
+          this.refuseMissingAccessor(
+            this.aliasBase(pointee),
+            step.name,
+            expr,
+            index === expr.accessChain.length - 1,
+          );
           this.refuseInternalMember(
             pointee,
             step.name,
@@ -6015,6 +6145,12 @@ export class TypeChecker {
           if (!propertyChain) {
             this.refuseInternalMember(currentTypeName, step.name, expr);
           }
+          this.refuseMissingAccessor(
+            this.aliasBase(currentTypeName),
+            step.name,
+            expr,
+            index === expr.accessChain.length - 1,
+          );
           if (fieldType) {
             currentTypeName = fieldType;
             currentType = this.resolveNamedType(fieldType);
@@ -6315,7 +6451,7 @@ export class TypeChecker {
 
       // Resolve field access chain
       if (expr.fieldAccess.length > 0 && currentTypeName) {
-        for (const field of expr.fieldAccess) {
+        for (const [index, field] of expr.fieldAccess.entries()) {
           if (!currentTypeName) break;
 
           if (/^\d+$/.test(field)) {
@@ -6329,6 +6465,12 @@ export class TypeChecker {
               field,
             );
             this.refuseInternalMember(currentTypeName, field, expr);
+            this.refuseMissingAccessor(
+              this.aliasBase(currentTypeName),
+              field,
+              expr,
+              index === expr.fieldAccess.length - 1,
+            );
             if (fieldType) {
               currentTypeName = fieldType;
               currentType = this.resolveNamedType(fieldType);
@@ -6629,6 +6771,12 @@ export class TypeChecker {
         step.name,
       );
       this.refuseInternalMember(currentTypeName, step.name, expr);
+      this.refuseMissingAccessor(
+        this.aliasBase(currentTypeName),
+        step.name,
+        expr,
+        step === expr.accessChain[expr.accessChain.length - 1],
+      );
       if (fieldType === undefined) {
         this.reportUnknownMember(
           currentTypeName,
@@ -21328,6 +21476,7 @@ export class TypeChecker {
         ) {
           break;
         }
+        if (!this.settleRefAssignConstant(stmt, scope)) break;
         // REF= rebinds a reference, so the target must be declared
         // REF_TO / REFERENCE TO. Catch `plainVar REF= x` here with a clear
         // message rather than letting it fall through to a confusing C++
@@ -25192,6 +25341,52 @@ export class TypeChecker {
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);
     });
+  }
+
+  /**
+   * `r REF= 0`: marked as unbinding when the source is an integer 0 written
+   * with literals. False when a constant or an expression was refused.
+   */
+  private settleRefAssignConstant(
+    stmt: RefAssignStatement,
+    scope: Scope,
+  ): boolean {
+    delete stmt.unbinds;
+    const { source, target } = stmt;
+    if (!REF_ASSIGN_CONSTANTS.has(source.kind)) return true;
+    let literal = true;
+    walkAST(source, (node) => {
+      if (
+        node.kind === "VariableExpression" ||
+        (node.kind === "LiteralExpression" &&
+          (node as LiteralExpression).typePrefix?.toUpperCase() === "BOOL")
+      ) {
+        literal = false;
+      }
+    });
+    const zero =
+      literal &&
+      this.foldIntegerConstant(source, scope, 0) === 0n &&
+      !this.refAssignsRefTo(target, scope);
+    if (zero && hasFeature(this.features, FEATURES.reference_zero)) {
+      stmt.unbinds = true;
+      return true;
+    }
+    const { startLine, startCol, file } = source.sourceSpan;
+    this.addError(
+      zero
+        ? "REF= takes a variable; the constant 0 needs the feature reference_zero"
+        : "REF= takes a variable, not a constant or an expression",
+      startLine,
+      startCol,
+      file,
+    );
+    return false;
+  }
+
+  /** Whether the target of a `REF=` is a REF_TO rather than a REFERENCE TO. */
+  private refAssignsRefTo(target: Expression, scope: Scope): boolean {
+    return this.declaredReferenceShape(target, scope)?.chain[0] === "ref_to";
   }
 
   /** `F('abc')` for a REFERENCE TO STRING input, with literal_references. */
@@ -30763,7 +30958,10 @@ export class TypeChecker {
     );
   }
 
-  /** `p := x` of a REAL, LREAL or BOOL: no address in any dialect. True when reported. */
+  /**
+   * `p := x` of a REAL, LREAL, BOOL or an enumeration not taken as an
+   * integer: no address. True when reported.
+   */
   private refuseRealOrBoolIntoPointer(
     value: Expression,
     scope: Scope,
@@ -30777,6 +30975,16 @@ export class TypeChecker {
       return false;
     }
     const type = value.resolvedType ?? this.resolveExprType(value, scope);
+    if (type?.typeKind === "enum") {
+      if (this.integerMayPoint(value, scope)) return false;
+      this.addError(
+        `An enumeration (${typeNameUtil(type)}) is not an address; a POINTER TO takes ADR(...), another pointer or 0`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
     if (type?.typeKind !== "elementary") return false;
     const base = canonicalElementaryName(
       this.aliasBase((type as ElementaryType).name),
@@ -30802,6 +31010,8 @@ export class TypeChecker {
       switch (v.kind) {
         case "LiteralExpression":
           return true;
+        case "VariableExpression":
+          return this.enumValuePath(v, scope) !== undefined;
         case "UnaryExpression":
           return ofLiterals(v.operand);
         case "BinaryExpression":
@@ -30818,10 +31028,14 @@ export class TypeChecker {
           return false;
       }
     };
+    const plain = unparenthesized(value);
     return (
       ofLiterals(value) ||
-      (unparenthesized(value).kind === "VariableExpression" &&
-        this.foldIntegerConstant(value, scope, 0) !== undefined)
+      (plain.kind === "VariableExpression" &&
+        (this.foldIntegerConstant(value, scope, 0) !== undefined ||
+          (value.resolvedType?.typeKind === "enum" &&
+            !this.hasMemberAccess(plain) &&
+            isConstantSymbol(scope.lookup(plain.name)))))
     );
   }
 
@@ -30850,6 +31064,13 @@ export class TypeChecker {
       // An enumeration's number, as TwinCAT stores it (C0195)
       const type = value.resolvedType;
       if (type?.typeKind !== "enum") return false;
+      // As for integers: a variable of 32 bits is refused, a value is not
+      if (
+        !this.pointsAsConstant(value, scope) &&
+        this.enumBaseElementary(type)?.sizeBits === 32
+      ) {
+        return false;
+      }
       value.integerAddress = true;
       this.warnIntegerAsAddress(typeNameUtil(type), value.sourceSpan);
       return true;

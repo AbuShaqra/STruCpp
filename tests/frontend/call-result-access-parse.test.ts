@@ -170,9 +170,7 @@ describe("parse errors near the new forms read as before", () => {
     ],
     [
       "r REF= 5;",
-      [
-        "3:8: Unexpected integer literal `5` after `REF=` while parsing an identifier.",
-      ],
+      ["3:8: REF= takes a variable, not a constant or an expression"],
     ],
     // Parses since S20 item 28; a PROGRAM has no THIS
     ["r REF= THIS^;", ["3:8: Undeclared variable 'THIS'"]],

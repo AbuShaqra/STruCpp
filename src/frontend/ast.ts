@@ -788,6 +788,8 @@ export interface RefAssignStatement extends ASTNode {
   kind: "RefAssignStatement";
   target: Expression;
   source: Expression;
+  /** `r REF= 0` (feature reference_zero): the reference refers to nothing. */
+  unbinds?: true;
 }
 
 /**
@@ -1158,6 +1160,8 @@ export interface CallResultAccessExpression extends TypedNode {
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
   namedBitIndex?: true;
+  /** Set by the type checker on a `REF=` target: the REFERENCE TO property it sets. */
+  reboundProperty?: string;
 }
 
 /**

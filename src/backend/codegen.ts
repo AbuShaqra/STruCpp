@@ -367,7 +367,6 @@ interface PropertyWriteTarget {
   /** The C++ object expression (no trailing member separator) for `decltype`. */
   objectExpr: string;
   /** Whether the property type is a REFERENCE TO. */
-  referenceProperty?: true;
 }
 
 /** The receiver and owner for evaluating a call's instance-dependent defaults. */
@@ -10640,10 +10639,7 @@ export class CodeGenerator {
     const propWrite = this.detectPropertyWrite(baseVar);
     if (propWrite) {
       const name = propWrite.propertyName;
-      const valueType = (get: string): string =>
-        propWrite.referenceProperty === true
-          ? `typename std::remove_reference_t<decltype(${get})>::value_type`
-          : `decltype(${get})`;
+      const valueType = (get: string): string => `decltype(${get})`;
       if (once && propWrite.objectCode.endsWith(".")) {
         const get = `__bo.get_${name}()`;
         const boundWrite: PropertyWriteTarget = {
@@ -13082,16 +13078,25 @@ export class CodeGenerator {
     // Bound from another REFERENCE TO: the reference itself, unchecked
     const source =
       memberBinding ??
-      this.refWrapper(
-        this.addressedOperand(stmt.source, "REF=", stmt, serialized),
-      );
+      (stmt.unbinds === true
+        ? ""
+        : this.refWrapper(
+            this.addressedOperand(stmt.source, "REF=", stmt, serialized),
+          ));
     // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
     // itself under its lock, not the copy read() returns.
     const external = this.externalRefAssignTarget(stmt.target);
     const bindTo = (ref: string): string =>
       sharedRoot !== undefined
         ? `strucpp::iec_bind_shared(${ref}, ${source}, *${sharedRoot})`
-        : `${ref}.bind(${source})`;
+        : stmt.unbinds === true
+          ? `${ref}.unbind()`
+          : `${ref}.bind(${source})`;
+    const propWrite = this.detectPropertyWrite(stmt.target, true);
+    if (propWrite !== undefined) {
+      this.emit(`${indent}${this.propertyRebind(propWrite, bindTo)}`);
+      return;
+    }
     // `gs.ri.r2 REF= g`: a reference inside another's target, rebound under
     // the lock of the global that target lives in
     const nested =
@@ -19511,49 +19516,6 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** Whether PROPERTY `prop` of FB or interface `typeName` or a base has a SET accessor. */
-  private propertyHasSetter(
-    typeName: string | undefined,
-    prop: string,
-    depth = 0,
-  ): boolean {
-    if (!this.ast || depth > 32) return false;
-    const upper = (
-      this.resolvedTypeName(typeName ?? "") ??
-      typeName ??
-      ""
-    ).toUpperCase();
-    const owner =
-      blockNamed(this.ast, upper) ??
-      this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
-    if (owner !== undefined) {
-      const found = owner.properties.find(
-        (p) => p.name.toUpperCase() === prop.toUpperCase(),
-      );
-      if (found !== undefined) return found.setter !== undefined;
-      const bases =
-        owner.kind === "InterfaceDeclaration"
-          ? (owner.extends ?? [])
-          : owner.extends !== undefined
-            ? [owner.extends]
-            : [];
-      for (const base of bases) {
-        if (this.propertyHasSetter(base, prop, depth + 1)) return true;
-      }
-    }
-    const seen = new Set<string>();
-    let sym = this._symbolTables?.lookupFunctionBlock(upper);
-    while (sym !== undefined && !seen.has(sym.name.toUpperCase())) {
-      seen.add(sym.name.toUpperCase());
-      const found = sym.declaration.properties.find(
-        (p) => p.name.toUpperCase() === prop.toUpperCase(),
-      );
-      if (found !== undefined) return found.setter !== undefined;
-      sym = this._symbolTables?.lookupFunctionBlockBase(sym);
-    }
-    return false;
-  }
-
   /** The type a method returns by value, as the owner of a call on its result; undefined otherwise. */
   private methodResultOwnerType(
     method: MethodDeclaration | undefined,
@@ -23033,7 +22995,21 @@ export class CodeGenerator {
    */
   private detectPropertyWrite(
     target: Expression,
+    /** `P REF= x`: a REFERENCE TO property's SET takes the reference. */
+    rebind = false,
   ): PropertyWriteTarget | undefined {
+    if (target.kind === "CallResultAccessExpression") {
+      if (target.reboundProperty === undefined) return undefined;
+      const objectExpr = this.generateCallResultAccess({
+        ...target,
+        accessChain: target.accessChain.slice(0, -1),
+      });
+      return {
+        objectCode: `${objectExpr}.`,
+        propertyName: target.reboundProperty,
+        objectExpr,
+      };
+    }
     if (target.kind !== "VariableExpression") return undefined;
     // `h.P^ := v` writes where the property's pointer points
     const steps = target.accessChain;
@@ -23096,11 +23072,8 @@ export class CodeGenerator {
     if (!currentType) return undefined;
     const propName = this.resolvePropertyName(currentType, lastField);
     if (!propName) return undefined;
-    // A GET-only REFERENCE TO property is an lvalue through its getter.
-    if (
-      !this.propertyHasSetter(currentType, propName) &&
-      this.isReferenceProperty(currentType, propName)
-    ) {
+    // A value goes through the reference GET returns, with or without a SET
+    if (this.isReferenceProperty(currentType, propName) !== rebind) {
       return undefined;
     }
 
@@ -23213,39 +23186,28 @@ export class CodeGenerator {
       : objectCode === "this->" || objectCode.endsWith("::")
         ? "*this"
         : objectCode;
-    const propWrite: PropertyWriteTarget = {
-      objectCode,
-      propertyName: propName,
-      objectExpr,
-    };
-    if (
-      currentType !== undefined &&
-      this.isReferenceProperty(currentType, propName)
-    ) {
-      propWrite.referenceProperty = true;
-    }
-    return propWrite;
+    return { objectCode, propertyName: propName, objectExpr };
   }
 
-  /**
-   * A call to a property setter. A REFERENCE TO property's setter takes the
-   * reference wrapper, so the assigned value is bound through a temporary copy.
-   */
+  /** A call to a property setter. */
   private propertySetterCall(
     propWrite: PropertyWriteTarget,
     value: string,
   ): string {
-    const call = `${propWrite.objectCode}set_${propWrite.propertyName}`;
-    if (propWrite.referenceProperty !== true) return `${call}(${value})`;
-    const id = this.tempVarCounter++;
-    const refType = `__pref_type_${id}`;
-    const tmp = `__pref_${id}`;
+    return `${propWrite.objectCode}set_${propWrite.propertyName}(${value})`;
+  }
+
+  /** `P REF= source` for a REFERENCE TO property: its SET receives the reference. */
+  private propertyRebind(
+    propWrite: PropertyWriteTarget,
+    bindTo: (reference: string) => string,
+  ): string {
+    const tmp = `__pref_${this.tempVarCounter++}`;
     return (
-      `([&]() { using ${refType} = typename strucpp::setter_parameter<` +
+      `{ typename strucpp::setter_parameter<` +
       `decltype(&std::remove_reference_t<decltype(${propWrite.objectExpr})>::` +
-      `set_${propWrite.propertyName})>::type; ` +
-      `typename ${refType}::target_type ${tmp} = ${value}; ` +
-      `${call}(strucpp::ref_bind(${tmp})); }())`
+      `set_${propWrite.propertyName})>::type ${tmp}; ` +
+      `${bindTo(tmp)}; ${this.propertySetterCall(propWrite, tmp)}; }`
     );
   }
 

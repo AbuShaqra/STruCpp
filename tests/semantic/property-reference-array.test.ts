@@ -206,7 +206,7 @@ END_PROGRAM`),
     ).toEqual([]);
   });
 
-  it("accepts a SET accessor on a REFERENCE TO ARRAY property and binds the value", () => {
+  it("binds the variable of REF= for the SET of a REFERENCE TO ARRAY property", () => {
     const r = compile(
       `FUNCTION_BLOCK FB
 VAR PUBLIC arr : ARRAY[0..2] OF INT := [1, 2, 3]; END_VAR
@@ -217,12 +217,14 @@ END_PROPERTY
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR fb : FB; a : ARRAY[0..2] OF INT := [7, 8, 9]; END_VAR
+fb.P REF= a;
 fb.P := a;
 END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::ref_bind(");
+    expect(r.cppCode).toMatch(/\.bind\([^;]*\bA\b[^;]*\); FB_\.set_P\(/);
+    expect(r.cppCode).toMatch(/FB_\.get_P\(\)[^;]* = /);
   });
 
   it("checks whole-array bounds and element compatibility through a property", () => {
