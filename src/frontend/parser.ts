@@ -484,6 +484,31 @@ export class STParser extends CstParser {
         this.SUBRULE(this.internalVisibility);
       },
     });
+    // ABSTRACT, FINAL or OVERRIDE, also before the access specifier
+    this.MANY3({
+      GATE: (): boolean =>
+        this.LA(2).tokenType !== tokens.Colon && this.isMethodModifierAhead(),
+      DEF: (): void => {
+        this.OR8({
+          DEF: [
+            { ALT: () => this.CONSUME(tokens.ABSTRACT) },
+            { ALT: () => this.CONSUME(tokens.FINAL) },
+            { ALT: () => this.CONSUME(tokens.OVERRIDE) },
+          ],
+          IGNORE_AMBIGUITIES: true,
+        });
+      },
+    });
+    this.OPTION5(() => {
+      this.OR9({
+        DEF: [
+          { ALT: () => this.CONSUME2(tokens.PUBLIC) },
+          { ALT: () => this.CONSUME2(tokens.PRIVATE) },
+          { ALT: () => this.CONSUME2(tokens.PROTECTED) },
+        ],
+        IGNORE_AMBIGUITIES: true,
+      });
+    });
     this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Colon);
     this.OR3([
@@ -1341,6 +1366,22 @@ export class STParser extends CstParser {
         this.CONSUME(tokens.RParen);
       },
     });
+    // STRING(GVL.n), STRING(n + 1): an expression (feature string_length_expressions)
+    this.OPTION6({
+      GATE: () =>
+        this.LA(0) === typeNameTok &&
+        /^W?STRING$/i.test(typeNameTok?.image ?? "") &&
+        this.LA(1).tokenType === tokens.LParen &&
+        this.LA(2).tokenType !== tokens.RParen &&
+        this.LA(3).tokenType !== tokens.Assign &&
+        this.LA(3).tokenType !== tokens.Comma &&
+        !this.isSubrangeAhead(),
+      DEF: () => {
+        this.CONSUME7(tokens.LParen);
+        this.SUBRULE(this.expression);
+        this.CONSUME7(tokens.RParen);
+      },
+    });
     // Ed. 3 spelling of the same length: STRING[n] / WSTRING[n] / STRING[CONSTANT_NAME]
     this.OPTION3({
       GATE: () => {
@@ -1366,6 +1407,20 @@ export class STParser extends CstParser {
           IGNORE_AMBIGUITIES: true,
         });
         this.CONSUME(tokens.RBracket);
+      },
+    });
+    this.OPTION7({
+      GATE: () =>
+        this.LA(0) === typeNameTok &&
+        /^W?STRING$/i.test(typeNameTok?.image ?? "") &&
+        this.LA(1).tokenType === tokens.LBracket &&
+        !this.LA(2).image.includes("#") &&
+        this.LA(3).tokenType !== tokens.RBracket &&
+        this.LA(3).tokenType !== tokens.Comma,
+      DEF: () => {
+        this.CONSUME7(tokens.LBracket);
+        this.SUBRULE2(this.expression);
+        this.CONSUME7(tokens.RBracket);
       },
     });
   });
@@ -1612,6 +1667,14 @@ export class STParser extends CstParser {
           this.CONSUME(tokens.RefAssign);
           this.refSource(1);
           this.CONSUME4(tokens.Semicolon);
+        },
+      },
+      {
+        // THIS.member S= expression;
+        ALT: () => {
+          this.SUBRULE(this.setResetAssignOperator);
+          this.SUBRULE2(this.expression);
+          this.CONSUME5(tokens.Semicolon);
         },
       },
       {
@@ -2416,7 +2479,11 @@ export class STParser extends CstParser {
       }
       break;
     }
-    if (i >= 100000) return false;
+    return i < 100000 && this.isSetResetOperatorAt(i);
+  }
+
+  /** Whether token `i` ahead is an `S` or `R` with `=` right after it. */
+  private isSetResetOperatorAt(i: number): boolean {
     const op = this.LA(i);
     if (op.tokenType !== tokens.Identifier) return false;
     const image = op.image.toUpperCase();
@@ -2475,6 +2542,13 @@ export class STParser extends CstParser {
       } else if (depth === 0) {
         // A CASE label `C_A:` ends the statement start.
         if (type === tokens.Colon) return false;
+        if (
+          (selectorAfterCall || callClosed) &&
+          this.LA(i - 1).tokenType !== tokens.Dot &&
+          this.isSetResetOperatorAt(i)
+        ) {
+          return true;
+        }
         if (type === tokens.Assign || type === tokens.RefAssign) {
           return (
             selectorAfterCall ||
@@ -2576,6 +2650,7 @@ export class STParser extends CstParser {
       this.OR([
         { ALT: (): IToken => this.CONSUME(tokens.Assign) },
         { ALT: (): IToken => this.CONSUME(tokens.RefAssign) },
+        { ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator) },
       ]);
       this.SUBRULE(this.expression);
       this.CONSUME(tokens.Semicolon);
@@ -3425,6 +3500,8 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.__NEW);
     this.CONSUME(tokens.LParen);
     this.SUBRULE(this.dataType);
+    // The FB_init inputs of the block, `__NEW(FB_A(p := 1))`
+    this.OPTION2(() => this.SUBRULE(this.fbInitArguments));
     this.OPTION(() => {
       this.CONSUME(tokens.Comma);
       this.SUBRULE(this.expression);

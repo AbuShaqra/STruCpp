@@ -15,9 +15,10 @@ const NAMES = [
   "TYPE",
   "INTERFACE",
   "METHOD",
-  "PROPERTY",
   "NON_RETAIN",
 ];
+/** Words of vendor constructs that IEC 61131-3 Ed. 3 does not reserve. */
+const NOT_RESERVED = ["AND_THEN", "OR_ELSE", "PROPERTY"];
 
 const errorsOf = (source: string, dialect?: string): string[] =>
   compile(source, dialect === undefined ? {} : { dialect }).errors.map(
@@ -37,20 +38,38 @@ END_PROGRAM
     ]);
   });
 
+  it.each(NOT_RESERVED)("%s is a name in every dialect", (name) => {
+    const source = `TYPE S_A : STRUCT ${name} : INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR ${name} : INT; b : INT; m : S_A; END_VAR
+b := ${name} + 1; ${name} := b; m.${name} := b;
+END_PROGRAM
+`;
+    const value = `TYPE E_A : (${name}, Zz); END_TYPE
+PROGRAM Main
+VAR e1 : E_A := E_A#${name}; END_VAR
+e1 := ${name};
+END_PROGRAM
+`;
+    for (const text of [source, value]) {
+      expect(errorsOf(text)).toEqual([]);
+      expect(errorsOf(text, "iec-3")).toEqual([]);
+    }
+  });
+
   // Every keyword the parser takes as a name, the ones added later included
-  it.each(KEYWORD_SPECS.map((k) => k.name))(
-    "iec-3 takes no variable, value or member named %s",
-    (name) => {
-      const sources = [
-        `PROGRAM Main VAR ${name} : INT; END_VAR END_PROGRAM`,
-        `TYPE E_A : (${name}, Zz); END_TYPE PROGRAM Main VAR e : E_A; END_VAR END_PROGRAM`,
-        `TYPE S_A : STRUCT ${name} : INT; END_STRUCT END_TYPE PROGRAM Main VAR e : S_A; END_VAR END_PROGRAM`,
-      ];
-      for (const source of sources) {
-        expect(errorsOf(source, "iec-3"), source).not.toEqual([]);
-      }
-    },
-  );
+  it.each(
+    KEYWORD_SPECS.map((k) => k.name).filter((n) => !NOT_RESERVED.includes(n)),
+  )("iec-3 takes no variable, value or member named %s", (name) => {
+    const sources = [
+      `PROGRAM Main VAR ${name} : INT; END_VAR END_PROGRAM`,
+      `TYPE E_A : (${name}, Zz); END_TYPE PROGRAM Main VAR e : E_A; END_VAR END_PROGRAM`,
+      `TYPE S_A : STRUCT ${name} : INT; END_STRUCT END_TYPE PROGRAM Main VAR e : S_A; END_VAR END_PROGRAM`,
+    ];
+    for (const source of sources) {
+      expect(errorsOf(source, "iec-3"), source).not.toEqual([]);
+    }
+  });
 
   it("gates NULL as an enumeration value", () => {
     const source = `TYPE E : (A, NULL); END_TYPE

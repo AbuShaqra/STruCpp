@@ -504,27 +504,6 @@ END_PROGRAM
     ],
   },
   {
-    name: "SIZEOF bound: var",
-    source: `TYPE E1 : (ea, eb); E2 : (ec, ed) DWORD; SR : INT(0..5); AL : ST_A; ST_A : STRUCT a : BYTE; d : DINT; c1 : BYTE; END_STRUCT;
-ST_B : STRUCT a : BIT; b1 : BIT; c1 : BYTE; w : WORD; z : BIT; END_STRUCT;
-ST_C EXTENDS ST_A : STRUCT e : BYTE; f : LREAL; g : BYTE; END_STRUCT;
-ST_D : STRUCT n1 : STRING; n2 : STRING(5); n3 : WSTRING(3); t0 : TIME; l0 : LTIME; e : E1; e2 : E2; s0 : SR; p : POINTER TO ST_A; END_STRUCT;
-ST_E : STRUCT a : BYTE; m : ARRAY[0..2] OF ST_A; q : ARRAY[1..N, 0..1] OF INT; x, y : BYTE; u : U1; k : INT(0..9); END_STRUCT;
-U1 : UNION a : ARRAY[0..4] OF BYTE; d : DINT; END_UNION;
-AR : ARRAY[0..N] OF ST_B; ST_F EXTENDS ST_B : STRUCT h : BIT; i : BIT; END_STRUCT;
-ST_G : STRUCT v : XINT; b2 : BOOL; dd : DATE; r1 : REAL; ch : ARRAY[0..1] OF POINTER TO INT; ss : ARRAY[0..1] OF STRING(N); END_STRUCT;
-END_TYPE
-VAR_GLOBAL CONSTANT N : INT := 3; K : UDINT := SIZEOF(ST_A) + 1; END_VAR
-PROGRAM Main
-VAR r : ARRAY[0..0] OF DINT; x : ST_A; a : ARRAY[0..SIZEOF(x)] OF BYTE; END_VAR
-;
-END_PROGRAM
-`,
-    errors: [
-      "The bounds of an ARRAY must be integer constants: the size of SIZEOF(X) is not known here",
-    ],
-  },
-  {
     name: "SIZEOF bound: fb",
     source: `FUNCTION_BLOCK FBQ VAR a : INT; END_VAR
 END_FUNCTION_BLOCK

@@ -694,6 +694,12 @@ export function applySharedDeclarationNames(
           visit(dim.start, ctx, shadow);
           visit(dim.end, ctx, shadow);
         }
+        if (ref.lengthExpression !== undefined) {
+          visit(ref.lengthExpression, ctx, shadow);
+        }
+        if (ref.elementLengthExpression !== undefined) {
+          visit(ref.elementLengthExpression, ctx, shadow);
+        }
         if (ref.inlineDefinition !== undefined) {
           visit(ref.inlineDefinition, ctx, shadow);
         }

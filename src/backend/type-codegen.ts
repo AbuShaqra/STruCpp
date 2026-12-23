@@ -1636,7 +1636,9 @@ export class TypeCodeGenerator {
     };
 
     const computed =
-      expr.operator === "-" ? this.computeType(expr.operand) : undefined;
+      expr.operator === "-"
+        ? (expr.signedNegation ?? this.computeType(expr.operand))
+        : undefined;
     if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
       return `strucpp::iec_neg<${computed}_t>(${operand})`;
     }

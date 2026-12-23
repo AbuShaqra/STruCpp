@@ -162,7 +162,14 @@ function renameIdentifiers(
     (tok: string, offset: number) => {
       if (tok.startsWith('"') || tok.startsWith("'")) return tok;
       const renamed = names.get(cpp ? tok : tok.toUpperCase());
-      if (renamed === undefined) return tok;
+      if (renamed === undefined) {
+        // The compiler's name of an inline ARRAY holds its element's
+        const inline = cpp
+          ? null
+          : /^(__INLINE_ARRAY_|__VLA_\d+D_)(.+)$/i.exec(tok);
+        const element = inline && names.get(inline[2]!.toUpperCase());
+        return element ? `${inline[1]!}${element}` : tok;
+      }
       // A name followed by `::` names a class (`INST.FB_X::FB_INIT(...)`)
       const qualifies = /^[ \t]*::/.test(
         text.slice(offset + tok.length, offset + tok.length + 16),

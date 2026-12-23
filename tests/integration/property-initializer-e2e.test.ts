@@ -489,7 +489,7 @@ VAR q1 : Q; END_VAR
 END_PROGRAM
 `;
   expect(compile(source, OPTIONS).errors.map((e) => e.message)).toEqual([
-    "Cannot call 'K': it is a constant, not a function or function block instance",
+    "The bounds of a subrange must be integer constants: 'K(...)' is not a constant",
   ]);
 });
 

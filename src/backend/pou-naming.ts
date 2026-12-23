@@ -21,6 +21,7 @@
  * a library global, already has takes one with more trailing underscores.
  */
 
+import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
 import { declarationsRenamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
@@ -437,6 +438,8 @@ class PouRenamer {
   /** Rename an analysed type, shared or not, once. */
   private renameType(t: IECType | undefined): void {
     if (t === undefined || this.renamedTypes.has(t)) return;
+    // The elementary types are shared by every compile of the process
+    if (ELEMENTARY.has(t)) return;
     this.renamedTypes.add(t);
     const named = t as IECType & { name?: unknown };
     if (typeof named.name === "string") {
@@ -454,6 +457,10 @@ class PouRenamer {
     }
   }
 }
+
+const ELEMENTARY: ReadonlySet<IECType> = new Set(
+  Object.values(ELEMENTARY_TYPES),
+);
 
 /** The renaming applied to each compilation unit, for code generated beside it. */
 const renamersByUnit = new WeakMap<CompilationUnit, PouRenamer>();

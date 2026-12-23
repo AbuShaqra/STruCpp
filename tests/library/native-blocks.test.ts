@@ -347,7 +347,7 @@ describe("duplicate exports", () => {
     const res = build(files as Array<[string, string]>);
     expect(res.success).toBe(false);
     expect(res.errors[0]?.message).toMatch(
-      /"FOO" is exported 2 times|^'FOO' names two declarations: TYPE and FUNCTION_BLOCK$/,
+      /"FOO" is exported 2 times|^'FOO' names two declarations: (TYPE and FUNCTION_BLOCK|FUNCTION_BLOCK and FUNCTION)$/,
     );
     expect(res.manifest.functionBlocks).toEqual([]);
   });

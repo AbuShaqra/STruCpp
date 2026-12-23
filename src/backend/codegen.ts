@@ -47,6 +47,7 @@ import type {
   Visibility,
   ASTNode,
   AssertCall,
+  StructInitializerExpression,
 } from "../frontend/ast.js";
 import {
   charLiteralUnits,
@@ -216,6 +217,7 @@ import {
   headInitializerCpp,
   isStructInitializerValue,
   needsTypedArrayInit,
+  propertySetsAfter,
   type ArrayInitTypeInfo,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
@@ -1548,6 +1550,8 @@ export class CodeGenerator {
 
   /** Lazily built hooks for structure-initializer lowering (see getStructInitEmitter). */
   private structInitEmitter?: StructInitEmitter;
+  /** Initial values whose PROPERTYs are set after the instance's own FB_init. */
+  private lateProperties = new WeakSet<StructInitializerExpression>();
 
   /** UPPER name of the property whose setter is being generated (its value parameter). */
   private currentSetterProperty: string | undefined;
@@ -3840,6 +3844,7 @@ export class CodeGenerator {
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
+    this.lateProperties = this.initialValuesAfterFbInit(ast);
     this.fbInitCheckPlan = undefined;
     this.reachedPrograms = programsReachedByName(ast);
 
@@ -6552,14 +6557,15 @@ export class CodeGenerator {
       const type = this.mapTypeRefToCpp(prop.type);
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
+      const pure = prop.isAbstract === true ? " = 0" : "";
       if (prop.getter) {
         this.emitHeader(
-          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const;`,
+          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
         );
       }
       if (prop.setter) {
         this.emitHeader(
-          `    virtual void set_${prop.name}(${type} ${prop.name});`,
+          `    virtual void set_${prop.name}(${type} ${prop.name})${pure};`,
         );
       }
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
@@ -6615,6 +6621,9 @@ export class CodeGenerator {
       this.emit(
         `    ${resultType} ${method.name}_result${this.resultInit(method.returnType, resultType, method.resultDefault)};`,
       );
+      if (method.returnType !== undefined) {
+        this.emitResultFbInit(method.returnType, `${method.name}_result`);
+      }
       this.currentFunctionName = method.name;
       this.currentFunctionResultType = method.returnType?.name;
       this.currentFunctionResult = method.returnType;
@@ -6695,6 +6704,7 @@ export class CodeGenerator {
       this.emit(
         `    ${type} ${prop.name}_result${this.resultInit(prop.type, type, prop.resultDefault)};`,
       );
+      this.emitResultFbInit(prop.type, `${prop.name}_result`);
       this.currentFunctionName = prop.name;
       this.currentFunctionResultType = prop.type.name;
       this.currentFunctionResult = prop.type;
@@ -7267,6 +7277,7 @@ export class CodeGenerator {
 
     // Property implementations (enter FB scope so FB member types are visible)
     for (const prop of fb.properties) {
+      if (prop.isAbstract === true) continue;
       this.enterScope(fb.varBlocks);
       this.generatePropertyImplementation(prop, fb.name);
       this.exitScope();
@@ -7431,6 +7442,7 @@ export class CodeGenerator {
         this.emit(
           `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
         );
+        this.emitResultFbInit(func.returnType, `${funcName}_result`);
         this.currentFunctionName = func.name;
         this.currentFunctionResultType = func.returnType.name;
         this.currentFunctionResult = func.returnType;
@@ -8074,6 +8086,144 @@ export class CodeGenerator {
       .join(", ");
   }
 
+  /** The initial values of instances with an FB_init of their own chain (see lateProperties). */
+  private initialValuesAfterFbInit(
+    ast: CompilationUnit,
+  ): WeakSet<StructInitializerExpression> {
+    const found = new WeakSet<StructInitializerExpression>();
+    const plan = this.fbInitPlan;
+    if (plan === undefined) return found;
+    const mark = (initial: Expression, type: string): void => {
+      const block = plan.chainFbs.get(type.toUpperCase()) !== undefined;
+      const late = block && fbInitChain(plan.chainFbs, type).length > 0;
+      for (const value of this.instanceInitialValues(initial)) {
+        if (value === undefined) continue;
+        if (late) found.add(value);
+        for (const element of value.elements) {
+          const held = this.initialMemberType(element.name, type);
+          if (held !== undefined) mark(element.value, held);
+        }
+      }
+    };
+    // An input's default is a value: no FB_init runs on it
+    const inputs = new Set<ASTNode>();
+    walkAST(ast, (node) => {
+      if (
+        node.kind === "FunctionDeclaration" ||
+        node.kind === "MethodDeclaration"
+      ) {
+        const { name, varBlocks } = node as
+          | FunctionDeclaration
+          | MethodDeclaration;
+        const isDefault = isInputDefaultFunction(name);
+        for (const block of varBlocks) {
+          if (block.blockType !== "VAR_INPUT" && !isDefault) continue;
+          for (const decl of block.declarations) inputs.add(decl);
+        }
+      }
+      if (node.kind !== "VarDeclaration" || inputs.has(node)) return;
+      const { type, initialValue } = node as VarDeclaration;
+      if (initialValue === undefined) return;
+      const stored = plan.storedInstance(type);
+      if (stored !== undefined) mark(initialValue, stored.name);
+    });
+    return found;
+  }
+
+  /** The member `name` of an initial value for `owner`: the type it holds, an ARRAY's element type. */
+  private initialMemberType(name: string, owner: string): string | undefined {
+    const emitter = this.getStructInitEmitter();
+    if (emitter.propertyName?.(name, owner) !== undefined) return undefined;
+    let type = emitter.fieldTypeName(name, owner);
+    for (;;) {
+      const element = emitter.arrayElementTypeName(type);
+      if (element === undefined) return type;
+      type = element;
+    }
+  }
+
+  /** The initial value of an instance, or of each element of an array of them in order; none with a fill. */
+  private instanceInitialValues(
+    value: Expression,
+  ): Array<StructInitializerExpression | undefined> {
+    if (value.kind === "StructInitializerExpression") return [value];
+    if (
+      value.kind !== "ArrayLiteralExpression" ||
+      value.fill === true ||
+      value.fillRest !== undefined
+    ) {
+      return [undefined];
+    }
+    return value.elements.flatMap((e) => this.instanceInitialValues(e));
+  }
+
+  /**
+   * The statements that set the PROPERTYs an initial value gives the instances
+   * in `cppName`, of `type` or an ARRAY of it, after their FB_init.
+   */
+  private latePropertyLines(
+    initial: Expression | undefined,
+    cppName: string,
+    type: string,
+    depth = 0,
+  ): string[] {
+    if (initial === undefined) return [];
+    const emitter = this.getStructInitEmitter();
+    const linesOf = (value: Expression, target: string): string[] => {
+      if (value.kind === "ArrayLiteralExpression") {
+        return this.latePropertyLines(value, target, type, depth + 1);
+      }
+      if (value.kind !== "StructInitializerExpression") return [];
+      const members = value.elements.flatMap((element) => {
+        const held = this.initialMemberType(element.name, type);
+        return held === undefined
+          ? []
+          : this.latePropertyLines(
+              element.value,
+              `${target}.${emitter.memberName(element.name, type)}`,
+              held,
+              depth + 1,
+            );
+      });
+      const own = this.lateProperties.has(value)
+        ? propertySetsAfter({ ...value }, target, type, emitter)
+        : undefined;
+      return own === undefined ? members : [...members, own];
+    };
+    if (initial.kind === "StructInitializerExpression") {
+      return linesOf(initial, cppName);
+    }
+    if (
+      initial.kind !== "ArrayLiteralExpression" ||
+      initial.fill === true ||
+      initial.fillRest !== undefined
+    ) {
+      return [];
+    }
+    // A list is that of one ARRAY: an inner one may leave elements out
+    const sets = initial.elements.map((value) => linesOf(value, `__e${depth}`));
+    if (sets.every((lines) => lines.length === 0)) return [];
+    return [
+      "{",
+      `    size_t __n${depth} = 0;`,
+      `    for (auto& __e${depth} : ${cppName}) {`,
+      `        switch (__n${depth}++) {`,
+      ...sets.flatMap((lines, i) =>
+        lines.length === 0
+          ? []
+          : [
+              `            case ${i}: {`,
+              ...lines.map((line) => `                ${line}`),
+              "                break;",
+              "            }",
+            ],
+      ),
+      "        }",
+      "    }",
+      "}",
+    ];
+  }
+
   /**
    * C++ statements that run the start-up work of instance `cppName` declared
    * by `decl`: its members' FB_init, then each FB_init of its chain, base
@@ -8088,7 +8238,10 @@ export class CodeGenerator {
     if (!plan || !this.ast) return [];
     const stored = plan.storedInstance(decl.type);
     if (stored && plan.structDefinition(stored.name) !== undefined) {
-      return this.fbInitStructLines(stored, cppName, plan);
+      return [
+        ...this.fbInitStructLines(stored, cppName, plan),
+        ...this.latePropertyLines(decl.initialValue, cppName, stored.name),
+      ];
     }
     const fb = stored
       ? plan.chainFbs.get(stored.name.toUpperCase())
@@ -8099,6 +8252,7 @@ export class CodeGenerator {
     const savedFrame = this.outputTempFrame;
     this.outputTempFrame = temps;
     try {
+      const late = this.latePropertyLines(decl.initialValue, cppName, fb.name);
       const byElement = decl.fbInitLists !== undefined && stored.dims > 0;
       const lists = initArgumentLists(decl).map((args) =>
         this.fbInitCallLines(
@@ -8124,17 +8278,42 @@ export class CodeGenerator {
           "        }",
           "    });",
           "}",
+          ...late,
         ];
       }
       const body = lists[0]!;
-      if (stored.dims === 0) return [...temps, ...body];
+      if (stored.dims === 0) return [...temps, ...body, ...late];
       return [
         `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
         ...[...temps, ...body].map((line) => `    ${line}`),
         "});",
+        ...late,
       ];
     } finally {
       this.outputTempFrame = savedFrame;
+    }
+  }
+
+  /** The start-up work of an object no declaration names (`__NEW(T)`, a result), with no init arguments. */
+  private unnamedFbInitLines(
+    type: TypeReference,
+    cppName: string,
+    sourceSpan: SourceSpan,
+  ): string[] {
+    return this.fbInitInstanceLines(
+      { kind: "VarDeclaration", sourceSpan, names: [cppName], type },
+      cppName,
+    );
+  }
+
+  /** The start-up work of the instances the result `cppName` of type `type` holds. */
+  private emitResultFbInit(type: TypeReference, cppName: string): void {
+    for (const line of this.unnamedFbInitLines(
+      type,
+      cppName,
+      type.sourceSpan,
+    )) {
+      this.emit(`    ${line}`);
     }
   }
 
@@ -14762,10 +14941,25 @@ export class CodeGenerator {
         return `${this.generateExpression(expr.operand)}.deref()`;
       case "NewExpression": {
         const cppType = this.typeCodeGen.mapTypeToCpp(expr.allocationType.name);
+        const start =
+          expr.init !== undefined
+            ? this.fbInitInstanceLines(expr.init, "__o")
+            : this.unnamedFbInitLines(
+                expr.allocationType,
+                "__o",
+                expr.sourceSpan,
+              );
+        // A global's initial value comes before the block's class
+        const head =
+          this.atNamespaceScope && this.callLambdaDepth === 0
+            ? "[](auto& __o)"
+            : `[&](${cppType}& __o)`;
+        const init = start.length === 0 ? "" : `${head} { ${start.join(" ")} }`;
         if (expr.arraySize) {
-          return `strucpp::iec_new_array<${cppType}>(${this.generateExpression(expr.arraySize)})`;
+          const size = this.generateExpression(expr.arraySize);
+          return `strucpp::iec_new_array<${cppType}>(${size}${init === "" ? "" : `, ${init}`})`;
         }
-        return `strucpp::iec_new<${cppType}>()`;
+        return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
         const elements = expr.elements.map((e) => this.generateExpression(e));
@@ -15575,12 +15769,19 @@ export class CodeGenerator {
     // `PRG_A.x`: a member of a reached program's one shared instance.
     const reachedProgram = this.reachedProgramNamed(expr.name);
     if (reachedProgram !== undefined) {
-      return this.renderAccessTail(
+      const member = this.renderAccessTail(
         this.sharedProgramInstance(reachedProgram),
         expr,
         nameUpper,
         reachedProgram,
       );
+      return !this.keepReferenceWrapper && this.accessEndsInReference(expr)
+        ? this.refTarget(
+            member,
+            [expr.name, ...expr.fieldAccess].join("."),
+            expr,
+          )
+        : member;
     }
 
     // A shared global is accessed under its own mutex: a scalar by
@@ -17801,7 +18002,7 @@ export class CodeGenerator {
           ? this.currentFBName
           : upper === "SUPER"
             ? this.currentFBExtends
-            : undefined;
+            : this.reachedProgramNamed(expr.name);
       if (owner === undefined) return false;
       root = { name: owner, referenceKind: "none" };
     }
@@ -18638,9 +18839,7 @@ export class CodeGenerator {
         this.comparedStructName(expr.left) ??
         this.comparedStructName(expr.right);
       if (structName !== undefined) {
-        const l = this.structOperand(expr.left, left);
-        const r = this.structOperand(expr.right, right);
-        const eq = `[&](const auto& __l, const auto& __r) { return ${this.memberwiseEqual(structName, "__l", "__r", 0)}; }(${l}, ${r})`;
+        const eq = `[&](const auto& __l, const auto& __r) { return ${this.memberwiseEqual(structName, "__l", "__r", 0)}; }(${left}, ${right})`;
         return expr.operator === "=" ? eq : `!${eq}`;
       }
     }
@@ -19335,25 +19534,6 @@ export class CodeGenerator {
       : { fields: struct.definition.fields, library: struct.library };
   }
 
-  /** A STRUCT operand as its value: a plain REFERENCE TO is its target. */
-  private structOperand(expr: Expression, generated: string): string {
-    if (
-      expr.kind === "VariableExpression" &&
-      this.scopeRefKind(expr.name.toUpperCase()) === "reference_to" &&
-      !expr.isDereference &&
-      expr.fieldAccess.length === 0 &&
-      expr.subscripts.length === 0 &&
-      (expr.accessChain?.length ?? 0) === 0
-    ) {
-      return this.refTarget(
-        this.resolveVariableBaseName(expr.name),
-        expr.name,
-        expr,
-      );
-    }
-    return generated;
-  }
-
   private memberwiseEqual(
     typeName: string,
     l: string,
@@ -19559,6 +19739,9 @@ export class CodeGenerator {
           : `!${operand}`;
       }
       case "-": {
+        if (expr.signedNegation !== undefined) {
+          return `strucpp::iec_neg<${expr.signedNegation}_t>(${operand})`;
+        }
         // Negating a variable wraps like `0 - x`; a literal stays as written
         const computed =
           expr.operand.kind === "LiteralExpression"
@@ -22412,12 +22595,18 @@ export class CodeGenerator {
   ): string {
     const output = this.methodOutputParam(method);
     if (output === undefined) return makeCall(genArgs());
-    const explicit = callArgs.some(
+    const explicit = callArgs.find(
       (a) => a.isOutput && a.name?.toUpperCase() === output.name,
     );
-    if (explicit) {
+    if (explicit !== undefined) {
       const args = genArgs();
       const value = args[output.index];
+      // `M(q => a[F(k)])`: the target is computed once
+      if (value !== undefined && holdsCall(explicit.value)) {
+        const target = `__output_${this.tempVarCounter++}`;
+        args[output.index] = target;
+        return `[&]() -> decltype(auto) { auto&& ${target} = ${value}; ${makeCall(args)}; return (${target}); }()`;
+      }
       return value === undefined
         ? makeCall(args)
         : `(${makeCall(args)}, ${value})`;
@@ -25764,6 +25953,26 @@ export class CodeGenerator {
     source: string,
     indent: string,
   ): void {
+    // `m[F(k), F(k)]`: indices that change one another are computed in order first
+    if (target.kind === "VariableExpression") {
+      const indices = this.variableIndices(target).filter(
+        (ix) => !this.argumentSnapshots.has(ix),
+      );
+      if (indices.length > 1 && this.indicesMeet(target)) {
+        this.emit(`${indent}{`);
+        for (const ix of indices) {
+          const name = `__asi_${this.tempVarCounter++}`;
+          this.emit(
+            `${indent}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+          );
+          this.argumentSnapshots.set(ix, name);
+        }
+        this.emitCaptureToLvalue(target, source, indent);
+        for (const ix of indices) this.argumentSnapshots.delete(ix);
+        this.emit(`${indent}}`);
+        return;
+      }
+    }
     source = this.capturedEnum(target, source);
     if (
       target.structCaptureFrom !== undefined &&
@@ -27310,6 +27519,7 @@ export class CodeGenerator {
 
   private getStructInitEmitter(): StructInitEmitter {
     this.structInitEmitter ??= {
+      setsPropertiesLater: (expr): boolean => this.lateProperties.has(expr),
       emitValue: (value: Expression, stTypeName?: string): string =>
         this.ltimeIntoTime(
           stTypeName === undefined
@@ -27489,7 +27699,13 @@ export class CodeGenerator {
       "WCHAR",
     ];
     if (numericTypes.includes(upperType)) {
-      return "0";
+      // A TYPE, block or interface named CHAR has its own default
+      const own =
+        upperType.endsWith("CHAR") &&
+        ["type", "functionBlock", "interface"].includes(
+          this._symbolTables?.globalScope.lookup(upperType)?.kind ?? "",
+        );
+      return own ? "" : "0";
     }
 
     // User-defined types (structs, enums, arrays, subranges, type aliases)

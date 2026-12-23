@@ -1477,6 +1477,7 @@ function buildLibraryManifest(
         input.dependencies,
         defaultStringLength(input.features),
       ),
+      input.dependencies,
     );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
@@ -2948,6 +2949,7 @@ export function compileLibraries(
       dependencies,
       defaultStringLength(dialect.features),
     ),
+    dependencies,
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];

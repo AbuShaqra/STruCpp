@@ -26,6 +26,7 @@ import type {
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodDeclaration,
+  NewExpression,
   StructDefinition,
   TypeDeclaration,
   TypeReference,
@@ -728,6 +729,17 @@ export function prepareFbInit(
       );
     }
   }
+  if (!enabled) {
+    walkAST(ast, (node) => {
+      if (node.kind !== "NewExpression") return;
+      const { init, allocationType } = node as NewExpression;
+      if (init === undefined) return;
+      report.needFeature(
+        `The init argument list of __NEW(${allocationType.name})`,
+        init.fbInitSpan ?? init.sourceSpan,
+      );
+    });
+  }
   for (const fb of ast.functionBlocks) {
     const method = ownFbInit(fb);
     if (!method) continue;
@@ -814,10 +826,28 @@ export function validateFbInitArguments(
   ast: CompilationUnit,
   library: LibraryFbInitLookup,
   error: FbInitReporter,
+  warning: FbInitReporter,
 ): void {
-  const check = fbInitArgumentChecker(ast, library, error);
-  for (const { block } of placedBlocks(ast)) {
-    for (const decl of block.declarations) check(decl, block.blockType);
+  const check = fbInitArgumentChecker(ast, library, error, warning);
+  walkAST(ast, (node) => {
+    if (node.kind !== "NewExpression") return;
+    const { init, allocationType, sourceSpan } = node as NewExpression;
+    check(
+      init ?? {
+        kind: "VarDeclaration",
+        sourceSpan,
+        names: ["__NEW"],
+        type: allocationType,
+      },
+      undefined,
+    );
+  });
+  for (const { block, localTo } of placedBlocks(ast)) {
+    // A FUNCTION's or METHOD's VAR_INPUT is a copy of the caller's instance
+    const copied = localTo !== undefined && block.blockType === "VAR_INPUT";
+    for (const decl of block.declarations) {
+      if (!copied || decl.fbInitArguments) check(decl, block.blockType);
+    }
   }
   for (const t of ast.types) {
     if (t.definition.kind !== "StructDefinition") continue;
@@ -834,8 +864,9 @@ export function validateTestFbInitArguments(
   blocks: readonly VarBlock[],
   library: LibraryFbInitLookup,
   error: FbInitReporter,
+  warning: FbInitReporter,
 ): void {
-  const check = fbInitArgumentChecker(ast, library, error);
+  const check = fbInitArgumentChecker(ast, library, error, warning);
   for (const block of blocks) {
     for (const decl of block.declarations) check(decl, block.blockType);
   }
@@ -935,12 +966,54 @@ function fbInitArgumentChecker(
   ast: CompilationUnit,
   library: LibraryFbInitLookup,
   error: FbInitReporter,
+  /** Reports an input left out, which then has its type's default. */
+  warning: FbInitReporter,
 ): (decl: VarDeclaration, blockType: string | undefined) => void {
   const plan = new FbInitPlan(ast, library);
   const fbs = plan.chainFbs;
+  /** Warn about an instance that leaves out an FB_init input with no initial value. */
+  const missingInputs = (
+    decl: VarDeclaration,
+    block: string,
+    at: SourceSpan,
+    given: readonly Argument[],
+  ): void => {
+    if (plan.unrecordedWork(block) !== undefined) return;
+    const names = new Set(given.map((a) => a.name?.toUpperCase()));
+    for (const { method } of fbInitChain(fbs, block)) {
+      for (const input of method.varBlocks) {
+        if (input.blockType !== "VAR_INPUT") continue;
+        for (const d of input.declarations) {
+          if (d.initialValue !== undefined) continue;
+          const missing = d.names.find((n) => {
+            const upper = n.toUpperCase();
+            return (
+              !(FB_INIT_FLAGS as readonly string[]).includes(upper) &&
+              !names.has(upper)
+            );
+          });
+          if (missing === undefined) continue;
+          const what =
+            decl.names[0] === "__NEW"
+              ? `__NEW(${block})`
+              : `'${decl.names[0] ?? ""}'`;
+          warning(
+            `${what} leaves out the FB_init input '${declaredInputName(method, missing)}' of '${declaredLibraryName(fbs.get(block.toUpperCase())!)}', which TwinCAT refuses; it has its default value here`,
+            at,
+          );
+          return;
+        }
+      }
+    }
+  };
   return (decl: VarDeclaration, blockType: string | undefined): void => {
     const args = decl.fbInitArguments;
-    if (!args) return;
+    if (!args) {
+      if (blockType === "VAR_IN_OUT" || blockType === "VAR_EXTERNAL") return;
+      const block = plan.storedInstance(decl.type)?.name;
+      if (block !== undefined) missingInputs(decl, block, decl.sourceSpan, []);
+      return;
+    }
     const at = decl.fbInitSpan ?? decl.sourceSpan;
     if (blockType === "VAR_IN_OUT" || blockType === "VAR_EXTERNAL") {
       error(`Init arguments are not allowed in ${blockType}`, at);
@@ -991,6 +1064,14 @@ function fbInitArgumentChecker(
       const excess = namePositionalInitArguments(list, inits);
       if (excess !== undefined) {
         error(excess.message, excess.argument.sourceSpan);
+      }
+    }
+    if (upper !== undefined) {
+      for (const list of initArgumentLists(decl)) {
+        missingInputs(decl, stored!.name, at, [
+          ...list,
+          ...(decl.omittedInitArguments ?? []),
+        ]);
       }
     }
     for (const arg of [...args, ...(decl.omittedInitArguments ?? [])]) {

@@ -70,6 +70,22 @@ END_PROGRAM
       );
     });
 
+    it(`is refused behind a POINTER TO (${label})`, () => {
+      const message = (where: string): string =>
+        `POINTER TO ARRAY[*] is not supported in ${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+      expect(
+        compile(
+          `TYPE TV : ARRAY[*] OF INT; END_TYPE
+TYPE SV : STRUCT p : POINTER TO ARRAY[*] OF INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR p : POINTER TO TV; s : SV; END_VAR
+END_PROGRAM
+`,
+          { ...options, features: ["+pointer_to"] },
+        ).errors.map((e) => e.message),
+      ).toEqual([message("PROGRAM 'Main'"), message("STRUCT 'SV'")]);
+    });
+
     it(`is accepted as a FUNCTION or METHOD parameter and an FB in/out (${label})`, () => {
       expect(
         compile(
@@ -77,7 +93,6 @@ END_PROGRAM
 FUNCTION F : INT
 VAR_INPUT a : TV; END_VAR
 VAR_IN_OUT c : ARRAY[*, *] OF INT; END_VAR
-VAR p : POINTER TO ARRAY[*] OF INT; END_VAR
 F := a[LOWER_BOUND(a, 1)];
 END_FUNCTION
 FUNCTION_BLOCK FB

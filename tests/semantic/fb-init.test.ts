@@ -145,7 +145,15 @@ END_VAR
 END_PROGRAM
 `;
     expect(check(src)).toEqual([]);
-    expect(warnings(src)).toEqual([]);
+    const left = (at: string, name: string, input: string): string =>
+      `${at} '${name}' leaves out the FB_init input '${input}' of 'FB_A', which TwinCAT refuses; it has its default value here`;
+    expect(warnings(src)).toEqual([
+      left("16:11", "f", "s"),
+      left("17:28", "arr", "s"),
+      left("19:3", "plain", "P"),
+      left("11:13", "m", "s"),
+      left("12:20", "o", "P"),
+    ]);
     expect(check(src, { dialect: PROFILE })).toEqual([]);
     expect(compileErrors(src)).toEqual([]);
   });
@@ -231,7 +239,7 @@ IF x > 0 THEN stored := x; END_IF;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_H EXTENDS FB_H0
-VAR plain : INT := 3; inner : FB_A(p := stored + plain); other : FB_A(p := x); END_VAR
+VAR plain : INT := 3; inner : FB_A(p := stored + plain, s := ''); other : FB_A(p := x, s := ''); END_VAR
 METHOD FB_init
 VAR_INPUT x : INT; END_VAR
 END_METHOD

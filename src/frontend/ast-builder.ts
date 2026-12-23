@@ -180,6 +180,9 @@ export const INLINE_ENUM_PLACEHOLDER = "__INLINE_ENUM";
 /** Element type name of an array of arrays until `lowerInlineArrayElements` names it. */
 export const INLINE_ARRAY_ELEMENT_PLACEHOLDER = "__INLINE_ELEMENT";
 
+/** `maxLength` while the type's `lengthExpression` is not folded: no name a constant can have. */
+export const UNRESOLVED_LENGTH = "?";
+
 /** Every token under `node`, in source order. */
 function tokensOf(node: CstNode, into: IToken[] = []): IToken[] {
   for (const childArray of Object.values(node.children as CstChildren)) {
@@ -981,6 +984,7 @@ export class ASTBuilder {
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
     const internal = getFirstNode(children.internalVisibility) !== undefined;
+    const isAbstract = children.ABSTRACT !== undefined;
 
     const headerSemicolonToken = getFirstToken(children.Semicolon);
     const headerSemicolon = headerSemicolonToken
@@ -1036,6 +1040,9 @@ export class ASTBuilder {
       type,
       visibility,
       ...(internal ? { internal: true as const } : {}),
+      ...(isAbstract ? { isAbstract: true as const } : {}),
+      ...(children.FINAL !== undefined ? { isFinal: true as const } : {}),
+      ...(children.OVERRIDE !== undefined ? { isOverride: true as const } : {}),
       ...(headerSemicolon !== undefined ? { headerSemicolon } : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
@@ -1545,8 +1552,7 @@ export class ASTBuilder {
       result.elementTypeName = elementTypeName;
       const elementChain = this.elementReferenceChain(elementTypeNode);
       if (elementChain) result.elementReferenceChain = elementChain;
-      const elementLength = this.elementMaxLength(elementTypeNode);
-      if (elementLength !== undefined) result.elementMaxLength = elementLength;
+      this.setElementLength(result, elementTypeNode);
     }
     return result;
   }
@@ -2227,8 +2233,13 @@ export class ASTBuilder {
       result.referenceChain = chain;
     }
     if (outer.length > 0) result.outerNamespaces = outer;
+    const lengthNode = getFirstNode(children.expression);
     if (maxLength !== undefined) {
       result.maxLength = maxLength;
+    } else if (lengthNode !== undefined) {
+      result.maxLength = UNRESOLVED_LENGTH;
+      const length = this.buildExpression(lengthNode);
+      if (length !== undefined) result.lengthExpression = length;
     }
     return result;
   }
@@ -2349,17 +2360,23 @@ export class ASTBuilder {
     // Also on an ARRAY[*], whose element type is otherwise only in its name.
     const elementChain = this.elementReferenceChain(elementTypeNode);
     if (elementChain) result.elementReferenceChain = elementChain;
-    const elementLength = this.elementMaxLength(elementTypeNode);
-    if (elementLength !== undefined) result.elementMaxLength = elementLength;
+    this.setElementLength(result, elementTypeNode);
     return result;
   }
 
   /** The STRING / WSTRING length of an array's element type, when written. */
-  private elementMaxLength(
+  private setElementLength(
+    array: TypeReference,
     elementTypeNode: CstNode | undefined,
-  ): number | string | undefined {
-    if (!elementTypeNode) return undefined;
-    return this.buildTypeReference(elementTypeNode).maxLength;
+  ): void {
+    if (!elementTypeNode) return;
+    const element = this.buildTypeReference(elementTypeNode);
+    if (element.maxLength !== undefined) {
+      array.elementMaxLength = element.maxLength;
+    }
+    if (element.lengthExpression !== undefined) {
+      array.elementLengthExpression = element.lengthExpression;
+    }
   }
 
   /**
@@ -2467,6 +2484,10 @@ export class ASTBuilder {
       const value =
         (valueNode ? this.buildExpression(valueNode) : undefined) ??
         this.createDummyLiteral(stmtNode);
+      const setReset = getFirstNode(stmt.setResetAssignOperator);
+      if (setReset !== undefined) {
+        return this.buildCallResultSetReset(setReset, call, value, sourceSpan);
+      }
       return stmt.RefAssign
         ? {
             kind: "RefAssignStatement",
@@ -2587,46 +2608,17 @@ export class ASTBuilder {
       this.createDummyLiteral(node);
     const setResetNode = getFirstNode(children.setResetAssignOperator);
     if (setResetNode !== undefined) {
-      const opTokens = getAllTokens(
-        (setResetNode.children as CstChildren).Identifier,
-      );
-      const set = opTokens[0]?.image.toUpperCase() === "S";
       const targetNode = getFirstNode(children.variable);
-      const buildTarget = (n: CstNode | undefined): Expression =>
-        (n ? this.buildVariableExpression(n) : undefined) ??
-        this.createDummyVariable(node);
-      const sourceSpan = nodeToSourceSpan(node);
-      const read = buildTarget(targetNode);
-      const target = buildTarget(targetNode);
-      this.shareIndices(target, read);
-      const valueExpr: BinaryExpression = set
-        ? {
-            kind: "BinaryExpression",
-            sourceSpan,
-            operator: "OR",
-            left: read,
-            right: value,
-          }
-        : {
-            kind: "BinaryExpression",
-            sourceSpan,
-            operator: "AND",
-            left: read,
-            right: {
-              kind: "UnaryExpression",
-              sourceSpan,
-              operator: "NOT",
-              operand: value,
-            } satisfies UnaryExpression,
-          };
       return [
-        {
-          kind: "AssignmentStatement",
-          sourceSpan,
-          target,
-          value: valueExpr,
-          setReset: set ? ("S" as const) : ("R" as const),
-        },
+        this.buildSetReset(
+          node,
+          setResetNode,
+          () =>
+            (targetNode
+              ? this.buildVariableExpression(targetNode)
+              : undefined) ?? this.createDummyVariable(node),
+          value,
+        ),
       ];
     }
 
@@ -2677,6 +2669,118 @@ export class ASTBuilder {
 
   /** Numbers given by {@link shareIndices}. */
   private sharedIndexCount = 0;
+
+  /**
+   * `f.M().b S= v`: the value first, then the call once, and a store only
+   * when the value is TRUE: `IF v THEN f.M().b := TRUE; ELSE f.M(); END_IF`.
+   */
+  private buildCallResultSetReset(
+    operator: CstNode,
+    target: Expression,
+    value: Expression,
+    sourceSpan: SourceSpan,
+  ): Statement {
+    const set =
+      getAllTokens(
+        (operator.children as CstChildren).Identifier,
+      )[0]?.image.toUpperCase() === "S";
+    const bool = (b: boolean): LiteralExpression => ({
+      kind: "LiteralExpression",
+      sourceSpan: value.sourceSpan,
+      literalType: "BOOL",
+      value: b,
+      rawValue: b ? "TRUE" : "FALSE",
+    });
+    const store: AssignmentStatement = {
+      kind: "AssignmentStatement",
+      sourceSpan,
+      target,
+      value: bool(set),
+      setReset: set ? "S" : "R",
+    };
+    const call =
+      target.kind === "CallResultAccessExpression"
+        ? structuredClone(target.call)
+        : undefined;
+    // An index with a call runs too: `f.M().a[N()]` is read, not stored
+    const readsIndex =
+      target.kind === "CallResultAccessExpression" &&
+      target.accessChain.some(
+        (step) =>
+          step.kind === "subscript" &&
+          step.indices.some((i) => i.kind !== "LiteralExpression"),
+      );
+    // S= takes the numbers 0 and 1 too
+    const number =
+      value.kind === "LiteralExpression" && value.literalType === "INT"
+        ? value.value
+        : undefined;
+    return {
+      kind: "IfStatement",
+      sourceSpan,
+      condition: number === 0 || number === 1 ? bool(number === 1) : value,
+      thenStatements: [store],
+      elsifClauses: [],
+      elseStatements: readsIndex
+        ? [
+            {
+              kind: "IfStatement",
+              sourceSpan,
+              condition: structuredClone(target),
+              thenStatements: [],
+              elsifClauses: [],
+              elseStatements: [],
+            },
+          ]
+        : call === undefined
+          ? []
+          : [{ kind: "FunctionCallStatement", sourceSpan, call }],
+    };
+  }
+
+  /** `target S= value` as `target := target OR value`, `R=` as `target AND NOT value`. */
+  private buildSetReset(
+    node: CstNode,
+    operator: CstNode,
+    buildTarget: () => Expression,
+    value: Expression,
+  ): AssignmentStatement {
+    const set =
+      getAllTokens(
+        (operator.children as CstChildren).Identifier,
+      )[0]?.image.toUpperCase() === "S";
+    const sourceSpan = nodeToSourceSpan(node);
+    const read = buildTarget();
+    const target = buildTarget();
+    this.shareIndices(target, read);
+    const valueExpr: BinaryExpression = set
+      ? {
+          kind: "BinaryExpression",
+          sourceSpan,
+          operator: "OR",
+          left: read,
+          right: value,
+        }
+      : {
+          kind: "BinaryExpression",
+          sourceSpan,
+          operator: "AND",
+          left: read,
+          right: {
+            kind: "UnaryExpression",
+            sourceSpan,
+            operator: "NOT",
+            operand: value,
+          } satisfies UnaryExpression,
+        };
+    return {
+      kind: "AssignmentStatement",
+      sourceSpan,
+      target,
+      value: valueExpr,
+      setReset: set ? "S" : "R",
+    };
+  }
 
   /** Mark the indices with calls of two copies of one target, to be computed once. */
   private shareIndices(target: Expression, copy: Expression): void {
@@ -3641,10 +3745,30 @@ export class ASTBuilder {
       }
     }
 
+    let init: VarDeclaration | undefined;
+    const initNode = getFirstNode(children.fbInitArguments);
+    if (initNode !== undefined) {
+      const list = getFirstNode(
+        (initNode.children as CstChildren).argumentList,
+      );
+      const omitted =
+        list === undefined ? [] : this.buildOmittedArguments(list);
+      init = {
+        kind: "VarDeclaration",
+        sourceSpan: nodeToSourceSpan(node),
+        names: ["__NEW"],
+        type: allocationType,
+        fbInitArguments: list === undefined ? [] : this.buildArguments(list),
+        fbInitSpan: nodeToSourceSpan(initNode),
+        ...(omitted.length > 0 ? { omittedInitArguments: omitted } : {}),
+      };
+    }
+
     return {
       kind: "NewExpression",
       sourceSpan: nodeToSourceSpan(node),
       allocationType,
+      ...(init !== undefined ? { init } : {}),
       ...(arraySize !== undefined ? { arraySize } : {}),
     };
   }
@@ -4868,18 +4992,34 @@ export class ASTBuilder {
     const caret = children.Caret ? { selfCaret: true as const } : {};
 
     const stepsNode = getFirstNode(children.memberSteps);
-    const steps = stepsNode
-      ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
-      : [];
-    const target: VariableExpression = {
+    const buildSteps = (): AccessStep[] =>
+      stepsNode
+        ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
+        : [];
+    const buildTarget = (path: AccessStep[]): VariableExpression => ({
       ...this.selfAccessVariable(
         "THIS",
         memberName,
-        steps,
+        path,
         nodeToSourceSpan(node),
       ),
       ...caret,
-    };
+    });
+    const steps = buildSteps();
+    const target = buildTarget(steps);
+
+    // THIS.member S= value;
+    const setResetNode = getFirstNode(children.setResetAssignOperator);
+    if (setResetNode !== undefined) {
+      const exprNode = getFirstNode(children.expression);
+      return this.buildSetReset(
+        node,
+        setResetNode,
+        () => buildTarget(buildSteps()),
+        (exprNode ? this.buildExpression(exprNode) : undefined) ??
+          this.createDummyLiteral(node),
+      );
+    }
 
     // THIS.member REF= variable;
     if (children.RefAssign) {
@@ -5075,13 +5215,16 @@ export class ASTBuilder {
         // A typed integer literal is exact (`SINT#16#FF` is -1)
         const exact = exactIntegerValue(expr);
         if (exact !== undefined) return Number(exact);
+        // `TRUE`, `'5'` and `2.0` are no integers
+        if (expr.literalType !== "INT") return undefined;
         const val = Number(expr.value);
         if (!isNaN(val) && Number.isInteger(val)) return val;
       }
       if (
         expr.kind === "UnaryExpression" &&
         expr.operator === "-" &&
-        expr.operand.kind === "LiteralExpression"
+        expr.operand.kind === "LiteralExpression" &&
+        expr.operand.literalType === "INT"
       ) {
         // A typed literal is exact (`-SINT#16#FF` is 1, not -255)
         const exact = exactIntegerValue(expr);

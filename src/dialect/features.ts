@@ -406,14 +406,14 @@ export const FEATURES = Object.freeze(
       ],
     },
     differing_signatures: {
-      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
+      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
       summary:
         "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's",
       constructs: [
         "PROPERTY of another type than the INTERFACE's",
         "Inherited METHOD with inputs of other types than the INTERFACE's",
         "METHOD or PROPERTY redeclared with another result type",
-        "Alias for its type in a METHOD's inputs or result",
+        "Alias for its type in a METHOD's inputs, outputs or result",
       ],
     },
     accessor_parameters: {
@@ -447,15 +447,25 @@ export const FEATURES = Object.freeze(
       summary: "NOT of a signed integer as the unsigned number of its width",
       constructs: ["NOT of a signed integer, stored in a wider type"],
     },
+    signed_negation: {
+      docs: "`-` of an unsigned integer or bit string of 32 or 64 bits is signed in its width: `l := -ud` of a UDINT 5 is -5 and `-ud < 0` is TRUE; without the feature it stays unsigned, 4294967291",
+      summary: "- of an unsigned integer gives the signed value",
+      constructs: ["the sign `-` before an unsigned integer or a bit string"],
+    },
     inline_subranges: {
       docs: "a subrange written as the element type of an `ARRAY` or as the type of a FUNCTION, METHOD or PROPERTY, `ARRAY[1..2] OF UINT(1..5)`, `FUNCTION F : UINT(0..3)`",
       summary: "a subrange as an ARRAY element type or a result type",
       constructs: ["A subrange as the element type of an ARRAY or a result"],
     },
     sizeof_bounds: {
-      docs: "`SIZEOF(T)` of a type in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`",
+      docs: "`SIZEOF(T)` of a type or a variable in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`",
       summary: "SIZEOF of a type in a constant bound",
       constructs: ["SIZEOF in the bounds of an ARRAY or a subrange"],
+    },
+    string_length_expressions: {
+      docs: "the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant",
+      summary: "a STRING length written as a constant expression",
+      constructs: ["STRING lengths as expressions"],
     },
     same_width_comparison: {
       docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too",

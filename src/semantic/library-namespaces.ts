@@ -1127,6 +1127,15 @@ export function lowerLibraryNamespaces(
             lowerNode(dim.start, locals, true);
             lowerNode(dim.end, locals, true);
           }
+          for (const bound of [
+            t.lengthExpression,
+            t.elementLengthExpression,
+            ...(t.inlineDefinition?.kind === "SubrangeDefinition"
+              ? [t.inlineDefinition.lowerBound, t.inlineDefinition.upperBound]
+              : []),
+          ]) {
+            if (bound !== undefined) lowerNode(bound, locals, true);
+          }
           break;
         }
       }

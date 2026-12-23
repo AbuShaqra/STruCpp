@@ -26,6 +26,8 @@ import {
   libraryEnumValueTable,
   resolveArrayBounds,
 } from "./array-bounds.js";
+import { FEATURES } from "../dialect/features.js";
+import { hasFeature } from "../dialect/gates.js";
 import { defaultStringLength } from "./string-default-length.js";
 import { typeSizeOptions } from "./type-sizes.js";
 import {
@@ -212,6 +214,12 @@ export function resolveTestFileArrayBounds(
         ),
       ),
       libraryEnumValues: libraryEnumValueTable(libraries),
+      ...(options.features === undefined ||
+      hasFeature(options.features, FEATURES.string_length_expressions)
+        ? {}
+        : {
+            stringLengthRefusal: `a STRING length written as an expression needs the feature ${FEATURES.string_length_expressions.id}`,
+          }),
       sizes:
         options.features === undefined
           ? undefined
