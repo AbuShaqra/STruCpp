@@ -85,6 +85,7 @@ const EXPECTED_FEATURE_IDS = [
   "default_var_external_access",
   "qualified_only_attribute",
   "bit_variables",
+  "differing_signatures",
   "enum_as_number",
   "strict_enumerations",
   "var_in_out_constant",

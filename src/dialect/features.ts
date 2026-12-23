@@ -398,6 +398,16 @@ export const FEATURES = Object.freeze(
         "BIT as the result of a METHOD or PROPERTY",
       ],
     },
+    differing_signatures: {
+      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
+      summary:
+        "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's",
+      constructs: [
+        "PROPERTY of another type than the INTERFACE's",
+        "Inherited METHOD with inputs of other types than the INTERFACE's",
+        "METHOD or PROPERTY redeclared with another result type",
+      ],
+    },
     enum_as_number: {
       docs: "an enumeration's number where TwinCAT takes it: integer `CASE` labels for an enumeration, an enumeration's values as labels for an integer, an enumeration as `FOR` control variable, stored in a REAL or LREAL, and as argument of the numeric standard functions, beside an integer in `SEL`, `MUX`, `MAX`, `MIN` and `LIMIT` included (with `enum_integer_ops`)",
       summary:

@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * METHODs and PROPERTYs whose C++ types differ from those of the INTERFACE
+ * member they stand for, or of the base block's member they redeclare. Such an
+ * interface member is overridden in an adapter class between the interface and
+ * the block, which converts the values; a result type that differs is told
+ * apart by a defaulted `own_type<T>` parameter, as C++ does not overload on it.
+ */
+
+import type {
+  CompilationUnit,
+  InterfaceDeclaration,
+  MethodDeclaration,
+  PropertyDeclaration,
+  TypeReference,
+} from "../frontend/ast.js";
+
+type Block = CompilationUnit["functionBlocks"][number];
+
+/** A block's base, nearest first; a library's as its archive records it. */
+export interface BlockAncestor {
+  name: string;
+  cppName: string;
+  methods: readonly MethodDeclaration[];
+  properties: readonly PropertyDeclaration[];
+  implements?: readonly string[];
+}
+
+/** An interface member that a block provides with other types. */
+export type AdaptedMember =
+  | {
+      kind: "method";
+      wanted: MethodDeclaration;
+      provided: MethodDeclaration;
+      from: BlockAncestor;
+    }
+  | {
+      kind: "property";
+      wanted: PropertyDeclaration;
+      provided: PropertyDeclaration;
+      from: BlockAncestor;
+    };
+
+export interface SignatureAdapter {
+  /** The interface in the block's base clause. */
+  base: string;
+  members: Array<{ owner: InterfaceDeclaration; member: AdaptedMember }>;
+}
+
+export interface SignaturePlan {
+  /** `M.NAME` and `P.NAME` of the members with more than one result type. */
+  tagged: ReadonlySet<string>;
+  /** By upper-cased block name. */
+  adapters: ReadonlyMap<string, SignatureAdapter[]>;
+}
+
+/** The types of a METHOD's inputs, in order. */
+export function inputTypes(method: MethodDeclaration): TypeReference[] {
+  return method.varBlocks
+    .filter((b) => b.blockType === "VAR_INPUT")
+    .flatMap((b) => b.declarations.flatMap((d) => d.names.map(() => d.type)));
+}
+
+export function planSignatures(
+  ast: CompilationUnit,
+  ancestorsOf: (fb: Block) => BlockAncestor[],
+  /** The interfaces in the block's C++ base clause. */
+  ownInterfaces: (fb: Block) => string[],
+  cppType: (type: TypeReference) => string,
+): SignaturePlan {
+  const interfaces = new Map(
+    ast.interfaces.map((i) => [i.name.toUpperCase(), i]),
+  );
+  /** `roots` with the interfaces they extend, each once. */
+  const reach = (roots: readonly string[]): InterfaceDeclaration[] => {
+    const found = new Set<InterfaceDeclaration>();
+    const visit = (name: string): void => {
+      const itf = interfaces.get(name.toUpperCase());
+      if (itf === undefined || found.has(itf)) return;
+      found.add(itf);
+      (itf.extends ?? []).forEach(visit);
+    };
+    roots.forEach(visit);
+    return [...found];
+  };
+  const tagged = new Set<string>();
+  const adapters = new Map<string, SignatureAdapter[]>();
+  for (const fb of ast.functionBlocks) {
+    if (fb.extends === undefined && fb.implements === undefined) continue;
+    const chain: BlockAncestor[] = [
+      { ...fb, cppName: fb.name },
+      ...ancestorsOf(fb),
+    ];
+    const results = new Map<string, string>();
+    const result = (key: string, type: TypeReference | undefined): void => {
+      const text = type === undefined ? "void" : cppType(type);
+      const known = results.get(key);
+      if (known === undefined) results.set(key, text);
+      else if (known !== text) tagged.add(key);
+    };
+    for (const owner of [
+      ...chain,
+      ...reach(chain.flatMap((c) => c.implements ?? [])),
+    ]) {
+      for (const m of owner.methods) {
+        if (m.fromAction === true || m.fromAccessor === true) continue;
+        result(`M.${m.name.toUpperCase()}`, m.returnType);
+      }
+      for (const p of owner.properties) {
+        result(`P.${p.name.toUpperCase()}`, p.type);
+      }
+    }
+
+    const done = new Set<object>();
+    const own: SignatureAdapter[] = [];
+    for (const base of ownInterfaces(fb)) {
+      const members: SignatureAdapter["members"] = [];
+      for (const owner of reach([base])) {
+        for (const wanted of owner.methods) {
+          const upper = wanted.name.toUpperCase();
+          const from = chain.find((c) =>
+            c.methods.some(
+              (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
+            ),
+          );
+          const provided = from?.methods.find(
+            (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
+          );
+          if (from === undefined || provided === undefined) continue;
+          const want = inputTypes(wanted).map(cppType);
+          const have = inputTypes(provided).map(cppType);
+          if (
+            done.has(wanted) ||
+            want.length !== have.length ||
+            want.every((t, i) => t === have[i])
+          ) {
+            continue;
+          }
+          done.add(wanted);
+          members.push({
+            owner,
+            member: { kind: "method", wanted, provided, from },
+          });
+        }
+        for (const wanted of owner.properties) {
+          const upper = wanted.name.toUpperCase();
+          const has = (p: PropertyDeclaration): boolean =>
+            p.name.toUpperCase() === upper;
+          const from = chain.find((c) => c.properties.some(has));
+          const provided = from?.properties.find(has);
+          if (
+            from === undefined ||
+            provided === undefined ||
+            done.has(wanted) ||
+            cppType(wanted.type) === cppType(provided.type)
+          ) {
+            continue;
+          }
+          done.add(wanted);
+          members.push({
+            owner,
+            member: { kind: "property", wanted, provided, from },
+          });
+        }
+      }
+      if (members.length > 0) own.push({ base, members });
+    }
+    if (own.length > 0) adapters.set(fb.name.toUpperCase(), own);
+  }
+  return { tagged, adapters };
+}
+
+/** The class between a block and the interface `base` of its base clause. */
+export function adapterName(block: string, base: string): string {
+  return `${block}__${base}`;
+}

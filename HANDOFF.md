@@ -132,8 +132,7 @@ This file is the summary; that file is the detail.
   `library-struct-interface-e2e.test.ts`.
 - **Found while fixing batch 5, after batch 7:** (F21) a program using two libraries' different TYPEs of a runtime
   name (`MID`) is refused, `Cannot assign MID__L to parameter 'x' of type MID`; (F22) `LA.SH` in a library compiled against LA
-  that declares a different `SH` is refused ("hides here"); (F23) TwinCAT does not compare a PROPERTY's type with the interface's
-  at all (STRING(80) for STRING(255), DWORD for a DINT alias), we refuse; (F24) OVERRIDE compares types exactly, aliases not asked;
+  that declares a different `SH` is refused ("hides here"); (F23, F24, F55) see "Differing signatures" below;
   (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
@@ -188,8 +187,14 @@ This file is the summary; that file is the detail.
   UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
   Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
 - **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
-  the use (C0177); (F55) TwinCAT accepts an inherited METHOD whose input
-  type differs from the interface's (DINT for INT), we refuse it for own blocks.
+  the use (C0177).
+- **Differing signatures (F23, F24, F55; branch `feature/twincat-differing-signatures`, merged):** by the feature `differing_signatures`
+  (TwinCAT profile only) a PROPERTY's type and an inherited METHOD's inputs may differ from the INTERFACE's where values convert
+  (`mayDiffer`, `checkRedeclaredResults`, `analyzer.ts`). C++: a class `<block>__<interface>` between the two overrides the interface's member
+  and converts (`signature-adapters.ts`, `emitSignatureAdapters`); a name with more than one result type gets a defaulted `own_type<T>`
+  parameter, in the emitted copy of a library's classes too (`withOwnTypes`). OVERRIDE is compared through aliases in every dialect. Left: an
+  inherited METHOD with another number of parameters or other outputs, which TwinCAT accepts, stays refused; a member redeclared with
+  another result type hides the base's instead of overriding it, with a warning. Tests: `differing-signatures-e2e.test.ts`.
 - **Library defaults and pointer results (F63 to F72, branch `fix/findings-library-values`, merged):** a library TYPE's default is
   written to the manifest with its constants' values, each by its declared type (`KA[1]`, `KS.a`, `LA.K * 2`, `KR / 2` of a REAL;
   `src/library/constant-values.ts`), `NOT 16#0F` as its value in the element's type; one that cannot be written gives a warning, where it

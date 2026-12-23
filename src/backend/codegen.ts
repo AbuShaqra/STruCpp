@@ -225,6 +225,13 @@ import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
 import { withLibraryMockHooks } from "./library-mock-hooks.js";
+import {
+  adapterName,
+  inputTypes,
+  planSignatures,
+  type BlockAncestor,
+  type SignaturePlan,
+} from "./signature-adapters.js";
 
 // =============================================================================
 // Located Variable Support
@@ -4179,7 +4186,7 @@ export class CodeGenerator {
         earlyArchive = archive.manifest.name;
         this.emitHeader(`// Library: ${archive.manifest.name}`);
       }
-      const { header } = this.withSharedBases(chunk);
+      const { header } = this.withOwnTypes(this.withSharedBases(chunk));
       for (const line of header.split("\n")) this.emitHeader(line);
     }
     if (earlyArchive !== undefined) this.emitHeader("");
@@ -5115,15 +5122,18 @@ export class CodeGenerator {
       bases.push(`public ${fb.extends}`);
     }
     if (fb.implements) {
-      const inherited = this.inheritedImplements.get(fb.name.toUpperCase());
-      for (const iface of distinctNames(fb.implements)) {
-        if (inherited?.has(iface.toUpperCase()) === true) continue;
-        bases.push(this.interfaceBaseSpec(iface));
+      for (const iface of this.ownInterfaces(fb)) {
+        bases.push(
+          this.hasAdapter(fb, iface)
+            ? `public ${adapterName(fb.name, iface)}`
+            : this.interfaceBaseSpec(iface),
+        );
       }
     }
     const inheritance = bases.length > 0 ? ` : ${bases.join(", ")}` : "";
     const finalSpec = fb.isFinal ? " final" : "";
 
+    this.emitSignatureAdapters(fb, true);
     this.emitHeaderLineDirective(fb.sourceSpan.startLine);
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${fb.name}${finalSpec}${inheritance} {`);
@@ -5248,6 +5258,7 @@ export class CodeGenerator {
       this.generatePropertyDeclarations(fb.properties);
     }
 
+    this.emitAdaptedNames(fb);
     this.emitInheritedInterfaceOverrides(fb);
 
     if (this.fbInitPlan?.needsMembers(fb) === true) {
@@ -5275,29 +5286,20 @@ export class CodeGenerator {
     this.emitHeader("};");
     this.emitHeaderLineReset();
     this.emitHeader("");
+    this.emitSignatureAdapters(fb, false);
   }
 
-  /**
-   * Interface methods and property accessors an FB provides only through a
-   * base FB that does not implement that interface: C++ needs an override in
-   * this class, which calls the base's.
-   */
-  private emitInheritedInterfaceOverrides(
+  /** The blocks `fb` extends, nearest first, a library's included. */
+  private blockAncestors(
     fb: CompilationUnit["functionBlocks"][number],
-  ): void {
+  ): BlockAncestor[] {
     const ast = this.ast;
-    if (!ast || !fb.implements || fb.isAbstract) return;
+    const ancestors: BlockAncestor[] = [];
+    if (!ast) return ancestors;
     const fbNamed = (
       name: string | undefined,
     ): CompilationUnit["functionBlocks"][number] | undefined =>
       name === undefined ? undefined : blockNamed(ast, name.toUpperCase());
-    const ancestors: Array<{
-      name: string;
-      cppName: string;
-      methods: readonly MethodDeclaration[];
-      properties: readonly PropertyDeclaration[];
-      implements?: readonly string[];
-    }> = [];
     const seen = new Set([fb.name.toUpperCase()]);
     let baseName = fb.extends;
     for (
@@ -5328,6 +5330,190 @@ export class CodeGenerator {
           : {}),
       });
     }
+    return ancestors;
+  }
+
+  private signaturePlanCache: SignaturePlan | undefined;
+
+  /** See signature-adapters.ts. */
+  private signaturePlan(): SignaturePlan {
+    if (this.signaturePlanCache !== undefined) return this.signaturePlanCache;
+    if (!this.ast) return { tagged: new Set(), adapters: new Map() };
+    this.signaturePlanCache = planSignatures(
+      this.ast,
+      (fb) => this.blockAncestors(fb),
+      (fb) => (fb.isAbstract && !fb.implements ? [] : this.ownInterfaces(fb)),
+      (type) => this.mapTypeRefToCpp(type).replaceAll("::strucpp::", ""),
+    );
+    // Names an archive was compiled with
+    const tagged = new Set(this.signaturePlanCache.tagged);
+    for (const archive of this.libraryEmissions.map((e) => e.archive)) {
+      for (const chunk of archive.chunks ?? []) {
+        if (!chunk.header.includes("own_type<")) continue;
+        for (const m of chunk.header.matchAll(
+          /(get_)?(\w+)\([^()]*own_type<[^()]*\)/g,
+        )) {
+          tagged.add(`${m[1] ? "P" : "M"}.${m[2]!.toUpperCase()}`);
+        }
+      }
+    }
+    this.signaturePlanCache = { ...this.signaturePlanCache, tagged };
+    return this.signaturePlanCache;
+  }
+
+  /** The interfaces in the C++ base clause of `fb`. */
+  private ownInterfaces(
+    fb: CompilationUnit["functionBlocks"][number],
+  ): string[] {
+    const inherited = this.inheritedImplements.get(fb.name.toUpperCase());
+    return distinctNames(fb.implements ?? []).filter(
+      (i) => inherited?.has(i.toUpperCase()) !== true,
+    );
+  }
+
+  /** Whether `fb` derives from the interface `base` through an adapter class. */
+  private hasAdapter(
+    fb: CompilationUnit["functionBlocks"][number],
+    base: string,
+  ): boolean {
+    const own = this.signaturePlan().adapters.get(fb.name.toUpperCase());
+    return own?.some((a) => a.base === base) === true;
+  }
+
+  /** The parameter that tells the result type of a member apart, or "". */
+  private ownTypeParam(
+    key: "M" | "P",
+    name: string,
+    type: string,
+    declared: boolean,
+  ): string {
+    if (!this.signaturePlan().tagged.has(`${key}.${name.toUpperCase()}`)) {
+      return "";
+    }
+    return `strucpp::own_type<${type}>${declared ? " = {}" : ""}`;
+  }
+
+  /**
+   * The classes between `fb` and the interfaces whose members it provides
+   * with other types, before its class (`declared`) or their bodies after it.
+   */
+  private emitSignatureAdapters(
+    fb: CompilationUnit["functionBlocks"][number],
+    declared: boolean,
+  ): void {
+    const adapters = this.signaturePlan().adapters.get(fb.name.toUpperCase());
+    if (adapters === undefined) return;
+    if (declared) this.emitHeader(`class ${fb.name};`);
+    for (const adapter of adapters) {
+      const name = adapterName(fb.name, adapter.base);
+      const lines: string[] = [];
+      const add = (head: string, tail: string, body: string): void => {
+        lines.push(
+          declared
+            ? `    ${head}${tail} override;`
+            : `inline ${head.replace(/([\w:<>, ]+ )(\w+\()/, `$1${name}::$2`)}${tail} { ${body} }`,
+        );
+      };
+      for (const { owner, member } of adapter.members) {
+        if (member.kind === "property") {
+          const { wanted, provided } = member;
+          const type = this.mapTypeRefToCpp(wanted.type);
+          const own = this.mapTypeRefToCpp(provided.type);
+          if (wanted.getter) {
+            add(
+              `${type} get_${wanted.name}(${this.ownTypeParam("P", wanted.name, type, false)})`,
+              " const",
+              `return static_cast<${type}>(static_cast<const ${fb.name}&>(*this).get_${provided.name}());`,
+            );
+          }
+          if (wanted.setter) {
+            add(
+              `void set_${wanted.name}(${type} ${wanted.name})`,
+              "",
+              `static_cast<${fb.name}&>(*this).set_${provided.name}(static_cast<${own}>(${wanted.name}));`,
+            );
+          }
+          continue;
+        }
+        const { wanted, provided, from } = member;
+        const result = wanted.returnType
+          ? this.mapTypeRefToCpp(wanted.returnType)
+          : "void";
+        const given = inputTypes(provided).map((t) => this.mapTypeRefToCpp(t));
+        let input = 0;
+        const args = wanted.varBlocks.flatMap((b) =>
+          b.blockType !== "VAR_INPUT" &&
+          b.blockType !== "VAR_IN_OUT" &&
+          b.blockType !== "VAR_OUTPUT"
+            ? []
+            : b.declarations.flatMap((d) =>
+                d.names.map((n) => {
+                  const param = this.paramCppName(
+                    n,
+                    d.type.name,
+                    collisionScope(owner.name, wanted.name),
+                  );
+                  return b.blockType === "VAR_INPUT"
+                    ? `static_cast<${given[input++]}>(${param})`
+                    : param;
+                }),
+              ),
+        );
+        add(
+          `${result} ${this.methodCppName(owner.name, wanted.name)}(${this.generateMethodParamList(wanted, owner.name)})`,
+          "",
+          `return static_cast<${fb.name}&>(*this).${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
+        );
+      }
+      if (declared) {
+        this.emitHeader(
+          `struct ${name} : ${this.interfaceBaseSpec(adapter.base)} {`,
+        );
+        for (const line of lines) this.emitHeader(line);
+        this.emitHeader("};");
+      } else {
+        for (const line of lines) this.emitHeader(line);
+      }
+    }
+    this.emitHeader("");
+  }
+
+  /** `using` lines for the members a base block provides beside an adapter's of their name. */
+  private emitAdaptedNames(
+    fb: CompilationUnit["functionBlocks"][number],
+  ): void {
+    const names = new Set<string>();
+    for (const adapter of this.signaturePlan().adapters.get(
+      fb.name.toUpperCase(),
+    ) ?? []) {
+      for (const { member } of adapter.members) {
+        const { from, provided } = member;
+        if (from.name.toUpperCase() === fb.name.toUpperCase()) continue;
+        if (member.kind === "method") {
+          names.add(
+            `${from.cppName}::${this.methodCppName(from.name, provided.name)}`,
+          );
+          continue;
+        }
+        const { getter, setter } = member.provided;
+        if (getter) names.add(`${from.cppName}::get_${provided.name}`);
+        if (setter) names.add(`${from.cppName}::set_${provided.name}`);
+      }
+    }
+    for (const name of names) this.emitHeader(`    using ${name};`);
+  }
+
+  /**
+   * Interface methods and property accessors an FB provides only through a
+   * base FB that does not implement that interface: C++ needs an override in
+   * this class, which calls the base's.
+   */
+  private emitInheritedInterfaceOverrides(
+    fb: CompilationUnit["functionBlocks"][number],
+  ): void {
+    const ast = this.ast;
+    if (!ast || !fb.implements || fb.isAbstract) return;
+    const ancestors = this.blockAncestors(fb);
     if (ancestors.length === 0) return;
     // Interfaces reached from IMPLEMENTS lists, with their EXTENDS bases
     const reach = (roots: readonly string[]): Set<string> => {
@@ -5347,6 +5533,11 @@ export class CodeGenerator {
     const inherited = reach(ancestors.flatMap((a) => a.implements ?? []));
     const lines: string[] = [];
     const done = new Set<string>();
+    const adapted = new Set<object>(
+      (this.signaturePlan().adapters.get(fb.name.toUpperCase()) ?? []).flatMap(
+        (a) => a.members.map((m) => m.member.wanted),
+      ),
+    );
     for (const ifaceName of reach(fb.implements)) {
       if (inherited.has(ifaceName)) continue;
       const iface = ast.interfaces.find(
@@ -5355,7 +5546,7 @@ export class CodeGenerator {
       if (!iface) continue;
       for (const m of iface.methods) {
         const key = m.name.toUpperCase();
-        if (done.has(key)) continue;
+        if (done.has(key) || adapted.has(m)) continue;
         if (fb.methods.some((x) => x.name.toUpperCase() === key)) continue;
         for (const a of ancestors) {
           const base = a.methods.find(
@@ -5377,6 +5568,7 @@ export class CodeGenerator {
       }
       for (const p of iface.properties) {
         const key = `.${p.name.toUpperCase()}`;
+        if (adapted.has(p)) continue;
         if (fb.properties.some((x) => `.${x.name.toUpperCase()}` === key)) {
           continue;
         }
@@ -5391,7 +5583,7 @@ export class CodeGenerator {
         if (p.getter && base.getter && !done.has(`GET${key}`)) {
           done.add(`GET${key}`);
           lines.push(
-            `    ${type} get_${base.name}() const override { return ${owner.cppName}::get_${base.name}(); }`,
+            `    ${type} get_${base.name}(${this.ownTypeParam("P", base.name, type, true)}) const override { return ${owner.cppName}::get_${base.name}(); }`,
           );
         }
         if (p.setter && base.setter && !done.has(`SET${key}`)) {
@@ -5436,7 +5628,7 @@ export class CodeGenerator {
         ),
       );
     const name = this.methodCppName(owner, method.name);
-    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner)}) override { return ${target}(${args.join(", ")}); }`;
+    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner, true)}) override { return ${target}(${args.join(", ")}); }`;
   }
 
   /**
@@ -5707,7 +5899,7 @@ export class CodeGenerator {
       const returnType = method.returnType
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
-      const params = this.generateMethodParamList(method);
+      const params = this.generateMethodParamList(method, undefined, true);
       if (method.sourceSpan) {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
@@ -5728,7 +5920,9 @@ export class CodeGenerator {
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
       if (prop.getter) {
-        this.emitHeader(`    virtual ${type} get_${prop.name}() const = 0;`);
+        this.emitHeader(
+          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const = 0;`,
+        );
       }
       if (prop.setter) {
         this.emitHeader(
@@ -5898,7 +6092,9 @@ export class CodeGenerator {
     if (this.options.isTestBuild) members.push("__mocked_", "__mock_state_");
     const bases = [
       ...(fb.extends !== undefined ? [fb.extends] : []),
-      ...(fb.implements ?? []),
+      ...this.ownInterfaces(fb).map((i) =>
+        this.hasAdapter(fb, i) ? adapterName(fb.name, i) : i,
+      ),
     ];
     const rebinds = refs.map(
       (member) =>
@@ -5932,7 +6128,10 @@ export class CodeGenerator {
     chunk: LibraryChunk,
     archive: StlibArchive,
   ): LibraryChunk {
-    const shared = this.withLegacyCalls(this.withSharedBases(chunk), archive);
+    const shared = this.withLegacyCalls(
+      this.withOwnTypes(this.withSharedBases(chunk)),
+      archive,
+    );
     return this.options.isTestBuild ? withLibraryMockHooks(shared) : shared;
   }
 
@@ -6000,7 +6199,7 @@ export class CodeGenerator {
   private withSharedBases(chunk: LibraryChunk): LibraryChunk {
     if (this.sharedInterfaceBases.size === 0) return chunk;
     const header = chunk.header.replace(
-      /^(class \w+(?: final)? : )([^{;]+)(?=\{)/gm,
+      /^((?:class|struct) \w+(?: final)? : )([^{;]+)(?=\{)/gm,
       (_match, head: string, bases: string) =>
         head +
         bases.replace(/\bpublic (\w+)/g, (base, name: string) =>
@@ -6010,6 +6209,45 @@ export class CodeGenerator {
         ),
     );
     return header === chunk.header ? chunk : { ...chunk, header };
+  }
+
+  /** A library class with the own_type parameters this compile gives its members' names. */
+  private withOwnTypes(chunk: LibraryChunk): LibraryChunk {
+    const { tagged } = this.signaturePlan();
+    if (tagged.size === 0) return chunk;
+    const params = (
+      type: string,
+      name: string,
+      given: string,
+      declared: boolean,
+    ): string | undefined => {
+      const getter = /^get_(\w+)$/i.exec(name);
+      const key = getter
+        ? `P.${getter[1]!.toUpperCase()}`
+        : `M.${name.toUpperCase()}`;
+      if (!tagged.has(key) || given.includes("own_type<")) return undefined;
+      const tag = `strucpp::own_type<${type}>${declared ? " = {}" : ""}`;
+      return given === "" ? tag : `${given}, ${tag}`;
+    };
+    const header = chunk.header.replace(
+      /^([ \t]+(?:virtual )?)([^()\s/][^()\n]*?) (\w+)\(([^()\n]*)\)((?: const)?(?: = 0| override)?(?:;| \{))/gm,
+      (all, lead: string, type: string, name: string, given: string, end) => {
+        const list = params(type, name, given, true);
+        return list === undefined
+          ? all
+          : `${lead}${type} ${name}(${list})${end}`;
+      },
+    );
+    const cpp = chunk.cpp.replace(
+      /^([^()\s/][^()\n]*?) (\w+)::(\w+)\(([^()\n]*)\)((?: const)? \{)/gm,
+      (all, type: string, owner: string, name: string, given: string, end) => {
+        const list = params(type, name, given, false);
+        return list === undefined
+          ? all
+          : `${type} ${owner}::${name}(${list})${end}`;
+      },
+    );
+    return { ...chunk, header, cpp };
   }
 
   private collectVarInstMembers(fb: {
@@ -6091,6 +6329,7 @@ export class CodeGenerator {
         const params = this.generateMethodParamList(
           method,
           owner ?? this.memberScope,
+          true,
         );
 
         // Build declaration with appropriate specifiers
@@ -6136,6 +6375,8 @@ export class CodeGenerator {
     method: MethodDeclaration,
     /** The block or PROGRAM declaring it, for its parameters' C++ names. */
     owner?: string,
+    /** In a declaration, which carries the default of an own_type parameter. */
+    declared = false,
   ): string {
     const scope =
       owner === undefined ? undefined : collisionScope(owner, method.name);
@@ -6174,6 +6415,13 @@ export class CodeGenerator {
         }
       }
     }
+    const tag = this.ownTypeParam(
+      "M",
+      method.name,
+      method.returnType ? this.mapTypeRefToCpp(method.returnType) : "void",
+      declared,
+    );
+    if (tag !== "") params.push(tag);
     return params.join(", ");
   }
 
@@ -6189,7 +6437,9 @@ export class CodeGenerator {
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
       if (prop.getter) {
-        this.emitHeader(`    virtual ${type} get_${prop.name}() const;`);
+        this.emitHeader(
+          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const;`,
+        );
       }
       if (prop.setter) {
         this.emitHeader(
@@ -6328,7 +6578,9 @@ export class CodeGenerator {
     if (prop.getter) {
       this.emitLineDirective(prop.sourceSpan.startLine);
       const getterLine = this.currentLine;
-      this.emit(`${type} ${className}::get_${prop.name}() const {`);
+      this.emit(
+        `${type} ${className}::get_${prop.name}(${this.ownTypeParam("P", prop.name, type, false)}) const {`,
+      );
       this.emit(
         `    ${type} ${prop.name}_result${this.resultInit(prop.type, type, prop.resultDefault)};`,
       );
