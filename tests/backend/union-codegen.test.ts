@@ -22,7 +22,10 @@ END_TYPE
 `;
 
 /** Compile `body` in a PROGRAM over TYPES; fails the test on errors. */
-function compileBody(body: string, vars = "u, v : U_A; w : ST_W;"): {
+function compileBody(
+  body: string,
+  vars = "u, v : U_A; w : ST_W;",
+): {
   header: string;
   cpp: string;
 } {
@@ -106,7 +109,9 @@ describe("UNION member access", () => {
     expect(cpp).toContain("    U.F = 1.0;");
     expect(cpp).toContain("    X = union_read(U.D);");
     expect(cpp).toContain("    U.ARR.at(1) = 0xAB;");
-    expect(cpp).toContain("    X = strucpp::iec_add<DINT_t>({union_read(U.ARR.at(2)), 1});");
+    expect(cpp).toContain(
+      "    X = strucpp::iec_add<DINT_t>({union_read(U.ARR.at(2)), 1});",
+    );
     expect(cpp).toContain("    W.U.D = X;");
     expect(cpp).toContain("    U.ST.X = 3;");
     expect(cpp).toContain("    N = union_read(U.ST.X);");
@@ -153,13 +158,7 @@ END_PROGRAM
         `${v.name}.${v.fieldAccess.join(".")}${v.unionMember ? " U" : ""}`,
       );
     });
-    expect(marked).toEqual([
-      "T.X",
-      "U.ST.X U",
-      "W.U.ST.X U",
-      "UP.P",
-      "W.K",
-    ]);
+    expect(marked).toEqual(["T.X", "U.ST.X U", "W.U.ST.X U", "UP.P", "W.K"]);
   });
 });
 
@@ -223,23 +222,47 @@ PROGRAM Main VAR u : U_R; END_VAR END_PROGRAM
     ]);
   });
 
-  it("refuses RETAIN and PERSISTENT of a variable that is or holds a UNION", () => {
-    const d = diagnostics(`${TYPES}FUNCTION_BLOCK FB_H
-VAR inner : ST_W; END_VAR
+  it("refuses a REFERENCE TO named by a TYPE alias in a UNION", () => {
+    const d = diagnostics(`TYPE
+  RI : REFERENCE TO INT;
+  RJ : RI;
+  ST_R : STRUCT r : RJ; END_STRUCT;
+  AR : ARRAY[0..1] OF ST_R;
+  AI : ARRAY[0..1] OF INT;
+  U_R : UNION a : RI; s : AR; ok : AI; END_UNION;
+END_TYPE
+PROGRAM Main VAR u : U_R; END_VAR END_PROGRAM
+`);
+    expect(d.check).toEqual([]);
+    expect(d.compile).toEqual([
+      "7:19 Member 'a' stored in UNION 'U_R' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet",
+      "4:21 Member 'r' stored in UNION 'U_R' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet",
+    ]);
+  });
+
+  it("refuses RETAIN and PERSISTENT of a UNION that holds an address", () => {
+    const d =
+      diagnostics(`TYPE U_P : UNION p : POINTER TO INT; d : LWORD; END_UNION; END_TYPE
+TYPE ST_H : STRUCT u : U_P; END_STRUCT; END_TYPE
+TYPE U_Q : UNION h : ARRAY[0..1] OF ST_H; END_UNION; END_TYPE
+TYPE U_A : UNION f : REAL; d : DWORD; END_UNION; END_TYPE
+FUNCTION_BLOCK FB_H
+VAR ok : U_A; inner : ST_H; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR RETAIN u : U_A; ok : INT; END_VAR
-VAR PERSISTENT w : ST_W; END_VAR
-VAR RETAIN fb : FB_H; a : ARRAY[0..1] OF U_A; t : ST_P; END_VAR
-VAR plain : U_A; END_VAR
+VAR RETAIN u : U_P; ok : U_A; END_VAR
+VAR PERSISTENT w : ST_H; q : U_Q; END_VAR
+VAR RETAIN fb : FB_H; a : ARRAY[0..1] OF U_P; p : POINTER TO U_A; END_VAR
+VAR plain : U_P; END_VAR
 END_PROGRAM
 `);
     expect(d.check).toEqual([]);
     expect(d.compile).toEqual([
-      "11:12 RETAIN of a UNION is not supported yet: 'u' is or holds UNION 'U_A'",
-      "12:16 RETAIN of a UNION is not supported yet: 'w' is or holds UNION 'U_A'",
-      "13:12 RETAIN of a UNION is not supported yet: 'fb' is or holds UNION 'U_A'",
-      "13:23 RETAIN of a UNION is not supported yet: 'a' is or holds UNION 'U_A'",
+      "9:12 RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'u' is or holds UNION 'U_P'",
+      "10:16 RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'w' is or holds UNION 'U_P'",
+      "10:26 RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'q' is or holds UNION 'U_Q'",
+      "11:12 RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'fb' is or holds UNION 'U_P'",
+      "11:23 RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'a' is or holds UNION 'U_P'",
     ]);
   });
 });

@@ -806,6 +806,25 @@ inline detail::iec_str_common_t<T, U, Args...> MUX(
         detail::iec_str_as<R>(rest)...);
 }
 
+/** The first POINTER TO among the inputs of a MUX. */
+template<typename T, typename... Rest>
+struct first_pointer : first_pointer<Rest...> {};
+template<typename T, typename... Rest>
+struct first_pointer<IEC_Ptr<T>, Rest...> {
+    using type = IEC_Ptr<T>;
+};
+
+/** `MUX(k, p, n)` of POINTER TO values and integers taken as addresses; a selector out of range takes the last input. */
+template<typename... Args>
+inline typename first_pointer<std::decay_t<Args>...>::type mux_address(
+    IEC_INT k, const Args&... inputs) noexcept {
+    using P = typename first_pointer<std::decay_t<Args>...>::type;
+    const P values[] = {static_cast<P>(inputs)...};
+    const auto i = iec_unwrap(k);
+    const auto last = static_cast<decltype(i)>(sizeof...(Args) - 1);
+    return values[i < 0 || i > last ? last : i];
+}
+
 // =============================================================================
 // Comparison Functions (ANY_ELEMENTARY -> BOOL)
 // =============================================================================

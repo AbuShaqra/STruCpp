@@ -145,23 +145,17 @@ This file is the summary; that file is the detail.
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
   (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
-  pointer with a DINT (C0066); (F32) `p = lw` with an LWORD variable gives C++ that g++ rejects; (F33) `q : POINTER TO INT := 5` and
-  a constant selection `SEL(g, p2, 5)` are valid in TwinCAT, we refuse them; `p := pr` of another pointee warns of a narrowing; (F44)
-  `TO_LWORD(q)` of a pointer declared by an alias of an alias (`PJ : PI`) fails g++.
+  pointer with a DINT (C0066); (F33) `q : POINTER TO INT := 5` is valid in TwinCAT, we refuse it (`POINTER TO initializers are not
+  supported`); `p := pr` of another pointee warns of a narrowing.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
-  FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) a PROPERTY a block inherits from a library's block does not count for an
-  INTERFACE it implements ("does not provide property"); (F38) F21 also stops passing a library's TYPE of a runtime name to its
-  own FUNCTION; (F39) a STRUCT field default of a UNION type naming a BIT member fails g++, without libraries too; (F40) a UNION
-  member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a UNION naming two members is valid in TwinCAT,
-  we take it for a library's UNION only;
-  (F42) RETAIN of a UNION is valid in TwinCAT, we take it only behind a
-  library's alias; (F43) in a test file `LA.I_A` is refused as a
+  FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
+  from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
+  library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
+  own FUNCTION; (F43) in a test file `LA.I_A` is refused as a
   variable's type, and `FT(...).x` with a BIT `x` fails g++.
 - **Found by the review of batch 6a, after batch 7:** (F45) constant expressions in a POINTER TO: TwinCAT takes
   `DINT#12 / 2`, `TO_DINT(5)`, `SHL(DINT#1, 3)`, `SIZEOF(i)`, which we refuse, and refuses (C0032) a named 32-bit constant in an operation
-  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning; (F46) `SEL(g, p2, ui)`,
-  `MUX(k, p2, ui)` and `SEL(g, p2, 5)` with a pointer variable are valid in TwinCAT, we refuse them; (F47) `IF q = 5` with a POINTER TO (valid in TwinCAT; with a DINT C0066), and `TO_LWORD(f.Q)` of a PROPERTY of a pointer alias,
-  fail g++; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++.
+  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++.
 - **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
   ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
   values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
@@ -184,6 +178,21 @@ This file is the summary; that file is the detail.
   copy-back; (F58) a local whose type is an alias of an ARRAY of blocks with FB_init is accepted, but FB_init never runs; (F59) `=` of a
   STRUCT holding a UNION, a block or an alias of an alias of an ARRAY fails g++; (F60) a STRING(3) output bound to a UNION's STRING(8)
   member fails g++; (F61) `FX(o => f.PP()^)` fails g++; (F62) `FBY.M()` on a FUNCTION_BLOCK's type name is accepted.
+- **Pointer values in expressions (branch `fix/findings-pointers`, merged):** SEL and MUX take a METHOD's or PROPERTY's pointer
+  (`selectionAccessType`), and with `integer_into_pointer` an integer beside a POINTER TO, by the width rule of a store
+  (`selectsAsAddress`; `mux_address` in `iec_std_lib.hpp`). A pointer is compared with an integer variable as a 64-bit value on either
+  side (`markAddressComparison`), with a constant by `IEC_Ptr`'s operators. A pointer declared through any number of aliases counts in
+  comparisons and conversions (`isPointerResult`). Tests: `pointer-values-in-expressions-e2e.test.ts`.
+- **UNIONs (branch `fix/findings-pointers`, merged):** an initial value may name several members, stored in the order written, so
+  the last one wins; TwinCAT does the same (XAE 4026.22: the boot file of a build-only probe stores both constants at one address in
+  that order). RETAIN of a UNION is saved as the bytes of its storage, BYTE entries of the retain table (`addUnionBytes`,
+  `debug-table-gen.ts`; `union_byte` in `iec_union.hpp` asserts the size); one holding a POINTER TO or REF_TO is refused. A default below a
+  UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
+  Tests: `retained-union-e2e.test.ts`, `union-init-e2e.test.ts`.
+- **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
+  the use (C0177); (F53) `e.GetP()^` of a METHOD returning `POINTER TO INT` is valid in TwinCAT, we ask for a variable first; (F54)
+  `SEL(g, p, pr)` of pointers to other types is valid in TwinCAT, we refuse it; (F55) TwinCAT accepts an inherited METHOD whose input
+  type differs from the interface's (DINT for INT), we refuse it for own blocks.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
@@ -191,8 +200,7 @@ This file is the summary; that file is the detail.
   (C0206), POINTER (C0205) or REFERENCE target (C0272); this settles the open question of BIT outside STRUCTs. For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
-- **New findings, after batch 7:** (F1) `SEL(TRUE, t, g.GetP())` with a METHOD result that is a pointer is refused as mixing
-  `POINTER TO INT and INT`; (F3) `line-directives` fails on
+- **New findings, after batch 7:** (F3) `line-directives` fails on
   Windows, cause unknown; (F4) a library FUNCTION called in a global's initial value (`v : INT := LF(1, X)`) gives C++ that g++
   rejects (`'LF' was not declared in this scope`); (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
   arithmetic on such an enumeration and stores of other types into it.
@@ -2511,7 +2519,7 @@ what to do instead. Delete an entry once the trap itself is gone.
   `FUNCTION_BLOCK` as `FUNCTION*BLOCK`, escaped underscores and reflowed whole blocks: 74 unrelated lines changed in one
   commit and the next review caught it. `format:check` covers `src/` only; edit HANDOFF by hand, and restore it from the
   last good commit after such a run.
-- **Full gates run with at most `--maxWorkers=2` (user ruling, 2026-12-16: 1, then 2 for the next runs).**
+- **Full gates may use more than 2 workers (user ruling, 2026-12-23; it replaces the 2-worker cap of 2026-12-16).** Watch the load:
   `--maxWorkers=4` under `memory-cap.mjs` reached ~260% CPU (that script caps memory only) and the host throttled; a
   reviewer's test run must not overlap a gate.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
@@ -2525,7 +2533,7 @@ what to do instead. Delete an entry once the trap itself is gone.
   `docs/DIALECTS.md` and `docs/ADDING_A_FLAVOR.md` record this.
 - **Gate policy (user, 2026-12-17):** per item run targeted suites + lint/typecheck/format/build before merging;
   run the full `test:coverage` gate once per batch (before starting the next batch or a main merge), not per item.
-  The 2-worker cap stays (`--minWorkers=1 --maxWorkers=2`).
+  More than 2 workers are allowed since 2026-12-23 (`--minWorkers=1 --maxWorkers=N`).
 - **Getter-value points-to (2026-12-16):** a getter's returned pointer may point at a constant and there is no
   points-to analysis; item 115 therefore treats it as possibly inside and refuses conservatively (a write, `ADR`, call
   or `REF=` through a property that actually returns an external pointer is refused). Building the points-to analysis is

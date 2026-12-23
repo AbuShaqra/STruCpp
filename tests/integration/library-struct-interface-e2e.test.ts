@@ -110,6 +110,55 @@ MB := 6;
 END_METHOD
 END_FUNCTION_BLOCK
 `;
+const PROVIDERS = `TYPE SP : STRUCT a : INT; END_STRUCT END_TYPE
+INTERFACE I_P
+PROPERTY P : INT
+GET
+END_GET
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK LB
+VAR n : INT := 4; END_VAR
+METHOD M : INT
+VAR_INPUT x : INT; END_VAR
+VAR_IN_OUT io : SP; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+M := n + x; io.a := x; o := 2;
+END_METHOD
+PROPERTY P : INT
+GET
+P := n;
+END_GET
+SET
+n := P;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK LC EXTENDS LB
+END_FUNCTION_BLOCK
+`;
+/** A block whose library base provides the METHOD and PROPERTY its interfaces declare. */
+const IMPLEMENTER = `INTERFACE I_M
+METHOD M : INT
+VAR_INPUT x : INT; END_VAR
+VAR_IN_OUT io : LP.SP; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+END_METHOD
+PROPERTY P : INT
+GET
+END_GET
+SET
+END_SET
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK FO EXTENDS LP.LC IMPLEMENTS LP.I_P, I_M
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FO; i : LP.I_P; m : I_M; s : LP.SP; r1, r2, r3, r4, r5 : INT; END_VAR
+i := f; m := f;
+r1 := i.P; m.P := 9; r2 := i.P; r3 := m.M(x := 3, io := s, o => r4); r5 := s.a;
+END_PROGRAM
+`;
 const HOLDERS = `TYPE SR : STRUCT p : REFERENCE TO INT; END_STRUCT END_TYPE
 TYPE SP : STRUCT p : POINTER TO INT; s : STRING(5); t : TIME; r : REAL; sr : INT(0..9); END_STRUCT END_TYPE
 TYPE MID : STRUCT v : INT := 4; f : BIT := TRUE; END_STRUCT END_TYPE
@@ -127,6 +176,42 @@ TYPE SI : STRUCT i : I_A; END_STRUCT END_TYPE
 
 /** [name, archives, source, INT variables of Main to print, their values] */
 const CASES: Array<[string, () => StlibArchive[], string, string[], string]> = [
+  [
+    "BIT members in the default of a UNION-typed STRUCT field",
+    () => [],
+    `TYPE BB : STRUCT b0 : BIT; b1 : BIT; w : WORD; END_STRUCT END_TYPE
+TYPE UB : UNION n : LWORD; b : BB; END_UNION END_TYPE
+TYPE S : STRUCT u : UB := (b := (b1 := TRUE, w := 5)); v : ARRAY[0..1] OF UB := [(b := (b0 := TRUE)), (b := (b1 := TRUE))]; END_STRUCT END_TYPE
+PROGRAM Main
+VAR s : S; r1, r2, r3 : INT; END_VAR
+r1 := SEL(s.u.b.b1 AND NOT s.u.b.b0, 0, 1); r2 := WORD_TO_INT(s.u.b.w);
+r3 := SEL(s.v[0].b.b0 AND s.v[1].b.b1, 0, 1);
+END_PROGRAM
+`,
+    ["R1", "R2", "R3"],
+    "1 5 1",
+  ],
+  [
+    "members inherited from a library block for an INTERFACE",
+    () => [library("LP", PROVIDERS)],
+    IMPLEMENTER,
+    ["R1", "R2", "R3", "R4", "R5"],
+    "4 9 12 2 3",
+  ],
+  [
+    "members inherited from a grouped library's block for an INTERFACE",
+    () => group({ LP: PROVIDERS }),
+    IMPLEMENTER,
+    ["R1", "R2", "R3", "R4", "R5"],
+    "4 9 12 2 3",
+  ],
+  [
+    "two INTERFACEs declaring other accessors of one inherited PROPERTY",
+    () => [],
+    `${PROVIDERS}${IMPLEMENTER}`.replaceAll("LP.", ""),
+    ["R1", "R2", "R3", "R4", "R5"],
+    "4 9 12 2 3",
+  ],
   [
     "BIT members of a library STRUCT keep their bytes and defaults",
     () => [library("LA", STRUCTS)],
@@ -463,6 +548,28 @@ END_PROGRAM
     ]);
   },
 );
+
+it("refuses a PROPERTY the library base lacks or gives another type or accessor", () => {
+  const check = (property: string): string[] =>
+    compile(
+      `INTERFACE I_M\n${property}\nEND_PROPERTY\nEND_INTERFACE\nFUNCTION_BLOCK FO EXTENDS LP.LR IMPLEMENTS I_M\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR f : FO; END_VAR\nEND_PROGRAM\n`,
+      { features: FEATURES, libraries: [provider] },
+    ).errors.map((e) => `${e.line}: ${e.message}`);
+  const provider = library(
+    "LP",
+    "FUNCTION_BLOCK LR\nPROPERTY P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY\nEND_FUNCTION_BLOCK\n",
+  );
+  expect(check("PROPERTY P : INT\nGET\nEND_GET")).toEqual([]);
+  expect(check("PROPERTY X : INT\nGET\nEND_GET")).toEqual([
+    "7: FUNCTION_BLOCK 'FO' implements 'I_M' but does not provide property 'X'.",
+  ]);
+  expect(check("PROPERTY P : REAL\nGET\nEND_GET")).toEqual([
+    "7: Property 'P' of FUNCTION_BLOCK 'FO' has type INT, but 'I_M' declares it REAL.",
+  ]);
+  expect(check("PROPERTY P : INT\nSET\nEND_SET")).toEqual([
+    "7: FUNCTION_BLOCK 'FO' implements 'I_M' but its property 'P' has no SET accessor.",
+  ]);
+});
 
 it("marks an archive with BIT members so that older compilers refuse it", () => {
   const version = (member: string): number =>

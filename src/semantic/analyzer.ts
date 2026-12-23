@@ -2145,24 +2145,45 @@ export class SemanticAnalyzer {
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
-    let current: FunctionBlockDeclaration | undefined = fb;
-    while (current && !seen.has(current.name.toUpperCase())) {
-      seen.add(current.name.toUpperCase());
-      for (const p of current.properties) {
+    const provide = (properties: readonly PropertyDeclaration[]): void => {
+      for (const p of properties) {
         const key = p.name.toUpperCase();
         if (!provided.has(key)) provided.set(key, p);
       }
-      current = current.extends
-        ? fbMap.get(current.extends.toUpperCase())
-        : undefined;
+    };
+    let current: FunctionBlockDeclaration | undefined = fb;
+    let baseName: string | undefined;
+    while (current && !seen.has(current.name.toUpperCase())) {
+      seen.add(current.name.toUpperCase());
+      provide(current.properties);
+      baseName = current.extends;
+      current =
+        baseName === undefined ? undefined : fbMap.get(baseName.toUpperCase());
+    }
+    // Then the library blocks the last of them extends
+    const own = new Set(provided.values());
+    let unrecorded = false;
+    for (
+      let base =
+        baseName === undefined || current !== undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(baseName);
+      base?.libraryName !== undefined && !seen.has(base.name.toUpperCase());
+      base = this.symbolTables.lookupFunctionBlockBase(base)
+    ) {
+      seen.add(base.name.toUpperCase());
+      provide(base.declaration.properties);
+      // An older archive does not list its blocks' properties
+      if (base.libraryMethodNames === undefined) unrecorded = true;
     }
     for (const ifaceName of fb.implements) {
       const required = this.collectInterfaceProperties(ifaceName, ifaceDecls);
       for (const [key, req] of required) {
         // An unnamed property prototype is refused by the parser already.
         if (req.name === "") continue;
-        const own = provided.get(key);
-        if (!own) {
+        const property = provided.get(key);
+        if (!property) {
+          if (unrecorded) continue;
           this.addError(
             `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'.`,
             fb.sourceSpan.startLine,
@@ -2171,13 +2192,13 @@ export class SemanticAnalyzer {
           );
           continue;
         }
-        const span = own.sourceSpan;
+        const span = own.has(property) ? property.sourceSpan : fb.sourceSpan;
         if (
-          typeKey(this.throughAliases(own.type)) !==
+          typeKey(this.throughAliases(property.type)) !==
           typeKey(this.throughAliases(req.type))
         ) {
           this.addError(
-            `Property '${own.name}' of FUNCTION_BLOCK '${fb.name}' has type ${own.type.name}, but '${ifaceName}' declares it ${req.type.name}.`,
+            `Property '${property.name}' of FUNCTION_BLOCK '${fb.name}' has type ${property.type.name}, but '${ifaceName}' declares it ${req.type.name}.`,
             span.startLine,
             span.startCol,
             span.file,
@@ -2185,13 +2206,13 @@ export class SemanticAnalyzer {
           continue;
         }
         const accessors: [string, boolean, boolean][] = [
-          ["GET", req.getter !== undefined, own.getter !== undefined],
-          ["SET", req.setter !== undefined, own.setter !== undefined],
+          ["GET", req.getter !== undefined, property.getter !== undefined],
+          ["SET", req.setter !== undefined, property.setter !== undefined],
         ];
         for (const [accessor, wanted, has] of accessors) {
           if (!wanted || has) continue;
           this.addError(
-            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${own.name}' has no ${accessor} accessor.`,
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${property.name}' has no ${accessor} accessor.`,
             span.startLine,
             span.startCol,
             span.file,

@@ -46,7 +46,7 @@ u.d := 1;
 END_PROGRAM
 `;
 
-const RETAIN_SOURCE = `TYPE U_A : UNION f : REAL; d : DWORD; END_UNION; END_TYPE
+const RETAIN_SOURCE = `TYPE U_A : UNION p : POINTER TO INT; d : LWORD; END_UNION; END_TYPE
 PROGRAM Main
 VAR RETAIN u : U_A; END_VAR
 u.d := 1;
@@ -167,7 +167,7 @@ describe("compiling UNION", () => {
     expect(existsSync(out)).toBe(true);
   });
 
-  it("refuses a RETAIN UNION at compile and writes no C++; --check accepts it", () => {
+  it("refuses a RETAIN UNION with a pointer at compile and writes no C++; --check accepts it", () => {
     expect(checkJson(["retain.st", "--feature", "+union"])).toEqual({
       status: 0,
       diags: [],
@@ -176,7 +176,7 @@ describe("compiling UNION", () => {
     const r = run(["retain.st", "--feature", "+union", "-o", out]);
     expect(r.status).toBe(1);
     expect(r.err + r.out).toContain(
-      "retain.st:3:12: error: RETAIN of a UNION is not supported yet: 'u' is or holds UNION 'U_A'",
+      "retain.st:3:12: error: RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported: 'u' is or holds UNION 'U_A'",
     );
     expect(existsSync(out)).toBe(false);
   });

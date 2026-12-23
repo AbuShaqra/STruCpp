@@ -430,19 +430,16 @@ export class TypeCodeGenerator {
     }
   }
 
-  /** The STRUCT a type name stands for, through aliases. */
+  /** The STRUCT or UNION a type name stands for, through aliases. */
   private bitInitStruct(
     typeName: string | undefined,
   ): StructDefinition | undefined {
     let name = typeName;
     for (let depth = 0; depth < 16 && name !== undefined; depth++) {
       const def = this.typesByName.get(name.toUpperCase())?.definition;
-      if (def?.kind === "StructDefinition") {
-        return def.isUnion === true ? undefined : def;
-      }
+      if (def?.kind === "StructDefinition") return def;
       if (def === undefined) {
-        const found = this.options.libraryStruct?.(name)?.definition;
-        return found?.isUnion === true ? undefined : found;
+        return this.options.libraryStruct?.(name)?.definition;
       }
       if (def.kind !== "TypeReference") return undefined;
       name = def.name;
@@ -456,7 +453,7 @@ export class TypeCodeGenerator {
     owner: string | undefined,
   ): string | undefined {
     const def = this.bitInitStruct(owner);
-    if (def === undefined) return undefined;
+    if (def === undefined || def.isUnion === true) return undefined;
     const place = bitPlaceOf(def.fields, fieldName.toUpperCase());
     if (place === undefined) return undefined;
     const decl = def.fields.find((f) =>

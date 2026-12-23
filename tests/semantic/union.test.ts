@@ -323,7 +323,7 @@ END_PROGRAM
     ).toEqual([]);
   });
 
-  it("refuses more than one member, an unknown member and a value that is not a structure initializer", () => {
+  it("takes several members, refuses an unknown member and a value that is not a structure initializer", () => {
     expect(
       check(`TYPE
   U_A : UNION f : REAL; d : DWORD; END_UNION;
@@ -335,6 +335,7 @@ PROGRAM P
 VAR
   u : U_A := (f := 1.0, d := 2);
   v : U_A := (zz := 1.0);
+  v2 : U_A := (f := 1.0, yy := 2);
   x : U_A := u;
   n : U_N := (inner := (f := 1.0, d := 1));
   w : ST_W := (k := 1, u := (f := 2.0, d := 3));
@@ -344,13 +345,9 @@ END_VAR
 END_PROGRAM
 `),
     ).toEqual([
-      "9:14 The initial value for UNION 'U_A' names 2 members: a UNION initial value sets one member",
       "10:14 UNION 'U_A' has no member 'zz'",
-      "11:14 An initial value for UNION 'U_A' is not supported yet: name one member, as in (F := value)",
-      "12:24 The initial value for UNION 'U_A' names 2 members: a UNION initial value sets one member",
-      "13:29 The initial value for UNION 'U_A' names 2 members: a UNION initial value sets one member",
-      "14:44 The initial value for UNION 'U_A' names 2 members: a UNION initial value sets one member",
-      "3:46 The initial value for UNION 'U_D' names 2 members: a UNION initial value sets one member",
+      "11:15 UNION 'U_A' has no member 'yy'",
+      "12:14 An initial value for UNION 'U_A' is not supported yet: name one member, as in (F := value)",
     ]);
   });
 

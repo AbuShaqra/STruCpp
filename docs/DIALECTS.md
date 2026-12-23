@@ -824,8 +824,11 @@ END_TYPE
   UNION member is not supported yet`); a `REFERENCE TO` stored in a UNION (`Member 'R' stored in UNION
   'U_R' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet`), also inside a library STRUCT
   stored in it; a library STRUCT whose archive records no fields (`..., whose archive does not record what it
-  holds; recompile the library`); a `RETAIN` or `PERSISTENT` variable that is or holds a UNION (`RETAIN of a UNION is not supported
-  yet: 'U' is or holds UNION 'U_A'`). `POINTER TO` and `REF_TO` members are supported.
+  holds; recompile the library`); a `RETAIN` or `PERSISTENT` variable that is or holds a UNION with a
+  `POINTER TO` or `REF_TO` member (`RETAIN of a UNION that holds a POINTER TO or REF_TO is not supported:
+  'U' is or holds UNION 'U_A'`), whose address a restart makes stale. Such members are supported otherwise.
+- Any other `RETAIN` or `PERSISTENT` UNION is retained as the bytes of its storage: the retain table lists
+  them as BYTE entries `U[0]`, `U[1]`, ...
 - A library exports a UNION in its manifest as `kind: "union"` with its members, and a consumer uses it
   like its own.
 - Members are reached and type-checked like STRUCT fields (`u.f`, `u.arr[1]`, `w.u.d`), and a UNION may be
@@ -852,10 +855,9 @@ END_TYPE
   STRUCT may extend another type`; and a STRUCT cannot extend a UNION: `STRUCT 'ST_Y' cannot extend
   'U_A', a UNION: the base must be a STRUCT`.
 - An initial value that sets a UNION (a variable's, a STRUCT field's, a TYPE default, an FB input's, also
-  inside a structure initializer or an array literal) is a structure initializer naming one member,
-  `u : U_A := (f := 1.0);`: the storage is zeroed and that member written into it, so the other bytes stay
-  zero. More than one member is an error (`The initial value for UNION 'U_A' names 2 members: a UNION
-  initial value sets one member`), as are an unknown member (`UNION 'U_A' has no member 'ZZ'`) and any
+  inside a structure initializer or an array literal) is a structure initializer naming its members,
+  `u : U_A := (f := 1.0);`: the storage is zeroed and each member written into it in the order written, so
+  the last one sets the bytes they share and the other bytes stay zero. Errors are an unknown member (`UNION 'U_A' has no member 'ZZ'`) and any
   other value, such as another UNION variable (`An initial value for UNION 'U_A' is not supported yet:
   name one member, as in (F := value)`). A member's initial value in the UNION declaration itself is not
   supported yet: `Member 'F' of UNION 'U_A' has an initial value: initial values in a UNION are not

@@ -665,6 +665,28 @@ struct union_traits<IEC_ARRAY_3D<W, ArrayBounds<L1, U1>, ArrayBounds<L2, U2>,
 };
 
 // =============================================================================
+// Retained bytes
+// =============================================================================
+
+namespace detail {
+/** Stands for a byte a target's tighter layout does not have. */
+template<typename Tag = void>
+struct union_spare {
+    static unsigned char byte;
+};
+template<typename Tag>
+unsigned char union_spare<Tag>::byte = 0;
+}  // namespace detail
+
+/** Byte I of a UNION's storage, for the retain table; N is the size the table was generated for. */
+template<std::size_t I, std::size_t N, typename U>
+constexpr unsigned char& union_byte(U& u) noexcept {
+    static_assert(sizeof(u.union_bytes_) <= N, "a retained UNION is larger than its retain entries");
+    return I < sizeof(u.union_bytes_) ? u.union_bytes_[I % sizeof(u.union_bytes_)]
+                                      : detail::union_spare<>::byte;
+}
+
+// =============================================================================
 // Reads
 // =============================================================================
 
