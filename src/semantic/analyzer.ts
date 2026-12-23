@@ -1956,9 +1956,16 @@ export class SemanticAnalyzer {
         }
         const def =
           this.symbolTables.lookupType(upper)?.declaration?.definition;
-        return def?.kind === "StructDefinition"
-          ? { fields: def.fields }
-          : undefined;
+        switch (def?.kind) {
+          case "StructDefinition":
+            return { fields: def.fields };
+          case "ArrayDefinition":
+            return { fields: [{ type: def.elementType }] };
+          case "TypeReference":
+            return { fields: [{ type: def }] };
+          default:
+            return undefined;
+        }
       },
       report,
     );

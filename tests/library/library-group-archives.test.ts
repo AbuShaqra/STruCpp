@@ -757,7 +757,7 @@ END_FUNCTION
     expect(error.library).toBe("LibB");
   });
 
-  it("refuses STRUCT BIT members in group mode with library attribution", () => {
+  it("exports STRUCT BIT members in group mode", () => {
     const result = compileLibraries(
       manifest([
         { name: "LibA", files: ["a.st"] },
@@ -779,15 +779,11 @@ END_FUNCTION
       ]),
       { features: ["+bit_type"] },
     );
-    expect(result.success).toBe(false);
-    expect(result.archives).toEqual([]);
-    expect(result.errors).toHaveLength(1);
-    const error = result.errors[0]!;
-    expect(error.message).toBe(
-      "STRUCT 'BITS' has BIT members: a library cannot export BIT members yet",
+    expect(result.errors).toEqual([]);
+    const type = result.archives[1]!.manifest.types.find(
+      (t) => t.name === "BITS",
     );
-    expect(error.library).toBe("LibB");
-    expect(error.file).toBe("b.st");
+    expect(type?.fields).toEqual([{ name: "FLAG", type: "BOOL", bit: true }]);
   });
 
   it("keeps per-library sources, categories, documentation and archive fields", () => {

@@ -11,7 +11,6 @@ import type { CompileError, CompileOptions, CompileResult } from "../types.js";
 import type { LibraryCompileError } from "./library-manifest.js";
 import type { CompileLibrariesOptions } from "./library-compiler.js";
 import { nativeLanguageFor } from "./native-sources.js";
-import { structBitMemberErrors } from "./library-utils.js";
 import {
   libraryGroupCompileMetadata,
   validateLibraryGroupSources,
@@ -261,15 +260,6 @@ export function compileLibraryGroup(
     ownership = emptyOwnership(metadata);
   }
 
-  if (compileResult.success && compileResult.ast !== undefined) {
-    const bitErrors = structBitMemberErrors(compileResult.ast, (file) =>
-      ownership.ownerOfFile(file),
-    );
-    if (bitErrors.length > 0) {
-      compileResult.success = false;
-      compileResult.errors.push(...bitErrors);
-    }
-  }
   const errors = compileResult.errors.map((error) =>
     toGroupError(error, ownership),
   );

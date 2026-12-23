@@ -47,8 +47,7 @@ This file is the summary; that file is the detail.
 - **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) done, see the next entry;
   (5) done, see "Identical declarations of several libraries";
-  (5b) library features refused today: a library STRUCT in a UNION, a library INTERFACE reached more than once, exporting a
-  STRUCT with BIT members (`structBitMemberErrors`); (6) group compile time: refuse BIT members before codegen, an
+  (5b) done, see "Library STRUCTs and INTERFACEs"; (6) group compile time: an
   analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
   `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
   UNION and a BIT-field STRUCT initialiser that fail g++.
@@ -111,6 +110,14 @@ This file is the summary; that file is the detail.
   after the PROPERTY values of an initial value and can overwrite them, not asked of TwinCAT; (F26) a literal too wide for its
   INT target in an initial value is a warning, TwinCAT gives C0032; (F27) `H2(cnt, Fu(), cnt)`, `Fu` changing the global `cnt`
   through a PROPERTY of a local instance, reads the first `cnt` after the call.
+- **Library STRUCTs and INTERFACEs (batch 5b, branch `fix/library-union-bit-interface`, merged).** A library exports a STRUCT
+  with BIT members (`fields[].bit`; `bitStructDefinition` and `bitInitStruct` read library STRUCTs too). A UNION stores a library
+  STRUCT: the unit declaring the UNION emits its helpers (`libraryUnionHelperLines`, `union-codegen.ts`, each member typed by
+  `decltype`, one include guard per STRUCT because several archives may carry them, the declaring library's own included).
+  An archive with a BIT member is `formatVersion` 4, which older compilers refuse. A STRUCT renamed beside another library's of its
+  name has its BIT runs and UNION helpers renamed with it (`cppNamesOf`, `clash-renames.ts`). A library INTERFACE reached by more than one
+  path becomes a virtual base in the emitted copy of the library's classes (`withSharedBases`, `codegen.ts`). Tests:
+  `library-struct-interface-e2e.test.ts`.
 - **Found while fixing batch 5, after batch 7:** (F20) an alias of another library's enumeration (`TYPE EC : EN`, EN of a `-L`
   library) is unusable in a program: `Cannot assign EN to EC`; (F21) a program using two libraries' different TYPEs of a runtime
   name (`MID`) is refused, `Cannot assign MID__L to parameter 'x' of type MID`; (F22) `LA.SH` in a library compiled against LA
@@ -119,6 +126,14 @@ This file is the summary; that file is the detail.
   (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
+- **Found by the review of batch 5b, all older than it, after batch 7:** (F34) **wrong value:** the default of a library's alias of
+  a STRUCT is lost; (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
+  FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) a PROPERTY a block inherits from a library's block does not count for an
+  INTERFACE it implements ("does not provide property"); (F38) F21 also stops passing a library's TYPE of a runtime name to its
+  own FUNCTION; (F39) a STRUCT field default of a UNION type naming a BIT member fails g++, without libraries too; (F40) a UNION
+  member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a library's UNION naming two members is accepted;
+  (F42) RETAIN of a library's alias of a STRUCT holding a UNION is accepted; (F43) in a test file `LA.I_A` is refused as a
+  variable's type, and `FT(...).x` with a BIT `x` fails g++. F31 to F33 come with batch 6a.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
@@ -2475,7 +2490,7 @@ what to do instead. Delete an entry once the trap itself is gone.
   when it is wider than 16 bits.
 - **Evaluation order (2026-12-01):** where `development`'s order was the C++ compiler's choice (`a[FH()] := FG()`,
   `a[g] := FG()`, `b[fb.k] := fb.M()`, `p(q => D[g])`), keep `development`'s value and make the order explicit.
-- **Limits kept on purpose (2026-12-02):** a library interface reached twice (a diamond) stays refused; the inline
+- **Limits kept on purpose (2026-12-02):** the inline
   ARRAY result warning is silenced by the `inline_array_result` feature.
 - **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
   compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).

@@ -812,8 +812,9 @@ END_TYPE
 - Not supported yet, refused by a compile (and a library build) while `--check` accepts the code:
   `REF()`, `REF_LINK()` or `REF=` of a member (`REF of a UNION member is not supported yet`, `REF= on a
   UNION member is not supported yet`); a `REFERENCE TO` stored in a UNION (`Member 'R' stored in UNION
-  'U_R' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet`); a member of a library STRUCT
-  type; a `RETAIN` or `PERSISTENT` variable that is or holds a UNION (`RETAIN of a UNION is not supported
+  'U_R' is a REFERENCE TO: a REFERENCE TO in a UNION is not supported yet`), also inside a library STRUCT
+  stored in it; a library STRUCT whose archive records no fields (`..., whose archive does not record what it
+  holds; recompile the library`); a `RETAIN` or `PERSISTENT` variable that is or holds a UNION (`RETAIN of a UNION is not supported
   yet: 'U' is or holds UNION 'U_A'`). `POINTER TO` and `REF_TO` members are supported.
 - A library exports a UNION in its manifest as `kind: "union"` with its members, and a consumer uses it
   like its own.
@@ -1461,8 +1462,8 @@ END_STRUCT END_TYPE
   and forcing it writes only that bit (see [RUNTIME.md](RUNTIME.md#bit-leaves-feature-bit_type)).
   Under `STRUCPP_THREADED` a BIT of a CONFIGURATION global is written under the global's lock, as its
   other members are.
-- Not supported yet: a library (`--compile-lib` or `--compile-libs`) that declares a STRUCT with BIT members
-  (`STRUCT 'ST_B' has BIT members: a library cannot export BIT members yet`).
+- A library exports a STRUCT with BIT members (manifest `types[].fields[].bit`), and a consumer uses it like its
+  own: members, initializers, EXTENDS, a UNION over it and the debugger.
 
 ## Strict checks a feature relaxes
 

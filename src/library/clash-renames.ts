@@ -17,6 +17,7 @@
  * without such a clash compiles exactly as before.
  */
 
+import { UNION_HELPER_GUARD } from "../backend/union-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import type {
   LibraryChunk,
@@ -195,8 +196,8 @@ function isMemberPosition(
 
 /**
  * The C++ names declaration `x` of `kind` gives, each with its renamed form
- * `s`: a TYPE also has `IEC_X`, a subrange `X_MIN` / `X_MAX` (when `header`
- * declares them). A derived name some library declares itself is left out.
+ * `s`: a TYPE also has `IEC_X`, a subrange `X_MIN` / `X_MAX` and a STRUCT
+ * its BIT runs (when `header` declares them) and its UNION helpers. A derived name some library declares itself is left out.
  */
 function cppNamesOf(
   x: string,
@@ -213,6 +214,16 @@ function cppNamesOf(
         derived.push([`${x}${end}`, `${s}${end}`]);
       }
     }
+    // Its BIT runs, and the UNION helpers, which a dependent may carry instead
+    for (const [, run] of header.matchAll(
+      new RegExp(`\\b${x}_bits(\\d+)\\b`, "gi"),
+    )) {
+      derived.push([`${x}_BITS${run}`, `${s}_bits${run}`]);
+    }
+    for (const end of ["uplain", "uref", "uview"]) {
+      derived.push([`${x}_${end.toUpperCase()}`, `${s}_${end}`]);
+    }
+    derived.push([`${UNION_HELPER_GUARD}${x}`, `${UNION_HELPER_GUARD}${s}`]);
   }
   return [[x, s], ...derived.filter(([d]) => !declared.has(d))];
 }

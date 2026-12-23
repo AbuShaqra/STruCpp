@@ -94,6 +94,71 @@ export function unionStoredTypes(
   return stored;
 }
 
+/** A library STRUCT whose values a UNION of this compile stores. */
+export interface LibraryStruct {
+  /** Its name in C++. */
+  cppName: string;
+  definition: StructDefinition;
+  /** The declaring archive, where the names of its fields' types resolve. */
+  library: string;
+  /** Its archive emits the UNION helpers with it, unguarded (an older archive). */
+  hasUnionHelpers: boolean;
+}
+
+/**
+ * The library STRUCTs whose values `def` stores, directly or through ARRAYs
+ * and other library STRUCTs, each after the ones it holds.
+ */
+export function libraryStructsStored(
+  def: StructDefinition,
+  lookup: (name: string, library?: string) => LibraryStruct | undefined,
+): LibraryStruct[] {
+  const out: LibraryStruct[] = [];
+  const seen = new Set<string>();
+  const visit = (fields: StructDefinition["fields"], from?: string): void => {
+    for (const { type } of fields) {
+      if ((type.referenceKind ?? "none") !== "none") continue;
+      if ((type.elementReferenceChain?.length ?? 0) > 0) continue;
+      const found = lookup(
+        type.arrayDimensions && type.elementTypeName !== undefined
+          ? type.elementTypeName
+          : type.name,
+        from,
+      );
+      if (found === undefined || seen.has(found.cppName)) continue;
+      seen.add(found.cppName);
+      if (found.definition.isUnion === true || found.hasUnionHelpers) continue;
+      visit(found.definition.fields, found.library);
+      out.push(found);
+    }
+  };
+  visit(def.fields);
+  return out;
+}
+
+/** Starts the include guard of a STRUCT's UNION helpers; its C++ name in upper case follows. */
+export const UNION_HELPER_GUARD = "STRUCPP_UNION_HELPERS_";
+
+/**
+ * The UNION helpers of a STRUCT of a library, once per program: its own
+ * archive and those of other libraries may each carry them.
+ */
+export function libraryUnionHelperLines(
+  struct: Pick<LibraryStruct, "cppName" | "definition">,
+  spell: UnionMemberSpelling,
+  indent: string,
+  own = false,
+): string[] {
+  const guard = `${UNION_HELPER_GUARD}${struct.cppName.toUpperCase()}`;
+  return [
+    `#ifndef ${guard}`,
+    `#define ${guard}`,
+    ...unionHelperLines(struct.cppName, struct.definition, spell, indent, !own),
+    "#endif",
+    "",
+  ];
+}
+
 /** One member line per declared name, in declaration order. */
 function members(
   def: StructDefinition,
@@ -130,7 +195,7 @@ function membersWithBitRuns(
     }
     for (const n of f.names) {
       out.push({
-        name: spell.memberName(n, f.type),
+        name: f.libraryCppName ?? spell.memberName(n, f.type),
         cpp: spell.fieldCppType(f.type),
       });
     }
@@ -153,7 +218,9 @@ function bitRunHelperLines(
   const i2 = indent + indent;
   for (const run of bitRuns(def.fields)) {
     const type = bitRunTypeName(owner, run.index);
-    const bits = run.members.map((m) => spell.memberName(m.name, m.field.type));
+    const bits = run.members.map(
+      (m) => m.field.libraryCppName ?? spell.memberName(m.name, m.field.type),
+    );
     const bytes = 1;
     lines.push(`struct ${type}_uref;`);
     lines.push(
@@ -251,8 +318,12 @@ export function unionHelperLines(
   def: StructDefinition,
   spell: UnionMemberSpelling,
   indent: string,
+  library = false,
 ): string[] {
-  const ms = membersWithBitRuns(name, def, spell);
+  // A library's STRUCT: each member's type as its archive declares it
+  const ms = membersWithBitRuns(name, def, spell).map((m) =>
+    library ? { ...m, cpp: `decltype(${name}::${m.name})` } : m,
+  );
   const union = def.isUnion === true;
   const plain = `${name}_uplain`;
   const ref = `${name}_uref`;

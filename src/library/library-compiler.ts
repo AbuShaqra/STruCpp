@@ -41,7 +41,7 @@ import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
-import { headerSubrangeLow, structBitMemberErrors } from "./library-utils.js";
+import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
@@ -641,6 +641,17 @@ function writtenStringLengths(typeRef: TypeReference): {
 /** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
 function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
   return ast.types.filter((t) => t.systemType !== true);
+}
+
+/** The format of an archive: an older compiler refuses what it would misread (see StlibArchive). */
+function archiveFormatVersion(
+  manifest: LibraryManifest,
+): StlibArchive["formatVersion"] {
+  if (manifest.types.some((t) => t.fields?.some((f) => f.bit === true))) {
+    return 4;
+  }
+  if (hasAnyInput(manifest)) return 3;
+  return libraryGlobalCppNames([{ manifest }]).size > 0 ? 2 : 1;
 }
 
 /** Whether a FUNCTION, FUNCTION_BLOCK or METHOD of the library takes an ANY/ANY_<type> input. */
@@ -1492,7 +1503,9 @@ function buildLibraryManifest(
             // Each field with its ARRAY and reference shape, as an FB member's
             entry.fields = t.definition.fields.flatMap((decl) =>
               decl.names.map((name) => {
-                const field = serializeVarType(name, decl.type);
+                const field: NonNullable<LibraryTypeEntry["fields"]>[number] =
+                  serializeVarType(name, decl.type);
+                if (decl.type.bit === true) field.bit = true;
                 // Renamed as its STRUCT declares it (a member named like a type)
                 const cppName = mangledMemberName(name, decl.type.name, {
                   isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
@@ -2170,14 +2183,6 @@ export function compileLibrary(
   }
   const result = compile(primarySource.source, compileOpts);
   const warnings = result.warnings.map(toLibraryError);
-  // A STRUCT with BIT members (feature bit_type) is not exported yet.
-  if (result.success && result.ast !== undefined) {
-    const bitErrors = structBitMemberErrors(result.ast);
-    if (bitErrors.length > 0) {
-      result.success = false;
-      result.errors.push(...bitErrors);
-    }
-  }
 
   if (!result.success) {
     return {
@@ -2472,13 +2477,7 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    // Version 3 makes an older compiler refuse ANY inputs it would call
-    // with a plain value; version 2, globals it would misname
-    formatVersion: hasAnyInput(manifest)
-      ? 3
-      : libraryGlobalCppNames([{ manifest }]).size > 0
-        ? 2
-        : 1,
+    formatVersion: archiveFormatVersion(manifest),
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: dedupeStlibArchives(options.dependencies ?? []).map((d) => ({
@@ -2788,11 +2787,7 @@ export function compileLibraries(
       dependencyErrors,
     );
     const archive: StlibArchive = {
-      formatVersion: hasAnyInput(builtWithHeaders)
-        ? 3
-        : libraryGlobalCppNames([{ manifest: builtWithHeaders }]).size > 0
-          ? 2
-          : 1,
+      formatVersion: archiveFormatVersion(builtWithHeaders),
       manifest: builtWithHeaders,
       chunks,
       dependencies: archiveDependencies,

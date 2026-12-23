@@ -7,6 +7,7 @@
  * Produces readable, debuggable C++ that maintains line correspondence with ST source.
  */
 
+import { UNION_HELPER_GUARD } from "./union-codegen.js";
 import type {
   ElementaryType,
   ReferenceType,
@@ -135,6 +136,7 @@ import {
   headerSubrangeBoundTexts,
   headerSubrangeLow,
 } from "../library/library-utils.js";
+import type { LibraryStruct } from "./union-codegen.js";
 import {
   TypeCodeGenerator,
   IEC_TO_CPP_VAR_TYPE,
@@ -1696,6 +1698,14 @@ export class CodeGenerator {
     CompilationUnit["types"][0]["definition"]
   >();
 
+  /** Library STRUCTs and UNIONs with recorded fields, aliases and ARRAYs by `LIBRARY:NAME` and by C++ name. */
+  private libraryStructEntries = new Map<
+    string,
+    { library: string; cppName: string; hasUnionHelpers: boolean } & {
+      definition: CompilationUnit["types"][0]["definition"];
+    }
+  >();
+
   /** Upper-case PROGRAMs reached by name from another POU: one shared instance each. */
   protected reachedPrograms: ReadonlySet<string> = new Set();
 
@@ -3226,13 +3236,14 @@ export class CodeGenerator {
           high: bounds.high,
         });
       }
-      if (t.kind === "struct" && t.fields !== undefined) {
+      const hasFields = t.kind === "struct" || t.kind === "union";
+      if (hasFields && t.fields !== undefined) {
         this.libraryStructFields.set(
           nameUpper,
           t.fields.map((f) => ({ name: f.name, type: f.type })),
         );
       }
-      for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
+      for (const f of hasFields ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
           f.type,
@@ -3346,8 +3357,33 @@ export class CodeGenerator {
           fn,
         );
       }
+      const typeHeaders = new Map(
+        (archive.chunks ?? [])
+          .filter((c) => c.kind === "type")
+          .map((c) => [c.name.toUpperCase(), c.header]),
+      );
       for (const t of archive.manifest.types ?? []) {
         const upper = t.name.toUpperCase();
+        const cppName = t.cppName ?? t.name;
+        const header =
+          typeHeaders.get(cppName.toUpperCase()) ?? typeHeaders.get(upper);
+        const entry = {
+          library: archive.manifest.name.toUpperCase(),
+          cppName,
+          hasUnionHelpers:
+            header?.includes(`struct ${cppName}_uref {`) === true &&
+            !header.includes(UNION_HELPER_GUARD),
+          definition: buildLibraryTypeDefinition(t, stringDefault),
+        };
+        for (const key of [
+          `${entry.library}:${upper}`,
+          cppName.toUpperCase(),
+          upper,
+        ]) {
+          if (!this.libraryStructEntries.has(key)) {
+            this.libraryStructEntries.set(key, entry);
+          }
+        }
         if (!this.libraryTypeDefinitions.has(upper)) {
           this.libraryTypeDefinitions.set(
             upper,
@@ -4133,7 +4169,8 @@ export class CodeGenerator {
         earlyArchive = archive.manifest.name;
         this.emitHeader(`// Library: ${archive.manifest.name}`);
       }
-      for (const line of chunk.header.split("\n")) this.emitHeader(line);
+      const { header } = this.withSharedBases(chunk);
+      for (const line of header.split("\n")) this.emitHeader(line);
     }
     if (earlyArchive !== undefined) this.emitHeader("");
 
@@ -4164,6 +4201,8 @@ export class CodeGenerator {
         ),
       ),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
+      libraryStruct: (t, library): LibraryStruct | undefined =>
+        this.libraryStructOf(t, library),
       propertyName: (field, owner): string | undefined =>
         this.resolvePropertyName(owner, field),
       propertyType: (field, owner): TypeReference | undefined =>
@@ -5802,7 +5841,27 @@ export class CodeGenerator {
    * block its mock hooks, as the project's own function blocks have them.
    */
   private emittedLibraryChunk(chunk: LibraryChunk): LibraryChunk {
-    return this.options.isTestBuild ? withLibraryMockHooks(chunk) : chunk;
+    const shared = this.withSharedBases(chunk);
+    return this.options.isTestBuild ? withLibraryMockHooks(shared) : shared;
+  }
+
+  /**
+   * A library class deriving from an interface this program reaches by more
+   * than one path: the base is virtual there too, as in its own classes.
+   */
+  private withSharedBases(chunk: LibraryChunk): LibraryChunk {
+    if (this.sharedInterfaceBases.size === 0) return chunk;
+    const header = chunk.header.replace(
+      /^(class \w+(?: final)? : )([^{;]+)(?=\{)/gm,
+      (_match, head: string, bases: string) =>
+        head +
+        bases.replace(/\bpublic (\w+)/g, (base, name: string) =>
+          this.sharedInterfaceBases.has(name.toUpperCase())
+            ? `public virtual ${name}`
+            : base,
+        ),
+    );
+    return header === chunk.header ? chunk : { ...chunk, header };
   }
 
   private collectVarInstMembers(fb: {
@@ -17111,9 +17170,11 @@ export class CodeGenerator {
         return fields.map((f) => ({
           name: f.name.toUpperCase(),
           member:
+            this.bitMemberPath(current, f.name) ??
             this.libraryFieldCppNames.get(
               `${current}.${f.name.toUpperCase()}`,
-            ) ?? f.name,
+            ) ??
+            f.name,
         }));
       }
       const base = this.libraryAliasBases.get(current);
@@ -21312,12 +21373,10 @@ export class CodeGenerator {
     const shared = new Set<string>();
     for (const start of direct.keys()) {
       const paths = new Map<string, number>();
-      const throughLibrary = new Set<string>();
       const walk = (name: string, depth: number): void => {
         if (depth >= 32) return;
         for (const base of direct.get(name) ?? []) {
           paths.set(base, (paths.get(base) ?? 0) + 1);
-          if (library.has(name)) throughLibrary.add(base);
           walk(base, depth + 1);
         }
       };
@@ -21325,22 +21384,6 @@ export class CodeGenerator {
       for (const [name, count] of paths) {
         if (count > 1 && this.knownInterfaceTypes.has(name)) {
           shared.add(name);
-          // A library class derives from it without virtual inheritance
-          const decl =
-            ast.functionBlocks.find((f) => f.name.toUpperCase() === start) ??
-            ast.interfaces.find(
-              (i) => i.name.toUpperCase() === start && i.library === undefined,
-            );
-          if (throughLibrary.has(name) && decl !== undefined) {
-            this.codegenErrors.push({
-              message: `'${decl.name}' reaches interface '${name}' more than once, through a library's declaration: a library interface reached twice is not supported yet`,
-              line: decl.sourceSpan.startLine,
-              column: decl.sourceSpan.startCol,
-              ...(decl.sourceSpan.file !== undefined
-                ? { file: decl.sourceSpan.file }
-                : {}),
-            });
-          }
         }
       }
     }
@@ -23991,9 +24034,11 @@ export class CodeGenerator {
     );
     const name = decl?.names.find((n) => n.toUpperCase() === upper) ?? field;
     // Mangled as the bitfield is declared (a member named like a type).
-    const member = this.needsFieldMangling(name, decl?.type.name, ownerType)
-      ? `${name}_`
-      : name;
+    const member =
+      decl?.libraryCppName ??
+      (this.needsFieldMangling(name, decl?.type.name, ownerType)
+        ? `${name}_`
+        : name);
     return `${bitRunMemberName(place.run)}.${member}`;
   }
 
@@ -24010,10 +24055,58 @@ export class CodeGenerator {
       }
       const decl = this.ast.types.find((t) => t.name.toUpperCase() === upper);
       const def = decl?.definition;
+      if (def === undefined) return this.libraryStructOf(name)?.definition;
       if (def?.kind === "StructDefinition") return def;
       if (def?.kind === "ArrayDefinition") name = def.elementType.name;
       else if (def?.kind === "TypeReference") name = def.name;
       else return undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * The library STRUCT or UNION with recorded fields that `typeName` stands
+   * for, through aliases and ARRAYs; `library` is the archive naming it.
+   */
+  private libraryStructOf(
+    typeName: string,
+    library?: string,
+  ): LibraryStruct | undefined {
+    let name = typeName.toUpperCase();
+    let from = library;
+    for (let depth = 0; depth < 32; depth++) {
+      const local =
+        from === undefined
+          ? this.ast?.types.find((t) => t.name.toUpperCase() === name)
+              ?.definition
+          : undefined;
+      const entry =
+        local === undefined
+          ? (this.libraryStructEntries.get(`${from ?? ""}:${name}`) ??
+            this.libraryStructEntries.get(name))
+          : undefined;
+      const def = local ?? entry?.definition;
+      if (def?.kind === "StructDefinition") {
+        return entry === undefined ? undefined : { ...entry, definition: def };
+      }
+      if (def === undefined || def.kind === "EnumDefinition") return undefined;
+      const ref =
+        def.kind === "ArrayDefinition"
+          ? def.elementType
+          : def.kind === "TypeReference"
+            ? def
+            : undefined;
+      if (ref === undefined || (ref.referenceKind ?? "none") !== "none") {
+        return undefined;
+      }
+      const next = (
+        ref.arrayDimensions !== undefined && ref.elementTypeName !== undefined
+          ? ref.elementTypeName
+          : ref.name
+      ).toUpperCase();
+      if (next === name) return undefined;
+      name = next;
+      from = entry?.library ?? from;
     }
     return undefined;
   }
@@ -24059,12 +24152,15 @@ export class CodeGenerator {
    * would pick the integer overload (`TO_STRING` gives '1', not 'TRUE').
    */
   private bitConversionArg(value: Expression, generated: string): string {
-    const hasBits = this.ast?.types.some(
-      (t) =>
-        t.definition.kind === "StructDefinition" &&
-        t.definition.fields.some((f) => f.type.bit === true),
-    );
-    if (hasBits !== true || !/\.bits_\d+_\./.test(generated)) {
+    const withBits = (t: {
+      definition: CompilationUnit["types"][0]["definition"];
+    }): boolean =>
+      t.definition.kind === "StructDefinition" &&
+      t.definition.fields.some((f) => f.type.bit === true);
+    const hasBits =
+      this.ast?.types.some(withBits) === true ||
+      [...this.libraryStructEntries.values()].some(withBits);
+    if (!hasBits || !/\.bits_\d+_\./.test(generated)) {
       return generated;
     }
     // A bare member, or a selection (SEL, MUX, MAX, MOVE, ...) whose BOOL value comes from one.

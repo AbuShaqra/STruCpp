@@ -434,7 +434,13 @@ export interface LibraryTypeEntry {
    *  its `cppName` when the member was renamed. All are absent in older
    *  archives. */
   fields?: Array<
-    { name: string; type: string; maxLength?: number | string } & Pick<
+    {
+      name: string;
+      type: string;
+      maxLength?: number | string;
+      /** A BIT member (`type` BOOL), packed with its neighbours; absent in older archives. */
+      bit?: true;
+    } & Pick<
       LibraryVarType,
       | "cppName"
       | "arrayDimensions"
@@ -686,9 +692,10 @@ export interface StlibArchive {
    * global `Sqrt_`), so that they refuse the archive instead of misreading it;
    * 3 when a function, function block or method takes an `ANY`/`ANY_<type>`
    * input (`anyInput`), which older compilers would call with a plain value;
+   * 4 when a STRUCT has a BIT member, which they would name as an ordinary one;
    * 1 otherwise.
    */
-  formatVersion: 1 | 2 | 3;
+  formatVersion: 1 | 2 | 3 | 4;
   /** Library metadata (function/FB/type signatures for symbol registration) */
   manifest: LibraryManifest;
   /** Per-symbol chunks. One entry per top-level declaration emitted
