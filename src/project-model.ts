@@ -26,11 +26,17 @@ import type {
 import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
 import { sameInlineElementTypes } from "./frontend/lower-inline-array-elements.js";
+import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
 import type {
   LibraryGlobalEntry,
   StlibArchive,
 } from "./library/library-manifest.js";
+
+/** Names no TYPE, FUNCTION_BLOCK or INTERFACE may take (CHAR and WCHAR are free in TwinCAT). */
+const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(ELEMENTARY_TYPES).filter((n) => n !== "CHAR" && n !== "WCHAR"),
+);
 
 // =============================================================================
 // Project Model Interfaces
@@ -640,6 +646,7 @@ export class ProjectModelBuilder {
   build(
     ast: CompilationUnit,
     libraries: readonly StlibArchive[] = [],
+    syntaxErrors = false,
   ): ProjectModelResult {
     this.errors = [];
     this.warnings = [];
@@ -672,6 +679,8 @@ export class ProjectModelBuilder {
       this.processFunction(func);
     }
 
+    // Recovery from a syntax error may invent or repeat a name
+    if (!syntaxErrors) this.checkTypeNames(ast);
     for (const fb of ast.functionBlocks) {
       this.processFunctionBlock(fb);
     }
@@ -791,6 +800,42 @@ export class ProjectModelBuilder {
       parameters,
     });
     this.functionExternals.set(name, externals);
+  }
+
+  /**
+   * TYPEs, FUNCTION_BLOCKs and INTERFACEs share one set of names, which the
+   * elementary types are part of.
+   */
+  private checkTypeNames(ast: CompilationUnit): void {
+    const declared = new Map<string, string>();
+    const check = (
+      what: string,
+      { name, sourceSpan }: { name: string; sourceSpan: SourceSpan },
+    ): void => {
+      const upper = name.toUpperCase();
+      const other = declared.get(upper);
+      const message = RESERVED_TYPE_NAMES.has(upper)
+        ? `${what} '${name}' has the name of an elementary type; rename it`
+        : other === what
+          ? `Duplicate ${what} declaration: ${name}`
+          : other !== undefined
+            ? `'${name}' names two declarations: ${other} and ${what}`
+            : undefined;
+      if (message !== undefined) {
+        const { startLine, startCol, file } = sourceSpan;
+        this.addError(message, startLine, startCol, file);
+      }
+      declared.set(upper, other ?? what);
+    };
+    for (const type of ast.types) check("TYPE", type);
+    for (const iface of ast.interfaces) check("INTERFACE", iface);
+    const blocks = new Set<string>();
+    for (const fb of ast.functionBlocks) {
+      // Two blocks of one name: processFunctionBlock's error
+      if (blocks.has(fb.name.toUpperCase())) continue;
+      blocks.add(fb.name.toUpperCase());
+      check("FUNCTION_BLOCK", fb);
+    }
   }
 
   /**
@@ -1638,7 +1683,8 @@ export class ProjectModelBuilder {
 export function buildProjectModel(
   ast: CompilationUnit,
   libraries: readonly StlibArchive[] = [],
+  syntaxErrors = false,
 ): ProjectModelResult {
   const builder = new ProjectModelBuilder();
-  return builder.build(ast, libraries);
+  return builder.build(ast, libraries, syntaxErrors);
 }

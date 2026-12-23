@@ -9497,6 +9497,20 @@ export class CodeGenerator {
     }
   }
 
+  /** Enumeration `name` as a body writes it: qualified where a variable of its name hides it. */
+  private enumInBody(name: string): string {
+    const upper = name.toUpperCase();
+    const own = this.currentFBName ?? this.currentProgramName;
+    const hidden =
+      this.currentScopeVarTypes.has(upper) ||
+      this.memberBlocks(own).some((block) =>
+        block.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      );
+    return hidden ? `::strucpp::${name}` : name;
+  }
+
   /** `code` cast to the base of the enumeration `from`, then to the enumeration `target`. */
   private enumCasts(
     code: string,
@@ -9506,10 +9520,15 @@ export class CodeGenerator {
   ): string {
     let cast = code;
     if (base !== undefined) {
-      const inner = from !== undefined ? `static_cast<${from}>(${cast})` : cast;
+      const inner =
+        from !== undefined
+          ? `static_cast<${this.enumInBody(from)}>(${cast})`
+          : cast;
       cast = `static_cast<${this.typeCodeGen.mapTypeToCpp(base)}>(${inner})`;
     }
-    return target === undefined ? cast : `static_cast<${target}>(${cast})`;
+    return target === undefined
+      ? cast
+      : `static_cast<${this.enumInBody(target)}>(${cast})`;
   }
 
   /** An output's value `code` as the capture target `arg` stores it (enumCapture). */
@@ -13101,7 +13120,7 @@ export class CodeGenerator {
       if (expr.enumResultBase !== undefined) {
         code = `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.enumResultBase)}>(${code})`;
       }
-      code = `static_cast<${expr.enumResultCast}>(${code})`;
+      code = `static_cast<${this.enumInBody(expr.enumResultCast)}>(${code})`;
     }
     code = this.enumCasts(
       code,
@@ -14248,7 +14267,9 @@ export class CodeGenerator {
     }
 
     // A member of several enums, settled by its target's type.
-    if (expr.enumType !== undefined) return `${expr.enumType}::${expr.name}`;
+    if (expr.enumType !== undefined) {
+      return `${this.enumInBody(expr.enumType)}::${expr.name}`;
+    }
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
@@ -14275,7 +14296,7 @@ export class CodeGenerator {
       expr.fieldAccess.length === 0 &&
       (!expr.accessChain || expr.accessChain.length === 0)
     ) {
-      return `${enumEntry.typeName}::${expr.name}`;
+      return `${this.enumInBody(enumEntry.typeName)}::${expr.name}`;
     }
 
     // Enum qualified access: TrafficState.RED → TrafficState::RED
@@ -14285,10 +14306,10 @@ export class CodeGenerator {
         expr.accessChain.length === 1 &&
         expr.accessChain[0]!.kind === "field"
       ) {
-        return `${expr.name}::${expr.accessChain[0]!.name}`;
+        return `${this.enumInBody(expr.name)}::${expr.accessChain[0]!.name}`;
       }
       if (expr.fieldAccess.length === 1) {
-        return `${expr.name}::${expr.fieldAccess[0]}`;
+        return `${this.enumInBody(expr.name)}::${expr.fieldAccess[0]}`;
       }
     }
 

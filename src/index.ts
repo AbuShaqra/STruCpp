@@ -2854,6 +2854,7 @@ function runPipeline(
       ast,
       withLibraryOverrides(withYieldedFunctions(mergedOptions.libraries ?? []))
         .archives,
+      parseErrorsByFile.size > 0,
     );
     projectModel = projectModelResult.model;
     for (const err of projectModelResult.errors) {

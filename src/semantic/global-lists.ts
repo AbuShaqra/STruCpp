@@ -632,6 +632,12 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
   return { lists, ambiguous, clashing: new Set() };
 }
 
+/** What a name is globally: a FUNCTION a call reaches, an enumeration type, or a value of one. */
+export type PastLocal =
+  | { kind: "function" }
+  | { kind: "enumType" }
+  | { kind: "enumValue"; type: string };
+
 /** Name resolution in the POU body being rewritten, supplied by the analyzer. */
 export interface GlobalListScope {
   /** True when `name` resolves to anything in the body, a list excepted. */
@@ -650,6 +656,8 @@ export interface GlobalListScope {
   isGlobal(name: string): boolean;
   /** True when `name` is a POU, a type or an enumeration value declared globally. */
   isOtherGlobal(name: string): boolean;
+  /** The FUNCTION, enumeration type or enumeration value `name` is globally, reached past a local of its name. */
+  pastLocal?(name: string): PastLocal | undefined;
   /** Where no alias can be defined (a test file): why a hidden global is out of reach. */
   hiddenBy?: string;
 }
@@ -1007,7 +1015,15 @@ export class GlobalListResolver {
     member: string | undefined,
     span: SourceSpan,
     scope: GlobalListScope,
-  ): { list?: string; name: string; tookMember: boolean } | undefined {
+    call: boolean,
+  ):
+    | {
+        list?: string;
+        name: string;
+        tookMember: boolean;
+        literal?: { kind: "enumType" } | { kind: "enumValue"; type: string };
+      }
+    | undefined {
     const upper = head.toUpperCase();
     const refuse = (message: string): undefined => {
       this.report({ message, span, featureRefusal: false });
@@ -1035,6 +1051,17 @@ export class GlobalListResolver {
     }
     if (scope.isOtherGlobal(upper)) {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
+      const past = scope.pastLocal?.(upper);
+      if (past?.kind === "function" && call && member === undefined) {
+        return { name: head, tookMember: false };
+      }
+      if (
+        !call &&
+        (past?.kind === "enumValue" ||
+          (past?.kind === "enumType" && member !== undefined))
+      ) {
+        return { name: head, tookMember: false, literal: past };
+      }
       return refuse(
         `'.${head}' names a POU, a type or an enumeration value that a local '${head}' hides; a leading dot reaches past a local name for global variables only, so rename the local one`,
       );
@@ -1071,12 +1098,31 @@ export class GlobalListResolver {
       : expr.fieldAccess[0];
     let name: string | undefined;
     if (expr.globalDot !== undefined) {
-      const at = this.dotTarget(expr.name, member, expr.sourceSpan, scope);
+      const at = this.dotTarget(
+        expr.name,
+        member,
+        expr.sourceSpan,
+        scope,
+        false,
+      );
       if (at === undefined) {
         this.refused.add(expr);
         return;
       }
       if (at.list !== undefined) expr.globalList = at.list;
+      if (at.literal !== undefined) {
+        // `.A1` and `.E_A.A1` past a local of the name: the typed value `E_A#A1`
+        expr.typedLiteral = true;
+        if (at.literal.kind === "enumValue") {
+          expr.name = at.literal.type;
+          expr.fieldAccess = [at.name, ...expr.fieldAccess];
+          expr.accessChain = [
+            { kind: "field", name: at.name },
+            ...(chain ?? []),
+          ];
+        }
+        return;
+      }
       expr.name = at.name;
       if (!at.tookMember) return;
     } else {
@@ -1118,7 +1164,7 @@ export class GlobalListResolver {
     const member = parts[1];
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
-      const at = this.dotTarget(head, member, expr.sourceSpan, scope);
+      const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
       if (at === undefined) {
         this.refused.add(expr);
         return;

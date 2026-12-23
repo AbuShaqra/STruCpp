@@ -275,7 +275,7 @@ export const FEATURES = Object.freeze(
       ],
     },
     global_scope_operator: {
-      docs: "a leading dot, `.x` or `.GVL.x`, naming a global variable also where a local one hides it (the global namespace operator)",
+      docs: "a leading dot, `.x`, `.GVL.x`, `.FN()` or `.E1.A1`, naming a global variable, FUNCTION or enumeration value also where a local variable hides it (the global namespace operator)",
       summary: "a leading dot naming a global variable, .x or .GVL.x",
       constructs: ["Leading dot"],
     },
@@ -290,7 +290,7 @@ export const FEATURES = Object.freeze(
       constructs: ["CASE label after ELSE"],
     },
     repeated_named_args: {
-      docs: "a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, or an output given twice in any call: a warning, and the last value is the one passed; the others are still checked",
+      docs: "a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, an output given twice in any call, or a member given twice in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed; the others are still checked",
       summary:
         "a parameter given more than once in a call: a warning, the last value is passed",
       constructs: ["Parameter given more than once"],

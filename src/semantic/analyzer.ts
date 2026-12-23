@@ -105,6 +105,7 @@ import {
   listQualifiedName,
   settleOwnNames,
   type OwnNameTargets,
+  type PastLocal,
 } from "./global-lists.js";
 import {
   flattenStructExtends,
@@ -1345,6 +1346,27 @@ export class SemanticAnalyzer {
       },
       isGlobal,
       isOtherGlobal,
+      pastLocal: (name): PastLocal | undefined => {
+        const upper = name.toUpperCase();
+        const local = scope.lookup(upper);
+        // A block instance or a member's call would still be taken for the local
+        if (local?.kind !== "variable") return undefined;
+        if (this.symbolTables.lookupFunction(upper) !== undefined) {
+          return this.symbolTables.lookupFunctionBlock(
+            local.declaration?.type?.name ?? "",
+          ) !== undefined
+            ? undefined
+            : { kind: "function" };
+        }
+        if (
+          this.symbolTables.lookupType(upper)?.resolvedType?.typeKind === "enum"
+        ) {
+          return { kind: "enumType" };
+        }
+        // Undefined too for a value two enumerations have
+        const type = this.enumMemberMap.get(upper)?.typeName ?? undefined;
+        return type === undefined ? undefined : { kind: "enumValue", type };
+      },
       defineAlias,
     });
     this.forEachPouBody(ast, (body, scope, ctx) => {

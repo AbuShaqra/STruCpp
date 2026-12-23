@@ -170,6 +170,16 @@ function afterHeader(input: readonly IToken[], dot: number): boolean {
   return endsHeader(input, before + 1);
 }
 
+/** Whether `input[dot]` precedes the name of a string length, `STRING(.K)`, which is a constant only. */
+function beforeStringLength(input: readonly IToken[], dot: number): boolean {
+  const type = input[dot - 2];
+  return (
+    (isWord(type, "STRING") || isWord(type, "WSTRING")) &&
+    isOne(input[dot - 1], [tokens.LParen, tokens.LBracket]) &&
+    isOne(input[dot + 2], [tokens.RParen, tokens.RBracket])
+  );
+}
+
 /** Take each dot that starts an operand out of `input`. */
 export function takeGlobalScopeDots(
   input: readonly IToken[],
@@ -187,7 +197,9 @@ export function takeGlobalScopeDots(
       ((!isName(input, i - 1) && !isOne(before, OPERAND_ENDS)) ||
         afterHeader(input, i))
     ) {
-      dots.set(at(next.startLine, next.startColumn), token);
+      if (!beforeStringLength(input, i)) {
+        dots.set(at(next.startLine, next.startColumn), token);
+      }
     } else {
       out.push(token);
     }
