@@ -374,6 +374,31 @@ This file is the summary; that file is the detail.
   are refused, `p + e` works.
   (F126, probed, Probe54 and 55) TwinCAT accepts a global `NAME` of a named list beside an enumeration value `NAME`: `E_N.NAME` and `GVL_N.NAME`
   build, the bare `NAME` is C0136 "Ambiguous use of name", for an enumeration target too. (F147, probed) `K1 : DINT := K1` in a STRUCT builds.
+- **Forms library stubs use (F151 to F161, reported by the user, branch `feature/library-stub-forms`, merged):** new switches `inline_subranges` and
+  `sizeof_bounds`, both in `twincat3.json`, off in `iec-3` and by default. (F151, F155) a subrange as ARRAY element and as FUNCTION, METHOD or PROPERTY
+  type is a hoisted TYPE (`lower-inline-array-elements.ts`; equal ones are merged after the bounds are known, `mergeInlineElementTypes`). (F152)
+  `SIZEOF(T)` of a type in bounds and their constants (`type-sizes.ts`, the layout of the generated C++; a variable or a FUNCTION_BLOCK is refused,
+  TwinCAT accepts both). (F153) BIT in a UNION is a BOOL at offset 0 (Probe63). (F154) `LibA.LibB.T` (`checkOuterNamespaces`; an archive that lists no
+  such dependency only warns). (F156, F157) pointers to pointers to ARRAY, POINTER TO and REFERENCE TO ARRAY results, ARRAY PROPERTYs. (F159) the
+  manifest has `returnReferenceChain` for a result of several levels. (F161) FB_init of instances a STRUCT holds: the STRUCT's own C++
+  function `__fb_init_struct` (`emitFbInitStructs`), outside every POU, so its arguments name the globals; a library's is in its TYPE chunk, the
+  manifest says whether there is one (type entry `fbInit`), and a STRUCT that extends it calls `__fb_init_fields` on its copies. Hoisted types of two
+  libraries, or of a library and the program, compare by their text (`inline-type-keys.ts`; manifest `subrangeHigh`). Type sizes resolve a library
+  type's members in that library. A subrange of a type that is no integer, or with a bound outside it, is refused (`checkSubrangeBase`). Names
+  through two namespaces also work in EXTENDS, IMPLEMENTS, calls and values (`outerNamespaceCount`). `SIZEOF(STRING)` is the dialect's length + 1 (81 in TwinCAT, was 255).
+  (F158, closed) `T#0` without a unit is C0007 in TwinCAT too (Probe61): a stub must write `T#0ms`. (F160, closed) a bare name in two lists, one
+  qualified_only, is the other list's; not reproduced, also not across files. Tests: `library-stub-forms-e2e`.
+  Open: (F163, new) `x := q` with `q : POINTER TO ST` and `x : ST` (also ARRAY and REFERENCE TO against POINTER TO of one type, a call's result) reaches g++
+  instead of being refused. (F168, new, low) TwinCAT accepts `SIZEOF(v)` of a variable and of a FUNCTION_BLOCK in a bound, `STRING(SIZEOF(T))`,
+  `POINTER TO UINT(0..3)` and an enumeration written as an ARRAY's element (`ARRAY[0..1] OF (a, b)`). (F170, new) `__NEW` of a STRUCT or block that
+  needs init arguments, and a STRUCT result that holds an instance, do not run FB_init, without a message; also for an instance directly. (F171,
+  new, low) `POINTER TO ARRAY[*] OF INT` as a STRUCT field fails in g++. (F172, new) an ARRAY of ARRAYs as VAR_IN_OUT or FUNCTION output is not
+  compared by its innermost type: `STRING(3)` given `STRING(4)`, an enumeration given INT and an alias given INT reach g++, INT(0..3) given INT(1..3) is
+  accepted. (F173, new) `TYPE QA EXTENDS LA.S1` copies fields typed `FBI`, not `FBI__LA`, when LB declares FBI too and comes first: g++. (F174, new)
+  refused though correct: a library's constant made from a dependency's (`GM : INT := LA.N + 1`) or read from an array constant, in a bound; a variable
+  `a : INT(LX.K..5)` or `a : UINT(0..SIZEOF(LX.Z))` (a TYPE works); `STRING(LibB.CB)` as ARRAY element. (F175, new) subrange bounds `INT(0.5..3)`,
+  `INT(1..MAX(3,4))` and `INT(0..INT_TO_DINT(4))` pass the check and reach g++. (F176, new, low) a pointer output to an ARRAY OF INT(0..3) is
+  accepted for one of INT(0..4).
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names

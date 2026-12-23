@@ -26,6 +26,8 @@ import {
   libraryEnumValueTable,
   resolveArrayBounds,
 } from "./array-bounds.js";
+import { defaultStringLength } from "./string-default-length.js";
+import { typeSizeOptions } from "./type-sizes.js";
 import {
   testCaseContainer,
   testSetupContainer,
@@ -41,6 +43,8 @@ export interface TestFileBoundOptions {
   symbolTables?: SymbolTables | undefined;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean | undefined;
+  /** The features the test file is compiled under. */
+  features?: ReadonlySet<string> | undefined;
 }
 
 /** Resolve every pending bound in `testFile`; returns its diagnostics. */
@@ -208,6 +212,14 @@ export function resolveTestFileArrayBounds(
         ),
       ),
       libraryEnumValues: libraryEnumValueTable(libraries),
+      sizes:
+        options.features === undefined
+          ? undefined
+          : typeSizeOptions(
+              options.features,
+              libraries,
+              defaultStringLength(options.features),
+            ),
     },
   );
   testFile.boundsResolved = true;

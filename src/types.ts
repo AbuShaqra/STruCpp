@@ -335,7 +335,7 @@ export interface CompileResult {
    */
   fbInitBlocks?: Map<
     string,
-    { method: boolean; members: boolean; reads?: string[] }
+    { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
 
   /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */

@@ -212,11 +212,15 @@ export function buildLibraryTypeDefinition(
     return {
       kind: "StructDefinition",
       ...(t.kind === "union" ? { isUnion: true as const } : {}),
+      ...(typeof t.fbInit === "boolean" ? { libraryFbInit: t.fbInit } : {}),
       sourceSpan: createDefaultSourceSpan(),
       fields: t.fields.map((f) => {
         // ARRAY and reference shapes too (archives that record them)
         const type = makeTypeRef(f, stringDefaultLength);
-        if (f.bit === true) type.bit = true;
+        if (f.bit === true) {
+          if (t.kind === "union") type.bitVariable = true;
+          else type.bit = true;
+        }
         return {
           kind: "VarDeclaration" as const,
           sourceSpan: createDefaultSourceSpan(),
@@ -805,6 +809,10 @@ export function registerLibrarySymbols(
           referenceKind: isReferenceKind(fn.returnReferenceKind)
             ? fn.returnReferenceKind
             : "none",
+          ...(fn.returnReferenceChain?.every(isReferenceKind) === true &&
+          fn.returnReferenceChain.length > 1
+            ? { referenceChain: fn.returnReferenceChain }
+            : {}),
           ...returnArrayShape(fn.returnArray),
           ...(isStringLength(fn.returnMaxLength)
             ? { maxLength: fn.returnMaxLength }
@@ -952,7 +960,14 @@ export function registerLibrarySymbols(
       definition: buildLibraryTypeDefinition(t, manifest.stringDefaultLength),
       // A subrange, which a consumer's REFERENCE TO binds as one
       ...(typeof t.subrangeLow === "string"
-        ? { librarySubrange: true as const }
+        ? {
+            librarySubrange: {
+              low: t.subrangeLow,
+              ...(typeof t.subrangeHigh === "string"
+                ? { high: t.subrangeHigh }
+                : {}),
+            },
+          }
         : {}),
       // The STRUCT it extends, so a consumer's refusal can name the relation
       ...(typeof t.extends === "string"

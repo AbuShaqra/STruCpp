@@ -148,6 +148,7 @@ export function parseTestFile(
         testFile,
         dialect.id === IEC_PROFILE.id,
         hasFeature(dialect.features, FEATURES.array_of_arrays),
+        hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));

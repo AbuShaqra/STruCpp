@@ -42,6 +42,8 @@ export function typeThroughAliases(
     const declaration = symbolTables.lookupType(current.name)?.declaration;
     const definition = declaration?.definition;
     if (definition?.kind !== "TypeReference" || !isPlain(definition)) break;
+    // A subrange, as one declared in the source
+    if (declaration?.librarySubrange !== undefined) break;
     current = definition;
   }
   return current;

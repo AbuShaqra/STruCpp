@@ -7,6 +7,9 @@
  * Builds symbol tables, performs type checking, and validates IEC semantics.
  */
 
+import type { SubrangeDefinition } from "../frontend/ast.js";
+import { canonicalElementaryName } from "./type-utils.js";
+import { INTEGER_RANGES } from "./integer-ranges.js";
 import { nestedScope, type NameScope } from "./nested-scope.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import { convertibleInSignature } from "./differing-signatures.js";
@@ -15,6 +18,7 @@ import {
   namesOfBlocks,
   type Own,
 } from "./static-variables.js";
+import { withInlineTypeKeys } from "./inline-type-keys.js";
 import {
   emittedLibraryTypeName,
   typeThroughAliases,
@@ -60,7 +64,10 @@ import type {
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
-import { displayInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
+import {
+  displayInlineElementTypes,
+  isInlineElementType,
+} from "../frontend/lower-inline-array-elements.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
@@ -2234,6 +2241,7 @@ export class SemanticAnalyzer {
         if (
           typeKey(this.throughAliases(property.type)) !==
             typeKey(this.throughAliases(req.type)) &&
+          this.signatureKey(property.type) !== this.signatureKey(req.type) &&
           !this.mayDiffer(property.type, req.type)
         ) {
           this.addError(
@@ -6105,13 +6113,14 @@ export class SemanticAnalyzer {
   private libraryTypeKey(type: TypeReference): string {
     const emitted = (name: string): string =>
       emittedLibraryTypeName(name, this.symbolTables);
-    return cppTypeKey({
+    const key = cppTypeKey({
       ...type,
       name: emitted(type.name),
       ...(type.elementTypeName !== undefined
         ? { elementTypeName: emitted(type.elementTypeName) }
         : {}),
     });
+    return withInlineTypeKeys(key, this.symbolTables);
   }
 
   /** `VAR_INST q : INT := q + 1;`: the name is the variable itself, not yet set. */
@@ -8288,7 +8297,7 @@ export class SemanticAnalyzer {
     };
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
-      message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE${where}`;
+      message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     } else if (typeRef.referenceKind === "reference_to") {
@@ -8977,6 +8986,24 @@ export class SemanticAnalyzer {
         this.checkInlineArrayResult(func);
       }
     }
+    for (const owner of [...ast.interfaces, ...ast.functionBlocks]) {
+      for (const property of owner.properties) {
+        const { type } = property;
+        if (
+          (type.referenceKind ?? "none") === "none" &&
+          isInlineElementType(type.name) &&
+          types.get(type.name.toUpperCase())?.definition.kind ===
+            "ArrayDefinition"
+        ) {
+          this.checkInlineArrayResultOf(
+            "PROPERTY",
+            property.name,
+            type,
+            property.sourceSpan,
+          );
+        }
+      }
+    }
     for (const iface of ast.interfaces) {
       for (const m of iface.methods) {
         blocks(m.varBlocks, parameters, `METHOD ${m.name.toUpperCase()}`);
@@ -9094,7 +9121,7 @@ export class SemanticAnalyzer {
   }
 
   private checkInlineArrayResultOf(
-    kind: "FUNCTION" | "METHOD",
+    kind: "FUNCTION" | "METHOD" | "PROPERTY",
     name: string,
     ret: TypeReference,
     ownerSpan: SourceSpan,
@@ -9109,6 +9136,38 @@ export class SemanticAnalyzer {
       this.addError(message, at.startLine, at.startCol, at.file);
     } else {
       this.addWarning(message, at.startLine, at.startCol, at.file);
+    }
+  }
+
+  /** A subrange is of an integer or bit-string type that holds its bounds. */
+  private checkSubrangeBase(def: SubrangeDefinition): void {
+    const { name, sourceSpan: at } = this.throughAliases(def.baseType);
+    const upper = canonicalElementaryName(name.toUpperCase());
+    const range = INTEGER_RANGES[upper];
+    const type = this.symbolTables.lookupType(name)?.declaration;
+    const refuse = (message: string): void =>
+      this.addError(message, at.startLine, at.startCol, at.file);
+    if (range === undefined) {
+      // One not declared is reported already; a subrange may be of a subrange
+      if (
+        isElementaryType(upper) ||
+        (type !== undefined &&
+          type.librarySubrange === undefined &&
+          type.definition.kind !== "SubrangeDefinition") ||
+        this.symbolTables.lookupFunctionBlock(name) !== undefined
+      ) {
+        refuse(`A subrange needs an integer type, not ${def.baseType.name}`);
+      }
+      return;
+    }
+    for (const bound of [def.lowerBound, def.upperBound]) {
+      const value = exactIntegerValue(bound);
+      if (value !== undefined && (value < range[0] || value > range[1])) {
+        refuse(
+          `The bound ${value} of a subrange is outside ${def.baseType.name}`,
+        );
+        return;
+      }
     }
   }
 
@@ -9140,6 +9199,7 @@ export class SemanticAnalyzer {
           def.baseType,
           `subrange type '${typeName}'`,
         );
+        this.checkSubrangeBase(def);
         break;
       case "EnumDefinition":
         if (def.baseType) {
@@ -9748,6 +9808,7 @@ export class SemanticAnalyzer {
       // the library type; a source variable/member of the name still wins.
       const libraryTypeAndGlobal =
         hit.kind === "variable" &&
+        hit === this.symbolTables.globalScope.lookup(upper) &&
         this.symbolTables.globalScope.definedByLibrary(upper) &&
         this.namesAType(upper);
       if (!libraryTypeAndGlobal) return false;
@@ -10080,6 +10141,18 @@ export class SemanticAnalyzer {
       }
     };
     check(ast.globalVarBlocks, this.symbolTables.globalScope, {});
+    for (const { definition } of ast.types) {
+      if (definition.kind !== "StructDefinition") continue;
+      for (const field of definition.fields) {
+        for (const arg of field.fbInitArguments ?? []) {
+          this.checkExpressionForUndeclaredVars(
+            arg.value,
+            this.symbolTables.globalScope,
+            {},
+          );
+        }
+      }
+    }
     for (const prog of ast.programs) {
       check(prog.varBlocks, this.symbolTables.getProgramScope(prog.name), {});
     }
@@ -11617,6 +11690,7 @@ export class SemanticAnalyzer {
         strict: this.options.strict === true,
         globalConstants: sourceSymbolTables.globalConstants,
         symbolTables: sourceSymbolTables,
+        features: this.features,
         namedGlobalLists: hasFeature(
           this.features,
           FEATURES.named_global_lists,

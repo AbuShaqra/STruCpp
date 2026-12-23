@@ -128,8 +128,8 @@ export const FEATURES = Object.freeze(
       constructs: ["__XINT", "__UXINT", "XWORD", "PVOID"],
     },
     bit_type: {
-      docs: "`BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members))",
-      summary: "BIT as the type of a STRUCT member, packed into shared bytes",
+      docs: "`BIT` as the type of a STRUCT member, packed into shared bytes, or of a UNION member, a byte as a BOOL ([below](#bit-members))",
+      summary: "BIT as the type of a STRUCT or UNION member",
       constructs: ["BIT as a STRUCT member"],
     },
     string_default_80: {
@@ -195,7 +195,7 @@ export const FEATURES = Object.freeze(
       constructs: ["library namespace access"],
     },
     inline_array_result: {
-      docs: "a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))",
+      docs: "a FUNCTION or METHOD result or a PROPERTY written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))",
       summary:
         "a FUNCTION result written as an inline ARRAY, without the warning",
       constructs: ["inline ARRAY result"],
@@ -446,6 +446,16 @@ export const FEATURES = Object.freeze(
       docs: "`NOT` of a signed integer or an enumeration is the unsigned complement in its width: `l := NOT i` of an INT 1 is 65534, without the feature -2",
       summary: "NOT of a signed integer as the unsigned number of its width",
       constructs: ["NOT of a signed integer, stored in a wider type"],
+    },
+    inline_subranges: {
+      docs: "a subrange written as the element type of an `ARRAY` or as the type of a FUNCTION, METHOD or PROPERTY, `ARRAY[1..2] OF UINT(1..5)`, `FUNCTION F : UINT(0..3)`",
+      summary: "a subrange as an ARRAY element type or a result type",
+      constructs: ["A subrange as the element type of an ARRAY or a result"],
+    },
+    sizeof_bounds: {
+      docs: "`SIZEOF(T)` of a type in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`",
+      summary: "SIZEOF of a type in a constant bound",
+      constructs: ["SIZEOF in the bounds of an ARRAY or a subrange"],
     },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",

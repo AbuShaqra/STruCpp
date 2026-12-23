@@ -26,6 +26,7 @@ import type {
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodDeclaration,
+  StructDefinition,
   TypeDeclaration,
   TypeReference,
   VarBlock,
@@ -1074,7 +1075,8 @@ export class FbInitPlan {
     this.memo.set(upper, false);
     const result =
       fbInitChain(this.chainFbs, upper).length > 0 ||
-      fbChain(this.chainFbs, upper).some((fb) => this.needsMembers(fb));
+      fbChain(this.chainFbs, upper).some((fb) => this.needsMembers(fb)) ||
+      this.structHolding(upper);
     this.memo.set(upper, result);
     return result;
   }
@@ -1113,7 +1115,7 @@ export class FbInitPlan {
         }
       }
     }
-    return undefined;
+    return this.unrecordedField(name, seen);
   }
 
   /** The declarations of `fb` (not its bases) that are instance members. */
@@ -1123,15 +1125,58 @@ export class FbInitPlan {
       .flatMap((b) => b.declarations);
   }
 
+  /** The definition of STRUCT `name`, of the unit or a library. */
+  structDefinition(name: string): StructDefinition | undefined {
+    const def = typeDefinition(this.ast, name.toUpperCase(), this.libraryTypes);
+    return def?.kind === "StructDefinition" ? def : undefined;
+  }
+
+  /** What keeps the instances of a library STRUCT from starting: its archive does not say that it starts them. */
+  private unrecordedField(name: string, seen: Set<string>): string | undefined {
+    const def = this.structDefinition(name);
+    const library = typeNamed(this.ast, name.toUpperCase()) === undefined;
+    if (library && def?.libraryFbInit !== undefined) return undefined;
+    for (const field of def?.fields ?? []) {
+      const stored = this.storedInstance(field.type);
+      const upper = stored?.name.toUpperCase();
+      if (upper === undefined || seen.has(upper)) continue;
+      seen.add(upper);
+      const why = this.unrecordedWork(upper, seen);
+      if (why !== undefined) return why;
+      if (library && this.needs(upper)) {
+        return `the library does not record the FB_init of the fields of STRUCT '${name}'`;
+      }
+    }
+    return undefined;
+  }
+
+  /** Whether STRUCT `name` stores an instance of a FUNCTION_BLOCK, itself or in a STRUCT. */
+  holdsBlock(name: string, seen = new Set<string>()): boolean {
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    return (this.structDefinition(upper)?.fields ?? []).some((f) => {
+      const stored = this.storedInstance(f.type)?.name;
+      return (
+        stored !== undefined &&
+        (this.chainFbs.get(stored.toUpperCase()) !== undefined ||
+          this.holdsBlock(stored, seen))
+      );
+    });
+  }
+
   /** STRUCT `name` (of the unit or a library) that holds, through fields or arrays, an instance that needs work. */
   structHolding(name: string, seen = new Set<string>()): boolean {
     const upper = name.toUpperCase();
     if (seen.has(upper)) return false;
     seen.add(upper);
-    const def = typeDefinition(this.ast, upper, this.libraryTypes);
-    if (def?.kind !== "StructDefinition") return false;
-    return def.fields.some((f) => {
+    const def = this.structDefinition(upper);
+    if (typeNamed(this.ast, upper) === undefined) {
+      return def?.libraryFbInit === true;
+    }
+    return (def?.fields ?? []).some((f) => {
       if (f.fbInitArguments) return true;
+      if (f.libraryDefault && this.needs(f.libraryDefault.struct)) return true;
       const s = this.storedInstance(f.type);
       return (
         s !== undefined &&
@@ -1145,8 +1190,8 @@ export class FbInitPlan {
 
 /**
  * What compile cannot do yet although analysis accepts it (feature on): an
- * instance with FB_init work local to a FUNCTION or METHOD, in VAR_TEMP or
- * held in a STRUCT; an instance whose library FB does not record its FB_init
+ * instance with FB_init work local to a FUNCTION or METHOD or in VAR_TEMP; an
+ * instance whose library FB does not record its FB_init
  * work (`library`, see {@link FbInitPlan.unrecordedWork}); and an explicit
  * SUPER.FB_init call in an FB_init.
  */
@@ -1173,10 +1218,6 @@ export function fbInitLoweringErrors(
       const stored = plan.storedInstance(decl.type);
       if (!stored) continue;
       const upper = stored.name.toUpperCase();
-      if (plan.structHolding(upper)) {
-        refuse(decl, `it is held in STRUCT '${stored.name}'`);
-        continue;
-      }
       // A FUNCTION's or METHOD's VAR_INPUT is a copy of the caller's instance: no start-up work
       if (localTo !== undefined && block.blockType === "VAR_INPUT") continue;
       const unrecorded = plan.unrecordedWork(upper);
@@ -1192,18 +1233,13 @@ export function fbInitLoweringErrors(
         refuse(decl, `it is local to ${localTo}`);
         continue;
       }
-      if (block.blockType === "VAR_TEMP") {
+      if (block.isConstant && plan.structDefinition(upper) !== undefined) {
+        refuse(decl, "it is CONSTANT");
+      } else if (block.blockType === "VAR_TEMP") {
         refuse(decl, "it is in VAR_TEMP");
       } else if (block.isStatic === true) {
         refuse(decl, "it is in VAR_STAT");
       }
-    }
-  }
-  for (const t of ast.types) {
-    if (t.definition.kind !== "StructDefinition") continue;
-    for (const field of t.definition.fields) {
-      if (field.fbInitArguments)
-        refuse(field, `it is a field of STRUCT '${t.name}'`);
     }
   }
   for (const fb of ast.functionBlocks) {

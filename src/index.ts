@@ -7,6 +7,7 @@
  * This module exports the public API for programmatic usage.
  */
 
+import { typeSizeOptions } from "./semantic/type-sizes.js";
 import {
   declarationAt,
   unusedDeclarations,
@@ -2492,6 +2493,7 @@ function runPipeline(
         mergedOptions.libraryName ?? "",
         hasFeature(dialect.features, FEATURES.array_of_arrays),
         groupFileOwner,
+        hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
     const siblingEmittedNames =
@@ -2536,6 +2538,14 @@ function runPipeline(
         // A library compile renames nothing: its archive would record the renamed names
         ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
+        warn: (message, span) =>
+          warnings.push({
+            message,
+            line: span.startLine,
+            column: span.startCol,
+            severity: "warning",
+            file: span.file,
+          }),
         featureMessage: (construct) =>
           featureRefusalMessage(
             FEATURES.library_namespaces,
@@ -2675,6 +2685,11 @@ function runPipeline(
             namedGlobalLists: hasFeature(
               dialect.features,
               FEATURES.named_global_lists,
+            ),
+            sizes: typeSizeOptions(
+              dialect.features,
+              mergedOptions.libraries ?? [],
+              defaultStringLength(dialect.features),
             ),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>

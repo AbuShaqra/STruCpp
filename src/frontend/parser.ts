@@ -164,7 +164,7 @@ export class STParser extends CstParser {
         GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
         ALT: (): CstNode => this.SUBRULE(this.arrayType),
       },
-      { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+      { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
     ]);
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
@@ -195,7 +195,7 @@ export class STParser extends CstParser {
       this.OPTION2(() => {
         this.CONSUME(tokens.EXTENDS);
         this.CONSUME2(tokens.Identifier);
-        this.OPTION7(() => {
+        this.MANY7(() => {
           this.CONSUME(tokens.Dot);
           this.CONSUME4(tokens.Identifier);
         });
@@ -207,7 +207,7 @@ export class STParser extends CstParser {
           SEP: tokens.Comma,
           DEF: () => {
             this.CONSUME3(tokens.Identifier);
-            this.OPTION8(() => {
+            this.MANY8(() => {
               this.CONSUME2(tokens.Dot);
               this.CONSUME5(tokens.Identifier);
             });
@@ -303,7 +303,7 @@ export class STParser extends CstParser {
         SEP: tokens.Comma,
         DEF: () => {
           this.CONSUME2(tokens.Identifier);
-          this.OPTION2(() => {
+          this.MANY7(() => {
             this.CONSUME(tokens.Dot);
             this.CONSUME3(tokens.Identifier);
           });
@@ -346,7 +346,7 @@ export class STParser extends CstParser {
             GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
             ALT: (): CstNode => this.SUBRULE(this.arrayType),
           },
-          { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+          { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
         ]);
       });
       // Optional VAR_INPUT blocks
@@ -411,7 +411,7 @@ export class STParser extends CstParser {
           GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
           ALT: (): CstNode => this.SUBRULE(this.arrayType),
         },
-        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+        { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ]);
     });
     // VAR blocks inside method
@@ -486,7 +486,13 @@ export class STParser extends CstParser {
     });
     this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Colon);
-    this.SUBRULE(this.dataType);
+    this.OR3([
+      {
+        GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+        ALT: (): CstNode => this.SUBRULE(this.arrayType),
+      },
+      { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
+    ]);
     // TwinCAT accepts a trailing semicolon after the property header.
     this.OPTION3(() => {
       this.CONSUME(tokens.Semicolon);
@@ -926,7 +932,7 @@ export class STParser extends CstParser {
       this.CONSUME(tokens.EXTENDS);
       this.CONSUME2(tokens.Identifier);
       // A library STRUCT named through its namespace (`NS.ST`)
-      this.OPTION9(() => {
+      this.MANY9(() => {
         this.CONSUME(tokens.Dot);
         this.CONSUME3(tokens.Identifier);
       });
@@ -1194,7 +1200,7 @@ export class STParser extends CstParser {
           GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
           ALT: (): CstNode => this.SUBRULE(this.arrayType),
         },
-        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+        { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ],
       IGNORE_AMBIGUITIES: true,
     });
@@ -1220,6 +1226,24 @@ export class STParser extends CstParser {
         },
       },
     ]);
+  });
+
+  /** The type of an ARRAY's element or of a result: a data type, or `UINT(1..5)` (feature inline_subranges). */
+  public dataTypeOrSubrange = this.RULE("dataTypeOrSubrange", () => {
+    const type = this.SUBRULE(this.dataType);
+    this.OPTION({
+      GATE: () =>
+        this.LA(1).tokenType === tokens.LParen &&
+        ["POINTER", "REF_TO", "REFERENCE_TO"].every(
+          (prefix) => type.children[prefix] === undefined,
+        ) &&
+        this.isSubrangeAhead(),
+      DEF: () => {
+        this.CONSUME(tokens.LParen);
+        this.SUBRULE(this.subrangeBounds);
+        this.CONSUME(tokens.RParen);
+      },
+    });
   });
 
   /**
@@ -1262,6 +1286,13 @@ export class STParser extends CstParser {
           ALT: () => {
             this.CONSUME(tokens.POINTER);
             this.CONSUME(tokens.TO);
+            this.OPTION5({
+              GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+              DEF: (): void => {
+                this.SUBRULE3(this.arrayType);
+                if (!this.RECORDING_PHASE) referenceArray = true;
+              },
+            });
           },
         },
       ]);
@@ -1272,7 +1303,8 @@ export class STParser extends CstParser {
         : undefined;
     // `Namespace.Type`: a type of a library qualified by its namespace (the
     // feature library_namespaces; refused without it)
-    this.OPTION({
+    // `Outer.Namespace.Type`: the library Namespace that Outer references
+    this.MANY2({
       GATE: () =>
         !referenceArray &&
         this.LA(1).tokenType === tokens.Dot &&

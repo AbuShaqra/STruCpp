@@ -374,7 +374,7 @@ END_FUNCTION_BLOCK`);
     expect(elements.sort((x, y) => x - y)).toEqual([4, 5, 20]);
   });
 
-  it("names each scope's element as written there", () => {
+  it("names an element two scopes write otherwise by its values", () => {
     expect(
       errors(`FUNCTION_BLOCK X
 VAR CONSTANT N : INT := 2; END_VAR
@@ -386,7 +386,7 @@ VAR b : ARRAY[0..1] OF ARRAY[0..K] OF INT; r : REF_TO INT; END_VAR
 r := REF(b[0]);
 END_FUNCTION_BLOCK`),
     ).toEqual([
-      "8:6: Cannot assign REF_TO ARRAY[0..K] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "8:6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 

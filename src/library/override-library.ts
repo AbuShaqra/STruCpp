@@ -303,7 +303,10 @@ function overrideMismatch(
       const u = user.entry as LibraryFunctionEntry;
       if (
         r.returnType.toUpperCase() !== u.returnType.toUpperCase() ||
-        r.returnReferenceKind !== u.returnReferenceKind
+        r.returnReferenceKind !== u.returnReferenceKind ||
+        // An older archive does not record the levels
+        (r.returnReferenceChain !== undefined &&
+          r.returnReferenceChain.join() !== u.returnReferenceChain?.join())
       ) {
         return `it returns ${u.returnType}, not ${r.returnType}`;
       }
@@ -364,6 +367,10 @@ function overrideMismatch(
           t.elementMaxLength,
           t.maxLength,
           t.subrangeLow,
+          // An older archive does not record it
+          r.subrangeHigh !== undefined && u.subrangeHigh !== undefined
+            ? t.subrangeHigh
+            : undefined,
           t.referenceArray,
         ]);
       return shape(r) === shape(u) ? undefined : "its definition differs";

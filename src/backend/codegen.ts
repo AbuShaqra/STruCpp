@@ -7,6 +7,7 @@
  * Produces readable, debuggable C++ that maintains line correspondence with ST source.
  */
 
+import { INTEGER_RANGES } from "../semantic/integer-ranges.js";
 import { UNION_HELPER_GUARD } from "./union-codegen.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
@@ -920,7 +921,7 @@ export interface CodeGenResult {
    */
   fbInitBlocks?: Map<
     string,
-    { method: boolean; members: boolean; reads?: string[] }
+    { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
 
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
@@ -953,28 +954,12 @@ export interface CodeGenResult {
 // Code Generator
 // =============================================================================
 
-/** The value range of each integer and bit string type, for literal fitting. */
 /** The bit string of each signed integer's width. */
 const SIGNED_BIT_STRING: Readonly<Record<string, string>> = {
   SINT: "BYTE",
   INT: "WORD",
   DINT: "DWORD",
   LINT: "LWORD",
-};
-
-const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
-  SINT: [-128n, 127n],
-  INT: [-32768n, 32767n],
-  DINT: [-2147483648n, 2147483647n],
-  LINT: [-9223372036854775808n, 9223372036854775807n],
-  USINT: [0n, 255n],
-  UINT: [0n, 65535n],
-  UDINT: [0n, 4294967295n],
-  ULINT: [0n, 18446744073709551615n],
-  BYTE: [0n, 255n],
-  WORD: [0n, 65535n],
-  DWORD: [0n, 4294967295n],
-  LWORD: [0n, 18446744073709551615n],
 };
 
 /** `v` reads the target of a pointer: its last access step is a `^`. */
@@ -2809,7 +2794,12 @@ export class CodeGenerator {
     return sizeOfTypeCpp(
       itf !== undefined
         ? `IEC_ITF<${itf}>`
-        : this.mapTypeRefToCpp({ name: value.name }),
+        : this.mapTypeRefToCpp({
+            name: value.name,
+            ...(value.typeLength !== undefined && {
+              maxLength: value.typeLength,
+            }),
+          }),
       classKey,
     );
   }
@@ -4281,6 +4271,7 @@ export class CodeGenerator {
             this.enumTypeMembers.has(n) && this.libraryEnumTypeNames.has(n),
         ),
       ),
+      afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
       libraryStruct: (t, library): LibraryStruct | undefined =>
         this.libraryStructOf(t, library),
@@ -4534,6 +4525,7 @@ export class CodeGenerator {
       this.emit("");
     }
 
+    this.emitFbInitStructs(ast);
     this.generateLocatedVarsDefinition();
 
     if (this.projectModel) {
@@ -7957,16 +7949,22 @@ export class CodeGenerator {
   }
 
   /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */
-  private collectFbInitBlocks(
-    ast: CompilationUnit,
-  ):
-    | Map<string, { method: boolean; members: boolean; reads?: string[] }>
+  private collectFbInitBlocks(ast: CompilationUnit):
+    | Map<
+        string,
+        {
+          method: boolean;
+          members: boolean;
+          struct?: boolean;
+          reads?: string[];
+        }
+      >
     | undefined {
     const plan = this.fbInitPlan;
     if (!plan) return undefined;
     const blocks = new Map<
       string,
-      { method: boolean; members: boolean; reads?: string[] }
+      { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
     >();
     // The globals whose FB_init runs at start-up: this library's and its dependencies'
     const unitGlobals = new Set<string>();
@@ -8026,11 +8024,13 @@ export class CodeGenerator {
         library,
         libraryType,
       ).map((r) => r.toUpperCase());
-      if (reads.length > 0) {
+      const struct = plan.holdsBlock(t.name) ? plan.needs(t.name) : undefined;
+      if (reads.length > 0 || struct !== undefined) {
         blocks.set(t.name.toUpperCase(), {
           method: false,
           members: false,
-          reads,
+          ...(struct !== undefined ? { struct } : {}),
+          ...(reads.length > 0 ? { reads } : {}),
         });
       }
     }
@@ -8090,6 +8090,9 @@ export class CodeGenerator {
     const plan = this.fbInitPlan;
     if (!plan || !this.ast) return [];
     const stored = plan.storedInstance(decl.type);
+    if (stored && plan.structDefinition(stored.name) !== undefined) {
+      return this.fbInitStructLines(stored, cppName, plan);
+    }
     const fb = stored
       ? plan.chainFbs.get(stored.name.toUpperCase())
       : undefined;
@@ -8136,6 +8139,133 @@ export class CodeGenerator {
     } finally {
       this.outputTempFrame = savedFrame;
     }
+  }
+
+  /** The start-up work of the instances a STRUCT holds: its `__fb_init_struct`, for an array of it per element. */
+  private fbInitStructLines(
+    stored: { name: string; dims: number },
+    cppName: string,
+    plan: FbInitPlan,
+  ): string[] {
+    if (!plan.needs(stored.name)) return [];
+    return stored.dims === 0
+      ? [`__fb_init_struct(${cppName});`]
+      : [
+          `::strucpp::for_each_element(${cppName}, [&](auto& __e) {`,
+          "    __fb_init_struct(__e);",
+          "});",
+        ];
+  }
+
+  /**
+   * `__fb_init_struct` of each STRUCT of the unit whose fields hold instances
+   * with start-up work, in the fields' order. It is outside every POU, where
+   * the init arguments name the globals.
+   */
+  private emitFbInitStructs(ast: CompilationUnit): void {
+    const plan = this.fbInitPlan;
+    if (!plan) return;
+    for (const type of ast.types) {
+      const def = type.definition;
+      if (def.kind !== "StructDefinition" || !plan.needs(type.name)) continue;
+      this.emitCppChunkMarker("begin", "type", type.name);
+      const members = this.instanceFields(def, type.name);
+      const ofLibrary = this.options.emitChunkMarkers === true;
+      const target = ofLibrary
+        ? `(${[`const ${type.name}*`, ...members.map((m) => `decltype(${type.name}::${m})& __s_${m}`)].join(", ")})`
+        : `(${type.name}& __s)`;
+      this.emit(
+        `void ${ofLibrary ? "__fb_init_fields" : "__fb_init_struct"}${target} {`,
+      );
+      const bases = new Set<string>();
+      for (const field of def.fields) {
+        const base = field.libraryDefault?.struct;
+        if (base !== undefined) {
+          const from = plan.structDefinition(base);
+          if (from === undefined || bases.has(base) || !plan.needs(base)) {
+            continue;
+          }
+          bases.add(base);
+          const cppBase = this.mapTypeRefToCpp({ ...field.type, name: base });
+          this.emit(
+            `    __fb_init_fields(${[
+              `static_cast<const ${cppBase}*>(nullptr)`,
+              ...this.instanceFields(from, base).map(
+                (m) => `${ofLibrary ? "__s_" : "__s."}${m}`,
+              ),
+            ].join(", ")});`,
+          );
+          continue;
+        }
+        for (const name of field.names) {
+          const member = this.structFieldCppName(field, name, type.name);
+          for (const line of this.fbInitInstanceLines(
+            field,
+            `${ofLibrary ? "__s_" : "__s."}${member}`,
+          )) {
+            this.emit(`    ${line}`);
+          }
+        }
+      }
+      this.emit("}");
+      if (ofLibrary) {
+        this.emit(`void __fb_init_struct(${type.name}& __s) {`);
+        this.emit(
+          `    __fb_init_fields(${["&__s", ...members.map((m) => `__s.${m}`)].join(", ")});`,
+        );
+        this.emit("}");
+      }
+      this.emitCppChunkMarker("end", "type", type.name);
+      this.emit("");
+    }
+  }
+
+  private structFieldCppName(
+    field: VarDeclaration,
+    name: string,
+    struct: string,
+  ): string {
+    return (
+      field.libraryCppName ??
+      (this.needsFieldMangling(name, field.type.name, struct)
+        ? `${name}_`
+        : name)
+    );
+  }
+
+  /**
+   * The fields of STRUCT `struct` that may hold an instance, by their C++
+   * names: the parameters of a library's `__fb_init_fields`, which a STRUCT
+   * that extends it calls on its copies of them.
+   */
+  private instanceFields(def: StructDefinition, struct: string): string[] {
+    return def.fields
+      .filter(
+        ({ type }) =>
+          (type.referenceKind ?? "none") === "none" &&
+          type.bit !== true &&
+          !isElementaryType((type.elementTypeName ?? type.name).toUpperCase()),
+      )
+      .flatMap((f) =>
+        f.names.map((n) => this.structFieldCppName(f, n, struct)),
+      );
+  }
+
+  /** The declarations of STRUCT `name`'s start-up functions, when it has any. */
+  private fbInitStructPrototypes(
+    name: string,
+    def: StructDefinition,
+  ): string[] {
+    if (this.fbInitPlan?.needs(name) !== true) return [];
+    const fields = this.instanceFields(def, name);
+    return [
+      ...(this.options.emitChunkMarkers === true
+        ? [
+            `void __fb_init_fields(${[`const ${name}*`, ...fields.map((m) => `decltype(${name}::${m})&`)].join(", ")});`,
+          ]
+        : []),
+      `void __fb_init_struct(${name}& __s);`,
+    ];
   }
 
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */

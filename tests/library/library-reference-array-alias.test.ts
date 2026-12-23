@@ -76,7 +76,7 @@ END_PROGRAM
 END_FUNCTION
 `),
     ).toEqual([
-      "1: REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in FUNCTION 'Bad' return type",
+      "1: REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE in FUNCTION 'Bad' return type",
     ]);
   });
 

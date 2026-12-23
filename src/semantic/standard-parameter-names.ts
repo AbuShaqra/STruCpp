@@ -160,6 +160,9 @@ function libraryResult(fn: LibraryFunctionEntry): AccessType {
   return {
     name: fn.returnType,
     referenceKind: fn.returnReferenceKind ?? "none",
+    ...(fn.returnReferenceChain !== undefined
+      ? { referenceChain: fn.returnReferenceChain }
+      : {}),
     ...(fn.returnArray?.arrayDimensions !== undefined
       ? { arrayDimensions: fn.returnArray.arrayDimensions }
       : {}),

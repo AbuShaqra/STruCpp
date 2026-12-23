@@ -665,6 +665,10 @@ export class CallReadTracer {
             if (field.initialValue) {
               this.initializer(field.initialValue, field.type, ctx, unit);
             }
+            // As a FUNCTION_BLOCK member's, below
+            for (const a of field.fbInitArguments ?? []) {
+              this.walk(a.value, ctx, unit);
+            }
             for (const k of this.typeUnits(this.tyOf(field.type))) {
               unit.runs.add(k);
             }

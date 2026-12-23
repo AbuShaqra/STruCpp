@@ -48,6 +48,8 @@ export interface LibraryFunctionEntry {
   returnMaxLength?: number | string;
   /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
   returnReferenceKind?: "pointer_to" | "ref_to" | "reference_to";
+  /** Every reference level of the result, outermost first, when there is more than one; absent otherwise and in older archives. */
+  returnReferenceChain?: ReferenceKind[];
   /** The shape of an inline ARRAY result (`returnType` is `__INLINE_ARRAY_<element>`); absent otherwise and in older archives. */
   returnArray?: Pick<
     LibraryVarType,
@@ -388,6 +390,12 @@ export interface LibraryTypeEntry {
   reexportedFrom?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
+  /**
+   * A STRUCT that holds instances of FUNCTION_BLOCKs, from a compile with the
+   * feature fb_init: whether they have start-up work, which its
+   * `__fb_init_struct` runs. Absent in older archives.
+   */
+  fbInit?: boolean;
   /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
   fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
@@ -439,6 +447,8 @@ export interface LibraryTypeEntry {
    *  integer literal, in decimal (exact to 64 bits), where its variables start
    *  without a default; absent otherwise and in older archives. */
   subrangeLow?: string;
+  /** Its upper bound, likewise; absent in older archives. */
+  subrangeHigh?: string;
   /** The STRUCT this one EXTENDS (`TYPE LB EXTENDS LS`), so a consumer can
    *  name the relation in a refusal; absent without a base and in older
    *  archives. */
