@@ -1339,8 +1339,9 @@ export function lowerTestFileLibraryNamespaces(
     body: [],
     sourceSpan: f.sourceSpan,
   }));
+  // A library's INTERFACE joined to the unit is no declaration of the sources
   const sourceInterfaces: InterfaceDeclaration[] = (
-    sourceAst?.interfaces ?? []
+    sourceAst?.interfaces.filter((i) => i.library === undefined) ?? []
   ).map((i) => ({
     kind: "InterfaceDeclaration",
     name: i.name,

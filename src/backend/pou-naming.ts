@@ -23,7 +23,9 @@
 
 import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
 import { declarationsRenamed } from "../frontend/declaration-index.js";
+import { isElementaryType } from "../semantic/type-registry.js";
 import type {
+  VarBlock,
   ASTNode,
   CompilationUnit,
   FunctionBlockDeclaration,
@@ -383,7 +385,8 @@ class PouRenamer {
           const call = n as FunctionCallExpression;
           if (
             call.bareInstance === true ||
-            (call.instance === undefined &&
+            (n.kind === "FunctionCallExpression" &&
+              call.instance === undefined &&
               !call.functionName.includes(".") &&
               ownMethods?.has(call.functionName.toUpperCase()) === true)
           ) {
@@ -436,7 +439,7 @@ class PouRenamer {
   }
 
   /** Rename an analysed type, shared or not, once. */
-  private renameType(t: IECType | undefined): void {
+  renameType(t: IECType | undefined): void {
     if (t === undefined || this.renamedTypes.has(t)) return;
     // The elementary types are shared by every compile of the process
     if (ELEMENTARY.has(t)) return;
@@ -675,7 +678,14 @@ export function renameRuntimeCollidingPous(
         functions.get(upper) === cpp
           ? symbolTables.lookupFunction(upper)
           : symbolTables.globalScope.lookupTypeLikeLocal(upper);
-      if (sym) symbolTables.globalScope.defineOrReplace({ ...sym, name: cpp });
+      if (sym) {
+        symbolTables.globalScope.defineOrReplace({ ...sym, name: cpp });
+        if (sym.kind === "type") renamer.renameType(sym.resolvedType);
+      }
+    }
+    // A global no body names, which a test file may
+    for (const sym of symbolTables.globalScope.getSymbolsByKind("variable")) {
+      renamer.renameType(sym.type);
     }
     // A library FUNCTION's own symbol, not the standard function a call may keep
     for (const [upper, fn] of library.functions) {
@@ -823,15 +833,28 @@ export function renamePouReferencesInTests(
 ): void {
   const renamer = renamersByUnit.get(ast);
   if (!renamer) return;
+  // `add(i := 3)` calls the test's instance `add`, not a FUNCTION Add
+  const instances = (blocks: readonly VarBlock[]): string[] =>
+    blocks.flatMap((b) =>
+      b.declarations
+        .filter((d) => !isElementaryType(d.type.name))
+        .flatMap((d) => d.names.map((name) => name.toUpperCase())),
+    );
   for (const tf of testFiles) {
-    const nodes: ASTNode[] = [
+    const shared = instances(tf.setup?.varBlocks ?? []);
+    const visit = (nodes: readonly ASTNode[], own: string[] = []): void => {
+      const names = new Set([...shared, ...own]);
+      for (const node of nodes) renamer.visit(node, undefined, names);
+    };
+    visit([
       ...(tf.inlineTypes ?? []),
       ...(tf.setup?.varBlocks ?? []),
       ...(tf.setup?.body ?? []),
       ...(tf.teardown?.body ?? []),
-      ...tf.testCases.flatMap((tc) => [...tc.varBlocks, ...tc.body]),
-    ];
-    for (const node of nodes) renamer.visit(node);
+    ]);
+    for (const tc of tf.testCases) {
+      visit([...tc.varBlocks, ...tc.body], instances(tc.varBlocks));
+    }
   }
 }
 

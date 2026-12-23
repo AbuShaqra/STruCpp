@@ -126,6 +126,9 @@ export function lowerTestPlatformTypes(testFile: TestFile): void {
     if (written !== undefined && element !== undefined) {
       node.platformElementTypeName = written;
       node.elementTypeName = element;
+      if (node.name === `${INLINE_ARRAY}${written}`) {
+        node.name = `${INLINE_ARRAY}${element}`;
+      }
     }
   });
 }
@@ -146,6 +149,9 @@ export function restoreDeclaredPlatformTypes(
       node.platformElementTypeName !== undefined &&
       isDeclaredType(node.platformElementTypeName.toUpperCase())
     ) {
+      if (node.name === `${INLINE_ARRAY}${node.elementTypeName ?? ""}`) {
+        node.name = `${INLINE_ARRAY}${node.platformElementTypeName}`;
+      }
       node.elementTypeName = node.platformElementTypeName;
     }
   });

@@ -150,7 +150,7 @@ END_TEST
     expect(main).toContain("s.G__.V = 4;");
     expect(main).toContain("H.V = 5;");
     expect(main).toContain("H_ = 1;");
-    expect(main).toContain("s.G__.O,");
+    expect(main).toContain("iec_snapshot(s.G__.O)");
   });
 
   it("refuses a plain value passed to a library FUNCTION's explicit descriptor input", () => {

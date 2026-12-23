@@ -33,7 +33,13 @@ function makeTestFile(
 }
 
 /** Default source span */
-const span = { file: "test.st", startLine: 1, endLine: 1, startCol: 1, endCol: 1 };
+const span = {
+  file: "test.st",
+  startLine: 1,
+  endLine: 1,
+  startCol: 1,
+  endCol: 1,
+};
 
 describe("Test Main Generator", () => {
   describe("basic generation", () => {
@@ -231,7 +237,7 @@ describe("Test Main Generator", () => {
         pous: [],
       });
 
-      expect(code).toContain("ctx.assert_eq(");
+      expect(code).toContain('ctx.assert_compared(1 == 2, 1, 2, "ASSERT_EQ"');
       expect(code).not.toContain("static_cast<decltype(");
     });
 
@@ -540,6 +546,8 @@ describe("Test Main Generator", () => {
           },
         ],
         configurations: [],
+        globalVarBlocks: [],
+        actions: [],
         sourceSpan: span,
       };
 
@@ -667,6 +675,8 @@ describe("Test Main Generator", () => {
           },
         ],
         configurations: [],
+        globalVarBlocks: [],
+        actions: [],
         sourceSpan: span,
       };
 
@@ -686,7 +696,9 @@ describe("Test Main Generator", () => {
       // C++ expression must use :: for scoped enum access
       expect(code).toContain("TRAFFICSTATE::RED");
       // Verify the C++ expression uses :: (not dot) before the string literal params
-      expect(code).toMatch(/TRAFFICSTATE::RED,\s*"uut\.CURRENTSTATE"/);
+      expect(code).toMatch(
+        /iec_snapshot\(TRAFFICSTATE::RED\).*"uut\.CURRENTSTATE"/,
+      );
     });
 
     it("should emit :: for enum types from library archives (no AST types)", () => {
@@ -754,6 +766,8 @@ describe("Test Main Generator", () => {
         interfaces: [],
         types: [],
         configurations: [],
+        globalVarBlocks: [],
+        actions: [],
         sourceSpan: span,
       };
 
@@ -777,7 +791,14 @@ describe("Test Main Generator", () => {
               namespace: "semaphoreLib",
               functions: [],
               functionBlocks: [
-                { name: "PEDESTRIANLIGHT", inputs: [], outputs: [{ name: "PEDESTRIANSTATE", type: "PEDESTRIANSTATE" }], inouts: [] },
+                {
+                  name: "PEDESTRIANLIGHT",
+                  inputs: [],
+                  outputs: [
+                    { name: "PEDESTRIANSTATE", type: "PEDESTRIANSTATE" },
+                  ],
+                  inouts: [],
+                },
               ],
               types: [
                 { name: "TRAFFICSTATE", kind: "enum" },
@@ -796,7 +817,9 @@ describe("Test Main Generator", () => {
       // Enum from library must use :: scoped access (preserves original case from expression)
       expect(code).toContain("PedestrianState::DONT_WALK");
       // The dot form should only appear in the string literal (error message), not as a C++ expression
-      expect(code).toMatch(/PedestrianState::DONT_WALK,\s*"ped\.pedestrianState"/);
+      expect(code).toMatch(
+        /iec_snapshot\(PedestrianState::DONT_WALK\).*"ped\.pedestrianState"/,
+      );
     });
   });
 

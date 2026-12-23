@@ -82,10 +82,10 @@ describe("LOWER_BOUND / UPPER_BOUND in a --test file", () => {
     expect(r.status).not.toBe(0);
   });
 
-  it("refuses a call naming no DIM (reported by code generation)", () => {
+  it("refuses a call naming no DIM", () => {
     const r = runTest("  h := UPPER_BOUND(ARR := a, X := 1);");
     expect(errors(r.output)).toEqual([
-      "3:8: error: UPPER_BOUND takes two arguments, the array and the dimension (ARR, DIM)",
+      "3:30: error: Function 'UPPER_BOUND' has no parameter named 'x'",
     ]);
     expect(r.status).not.toBe(0);
   });

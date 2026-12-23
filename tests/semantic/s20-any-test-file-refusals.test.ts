@@ -113,7 +113,7 @@ const errorsOf = (body: string, libraries: StlibArchive[] = []): string[] => {
   const src = compile(SOURCE, { isTestBuild: true, libraries });
   expect(src.errors).toEqual([]);
   const parsed = parseTestFile(
-    `TEST 't'\nVAR m : Main; f : FB; h : H; itf : I; i2 : I2; f2 : FB2; sf : SF; sa : STA; fl : FAL; s : ST; lf : LFB; a : __SYSTEM.AnyType; i : INT; z : DINT; END_VAR\n${body}\nEND_TEST\n`,
+    `TEST 't'\nVAR m : Main; f : FB; h : H; itf : I; i2 : I2; f2 : FB2; sf : SF; sa : STA; fl : FAL; s : ST; lfb1 : LFB; a : __SYSTEM.AnyType; i : INT; z : DINT; END_VAR\n${body}\nEND_TEST\n`,
     "t.st",
   );
   expect(parsed.errors).toEqual([]);
@@ -154,7 +154,7 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
   it.each([
     ["a library FUNCTION, by position", "z := LF(i);"],
     ["a library FUNCTION, by name", "z := LF(v := i);"],
-    ["a library FB", "lf(v := i);"],
+    ["a library FB", "lfb1(v := i);"],
   ])("accepts a value for %s", (_what, body) => {
     expect(errorsOf(body, [library()])).toEqual([]);
   });
@@ -177,7 +177,7 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
     ],
     [
       "a STRING for a library FB's INT input",
-      "lf(n := 'x');",
+      "lfb1(n := 'x');",
       "Cannot assign STRING to INT",
     ],
     [

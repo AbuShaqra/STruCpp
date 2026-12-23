@@ -1566,7 +1566,7 @@ export class CodeGenerator {
     | { param: string; expr: string; varBlocks: VarBlock[] }
     | undefined;
   /** Call-site output temps declared in the enclosing call lambda, when present. */
-  private outputTempFrame: string[] | undefined;
+  protected outputTempFrame: string[] | undefined;
   /** Library FB (upper case) → every member its archive lists (upper case); absent when the archive lists not all. */
   private libraryFBMembers: Map<string, Set<string>> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
@@ -3844,7 +3844,8 @@ export class CodeGenerator {
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
-    this.lateProperties = this.initialValuesAfterFbInit(ast);
+    this.lateProperties = new WeakSet();
+    this.markLateProperties(ast);
     this.fbInitCheckPlan = undefined;
     this.reachedPrograms = programsReachedByName(ast);
 
@@ -8086,13 +8087,11 @@ export class CodeGenerator {
       .join(", ");
   }
 
-  /** The initial values of instances with an FB_init of their own chain (see lateProperties). */
-  private initialValuesAfterFbInit(
-    ast: CompilationUnit,
-  ): WeakSet<StructInitializerExpression> {
-    const found = new WeakSet<StructInitializerExpression>();
+  /** Add the initial values below `root` of instances with an FB_init of their own chain to lateProperties. */
+  protected markLateProperties(root: ASTNode): void {
+    const found = this.lateProperties;
     const plan = this.fbInitPlan;
-    if (plan === undefined) return found;
+    if (plan === undefined) return;
     const mark = (initial: Expression, type: string): void => {
       const block = plan.chainFbs.get(type.toUpperCase()) !== undefined;
       const late = block && fbInitChain(plan.chainFbs, type).length > 0;
@@ -8107,7 +8106,7 @@ export class CodeGenerator {
     };
     // An input's default is a value: no FB_init runs on it
     const inputs = new Set<ASTNode>();
-    walkAST(ast, (node) => {
+    walkAST(root, (node) => {
       if (
         node.kind === "FunctionDeclaration" ||
         node.kind === "MethodDeclaration"
@@ -8127,7 +8126,6 @@ export class CodeGenerator {
       const stored = plan.storedInstance(type);
       if (stored !== undefined) mark(initialValue, stored.name);
     });
-    return found;
   }
 
   /** The member `name` of an initial value for `owner`: the type it holds, an ARRAY's element type. */
@@ -14673,7 +14671,7 @@ export class CodeGenerator {
    * The C++ of a part of a statement computed before it: the arguments its
    * calls pass by copy are copied around each call, as in a condition.
    */
-  private generateApart(expr: Expression): string {
+  protected generateApart(expr: Expression): string {
     const outerBinds = new Set(this.inOutBindExprs);
     const wrapped = this.registerGlobalInOutCallWraps(expr);
     const { ordered } = this.registerEvaluationOrder(expr, [], true);
@@ -18824,7 +18822,7 @@ export class CodeGenerator {
   }
 
   /** C++ for `expr` with its operands already emitted as `left` and `right`. */
-  private binaryExpressionCpp(
+  protected binaryExpressionCpp(
     expr: BinaryExpression,
     left: string,
     right: string,

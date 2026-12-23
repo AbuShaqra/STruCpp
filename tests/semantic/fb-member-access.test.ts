@@ -431,7 +431,10 @@ END_TEST
         undefined,
         true,
       ).errors.map((e) => e.message),
-    ).toEqual([]);
+    ).toEqual([
+      "'P^' is a POINTER TO; its target is reached with '^': 'P^^.i'",
+      "ADR() requires a variable reference, not an expression",
+    ]);
     const aliasSingle = parseTestFile(
       uppercaseSource(`TEST 'aliassingle'
 VAR f : FB_T; p : Ptr; x : INT; END_VAR

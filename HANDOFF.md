@@ -136,8 +136,7 @@ This file is the summary; that file is the detail.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
-  own FUNCTION; (F43) in a test file `LA.I_A` is refused as a
-  variable's type, and `FT(...).x` with a BIT `x` fails g++.
+  own FUNCTION; (F43, done) see "Test files" below.
 - **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
   ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
   values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
@@ -302,8 +301,7 @@ This file is the summary; that file is the detail.
   (F131) `E_M.mb` reads the PROPERTY. Open, low: `CASE NOT e OF -8` of an enumeration matches, not in TwinCAT; `MAX(d, ud)`, `MIN` and `GT(d, ud)`
   of mixed signs go by value, TwinCAT's MAX compares signed. Open: an element of a constant array as an ARRAY bound (`ARRAY[0..KA[1]]`), an element of
   an ARRAY OF ARRAY constant, and a STRUCT member of a library that a constant leaves at its default are refused in a STRUCT default. (F179, new, low) `ps := pps` of a POINTER TO
-  POINTER TO is stored without a message. (F180, new) The bodies of TEST, SETUP and TEARDOWN are not type-checked: `ASSERT_TRUE(d < ud)` of mixed
-  signs compares unsigned, and what a POU body refuses (`x := q`) reaches g++ there; F137 has the same cause. (F181, new, low) TwinCAT evaluates
+  POINTER TO is stored without a message. (F180, done) see "Test files" below. (F181, new, low) TwinCAT evaluates
   a computed step (`BY F()`) three times per iteration (Probe72), here twice; it matters only for a step with side effects.
   Tests: `loop-variables-and-pointer-arguments-e2e`, `calculation-values-e2e`, `mixed-sign-loops-e2e`, `struct-default-constants-e2e`.
 - **Forms of a third project (branch `fix/findings-remaining`, merged), each checked in a TwinCAT probe build:** INTERNAL METHODs and
@@ -370,9 +368,7 @@ This file is the summary; that file is the detail.
   (`settleSelectedNull`). `MAX(0, u)` has the type of `u` in every mode (`operandForResult`; before: "Cannot assign INT to UDINT"). An alias of a
   REFERENCE TO is taken by `__ISVALIDREF` (Probe55), an enumeration in pointer arithmetic, a POINTER TO STRING result compares with 0. No new switch:
   `iec-3` has none of these forms, NULL as a number is `null_as_number`. Tests: `references-of-calls-and-null-e2e`.
-  Open: (F128) a block a METHOD's result reaches through a PROPERTY (`f.M().Cfg(...)`) is refused with a message; (F137) in a test file a 32-bit
-  enumeration's variable stored in a POINTER TO reaches g++. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
-  of a DINT reach g++ (F128). (F164, done) `ADD`, `SUB`, `MUL`, `DIV` and `MOD` of numbers of different types, or of 8 or 16 bits, are built as the operator (`arithmeticAsOperator`, `type-checker.ts`).
+  Open: (F128) a block a METHOD's result reaches through a PROPERTY (`f.M().Cfg(...)`) is refused with a message. (F164, done) `ADD`, `SUB`, `MUL`, `DIV` and `MOD` of numbers of different types, or of 8 or 16 bits, are built as the operator (`arithmeticAsOperator`, `type-checker.ts`).
   In a `--test` build a FUNCTION with a parameter named as its type (`f : F`) failed in g++ (`generateFunctionParamNames`), fixed.
   (F166, open, low) `prop S= x` of a REFERENCE TO BOOL property runs GET twice. (F147, probed) `K1 : DINT := K1` in a STRUCT builds.
 - **Forms library stubs use (F151 to F161, reported by the user, branch `feature/library-stub-forms`, merged):** new switches `inline_subranges` and
@@ -389,6 +385,26 @@ This file is the summary; that file is the detail.
   through two namespaces also work in EXTENDS, IMPLEMENTS, calls and values (`outerNamespaceCount`). `SIZEOF(STRING)` is the dialect's length + 1 (81 in TwinCAT, was 255).
   (F158, closed) `T#0` without a unit is C0007 in TwinCAT too (Probe61): a stub must write `T#0ms`. (F160, closed) a bare name in two lists, one
   qualified_only, is the other list's; not reproduced, also not across files. Tests: `library-stub-forms-e2e`.
+- **Test files (F43, F128 and F137 in tests, F180, branch `fix/findings-test-files`, merged):** the bodies of TEST, SETUP and TEARDOWN are
+  type-checked as a PROGRAM's (`checkTestBody`, `type-checker.ts`; `checkTestBodies`, `analyzer.ts`, only with the sources' AST and when the other
+  checks found no error); PRIVATE and PROTECTED methods stay callable. An assertion is checked as its comparison (`checkAssertion`,
+  `AssertCall.comparison`) and computed with the operator's own C++ on both values, read left to right (`emitAssertedOperands`,
+  `emitAssertedComparison`, `test-codegen.ts`; `assert_compared`, `iec_test.hpp`). The program's C++ names are given to the test file before its
+  checks (`renamePouReferencesInTests` in `analyzeTestFile`), messages show the declared ones (`showDeclaredNames`). The rules beside the type
+  check run too (`checkTestBodyRules`), and a mocked result is checked as the FUNCTION's store (`checkMockedResult`). PROPERTY calls
+  behind a reference are lowered in tests (`lowerTestPropertyCalls`). Copies and temporaries of calls inside an assertion or an initial value are
+  declared before it (`generateTestStatement`, `emitInitializer`). PROPERTY initial values are set after FB_init (`markInitialValues`),
+  `__NEW` arguments and ABSTRACT instances are checked, a lone `;` is accepted, and a name that is a list's variable and an enumeration's value
+  is refused as in a POU (`recoverGlobalLists`). A library's INTERFACE is a variable's type (F43). No new switch: only the test syntax and
+  forms a POU already has. In PROGRAMs too: EXIT outside a loop and too many arguments of a FUNCTION are errors, SEL and MUX of TRUE and FALSE are
+  BOOL, a loop over a POINTER TO with an LWORD end builds. Open, all low: (F182) a bare value that an inline enumeration of the test and a TYPE both
+  have is the inline one's (a PROGRAM takes the target's); (F183) a CASE label that repeats a value is not warned about in a test, codegen's
+  warnings are not shown there; (F184) `TO_INT('12')` of a STRING literal, an INTERFACE compared with a POINTER TO and an INT with a STRUCT
+  reach g++ in PROGRAMs and tests; (F185) messages name an inline enumeration or subrange `__INLINE_...`;
+  (F186) a mocked result outside the FUNCTION's subrange is not refused; (F187) g++ errors in PROGRAMs too: a variable named like an enumeration that
+  has a standard function's name (`Max`), `UNTIL F(x) > 8` with an omitted output of F, `FOR l := ADR(a) TO ADR(a[2])` with an LWORD `l`, `F() = s` of a
+  returned REFERENCE TO a STRUCT, a library block named like a standard function called as a library global.
+  Tests: `test-bodies-as-programs-e2e`, `test-body-refusals`.
 - **Declarations, objects and names (F25, F52, F59, F86, F126, F149, F162, F165 to F178, branch `fix/findings-declarations-2`, merged):**
   New switches `string_length_expressions` (`STRING(GVL.n + 1)`, `STRING(SIZEOF(T))`; Ed. 3 takes only a number) and `signed_negation` (`-ud` of 32
   or 64 bits is signed, Probe69), both in `twincat3.json`, off in `iec-3` and by default. No switch, Ed. 3 allows them: MAX, MIN, LIMIT, ABS, ADD, SUB,
@@ -397,7 +413,7 @@ This file is the summary; that file is the detail.
   and so are `SUPER^.M` of an ABSTRACT member and a block that gives one another accessor, kind or signature (`checkAbstractMembersProvided`). (F149) `THIS^.B S= x`, `f.M().B S= x`.
   (F165 to F167, F169) blocks behind a STRUCT's or another PROGRAM's REFERENCE TO, one GET per call, enumerations in address sums. (F162) an output's
   indices run left to right. (F25) the PROPERTY values of an initial value, also
-  those inside a STRUCT's or ARRAY's, are set after FB_init (`latePropertyLines`, `codegen.ts`; not yet in a TEST's own variables). (F86) a user type named CHAR. (F178) an alias of
+  those inside a STRUCT's or ARRAY's, are set after FB_init (`latePropertyLines`, `codegen.ts`). (F86) a user type named CHAR. (F178) an alias of
   a REFERENCE TO a STRUCT reads and stores the STRUCT. (F59, F171, F172, F175, F176) what g++ refused has a message: comparing STRUCTs that hold a
   UNION or a block, `POINTER TO ARRAY[*]` in a STRUCT, ARRAYs of unrelated elements, bounds that are no integer. (F52) a FUNCTION and a block, TYPE or
   PROGRAM of one name are refused in every dialect. (F173) a library's TYPE another library hides keeps its meaning in recorded declarations

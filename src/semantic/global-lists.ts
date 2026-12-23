@@ -729,6 +729,7 @@ export function renameQualifiedOnlyGlobals(
 export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
   const lists = new Map<string, GlobalList>();
   const declaredBy = new Map<string, string[]>();
+  const enumValues = new Map<string, string>();
   for (const [block, name] of listBlocks(ast)) {
     const key = name.toUpperCase();
     let list = lists.get(key);
@@ -749,16 +750,24 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
         // Only a rename gives LIST__NAME; a name declared so stays itself
         const own = decl.listRenames?.[upper]?.toUpperCase() ?? upper;
         list.variables.set(own, varName);
-        if (own !== upper && block.qualifiedOnly !== true) {
+        if (block.enumWithName !== undefined) {
+          enumValues.set(own, block.enumWithName);
+        }
+        if (
+          own !== upper &&
+          (block.qualifiedOnly !== true || block.enumWithName !== undefined)
+        ) {
           declaredBy.set(own, [...(declaredBy.get(own) ?? []), list.name]);
         }
       }
     }
   }
   const ambiguous = new Map(
-    [...declaredBy].filter(([, owners]) => owners.length > 1),
+    [...declaredBy].filter(
+      ([own, owners]) => owners.length > 1 || enumValues.has(own),
+    ),
   );
-  return { lists, ambiguous, enumValues: new Map(), clashing: new Set() };
+  return { lists, ambiguous, enumValues, clashing: new Set() };
 }
 
 /** What a name is globally: a FUNCTION a call reaches, an enumeration type, or a value of one. */

@@ -161,6 +161,8 @@ level of the body and nested in an `IF`, `CASE` or loop. TEARDOWN still runs, wi
 
 All TEST blocks of a run share one process, and nothing is reset between them: global variables keep the values the previous test left. So does a PROGRAM reached by name from another POU (feature `program_methods`, see [DIALECTS.md](DIALECTS.md)): it has one instance, a test's variable of its type (`p : PRG_A`) names that instance, and its state carries from one test to the next. The same holds for `MAIN.x` in a test, whether or not any POU reaches MAIN. Reset what a test depends on in SETUP or at the start of the test. A program nobody reaches by name is still a fresh instance per test variable, apart from the instance `MAIN.x` names. Such an instance is bound to the CONFIGURATION globals its VAR_EXTERNALs name, also when it has an initial value (`p : PExt := (k := 2)`).
 
+The body of a TEST, SETUP or TEARDOWN is type-checked as the body of a PROGRAM is: what a PROGRAM refuses there (`x := 'a';` for an INT) is an error with its place in the test file, and most of what it warns about is a warning there too. PRIVATE and PROTECTED methods of the project's own blocks may be called, which a PROGRAM may not.
+
 ## Assertions
 
 All assertions accept an optional trailing message argument for custom failure output: a STRING literal,
@@ -184,7 +186,9 @@ With custom message:
 ASSERT_EQ(result, expected, 'calculation should match');
 ```
 
-`ASSERT_EQ` and `ASSERT_NEQ` of two STRUCT values compare them field by field, as `a = b` does in a test body. The dialect flags of the run (`--dialect`, `--feature`) apply to the test files too, so `XSIZEOF` works there under `vendor_operators`.
+An assertion of two values compares them as the operator does (`ASSERT_LT(a, b)` as `a < b`), with the same type rules, so two values that `=` refuses are refused here too. ASSERT_TRUE and ASSERT_FALSE take what an `IF` takes, so an INT is refused there: write `ASSERT_TRUE(i <> 0)`. ASSERT_NEAR takes numbers only. The values are read from left to right (`ASSERT_LT(Next(), Next())`). Under `iec-3` a comparison of a signed and an unsigned integer is refused in an assertion as elsewhere. A failure shows a pointer's value as an address (`16#...`, or `NULL`).
+
+`ASSERT_EQ` and `ASSERT_NEQ` of two STRUCT values compare them field by field, as `a = b` does in a test body; like `a = b`, that needs the feature `struct_compare`. The dialect flags of the run (`--dialect`, `--feature`) apply to the test files too, so `XSIZEOF` works there under `vendor_operators`.
 
 A failed assertion stops the current test immediately (remaining statements are skipped) and reports the failure with source location. This holds for an assertion nested in `IF`, `CASE`, `FOR`, `WHILE` or `REPEAT` as well, and a nested assertion is checked like any other: its argument count and the names it reads. An assertion in SETUP or TEARDOWN that fails fails the test it runs for: a failed SETUP assertion skips the test body, and TEARDOWN still runs.
 
@@ -246,7 +250,7 @@ A block from a library (`.stlib`, bundled or built with `--compile-lib`/`--compi
 
 ### Mock Functions
 
-Replace a function with a fixed return value:
+Replace a FUNCTION of the project's sources with a fixed return value. The value is checked as a value the FUNCTION assigns to its result; it may be a variable, which is read when the statement runs. A FUNCTION of a library or a standard function cannot be mocked:
 
 ```
 TEST 'uses mocked Add'

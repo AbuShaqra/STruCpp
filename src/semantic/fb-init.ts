@@ -19,6 +19,7 @@ import {
 } from "../frontend/declaration-index.js";
 import type {
   Argument,
+  ASTNode,
   AssignmentStatement,
   CompilationUnit,
   ElementaryType,
@@ -729,17 +730,7 @@ export function prepareFbInit(
       );
     }
   }
-  if (!enabled) {
-    walkAST(ast, (node) => {
-      if (node.kind !== "NewExpression") return;
-      const { init, allocationType } = node as NewExpression;
-      if (init === undefined) return;
-      report.needFeature(
-        `The init argument list of __NEW(${allocationType.name})`,
-        init.fbInitSpan ?? init.sourceSpan,
-      );
-    });
-  }
+  if (!enabled) refuseNewArguments(ast, report.needFeature);
   for (const fb of ast.functionBlocks) {
     const method = ownFbInit(fb);
     if (!method) continue;
@@ -829,19 +820,7 @@ export function validateFbInitArguments(
   warning: FbInitReporter,
 ): void {
   const check = fbInitArgumentChecker(ast, library, error, warning);
-  walkAST(ast, (node) => {
-    if (node.kind !== "NewExpression") return;
-    const { init, allocationType, sourceSpan } = node as NewExpression;
-    check(
-      init ?? {
-        kind: "VarDeclaration",
-        sourceSpan,
-        names: ["__NEW"],
-        type: allocationType,
-      },
-      undefined,
-    );
-  });
+  checkNewObjects(ast, check);
   for (const { block, localTo } of placedBlocks(ast)) {
     // A FUNCTION's or METHOD's VAR_INPUT is a copy of the caller's instance
     const copied = localTo !== undefined && block.blockType === "VAR_INPUT";
@@ -855,18 +834,56 @@ export function validateFbInitArguments(
   }
 }
 
+/** The init arguments of every `__NEW` below `root`. */
+function checkNewObjects(
+  root: ASTNode,
+  check: (decl: VarDeclaration, blockType: string | undefined) => void,
+): void {
+  walkAST(root, (node) => {
+    if (node.kind !== "NewExpression") return;
+    const { init, allocationType, sourceSpan } = node as NewExpression;
+    check(
+      init ?? {
+        kind: "VarDeclaration",
+        sourceSpan,
+        names: ["__NEW"],
+        type: allocationType,
+      },
+      undefined,
+    );
+  });
+}
+
+/** Feature off: refuse the init arguments of every `__NEW` below `root`. */
+export function refuseNewArguments(
+  root: ASTNode,
+  needFeature: FbInitPrepareReport["needFeature"],
+): void {
+  walkAST(root, (node) => {
+    if (node.kind !== "NewExpression") return;
+    const { init, allocationType } = node as NewExpression;
+    if (init === undefined) return;
+    needFeature(
+      `The init argument list of __NEW(${allocationType.name})`,
+      init.fbInitSpan ?? init.sourceSpan,
+    );
+  });
+}
+
 /**
- * {@link validateFbInitArguments} for the VAR blocks of a test file's SETUP
- * and TESTs, against the sources' unit `ast`.
+ * {@link validateFbInitArguments} for the VAR blocks and statements of a test
+ * file's SETUP, TEARDOWN and TESTs, against the sources' unit `ast`.
  */
 export function validateTestFbInitArguments(
   ast: CompilationUnit,
   blocks: readonly VarBlock[],
+  statements: readonly ASTNode[],
   library: LibraryFbInitLookup,
   error: FbInitReporter,
   warning: FbInitReporter,
 ): void {
   const check = fbInitArgumentChecker(ast, library, error, warning);
+  for (const root of [...blocks, ...statements]) checkNewObjects(root, check);
   for (const block of blocks) {
     for (const decl of block.declarations) check(decl, block.blockType);
   }

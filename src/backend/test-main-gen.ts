@@ -43,6 +43,7 @@ import type {
   TypeDeclaration,
   VariableExpression,
   FunctionCallExpression,
+  BinaryExpression,
 } from "../frontend/ast.js";
 import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
@@ -62,6 +63,23 @@ import {
 } from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
+
+/** The operator each comparing assertion stands for, and how its message words it. */
+const ASSERT_RELATIONS: Readonly<
+  Partial<
+    Record<
+      AssertCall["assertType"],
+      { operator: BinaryExpression["operator"]; text: string }
+    >
+  >
+> = {
+  ASSERT_EQ: { operator: "=", text: " expected " },
+  ASSERT_NEQ: { operator: "<>", text: " should not equal " },
+  ASSERT_GT: { operator: ">", text: " expected > " },
+  ASSERT_LT: { operator: "<", text: " expected < " },
+  ASSERT_GE: { operator: ">=", text: " expected >= " },
+  ASSERT_LE: { operator: "<=", text: " expected <= " },
+};
 
 /**
  * Thrown by generateTestMain when code generation refused a construct in a
@@ -386,8 +404,10 @@ function emitTestMain(
   // Collect all mocked function names across all test files
   const mockedFunctionNames = new Set<string>();
   for (const testFile of testFiles) {
-    for (const tc of testFile.testCases) {
-      collectMockedFunctions(tc.body, mockedFunctionNames);
+    for (const { body } of [testFile.setup, testFile.teardown]
+      .filter((block) => block !== undefined)
+      .concat(testFile.testCases)) {
+      collectMockedFunctions(body, mockedFunctionNames);
     }
   }
 
@@ -638,6 +658,7 @@ class TestFunctionGenerator {
     teardown?: TeardownBlock,
   ): string {
     const setupVarBlocks = setup?.varBlocks ?? [];
+    this.testCodegen.markInitialValues(setupVarBlocks);
     const lines: string[] = [];
     lines.push(`struct ${structName} {`);
 
@@ -923,6 +944,7 @@ class TestFunctionGenerator {
 
   /** A TEST's VAR declarations, then each instance's FB_init, which may read any of them. */
   private generateTestLocals(lines: string[], varBlocks: VarBlock[]): void {
+    this.testCodegen.markInitialValues(varBlocks);
     for (const varBlock of varBlocks) {
       for (const decl of varBlock.declarations) {
         this.generateVarDeclaration(lines, decl);
@@ -991,9 +1013,16 @@ class TestFunctionGenerator {
       }
       return out;
     });
+    // What its expressions declare (an omitted output's variable) goes before it
+    const before = lines.length;
+    this.testCodegen.clearOutput();
+    const declareTemps = (): void => {
+      lines.splice(before, 0, ...this.testCodegen.getOutput());
+    };
     switch (stmt.kind) {
       case "AssertCall":
         this.generateAssertCall(lines, stmt);
+        declareTemps();
         break;
       case "MockFBStatement":
         this.generateMockFB(lines, stmt);
@@ -1006,6 +1035,7 @@ class TestFunctionGenerator {
         break;
       case "MockVerifyCallCountStatement":
         this.generateMockVerifyCallCount(lines, stmt);
+        declareTemps();
         break;
       case "ReturnStatement":
         lines.push(`${this.indent}return${this.returnValueCpp};`);
@@ -1014,6 +1044,7 @@ class TestFunctionGenerator {
       case "IfStatement":
         if (stmt.conditionalReturn) {
           const cond = this.testCodegen.emitExpression(stmt.condition);
+          declareTemps();
           lines.push(`${this.indent}if (${cond}) {`);
           lines.push(`${this.indent}    return${this.returnValueCpp};`);
           lines.push(`${this.indent}}`);
@@ -1048,7 +1079,6 @@ class TestFunctionGenerator {
     stmt: MockFunctionStatement,
   ): void {
     const name = stmt.functionName;
-    const retVal = this.testCodegen.emitExpression(stmt.returnValue);
     const astFunc = this.astFunctionMap.get(name.toUpperCase());
     if (astFunc) {
       // Use production codegen for correct signature
@@ -1062,11 +1092,19 @@ class TestFunctionGenerator {
           return `${paramType} /*${paramName}*/`;
         })
         .join(", ");
+      const value = this.testCodegen.emitInitializer(
+        stmt.returnValue,
+        sig.returnType,
+        astFunc.returnType.name,
+      );
+      // Static: the replacement is a function pointer, which captures nothing
       lines.push(
-        `${this.indent}${name}_dispatch = [](${params}) -> ${sig.returnType} { return ${sig.returnType}(${retVal}); };`,
+        `${this.indent}{ static ${sig.returnType} __result; __result = ${sig.returnType}(${value}); ` +
+          `${name}_dispatch = [](${params}) -> ${sig.returnType} { return __result; }; }`,
       );
     } else {
       // Fallback: generate without type info
+      const retVal = this.testCodegen.emitExpression(stmt.returnValue);
       lines.push(
         `${this.indent}${name}_dispatch = [](...) { return ${retVal}; };`,
       );
@@ -1096,7 +1134,7 @@ class TestFunctionGenerator {
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expected)}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_call_count(${path}.__mock_state_.call_count, static_cast<int>(${expected}), "${escapeString(this.writtenPath(stmt.instancePath, stmt))}", ${line})) return false;`,
     );
   }
 
@@ -1127,116 +1165,68 @@ class TestFunctionGenerator {
   // ===========================================================================
 
   private generateAssertCall(lines: string[], assert: AssertCall): void {
+    const { assertType, args } = assert;
     const line = assert.sourceSpan.startLine;
     // A STRING literal: Windows-1252 bytes, like every other STRING.
     const msgArg = assert.message
       ? `, "${translateIECString(assert.message)}"`
       : "";
-
-    switch (assert.assertType) {
-      case "ASSERT_EQ":
-      case "ASSERT_NEQ": {
-        if (assert.args.length < 2) {
-          throw new Error(
-            `${assert.assertType} requires 2 arguments at ${this.fileName}:${line}`,
-          );
-        }
-        const actualStr = this.expressionToString(assert.args[0]!);
-        const expectedStr = this.expressionToString(assert.args[1]!);
-        // Two STRUCTs: compared memberwise, as `a = b` is (no C++ operator==)
-        const structEq = this.testCodegen.emitStructComparison(
-          assert.assertType === "ASSERT_EQ" ? "=" : "<>",
-          assert.args[0]!,
-          assert.args[1]!,
-        );
-        if (structEq !== undefined) {
-          const op = assert.assertType === "ASSERT_EQ" ? "=" : "<>";
-          lines.push(
-            `${this.indent}if (!ctx.assert_true(${structEq}, "${escapeString(`${actualStr} ${op} ${expectedStr}`)}", ${line}${msgArg})) return false;`,
-          );
-          break;
-        }
-        this.testCodegen.adaptAssertCharLiterals(
-          assert.args[0]!,
-          assert.args[1]!,
-        );
-        const actualExpr = this.testCodegen.emitExpression(assert.args[0]!);
-        const expectedExpr = this.testCodegen.emitExpression(assert.args[1]!);
-        const method =
-          assert.assertType === "ASSERT_EQ" ? "assert_eq" : "assert_neq";
-        lines.push(
-          `${this.indent}if (!ctx.${method}(${actualExpr}, ${expectedExpr}, "${escapeString(actualStr)}", "${escapeString(expectedStr)}", ${line}${msgArg})) return false;`,
-        );
-        break;
-      }
-      case "ASSERT_TRUE": {
-        if (assert.args.length < 1) {
-          throw new Error(
-            `ASSERT_TRUE requires 1 argument at ${this.fileName}:${line}`,
-          );
-        }
-        const condExpr = this.testCodegen.emitExpression(assert.args[0]!);
-        const condStr = this.expressionToString(assert.args[0]!);
-        lines.push(
-          `${this.indent}if (!ctx.assert_true(static_cast<bool>(${condExpr}), "${escapeString(condStr)}", ${line}${msgArg})) return false;`,
-        );
-        break;
-      }
-      case "ASSERT_FALSE": {
-        if (assert.args.length < 1) {
-          throw new Error(
-            `ASSERT_FALSE requires 1 argument at ${this.fileName}:${line}`,
-          );
-        }
-        const condExpr = this.testCodegen.emitExpression(assert.args[0]!);
-        const condStr = this.expressionToString(assert.args[0]!);
-        lines.push(
-          `${this.indent}if (!ctx.assert_false(static_cast<bool>(${condExpr}), "${escapeString(condStr)}", ${line}${msgArg})) return false;`,
-        );
-        break;
-      }
-      case "ASSERT_GT":
-      case "ASSERT_LT":
-      case "ASSERT_GE":
-      case "ASSERT_LE": {
-        if (assert.args.length < 2) {
-          throw new Error(
-            `${assert.assertType} requires 2 arguments at ${this.fileName}:${line}`,
-          );
-        }
-        const actualExpr = this.testCodegen.emitExpression(assert.args[0]!);
-        const thresholdExpr = this.testCodegen.emitExpression(assert.args[1]!);
-        const actualStr = this.expressionToString(assert.args[0]!);
-        const thresholdStr = this.expressionToString(assert.args[1]!);
-        const methodMap: Record<string, string> = {
-          ASSERT_GT: "assert_gt",
-          ASSERT_LT: "assert_lt",
-          ASSERT_GE: "assert_ge",
-          ASSERT_LE: "assert_le",
-        };
-        const method = methodMap[assert.assertType]!;
-        lines.push(
-          `${this.indent}if (!ctx.${method}(${actualExpr}, ${thresholdExpr}, "${escapeString(actualStr)}", "${escapeString(thresholdStr)}", ${line}${msgArg})) return false;`,
-        );
-        break;
-      }
-      case "ASSERT_NEAR": {
-        if (assert.args.length < 3) {
-          throw new Error(
-            `ASSERT_NEAR requires 3 arguments at ${this.fileName}:${line}`,
-          );
-        }
-        const actualExpr = this.testCodegen.emitExpression(assert.args[0]!);
-        const expectedExpr = this.testCodegen.emitExpression(assert.args[1]!);
-        const toleranceExpr = this.testCodegen.emitExpression(assert.args[2]!);
-        const actualStr = this.expressionToString(assert.args[0]!);
-        const expectedStr = this.expressionToString(assert.args[1]!);
-        const toleranceStr = this.expressionToString(assert.args[2]!);
-        lines.push(
-          `${this.indent}if (!ctx.assert_near(${actualExpr}, ${expectedExpr}, ${toleranceExpr}, "${escapeString(actualStr)}", "${escapeString(expectedStr)}", "${escapeString(toleranceStr)}", ${line}${msgArg})) return false;`,
-        );
-        break;
-      }
+    const relation = ASSERT_RELATIONS[assertType];
+    const needed =
+      assertType === "ASSERT_NEAR" ? 3 : relation !== undefined ? 2 : 1;
+    if (args.length < needed) {
+      throw new Error(
+        `${assertType} requires ${needed} argument${needed === 1 ? "" : "s"} at ${this.fileName}:${line}`,
+      );
+    }
+    const texts = args.map(
+      (a) => `"${escapeString(this.expressionToString(a))}"`,
+    );
+    if (needed === 1) {
+      const method =
+        assertType === "ASSERT_TRUE" ? "assert_true" : "assert_false";
+      const holds = this.testCodegen.emitExpression(args[0]!);
+      lines.push(
+        `${this.indent}if (!ctx.${method}(static_cast<bool>(${holds}), ${texts[0]}, ${line}${msgArg})) return false;`,
+      );
+      return;
+    }
+    const { statements, values } = this.testCodegen.emitAssertedOperands(
+      args.slice(0, needed),
+    );
+    const push = (call: string): void => {
+      const check = `if (!ctx.${call}, ${line}${msgArg})) return false;`;
+      lines.push(
+        statements.length === 0
+          ? `${this.indent}${check}`
+          : `${this.indent}{ ${statements.join(" ")} ${check} }`,
+      );
+    };
+    if (relation === undefined) {
+      push(`assert_near(${[...values, ...texts].join(", ")}`);
+      return;
+    }
+    const comparison: BinaryExpression = assert.comparison ?? {
+      kind: "BinaryExpression",
+      sourceSpan: args[0]!.sourceSpan,
+      operator: relation.operator,
+      left: args[0]!,
+      right: args[1]!,
+    };
+    const { holds, structs } = this.testCodegen.emitAssertedComparison(
+      comparison,
+      values[0]!,
+      values[1]!,
+    );
+    if (structs) {
+      const text = `${this.expressionToString(args[0]!)} ${relation.operator} ${this.expressionToString(args[1]!)}`;
+      push(`assert_true(${holds}, "${escapeString(text)}"`);
+    } else if (assertType === "ASSERT_NEQ") {
+      push(`assert_differs(${holds}, ${values[0]}, ${texts[0]}`);
+    } else {
+      push(
+        `assert_compared(${holds}, ${values.join(", ")}, "${assertType}", "${relation.text}", ${texts[0]}`,
+      );
     }
   }
 

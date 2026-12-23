@@ -37,6 +37,9 @@ import type {
   AnyArgument,
   ArrayLiteralExpression,
   AssertCall,
+  MockFunctionStatement,
+  TestStatement,
+  AssertType,
   ASTNode,
   ReferenceKind,
   RefAssignStatement,
@@ -103,6 +106,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import {
   ELEMENTARY_TYPES,
   isTypeInCategory as _isTypeInCategory,
+  type TypeCategory,
   isAssignable as _isAssignable,
   isNarrowingConversion,
   matchesConstraint,
@@ -1533,6 +1537,18 @@ function selectedInputs(args: readonly Argument[]): Argument[] {
   return args.slice(1).filter((a) => a.value.integerAddress !== true);
 }
 
+/** The comparison an assertion of two values makes. */
+const ASSERTED_COMPARISONS: Partial<
+  Record<AssertType, BinaryExpression["operator"]>
+> = {
+  ASSERT_EQ: "=",
+  ASSERT_NEQ: "<>",
+  ASSERT_GT: ">",
+  ASSERT_LT: "<",
+  ASSERT_GE: ">=",
+  ASSERT_LE: "<=",
+};
+
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
   SINT: 8,
@@ -1591,6 +1607,125 @@ export class TypeChecker {
 
   /** Checking a TEST, SETUP or TEARDOWN body: the project's blocks' internals are open to it. */
   private testBody = false;
+  /** Checking a whole test body: the access to internals was checked before. */
+  private wholeTestBody = false;
+
+  /**
+   * The declarations and statements of a TEST, or of SETUP and TEARDOWN, checked
+   * as a POU's.
+   */
+  checkTestBody(
+    varBlocks: VarBlock[],
+    body: readonly TestStatement[],
+    scope: Scope,
+    ast: CompilationUnit | undefined,
+  ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
+    this.errors = [];
+    this.warnings = [];
+    this.wholeTestBody = true;
+    this.ast = ast;
+    this.collectWriteTargets(body as readonly ASTNode[]);
+    this.checkTestDeclarations(varBlocks, scope);
+    this.checkStatements(body as Statement[], scope);
+    return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** The values of an assertion: a condition, or two values compared as `=` or `<` compares them. */
+  private checkAssertion(assert: AssertCall, scope: Scope): void {
+    const [first, second] = assert.args;
+    if (first === undefined) return;
+    const operator = ASSERTED_COMPARISONS[assert.assertType];
+    if (operator !== undefined && second !== undefined) {
+      assert.comparison = {
+        kind: "BinaryExpression",
+        sourceSpan: first.sourceSpan,
+        operator,
+        left: first,
+        right: second,
+      };
+      this.resolveExprType(assert.comparison, scope);
+      return;
+    }
+    for (const arg of assert.args) this.resolveExprType(arg, scope);
+    if (assert.assertType !== "ASSERT_NEAR") {
+      this.validateCondition(
+        first.resolvedType,
+        first,
+        `The value of ${assert.assertType}`,
+      );
+      return;
+    }
+    for (const arg of assert.args.slice(0, 3)) {
+      this.refuseTestValue(
+        arg,
+        ["ANY_NUM", "ANY_BIT"],
+        "ASSERT_NEAR",
+        "numbers",
+      );
+    }
+  }
+
+  /** Refuse `value`, given to `what`, when its type is known to be in none of `categories`. */
+  private refuseTestValue(
+    value: Expression,
+    categories: readonly TypeCategory[],
+    what: string,
+    wanted: string,
+  ): void {
+    const type = value.resolvedType;
+    if (type === undefined || isGenericGroupType(type)) return;
+    const base =
+      this.elementaryTypes[this.ordinalBase(typeNameUtil(type))] ??
+      this.elementaryAliasBase(type);
+    if (
+      categories.some((c) => _isTypeInCategory(base, c)) &&
+      typeNameUtil(base).toUpperCase() !== "BOOL"
+    ) {
+      return;
+    }
+    const at = value.sourceSpan;
+    this.addError(
+      `${what} takes ${wanted}, not ${typeNameUtil(type)}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
+  }
+
+  /** The value a mocked FUNCTION returns: checked as the FUNCTION's own store of its result. */
+  private checkMockedResult(mock: MockFunctionStatement, scope: Scope): void {
+    const upper = mock.functionName.toUpperCase();
+    const fn = this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
+    const at = mock.sourceSpan;
+    if (fn === undefined) {
+      this.resolveExprType(mock.returnValue, scope);
+      this.addError(
+        `MOCK_FUNCTION replaces a FUNCTION of the project's sources; '${mock.functionName}' is none`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
+    const store: AssignmentStatement = {
+      kind: "AssignmentStatement",
+      sourceSpan: at,
+      target: {
+        kind: "VariableExpression",
+        sourceSpan: at,
+        name: fn.name,
+        subscripts: [],
+        fieldAccess: [],
+        isDereference: false,
+      },
+      value: mock.returnValue,
+    };
+    this.currentReturn = { name: fn.name, type: fn.returnType };
+    this.checkStatements([store], new SymbolScope("mock", scope));
+    this.currentReturn = undefined;
+    mock.returnValue = store.value;
+  }
 
   /**
    * The output bindings of the calls in TEST, SETUP and TEARDOWN bodies (see
@@ -3170,7 +3305,11 @@ export class TypeChecker {
         );
         return false;
       }
-      if (block?.blockType === "VAR" && !this.defaultVarExternalAccess()) {
+      if (
+        block?.blockType === "VAR" &&
+        !this.wholeTestBody &&
+        !this.defaultVarExternalAccess()
+      ) {
         const span = expr.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${upper}`;
         if (this.unknownMemberReported.has(key)) return false;
@@ -3202,6 +3341,7 @@ export class TypeChecker {
       return true;
     }
     if (owner.access === "PUBLIC") return true;
+    if (this.wholeTestBody && owner.kind === "internal") return true;
     if (
       owner.kind === "internal" &&
       owner.blockType === "VAR" &&
@@ -3538,6 +3678,56 @@ export class TypeChecker {
     );
   }
 
+  /** Run `run` with the constants of `scope` readable in initial values. */
+  private withInitializerScope(
+    scope: Scope | undefined,
+    run: () => void,
+  ): void {
+    this.initializerScope = scope;
+    try {
+      run();
+    } finally {
+      this.initializerScope = undefined;
+    }
+  }
+
+  /** The elements of one declaration's initial value; `isField`: a STRUCT field's default. */
+  private checkDeclaredElements(
+    decl: VarDeclaration,
+    context: string | undefined,
+    isField: boolean,
+  ): void {
+    if (decl.initialValue === undefined) return;
+    const fieldKind = isField ? this.structReferenceFieldKind(decl) : "none";
+    const fieldDefaultRefused =
+      isField &&
+      fieldKind !== "none" &&
+      !(fieldKind !== "reference_to" && isNullInitializer(decl.initialValue));
+    this.checkInitializerElements(
+      decl.type,
+      decl.initialValue,
+      context,
+      isField,
+      fieldDefaultRefused,
+    );
+    // An LTIME initial value of a TIME: converted, a warning by default
+    decl.initialValue = this.ltimeElementIntoTime(decl.type, decl.initialValue);
+    this.typeInitializerNots(decl.type, decl.initialValue);
+    this.typeInitializerValues(decl.initialValue);
+  }
+
+  /** The declarations of a test, checked as a POU's: their elements, then their values. */
+  private checkTestDeclarations(blocks: VarBlock[], scope: Scope): void {
+    this.withInitializerScope(scope, () => {
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          this.checkDeclaredElements(decl, undefined, false);
+        }
+      }
+    });
+    this.checkVarBlocks(blocks, scope);
+  }
+
   /**
    * Check every declaration's structure initializers. A type-level default
    * (`TYPE T : ST := (...)`) is not: g++ only sees it once a variable uses it.
@@ -3572,43 +3762,11 @@ export class TypeChecker {
         const decl = node as VarDeclaration;
         if (seen.has(decl)) return;
         seen.add(decl);
-        if (decl.initialValue) {
-          const isField = fieldDecls.has(decl);
-          const fieldKind = isField
-            ? this.structReferenceFieldKind(decl)
-            : "none";
-          const fieldDefaultRefused =
-            isField &&
-            fieldKind !== "none" &&
-            !(
-              fieldKind !== "reference_to" &&
-              isNullInitializer(decl.initialValue)
-            );
-          this.checkInitializerElements(
-            decl.type,
-            decl.initialValue,
-            context,
-            isField,
-            fieldDefaultRefused,
-          );
-          // An LTIME initial value of a TIME: converted, a warning by default
-          decl.initialValue = this.ltimeElementIntoTime(
-            decl.type,
-            decl.initialValue,
-          );
-          this.typeInitializerNots(decl.type, decl.initialValue);
-          this.typeInitializerValues(decl.initialValue);
-        }
+        this.checkDeclaredElements(decl, context, fieldDecls.has(decl));
       });
     // Each POU's declarations with its scope (its constants read there)
-    const inScope = (scope: Scope | undefined, run: () => void): void => {
-      this.initializerScope = scope;
-      try {
-        run();
-      } finally {
-        this.initializerScope = undefined;
-      }
-    };
+    const inScope = (scope: Scope | undefined, run: () => void): void =>
+      this.withInitializerScope(scope, run);
     for (const fb of ast.functionBlocks) {
       const fbScope = this.symbolTables.getFBScope(fb.name);
       for (const method of fb.methods) {
@@ -15115,7 +15273,8 @@ export class TypeChecker {
     span: SourceSpan,
     error: (message: string, span: SourceSpan) => void,
   ): void {
-    if (method.visibility === "PUBLIC" || !this.ast) return;
+    // A test reaches the internals of the project's blocks
+    if (method.visibility === "PUBLIC" || !this.ast || this.testBody) return;
     const declaring = this.ast.functionBlocks.find((f) =>
       f.methods.includes(method),
     );
@@ -21771,6 +21930,29 @@ export class TypeChecker {
   }
 
   private checkStatementKind(stmt: Statement, scope: Scope): void {
+    if (this.testBody) {
+      const test = stmt as TestStatement;
+      switch (test.kind) {
+        case "AssertCall":
+          this.checkAssertion(test, scope);
+          return;
+        case "AdvanceTimeStatement":
+          this.resolveExprType(test.duration, scope);
+          return;
+        case "MockFunctionStatement":
+          this.checkMockedResult(test, scope);
+          return;
+        case "MockVerifyCallCountStatement":
+          this.resolveExprType(test.expectedCount, scope);
+          this.refuseTestValue(
+            test.expectedCount,
+            ["ANY_INT"],
+            "MOCK_VERIFY_CALL_COUNT",
+            "an integer",
+          );
+          return;
+      }
+    }
     switch (stmt.kind) {
       case "AssignmentStatement": {
         if (
@@ -22270,7 +22452,9 @@ export class TypeChecker {
               .referenceKind ?? "none") === "none") &&
           this.enumsAreNumbers();
         if (enumControl) this.checkEnumFor(stmt, controlType, bounds);
-        if (controlType !== undefined) this.setForComparison(stmt, controlType);
+        if (controlType !== undefined) {
+          this.setForComparison(stmt, controlType, scope);
+        }
         for (const [label, bound, boundType] of enumControl ? [] : bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
           if (relaxEnumBound && label !== "step") {
@@ -22438,7 +22622,8 @@ export class TypeChecker {
             startType &&
             !addressBound.has(stmt.start) &&
             !refusedBound.has(stmt.start) &&
-            !this.isUntypedNumericLiteral(stmt.start)
+            !this.isUntypedNumericLiteral(stmt.start) &&
+            !this.selectsIntegerConstants(stmt.start)
           ) {
             if (
               ctrlType.typeKind === "elementary" &&
@@ -22458,7 +22643,8 @@ export class TypeChecker {
             endType &&
             !addressBound.has(stmt.end) &&
             !refusedBound.has(stmt.end) &&
-            !this.isUntypedNumericLiteral(stmt.end)
+            !this.isUntypedNumericLiteral(stmt.end) &&
+            !this.selectsIntegerConstants(stmt.end)
           ) {
             if (
               ctrlType.typeKind === "elementary" &&
@@ -22515,9 +22701,11 @@ export class TypeChecker {
       }
 
       case "ContinueStatement":
+      case "ExitStatement":
         if (this.loopDepth === 0) {
+          const word = stmt.kind === "ExitStatement" ? "EXIT" : "CONTINUE";
           this.addError(
-            "CONTINUE must be inside a FOR, WHILE or REPEAT loop",
+            `${word} must be inside a FOR, WHILE or REPEAT loop`,
             stmt.sourceSpan.startLine,
             stmt.sourceSpan.startCol,
             stmt.sourceSpan.file,
@@ -22526,7 +22714,6 @@ export class TypeChecker {
         break;
 
       case "ReturnStatement":
-      case "ExitStatement":
       case "ExternalCodePragma":
         // No expressions to validate
         break;
@@ -35591,13 +35778,14 @@ export class TypeChecker {
   private validateCondition(
     condType: IECType | undefined,
     condExpr: Expression,
+    what = "Condition",
   ): void {
     if (!condType) return;
 
     // Conditions must be ANY_BIT (BOOL, BYTE, WORD, etc.)
     if (!_isTypeInCategory(this.elementaryAliasBase(condType), "ANY_BIT")) {
       this.addError(
-        `Condition must be a boolean or bit type, got ${typeNameUtil(condType)}`,
+        `${what} must be a boolean or bit type, got ${typeNameUtil(condType)}`,
         condExpr.sourceSpan.startLine,
         condExpr.sourceSpan.startCol,
         condExpr.sourceSpan.file,
@@ -35611,7 +35799,7 @@ export class TypeChecker {
       this.aliasBase((condType as ElementaryType).name) !== "BOOL"
     ) {
       this.addError(
-        `Condition must be BOOL under --strict, got ${typeNameUtil(condType)}; compare it, e.g. ${typeNameUtil(condType)} <> 0`,
+        `${what} must be BOOL under --strict, got ${typeNameUtil(condType)}; compare it, e.g. ${typeNameUtil(condType)} <> 0`,
         condExpr.sourceSpan.startLine,
         condExpr.sourceSpan.startCol,
         condExpr.sourceSpan.file,
@@ -35996,7 +36184,13 @@ export class TypeChecker {
     const typed = values
       .filter((a) => this.untypedConstantKind(a.value) === undefined)
       .map((a) => a.value.resolvedType!);
-    // Constants only: left generic, as the constants take their type from the use.
+    if (
+      typed.length === 0 &&
+      types.every((t) => typeNameUtil(t!).toUpperCase() === "BOOL")
+    ) {
+      return this.elementaryTypes.BOOL;
+    }
+    // Other constants only: left generic, they take their type from the use.
     const candidates = typed;
     const first = candidates[0];
     if (first === undefined) return undefined;
@@ -36156,7 +36350,11 @@ export class TypeChecker {
   }
 
   /** The type a loop's variable and its end are compared in, where C++ takes another. */
-  private setForComparison(stmt: ForStatement, control: IECType): void {
+  private setForComparison(
+    stmt: ForStatement,
+    control: IECType,
+    scope: Scope,
+  ): void {
     delete stmt.compareAs;
     if (!hasFeature(this.features, FEATURES.same_width_comparison)) return;
     const variable: VariableExpression = {
@@ -36171,6 +36369,13 @@ export class TypeChecker {
         ? { enumBaseCast: stmt.enumControl.base }
         : {}),
     };
+    // Addresses are compared as addresses
+    if (
+      this.isPointerValued(variable, scope) ||
+      this.isPointerValued(stmt.end, scope)
+    ) {
+      return;
+    }
     const pair = this.mixedSignPair(variable, stmt.end, true);
     if (pair !== undefined) stmt.compareAs = sameWidthType(pair);
   }
@@ -36500,6 +36705,22 @@ export class TypeChecker {
     );
   }
 
+  /** `SEL(b, 1, 2)`, `MUX(k, 1, 2)`: a selection among integer literals, which takes its type from its use. */
+  private selectsIntegerConstants(expr: Expression): boolean {
+    const call = unparenthesized(expr);
+    if (call.kind !== "FunctionCallExpression" || call.instance !== undefined) {
+      return false;
+    }
+    const upper = call.functionName.toUpperCase();
+    const values = stripEnEno([...call.arguments]).slice(1);
+    return (
+      (upper === "SEL" || upper === "MUX") &&
+      this.isStandardFunctionName(upper) &&
+      values.length > 0 &&
+      values.every((a) => this.untypedConstantKind(a.value) === "INT")
+    );
+  }
+
   private validateCaseSelector(
     selectorType: IECType,
     selectorExpr: Expression,
@@ -36516,7 +36737,8 @@ export class TypeChecker {
       !_isTypeInCategory(base, "ANY_INT") &&
       !_isTypeInCategory(base, "ANY_BIT") &&
       selectorType.typeKind !== "enum" &&
-      this.charTypeOf(selectorType) === undefined
+      this.charTypeOf(selectorType) === undefined &&
+      !this.selectsIntegerConstants(selectorExpr)
     ) {
       this.addError(
         `CASE selector must be an integer, bit, or enum type, got ${typeNameUtil(selectorType)}`,
