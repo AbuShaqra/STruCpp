@@ -207,6 +207,37 @@ describe("NULL by the type it meets", () => {
     ).toEqual([message]);
   });
 
+  it("refuses a variable of a 32-bit enumeration in a pointer, not a value of it", () => {
+    const at = (body: string, features = FEATURES): string[] =>
+      compile(
+        "TYPE E_W : (wa, wb := 5) DINT; END_TYPE\n" +
+          "FUNCTION FP : INT\nVAR_INPUT p : POINTER TO INT; END_VAR\nFP := 1;\nEND_FUNCTION\n" +
+          program(
+            "p : POINTER TO INT; e : E_W; END_VAR VAR CONSTANT KE : E_W := E_W.wb;",
+            body,
+          ),
+        { features, headerFileName: "generated.hpp" },
+      ).errors.map((e) => e.message);
+    const refused =
+      "An enumeration (E_W) is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+    expect(at("p := e;")).toEqual([refused]);
+    expect(at("FP(e);")).toEqual([refused]);
+    expect(at("p := E_W.wb;")).toEqual([]);
+    expect(at("p := wb;")).toEqual([]);
+    expect(at("p := KE;")).toEqual([]);
+    expect(at("p := MOVE(E_W.wb);")).toEqual([]);
+    expect(at("p := MAX(E_W.wa, E_W.wb);")).toEqual([]);
+    expect(at("p := E_W.wb + 1;")).toEqual([]);
+    expect(at("p := MOVE(e);")).not.toEqual([]);
+    expect(at("p := e + 1;")).not.toEqual([]);
+    expect(
+      at(
+        "p := E_W.wb;",
+        FEATURES.filter((f) => f !== "+integer_into_pointer"),
+      ),
+    ).toEqual([refused]);
+  });
+
   it("warns of an enumeration stored in a pointer", () => {
     const { errors, warnings } = compile(
       "TYPE E_N : (Aa, Bb); END_TYPE\n" +

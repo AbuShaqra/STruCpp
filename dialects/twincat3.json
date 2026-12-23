@@ -73,6 +73,7 @@
     "accessor_parameters",
     "string_reference_lengths",
     "literal_references",
+    "reference_zero",
     "null_as_number",
     "action_override",
     "enum_as_number",

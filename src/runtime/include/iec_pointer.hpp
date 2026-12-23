@@ -536,6 +536,8 @@ public:
      * Constructor - initialize bound to a variable (REFERENCE TO X := target)
      */
     explicit IEC_REFERENCE_TO(target_type& var) noexcept : ptr_(&var) {}
+    /** `r REF= 0`: refers to nothing, as before the first bind. */
+    void unbind() noexcept { *this = IEC_REFERENCE_TO(); }
     /** Bound to a string variable of another length. */
     template<typename U,
              typename std::enable_if<detail::string_of_other_length<T, U>::value &&

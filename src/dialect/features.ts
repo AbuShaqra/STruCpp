@@ -432,6 +432,11 @@ export const FEATURES = Object.freeze(
       summary: "a string literal passed to a REFERENCE TO STRING input",
       constructs: ["String literal as a REFERENCE TO argument"],
     },
+    reference_zero: {
+      docs: "`r REF= 0` for a `REFERENCE TO` (an integer 0 written with literals): the reference then refers to nothing",
+      summary: "an integer 0 after REF=",
+      constructs: ["REF= 0"],
+    },
     null_as_number: {
       docs: "`NULL` as a 64-bit zero: stored in LWORD, LINT, ULINT, REAL or LREAL and compared with any number; without the feature it is only the null address",
       summary: "NULL stored in 64-bit numbers and compared with numbers",

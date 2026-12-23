@@ -311,8 +311,6 @@ interface PropertyAccessInfo {
   referenceProperty?: boolean;
   /** The type a REFERENCE TO property refers to, when known. */
   referenceTarget?: string;
-  /** Set for interface properties only. */
-  hasGetter?: boolean;
   /** The interface `TYPE` names, for interface properties. */
   interfaceName?: string;
 }
@@ -6620,7 +6618,6 @@ export class SemanticAnalyzer {
             hasSetter: prop.setter !== undefined,
             referenceProperty: referenceTarget !== undefined,
             ...(referenceTarget !== undefined ? { referenceTarget } : {}),
-            hasGetter: prop.getter !== undefined,
             interfaceName: iface.name,
           });
         }
@@ -6643,12 +6640,6 @@ export class SemanticAnalyzer {
         resolveAlias,
         selfOwner,
         selfSuper,
-      );
-      this.checkInterfacePropertyReads(
-        stmts,
-        varTypeMap,
-        propertyInfo,
-        resolveAlias,
       );
     };
 
@@ -6702,47 +6693,6 @@ export class SemanticAnalyzer {
       }
     }
     return map;
-  }
-
-  /**
-   * `itf.P` read where the interface declares P without GET: no getter to
-   * dispatch to. Assignment targets are writes and are skipped.
-   */
-  private checkInterfacePropertyReads(
-    stmts: Statement[],
-    varTypeMap: Map<string, TypeReference>,
-    propertyInfo: Map<string, PropertyAccessInfo>,
-    resolveOwner: (name: string) => string,
-  ): void {
-    const targets = new Set<object>();
-    for (const stmt of stmts) {
-      walkAST(stmt, (node) => {
-        if (node.kind === "AssignmentStatement") {
-          targets.add((node as AssignmentStatement).target);
-          return;
-        }
-        if (node.kind !== "VariableExpression" || targets.has(node)) return;
-        const expr = node as VariableExpression;
-        if (expr.fieldAccess.length !== 1 || expr.subscripts.length > 0) {
-          return;
-        }
-        const varType = varTypeMap.get(expr.name.toUpperCase());
-        if (!varType) return;
-        const field = expr.fieldAccess[0]!;
-        const info = propertyInfo.get(
-          `${resolveOwner(varType.name)}.${field.toUpperCase()}`,
-        );
-        if (info?.interfaceName === undefined || info.hasGetter === true) {
-          return;
-        }
-        this.addError(
-          `Property '${field}' of INTERFACE '${info.interfaceName}' has no GET accessor; it cannot be read through the interface.`,
-          expr.sourceSpan.startLine,
-          expr.sourceSpan.startCol,
-          expr.sourceSpan.file,
-        );
-      });
-    }
   }
 
   /**

@@ -325,14 +325,31 @@ This file is the summary; that file is the detail.
   `NULL + 1` reach g++. (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
 - **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
-  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F127, **wrong value**) A PROPERTY of type REFERENCE TO
-  with a SET: `f.Cfg REF= c` binds a temporary of the getter and SET never runs; `f.Cfg := c` hands SET a reference to a copy, which dangles when SET
-  keeps it. (F128) Calls through a PROPERTY not lowered: a PROPERTY behind a PROPERTY (`f.H1.Cfg(...)`), one whose type is an alias of a REFERENCE TO (both
+  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128) Calls through a PROPERTY not lowered: a PROPERTY behind a PROPERTY (`f.H1.Cfg(...)`), one whose type is an alias of a REFERENCE TO (both
   fail in g++), one of a METHOD's result (refused), and in `--test` files. (F129) NULL reaches g++ in `y > NULL`, `(g + 1) = NULL`, `SEL(b, NULL, ADR(y))`,
   `MEMCPY(...) = NULL`, `ABS(NULL)` and FOR bounds. (F130) `f.MB() = 0` for a METHOD of type POINTER TO STRING: "Cannot compare STRING with INT".
-  (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY. (F132) Reading a PROPERTY that has no GET fails in g++.
+  (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY.
   (F133) `iec-3` takes the grammar's words that are no keyword tokens here as names: `CLASS`, `NAMESPACE`, `USING`, `STEP`, `TRANSITION`, `INITIAL_STEP`,
   `OVERLAP`, `INTERNAL`, `SINGLE`, `INTERVAL`, `PRIORITY`, `R_EDGE`, `F_EDGE`, `READ_ONLY`, `READ_WRITE`; which of them the standard reserves needs its text.
+- **Stores into a PROPERTY of type REFERENCE TO (F127, F132, branch `fix/findings-forms-6`, merged):** a value stored in it goes to the variable
+  GET refers to, with or without a SET, and `P REF= x` hands SET the reference (`propertyRebind`); before, REF= bound a temporary and SET got a copy.
+  Probed (Probe40, compile only): `P := x` without GET is C0143 and `P REF= x` without SET is C0018; that SET never runs for `:=` is inferred from
+  that. An access without its accessor is refused, through an INTERFACE, a returned block, a bare name and in test files too (`refuseMissingAccessor`). No switch: `iec-3` has no PROPERTY.
+- **Same branch:** (F125) a variable of a 32-bit enumeration stored in a POINTER TO is refused (C0032), a value or constant of it, MOVE or MAX of values, `E_W.wb + 1` and a variable of
+  another width only warn (C0195); without `integer_into_pointer` every enumeration is refused, before g++. (F134) `r REF= 0` (an integer 0 written with literals: `-0`, `INT#5 - 5`; not `BOOL#0`, a named constant or an enumeration value) unbinds a
+  REFERENCE TO: new switch `reference_zero`, TwinCAT only (`RefAssignStatement.unbinds`). `REF= NULL`, `REF= 1` and `REF= k + 1` are errors in TwinCAT too.
+- **Probed for the open items (Probe40, Probe41):** (F129) `y > NULL` and `(y + 1) = NULL` warn; `SEL(TRUE, NULL, ADR(y))` and `ABS(NULL)` build. (F135, new)
+  `f : FB := (Cfg := k)` for a PROPERTY of type REFERENCE TO with a SET builds in TwinCAT (a constant there is C0032, no SET is C0018); refused here.
+  (F137, new) an enumeration in pointer arithmetic (`p + e`, `p + E.v`) fails g++, TwinCAT only warns; in a test file a 32-bit enumeration's variable
+  stored in a POINTER TO reaches g++. (F138, new, refused with a message) TwinCAT takes `r REF= (k)`, and `f.B S= x` of a PROPERTY without GET.
+  (F141, new, older than this work) SET is not run for a PROPERTY of an instance in another PROGRAM (`Oth.f.V := 4`, also REF=) nor of the
+  FUNCTION's or METHOD's own result (`Mk.V := 3`): `rootVariableType` (`codegen.ts`) knows neither, so `get_V() = 4` is lost or fails in g++.
+  (F142, new) in `--test` files: a store to a SET-only PROPERTY of a global or PROGRAM instance is refused (`checkTestAddressStores` without
+  `collectWriteTargets`); missing accessors through a reference, a pointer or a PROGRAM variable, a store without SET, and members of a returned
+  reference (`f.Me().C`) reach g++. (F143, new) a derived block or INTERFACE that adds only the other accessor to an inherited PROPERTY is
+  "read-only" for stores (those checks do not walk the bases as `hasAccessor` does). (F144, new) `Oth.f.Me().C := 7` and `m.It().V := 9` (a returned
+  INTERFACE) are "a temporary value".
+  (F136, new) `__ISVALIDREF(q)` of a variable whose TYPE is an alias of a REFERENCE TO is refused here; TwinCAT is not probed.
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
