@@ -89,6 +89,7 @@ const EXPECTED_FEATURE_IDS = [
   "differing_signatures",
   "accessor_parameters",
   "string_reference_lengths",
+  "literal_references",
   "action_override",
   "enum_as_number",
   "strict_enumerations",

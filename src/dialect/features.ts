@@ -81,9 +81,9 @@ export const FEATURES = Object.freeze(
       constructs: ["UNION type"],
     },
     fb_init: {
-      docs: "init arguments `fb : FB_A(p := 1)` or `fb : FB_A(1)`, and FB_init at start-up",
+      docs: "init arguments `fb : FB_A(p := 1)` or `fb : FB_A(1)`, one list for each element in `ARRAY[0..1] OF FB_A[(1), (2)]`, and FB_init at start-up",
       summary:
-        "init arguments fb : FB_A(p := 1) or fb : FB_A(1), and FB_init at start-up",
+        "init arguments fb : FB_A(p := 1), fb : FB_A(1) or ARRAY[0..1] OF FB_A[(1), (2)], and FB_init at start-up",
       constructs: ["The init argument list", "FB_init"],
     },
     trunc_dint: {
@@ -236,9 +236,9 @@ export const FEATURES = Object.freeze(
       constructs: ["AND_THEN", "OR_ELSE"],
     },
     contextual_keyword_names: {
-      docs: "`Task`, `Ref`, `ON`, `WITH`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names, enumeration values included",
+      docs: "keywords used as ordinary names, enumeration values included: `Task`, `Ref`, `ON`, `WITH`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`, `PROGRAM`, `CONFIGURATION`, `RESOURCE`, `TYPE`, `INTERFACE`, `METHOD`, `PROPERTY`, `NON_RETAIN`, and `NULL` for a value or member",
       summary:
-        "Task, Ref, ON, WITH, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
+        "keywords such as Task, Ref, ON, TYPE, METHOD, RESOURCE or OVERRIDE used as ordinary names",
       constructs: ["Keyword used as a name"],
     },
     statement_labels: {
@@ -425,6 +425,11 @@ export const FEATURES = Object.freeze(
       summary:
         "a REFERENCE TO STRING(n) bound to a STRING variable of another length",
       constructs: ["REFERENCE TO a string of another length"],
+    },
+    literal_references: {
+      docs: "a string literal passed to a `REFERENCE TO STRING` or `REFERENCE TO WSTRING` input, which refers to a constant copy of it",
+      summary: "a string literal passed to a REFERENCE TO STRING input",
+      constructs: ["String literal as a REFERENCE TO argument"],
     },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",

@@ -25014,6 +25014,7 @@ export class TypeChecker {
           value.sourceSpan.startCol,
           value.sourceSpan.file,
         );
+      if (this.isLiteralReference(target, value)) return;
       if (value.kind !== "VariableExpression") {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
@@ -25031,6 +25032,21 @@ export class TypeChecker {
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);
     });
+  }
+
+  /** `F('abc')` for a REFERENCE TO STRING input, with literal_references. */
+  private isLiteralReference(
+    target: ReferenceShape,
+    value: Expression,
+  ): boolean {
+    const literal = unparenthesized(value);
+    return (
+      hasFeature(this.features, FEATURES.literal_references) &&
+      literal.kind === "LiteralExpression" &&
+      target.chain.length === 1 &&
+      (literal.literalType === "STRING" || literal.literalType === "WSTRING") &&
+      this.aliasBase(target.base).toUpperCase() === literal.literalType
+    );
   }
 
   /**

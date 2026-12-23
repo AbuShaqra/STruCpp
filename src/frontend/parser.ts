@@ -17,6 +17,7 @@ import {
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
+import { keywordsAsNames } from "./keyword-names.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -749,8 +750,15 @@ export class STParser extends CstParser {
     ]);
     // Init arguments of an FB instance, `fb : FB_A(p := 1)` (feature fb_init).
     this.OPTION7({
-      GATE: () => this.LA(1).tokenType === tokens.LParen,
-      DEF: () => this.SUBRULE(this.fbInitArguments),
+      GATE: () =>
+        this.LA(1).tokenType === tokens.LParen ||
+        (this.LA(1).tokenType === tokens.LBracket &&
+          this.LA(2).tokenType === tokens.LParen),
+      DEF: () =>
+        this.OR9([
+          { ALT: () => this.SUBRULE(this.fbInitArguments) },
+          { ALT: () => this.SUBRULE(this.fbInitArgumentLists) },
+        ]),
     });
     // Non-standard but widely-used: AT directive after the type.
     this.OPTION3(() => {
@@ -791,6 +799,16 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.LParen);
     this.OPTION(() => this.SUBRULE(this.argumentList));
     this.CONSUME(tokens.RParen);
+  });
+
+  /** Init arguments of each element of an array of FB instances: `[(1, 2), (3, 4)]`. */
+  public fbInitArgumentLists = this.RULE("fbInitArgumentLists", () => {
+    this.CONSUME(tokens.LBracket);
+    this.AT_LEAST_ONE_SEP({
+      SEP: tokens.Comma,
+      DEF: () => this.SUBRULE(this.fbInitArguments),
+    });
+    this.CONSUME(tokens.RBracket);
   });
 
   /**
@@ -3747,10 +3765,11 @@ export function parse(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenize(source);
+  const named = keywordsAsNames(lexResult.tokens);
   const scoped =
     options.globalScopeOperator === true
-      ? takeGlobalScopeDots(lexResult.tokens)
-      : { tokens: lexResult.tokens, dots: new Map<string, IToken>() };
+      ? takeGlobalScopeDots(named)
+      : { tokens: named, dots: new Map<string, IToken>() };
 
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;

@@ -291,8 +291,16 @@ This file is the summary; that file is the detail.
   derived block (new switch `action_override`, TwinCAT only, `lower-actions.ts`; that TwinCAT dispatches it like a METHOD is an
   assumption: a build cannot show it and its documentation does not say); `P.M()` through the block's own REFERENCE TO PROPERTY `P`, also one
   with the name of its block type (`ownPropertyReceiver`); a METHOD input with the name of an INTERFACE METHOD failed g++. Tests:
-  `twincat-project-forms.test.ts`, `twincat-project-forms-e2e.test.ts`. Not yet: the names RESOURCE, CONFIGURATION, PROGRAM, TYPE,
-  INTERFACE, METHOD, PROPERTY, NULL and NON_RETAIN, and init lists for each element, `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`.
+  `twincat-project-forms.test.ts`, `twincat-project-forms-e2e.test.ts`.
+- **Declaration keywords as names (branch `fix/findings-forms-4`, merged):** PROGRAM, CONFIGURATION, RESOURCE, TYPE, INTERFACE, METHOD,
+  PROPERTY and NON_RETAIN are names where no declaration can start (`keywordsAsNames`, `keyword-names.ts`, a pass over the tokens before the
+  parser; `nameByPosition`, `keywords.ts`), gated by `contextual_keyword_names`. A bare NULL is the null reference
+  except in a POU that declares a variable NULL; the header undefines the C++ macro where a name needs it. Tests: `declaration-keyword-names.test.ts`,
+  `keyword-names-e2e.test.ts`.
+- **Init arguments for each array element (branch `fix/findings-forms-4`, merged):** `ARRAY[0..1] OF FB[(1, 2), (3, 4)]`, row by row, with
+  `fb_init`; each argument has its `initElement`, the declaration its `fbInitLists` (`initArgumentLists`, `fb-init.ts`; `fbInitInstanceLines`,
+  `codegen.ts`). TwinCAT refuses another number of lists (C0395) and accepts one list on a single instance. Tests:
+  `twincat-project-forms.test.ts`, `init-argument-lists-e2e.test.ts`.
 - **More forms of the third project and its library (F113 to F118, branch `fix/findings-remaining`, merged):** (F113) a library TYPE with a
   `cppName` was two types, one per name: every value of it was an "Ambiguous enum member" and a STRUCT of it did not fit its own library's
   inputs. Both names now give the type named as emitted (`library-loader.ts`, `emittedLibraryTypeName`, `type-checker.ts`), and the values
@@ -303,8 +311,9 @@ This file is the summary; that file is the detail.
   its name (`own-property-names.ts`), and a variable named like an enumeration TYPE may be a STRUCT. (F117) a REFERENCE TO STRING(n) refers to a string
   of another length (new switch `string_reference_lengths`, TwinCAT only): strings start alike and end at a NUL, so it is the same variable
   seen with another length. (F118) `p^ := q^` and stores through such a reference copy up to the NUL (`iec_store_string`): a whole copy
-  overwrote what follows a shorter variable. Refused still, accepted by TwinCAT: a string literal for a REFERENCE TO STRING input, and
-  `fb(r REF= x)` as an argument. Tests: `interface-properties`, `library-type-names`, `string-reference-lengths` (`-e2e.test.ts`).
+  overwrote what follows a shorter variable. A string literal for such an input
+  refers to a copy that is never freed (new switch `literal_references`, TwinCAT only, branch `fix/findings-forms-4`, `literal-references-e2e.test.ts`).
+  Tests: `interface-properties`, `library-type-names`, `string-reference-lengths` (`-e2e.test.ts`).
   With its real library sources the project's library has no compiler gap left; what remains comes from declarations its stub packs lack.
 - **What initial values read (F102 to F105, branch `fix/findings-remaining`, merged):** a METHOD's own input or local is no longer taken
   for the block's variable of its name (a regression of `fix/findings-review-4`), a REFERENCE TO bound to `a[i]` waits for a later `i`,
