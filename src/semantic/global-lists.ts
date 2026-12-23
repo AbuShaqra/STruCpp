@@ -31,6 +31,7 @@
 
 import type {
   ArrayDefinition,
+  SubrangeDefinition,
   CompilationUnit,
   Expression,
   FunctionCallExpression,
@@ -374,10 +375,14 @@ function writtenTargets(
     }
     return entry;
   };
-  const innermost = (def: ArrayDefinition): TypeReference =>
-    def.elementArray === undefined
-      ? def.elementType
-      : innermost(def.elementArray.definition);
+  const innermost = (
+    def: ArrayDefinition | SubrangeDefinition,
+  ): TypeReference =>
+    def.kind === "SubrangeDefinition"
+      ? def.baseType
+      : def.elementArray === undefined
+        ? def.elementType
+        : innermost(def.elementArray.definition);
   /** The type an alias (chain) stands for. */
   const target = (type: TypeReference, depth = 0): TypeReference => {
     const def = types.get(type.name.toUpperCase())?.definition;

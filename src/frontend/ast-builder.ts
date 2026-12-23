@@ -446,6 +446,56 @@ function parseIECNumeric(raw: string): number {
 /**
  * Builds an AST from a Chevrotain CST.
  */
+/**
+ * The name of a dataType node: `Type`, `Namespace.Type`, and of
+ * `Outer.Namespace.Type` the last two, with the namespaces before them.
+ */
+function typeNameParts(children: CstChildren): {
+  name: string;
+  outer: string[];
+  count: number;
+} {
+  const dots = getAllTokens(children.Dot).length;
+  const parts = getAllTokens(children.Identifier)
+    .slice(0, dots + 1)
+    .map((t) => t.image);
+  return {
+    name: parts.slice(-2).join(".") || "INT",
+    outer: parts.slice(0, -2),
+    count: parts.length,
+  };
+}
+
+/** The reference levels before a dataType node's type, outermost first. */
+function referenceChainOf(children: CstChildren): ReferenceKind[] {
+  // CST children are grouped by token type: their order comes from the offsets
+  const at = (tokens: CstChildren[string] | undefined, kind: ReferenceKind) =>
+    getAllTokens(tokens).map((t): [number, ReferenceKind] => [
+      t.startOffset,
+      kind,
+    ]);
+  return [
+    ...at(children.REF_TO, "ref_to"),
+    ...at(children.REFERENCE_TO, "reference_to"),
+    ...at(children.POINTER, "pointer_to"),
+  ]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, kind]) => kind);
+}
+
+/** The dataType node of an ARRAY's element, without the bounds of a subrange; see buildInlineSubrange. */
+function elementDataType(arrayChildren: CstChildren): CstNode | undefined {
+  const element = getFirstNode(arrayChildren.dataTypeOrSubrange);
+  // With bounds, the type is the subrange's base (see buildInlineSubrange)
+  if (
+    !element ||
+    getFirstNode((element.children as CstChildren).subrangeBounds)
+  ) {
+    return undefined;
+  }
+  return getFirstNode((element.children as CstChildren).dataType);
+}
+
 export class ASTBuilder {
   /** Statement labels before a bare `;`, which leaves no statement node to carry them. */
   private orphanStatementLabels: SourceSpan[] = [];
@@ -603,13 +653,13 @@ export class ASTBuilder {
       : "";
 
     // Get return type from the dataType subrule, or an inline ARRAY
-    const dataTypeNode = getFirstNode(children.dataType);
+    const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     const arrayTypeNode = getFirstNode(children.arrayType);
     let returnType: TypeReference;
     if (arrayTypeNode) {
       returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
     } else if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
+      returnType = this.buildResultType(dataTypeNode);
     } else {
       // Fallback to VOID if no return type specified
       returnType = {
@@ -784,11 +834,11 @@ export class ASTBuilder {
     // Optional return type; an inline ARRAY result as a FUNCTION's
     let returnType: TypeReference | undefined;
     const arrayTypeNode = getFirstNode(children.arrayType);
-    const dataTypeNode = getFirstNode(children.dataType);
+    const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     if (arrayTypeNode) {
       returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
     } else if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
+      returnType = this.buildResultType(dataTypeNode);
     }
 
     // VAR blocks (VAR_INPUT)
@@ -836,11 +886,11 @@ export class ASTBuilder {
     // Optional return type; an inline ARRAY result as a FUNCTION's
     let returnType: TypeReference | undefined;
     const arrayTypeNode = getFirstNode(children.arrayType);
-    const dataTypeNode = getFirstNode(children.dataType);
+    const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     if (arrayTypeNode) {
       returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
     } else if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
+      returnType = this.buildResultType(dataTypeNode);
     }
 
     // VAR blocks (uses methodVarBlock which supports VAR_INST)
@@ -937,17 +987,20 @@ export class ASTBuilder {
       ? tokenToSourceSpan(headerSemicolonToken)
       : undefined;
 
-    // Property type
-    const dataTypeNode = getFirstNode(children.dataType);
-    const type: TypeReference = dataTypeNode
-      ? this.buildTypeReference(dataTypeNode)
-      : {
-          kind: "TypeReference",
-          sourceSpan: nodeToSourceSpan(node),
-          name: "INT",
-          isReference: false,
-          referenceKind: "none",
-        };
+    // Property type; an inline ARRAY is read as a TYPE of that shape
+    const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
+    const arrayTypeNode = getFirstNode(children.arrayType);
+    const type: TypeReference = arrayTypeNode
+      ? this.referenceToInlineArray(arrayTypeNode, arrayTypeNode, [])
+      : dataTypeNode
+        ? this.buildPropertyType(dataTypeNode)
+        : {
+            kind: "TypeReference",
+            sourceSpan: nodeToSourceSpan(node),
+            name: "INT",
+            isReference: false,
+            referenceKind: "none",
+          };
     // A PROPERTY may return REFERENCE TO ARRAY (its getter returns the reference
     // wrapper); only REF_TO ARRAY stays misplaced in this position.
     if (type.referenceKind === "reference_to") {
@@ -1018,14 +1071,14 @@ export class ASTBuilder {
    */
   buildSingleTypeDeclaration(node: CstNode): TypeDeclaration {
     const children = node.children as CstChildren;
-    const [nameToken, baseToken, qualifiedBase] = getAllTokens(
+    const [nameToken, baseToken, ...qualifiedBase] = getAllTokens(
       children.Identifier,
     );
     const name = nameToken?.image ?? "";
     // `EXTENDS NS.ST`: the namespace and the STRUCT
     const baseName =
-      children.Dot !== undefined && qualifiedBase !== undefined
-        ? `${baseToken?.image ?? ""}.${qualifiedBase.image}`
+      children.Dot !== undefined && baseToken !== undefined
+        ? [baseToken, ...qualifiedBase].map((t) => t.image).join(".")
         : baseToken?.image;
     const extendsToken = getFirstToken(children.EXTENDS);
     // `TYPE X STRUCT` without the colon (feature type_colon_optional).
@@ -1303,7 +1356,7 @@ export class ASTBuilder {
     }
 
     // Get element type from dataType
-    const dataTypeNode = getFirstNode(children.dataType);
+    const dataTypeNode = elementDataType(children);
     const elementArray = this.buildInlineArrayElement(children);
     const elementType: TypeReference = dataTypeNode
       ? this.buildTypeReference(dataTypeNode)
@@ -1326,6 +1379,88 @@ export class ASTBuilder {
     };
   }
 
+  /** `POINTER TO ARRAY[..] OF T` where no variable declares it, or a PROPERTY's ARRAY: the ARRAY is declared as a TYPE. */
+  private referenceToInlineArray(
+    node: CstNode,
+    arrayNode: CstNode,
+    chain: ReferenceKind[],
+  ): TypeReference {
+    return {
+      kind: "TypeReference",
+      sourceSpan: nodeToSourceSpan(node),
+      name: INLINE_ARRAY_ELEMENT_PLACEHOLDER,
+      isReference: chain.length > 0,
+      referenceKind: chain[0] ?? "none",
+      ...(chain.length > 1 ? { referenceChain: chain } : {}),
+      elementArray: {
+        definition: this.buildArrayDefinition(arrayNode),
+        written: writtenTypeText(arrayNode),
+        target: true,
+      },
+    };
+  }
+
+  /** A PROPERTY's type: a REFERENCE TO ARRAY stays one, whose getter returns the reference. */
+  private buildPropertyType(node: CstNode): TypeReference {
+    const type = this.buildResultType(node);
+    const dataType = getFirstNode((node.children as CstChildren).dataType);
+    return type.referenceKind === "reference_to" && dataType
+      ? this.buildTypeReference(dataType)
+      : type;
+  }
+
+  /** The type an inline array's element is hoisted from: an ARRAY, a subrange, or the ARRAY a POINTER TO element points to. */
+  private buildInlineElement(
+    arrayChildren: CstChildren,
+  ): InlineArrayElement | undefined {
+    const inline = this.buildInlineArrayElement(arrayChildren);
+    if (inline !== undefined) return inline;
+    const element = elementDataType(arrayChildren);
+    return element && this.buildTypeReference(element).elementArray;
+  }
+
+  /** `UINT(1..5)` as an ARRAY's element or a result; undefined for a type without bounds. */
+  private buildInlineSubrange(node: CstNode): InlineArrayElement | undefined {
+    const { children } = node;
+    const type = getFirstNode((children as CstChildren).dataType);
+    const bounds = getFirstNode((children as CstChildren).subrangeBounds);
+    if (!type || !bounds) return undefined;
+    const { sourceSpan, name, kind, outerNamespaces } =
+      this.buildTypeReference(type);
+    const definition = this.buildSubrangeDefinition(bounds, {
+      kind,
+      sourceSpan,
+      name,
+      isReference: false,
+      referenceKind: "none",
+      ...(outerNamespaces !== undefined ? { outerNamespaces } : {}),
+    });
+    definition.sourceSpan = nodeToSourceSpan(node);
+    return { definition, written: writtenTypeText(node) };
+  }
+
+  /** The type of a FUNCTION, METHOD or PROPERTY, perhaps an inline subrange. */
+  private buildResultType(node: CstNode): TypeReference {
+    const dataType = getFirstNode((node.children as CstChildren).dataType);
+    const type = this.buildTypeReference(dataType ?? node);
+    const target = getFirstNode((dataType?.children as CstChildren)?.arrayType);
+    if (type.misplacedReferenceArray === true && dataType && target) {
+      const chain = referenceChainOf(dataType.children as CstChildren);
+      if (chain.length === 1) {
+        return this.referenceToInlineArray(dataType, target, chain);
+      }
+    }
+    const subrange = this.buildInlineSubrange(node);
+    if (subrange === undefined) return type;
+    // The subrange's base has them
+    delete type.outerNamespaces;
+    return {
+      ...type,
+      name: INLINE_ARRAY_ELEMENT_PLACEHOLDER,
+      elementArray: subrange,
+    };
+  }
+
   /**
    * The element of an array of arrays (`ARRAY[0..1] OF INT` in
    * `ARRAY[0..2] OF ARRAY[0..1] OF INT`), from an arrayType node's children;
@@ -1335,7 +1470,10 @@ export class ASTBuilder {
     arrayChildren: CstChildren,
   ): InlineArrayElement | undefined {
     const inner = getFirstNode(arrayChildren.arrayType);
-    if (!inner) return undefined;
+    if (!inner) {
+      const element = getFirstNode(arrayChildren.dataTypeOrSubrange);
+      return element && this.buildInlineSubrange(element);
+    }
     return {
       definition: this.buildArrayDefinition(inner),
       written: writtenTypeText(inner),
@@ -1351,8 +1489,8 @@ export class ASTBuilder {
     const arrayChildren = arrayNode.children as CstChildren;
 
     // Get element type from nested dataType
-    const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    const elementArray = this.buildInlineArrayElement(arrayChildren);
+    const elementTypeNode = elementDataType(arrayChildren);
+    const elementArray = this.buildInlineElement(arrayChildren);
     let elementTypeName = elementArray
       ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
       : "INT";
@@ -1360,7 +1498,7 @@ export class ASTBuilder {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemNameToken = getFirstToken(elemChildren.Identifier);
       if (elemNameToken) {
-        elementTypeName = elemNameToken.image;
+        elementTypeName = typeNameParts(elemChildren).name;
       }
     }
 
@@ -1394,6 +1532,10 @@ export class ASTBuilder {
       referenceKind: "pointer_to",
     };
     if (elementArray) result.elementArray = elementArray;
+    if (elementTypeNode) {
+      const { outer } = typeNameParts(elementTypeNode.children as CstChildren);
+      if (outer.length > 0) result.outerNamespaces = outer;
+    }
     if (pending || arrayDimensions.length > 0) {
       if (pending) {
         result.unresolvedArray = { dimensions: written };
@@ -2033,6 +2175,10 @@ export class ASTBuilder {
     const children = node.children as CstChildren;
     // `REFERENCE TO ARRAY[..]` as a result, an element or a TYPE: refused by the analyzer
     const arrayNode = getFirstNode(children.arrayType);
+    const chain = referenceChainOf(children);
+    if (arrayNode && chain[chain.length - 1] === "pointer_to") {
+      return this.referenceToInlineArray(node, arrayNode, chain);
+    }
     if (arrayNode) {
       const type = this.buildInlineArrayTypeReference(arrayNode);
       const refTo =
@@ -2046,30 +2192,9 @@ export class ASTBuilder {
       return type;
     }
 
-    const nameToken = getFirstToken(children.Identifier);
-    // `Namespace.Type` (a Dot is only ever the qualifier here): both names
-    const qualified = children.Dot !== undefined;
-    const name = qualified
-      ? `${nameToken?.image ?? ""}.${getAllTokens(children.Identifier)[1]?.image ?? ""}`
-      : (nameToken?.image ?? "INT");
+    // `Namespace.Type` keeps both names
+    const { name, outer, count } = typeNameParts(children);
 
-    // The prefixes in source order: CST children are grouped by token type,
-    // so their relative order comes from the offsets.
-    const prefixKinds: Array<[number, ReferenceKind]> = [
-      ...getAllTokens(children.REF_TO).map((t): [number, ReferenceKind] => [
-        t.startOffset,
-        "ref_to",
-      ]),
-      ...getAllTokens(children.REFERENCE_TO).map(
-        (t): [number, ReferenceKind] => [t.startOffset, "reference_to"],
-      ),
-      ...getAllTokens(children.POINTER).map((t): [number, ReferenceKind] => [
-        t.startOffset,
-        "pointer_to",
-      ]),
-    ];
-    prefixKinds.sort((a, b) => a[0] - b[0]);
-    const chain = prefixKinds.map(([, kind]) => kind);
     const referenceKind: ReferenceKind = chain[0] ?? "none";
     const isReference = referenceKind !== "none";
 
@@ -2085,7 +2210,7 @@ export class ASTBuilder {
       // Check for identifier-based length (STRING(CONSTANT_NAME))
       // Note: children.Identifier[0] is the type name itself; [1] would be the length constant
       const allIdents = getAllTokens(children.Identifier);
-      const lengthAt = qualified ? 2 : 1;
+      const lengthAt = count;
       if (allIdents.length > lengthAt) {
         maxLength = allIdents[lengthAt]!.image;
       }
@@ -2101,6 +2226,7 @@ export class ASTBuilder {
     if (chain.length > 1) {
       result.referenceChain = chain;
     }
+    if (outer.length > 0) result.outerNamespaces = outer;
     if (maxLength !== undefined) {
       result.maxLength = maxLength;
     }
@@ -2127,8 +2253,8 @@ export class ASTBuilder {
     }
 
     // Get element type from nested dataType
-    const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    const elementArray = this.buildInlineArrayElement(arrayChildren);
+    const elementTypeNode = elementDataType(arrayChildren);
+    const elementArray = this.buildInlineElement(arrayChildren);
     let elementTypeName = elementArray
       ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
       : "INT";
@@ -2137,10 +2263,7 @@ export class ASTBuilder {
       const elemNameToken = getFirstToken(elemChildren.Identifier);
       if (elemNameToken) {
         // `Namespace.Type` keeps both names (see buildTypeReference)
-        elementTypeName =
-          elemChildren.Dot !== undefined
-            ? `${elemNameToken.image}.${getAllTokens(elemChildren.Identifier)[1]?.image ?? ""}`
-            : elemNameToken.image;
+        elementTypeName = typeNameParts(elemChildren).name;
       }
     }
 
@@ -2203,9 +2326,14 @@ export class ASTBuilder {
       result.elementTypeName = elementTypeName;
     }
     if (elementArray) result.elementArray = elementArray;
+    if (elementTypeNode) {
+      const { outer } = typeNameParts(elementTypeNode.children as CstChildren);
+      if (outer.length > 0) result.outerNamespaces = outer;
+    }
     // `ARRAY[..] OF REFERENCE TO ARRAY[..]` / `OF REF_TO ARRAY[..]`: refused by the analyzer
     if (
       elementTypeNode !== undefined &&
+      elementArray === undefined &&
       getFirstNode((elementTypeNode.children as CstChildren).arrayType)
     ) {
       const elemChildren = elementTypeNode.children as CstChildren;

@@ -18,6 +18,7 @@ import type {
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  MethodCallExpression,
   FunctionDeclaration,
   InterfaceDeclaration,
   ProgramDeclaration,
@@ -138,6 +139,8 @@ export interface SiblingLibraryNamespace {
 export interface LibraryNamespaceOptions {
   /** The feature library_namespaces is on. */
   enabled: boolean;
+  /** Receives what is odd but usable. */
+  warn?: (message: string, span: SourceSpan) => void;
   /** The message for a qualified name written without the feature. */
   featureMessage: (construct: string) => string;
   /** A test file: lower a known name even after reporting the missing feature, so no follow-ups follow. */
@@ -569,6 +572,110 @@ export function lowerLibraryNamespaces(
       (n) => n.names.has(upper) && !BUILT_IN_LIBRARIES.has(n.library),
     );
 
+  /** `LA.LB.T`: LA is a library that references LB, whose T is meant. */
+  const checkOuterNamespaces = (type: TypeReference): void => {
+    const { outerNamespaces: outer, sourceSpan: span } = type;
+    if (outer === undefined || !options.enabled) return;
+    delete type.outerNamespaces;
+    const inner = (type.elementTypeName ?? type.name)
+      .replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "")
+      .split(".")[0]!;
+    checkNamespacePath([...outer, inner], span);
+  };
+
+  /** Each namespace of `path` is one the library before it references. */
+  const checkNamespacePath = (
+    path: readonly string[],
+    span: SourceSpan,
+  ): void => {
+    for (const [i, name] of path.slice(0, -1).entries()) {
+      const info = namespaces.get(name.toUpperCase());
+      const next = path[i + 1]!;
+      if (info === undefined) {
+        report(`No library has the namespace '${name}'`, span);
+        return;
+      }
+      const archive = archives.find((a) => a.manifest.name === info.library);
+      const target = namespaces.get(next.toUpperCase())?.library;
+      if (
+        archive !== undefined &&
+        !(archive.dependencies ?? []).some(
+          (d) => d.name.toUpperCase() === target?.toUpperCase(),
+        )
+      ) {
+        // A stub's archive may list no dependencies: the name is found all the same
+        options.warn?.(
+          `Library ${info.library} (namespace '${info.spelled}') references no library with the namespace '${next}'`,
+          span,
+        );
+      }
+    }
+  };
+
+  /** Spans of names written `LA.LB.X`: a variable named LB does not hide that LB. */
+  const throughOuter = new WeakSet<SourceSpan>();
+
+  /** Whether a variable or declaration in reach at `span` is named like namespace `ns`. */
+  const hidden = (
+    ns: string,
+    span: SourceSpan,
+    locals: ReadonlySet<string>,
+  ): boolean =>
+    !throughOuter.has(span) && (locals.has(ns) || takenForSpan(span).has(ns));
+
+  /** How many names lead `path` before its last namespace: 1 of `LA.LB.T`, 0 of `LB.T`. */
+  const outerNamespaceCount = (
+    path: readonly string[],
+    span: SourceSpan,
+    locals: ReadonlySet<string>,
+  ): number => {
+    const first = path[0]!.toUpperCase();
+    if (
+      !options.enabled ||
+      !namespaces.has(first) ||
+      hidden(first, span, locals)
+    ) {
+      return 0;
+    }
+    let count = 0;
+    while (
+      count + 2 < path.length &&
+      namespaces.has(path[count + 1]!.toUpperCase()) &&
+      namespaces
+        .get(path[count]!.toUpperCase())
+        ?.names.has(path[count + 1]!.toUpperCase()) !== true
+    ) {
+      count += 1;
+    }
+    if (count > 0) {
+      checkNamespacePath(path.slice(0, count + 1), span);
+      throughOuter.add(span);
+    }
+    return count;
+  };
+
+  /** `LA.LB.X` as `LB.X`; see {@link outerNamespaceCount}. */
+  const dropOuterNamespaces = (
+    v: VariableExpression,
+    locals: ReadonlySet<string>,
+  ): void => {
+    const chain = v.accessChain;
+    const dotted =
+      chain === undefined
+        ? v.fieldAccess.length
+        : chain.findIndex((step) => step.kind !== "field");
+    const fields = v.fieldAccess.slice(0, dotted < 0 ? undefined : dotted);
+    const count = outerNamespaceCount(
+      [v.name, ...fields],
+      v.sourceSpan,
+      locals,
+    );
+    if (count === 0) return;
+    v.name = fields[count - 1]!;
+    v.fieldAccess = v.fieldAccess.slice(count);
+    if (chain !== undefined) v.accessChain = chain.slice(count);
+  };
+
   /**
    * The bare name for `ns.name`, or undefined (not a namespace, or refused).
    * `locals` are the variable names of the POU the reference is in.
@@ -587,8 +694,8 @@ export function lowerLibraryNamespaces(
     if (
       info === undefined ||
       collidedNamespaces.has(nsUpper) ||
-      locals.has(nsUpper) ||
-      takenHere.has(nsUpper)
+      (!throughOuter.has(span) &&
+        (locals.has(nsUpper) || takenHere.has(nsUpper)))
     ) {
       return undefined;
     }
@@ -747,8 +854,7 @@ export function lowerLibraryNamespaces(
       info === undefined ||
       info.names.has(upper) ||
       v.typedLiteral === true ||
-      locals.has(nsUpper) ||
-      takenForSpan(v.sourceSpan).has(nsUpper)
+      hidden(nsUpper, v.sourceSpan, locals)
     ) {
       return;
     }
@@ -776,6 +882,41 @@ export function lowerLibraryNamespaces(
   ): void => {
     walkAST(node, (n) => {
       switch (n.kind) {
+        case "MethodCallExpression": {
+          // `LA.LB.F()` reads as a METHOD F of LB in LA
+          const {
+            object,
+            methodName,
+            arguments: args,
+            sourceSpan,
+          } = n as MethodCallExpression;
+          if (
+            object.kind !== "VariableExpression" ||
+            object.subscripts.length > 0 ||
+            object.isDereference
+          ) {
+            break;
+          }
+          const path = [object.name, ...object.fieldAccess, methodName];
+          if (
+            outerNamespaceCount(path, sourceSpan, locals) !==
+            path.length - 2
+          ) {
+            // `LA.LB.fb.M()`: the object is lowered as a value of its own
+            throughOuter.delete(sourceSpan);
+            break;
+          }
+          const node = n as unknown as Record<string, unknown>;
+          for (const key of Object.keys(node)) delete node[key];
+          Object.assign(node, {
+            kind: "FunctionCallExpression",
+            functionName: path.slice(-2).join("."),
+            arguments: args,
+            sourceSpan,
+          });
+          lowerNode(n, locals, bound);
+          break;
+        }
         case "FunctionCallExpression": {
           const call = n as FunctionCallExpression;
           const fnUpper = call.functionName.toUpperCase();
@@ -787,6 +928,7 @@ export function lowerLibraryNamespaces(
             const arg = call.arguments[0]?.value;
             if (arg?.kind === "VariableExpression") {
               const v = arg;
+              dropOuterNamespaces(v, locals);
               const first = v.fieldAccess[0];
               const step = v.accessChain?.[0];
               if (
@@ -804,8 +946,7 @@ export function lowerLibraryNamespaces(
                   const info = namespaces.get(nsUpper);
                   if (
                     info !== undefined &&
-                    !locals.has(nsUpper) &&
-                    !takenForSpan(v.sourceSpan).has(nsUpper)
+                    !hidden(nsUpper, v.sourceSpan, locals)
                   ) {
                     v.libraryQualified = info.library;
                   }
@@ -828,6 +969,10 @@ export function lowerLibraryNamespaces(
               }
             }
           }
+          const parts = call.functionName.split(".");
+          call.functionName = parts
+            .slice(outerNamespaceCount(parts, call.sourceSpan, locals))
+            .join(".");
           const dot = call.functionName.indexOf(".");
           if (dot <= 0 || call.functionName.indexOf(".", dot + 1) !== -1) {
             break;
@@ -860,8 +1005,7 @@ export function lowerLibraryNamespaces(
             const info = namespaces.get(nsUpper);
             if (
               info !== undefined &&
-              !locals.has(nsUpper) &&
-              !takenForSpan(call.sourceSpan).has(nsUpper)
+              !hidden(nsUpper, call.sourceSpan, locals)
             ) {
               call.namespaceLibrary = info.library;
             }
@@ -870,6 +1014,7 @@ export function lowerLibraryNamespaces(
         }
         case "VariableExpression": {
           const v = n as VariableExpression;
+          dropOuterNamespaces(v, locals);
           const step = v.accessChain?.[0];
           if (
             v.fieldAccess[0] === undefined ||
@@ -917,11 +1062,7 @@ export function lowerLibraryNamespaces(
           if (bare === undefined) {
             const nsUpper = v.name.toUpperCase();
             const info = namespaces.get(nsUpper);
-            if (
-              info !== undefined &&
-              !locals.has(nsUpper) &&
-              !takenForSpan(v.sourceSpan).has(nsUpper)
-            ) {
+            if (info !== undefined && !hidden(nsUpper, v.sourceSpan, locals)) {
               v.libraryQualified = info.library;
             }
             break;
@@ -943,6 +1084,11 @@ export function lowerLibraryNamespaces(
         }
         case "TypeReference": {
           const t = n as TypeReference;
+          // `x : LB.T(0..3)`: declared as a TYPE later
+          if (t.inlineDefinition?.baseType !== undefined) {
+            lowerNode(t.inlineDefinition.baseType, locals, bound);
+          }
+          checkOuterNamespaces(t);
           // An inline ARRAY's synthetic name carries its element type too.
           for (const key of ["name", "elementTypeName"] as const) {
             const text = t[key];
@@ -992,7 +1138,11 @@ export function lowerLibraryNamespaces(
   // `EXTENDS NS.X` / `IMPLEMENTS NS.I`: a library block or interface named
   // through its namespace. Refused for the feature only, it is still that
   // one, so its members are not reported again as undeclared.
-  const lowerBase = (written: string, span: SourceSpan): string => {
+  const lowerBase = (whole: string, span: SourceSpan): string => {
+    const parts = whole.split(".");
+    const written = parts
+      .slice(outerNamespaceCount(parts, span, none))
+      .join(".");
     const dot = written.indexOf(".");
     if (dot <= 0) return written;
     const reported = errors.length;
@@ -1024,6 +1174,11 @@ export function lowerLibraryNamespaces(
   // `TYPE S EXTENDS NS.ST`: the base is a library STRUCT named the same way
   for (const t of ast.types) {
     const base = t.extends;
+    if (base !== undefined) {
+      const parts = base.name.split(".");
+      const count = outerNamespaceCount(parts, base.sourceSpan, none);
+      base.name = parts.slice(count).join(".");
+    }
     const dot = base?.name.indexOf(".") ?? -1;
     if (base === undefined || dot <= 0) continue;
     const reported = errors.length;

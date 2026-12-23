@@ -8,7 +8,7 @@
  */
 
 import { FEATURES, hasFeature } from "../dialect.js";
-import type { TypeReference } from "../frontend/ast.js";
+import type { FunctionCallExpression, TypeReference } from "../frontend/ast.js";
 
 /** The IEC default length of a STRING or WSTRING with none written. */
 export const IEC_DEFAULT_STRING_LENGTH = 254;
@@ -55,6 +55,17 @@ export function lowerDefaultStringLength(root: object, length: number): void {
       if (isString(element) && ref.elementMaxLength === undefined) {
         ref.elementMaxLength = length;
         ref.elementDefaultLength = true;
+      }
+    }
+    if ((node as { kind?: unknown }).kind === "FunctionCallExpression") {
+      const call = node as FunctionCallExpression;
+      const operand = call.arguments[0]?.value;
+      if (
+        /^X?SIZEOF$/i.test(call.functionName) &&
+        operand?.kind === "VariableExpression" &&
+        isString(operand.name)
+      ) {
+        operand.typeLength = length;
       }
     }
     for (const value of Object.values(node)) visit(value);

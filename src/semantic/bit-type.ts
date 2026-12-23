@@ -4,7 +4,7 @@
  * The feature bit_type: `BIT` as the type of a STRUCT member. A BIT member
  * holds a BOOL value in one bit. A run of consecutive BIT members fills bytes
  * from the least significant bit, 8 per byte; a member of another type ends
- * the run. The feature bit_variables: `BIT` as the type of a FUNCTION_BLOCK's
+ * the run. In a UNION it is stored as a BOOL. The feature bit_variables: `BIT` as the type of a FUNCTION_BLOCK's
  * variable and of a METHOD's or PROPERTY's result, stored as a BOOL. BIT is
  * accepted nowhere else. A TYPE or POU named BIT (in the sources or a library)
  * wins in every dialect. See docs/DIALECTS.md.
@@ -48,12 +48,12 @@ function error(ref: TypeReference, message: string): CompileError {
   };
 }
 
-/** The STRUCT (not UNION) definitions of the unit. */
+/** The STRUCT and UNION definitions of the unit. */
 function structs(ast: CompilationUnit): StructDefinition[] {
   const out: StructDefinition[] = [];
   for (const t of ast.types) {
     const def = t.definition;
-    if (def.kind === "StructDefinition" && def.isUnion !== true) out.push(def);
+    if (def.kind === "StructDefinition") out.push(def);
   }
   return out;
 }
@@ -181,6 +181,7 @@ export function lowerBitType(
   const members = new Set<TypeReference>();
   if (enabled.variables) expandBitAliases(ast, libraryAliases);
   for (const def of structs(ast)) {
+    if (def.overlap) continue;
     for (const field of def.fields) {
       if (!isPlainBit(field.type) || members.has(field.type)) continue;
       members.add(field.type);
@@ -190,14 +191,16 @@ export function lowerBitType(
             field.type,
             featureRefusalMessage(
               FEATURES.bit_type,
-              "BIT as a STRUCT member",
+              `BIT as a ${def.isUnion ? "UNION" : "STRUCT"} member`,
               profilesOf(FEATURES.bit_type),
             ),
           ),
         );
       }
       field.type.name = "BOOL";
-      field.type.bit = true;
+      // In a UNION it is a byte at offset 0, as a BOOL
+      if (def.isUnion) field.type.bitVariable = true;
+      else field.type.bit = true;
     }
   }
   if (!enabled.members && !enabled.variables) return errors;
@@ -215,8 +218,8 @@ export function lowerBitType(
     type.bitVariable = true;
   }
   const places = enabled.variables
-    ? "a STRUCT member, a FUNCTION_BLOCK's VAR, VAR_INPUT or VAR_OUTPUT, or a METHOD or PROPERTY result"
-    : "a STRUCT member";
+    ? "a STRUCT or UNION member, a FUNCTION_BLOCK's VAR, VAR_INPUT or VAR_OUTPUT, or a METHOD or PROPERTY result"
+    : "a STRUCT or UNION member";
   visitTypes(ast, (ref) => {
     if (!isBitName(ref.name) && !isBitName(ref.elementTypeName)) return;
     errors.push(error(ref, `BIT is allowed only as the type of ${places}`));

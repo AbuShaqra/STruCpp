@@ -31,7 +31,9 @@ import type {
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { mergeInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import { listQualifiedName } from "./global-lists.js";
+import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
 
 /**
@@ -365,6 +367,7 @@ class BoundResolver {
   private readonly globalDecls: Declared = new Map();
   /** The POU whose declarations are being resolved (for its own METHOD names). */
   private owner: string | undefined;
+  private readonly sizes: TypeSizes | undefined;
 
   constructor(
     private readonly ast: CompilationUnit,
@@ -376,7 +379,17 @@ class BoundResolver {
     > = new Map(),
     libraryEnum: ReadonlyMap<string, number | null> = new Map(),
     private readonly namedGlobalLists = true,
+    /** Feature sizeof_bounds: `SIZEOF(T)` is a constant. */
+    sizes?: TypeSizeOptions,
   ) {
+    if (sizes !== undefined) {
+      this.sizes = new TypeSizes(
+        ast,
+        sizes,
+        (expr) => this.inGlobalScope(() => this.evaluate(expr)),
+        (name) => this.inGlobalScope(() => this.constant(name)),
+      );
+    }
     this.library = library;
     this.libraryEnum = libraryEnum;
     for (const block of ast.globalVarBlocks) {
@@ -1257,6 +1270,8 @@ class BoundResolver {
         }
       }
       case "FunctionCallExpression": {
+        const size = this.sizeofType(expr);
+        if (size !== undefined) return BigInt(size);
         const conv = this.conversionCall(expr);
         if (conv === undefined) return undefined;
         const value = this.exact(conv.arg, depth + 1);
@@ -1451,6 +1466,41 @@ class BoundResolver {
   }
 
   /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
+  /** The value `read` gives outside every POU. */
+  private inGlobalScope(read: () => Evaluated): number | undefined {
+    const { locals } = this;
+    this.locals = [];
+    try {
+      const result = read();
+      return "value" in result ? result.value : undefined;
+    } finally {
+      this.locals = locals;
+    }
+  }
+
+  /** The operand of `SIZEOF(T)` / `XSIZEOF(T)`, when it is a plain name. */
+  private sizeofOperand(expr: FunctionCallExpression): string | undefined {
+    const arg = expr.arguments[0]?.value;
+    return /^X?SIZEOF$/i.test(expr.functionName) &&
+      expr.instance === undefined &&
+      expr.libraryFunction === undefined &&
+      expr.arguments.length === 1 &&
+      arg?.kind === "VariableExpression" &&
+      arg.fieldAccess.length === 0 &&
+      arg.subscripts.length === 0 &&
+      !arg.isDereference
+      ? arg.name
+      : undefined;
+  }
+
+  /** The value of `SIZEOF(T)` of a type whose size is known here. */
+  private sizeofType(expr: FunctionCallExpression): number | undefined {
+    const name = this.sizeofOperand(expr);
+    return name === undefined || this.namesVariable(name)
+      ? undefined
+      : this.sizes?.sizeOf(name);
+  }
+
   private conversionCall(
     expr: FunctionCallExpression,
   ): { target: string; arg: Expression } | undefined {
@@ -1513,6 +1563,12 @@ class BoundResolver {
   evaluate(expr: Expression): Evaluated {
     switch (expr.kind) {
       case "FunctionCallExpression": {
+        const size = this.sizeofType(expr);
+        if (size !== undefined) return { value: size };
+        const operand = this.sizeofOperand(expr);
+        if (operand !== undefined) {
+          return { unknown: `${expr.functionName}(${operand})` };
+        }
         const conv = this.conversionCall(expr);
         if (conv === undefined) return { unknown: "the expression" };
         const arg = this.evaluate(conv.arg);
@@ -1698,8 +1754,17 @@ function holdsValue(
 export function globalConstantValues(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
+  sizes?: TypeSizeOptions,
 ): Map<string, number> {
-  const resolver = new BoundResolver(unit, supplied);
+  const resolver = new BoundResolver(
+    unit,
+    supplied,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    sizes,
+  );
   const out = new Map<string, number>();
   for (const block of unit.globalVarBlocks) {
     if (!block.isConstant) continue;
@@ -1737,6 +1802,8 @@ export interface BoundOptions {
   libraryEnumValues?: ReadonlyMap<string, number | null>;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
+  /** Set with the feature sizeof_bounds. */
+  sizes?: TypeSizeOptions | undefined;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -1818,11 +1885,18 @@ export function resolveArrayBounds(
     options.libraryFunctionParams,
     options.libraryEnumValues,
     options.namedGlobalLists ?? true,
+    options.sizes,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
   const memberNote = (name: string): string =>
     `'${name}' is a constant of a library FUNCTION_BLOCK, which carries no value here`;
+  const sizeofNote = (unknown: string): string | undefined =>
+    !/^X?SIZEOF\(/i.test(unknown)
+      ? undefined
+      : options.sizes === undefined
+        ? `${unknown} in a constant expression needs the feature sizeof_bounds`
+        : `the size of ${unknown} is not known here`;
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
@@ -1883,11 +1957,12 @@ export function resolveArrayBounds(
     }
     errors.push({
       message: `The bounds of an ARRAY must be integer constants: ${
-        result.shared === true
+        sizeofNote(result.unknown) ??
+        (result.shared === true
           ? sharedNote(result.unknown)
           : result.libraryMember === true
             ? memberNote(result.unknown)
-            : `'${result.unknown}' is not a constant`
+            : `'${result.unknown}' is not a constant`)
       }`,
       line: expr.sourceSpan.startLine,
       column: expr.sourceSpan.startCol,
@@ -2127,13 +2202,14 @@ export function resolveArrayBounds(
       const entry = libraryConstants.get(result.unknown.toUpperCase());
       errors.push({
         message: `The bounds of a subrange must be integer constants: ${
-          entry !== undefined && !entry.recorded
+          sizeofNote(result.unknown) ??
+          (entry !== undefined && !entry.recorded
             ? `'${result.unknown}' is a library constant, which carries no value here`
             : result.shared === true
               ? sharedNote(result.unknown)
               : result.libraryMember === true
                 ? memberNote(result.unknown)
-                : `'${result.unknown}' is not a constant`
+                : `'${result.unknown}' is not a constant`)
         }`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
@@ -2857,5 +2933,6 @@ export function resolveArrayBounds(
       });
     }
   });
+  mergeInlineElementTypes(unit);
   return errors;
 }

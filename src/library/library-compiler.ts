@@ -7,6 +7,7 @@
  * Libraries expose their functions, FBs, and types for use by other compilations.
  */
 
+import { typeSizeOptions } from "../semantic/type-sizes.js";
 import { typeNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import type {
@@ -1177,15 +1178,19 @@ function returnShape(
   type: TypeReference,
 ): Pick<
   LibraryFunctionEntry,
-  "returnMaxLength" | "returnReferenceKind" | "returnArray"
+  | "returnMaxLength"
+  | "returnReferenceKind"
+  | "returnReferenceChain"
+  | "returnArray"
 > {
   const { maxLength, elementMaxLength } = writtenStringLengths(type);
-  const kind = type.referenceChain === undefined ? type.referenceKind : "none";
+  const { referenceKind: kind, referenceChain: chain } = type;
   return {
     ...(maxLength !== undefined ? { returnMaxLength: maxLength } : {}),
     ...(kind !== undefined && kind !== "none"
       ? { returnReferenceKind: kind }
       : {}),
+    ...(chain !== undefined ? { returnReferenceChain: chain } : {}),
     ...(type.arrayDimensions !== undefined && type.elementTypeName !== undefined
       ? {
           returnArray: {
@@ -1622,6 +1627,8 @@ interface LibraryManifestBuildInput {
   globalConstants?: Record<string, number>;
   /** `globalConstantValues` of `ast`, when the caller has them. */
   constantValues?: ReadonlyMap<string, number>;
+  /** The features the library is compiled under. */
+  features: ReadonlySet<string>;
   nativeFunctionBlocks?: readonly LibraryFBEntry[];
   /** Group compile: restrict exported declarations to this owning library. */
   scope?: { library: string; ownership: LibraryGroupOwnership };
@@ -1714,7 +1721,15 @@ function buildLibraryManifest(
   // An integer constant's value, for consumers' bounds and labels
   const constantValues =
     input.constantValues ??
-    globalConstantValues(ast, input.globalConstants ?? {});
+    globalConstantValues(
+      ast,
+      input.globalConstants ?? {},
+      typeSizeOptions(
+        input.features,
+        input.dependencies,
+        defaultStringLength(input.features),
+      ),
+    );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
   const defaultContext: DefaultContext = {
@@ -1872,9 +1887,9 @@ function buildLibraryManifest(
             t,
           );
           // What creating one reads of the globals with FB_init work (fbInitReads)
-          const reads = input.result.fbInitBlocks?.get(
-            t.name.toUpperCase(),
-          )?.reads;
+          const block = input.result.fbInitBlocks?.get(t.name.toUpperCase());
+          if (block?.struct !== undefined) entry.fbInit = block.struct;
+          const reads = block?.reads;
           if (reads !== undefined) entry.fbInitReads = [...reads];
           // Export struct (and UNION) member fields so consumers can type
           // `x.field` access on a dependency struct.
@@ -1977,6 +1992,10 @@ function buildLibraryManifest(
                 entry.cppName ?? t.name,
               );
             if (low !== undefined) entry.subrangeLow = low.toString();
+            const high =
+              exactIntegerValue(t.definition.upperBound) ??
+              untypedIntegerConstant(t.definition.upperBound)?.value;
+            if (high !== undefined) entry.subrangeHigh = high.toString();
             // A subrange's own default (`INT(4..8) := 6`), where its variables start
             const constant = (name: string) =>
               libraryConstantText(name, ast, 0);
@@ -2428,6 +2447,23 @@ export type LibraryDialectOptions = Pick<
   | "pragmaDefines"
 >;
 
+function libraryDialect(
+  options: LibraryDialectOptions,
+): ReturnType<typeof resolveDialect> {
+  return resolveDialect(
+    {
+      ...(options.dialect !== undefined ? { dialect: options.dialect } : {}),
+      ...(options.dialectFiles ? { dialectFiles: options.dialectFiles } : {}),
+      ...(options.dialectPath ? { dialectPath: options.dialectPath } : {}),
+      ...(options.features ? { features: options.features } : {}),
+    },
+    options.dialectIO?.readFile,
+    options.dialectIO?.listDir,
+    options.dialectIO?.realPath,
+    options.dialectIO?.foldCase,
+  );
+}
+
 /**
  * Every exported name in a manifest that is claimed by more than one symbol.
  *
@@ -2677,6 +2713,7 @@ export function compileLibrary(
     emitted.fbInitGlobals,
   );
 
+  const dialect = libraryDialect(options);
   const builtManifest = buildLibraryManifest({
     identity: {
       name: options.name,
@@ -2692,6 +2729,7 @@ export function compileLibrary(
     chunks,
     dependencies,
     sources,
+    features: dialect.features,
     ...(options.globalConstants !== undefined
       ? { globalConstants: options.globalConstants }
       : {}),
@@ -2950,20 +2988,9 @@ export function compileStlib(
   ) {
     archive.globalConstants = options.globalConstants;
   }
+  const dialect = libraryDialect(options);
   // Present exactly when the sources were compiled with conditional pragmas
   // resolved, so a reader of `sources` can resolve them the same way.
-  const dialect = resolveDialect(
-    {
-      ...(options.dialect !== undefined ? { dialect: options.dialect } : {}),
-      ...(options.dialectFiles ? { dialectFiles: options.dialectFiles } : {}),
-      ...(options.dialectPath ? { dialectPath: options.dialectPath } : {}),
-      ...(options.features ? { features: options.features } : {}),
-    },
-    options.dialectIO?.readFile,
-    options.dialectIO?.listDir,
-    options.dialectIO?.realPath,
-    options.dialectIO?.foldCase,
-  );
   if (hasFeature(dialect.features, FEATURES.conditional_pragmas)) {
     archive.pragmaDefines = { ...(options.pragmaDefines ?? {}) };
   }
@@ -3165,18 +3192,7 @@ export function compileLibraries(
       warnings: emittedWarnings,
     };
   }
-  const dialect = resolveDialect(
-    {
-      ...(options.dialect !== undefined ? { dialect: options.dialect } : {}),
-      ...(options.dialectFiles ? { dialectFiles: options.dialectFiles } : {}),
-      ...(options.dialectPath ? { dialectPath: options.dialectPath } : {}),
-      ...(options.features ? { features: options.features } : {}),
-    },
-    options.dialectIO?.readFile,
-    options.dialectIO?.listDir,
-    options.dialectIO?.realPath,
-    options.dialectIO?.foldCase,
-  );
+  const dialect = libraryDialect(options);
   const archives: StlibArchive[] = [];
   const manifestErrors: LibraryCompileError[] = [];
   const dependencyErrors: LibraryCompileError[] = [];
@@ -3202,6 +3218,11 @@ export function compileLibraries(
   const constantValues = globalConstantValues(
     declaredAst,
     options.globalConstants ?? {},
+    typeSizeOptions(
+      dialect.features,
+      dependencies,
+      defaultStringLength(dialect.features),
+    ),
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];
@@ -3223,6 +3244,7 @@ export function compileLibraries(
       dependencies,
       sources: librarySources,
       constantValues,
+      features: dialect.features,
       ...(options.globalConstants !== undefined
         ? { globalConstants: options.globalConstants }
         : {}),

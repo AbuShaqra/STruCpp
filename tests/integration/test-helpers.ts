@@ -438,6 +438,7 @@ export function runE2ETestPipeline(
     isTestBuild,
     ast: result.ast,
     libraryArchives: result.resolvedLibraries,
+    fbInit: opts.compileOptions?.features?.includes('+fb_init') === true,
   });
 
   // 5. Write to temp dir and compile

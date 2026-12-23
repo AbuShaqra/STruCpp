@@ -99,6 +99,8 @@ export interface TypeCodeGenOptions {
    *  back to "anything that is not elementary", all a bare TypeCodeGenerator
    *  can tell from a list of type declarations. */
   isUserDefinedType: (typeName: string) => boolean;
+  /** Lines to put after STRUCT `typeName`. */
+  afterStruct?: (typeName: string, def: StructDefinition) => string[];
   /** Member names that hide a user type of their scope (member-mangling.ts). */
   shadowingNames?: ReadonlySet<string> | undefined;
   /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
@@ -628,6 +630,9 @@ export class TypeCodeGenerator {
         }
         // Struct fields already contain IECVar leaves — identity alias
         this.emit(`using IEC_${type.name} = ${type.name};`);
+        for (const line of this.options.afterStruct?.(type.name, def) ?? []) {
+          this.emit(line);
+        }
         this.emit("");
         if (
           def.isUnion === true ||
@@ -1264,7 +1269,12 @@ export class TypeCodeGenerator {
             return sizeOfTypeCpp(
               itfClass !== undefined
                 ? `IEC_ITF<${itfClass}>`
-                : this.mapTypeToCpp(arg.name),
+                : this.mapTypeRefToCpp({
+                    name: arg.name,
+                    ...(arg.typeLength !== undefined && {
+                      maxLength: arg.typeLength,
+                    }),
+                  }),
               declared?.definition.kind === "StructDefinition"
                 ? "struct"
                 : undefined,

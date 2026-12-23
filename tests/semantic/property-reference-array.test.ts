@@ -326,7 +326,7 @@ FUNCTION Bad : RA
 END_FUNCTION
 PROGRAM Main END_PROGRAM`),
     ).toEqual([
-      "REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in FUNCTION 'Bad' return type",
+      "REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE in FUNCTION 'Bad' return type",
     ]);
     expect(
       errorsOf(`TYPE VA : ARRAY[*] OF INT; END_TYPE

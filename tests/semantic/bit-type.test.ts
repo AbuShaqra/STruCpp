@@ -69,7 +69,7 @@ describe("bit_type — the feature", () => {
     }
   });
 
-  it("is accepted only as a STRUCT member", () => {
+  it("is accepted only as a STRUCT or UNION member", () => {
     const src = `TYPE ST_B : STRUCT a : BIT; arr : ARRAY[0..1] OF BIT; p : POINTER TO BIT; END_STRUCT; END_TYPE
 TYPE U_X : UNION b : BIT; w : WORD; END_UNION; END_TYPE
 FUNCTION_BLOCK FB_A
@@ -80,11 +80,10 @@ VAR v : BIT; END_VAR
 END_PROGRAM
 `;
     expect(diag(src, { dialect: PROFILE }).errors).toEqual([
-      "1:35: BIT is allowed only as the type of a STRUCT member",
-      "1:59: BIT is allowed only as the type of a STRUCT member",
-      "2:22: BIT is allowed only as the type of a STRUCT member",
+      "1:35: BIT is allowed only as the type of a STRUCT or UNION member",
+      "1:59: BIT is allowed only as the type of a STRUCT or UNION member",
       "4:9: BIT as a FUNCTION_BLOCK variable needs the feature bit_variables",
-      "7:9: BIT is allowed only as the type of a STRUCT member",
+      "7:9: BIT is allowed only as the type of a STRUCT or UNION member",
     ]);
   });
 
@@ -377,7 +376,7 @@ END_PROGRAM
         "TYPE ST_O : STRUCT OVERLAP a : BIT; w : WORD; END_STRUCT; END_TYPE\nPROGRAM MAIN\nVAR s : ST_O; END_VAR\nEND_PROGRAM\n",
         { features: ["+bit_type", "+union"] },
       ).errors,
-    ).toEqual(["1:32: BIT is allowed only as the type of a STRUCT member"]);
+    ).toEqual(["1:32: BIT is allowed only as the type of a STRUCT or UNION member"]);
   });
 
   it("reaches a BIT member named like a type by its mangled name", () => {

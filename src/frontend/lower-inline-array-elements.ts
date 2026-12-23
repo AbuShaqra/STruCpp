@@ -15,6 +15,9 @@
  * an ARRAY OF a declared TYPE and takes that path everywhere (checks, bounds,
  * initializers, codegen, libraries). Messages name the element as written
  * ({@link displayInlineElementTypes}).
+ *
+ * A subrange written as an element or as a result, `ARRAY[1..2] OF UINT(1..5)`
+ * or `FUNCTION F : UINT(0..3)` (feature inline_subranges), goes the same way.
  */
 
 import type {
@@ -70,6 +73,8 @@ interface Walk {
   errors: CompileError[];
   iec3: boolean;
   featureEnabled: boolean;
+  /** Feature inline_subranges. */
+  subranges: boolean;
   seen: WeakSet<object>;
   /** The POU (and METHOD) whose scope the bounds being walked are resolved in; none for global scope. */
   scope: InlineElementScope | undefined;
@@ -104,7 +109,10 @@ function hash(text: string): string {
  * Whether `definition`'s bounds and lengths are literals at every depth: such
  * an element means one type wherever it is written.
  */
-function literalShape(definition: ArrayDefinition, walk: Walk): boolean {
+function literalShape(
+  definition: InlineArrayElement["definition"],
+  walk: Walk,
+): boolean {
   let literal = true;
   const check = (node: unknown): void => {
     if (!literal || typeof node !== "object" || node === null) return;
@@ -129,8 +137,12 @@ function literalShape(definition: ArrayDefinition, walk: Walk): boolean {
       if (key !== "sourceSpan") check(value);
     }
   };
-  check(definition.dimensions);
-  check(definition.elementType);
+  if (definition.kind === "SubrangeDefinition") {
+    check([definition.lowerBound, definition.upperBound]);
+  } else {
+    check(definition.dimensions);
+    check(definition.elementType);
+  }
   return literal;
 }
 
@@ -156,15 +168,29 @@ function hoist(
 ): string {
   const definition = element.definition;
   const span = definition.sourceSpan;
-  if (definition.dimensions.some((d) => d.isVariableLength)) {
+  if (definition.kind === "SubrangeDefinition") {
+    if (!walk.subranges) {
+      walk.errors.push(
+        error(
+          walk.iec3
+            ? `${element.written} as the element of an ARRAY or as a result is not ` +
+                `IEC 61131-3 Ed. 3: it is a type name; declare it as a TYPE`
+            : `${element.written} as the element of an ARRAY or as a result needs the feature inline_subranges`,
+          span,
+        ),
+      );
+    }
+  } else if (definition.dimensions.some((d) => d.isVariableLength)) {
     walk.errors.push(
       error(
-        `${element.written} cannot be the element of an ARRAY: only the outer ` +
-          `ARRAY of an array of arrays may be variable-length (ARRAY[*])`,
+        element.target === true
+          ? `${element.written} cannot be variable-length here: a POINTER TO an ARRAY as an element, a result or behind another pointer needs fixed bounds`
+          : `${element.written} cannot be the element of an ARRAY: only the outer ` +
+              `ARRAY of an array of arrays may be variable-length (ARRAY[*])`,
         span,
       ),
     );
-  } else if (!walk.featureEnabled && !refused) {
+  } else if (!walk.featureEnabled && !refused && element.target !== true) {
     walk.errors.push(
       error(
         walk.iec3
@@ -175,7 +201,13 @@ function hoist(
       ),
     );
   }
-  lowerDefinition(definition, walk, refused || !walk.featureEnabled);
+  if (definition.kind === "ArrayDefinition") {
+    lowerDefinition(
+      definition,
+      walk,
+      refused || (!walk.featureEnabled && element.target !== true),
+    );
+  }
   // A literal element is one type wherever it is written. One naming a
   // constant is one type per scope: array-bounds.ts resolves it there, as it
   // does the plain declarations beside it.
@@ -189,10 +221,17 @@ function hoist(
     scope === undefined
       ? ""
       : `${scope.configuration === true ? "CONFIGURATION " : ""}${scope.pou}.${member}`.toUpperCase();
-  const key = `${where}|${shape({
-    dimensions: definition.dimensions,
-    elementType: definition.elementType,
-  }).toUpperCase()}`;
+  const key = `${where}|${shape(
+    definition.kind === "SubrangeDefinition"
+      ? {
+          baseType: definition.baseType,
+          bounds: [definition.lowerBound, definition.upperBound],
+        }
+      : {
+          dimensions: definition.dimensions,
+          elementType: definition.elementType,
+        },
+  ).toUpperCase()}`;
   const hoistOwner = walk.ownerOfFile?.(span.file) ?? walk.owner;
   const ownerKey = `${hoistOwner.toUpperCase()}\u0000${key}`;
   const known = walk.byKey.get(ownerKey);
@@ -225,6 +264,8 @@ function lowerDefinition(
   walk: Walk,
   refused = false,
 ): void {
+  // An element that points to an ARRAY
+  lowerReference(definition.elementType, walk);
   const element = definition.elementArray;
   if (element === undefined) return;
   delete definition.elementArray;
@@ -294,6 +335,67 @@ function visit(node: unknown, walk: Walk): void {
   walk.scope = outer;
 }
 
+/**
+ * Make one TYPE of the hoisted ones that came out alike once their bounds are
+ * integers: `UINT(0..N)` of an INTERFACE and of the block that implements it.
+ */
+export function mergeInlineElementTypes(unit: CompilationUnit): void {
+  const renamed = new Map<string, string>();
+  const rename = (text: string): string =>
+    text.replace(
+      /__INLINE_ELEMENT_[0-9A-F]{8}(?:_\d+)?$/i,
+      (name) => renamed.get(name.toUpperCase()) ?? name,
+    );
+  const renameIn = (type: TypeReference): void => {
+    type.name = rename(type.name);
+    if (type.elementTypeName !== undefined) {
+      type.elementTypeName = rename(type.elementTypeName);
+    }
+  };
+  const byShape = new Map<string, TypeDeclaration>();
+  // An element is hoisted before the array that holds it
+  const kept = unit.types.filter((type) => {
+    if (type.inlineElement === undefined) return true;
+    const { definition } = type;
+    if (definition.kind === "ArrayDefinition") renameIn(definition.elementType);
+    const key = `${type.libraryOwner ?? ""}|${shape(definition)}`.toUpperCase();
+    const same = byShape.get(key);
+    if (same === undefined) {
+      byShape.set(key, type);
+      return true;
+    }
+    renamed.set(type.name.toUpperCase(), same.name);
+    const spelling = WRITTEN.get(same.name);
+    if (spelling !== undefined && same.inlineElement !== type.inlineElement) {
+      spelling.mixed = true;
+    }
+    return false;
+  });
+  if (renamed.size === 0) return;
+  unit.types = kept;
+  const seen = new WeakSet<object>();
+  const visitNode = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      node.forEach(visitNode);
+      return;
+    }
+    if ((node as { kind?: unknown }).kind === "TypeReference") {
+      renameIn(node as TypeReference);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key !== "sourceSpan") visitNode(value);
+    }
+  };
+  visitNode(unit);
+}
+
+/** Whether `name` is a TYPE hoisted here from where it was written. */
+export function isInlineElementType(name: string): boolean {
+  return name.toUpperCase().startsWith(PREFIX);
+}
+
 /** How messages spell one hoisted element TYPE. */
 interface Spelling {
   /** The element as first written. */
@@ -357,14 +459,16 @@ function spelled(name: string): string | undefined {
 function spell(
   name: string,
   written: string,
-  definition: ArrayDefinition,
+  shape: InlineArrayElement["definition"],
   walk: Walk,
 ): void {
+  const definition =
+    shape.kind === "ArrayDefinition" ? { definition: shape } : {};
   const known = WRITTEN.get(name);
   const plain = (t: string): string => t.replace(/\s+/g, "").toUpperCase();
   if (known === undefined || !walk.spelled.has(name)) {
     walk.spelled.add(name);
-    WRITTEN.set(name, { written, definition, mixed: false });
+    WRITTEN.set(name, { written, ...definition, mixed: false });
   } else if (plain(known.written) !== plain(written)) {
     known.mixed = true;
   }
@@ -377,6 +481,9 @@ function libraryWritten(
   depth = 0,
 ): string | undefined {
   const t = types.get(name);
+  if (t?.arrayDimensions === undefined && t?.baseType !== undefined) {
+    return t.baseType;
+  }
   if (t?.arrayDimensions === undefined || t.elementTypeName === undefined) {
     return undefined;
   }
@@ -394,6 +501,8 @@ function libraryWritten(
 export interface LibraryElementType {
   arrayDimensions?: ReadonlyArray<{ start: number; end: number }>;
   elementTypeName?: string;
+  /** The base type of a subrange. */
+  baseType?: string;
 }
 
 /** Record how messages spell the element TYPEs a library archive declares. */
@@ -429,6 +538,7 @@ export function lowerInlineArrayElements(
   featureEnabled = true,
   /** Multi-library group compile: explicit owner of a source file. */
   ownerOfFile?: (file: string | undefined) => string | undefined,
+  subranges = true,
 ): CompileError[] {
   const walk: Walk = {
     hoisted: [],
@@ -439,6 +549,7 @@ export function lowerInlineArrayElements(
     errors: [],
     iec3,
     featureEnabled,
+    subranges,
     seen: new WeakSet(),
     literal: new Set(),
     scope: undefined,
@@ -458,6 +569,7 @@ export function lowerTestInlineArrayElements(
   testFile: TestFile,
   iec3 = false,
   featureEnabled = true,
+  subranges = true,
 ): CompileError[] {
   const walk: Walk = {
     hoisted: [],
@@ -469,6 +581,7 @@ export function lowerTestInlineArrayElements(
     errors: [],
     iec3,
     featureEnabled,
+    subranges,
     seen: new WeakSet(),
     literal: new Set(),
     scope: undefined,

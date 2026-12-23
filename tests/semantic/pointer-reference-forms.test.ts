@@ -360,9 +360,9 @@ describe("REFERENCE TO ARRAY forms that are not supported", () => {
   const messages = (source: string): string[] =>
     compile(source).errors.map((e) => `${e.line}: ${e.message}`);
   const misplaced = (where: string): string =>
-    `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in ${where}`;
+    `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE in ${where}`;
 
-  it("refuses one as a result, an array element and REFERENCE TO elements (a TYPE of it is an alias of the inline form)", () => {
+  it("refuses one as an array element and REFERENCE TO elements (a TYPE of it is an alias of the inline form)", () => {
     expect(
       messages(`FUNCTION F : REFERENCE TO ARRAY[0..1] OF INT
 END_FUNCTION
@@ -375,7 +375,6 @@ END_PROGRAM
     ).toEqual([
       `6: ${misplaced("PROGRAM 'Main'")}`,
       "6: REFERENCE TO cannot be combined with other reference levels in PROGRAM 'Main'",
-      `1: ${misplaced("FUNCTION 'F' return type")}`,
       `4: ${misplaced("ARRAY type 'AA'")}`,
     ]);
   });

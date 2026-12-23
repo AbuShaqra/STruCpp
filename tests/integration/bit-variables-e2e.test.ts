@@ -47,7 +47,7 @@ END_PROGRAM
 `;
 
 const ELSEWHERE =
-  "BIT is allowed only as the type of a STRUCT member, a FUNCTION_BLOCK's VAR, VAR_INPUT or VAR_OUTPUT, or a METHOD or PROPERTY result";
+  "BIT is allowed only as the type of a STRUCT or UNION member, a FUNCTION_BLOCK's VAR, VAR_INPUT or VAR_OUTPUT, or a METHOD or PROPERTY result";
 
 describe("BIT variables in the checker", () => {
   it.each([

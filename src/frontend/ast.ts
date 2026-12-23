@@ -505,7 +505,7 @@ export interface TypeDeclaration extends ASTNode {
   /** The STRUCT keyword of `TYPE X STRUCT`, written without the colon; needs the feature type_colon_optional. */
   colonOmittedSpan?: SourceSpan;
   /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
-  librarySubrange?: true;
+  librarySubrange?: { low: string; high?: string };
   /** `__SYSTEM.AnyType` or `__SYSTEM.TYPE_CLASS`, added by any-inputs.ts: its C++ is the runtime's (iec_any.hpp), never emitted. */
   systemType?: true;
 }
@@ -547,6 +547,8 @@ export interface StructDefinition extends ASTNode {
    * storage. Every other pass treats it as a STRUCT with the same fields.
    */
   isUnion?: true;
+  /** A library's: see `fbInit` of the manifest's type entry. */
+  libraryFbInit?: boolean;
   /** Set on Ed. 3 `STRUCT OVERLAP`, a UNION in every dialect. */
   overlap?: true;
 }
@@ -615,9 +617,11 @@ export interface InlineElementScope {
  * array's element type name is a placeholder, `__INLINE_ELEMENT`.
  */
 export interface InlineArrayElement {
-  definition: ArrayDefinition;
-  /** The element type as written, for messages: `ARRAY[0..1] OF INT`. */
+  definition: ArrayDefinition | SubrangeDefinition;
+  /** The type as written, for messages: `ARRAY[0..1] OF INT`, `UINT(1..5)`. */
   written: string;
+  /** What a POINTER TO points to, or a PROPERTY's or result's type, not an element: the feature array_of_arrays is not asked for. */
+  target?: true;
 }
 
 /**
@@ -662,8 +666,10 @@ export interface TypeReference extends ASTNode {
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
   arrayDimensions?: Array<{ start: number; end: number }>; // For __INLINE_ARRAY_* types
   elementTypeName?: string; // Element type for inline arrays (e.g. "BYTE" for ARRAY[0..7] OF BYTE)
-  /** The element of an inline array written as an inline ARRAY; see {@link InlineArrayElement}. */
+  /** The element of an inline array written as an inline ARRAY or subrange, or a result written as a subrange; see {@link InlineArrayElement}. */
   elementArray?: InlineArrayElement;
+  /** `["LA"]` of a type written `LA.LB.T`, whose `name` is `LB.T`. */
+  outerNamespaces?: string[];
   /** In a test file: the platform type written (`XINT`) where `name` is its lowered type. */
   platformTypeName?: string;
   /** In a test file: the platform type written for the element where `elementTypeName` is lowered. */
@@ -1297,6 +1303,8 @@ export interface VariableExpression extends TypedNode {
   stringElement?: true;
   /** Set by the analyzer on the operand of `SIZEOF(T)` / `XSIZEOF(T)` when it names a type, not a value in scope. */
   namesType?: true;
+  /** The length a plain STRING / WSTRING has in the dialect, on a SIZEOF operand that names it. */
+  typeLength?: number;
   /**
    * Set by the type checker on a bare name that is both a value of an
    * enumeration of the sources and a library's global, read as the global:

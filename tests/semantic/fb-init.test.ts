@@ -350,7 +350,7 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("instances local to a FUNCTION or METHOD, in VAR_TEMP, in a STRUCT (a library FB: see the CLI test)", () => {
+  it("instances local to a FUNCTION or METHOD, in VAR_TEMP, not in a STRUCT (a library FB: see the CLI test)", () => {
     const src = `${FB_A}FUNCTION_BLOCK FB_W VAR m : FB_A; END_VAR END_FUNCTION_BLOCK
 TYPE ST_S : STRUCT w : FB_W; END_STRUCT; END_TYPE
 FUNCTION F_X : INT
@@ -370,7 +370,6 @@ END_PROGRAM
     expect(check(src)).toEqual([]);
     expect(compileErrors(src)).toEqual([
       "20:10 FB_init of 't' is not supported yet: it is in VAR_TEMP",
-      "21:5 FB_init of 's' is not supported yet: it is held in STRUCT 'ST_S'",
       "16:5 FB_init of 'l' is not supported yet: it is local to METHOD 'M_A'",
       "11:5 FB_init of 'l' is not supported yet: it is local to FUNCTION 'F_X'",
     ]);

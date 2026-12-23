@@ -137,7 +137,7 @@ END_PROGRAM`;
 });
 
 describe("refusals now cover library blocks with FB_init work", () => {
-  it("VAR_TEMP, a FUNCTION local and a STRUCT field", () => {
+  it("VAR_TEMP and a FUNCTION local, not a STRUCT field", () => {
     const src = `TYPE S : STRUCT p : FB_P; END_STRUCT; END_TYPE
 FUNCTION F : INT VAR y : FB_Y; END_VAR F := 0; END_FUNCTION
 PROGRAM Main VAR_TEMP t : FB_Q; END_VAR VAR s : S; END_VAR END_PROGRAM`;
@@ -145,7 +145,6 @@ PROGRAM Main VAR_TEMP t : FB_Q; END_VAR VAR s : S; END_VAR END_PROGRAM`;
     expect(analysis).toEqual([]);
     expect(errors).toEqual([
       "3:23 FB_init of 't' is not supported yet: it is in VAR_TEMP",
-      "3:45 FB_init of 'S' is not supported yet: it is held in STRUCT 'S'",
       "2:22 FB_init of 'y' is not supported yet: it is local to FUNCTION 'F'",
     ]);
   });
@@ -207,7 +206,7 @@ describe("review of item 97", () => {
   const shown = (e: { line: number; column: number; message: string }) =>
     `${e.line}:${e.column} ${e.message}`;
 
-  it("follows an ARRAY TYPE of a library and refuses its STRUCT holding a block", () => {
+  it("follows an ARRAY TYPE of a library and its STRUCT holding a block", () => {
     const r = analyze("PROGRAM Main VAR a : ArrP; END_VAR END_PROGRAM", {
       libraries: [L1],
       features: ["+fb_init"],
@@ -236,12 +235,7 @@ TYPE SP : STRUCT p : FB_S; END_STRUCT; END_TYPE`,
     );
     expect(
       errorsOf("PROGRAM Main VAR s : SP; END_VAR END_PROGRAM", [lib]),
-    ).toEqual({
-      analysis: [],
-      compile: [
-        "1:18 FB_init of 's' is not supported yet: it is held in STRUCT 'SP'",
-      ],
-    });
+    ).toEqual({ analysis: [], compile: [] });
   });
 
   it("an old archive's ARRAY TYPE of a block with FB_init is refused too", () => {
