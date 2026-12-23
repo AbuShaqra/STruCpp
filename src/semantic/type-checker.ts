@@ -6299,7 +6299,13 @@ export class TypeChecker {
     const selection = this.selectionResultAccessType(expr.call, scope);
     if (selection !== undefined || this.callReturnsAddress(expr.call, scope)) {
       const first = expr.accessChain[0];
-      const result = selection ?? this.callResultType(expr.call, scope);
+      const declared = selection ?? this.callResultType(expr.call, scope);
+      // `GetA()^` of an alias of a pointer
+      const result =
+        declared !== undefined &&
+        (referenceShapeOf(declared)?.chain.length ?? 0) === 0
+          ? (this.pointerAliasDefinition(declared.name) ?? declared)
+          : declared;
       const resultShape =
         result === undefined
           ? undefined
@@ -6722,8 +6728,13 @@ export class TypeChecker {
     if (
       COMPARISON_OPS.has(expr.operator) &&
       // `(r) = (q)`: parentheses keep the operand
-      (this.isReferenceItself(unparenthesized(expr.left), scope) ||
-        this.isReferenceItself(unparenthesized(expr.right), scope))
+      [expr.left, expr.right].some((e) => {
+        const operand = unparenthesized(e);
+        return (
+          this.isReferenceItself(operand, scope) ||
+          this.isPointerResult(operand, scope)
+        );
+      })
     ) {
       expr.comparesReferences = true;
     }
@@ -22677,6 +22688,16 @@ export class TypeChecker {
         this.dereferencedStores.set(value, valueType);
     }
     if (!targetType || !valueType) return;
+    // A POINTER TO takes any other, whatever they point to
+    const pointerScope = this.lastResolvedScope;
+    if (
+      !this.strict &&
+      pointerScope !== undefined &&
+      this.isPointerToValue(target, pointerScope) &&
+      this.isPointerToValue(value, pointerScope)
+    ) {
+      return;
+    }
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
@@ -33485,6 +33506,17 @@ export class TypeChecker {
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
     );
+    // Pointers to different types select an address, as one stores the other
+    if (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.mixed_pointer_selection) &&
+      signatures.every((x) => x.startsWith("POINTER TO "))
+    ) {
+      signatures.forEach((signature, i) => {
+        if (signature !== first) values[i]!.integerAddress = true;
+      });
+      return false;
+    }
     if (signatures.every((x) => x === first)) return false;
     // `SEL(g, r, ADR(x))`: C++ selects a REF_TO; only a REF_TO stores it
     const refTo = signatures.find((x) => x.startsWith("REF_TO "));

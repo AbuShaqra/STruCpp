@@ -53,6 +53,7 @@
     "case_else_anywhere",
     "repeated_named_args",
     "integer_into_pointer",
+    "mixed_pointer_selection",
     "unused_declarations",
     "memory_builtins",
     "library_inout_arguments",

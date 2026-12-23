@@ -301,6 +301,11 @@ export const FEATURES = Object.freeze(
         "an integer stored in a POINTER TO, with a warning; 32-bit variables stay errors",
       constructs: ["Integer stored in a POINTER TO"],
     },
+    mixed_pointer_selection: {
+      docs: "`SEL` and `MUX` of `POINTER TO` values to different types: the selection has the first one's type, as a `POINTER TO` takes a pointer to another type; `--strict` and `REF_TO` values keep one type",
+      summary: "SEL and MUX of pointers to different types",
+      constructs: ["SEL or MUX of pointers to different types"],
+    },
     unused_declarations: {
       docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention counts as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
       summary:
