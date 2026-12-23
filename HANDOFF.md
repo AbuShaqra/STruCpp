@@ -335,13 +335,11 @@ This file is the summary; that file is the detail.
 - **Open from that review, each with an error and none with a wrong value unless said:** (F122) two libraries declaring one TYPE name, `-L` only:
   the checker reads a member of the second library's global (`gd.e`) or nested array (`dd.a[1]`) as the first library's type, so g++ or the
   checker refuses it; a value only the second library's enumeration has needs its namespace; a library group takes no enumeration
-  value of a renamed TYPE as an array bound. (F123) `r REF= f.GetRef()` of a METHOD or FUNCTION does not parse, TwinCAT builds it (assign the reference to a PROPERTY or go through an input).
+  value of a renamed TYPE as an array bound. (F123) is fixed, see "References of calls and NULL".
   (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
 - **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
-  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128) Calls through a PROPERTY not lowered: a PROPERTY behind a PROPERTY (`f.H1.Cfg(...)`), one whose type is an alias of a REFERENCE TO (both
-  fail in g++), one of a METHOD's result (refused), and in `--test` files. (F129) NULL reaches g++ in `y > NULL`, `(g + 1) = NULL`, `SEL(b, NULL, ADR(y))`,
-  `MEMCPY(...) = NULL`, `ABS(NULL)` and FOR bounds. (F130) `f.MB() = 0` for a METHOD of type POINTER TO STRING: "Cannot compare STRING with INT".
+  qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128 to F130) see "References of calls and NULL".
   (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY.
   (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
   `iec3-rules.ts`), the elementary type names too; other profiles take them as before. Standard function, block and input names are no keywords.
@@ -352,18 +350,30 @@ This file is the summary; that file is the detail.
 - **Same branch:** (F125) a variable of a 32-bit enumeration stored in a POINTER TO is refused (C0032), a value or constant of it, MOVE or MAX of values, `E_W.wb + 1` and a variable of
   another width only warn (C0195); without `integer_into_pointer` every enumeration is refused, before g++. (F134) `r REF= 0` (an integer 0 written with literals: `-0`, `INT#5 - 5`; not `BOOL#0`, a named constant or an enumeration value) unbinds a
   REFERENCE TO: new switch `reference_zero`, TwinCAT only (`RefAssignStatement.unbinds`). `REF= NULL`, `REF= 1` and `REF= k + 1` are errors in TwinCAT too.
-- **Probed for the open items (Probe40, Probe41):** (F129) `y > NULL` and `(y + 1) = NULL` warn; `SEL(TRUE, NULL, ADR(y))` and `ABS(NULL)` build. (F135, new)
-  `f : FB := (Cfg := k)` for a PROPERTY of type REFERENCE TO with a SET builds in TwinCAT (a constant there is C0032, no SET is C0018); refused here.
-  (F137, new) an enumeration in pointer arithmetic (`p + e`, `p + E.v`) fails g++, TwinCAT only warns; in a test file a 32-bit enumeration's variable
-  stored in a POINTER TO reaches g++. (F138, new, refused with a message) TwinCAT takes `r REF= (k)`, and `f.B S= x` of a PROPERTY without GET.
-  (F141, new, older than this work) SET is not run for a PROPERTY of an instance in another PROGRAM (`Oth.f.V := 4`, also REF=) nor of the
-  FUNCTION's or METHOD's own result (`Mk.V := 3`): `rootVariableType` (`codegen.ts`) knows neither, so `get_V() = 4` is lost or fails in g++.
-  (F142, new) in `--test` files: a store to a SET-only PROPERTY of a global or PROGRAM instance is refused (`checkTestAddressStores` without
-  `collectWriteTargets`); missing accessors through a reference, a pointer or a PROGRAM variable, a store without SET, and members of a returned
-  reference (`f.Me().C`) reach g++. (F143, new) a derived block or INTERFACE that adds only the other accessor to an inherited PROPERTY is
-  "read-only" for stores (those checks do not walk the bases as `hasAccessor` does). (F144, new) `Oth.f.Me().C := 7` and `m.It().V := 9` (a returned
-  INTERFACE) are "a temporary value".
-  (F136, new) `__ISVALIDREF(q)` of a variable whose TYPE is an alias of a REFERENCE TO is refused here; TwinCAT is not probed.
+- **References of calls and NULL (F123, F128 to F130, F135 to F138, F141 to F144, F148, branch `fix/findings-pointers-3`, merged):**
+  `r REF= f.GetRef()`, `r REF= FR()` and `r REF= (k)` bind (`isCallSourceAhead`, `checkRefAssignCall`); a block behind two properties or in a STRUCT
+  a PROPERTY refers to is called with one GET (`lower-property-calls.ts`; several with an index or `^` after it, F166), a copy behind a PROPERTY is refused. SET runs for a PROPERTY of an instance
+  in another PROGRAM, of the FUNCTION's or METHOD's own result, of a returned block or INTERFACE (`detectPropertyWrite`, `programVariableAccess`),
+  and in test files, where missing accessors are refused through references, pointers and PROGRAM variables. A block or INTERFACE that adds only the
+  other accessor keeps the inherited one. `f : FB := (Cfg := k)` binds a REFERENCE TO property (a constant or no SET is refused, as Probe41).
+  `f.B S= x` and `R=` of a PROPERTY store TRUE or FALSE only when `x` is TRUE and never run GET (Probe55, machine code). `a[k] S= F(k)` runs `F` before it
+  reads the indices, and a PROPERTY's instance is reached only when the condition is TRUE (Probe65, `generateConditionFirst`). NULL is a number in comparisons,
+  calculating functions, FOR bounds (a start NULL for a DINT is refused, C0032) and indices, an address in SEL and MUX beside addresses
+  (`settleSelectedNull`). `MAX(0, u)` has the type of `u` in every mode (`operandForResult`; before: "Cannot assign INT to UDINT"). An alias of a
+  REFERENCE TO is taken by `__ISVALIDREF` (Probe55), an enumeration in pointer arithmetic, a POINTER TO STRING result compares with 0. No new switch:
+  `iec-3` has none of these forms, NULL as a number is `null_as_number`. Tests: `references-of-calls-and-null-e2e`.
+  Open: (F128) a block a METHOD's result reaches through a PROPERTY (`f.M().Cfg(...)`) is refused with a message; (F137) in a test file a 32-bit
+  enumeration's variable stored in a POINTER TO reaches g++; (F149, new) `THIS^.B S= x` and `f.M().B S= x` do not parse; (F150, new, low) `w S= TRUE`
+  of a WORD or INT and `b S= i` of an INT condition are accepted. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
+  of a DINT reach g++ (F128). (F164, done) `ADD`, `SUB`, `MUL`, `DIV` and `MOD` of numbers of different types, or of 8 or 16 bits, are built as the operator (`arithmeticAsOperator`, `type-checker.ts`).
+  In a `--test` build a FUNCTION with a parameter named as its type (`f : F`) failed in g++ (`generateFunctionParamNames`), fixed.
+  (F169, new) `PO.arf[1].V := 5` (an ARRAY OF REFERENCE TO in another PROGRAM), `PO.rf.Me()` (a call through its REFERENCE TO) and `IOI(Val^)` in the SET
+  of a POINTER TO property (VAR_IN_OUT) reach g++; `f.M().P S= b` does not parse (F149).
+  (F165, new) `s.r(i := 2)` of a STRUCT's REFERENCE TO block is refused, behind a PROPERTY it reaches g++. (F166, new, low) `a.S.ca[1](...)`, `a.PD^(...)`,
+  `h.H1.ad[1](...)` run GET three times, `prop S= x` of a REFERENCE TO BOOL property twice. (F167, new) `ADR(a) + e` and `p + e + e` of an enumeration
+  are refused, `p + e` works.
+  (F126, probed, Probe54 and 55) TwinCAT accepts a global `NAME` of a named list beside an enumeration value `NAME`: `E_N.NAME` and `GVL_N.NAME`
+  build, the bare `NAME` is C0136 "Ambiguous use of name", for an enumeration target too. (F147, probed) `K1 : DINT := K1` in a STRUCT builds.
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names

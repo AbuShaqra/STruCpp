@@ -6590,7 +6590,11 @@ export class SemanticAnalyzer {
         seen.add(current);
         for (const prop of current.declaration.properties) {
           const key = `${name}.${prop.name.toUpperCase()}`;
-          if (!propertyInfo.has(key)) {
+          const known = propertyInfo.get(key);
+          if (known !== undefined) {
+            // A derived block that declares only GET keeps its base's SET
+            known.hasSetter ||= prop.setter !== undefined;
+          } else {
             const referenceTarget = referencePropertyTarget(prop.type);
             propertyInfo.set(key, {
               hasSetter: prop.setter !== undefined,
@@ -6612,10 +6616,23 @@ export class SemanticAnalyzer {
       }
       for (const iface of ast.interfaces) {
         const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
+        const setBy = (name: string, key: string, seen: Set<string>): boolean =>
+          !seen.has(name) &&
+          seen.add(name) !== undefined &&
+          (ifaceDecls
+            .get(name)
+            ?.properties.some(
+              (p) => p.name.toUpperCase() === key && p.setter !== undefined,
+            ) === true ||
+            (ifaceDecls.get(name)?.extends ?? []).some((e) =>
+              setBy(e.toUpperCase(), key, seen),
+            ));
         for (const [key, prop] of props) {
           const referenceTarget = referencePropertyTarget(prop.type);
           propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
-            hasSetter: prop.setter !== undefined,
+            hasSetter:
+              prop.setter !== undefined ||
+              setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
             referenceProperty: referenceTarget !== undefined,
             ...(referenceTarget !== undefined ? { referenceTarget } : {}),
             interfaceName: iface.name,

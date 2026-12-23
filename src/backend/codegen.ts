@@ -6736,6 +6736,14 @@ export class CodeGenerator {
       // In setter, prop.name refers to the input parameter (no redirection)
       this.currentSetterProperty = prop.name.toUpperCase();
       this.currentSetterPropertyType = prop.type.name;
+      this.currentScopeVarTypes.set(this.currentSetterProperty, prop.type.name);
+      this.currentScopeVarTypeRefs.set(this.currentSetterProperty, prop.type);
+      if (prop.type.referenceKind && prop.type.referenceKind !== "none") {
+        this.currentScopeVarRefKinds.set(
+          this.currentSetterProperty,
+          prop.type.referenceKind,
+        );
+      }
       if (prop.setterMethod !== undefined) {
         this.emit(
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
@@ -6745,6 +6753,9 @@ export class CodeGenerator {
         propertyReferenceScope(classScope, prop.name, "SET"),
         () => this.generateStatements(prop.setter ?? []),
       );
+      this.currentScopeVarTypes.delete(this.currentSetterProperty);
+      this.currentScopeVarTypeRefs.delete(this.currentSetterProperty);
+      this.currentScopeVarRefKinds.delete(this.currentSetterProperty);
       this.currentSetterProperty = undefined;
       this.emit("}");
       this.emitLineReset();
@@ -7528,7 +7539,7 @@ export class CodeGenerator {
       ) {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            names.push(name);
+            names.push(this.paramCppName(name, decl.type.name, func.name));
           }
         }
       }
@@ -8996,7 +9007,10 @@ export class CodeGenerator {
     let isCompound = false;
     switch (stmt.kind) {
       case "AssignmentStatement":
-        if (this.targetReadsCopiedRoot(stmt.target, hoisted)) {
+        if (
+          !this.setsProperty(stmt) &&
+          this.targetReadsCopiedRoot(stmt.target, hoisted)
+        ) {
           // A bit or element target naming a by-copy argument: its indices,
           // its value, the copy-outs, then the store
           const indices =
@@ -9312,6 +9326,18 @@ export class CodeGenerator {
     // Check for property write: m.Speed := 75 → m.set_Speed(75)
     const propWrite = this.detectPropertyWrite(stmt.target);
     if (propWrite) {
+      // `f.P S= b` stores TRUE, `f.P R= b` FALSE, when `b` is TRUE; GET is not run
+      const condition = this.setResetCondition(stmt);
+      if (condition !== undefined) {
+        const set = this.propertySetterCall(
+          propWrite,
+          `IEC_BOOL(${stmt.setReset === "S" ? "true" : "false"})`,
+        );
+        this.emit(
+          `${indent}if (${this.generateExpression(condition)}) { ${set}; }`,
+        );
+        return;
+      }
       const value = this.generateExpression(stmt.value);
       this.emit(`${indent}${this.propertySetterCall(propWrite, value)};`);
       return;
@@ -11231,6 +11257,7 @@ export class CodeGenerator {
   private indicesReadByBoundArguments(
     stmt: AssignmentStatement,
   ): Expression[] | "value first" {
+    if (this.setsProperty(stmt)) return [];
     const target = stmt.target;
     if (target.kind !== "VariableExpression") return [];
     const indices = this.accessSteps(target).flatMap((st) =>
@@ -14179,12 +14206,15 @@ export class CodeGenerator {
   /**
    * Generate code for a list of statements.
    */
-  private generateStatements(
+  protected generateStatements(
     stmts: Statement[],
     indent: string = "    ",
   ): void {
     for (let i = 0; i < stmts.length; i++) {
       const once = this.computedOnceIn(stmts[i]!);
+      if (this.generateConditionFirst(stmts[i]!, once.length > 0, indent)) {
+        continue;
+      }
       if (once.length === 0) {
         this.generateStatement(stmts[i]!, indent);
         continue;
@@ -14236,6 +14266,83 @@ export class CodeGenerator {
         this.defaultsAfterArguments.delete(node);
       }
     }
+  }
+
+  /** `f.P S= b` or `f.P R= b` of a PROPERTY: its value is never read. */
+  private setsProperty(stmt: AssignmentStatement): boolean {
+    return (
+      this.setResetCondition(stmt) !== undefined &&
+      this.detectPropertyWrite(stmt.target) !== undefined
+    );
+  }
+
+  /**
+   * `a[k] S= F(k)`: TwinCAT runs `F` before it reads the target or its
+   * indices, and reaches a PROPERTY's instance only when the condition is TRUE. False
+   * when the order makes no difference; nothing is emitted then.
+   */
+  private generateConditionFirst(
+    stmt: Statement,
+    computesOnce: boolean,
+    indent: string,
+  ): boolean {
+    if (
+      stmt.kind !== "AssignmentStatement" ||
+      stmt.value.kind !== "BinaryExpression"
+    ) {
+      return false;
+    }
+    const condition = this.setResetCondition(stmt);
+    if (condition === undefined) return false;
+    const property = this.setsProperty(stmt);
+    const effects = this.valueEffects(condition);
+    // The condition may change an index, or the target itself
+    const changes =
+      effects.writes || effects.bound.size > 0 || holdsCall(condition);
+    if (!changes && !(property && computesOnce)) return false;
+    const name = `__asv_${this.tempVarCounter++}`;
+    const held: Expression = {
+      kind: "VariableExpression",
+      sourceSpan: condition.sourceSpan,
+      name,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+      ...(condition.resolvedType !== undefined
+        ? { resolvedType: condition.resolvedType }
+        : {}),
+    };
+    const { value } = stmt;
+    const right: Expression =
+      value.right.kind === "UnaryExpression" &&
+      value.right.operand === condition
+        ? { ...value.right, operand: held }
+        : held;
+    const inner = indent + this.options.indent;
+    this.emit(`${indent}{`);
+    this.emit(
+      `${inner}const auto ${name} = strucpp::iec_snapshot(${this.generateApart(condition)});`,
+    );
+    this.argumentSnapshots.set(held, name);
+    const rest: AssignmentStatement = { ...stmt, value: { ...value, right } };
+    const body = property ? inner + this.options.indent : inner;
+    if (property) this.emit(`${inner}if (${name}) {`);
+    if (computesOnce) this.generateOnceComputed([rest], body);
+    else this.generateStatement(rest, body);
+    if (property) this.emit(`${inner}}`);
+    this.argumentSnapshots.delete(held);
+    this.emit(`${indent}}`);
+    return true;
+  }
+
+  /** `b` of `x S= b` or `x R= b`; undefined for any other assignment. */
+  private setResetCondition(stmt: AssignmentStatement): Expression | undefined {
+    if (stmt.setReset === undefined || stmt.value.kind !== "BinaryExpression") {
+      return undefined;
+    }
+    const { right } = stmt.value;
+    if (stmt.setReset === "S") return right;
+    return right.kind === "UnaryExpression" ? right.operand : undefined;
   }
 
   /** The assignments of one statement in a block, with their shared indices computed before. */
@@ -17557,13 +17664,10 @@ export class CodeGenerator {
     const kind = this.currentScopeVarTypes.has(upper)
       ? this.scopeRefKind(upper)
       : this.inheritedReferenceKind(upper);
-    if (
-      (kind !== "reference_to" && !this.isGlobalReferenceRoot(upper)) ||
-      this.isCurrentFunctionResult(upper) ||
-      expr.isDereference
-    ) {
-      return false;
-    }
+    const reference = this.isCurrentFunctionResult(upper)
+      ? this.resultIsReference()
+      : kind === "reference_to" || this.isGlobalReferenceRoot(upper);
+    if (!reference || expr.isDereference) return false;
     const first = expr.accessChain?.[0];
     if (first !== undefined) {
       return (
@@ -17579,6 +17683,18 @@ export class CodeGenerator {
       field !== undefined &&
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
+    );
+  }
+
+  /** The current FUNCTION, METHOD or accessor returns a REFERENCE TO, through an alias too. */
+  private resultIsReference(): boolean {
+    const type = this.currentFunctionResult;
+    return (
+      type !== undefined &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind === "reference_to" ||
+        ((type.referenceKind ?? "none") === "none" &&
+          this.isReferenceToAliasName(type.name)))
     );
   }
 
@@ -17639,7 +17755,9 @@ export class CodeGenerator {
           ? "reference_to"
           : decl.type.referenceKind;
       }
-      const fb = blockNamed(this.ast, owner);
+      const fb =
+        blockNamed(this.ast, owner) ??
+        this.ast?.programs.find((p) => p.name.toUpperCase() === owner);
       if (!fb) {
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
         if (shape !== undefined) return shape.referenceKind;
@@ -17659,7 +17777,10 @@ export class CodeGenerator {
             : decl.type.referenceKind;
         }
       }
-      current = this.resolvedTypeName(fb.extends)?.toUpperCase();
+      current =
+        fb.kind === "ProgramDeclaration"
+          ? undefined
+          : this.resolvedTypeName(fb.extends)?.toUpperCase();
     }
     return undefined;
   }
@@ -19588,7 +19709,10 @@ export class CodeGenerator {
           ? this.currentFBExtends !== undefined
             ? { name: this.currentFBExtends, referenceKind: "none" }
             : undefined
-          : (this.currentScopeVarTypeRefs.get(root) ??
+          : ((this.isCurrentFunctionResult(root)
+              ? this.currentFunctionResult
+              : undefined) ??
+            this.currentScopeVarTypeRefs.get(root) ??
             this.globalDeclType(root) ??
             this.libraryGlobalTypes.get(root) ??
             this.namespaceGlobalTypeRef(root));
@@ -20437,6 +20561,18 @@ export class CodeGenerator {
           if (bits2 > bits1) dominant = varTypes[i]!;
         }
       }
+      // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
+      for (const i of mixedOverloads ? [] : literalIndices) {
+        const t = argTypes[i];
+        if (
+          t !== undefined &&
+          !this.isBareLiteral(argExprs[i]!.value) &&
+          (getTypeBits(t) ?? 0) > (getTypeBits(dominant) ?? 0) &&
+          this.canImplicitWiden(dominant, t)
+        ) {
+          dominant = t;
+        }
+      }
     }
 
     // Cast literals to dominant type.
@@ -20485,7 +20621,11 @@ export class CodeGenerator {
       if (litType === dominant) continue;
       if (
         this.isBareLiteral(expr) ||
-        this.canImplicitWiden(litType, dominant)
+        this.canImplicitWiden(litType, dominant) ||
+        // NULL, a 64-bit zero, beside a signed integer
+        (!mixedOverloads &&
+          expr.kind === "LiteralExpression" &&
+          expr.rawValue === "ULINT#0")
       ) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
@@ -21193,7 +21333,7 @@ export class CodeGenerator {
           expr.queryInstance === true,
         );
       }
-      // EQ(ADR(x), p) and the like: built as the comparison operator
+      // EQ(ADR(x), p) or ADD(d, ul) and the like: built as the operator
       if (expr.comparisonOperator !== undefined) {
         return `(${this.generateExpression(expr.comparisonOperator)})`;
       }
@@ -22853,6 +22993,14 @@ export class CodeGenerator {
         current = fb.extends?.toUpperCase();
         continue;
       }
+      const program = this.ast.programs.find(
+        (p) => p.name.toUpperCase() === owner,
+      );
+      if (program !== undefined) {
+        return (
+          declares(program.varBlocks.flatMap((b) => b.declarations)) ?? false
+        );
+      }
       const def = typeNamed(this.ast, owner)?.definition;
       // An alias of a STRUCT (`TYPE S2 : S := ...`) has its fields
       if (
@@ -23241,10 +23389,22 @@ export class CodeGenerator {
   ): PropertyWriteTarget | undefined {
     if (target.kind === "CallResultAccessExpression") {
       if (target.reboundProperty === undefined) return undefined;
-      const objectExpr = this.generateCallResultAccess({
+      const steps = target.accessChain.slice(0, -1);
+      const reached = this.generateCallResultAccess({
         ...target,
-        accessChain: target.accessChain.slice(0, -1),
+        accessChain: steps,
       });
+      const last = steps[steps.length - 1];
+      const objectExpr = this.instanceObject(
+        target.reboundThroughReference === true && last !== undefined
+          ? this.refTarget(
+              reached,
+              last.kind === "field" ? last.name : "[]",
+              target,
+            )
+          : reached,
+        target.reboundPropertyOwner,
+      );
       return {
         objectCode: `${objectExpr}.`,
         propertyName: target.reboundProperty,
@@ -23270,7 +23430,17 @@ export class CodeGenerator {
     let currentType: string | undefined;
     if (nameUpper === "THIS") currentType = this.currentFBName;
     else if (nameUpper === "SUPER") currentType = this.currentFBExtends;
-    else currentType = this.rootVariableType(nameUpper);
+    else {
+      // The FUNCTION's or METHOD's own result, or an instance in another PROGRAM
+      const result = this.isCurrentFunctionResult(nameUpper)
+        ? this.currentFunctionResultType
+        : undefined;
+      currentType =
+        result !== undefined
+          ? (this.resolvedTypeName(result) ?? result)
+          : (this.rootVariableType(nameUpper) ??
+            this.reachedProgramNamed(nameUpper));
+    }
 
     const memberType = (
       owner: string | undefined,
@@ -23295,6 +23465,10 @@ export class CodeGenerator {
             "reference_to";
       currentType = memberType(owner, field);
     }
+    // `po.ra[1].V`: an element of what the member refers to, no reference
+    const chain = expr.accessChain ?? [];
+    if (chain[chain.length - 2]?.kind === "subscript")
+      trailingReference = false;
     // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
     const hasSubscript =
       expr.accessChain?.some((st) => st.kind === "subscript") === true;
@@ -23408,16 +23582,22 @@ export class CodeGenerator {
       }
       const generated = this.generateVariableExpression(baseExpr);
       // A trailing or root REFERENCE TO: the object it is bound to
-      const base = trailingReference
-        ? this.refTarget(
-            generated,
-            [baseExpr.name, ...baseExpr.fieldAccess].join("."),
-            expr,
-          )
-        : this.isPlainGlobalReference(baseExpr) ||
-            this.isPlainInheritedReference(baseExpr)
-          ? this.refTarget(generated, baseExpr.name, expr)
-          : generated;
+      const ownReference =
+        baseExpr.fieldAccess.length === 0 &&
+        !hasSubscript &&
+        this.isCurrentFunctionResult(nameUpper) &&
+        this.resultIsReference();
+      const base =
+        trailingReference || ownReference
+          ? this.refTarget(
+              generated,
+              [baseExpr.name, ...baseExpr.fieldAccess].join("."),
+              expr,
+            )
+          : this.isPlainGlobalReference(baseExpr) ||
+              this.isPlainInheritedReference(baseExpr)
+            ? this.refTarget(generated, baseExpr.name, expr)
+            : generated;
       // Through an interface, on the instance it refers to
       objectCode = `${this.instanceObject(base, currentType)}.`;
     }
@@ -26908,6 +27088,18 @@ export class CodeGenerator {
         ownerTypeName: string | undefined,
       ): TypeReference | undefined =>
         this.resolvePropertyType(ownerTypeName, fieldName),
+      propertyIsReference: (
+        fieldName: string,
+        ownerTypeName: string | undefined,
+      ): boolean => {
+        const name =
+          ownerTypeName === undefined
+            ? undefined
+            : this.resolvePropertyName(ownerTypeName, fieldName);
+        return (
+          name !== undefined && this.isReferenceProperty(ownerTypeName, name)
+        );
+      },
       fieldTypeName: (
         fieldName: string,
         ownerTypeName: string | undefined,

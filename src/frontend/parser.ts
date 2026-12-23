@@ -2339,6 +2339,16 @@ export class STParser extends CstParser {
     // A source other than THIS keeps the variable's own parse errors
     if (idx === 1) this.OPTION9(self);
     else this.OPTION8(self);
+    // `THIS.r REF= SUPER^.x`; a REF= statement reads it as a call source
+    if (idx === 1) {
+      this.option(20, {
+        GATE: (): boolean => !viaThis && this.isSuperAhead(),
+        DEF: (): void => {
+          this.SUBRULE(this.superAccess);
+          viaThis = true;
+        },
+      });
+    }
     if (this.RECORDING_PHASE || !viaThis) {
       if (idx === 1) this.SUBRULE(this.variable);
       else this.SUBRULE2(this.variable);
@@ -2581,7 +2591,8 @@ export class STParser extends CstParser {
     // Any other source parses as before, its errors included.
     let callResult = false;
     this.OPTION({
-      GATE: (): boolean => this.isCallResultOperandAhead(),
+      GATE: (): boolean =>
+        this.isCallResultOperandAhead() || this.isCallSourceAhead(),
       DEF: (): void => {
         this.SUBRULE(this.callResultTarget);
         callResult = true;
@@ -3314,6 +3325,31 @@ export class STParser extends CstParser {
     ]);
     this.CONSUME(tokens.RParen);
   });
+
+  /** A call that ends the statement: `r REF= f.M(1);`. */
+  private isCallSourceAhead(): boolean {
+    if (this.isSuperAhead()) return true;
+    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
+    let depth = 0;
+    for (let i = 2; i <= 200; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === EOF) return false;
+      if (type === tokens.Semicolon) {
+        return this.LA(i - 1).tokenType === tokens.RParen;
+      }
+      if (type === tokens.LParen || type === tokens.LBracket) depth++;
+      else if (type === tokens.RParen || type === tokens.RBracket) depth--;
+      else if (
+        depth === 0 &&
+        type !== tokens.Dot &&
+        type !== tokens.Caret &&
+        !this.isIdentifierToken(type)
+      ) {
+        return false;
+      }
+    }
+    return false;
+  }
 
   /** A call followed by `.` or `[` before the `)` or `;` that ends this operand. */
   private isCallResultOperandAhead(): boolean {

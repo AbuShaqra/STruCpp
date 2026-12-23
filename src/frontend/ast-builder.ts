@@ -2425,8 +2425,15 @@ export class ASTBuilder {
     const callNode = getFirstNode(children.callResultTarget);
     const thisNode = getFirstNode(children.thisAccess);
     const constantNode = getFirstNode(children.expression);
+    // `r REF= (k)`: the variable itself
+    let constant = constantNode
+      ? this.buildExpression(constantNode)
+      : undefined;
+    while (constant?.kind === "ParenthesizedExpression") {
+      constant = constant.expression;
+    }
     const source =
-      (constantNode ? this.buildExpression(constantNode) : undefined) ??
+      constant ??
       (callNode ? this.buildPrimaryExpression(callNode) : undefined) ??
       (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
       (variableNodes[1]
@@ -4703,6 +4710,8 @@ export class ASTBuilder {
   private buildRefSource(children: CstChildren, node: CstNode): Expression {
     const thisNode = getFirstNode(children.thisAccess);
     if (thisNode) return this.buildThisAccessExpression(thisNode);
+    const superNode = getFirstNode(children.superAccess);
+    if (superNode) return this.buildSuperAccessExpression(superNode);
     const constantNode = getFirstNode(children.expression);
     if (constantNode) {
       return (

@@ -111,19 +111,28 @@ describe("REF= and a constant", () => {
   const NOT_A_VARIABLE =
     "REF= takes a variable, not a constant or an expression";
 
-  it.each(["1", "INT#1", "(k)", "(0 + 1)", "BOOL#0", "(Z)"])(
-    "refuses REF= %s",
-    (source) => {
-      expect(
-        messages(
-          main(
-            "q : REFERENCE TO INT; k : INT; END_VAR VAR CONSTANT Z : INT := 0;",
-            `q REF= ${source};`,
-          ),
+  it("takes a variable in parentheses, not a constant", () => {
+    const store = (source: string): string[] =>
+      messages(
+        main(
+          "q : REFERENCE TO INT; k : INT; END_VAR VAR CONSTANT Z : INT := 0;",
+          `q REF= ${source};`,
         ),
-      ).toEqual([NOT_A_VARIABLE]);
-    },
-  );
+      );
+    expect(store("(k)")).toEqual([]);
+    expect(store("(Z)")).toEqual(["REF= cannot be bound to the constant 'Z'"]);
+  });
+
+  it.each(["1", "INT#1", "(0 + 1)", "BOOL#0"])("refuses REF= %s", (source) => {
+    expect(
+      messages(
+        main(
+          "q : REFERENCE TO INT; k : INT; END_VAR VAR CONSTANT Z : INT := 0;",
+          `q REF= ${source};`,
+        ),
+      ),
+    ).toEqual([NOT_A_VARIABLE]);
+  });
 
   it("refuses it for a REF_TO", () => {
     expect(messages(main("q : REF_TO INT;", "q REF= 0;"))).toEqual([

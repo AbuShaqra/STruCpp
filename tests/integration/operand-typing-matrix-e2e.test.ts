@@ -334,7 +334,7 @@ int main() {
     expect(stdout).toBe("65536 32768 70000 -40000");
   });
 
-  it("keeps the type-cut literal of a function with no mixed-type overload, as before", () => {
+  it("cuts the literal of a function with no mixed-type overload, not of ADD, SUB and MUL of 8 or 16 bits", () => {
     const result = compile(
       `PROGRAM Main
 VAR ud : UDINT := 5; w : WORD := 16#00F0; si : SINT := 100; i : INT := 30000;
@@ -371,7 +371,7 @@ int main() {
 }
 `,
     });
-    expect(stdout).toBe("4 65295 240 -96 -10000 27232 4464 5 4464");
+    expect(stdout).toBe("4 65295 240 100000 -10000 92768 4464 5 4464");
   });
 
   it("compares with an untyped literal outside the other argument's type by its value", () => {
