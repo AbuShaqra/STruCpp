@@ -680,47 +680,47 @@ END_PROGRAM
     ).toBe("2 3");
   });
 
-  it("ascends a FOR loop whose unsigned control has a negative step", () => {
+  it("counts a FOR loop with an unsigned control down for a negative step", () => {
     expect(
       run(
         `PROGRAM Main
 VAR i : UINT; n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
 n := 0;
-FOR i := 5 TO 0 BY -9007199254740993 DO n := n + 1; END_FOR;
+FOR i := 5 TO 1 BY -9007199254740993 DO n := n + 1; END_FOR;
 r[0] := n;
 END_PROGRAM
 `,
         1,
         "s21_124_unsignedfor",
       ),
-    ).toBe("0");
+    ).toBe("5");
   });
 
-  it("ascends a FOR loop on a shared global unsigned control with a negative step", () => {
+  it("counts a FOR loop on a shared global unsigned control down", () => {
     expect(
       run(
         `VAR_GLOBAL i : UINT; END_VAR
 PROGRAM Main
 VAR n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
 n := 0;
-FOR i := 5 TO 0 BY -1 DO n := n + 1; END_FOR;
+FOR i := 5 TO 1 BY -1 DO n := n + 1; END_FOR;
 r[0] := n;
 END_PROGRAM
 `,
         1,
         "s21_124_globalfor",
       ),
-    ).toBe("0");
+    ).toBe("5");
   });
 
-  it("ascends a FOR loop on a function's UINT result with a negative step", () => {
+  it("counts a FOR loop on a function's UINT result down", () => {
     expect(
       run(
         `FUNCTION F : UINT
 VAR n : LINT; END_VAR
 n := 0;
-FOR F := 5 TO 0 BY -1 DO n := n + 1; END_FOR;
-F := UINT#0;
+FOR F := 5 TO 1 BY -1 DO n := n + 1; END_FOR;
+F := LINT_TO_UINT(n);
 END_FUNCTION
 PROGRAM Main
 VAR n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
@@ -730,7 +730,7 @@ END_PROGRAM
         1,
         "s21_124_fnfor",
       ),
-    ).toBe("0");
+    ).toBe("5");
   });
 
   it("builds a CASE range that spans more values than the selector's width", () => {
@@ -896,7 +896,7 @@ FUNCTION_BLOCK FB EXTENDS Base
 METHOD RUN : INT
 VAR k : INT; END_VAR
 k := 0;
-FOR RUN_RESULT := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
+FOR RUN_RESULT := 5 TO 40000 BY 10000 DO k := k + 1; END_FOR;
 RUN := k;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -908,7 +908,7 @@ END_PROGRAM
         1,
         "s21_124_memberresultfor",
       ),
-    ).toBe("0");
+    ).toBe("4");
   });
 
   it("takes a POU-named control as the POU's result even when a parameter has that name", () => {
@@ -918,8 +918,8 @@ END_PROGRAM
 VAR_INPUT FU : INT; END_VAR
 VAR k : INT; END_VAR
 k := 0;
-FOR FU := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
-FU := 0;
+FOR FU := 5 TO 40000 BY 10000 DO k := k + 1; END_FOR;
+FU := INT_TO_UINT(k);
 END_FUNCTION
 PROGRAM Main
 VAR R : ARRAY[0..0] OF LINT; END_VAR
@@ -929,7 +929,7 @@ END_PROGRAM
         1,
         "s21_124_fnparamfor",
       ),
-    ).toBe("0");
+    ).toBe("4");
   });
 
   it("takes a method-named control as the method's result when a member has that name", () => {
@@ -966,7 +966,7 @@ VAR RUN : UINT; END_VAR
 METHOD RUN : UINT
 VAR kk : INT; END_VAR
 kk := 0;
-FOR RUN := 5 TO 0 BY -1 DO kk := kk + 1; END_FOR;
+FOR RUN := 5 TO 40000 BY 10000 DO kk := kk + 1; END_FOR;
 RUN := kk;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -978,7 +978,7 @@ END_PROGRAM
         1,
         "s21_124_fnmethodfor",
       ),
-    ).toBe("0");
+    ).toBe("4");
   });
 
   it("does not warn for a range that wraps only within itself", () => {

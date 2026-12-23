@@ -160,6 +160,8 @@ import {
   WRAPPING_ARITHMETIC,
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
+  BY_VALUE_COMPARE,
+  mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
   stringLiteralValue,
@@ -228,6 +230,11 @@ import {
   untypedNotCpp,
   untypedNotTarget,
 } from "../semantic/untyped-not.js";
+import {
+  commonIntegerType,
+  INTEGER_TYPES,
+  type IntegerType,
+} from "../semantic/calculation-type.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
@@ -1002,16 +1009,6 @@ const COMPARISON_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "LT",
   "NE",
 ]);
-
-/** The runtime's by-value compare of a signed and an unsigned integer, by operator. */
-const BY_VALUE_COMPARE: Readonly<Record<string, string>> = {
-  ">": "iec_cmp_gt",
-  ">=": "iec_cmp_ge",
-  "=": "iec_cmp_eq",
-  "<=": "iec_cmp_le",
-  "<": "iec_cmp_lt",
-  "<>": "iec_cmp_ne",
-};
 
 /** The signed integers and the unsigned integers and bit strings above BOOL. */
 const SIGNED_INTEGER_NAMES = new Set(["SINT", "INT", "DINT", "LINT"]);
@@ -13872,10 +13869,20 @@ export class CodeGenerator {
           } else if (startVal !== undefined && endVal !== undefined) {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
+            // (the unsigned NOT of an INT is compared in 32 bits: -8 is no 65528)
+            let selector = stmt.selector;
+            while (selector.kind === "ParenthesizedExpression") {
+              selector = selector.expression;
+            }
+            const labelType =
+              selector.unsignedNot !== undefined &&
+              (getTypeBits(selector.unsignedNot) ?? 0) < 32
+                ? "DINT"
+                : selectorType;
             const repeated = new Set<bigint>();
             const addedHere = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
-              const value = this.wrapIntegerToType(BigInt(i), selectorType);
+              const value = this.wrapIntegerToType(BigInt(i), labelType);
               if (emitted.has(value)) {
                 // A value this same range wrapped onto is no other label's
                 if (!addedHere.has(value)) repeated.add(value);
@@ -14037,67 +14044,76 @@ export class CodeGenerator {
   private generateForStatement(stmt: ForStatement, indent: string): void {
     // In function bodies, the control variable may be the function name (IEC ST return variable)
     let varName = stmt.controlVariable;
+    const variable: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: stmt.sourceSpan,
+      name: stmt.controlVariable,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+    };
     if (
       this.currentFunctionName &&
       varName.toUpperCase() === this.currentFunctionName.toUpperCase()
     ) {
       varName = `${this.currentFunctionName}_result`;
-    } else if (stmt.enumControl !== undefined) {
-      // A variable named as its own type has another C++ name
-      varName = this.generateVariableExpression({
-        kind: "VariableExpression",
-        sourceSpan: stmt.sourceSpan,
-        name: stmt.controlVariable,
-        subscripts: [],
-        fieldAccess: [],
-        isDereference: false,
-      });
+    } else {
+      // The C++ name: another one for a variable named as its own type, an in/out or a VAR_INST
+      varName = this.generateVariableExpression(variable);
     }
     const start = this.sharedReadsOnce(stmt.start);
     const end = this.sharedReadsOnce(stmt.end);
 
     const forLine = this.currentLine;
-    // A step converts to an unsigned control variable's type, so it never
-    // counts down (a negative step becomes a large positive one)
     // The source name: a renamed `<name>_result` is no member's name
     const control = this.controlTypeName(stmt.controlVariable);
-    const unsignedControl =
-      control !== undefined &&
-      /^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(control);
-    if (stmt.enumControl !== undefined) {
-      const { type, base } = stmt.enumControl;
-      const now = this.enumCasts(varName, base, type, undefined);
-      const step = stmt.step ? this.sharedReadsOnce(stmt.step) : "1";
-      const down =
-        stmt.step !== undefined &&
-        !/^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(base) &&
-        (this.literalIntSign(stmt.step) ?? 1) < 0;
-      const next = this.enumCasts(`${now} + ${step}`, base, undefined, type);
-      this.emit(
-        `${indent}for (${varName} = ${start}; ${now} ${down ? ">=" : "<="} ${end}; ${varName} = ${next}) {`,
-      );
-    } else if (stmt.step) {
+    // `FOR i := 2 TO ud BY -1`: C++ compares unsigned, where -1 is above 0
+    const compareAs =
+      stmt.compareAs ??
+      (!this.isPointerVariable(variable) &&
+      this.mixedSignBound(stmt.enumControl?.base ?? control, stmt.end)
+        ? "LINT"
+        : undefined);
+    // An enumeration counts as its base type
+    const { type: enumType, base: enumBase } = stmt.enumControl ?? {};
+    const now =
+      enumBase !== undefined
+        ? this.enumCasts(varName, enumBase, enumType, undefined)
+        : varName;
+    const reaches = (operator: string): string =>
+      compareAs !== undefined
+        ? `static_cast<${compareAs}_t>(${now}) ${operator} static_cast<${compareAs}_t>(${end})`
+        : `${now} ${operator} ${end}`;
+    const advance = (by: string): string =>
+      enumBase !== undefined
+        ? `${varName} = ${this.enumCasts(`${now} + ${by}`, enumBase, undefined, enumType)}`
+        : `${varName} += ${by}`;
+    if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
-      const stepSign = unsignedControl
-        ? 1
-        : stepVal !== undefined
+      const stepSign =
+        stepVal !== undefined
           ? Math.sign(stepVal)
           : this.literalIntSign(stmt.step);
-      if (stepSign !== undefined && stepSign < 0) {
+      if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
+        // The sign is known at run time only
         this.emit(
-          `${indent}for (${varName} = ${start}; ${varName} >= ${end}; ${varName} += ${stepExpr}) {`,
+          `${indent}for (${varName} = ${start}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
+        );
+      } else if (stepSign !== undefined && stepSign < 0) {
+        this.emit(
+          `${indent}for (${varName} = ${start}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${varName} <= ${end}; ${varName} += ${stepExpr}) {`,
+          `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
         );
       }
     } else {
       // Default step is 1, ascending
       this.emit(
-        `${indent}for (${varName} = ${start}; ${varName} <= ${end}; ${varName}++) {`,
+        `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${enumBase !== undefined ? advance("1") : `${varName}++`}) {`,
       );
     }
     this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
@@ -14114,6 +14130,42 @@ export class CodeGenerator {
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /** Whether `value` has a signed integer type. */
+  private isSignedInteger(value: Expression): boolean {
+    const type = this.inferExprType(value);
+    if (type === undefined) return false;
+    const base = canonicalElementaryName(
+      this.resolvedTypeName(type) ?? type,
+    ).toUpperCase();
+    return INTEGER_TYPES[base]?.signed === true;
+  }
+
+  /** Whether C++ compares a loop's variable and its end unsigned though one of them is signed. */
+  private mixedSignBound(
+    control: string | undefined,
+    end: Expression,
+  ): boolean {
+    if (control === undefined) return false;
+    const base = (name: string): string =>
+      canonicalElementaryName(
+        this.resolvedTypeName(name) ?? name,
+      ).toUpperCase();
+    const type = this.inferExprType(end);
+    if (type === undefined) return false;
+    const types = [base(control), base(type)];
+    // A constant end from 0 up converts to an unsigned variable's type
+    if (
+      /^U|WORD$/.test(types[0]!) &&
+      (this.evaluateLiteralInt(end) ?? -1) >= 0
+    ) {
+      return false;
+    }
+    return (
+      types.some((t) => /^(U[DL]INT|DWORD|LWORD)$/.test(t)) &&
+      types.some((t) => /^[SDL]?INT$/.test(t))
+    );
   }
 
   /**
@@ -14182,6 +14234,68 @@ export class CodeGenerator {
     } else {
       this.emit(`${indent}return;`);
     }
+  }
+
+  /**
+   * The integer type a calculation has in ST, which C++ computes in at least
+   * 32 bits: a conversion takes its argument in that type (`TO_DINT(i + j)` of
+   * two INTs is cut to INT). Undefined for a value that calculates nothing or
+   * is no integer, and for a target that takes all 32 bits, as on the PLC:
+   * BOOL, REAL, LREAL and the strings.
+   */
+  private calculationType(
+    value: Expression,
+    target: string,
+  ): IntegerType | undefined {
+    if (/^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) return undefined;
+    let calculates = false;
+    // An untyped constant is its value until an operand gives it a type
+    const typeOf = (e: Expression): IntegerType | bigint | undefined => {
+      if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
+        return typeOf(e.expression);
+      }
+      const constant = untypedIntegerConstant(e)?.value;
+      if (constant !== undefined) return constant;
+      if (e.kind === "UnaryExpression" && e.operator === "-") {
+        const operand = typeOf(e.operand);
+        if (operand === undefined || typeof operand === "bigint") {
+          return undefined;
+        }
+        calculates = true;
+        return operand.signed
+          ? operand
+          : { bits: operand.bits * 2, signed: true };
+      }
+      if (
+        e.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(e.operator)
+      ) {
+        if (!["AND", "OR", "XOR"].includes(e.operator)) calculates = true;
+        return commonIntegerType([typeOf(e.left), typeOf(e.right)]);
+      }
+      if (
+        e.kind === "FunctionCallExpression" &&
+        /^(MAX|MIN|LIMIT|SEL|MUX|ABS)$/i.test(e.functionName) &&
+        this.stdRegistry.lookup(e.functionName.toUpperCase()) !== undefined &&
+        !this.ast?.functions.some(
+          (f) => f.name.toUpperCase() === e.functionName.toUpperCase(),
+        )
+      ) {
+        // The selector of SEL and MUX is no operand
+        const operands = e.arguments
+          .filter((a) => !isEnEnoArgument(a))
+          .slice(/^(SEL|MUX)$/i.test(e.functionName) ? 1 : 0);
+        return commonIntegerType(operands.map((a) => typeOf(a.value)));
+      }
+      const type = this.inferExprType(e);
+      const base =
+        type === undefined
+          ? undefined
+          : canonicalElementaryName(this.elementaryAliasBase(type) ?? type);
+      return base === undefined ? undefined : INTEGER_TYPES[base];
+    };
+    const result = typeOf(value);
+    return calculates && typeof result === "object" ? result : undefined;
   }
 
   /** Whether an X_TO_Y of `value` changes it in passing it as the integer X. */
@@ -18619,20 +18733,8 @@ export class CodeGenerator {
               (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
-      // An unsigned and a signed integer: compared by value in a wider signed type
-      if (expr.compareAs !== undefined) {
-        const t = `${expr.compareAs}_t`;
-        return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
-      }
-      // A 64-bit unsigned and a signed integer: no wider type, the runtime's by-value compare
-      if (expr.compareByValue !== undefined) {
-        const fn = BY_VALUE_COMPARE[expr.operator]!;
-        const [lt, rt] =
-          expr.compareByValue === "left"
-            ? ["ULINT", "LINT"]
-            : ["LINT", "ULINT"];
-        return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
-      }
+      const mixed = mixedSignComparisonCpp(expr, left, right, cppOp);
+      if (mixed !== undefined) return mixed;
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;
@@ -21655,6 +21757,18 @@ export class CodeGenerator {
           if (this.wrapsIntoInput(arg.value, from)) {
             return `static_cast<${from}_t>(${generated})`;
           }
+          const calculated = this.calculationType(
+            arg.value,
+            conversion.toType.toUpperCase(),
+          );
+          if (calculated !== undefined && (getTypeBits(from) ?? 64) <= 16) {
+            const cut = `static_cast<${from}_t>(${generated})`;
+            return this.scaleConversionArg(
+              cut,
+              from,
+              conversion.toType.toUpperCase(),
+            );
+          }
           // `LTIME_TO_DINT(t)` of a TIME: the argument becomes the X first
           const actual = this.temporalBase(arg.value)?.toUpperCase();
           const asFrom =
@@ -21728,6 +21842,14 @@ export class CodeGenerator {
           // `specificReturnType`, so we have everything needed without
           // adding a new schema field.
           if (idx === 0 && stdFunc.isConversion && stdFunc.specificReturnType) {
+            const type = this.calculationType(
+              arg.value,
+              stdFunc.specificReturnType.toUpperCase(),
+            );
+            if (type !== undefined && type.bits <= 16) {
+              const name = `${type.signed ? "" : "U"}${type.bits === 8 ? "SINT" : "INT"}`;
+              generated = `static_cast<${name}_t>(${generated})`;
+            }
             const fromType =
               this.temporalBase(arg.value) ?? this.inferExprType(arg.value);
             if (fromType) {

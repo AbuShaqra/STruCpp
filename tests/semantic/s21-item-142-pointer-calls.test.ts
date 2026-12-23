@@ -107,7 +107,7 @@ PROGRAM Main VAR k : K; r : INT; END_VAR r := F(k); END_PROGRAM`;
     );
   });
 
-  it("accepts interface arguments from an alias, reference property, block result and pointer", () => {
+  it("accepts interface arguments from an alias, reference property, block result and dereferenced pointer", () => {
     const r = compileOk(`INTERFACE I METHOD M : INT END_METHOD END_INTERFACE
 TYPE AL : I; END_TYPE
 TYPE PZ : POINTER TO Z; END_TYPE
@@ -126,7 +126,7 @@ PROGRAM Main
 VAR z : Z; c : C; p : PZ; q : POINTER TO Z; r : INT; END_VAR
 r := FAL(z) + F(c.P) + F(Make());
 p := ADR(z); q := ADR(z);
-r := r + F(p) + F(q);
+r := r + F(p^) + F(q^);
 END_PROGRAM`);
     expect(r.errors).toEqual([]);
   });

@@ -95,6 +95,7 @@ const EXPECTED_FEATURE_IDS = [
   "unsigned_not",
   "inline_subranges",
   "sizeof_bounds",
+  "same_width_comparison",
   "action_override",
   "enum_as_number",
   "strict_enumerations",

@@ -39,6 +39,7 @@ import {
   isBoolLogic,
   isComparison,
   isComparisonExpr,
+  mixedSignComparisonCpp,
   stringComparisonCpp,
   parenthesizedCpp,
   isNonZeroIntegerLiteral,
@@ -1475,6 +1476,8 @@ export class TypeCodeGenerator {
               (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
+      const mixed = mixedSignComparisonCpp(expr, left, right, cppOp);
+      if (mixed !== undefined) return mixed;
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;

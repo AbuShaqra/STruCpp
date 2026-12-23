@@ -32,7 +32,9 @@ q := motor;
 END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
-    ).toEqual([message]);
+    ).toEqual([
+      "Cannot assign FB_Motor to REF_TO FB_Motor: take the variable's address with REF(...)",
+    ]);
     expect(
       compile(
         `${BASE}

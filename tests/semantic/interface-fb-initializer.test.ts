@@ -251,7 +251,7 @@ ip := REF(fb);
 END_PROGRAM`),
     ).toEqual([
       "Cannot assign REF_TO FB to IA",
-      "Cannot assign REF_TO FB to IA",
+      "Cannot assign REF_TO FB to IA: write '^' after the pointer to take what it points to",
     ]);
   });
 

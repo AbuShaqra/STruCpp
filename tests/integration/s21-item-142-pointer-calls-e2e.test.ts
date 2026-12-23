@@ -194,8 +194,8 @@ OUT[2] := F((c.P));
 OUT[3] := F(c.PV);
 OUT[4] := F(Make());
 p := ADR(z); q := ADR(z);
-OUT[5] := F(p);
-OUT[6] := F(q);
+OUT[5] := F(p^);
+OUT[6] := F(q^);
 OUT[7] := F(p^);
 h(x := c.P); OUT[8] := h.o;
 h(x := Make()); OUT[9] := h.o;
@@ -413,9 +413,9 @@ CASE sel OF
 END_CASE
 OUT[0] := h.o;
 hp.p := ADR(z); az[0] := ADR(z); rz := REF(z);
-OUT[1] := F(hp.p);
-OUT[2] := F(az[0]);
-OUT[3] := F(rz);
+OUT[1] := F(hp.p^);
+OUT[2] := F(az[0]^);
+OUT[3] := F(rz^);
 OUT[4] := wrap.Call();
 END_PROGRAM
 `,

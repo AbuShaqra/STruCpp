@@ -41,7 +41,16 @@ import type { LibraryGroupSourceFile } from "./library-group.js";
 import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
-import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { withConstantValues } from "./constant-values.js";
+import {
+  globalDeclaration,
+  memberDeclaration,
+  aliasElementary,
+  arrayElementType,
+  enumMembers,
+  constantBound,
+  constantLookupOf,
+} from "./constant-lookup.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 import { headerSubrangeLow } from "./library-utils.js";
@@ -93,7 +102,6 @@ import type {
   BinaryExpression,
   CompilationUnit,
   InterfaceDeclaration,
-  EnumDefinition,
   Expression,
   FunctionBlockDeclaration,
   MethodDeclaration,
@@ -238,91 +246,6 @@ function containsArrayLiteral(expr: Expression): boolean {
     default:
       return false;
   }
-}
-
-/** The declaration a name at type level names, here or in a CONFIGURATION. */
-function globalDeclaration(
-  name: string,
-  ast: CompilationUnit,
-): VarDeclaration | undefined {
-  const upper = name.toUpperCase();
-  return [
-    ...ast.globalVarBlocks,
-    ...ast.configurations.flatMap((c) => c.varBlocks),
-  ]
-    .flatMap((b) => b.declarations)
-    .find((d) => d.names.some((n) => n.toUpperCase() === upper));
-}
-
-/** Member `field` of a FUNCTION_BLOCK or STRUCT (bases included) or of an alias. */
-function memberDeclaration(
-  type: TypeReference,
-  field: string,
-  ast: CompilationUnit,
-): VarDeclaration | undefined {
-  if (
-    (type.referenceKind !== undefined && type.referenceKind !== "none") ||
-    type.arrayDimensions !== undefined
-  ) {
-    return undefined;
-  }
-  const upper = field.toUpperCase();
-  const seen = new Set<string>();
-  let name = type.name.toUpperCase();
-  while (!seen.has(name)) {
-    seen.add(name);
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === name);
-    if (fb !== undefined) return fbMember(fb, upper, ast, new Set());
-    const td = ast.types.find((t) => t.name.toUpperCase() === name);
-    if (td === undefined) return undefined;
-    if (td.definition.kind === "TypeReference") {
-      if (
-        (td.definition.referenceKind !== undefined &&
-          td.definition.referenceKind !== "none") ||
-        td.definition.arrayDimensions !== undefined
-      ) {
-        return undefined;
-      }
-      name = td.definition.name.toUpperCase();
-      continue;
-    }
-    if (td.definition.kind === "StructDefinition") {
-      const declared = td.definition.fields.find((f) =>
-        f.names.some((n) => n.toUpperCase() === upper),
-      );
-      if (declared !== undefined) return declared;
-      // A STRUCT EXTENDS base: its fields are members too
-      return td.extends === undefined
-        ? undefined
-        : memberDeclaration(td.extends, field, ast);
-    }
-    return undefined;
-  }
-  return undefined;
-}
-
-/** A member of `fb` or of one of its bases. */
-function fbMember(
-  fb: FunctionBlockDeclaration,
-  upper: string,
-  ast: CompilationUnit,
-  seen: Set<string>,
-): VarDeclaration | undefined {
-  if (seen.has(fb.name.toUpperCase())) return undefined;
-  seen.add(fb.name.toUpperCase());
-  for (const block of fb.varBlocks) {
-    const declared = block.declarations.find((d) =>
-      d.names.some((n) => n.toUpperCase() === upper),
-    );
-    if (declared !== undefined) return declared;
-  }
-  const base =
-    fb.extends === undefined
-      ? undefined
-      : ast.functionBlocks.find(
-          (f) => f.name.toUpperCase() === fb.extends!.toUpperCase(),
-        );
-  return base === undefined ? undefined : fbMember(base, upper, ast, seen);
 }
 
 /** The declaration a global's name or member path (`lg.q`) ends at. */
@@ -889,18 +812,6 @@ function libraryConstantText(
   return undefined;
 }
 
-/** The elementary type a chain of the library's aliases from `name` ends at, upper-cased. */
-function aliasElementary(name: string, ast: CompilationUnit): string {
-  let current = name.toUpperCase();
-  for (let depth = 0; depth < 32; depth++) {
-    const upper = current;
-    const t = ast.types.find((x) => x.name.toUpperCase() === upper);
-    if (t?.definition.kind !== "TypeReference") return upper;
-    current = t.definition.name.toUpperCase();
-  }
-  return current;
-}
-
 /**
  * The default of an alias of an enumeration (`TYPE LEB : LEA := Q2`) as the
  * typed value `LEA#Q2`, so a consumer reads it whatever its own names are;
@@ -970,32 +881,6 @@ function holdsStructInitializer(value: Expression): boolean {
   );
 }
 
-/** The element type of ARRAY `type` of the library, through aliases; undefined for another type. */
-function arrayElementType(
-  type: TypeReference,
-  ast: CompilationUnit,
-): TypeReference | undefined {
-  let current = type;
-  for (let depth = 0; depth < 32; depth++) {
-    if (current.arrayDimensions !== undefined) {
-      return current.elementTypeName === undefined
-        ? undefined
-        : {
-            kind: "TypeReference",
-            sourceSpan: current.sourceSpan,
-            name: current.elementTypeName,
-            isReference: false,
-            referenceKind: "none",
-          };
-    }
-    const def = typeNamed(ast, current.name)?.definition;
-    if (def?.kind === "ArrayDefinition") return def.elementType;
-    if (def?.kind !== "TypeReference") return undefined;
-    current = def;
-  }
-  return undefined;
-}
-
 function namedType(
   name: string,
   sourceSpan: TypeReference["sourceSpan"],
@@ -1007,37 +892,6 @@ function namedType(
     isReference: false,
     referenceKind: "none",
   };
-}
-
-/** The constant bounds and element type of ARRAY `type`, through aliases; undefined for another type. */
-function arrayShapeOf(
-  type: TypeReference,
-  ast: CompilationUnit,
-): ReturnType<ConstantLookup["array"]> {
-  const element = arrayElementType(type, ast);
-  let dimensions: readonly { start?: unknown; end?: unknown }[] | undefined =
-    type.arrayDimensions;
-  let current = type;
-  for (let depth = 0; depth < 32 && dimensions === undefined; depth++) {
-    const def = typeNamed(ast, current.name)?.definition;
-    if (def?.kind === "ArrayDefinition") {
-      dimensions = def.dimensions.map((d) => ({
-        start: d.start && constantBound(d.start, ast),
-        end: d.end && constantBound(d.end, ast),
-      }));
-    } else if (def?.kind === "TypeReference") {
-      dimensions = def.arrayDimensions;
-      current = def;
-    } else return undefined;
-  }
-  const bounds: Array<[bigint, bigint]> = [];
-  for (const { start, end } of dimensions ?? []) {
-    if (typeof start !== "number" || typeof end !== "number") return undefined;
-    bounds.push([BigInt(start), BigInt(end)]);
-  }
-  return element === undefined || bounds.length === 0
-    ? undefined
-    : { bounds, element };
 }
 
 /** The warning of a TYPE whose default a program using the library does not get. */
@@ -1206,89 +1060,6 @@ function returnShape(
   };
 }
 
-/** An integer constant written as a literal, signed or not; undefined otherwise. */
-function integerLiteralValue(expr: Expression): number | undefined {
-  let e = expr;
-  while (e.kind === "ParenthesizedExpression") e = e.expression;
-  if (
-    e.kind === "UnaryExpression" &&
-    (e.operator === "-" || e.operator === "+")
-  ) {
-    const inner = integerLiteralValue(e.operand);
-    return inner === undefined
-      ? undefined
-      : e.operator === "-"
-        ? -inner
-        : inner;
-  }
-  if (e.kind !== "LiteralExpression" || e.literalType !== "INT")
-    return undefined;
-  const v = Number(e.value);
-  return Number.isSafeInteger(v) ? v : undefined;
-}
-
-/** The number of `member` in enumeration `type` of the library or a dependency, and its base type. */
-function enumMemberValue(
-  type: string | undefined,
-  member: string,
-  ast: CompilationUnit,
-  input: Pick<LibraryManifestBuildInput, "dependencies">,
-): { value: bigint; base: string } | undefined {
-  if (type === undefined) {
-    const owners = new Set(
-      [
-        ...ast.types.filter(
-          (t) =>
-            t.definition.kind === "EnumDefinition" && t.qualifiedOnly !== true,
-        ),
-        ...input.dependencies
-          .flatMap((d) => d.manifest.types)
-          .filter((t) => t.kind === "enum" && t.qualifiedOnly !== true),
-      ].map((t) => t.name.toUpperCase()),
-    );
-    const found = [...owners].flatMap(
-      (owner) => enumMemberValue(owner, member, ast, input) ?? [],
-    );
-    return found.length === 1 ? found[0] : undefined;
-  }
-  const upper = type.toUpperCase();
-  const def = typeNamed(ast, upper)?.definition;
-  const entry =
-    def === undefined
-      ? input.dependencies
-          .flatMap((d) => d.manifest.types)
-          .find((t) => t.kind === "enum" && t.name.toUpperCase() === upper)
-      : undefined;
-  const members =
-    def?.kind === "EnumDefinition" ? enumMembers(def) : entry?.members;
-  let value = -1n;
-  for (const m of members ?? []) {
-    value = m.value === undefined ? value + 1n : BigInt(m.value);
-    if (m.name.toUpperCase() !== member.toUpperCase()) continue;
-    const base =
-      def?.kind === "EnumDefinition" ? def.baseType?.name : entry?.baseType;
-    return { value, base: aliasElementary(base ?? "INT", ast) };
-  }
-  return undefined;
-}
-
-/** An enumeration's values for the manifest; undefined when a value is not an integer literal. */
-function enumMembers(
-  def: EnumDefinition,
-): LibraryTypeEntry["members"] | undefined {
-  const members: NonNullable<LibraryTypeEntry["members"]> = [];
-  for (const m of def.members) {
-    if (m.value === undefined) {
-      members.push({ name: m.name });
-      continue;
-    }
-    const value = integerLiteralValue(m.value);
-    if (value === undefined) return undefined;
-    members.push({ name: m.name, value });
-  }
-  return members;
-}
-
 /** The constant bounds and element type of an ARRAY TYPE, for the manifest; empty when a bound is not a constant. */
 function arrayAliasShape(
   def: ArrayDefinition,
@@ -1333,29 +1104,6 @@ function arrayAliasShape(
       : {}),
     ...(maxLength !== undefined ? { elementMaxLength: maxLength } : {}),
   };
-}
-
-/** A literal bound, or a VAR_GLOBAL CONSTANT the library declares with one. */
-function constantBound(
-  expr: Expression,
-  ast: CompilationUnit,
-): number | undefined {
-  const literal = integerLiteralValue(expr);
-  if (literal !== undefined) return literal;
-  if (expr.kind !== "VariableExpression" || expr.fieldAccess.length > 0) {
-    return undefined;
-  }
-  const upper = expr.name.toUpperCase();
-  for (const block of ast.globalVarBlocks) {
-    if (!block.isConstant) continue;
-    for (const decl of block.declarations) {
-      if (!decl.names.some((n) => n.toUpperCase() === upper)) continue;
-      return decl.initialValue === undefined
-        ? undefined
-        : integerLiteralValue(decl.initialValue);
-    }
-  }
-  return undefined;
 }
 
 /** The parameter direction of a POU var block; undefined for a block of locals. */
@@ -1743,32 +1491,9 @@ function buildLibraryManifest(
         .map((d) => [d.name.toUpperCase(), d.name]),
     ),
   };
-  const constantLookup: ConstantLookup = {
-    global: (name) => globalDeclaration(name, ast),
-    member: (type, name) => memberDeclaration(type, name, ast),
-    array: (type) => arrayShapeOf(type, ast),
-    elementary: (name) => {
-      const upper = aliasElementary(name, ast);
-      const def = typeNamed(ast, upper)?.definition;
-      return def?.kind === "SubrangeDefinition"
-        ? aliasElementary(def.baseType.name, ast)
-        : upper;
-    },
-    withoutNamespace: (value) => withoutNamespace(value, stNamespace, ast),
-    stringLength: (type) => {
-      let current: TypeReference | undefined = type;
-      for (let depth = 0; depth < 32 && current !== undefined; depth++) {
-        if (typeof current.maxLength === "number") return current.maxLength;
-        const def: TypeDeclaration["definition"] | undefined = typeNamed(
-          ast,
-          current.name,
-        )?.definition;
-        current = def?.kind === "TypeReference" ? def : undefined;
-      }
-      return undefined;
-    },
-    enumMember: (type, member) => enumMemberValue(type, member, ast, input),
-  };
+  const constantLookup = constantLookupOf(ast, input, (value) =>
+    withoutNamespace(value, stNamespace, ast),
+  );
   return {
     name: input.identity.name,
     version: input.identity.version,

@@ -3510,6 +3510,9 @@ export class Scope {
   /** Symbols registered by a library, with the library that registered each. */
   private librarySymbols: WeakMap<AnySymbol, string> = new WeakMap();
 
+  /** Upper-case names of library globals another library's symbol of the name hides. */
+  private readonly hiddenGlobals = new Set<string>();
+
   /** A type-like or value-like symbol whose name the other kind took first. */
   private alternate: Map<string, AnySymbol> = new Map();
 
@@ -3689,6 +3692,18 @@ export class Scope {
       return;
     }
     this.addSymbol(symbol, libraryName);
+  }
+
+  /** Record that a library's global `name` found the name taken by another library's FUNCTION. */
+  noteHiddenGlobal(name: string): void {
+    this.hiddenGlobals.add(name.toUpperCase());
+  }
+
+  /** Whether `name` is a library's FUNCTION here that hides another library's global. */
+  hidesLibraryGlobal(name: string): boolean {
+    return (
+      this.hiddenGlobals.has(name.toUpperCase()) && this.definedByLibrary(name)
+    );
   }
 
   /** A TYPE, FUNCTION_BLOCK or PROGRAM defined in this scope, also one a local value hides. */

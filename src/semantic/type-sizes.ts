@@ -58,19 +58,28 @@ export interface TypeSizeOptions {
   bitType: boolean;
 }
 
-/** The options for a compile under `features`; undefined without sizeof_bounds. */
+/** How types are laid out in a compile under `features`. */
+export function typeLayoutOptions(
+  features: ReadonlySet<string>,
+  libraries: readonly StlibArchive[],
+  stringLength: number,
+): TypeSizeOptions {
+  return {
+    libraries,
+    stringLength,
+    platformTypes: hasFeature(features, FEATURES.platform_types),
+    bitType: hasFeature(features, FEATURES.bit_type),
+  };
+}
+
+/** The options for `SIZEOF(T)` in a constant expression; undefined without sizeof_bounds. */
 export function typeSizeOptions(
   features: ReadonlySet<string>,
   libraries: readonly StlibArchive[],
   stringLength: number,
 ): TypeSizeOptions | undefined {
   return hasFeature(features, FEATURES.sizeof_bounds)
-    ? {
-        libraries,
-        stringLength,
-        platformTypes: hasFeature(features, FEATURES.platform_types),
-        bitType: hasFeature(features, FEATURES.bit_type),
-      }
+    ? typeLayoutOptions(features, libraries, stringLength)
     : undefined;
 }
 
@@ -141,6 +150,11 @@ export class TypeSizes {
   /** The size of type `name` in bytes, or undefined where it is not known here. */
   sizeOf(name: string): number | undefined {
     return this.named(name)?.size;
+  }
+
+  /** The size in bytes of a variable declared as `type`. */
+  sizeOfVariable(type: TypeReference): number | undefined {
+    return this.reference(type)?.size;
   }
 
   private named(

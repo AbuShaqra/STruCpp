@@ -1243,6 +1243,7 @@ export function registerLibrarySymbols(
       defineLibraryDeclaration(symbolTables, manifest.name, g, globalSymbol);
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
+      symbolTables.globalScope.noteHiddenGlobal(g.name);
     }
     if (g.cppName !== undefined && g.cppName !== g.name) {
       const aliasDeclaration: VarDeclaration = {

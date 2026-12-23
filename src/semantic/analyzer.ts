@@ -10384,6 +10384,12 @@ export class SemanticAnalyzer {
               ctx,
               stmt.sourceSpan,
             );
+            this.refuseFunctionName(
+              stmt.controlVariable,
+              scope,
+              ctx,
+              stmt.sourceSpan,
+            );
           }
           this.checkExpressionForUndeclaredVars(stmt.start, scope, ctx);
           this.checkExpressionForUndeclaredVars(stmt.end, scope, ctx);
@@ -10453,6 +10459,7 @@ export class SemanticAnalyzer {
           !this.qualifiesUndefinedType(expr)
         ) {
           this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
+          this.refuseFunctionName(expr.name, scope, ctx, expr.sourceSpan);
         }
         // Reject member access on a type-level symbol (FB / program / type).
         // Resolves the bug where `RED_YELLOW_GREEN.GREENTIME := …` is
@@ -10520,6 +10527,14 @@ export class SemanticAnalyzer {
         // `SIZEOF(T)` of a type: its operand is no variable to check
         if (this.settleSizeofTypeOperand(expr, scope, ctx)) break;
         for (const arg of expr.arguments) {
+          // `ADR(F)`: the address of the FUNCTION F
+          if (
+            expr.functionName.toUpperCase() === "ADR" &&
+            arg.value.kind === "VariableExpression" &&
+            this.namesOnlyFunction(arg.value.name, scope, ctx)
+          ) {
+            continue;
+          }
           this.checkOutputTarget(arg);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
@@ -11410,6 +11425,46 @@ export class SemanticAnalyzer {
       this.requireFeature(FEATURES.vendor_operators, upper, span);
     }
     return true;
+  }
+
+  /** Whether `name` is a FUNCTION's here, and no variable's, member's or enumeration value's. */
+  private namesOnlyFunction(
+    name: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): boolean {
+    const upper = name.toUpperCase();
+    const hit = scope.lookup(upper);
+    const isFunction =
+      hit === undefined
+        ? !OPERATOR_KEYWORD_NAMES.has(upper) &&
+          this.stdRegistry.isStandardFunction(name)
+        : hit.kind === "function";
+    return (
+      isFunction &&
+      !this.symbolTables.globalScope.hidesLibraryGlobal(upper) &&
+      !this.enumMemberMap.has(upper) &&
+      !this.isContextName(upper, ctx) &&
+      !this.isOwnMethod(upper, ctx)
+    );
+  }
+
+  /** `x := F;`, `IF F THEN`, `F.a`: a FUNCTION's name has a value only when called. */
+  private refuseFunctionName(
+    name: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+    span: { startLine: number; startCol: number; file?: string },
+  ): void {
+    if (this.hasExternalCode || !this.namesOnlyFunction(name, scope, ctx)) {
+      return;
+    }
+    this.addError(
+      `'${name}' names a function; call it with '${name}(...)'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /**

@@ -73,24 +73,20 @@ PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
     ).toEqual([]);
   });
 
-  it("refuses a constant read through a member or element, and keeps inherited fields as fields", () => {
+  it("reads a constant's member or element, and keeps inherited fields as fields", () => {
     expect(
       errors(`TYPE S2 : STRUCT x : INT; END_STRUCT END_TYPE
 VAR_GLOBAL CONSTANT KC : S2 := (x := 5); END_VAR
 TYPE S : STRUCT a : INT := KC.X; END_STRUCT END_TYPE
 PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
 `),
-    ).toEqual([
-      "The default of STRUCT field 'S.a' must be a constant expression: 'KC.x' reads a constant through a member or element, which is not folded",
-    ]);
+    ).toEqual([]);
     expect(
       errors(`VAR_GLOBAL CONSTANT GARR : ARRAY[0..1] OF INT := [7, 8]; END_VAR
 TYPE S : STRUCT a : INT := GARR[0]; END_STRUCT END_TYPE
 PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
 `),
-    ).toEqual([
-      "The default of STRUCT field 'S.a' must be a constant expression: 'GARR' reads a constant through a member or element, which is not folded",
-    ]);
+    ).toEqual([]);
     const extendsOptions = {
       headerFileName: "generated.hpp",
       features: ["+struct_extends"],

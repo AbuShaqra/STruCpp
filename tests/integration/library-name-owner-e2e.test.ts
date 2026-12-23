@@ -271,10 +271,25 @@ describe("the library an archive records for a name", () => {
     }
   });
 
-  it("is none for a variable read of a FUNCTION's name", () => {
-    const lc = library("LC", "FUNCTION F : INT F := X; END_FUNCTION", [
-      library("U1", "FUNCTION X : INT X := 1; END_FUNCTION"),
+  it("is the global's for a read of a name another library's FUNCTION has", () => {
+    const u1 = library("U1", "FUNCTION X : INT X := 1; END_FUNCTION");
+    const use = "FUNCTION F : INT F := X; END_FUNCTION";
+    const alone = compileStlib([{ source: use, fileName: "LC.st" }], {
+      name: "LC",
+      version: "1.0.0",
+      namespace: "LC",
+      dependencies: [u1],
+      features: FEATURES,
+    });
+    expect(alone.errors.map((e) => e.message)).toEqual([
+      "'X' names a function; call it with 'X(...)'",
     ]);
-    expect(lc.chunks?.find((c) => c.name === "F")?.deps).toEqual([]);
+    const lc = library("LC", use, [
+      u1,
+      library("U2", "VAR_GLOBAL X : INT; END_VAR"),
+    ]);
+    expect(lc.chunks?.find((c) => c.name === "F")?.deps).toEqual([
+      { library: "U2", name: "X" },
+    ]);
   });
 });

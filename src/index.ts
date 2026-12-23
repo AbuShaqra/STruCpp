@@ -7,7 +7,7 @@
  * This module exports the public API for programmatic usage.
  */
 
-import { typeSizeOptions } from "./semantic/type-sizes.js";
+import { typeLayoutOptions, typeSizeOptions } from "./semantic/type-sizes.js";
 import {
   declarationAt,
   unusedDeclarations,
@@ -2747,6 +2747,11 @@ function runPipeline(
         mergedOptions.globalConstants ?? {},
         mergedOptions.libraries ?? [],
         hasFeature(dialect.features, FEATURES.named_global_lists),
+        typeLayoutOptions(
+          dialect.features,
+          mergedOptions.libraries ?? [],
+          defaultStringLength(dialect.features),
+        ),
       ),
       ...lowerActions(
         ast,

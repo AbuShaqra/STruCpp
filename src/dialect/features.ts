@@ -457,6 +457,15 @@ export const FEATURES = Object.freeze(
       summary: "SIZEOF of a type in a constant bound",
       constructs: ["SIZEOF in the bounds of an ARRAY or a subrange"],
     },
+    same_width_comparison: {
+      docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too",
+      summary:
+        "a signed and an unsigned integer compared in their width, not by value",
+      constructs: [
+        "comparison operators of a signed and an unsigned integer of 32 or 64 bits",
+        "the variable and the end of a FOR loop of different signs",
+      ],
+    },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",
       summary:

@@ -15,6 +15,7 @@ import { typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   Expression,
+  FunctionCallExpression,
   IECType,
   LiteralExpression,
   VarBlock,
@@ -25,6 +26,13 @@ import type {
   LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { constantBound, constantLookupOf } from "../library/constant-lookup.js";
+import {
+  type ConstantLookup,
+  constantPathType,
+  constantPathValue,
+} from "../library/constant-values.js";
+import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
 import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
@@ -43,6 +51,10 @@ interface Globals {
   functions: Set<string>;
   /** Upper-case enumeration type names -> their upper-case member names. */
   enumMembers: Map<string, Set<string>>;
+  /** Upper-case names an enumeration value has without its type's name. */
+  enumValues: Set<string>;
+  /** Upper-case names of the libraries' constants. */
+  libraryConstants: Set<string>;
   /** Internal `LIST__NAME` identifiers of qualified-only globals. */
   hiddenInternal: Set<string>;
 }
@@ -110,6 +122,10 @@ class Folder {
   private readonly evaluating = new Set<string>();
   /** The fields of the STRUCT being folded: a bare name naming one is no global. */
   shadowed: ReadonlySet<string> = new Set();
+  /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
+  own: ReadonlySet<string> = new Set();
+  private lookup: ConstantLookup | undefined;
+  private readonly sizes: TypeSizes | undefined;
 
   constructor(
     private readonly globals: Globals,
@@ -118,11 +134,150 @@ class Folder {
     private readonly namedGlobalLists = true,
     private readonly unit?: CompilationUnit,
     private readonly libraries: readonly StlibArchive[] = [],
-  ) {}
+    layout?: TypeSizeOptions,
+  ) {
+    if (unit !== undefined && layout !== undefined) {
+      this.sizes = new TypeSizes(
+        unit,
+        layout,
+        (bound) => constantBound(bound, unit),
+        () => undefined,
+      );
+    }
+  }
 
   /** Whether a field of the STRUCT hides the global `upper` that `expr` names. */
   private hides(expr: VariableExpression, upper: string): boolean {
-    return expr.globalDot === undefined && this.shadowed.has(upper);
+    return (
+      expr.globalDot === undefined &&
+      this.shadowed.has(upper) &&
+      !this.namesOwnGlobal(upper)
+    );
+  }
+
+  /** Whether `upper` names the folded field and a constant, list or enumeration at type level. */
+  private namesOwnGlobal(upper: string): boolean {
+    const { constants, enumMembers, enumValues, libraryConstants, lists } =
+      this.globals;
+    return (
+      this.own.has(upper) &&
+      ([constants, enumMembers, enumValues, libraryConstants, lists].some(
+        (names) => names.has(upper),
+      ) ||
+        Object.keys(this.supplied).some((key) => key.toUpperCase() === upper))
+    );
+  }
+
+  private constantsOf(unit: CompilationUnit): ConstantLookup {
+    this.lookup ??= constantLookupOf(
+      unit,
+      { dependencies: this.libraries },
+      (value) =>
+        value.kind === "VariableExpression" ? this.withoutList(value) : value,
+    );
+    return this.lookup;
+  }
+
+  /** `KS.b[0]` of a constant KS: the value there; undefined when it has none. */
+  private memberOfConstant(expr: VariableExpression): Expression | undefined {
+    if (this.unit === undefined) return undefined;
+    const found = constantPathValue(
+      this.withoutList(expr),
+      this.constantsOf(this.unit),
+    );
+    return found === undefined
+      ? undefined
+      : this.typedConstant(
+          found.value,
+          found.type.arrayDimensions === undefined &&
+            (found.type.referenceKind ?? "none") === "none"
+            ? found.type.name.toUpperCase()
+            : undefined,
+          expr,
+        );
+  }
+
+  /** `GVL.KA[1]` as the path of the variable itself; any other path as it is. */
+  private withoutList(expr: VariableExpression): VariableExpression {
+    const own = ownName(expr, this.globals);
+    if (own !== undefined) return { ...expr, name: own };
+    const list = expr.name.toUpperCase();
+    const member = expr.fieldAccess[0]?.toUpperCase();
+    if (
+      member === undefined ||
+      !this.namedGlobalLists ||
+      !this.globals.lists.has(list) ||
+      (expr.subscripts.length > 0 && expr.accessChain === undefined)
+    ) {
+      return expr;
+    }
+    const internal = listQualifiedName(list, member);
+    const known = (name: string): boolean =>
+      this.globals.constants.has(name) || this.globals.variables.has(name);
+    const name = known(internal) ? internal : member;
+    if (!known(name)) return expr;
+    const { accessChain, ...rest } = expr;
+    return {
+      ...rest,
+      name,
+      fieldAccess: expr.fieldAccess.slice(1),
+      ...(accessChain !== undefined
+        ? { accessChain: accessChain.slice(1) }
+        : {}),
+    };
+  }
+
+  /** A constant's value in place of its name: it keeps its declared type (NOT GB of a BYTE is bitwise). */
+  private typedConstant(
+    value: Expression,
+    typeName: string | undefined,
+    at: VariableExpression,
+  ): Expression {
+    const type =
+      typeName !== undefined
+        ? (ELEMENTARY_TYPES[typeName] ??
+          numberTypeOf(this.unit, typeName, this.libraries))
+        : undefined;
+    return {
+      kind: "ParenthesizedExpression",
+      sourceSpan: at.sourceSpan,
+      expression: { ...value, sourceSpan: at.sourceSpan },
+      ...(type !== undefined
+        ? { resolvedType: type, foldedConstant: true }
+        : {}),
+    };
+  }
+
+  /** `SIZEOF(K)` or `SIZEOF(K.a)` of a global constant: its size. */
+  private sizeOfConstant(call: FunctionCallExpression): Expression | undefined {
+    const value = call.arguments[0]?.value;
+    if (
+      !/^X?SIZEOF$/i.test(call.functionName) ||
+      call.arguments.length !== 1 ||
+      value?.kind !== "VariableExpression" ||
+      value.isDereference ||
+      this.unit === undefined
+    ) {
+      return undefined;
+    }
+    const path = this.withoutList(value);
+    if (
+      !this.globals.constants.has(path.name.toUpperCase()) ||
+      this.hides(value, value.name.toUpperCase())
+    ) {
+      return undefined;
+    }
+    const type = constantPathType(path, this.constantsOf(this.unit));
+    const size = type && this.sizes?.sizeOfVariable(type);
+    return size === undefined
+      ? undefined
+      : {
+          kind: "LiteralExpression",
+          sourceSpan: call.sourceSpan,
+          literalType: "INT",
+          value: size,
+          rawValue: String(size),
+        };
   }
 
   /** Refuse `.x` naming a field, or nothing at all: true when refused. */
@@ -156,6 +311,22 @@ class Folder {
     switch (expr.kind) {
       case "VariableExpression": {
         if (this.refuseDottedField(expr)) return expr;
+        if (
+          expr.globalDot === undefined &&
+          this.own.has(expr.name.toUpperCase()) &&
+          this.hides(expr, expr.name.toUpperCase())
+        ) {
+          this.errors.push({
+            message: `The default of STRUCT field '${field}' names the field itself`,
+            line: expr.sourceSpan.startLine,
+            column: expr.sourceSpan.startCol,
+            severity: "error",
+            ...(expr.sourceSpan.file !== undefined
+              ? { file: expr.sourceSpan.file }
+              : {}),
+          });
+          return expr;
+        }
         if (
           this.globals.hiddenInternal.has(expr.name.toUpperCase()) &&
           !this.hides(expr, expr.name.toUpperCase())
@@ -214,17 +385,29 @@ class Folder {
             expr.fieldAccess.length > 0 &&
             this.globals.lists.has(root)
           ) {
-            const member = expr.fieldAccess[0]!.toUpperCase();
+            const member = this.withoutList(expr).name.toUpperCase();
             if (this.globals.variables.has(member)) {
               this.constant(member, expr, field);
             } else {
-              this.refuseConstantAccess(member, expr, field);
+              return this.constantAccess(member, expr, field);
             }
-          } else if (!this.hides(expr, root)) {
+          } else if (this.hides(expr, root)) {
+            if (this.globals.constants.has(root)) {
+              this.errors.push({
+                message: `The default of STRUCT field '${field}' reads a member or element of the field '${expr.name}'; write '.${expr.name}' for the global constant`,
+                line: expr.sourceSpan.startLine,
+                column: expr.sourceSpan.startCol,
+                severity: "error",
+                ...(expr.sourceSpan.file !== undefined
+                  ? { file: expr.sourceSpan.file }
+                  : {}),
+              });
+            }
+          } else {
             if (this.globals.variables.has(root)) {
               this.constant(root, expr, field);
             } else {
-              this.refuseConstantAccess(root, expr, field);
+              return this.constantAccess(root, expr, field);
             }
           }
           return expr;
@@ -245,7 +428,9 @@ class Folder {
           left: this.fold(expr.left, field),
           right: this.fold(expr.right, field),
         };
-      case "FunctionCallExpression":
+      case "FunctionCallExpression": {
+        const size = this.sizeOfConstant(expr);
+        if (size !== undefined) return size;
         // A FUNCTION call is no constant expression (its body runs at run time)
         if (this.globals.functions.has(expr.functionName.toUpperCase())) {
           this.errors.push({
@@ -263,9 +448,16 @@ class Folder {
           ...expr,
           arguments: expr.arguments.map((a) => ({
             ...a,
-            value: this.fold(a.value, field),
+            // `e : UDINT := SIZEOF(E)` measures the type, not the field
+            value:
+              /^X?SIZEOF$/i.test(expr.functionName) &&
+              a.value.kind === "VariableExpression" &&
+              this.own.has(a.value.name.toUpperCase())
+                ? a.value
+                : this.fold(a.value, field),
           })),
         };
+      }
       case "ArrayLiteralExpression":
         return {
           ...expr,
@@ -302,14 +494,19 @@ class Folder {
       fieldAccess: expr.fieldAccess.slice(0, -1),
     };
     delete owner.accessChain;
-    const name = globalName(owner, this.globals, this.namedGlobalLists);
-    if (name === undefined || !this.globals.constants.has(name)) {
+    const plain = globalName(owner, this.globals, this.namedGlobalLists);
+    const name = plain ?? this.withoutList(owner).name.toUpperCase();
+    if (!this.globals.constants.has(name)) return undefined;
+    if (
+      (owner.fieldAccess.length === 0 || plain === undefined) &&
+      this.hides(owner, owner.name.toUpperCase())
+    ) {
       return undefined;
     }
-    if (owner.fieldAccess.length === 0 && this.hides(owner, name)) {
-      return undefined;
-    }
-    const value = this.constant(name, owner, field);
+    const value =
+      plain === undefined
+        ? this.memberOfConstant(owner)
+        : this.constant(name, owner, field);
     const bits = value === undefined ? undefined : integerValue(value);
     if (bits === undefined) {
       this.errors.push({
@@ -333,13 +530,15 @@ class Folder {
     };
   }
 
-  /** Refuse a default that reads a source constant through a member, element or dereference. */
-  private refuseConstantAccess(
+  /** A source constant read through a member or element: its value, or refused when it has none. */
+  private constantAccess(
     name: string,
     expr: VariableExpression,
     field: string,
-  ): void {
-    if (!this.globals.constants.has(name)) return;
+  ): Expression {
+    if (!this.globals.constants.has(name)) return expr;
+    const value = this.memberOfConstant(expr);
+    if (value !== undefined) return value;
     const path = [expr.name, ...expr.fieldAccess].join(".");
     this.errors.push({
       message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a constant through a member or element, which is not folded`,
@@ -350,6 +549,30 @@ class Folder {
         ? { file: expr.sourceSpan.file }
         : {}),
     });
+    return expr;
+  }
+
+  /** What a constant declared without a value holds; undefined where it is not known. */
+  private unsetConstant(
+    name: string,
+    at: VariableExpression,
+  ): Expression | undefined {
+    if (this.unit === undefined) return undefined;
+    const type = constantPathType(
+      { ...at, name, fieldAccess: [], subscripts: [] },
+      this.constantsOf(this.unit),
+    );
+    return type !== undefined &&
+      typeNamed(this.unit, aliasBaseOf(this.unit, type.name))?.definition
+        .kind === "StructDefinition" &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind ?? "none") === "none"
+      ? {
+          kind: "StructInitializerExpression",
+          sourceSpan: at.sourceSpan,
+          elements: [],
+        }
+      : this.memberOfConstant({ ...at, name, fieldAccess: [] });
   }
 
   /** The folded value of global `name`; undefined when it is no constant. */
@@ -360,25 +583,12 @@ class Folder {
   ): Expression | undefined {
     const entry = this.globals.constants.get(name);
     if (entry !== undefined) {
-      if (entry === null || this.evaluating.has(name)) return undefined;
+      if (entry === null) return this.unsetConstant(name, at);
+      if (this.evaluating.has(name)) return undefined;
       this.evaluating.add(name);
       const folded = this.fold(entry, field);
       this.evaluating.delete(name);
-      // The constant keeps its declared type (NOT GB of a BYTE is bitwise)
-      const typeName = this.globals.types.get(name);
-      const type =
-        typeName !== undefined
-          ? (ELEMENTARY_TYPES[typeName] ??
-            numberTypeOf(this.unit, typeName, this.libraries))
-          : undefined;
-      return {
-        kind: "ParenthesizedExpression",
-        sourceSpan: at.sourceSpan,
-        expression: { ...folded, sourceSpan: at.sourceSpan },
-        ...(type !== undefined
-          ? { resolvedType: type, foldedConstant: true }
-          : {}),
-      };
+      return this.typedConstant(folded, this.globals.types.get(name), at);
     }
     const supplied = Object.entries(this.supplied).find(
       ([key]) => key.toUpperCase() === name,
@@ -563,6 +773,7 @@ export function foldStructFieldDefaults(
   supplied: Readonly<Record<string, number>> = {},
   libraries: readonly StlibArchive[] = [],
   namedGlobalLists = true,
+  layout?: TypeSizeOptions,
 ): CompileError[] {
   const standard = new StdFunctionRegistry();
   const globals: Globals = {
@@ -577,6 +788,8 @@ export function foldStructFieldDefaults(
         .filter((name) => !standard.isStandardFunction(name)),
     ]),
     enumMembers: new Map<string, Set<string>>(),
+    enumValues: new Set<string>(),
+    libraryConstants: new Set<string>(),
     hiddenInternal: new Set<string>(),
   };
   for (const block of unit.globalVarBlocks) {
@@ -592,10 +805,10 @@ export function foldStructFieldDefaults(
   }
   for (const type of unit.types) {
     if (type.definition.kind !== "EnumDefinition") continue;
-    globals.enumMembers.set(
-      type.name.toUpperCase(),
-      new Set(type.definition.members.map((m) => m.name.toUpperCase())),
-    );
+    const members = type.definition.members.map((m) => m.name.toUpperCase());
+    globals.enumMembers.set(type.name.toUpperCase(), new Set(members));
+    if (type.qualifiedOnly === true) continue;
+    for (const member of members) globals.enumValues.add(member);
   }
   collect(unit.globalVarBlocks, globals);
   for (const config of unit.configurations) collect(config.varBlocks, globals);
@@ -613,6 +826,9 @@ export function foldStructFieldDefaults(
       if (entry.kind === "enum" && Array.isArray(entry.members)) {
         const members = new Set(entry.members.map((m) => m.name.toUpperCase()));
         globals.enumMembers.set(upper, members);
+        if (entry.qualifiedOnly !== true) {
+          for (const member of members) globals.enumValues.add(member);
+        }
         if (entry.cppName !== undefined && entry.cppName !== entry.name) {
           globals.enumMembers.set(entry.cppName.toUpperCase(), members);
         }
@@ -623,6 +839,7 @@ export function foldStructFieldDefaults(
       if (seen.has(upper)) continue;
       seen.add(upper);
       if (entry.constant !== true) globals.variables.add(upper);
+      else globals.libraryConstants.add(upper);
     }
   }
   const errors: CompileError[] = [];
@@ -633,6 +850,7 @@ export function foldStructFieldDefaults(
     namedGlobalLists,
     unit,
     libraries,
+    layout,
   );
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
@@ -675,18 +893,24 @@ export function foldStructFieldDefaults(
         continue;
       }
       const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
-      field.initialValue = folder.fold(field.initialValue, name);
+      folder.own = new Set(field.names.map((n) => n.toUpperCase()));
+      const written = field.initialValue;
+      field.initialValue = folder.fold(written, name);
       let folded: Expression = field.initialValue;
       while (folded.kind === "ParenthesizedExpression") {
         folded = folded.expression;
       }
-      if (
-        folded.kind === "ArrayLiteralExpression" &&
-        fieldIsArray(field.type, unit, libraryTypes) === false
-      ) {
+      const single =
+        folded.kind === "ArrayLiteralExpression"
+          ? fieldIsArray(field.type, unit, libraryTypes) === false
+          : folded.kind === "StructInitializerExpression" &&
+            written.kind === "VariableExpression" &&
+            field.type.arrayDimensions === undefined &&
+            numberTypeOf(unit, field.type.name, libraries) !== undefined;
+      if (single) {
         const span = field.initialValue.sourceSpan;
         errors.push({
-          message: "Cannot assign an array to a single value",
+          message: `Cannot assign ${folded.kind === "ArrayLiteralExpression" ? "an array" : "a structure"} to a single value`,
           line: span.startLine,
           column: span.startCol,
           severity: "error",

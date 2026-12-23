@@ -251,8 +251,7 @@ This file is the summary; that file is the detail.
   Tests: `enum-loops-and-guarded-copies`, `typed-type-defaults`, `struct-default-arithmetic`, `own-value-members`,
   `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
 - **Left by the third review, open:** (F86) an enumeration, or from sources a subrange, that is a TYPE named CHAR takes no initial value
-  ("Cannot assign CHAR to CHAR__L"); (F88) a STRUCT field's default `KS.b[0]` reading a member of a constant is refused from sources
-  ("not folded": `foldStructFieldDefaults` lacks the library compiler's `ConstantLookup`), a library's is accepted; XAE 4026.22 also
+  ("Cannot assign CHAR to CHAR__L"); XAE 4026.22 also
   accepts a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels through enumeration values not reported) is closed: XAE
   reports no duplicate CASE label at all.
 - **After the fourth review (branch `fix/findings-review-3`, merged):** a call that changes a VAR_STAT counts as changing a global, so
@@ -289,13 +288,34 @@ This file is the summary; that file is the detail.
   (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
   global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
-  selection of sums of one enumeration is a number. Open: (F162, new) an FB's output target `q(ou => m[FI(k), FI(k)])` takes its indices right to left. (F145, new) TwinCAT also cuts a sum to its operands' type as the argument of an integer conversion (`TO_DINT(i + j)`,
-  `INT_TO_DINT(i + j)` of INTs; not `INT_TO_REAL`); ours passes the 32-bit sum. (F146, new) `d = NOT d1` and `d = ud` compare 32 bits in
-  TwinCAT (TRUE for the same bits), ours by value with a warning; `CASE NOT i OF -10..-5` and `CASE NOT e OF -8` never match there, ours do.
-  (F147, new) a STRUCT field whose default names itself (`K1 : DINT := K1` beside a global K1) reads its own storage without an error. (F140, new, speed) a program of 10,700
+  selection of sums of one enumeration is a number. Open: (F162, new) an FB's output target `q(ou => m[FI(k), FI(k)])` takes its indices right to left. (F140, new, speed) a program of 10,700
   lines takes 13 s: `nodeToSourceSpan` is 11% and `walkAST`/`getChildren` another 11% of it; for after the findings.
   Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
+- **Values of calculations (branch `fix/findings-values-3`, merged), measured in Probe55, 56, 59, 64, 66, 68, 69, 72 and 73:** (F145) a calculation inside a conversion
+  is cut first: `X_TO_Y` to X, `TO_Y` to the operands' own type, for integer, bit string and TIME targets, not for BOOL, REAL and STRING
+  (`calculationType`, `codegen.ts`, with `calculation-type.ts`: a literal takes the other operand's type when it fits; every mode, no switch: the argument of `INT_TO_DINT` is an INT in the standard too). (F146) a signed and an
+  unsigned value of 32 or 64 bits are compared in that width: new switch `same_width_comparison`, TwinCAT only; the default compares by value,
+  `iec-3` refuses the mix; both others warn. A CASE range over a NOT of 8 or 16 bits never matches, as in TwinCAT. (F88) a STRUCT default reads
+  `KS.a`, `KS.m[1]` and `KA[2]` of constants (`constant-lookup.ts`, shared with the library compiler). (F147) `K1 : DINT := K1` in a STRUCT is
+  the global K1; without one it is refused. (F150) `S=` and `R=` take BOOLs on both sides (or a literal 0/1). (F163) `x := p`, `p := x` of a STRUCT,
+  ARRAY or block and a POINTER TO or REF_TO it are refused with a hint (`refusePointerForValue`), before g++ refused them.
+  An array or an interface into a PVOID, a pointer to an interface or a STRING against its value (Probe73: C0032), a pointer as an initial value, an
+  argument or an in/out are refused too, and a FUNCTION's name without its call everywhere but in `ADR(F)` (`refuseFunctionName`, `analyzer.ts`).
+  A STRUCT default compares signed and unsigned constants as a statement does (`mixedSignComparisonCpp`, `codegen-utils.ts`). A FOR loop compares its variable with its end as the operators do (`setForComparison`, `mixedSignBound`), counts
+  an unsigned variable down for a negative step (it never ran before; `TO 0 BY -1` is endless, as on the PLC), tests the sign of a variable step in each
+  iteration, and takes an alias, a subrange, an enumeration (counted in its base type), an in/out, a VAR_INST or a variable named as its type.
+  Measured, no change needed: `ud > -3000000000` is compared as ULINT, and `ARRAY[0..TO_DINT(KB + 100)]` with a USINT 200 has 301 elements.
+  Closed after probes: (F94) TwinCAT refuses a PROPERTY typed as a subrange where the INTERFACE has the base type too (C0089, C0539);
+  (F131) `E_M.mb` reads the PROPERTY. Open, low: `CASE NOT e OF -8` of an enumeration matches, not in TwinCAT; `MAX(d, ud)`, `MIN` and `GT(d, ud)`
+  of mixed signs go by value, TwinCAT's MAX compares signed. Open: an element of a constant array as an ARRAY bound (`ARRAY[0..KA[1]]`), an element of
+  an ARRAY OF ARRAY constant, and a STRUCT member of a library that a constant leaves at its default are refused in a STRUCT default. (F177, new)
+  `-ud` of an unsigned integer is signed of the same width in TwinCAT (`-ud < 0`, `l := -ud`; Probe69): needs its own switch, IEC keeps the type.
+  (F178, new) `x := rs` and `rs := x` with `rs` of a TYPE alias of REFERENCE TO a STRUCT are refused. (F179, new, low) `ps := pps` of a POINTER TO
+  POINTER TO is stored without a message. (F180, new) The bodies of TEST, SETUP and TEARDOWN are not type-checked: `ASSERT_TRUE(d < ud)` of mixed
+  signs compares unsigned, and what a POU body refuses (`x := q`) reaches g++ there; F137 has the same cause. (F181, new, low) TwinCAT evaluates
+  a computed step (`BY F()`) three times per iteration (Probe72), here twice; it matters only for a step with side effects.
+  Tests: `loop-variables-and-pointer-arguments-e2e`, `calculation-values-e2e`, `mixed-sign-loops-e2e`, `struct-default-constants-e2e`.
 - **Forms of a third project (branch `fix/findings-remaining`, merged), each checked in a TwinCAT probe build:** INTERNAL METHODs and
   PROPERTYs are PUBLIC in the project and not reachable for a library's consumer (`internal`, `ast-builder.ts`; `manifestVisibility`,
   `library-compiler.ts`); accessors declare VAR_INST (`var_inst`), VAR_INPUT and VAR_OUTPUT, the last two as locals (new switch
@@ -340,7 +360,6 @@ This file is the summary; that file is the detail.
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
 - **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
   qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128 to F130) see "References of calls and NULL".
-  (F131) A PROPERTY and an enumeration of one name: `E_M.mb` reads the PROPERTY.
   (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
   `iec3-rules.ts`), the elementary type names too; other profiles take them as before. Standard function, block and input names are no keywords.
 - **Stores into a PROPERTY of type REFERENCE TO (F127, F132, branch `fix/findings-forms-6`, merged):** a value stored in it goes to the variable
@@ -363,8 +382,7 @@ This file is the summary; that file is the detail.
   REFERENCE TO is taken by `__ISVALIDREF` (Probe55), an enumeration in pointer arithmetic, a POINTER TO STRING result compares with 0. No new switch:
   `iec-3` has none of these forms, NULL as a number is `null_as_number`. Tests: `references-of-calls-and-null-e2e`.
   Open: (F128) a block a METHOD's result reaches through a PROPERTY (`f.M().Cfg(...)`) is refused with a message; (F137) in a test file a 32-bit
-  enumeration's variable stored in a POINTER TO reaches g++; (F149, new) `THIS^.B S= x` and `f.M().B S= x` do not parse; (F150, new, low) `w S= TRUE`
-  of a WORD or INT and `b S= i` of an INT condition are accepted. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
+  enumeration's variable stored in a POINTER TO reaches g++; (F149, new) `THIS^.B S= x` and `f.M().B S= x` do not parse. Test files: `f.Cfg(i := 3)` behind a REFERENCE TO property and `ASSERT_TRUE(d = NULL)`
   of a DINT reach g++ (F128). (F164, done) `ADD`, `SUB`, `MUL`, `DIV` and `MOD` of numbers of different types, or of 8 or 16 bits, are built as the operator (`arithmeticAsOperator`, `type-checker.ts`).
   In a `--test` build a FUNCTION with a parameter named as its type (`f : F`) failed in g++ (`generateFunctionParamNames`), fixed.
   (F169, new) `PO.arf[1].V := 5` (an ARRAY OF REFERENCE TO in another PROGRAM), `PO.rf.Me()` (a call through its REFERENCE TO) and `IOI(Val^)` in the SET
@@ -444,8 +462,6 @@ This file is the summary; that file is the detail.
   `a := b[Nx()] := v` compute the index once (`computedOnce`, `shareIndices`, `ast-builder.ts`; `generateOnceComputed`, `codegen.ts`), and
   two in/outs of a call bound to one variable by copy share the copy (`sharesInOutCopy`). Not covered: one of them bound by reference.
   Test: `targets-evaluated-once-e2e.test.ts`.
-- **Left by the fourth review, open, low:** (F94) a PROPERTY typed as a subrange where the INTERFACE has its base type is
-  refused with `differing_signatures`.
 - **Results and names of libraries (F74, F78, F85, F88 to F91, branch `fix/findings-library-names-2`, merged):** a call returning
   REFERENCE TO is a variable itself: `f.GI() := 9` (with `call_result_access`; `wholeCallResult`, `ast.ts`) and `FIO(f.GI())`; an archive
   records it for a FUNCTION too (`returnReferenceKind`). The value of a member given twice that is not kept is still checked
@@ -1083,7 +1099,7 @@ TEST variables their type default and completes their lists. Its review found th
     refused rather than settling arbitrarily); an enum value's own arithmetic past 2^53 folds exactly in the enumerator and
     the table alike, a value naming a POU-local variable's member is refused (a member of a variable is no bound constant
     either), a FOR step past ±2^53 keeps its direction (an unsigned control — a POU-named result first, else a local, an
-    inherited member or a global — ascends, its step being converted), and a CASE label converts to the
+    inherited member or a global — counts down too), and a CASE label converts to the
     selector's type in the
     switch and comparisons lowerings alike (`-UINT#5` is -5 for an INT selector, 4294967291 for a UDINT one; a range wraps
     each value once across the whole CASE, and a label or range a range or label already emitted is dropped with a warning;
@@ -1100,8 +1116,8 @@ TEST variables their type default and completes their lists. Its review found th
     `REFERENCE TO` bound to a shared global (`lr REF= gs; ADR(lr.r)`), only a bare shared-global operand warns; a
     CONFIGURATION constant bound uses the recorded double; an initial `ADR` of a reference member in a file-level
     `VAR_GLOBAL` or FUNCTION_BLOCK aborts at construction; `compileStlib` drops a constant past 2^53 from the manifest (a
-    consumer errors "carries no value"); an untyped `16#FFFFFFFF` in an ARRAY bound is 4294967295 (no type to wrap to); a
-    non-literal negative FOR step still ascends (`st : LINT := -1; BY st`), and a CASE range spanning a huge in-range count
+    consumer errors "carries no value"); an untyped `16#FFFFFFFF` in an ARRAY bound is 4294967295 (no type to wrap to), and
+    a CASE range spanning a huge in-range count
     (0..9007199254740991) expands element by element until memory runs out; `currentResultTypeName` still searches a free
     FUNCTION before the owner's METHOD, so a temporal operand of a method whose name a function shares takes the function's
     type (pre-existing, found by the last review).
