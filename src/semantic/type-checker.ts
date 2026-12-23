@@ -12186,8 +12186,9 @@ export class TypeChecker {
     // only its own signature takes (OSCAT's ROUND(IN, N)).
     const overload = this.libraryOverload(expr);
     if (overload) {
-      expr.resolvedType = overload.returnType;
-      return overload.returnType;
+      const result = this.libraryStructResult(overload.returnType);
+      expr.resolvedType = result;
+      return result;
     }
     this.refuseRealModCall(expr, scope);
 
@@ -18275,12 +18276,11 @@ export class TypeChecker {
     ) {
       type = this.selectionResultAccessType(v, scope);
       // The pointer a FUNCTION or METHOD returns
-      kind =
-        type?.referenceKind ??
-        this.memberResultType(v, scope)?.referenceKind ??
-        (v.kind === "FunctionCallExpression"
-          ? this.callResultReferenceKind(v, scope)
-          : undefined);
+      if (type === undefined) {
+        const result = this.declaredCallResult(v, scope);
+        if (result !== undefined) type = this.expandAccessAlias(result);
+      }
+      kind = type?.referenceKind;
     } else if (v.kind === "VariableExpression") {
       const declared = this.declaredVariableType(v, scope);
       if (declared === undefined) return false;
@@ -18309,7 +18309,7 @@ export class TypeChecker {
     const fit = this.addressFitOf(typeName);
     if (fit === undefined) {
       const base = this.aliasTarget(typeName);
-      if (typeNamed(this.ast, base)?.definition.kind !== "EnumDefinition") {
+      if (this.typeDefinitionByName(base)?.kind !== "EnumDefinition") {
         return false;
       }
       this.addError(
@@ -18644,6 +18644,15 @@ export class TypeChecker {
       !this.untypedDereferences &&
       declared !== undefined &&
       this.dereferencedType(target, scope) !== undefined
+    ) {
+      return declared.name;
+    }
+    // A library's alias, subrange or enumeration resolves to its base
+    if (
+      declared !== undefined &&
+      declared.arrayDimensions === undefined &&
+      typeNamed(this.ast, declared.name.toUpperCase()) === undefined &&
+      this.typeDefinitionByName(declared.name.toUpperCase()) !== undefined
     ) {
       return declared.name;
     }
@@ -27248,6 +27257,9 @@ export class TypeChecker {
       );
       return;
     }
+    // An alias of a POINTER TO binds as the pointer it names
+    const expanded = this.expandAccessAlias(param);
+    if (expanded.referenceKind === "pointer_to") param = expanded;
     if (param.referenceKind !== undefined && param.referenceKind !== "none") {
       if (param.referenceKind === "pointer_to") {
         // The output binds by C++ reference: only a POINTER TO of the exact type builds.
@@ -27574,8 +27586,10 @@ export class TypeChecker {
     }
     const upper = this.aliasBase(type.name);
     for (const el of value.elements) {
-      const field = resolveFieldDeclaration(upper, el.name, this.ast);
-      if (field) this.typeInitializerNots(field.type, el.value);
+      this.typeInitializerNots(
+        this.initializedMemberType(upper, el.name),
+        el.value,
+      );
     }
   }
 
@@ -27917,7 +27931,10 @@ export class TypeChecker {
     if (expr.kind === "BinaryExpression")
       return expr.addressArithmetic === true;
     if (isAddressOf(expr) && !this.isUserAdrCall(expr)) return true;
-    return this.isReferenceItself(expr, scope);
+    return (
+      this.isReferenceItself(expr, scope) ||
+      (expr.kind !== "VariableExpression" && this.isPointerResult(expr, scope))
+    );
   }
 
   /** A call of a user FUNCTION named ADR: a value, not an address. */
@@ -28472,6 +28489,7 @@ export class TypeChecker {
       this.isReferenceItself(e, scope) ||
       this.isPointerAliasTarget(e, scope) ||
       this.isPointerResult(e, scope) ||
+      this.isPointerSum(unparenthesized(e), scope) ||
       addressSource(e, user, this.isPointerRead) !== undefined;
     const equality = expr.operator === "=" || expr.operator === "<>";
     const adrKey = (
@@ -30789,7 +30807,10 @@ export class TypeChecker {
         result !== undefined &&
         this.referenceLevelsOfType(result).length > 0
       ) {
-        return this.referenceShapeOfType(result);
+        const shape = this.referenceShapeOfType(result);
+        return shape?.chain.length === 0
+          ? this.aliasExpandedShape(shape)
+          : shape;
       }
     }
     if (expr.kind === "FunctionCallExpression") {
@@ -33614,7 +33635,7 @@ export class TypeChecker {
           base = ref.name;
           break;
         }
-        const def = typeNamed(this.ast, ref.name.toUpperCase())?.definition;
+        const def = this.typeDefinitionByName(ref.name);
         if (def?.kind !== "TypeReference") break;
         ref = def;
       }
@@ -33747,6 +33768,29 @@ export class TypeChecker {
     return this.integerMayPoint(value, scope);
   }
 
+  /** The `POINTER TO` type of a SEL or MUX with an ADR among its values, nested ones included. */
+  private selectedAddressSignature(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const call = unparenthesized(value);
+    if (
+      call.kind !== "FunctionCallExpression" ||
+      !["SEL", "MUX"].includes(call.functionName.toUpperCase()) ||
+      !this.isStandardFunctionName(call.functionName.toUpperCase())
+    ) {
+      return undefined;
+    }
+    for (const arg of stripEnEno([...call.arguments]).slice(1)) {
+      const signature = arg.isOutput
+        ? undefined
+        : (this.selectedAddressSignature(arg.value, scope) ??
+          this.selectionAddressSignature(arg.value, scope));
+      if (signature !== undefined) return signature;
+    }
+    return undefined;
+  }
+
   /**
    * SEL and MUX of POINTER TO values: one type only. Same-type pointers build;
    * mixing pointer types (or a pointer and a value) has no C++ common type.
@@ -33781,9 +33825,20 @@ export class TypeChecker {
     );
     const first = pointerSignatures.find((x) => x !== undefined);
     if (first === undefined) return false;
+    // A nested selection of an ADR is an address in C++, no pointer
+    const nested = values.map((v) => this.selectedAddressSignature(v, scope));
+    if (
+      first.startsWith("POINTER TO ") &&
+      nested.some((x) => x === undefined)
+    ) {
+      nested.forEach((x, i) => {
+        if (x !== undefined) values[i]!.integerAddress = true;
+      });
+    }
     // Name the value beside a pointer by its type
     const signatures = values.map(
       (value, i) =>
+        nested[i] ??
         pointerSignatures[i] ??
         (first.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
           ? first
@@ -34320,8 +34375,11 @@ export class TypeChecker {
       (inner.kind === "FunctionCallExpression" &&
         !isAdrCall(inner, this.findUserFunction("ADR") !== undefined));
     if (
-      legacy === undefined &&
-      (inner.kind === "VariableExpression" || declaredCall)
+      (legacy === undefined &&
+        (inner.kind === "VariableExpression" || declaredCall)) ||
+      // A PROPERTY's value has its declared type too
+      (inner.kind === "VariableExpression" &&
+        this.memberResultType(inner, scope) !== undefined)
     ) {
       const key = this.selectionKey(inner, scope);
       if (key !== undefined) {

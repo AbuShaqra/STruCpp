@@ -1003,7 +1003,7 @@ export function registerLibrarySymbols(
           sourceSpan: createDefaultSourceSpan(),
           name: fb.name,
           isAbstract: false,
-          isFinal: false,
+          isFinal: fb.isFinal === true,
           ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
           ...(Array.isArray(fb.implements)
             ? { implements: [...fb.implements] }

@@ -5763,8 +5763,10 @@ export class SemanticAnalyzer {
 
       // Cannot extend a FINAL FB
       if (fb.extends) {
-        const parentFB = fbMap.get(fb.extends.toUpperCase());
-        if (parentFB && parentFB.isFinal) {
+        const parentFB =
+          fbMap.get(fb.extends.toUpperCase()) ??
+          this.symbolTables.lookupFunctionBlock(fb.extends)?.declaration;
+        if (parentFB?.isFinal === true) {
           this.addError(
             `Cannot extend FINAL FUNCTION_BLOCK '${fb.extends}'.`,
             fb.sourceSpan.startLine,
@@ -5794,6 +5796,23 @@ export class SemanticAnalyzer {
             method.sourceSpan.startCol,
             method.sourceSpan.file,
           );
+        }
+
+        // A FINAL method stays as it is, with or without OVERRIDE
+        if (fb.extends && !method.isOverride) {
+          const inherited =
+            parentMethods.get(method.name.toUpperCase()) ??
+            this.libraryBaseMethods(fb, fbMap)?.find(
+              (m) => m.name.toUpperCase() === method.name.toUpperCase(),
+            );
+          if (inherited?.isFinal === true) {
+            this.addError(
+              `Cannot override FINAL method '${method.name}' from '${fb.extends}'.`,
+              method.sourceSpan.startLine,
+              method.sourceSpan.startCol,
+              method.sourceSpan.file,
+            );
+          }
         }
 
         // OVERRIDE validation
@@ -5991,7 +6010,15 @@ export class SemanticAnalyzer {
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
   ): string[] | undefined {
-    const names: string[] = [];
+    return this.libraryBaseMethods(fb, fbMap)?.map((m) => m.name.toUpperCase());
+  }
+
+  /** The methods of those library bases, the nearest block's first. */
+  private libraryBaseMethods(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+  ): MethodDeclaration[] | undefined {
+    const found: MethodDeclaration[] = [];
     type Step =
       | { kind: "decl"; decl: FunctionBlockDeclaration }
       | { kind: "symbol"; symbol: FunctionBlockSymbol };
@@ -6016,10 +6043,10 @@ export class SemanticAnalyzer {
       if (base.libraryName === undefined) break;
       const methods = base.libraryMethods?.();
       if (methods === undefined) return undefined;
-      for (const m of methods) names.push(m.name.toUpperCase());
+      found.push(...methods);
       current = { kind: "symbol", symbol: base };
     }
-    return names;
+    return found;
   }
 
   private collectParentMethods(

@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * The constants a library TYPE's default names, replaced by their values, so
+ * the default means the same in a program that does not see the library's
+ * globals: `KA[1]`, `KS.a`, `LA.K * 2`.
+ */
+import type {
+  AccessStep,
+  Expression,
+  LiteralExpression,
+  TypeReference,
+  VarDeclaration,
+  VariableExpression,
+} from "../frontend/ast.js";
+import {
+  exactIntegerValue,
+  integerTypeRange,
+  untypedIntegerConstant,
+} from "../literal-utils.js";
+import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
+import {
+  typeUntypedNot,
+  untypedNotTarget,
+  untypedNotValue,
+} from "../semantic/untyped-not.js";
+
+/** How the caller finds the library's declarations. */
+export interface ConstantLookup {
+  /** The global a name declares; `LA.K` has lost its namespace before. */
+  global: (name: string) => VarDeclaration | undefined;
+  member: (type: TypeReference, name: string) => VarDeclaration | undefined;
+  /** The dimensions of ARRAY `type`, through aliases, and its element type. */
+  array: (
+    type: TypeReference,
+  ) => { bounds: Array<[bigint, bigint]>; element: TypeReference } | undefined;
+  /** The elementary type `name` ends at through aliases and subranges, upper case. */
+  elementary: (name: string) => string;
+  withoutNamespace: (value: Expression) => Expression;
+}
+
+const FUNCTIONS = new StdFunctionRegistry();
+const REALS: ReadonlySet<string> = new Set(["REAL", "LREAL"]);
+const NUMBERS: ReadonlySet<string> = new Set([
+  ...REALS,
+  ...["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"],
+  ...["BYTE", "WORD", "DWORD", "LWORD"],
+]);
+
+/** The value of an index of integer literals, typed or not; undefined for another. */
+function integerOf(e: Expression): bigint | undefined {
+  if (e.kind === "ParenthesizedExpression") return integerOf(e.expression);
+  if (e.kind !== "BinaryExpression") return exactIntegerValue(e);
+  const left = integerOf(e.left);
+  const right = integerOf(e.right);
+  if (left === undefined || right === undefined) return undefined;
+  switch (e.operator) {
+    case "+":
+      return left + right;
+    case "-":
+      return left - right;
+    case "*":
+      return left * right;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * `value`, a default of `type`, with each constant's value in place of its
+ * name; undefined when one has no such value. Names that are no global stay.
+ */
+export function withConstantValues(
+  value: Expression,
+  type: TypeReference | undefined,
+  lookup: ConstantLookup,
+): Expression | undefined {
+  const active = new Set<VarDeclaration>();
+
+  const integer = (e: Expression, n: bigint): LiteralExpression => ({
+    kind: "LiteralExpression",
+    sourceSpan: e.sourceSpan,
+    literalType: "INT",
+    value: Number(n),
+    rawValue: String(n),
+  });
+
+  const grouped = (e: Expression): Expression =>
+    e.kind === "LiteralExpression" || e.kind === "ParenthesizedExpression"
+      ? e
+      : {
+          kind: "ParenthesizedExpression",
+          sourceSpan: e.sourceSpan,
+          expression: e,
+        };
+
+  /** `value` as an operand of type `base`, which a bare literal does not show. */
+  const typed = (e: Expression, base: string): Expression => {
+    if (!NUMBERS.has(base)) return grouped(e);
+    const n = exactIntegerValue(e) ?? untypedIntegerConstant(e)?.value;
+    const range = integerTypeRange(base);
+    if (n !== undefined && (!range || (n >= range.min && n <= range.max))) {
+      return {
+        ...integer(e, n),
+        rawValue: REALS.has(base) ? `${base}#${n}.0` : `${base}#${n}`,
+        literalType: REALS.has(base) ? "REAL" : "INT",
+        typePrefix: base,
+      };
+    }
+    let literal = e;
+    let sign = "";
+    while (
+      literal.kind === "ParenthesizedExpression" ||
+      (literal.kind === "UnaryExpression" && literal.operator === "-")
+    ) {
+      if (literal.kind === "UnaryExpression") {
+        sign = sign === "" ? "-" : "";
+        literal = literal.operand;
+      } else literal = literal.expression;
+    }
+    if (
+      literal.kind === "LiteralExpression" &&
+      literal.literalType === "REAL" &&
+      REALS.has(base) &&
+      !literal.rawValue.includes("#")
+    ) {
+      return {
+        ...literal,
+        value: sign === "" ? literal.value : -Number(literal.value),
+        rawValue: `${base}#${sign}${literal.rawValue}`,
+        typePrefix: base,
+      };
+    }
+    const own = e.resolvedType;
+    const from =
+      own?.typeKind === "elementary" && "name" in own
+        ? String(own.name).toUpperCase()
+        : undefined;
+    const conversion = `${from}_TO_${base}`;
+    return from !== undefined &&
+      from !== base &&
+      FUNCTIONS.resolveConversion(conversion) !== undefined
+      ? {
+          kind: "FunctionCallExpression",
+          sourceSpan: e.sourceSpan,
+          functionName: conversion,
+          arguments: [
+            {
+              kind: "Argument",
+              sourceSpan: e.sourceSpan,
+              value: e,
+              isOutput: false,
+            },
+          ],
+        }
+      : grouped(e);
+  };
+
+  /** The value a constant's path ends at and its type, before its own names are read. */
+  const constantAt = (
+    path: VariableExpression,
+    root: VarDeclaration,
+  ): { value: Expression; type: TypeReference } | undefined => {
+    const steps: readonly AccessStep[] =
+      path.accessChain ??
+      (path.subscripts.length > 0
+        ? path.fieldAccess.length === 0
+          ? [{ kind: "subscript", indices: path.subscripts }]
+          : [{ kind: "dereference" }]
+        : path.fieldAccess.map((name) => ({ kind: "field", name })));
+    let at: { value: Expression | undefined; type: TypeReference } = {
+      value: root.initialValue,
+      type: root.type,
+    };
+    for (const step of steps) {
+      if (step.kind === "field") {
+        const member = lookup.member(at.type, step.name);
+        if (member === undefined) return undefined;
+        const given =
+          at.value?.kind === "StructInitializerExpression"
+            ? at.value.elements.find(
+                (e) => e.name.toUpperCase() === step.name.toUpperCase(),
+              )?.value
+            : undefined;
+        // A value that is no list, as a call's result, has no member to read
+        if (
+          at.value !== undefined &&
+          at.value.kind !== "StructInitializerExpression"
+        ) {
+          return undefined;
+        }
+        at = { value: given ?? member.initialValue, type: member.type };
+      } else if (step.kind === "subscript") {
+        const array = lookup.array(at.type);
+        const list = at.value;
+        if (
+          array === undefined ||
+          list?.kind !== "ArrayLiteralExpression" ||
+          list.listForm === "rows" ||
+          step.indices.length !== array.bounds.length
+        ) {
+          return undefined;
+        }
+        let place = 0n;
+        for (const [i, index] of step.indices.entries()) {
+          const read = visit(index, undefined, true);
+          const n = read === undefined ? undefined : integerOf(read);
+          const [low, high] = array.bounds[i]!;
+          if (n === undefined || n < low || n > high) return undefined;
+          place = place * (high - low + 1n) + (n - low);
+        }
+        at = {
+          value:
+            list.fill === true
+              ? list.elements[0]
+              : (list.elements[Number(place)] ?? list.fillRest),
+          type: array.element,
+        };
+      } else return undefined;
+    }
+    return at.value === undefined
+      ? undefined
+      : { value: at.value, type: at.type };
+  };
+
+  const visit = (
+    e: Expression,
+    target: TypeReference | undefined,
+    operand: boolean,
+  ): Expression | undefined => {
+    const base =
+      target === undefined ? undefined : lookup.elementary(target.name);
+    if (!operand && base !== undefined) typeUntypedNot(e, base);
+    const notType = untypedNotTarget(e);
+    if (notType !== undefined) {
+      const n = untypedNotValue(e, notType);
+      if (n !== undefined) return integer(e, n);
+    }
+    switch (e.kind) {
+      case "VariableExpression": {
+        const path = lookup.withoutNamespace(e);
+        if (path.kind !== "VariableExpression" || path.isDereference) return e;
+        const root = path.typedLiteral ? undefined : lookup.global(path.name);
+        if (root === undefined) return path;
+        const at = constantAt(path, root);
+        if (at === undefined || active.has(root)) return undefined;
+        // Cut to its declared length, which no default text can say
+        if (
+          typeof at.type.maxLength === "number" &&
+          at.value.kind === "LiteralExpression" &&
+          String(at.value.value).length > at.type.maxLength
+        ) {
+          return undefined;
+        }
+        active.add(root);
+        const read = visit(at.value, at.type, false);
+        active.delete(root);
+        if (read === undefined) return undefined;
+        const own = lookup.elementary(at.type.name);
+        const same =
+          own === base ||
+          (!REALS.has(own) && !(base !== undefined && REALS.has(base)));
+        return operand || (base !== undefined && !same)
+          ? typed(read, own)
+          : read;
+      }
+      case "ParenthesizedExpression": {
+        const expression = visit(e.expression, target, operand);
+        return expression === undefined ? undefined : { ...e, expression };
+      }
+      case "UnaryExpression": {
+        const inner = visit(e.operand, undefined, true);
+        return inner === undefined ? undefined : { ...e, operand: inner };
+      }
+      case "BinaryExpression": {
+        const left = visit(e.left, undefined, true);
+        const right = visit(e.right, undefined, true);
+        return left === undefined || right === undefined
+          ? undefined
+          : { ...e, left, right };
+      }
+      case "FunctionCallExpression": {
+        const args = e.arguments.map((a) => {
+          const read = visit(a.value, undefined, true);
+          return read === undefined ? undefined : { ...a, value: read };
+        });
+        return args.includes(undefined)
+          ? undefined
+          : { ...e, arguments: args as typeof e.arguments };
+      }
+      case "ArrayLiteralExpression": {
+        if (e.fill === true || e.fillRest !== undefined) return undefined;
+        // The rows of one ARRAY[..., ...] share its element type
+        const element =
+          target === undefined
+            ? undefined
+            : (lookup.array(target)?.element ?? target);
+        const elements = e.elements.map((x) => visit(x, element, false));
+        return elements.includes(undefined)
+          ? undefined
+          : { ...e, elements: elements as Expression[] };
+      }
+      case "StructInitializerExpression": {
+        const elements = e.elements.map((x) => {
+          const member =
+            target === undefined ? undefined : lookup.member(target, x.name);
+          const read = visit(x.value, member?.type, false);
+          return read === undefined ? undefined : { ...x, value: read };
+        });
+        return elements.includes(undefined)
+          ? undefined
+          : { ...e, elements: elements as typeof e.elements };
+      }
+      default:
+        return e;
+    }
+  };
+  return visit(value, type, false);
+}

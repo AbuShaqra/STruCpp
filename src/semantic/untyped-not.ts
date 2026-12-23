@@ -7,6 +7,7 @@
  */
 
 import type { Expression } from "../frontend/ast.js";
+import { exactIntegerValue } from "../literal-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 
 const BIT_STRINGS: ReadonlySet<string> = new Set([
@@ -138,6 +139,40 @@ export function untypedNotTarget(expr: Expression): string | undefined {
     isUntypedIntegerConstant(operand)
     ? name
     : undefined;
+}
+
+/** The value of NOT-expression `expr` of untyped constants in type `type`; undefined for another. */
+export function untypedNotValue(
+  expr: Expression,
+  type: string,
+): bigint | undefined {
+  const bits = ELEMENTARY_TYPES[type]?.sizeBits;
+  if (bits === undefined || !isUntypedIntegerConstant(expr)) return undefined;
+  const value = (e: Expression): bigint | undefined => {
+    const operand = notOperand(e);
+    if (operand !== undefined) {
+      const inner = value(operand);
+      return inner === undefined ? undefined : ~inner;
+    }
+    if (e.kind === "ParenthesizedExpression") return value(e.expression);
+    if (e.kind === "BinaryExpression") {
+      const left = value(e.left);
+      const right = value(e.right);
+      if (left === undefined || right === undefined) return undefined;
+      const op = e.operator;
+      return op === "AND"
+        ? left & right
+        : op === "OR"
+          ? left | right
+          : left ^ right;
+    }
+    return exactIntegerValue(e);
+  };
+  const result = value(expr);
+  if (result === undefined) return undefined;
+  return BIT_STRINGS.has(type) || type.startsWith("U")
+    ? BigInt.asUintN(bits, result)
+    : BigInt.asIntN(bits, result);
 }
 
 /**

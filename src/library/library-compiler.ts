@@ -40,6 +40,7 @@ import type { LibraryGroupSourceFile } from "./library-group.js";
 import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
+import { type ConstantLookup, withConstantValues } from "./constant-values.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 import { headerSubrangeLow } from "./library-utils.js";
@@ -968,6 +969,61 @@ function arrayElementType(
   return undefined;
 }
 
+function namedType(
+  name: string,
+  sourceSpan: TypeReference["sourceSpan"],
+): TypeReference {
+  return {
+    kind: "TypeReference",
+    sourceSpan,
+    name,
+    isReference: false,
+    referenceKind: "none",
+  };
+}
+
+/** The constant bounds and element type of ARRAY `type`, through aliases; undefined for another type. */
+function arrayShapeOf(
+  type: TypeReference,
+  ast: CompilationUnit,
+): ReturnType<ConstantLookup["array"]> {
+  const element = arrayElementType(type, ast);
+  let dimensions: readonly { start?: unknown; end?: unknown }[] | undefined =
+    type.arrayDimensions;
+  let current = type;
+  for (let depth = 0; depth < 32 && dimensions === undefined; depth++) {
+    const def = typeNamed(ast, current.name)?.definition;
+    if (def?.kind === "ArrayDefinition") {
+      dimensions = def.dimensions.map((d) => ({
+        start: d.start && constantBound(d.start, ast),
+        end: d.end && constantBound(d.end, ast),
+      }));
+    } else if (def?.kind === "TypeReference") {
+      dimensions = def.arrayDimensions;
+      current = def;
+    } else return undefined;
+  }
+  const bounds: Array<[bigint, bigint]> = [];
+  for (const { start, end } of dimensions ?? []) {
+    if (typeof start !== "number" || typeof end !== "number") return undefined;
+    bounds.push([BigInt(start), BigInt(end)]);
+  }
+  return element === undefined || bounds.length === 0
+    ? undefined
+    : { bounds, element };
+}
+
+/** The warning of a TYPE whose default a program using the library does not get. */
+function lostDefault(type: TypeDeclaration): LibraryCompileError {
+  const { file, startLine, startCol } = type.sourceSpan;
+  return {
+    message: `The default of TYPE '${type.name}' cannot be stored in the library: a program's variables of the type do not start at it; write it with literals`,
+    line: startLine,
+    column: startCol,
+    ...(file !== undefined ? { file } : {}),
+  };
+}
+
 /** What a structured default's names may mean beyond the library's own declarations. */
 interface DefaultContext {
   stNamespace: string;
@@ -1306,6 +1362,7 @@ function serializeMethod(
       ? { visibility: method.visibility }
       : {}),
     ...(method.fromAction === true ? { fromAction: true as const } : {}),
+    ...(method.isFinal ? { isFinal: true as const } : {}),
   };
 }
 
@@ -1460,6 +1517,8 @@ function tagDocumentation<T extends { name: string; documentation?: string }>(
 
 /** Inputs for building one library manifest from a shared or single compile. */
 interface LibraryManifestBuildInput {
+  /** Told of each TYPE whose default the manifest cannot hold. */
+  defaultLost: (type: TypeDeclaration) => void;
   identity: {
     name: string;
     version: string;
@@ -1589,6 +1648,19 @@ function buildLibraryManifest(
         .map((d) => [d.name.toUpperCase(), d.name]),
     ),
   };
+  const constantLookup: ConstantLookup = {
+    global: (name) => globalDeclaration(name, ast),
+    member: (type, name) => memberDeclaration(type, name, ast),
+    array: (type) => arrayShapeOf(type, ast),
+    elementary: (name) => {
+      const upper = aliasElementary(name, ast);
+      const def = typeNamed(ast, upper)?.definition;
+      return def?.kind === "SubrangeDefinition"
+        ? aliasElementary(def.baseType.name, ast)
+        : upper;
+    },
+    withoutNamespace: (value) => withoutNamespace(value, stNamespace, ast),
+  };
   return {
     name: input.identity.name,
     version: input.identity.version,
@@ -1666,6 +1738,7 @@ function buildLibraryManifest(
                   properties: fb.properties.map(serializeProperty),
                   ...serializeTemps(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                  ...(fb.isFinal ? { isFinal: true as const } : {}),
                   ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
                   ...(fb.implements !== undefined && fb.implements.length > 0
                     ? { implements: [...fb.implements] }
@@ -1769,6 +1842,17 @@ function buildLibraryManifest(
             }
           }
           Object.assign(entry, aliasBase(t.definition));
+          // The default with its constants' values; a list as written, since a
+          // consumer gives its other elements their default
+          const asWritten =
+            t.defaultValue && writtenInitializer(t.defaultValue);
+          const defaultValue =
+            asWritten &&
+            withConstantValues(
+              asWritten,
+              namedType(t.name, t.sourceSpan),
+              constantLookup,
+            );
           if (t.definition.kind === "SubrangeDefinition") {
             // Its base, so a consumer resolves the subrange to an elementary type
             entry.baseType = t.definition.baseType.name;
@@ -1789,30 +1873,29 @@ function buildLibraryManifest(
             // A subrange's own default (`INT(4..8) := 6`), where its variables start
             const constant = (name: string) =>
               libraryConstantText(name, ast, 0);
-            if (t.defaultValue !== undefined) {
+            if (defaultValue !== undefined) {
               const inline =
-                t.defaultValue.kind === "VariableExpression" &&
-                t.defaultValue.fieldAccess.length === 0 &&
-                t.defaultValue.subscripts.length === 0 &&
-                !t.defaultValue.isDereference
-                  ? constant(t.defaultValue.name)
+                defaultValue.kind === "VariableExpression" &&
+                defaultValue.fieldAccess.length === 0 &&
+                defaultValue.subscripts.length === 0 &&
+                !defaultValue.isDereference
+                  ? constant(defaultValue.name)
                   : undefined;
               const global =
-                inline === undefined && isGlobalReference(t.defaultValue, ast);
+                inline === undefined && isGlobalReference(defaultValue, ast);
               const folded = global
-                ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+                ? foldLiteralValue(defaultValue, ast, new Set(), true)
                 : undefined;
               const text =
                 global && folded === undefined
                   ? undefined
-                  : serializeInitialValue(folded ?? t.defaultValue, constant);
+                  : serializeInitialValue(folded ?? defaultValue, constant);
               if (text !== undefined) entry.defaultValue = text;
             }
           }
           // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
-          if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
-            // The list as written: a consumer gives its other elements their default
-            const written = writtenInitializer(t.defaultValue);
+          if (t.definition.kind === "ArrayDefinition" && defaultValue) {
+            const written = defaultValue;
             const constant = (name: string) =>
               libraryConstantText(name, ast, 0);
             const global = isGlobalReference(written, ast);
@@ -1848,9 +1931,8 @@ function buildLibraryManifest(
             if (text !== undefined) entry.defaultValue = text;
           }
           // An alias TYPE's own default, so a consumer's variables start at it
-          if (t.definition.kind === "TypeReference" && t.defaultValue) {
-            // The list as written: a consumer gives its other elements their default
-            const written = writtenInitializer(t.defaultValue);
+          if (t.definition.kind === "TypeReference" && defaultValue) {
+            const written = defaultValue;
             const constant = (name: string) =>
               libraryConstantText(name, ast, 0);
             // A global or member path is folded to its literal value: the
@@ -1911,6 +1993,15 @@ function buildLibraryManifest(
               text = `LTIME_TO_TIME(${text})`;
             }
             if (text !== undefined) entry.defaultValue = text;
+          }
+          if (
+            asWritten !== undefined &&
+            entry.defaultValue === undefined &&
+            ["SubrangeDefinition", "ArrayDefinition", "TypeReference"].includes(
+              t.definition.kind,
+            )
+          ) {
+            input.defaultLost(t);
           }
           return tagDocumentation(tagCategory(entry, catByName), docByName);
         }),
@@ -2474,6 +2565,7 @@ export function compileLibrary(
       namespace: options.namespace,
       stNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
     },
+    defaultLost: (type) => warnings.push(lostDefault(type)),
     ast,
     emittedAst: emitted.ast,
     renamed,
@@ -3002,6 +3094,8 @@ export function compileLibraries(
         namespace: library.namespace,
         stNamespace: library.stNamespace,
       },
+      defaultLost: (type) =>
+        emittedWarnings.push({ ...lostDefault(type), library: library.name }),
       ast: declaredAst,
       emittedAst,
       renamed,
