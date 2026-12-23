@@ -5847,6 +5847,7 @@ export class TypeChecker {
     }
 
     this.refuseReferenceToCaret(expr, symbol);
+    if (this.refuseMismatchedCaret(expr, scope)) return undefined;
 
     // Whether the storage reached so far lies in a UNION (reset by a dereference).
     let inUnion = false;
@@ -6673,6 +6674,102 @@ export class TypeChecker {
       if (kind === "pointer_to") pointer ??= type;
     }
     return pointer;
+  }
+
+  /** Accesses checked by refuseMismatchedCaret, with its verdict. */
+  private checkedCarets = new WeakMap<VariableExpression, boolean>();
+
+  /**
+   * `p.x` with `p` a POINTER TO, which needs `p^.x`, and `i^` with `i` no
+   * pointer: neither has a C++ form. True when reported.
+   */
+  private refuseMismatchedCaret(
+    expr: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    const seen = this.checkedCarets.get(expr);
+    if (seen !== undefined) return seen;
+    const refused = this.mismatchedCaret(expr, scope);
+    this.checkedCarets.set(expr, refused !== undefined);
+    if (refused === undefined) return false;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    this.addError(refused, startLine, startCol, file);
+    return true;
+  }
+
+  private mismatchedCaret(
+    expr: VariableExpression,
+    scope: Scope,
+  ): string | undefined {
+    const steps: AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+    let path = expr.name;
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      // THIS and SUPER are pointers to the block itself
+      const type =
+        step.kind === "subscript" ||
+        (i === 0 && ["THIS", "SUPER"].includes(path.toUpperCase()))
+          ? undefined
+          : this.accessedDeclaredType(
+              {
+                kind: "VariableExpression",
+                sourceSpan: expr.sourceSpan,
+                name: expr.name,
+                subscripts: [],
+                fieldAccess: [],
+                isDereference: false,
+                accessChain: steps.slice(0, i),
+              },
+              scope,
+            );
+      if (type !== undefined) {
+        const levels = this.referenceLevelsOfType(type);
+        const implicit = levels[0] === "reference_to";
+        const outer = implicit ? levels[1] : levels[0];
+        if (step.kind === "field" && outer !== undefined) {
+          const what = outer === "ref_to" ? "REF_TO" : "POINTER TO";
+          return `'${path}' is a ${what}; its target is reached with '^': '${path}^.${step.name}'`;
+        }
+        if (step.kind === "dereference" && outer === undefined) {
+          if (implicit) {
+            // refuseReferenceToCaret reports the variable itself
+            return i === 0
+              ? undefined
+              : `'${path}' is a REFERENCE TO, dereferenced implicitly: '^' does not apply to it`;
+          }
+          const shown = this.valueTypeShown(type);
+          return shown === undefined
+            ? undefined
+            : `'${path}' is ${shown}, not a POINTER TO or REF_TO: '^' does not apply to it`;
+        }
+      }
+      path +=
+        step.kind === "field"
+          ? `.${step.name}`
+          : step.kind === "dereference"
+            ? "^"
+            : "[...]";
+    }
+    return undefined;
+  }
+
+  /** `type`, known to be no pointer, as a message shows it; undefined when the type is unknown. */
+  private valueTypeShown(type: AccessType): string | undefined {
+    if (type.arrayDimensions !== undefined) return "an ARRAY";
+    const base = this.aliasBase(type.name);
+    const known =
+      ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined ||
+      base === "STRING" ||
+      base === "WSTRING" ||
+      this.typeDefinitionByName(base) !== undefined ||
+      this.symbolTables.lookupFunctionBlock(base) !== undefined;
+    return known ? type.name : undefined;
   }
 
   /** Variables already checked by refuseReferenceToCaret. */
@@ -20771,7 +20868,7 @@ export class TypeChecker {
         }
         if (!this.isDescriptorAddressStore(stmt.target, stmt.value, scope)) {
           this.validateAssignment(
-            targetType,
+            targetType ?? this.deepPointeeType(stmt.target, scope),
             valueType ?? reached,
             stmt.target,
             stmt.value,
@@ -28341,6 +28438,28 @@ export class TypeChecker {
       type.arrayDimensions === undefined
       ? type.name
       : undefined;
+  }
+
+  /** The elementary type `s.pp^^ := v` stores into, which the access itself leaves untyped; no CHAR. */
+  private deepPointeeType(
+    target: Expression,
+    scope: Scope,
+  ): IECType | undefined {
+    if (this.untypedDereferences || !this.reachesThroughDereference(target)) {
+      return undefined;
+    }
+    const declared = this.storeTargetDeclaredType(target, scope);
+    if (
+      declared === undefined ||
+      declared.arrayDimensions !== undefined ||
+      this.referenceLevelsOfType(declared).length > 0
+    ) {
+      return undefined;
+    }
+    const base = canonicalElementaryName(this.aliasBase(declared.name));
+    return base === "CHAR" || base === "WCHAR"
+      ? undefined
+      : ELEMENTARY_TYPES[base];
   }
 
   private aliasBase(name: string): string {

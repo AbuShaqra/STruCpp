@@ -69,7 +69,7 @@ it("records the default as text, constants and enumeration members resolved", ()
     separate().manifest.types.map((t) => [t.name, t.defaultValue]),
   );
   expect(types.get("ST2")).toBe(
-    "(A := 7 + 1, E := EN#E1, V := [(B := 7), (C := -4)], T := LTIME_TO_TIME(LTIME#5MS), S := 'a;b')",
+    "(A := INT#7 + 1, E := EN#E1, V := [(B := 7), (C := -4)], T := LTIME_TO_TIME(LTIME#5MS), S := 'a;b')",
   );
   expect(types.get("ASX")).toBe("[(A := 12), (V := [(B := 5)])]");
 });

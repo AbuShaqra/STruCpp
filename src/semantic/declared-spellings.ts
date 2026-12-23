@@ -356,7 +356,7 @@ export function testFileSpellings(
 
 /** A quoted name: dotted and indexed paths (`'A.B'`, `'A[1].B'`). */
 const QUOTED_NAME =
-  /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]'\n]*\])*)'/g;
+  /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+)|\[[^\]'\n]*\])*)'/g;
 
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
