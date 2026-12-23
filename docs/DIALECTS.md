@@ -164,6 +164,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `fb_input_read`               | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                                                                                                                                                                          |
 | `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                                                                                                                                                                           |
 | `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block (default set)                                                                                                                                                                                                                                                              |
+| `bit_variables`               | `BIT` as the type of a FUNCTION_BLOCK's variable, input or output and of a METHOD's or PROPERTY's result, stored as a BOOL ([below](#bit-members))                                                                                                                                                                                                                 |
 | `enum_as_number`              | an enumeration's number where TwinCAT takes it: integer `CASE` labels for an enumeration, an enumeration's values as labels for an integer, an enumeration as `FOR` control variable, stored in a REAL or LREAL, and as argument of the numeric standard functions, beside an integer in `SEL`, `MUX`, `MAX`, `MIN` and `LIMIT` included (with `enum_integer_ops`) |
 | `strict_enumerations`         | the `{attribute 'strict'}` pragma on a TYPE enumeration: a variable of it takes the enumeration's own values only, and no arithmetic uses it ([below](#strict-enumerations)); without the feature the pragma is ignored with a warning                                                                                                                             |
 | `var_in_out_constant`         | `VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it (default set)                                                                                                                                                                                                                                                                           |
@@ -1483,9 +1484,15 @@ END_STRUCT END_TYPE
   STRUCT is reached through a TYPE alias or is a FUNCTION or METHOD result or a PROPERTY value), `REF=`
   binding to it, binding it to a `REFERENCE TO` input or a `VAR_IN_OUT`, and binding it to
   a FUNCTION or METHOD `VAR_OUTPUT` (`=>`), which is passed by reference.
-- BIT is accepted only as the type of a STRUCT member: a variable, an FB member, an ARRAY OF BIT, a
+- Under `bit_variables` (TwinCAT profile only) BIT is also the type of a FUNCTION_BLOCK's `VAR`, `VAR_INPUT` and
+  `VAR_OUTPUT` (`CONSTANT` and `RETAIN` too) and of a METHOD's or PROPERTY's result, and `TYPE AL_B : BIT; END_TYPE` names
+  it. Such a BIT is stored as a BOOL, not packed: `SIZEOF` of the block differs from TwinCAT's. It binds neither to `REF=`,
+  `REF()`, a `REFERENCE TO` input nor a `VAR_IN_OUT`; `ADR` of it is the address of its byte, with a warning. TwinCAT
+  accepts BIT in the same places (C0203 and C0204 elsewhere). Without the feature it is `BIT as a FUNCTION_BLOCK variable
+  needs the feature bit_variables`.
+- Otherwise BIT is accepted only as the type of a STRUCT member: a variable, an ARRAY OF BIT, a
   `POINTER TO BIT`, a UNION member or a `STRUCT OVERLAP` member (whose members share one storage, as a
-  UNION's) is `BIT is allowed only as the type of a STRUCT member`. With the feature off a BIT member is
+  UNION's) is `BIT is allowed only as the type of a STRUCT member` (with `bit_variables` the message names its places too). With the feature off a BIT member is
   `BIT as a STRUCT member needs the feature bit_type`; BIT elsewhere, a UNION or `STRUCT OVERLAP` member
   included, stays an undefined type (`Undefined type 'BIT' in PROGRAM 'MAIN'`, `... in FUNCTION_BLOCK
   'FB_A'`, `... in UNION 'ST_O'`). A TYPE or POU named `BIT` wins in every dialect.

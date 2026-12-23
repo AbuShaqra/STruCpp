@@ -213,8 +213,10 @@ This file is the summary; that file is the detail.
   initial value of a POINTER TO (`startsAtInteger`) also in a STRUCT or global, and of a pointer input of FB_init; named constants stay
   refused, as in TwinCAT. Tests: `enum-output-captures-e2e.test.ts`.
 - **New findings from TwinCAT, after batch 7:** (F11)
-  `BIT` is allowed in a STRUCT and a FUNCTION_BLOCK's variables only: not in a GVL or a FUNCTION (C0203), nor as ARRAY element
-  (C0206), POINTER (C0205) or REFERENCE target (C0272); this settles the open question of BIT outside STRUCTs. For F5
+  is done on branch `feature/twincat-bit-variables` (not merged): `BIT` as a FUNCTION_BLOCK's VAR, VAR_INPUT, VAR_OUTPUT and as a METHOD's or
+  PROPERTY's result, by the feature `bit_variables` (TwinCAT profile only; `lowerBitType`, `bit-type.ts`; tests `bit-variables-e2e.test.ts`),
+  stored as a BOOL. TwinCAT refuses it in a GVL, a PROGRAM or a FUNCTION (C0203), VAR_IN_OUT, VAR_TEMP, VAR_STAT (C0204), as ARRAY element
+  (C0206), POINTER (C0205) or REFERENCE target (C0272). For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
 - **Enumerations as in TwinCAT (branch `feature/twincat-strict-enumerations`, merged):** two features, on in `dialects/twincat3.json` only.
@@ -239,6 +241,8 @@ This file is the summary; that file is the detail.
   `f.GS()^.p^` are refused; (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
   it; (F79) a PROGRAM variable's initial value naming a later variable reads it uninitialized; (F80) one variable bound to two enumeration
   in/outs of a call is copied twice, by reference in TwinCAT.
+- **Found while testing BIT variables, open:** (F81) `VAR_STAT` (TwinCAT: a local kept between calls, in a FUNCTION, METHOD or
+  FUNCTION_BLOCK, there one for all instances) is not parsed at all; it needs its own switch.
 - **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature

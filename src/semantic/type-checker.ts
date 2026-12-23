@@ -25966,8 +25966,9 @@ export class TypeChecker {
   }
 
   /**
-   * A BIT member of a STRUCT (feature bit_type) has no address of its own: it
-   * cannot be referenced or bound to an in/out. True when it was refused.
+   * A BIT member of a STRUCT (feature bit_type) or of a FUNCTION_BLOCK
+   * (bit_variables) has no address of its own: it cannot be referenced or bound
+   * to an in/out. True when it was refused.
    */
   private refuseBitMember(
     expr: Expression,
@@ -25976,9 +25977,24 @@ export class TypeChecker {
   ): boolean {
     let e = expr;
     while (e.kind === "ParenthesizedExpression") e = e.expression;
-    if (e.kind !== "VariableExpression" || !this.hasMemberAccess(e)) {
-      return false;
-    }
+    if (e.kind !== "VariableExpression") return false;
+    const type = this.bitTypeOf(e, scope);
+    if (type?.bit !== true && type?.bitVariable !== true) return false;
+    const path = bitAccessPath(e);
+    this.addError(
+      `${what} the BIT ${this.hasMemberAccess(e) ? "member" : "variable"} ${path}: a BIT has no address of its own; copy it to a BOOL variable first`,
+      e.sourceSpan.startLine,
+      e.sourceSpan.startCol,
+      e.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** The declared type of `e`, where a BIT is marked (`bit`, `bitVariable`). */
+  private bitTypeOf(
+    e: VariableExpression,
+    scope: Scope,
+  ): TypeReference | undefined {
     let base: AccessType | undefined;
     if (this.isSelfMember(e)) {
       base = { name: this.currentFBName!, referenceKind: "none" };
@@ -25990,19 +26006,17 @@ export class TypeChecker {
           : undefined;
       base ??= this.resultVariableType(e.name);
     }
-    const type =
-      base === undefined
+    if (base === undefined) return undefined;
+    if (!this.hasMemberAccess(e)) {
+      return e.isDereference || e.subscripts.length > 0
         ? undefined
-        : resolveAccessType(this.bitAliasTarget(base), e, this.bitAccessLookup);
-    if ((type as TypeReference | undefined)?.bit !== true) return false;
-    const path = bitAccessPath(e);
-    this.addError(
-      `${what} the BIT member ${path}: a BIT has no address of its own; copy it to a BOOL variable first`,
-      e.sourceSpan.startLine,
-      e.sourceSpan.startCol,
-      e.sourceSpan.file,
-    );
-    return true;
+        : (base as TypeReference);
+    }
+    return resolveAccessType(
+      this.bitAliasTarget(base),
+      e,
+      this.bitAccessLookup,
+    ) as TypeReference | undefined;
   }
 
   /** The type of the FUNCTION or METHOD result, or the PROPERTY value, `name` is here. */
@@ -26277,7 +26291,22 @@ export class TypeChecker {
       !this.findUserFunction(name) &&
       args.length > 0
     ) {
-      this.refuseBitMember(args[0]!.value, `${name}() cannot take`, scope);
+      let taken = args[0]!.value;
+      while (taken.kind === "ParenthesizedExpression") taken = taken.expression;
+      if (
+        name === "ADR" &&
+        taken.kind === "VariableExpression" &&
+        this.bitTypeOf(taken, scope)?.bitVariable === true
+      ) {
+        this.addWarning(
+          `ADR() of the BIT ${bitAccessPath(taken)} gives the address of the byte that holds it`,
+          taken.sourceSpan.startLine,
+          taken.sourceSpan.startCol,
+          taken.sourceSpan.file,
+        );
+        return;
+      }
+      this.refuseBitMember(taken, `${name}() cannot take`, scope);
       return;
     }
     const inputs =
@@ -26287,6 +26316,12 @@ export class TypeChecker {
     if (!this.isFBInstanceCall(expr, scope)) {
       for (const arg of args) {
         if (!arg.isOutput) continue;
+        if (
+          arg.value.kind === "VariableExpression" &&
+          this.bitTypeOf(arg.value, scope)?.bitVariable === true
+        ) {
+          continue;
+        }
         this.refuseBitMember(
           arg.value,
           `VAR_OUTPUT '${(arg.name ?? "").toUpperCase()}' cannot be bound to`,

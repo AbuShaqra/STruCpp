@@ -389,6 +389,15 @@ export const FEATURES = Object.freeze(
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
     },
+    bit_variables: {
+      docs: "`BIT` as the type of a FUNCTION_BLOCK's variable, input or output and of a METHOD's or PROPERTY's result, stored as a BOOL ([below](#bit-members))",
+      summary:
+        "BIT as the type of a FUNCTION_BLOCK's variables and of METHOD and PROPERTY results",
+      constructs: [
+        "BIT as a FUNCTION_BLOCK variable",
+        "BIT as the result of a METHOD or PROPERTY",
+      ],
+    },
     enum_as_number: {
       docs: "an enumeration's number where TwinCAT takes it: integer `CASE` labels for an enumeration, an enumeration's values as labels for an integer, an enumeration as `FOR` control variable, stored in a REAL or LREAL, and as argument of the numeric standard functions, beside an integer in `SEL`, `MUX`, `MAX`, `MIN` and `LIMIT` included (with `enum_integer_ops`)",
       summary:

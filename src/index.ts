@@ -2799,14 +2799,17 @@ function runPipeline(
     loweringErrors.push(
       ...lowerBitType(
         ast,
-        hasFeature(dialect.features, FEATURES.bit_type),
+        {
+          members: hasFeature(dialect.features, FEATURES.bit_type),
+          variables: hasFeature(dialect.features, FEATURES.bit_variables),
+        },
         (name) =>
           (mergedOptions.libraries ?? []).some((a) =>
             [...a.manifest.types, ...a.manifest.functionBlocks].some(
               (d) => d.name.toUpperCase() === name,
             ),
           ),
-        profilesWithFeature(dialect, FEATURES.bit_type),
+        (feature) => profilesWithFeature(dialect, feature),
       ),
     );
     // A library alias TYPE's default, onto this compile's declarations of it

@@ -68,6 +68,7 @@
     "default_var_external_access",
     "qualified_only_attribute",
     "var_in_out_constant",
+    "bit_variables",
     "enum_as_number",
     "strict_enumerations"
   ],
