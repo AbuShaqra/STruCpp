@@ -15903,9 +15903,8 @@ export class CodeGenerator {
 
   /**
    * The values of the selector a label of integer literals matches: none for
-   * one outside its type; a range as far as the type of a computed selector
-   * goes, while one of a variable converts to its type. Undefined for a label
-   * that is no literal, or a selector that is no integer.
+   * one outside its type; a range as far as that type goes. Undefined for a
+   * label that is no literal, or a selector that is no integer.
    */
   private labelValues(
     selector: Expression,
@@ -15918,16 +15917,19 @@ export class CodeGenerator {
       return undefined;
     }
     const sameWidth = label.sameWidth === true;
-    const start = labelInSelectorType(label.start, from, type, sameWidth);
-    const end =
-      label.end === undefined
-        ? start
-        : labelInSelectorType(label.end, to, type, sameWidth);
+    // A bound of a range narrower than 32 bits goes by its value
+    const byValue = label.end !== undefined && (INTEGER_BITS[type] ?? 64) < 32;
+    const placed = (
+      bound: Expression,
+      value: bigint,
+    ): ReturnType<typeof labelInSelectorType> => {
+      const place = labelInSelectorType(bound, value, type, sameWidth);
+      return byValue && place === "pattern" ? "outside" : place;
+    };
+    const start = placed(label.start, from);
+    const end = label.end === undefined ? start : placed(label.end, to);
     if (start === undefined || end === undefined) return undefined;
-    if (
-      (start !== "outside" && end !== "outside") ||
-      (label.end !== undefined && !isOperation(selector))
-    ) {
+    if (start !== "outside" && end !== "outside") {
       return this.wrappedRange(from, to, type);
     }
     const { min, max } = integerTypeRange(type) ?? {
