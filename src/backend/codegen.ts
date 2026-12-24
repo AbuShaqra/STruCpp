@@ -1521,6 +1521,8 @@ export class CodeGenerator {
   private sequencedCalls = new Set<Expression>();
   /** Calls of sequencedCalls whose omitted defaults follow every argument (argumentsMeetDefaults). */
   private defaultsAfterArguments = new Set<Expression>();
+  /** Receivers of METHOD calls to bind ahead of the arguments (sequenceCallArguments). */
+  private receiverHolds = new Map<Expression, { name: string; code: string }>();
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
 
@@ -13548,7 +13550,7 @@ export class CodeGenerator {
    * snapshots (iec_snapshot) that the call then reads, so a later argument's
    * write does not reach an earlier one. A call copied in place
    * (wrapGlobalInOutCall) snapshots all of them, so its copy-in follows
-   * every argument.
+   * every argument. The receiver of a METHOD call is bound before them.
    */
   private sequenceCallArguments(
     call: FunctionCallExpression | MethodCallExpression,
@@ -13586,7 +13588,9 @@ export class CodeGenerator {
             a.value.unionMember !== true &&
             this.readsToBind(a),
         );
-    if (early.length === 0 && earlyBound.length === 0) return generate();
+    if (early.length === 0 && earlyBound.length === 0 && !wrapped) {
+      return generate();
+    }
     const n = this.tempVarCounter++;
     const types = this.boundParameters(call);
     const decls = call.arguments.flatMap((a, i) => {
@@ -13614,11 +13618,55 @@ export class CodeGenerator {
       }
       return [];
     });
+    // The receiver comes before every argument that is evaluated ahead
+    const hold = this.receiverMayMove(call)
+      ? { name: `__sqr${n}`, code: "" }
+      : undefined;
+    if (hold !== undefined) this.receiverHolds.set(call, hold);
     const body = generate();
+    this.receiverHolds.delete(call);
+    if (hold !== undefined && hold.code !== "") {
+      decls.unshift(`auto&& ${hold.name} = ${hold.code};`);
+    }
     for (const a of [...early, ...earlyBound]) {
       this.argumentSnapshots.delete(a.value);
     }
+    if (decls.length === 0) return body;
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /** Whether the receiver of METHOD call `call` depends on what an argument can write. */
+  private receiverMayMove(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): boolean {
+    if (call.kind === "FunctionCallExpression") {
+      const dot = call.functionName.indexOf(".");
+      if (dot < 0 || call.instance !== undefined) return false;
+      const root = call.functionName.slice(0, dot).toUpperCase();
+      return root !== "THIS" && root !== "SUPER";
+    }
+    const { object } = call;
+    if (object.kind !== "VariableExpression" || object.isDereference) {
+      return true;
+    }
+    const owner = this.methodCallOwnerType(object);
+    return (
+      owner === undefined ||
+      this.isInterfaceType(owner) ||
+      this.scopeRefKind(object.name.toUpperCase()) === "reference_to" ||
+      this.accessSteps(object).length > 0
+    );
+  }
+
+  /** The name that stands for `receiver` where sequenceCallArguments binds it ahead, else itself. */
+  private holdReceiver(
+    call: FunctionCallExpression | MethodCallExpression,
+    receiver: string,
+  ): string {
+    const hold = this.receiverHolds.get(call);
+    if (hold === undefined) return receiver;
+    hold.code = receiver;
+    return hold.name;
   }
 
   /**
@@ -21202,7 +21250,10 @@ export class CodeGenerator {
         ? this.resolveMethodName(ownerType, expr.methodName)
         : this.resolveMethodNameGlobal(expr.methodName),
     );
-    const receiver = this.methodCallReceiver(expr, ownerType);
+    const receiver = this.holdReceiver(
+      expr,
+      this.methodCallReceiver(expr, ownerType),
+    );
     const defaultCall = this.defaultCallContext(ownerType, receiver);
     const callReceiver = (): string => defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
@@ -23114,7 +23165,8 @@ export class CodeGenerator {
           this.ownPropertyValueType(prefix) !== undefined
             ? this.ownPropertyReceiver(prefix, expr)
             : this.ownResultReceiver(prefixUpper, instance, expr);
-        const receiver =
+        const receiver = this.holdReceiver(
+          expr,
           ownProperty !== undefined
             ? ownerType !== undefined && this.isInterfaceType(ownerType)
               ? `itf_ref(${ownProperty})`
@@ -23132,7 +23184,8 @@ export class CodeGenerator {
                     ? this.refTarget(instance(), prefix, expr)
                     : this.isBlockInOutInstance(prefix)
                       ? instance()
-                      : this.resolveVariableBaseName(prefix);
+                      : this.resolveVariableBaseName(prefix),
+        );
         const defaultCall = this.defaultCallContext(ownerType, receiver);
         const callReceiver = (): string => defaultCall?.receiver ?? receiver;
         const hiddenOwner =

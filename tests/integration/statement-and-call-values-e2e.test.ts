@@ -68,7 +68,89 @@ interface Case {
   vendor?: true;
 }
 
+const BUMP =
+  "FUNCTION Bump : INT VAR_IN_OUT z : INT; END_VAR z := z + 1; Bump := z; END_FUNCTION\n";
+const RECEIVER = `${BUMP}FUNCTION_BLOCK Kb
+VAR n : INT; END_VAR
+METHOD PUBLIC Mx : INT VAR_INPUT a, b : INT; END_VAR n := n * 100 + a * 10 + b; Mx := n; END_METHOD
+METHOD PUBLIC Mo VAR_INPUT a, b : INT; END_VAR VAR_OUTPUT o : INT; END_VAR n := n + 1; o := n; END_METHOD
+METHOD PUBLIC Gn : INT Gn := n; END_METHOD
+END_FUNCTION_BLOCK
+`;
+
 const CASES: Case[] = [
+  {
+    name: "the receiver of a METHOD call before its arguments, an element",
+    shared: `${RECEIVER}TYPE St : STRUCT q : ARRAY[0..5] OF Kb; END_STRUCT END_TYPE
+FUNCTION_BLOCK Kc
+VAR k : ARRAY[0..5] OF Kb; i : INT; END_VAR
+METHOD PUBLIC Go : INT i := 2; Go := k[i].Mx(a := Bump(i), b := Bump(i)); Go := k[2].Gn(); END_METHOD
+END_FUNCTION_BLOCK
+`,
+    program: main(
+      "k : ARRAY[0..5] OF Kb; s : St; c : Kc; i, x : INT; b : BOOL;",
+      `k[i].Mx(a := Bump(i), b := Bump(i)); r[0] := k[0].Gn();
+i := 1; x := k[i].Mx(Bump(i), Bump(i)); r[1] := x;
+i := 1; s.q[i].Mx(a := Bump(i), b := Bump(i)); r[2] := s.q[1].Gn();
+i := 2; k[i].Mx(EN := TRUE, a := Bump(i), b := Bump(i), ENO => b); r[3] := k[2].Gn();
+i := 3; k[i].Mo(a := Bump(i), b := Bump(i), o => x); r[4] := k[3].Gn(); r[5] := x;
+r[6] := c.Go();
+i := 3; x := 1 + k[Bump(i)].Mx(a := Bump(i), b := Bump(i)); r[7] := x;`,
+    ),
+    expected: "12 23 23 34 1 1 34 57",
+  },
+  {
+    name: "the receiver of a METHOD call before its arguments, an INTERFACE",
+    shared: `${BUMP}INTERFACE It METHOD Mx : INT VAR_INPUT a, b : INT; END_VAR END_METHOD END_INTERFACE
+FUNCTION_BLOCK Kb IMPLEMENTS It
+VAR n : INT; END_VAR
+METHOD PUBLIC Mx : INT VAR_INPUT a, b : INT; END_VAR n := n + 1; END_METHOD
+METHOD PUBLIC Gn : INT Gn := n; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION Mv : INT VAR_IN_OUT p : It; k : Kb; END_VAR p := k; Mv := 1; END_FUNCTION
+`,
+    program: main(
+      "k, j : Kb; p : It; q : ARRAY[0..3] OF It; i : INT;",
+      `p := k; p.Mx(a := Mv(p, j), b := Mv(p, j)); r[0] := k.Gn(); r[1] := j.Gn();
+q[0] := k; q[1] := j; q[2] := j;
+q[i].Mx(a := Bump(i), b := Bump(i)); r[2] := k.Gn(); r[3] := j.Gn();`,
+    ),
+    expected: "1 0 2 0",
+  },
+  {
+    name: "the receiver of a METHOD call before its arguments, an address",
+    vendor: true,
+    shared: `${RECEIVER}FUNCTION Mv : INT VAR_IN_OUT p : POINTER TO Kb; k : Kb; END_VAR p := ADR(k); Mv := 1; END_FUNCTION
+FUNCTION_BLOCK Hd
+VAR k : ARRAY[0..3] OF Kb; q : REFERENCE TO Kb; END_VAR
+METHOD PUBLIC Rb : INT VAR_INPUT j : INT; END_VAR q REF= k[j]; Rb := 1; END_METHOD
+METHOD PUBLIC Run : INT q REF= k[0]; q.Mx(a := Rb(1), b := Rb(2)); Run := k[0].Gn() + k[1].Gn() * 100; END_METHOD
+END_FUNCTION_BLOCK
+`,
+    program: main(
+      "k, j : Kb; p : POINTER TO Kb; h : Hd;",
+      `p := ADR(k); p^.Mx(a := Mv(p, j), b := Mv(p, j)); r[0] := k.Gn(); r[1] := j.Gn();
+r[2] := h.Run();`,
+    ),
+    expected: "11 0 11",
+  },
+  {
+    name: "the receiver of a METHOD call before an in-out passed by copy",
+    shared: `${BUMP}FUNCTION_BLOCK Kb
+VAR n : INT; END_VAR
+METHOD PUBLIC Mx : INT VAR_INPUT a, b : INT; END_VAR VAR_IN_OUT z : INT; END_VAR n := n + 1; z := z + 1; END_METHOD
+METHOD PUBLIC Gn : INT Gn := n; END_METHOD
+END_FUNCTION_BLOCK
+`,
+    program: `VAR_GLOBAL ga : ARRAY[0..5] OF Kb; gi : INT; END_VAR
+PROGRAM Main
+VAR_EXTERNAL ga : ARRAY[0..5] OF Kb; gi : INT; END_VAR
+VAR r : ARRAY[0..9] OF DINT; END_VAR
+ga[gi].Mx(a := Bump(gi), b := 1, z := gi); r[0] := ga[0].Gn(); r[1] := gi;
+END_PROGRAM
+`,
+    expected: "1 2",
+  },
   {
     name: "a getter whose only store to a member is a FOR control variable",
     vendor: true,
