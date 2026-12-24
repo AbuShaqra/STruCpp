@@ -165,3 +165,66 @@ x := REF(c); IF x = REF(c) THEN r := r + 100; END_IF y := REF(l); IF y = REF(l) 
     ).toBe("343");
   });
 });
+
+const ARRAYS = `TYPE M : ARRAY[0..1, 0..1] OF INT; TV : ARRAY[*] OF INT; PM : POINTER TO M;
+S : STRUCT a : ARRAY[0..1, 0..1] OF INT; v : ARRAY[0..1] OF INT; END_STRUCT;
+S2 : STRUCT s : S; q : ARRAY[0..1] OF S; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B VAR_INPUT a : ARRAY[0..1, 0..1] OF INT; v : ARRAY[0..1] OF INT; s : S; END_VAR END_FUNCTION_BLOCK
+`;
+describe.each(["sources", "library"])("ARRAYs in types of the %s", (from) => {
+  const count2 = (path: string): string =>
+    `'${path}' has 2 dimensions but is indexed with 1 index.`;
+  const count1 = (path: string): string =>
+    `'${path}' has 1 dimension but is indexed with 2 indices.`;
+
+  it.each([
+    ["x : S;", "x.a", 2],
+    ["x : S;", "x.v", 1],
+    ["x : B;", "x.a", 2],
+    ["x : B;", "x.v", 1],
+    ["x : B;", "x.s.a", 2],
+    ["x : S2;", "x.s.a", 2],
+    ["x : S2;", "x.q[1].v", 1],
+    ["x : POINTER TO S;", "x^.a", 2],
+    ["x : POINTER TO M;", "x^", 2],
+    ["x : PM;", "x^", 2],
+    ["x : ARRAY[0..1] OF POINTER TO S;", "x[0]^.a", 2],
+    ["x : REF_TO ARRAY[0..1] OF INT;", "x^", 1],
+  ])("%s %s takes an index per dimension", (vars, access, rank) => {
+    const shown = access.replace(/\[\d\]/g, "[..]");
+    const errors = (index: string): string[] =>
+      errorsOf(from, main(vars, `r := ${access}[${index}];`), ARRAYS);
+    expect(errors(rank === 2 ? "1" : "0, 1")).toEqual([
+      rank === 2 ? count2(shown) : count1(shown),
+    ]);
+    expect(errors(rank === 2 ? "0, 1" : "1")).toEqual([]);
+  });
+
+  it("so does a member of the block itself or its base", () => {
+    const block = (value: string): string[] =>
+      errorsOf(
+        from,
+        `FUNCTION_BLOCK D EXTENDS B METHOD PUBLIC X : INT X := ${value}; END_METHOD
+PROPERTY PUBLIC Y : INT GET Y := ${value}; END_GET END_PROPERTY END_FUNCTION_BLOCK ` +
+          main("d : D;", "r := d.X() + d.Y;"),
+        ARRAYS,
+      );
+    expect(block("a[0]")).toEqual([count2("a"), count2("a")]);
+    expect(block("THIS^.v[0, 1]")).toHaveLength(2);
+    expect(block("SUPER^.a[0]")).toHaveLength(2);
+    expect(block("a[0, 1] + THIS^.v[0] + SUPER^.s.a[1, 1]")).toEqual([]);
+  });
+
+  it("an ARRAY of variable-length elements is no target", () => {
+    for (const kind of ["POINTER TO", "REF_TO", "REFERENCE TO"]) {
+      expect(
+        errorsOf(from, main(`p : ${kind} ARRAY[0..1] OF TV;`, ";"), ARRAYS),
+      ).toEqual([
+        `${kind} an ARRAY of 'TV', a variable-length ARRAY[*] in PROGRAM 'Main': an element needs fixed bounds`,
+      ]);
+    }
+    expect(
+      errorsOf(from, main("p : POINTER TO ARRAY[0..1] OF M;", ";"), ARRAYS),
+    ).toEqual([]);
+  });
+});

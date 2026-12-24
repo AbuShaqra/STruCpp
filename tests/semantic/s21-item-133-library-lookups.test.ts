@@ -438,7 +438,7 @@ END_PROGRAM`,
       { ...ON, libraries: [shadow, der, owner] },
     );
     expect(bad.errors.map((e) => e.message)).toContain(
-      "'d' has 1 dimension but is indexed with 2 indices.",
+      "'d.F' has 1 dimension but is indexed with 2 indices.",
     );
     const good = compile(
       `PROGRAM Main

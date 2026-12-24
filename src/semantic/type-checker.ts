@@ -4484,6 +4484,27 @@ export class TypeChecker {
     return type && { ...type, referenceKind: type.referenceKind ?? "none" };
   }
 
+  /**
+   * The type a subscript after the steps of `expr` indexes, from the declared
+   * type `root` of its variable: aliases and a REFERENCE TO followed. Undefined
+   * when a step does not resolve and for a pointer, which `p[i]` moves.
+   */
+  subscriptedType(
+    root: AccessType,
+    expr: VariableExpression,
+  ): AccessType | undefined {
+    let type = resolveAccessType(root, expr, this.memberOrPropertyLookup);
+    for (let depth = 0; type !== undefined && depth < 32; depth++) {
+      if (type.referenceKind === "reference_to") type = dereferenced(type);
+      if ((type.referenceKind ?? "none") !== "none") return undefined;
+      if (type.arrayDimensions !== undefined) return type;
+      const alias = this.typeAliasDefinition(type.name);
+      if (alias === undefined || alias.name === type.name) return type;
+      type = alias;
+    }
+    return type;
+  }
+
   /** Element defaults already checked as an ARRAY initializer's padding. */
   private checkedPadding = new WeakSet<Expression>();
   /** Initializer elements whose narrowing warning is already reported (a shared default). */

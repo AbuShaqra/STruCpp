@@ -4176,18 +4176,36 @@ export class SemanticAnalyzer {
     }
     for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
     for (const fb of ast.functionBlocks) {
-      checkPou(fb.varBlocks, [fb.body]);
+      checkPou(fb.varBlocks, [fb.body], fb);
       for (const method of fb.methods) {
         // A method sees its own locals plus the FB's members.
-        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
+        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body], fb);
+      }
+      for (const property of fb.properties) {
+        const { getter, getterVarBlocks, setter, setterVarBlocks } = property;
+        for (const [locals, body] of [
+          [getterVarBlocks, getter],
+          [setterVarBlocks, setter],
+        ] as const) {
+          if (body === undefined) continue;
+          checkPou([...fb.varBlocks, ...(locals ?? [])], [body], fb);
+        }
       }
     }
   }
 
-  /** Checks the subscript counts in the bodies of a POU declaring `blocks`. */
+  /**
+   * Checks the subscript counts in the bodies of a POU declaring `blocks`; a
+   * FUNCTION_BLOCK's own `block` adds the members it inherits.
+   */
   private subscriptCountCheck(
     ast: CompilationUnit,
-  ): (blocks: readonly VarBlock[], bodies: Statement[][]) => void {
+  ): (
+    blocks: readonly VarBlock[],
+    bodies: Statement[][],
+    block?: FunctionBlockDeclaration,
+  ) => void {
+    this.typeChecker.useUnit(ast);
     // Globals are visible to every POU, and are the fallback when a name isn't
     // one of the POU's own variables.
     const globals = new Map<string, TypeReference>();
@@ -4217,11 +4235,52 @@ export class SemanticAnalyzer {
       }
     }
 
-    return (blocks, bodies) => {
+    return (blocks, bodies, block) => {
       const scope = nestedScope(globals);
+      if (block?.extends !== undefined) {
+        this.addInheritedMemberTypes(block.extends, ast, scope);
+      }
       addDecls(blocks, scope);
-      for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
+      for (const body of bodies) {
+        this.checkSubscriptCounts(body, scope, ast, block);
+      }
     };
+  }
+
+  /** The declared types of the members of `base` and its bases, of the sources or a library; the nearest block's wins. */
+  private addInheritedMemberTypes(
+    base: string,
+    ast: CompilationUnit,
+    into: NameScope<TypeReference>,
+  ): void {
+    const found = new Map<string, TypeReference>();
+    const add = (name: string, type: TypeReference | undefined): void => {
+      const upper = name.toUpperCase();
+      if (type !== undefined && !found.has(upper)) found.set(upper, type);
+    };
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(base);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      const declared = blockNamed(ast, fb.name.toUpperCase());
+      for (const block of declared?.varBlocks ?? []) {
+        for (const decl of block.declarations) {
+          for (const name of decl.names) add(name, decl.type);
+        }
+      }
+      if (declared === undefined) {
+        for (const m of [
+          ...fb.inputs,
+          ...fb.outputs,
+          ...fb.inouts,
+          ...fb.locals,
+        ]) {
+          add(m.name, m.declaration?.type);
+        }
+      }
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    for (const [name, type] of found) into.set(name, type);
   }
 
   /** Check every declaration's initializer against its array shape, everywhere a declaration can appear. */
@@ -4369,37 +4428,6 @@ export class SemanticAnalyzer {
         return undefined;
       }
       name = def.name;
-    }
-    return undefined;
-  }
-
-  /** Member `field` of a library STRUCT or FUNCTION_BLOCK type, by its declared type. */
-  private libraryFieldType(
-    typeName: string,
-    field: string,
-  ): string | undefined {
-    const upper = field.toUpperCase();
-    const definition =
-      this.symbolTables.lookupType(typeName)?.declaration?.definition;
-    if (definition?.kind === "StructDefinition") {
-      const declared = definition.fields.find((f) =>
-        f.names.some((n) => n.toUpperCase() === upper),
-      );
-      return declared?.type.name;
-    }
-    let fb = this.symbolTables.lookupFunctionBlock(typeName);
-    const seen = new Set<FunctionBlockSymbol>();
-    while (fb !== undefined && !seen.has(fb)) {
-      seen.add(fb);
-      const member = [
-        ...fb.inputs,
-        ...fb.outputs,
-        ...fb.inouts,
-        ...fb.locals,
-        ...(fb.temps ?? []),
-      ].find((m) => m.name.toUpperCase() === upper);
-      if (member !== undefined) return member.declaration?.type?.name;
-      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return undefined;
   }
@@ -4580,6 +4608,7 @@ export class SemanticAnalyzer {
     statements: Statement[],
     scope: NameScope<TypeReference>,
     ast: CompilationUnit,
+    block: FunctionBlockDeclaration | undefined,
   ): void {
     const seen = new Set<Expression>();
     for (const stmt of statements) {
@@ -4588,7 +4617,7 @@ export class SemanticAnalyzer {
         const expr = node as VariableExpression;
         if (seen.has(expr)) return;
         seen.add(expr);
-        this.checkVariableSubscripts(expr, scope, ast);
+        this.checkVariableSubscripts(expr, scope, ast, block);
       });
     }
   }
@@ -4596,69 +4625,62 @@ export class SemanticAnalyzer {
   /**
    * Check one variable reference's subscripts, walking its access chain so that
    * `a[0][1]` (two single-index steps into an array of arrays) is not confused
-   * with `a[0, 1]` (one two-index step into a 2D array).
+   * with `a[0, 1]` (one two-index step into a 2D array). `block` is the block
+   * whose members the body reaches without declaring them.
    */
   private checkVariableSubscripts(
     expr: VariableExpression,
     scope: NameScope<TypeReference>,
     ast: CompilationUnit,
+    block: FunctionBlockDeclaration | undefined,
   ): void {
-    const declared = scope.get(expr.name.toUpperCase());
-    if (!declared) return;
-
     // Only the ordered chain distinguishes the two spellings above; without it
     // the flat `subscripts` list is ambiguous, so there is nothing safe to check.
-    const chain = expr.accessChain;
-    if (!chain || chain.length === 0) return;
+    let chain = expr.accessChain;
+    if (!chain?.some((step) => step.kind === "subscript")) return;
 
-    let currentTypeName: string | undefined = declared.name;
-    let currentShape =
-      resolveArrayShape(declared, ast) ?? this.libraryArrayShape(declared.name);
+    const upper = expr.name.toUpperCase();
+    const own = upper === "THIS" ? block?.name : undefined;
+    const instance = upper === "SUPER" ? block?.extends : own;
+    let root: AccessType | undefined;
+    if (instance !== undefined) {
+      root = { name: instance, referenceKind: "none" };
+      if (chain[0]?.kind === "dereference") chain = chain.slice(1);
+    } else {
+      root = scope.get(upper);
+    }
+    if (root === undefined) return;
 
-    for (const step of chain) {
-      if (step.kind === "subscript") {
-        if (!currentShape) return; // not a known array — nothing to check
-        if (step.indices.length !== currentShape.dims.length) {
-          this.addError(
-            `'${expr.name}' has ${currentShape.dims.length} dimension` +
-              `${currentShape.dims.length === 1 ? "" : "s"} but is indexed with ` +
-              `${step.indices.length} ` +
-              `${step.indices.length === 1 ? "index" : "indices"}.`,
-            expr.sourceSpan.startLine,
-            expr.sourceSpan.startCol,
-            expr.sourceSpan.file,
-          );
-          return;
-        }
-        currentTypeName = currentShape.elementTypeName;
-        currentShape = currentTypeName
-          ? (resolveArrayShapeByName(currentTypeName, ast) ??
-            this.libraryArrayShape(currentTypeName))
-          : undefined;
-      } else if (step.kind === "field") {
-        if (!currentTypeName) return;
-        const fieldDecl = resolveFieldDeclaration(
-          currentTypeName,
-          step.name,
-          ast,
-        );
-        if (fieldDecl !== undefined) {
-          currentTypeName = fieldDecl.type.name;
-          currentShape =
-            resolveArrayShape(fieldDecl.type, ast) ??
-            this.libraryArrayShape(fieldDecl.type.name);
-        } else {
-          const fieldType = this.libraryFieldType(currentTypeName, step.name);
-          if (!fieldType) return;
-          currentTypeName = fieldType;
-          currentShape =
-            resolveArrayShapeByName(fieldType, ast) ??
-            this.libraryArrayShape(fieldType);
-        }
-      } else {
-        // Dereference — pointer semantics are out of scope for this check.
-        return;
-      }
+    for (const [i, step] of chain.entries()) {
+      if (step.kind !== "subscript") continue;
+      const before = chain.slice(0, i);
+      const array = this.typeChecker.subscriptedType(root, {
+        ...expr,
+        accessChain: before,
+      });
+      if (array === undefined) continue;
+      const shape =
+        resolveArrayShape(array, ast) ?? this.libraryArrayShape(array.name);
+      if (!shape || step.indices.length === shape.dims.length) continue;
+      const path = before
+        .map((s) =>
+          s.kind === "field"
+            ? `.${s.name}`
+            : s.kind === "dereference"
+              ? "^"
+              : "[..]",
+        )
+        .join("");
+      this.addError(
+        `'${expr.name}${instance !== undefined && chain !== expr.accessChain ? "^" : ""}${path}' has ${shape.dims.length} dimension` +
+          `${shape.dims.length === 1 ? "" : "s"} but is indexed with ` +
+          `${step.indices.length} ` +
+          `${step.indices.length === 1 ? "index" : "indices"}.`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
     }
   }
 
@@ -8985,11 +9007,31 @@ export class SemanticAnalyzer {
       }
       return false;
     };
+    const element =
+      typeRef.arrayDimensions !== undefined &&
+      typeRef.elementTypeName !== undefined &&
+      (typeRef.elementReferenceChain?.length ?? 0) === 0 &&
+      // An ARRAY[*] written in place as the element has its own message
+      !isInlineElementType(typeRef.elementTypeName) &&
+      vlaAlias(typeRef.elementTypeName)
+        ? typeRef.elementTypeName
+        : undefined;
+    const levelText = {
+      none: "",
+      pointer_to: "POINTER TO",
+      ref_to: "REF_TO",
+      reference_to: "REFERENCE TO",
+    } as const;
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
       message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
+    } else if (
+      element !== undefined &&
+      (typeRef.referenceKind ?? "none") !== "none"
+    ) {
+      message = `${levelText[typeRef.referenceKind]} an ARRAY of '${element}', a variable-length ARRAY[*]${where}: an element needs fixed bounds`;
     } else if (typeRef.referenceKind === "reference_to") {
       if (
         typeRef.name.toUpperCase().startsWith("__VLA_") ||
