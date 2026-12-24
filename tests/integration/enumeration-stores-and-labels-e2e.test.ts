@@ -142,6 +142,55 @@ END_PROGRAM
   );
 });
 
+describe("arithmetic with the values of a strict enumeration", () => {
+  const program = (vars: string, body: string): string => `{attribute 'strict'}
+TYPE ES : (S0, S1, S5 := 5); END_TYPE
+TYPE EN : (N0, N1); END_TYPE
+PROGRAM Main
+VAR x : INT; ${vars} END_VAR
+${body}
+END_PROGRAM
+`;
+  const REFUSED = /cannot be applied to ES: with \{attribute 'strict'\}/;
+
+  it.each([
+    "y : INT := S1 + 1;",
+    "y : INT := -S1;",
+    "y : ES := S1 + 0;",
+    "y : ARRAY[0..1] OF INT := [ES#S1 * 2, 0];",
+  ])("refuses %s in an initial value", (vars) => {
+    const { errors } = check(program(vars, ""), TWINCAT);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(REFUSED);
+    expect(check(program(vars, ""), DEFAULT).errors).toEqual([]);
+  });
+
+  it("refuses it in the defaults of globals, STRUCT fields and TYPEs", () => {
+    const source = `${program("t1 : T; s : S; k : INT := KG;", "x := g;")}
+TYPE T : INT := S1 + 1; END_TYPE
+TYPE S : STRUCT f : INT := S1 + 1; END_STRUCT END_TYPE
+VAR_GLOBAL g : INT := S1 + 1; END_VAR
+VAR_GLOBAL CONSTANT KG : INT := S1 * 2; END_VAR
+`;
+    const { errors } = check(source, TWINCAT);
+    expect(errors).toHaveLength(4);
+    for (const message of errors) expect(message).toMatch(REFUSED);
+  });
+
+  it("warns in a body and leaves other enumerations alone", () => {
+    const body = check(program("", "x := S1 + 1;"), TWINCAT);
+    expect(body.errors).toEqual([]);
+    expect(body.warnings).toHaveLength(1);
+    expect(body.warnings[0]).toMatch(REFUSED);
+    expect(
+      check(
+        program("y : INT := N1 + 1; z : INT := S1;", "x := TO_INT(S1) + 1;"),
+        TWINCAT,
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+});
+
 describe("a subrange whose upper bound is below its lower one", () => {
   const MESSAGE =
     "The upper bound 1 of a subrange is below its lower bound 4: it holds no value";

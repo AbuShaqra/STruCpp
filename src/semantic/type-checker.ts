@@ -11835,23 +11835,61 @@ export class TypeChecker {
     return refused;
   }
 
-  /** Arithmetic with a strict enumeration's variable; its values are constants. */
+  private readonly strictArithmeticReported = new WeakSet<Expression>();
+  private initialValueNodes:
+    | { ast: CompilationUnit; nodes: Set<ASTNode> }
+    | undefined;
+
+  /** Whether `e` is part of a declaration's, STRUCT field's or TYPE's initial value. */
+  private isInInitialValue(e: Expression): boolean {
+    if (!this.ast) return false;
+    if (this.initialValueNodes?.ast !== this.ast) {
+      const nodes = new Set<ASTNode>();
+      const add = (value: Expression | undefined): void => {
+        if (value === undefined) return;
+        walkAST(value, (node) => {
+          nodes.add(node);
+        });
+      };
+      walkAST(this.ast, (node) => {
+        if (node.kind === "VarDeclaration") {
+          add((node as VarDeclaration).initialValue);
+        } else if (node.kind === "TypeDeclaration") {
+          add((node as TypeDeclaration).defaultValue);
+        }
+      });
+      this.initialValueNodes = { ast: this.ast, nodes };
+    }
+    return this.initialValueNodes.nodes.has(e);
+  }
+
+  /**
+   * Arithmetic with a strict enumeration: an error for its variable and in an
+   * initial value, a warning for its values, which are constants, in a body.
+   */
   private refuseStrictEnumArithmetic(
     operator: string,
     operands: ReadonlyArray<readonly [Expression, IECType]>,
     at: Expression,
   ): void {
-    const strict = operands.find(
-      ([e, type]) =>
-        this.isStrictEnum(type) && this.constantOrdinal(e) === undefined,
+    const strict = operands.filter(([, type]) => this.isStrictEnum(type));
+    const variable = strict.find(
+      ([e]) => this.constantOrdinal(e) === undefined,
     );
-    if (strict === undefined) return;
-    this.addError(
-      `Operator '${operator}' cannot be applied to ${typeNameUtil(strict[1])}: with {attribute 'strict'} an enumeration takes no arithmetic; convert it first, for example with TO_INT`,
-      at.sourceSpan.startLine,
-      at.sourceSpan.startCol,
-      at.sourceSpan.file,
-    );
+    const operand = variable ?? strict[0];
+    if (operand === undefined || this.strictArithmeticReported.has(at)) return;
+    this.strictArithmeticReported.add(at);
+    const message = `Operator '${operator}' cannot be applied to ${typeNameUtil(operand[1])}: with {attribute 'strict'} an enumeration takes no arithmetic; convert it first, for example with TO_INT`;
+    const { startLine, startCol, file } = at.sourceSpan;
+    if (
+      variable !== undefined ||
+      this.initializerScope !== undefined ||
+      this.isInInitialValue(at)
+    ) {
+      this.addError(message, startLine, startCol, file);
+    } else {
+      this.addWarning(message, startLine, startCol, file);
+    }
   }
 
   /** Emit `value`, of the enumeration `from`, as a value of the enumeration `to`. */
