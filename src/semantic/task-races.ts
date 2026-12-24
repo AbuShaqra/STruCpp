@@ -114,7 +114,7 @@ export function unlockedTaskRaces(
   }
   const tasks = model.configurations.map((c) =>
     c.resources.flatMap((r) =>
-      r.tasks.filter((t) => t.programInstances.length),
+      r.tasks.filter((t) => t.programInstances.length && !t.notStarted),
     ),
   );
   if (globals.size === 0 || tasks.every((t) => t.length < 2)) return [];

@@ -2046,6 +2046,43 @@ function dropEchoes(
   diags.splice(start, diags.length - start, ...kept);
 }
 
+/**
+ * Drop the syntax error of `y.M;`, a METHOD or ACTION as a statement without
+ * parentheses: the error that asks for the call says more.
+ */
+function dropUncalledStatements(
+  errors: CompileError[],
+  parseErrorsByFile: ReadonlyMap<string, CompileError[]>,
+  primaryFile: string,
+): void {
+  for (const uncalled of [...errors]) {
+    const name =
+      /^'(\w+)' is an? (?:METHOD|ACTION) of '.*', not a variable: call it /.exec(
+        uncalled.message,
+      )?.[1];
+    if (name === undefined) continue;
+    const syntax = `after identifier \`${name}\` while parsing an assignment.`;
+    const next = (
+      parseErrorsByFile.get(uncalled.file ?? primaryFile) ?? []
+    ).find(
+      (e) =>
+        e.line > uncalled.line ||
+        (e.line === uncalled.line && e.column > uncalled.column),
+    );
+    if (next?.message.toUpperCase().endsWith(syntax.toUpperCase()) !== true) {
+      continue;
+    }
+    const at = errors.findIndex(
+      (e) =>
+        e.message === next.message &&
+        e.line === next.line &&
+        e.column === next.column &&
+        e.file === next.file,
+    );
+    if (at >= 0) errors.splice(at, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Shared pipeline
 // ---------------------------------------------------------------------------
@@ -2060,6 +2097,8 @@ interface PipelineResult {
   mergedOptions: CompileOptions;
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
+  /** True when the resolved dialect has the feature fb_exit. */
+  fbExit?: boolean;
   /** The feature string_byte_index is on (set once analysis ran). */
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
@@ -2721,6 +2760,20 @@ function runPipeline(
             ? [a.manifest.spellings]
             : [],
         ),
+        (mergedOptions.libraries ?? []).map((a) => ({
+          pous: new Set(
+            [
+              ...a.manifest.functions,
+              ...a.manifest.functionBlocks,
+              ...a.manifest.types,
+              ...(a.manifest.interfaces ?? []),
+            ].map((d) => d.name.toUpperCase()),
+          ),
+          sources: (a.sources ?? []).map((source) => source.source),
+          ...(a.manifest.spellings !== undefined
+            ? { recorded: a.manifest.spellings }
+            : {}),
+        })),
       );
     }
     if (groupMetadata !== undefined) {
@@ -2935,6 +2988,17 @@ function runPipeline(
         groupMetadata,
         groupSharedPlan,
         mergedOptions.libraries ?? [],
+        {
+          namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
+          warn: (message, span) =>
+            warnings.push({
+              message,
+              line: span.startLine,
+              column: span.startCol,
+              severity: "warning",
+              file: span.file,
+            }),
+        },
       );
     } else if (
       groupMetadata === undefined &&
@@ -3312,6 +3376,7 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           defaultStringLength(dialect.features),
         ),
+        iec3Rules || mergedOptions.strict === true,
       ),
       ...lowerActions(
         ast,
@@ -3793,6 +3858,7 @@ function runPipeline(
   );
   dropEchoes(errors, earlierErrors, echoed, primaryFile, refusedNames);
   dropEchoes(warnings, semanticWarnings, echoed, primaryFile, refusedNames);
+  dropUncalledStatements(errors, parseErrorsByFile, primaryFile);
 
   // Only a threaded build runs two tasks at once
   if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
@@ -3832,6 +3898,7 @@ function runPipeline(
     allArchives,
     mergedOptions,
     fbInit,
+    fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
     blankedByFile,
@@ -4409,6 +4476,9 @@ function compileOnce(
     ...(codeResult.fbInitGlobals !== undefined
       ? { fbInitGlobals: codeResult.fbInitGlobals }
       : {}),
+    ...(codeResult.fbExitTypes !== undefined
+      ? { fbExitTypes: codeResult.fbExitTypes }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,
@@ -4550,6 +4620,7 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.fbExit === true ? { fbExit: true } : {}),
     ...(pipeline.stringByteIndex ? { stringByteIndex: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }

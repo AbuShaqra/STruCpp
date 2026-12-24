@@ -480,6 +480,11 @@ export interface VarDeclaration extends ASTNode {
   refAssign?: true;
   /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
   defaultNeedsGlobals?: true;
+  /**
+   * A STRUCT field whose default needs a field declared after it: the fields
+   * the default reads, upper case, each after those its own default reads.
+   */
+  defaultReadsFields?: string[];
   /** Set by lower-input-defaults.ts on a FUNCTION input whose default reads another input: no caller can evaluate it. */
   defaultAtCall?: true;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */
@@ -619,6 +624,8 @@ export interface StructDefinition extends ASTNode {
   isUnion?: true;
   /** A library's: see `fbInit` of the manifest's type entry. */
   libraryFbInit?: boolean;
+  /** A library's: see `fbExit` of the manifest's type entry. */
+  libraryFbExit?: true;
   /** Set on Ed. 3 `STRUCT OVERLAP`, a UNION in every dialect. */
   overlap?: true;
 }
@@ -878,6 +885,8 @@ export interface AssignmentStatement extends ASTNode {
   value: Expression;
   /** One store of a chain `a := b := x;`; needs feature chained_assignments. */
   chained?: true;
+  /** In a chain, `value` is the target to its right, read back. */
+  readsTarget?: true;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
   /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */

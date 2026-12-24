@@ -246,6 +246,8 @@ interface ProgramInfo {
   programType?: string;
   /** Task interval in nanoseconds (0 = REPL applies 20ms default) */
   intervalNs: number;
+  /** Its task is never started. */
+  notStarted?: true;
   /** The task that runs the program, named in a run-time fault */
   task?: string;
 }
@@ -301,7 +303,7 @@ function emitProgramDescriptorsAndMain(
   lines.push(`static ProgramDescriptor programs[] = {`);
   for (const prog of programs) {
     lines.push(
-      `    {"${prog.displayName}", &${prog.instanceExpr}, ${prog.varsDescName}, ${prog.vars.length}, ${prog.intervalNs}LL${prog.task !== undefined ? `, "${prog.task}"` : ""}},`,
+      `    {"${prog.displayName}", &${prog.instanceExpr}, ${prog.varsDescName}, ${prog.vars.length}, ${prog.intervalNs}LL${prog.task !== undefined ? `, "${prog.task}"${prog.notStarted === true ? ", true" : ""}` : ""}},`,
     );
   }
   lines.push("};");
@@ -400,6 +402,7 @@ function generateWithConfiguration(
           varsDescName: `vars_${instanceMemberName(inst)}`,
           vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],
           intervalNs,
+          ...(task.notStarted === true ? { notStarted: true as const } : {}),
           task: task.name,
         });
       }

@@ -116,6 +116,14 @@ interface Accumulator {
   text: string;
   /** Reading it again gives the same value: made of literals, or a temporary. */
   stable: boolean;
+  /** The function calls in `text` that no statement has evaluated yet. */
+  calls?: readonly PendingCall[];
+}
+
+/** A call that still has to run when its result is dropped. */
+interface PendingCall {
+  text: string;
+  line: number;
 }
 
 /** An `OP(` whose `)` is not reached yet. */
@@ -274,6 +282,7 @@ class BlockConverter {
         opening.sourceLine,
       );
     }
+    if (!readLater) this.drop();
     return this.accumulator;
   }
 
@@ -301,12 +310,39 @@ class BlockConverter {
     this.lines.push(
       ...build(this.accumulator?.text ?? "").map((l) => this.indent + l),
     );
+    this.evaluated();
   }
 
-  private settleHeld(index: number): void {
+  /** A statement evaluated the accumulator, and the calls in it. */
+  private evaluated(): void {
+    if (this.accumulator?.calls === undefined) return;
+    const { text, stable } = this.accumulator;
+    this.accumulator = { text, stable };
+  }
+
+  /** The accumulator is not read again: calls not evaluated yet become statements. */
+  private drop(): void {
+    const calls = this.accumulator?.calls ?? [];
+    if (calls.length === 0) return;
+    const at = this.lines.at;
+    this.lines.at = calls[0]!.line;
+    this.settleDeferred();
+    for (const call of calls) {
+      this.lines.at = call.line;
+      this.lines.push(`${this.indent}${call.text};`);
+    }
+    this.lines.at = at;
+    this.evaluated();
+  }
+
+  private settleDeferred(): void {
     for (const entry of this.deferred) {
       if (entry.held !== undefined) entry.held = this.settled(entry.held);
     }
+  }
+
+  private settleHeld(index: number): void {
+    this.settleDeferred();
     if (this.accumulator !== undefined && this.readAfter[index] === true) {
       this.accumulator = this.settled(this.accumulator);
     }
@@ -331,6 +367,7 @@ class BlockConverter {
         : {
             text: `(${this.operandText(opened.held.text)} ${opened.op} (${inner.text}))`,
             stable: opened.held.stable && inner.stable,
+            calls: [...(opened.held.calls ?? []), ...(inner.calls ?? [])],
           };
   }
 
@@ -353,6 +390,7 @@ class BlockConverter {
     }
     if (op === "LD" || op === "LDN") {
       if (term === undefined || operand === undefined) return;
+      this.drop();
       this.accumulator = {
         text: op === "LD" ? named! : `${markOperator("NOT", instr)} ${term}`,
         stable: isLiteral(operand),
@@ -361,12 +399,16 @@ class BlockConverter {
     }
     if (op === "CAL") {
       if (operand === undefined) return;
+      if (this.readAfter[index] !== true) this.drop();
       this.emit(index, () => [generateCAL(instr)]);
       return;
     }
     // Handled where the block ends
     if (["JMP", "JMPC", "JMPCN", "RET", "RETC", "RETCN"].includes(op)) {
-      if (op !== "JMP" && op !== "RET") this.value(sourceLine);
+      if (op !== "JMP" && op !== "RET") {
+        this.value(sourceLine);
+        this.evaluated();
+      }
       return;
     }
 
@@ -389,6 +431,7 @@ class BlockConverter {
       this.accumulator = {
         text: `${markOperator("NOT", instr)} (${value})`,
         stable: this.accumulator!.stable,
+        calls: this.accumulator!.calls ?? [],
       };
       return;
     }
@@ -397,6 +440,7 @@ class BlockConverter {
       this.accumulator = {
         text: `(${this.operandText(value)} ${markOperator(stOp, instr)} ${term!})`,
         stable: this.accumulator!.stable && isLiteral(operand),
+        calls: this.accumulator!.calls ?? [],
       };
       return;
     }
@@ -440,12 +484,16 @@ class BlockConverter {
     }
     const args = instr.callParams.map(argumentText);
     // The first instruction may be a function that takes no accumulator
-    if (instr.formalCall !== true && this.accumulator !== undefined) {
+    if (instr.formalCall === true) this.drop();
+    else if (this.accumulator !== undefined) {
       args.unshift(this.accumulator.text);
     }
+    // It holds the calls made before it
+    const text = `${markOrigin(instr.functionName, instr.sourceLine)}(${args.join(", ")})`;
     this.accumulator = {
-      text: `${markOrigin(instr.functionName, instr.sourceLine)}(${args.join(", ")})`,
+      text,
       stable: false,
+      calls: [{ text, line: instr.sourceLine }],
     };
   }
 }

@@ -133,6 +133,40 @@ const LIBRARY_MEMBER_TYPES = new WeakMap<
   readonly TypeReference[]
 >();
 
+/**
+ * Library blocks with a METHOD FB_exit or members with one: whether their
+ * C++ class has `__fb_exit_all` (manifest `fbExit`), or their archive lists
+ * an FB_exit without it.
+ */
+const LIBRARY_EXITS = new WeakMap<
+  FunctionBlockDeclaration,
+  "recorded" | "unrecorded"
+>();
+
+/** See {@link LIBRARY_EXITS}. */
+export function libraryExit(
+  fb: FunctionBlockDeclaration,
+): "recorded" | "unrecorded" | undefined {
+  return LIBRARY_EXITS.get(fb);
+}
+
+/** Note what an archive says of a library block's FB_exit work. */
+export function setLibraryExit(
+  fb: FunctionBlockDeclaration,
+  recorded: boolean,
+  method: boolean,
+): void {
+  if (recorded) LIBRARY_EXITS.set(fb, "recorded");
+  else if (method) LIBRARY_EXITS.set(fb, "unrecorded");
+}
+
+/** The types of a library block's own members, as its archive lists them. */
+export function libraryMemberTypes(
+  fb: FunctionBlockDeclaration,
+): readonly TypeReference[] {
+  return LIBRARY_MEMBER_TYPES.get(fb) ?? [];
+}
+
 /** A synthetic FB_init method's upper-cased VAR_INPUT names → the spelling its archive declared. */
 const LIBRARY_INPUT_SPELLINGS = new WeakMap<
   MethodDeclaration,
@@ -209,7 +243,7 @@ const LIBRARY_KEY_SEPARATOR = "\u0001";
 const LIBRARY_DECLARED_NAMES = new WeakMap<FunctionBlockDeclaration, string>();
 
 /** The name a message uses for a library block: its declared one, not its C++ name. */
-function declaredLibraryName(fb: FunctionBlockDeclaration): string {
+export function declaredLibraryName(fb: FunctionBlockDeclaration): string {
   return LIBRARY_DECLARED_NAMES.get(fb) ?? fb.name;
 }
 
@@ -276,6 +310,11 @@ export function symbolTableFbInitLookup(
         ),
       );
       LIBRARY_DECLARED_NAMES.set(block, symbol.declaration.name);
+      setLibraryExit(
+        block,
+        symbol.fbExit === true,
+        symbol.fbExitMethod === true,
+      );
       if (symbol.fbInitUnknown === true) LIBRARY_UNLISTED.add(block);
     }
     built.set(key, block);

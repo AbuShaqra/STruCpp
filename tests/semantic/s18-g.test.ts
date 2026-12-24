@@ -105,7 +105,7 @@ END_PROGRAM`,
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
-    expect(r.cppCode).toContain("= &(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("= strucpp::iec_ref_address(");
   });
 
   it("takes the referent of a local alias of REFERENCE TO", () => {

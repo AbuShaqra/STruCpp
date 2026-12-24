@@ -96,6 +96,30 @@ const CASES: Case[] = [
     want: { a: 1, b: 1, c: 1 },
   },
   {
+    name: "a dropped call, run once before the instance called next",
+    vars: "f : Pos; a : INT; b : INT; c : INT;",
+    body: "LD 0\nNext(n := a)\nCAL f(a := a, b := TRUE)\nLD f.o\nST b\nNext(n := c)",
+    want: { a: 1, b: 1, c: 1 },
+  },
+  {
+    name: "a call dropped by a formal call, and one stored once",
+    vars: "a : INT; b : INT; c : INT;",
+    body: "LD 0\nNext(n := a)\nNext(n := b)\nST c\nLD 5\nST c",
+    want: { a: 1, b: 1, c: 5 },
+  },
+  {
+    name: "a call dropped in a parenthesis, after the one before it",
+    vars: "a : INT; b : INT;",
+    body: "LD 0\nNext(n := a)\nADD( 1\nNext(n := a)\nLD a\n)\nST b",
+    want: { a: 2, b: 3 },
+  },
+  {
+    name: "calls at jumps: a condition runs once, a dropped one in its block only",
+    vars: "a : INT; b : INT; c : INT; d : INT;",
+    body: "LD 1\nNext(n := a)\nGT 0\nJMPC e\nNext(n := b)\nJMP e\ne: Next(n := c)\nJMP g\ng: Next(n := d)",
+    want: { a: 1, b: 0, c: 1, d: 1 },
+  },
+  {
     name: "S and R on the condition itself",
     vars: "x : BOOL := TRUE; y : BOOL := TRUE;",
     body: "LD x\nR x\nR y",
