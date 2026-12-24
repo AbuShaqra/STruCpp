@@ -330,4 +330,22 @@ FUNCTION_BLOCK X IMPLEMENTS LA.I METHOD PUBLIC A : INT A := 8; END_METHOD END_FU
       "148",
     );
   });
+
+  it.each(["namespaces", "twincat"] as const)(
+    "a call's cast finds the parameter's TYPE of another library (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `TYPE S : INT := 5; END_TYPE
+FUNCTION F : S VAR_INPUT s : S; END_VAR F := s; END_FUNCTION`,
+          `TYPE S : INT := 7; END_TYPE
+FUNCTION Fb : INT Fb := LA.F(1); END_FUNCTION`,
+        ],
+        "",
+        "o := Fb();",
+        "1",
+      );
+    },
+  );
 });

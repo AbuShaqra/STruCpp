@@ -835,6 +835,31 @@ function listedGlobalName(
 }
 
 /**
+ * The upper-case types that `code` surely names, where the ST may not: the cast
+ * of an argument to its parameter's type, a call's structured default. A type
+ * by its wrapper (`IEC_X`), in a cast, or by a C++ name no member has (`X__NS`).
+ */
+function typesNamedInCpp(
+  code: string,
+  ownership: SymbolOwnership,
+  /** The chunk's own name, which is left out. */
+  own: string,
+): Set<string> {
+  const names = new Set<string>();
+  for (const [, cast, word] of code.matchAll(
+    /"(?:\\.|[^"\\])*"|\/\/.*|static_cast<(\w+)>|\b([A-Za-z_]\w*)\b/g,
+  )) {
+    const named = (cast ?? word)?.toUpperCase();
+    if (named === undefined) continue;
+    const type = named.startsWith("IEC_") ? named.slice(4) : named;
+    if (cast === undefined && type === named && !type.includes("__")) continue;
+    if (ownership.types.has(type)) names.add(type);
+  }
+  names.delete(own.toUpperCase());
+  return names;
+}
+
+/**
  * Compute the dep graph edges for a single chunk by walking the AST
  * node that produced it and resolving each referenced name through
  * the symbol-ownership map.
@@ -848,12 +873,14 @@ function computeChunkDeps(
   /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
   fbInitGlobals?: ReadonlySet<string>,
   dependencies: readonly StlibArchive[] = [],
+  /** The chunk's C++. */
+  code = "",
 ): LibraryChunkDep[] {
   const referenced: References = {
     names: new Set(),
     variables: new Set(),
     addresses: new Set(),
-    types: new Set(),
+    types: typesNamedInCpp(code, ownership, name),
   };
   let inherited: readonly LibraryChunkDep[] = [];
   const { isBlock, enumMembers, chunkKinds } = index;
@@ -1142,6 +1169,7 @@ export function buildChunks(
           ? fbInitGlobals
           : undefined,
         ranked,
+        `${headerSlice?.text ?? ""}\n${cppSlice?.text ?? ""}`,
       ),
     });
   }
@@ -1477,6 +1505,7 @@ export function buildGroupChunks(
         index,
         fbInitGlobals,
         ranked,
+        `${headerSlice?.text ?? ""}\n${cppSlice?.text ?? ""}`,
       ),
     });
     chunksByLibrary.set(library, list);
