@@ -274,7 +274,7 @@ END_FUNCTION
     const fb = (name: string) => `FUNCTION_BLOCK ${name}
 METHOD FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
-${name} := TRUE;
+FB_init := TRUE;
 END_METHOD
 END_FUNCTION_BLOCK
 `;
@@ -723,7 +723,7 @@ END_FUNCTION_BLOCK
           `FUNCTION_BLOCK FB_A
 METHOD FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInitCopyCode : BOOL; END_VAR
-FB_A := TRUE;
+FB_init := TRUE;
 END_METHOD
 END_FUNCTION_BLOCK
 VAR_GLOBAL GA : FB_A; END_VAR

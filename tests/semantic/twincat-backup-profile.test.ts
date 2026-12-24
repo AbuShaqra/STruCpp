@@ -58,6 +58,7 @@ const EXPECTED_FEATURES = [
   "memory_builtins",
   "mixed_pointer_selection",
   "named_global_lists",
+  "no_negated_outputs",
   "null_as_number",
   "omitted_named_args",
   "permissive_for",

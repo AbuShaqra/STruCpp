@@ -113,6 +113,7 @@ const EXPECTED_FEATURE_IDS = [
   "standard_parameter_names",
   "pou_header_semicolon",
   "duration_unit_fractions",
+  "no_negated_outputs",
 ];
 
 const DEFAULT_FEATURE_IDS = [

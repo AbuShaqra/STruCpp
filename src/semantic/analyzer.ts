@@ -2138,6 +2138,19 @@ export class SemanticAnalyzer {
 
   /** The syntax feature refusals of one node, driven by the registered checks. */
   private requireNodeFeatures(node: ASTNode): void {
+    if (
+      node.kind === "Argument" &&
+      (node as Argument).negated === true &&
+      hasFeature(this.features, FEATURES.no_negated_outputs)
+    ) {
+      const { name = "", sourceSpan: at } = node as Argument;
+      this.addError(
+        `NOT before the output '${name}' is refused by the feature no_negated_outputs; take the output and complement the variable`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+    }
     for (const check of SYNTAX_FEATURE_CHECKS) {
       const match = check.match(node);
       if (match === undefined) continue;
@@ -2528,6 +2541,7 @@ export class SemanticAnalyzer {
       }
     }
     if (implemented.size === 0) return;
+    const refusedAccess = new Set<string>();
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2568,6 +2582,24 @@ export class SemanticAnalyzer {
         // An unnamed property prototype is refused by the parser already.
         if (req.name === "") continue;
         const property = provided.get(key);
+        if (
+          property !== undefined &&
+          (property.visibility === "PRIVATE" ||
+            property.visibility === "PROTECTED")
+        ) {
+          if (refusedAccess.has(key)) continue;
+          refusedAccess.add(key);
+          const at = fb.properties.includes(property)
+            ? property.sourceSpan
+            : fb.sourceSpan;
+          this.addError(
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${property.name}' is ${property.visibility}, an interface's is PUBLIC`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+          continue;
+        }
         if (!property) {
           if (unrecorded) continue;
           this.addError(
@@ -6304,6 +6336,15 @@ export class SemanticAnalyzer {
           );
         }
 
+        if (method.isAbstract && method.visibility === "PRIVATE") {
+          this.addError(
+            `Method '${method.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
+            method.sourceSpan.startLine,
+            method.sourceSpan.startCol,
+            method.sourceSpan.file,
+          );
+        }
+
         // A FINAL method stays as it is, with or without OVERRIDE
         if (fb.extends && !method.isOverride) {
           const inherited =
@@ -6495,6 +6536,11 @@ export class SemanticAnalyzer {
       if (prop.isAbstract === true && prop.isFinal === true) {
         refuse(
           `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and FINAL.`,
+        );
+      }
+      if (prop.isAbstract === true && prop.visibility === "PRIVATE") {
+        refuse(
+          `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
         );
       }
       const upper = prop.name.toUpperCase();

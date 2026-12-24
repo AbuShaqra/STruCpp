@@ -545,9 +545,9 @@ END_PROGRAM
         ),
       ),
     ).toEqual([
-      "< cannot order two values of S1; compare its members",
-      ">= cannot order two values of S1; compare its members",
-      "> cannot order two values of U1; compare its members",
+      "< cannot order values of S1; compare its members",
+      ">= cannot order values of S1; compare its members",
+      "> cannot order values of U1; compare its members",
       "Operator '+' does not apply to S1",
       "Operator '-' does not apply to S1",
     ]);

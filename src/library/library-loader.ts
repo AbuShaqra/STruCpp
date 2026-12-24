@@ -462,6 +462,7 @@ function makeVarSymbol(
     // block, whatever the instance's own qualifier — so the manifest's flag
     // travels onto the symbol rather than being re-derived at the use site.
     isRetain: v.retain === true,
+    ...(v.nonRetain === true ? { isNonRetain: true as const } : {}),
     ...(v.static === true ? { isStatic: true as const } : {}),
     // Only present when the library's codegen mangled the member; the walk
     // prefers it over re-deriving the rule against the wrong unit.
