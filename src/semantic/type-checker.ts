@@ -14883,7 +14883,7 @@ export class TypeChecker {
     } else {
       const sym = scope.lookup(object.name);
       base =
-        sym?.kind === "variable"
+        sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined;
     }
@@ -14901,7 +14901,8 @@ export class TypeChecker {
     const root = object.name.toUpperCase();
     const [first, ...rest] = object.accessChain ?? [];
     const name = first?.kind === "field" ? first.name : undefined;
-    if (name === undefined || scope.lookup(object.name)?.kind === "variable") {
+    const named = scope.lookup(object.name)?.kind;
+    if (name === undefined || named === "variable" || named === "constant") {
       return undefined;
     }
     const program = declarationNamed(this.ast?.programs, root);
@@ -14985,7 +14986,7 @@ export class TypeChecker {
       type =
         sym === undefined
           ? this.inheritedMemberType(prefix)
-          : sym.kind === "variable"
+          : sym.kind === "variable" || sym.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)?.type
             : undefined;
     }
@@ -15000,6 +15001,15 @@ export class TypeChecker {
       );
     const kind = this.callTargetKind(type);
     if (kind === undefined) {
+      const owner = this.aliasBase(type.name);
+      if (
+        type.arrayDimensions === undefined &&
+        (type.referenceKind === "none" ||
+          type.referenceKind === "reference_to") &&
+        !this.libraryChainHasMethod(owner, methodName)
+      ) {
+        this.refuseInternalMember(owner, methodName, expr);
+      }
       this.checkLibraryMethodCall(type, methodName, span);
       return;
     }
@@ -15693,6 +15703,16 @@ export class TypeChecker {
     ) {
       expr.fbInstanceCall = true;
       if (report) {
+        // The same access rule as `a.b.fb`
+        this.refuseInternalMember(
+          owner.name,
+          expr.methodName,
+          expr,
+          this.currentFBName,
+          false,
+          expr.object.kind === "VariableExpression" &&
+            this.endsWithDereference(expr.object),
+        );
         this.checkFbCallArgumentNames(
           member.type,
           expr.arguments,
