@@ -293,7 +293,7 @@ END_PROGRAM`,
 });
 
 const CONSTANTS = `VAR_GLOBAL CONSTANT
-  KS : STRING[3] := 'abcdef'; KQ : STRING[3] := 'ä$'b$$c'; KSA : ARRAY[0..1] OF STRING[3] := ['abcdef', 'ghijk'];
+  KS : STRING[3] := 'abcdef'; KQ : STRING[3] := 'ä$'b$$c'; KC : STRING[3] := CONCAT('abc', 'def'); KSA : ARRAY[0..1] OF STRING[3] := ['abcdef', 'ghijk'];
   KT : LTIME := T#5ms; KTO : LTOD := TOD#00:00:01; KDT : LDT := DT#1970-01-02-00:00:00; KD : LDATE := D#1970-01-02;
   KTA : ARRAY[0..1] OF LTIME := [T#5ms]; KTX : LTIME := T#5ms + T#1ms;
   KI : INT := 2.7; KN : INT := -2.7; KL : INT := 40000.5; KH : INT := 16#FFFF; KX : INT := 2.7 + 1;
@@ -311,22 +311,24 @@ describe.skipIf(!hasGpp)("a default holds what its constant holds", () => {
         run(
           `${CONSTANTS}TYPE DS : STRING := KS; DT1 : LTIME := KT;
   S : STRUCT a : STRING := KS; b : ARRAY[0..1] OF STRING := [KS, KS]; c : DS; d : STRING := KSA[1];
-    e : STRING := KM.s; f : INT := LEN(KS); g : STRING := CONCAT(KS, 'z'); q : STRING := KQ; END_STRUCT;
+    e : STRING := KM.s; f : INT := LEN(KS); g : STRING := CONCAT(KS, 'z'); q : STRING := KQ; k : STRING := KC; END_STRUCT; DC : STRING := KC;
   T : STRUCT a : AL := KT; b : ARRAY[0..1] OF AL := [KT, KT]; c : DT1; d : AL := KTA[0]; e : AL := KM.t;
     f : AL := KTX; g : ATO := KTO; h : ALD := KDT; i : ADA := KD; END_STRUCT;
 END_TYPE`,
           `PROGRAM Main
-VAR s : S; t : T; a, b, c, d, e, g : STRING; f : INT; q : BOOL; t1, t2, t3, t4, t5, t6 : LINT; e1, e2, e3 : BOOL; END_VAR
-a := s.a; b := s.b[1]; c := s.c; d := s.d; e := s.e; f := s.f; g := s.g; q := s.q = 'ä$'b';
+VAR s : S; t : T; w : DC; a, b, c, d, e, g, k, v : STRING; f : INT; q : BOOL; t1, t2, t3, t4, t5, t6 : LINT; e1, e2, e3 : BOOL; END_VAR
+a := s.a; b := s.b[1]; c := s.c; d := s.d; e := s.e; f := s.f; g := s.g; q := s.q = 'ä$'b'; k := s.k; v := w;
 t1 := LTIME_TO_LINT(t.a); t2 := LTIME_TO_LINT(t.b[1]); t3 := LTIME_TO_LINT(t.c); t4 := LTIME_TO_LINT(t.d);
 t5 := LTIME_TO_LINT(t.e); t6 := LTIME_TO_LINT(t.f);
 e1 := t.g = LTOD#00:00:01; e2 := t.h = LDT#1970-01-02-00:00:00; e3 := t.i = LDATE#1970-01-02;
 END_PROGRAM`,
-          "s:A s:B s:C s:D s:E F s:G Q T1 T2 T3 T4 T5 T6 E1 E2 E3".split(" "),
+          "s:A s:B s:C s:D s:E F s:G s:K s:V Q T1 T2 T3 T4 T5 T6 E1 E2 E3".split(
+            " ",
+          ),
           where,
         ),
       ).toBe(
-        "abc abc abc ghi abc 3 abcz 1 5000000 5000000 5000000 5000000 5000000 6000000 1 1 1",
+        "abc abc abc ghi abc 3 abcz abc abc 1 5000000 5000000 5000000 5000000 5000000 6000000 1 1 1",
       );
     },
     30_000,

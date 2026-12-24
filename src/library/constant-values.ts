@@ -235,6 +235,24 @@ export function heldConstant(
       : { ...value, expression };
   }
   const type = canonicalElementaryName(base);
+  if (
+    length !== undefined &&
+    (type === "STRING" || type === "WSTRING") &&
+    value.kind === "FunctionCallExpression"
+  ) {
+    const at = value.sourceSpan;
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: at,
+      functionName: "LEFT",
+      arguments: [value, integerLiteral(value, BigInt(length))].map((v) => ({
+        kind: "Argument" as const,
+        sourceSpan: at,
+        value: v,
+        isOutput: false,
+      })),
+    };
+  }
   const short = Object.keys(LONG_FORM).find((s) => LONG_FORM[s] === type);
   if (short !== undefined) {
     return temporalOf(value) === short
