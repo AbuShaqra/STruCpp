@@ -1431,8 +1431,10 @@ export class SemanticAnalyzer {
       );
     }
     // A TYPE no POU uses may still be used by a test file
+    const namedLists = hasFeature(this.features, FEATURES.named_global_lists);
     for (const type of ast.types) {
-      if (type.defaultValue === undefined) continue;
+      // Without the feature `LA.K` is a library's own name, which a file may share
+      if (type.defaultValue === undefined || !namedLists) continue;
       type.defaultValue = resolver.rewriteDefault(
         type.defaultValue,
         listScope(globalScope, {}),
