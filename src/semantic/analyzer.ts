@@ -45,7 +45,6 @@ import type {
   ElementaryType,
   EnumDefinition,
   EnumType,
-  BinaryExpression,
   CaseStatement,
   ForStatement,
   IfStatement,

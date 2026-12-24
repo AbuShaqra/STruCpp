@@ -22960,7 +22960,7 @@ export class TypeChecker {
     lookup: AccessLookup = this.accessLookup,
   ): AccessType | undefined {
     if (target.kind !== "VariableExpression") return undefined;
-    const sym = this.accessRoot(target, scope);
+    const sym = this.accessRootSymbol(target, scope);
     const declared =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -26705,7 +26705,7 @@ export class TypeChecker {
     if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
       return undefined;
     }
-    const sym = this.accessRoot(expr, scope);
+    const sym = this.accessRootSymbol(expr, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
@@ -27835,7 +27835,8 @@ export class TypeChecker {
         target.kind === "VariableExpression" &&
         this.resultTargetType(target) === undefined &&
         (this.lastResolvedScope === undefined ||
-          this.accessRoot(target, this.lastResolvedScope)?.kind !== "variable")
+          this.accessRootSymbol(target, this.lastResolvedScope)?.kind !==
+            "variable")
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
         if (funcSym) return;
@@ -31791,7 +31792,7 @@ export class TypeChecker {
   }
 
   /** The symbol an access starts from, with the declaration of the result's type (ownResultSymbol). */
-  private accessRoot(
+  private accessRootSymbol(
     expr: VariableExpression,
     scope: Scope,
   ): AnySymbol | undefined {
@@ -38295,7 +38296,7 @@ export class TypeChecker {
       const result = this.resultVariableType(expr.name);
       if (result !== undefined) return referenceShapeOf(result);
     }
-    const sym = this.accessRoot(expr, scope);
+    const sym = this.accessRootSymbol(expr, scope);
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
