@@ -79,7 +79,7 @@ describe("a long chain of constants", () => {
   const terms = (n: number, term: string, op: string): string =>
     Array<string>(n).fill(term).join(op);
 
-  // Evaluating the left side anew at each operator takes minutes at this length
+  // Evaluating the left side anew at each operator takes about a minute here
   it("compiles in a time that grows with its length", () => {
     const sum = terms(8000, "1", " + ");
     const start = performance.now();
