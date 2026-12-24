@@ -459,3 +459,59 @@ END_PROGRAM`,
     ).toBe("1 1 1 1 1 1 1 1");
   });
 });
+
+describe("The value a SET receives", () => {
+  const TYPES = `TYPE T : STRUCT r : REF_TO INT; END_STRUCT;
+S : STRUCT a : REF_TO INT; d : REF_TO DINT; b : ARRAY[0..1] OF REF_TO INT; t : T; p : POINTER TO INT; pt : POINTER TO T; i : INT; END_STRUCT;
+AR : ARRAY[0..1] OF REF_TO INT; END_TYPE
+`;
+  const block = `${TYPES}FUNCTION_BLOCK F VAR_OUTPUT s : S; x, y, z, w, v : REF_TO INT; q : POINTER TO INT; END_VAR
+PROPERTY PUBLIC P : S GET P := s; END_GET
+SET s.a := P.a; x := P.b[1]; y := P.t.r; q := P.p; z := P.pt^.r; END_SET END_PROPERTY
+PROPERTY PUBLIC A : AR GET END_GET SET w := A[1]; END_SET END_PROPERTY
+PROPERTY PUBLIC C : REFERENCE TO S GET END_GET SET v := C.a; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+
+  it.skipIf(!hasGpp)("gives its REF_TO fields and elements", () => {
+    const main = `PROGRAM Main
+VAR r : ARRAY[0..6] OF DINT; f1 : F; s : S; t : T; ar : AR; n : ARRAY[0..5] OF INT := [3, 4, 5, 6, 7, 8]; END_VAR
+s.a := REF(n[0]); s.b[1] := REF(n[1]); s.t.r := REF(n[2]); s.p := ADR(n[3]); t.r := REF(n[4]); s.pt := ADR(t); ar[1] := REF(n[5]);
+f1.P := s; f1.A := ar; f1.C REF= s;
+r[0] := f1.s.a^; r[1] := f1.x^; r[2] := f1.y^; r[3] := f1.q^; r[4] := f1.z^; r[5] := f1.w^; r[6] := f1.v^;
+END_PROGRAM`;
+    expect(run(block + main)).toBe("3 4 5 6 7 8 3");
+    expect(run(`VAR_GLOBAL P : INT; END_VAR\n${block}${main}`)).toBe(
+      "3 4 5 6 7 8 3",
+    );
+    expect(run(main, {}, block)).toBe("3 4 5 6 7 8 3");
+  });
+
+  it("is refused where a VAR_INPUT of the type is", () => {
+    const stores = [
+      "s.a := P.d;",
+      "s.a := P.i;",
+      "s.a := P.p;",
+      "b := P.a < P.a;",
+    ];
+    const pou = (body: string, member: (b: string) => string): string[] =>
+      errorsOf(`${TYPES}FUNCTION_BLOCK F VAR s : S; b : BOOL; END_VAR
+${member(body)}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f1 : F; END_VAR f1(); END_PROGRAM`);
+    for (const body of stores) {
+      const set = pou(
+        body,
+        (b) =>
+          `PROPERTY PUBLIC P : S GET P := s; END_GET SET ${b} END_SET END_PROPERTY`,
+      );
+      expect(set).toHaveLength(1);
+      expect(set).toEqual(
+        pou(
+          body,
+          (b) => `METHOD PUBLIC M VAR_INPUT P : S; END_VAR ${b} END_METHOD`,
+        ),
+      );
+    }
+  });
+});

@@ -36982,7 +36982,11 @@ export class TypeChecker {
       !this.hasMemberAccess(expr) ||
       !(
         symbol?.kind === "function" ||
-        (symbol?.kind === "variable" && symbol.declaration === undefined)
+        (symbol?.kind === "variable" && symbol.declaration === undefined) ||
+        // A PROPERTY's own value in its GET or SET, which hides a global
+        (expr.name.toUpperCase() === this.currentPropertyName &&
+          (symbol === undefined ||
+            symbol === this.symbolTables.globalScope.lookup(expr.name)))
       )
     ) {
       return undefined;
