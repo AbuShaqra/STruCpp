@@ -221,7 +221,7 @@ inline std::string shown_value(std::string text) {
 // ADVANCE_TIME
 // ============================================================================
 
-/** `ADVANCE_TIME(duration)`: the clock only goes forward, and stays in the range of an LTIME. */
+/** Advances the test clock, which only goes forward, and stays in the range of an LTIME. */
 template<typename T>
 inline void advance_time(const T& duration, iec_site site) {
     const auto value = iec_unwrap(duration);

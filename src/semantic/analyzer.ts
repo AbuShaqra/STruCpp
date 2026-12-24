@@ -89,6 +89,12 @@ import {
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { refuseCircularExtends } from "./circular-extends.js";
+import {
+  refuseClauseKinds,
+  refuseRepeatedMembers,
+  refuseSuperWithoutBase,
+  type ClauseKind,
+} from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
   declaredPouNames,
@@ -2415,7 +2421,19 @@ export class SemanticAnalyzer {
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
+    if (!hasFeature(this.features, FEATURES.property)) return;
+    // An ABSTRACT base may leave a PROPERTY of its interfaces to this block
+    const implemented = new Map(
+      (fb.implements ?? []).map((name) => [name.toUpperCase(), name]),
+    );
+    for (const base of this.baseBlocks(fb, fbMap)) {
+      if (!base.isAbstract) break;
+      for (const name of base.implements ?? []) {
+        const upper = name.toUpperCase();
+        if (!implemented.has(upper)) implemented.set(upper, name);
+      }
+    }
+    if (implemented.size === 0) return;
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2450,7 +2468,7 @@ export class SemanticAnalyzer {
       // An older archive does not list its blocks' properties
       if (base.libraryMethodNames === undefined) unrecorded = true;
     }
-    for (const ifaceName of fb.implements) {
+    for (const ifaceName of implemented.values()) {
       const required = this.collectInterfaceProperties(ifaceName, ifaceDecls);
       for (const [key, req] of required) {
         // An unnamed property prototype is refused by the parser already.
@@ -6103,8 +6121,16 @@ export class SemanticAnalyzer {
 
     this.validateRedeclaredPrototypes(ast, ifaceDecls);
 
+    const refuse = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      refuseRepeatedMembers(iface, "INTERFACE", refuse);
+    }
+
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
+      refuseRepeatedMembers(prog, "PROGRAM", refuse);
       for (const method of prog.methods) {
         const modifier = method.isAbstract
           ? "ABSTRACT"
@@ -6122,6 +6148,9 @@ export class SemanticAnalyzer {
     }
 
     for (const fb of ast.functionBlocks) {
+      refuseRepeatedMembers(fb, "FUNCTION_BLOCK", refuse);
+      refuseSuperWithoutBase(fb, refuse);
+
       // ABSTRACT + FINAL on same FB is contradictory
       if (fb.isAbstract && fb.isFinal) {
         this.addError(
@@ -6246,9 +6275,12 @@ export class SemanticAnalyzer {
         }
       }
 
-      // IMPLEMENTS contract validation: check all interface methods are provided
-      if (fb.implements && !fb.isAbstract) {
+      if (!fb.isAbstract) {
         this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      }
+      // IMPLEMENTS contract validation: check all interface methods are
+      // provided; an ABSTRACT block at least declares each one ABSTRACT
+      if (fb.implements) {
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
         for (const m of fb.methods) {
@@ -6299,7 +6331,7 @@ export class SemanticAnalyzer {
             ) {
               const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -6435,7 +6467,11 @@ export class SemanticAnalyzer {
               `FUNCTION_BLOCK '${fb.name}' provides ${what} without its ${get && !own.get ? "GET" : "SET"} accessor`,
               at,
             );
-          } else if (!this.sameMemberSignature(own.member, member)) {
+          } else if (
+            // An OVERRIDE METHOD is compared with the one it overrides
+            !(own.kind === "method" && own.member.isOverride === true) &&
+            !this.sameMemberSignature(own.member, member)
+          ) {
             refuse(
               `${kind === "method" ? "Method" : "Property"} '${own.member.name}' of FUNCTION_BLOCK '${fb.name}' has another ${kind === "method" ? "signature" : "type"} than ${what}`,
               at,
@@ -6626,18 +6662,19 @@ export class SemanticAnalyzer {
         libraryMethods.find((m) => m.name.toUpperCase() === upper);
       if (base === undefined || base.fromAction === true) continue;
       // Other parameters make another C++ method
-      const inputs = (m: MethodDeclaration): string[] =>
-        signatureParams(m).map((q) => key(q.type));
-      const own = inputs(method);
-      const theirs = inputs(base);
+      const own = signatureParams(method);
+      const theirs = signatureParams(base);
       if (
         own.length !== theirs.length ||
-        !own.every((k, i) => sameCppType(k, theirs[i]!))
+        own.some((p, i) => !this.sameParameter(p, theirs[i]!))
       ) {
         // Each block of a chain has its own FB_init
         if (upper === "FB_INIT") continue;
+        const sameCpp =
+          own.length === theirs.length &&
+          own.every((p, i) => this.sameCppParameter(p, theirs[i]!));
         this.addWarning(
-          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares: a call through the base block runs the base's`,
+          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares${sameCpp ? "" : ": a call through the base block runs the base's"}`,
           method.sourceSpan.startLine,
           method.sourceSpan.startCol,
           method.sourceSpan.file,
@@ -7005,76 +7042,51 @@ export class SemanticAnalyzer {
     fbName: string,
     parentFBName: string,
   ): void {
-    // Extract VAR_INPUT parameters from both methods
-    const childParams = this.extractMethodParams(method);
-    const parentParams = this.extractMethodParams(parentMethod);
-
-    // Compare parameter count and types
-    const childSig = childParams.map((p) => p.type).join(", ") || "void";
-    const parentSig = parentParams.map((p) => p.type).join(", ") || "void";
-
-    let mismatch = false;
-    if (childParams.length !== parentParams.length) {
-      mismatch = true;
-    } else {
-      for (let i = 0; i < childParams.length; i++) {
-        if (!sameCppType(childParams[i]!.key, parentParams[i]!.key)) {
-          mismatch = true;
-          break;
-        }
-      }
-    }
-
-    // Compare return types by the C++ type they spell: an inline ARRAY's
-    // bounds and element shape are in the type, not in its synthetic name
-    const childReturn = method.returnType
-      ? this.signatureKey(method.returnType)
-      : "";
-    const parentReturn = parentMethod.returnType
-      ? this.signatureKey(parentMethod.returnType)
-      : "";
-    if (!sameCppType(childReturn, parentReturn)) {
-      mismatch = true;
-    }
-
-    if (mismatch) {
-      const childRetStr =
-        method.returnType === undefined ? "void" : typeText(method.returnType);
-      const parentRetStr =
-        parentMethod.returnType === undefined
-          ? "void"
-          : typeText(parentMethod.returnType);
+    const own = signatureParams(method);
+    const base = signatureParams(parentMethod);
+    const span = method.sourceSpan;
+    const type = (m: MethodDeclaration): string =>
+      m.returnType === undefined ? "" : this.signatureKey(m.returnType);
+    if (
+      own.length !== base.length ||
+      own.some((p, i) => !this.sameParameter(p, base[i]!)) ||
+      !sameCppType(type(method), type(parentMethod))
+    ) {
       this.addError(
         `Method '${method.name}' in '${fbName}' has different signature than parent method in '${parentFBName}'. ` +
-          `Expected: (${parentSig}) : ${parentRetStr}, got: (${childSig}) : ${childRetStr}.`,
-        method.sourceSpan.startLine,
-        method.sourceSpan.startCol,
-        method.sourceSpan.file,
+          `Expected: ${signatureText(parentMethod)}, got: ${signatureText(method)}.`,
+        span.startLine,
+        span.startCol,
+        span.file,
       );
+      return;
     }
+    own.forEach((p, i) => {
+      const { name } = base[i]!;
+      if (p.name.toUpperCase() === name.toUpperCase()) return;
+      this.addError(
+        `Parameter ${i + 1} '${p.name}' of method '${method.name}' in '${fbName}' is named '${name}' in the method of '${parentFBName}' it overrides`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    });
   }
 
-  /**
-   * Extract VAR_INPUT parameter names and types from a method declaration.
-   */
-  private extractMethodParams(
-    method: MethodDeclaration,
-  ): Array<{ name: string; type: string; key: string }> {
-    const params: Array<{ name: string; type: string; key: string }> = [];
-    for (const block of method.varBlocks) {
-      if (block.blockType === "VAR_INPUT") {
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            params.push({
-              name,
-              type: typeText(decl.type),
-              key: this.signatureKey(decl.type),
-            });
-          }
-        }
-      }
-    }
-    return params;
+  /** Two METHOD parameters of one kind and one type. */
+  private sameParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return a.blockType === b.blockType && this.sameCppParameter(a, b);
+  }
+
+  /** Two METHOD parameters of one C++ type: an output is a reference, as an in-out. */
+  private sameCppParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return (
+      (a.blockType === "VAR_INPUT") === (b.blockType === "VAR_INPUT") &&
+      sameCppType(
+        this.parameterKey(a.blockType, a.type),
+        this.parameterKey(b.blockType, b.type),
+      )
+    );
   }
 
   /** The ABSTRACT blocks of the sources and the loaded libraries, by upper-case name. */
@@ -9157,6 +9169,39 @@ export class SemanticAnalyzer {
     return this.symbolTables.globalScope.lookupTypeLike(upper) !== undefined;
   }
 
+  /** What `name` in an EXTENDS or IMPLEMENTS clause is; undefined when unknown. */
+  private clauseKind(
+    name: string,
+    ast: CompilationUnit,
+  ): ClauseKind | undefined {
+    const upper = name.toUpperCase();
+    if (blockNamed(ast, upper) !== undefined) return "FUNCTION_BLOCK";
+    if (
+      isQueryInterfaceBase(name) ||
+      ast.interfaces.some((i) =>
+        [i.name, ...(i.aliases ?? [])].some((n) => n.toUpperCase() === upper),
+      )
+    ) {
+      return "INTERFACE";
+    }
+    const type = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const definition =
+      type?.definition ??
+      (this.symbolTables.lookupFunctionBlock(name) === undefined
+        ? this.symbolTables.lookupType(name)?.declaration?.definition
+        : undefined);
+    if (definition !== undefined) {
+      return definition.kind === "StructDefinition" ? "STRUCT" : "TYPE";
+    }
+    if (this.symbolTables.lookupFunctionBlock(name) !== undefined) {
+      return "FUNCTION_BLOCK";
+    }
+    if (declarationNamed(ast.programs, upper) !== undefined) return "PROGRAM";
+    return ELEMENTARY_TYPES[upper] !== undefined
+      ? "elementary type"
+      : undefined;
+  }
+
   /**
    * REFERENCE TO is an alias with no storage of its own, so it cannot be
    * stacked with other levels; it can itself name a pointer
@@ -9548,6 +9593,19 @@ export class SemanticAnalyzer {
           `PROPERTY '${prop.name}' of '${fb.name}'`,
         );
       }
+    }
+
+    const refuseClause = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    for (const decl of [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ]) {
+      refuseClauseKinds(
+        decl,
+        (name) => this.clauseKind(name, ast),
+        refuseClause,
+      );
     }
 
     // Interfaces — methods (return type + parameters), EXTENDS
@@ -15135,12 +15193,25 @@ function indexExpressions(expr: VariableExpression): Expression[] {
     : expr.subscripts;
 }
 
+interface SignatureParam {
+  name: string;
+  type: TypeReference;
+  blockType: string;
+}
+
+/** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */
+function signatureText(method: MethodDeclaration): string {
+  const params = signatureParams(method).map(({ type, blockType }) =>
+    blockType === "VAR_INPUT"
+      ? typeText(type)
+      : `${blockType} ${typeText(type)}`,
+  );
+  return `(${params.join(", ") || "void"}) : ${method.returnType === undefined ? "void" : typeText(method.returnType)}`;
+}
+
 /** The parameters of a method the C++ signature carries, in order. */
-function signatureParams(
-  method: MethodDeclaration,
-): Array<{ name: string; type: TypeReference; blockType: string }> {
-  const out: Array<{ name: string; type: TypeReference; blockType: string }> =
-    [];
+function signatureParams(method: MethodDeclaration): SignatureParam[] {
+  const out: SignatureParam[] = [];
   for (const block of method.varBlocks) {
     if (
       block.blockType !== "VAR_INPUT" &&

@@ -183,7 +183,7 @@ n := itf.M();
 END_PROGRAM
 `),
     ).toEqual([]);
-    // A declared method as a value is left to the later checks, as on an FB
+    // A declared METHOD is no value, as on an FB
     expect(
       errors(`INTERFACE IMy
 METHOD M : INT
@@ -194,6 +194,8 @@ VAR itfVar : IMy; n : INT; END_VAR
 n := itfVar.M;
 END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual([
+      "'M' is a METHOD of 'IMy', not a variable: call it with 'M(...)'",
+    ]);
   });
 });

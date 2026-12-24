@@ -591,8 +591,8 @@ interface CallInput {
   fromLibrary?: boolean;
   /** Declared by a library archive (not a source POU). */
   library?: boolean;
-  /** A library's POINTER TO / REF_TO in-out left unchecked but for checkPointerInOut. */
-  pointerInOutOnly?: boolean;
+  /** A library's in-out checked by refuseInOutOfOtherKind only. */
+  inOutKindOnly?: boolean;
 }
 
 /** Standard functions that measure their argument without reading its value. */
@@ -637,6 +637,19 @@ function assignsName(body: readonly Statement[], name: string): boolean {
     if (found) break;
   }
   return found;
+}
+
+/** The upper-case names of a METHOD's inputs, in/outs and outputs in declaration order. */
+function methodParameterNames(method: MethodDeclaration): string[] {
+  return method.varBlocks
+    .filter(
+      (b) =>
+        b.blockType === "VAR_INPUT" ||
+        b.blockType === "VAR_IN_OUT" ||
+        b.blockType === "VAR_OUTPUT",
+    )
+    .flatMap((b) => b.declarations.flatMap((d) => d.names))
+    .map((n) => n.toUpperCase());
 }
 
 /** The VAR_INPUT and VAR_IN_OUT of one POU's blocks, each with its positional place. */
@@ -1376,6 +1389,16 @@ function isBareThis(e: Expression): e is VariableExpression {
     e.subscripts.length === 0 &&
     !e.isDereference &&
     (e.accessChain?.length ?? 0) === 0
+  );
+}
+
+/** `THIS` or `THIS^`: the enclosing block's own instance. */
+function isOwnInstance(e: VariableExpression): boolean {
+  return (
+    e.name.toUpperCase() === "THIS" &&
+    e.fieldAccess.length === 0 &&
+    e.subscripts.length === 0 &&
+    (e.accessChain ?? []).every((step) => step.kind === "dereference")
   );
 }
 
@@ -3870,6 +3893,7 @@ export class TypeChecker {
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     if (this.refuseMethodVariable(upper, name, expr)) return;
+    if (this.refuseUncalledMethod(upper, name, expr)) return;
     let what: string | undefined;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
@@ -3909,10 +3933,6 @@ export class TypeChecker {
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
       what = `Function block '${upper}'`;
     } else if (this.interfaceNamed(upper) !== undefined) {
-      const method = this.lookupChainMethod(upper, name);
-      if (method !== undefined && method !== "missing" && method !== "action") {
-        return;
-      }
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
@@ -3926,6 +3946,39 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /** `a.M`, a METHOD or ACTION of the block or INTERFACE `owner` that is not called: no value and no target. */
+  private refuseUncalledMethod(
+    owner: string,
+    name: string,
+    expr: VariableExpression | CallResultAccessExpression,
+  ): boolean {
+    const found =
+      this.lookupChainMethod(owner, name) ??
+      this.libraryChainMethod(owner, name);
+    if (found === "missing") return false;
+    if (found === undefined && !this.libraryChainHasMethod(owner, name)) {
+      return false;
+    }
+    const isAction =
+      found === "action" || (found !== undefined && found.fromAction === true);
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${name.toUpperCase()}`;
+    if (this.unknownMemberReported.has(key)) return true;
+    this.unknownMemberReported.add(key);
+    const { name: ownerName } = blockNamed(this.ast, owner) ??
+      this.interfaceNamed(owner) ??
+      this.symbolTables.lookupFunctionBlock(owner) ?? { name: owner };
+    this.addError(
+      isAction
+        ? `'${name}' is an ACTION of '${ownerName}', not a variable: call it as a statement with '${name}()'`
+        : `'${name}' is a METHOD of '${ownerName}', not a variable: call it with '${name}(...)'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
   }
 
   /** `x.Bb` of a variable `x` of an enumeration: a value belongs to the type, not to its variables. */
@@ -16639,17 +16692,7 @@ export class TypeChecker {
     method: MethodDeclaration,
     args: readonly Argument[],
   ): Argument[] {
-    const params = new Set(
-      method.varBlocks
-        .filter(
-          (b) =>
-            b.blockType === "VAR_INPUT" ||
-            b.blockType === "VAR_IN_OUT" ||
-            b.blockType === "VAR_OUTPUT",
-        )
-        .flatMap((b) => b.declarations.flatMap((d) => d.names))
-        .map((n) => n.toUpperCase()),
-    );
+    const params = new Set(methodParameterNames(method));
     return stripEnEno([...args]).filter(
       (a) => a.name !== undefined && !params.has(a.name.toUpperCase()),
     );
@@ -16758,6 +16801,14 @@ export class TypeChecker {
           first.sourceSpan.file,
         );
       }
+    } else {
+      this.refuseExtraMethodArguments(
+        found,
+        stripEnEno(allArgs),
+        ownerName,
+        (message, span) =>
+          this.addError(message, span.startLine, span.startCol, span.file),
+      );
     }
     for (const arg of this.unknownMethodArguments(found, allArgs)) {
       this.addError(
@@ -17306,15 +17357,6 @@ export class TypeChecker {
     owner: string,
     error: (message: string, span: SourceSpan) => void,
   ): void {
-    const params = found.varBlocks
-      .filter(
-        (b) =>
-          b.blockType === "VAR_INPUT" ||
-          b.blockType === "VAR_IN_OUT" ||
-          b.blockType === "VAR_OUTPUT",
-      )
-      .flatMap((b) => b.declarations)
-      .flatMap((d) => d.names.map((n) => n.toUpperCase()));
     const args = stripEnEno(
       this.withOmittedArguments(expr.arguments, expr.omittedArguments),
     );
@@ -17324,14 +17366,26 @@ export class TypeChecker {
         arg.sourceSpan,
       );
     }
-    const positional = args.filter((a) => a.name === undefined);
-    const extra = positional[params.length];
-    if (extra) {
-      error(
-        `Method '${found.name}' of '${owner}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length}`,
-        extra.sourceSpan,
-      );
-    }
+    this.refuseExtraMethodArguments(found, args, owner, error);
+  }
+
+  /** Positional arguments past the parameters of `found` that no named argument takes. */
+  private refuseExtraMethodArguments(
+    found: MethodDeclaration,
+    args: readonly Argument[],
+    owner: string,
+    error: (message: string, span: SourceSpan) => void,
+  ): void {
+    const params = methodParameterNames(found);
+    const claimed = claimedArgumentSlots(args);
+    const named = params.filter((name) => claimed.has(name)).length;
+    const positional = args.filter((a) => a.name === undefined && !a.isOutput);
+    const extra = positional[params.length - named];
+    if (extra === undefined) return;
+    error(
+      `Method '${found.name}' of '${owner}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length + named}`,
+      extra.sourceSpan,
+    );
   }
 
   /**
@@ -30387,7 +30441,7 @@ export class TypeChecker {
     call: { sourceSpan: SourceSpan },
     binding?: Map<Argument, CallParameter>,
   ): void {
-    if (inputs?.some((p) => p.inOut || p.pointerInOutOnly === true) !== true) {
+    if (inputs?.some((p) => p.inOut || p.inOutKindOnly === true) !== true) {
       return;
     }
     const userArgs = stripEnEno([...args]);
@@ -30396,8 +30450,8 @@ export class TypeChecker {
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
       bound.add(input.name.toUpperCase());
-      if (input.pointerInOutOnly === true && !arg.isOutput) {
-        this.refusePointerInOutValue(input, arg.value, scope);
+      if (input.inOutKindOnly === true && !arg.isOutput) {
+        this.refuseInOutOfOtherKind(input, arg.value, scope);
       }
       if (!input.inOut || arg.isOutput) return;
       if (
@@ -30864,9 +30918,10 @@ export class TypeChecker {
       }
     }
     if (declaredType === undefined) return;
-    const accessed = this.hasMemberAccess(value)
-      ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
-      : declaredType;
+    const accessed =
+      this.hasMemberAccess(value) && !isOwnInstance(value)
+        ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
+        : declaredType;
     if (!accessed) return;
     const argType = this.writtenReferenceTo(accessed);
     // A REFERENCE TO is judged by the enumeration it refers to
@@ -30911,6 +30966,7 @@ export class TypeChecker {
       );
       return;
     }
+    if (this.refuseBlockInOut(input, argType, value)) return;
     if (this.checkReferenceToArrayInOut(input, argType, arg, value)) return;
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
@@ -31096,6 +31152,7 @@ export class TypeChecker {
       byTemp();
       return;
     }
+    if (this.refuseBlockInOut(input, argType, value)) return;
     const errorsBefore = this.errors.length;
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
@@ -31545,21 +31602,28 @@ export class TypeChecker {
     return false;
   }
 
-  /** checkPointerInOut for a library's in-out not otherwise checked: a variable argument only. */
-  private refusePointerInOutValue(
+  /** checkPointerInOut and refuseBlockInOut for a library's in-out not otherwise checked: a variable argument only. */
+  private refuseInOutOfOtherKind(
     input: CallInput,
     value: Expression,
     scope: Scope,
   ): void {
     if (value.kind !== "VariableExpression") return;
-    const sym = scope.lookup(value.name);
+    const upper = value.name.toUpperCase();
+    const sym =
+      upper === "THIS" || upper === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : scope.lookup(value.name);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
-    const argType = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
-      : declared.type;
-    if (argType) this.checkPointerInOut(input, argType, value);
+    const argType =
+      this.hasMemberAccess(value) && !isOwnInstance(value)
+        ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
+        : declared.type;
+    if (argType === undefined) return;
+    if (this.checkPointerInOut(input, argType, value)) return;
+    this.refuseBlockInOut(input, argType, value);
   }
 
   /**
@@ -31709,6 +31773,86 @@ export class TypeChecker {
           : undefined;
     const a = literal(length);
     return a !== undefined && a === literal(arg.maxLength);
+  }
+
+  /** What a variable of `type` holds, aliases followed; undefined for a type this unit cannot see. */
+  private storedKind(
+    type: AccessType,
+  ):
+    | { kind: "block" | "interface"; name: string }
+    | { kind: "address" | "array" | "struct" | "value" }
+    | undefined {
+    const written =
+      type.referenceChain ??
+      ((type.referenceKind ?? "none") === "none" ? [] : [type.referenceKind]);
+    const alias =
+      type.arrayDimensions === undefined
+        ? this.aliasExpandedShape({ chain: [], base: type.name })
+        : { chain: [], base: type.name };
+    const levels = [...written, ...alias.chain];
+    // One REFERENCE TO is what it refers to
+    if (levels.some((level, i) => i > 0 || level !== "reference_to")) {
+      return { kind: "address" };
+    }
+    if (type.arrayDimensions !== undefined) return { kind: "array" };
+    const name = this.aliasBase(alias.base);
+    const composite = this.compositeTypeKind(name);
+    if (composite !== undefined) {
+      return { kind: composite === "ARRAY" ? "array" : "struct" };
+    }
+    if (this.isFbTypeName(name)) return { kind: "block", name };
+    if (this.interfaceNamed(name) !== undefined) {
+      return { kind: "interface", name };
+    }
+    return this.elementaryTypes[canonicalElementaryName(name)] !== undefined ||
+      this.resolveNamedType(name).typeKind === "enum"
+      ? { kind: "value" }
+      : undefined;
+  }
+
+  /**
+   * An in-out of a block type refers to an instance of that block or of one
+   * derived from it, one of an interface type also to an instance of a block
+   * implementing it; an instance is no variable of any other type. True
+   * when it refused the argument.
+   */
+  private refuseBlockInOut(
+    input: CallInput,
+    argType: AccessType,
+    value: Expression,
+  ): boolean {
+    if ((input.type.referenceKind ?? "none") !== "none") return false;
+    const param = this.storedKind(input.type);
+    const given = this.storedKind(argType);
+    if (param === undefined || given === undefined) return false;
+    let detail = "";
+    if (param.kind === "block" && given.kind === "block") {
+      if (!this.fbUnrelated(given.name, param.name)) return false;
+    } else if (param.kind === "interface" && given.kind === "block") {
+      const mismatch = this.interfaceMismatch(param.name, given.name);
+      if (mismatch === undefined) return false;
+      detail = mismatch;
+    } else if (
+      (param.kind !== "block" && given.kind !== "block") ||
+      // Named by the check of the address itself
+      given.kind === "address"
+    ) {
+      return false;
+    }
+    const text = (t: AccessType): string =>
+      t.arrayDimensions !== undefined
+        ? "ARRAY"
+        : describeReferenceShape({
+            chain: referenceShapeOf(t)?.chain ?? [],
+            base: t.name,
+          });
+    this.addError(
+      `VAR_IN_OUT '${input.name}' of type ${text(input.type)} cannot be bound to a variable of type ${text(argType)}${detail}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /**
@@ -40295,19 +40439,11 @@ export class TypeChecker {
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
-    const pointer = (input: CallInput): boolean =>
-      input.inOut &&
-      (input.type.referenceKind === "pointer_to" ||
-        input.type.referenceKind === "ref_to");
-    if (inputs?.some((i) => checked(i) || pointer(i)) !== true) {
-      return undefined;
-    }
+    if (inputs?.some((i) => i.inOut) !== true) return undefined;
     return inputs.map((input) =>
-      checked(input)
+      checked(input) || !input.inOut
         ? input
-        : pointer(input)
-          ? { ...input, inOut: false, pointerInOutOnly: true }
-          : { ...input, inOut: false },
+        : { ...input, inOut: false, inOutKindOnly: true },
     );
   }
 

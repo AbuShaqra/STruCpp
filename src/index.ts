@@ -115,6 +115,7 @@ import {
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
+import { resolveClauseAliases } from "./semantic/oop-clauses.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
@@ -3043,6 +3044,29 @@ function runPipeline(
       }
       return undefined;
     };
+    // After the namespaces, before any pass follows an EXTENDS chain
+    resolveClauseAliases(
+      ast,
+      (upper) => {
+        for (const { manifest } of mergedOptions.libraries ?? []) {
+          const type = manifest.types.find(
+            (t) =>
+              t.name.toUpperCase() === upper ||
+              t.cppName?.toUpperCase() === upper,
+          );
+          if (type?.kind === "alias") return type.baseType;
+        }
+        return undefined;
+      },
+      (upper) =>
+        (mergedOptions.libraries ?? []).some(({ manifest }) =>
+          [...manifest.functionBlocks, ...(manifest.interfaces ?? [])].some(
+            (d) =>
+              d.name.toUpperCase() === upper ||
+              d.cppName?.toUpperCase() === upper,
+          ),
+        ),
+    );
     // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
     const loweringErrors = [
