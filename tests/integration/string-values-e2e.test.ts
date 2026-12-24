@@ -147,4 +147,58 @@ END_PROGRAM
 `;
     expect(run(source, ["a", "b"])).toBe("400 400");
   });
+
+  it("members and elements of a FUNCTION's own result have their types", () => {
+    const source = `${TYPES}
+FUNCTION F : REC
+VAR b : BOOL; END_VAR
+F.c := 'c'; F.s := 'abc'; F.s[1] := 'G'; F.n := 4; F.n := F.n + 1; F.n.4 := TRUE; F.a[1] := 7;
+b := F.c = 'c'; IF b AND F.a[1] = 7 THEN F.a[2] := 9; END_IF;
+END_FUNCTION
+FUNCTION G : AC
+G[1] := 'g'; IF G[1] = 'g' THEN G[2] := MAX(G[1], 'z'); END_IF;
+CASE G[1] OF 'g': G[0] := 'q'; END_CASE
+END_FUNCTION
+FUNCTION H : STRING(5)
+H := 'abc'; H[2] := 'X'; IF H[1] = 'a' THEN H[3] := 'Z'; END_IF;
+END_FUNCTION
+PROGRAM Main
+VAR r : REC; a : AC; i, j, k : INT; s, t : STRING; b, c, d, e : BOOL; END_VAR
+r := F(); a := G(); i := r.n; j := r.a[1]; k := r.a[2]; s := r.s; t := H();
+b := r.c = 'c'; c := a[0] = 'q'; d := a[1] = 'g'; e := a[2] = 'z';
+END_PROGRAM
+`;
+    expect(run(source, [..."ijkstbcde"])).toBe("21 7 9 'Gbc' 'aXZ' 1 1 1 1");
+  });
+});
+
+describe("the own result's members and elements are checked as a variable's", () => {
+  const cases: Array<[string, string, string]> = [
+    ["REC", "F.n := 'abc';", "Cannot assign STRING to INT"],
+    ["REC", "F.c := 5;", "Cannot assign INT to CHAR"],
+    ["REC", "F.s := 5;", "Cannot assign INT to STRING"],
+    ["REC", 'F.s := "w";', "Cannot assign WSTRING to STRING"],
+    ["REC", "F.t := 7;", "Cannot assign INT to TIME"],
+    ["REC", "n := F.s;", "Cannot assign STRING to INT"],
+    ["REC", "F.zz := 1;", "STRUCT 'REC' has no member 'zz'"],
+    ["REC", "b := F.s = 5;", "Cannot compare STRING with INT"],
+    ["REC", "F.a := 3;", "Cannot assign a single value to an array"],
+    ["REC", "F.p := 1.5;", "A REAL is not an address"],
+    ["AD", "F[0] := 'abc';", "Cannot assign STRING to DINT"],
+    ["AC", "F[1] := 'ab';", "Cannot assign STRING to CHAR"],
+    ["STRING(5)", 'F[1] := "wide";', "Cannot assign WSTRING to CHAR"],
+    ["STRING(5)", "F[1, 2] := 'a';", "A STRING takes one index"],
+  ];
+  it.each(cases)("%s: %s", (type, statement, message) => {
+    const body = `VAR n : INT; b : BOOL; END_VAR\n${statement}\n`;
+    const inFunction = errorsOf(
+      `${TYPES}FUNCTION F : ${type}\n${body}END_FUNCTION\n`,
+    );
+    const inMethod = errorsOf(
+      `${TYPES}FUNCTION_BLOCK FB\nMETHOD PUBLIC F : ${type}\n${body}END_METHOD\nEND_FUNCTION_BLOCK\n`,
+    );
+    expect(inFunction).toHaveLength(1);
+    expect(inFunction[0]).toContain(message);
+    expect(inMethod).toEqual(inFunction);
+  });
 });

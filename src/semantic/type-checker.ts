@@ -6870,6 +6870,8 @@ export class TypeChecker {
       symbol = selfSymbol;
     }
 
+    symbol = this.ownResultSymbol(expr, symbol) ?? symbol;
+
     // A value named like a FUNCTION, which has no value uncalled
     if (
       symbol.kind === "function" &&
@@ -22128,7 +22130,7 @@ export class TypeChecker {
     lookup: AccessLookup = this.accessLookup,
   ): AccessType | undefined {
     if (target.kind !== "VariableExpression") return undefined;
-    const sym = scope.lookup(target.name);
+    const sym = this.accessRoot(target, scope);
     const declared =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -25832,7 +25834,7 @@ export class TypeChecker {
     if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
       return undefined;
     }
-    const sym = scope.lookup(expr.name);
+    const sym = this.accessRoot(expr, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
@@ -26923,7 +26925,8 @@ export class TypeChecker {
       if (
         target.kind === "VariableExpression" &&
         this.resultTargetType(target) === undefined &&
-        this.lastResolvedScope?.lookup(target.name)?.kind !== "variable"
+        (this.lastResolvedScope === undefined ||
+          this.accessRoot(target, this.lastResolvedScope)?.kind !== "variable")
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
         if (funcSym) return;
@@ -30537,6 +30540,56 @@ export class TypeChecker {
     return this.currentPropertyName === upper
       ? this.currentPropertyType
       : undefined;
+  }
+
+  /**
+   * The variable a member or element of the result under its own name
+   * (`F.n`, `M[1]`) starts from: the scope has the FUNCTION for it, or a
+   * variable without a declaration.
+   */
+  private ownResultSymbol(
+    expr: VariableExpression,
+    symbol: AnySymbol | undefined,
+  ): VariableSymbol | undefined {
+    if (
+      expr.globalDot !== undefined ||
+      expr.typedLiteral === true ||
+      !this.hasMemberAccess(expr) ||
+      !(
+        symbol?.kind === "function" ||
+        (symbol?.kind === "variable" && symbol.declaration === undefined)
+      )
+    ) {
+      return undefined;
+    }
+    const type = this.resultVariableType(expr.name);
+    if (type === undefined) return undefined;
+    return {
+      name: expr.name,
+      kind: "variable",
+      declaration: {
+        kind: "VarDeclaration",
+        sourceSpan: type.sourceSpan,
+        names: [expr.name],
+        type,
+      },
+      type: this.resolveNamedType(type.name),
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: false,
+      isRetain: false,
+    };
+  }
+
+  /** The symbol an access starts from, with the declaration of the result's type (ownResultSymbol). */
+  private accessRoot(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AnySymbol | undefined {
+    const symbol = scope.lookup(expr.name);
+    return this.ownResultSymbol(expr, symbol) ?? symbol;
   }
 
   /** A type with its TYPE aliases (`T : ST_B`, `T : POINTER TO ST_B`) expanded. */
@@ -36814,7 +36867,7 @@ export class TypeChecker {
       const result = this.resultVariableType(expr.name);
       if (result !== undefined) return referenceShapeOf(result);
     }
-    const sym = scope.lookup(expr.name);
+    const sym = this.accessRoot(expr, scope);
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
