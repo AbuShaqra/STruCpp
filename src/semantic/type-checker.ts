@@ -8788,7 +8788,14 @@ export class TypeChecker {
             }
           }
         } else if (step.kind === "subscript") {
-          const pointerBefore = this.accessTypeBeforeStep(expr, index, symbol);
+          const before = this.accessTypeBeforeStep(expr, index, symbol);
+          // `rp[i]` of a REFERENCE TO a pointer: an element of that pointer
+          const referred =
+            before?.referenceKind === "reference_to"
+              ? this.expandAccessAlias(dereferenced(before))
+              : undefined;
+          const pointerBefore =
+            referred?.referenceKind === "pointer_to" ? referred : before;
           if (pointerBefore?.referenceKind === "pointer_to") {
             if (selfAccess) annotatedSelfAccess = true;
             [currentTypeName, currentType] = this.enterPointerElement(
@@ -12196,7 +12203,11 @@ export class TypeChecker {
     if (pointerReadTarget(declared, e) === undefined) {
       // `f.Q^.p` through a PROPERTY Q
       const read = this.accessedType(e, scope, this.memberOrPropertyLookup);
-      if (read?.referenceKind !== "pointer_to") return false;
+      const level =
+        read?.referenceKind === "reference_to"
+          ? read.referenceChain?.[1]
+          : read?.referenceKind;
+      if (level !== "pointer_to") return false;
       e.pointerTerm = true;
     }
     this.pointerAddressReads.add(e);
@@ -12898,11 +12909,11 @@ export class TypeChecker {
     if (v.kind !== "VariableExpression") return false;
     const declared = this.declaredVariableType(v, scope);
     if (declared === undefined) return false;
-    const kind = resolveAccessType(
-      declared,
-      v,
-      this.accessLookup,
-    )?.referenceKind;
+    const read = resolveAccessType(declared, v, this.accessLookup);
+    const kind =
+      read?.referenceKind === "reference_to"
+        ? read.referenceChain?.[1]
+        : read?.referenceKind;
     return kind === "pointer_to" || kind === "ref_to";
   }
 
@@ -20623,7 +20634,7 @@ export class TypeChecker {
       const value = arg.value;
       if (value.kind !== "VariableExpression") {
         const chain = this.queryReferenceShape(value, scope)?.chain;
-        return chain?.length === 1 && chain[0] === "reference_to"
+        return chain?.[0] === "reference_to"
           ? true
           : "an expression is not one";
       }
@@ -20635,20 +20646,13 @@ export class TypeChecker {
           value,
           this.accessLookup,
         );
-        if (
-          type?.referenceKind === "reference_to" &&
-          (type.referenceChain?.length ?? 1) === 1
-        ) {
-          return true;
-        }
+        if (type?.referenceKind === "reference_to") return true;
         // `THIS^.Cfg`: a PROPERTY of the block
         const own =
           type === undefined
             ? this.queryReferenceShape(value, scope)
             : undefined;
-        if (own?.chain.length === 1 && own.chain[0] === "reference_to") {
-          return true;
-        }
+        if (own?.chain[0] === "reference_to") return true;
         return type === undefined
           ? `'${name}' is not a variable here`
           : `'${name}' is declared ${describeReferenceShape(referenceShapeOf(type as TypeReference) ?? { chain: [], base: type.name })}`;
@@ -20661,9 +20665,7 @@ export class TypeChecker {
         written?.chain.length === 0
           ? this.aliasExpandedShape(written)
           : written;
-      if (shape?.chain.length === 1 && shape.chain[0] === "reference_to") {
-        return true;
-      }
+      if (shape?.chain[0] === "reference_to") return true;
       return shape === undefined
         ? `'${name}' is not a variable here`
         : `'${name}' is declared ${describeReferenceShape(shape)}`;
@@ -25955,6 +25957,10 @@ export class TypeChecker {
       if (declared === undefined) return false;
       type = resolveAccessType(declared, v, this.memberOrPropertyLookup);
       if (type !== undefined) type = this.expandAccessAlias(type);
+      if (type?.referenceKind === "reference_to") {
+        const referred = this.expandAccessAlias(dereferenced(type));
+        if (referred.referenceKind === "pointer_to") type = referred;
+      }
       kind = type?.referenceKind;
     } else if (v.kind === "CallResultAccessExpression") {
       type = this.callResultAccessType(v, v.accessChain, scope);
@@ -40361,9 +40367,16 @@ export class TypeChecker {
     if ((valueType as ElementaryType).name.toUpperCase() !== "__XWORD") {
       return false;
     }
-    return (
-      this.declaredReferenceShape(target, scope)?.chain[0] === "pointer_to"
-    );
+    return this.pointerLevelOf(target, scope) === "pointer_to";
+  }
+
+  /** The outer level `e` is declared with; for a REFERENCE TO that of what it refers to. */
+  private pointerLevelOf(
+    e: Expression,
+    scope: Scope,
+  ): ReferenceKind | undefined {
+    const outer = this.declaredReferenceShape(e, scope)?.chain[0];
+    return outer === "reference_to" ? this.outerReferenceKind(e, scope) : outer;
   }
 
   /**
@@ -41201,7 +41214,7 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const outer = this.declaredReferenceShape(expr, scope)?.chain[0];
+    const outer = this.pointerLevelOf(expr, scope);
     return outer === "pointer_to" || outer === "ref_to";
   }
 
@@ -41607,7 +41620,7 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     if (!isUntypedZero(value)) return false;
-    const level = this.declaredReferenceShape(target, scope)?.chain[0];
+    const level = this.pointerLevelOf(target, scope);
     if (level !== "pointer_to" && level !== "ref_to") {
       // A POINTER TO alias of this unit: NULL too, checked as before.
       if (this.isPointerAliasTarget(target, scope)) value.asNull = true;
@@ -42983,6 +42996,9 @@ export class TypeChecker {
   ): boolean {
     // `TYPE PPI : POINTER TO PI` and `POINTER TO PI` are POINTER TO POINTER TO INT.
     target = this.aliasExpandedShape(target);
+    if (target.chain[0] === "reference_to") {
+      target = { ...target, chain: target.chain.slice(1) };
+    }
     if (target.chain.length < 2 || target.chain[0] !== "pointer_to") {
       return false;
     }
@@ -43935,6 +43951,11 @@ export class TypeChecker {
   ): ReferenceShape | undefined {
     const shape = this.declaredReferenceShape(target, scope);
     if (shape?.chain[0] === "pointer_to") return shape;
+    if (shape?.chain[0] === "reference_to") {
+      const used = this.usedShape(shape);
+      const referred = used && this.aliasExpandedShape(used);
+      if (referred?.chain[0] === "pointer_to") return referred;
+    }
     if (shape !== undefined && shape.chain.length === 0) {
       const expanded = this.aliasExpandedShape(shape);
       if (expanded.chain[0] === "pointer_to") return expanded;

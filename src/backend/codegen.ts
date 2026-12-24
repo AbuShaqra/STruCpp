@@ -2869,9 +2869,11 @@ export class CodeGenerator {
     if (declared === undefined || declared.arrayDimensions !== undefined) {
       return false;
     }
-    const kind = declared.referenceKind ?? "none";
+    // A REFERENCE TO POINTER TO is the pointer it refers to
+    const levels = declared.referenceChain ?? [declared.referenceKind];
+    const own = levels[0] === "reference_to" ? levels[1] : levels[0];
     return isAddress(
-      kind === "none" ? this.aliasReferenceKind(declared.name) : kind,
+      (own ?? "none") === "none" ? this.aliasReferenceKind(declared.name) : own,
     );
   }
 
@@ -10937,6 +10939,8 @@ export class CodeGenerator {
     if (type?.typeKind !== "elementary") return false;
     const name = (type as ElementaryType).name.toUpperCase();
     if (name !== "STRING" && name !== "WSTRING") return false;
+    // A pointer to a string, reached through a REFERENCE TO
+    if (this.isAddressOperand(target)) return false;
     return /^\(\*strucpp::iec_deref\(.*\)\)$|^strucpp::iec_ref\(.*\)$/.test(
       code,
     );
@@ -18827,13 +18831,17 @@ export class CodeGenerator {
     // A REF_TO dereference already yields the variable wrapper; only a
     // POINTER TO dereference yields the raw value a wrapper holds.
     const target = this.dereferencedOperandType(operand);
-    const kind =
+    const levels =
       target === undefined
-        ? "pointer_to"
-        : (target.referenceChain?.[0] ??
+        ? (["pointer_to"] as const)
+        : (target.referenceChain ??
           ((target.referenceKind ?? "none") !== "none"
-            ? target.referenceKind
-            : this.aliasReferenceKind(target.name)));
+            ? [target.referenceKind]
+            : []));
+    // `rp^` of a REFERENCE TO POINTER TO: the pointer it refers to counts
+    const kind =
+      (levels[0] === "reference_to" ? levels[1] : levels[0]) ??
+      (target && this.aliasReferenceKind(target.name));
     if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
     if (pointee === undefined) return true;

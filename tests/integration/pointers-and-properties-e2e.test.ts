@@ -336,3 +336,82 @@ END_PROGRAM`;
     expect(run(main, {}, globals)).toBe("1 1 0 1 0 1");
   });
 });
+
+describe("A REFERENCE TO POINTER TO", () => {
+  const TYPES = `FUNCTION_BLOCK F VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : INT; END_VAR o := a; END_FUNCTION_BLOCK
+TYPE S : STRUCT a : INT; END_STRUCT; P : POINTER TO INT; END_TYPE
+FUNCTION G VAR_INPUT b : REFERENCE TO INT; END_VAR b := 9; END_FUNCTION
+FUNCTION G2 VAR_IN_OUT b : INT; END_VAR b := 10; END_FUNCTION
+`;
+
+  it.skipIf(!hasGpp)("stores an address in the pointer it refers to", () => {
+    expect(
+      run(`${TYPES}PROGRAM Main
+VAR r : ARRAY[0..5] OF DINT; s : S := (a := 5); f1 : F; t : STRING := 'ab'; w : WCHAR := "q"; l : LDT := LDT#2024-01-01-0:0:0;
+ps : POINTER TO S; pf : POINTER TO F; pt : POINTER TO STRING; pw : POINTER TO WCHAR; pl : POINTER TO LDT;
+rs : REFERENCE TO POINTER TO S REF= ps; rf : REFERENCE TO POINTER TO F REF= pf; rt : REFERENCE TO POINTER TO STRING REF= pt;
+rw : REFERENCE TO POINTER TO WCHAR REF= pw; rl : REFERENCE TO POINTER TO LDT REF= pl; v : INT; END_VAR
+rs := ADR(s); rf := ADR(f1); rt := ADR(t); rw := ADR(w); rl := ADR(l);
+r[0] := ps^.a; rf^(a := 3); r[1] := f1.o; rf^(a := 4, o => v); r[2] := v;
+r[3] := BOOL_TO_DINT(pt^ = 'ab' AND rt^ = 'ab'); r[4] := BOOL_TO_DINT(rw^ = "q" AND rl^ = l);
+r[5] := BOOL_TO_DINT(rw = ADR(w) AND rw = pw AND rw <> 0 AND pl <= rl);
+END_PROGRAM`),
+    ).toBe("5 3 4 1 1 1");
+  });
+
+  it.skipIf(!hasGpp)(
+    "gives its target to a REF=, REF, in-out and index",
+    () => {
+      const block = `${TYPES}FUNCTION_BLOCK H
+VAR x : ARRAY[0..1] OF INT; p0 : POINTER TO INT; rp : REFERENCE TO POINTER TO INT; m : REFERENCE TO INT; q : REF_TO INT; END_VAR
+VAR_OUTPUT v : ARRAY[0..6] OF INT; END_VAR
+rp REF= p0; THIS.rp := ADR(x);
+m REF= rp^; m := 7; v[0] := x[0]; q := REF(THIS.rp^); q^ := 8; v[1] := x[0]; G(b := rp^); v[2] := x[0]; G2(b := rp^); v[3] := x[0];
+m REF= rp[1]; m := 6; v[4] := x[1]; rp := rp + 2; v[5] := rp^; IF rp - ADR(x) = 2 THEN v[6] := 1; END_IF
+END_FUNCTION_BLOCK
+`;
+      const main = `PROGRAM Main VAR r : ARRAY[0..6] OF DINT; h1 : H; i : INT; END_VAR
+h1(); FOR i := 0 TO 6 DO r[i] := h1.v[i]; END_FOR
+END_PROGRAM`;
+      expect(run(block + main)).toBe("7 8 9 10 6 6 1");
+      expect(run(main, {}, block)).toBe("7 8 9 10 6 6 1");
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "is asked for by __ISVALIDREF, also of an alias and in a STRUCT",
+    () => {
+      expect(
+        run(`${TYPES}TYPE ST : STRUCT rp : REFERENCE TO POINTER TO INT; END_STRUCT; END_TYPE
+PROGRAM Main VAR r : ARRAY[0..4] OF DINT; i : INT; p : POINTER TO INT; pa : P; rp, rq : REFERENCE TO POINTER TO INT; ra : REFERENCE TO P; s : ST; m : REFERENCE TO INT; END_VAR
+rp REF= p; r[0] := BOOL_TO_DINT(__ISVALIDREF(rp)); r[1] := BOOL_TO_DINT(__ISVALIDREF(rq));
+s.rp REF= p; s.rp := ADR(i); s.rp^ := 5; r[2] := i; r[3] := BOOL_TO_DINT(__ISVALIDREF(s.rp) AND s.rp = rp);
+ra REF= pa; ra := ADR(i); m REF= ra^; m := 6; r[4] := i;
+END_PROGRAM`),
+      ).toBe("1 0 5 1 6");
+    },
+  );
+
+  it("refuses what a POINTER TO refuses", () => {
+    const refused = (name: string): string[] =>
+      [
+        "@ := x;",
+        "@ := 5;",
+        "@ := 1.5;",
+        "@ := REF(x);",
+        "@ := @ + 1.5;",
+        "b := @ < c;",
+        "b := @ = 1.5;",
+        "c := @;",
+        "@^^ := 5;",
+        "b := __ISVALIDREF(p);",
+      ].flatMap((body) =>
+        errorsOf(`PROGRAM Main
+VAR x : INT; b : BOOL; c : CHAR; p : POINTER TO INT; rp : REFERENCE TO POINTER TO INT REF= p; END_VAR
+${body.replace(/@/g, name)}
+END_PROGRAM`).map((m) => m.replace("'rp^'", "'p^'")),
+      );
+    expect(refused("rp")).toEqual(refused("p"));
+    expect(refused("rp")).toHaveLength(10);
+  });
+});
