@@ -85,11 +85,12 @@ export function varInstDeclarations(
     .flatMap((b) => b.declarations);
 }
 
-/** The FB_init a FUNCTION_BLOCK declares itself. */
+/** The FB_init a FUNCTION_BLOCK declares itself; an ABSTRACT one has no body to run. */
 export function ownFbInit(
   fb: FunctionBlockDeclaration,
 ): MethodDeclaration | undefined {
-  return declarationNamed(fb.methods, FB_INIT);
+  const method = declarationNamed(fb.methods, FB_INIT);
+  return method?.isAbstract === true ? undefined : method;
 }
 
 /** Finds a FUNCTION_BLOCK by upper-case name: a unit's {@link fbIndex}, or that with library blocks. */
@@ -742,7 +743,8 @@ export function prepareFbInit(
   }
   if (!enabled) refuseNewArguments(ast, report.needFeature);
   for (const fb of ast.functionBlocks) {
-    const method = ownFbInit(fb);
+    // An ABSTRACT one too: its signature is the derived blocks'
+    const method = declarationNamed(fb.methods, FB_INIT);
     if (!method) continue;
     if (!enabled) {
       report.warning(
