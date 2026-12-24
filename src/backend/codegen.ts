@@ -13344,7 +13344,7 @@ export class CodeGenerator {
     return { bound, writes };
   }
 
-  /** Index `ix` reads a root in `bound`, or anything (a variable or call) when `writes`. */
+  /** Index `ix` reads a root in `bound`, itself or in a callee, or anything (a variable or call) when `writes`. */
   private indexMayChange(
     ix: Expression,
     bound: ReadonlySet<string>,
@@ -13362,11 +13362,10 @@ export class CodeGenerator {
           reads = true;
         }
       } else if (
-        writes &&
-        (n.kind === "FunctionCallExpression" ||
-          n.kind === "MethodCallExpression")
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
       ) {
-        reads = true;
+        if (writes) reads = true;
       }
     });
     return reads;
@@ -14717,6 +14716,40 @@ export class CodeGenerator {
     if (hold === undefined) return receiver;
     hold.code = receiver;
     return hold.name;
+  }
+
+  /**
+   * A call of a value-less METHOD whose first output goes to a target that runs
+   * code: generateOutputMethodCall computes it ahead, so the receiver is bound
+   * before.
+   */
+  private holdOutputReceiver(
+    call: FunctionCallExpression | MethodCallExpression,
+    generate: () => string,
+  ): string {
+    if (
+      this.receiverHolds.has(call) ||
+      !call.arguments.some((a) => this.runsCode(a.value)) ||
+      !this.receiverMayMove(call)
+    ) {
+      return generate();
+    }
+    const called = this.calledMethod(call);
+    const method =
+      called && this.findMethodDeclaration(called.owner, called.name);
+    const output = this.methodOutputParam(method);
+    const target =
+      method && output && this.outputArgument(call, method, output.name);
+    if (target === undefined || !this.runsCode(target.value)) {
+      return generate();
+    }
+    const hold = { name: `__sqr${this.tempVarCounter++}`, code: "" };
+    this.receiverHolds.set(call, hold);
+    const body = generate();
+    this.receiverHolds.delete(call);
+    return hold.code === ""
+      ? body
+      : `[&]() -> decltype(auto) { auto&& ${hold.name} = ${hold.code}; return (${body}); }()`;
   }
 
   /**
@@ -17391,13 +17424,17 @@ export class CodeGenerator {
         }
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
-            this.generateFunctionCallExpression(expr),
+            this.holdOutputReceiver(expr, () =>
+              this.generateFunctionCallExpression(expr),
+            ),
           ),
         );
       case "MethodCallExpression":
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
-            this.generateMethodCallExpression(expr),
+            this.holdOutputReceiver(expr, () =>
+              this.generateMethodCallExpression(expr),
+            ),
           ),
         );
       case "CallResultAccessExpression":
@@ -23375,7 +23412,7 @@ export class CodeGenerator {
     const method = this.findMethodDeclaration(ownerType, expr.methodName);
     return this.generateOutputMethodCall(
       method,
-      expr.arguments,
+      expr,
       () =>
         this.generateMethodCallArgs(
           ownerType,
@@ -25511,7 +25548,7 @@ export class CodeGenerator {
         const method = this.findMethodDeclaration(owner, methodName);
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25540,7 +25577,7 @@ export class CodeGenerator {
         );
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25608,7 +25645,7 @@ export class CodeGenerator {
         );
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25656,7 +25693,7 @@ export class CodeGenerator {
       );
       return this.generateOutputMethodCall(
         ownMethod,
-        expr.arguments,
+        expr,
         () =>
           this.generateMethodCallArgs(
             owner,
@@ -26690,8 +26727,12 @@ export class CodeGenerator {
   /** The parameter declarations of a callable's blocks, in C++ parameter order. */
   private callParameterDecls(
     varBlocks: readonly VarBlock[],
-  ): Array<{ type: TypeReference; blockType: string }> {
-    const params: Array<{ type: TypeReference; blockType: string }> = [];
+  ): Array<{ name: string; type: TypeReference; blockType: string }> {
+    const params: Array<{
+      name: string;
+      type: TypeReference;
+      blockType: string;
+    }> = [];
     for (const block of varBlocks) {
       if (
         block.blockType !== "VAR_INPUT" &&
@@ -26701,8 +26742,8 @@ export class CodeGenerator {
         continue;
       }
       for (const decl of block.declarations) {
-        for (let i = 0; i < decl.names.length; i++) {
-          params.push({ type: decl.type, blockType: block.blockType });
+        for (const name of decl.names) {
+          params.push({ name, type: decl.type, blockType: block.blockType });
         }
       }
     }
@@ -26849,26 +26890,44 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The argument `call` gives VAR_OUTPUT `output` of `method`, by name or by place. */
+  private outputArgument(
+    call: FunctionCallExpression | MethodCallExpression,
+    method: MethodDeclaration,
+    output: string,
+  ): Argument | undefined {
+    const named = call.arguments.find(
+      (a) => a.isOutput && a.name?.toUpperCase() === output,
+    );
+    if (named !== undefined) return named;
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const place = this.callParameterDecls(method.varBlocks)
+      .map(({ name }) => name.toUpperCase())
+      .filter((name) => !claimed.has(name))
+      .indexOf(output);
+    return call.arguments.filter(
+      (a) => a.name === undefined && !isEnEnoArgument(a),
+    )[place];
+  }
+
   /**
    * Render a method call; a value-less METHOD with a VAR_OUTPUT yields its
    * first output as the expression value.
    */
   private generateOutputMethodCall(
     method: MethodDeclaration | undefined,
-    callArgs: readonly Argument[],
+    call: FunctionCallExpression | MethodCallExpression,
     genArgs: () => string[],
     makeCall: (args: string[]) => string,
   ): string {
     const output = this.methodOutputParam(method);
     if (output === undefined) return makeCall(genArgs());
-    const explicit = callArgs.find(
-      (a) => a.isOutput && a.name?.toUpperCase() === output.name,
-    );
+    const explicit = this.outputArgument(call, method!, output.name);
     if (explicit !== undefined) {
       const args = genArgs();
       const value = args[output.index];
-      // `M(q => a[F(k)])`: the target is computed once
-      if (value !== undefined && holdsCall(explicit.value)) {
+      // `M(q => a[F(k)])`, `M(q => a[f.P])`: the target is computed once
+      if (value !== undefined && this.runsCode(explicit.value)) {
         const target = `__output_${this.tempVarCounter++}`;
         args[output.index] = target;
         return `[&]() -> decltype(auto) { auto&& ${target} = ${value}; ${makeCall(args)}; return (${target}); }()`;

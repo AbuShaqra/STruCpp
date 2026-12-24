@@ -43,6 +43,7 @@ TYPE CS : STRUCT i : INT; END_STRUCT END_TYPE
 FUNCTION_BLOCK F VAR v : WORD; END_VAR VAR_OUTPUT w : WORD; END_VAR
 PROPERTY PUBLIC PW : WORD GET PW := v; END_GET SET v := PW; END_SET END_PROPERTY
 METHOD PUBLIC MV VAR_OUTPUT q : INT; END_VAR q := 7; END_METHOD
+METHOD PUBLIC MV2 VAR_INPUT i : INT; END_VAR VAR_OUTPUT q, r : INT; END_VAR q := i; r := 2; END_METHOD
 END_FUNCTION_BLOCK
 `;
 
@@ -209,5 +210,62 @@ x := 1; y := 2; END_FUNCTION_BLOCK
         set,
       ),
     ).toEqual(Array(15).fill("1 2 0"));
+  });
+
+  it.each(OOP)("gives the output of a METHOD without a result: %s", (set) => {
+    expect(
+      steps(
+        BLOCKS,
+        "b@ : ARRAY[0..5] OF INT := [6(3)]; c@ : C; f@ : ARRAY[0..5] OF F; z@ : INT;",
+        [
+          ["z@ := f@[5].MV(q => b@[c@.P]);", "z@", "b@[0]", "b@[1]", "c@.M()"],
+          [
+            "z@ := f@[5].MV(q => b@[c@.M()]);",
+            "z@",
+            "b@[0]",
+            "b@[1]",
+            "c@.M()",
+          ],
+          [
+            "z@ := f@[c@.P].MV(q => b@[c@.P]);",
+            "z@",
+            "b@[0]",
+            "b@[1]",
+            "c@.M()",
+          ],
+          [
+            "z@ := f@[c@.M()].MV(q => b@[c@.M()]);",
+            "z@",
+            "b@[0]",
+            "b@[1]",
+            "c@.M()",
+          ],
+          ["z@ := f@[5].MV(b@[c@.P]);", "z@", "b@[0]", "b@[1]", "c@.M()"],
+          [
+            "z@ := f@[5].MV2(5, b@[1], r => b@[0]);",
+            "z@",
+            "b@[0]",
+            "b@[1]",
+            "c@.M()",
+          ],
+          [
+            "z@ := f@[5].MV2(r => b@[c@.P], q => b@[c@.P], i := 5);",
+            "z@",
+            "b@[0]",
+            "b@[1]",
+            "c@.M()",
+          ],
+        ],
+        set,
+      ),
+    ).toEqual([
+      "7 7 3 1",
+      "7 7 3 1",
+      "7 3 7 2",
+      "7 3 7 2",
+      "7 7 3 1",
+      "5 2 5 0",
+      "5 2 5 2",
+    ]);
   });
 });
