@@ -280,7 +280,13 @@ export function resolveTestFileArrayBounds(
             ),
       ...(options.features === undefined
         ? {}
-        : { signs: signRules(options.features, options.strict === true) }),
+        : {
+            signs: signRules(options.features, options.strict === true),
+            enumBitPatterns: hasFeature(
+              options.features,
+              FEATURES.enum_bit_patterns,
+            ),
+          }),
     },
   );
   testFile.boundsResolved = true;

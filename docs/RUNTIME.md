@@ -153,7 +153,8 @@ provides `debug_leaf_lock(arr, elem)` for every leaf of a `DEBUG_ARRAY_GLOBAL`
 array, `handle_set` hands it to the force slot, and `handle_read` /
 `handle_write` hold it around the access. The force table writes such a slot
 with both locks held, the global's taken first (a global's lock may be held
-while the table lock is taken, never the reverse), and only while the slot
+while the table lock is taken; the other way round it is only tried, by
+`strucpp_force_capture`), and only while the slot
 still holds that variable and lock, so a write never uses a value a slot that
 was cleared, re-forced or reused no longer has. Only CONFIGURATION globals
 have such a lock: a file-level (GVL) global and a program instance's variable
@@ -209,13 +210,22 @@ left out with a warning.
 For a source-level debugger that has stopped the program, the header exports
 `strucpp_force_capture(void* ptr, unsigned size)`
 -- force the variable to the bytes it holds now -- and `strucpp_unforce(void*
-ptr)`. They return 0 on success and never wait for the table lock (5 when it is
-held). The address does not tell what holds the variable, so a new force is
-marked `FLAG_OWNER_UNKNOWN`: under `STRUCPP_THREADED` every program instance
-applies it until the one that holds the variable takes it over, and a global or
-VAR_STAT stays with all of them. Such a force knows no lock: on a CONFIGURATION
-global it is written without the global's mutex, unless `handle_set` had forced
-the global before (its flags and lock are kept).
+ptr)`. They return 0 on success and never wait for a lock: 5 says that the table
+lock is held or, for `strucpp_force_capture`, the lock of the global `ptr` lies
+in.
+
+A new force goes by what `ptr` points to:
+
+- Under `STRUCPP_THREADED`, a CONFIGURATION global, or a member, an element or a
+  STRING of one: the force is marked `FLAG_GLOBAL` and takes the global's mutex,
+  now and at every apply. A `GlobalVar` enters its bytes and its lock in a list
+  of the force table for this.
+- Anything else: the address does not tell what holds the variable, so the force
+  is marked `FLAG_OWNER_UNKNOWN` and has no lock. Every program instance applies
+  it until the one that holds the variable takes it over; a file-level global or
+  a VAR_STAT stays with all of them.
+
+A variable that is forced already keeps the flags of its force, and its lock where it has one.
 
 ## Retain Image (`iec_retain.hpp`)
 

@@ -752,7 +752,7 @@ This file is the summary; that file is the detail.
 - **31A, 31C, 35A, 36A, 37A, 37B, 40A and 40C merged (branch `wip/merge-clean`, not merged):** what they left is packages 41C, 42C and 43A.
   - 31A: arithmetic of narrow unsigned operands that may go below 0 is typed as signed (`signedAs`), a 32-bit integer with a wider constant as LINT. Open, to decide: `lr := ul - l` of a ULINT and a LINT into an LREAL is wrong below 0.
   - 31C: a constant outside a subrange is an error for REAL constants, arguments and VAR_IN_OUT CONSTANT too; narrowing into a subrange input warns.
-  - 35A: the default of a STRUCT field is typed as a statement (`fieldDefaultScope`), so `y : INT := d` of a DINT field warns; STRING_TO_BOOL reads the whole text (`TRUE` or `1`). Item 308 (LTIME preset of a TIME timer) needs a switch: 42C.
+  - 35A: the default of a STRUCT field is typed as a statement (`fieldDefaultScope`), so `y : INT := d` of a DINT field warns; STRING_TO_BOOL reads the whole text (`TRUE` or `1`). Item 308 (LTIME preset of a TIME timer) is an error in the TwinCAT set (42C).
   - 36A: a node the compiler makes is marked `made`, and queries skip it. `STRING(N)` with N both an enumeration value and a build constant is refused.
   - 37A: a REFERENCE TO given to a VAR_IN_OUT is bound, not copied, where the types are the same; the result of a call is stored after its outputs.
   - 37B: a pointer is no longer typed as what it points to; `REFERENCE TO POINTER TO` works. `q - p` is an INT for every pointee.
@@ -773,6 +773,8 @@ This file is the summary; that file is the detail.
 - **Names and VAR_TEMP a block inherits (items 472 to 475 of hunt 27, fixed in `wip/merge-clean`):** a member of an inherited variable named like an enumeration, a library block's variable that hides a PROPERTY of its base (`ownLibraryVariable`, `symbol-table.ts`), and
   `SUPER^()`, which sets the base's VAR_TEMP back at each call now, in a METHOD too. Measured (Probe162, 4026.29): TwinCAT knows a block's VAR_TEMP in its own body only, not in derived blocks or METHODs; we take that access as an extension. Test: `inherited-member-names-e2e`.
 - **Overflow checks on Windows:** `platformSanitizerFlags` (`test-helpers.ts`) runs UBSan by trapping there, as MinGW has no `libubsan`; tests that ask for AddressSanitizer alone still fail to link there and run in the cloud.
+- **42C, two switches, TwinCAT set only:** `enum_bit_patterns` (`(A := 16#FFFF) INT` stores -1, measured) and `no_ltime_timer_presets` (an LTIME preset of a TIME timer is an error).
+  Not measured: a member without a value counts on from the stored one (`(A := 16#FFFF, B) INT`: B is 0). `markFunctionsPastPrivate` lets a name mean the FUNCTION a base's PRIVATE METHOD would hide. Left: items 491 to 493.
 - **Hunts 20 and 23 to 27 are read:** packages 40A to 42B, 44A and 47A. Review r7 is the last one: no new ones (user, 2026-12-24). Findings without a package: FINDINGS-NEW.md on `cloud-work`, items 461 to 471 and 476 to 490 (hunt 27).
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.

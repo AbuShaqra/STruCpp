@@ -2196,7 +2196,11 @@ export class CallReadTracer {
         }, []);
         return;
       }
-      if (ctx.self && this.findMethodInChain(ctx.self, name)) {
+      if (
+        ctx.self &&
+        ctx.fb?.functionsPastPrivate?.has(name.toUpperCase()) !== true &&
+        this.findMethodInChain(ctx.self, name)
+      ) {
         return this.memberCall(
           { ...this.exactly(ctx.self), root: SELF, at: [] },
           name,

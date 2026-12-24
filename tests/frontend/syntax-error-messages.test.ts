@@ -197,10 +197,48 @@ describe("an access specifier for a name", () => {
     block("METHOD PUBLIC Public : INT END_METHOD"),
     block("PROPERTY Public : INT GET END_GET END_PROPERTY"),
     "INTERFACE i METHOD Public : INT END_METHOD END_INTERFACE",
+    "PROGRAM Main VAR Public AT %MW0 : INT; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR CONSTANT Public AT %MW0 : INT; END_VAR END_PROGRAM",
+    "VAR_GLOBAL Public AT %MW0 : INT; END_VAR",
+    block("VAR Public AT %MW0 : INT; END_VAR"),
+    block("VAR a : INT; END_VAR ACTION Public: a := 1; END_ACTION"),
+    block("VAR a : INT; END_VAR a := 2; ACTION Public a := 1; END_ACTION"),
+    "PROGRAM Main VAR a : INT; END_VAR ACTION Public: a := 1; END_ACTION END_PROGRAM",
+    "PROGRAM Main VAR a : INT; END_VAR END_PROGRAM ACTION Main.Public: a := 1; END_ACTION",
+    "ACTION Public.a: ; END_ACTION",
   ])("%s", (source) => {
     expect(compile(source).errors[0]!.suggestion).toContain(
       "`PUBLIC` is a keyword of IEC 61131-3 and cannot be a name; rename it.",
     );
+  });
+
+  it("a name is not taken for the specifier of its section", () => {
+    for (const declaration of ["Public : INT", "Private AT %MW0 : INT"]) {
+      const { errors } = compile(
+        `PROGRAM Main VAR ${declaration}; END_VAR END_PROGRAM`,
+      );
+      expect(errors.map((e) => e.message).join()).not.toContain("applies only");
+    }
+  });
+
+  it("the ACTION after one named by a specifier is still read", () => {
+    expect(
+      reported(
+        block(
+          "VAR a : INT; END_VAR ACTION Public: a := 1; END_ACTION ACTION b: a := 1; END_ACTION",
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("INTERNAL and ACTION stay names", () => {
+    expect(
+      reported(
+        block(
+          "VAR INTERNAL b : INT; END_VAR VAR Internal : INT; action : INT; END_VAR action := Internal;",
+        ),
+      ),
+    ).toEqual([]);
   });
 
   it("nothing is said of a specifier in its place", () => {

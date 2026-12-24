@@ -4837,9 +4837,11 @@ export class SemanticAnalyzer {
     const ownMethodsOf =
       (pou: ProgramDeclaration | FunctionBlockDeclaration) =>
       (name: string): MethodDeclaration | undefined =>
-        pou.kind === "FunctionBlockDeclaration"
-          ? methodOf(pou, name)
-          : declarationNamed(pou.methods, name);
+        pou.kind !== "FunctionBlockDeclaration"
+          ? declarationNamed(pou.methods, name)
+          : pou.functionsPastPrivate?.has(name.toUpperCase()) === true
+            ? undefined
+            : methodOf(pou, name);
     /** The GET and SET bodies of `pou`'s properties, the property's name its value. */
     const checkProperties = (
       pou: FunctionBlockDeclaration,
@@ -8754,6 +8756,7 @@ export class SemanticAnalyzer {
       ctx.fbName === undefined
         ? undefined
         : this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    if (fb?.declaration.functionsPastPrivate?.has(upper) === true) return false;
     while (fb !== undefined && !seen.has(fb)) {
       seen.add(fb);
       if (has(fb.declaration.methods) || has(fb.libraryMethods?.())) {
@@ -9794,6 +9797,16 @@ export class SemanticAnalyzer {
                 : instance,
             ).name.toUpperCase();
     if (!calleeFBType) return;
+    // A FUNCTION, past a base's PRIVATE METHOD of the name
+    if (
+      dotIndex < 0 &&
+      this.accessUnit !== undefined &&
+      blockNamed(this.accessUnit, calleeFBType)?.functionsPastPrivate?.has(
+        methodName.toUpperCase(),
+      ) === true
+    ) {
+      return;
+    }
     // A bare name a variable of the FB holds is an instance call, not a method
     if (
       dotIndex < 0 &&
@@ -13458,6 +13471,9 @@ export class SemanticAnalyzer {
     while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
       seen.add(fbName.toUpperCase());
       const fb = this.symbolTables.lookupFunctionBlock(fbName);
+      if (fb?.declaration.functionsPastPrivate?.has(upper) === true) {
+        return false;
+      }
       // A library or unresolved block: its methods are not known here
       if (fb === undefined || fb.libraryName !== undefined) {
         return true;
@@ -13958,7 +13974,14 @@ export class SemanticAnalyzer {
     }
 
     // 1b-4. Inherited FB members, return variables, THIS / SUPER
-    if (this.isContextName(upper, ctx)) {
+    if (
+      this.isContextName(upper, ctx) &&
+      // Past a base's PRIVATE member the name is the enumeration value
+      !(
+        this.enumMemberMap.has(upper) &&
+        this.inheritedPrivate(upper, ctx) !== undefined
+      )
+    ) {
       this.refuseInheritedPrivate(upper, ctx, sourceSpan);
       return;
     }

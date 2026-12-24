@@ -103,6 +103,8 @@ interface ListAccess {
   path: string[];
   /** Nothing is left to lower. */
   settled: boolean;
+  /** A namespace was written: the list only reaches its global past a local name. */
+  forNamespace?: true;
   /** The list's library, where the access was refused. */
   library?: string;
 }
@@ -829,25 +831,32 @@ export function lowerLibraryNamespaces(
       if (options.enabled && listed.toUpperCase() === member) {
         if (!locals.has(member)) return undefined;
         const emitted = space?.emittedValueNames.get(member) ?? second;
-        return { path: [first, emitted, ...path.slice(2)], settled: true };
+        return {
+          path: [first, emitted, ...path.slice(2)],
+          settled: true,
+          forNamespace: true,
+        };
       }
       return { path: [...path], settled: true };
     }
     if (space?.names.has(member) === true) {
-      // `LA.g` of the own library beside a local g: the list reaches it
+      // `LA.g` of the own library, or another of the group, beside a local g:
+      // the list reaches it, unless another library has one of its name
       const list =
-        (upper === ownNamespace ||
-          (groupMode &&
-            space.source === true &&
-            space.library.toUpperCase() === ownerOfSpan(span))) &&
+        (upper === ownNamespace || (groupMode && space.source === true)) &&
         locals.has(member) &&
-        options.enabled &&
-        options.globalLists?.enabled === true
+        options.enabled
           ? [...(space.lists ?? [])].find(
               ([name, l]) =>
                 l.variables.has(member) &&
                 !locals.has(name) &&
-                !(groupMode ? groupNames : declaredBesideLists).has(name),
+                !(groupMode ? groupNames : declaredBesideLists).has(name) &&
+                ![...namespaces.values()].some(
+                  (n) =>
+                    n !== space &&
+                    n.source === true &&
+                    n.lists?.has(name) === true,
+                ),
             )
           : undefined;
       return list === undefined
@@ -859,6 +868,7 @@ export function lowerLibraryNamespaces(
               ...path.slice(2),
             ],
             settled: true,
+            forNamespace: true,
           };
     }
     const inSpace = space?.lists?.get(member);
@@ -958,6 +968,7 @@ export function lowerLibraryNamespaces(
     if (at === undefined) return false;
     // Refused: no undeclared name is reported for it too
     if (at.library !== undefined) v.libraryQualified = at.library;
+    if (at.forNamespace === true) v.listForNamespace = true;
     const [name, ...rest] = at.path;
     v.name = name!;
     v.fieldAccess = [...rest, ...v.fieldAccess.slice(fields.length)];
@@ -1647,6 +1658,7 @@ export function lowerLibraryNamespaces(
             if (listed.library !== undefined) {
               call.namespaceLibrary = listed.library;
             }
+            if (listed.forNamespace === true) call.listForNamespace = true;
             break;
           }
           const dot = call.functionName.indexOf(".");

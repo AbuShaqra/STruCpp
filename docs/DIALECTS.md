@@ -209,6 +209,8 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `for_any_variable`              | a member, an `ARRAY` element, a dereferenced pointer or a `PROPERTY` with GET and SET as the control variable of a `FOR`, `FOR s.i := 1 TO 3 DO`, which runs as `s.i := s.i + 1` written out ([below](#for-control-variables)); IEC 61131-3 takes the name of a variable only                                                                                                                                                                 |
 | `derived_pointer_inouts`        | a `POINTER TO` a derived `FUNCTION_BLOCK` for a `VAR_IN_OUT` that is a `POINTER TO` one of its base blocks; what the callee stores there is the caller's pointer ([below](#pointers-to-derived-blocks))                                                                                                                                                                                                                                       |
 | `no_positional_block_arguments` | no argument without its input's name in the call of a `FUNCTION_BLOCK` instance: `fb(4)`, which IEC 61131-3 allows, is refused, as TwinCAT does; a `FUNCTION` and a `METHOD` take both                                                                                                                                                                                                                                                        |
+| `enum_bit_patterns`             | a value of an enumeration past the range of its written base type that its bits can hold is stored by its low bits, as TwinCAT does: `(A := 16#FFFF) INT` is -1; one below 0 of an unsigned base type has a warning ([below](#enumeration-values-as-bit-patterns)). Without the feature it is refused, as in IEC 61131-3                                                                                                                      |
+| `no_ltime_timer_presets`        | no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))                                                                                                                                                                                                                                               |
 
 ### Query operators
 
@@ -643,6 +645,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `CASE i OF END_CASE;`, `CASE i OF ELSE ... END_CASE;`, `STRUCT END_STRUCT` | `empty_constructs` | `CASE without a label needs the feature empty_constructs` or `STRUCT without a field needs the feature empty_constructs` |
 | `FOR s.i := 0 TO 3 DO`, `FOR ar[1] := ...`, `FOR p^ := ...` | `for_any_variable` | `The control variable of a FOR must be a plain variable, not a member or an element` (at the variable); for a `PROPERTY` of the own block `FOR control variable 'P' is a PROPERTY, not a variable; count in a variable and assign it to the PROPERTY in the loop` |
 | a `POINTER TO` a derived block for a `VAR_IN_OUT` `POINTER TO` its base | `derived_pointer_inouts` | `VAR_IN_OUT 'p' of type POINTER TO B cannot be bound to 'pd', a POINTER TO D: pass a POINTER TO B variable, set with ADR(...)` |
+| `INT (A := 16#FFFF)`, an enumeration value past its written base type | `enum_bit_patterns` | `The value 65535 of 'A' in enumeration 'E' is outside INT` (at the value); the note names the feature where the bits of the type can hold the value |
 | `TASK t(INTERVAL := T#10ms);` | `task_without_priority` | `TASK without PRIORITY needs the feature task_without_priority; add PRIORITY := n, 0 for the highest` (at the TASK); the three properties may be written in any order |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
 | `x := fb.M()` of a METHOD without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as are an ACTION and a FUNCTION without a result |
@@ -1175,6 +1178,39 @@ With `derived_pointer_inouts` a `VAR_IN_OUT p : POINTER TO B` takes a variable t
 `B`, as in TwinCAT. `p` is the caller's own pointer: `p := q` in the callee changes it, also to the address of a plain `B`,
 which the caller then reaches as the derived block. A `POINTER TO` the base for one to the derived block, and one to an
 unrelated block, are errors in every set. The TwinCAT set has the feature.
+
+### Enumeration values as bit patterns
+
+With `enum_bit_patterns` a value of an enumeration that is past the range of its written base type is stored by its low bits, as
+in TwinCAT:
+
+| Value | Stored |
+| --- | --- |
+| `INT (A := 16#FFFF)`, `INT (A := 65535)` | -1 |
+| `INT (A := 16#8000)` | -32768 |
+| `SINT (A := 16#FF)` | -1 |
+| `DINT (A := 16#FFFFFFFF)` | -1 |
+| `UINT (A := -1)` | 65535, with the warning `The value -1 of 'A' in enumeration 'E' is negative: UINT stores 65535` |
+
+- The value may be any constant expression, and the base type an alias, an integer or a bit string.
+- A value that needs more bits than the type has (`INT (A := 16#10000)`, `INT (A := -32769)`, `UINT (A := -40000)`) is an error in
+  every set.
+- A member without a value counts on from the stored value: `INT (A := 16#FFFF, B)` makes `B` 0. This was not measured in TwinCAT.
+  A member that would count past the type (`INT (A := 32767, B)`) is an error.
+- The codes of a `CHAR` or `WCHAR` base go by their range in every set.
+- A list without a base type is not concerned: `(A := 40000)` is 40000 here, as such a list is stored in a DINT where a value
+  needs one. TwinCAT takes INT for it and stores -25536; write the base type to have the same value in both.
+
+The TwinCAT set has the feature. In the default set and `iec-3` a value past the base type is an error.
+
+### LTIME presets
+
+`no_ltime_timer_presets` refuses a form of IEC 61131-3: Table 46 overloads the timers `TP`, `TON` and `TOF` on `TIME` and
+`LTIME`, and TwinCAT has them on `TIME` only (C0032). `ton1(PT := LTIME#1s)` is then an error, `The LTIME preset PT of a TON is
+refused by the feature no_ltime_timer_presets; use an LTON, which takes an LTIME, or convert it with LTIME_TO_TIME`. The rule is the
+same for an assigned preset (`ton1.PT := x`), an initial value (`ton1 : TON := (PT := LTIME#1s)`), IL and test files, for an alias of a
+timer, a block derived from one, and `TP_TIME`, `TON_TIME` and `TOF_TIME`. The TwinCAT set has the feature; the default set and `iec-3`
+take the preset and check that a `TIME` can hold it.
 
 ### A program reached by name
 

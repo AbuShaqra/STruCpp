@@ -657,6 +657,17 @@ export const FEATURES = Object.freeze(
       summary: "no positional arguments in the call of a block instance",
       constructs: ["positional argument of a block instance"],
     },
+    enum_bit_patterns: {
+      docs: "a value of an enumeration past the range of its written base type that its bits can hold is stored by its low bits, as TwinCAT does: `(A := 16#FFFF) INT` is -1; one below 0 of an unsigned base type has a warning ([below](#enumeration-values-as-bit-patterns)). Without the feature it is refused, as in IEC 61131-3",
+      summary:
+        "an enumeration value past its base type is stored by its low bits",
+      constructs: ["enumeration value past its base type"],
+    },
+    no_ltime_timer_presets: {
+      docs: "no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))",
+      summary: "no LTIME preset PT of the timers TP, TON and TOF",
+      constructs: ["LTIME preset of TP, TON or TOF"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

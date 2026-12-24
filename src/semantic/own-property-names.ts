@@ -31,6 +31,9 @@ import { walkAST } from "../ast-utils.js";
 import { writeOutFor } from "../frontend/for-target.js";
 import { nameEnumValue } from "./global-lists.js";
 import { rewriteStatementLists } from "./lower-super-call.js";
+import { StdFunctionRegistry } from "./std-function-registry.js";
+
+const STANDARD_FUNCTIONS = new StdFunctionRegistry();
 
 type LibraryBlockLookup = (
   upper: string,
@@ -131,15 +134,28 @@ function declaredNames(blocks: readonly VarBlock[]): Set<string> {
 interface ChainMember {
   upper: string;
   property: boolean;
+  method?: true;
   isPrivate: boolean;
 }
 
-/** The variables and PROPERTYs of `fb` and of its bases, the nearest first. */
+/** The variables and PROPERTYs, and `withMethods` the METHODs and ACTIONs, of `fb` and of its bases, the nearest first. */
 function* memberChain(
   unit: CompilationUnit,
   fb: FunctionBlockDeclaration,
   libraryBlock: LibraryBlockLookup,
+  withMethods = false,
 ): Generator<ChainMember[]> {
+  const methods = (
+    list: ReadonlyArray<{ name: string; visibility?: string }> = [],
+  ): ChainMember[] =>
+    withMethods
+      ? list.map((m) => ({
+          upper: m.name.toUpperCase(),
+          property: false,
+          method: true,
+          isPrivate: m.visibility === "PRIVATE",
+        }))
+      : [];
   const property = (p: { name: string; visibility?: string }): ChainMember => ({
     upper: p.name.toUpperCase(),
     property: true,
@@ -161,6 +177,8 @@ function* memberChain(
     if (source !== undefined) {
       yield [
         ...source.properties.map(property),
+        ...methods(source.methods),
+        ...methods(source.actions.map((a) => ({ name: a.name }))),
         ...source.varBlocks.flatMap((b) =>
           b.declarations.flatMap((d) =>
             d.names.map((n) =>
@@ -175,6 +193,7 @@ function* memberChain(
       if (block === undefined) return;
       yield [
         ...(block.properties ?? []).map(property),
+        ...methods(block.methods),
         ...[
           ...block.inputs,
           ...block.outputs,
@@ -190,6 +209,44 @@ function* memberChain(
     if (base === undefined) return;
     name = base.toUpperCase();
     source = from === undefined ? blockNamed(unit, name) : undefined;
+  }
+}
+
+/**
+ * Marks on each derived block the FUNCTIONs a bare call in it means past a
+ * base's PRIVATE METHOD of the name. Mutates `unit`.
+ */
+export function markFunctionsPastPrivate(
+  unit: CompilationUnit,
+  libraries: readonly LibraryManifest[],
+  libraryBlock: LibraryBlockLookup,
+): void {
+  let functions: Set<string> | undefined;
+  const isFunction = (upper: string): boolean => {
+    functions ??= new Set(
+      [...unit.functions, ...libraries.flatMap((l) => l.functions)].map((f) =>
+        f.name.toUpperCase(),
+      ),
+    );
+    return functions.has(upper) || STANDARD_FUNCTIONS.isStandardFunction(upper);
+  };
+  for (const fb of unit.functionBlocks) {
+    if (fb.extends === undefined) continue;
+    const nearer = new Set<string>();
+    const past = new Set<string>();
+    let inherited = false;
+    for (const members of memberChain(unit, fb, libraryBlock, true)) {
+      for (const { upper, method, isPrivate } of members) {
+        if (nearer.has(upper)) continue;
+        if (method === true && isPrivate && inherited && isFunction(upper)) {
+          past.add(upper);
+        }
+      }
+      for (const { upper } of members) nearer.add(upper);
+      inherited = true;
+    }
+    if (past.size > 0) fb.functionsPastPrivate = past;
+    else delete fb.functionsPastPrivate;
   }
 }
 
@@ -267,9 +324,10 @@ function nameOuter(
     return undefined;
   });
   for (const v of uses) {
-    // Of several enumerations, the target's settles it later
     const enums = outer.get(v.name.toUpperCase())?.enums;
     if (enums?.length === 1) nameEnumValue(v, enums[0]!);
+    // Of several enumerations, the target's settles it later
+    else if (enums !== undefined) v.enumValueOfTarget = true;
   }
 }
 

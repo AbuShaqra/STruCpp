@@ -3554,6 +3554,7 @@ export class TypeChecker {
       expr.resolvedType = typed;
       return typed;
     }
+    this.writePlainZero(expr, scope);
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
     const type = inferred && (this.referencedType(inferred) ?? inferred);
@@ -3561,6 +3562,41 @@ export class TypeChecker {
       expr.resolvedType = type;
     }
     return type;
+  }
+
+  /**
+   * `MOVE(0)` of the standard function, or `(0)`, as the 0 it yields, which a
+   * pointer or an interface takes.
+   */
+  private writePlainZero(expr: Expression, scope: Scope): void {
+    let zero: Expression;
+    if (expr.kind === "ParenthesizedExpression") {
+      zero = unparenthesized(expr);
+    } else {
+      if (
+        expr.kind !== "FunctionCallExpression" ||
+        expr.functionName.toUpperCase() !== "MOVE" ||
+        expr.instance !== undefined ||
+        expr.arguments.length !== 1 ||
+        this.statementCalls.has(expr) ||
+        !this.isStandardFunctionName("MOVE") ||
+        this.ownMethod("MOVE") !== undefined ||
+        this.calledInstance("MOVE", scope)
+      ) {
+        return;
+      }
+      const { name, value, isOutput } = expr.arguments[0]!;
+      if (isOutput || (name !== undefined && name.toUpperCase() !== "IN")) {
+        return;
+      }
+      zero = unparenthesized(value);
+    }
+    this.writePlainZero(zero, scope);
+    if (!isUntypedZero(zero)) return;
+    const node = expr as unknown as Record<string, unknown>;
+    const { sourceSpan } = expr;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, { ...zero, sourceSpan });
   }
 
   /** Operands typed as a call's arguments, while the operator that stands for the call is typed. */
@@ -4376,6 +4412,7 @@ export class TypeChecker {
     if (
       expr.namesType === true ||
       expr.enumType !== undefined ||
+      expr.enumValueOfTarget === true ||
       this.currentFBName === undefined ||
       expr.fieldAccess.length > 0 ||
       (expr.accessChain?.length ?? 0) > 0
@@ -10710,16 +10747,17 @@ export class TypeChecker {
       this.markDereferencedChar(expr.left, scope);
       this.markDereferencedChar(expr.right, scope);
       const derefChar = this.charTypeOf(accessed);
-      if (derefChar !== undefined) {
+      const otherRead = otherType ?? this.accessedElementaryType(other, scope);
+      if (derefChar !== undefined || this.charTypeOf(otherRead) !== undefined) {
         const adapted = this.adaptCharLiteral(other, derefChar);
         const otherResolved = adapted
           ? other.resolvedType
-          : (otherType ?? this.resolveExprType(other, scope));
-        if (otherResolved !== undefined) {
+          : (otherRead ?? this.resolveExprType(other, scope));
+        if (accessed !== undefined && otherResolved !== undefined) {
           const [l, r] =
             leftType === undefined
-              ? [accessed!, otherResolved]
-              : [otherResolved, accessed!];
+              ? [accessed, otherResolved]
+              : [otherResolved, accessed];
           return this.inferCharBinaryType(expr, l, r);
         }
       }
@@ -11517,7 +11555,9 @@ export class TypeChecker {
     for (const arg of args) {
       this.adaptCharLiteral(arg.value, charType);
       if (scope) this.markDereferencedChar(arg.value, scope);
-      const t = arg.value.resolvedType;
+      const t =
+        arg.value.resolvedType ??
+        (scope && this.accessedElementaryType(arg.value, scope));
       if (
         t !== undefined &&
         this.charTypeOf(t) !== charType &&
@@ -19621,6 +19661,7 @@ export class TypeChecker {
       // A FUNCTION or a variable (an FB instance) of that name is called
       // instead, unless the enclosing block has a method of that name.
       // A method of the enclosing block hides a global of its name, not a local.
+      if (this.functionPastPrivate(methodName)) return;
       const own = this.ownMethod(methodName) !== undefined;
       const sym = scope.lookup(methodName);
       const global =
@@ -21372,6 +21413,7 @@ export class TypeChecker {
     if (name.includes(".")) return undefined;
     const upper = name.toUpperCase();
     if (this.currentFBName !== undefined) {
+      if (this.functionPastPrivate(name)) return undefined;
       const found = this.lookupChainMethod(this.currentFBName, name);
       if (typeof found === "object") return found;
       // A METHOD a library base declares
@@ -21380,6 +21422,13 @@ export class TypeChecker {
         : undefined;
     }
     return declarationNamed(this.currentProgram?.methods, upper);
+  }
+
+  /** Whether a bare call of `name` means a FUNCTION though a base of the block has a PRIVATE METHOD of the name. */
+  private functionPastPrivate(name: string): boolean {
+    if (this.currentFBName === undefined) return false;
+    const block = blockNamed(this.ast, this.currentFBName.toUpperCase());
+    return block?.functionsPastPrivate?.has(name.toUpperCase()) === true;
   }
 
   /**
@@ -23349,7 +23398,7 @@ export class TypeChecker {
           ...sym.inputs,
           ...sym.outputs,
           ...sym.inouts,
-          ...sym.locals,
+          ...sym.locals.filter((v) => v.access !== "PRIVATE"),
           ...(sym.temps ?? []),
         ].map((m) => m.declaration);
         return {
@@ -36349,6 +36398,27 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * The pointer a REFERENCE TO POINTER TO (or REF_TO) refers to, which binds to
+   * a `param` that is no reference itself; any other type as it is.
+   */
+  private referredPointer(param: AccessType, type: AccessType): AccessType {
+    const [outer, ...inner] = accessLevels(type);
+    if (
+      outer !== "reference_to" ||
+      type.arrayDimensions !== undefined ||
+      accessLevels(this.expandAccessAlias(param))[0] === "reference_to"
+    ) {
+      return type;
+    }
+    const target: AccessType = { ...type, referenceKind: inner[0] ?? "none" };
+    delete target.referenceChain;
+    if (inner.length > 1) target.referenceChain = inner;
+    return accessLevels(this.expandAccessAlias(target)).length > 0
+      ? target
+      : type;
+  }
+
   /** `type` with a TYPE alias of a REFERENCE TO written out; any other type as it is. */
   private writtenReferenceTo(type: AccessType): AccessType {
     const expanded = this.expandAccessAlias(type);
@@ -36574,7 +36644,10 @@ export class TypeChecker {
         ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
         : declaredType;
     if (!accessed) return;
-    const argType = this.writtenReferenceTo(accessed);
+    const argType = this.referredPointer(
+      input.type,
+      this.writtenReferenceTo(accessed),
+    );
     // A plain in-out given a REFERENCE TO binds, and is judged by, what it refers to
     const boundType: AccessType =
       argType.referenceKind === "reference_to" &&
@@ -36698,6 +36771,7 @@ export class TypeChecker {
       return;
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
+    if (this.bindsPointerReference(input.type, argType, arg, value)) return;
     if (this.pointsToDerivedBlock(input.type, argType)) {
       arg.inOutCopy = true;
       if (
@@ -36758,6 +36832,15 @@ export class TypeChecker {
       );
       arg.inOutCopy = true;
       arg.inOutAliasBase = true;
+      return;
+    }
+    if (this.samePointerType(input.type, argType)) {
+      // `TYPE P : POINTER TO T;` is one C++ type with POINTER TO T
+      this.inOutDiagnostic(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        SAME_STORAGE_TEXT,
+        value,
+      );
       return;
     }
     if (this.hasNoCopy(input.type, boundType)) {
@@ -37475,6 +37558,45 @@ export class TypeChecker {
       );
     }
     return false;
+  }
+
+  /**
+   * A VAR_IN_OUT REFERENCE TO POINTER TO T given one is aliased, and given the
+   * POINTER TO T refers to it, as one REFERENCE TO T does. True when it is.
+   */
+  private bindsPointerReference(
+    param: AccessType,
+    argType: AccessType,
+    arg: Argument,
+    value: VariableExpression,
+  ): boolean {
+    const [outer, ...inner] = accessLevels(param);
+    if (outer !== "reference_to" || inner.length === 0) return false;
+    const target: AccessType = { ...param, referenceKind: inner[0]! };
+    delete target.referenceChain;
+    if (inner.length > 1) target.referenceChain = inner;
+    const levels = accessLevels(argType);
+    if (levels[0] !== "reference_to") {
+      if (!this.samePointerType(target, argType)) return false;
+      arg.inOutBindsTarget = true;
+      return true;
+    }
+    if (!this.samePointerType(param, argType)) return false;
+    value.inOutReference = true;
+    return true;
+  }
+
+  /** Whether `a` and `b` are pointers of the same levels to one type, TYPE aliases of them written out. */
+  private samePointerType(a: AccessType, b: AccessType): boolean {
+    const [l, r] = [this.expandAccessAlias(a), this.expandAccessAlias(b)];
+    return (
+      l.arrayDimensions === undefined &&
+      r.arrayDimensions === undefined &&
+      accessLevels(l).length > 0 &&
+      accessLevels(l).join() === accessLevels(r).join() &&
+      l.name.toUpperCase() === r.name.toUpperCase() &&
+      (l.maxLength ?? "") === (r.maxLength ?? "")
+    );
   }
 
   /** Whether two names are one STRUCT or FUNCTION_BLOCK through TYPE aliases. */
@@ -38582,6 +38704,7 @@ export class TypeChecker {
       return false;
     }
     if (
+      expr.enumValueOfTarget === true ||
       expr.isDereference ||
       expr.fieldAccess.length > 0 ||
       expr.subscripts.length > 0 ||
@@ -41088,8 +41211,13 @@ export class TypeChecker {
       if (param.referenceKind === "pointer_to") {
         // The output binds by C++ reference: only a POINTER TO of the exact type builds.
         const target = this.declaredReferenceShape(value, scope);
-        const targetShape =
+        const shape =
           target === undefined ? undefined : this.aliasExpandedShape(target);
+        // A REFERENCE TO POINTER TO is the pointer it refers to
+        const targetShape =
+          shape?.chain[0] === "reference_to" && shape.chain.length > 1
+            ? { ...shape, chain: shape.chain.slice(1) }
+            : shape;
         const paramShape = this.aliasExpandedShape(
           referenceShapeOf(param) ?? {
             chain: ["pointer_to"],
@@ -47097,6 +47225,7 @@ export class TypeChecker {
     const ownMethod =
       this.ownMethod(expr.functionName) !== undefined ||
       (this.currentFBName !== undefined &&
+        !this.functionPastPrivate(expr.functionName) &&
         this.libraryChainHasMethod(this.currentFBName, expr.functionName));
     if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
       this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
@@ -55306,15 +55435,34 @@ export class TypeChecker {
     return !this.strict && base === "ULINT";
   }
 
-  /** TP, TON or TOF when `typeName` is that block of the standard library, also through aliases. */
+  /**
+   * TP, TON or TOF when `typeName` is that block of the standard library, also
+   * through aliases. Where an LTIME preset is refused, also for TON_TIME and a
+   * block derived from one of them.
+   */
   private stdTimerName(typeName: string | undefined): string | undefined {
-    if (typeName === undefined) return undefined;
-    const upper = this.aliasBase(typeName).toUpperCase();
-    if (upper !== "TP" && upper !== "TON" && upper !== "TOF") return undefined;
-    return this.symbolTables.lookupFunctionBlock(upper)?.libraryName ===
-      "iec-standard-fb"
-      ? upper
-      : undefined;
+    const refused = this.refusesLtimePresets();
+    let name = typeName;
+    for (let depth = 0; name !== undefined && depth < 32; depth++) {
+      const upper: string = this.aliasBase(name).toUpperCase();
+      const block = this.symbolTables.lookupFunctionBlock(upper);
+      const timer = /^(TP|TON|TOF)(_TIME)?$/.exec(upper);
+      if (
+        timer !== null &&
+        block?.libraryName === "iec-standard-fb" &&
+        (refused || timer[2] === undefined)
+      ) {
+        return timer[1];
+      }
+      if (!refused) return undefined;
+      name = block?.declaration.extends;
+    }
+    return undefined;
+  }
+
+  /** Feature no_ltime_timer_presets. */
+  private refusesLtimePresets(): boolean {
+    return hasFeature(this.features, FEATURES.no_ltime_timer_presets);
   }
 
   /** LTIME presets checked already: an expression can be typed more than once. */
@@ -55323,7 +55471,7 @@ export class TypeChecker {
   /**
    * An LTIME preset of `timer` (TP, TON or TOF), stored in a TIME: a constant
    * a TIME does not hold exactly is an error, a value not known to fit a
-   * warning, in every mode.
+   * warning. With the feature no_ltime_timer_presets each one is an error.
    */
   private checkLtimePreset(
     timer: string,
@@ -55332,9 +55480,18 @@ export class TypeChecker {
   ): void {
     if (this.checkedPresets.has(value)) return;
     this.checkedPresets.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (this.refusesLtimePresets()) {
+      this.addError(
+        `The LTIME preset PT of a ${timer} is refused by the feature no_ltime_timer_presets; use an L${timer}, which takes an LTIME, or convert it with LTIME_TO_TIME`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     const fit = this.ltimeFitsTime(value, scope);
     if (fit === "yes") return;
-    const { startLine, startCol, file } = value.sourceSpan;
     if (fit === "no") {
       this.addError(
         `The LTIME preset PT of a ${timer} does not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms); use an L${timer}, which takes an LTIME`,

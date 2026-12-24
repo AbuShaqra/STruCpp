@@ -1386,7 +1386,13 @@ export class GlobalListResolver {
         this.checkUnqualified(expr.name, expr.sourceSpan, scope, expr);
         return;
       }
-      name = this.target(list, member, expr.sourceSpan, scope);
+      name = this.target(
+        list,
+        member,
+        expr.sourceSpan,
+        scope,
+        expr.listForNamespace === true,
+      );
       if (name === undefined) {
         this.refused.add(expr);
         return;
@@ -1449,7 +1455,13 @@ export class GlobalListResolver {
       this.checkUnqualified(head, expr.sourceSpan, scope, expr);
       return;
     }
-    const name = this.target(list, member, expr.sourceSpan, scope);
+    const name = this.target(
+      list,
+      member,
+      expr.sourceSpan,
+      scope,
+      expr.listForNamespace === true,
+    );
     if (name === undefined) {
       this.refused.add(expr);
       return;

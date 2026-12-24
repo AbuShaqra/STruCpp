@@ -317,6 +317,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   dynamicCreation?: true;
   /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
   libraryBaseMembers?: { methods: string[]; properties: string[] };
+  /** Upper-case names a bare call means a FUNCTION by, though a base has a PRIVATE METHOD of the name (markFunctionsPastPrivate). */
+  functionsPastPrivate?: ReadonlySet<string>;
   /** Set by the analyzer: globals it names though a base has a PRIVATE member of the name, each by an `alias` its class declares. */
   globalAliases?: Array<{ name: string; alias: string }>;
 }
@@ -1272,6 +1274,8 @@ export interface FunctionCallExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
+  /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
+  listForNamespace?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
@@ -1515,7 +1519,9 @@ export interface VariableExpression extends TypedNode {
   globalList?: string;
   /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
   ownList?: string;
-  /** A name of its own list that is a value of the enumeration it is stored in (settleOwnNames). */
+  /** Starts with a list for a library's namespace (`LA.g`): needs no feature named_global_lists. */
+  listForNamespace?: true;
+  /** A name of its own list (settleOwnNames), or of a base's PRIVATE member (nameOuter), that is a value of the enumeration it is stored in. */
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;

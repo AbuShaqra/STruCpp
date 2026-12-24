@@ -2362,7 +2362,10 @@ function walkConstantPath(
       }
     }
     const own =
-      ctx.owner === undefined ? undefined : methodInChain(ctx.owner, name);
+      ctx.owner === undefined ||
+      (!onSelf && ctx.owner.declaration.functionsPastPrivate?.has(name))
+        ? undefined
+        : methodInChain(ctx.owner, name);
     if (!onSelf && (ctx.locals.has(name) || ctx.members.has(name))) {
       return "unknown";
     }
