@@ -1276,6 +1276,7 @@ function serializeLocal(
     Object.assign(entry, localConstantValue(decl));
   }
   if (block.isRetain) entry.retain = true;
+  if (block.isNonRetain) entry.nonRetain = true;
   if (block.isStatic === true) entry.static = true;
   const access = block.access?.[0];
   if (access === "PUBLIC" || access === "PRIVATE") entry.access = access;
@@ -2168,6 +2169,8 @@ function buildFBEntry(
     varBlocks: Array<{
       blockType: string;
       isConstant?: boolean;
+      isRetain?: boolean;
+      isNonRetain?: boolean;
       declarations: VarDeclaration[];
     }>;
   },
@@ -2185,6 +2188,8 @@ function buildFBEntry(
             const cppName =
               ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
             if (cppName !== n) entry.cppName = cppName;
+            if (b.isRetain === true) entry.retain = true;
+            if (b.isNonRetain === true) entry.nonRetain = true;
             if (blockType !== "VAR_OUTPUT" && b.isConstant === true) {
               entry.readOnly = true;
               if (blockType === "VAR_INPUT") {

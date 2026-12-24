@@ -80,6 +80,8 @@ export interface VariableSymbol extends BaseSymbol {
   isExternal: boolean;
   isGlobal: boolean;
   isRetain: boolean;
+  /** A library block's member of a `NON_RETAIN` section. */
+  isNonRetain?: true;
   /** A library block's `VAR_STAT` member. */
   isStatic?: true;
   address?: string | undefined;

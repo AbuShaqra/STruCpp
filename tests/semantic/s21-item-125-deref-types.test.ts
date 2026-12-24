@@ -230,8 +230,8 @@ END_PROGRAM`;
     ];
   };
 
-  it("keeps the alias for a non-elementary pointee", () => {
+  it("takes the pointee for a variable of the alias and of the FB", () => {
     expect(fbAlias("va := pb^;")).toEqual([]);
-    expect(fbAlias("vc := pb^;").join()).toContain("Cannot assign AF to FB1");
+    expect(fbAlias("vc := pb^;")).toEqual([]);
   });
 });

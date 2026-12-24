@@ -575,6 +575,9 @@ This file is the summary; that file is the detail.
   - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
     outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors.
     A PROPERTY an ABSTRACT block leaves open is an error at that block, as in TwinCAT (C0087, measured); only a library's block may still leave it to a derived one.
+  - **17C smaller points:** initial values are checked through aliases and subranges, a type's name is no target, a bit number is a constant, STRUCTs of
+    different members are not compared, an ABSTRACT PRIVATE member and a non-PUBLIC PROPERTY for an INTERFACE's are errors, `NON_RETAIN` of a library block is recorded
+    (rebuild the library). A block's INTERFACE input no longer takes a returned instance (`h(x := Make())`): store it in a variable first.
   - **Speed:** `refuseInterfaceOperand` (from an earlier package) walked the left operand at each operator, so `compiler-size-limits-e2e` ran over 20 minutes and
     held up every full run; it asks the operand's type first now (27 s). A check called per operator must not walk its operand.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
