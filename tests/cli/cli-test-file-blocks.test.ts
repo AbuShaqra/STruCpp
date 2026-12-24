@@ -246,3 +246,48 @@ ASSERT_EQ(p1.x, 7); ASSERT_EQ(a[0], 5); END_TEST`,
   },
   TIMEOUT,
 );
+
+describe.concurrent("a constant of a CONFIGURATION in a test's types", () => {
+  const CONFIG = `PROGRAM P END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL CONSTANT c1 : INT := 2; END_VAR
+VAR_GLOBAL v1 : INT := 2; END_VAR
+RESOURCE R ON PLC
+VAR_GLOBAL CONSTANT c2 : INT := 3; END_VAR
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T1 : P;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+  it.skipIf(!hasGpp)(
+    "is a bound and a length",
+    async () => {
+      const outcome = await test(
+        CONFIG,
+        `SETUP VAR w : ARRAY[0..c1] OF INT; END_VAR w[2] := 4; END_SETUP
+TEST 'names' VAR a : ARRAY[0..c1 * 2] OF INT; b : ARRAY[0..c2] OF INT; s : STRING[c1]; r : INT(0..c1) := c1; END_VAR
+s := 'ab'; ASSERT_EQ(UPPER_BOUND(a, 1), 4); ASSERT_EQ(UPPER_BOUND(b, 1), 3);
+ASSERT_EQ(UPPER_BOUND(w, 1), 2); ASSERT_EQ(w[2], 4); ASSERT_EQ(s, 'ab'); ASSERT_EQ(r, 2); END_TEST
+TEST 'hides' VAR CONSTANT c1 : INT := 5; END_VAR VAR a : ARRAY[0..c1] OF INT; END_VAR ASSERT_EQ(UPPER_BOUND(a, 1), 5); END_TEST
+TEST 'external' VAR_EXTERNAL CONSTANT c1 : INT; END_VAR VAR a : ARRAY[0..c1] OF INT; END_VAR ASSERT_EQ(UPPER_BOUND(a, 1), 2); END_TEST`,
+      );
+      expectPassed(outcome, 3);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "is refused where it is a variable",
+    async () => {
+      const outcome = await test(
+        CONFIG,
+        `TEST 'a' VAR x : ARRAY[0..v1] OF INT; END_VAR END_TEST
+TEST 'b' VAR c1 : INT; x : ARRAY[0..c1] OF INT; END_VAR END_TEST`,
+      );
+      expect(outcome.status).not.toBe(0);
+      expect(outcome.text).toMatch(/t\.st:1:27: error: .*'v1' is not a const/);
+      expect(outcome.text).toMatch(/t\.st:2:37: error: .*'c1' is not a const/);
+    },
+    TIMEOUT,
+  );
+});
