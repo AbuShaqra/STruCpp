@@ -457,6 +457,156 @@ FUNCTION F : BYTE VAR_INPUT x : BYTE; END_VAR F := ROL(SEL(x > 1, 3, x), 1); END
     },
     60_000,
   );
+
+  const UNSIGNED = `TYPE AU : UINT; END_TYPE
+TYPE AUS : USINT; END_TYPE
+TYPE RU : UINT(0..100); END_TYPE
+`;
+
+  it.each(
+    [...SETS, ["strict", { strict: true }] as const].flatMap(
+      ([name, options]) =>
+        [true, false].map((library) => [name, library, options] as const),
+    ),
+  )(
+    "an untyped constant beside an alias or subrange of an unsigned type (%s, library: %s)",
+    (_, library, options) => {
+      run(
+        "UDINT",
+        "a : AU := 5; q : RU := 6; x : AUS := 4; us : USINT := 4; i : INT;",
+        [
+          ["r := 9 - a;", "4"],
+          ["r := (9 - a) * a;", "20"],
+          ["r := 300 / a;", "60"],
+          ["r := 9 - q;", "3"],
+          ["r := x + 1;", "5"],
+          ["r := 7 - x;", "3"],
+          ["r := us + 300;", "304"],
+          ["r := us / 300;", "0"],
+          ["r := 296 + x;", "300"],
+          ["i := x + 300; r := INT_TO_UDINT(i);", "304"],
+          ["i := (us + 300) + us; r := INT_TO_UDINT(i);", "308"],
+        ],
+        options,
+        library ? { library: UNSIGNED } : { types: UNSIGNED },
+      );
+    },
+    60_000,
+  );
+
+  it.each(SETS)(
+    "an alias or subrange of a short integer as a length or position (%s)",
+    (_, options) => {
+      const types = `TYPE AS : SINT; END_TYPE
+TYPE AU : USINT; END_TYPE
+TYPE SS : SINT(0..5); END_TYPE
+`;
+      const cases: Case[] = [
+        ["t := LEFT(s, n);", "2"],
+        ["t := RIGHT(s, u);", "3"],
+        ["t := MID(s, one, n);", "1"],
+        ["t := INSERT(s, 'x', n);", "6"],
+        ["t := DELETE(s, one, n);", "4"],
+        ["t := REPLACE(s, 'x', u, one);", "3"],
+        ["t := LEFT(L := u + 1, IN := s);", "4"],
+      ].map(([store, length]) => [`${store} r := LEN(t);`, length!] as const);
+      for (const place of [{ library: types }, { types }]) {
+        run(
+          "INT",
+          "s : STRING := 'abcde'; t : STRING; n : AS := 2; u : AU := 3; one : SS := 1;",
+          cases,
+          options,
+          place,
+        );
+      }
+    },
+    60_000,
+  );
+
+  it.each(SETS)(
+    "a flat list for each element that is a two-dimensional ARRAY (%s)",
+    (_, options) => {
+      const types = `TYPE A2 : ARRAY[0..1, 0..1] OF INT; END_TYPE
+TYPE A3 : ARRAY[0..1, 0..1, 0..1] OF INT; END_TYPE
+TYPE AA : ARRAY[0..1] OF A2; END_TYPE
+TYPE AAA : ARRAY[0..1] OF AA; END_TYPE
+TYPE AD : ARRAY[0..1] OF A2 := [[1, 2, 3, 4], [5, 6, 7, 8]]; END_TYPE
+TYPE S : STRUCT f : AA := [[1, 2, 3, 4], [5, 6, 7, 8]]; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT x : A2; END_VAR
+F := x[0, 0] * 1000 + x[0, 1] * 100 + x[1, 0] * 10 + x[1, 1];
+END_FUNCTION
+FUNCTION G : INT VAR_INPUT x : AA := [[1, 2, 3, 4], [5, 6, 7, 8]]; END_VAR G := F(x[1]); END_FUNCTION
+`;
+      const cases: Case[] = [
+        ["r := F(b[0]);", "1234"],
+        ["r := F(b[1]);", "5678"],
+        ["r := F(d[1]);", "5678"],
+        ["r := F(s.f[1]);", "5678"],
+        ["r := F(part[0]);", "1200"],
+        ["r := F(part[1]);", "5000"],
+        ["r := F(mixed[0]);", "1234"],
+        ["r := F(mixed[1]);", "5678"],
+        ["r := F(rep[1]);", "1111"],
+        ["r := F(deep[0][1]);", "5678"],
+        ["r := c[1][0, 1, 1];", "12"],
+        ["v := [[4, 3, 2, 1], [8, 7, 6, 5]]; r := F(v[1]);", "8765"],
+        ["r := G();", "5678"],
+        ["r := G([[0, 0, 0, 0], [4, 3, 2, 1]]);", "4321"],
+      ];
+      for (const place of [{ library: types }, { types }]) {
+        run(
+          "INT",
+          `b : AA := [[1, 2, 3, 4], [5, 6, 7, 8]]; d : AD; s : S; part : AA := [[1, 2], [5]]; v : AA;
+mixed : AA := [[[1, 2], [3, 4]], [5, 6, 7, 8]]; rep : AA := [2([4(1)])];
+deep : AAA := [[[1, 2, 3, 4], [5, 6, 7, 8]]]; c : ARRAY[0..1] OF A3 := [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12]];`,
+          cases,
+          options,
+          place,
+        );
+      }
+    },
+    60_000,
+  );
+});
+
+describe("refusals beside these forms", () => {
+  const TYPES = `TYPE A2 : ARRAY[0..1, 0..1] OF INT; END_TYPE
+TYPE AU : UINT; END_TYPE
+TYPE AD : DINT; END_TYPE
+`;
+  it.each([
+    [
+      "b : ARRAY[0..1] OF A2 := [[1, 2, 3, 4, 5], [5, 6, 7, 8]];",
+      "",
+      "Initializer for 'b' has 5 values but the array holds 4. The extra values would be discarded.",
+    ],
+    [
+      "b : ARRAY[0..1, 0..1, 0..1] OF INT := [[1, 2, 3, 4], [5, 6, 7, 8]];",
+      "",
+      "Initializer for 'b' stops nesting at level 2, but 2 dimensions remain. Nest one level per dimension, or write the whole array as a single flat list.",
+    ],
+    ["a : AU; ud : UDINT;", "ud := -1 + a;", "Cannot assign INT to UDINT"],
+    [
+      "x : TIME; t : STRING;",
+      "t := LEFT(t, x);",
+      "Argument 'L' of 'LEFT' expects INT, got TIME",
+    ],
+  ])("%s %s", (variables, statement, message) => {
+    const r = check(
+      `${TYPES}PROGRAM Main VAR ${variables} END_VAR\n${statement}\nEND_PROGRAM\n`,
+    );
+    expect(r.messages).toEqual([message]);
+  });
+
+  it("warns for the alias of a DINT as a length", () => {
+    const r = check(
+      `${TYPES}PROGRAM Main VAR n : AD; t : STRING; END_VAR t := LEFT(t, n); END_PROGRAM\n`,
+    );
+    expect(r.messages).toEqual([]);
+    expect(r.warned).toEqual([
+      "Argument 'L' of 'LEFT' expects INT, got AD (narrowing)",
+    ]);
+  });
 });
 
 describe("CASE labels outside a computed selector's type", () => {

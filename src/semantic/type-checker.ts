@@ -5791,7 +5791,9 @@ export class TypeChecker {
     const form =
       written && rank > 1 && levels === rank + elementLevels
         ? "rows"
-        : levels === 1 + elementLevels
+        : levels === 1 + elementLevels ||
+            // `[[1, 2, 3, 4], ...]`: each element, an ARRAY of two dimensions, written flat
+            (rank === 1 && elementLevels > 1 && depth > 1)
           ? "flat"
           : undefined;
     if (form === undefined) delete value.listForm;
@@ -10481,6 +10483,7 @@ export class TypeChecker {
             this.numberBesideLongTemporal(expr, leftType, rightType) ??
             this.untypedWithBitString(expr, leftType, rightType) ??
             this.untypedWithInteger(expr, leftType, rightType) ??
+            this.usintWithSigned(expr, leftType, rightType) ??
             getCommonType(leftType, rightType) ??
             getCommonType(
               this.numberBaseOf(leftType),
@@ -11705,6 +11708,11 @@ export class TypeChecker {
     return ELEMENTARY_TYPES["ULINT"];
   }
 
+  /**
+   * `i + 1`, `9 - a`: the type of an integer beside an untyped constant it
+   * holds, also of an alias or subrange of an unsigned one. A USINT beside a
+   * constant past it (`us + 300`) counts as a UINT, unsigned like the constant.
+   */
   private untypedWithInteger(
     expr: BinaryExpression,
     leftType: IECType,
@@ -11716,23 +11724,30 @@ export class TypeChecker {
       const name = canonicalElementaryName((t as ElementaryType).name);
       return integerTypeRange(name) !== undefined ? name : undefined;
     };
-    const adapts = (constant: Expression, typed: IECType): boolean => {
-      if (this.untypedConstantKind(constant) !== "INT") return false;
-      const name = integerName(typed);
-      if (name === undefined) return false;
+    const adapted = (
+      constant: Expression,
+      typed: IECType,
+    ): IECType | undefined => {
+      if (this.untypedConstantKind(constant) !== "INT") return undefined;
       const v = this.constantIntegerValue(constant);
-      const range = integerTypeRange(name)!;
-      return v !== undefined && v >= range.min && v <= range.max;
+      if (v === undefined) return undefined;
+      const own = integerName(typed);
+      const base = own ?? this.integerOrBitBase(typed);
+      const range = base === undefined ? undefined : integerTypeRange(base);
+      if (base === undefined || range === undefined) return undefined;
+      const fits = v >= range.min && v <= range.max;
+      if (fits && own !== undefined) return typed;
+      if (range.min < 0n || v < 0n) return undefined;
+      if (fits) return this.elementaryTypes[base];
+      if (base === "USINT") return this.elementaryTypes["UINT"];
+      return own === undefined ? this.elementaryTypes[base] : undefined;
     };
     const untypedLeft = this.untypedConstantKind(expr.left) !== undefined;
     const untypedRight = this.untypedConstantKind(expr.right) !== undefined;
-    if (!untypedLeft && untypedRight && adapts(expr.right, leftType)) {
-      return leftType;
-    }
-    if (untypedLeft && !untypedRight && adapts(expr.left, rightType)) {
-      return rightType;
-    }
-    return undefined;
+    if (untypedLeft === untypedRight) return undefined;
+    return untypedRight
+      ? adapted(expr.right, leftType)
+      : adapted(expr.left, rightType);
   }
 
   /**
@@ -32026,7 +32041,8 @@ export class TypeChecker {
       const t = x.resolvedType;
       if (t?.typeKind !== "elementary") return undefined;
       const name = canonicalElementaryName((t as ElementaryType).name);
-      return integerTypeRange(name) !== undefined ? name : undefined;
+      if (integerTypeRange(name) !== undefined) return name;
+      return this.integerOrBitBase(t);
     };
     const fits = (x: Expression): boolean => {
       if (this.untypedConstantKind(x) !== "INT") return false;
@@ -32035,7 +32051,54 @@ export class TypeChecker {
     };
     if (fits(e.right)) return typed(e.left);
     if (fits(e.left)) return typed(e.right);
-    return undefined;
+    return this.isUsintCalculation(e) ? "USINT" : undefined;
+  }
+
+  /** `(us + 300) * i`: of a signed operand and a USINT calculation made a UINT by its constant, which an INT holds. */
+  private usintWithSigned(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): IECType | undefined {
+    const signed = (t: IECType): boolean =>
+      SIGNED_BITS[this.integerOrBitBase(t) ?? ""] !== undefined;
+    const usint = (e: Expression, t: IECType): boolean =>
+      typeNameUtil(t).toUpperCase() === "UINT" && this.isUsintCalculation(e);
+    const other =
+      signed(rightType) && usint(expr.left, leftType)
+        ? rightType
+        : signed(leftType) && usint(expr.right, rightType)
+          ? leftType
+          : undefined;
+    return (
+      other &&
+      getCommonType(this.elementaryTypes["INT"]!, this.numberBaseOf(other))
+    );
+  }
+
+  /** `(us + 300) - us`: arithmetic of USINTs and untyped constants only, whose constant made it a UINT. */
+  private isUsintCalculation(expr: Expression): boolean {
+    let usint = false;
+    const pending = [expr];
+    for (let e = pending.pop(); e !== undefined; e = pending.pop()) {
+      e = unparenthesized(e);
+      if (this.untypedConstantKind(e) === "INT") continue;
+      if (
+        e.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD"].includes(e.operator)
+      ) {
+        pending.push(e.left, e.right);
+        continue;
+      }
+      if (
+        e.resolvedType === undefined ||
+        this.integerOrBitBase(e.resolvedType) !== "USINT"
+      ) {
+        return false;
+      }
+      usint = true;
+    }
+    return usint;
   }
 
   /** The elementary type an alias of one names (through aliases); `type` otherwise. */
@@ -49608,7 +49671,13 @@ export class TypeChecker {
         if (argTypeName.toUpperCase() !== specUpper) {
           const specType = this.elementaryTypes[specUpper];
           // Allow implicit widening to the specific type
-          if (specType && !_isAssignable(specType, argType)) {
+          if (
+            specType &&
+            !_isAssignable(
+              specType,
+              this.elementaryTypes[argTypeName] ?? argType,
+            )
+          ) {
             // Check if it's a narrowing (warning) vs truly incompatible (error)
             if (specType && isNarrowingConversion(specUpper, argTypeName)) {
               if (this.strict) {
@@ -50905,13 +50974,22 @@ export class TypeChecker {
         const leftK = this.untypedConstantKind(expr.left);
         const rightK = this.untypedConstantKind(expr.right);
         if ((leftK === undefined) === (rightK === undefined)) {
-          return expr.resolvedType;
+          return leftK === undefined && this.isUsintCalculation(expr)
+            ? this.elementaryTypes["USINT"]
+            : expr.resolvedType;
         }
         const other = this.strictExprType(leftK ? expr.right : expr.left);
         if (other?.typeKind !== "elementary") return expr.resolvedType;
-        const kind = strictKind((other as ElementaryType).name);
-        return TypeChecker.constantAdapts((leftK ?? rightK)!, kind)
-          ? other
+        // An alias or subrange counts as its base
+        const base =
+          this.elementaryTypes[
+            this.subrangeAsBase((other as ElementaryType).name) ?? ""
+          ] ?? (other as ElementaryType);
+        return TypeChecker.constantAdapts(
+          (leftK ?? rightK)!,
+          strictKind(base.name),
+        )
+          ? base
           : expr.resolvedType;
       }
       case "FunctionCallExpression": {
