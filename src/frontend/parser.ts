@@ -3903,10 +3903,18 @@ export class STParser extends CstParser {
   }
 }
 
+let sourceParserInstance: STParser | undefined;
+
 /**
- * Singleton parser instance for source files.
+ * Singleton parser instance for source files, built on first use as the one
+ * for test files is.
+ *
+ * @returns The shared source-file parser
  */
-export const parser = new STParser();
+export function getParser(): STParser {
+  sourceParserInstance ??= new STParser();
+  return sourceParserInstance;
+}
 
 let testParserInstance: STParser | undefined;
 
@@ -3963,6 +3971,7 @@ export function parse(
       ? takeGlobalScopeDots(named)
       : { tokens: named, dots: new Map<string, IToken>() };
 
+  const parser = getParser();
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
