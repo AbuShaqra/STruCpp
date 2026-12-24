@@ -130,7 +130,7 @@ ASSERT_EQ(gc.s.value, 1);
 END_TEST
 `;
     const out = run(source, test, TWINCAT);
-    expect(out).toContain("[PASS] back\n");
+    expect(out).toMatch(/\[PASS\] back\r?\n/);
     expect(out).toContain("[PASS] back after the fault");
     expect(out).toContain("4 tests, 3 passed, 1 failed");
   }, 120_000);

@@ -754,6 +754,10 @@ This file is the summary; that file is the detail.
   - 37B: a pointer is no longer typed as what it points to; `REFERENCE TO POINTER TO` works. `q - p` is an INT for every pointee.
   - 40A: a CASE range ends where the selector's type does, with a warning, in every set. 40C: TO_STRING, TO_WSTRING and TO_BOOL of an address warn; `strucpp_force_capture` returns 5 also while a global's lock is held.
 - **A default that completes a list (`addWrittenNodes`, `type-defaults.ts`, `wip/merge-clean`):** a TEST's own variable K was read in a TYPE's default K where an earlier pass had completed the list. Test: `cli-test-type-defaults`.
+  - 30B: the blocks of a test file stand in any order; a CONFIGURATION's constant is a bound in a test; large variables of a TEST are on the heap; MOCK reaches a block through its base. Left: package 44B.
+  - 40B: the POU's own result is checked and copied as a local variable is: a type mismatch is a warning with a copy, under iec-3 an error. VAR_STAT is ready before the global instances. Left: package 45A.
+  - 41D: after `MOCK x` a TEST or SETUP writes x's outputs, in every set, no switch. The order is checked as written, not as run. Left: package 45A; branches that join (`IF n < 1 THEN n := 1; END_IF`) still warn before a FOR, on purpose.
+- **Review r6 (31A, 31C, 35A, 36A, 37A, 37B):** `(us - ui) - (-ud)` is wrong in the default set and iec-3 (regression, package 45A). Open until measured: `F(ui - 5)` with an INT subrange faults in the TwinCAT set.
 - **Hunts 20, 23 and 24 are read:** packages 40A, 40B, 41A, 41B, 42A and 42B. Hunts 25 (start-up time) and 26 (call results) are running.
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
