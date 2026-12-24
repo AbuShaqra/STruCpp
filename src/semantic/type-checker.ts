@@ -3738,6 +3738,7 @@ export class TypeChecker {
     const upper = this.aliasBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
+    if (this.refuseUncalledMethod(upper, name, expr)) return;
     let what: string | undefined;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
@@ -3777,10 +3778,6 @@ export class TypeChecker {
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
       what = `Function block '${upper}'`;
     } else if (this.interfaceNamed(upper) !== undefined) {
-      const method = this.lookupChainMethod(upper, name);
-      if (method !== undefined && method !== "missing" && method !== "action") {
-        return;
-      }
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
@@ -3794,6 +3791,39 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /** `a.M`, a METHOD or ACTION of the block or INTERFACE `owner` that is not called: no value and no target. */
+  private refuseUncalledMethod(
+    owner: string,
+    name: string,
+    expr: VariableExpression | CallResultAccessExpression,
+  ): boolean {
+    const found =
+      this.lookupChainMethod(owner, name) ??
+      this.libraryChainMethod(owner, name);
+    if (found === "missing") return false;
+    if (found === undefined && !this.libraryChainHasMethod(owner, name)) {
+      return false;
+    }
+    const isAction =
+      found === "action" || (found !== undefined && found.fromAction === true);
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${name.toUpperCase()}`;
+    if (this.unknownMemberReported.has(key)) return true;
+    this.unknownMemberReported.add(key);
+    const { name: ownerName } = blockNamed(this.ast, owner) ??
+      this.interfaceNamed(owner) ??
+      this.symbolTables.lookupFunctionBlock(owner) ?? { name: owner };
+    this.addError(
+      isAction
+        ? `'${name}' is an ACTION of '${ownerName}', not a variable: call it as a statement with '${name}()'`
+        : `'${name}' is a METHOD of '${ownerName}', not a variable: call it with '${name}(...)'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
   }
 
   /** `x.Bb` of a variable `x` of an enumeration: a value belongs to the type, not to its variables. */

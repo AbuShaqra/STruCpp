@@ -165,3 +165,82 @@ END_PROGRAM
     ).toEqual([]);
   });
 });
+
+describe("a METHOD named without a call", () => {
+  const UNCALLED: Array<[string, string, string?]> = [
+    ["a value", "r := y.M;"],
+    ["a target", "y.M := 3;"],
+    ["an inherited METHOD", "r := d.M;"],
+    ["an INTERFACE", "r := i.M;"],
+    ["a target of an INTERFACE", "i.M := 1;"],
+    ["an alias", "r := t.M;"],
+    ["an element", "r := ar[0].M;"],
+    ["a member", "r := s.f.M;"],
+    ["an argument", "r := y.O(a := y.M);"],
+    ["an output's target", "y.O(a := 1, q => y.M);"],
+    ["a condition", "IF y.M = 1 THEN r := 1; END_IF"],
+    ["a selector", "CASE y.M OF 1: r := 1; END_CASE"],
+    ["an index", "ar[y.M].v := 1;"],
+    ["THIS", "", "Z := THIS.M;"],
+    ["SUPER", "", "Z := SUPER.M;"],
+  ];
+  for (const [set, options] of SETS) {
+    it.each(UNCALLED)(`${set}: refuses it as %s`, (_, b, z) => {
+      const errors = errorsOf(CALLED + calling(b, z), options);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(
+        /^'M' is a METHOD of '(FA|FD|I)', not a variable: call it with 'M\(\.\.\.\)'$/,
+      );
+    });
+  }
+
+  it("refuses it for a library's block, an initial value and a test", () => {
+    const message =
+      "'M' is a METHOD of 'FA', not a variable: call it with 'M(...)'";
+    expect(
+      errorsOf(calling("r := y.M;"), { libraries: [libraryOf(CALLED)] }),
+    ).toEqual([message]);
+    expect(
+      errorsOf(CALLED + calling("").replace("q : INT;", "q : INT := y.M;")),
+    ).toEqual([message]);
+    expect(
+      testErrors(CALLED, "VAR y : FA; r : INT; END_VAR\nr := y.M;"),
+    ).toEqual([message]);
+  });
+
+  it("names an ACTION as one", () => {
+    expect(
+      errorsOf(`FUNCTION_BLOCK FA
+VAR v : INT; END_VAR
+v := 1;
+ACTION AC
+v := 2;
+END_ACTION
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR y : FA; r : INT; END_VAR
+r := y.AC;
+END_PROGRAM
+`),
+    ).toEqual([
+      "'AC' is an ACTION of 'FA', not a variable: call it as a statement with 'AC()'",
+    ]);
+  });
+
+  it("leaves a variable of the METHOD's name in another block alone", () => {
+    expect(
+      errorsOf(
+        `${CALLED}FUNCTION_BLOCK FM
+VAR_OUTPUT M : INT; END_VAR
+M := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR m1 : FM; r : INT; END_VAR
+m1();
+r := m1.M;
+END_PROGRAM
+`,
+      ),
+    ).toEqual([]);
+  });
+});
