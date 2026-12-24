@@ -635,7 +635,8 @@ class BlockConverter {
           // Implicit FB invocation: assign the accumulator to the named input,
           // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
           // An operand with a call in it is found once
-          return operand.includes("(")
+          return isFoundAtRunTime(operand) &&
+            (this.hasAccessors || mayRunCode(operand))
             ? [`${named}(${op} := ${held});`]
             : [`${named}.${op} := ${held};`, `${named}();`];
       }

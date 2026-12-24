@@ -119,6 +119,24 @@ STORE_CASES.push(
   },
 );
 
+STORE_CASES.push(
+  {
+    name: "store by S on an instance, its index found once",
+    vars: "i : INT; s : ARRAY[0..3] OF RS; r : INT; n : INT;",
+    body: "LD TRUE\nS s[Nx(n := i) - 6]\nLD s[1].Q1\nSEL 5, 6\nST r\nLD i\nST n",
+    want: { r: 6, n: 1 },
+  },
+  {
+    name: "store by CLK, its index a PROPERTY",
+    before:
+      "FUNCTION_BLOCK Pj VAR i : INT; END_VAR PROPERTY PUBLIC P : INT GET i := i + 1; P := i; END_GET END_PROPERTY END_FUNCTION_BLOCK\n",
+    vars: "f : Pj; c : ARRAY[0..3] OF Cl; r : INT; n : INT;",
+    body: "LD TRUE\nCLK c[f.P]\nLD c[1].q\nST r\nLD f.P\nST n",
+    want: { r: 1, n: 2 },
+    sets: VENDOR_SETS,
+  },
+);
+
 /** `first` or `second` carried to one label, `k` choosing the second. */
 const joined = (
   name: string,
@@ -595,11 +613,8 @@ describe.skipIf(!hasGpp)("values", () => {
   it.each(Object.entries(SETS))(
     "%s",
     (name, options) => {
-      const only = process.env["IL_CASES"];
       const all = CASES.filter(
-        (c) =>
-          (c.sets === undefined || c.sets.includes(name as SetName)) &&
-          (only === undefined || c.name.includes(only)),
+        (c) => c.sets === undefined || c.sets.includes(name as SetName),
       );
       const diagnostics = (source: string): string[] => {
         const { errors, warnings } = compile(source, {
