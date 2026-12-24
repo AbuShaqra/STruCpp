@@ -509,6 +509,154 @@ ${program("i, e, x : INT; a : ARRAY[0..3] OF INT; s, t : Sn;", `FOR ${control} D
   });
 });
 
+describe("EN and ENO of a call", () => {
+  const condition = "'EN' input must be a BOOL expression, got INT";
+  const eno = "'ENO' is an output: capture it with '=>'";
+  const en = "'EN' is an input: give it with ':=', not '=>'";
+  it.each([
+    ["k(EN := 5);", condition],
+    ["s.f(EN := x);", expect.stringContaining("BOOL")],
+    ["e[0](EN := 5);", condition],
+    ["x := k.Mi(EN := 5, a := 1, b := 2);", condition],
+    ["x := e[0].Mi(EN := 5, a := 1, b := 2);", condition],
+    ["x := Fi(EN := 5, a := 1, b := 2);", condition],
+    ["k(ENO := TRUE);", eno],
+    ["s.f(ENO := TRUE);", eno],
+    ["e[0](ENO := TRUE);", eno],
+    ["k(EN => q);", en],
+    ["s.f(EN => q);", en],
+  ])("is refused: %s", (body, expected) => {
+    for (const [, options] of SETS) {
+      expect(
+        errorsOf(
+          CALLEES + program(`${CALLEE_VARIABLES} q : BOOL;`, body),
+          options,
+        ),
+      ).toEqual([expected]);
+    }
+  });
+
+  it("is accepted with a condition and a variable", () => {
+    for (const [, options] of SETS) {
+      expect(
+        errorsOf(
+          CALLEES +
+            program(
+              `${CALLEE_VARIABLES} q : BOOL;`,
+              "k(EN := q, a := 1, ENO => q); s.f(EN := x > 1); x := Fi(EN := q, a := 1, b := 2, ENO => q);",
+            ),
+          options,
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  it("names the callee where one is given twice", () => {
+    const twice = (callee: string): string =>
+      `Parameter 'EN' of '${callee}' is given more than once`;
+    const calls = (variables: string, body: string): string[] =>
+      errorsOf(CALLEES + program(variables, body));
+    expect(
+      calls("fi : INT;", "fi := Fi(EN := TRUE, EN := FALSE, a := 1, b := 2);"),
+    ).toEqual([expect.stringMatching(/^Parameter 'EN' of 'fi' is given/i)]);
+    expect(
+      calls("x : INT;", "x := Fi(EN := TRUE, EN := FALSE, a := 1, b := 2);"),
+    ).toEqual([twice("Fi")]);
+    expect(calls("k : Kb;", "k(EN := TRUE, EN := FALSE);")).toEqual([
+      twice("Kb"),
+    ]);
+  });
+
+  it("warns about a declaration that is not the call's EN or ENO", () => {
+    const source = (block: string, name: string): string =>
+      `FUNCTION_BLOCK K ${block} ${name} : BOOL; END_VAR END_FUNCTION_BLOCK\n`;
+    for (const [, options] of SETS) {
+      for (const [block, name] of [
+        ["VAR", "EN"],
+        ["VAR_OUTPUT", "EN"],
+        ["VAR_INPUT", "ENO"],
+      ] as const) {
+        expect(warningsOf(source(block, name), options)).toEqual([
+          expect.stringContaining(
+            `'${name}' declared in ${block} is not the ${name} of a call`,
+          ),
+        ]);
+      }
+      expect(warningsOf(source("VAR_INPUT", "EN"), options)).toEqual([]);
+      expect(warningsOf(source("VAR_OUTPUT", "ENO"), options)).toEqual([]);
+    }
+  });
+});
+
+describe("a call of a block instance", () => {
+  it.each(["x := s.f(a := 1);", "IF s.f() THEN ; END_IF", "x := k(a := 1);"])(
+    "has no value: %s",
+    (body) => {
+      expect(errorsOf(CALLEES + program(CALLEE_VARIABLES, body))).toEqual([
+        expect.stringContaining(
+          "is a FUNCTION_BLOCK instance: its call has no value",
+        ),
+      ]);
+    },
+  );
+});
+
+describe("statement labels", () => {
+  it("warns about a label written twice or named as a variable", () => {
+    const source = program(
+      "x : INT;",
+      "lab: x := 1; IF x = 1 THEN Lab: x := 2; END_IF x: x := 3; other: x := 4;",
+    );
+    for (const [, options] of LENIENT) {
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual([
+        "The label 'Lab' is declared more than once in this body",
+        "The label 'x' has the name of a variable",
+      ]);
+    }
+  });
+
+  it("takes one label in two bodies", () => {
+    const source = `FUNCTION F1 : INT VAR END_VAR lab: F1 := 1; END_FUNCTION
+${program("x : INT;", "lab: x := 1;")}`;
+    expect(warningsOf(source)).toEqual([]);
+  });
+
+  it("says that JMP is not supported", () => {
+    const jump = "JMP is not supported; use IF, EXIT, CONTINUE or RETURN";
+    expect(
+      errorsOf(
+        program(
+          "x : INT;",
+          "lab: x := 1; IF x > 1 THEN JMP lab; END_IF JMP lab; x := 2;",
+        ),
+      ),
+    ).toEqual([jump, jump]);
+    // A FUNCTION may have the name
+    expect(
+      errorsOf(
+        `FUNCTION JMP : INT VAR_INPUT a : INT; END_VAR JMP := a; END_FUNCTION
+${program("x : INT;", "JMP(a := 3); x := JMP(4);")}`,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("a CASE label outside the selector's type", () => {
+  it("is warned about", () => {
+    for (const [, options] of SETS) {
+      expect(
+        warningsOf(
+          program("s : SINT;", "CASE s OF 300: r[0] := 1; END_CASE"),
+          options,
+        ),
+      ).toEqual([
+        "CASE label 300 is outside SINT, the type of the selector: it never matches",
+      ]);
+    }
+  });
+});
+
 describe.skipIf(!hasGpp)("calls and statements, built and run", () => {
   let tempDir: string;
   let pchPath: string;

@@ -1643,6 +1643,11 @@ export class STParser extends CstParser {
           ALT: () => this.SUBRULE(this.labeledStatement),
           GATE: () => this.isStatementLabelAhead(),
         },
+        // `JMP label;`: parsed so that one error says ST has no jump.
+        {
+          ALT: (): CstNode => this.SUBRULE(this.jumpStatement),
+          GATE: (): boolean => this.isJumpAhead(),
+        },
         // `F().a := v;`: parsed so the type checker refuses the write.
         {
           ALT: (): CstNode => this.SUBRULE(this.callResultWriteStatement),
@@ -3013,6 +3018,35 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Colon);
     this.SUBRULE(this.statement);
   });
+
+  /** `JMP label;`, refused where it is parsed: labels are accepted, jumps are not. */
+  public jumpStatement = this.RULE("jumpStatement", () => {
+    const jump = this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
+    this.CONSUME(tokens.Semicolon);
+    this.ACTION(() => {
+      this.errors = [
+        ...this.errors,
+        new MismatchedTokenException(
+          "JMP is not supported; use IF, EXIT, CONTINUE or RETURN",
+          jump,
+          this.LA(0),
+        ),
+      ];
+    });
+  });
+
+  /** True at `JMP label;`, JMP being no name of a variable or call there. */
+  private isJumpAhead(): boolean {
+    const label = this.LA(2).tokenType;
+    return (
+      this.LA(1).tokenType === tokens.Identifier &&
+      this.LA(1).image.toUpperCase() === "JMP" &&
+      (this.isIdentifierOrKeywordToken(label) ||
+        this.isIdentifierToken(label)) &&
+      this.LA(3).tokenType === tokens.Semicolon
+    );
+  }
 
   /** True when `Identifier :` starts a labeled statement (but not `:=`). */
   private isStatementLabelAhead(): boolean {

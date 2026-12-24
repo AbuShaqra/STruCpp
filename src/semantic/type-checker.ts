@@ -14724,7 +14724,11 @@ export class TypeChecker {
       }
     }
     {
-      if (this.isFBInstanceCall(expr, scope)) {
+      if (
+        this.isFBInstanceCall(expr, scope) ||
+        this.ownMethod(expr.functionName) !== undefined ||
+        expr.functionName.includes(".")
+      ) {
         this.checkEnArgument(expr.arguments, scope);
       }
       this.checkStrictArguments(
@@ -15168,6 +15172,7 @@ export class TypeChecker {
           ? this.methodCallArgumentsOf(owner.name, expr.methodName)
           : undefined;
       this.checkMethodArgumentList(expr, owner?.name, chainParams);
+      this.checkEnArgument(expr.arguments, scope);
       const chainBinding =
         chainParams === undefined
           ? undefined
@@ -15259,6 +15264,7 @@ export class TypeChecker {
         ? this.methodCallArgumentsOf(methodOwner, expr.methodName)
         : undefined;
     this.checkMethodArgumentList(expr, methodOwner, methodParams);
+    this.checkEnArgument(expr.arguments, scope);
     const methodBinding =
       methodParams === undefined
         ? undefined
@@ -37731,6 +37737,7 @@ export class TypeChecker {
     if (this.programCallDeclaration(expr, scope) !== undefined) return;
     const blockType = this.calledFbType(expr, scope);
     if (blockType !== undefined) {
+      this.refuseInstanceCallValue(expr, scope);
       this.checkArgumentList(
         expr,
         "FUNCTION_BLOCK",
@@ -37802,6 +37809,12 @@ export class TypeChecker {
     );
     const blockParams = this.fbPositionalParameters(blockType);
     if (blockType === undefined || blockParams === undefined) return;
+    if (!this.statementCalls.has(expr)) {
+      this.addStrictErrorAt(
+        `'${expr.methodName}' is a FUNCTION_BLOCK instance: its call has no value`,
+        expr.sourceSpan,
+      );
+    }
     this.checkArgumentList(expr, "FUNCTION_BLOCK", blockType, blockParams);
   }
 
@@ -37819,6 +37832,10 @@ export class TypeChecker {
   ): void {
     if (this.checkedArgumentLists.has(expr)) return;
     this.checkedArgumentLists.add(expr);
+    // Those of a FUNCTION or METHOD are refused as unknown names
+    if (kind === "FUNCTION_BLOCK" || kind === "ACTION") {
+      this.checkEnEnoDirections(expr.arguments, params ?? []);
+    }
     // As written: an omitted `X := ,` is kept apart from the others
     const args = stripEnEno(
       this.withOmittedArguments(expr.arguments, expr.omittedArguments),
@@ -37853,6 +37870,29 @@ export class TypeChecker {
       positional: positional.length > 0 && !mixed,
       strict,
     });
+  }
+
+  /** `ENO := v` or `EN => v` in the call of a block with `params`. */
+  private checkEnEnoDirections(
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+  ): void {
+    const declaresEno = params.some((p) => p.name.toUpperCase() === "ENO");
+    for (const arg of args) {
+      const upper = arg.name?.toUpperCase();
+      if (arg.omitted === true) continue;
+      if (upper === "ENO" && !arg.isOutput && !declaresEno) {
+        this.addStrictErrorAt(
+          "'ENO' is an output: capture it with '=>'",
+          arg.sourceSpan,
+        );
+      } else if (upper === "EN" && arg.isOutput) {
+        this.addStrictErrorAt(
+          "'EN' is an input: give it with ':=', not '=>'",
+          arg.sourceSpan,
+        );
+      }
+    }
   }
 
   /** A positional argument that named ones move off its place, or leave no parameter. */
@@ -43546,7 +43586,21 @@ export class TypeChecker {
   /** `EN := v` of an FB call: checked as a BOOL input (a FUNCTION's EN has its own check). */
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
-    if (en !== undefined) this.checkArgumentValue("BOOL", en.value, scope);
+    if (en === undefined) return;
+    const errors = this.errors.length;
+    this.checkArgumentValue("BOOL", en.value, scope);
+    // A number is assignable to BOOL, but EN is a condition
+    const type = en.value.resolvedType;
+    if (this.errors.length > errors || type?.typeKind !== "elementary") return;
+    const base = this.elementaryAliasBase(type);
+    if (!this.isIntegerType(base)) return;
+    const { startLine, startCol, file } = en.value.sourceSpan;
+    this.addError(
+      `'EN' input must be a BOOL expression, got ${typeNameUtil(type)}`,
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**

@@ -30,8 +30,13 @@ export interface ASTNode {
   /** Owning library of a top-level declaration in a multi-library group compile. */
   libraryOwner?: string;
 
-  /** Spans of `label :` prefixes before this statement; needs feature statement_labels. */
-  statementLabels?: SourceSpan[];
+  /** The `label :` prefixes before this statement; needs feature statement_labels. */
+  statementLabels?: StatementLabel[];
+}
+
+/** A `label :` before a statement. */
+export interface StatementLabel extends SourceSpan {
+  name: string;
 }
 
 /**

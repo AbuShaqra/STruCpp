@@ -2504,7 +2504,11 @@ export class ASTBuilder {
           : nodeToSourceSpan(labeled);
         const first = Array.isArray(built) ? built[0] : built;
         if (first !== undefined) {
-          first.statementLabels = [...(first.statementLabels ?? []), labelSpan];
+          const name = labelNode ? getIdentifierOrKeywordImage(labelNode) : "";
+          first.statementLabels = [
+            ...(first.statementLabels ?? []),
+            { ...labelSpan, name },
+          ];
         } else {
           this.orphanStatementLabels.push(labelSpan);
         }

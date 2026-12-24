@@ -597,6 +597,7 @@ const NAMED_AT_POSITION = [
   / has no member '/,
   /^Undefined type '/,
   /^Undeclared function '/,
+  /^The label '/,
   /' is a REFERENCE TO: assigning /,
 ];
 

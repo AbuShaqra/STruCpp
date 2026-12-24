@@ -46,6 +46,7 @@ import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import {
+  ELEMENTARY_TYPES,
   dereferenced,
   elementOf,
   resolveArrayElementAccessType,
@@ -792,7 +793,6 @@ class StandardParameterNames {
     for (const part of [...parts]) {
       if (part.name === undefined) continue;
       const key = part.name.toUpperCase();
-      if (key === "EN" || key === "ENO") continue;
       if (given.has(key)) {
         // TwinCAT counts the inputs of a FUNCTION or METHOD call (C0040)
         if (
@@ -1036,13 +1036,26 @@ class StandardParameterNames {
     );
   }
 
+  /** Whether `type` is elementary, an ARRAY, a STRUCT or an enumeration: nothing a call can name. */
+  private holdsData(type: AccessType): boolean {
+    const value = this.value(type);
+    const upper = value.name.toUpperCase();
+    return (
+      value.arrayDimensions !== undefined ||
+      ELEMENTARY_TYPES[upper] !== undefined ||
+      this.types.has(upper) ||
+      this.libraryTypes.has(upper)
+    );
+  }
+
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
     if (!call.arguments.some((a) => a.name !== undefined)) return;
     const callee =
       call.instance !== undefined
         ? this.typeOf(call.instance, ctx)
         : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
-    if (callee !== undefined) {
+    // A variable that is no instance (`f := F(...)`) hides no FUNCTION
+    if (callee !== undefined && !this.holdsData(callee)) {
       this.renameAll(callee, call.arguments, call.arguments);
       return;
     }

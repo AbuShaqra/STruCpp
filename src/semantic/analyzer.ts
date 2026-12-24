@@ -853,6 +853,8 @@ export class SemanticAnalyzer {
     this.validatePostfixEnumBases(ast);
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateDeclaredEno(ast);
+    this.warnMisplacedEnEno(ast);
+    this.warnStatementLabels(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
     this.validateMethodCppNames(ast);
@@ -1163,6 +1165,73 @@ export class SemanticAnalyzer {
           });
         }
       }
+    }
+  }
+
+  /** A statement label written twice in one body, or named as a variable there. */
+  private warnStatementLabels(ast: CompilationUnit): void {
+    if (!hasFeature(this.features, FEATURES.statement_labels)) return;
+    this.forEachPouBody(ast, (body, scope) => {
+      const seen = new Set<string>();
+      for (const root of body) {
+        walkAST(root, (node) => {
+          for (const label of node.statementLabels ?? []) {
+            const upper = label.name.toUpperCase();
+            const twice = seen.has(upper);
+            seen.add(upper);
+            const kind = scope.lookup(upper)?.kind;
+            if (!twice && kind !== "variable" && kind !== "constant") continue;
+            this.addWarning(
+              twice
+                ? `The label '${label.name}' is declared more than once in this body`
+                : `The label '${label.name}' has the name of a variable`,
+              label.startLine,
+              label.startCol,
+              label.file,
+            );
+          }
+        });
+      }
+    });
+  }
+
+  /**
+   * A local or VAR_OUTPUT named EN, or a VAR_INPUT or VAR_IN_OUT named ENO:
+   * `EN :=` and `ENO =>` of a call reach the implicit EN and ENO, not these.
+   */
+  private warnMisplacedEnEno(ast: CompilationUnit): void {
+    const check = (varBlocks: readonly VarBlock[]): void => {
+      for (const { blockType, declarations } of varBlocks) {
+        const misplaced =
+          blockType === "VAR_INPUT"
+            ? ["ENO"]
+            : blockType === "VAR_IN_OUT"
+              ? ["EN", "ENO"]
+              : blockType === "VAR_EXTERNAL"
+                ? []
+                : ["EN"];
+        for (const { names, sourceSpan: at } of declarations) {
+          for (const name of names) {
+            const upper = name.toUpperCase();
+            if (!misplaced.includes(upper)) continue;
+            this.addWarning(
+              `'${name}' declared in ${blockType} is not the ${upper} of a call, which is ${upper === "EN" ? "VAR_INPUT EN" : "VAR_OUTPUT ENO"} : BOOL: '${upper} ${upper === "EN" ? ":=" : "=>"}' does not reach it`,
+              at.startLine,
+              at.startCol,
+              at.file,
+            );
+          }
+        }
+      }
+    };
+    for (const pou of [...ast.functions, ...ast.programs]) check(pou.varBlocks);
+    for (const fb of ast.functionBlocks) check(fb.varBlocks);
+    for (const { methods } of [
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.programs,
+    ]) {
+      for (const method of methods) check(method.varBlocks);
     }
   }
 
