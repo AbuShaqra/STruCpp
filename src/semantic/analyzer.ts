@@ -12728,7 +12728,7 @@ export class SemanticAnalyzer {
     // EN/ENO in SETUP, TEARDOWN and TEST bodies as in the sources
     this.validateEnEnoPlacement(testRoots);
     // The dialect's refusals of `__NEW`, `__DELETE` and the caret forms
-    for (const root of testRoots) {
+    for (const root of [...testRoots, ...(testFile.inlineTypes ?? [])]) {
       walkAST(root, (node) => this.requireNodeFeatures(node));
     }
     // Under iec-3 itself: Ed. 3 identifier spelling and deprecation warnings
