@@ -41,18 +41,7 @@ inline int cyclic_run(ProgramDescriptor* programs, size_t program_count,
                       bool print_vars = false, int status_cycles = 50) {
     if (program_count == 0) return 0;
 
-    // Default 0 intervals to 20ms (same as REPL)
-    for (size_t i = 0; i < program_count; ++i) {
-        if (programs[i].interval_ns <= 0) {
-            programs[i].interval_ns = 20'000'000LL;  // 20ms
-        }
-    }
-
-    // Compute GCD common tick time
-    int64_t common_ticktime = programs[0].interval_ns;
-    for (size_t i = 1; i < program_count; ++i) {
-        common_ticktime = repl_gcd(common_ticktime, programs[i].interval_ns);
-    }
+    const int64_t common_ticktime = resolve_intervals(programs, program_count);
 
     // Install signal handlers for clean shutdown
     std::signal(SIGINT, cyclic_signal_handler);

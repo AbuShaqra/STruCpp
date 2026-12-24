@@ -804,6 +804,20 @@ inline int64_t repl_gcd(int64_t a, int64_t b) {
     return a;
 }
 
+/**
+ * Gives a program without an interval 20 ms and returns the common tick of
+ * those that run: a task that is never started has no part in it.
+ */
+inline int64_t resolve_intervals(ProgramDescriptor* programs, size_t count) {
+    constexpr int64_t DEFAULT_INTERVAL_NS = 20000000LL;
+    int64_t tick = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (programs[i].interval_ns <= 0) programs[i].interval_ns = DEFAULT_INTERVAL_NS;
+        if (!programs[i].stopped) tick = repl_gcd(programs[i].interval_ns, tick);
+    }
+    return tick > 0 ? tick : DEFAULT_INTERVAL_NS;
+}
+
 // =============================================================================
 // REPL Entry Point
 // =============================================================================
@@ -814,17 +828,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                     const char* cpp_source = nullptr,
                     const STLineMap* line_map = nullptr,
                     size_t line_map_count = 0) {
-    // Resolve default intervals and calculate common tick time
-    constexpr int64_t DEFAULT_INTERVAL_NS = 20000000LL; // 20ms
-    for (size_t i = 0; i < program_count; ++i) {
-        if (programs[i].interval_ns <= 0)
-            programs[i].interval_ns = DEFAULT_INTERVAL_NS;
-    }
-
-    int64_t common_ticktime = programs[0].interval_ns;
-    for (size_t i = 1; i < program_count; ++i) {
-        common_ticktime = repl_gcd(common_ticktime, programs[i].interval_ns);
-    }
+    const int64_t common_ticktime = resolve_intervals(programs, program_count);
 
     // Set up isocline
     ic_set_history(".strucpp_history", 200);
@@ -877,6 +881,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
         if (program_count > 1) {
             ic_print(" [gray](tasks:[/]");
             for (size_t i = 0; i < program_count; ++i) {
+                if (programs[i].stopped) { ic_print(" not started"); continue; }
                 double int_ms = static_cast<double>(programs[i].interval_ns) / 1000000.0;
                 ic_printf(" %.3gms", int_ms);
             }

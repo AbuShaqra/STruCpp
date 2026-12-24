@@ -316,4 +316,23 @@ END_PROGRAM`,
     expect(out).toContain("Usage: code [line] [end]");
     expect(out.split("n := n + 1;").length - 1).toBe(1);
   });
+
+  it("does not start a TASK with an INTERVAL of zero, nor counts it in the tick", () => {
+    const source = `PROGRAM P VAR n : INT; END_VAR n := n + 1; END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC
+TASK z(INTERVAL := T#0s, PRIORITY := 1);
+TASK s(INTERVAL := T#50ms, PRIORITY := 1);
+PROGRAM a WITH z : P; PROGRAM b WITH s : P; PROGRAM c : P;
+END_RESOURCE END_CONFIGURATION`;
+    expect(
+      compile(source).warnings.filter((w) =>
+        /INTERVAL of zero/.test(w.message),
+      ),
+    ).toMatchObject([{ line: 3 }]);
+    const out = run(build("zero", source), "run 3", "vars");
+    expect(out).toMatch(/A\.N : INT = 0\s/);
+    expect(out).toMatch(/B\.N : INT = 3\s/);
+    expect(out).toMatch(/C\.N : INT = 3\s/);
+    expect(out).toContain("Cycle: 50ms");
+  });
 });
