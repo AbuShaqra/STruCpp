@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, parseTestFile, analyzeTestFile } from "../../src/index.js";
+import { resolveDialect } from "../../src/dialect.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const profile = JSON.parse(
@@ -425,4 +426,37 @@ END_PROGRAM
     },
     60_000,
   );
+});
+
+describe("the same checks in a test file", () => {
+  it.each([
+    ["VAR k : INT := S1 + 1; END_VAR", "Operator '+' cannot be applied to ES"],
+    ["VAR q : INT(4..1); END_VAR", "The upper bound 1 of a subrange"],
+    ["VAR e : EN; END_VAR e := DINT#1;", "Cannot assign DINT to EN"],
+    ["VAR e : EN; b : BYTE; END_VAR b := e;", "Cannot assign EN to BYTE"],
+    [
+      "VAR rd : REF_TO INT; i : INT; END_VAR rd := SEL(TRUE, ADR(i), 5);",
+      "An integer is not a reference",
+    ],
+  ])("refuses %s", (body, message) => {
+    const source = compile(
+      `{attribute 'strict'}
+TYPE ES : (S0, S1); END_TYPE
+TYPE EN : INT (A0, A1); END_TYPE
+PROGRAM Main END_PROGRAM
+`,
+      { ...TWINCAT, isTestBuild: true },
+    );
+    expect(source.errors).toEqual([]);
+    const parsed = parseTestFile(`TEST 't' ${body} END_TEST`, "t.st", TWINCAT);
+    expect(parsed.errors).toEqual([]);
+    const { errors } = analyzeTestFile(
+      parsed.testFile!,
+      source.symbolTables!,
+      source.ast,
+      resolveDialect(TWINCAT),
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain(message);
+  });
 });

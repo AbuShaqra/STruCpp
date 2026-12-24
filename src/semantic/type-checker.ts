@@ -1628,6 +1628,7 @@ export class TypeChecker {
     this.wholeTestBody = true;
     this.ast = ast;
     this.collectWriteTargets(body as readonly ASTNode[]);
+    for (const block of varBlocks) this.collectInitialValues(block);
     this.checkTestDeclarations(varBlocks, scope);
     this.checkStatements(body as Statement[], scope);
     return { errors: [...this.errors], warnings: [...this.warnings] };
@@ -1954,6 +1955,7 @@ export class TypeChecker {
     this.warnings = [];
     this.ast = ast;
     this.collectWriteTargets(roots);
+    for (const block of varBlocks) this.collectInitialValues(block);
     this.misalignedReported.clear();
     // The initial values' types, as a POU's are checked
     this.checkVarBlocks(varBlocks as VarBlock[], scope);
@@ -11836,31 +11838,32 @@ export class TypeChecker {
   }
 
   private readonly strictArithmeticReported = new WeakSet<Expression>();
-  private initialValueNodes:
-    | { ast: CompilationUnit; nodes: Set<ASTNode> }
-    | undefined;
+  private initialValuesOf: CompilationUnit | undefined;
+  private initialValueNodes = new WeakSet<ASTNode>();
+
+  /** Record the expressions of every initial value `root` declares. */
+  private collectInitialValues(root: ASTNode): void {
+    walkAST(root, (node) => {
+      const value =
+        node.kind === "VarDeclaration"
+          ? (node as VarDeclaration).initialValue
+          : node.kind === "TypeDeclaration"
+            ? (node as TypeDeclaration).defaultValue
+            : undefined;
+      if (value === undefined) return;
+      walkAST(value, (part) => {
+        this.initialValueNodes.add(part);
+      });
+    });
+  }
 
   /** Whether `e` is part of a declaration's, STRUCT field's or TYPE's initial value. */
   private isInInitialValue(e: Expression): boolean {
-    if (!this.ast) return false;
-    if (this.initialValueNodes?.ast !== this.ast) {
-      const nodes = new Set<ASTNode>();
-      const add = (value: Expression | undefined): void => {
-        if (value === undefined) return;
-        walkAST(value, (node) => {
-          nodes.add(node);
-        });
-      };
-      walkAST(this.ast, (node) => {
-        if (node.kind === "VarDeclaration") {
-          add((node as VarDeclaration).initialValue);
-        } else if (node.kind === "TypeDeclaration") {
-          add((node as TypeDeclaration).defaultValue);
-        }
-      });
-      this.initialValueNodes = { ast: this.ast, nodes };
+    if (this.ast !== undefined && this.initialValuesOf !== this.ast) {
+      this.initialValuesOf = this.ast;
+      this.collectInitialValues(this.ast);
     }
-    return this.initialValueNodes.nodes.has(e);
+    return this.initialValueNodes.has(e);
   }
 
   /**
