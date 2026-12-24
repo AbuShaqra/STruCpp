@@ -21843,10 +21843,44 @@ export class CodeGenerator {
     args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
   }
 
+  /** Whether `expr` yields a BOOL, also in an initial value no checker typed. */
+  private yieldsBool(expr: Expression): boolean {
+    const known = expr.resolvedType;
+    if (known?.typeKind === "elementary") {
+      return this.elementaryAliasBase(typeNameUtil(known)) === "BOOL";
+    }
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.yieldsBool(expr.expression);
+      case "UnaryExpression":
+        return expr.operator === "NOT" && this.yieldsBool(expr.operand);
+      case "BinaryExpression":
+        return (
+          isComparison(expr.operator) ||
+          (["AND", "OR", "XOR"].includes(expr.operator) &&
+            this.yieldsBool(expr.left) &&
+            this.yieldsBool(expr.right))
+        );
+      case "FunctionCallExpression": {
+        const name = expr.functionName.toUpperCase();
+        if (["AND", "OR", "XOR", "NOT"].includes(name)) {
+          return stripEnEno([...expr.arguments]).every((a) =>
+            this.yieldsBool(a.value),
+          );
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return this.elementaryAliasBase(this.inferExprType(expr)) === "BOOL";
+  }
+
   /**
    * AND/OR/XOR whose arguments are of different integer or bit-string types:
    * every argument is passed as the call's type, which the checker gave as the
-   * infix form's (a signed and an unsigned one widen). True when cast.
+   * infix form's (a signed and an unsigned one widen). A BOOL call takes every
+   * argument as IEC_BOOL: a comparison is a raw bool. True when cast.
    */
   private castBitwiseCallArgs(
     args: string[],
@@ -21859,10 +21893,13 @@ export class CodeGenerator {
       type?.typeKind === "elementary"
         ? typeNameUtil(type).toUpperCase()
         : (expr.enumResultBase?.toUpperCase() ?? "");
-    const typeName = this.elementaryAliasBase(rawTypeName) ?? rawTypeName;
+    const typeName =
+      rawTypeName === "" && this.yieldsBool(expr)
+        ? "BOOL"
+        : (this.elementaryAliasBase(rawTypeName) ?? rawTypeName);
     if (
       INTEGER_RANGES[typeName] === undefined &&
-      !["BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
+      !["BOOL", "BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
     ) {
       return false;
     }
@@ -21873,7 +21910,7 @@ export class CodeGenerator {
         : this.inferExprType(a.value),
     );
     const typed = values.filter((t): t is string => t !== undefined);
-    if (typed.every((t) => t === typeName)) return false;
+    if (typeName !== "BOOL" && typed.every((t) => t === typeName)) return false;
     expr.arguments.forEach((a, i) => {
       if (isEnEnoArgument(a) || a.isOutput) return;
       args[i] = `static_cast<${this.iecValueType(typeName)}>(${args[i]})`;
@@ -22031,6 +22068,26 @@ export class CodeGenerator {
         args[i] = `static_cast<${this.iecValueType(into)}>(${args[i]})`;
       }
     });
+
+    // A subrange variable is no IECVar<T> to the one-type templates: it is
+    // passed as its base type
+    if (!mixedOverloads && name !== "EXPT") {
+      argExprs.forEach((a, i) => {
+        if (isEnEnoArgument(a) || args[i] === undefined) return;
+        const declared = this.inferExprType(a.value);
+        const type = argTypes[i];
+        if (
+          type !== undefined &&
+          declared !== undefined &&
+          INTEGER_RANGES[type] !== undefined &&
+          a.value.addressInto === undefined &&
+          a.value.selectAs === undefined &&
+          this.heldAsSubrange(declared)
+        ) {
+          args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
+        }
+      });
+    }
 
     // Separate variable types from literal types
     const varTypes: string[] = [];

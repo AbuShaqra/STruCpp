@@ -41502,7 +41502,7 @@ export class TypeChecker {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
       const name = canonicalElementaryName(
-        this.aliasBase((type as ElementaryType).name),
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
       ).toUpperCase();
       if (
         INTEGER_STORAGE[name] === undefined &&
