@@ -920,6 +920,8 @@ export interface CaseStatement extends ASTNode {
   kind: "CaseStatement";
   unterminated?: UnterminatedEnd;
   selector: Expression;
+  /** Set by the type checker: two labels, not both integer literals, share a value; the first runs. */
+  overlappingLabels?: true;
   cases: CaseElement[];
   elseStatements: Statement[];
 }
@@ -1175,6 +1177,8 @@ export interface FunctionCallExpression extends TypedNode {
   vendorOperator?: VendorOperator;
   /** Set by the type checker: a `__QUERYPOINTER` whose pointee is no function block binds the instance's address. */
   queryPointerAddress?: true;
+  /** Set by the type checker: `ADR(F)` of a FUNCTION, the address of its code. */
+  functionAddress?: true;
   /** Set by the type checker: a query whose source is a FUNCTION_BLOCK instance or a REFERENCE TO an interface. */
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
@@ -1304,6 +1308,12 @@ export interface Argument extends ASTNode {
    * codegen binds the variable's value by reference where it can.
    */
   inOutAliasBase?: true;
+  /**
+   * With inOutCopy: an enumeration in-out given a variable of another
+   * enumeration or an integer of its base's size (or the reverse); codegen
+   * binds the variable's storage by reference where it can.
+   */
+  inOutSameStorage?: true;
   /**
    * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
    * type LTIME (a warning by default): copied in with TO_LTIME and copied out

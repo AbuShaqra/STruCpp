@@ -17,7 +17,12 @@ import {
   declarationNamed,
 } from "../frontend/declaration-index.js";
 import { internalToOtherLibrary } from "./group-internal.js";
-import { convertibleInSignature } from "./differing-signatures.js";
+import {
+  convertibleInSignature,
+  matchedParameters,
+  signatureParams,
+  type SignatureParam,
+} from "./differing-signatures.js";
 import {
   checkStaticVariables,
   namesOfBlocks,
@@ -5172,7 +5177,7 @@ export class SemanticAnalyzer {
   private constantAst: CompilationUnit | undefined;
 
   /**
-   * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
+   * A call of a FUNCTION_BLOCK or PROGRAM instance declared CONSTANT (`kfb(i := 4)`,
    * `kfb.M()`, `kfbs[1]()`): the call writes its inputs, outputs and state.
    */
   private refuseConstantInstanceCalls(
@@ -5184,7 +5189,7 @@ export class SemanticAnalyzer {
     // path as written when that instance is, or lies in, a constant
     const constantCalled = (
       targets: readonly Expression[],
-    ): string | undefined => {
+    ): { path: string; program?: true } | undefined => {
       for (const target of targets) {
         const instance = fbInstanceAt(
           target,
@@ -5195,7 +5200,7 @@ export class SemanticAnalyzer {
           this.constantAst,
         );
         if (instance !== undefined) {
-          return instance.constant ? instance.path : undefined;
+          return instance.constant ? instance : undefined;
         }
       }
       return undefined;
@@ -5229,7 +5234,7 @@ export class SemanticAnalyzer {
     });
     for (const stmt of stmts) {
       walkAST(stmt, (node) => {
-        let found: string | undefined;
+        let found: { path: string; program?: true } | undefined;
         if (node.kind === "MethodCallExpression") {
           // `s.fa[1].kc()`, `rr^.kc()`: a member instance called; else
           // `kfbs[1].M()`, `gs[0].kc.M()`: a method of the object's instance
@@ -5258,7 +5263,7 @@ export class SemanticAnalyzer {
         if (found === undefined) return;
         const span = node.sourceSpan;
         this.addError(
-          `Cannot call the CONSTANT function block instance '${found}': a call changes its inputs, outputs and state`,
+          `Cannot call the CONSTANT ${found.program === true ? "program" : "function block"} instance '${found.path}': a call changes its inputs, outputs and state`,
           span.startLine,
           span.startCol,
           span.file,
@@ -6362,6 +6367,7 @@ export class SemanticAnalyzer {
           this.validateInterfaceMethodSignatures(
             fb,
             parentMethods,
+            libraryInherited ?? [],
             [...seenIfaces].flatMap((n) => {
               const decl = ifaceDecls.get(n);
               return decl ? [decl] : [];
@@ -6833,13 +6839,14 @@ export class SemanticAnalyzer {
 
   /**
    * Where `method` differs from `required`, declared by `other`, in its C++
-   * signature: what to say, and the parameters compared alike before it.
+   * signature: what to say, and the parameters compared alike before it. An
+   * `inherited` METHOD's inputs may differ, and it may have more parameters.
    */
   private signatureMismatch(
     method: MethodDeclaration,
     required: MethodDeclaration,
     other: string,
-    inputsMayDiffer = false,
+    inherited = false,
   ): { detail: string; parameter: number } | undefined {
     const key = (m: MethodDeclaration): string =>
       m.returnType ? this.signatureKey(m.returnType) : "";
@@ -6853,14 +6860,20 @@ export class SemanticAnalyzer {
     }
     const own = signatureParams(method);
     const want = signatureParams(required);
-    if (own.length !== want.length) {
+    const matched =
+      own.length === want.length ||
+      (inherited && hasFeature(this.features, FEATURES.differing_signatures))
+        ? matchedParameters(own, want)
+        : undefined;
+    if (matched === undefined) {
       return {
         detail: `it has ${own.length} parameter(s), ${other} ${want.length}`,
         parameter: 0,
       };
     }
     for (const [i, a] of own.entries()) {
-      const b = want[i]!;
+      const b = matched[i];
+      if (b === undefined) continue;
       const byRef = a.blockType !== "VAR_INPUT";
       if (byRef !== (b.blockType !== "VAR_INPUT")) {
         return {
@@ -6873,7 +6886,7 @@ export class SemanticAnalyzer {
           this.parameterKey(a.blockType, a.type),
           this.parameterKey(b.blockType, b.type),
         ) &&
-        (byRef || !inputsMayDiffer || !this.mayDiffer(a.type, b.type))
+        (byRef || !inherited || !this.mayDiffer(a.type, b.type))
       ) {
         return {
           detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
@@ -6969,6 +6982,8 @@ export class SemanticAnalyzer {
   private validateInterfaceMethodSignatures(
     fb: FunctionBlockDeclaration,
     parentMethods: ReadonlyMap<string, MethodDeclaration>,
+    /** Those of its library bases, which come after the parents. */
+    libraryMethods: readonly MethodDeclaration[],
     interfaces: readonly InterfaceDeclaration[],
   ): void {
     for (const iface of interfaces) {
@@ -6977,10 +6992,19 @@ export class SemanticAnalyzer {
         const method =
           fb.methods.find(
             (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
-          ) ?? parentMethods.get(upper);
+          ) ??
+          parentMethods.get(upper) ??
+          libraryMethods.find((m) => m.name.toUpperCase() === upper);
         if (!method || method.fromAction === true) continue;
         const where = `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' does not match interface '${iface.name}'`;
-        const span = method.sourceSpan;
+        const own = signatureParams(method);
+        const want = signatureParams(required);
+        const inherited = !fb.methods.includes(method);
+        // A library's METHOD has no place in the sources
+        const span =
+          inherited && !parentMethods.has(upper)
+            ? fb.sourceSpan
+            : method.sourceSpan;
         const fail = (detail: string): void =>
           this.addError(
             `${where}: ${detail}`,
@@ -6988,19 +7012,27 @@ export class SemanticAnalyzer {
             span.startCol,
             span.file,
           );
-        const own = signatureParams(method);
-        const want = signatureParams(required);
+        // A block's own METHOD must match; TwinCAT takes more of an inherited one
         const mismatch = this.signatureMismatch(
           method,
           required,
           "the interface",
-          // TwinCAT compares the inputs of the block's own METHOD only
-          !fb.methods.includes(method),
+          inherited,
         );
         if (mismatch !== undefined) fail(mismatch.detail);
+        const matched = matchedParameters(own, want) ?? [];
         for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
-          const b = want[i]!;
+          const b = matched[i];
+          if (b === undefined) {
+            this.addWarning(
+              `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is not in interface '${iface.name}': a call through the interface ${a.blockType === "VAR_INPUT" ? "passes its initial value" : "drops its value"}`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+            continue;
+          }
           if (a.name.toUpperCase() !== b.name.toUpperCase()) {
             this.addWarning(
               `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is named '${b.name}' in interface '${iface.name}': a call with named arguments through the FB differs from one through the interface`,
@@ -9337,11 +9369,31 @@ export class SemanticAnalyzer {
       }
       return false;
     };
+    const element =
+      typeRef.arrayDimensions !== undefined &&
+      typeRef.elementTypeName !== undefined &&
+      (typeRef.elementReferenceChain?.length ?? 0) === 0 &&
+      // An ARRAY[*] written in place as the element has its own message
+      !isInlineElementType(typeRef.elementTypeName) &&
+      vlaAlias(typeRef.elementTypeName)
+        ? typeRef.elementTypeName
+        : undefined;
+    const levelText = {
+      none: "",
+      pointer_to: "POINTER TO",
+      ref_to: "REF_TO",
+      reference_to: "REFERENCE TO",
+    } as const;
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
       message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
+    } else if (
+      element !== undefined &&
+      (typeRef.referenceKind ?? "none") !== "none"
+    ) {
+      message = `${levelText[typeRef.referenceKind]} an ARRAY of '${element}', a variable-length ARRAY[*]${where}: an element needs fixed bounds`;
     } else if (typeRef.referenceKind === "reference_to") {
       if (
         typeRef.name.toUpperCase().startsWith("__VLA_") ||
@@ -9550,6 +9602,17 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The types `__NEW` creates under `roots`. */
+  private validateCreatedTypes(roots: readonly ASTNode[]): void {
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind !== "NewExpression") return;
+        const { allocationType } = node as NewExpression;
+        this.validateSingleTypeReference(allocationType, "__NEW");
+      });
+    }
+  }
+
   /**
    * Validate all type references in the AST.
    * Walks variable declarations, return types, EXTENDS/IMPLEMENTS clauses,
@@ -9718,6 +9781,8 @@ export class SemanticAnalyzer {
         this.requireInitialValueFeatures(decl);
       }
     }
+
+    this.validateCreatedTypes([ast]);
 
     // The globals of a CONFIGURATION and of its RESOURCEs
     for (const config of ast.configurations) {
@@ -10799,10 +10864,25 @@ export class SemanticAnalyzer {
           return [];
       }
     };
+    /** Those an alias or ARRAY type is spelled with, behind a reference too; a STRUCT is named alone. */
+    const spelledWith = (
+      name: string,
+    ): Array<{ type: string; via: string }> => {
+      const def = types.get(name)?.definition;
+      if (def?.kind !== "TypeReference" && def?.kind !== "ArrayDefinition") {
+        return [];
+      }
+      const type = def.kind === "ArrayDefinition" ? def.elementType : def;
+      return [
+        { type: (type.elementTypeName ?? type.name).toUpperCase(), via: "" },
+      ];
+    };
     const reported = new Set<string>();
-    const done = new Set<string>();
-    for (const start of [...types.keys(), ...blocks.keys()]) {
-      if (done.has(start)) continue;
+    const report = (
+      edges: (name: string) => Array<{ type: string; via: string }>,
+      message: (name: string, steps: string) => string,
+    ): void => {
+      const done = new Set<string>();
       // Depth-first: a type met again on the current path closes a cycle
       const path: Array<{ type: string; via: string }> = [];
       const onPath = new Set<string>();
@@ -10831,9 +10911,7 @@ export class SemanticAnalyzer {
             .join("");
           const holder = declared(cycle[0]!.type)!.name;
           this.addError(
-            blocks.has(cycle[0]!.type)
-              ? `FUNCTION_BLOCK '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
-              : `TYPE '${holder}' holds itself (${holder}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            message(holder, steps),
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
             first.sourceSpan.file,
@@ -10843,13 +10921,23 @@ export class SemanticAnalyzer {
         if (done.has(name) || declared(name) === undefined) return;
         onPath.add(name);
         path.push({ type: name, via });
-        for (const next of holds(name)) visit(next.type, next.via);
+        for (const next of edges(name)) visit(next.type, next.via);
         path.pop();
         onPath.delete(name);
         done.add(name);
       };
-      visit(start, "");
-    }
+      for (const start of [...types.keys(), ...blocks.keys()]) visit(start, "");
+    };
+    report(holds, (name, steps) =>
+      blocks.has(name.toUpperCase())
+        ? `FUNCTION_BLOCK '${name}' holds an instance of itself (${name}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+        : `TYPE '${name}' holds itself (${name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+    );
+    report(
+      spelledWith,
+      (name, steps) =>
+        `TYPE '${name}' refers to nothing but itself (${name}${steps}); only a member of a STRUCT, UNION or FUNCTION_BLOCK may refer back to the type it is in`,
+    );
   }
 
   /**
@@ -12985,6 +13073,13 @@ export class SemanticAnalyzer {
       );
     }
     this.validateTestExternals(testFile, sourceAst, typeScope);
+    const { setup, teardown, testCases } = testFile;
+    this.validateCreatedTypes([
+      ...[setup, ...testCases].flatMap((part) => part?.varBlocks ?? []),
+      ...([setup, teardown, ...testCases].flatMap(
+        (part) => part?.body ?? [],
+      ) as ASTNode[]),
+    ]);
     this.validateTestFbInitArguments(testFile, sourceAst);
     if (sourceAst !== undefined) {
       this.refuseTestAbstractInstances(testFile, sourceAst);
@@ -15243,12 +15338,6 @@ function indexExpressions(expr: VariableExpression): Expression[] {
     : expr.subscripts;
 }
 
-interface SignatureParam {
-  name: string;
-  type: TypeReference;
-  blockType: string;
-}
-
 /** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */
 function signatureText(method: MethodDeclaration): string {
   const params = signatureParams(method).map(({ type, blockType }) =>
@@ -15257,26 +15346,6 @@ function signatureText(method: MethodDeclaration): string {
       : `${blockType} ${typeText(type)}`,
   );
   return `(${params.join(", ") || "void"}) : ${method.returnType === undefined ? "void" : typeText(method.returnType)}`;
-}
-
-/** The parameters of a method the C++ signature carries, in order. */
-function signatureParams(method: MethodDeclaration): SignatureParam[] {
-  const out: SignatureParam[] = [];
-  for (const block of method.varBlocks) {
-    if (
-      block.blockType !== "VAR_INPUT" &&
-      block.blockType !== "VAR_OUTPUT" &&
-      block.blockType !== "VAR_IN_OUT"
-    ) {
-      continue;
-    }
-    for (const decl of block.declarations) {
-      for (const name of decl.names) {
-        out.push({ name, type: decl.type, blockType: block.blockType });
-      }
-    }
-  }
-  return out;
 }
 
 /**

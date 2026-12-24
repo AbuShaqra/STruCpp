@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstddef>
 #include <new>
@@ -34,15 +35,16 @@ T* iec_new() {
 
 /**
  * Allocate and construct an array of count elements of type T.
- * Returns nullptr on allocation failure.
+ * Returns nullptr on allocation failure, for no elements and for more than an
+ * address range holds; a negative count arrives as such a number.
  */
 template<typename T>
-T* iec_new_array(std::size_t count) {
-    if (count == 0) return nullptr;
-    void* mem = std::malloc(sizeof(T) * count);
+T* iec_new_array(std::uint64_t count) {
+    if (count == 0 || count > static_cast<std::uint64_t>(PTRDIFF_MAX) / sizeof(T)) return nullptr;
+    void* mem = std::malloc(sizeof(T) * static_cast<std::size_t>(count));
     if (!mem) return nullptr;
     T* arr = static_cast<T*>(mem);
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::uint64_t i = 0; i < count; ++i) {
         new (&arr[i]) T();  // Construct each element
     }
     return arr;
@@ -58,9 +60,9 @@ T* iec_new(Init init) {
 
 /** As iec_new_array, then runs `init` on each element. */
 template<typename T, typename Init>
-T* iec_new_array(std::size_t count, Init init) {
+T* iec_new_array(std::uint64_t count, Init init) {
     T* arr = iec_new_array<T>(count);
-    for (std::size_t i = 0; arr && i < count; ++i) init(arr[i]);
+    for (std::uint64_t i = 0; arr && i < count; ++i) init(arr[i]);
     return arr;
 }
 

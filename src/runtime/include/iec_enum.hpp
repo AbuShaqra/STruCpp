@@ -38,7 +38,7 @@ constexpr EnumType iec_enum_first(const EnumType*) noexcept {
  * @tparam EnumType The underlying C++ enum class type
  */
 template<typename EnumType>
-class IEC_ENUM_Value {
+class STRUCPP_MAY_ALIAS IEC_ENUM_Value {
 private:
     EnumType value_;
     
@@ -212,6 +212,18 @@ inline IEC_ENUM_Var<EnumType>& iec_var_at(IEC_ENUM_Var<EnumType>& target) noexce
  */
 template<typename EnumType>
 using IEC_ENUM = IEC_ENUM_Var<EnumType>;
+
+/**
+ * A variable of an enumeration or an integer as the variable type Var of
+ * another enumeration or integer of the same size, for a VAR_IN_OUT that
+ * refers to it. Var may alias (STRUCPP_MAY_ALIAS), so the two are not reordered.
+ */
+template<typename Var, typename V>
+inline Var& iec_same_storage(V& v) noexcept {
+    static_assert(sizeof(Var) == sizeof(V) && alignof(Var) == alignof(V),
+                  "the two variables must have the same storage");
+    return reinterpret_cast<Var&>(v);
+}
 
 namespace detail {
 /** The enumeration a value or an enumeration variable holds. */

@@ -179,6 +179,13 @@ template<typename C> struct is_char_like : std::integral_constant<bool,
 template<typename U> struct is_addressable_object : std::integral_constant<bool,
     std::is_object<U>::value &&
     !is_char_like<typename std::remove_cv<U>::type>::value> {};
+
+/** The value stored at `v`; a BOOL is TRUE for any byte but 0 (MEMSET, an overlay). */
+template<typename T>
+inline const T& iec_load(const T& v) noexcept { return v; }
+inline bool iec_load(const bool& v) noexcept {
+    return *reinterpret_cast<const unsigned char*>(&v) != 0;
+}
 }  // namespace detail
 
 // =============================================================================
@@ -254,7 +261,7 @@ public:
 
     /** Get the current value. */
     T get() const noexcept {
-        return value_;
+        return detail::iec_load(value_);
     }
 
     /** Set the value. */

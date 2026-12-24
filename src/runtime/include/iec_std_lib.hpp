@@ -2677,6 +2677,20 @@ inline IEC_UDINT IEC_SIZEOF(const T&) noexcept {
     return static_cast<IEC_UDINT>(sizeof(T));
 }
 
+/** An ARRAY[*] is as large as the array it is bound to. */
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView1D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView2D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView3D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+
 /** SIZEOF of a type name: the size IEC_SIZEOF gives a value of `T`, with no value built. */
 template<typename T>
 struct iec_size_of_type {
@@ -2698,11 +2712,15 @@ inline IEC_UDINT IEC_SIZEOF(const IEC_REFERENCE_TO<T>&) noexcept {
 /**
  * MEMCPY(dest, src, n) - Copies n bytes from src to dest.
  * CODESYS extension. Accepts uintptr_t addresses from ADR() for
- * pointer arithmetic compatibility.
+ * pointer arithmetic compatibility. A null address copies nothing and gives 0.
  */
 inline IEC_ULINT MEMCPY(IEC_ULINT dest, IEC_ULINT src, std::size_t n) {
-    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(dest)),
-                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(src)), n);
+    const std::uintptr_t d = static_cast<std::uintptr_t>(dest);
+    const std::uintptr_t s = static_cast<std::uintptr_t>(src);
+    if (d == 0 || s == 0) return IEC_ULINT(0);
+    if (n != 0) {
+        std::memcpy(reinterpret_cast<void*>(d), reinterpret_cast<const void*>(s), n);
+    }
     return dest;
 }
 

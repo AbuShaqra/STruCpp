@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * METHODs and PROPERTYs whose C++ types differ from those of the INTERFACE
- * member they stand for, or of the base block's member they redeclare. Such an
+ * member they stand for, or of the base block's member they redeclare, and
+ * METHODs with inputs or outputs the INTERFACE's does not have. Such an
  * interface member is overridden in an adapter class between the interface and
- * the block, which converts the values; a result type that differs is told
+ * the block, which converts the values and gives the others; a result type that differs is told
  * apart by a defaulted `own_type<T>` parameter, as C++ does not overload on it.
  */
 
@@ -15,6 +16,10 @@ import type {
   PropertyDeclaration,
   TypeReference,
 } from "../frontend/ast.js";
+import {
+  matchedParameters,
+  signatureParams,
+} from "../semantic/differing-signatures.js";
 
 type Block = CompilationUnit["functionBlocks"][number];
 
@@ -53,13 +58,6 @@ export interface SignaturePlan {
   tagged: ReadonlySet<string>;
   /** By upper-cased block name. */
   adapters: ReadonlyMap<string, SignatureAdapter[]>;
-}
-
-/** The types of a METHOD's inputs, in order. */
-export function inputTypes(method: MethodDeclaration): TypeReference[] {
-  return method.varBlocks
-    .filter((b) => b.blockType === "VAR_INPUT")
-    .flatMap((b) => b.declarations.flatMap((d) => d.names.map(() => d.type)));
 }
 
 export function planSignatures(
@@ -135,13 +133,21 @@ export function planSignatures(
             (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
           );
           if (from === undefined || provided === undefined) continue;
-          const want = inputTypes(wanted).map(cppType);
-          const have = inputTypes(provided).map(cppType);
+          const have = signatureParams(provided);
+          const matched = matchedParameters(have, signatureParams(wanted));
           if (
             done.has(wanted) ||
             settled(owner, provides) ||
-            want.length !== have.length ||
-            want.every((t, i) => t === have[i])
+            matched === undefined ||
+            have.every((p, i) => {
+              const w = matched[i];
+              return (
+                w !== undefined &&
+                (p.blockType !== "VAR_INPUT" ||
+                  w.blockType !== "VAR_INPUT" ||
+                  cppType(p.type) === cppType(w.type))
+              );
+            })
           ) {
             continue;
           }

@@ -87,6 +87,7 @@ import type {
 } from "./frontend/ast.js";
 import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
+import { lowerVariableLengthTypes } from "./frontend/lower-variable-length-types.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import {
   inlineElementRefusal,
@@ -849,6 +850,9 @@ function shakeLibraryChunks(
         if (tr.elementTypeName) {
           typeNames.add(tr.elementTypeName.toUpperCase());
         }
+        // An ARRAY[*] (`__VLA_1D_ST`) names its element
+        const element = /^__VLA_\d+D_(.+)$/i.exec(tr.name)?.[1];
+        if (element !== undefined) typeNames.add(element.toUpperCase());
         break;
       }
       case "FunctionBlockDeclaration": {
@@ -1344,6 +1348,23 @@ function addLibraryInterfaces(
       ast.interfaces.push(decl);
     }
   }
+}
+
+/** The definition of the archives' TYPE of the upper-case declared or C++ name `upper`: the first one's. */
+function libraryTypeDefinition(
+  archives: readonly StlibArchive[],
+  upper: string,
+): ReturnType<typeof buildLibraryTypeDefinition> | undefined {
+  for (const { manifest } of archives) {
+    const entry = manifest.types.find(
+      (t) =>
+        t.name.toUpperCase() === upper || t.cppName?.toUpperCase() === upper,
+    );
+    if (entry !== undefined) {
+      return buildLibraryTypeDefinition(entry, manifest.stringDefaultLength);
+    }
+  }
+  return undefined;
 }
 
 /** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased declared and C++ name: the first one's. */
@@ -3290,22 +3311,7 @@ function runPipeline(
             library: fb.library,
           };
         },
-        (upper) => {
-          for (const archive of mergedOptions.libraries ?? []) {
-            const entry = archive.manifest.types.find(
-              (t) =>
-                t.name.toUpperCase() === upper ||
-                t.cppName?.toUpperCase() === upper,
-            );
-            if (entry !== undefined) {
-              return buildLibraryTypeDefinition(
-                entry,
-                archive.manifest.stringDefaultLength,
-              );
-            }
-          }
-          return undefined;
-        },
+        (upper) => libraryTypeDefinition(mergedOptions.libraries ?? [], upper),
         hasFeature(dialect.features, FEATURES.accessor_parameters),
         (upper) =>
           (mergedOptions.libraries ?? []).some((archive) =>
@@ -3359,6 +3365,9 @@ function runPipeline(
     lowerReferenceArrayAliases(
       ast,
       libraryReferenceArrayAliases(mergedOptions.libraries ?? []),
+    );
+    lowerVariableLengthTypes(ast, (upper) =>
+      libraryTypeDefinition(mergedOptions.libraries ?? [], upper),
     );
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
     if (hasFeature(dialect.features, FEATURES.program_methods))

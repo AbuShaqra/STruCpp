@@ -279,6 +279,10 @@ export function unionTypeLines(
   const ms = members(def, spell);
   const plain = `${name}_uplain`;
   const lines: string[] = [];
+  // A pointer to the UNION itself among the members listed before it
+  if (ms.some((m) => new RegExp(`\\b${name}\\b`).test(m.cpp))) {
+    lines.push(`struct ${name};`);
+  }
   lines.push(`union ${plain} {`);
   for (const m of ms) lines.push(`${indent}union_plain_t<${m.cpp}> ${m.name};`);
   lines.push("};");
