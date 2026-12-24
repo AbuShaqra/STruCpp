@@ -165,7 +165,7 @@ f.Cfg(i := 20); FF := f.Cfg.o;
 END_FUNCTION
 PROGRAM Main
 VAR r : ARRAY[0..4] OF DINT; x : FX; END_VAR
-x(); r[0] := x.t; r[1] := x.M(); r[2] := x.PG; g.Cfg(7); r[3] := g.Cfg.o; r[4] := FF();
+x(); r[0] := x.t; r[1] := x.M(); r[2] := x.PG; g.Cfg(i := 7); r[3] := g.Cfg.o; r[4] := FF();
 END_PROGRAM
 `,
     expected: "3 7 10 8 21",

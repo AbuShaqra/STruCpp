@@ -13,6 +13,7 @@ import type {
   TypeReference,
   VarDeclaration,
 } from "../frontend/ast.js";
+import { exactIntegerValue } from "../literal-utils.js";
 import type { SourceSpan } from "../types.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type { ConstantLookup } from "./constant-values.js";
@@ -386,11 +387,29 @@ export function enumMembers(
       members.push({ name: m.name });
       continue;
     }
-    const value = integerLiteralValue(m.value);
+    const value =
+      integerLiteralValue(m.value) ?? exactIntegerValue(m.value)?.toString();
     if (value === undefined) return undefined;
     members.push({ name: m.name, value });
   }
   return members;
+}
+
+/** The numbers of the values a manifest records for an enumeration, in their order: one without its own follows the one before it. */
+export function recordedEnumNumbers(
+  members: NonNullable<LibraryTypeEntry["members"]>,
+): bigint[] {
+  let next = 0n;
+  return members.map(({ value }) => {
+    const own =
+      typeof value === "number" && Number.isInteger(value)
+        ? BigInt(value)
+        : typeof value === "string" && /^-?\d+$/.test(value)
+          ? BigInt(value)
+          : next;
+    next = own + 1n;
+    return own;
+  });
 }
 
 /** The number of `member` in enumeration `type` of the library or a dependency, and its base type. */
@@ -427,10 +446,10 @@ export function enumMemberValue(
       : undefined;
   const members =
     def?.kind === "EnumDefinition" ? enumMembers(def) : entry?.members;
-  let value = -1n;
-  for (const m of members ?? []) {
-    value = m.value === undefined ? value + 1n : BigInt(m.value);
+  const numbers = recordedEnumNumbers(members ?? []);
+  for (const [i, m] of (members ?? []).entries()) {
     if (m.name.toUpperCase() !== member.toUpperCase()) continue;
+    const value = numbers[i]!;
     const base =
       def?.kind === "EnumDefinition" ? def.baseType?.name : entry?.baseType;
     return { value, base: aliasElementary(base ?? "INT", ast) };

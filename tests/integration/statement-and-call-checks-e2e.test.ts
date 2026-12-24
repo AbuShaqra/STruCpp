@@ -19,6 +19,7 @@ import {
   runE2ETestPipeline,
 } from "./test-helpers.js";
 
+// Without the refusal of positional block arguments, which has a test of its own
 const TWINCAT = (
   JSON.parse(
     fs.readFileSync(
@@ -26,7 +27,9 @@ const TWINCAT = (
       "utf8",
     ),
   ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  .filter((f) => f !== "no_positional_block_arguments")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 const SETS: Array<[string, Partial<CompileOptions>]> = [
   ["default", {}],

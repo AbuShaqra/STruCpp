@@ -123,6 +123,9 @@ const EXPECTED_FEATURE_IDS = [
   "multiline_strings",
   "empty_constructs",
   "task_without_priority",
+  "for_any_variable",
+  "derived_pointer_inouts",
+  "no_positional_block_arguments",
 ];
 
 const DEFAULT_FEATURE_IDS = [

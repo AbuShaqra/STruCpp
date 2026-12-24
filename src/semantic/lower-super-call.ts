@@ -227,30 +227,29 @@ function lowerCall(
   return [...before, call, ...after];
 }
 
-/** Rewrite every statement list under `node` in place. */
+/** Rewrite the statements of `kind` in every statement list under `node` in place. */
 export function rewriteStatementLists(
   node: unknown,
   rewrite: (stmt: Statement) => Statement[] | undefined,
+  kind: Statement["kind"] = "FunctionCallStatement",
   seen = new Set<object>(),
 ): void {
   if (node === null || typeof node !== "object" || seen.has(node)) return;
   seen.add(node);
   if (Array.isArray(node)) {
-    for (const item of node) rewriteStatementLists(item, rewrite, seen);
+    for (const item of node) rewriteStatementLists(item, rewrite, kind, seen);
     return;
   }
   for (const value of Object.values(node as Record<string, unknown>)) {
     if (!Array.isArray(value)) {
-      rewriteStatementLists(value, rewrite, seen);
+      rewriteStatementLists(value, rewrite, kind, seen);
       continue;
     }
-    for (const item of value) rewriteStatementLists(item, rewrite, seen);
+    for (const item of value) rewriteStatementLists(item, rewrite, kind, seen);
     // Lowered in source order (so are the errors), spliced from the end
     const statements = value as Statement[];
     const lowered = statements.map((item) =>
-      (item as ASTNode | undefined)?.kind === "FunctionCallStatement"
-        ? rewrite(item)
-        : undefined,
+      (item as ASTNode | undefined)?.kind === kind ? rewrite(item) : undefined,
     );
     for (let i = statements.length - 1; i >= 0; i--) {
       const replacement = lowered[i];

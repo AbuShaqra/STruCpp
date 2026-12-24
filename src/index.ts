@@ -149,7 +149,10 @@ import {
   type TextRange,
 } from "./semantic/unparsed-declarations.js";
 import { lowerPropertyCalls } from "./semantic/lower-property-calls.js";
-import { qualifyOwnPropertyNames } from "./semantic/own-property-names.js";
+import {
+  qualifyOwnPropertyNames,
+  writeOutPropertyLoops,
+} from "./semantic/own-property-names.js";
 import { nameDeclaredNulls } from "./semantic/null-names.js";
 import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
@@ -2564,6 +2567,7 @@ function runPipeline(
       FEATURES.repeated_semicolons,
     ),
     caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
+    forAnyVariable: hasFeature(dialect.features, FEATURES.for_any_variable),
   };
   const parseResult = parseSource(effectiveSource, parseOptions);
   /** The text for the passes that find a line by its LF. */
@@ -3686,6 +3690,10 @@ function runPipeline(
               ),
         warnings,
       ),
+      // Before any pass reads what the statements of a body store
+      ...(hasFeature(dialect.features, FEATURES.for_any_variable)
+        ? writeOutPropertyLoops(ast, libraryFbFor)
+        : []),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&
       hasFeature(dialect.features, FEATURES.ref_assign)

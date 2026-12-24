@@ -943,6 +943,8 @@ export interface IfStatement extends ASTNode {
   conditionalReturn?: SourceSpan;
   /** Set for the IL instruction `S x` or `R x`, written `IF acc THEN x := TRUE; END_IF;` (semantic/il-set-reset.ts). */
   ilOperator?: "S" | "R";
+  /** Set on the last statement of a FOR written out as a WHILE: its step, which CONTINUE goes to. */
+  forAdvance?: true;
 }
 
 /**
@@ -1018,6 +1020,15 @@ export interface WhileStatement extends ASTNode {
   unterminated?: UnterminatedEnd;
   condition: Expression;
   body: Statement[];
+  /** Set for a FOR written out (for-target.ts): its header, for the checks only; not walked. */
+  forLoop?: {
+    target: VariableExpression;
+    start: Expression;
+    end: Expression;
+    step?: Expression;
+    /** Set when no statement stands between DO and END_FOR. */
+    withoutBody?: true;
+  };
 }
 
 /**
@@ -1168,6 +1179,8 @@ export interface BinaryExpression extends TypedNode {
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
   realPower?: true;
+  /** Set on both operators of `(step >= 0 AND_THEN x <= end) OR_ELSE x >= end` in a FOR written out: the sign picks one comparison. */
+  forDirection?: true;
 }
 
 /**
@@ -1373,8 +1386,9 @@ export interface Argument extends ASTNode {
   inOutAliasBase?: true;
   /**
    * With inOutCopy: an enumeration in-out given a variable of another
-   * enumeration or an integer of its base's size (or the reverse); codegen
-   * binds the variable's storage by reference where it can.
+   * enumeration or an integer of its base's size (or the reverse), or an
+   * in-out POINTER TO a block given a POINTER TO a derived one; codegen binds
+   * the variable's storage by reference where it can.
    */
   inOutSameStorage?: true;
   /**

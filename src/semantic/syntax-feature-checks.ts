@@ -283,6 +283,8 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
       if (expr.operator !== "AND_THEN" && expr.operator !== "OR_ELSE") {
         return undefined;
       }
+      // Not written: the end test of a FOR whose step's sign the run knows
+      if (expr.forDirection === true) return undefined;
       return { construct: expr.operator, span: expr.sourceSpan };
     },
   },

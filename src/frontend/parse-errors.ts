@@ -136,6 +136,8 @@ export function toCompileErrors(
               err.previousToken,
             );
       if (suggestion !== undefined) entry.suggestion = suggestion;
+    } else if (typeof err.suggestion === "string") {
+      entry.suggestion = err.suggestion;
     }
     return entry;
   });

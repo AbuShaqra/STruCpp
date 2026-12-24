@@ -8,6 +8,7 @@
  */
 
 import { globalConstantProblem } from "../global-constants.js";
+import { recordedEnumNumbers } from "./constant-lookup.js";
 import type {
   LibraryGlobalEntry,
   LibraryManifest,
@@ -388,13 +389,14 @@ export function buildLibraryTypeDefinition(
 }
 
 /** An integer literal expression of `value`, as the parser builds one. */
-function integerLiteral(value: number): Expression {
+function integerLiteral(value: number | bigint): Expression {
+  const digits = String(value).replace("-", "");
   const literal: Expression = {
     kind: "LiteralExpression",
     sourceSpan: createDefaultSourceSpan(),
     literalType: "INT",
-    value: Math.abs(value),
-    rawValue: String(Math.abs(value)),
+    value: Number(digits),
+    rawValue: digits,
   };
   return value < 0
     ? {
@@ -411,6 +413,7 @@ function libraryEnumDefinition(
   t: LibraryTypeEntry,
   members: NonNullable<LibraryTypeEntry["members"]>,
 ): EnumDefinition {
+  const numbers = recordedEnumNumbers(members);
   return {
     kind: "EnumDefinition",
     sourceSpan: createDefaultSourceSpan(),
@@ -428,13 +431,11 @@ function libraryEnumDefinition(
     ...(typeof t.defaultMember === "string"
       ? { defaultValue: t.defaultMember }
       : {}),
-    members: members.map((m) => ({
+    members: members.map((m, i) => ({
       kind: "EnumMember" as const,
       sourceSpan: createDefaultSourceSpan(),
       name: m.name,
-      ...(typeof m.value === "number"
-        ? { value: integerLiteral(m.value) }
-        : {}),
+      ...(m.value !== undefined ? { value: integerLiteral(numbers[i]!) } : {}),
     })),
   };
 }
@@ -1125,11 +1126,9 @@ export function registerLibrarySymbols(
       const bareType = symbolTables.globalScope.lookupTypeLikeLocal(t.name);
       const enumType =
         t.cppName !== undefined && bareType !== typeSymbol ? t.cppName : t.name;
-      // A value without one written follows the one before it.
-      let next = 0;
-      t.members.forEach((m) => {
-        const value = typeof m.value === "number" ? m.value : next;
-        next = value + 1;
+      const numbers = recordedEnumNumbers(t.members);
+      t.members.forEach((m, i) => {
+        const value = Number(numbers[i]!);
         try {
           symbolTables.globalScope.defineFromLibrary(
             {

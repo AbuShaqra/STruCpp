@@ -1728,7 +1728,12 @@ export class CodeGenerator {
    * `EXIT` records `used=true` so the closing emitter only writes the label
    * when something jumps to it.
    */
-  private loopExitLabelStack: Array<{ name: string; used: boolean }> = [];
+  private loopExitLabelStack: Array<{
+    name: string;
+    used: boolean;
+    /** The label before the step of a FOR written out, which CONTINUE goes to. */
+    step?: { name: string; used: boolean };
+  }> = [];
   private loopExitLabelCounter = 0;
   /** Numbers the selector of a CASE emitted as comparisons. */
   private caseSelectorCounter = 0;
@@ -10609,7 +10614,16 @@ export class CodeGenerator {
         // FOR is a C++ `for` with the step in its header, REPEAT a do-while
         // (continue re-tests the condition) and CASE a switch (continue
         // reaches the enclosing loop), so a plain `continue;` is correct.
-        this.emit(`${indent}continue;`);
+        // The step of a FOR written out ends its body: go to that.
+        {
+          const step = this.loopExitLabelStack.at(-1)?.step;
+          if (step !== undefined) step.used = true;
+          this.emit(
+            step !== undefined
+              ? `${indent}goto ${step.name};`
+              : `${indent}continue;`,
+          );
+        }
         break;
       case "ReturnStatement":
         this.generateReturnStatement(indent);
@@ -16320,12 +16334,28 @@ export class CodeGenerator {
     const whileLine = this.currentLine;
     this.emit(`${indent}while (${this.sharedReadsOnce(stmt.condition)}) {`);
     this.recordLineMapping(stmt.sourceSpan, whileLine);
-    const exitLabel = {
-      name: `__strucpp_loop_exit_${this.loopExitLabelCounter++}`,
-      used: false,
-    };
-    this.loopExitLabelStack.push(exitLabel);
-    this.generateStatements(stmt.body, indent + this.options.indent);
+    const n = this.loopExitLabelCounter++;
+    const exitLabel = { name: `__strucpp_loop_exit_${n}`, used: false };
+    const last = stmt.body.at(-1);
+    const inner = indent + this.options.indent;
+    if (last?.kind === "IfStatement" && last.forAdvance === true) {
+      const step = { name: `__strucpp_loop_step_${n}`, used: false };
+      this.loopExitLabelStack.push({ ...exitLabel, step });
+      const top = this.loopExitLabelStack.at(-1)!;
+      // Braces of its own: the jump to the step leaves the body's temporaries
+      this.emit(`${inner}{`);
+      this.generateStatements(
+        stmt.body.slice(0, -1),
+        inner + this.options.indent,
+      );
+      this.emit(`${inner}}`);
+      if (step.used) this.emit(`${inner}${step.name}: ;`);
+      this.generateStatements(last.thenStatements, inner);
+      exitLabel.used = top.used;
+    } else {
+      this.loopExitLabelStack.push(exitLabel);
+      this.generateStatements(stmt.body, inner);
+    }
     this.loopExitLabelStack.pop();
     this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
@@ -21530,6 +21560,18 @@ export class CodeGenerator {
    * Generate C++ for a binary expression.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
+    if (
+      expr.forDirection === true &&
+      expr.operator === "OR_ELSE" &&
+      expr.left.kind === "BinaryExpression"
+    ) {
+      const [up, rises, falls] = [
+        expr.left.left,
+        expr.left.right,
+        expr.right,
+      ].map((e) => this.generateExpression(e));
+      return `((${up}) ? (${rises}) : (${falls}))`;
+    }
     // An address chain renders whole from its top; inner +/- nodes are unused
     if (
       (expr.operator === "+" || expr.operator === "-") &&

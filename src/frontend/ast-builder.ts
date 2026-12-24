@@ -7,6 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
+import { writeOutFor } from "./for-target.js";
 import { holdsCall, walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
@@ -3189,22 +3190,6 @@ export class ASTBuilder {
       ? getAllNodes((stmtListNode.children as CstChildren).statement).length
       : 0;
 
-    // A refused control variable (the parse error says so): a loop, for the checks of its body
-    if (children.memberSteps !== undefined || children.THIS !== undefined) {
-      return {
-        kind: "WhileStatement",
-        sourceSpan: nodeToSourceSpan(node),
-        condition: {
-          kind: "LiteralExpression",
-          sourceSpan: nodeToSourceSpan(node),
-          literalType: "BOOL",
-          value: true,
-          rawValue: "TRUE",
-        },
-        body,
-      };
-    }
-
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
     const forStmt: ForStatement = {
       kind: "ForStatement",
@@ -3219,6 +3204,9 @@ export class ASTBuilder {
         : {}),
       ...this.unterminatedEnd(children, "END_FOR"),
     };
+    const target = this.forTarget(children, identifiers[0]);
+    const loop: Statement[] =
+      target === undefined ? [forStmt] : writeOutFor(forStmt, target);
     if (permissiveEnd && endExpr !== undefined && endValue !== undefined) {
       const init: AssignmentStatement = {
         kind: "AssignmentStatement",
@@ -3227,9 +3215,50 @@ export class ASTBuilder {
         value: endValue,
         permissiveForEnd: true,
       };
-      return [init, forStmt];
+      return [init, ...loop];
     }
-    return forStmt;
+    return loop.length === 1 ? forStmt : loop;
+  }
+
+  /** The control variable of a FOR written with a path: `s.a`, `ar[1]`, `p^` or `THIS^.a`. */
+  private forTarget(
+    children: CstChildren,
+    name: IToken | undefined,
+  ): VariableExpression | undefined {
+    const stepsNode = getFirstNode(children.memberSteps);
+    const own = getFirstToken(children.THIS);
+    if (stepsNode === undefined && own === undefined) return undefined;
+    const steps = stepsNode
+      ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
+      : [];
+    const first = tokenToSourceSpan((own ?? name)!);
+    const last = stepsNode ? nodeToSourceSpan(stepsNode) : first;
+    const sourceSpan = {
+      ...first,
+      endLine: last.endLine,
+      endCol: last.endCol,
+    };
+    if (own !== undefined) {
+      const caret = steps[0]?.kind === "dereference";
+      const [member, ...rest] = caret ? steps.slice(1) : steps;
+      if (member?.kind === "field") {
+        return {
+          ...this.selfAccessVariable("THIS", member.name, rest, sourceSpan),
+          ...(caret ? { selfCaret: true as const } : {}),
+        };
+      }
+    }
+    return {
+      kind: "VariableExpression",
+      sourceSpan,
+      name: (own ?? name)!.image,
+      subscripts: steps.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      isDereference: steps.some((s) => s.kind === "dereference"),
+      accessChain: steps,
+    };
   }
 
   /**
