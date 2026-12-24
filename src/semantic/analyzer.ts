@@ -666,6 +666,9 @@ export class SemanticAnalyzer {
   /** Global-list diagnostics whose text is final (see displayGlobalListNames). */
   private verbatimDiagnostics = new WeakSet<CompileError>();
 
+  /** Spans of the INTERFACEs a library declares: its forms need no feature of the program. */
+  private librarySpans = new WeakSet<object>();
+
   /** Track all located variables for duplicate detection */
   private locatedVars: LocatedVarInfo[] = [];
   /** `PRG_A.x` uses that reach a program from another POU with program_methods on. */
@@ -815,7 +818,18 @@ export class SemanticAnalyzer {
    * first (they may rename globals). Each refusal here is located.
    */
   private checkDeclarations(ast: CompilationUnit): void {
-    this.validateKeywordNameFeatureNames(unitDeclaredNames(ast));
+    for (const itf of ast.interfaces) {
+      if (itf.library === undefined) continue;
+      walkAST(itf, (node) => {
+        this.librarySpans.add(node.sourceSpan);
+      });
+    }
+    this.validateKeywordNameFeatureNames(
+      unitDeclaredNames({
+        ...ast,
+        interfaces: ast.interfaces.filter((i) => i.library === undefined),
+      }),
+    );
     // A refused EXTENDS is located; the STRUCT is still flattened, so its
     // members resolve. Flattening precedes the symbol tables.
     this.validateStructExtendsFeature(ast);
@@ -2190,6 +2204,7 @@ export class SemanticAnalyzer {
    */
   private validateInterfaceProperties(ast: CompilationUnit): void {
     for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
       for (const prop of iface.properties) {
         this.requireFeature(
           FEATURES.property,
@@ -2240,7 +2255,11 @@ export class SemanticAnalyzer {
       visited.add(upper);
       const iface = ifaceDecls.get(upper);
       if (!iface) return;
-      for (const p of iface.properties) {
+      // The program's own are refused without the feature
+      const known =
+        iface.library !== undefined ||
+        hasFeature(this.features, FEATURES.property);
+      for (const p of known ? iface.properties : []) {
         const key = p.name.toUpperCase();
         if (!props.has(key)) props.set(key, p);
       }
@@ -2259,7 +2278,7 @@ export class SemanticAnalyzer {
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
+    if (!fb.implements) return;
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -5862,7 +5881,9 @@ export class SemanticAnalyzer {
     /** Appended to the message, e.g. `; write E#M`. */
     hint = "",
   ): void {
-    if (hasFeature(this.features, feature)) return;
+    if (hasFeature(this.features, feature) || this.librarySpans.has(span)) {
+      return;
+    }
     // One refusal per position (a repeated array-literal element is one).
     const message = this.featureMessage(feature, construct) + hint;
     if (
@@ -7281,37 +7302,35 @@ export class SemanticAnalyzer {
       }
     }
     // Interface properties (own and inherited) as seen through a variable
-    if (hasFeature(this.features, FEATURES.property)) {
-      const ifaceDecls = new Map<string, InterfaceDeclaration>();
-      for (const iface of ast.interfaces) {
-        for (const name of [iface.name, ...(iface.aliases ?? [])]) {
-          ifaceDecls.set(name.toUpperCase(), iface);
-        }
+    const ifaceDecls = new Map<string, InterfaceDeclaration>();
+    for (const iface of ast.interfaces) {
+      for (const name of [iface.name, ...(iface.aliases ?? [])]) {
+        ifaceDecls.set(name.toUpperCase(), iface);
       }
-      for (const iface of ast.interfaces) {
-        const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
-        const setBy = (name: string, key: string, seen: Set<string>): boolean =>
-          !seen.has(name) &&
-          seen.add(name) !== undefined &&
-          (ifaceDecls
-            .get(name)
-            ?.properties.some(
-              (p) => p.name.toUpperCase() === key && p.setter !== undefined,
-            ) === true ||
-            (ifaceDecls.get(name)?.extends ?? []).some((e) =>
-              setBy(e.toUpperCase(), key, seen),
-            ));
-        for (const [key, prop] of props) {
-          const referenceTarget = referencePropertyTarget(prop.type);
-          propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
-            hasSetter:
-              prop.setter !== undefined ||
-              setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
-            referenceProperty: referenceTarget !== undefined,
-            ...(referenceTarget !== undefined ? { referenceTarget } : {}),
-            interfaceName: iface.name,
-          });
-        }
+    }
+    for (const iface of ast.interfaces) {
+      const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
+      const setBy = (name: string, key: string, seen: Set<string>): boolean =>
+        !seen.has(name) &&
+        seen.add(name) !== undefined &&
+        (ifaceDecls
+          .get(name)
+          ?.properties.some(
+            (p) => p.name.toUpperCase() === key && p.setter !== undefined,
+          ) === true ||
+          (ifaceDecls.get(name)?.extends ?? []).some((e) =>
+            setBy(e.toUpperCase(), key, seen),
+          ));
+      for (const [key, prop] of props) {
+        const referenceTarget = referencePropertyTarget(prop.type);
+        propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
+          hasSetter:
+            prop.setter !== undefined ||
+            setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
+          referenceProperty: referenceTarget !== undefined,
+          ...(referenceTarget !== undefined ? { referenceTarget } : {}),
+          interfaceName: iface.name,
+        });
       }
     }
     if (propertyInfo.size === 0) return;
@@ -9446,7 +9465,8 @@ export class SemanticAnalyzer {
           if (
             baseName !== "" &&
             isQueryInterfaceBase(baseName) &&
-            (hasFeature(this.features, FEATURES.query_interface) ||
+            (iface.library !== undefined ||
+              hasFeature(this.features, FEATURES.query_interface) ||
               hasFeature(this.features, FEATURES.query_pointer))
           ) {
             continue;

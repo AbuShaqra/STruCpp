@@ -10,6 +10,7 @@ import * as path from "path";
 import { compile, resolveDialect } from "../../src/index.js";
 import { analyzeTestFile } from "../../src/semantic/analyzer.js";
 import { parseTestFile } from "../../src/testing/test-parser.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import type { CompileOptions } from "../../src/types.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
@@ -216,6 +217,70 @@ int main() {
       },
       60_000,
     );
+  });
+});
+
+describe("dialect checks: a library built with more features", () => {
+  const library = compileStlib(
+    [
+      {
+        fileName: "a.st",
+        source: `TYPE ST : STRUCT q : INT; END_STRUCT; END_TYPE
+INTERFACE IA EXTENDS __SYSTEM.IQueryInterface
+PROPERTY P : INT
+GET END_GET
+SET END_SET
+END_PROPERTY
+METHOD M : POINTER TO INT VAR_INPUT p : POINTER TO INT; task : REFERENCE TO INT; END_VAR END_METHOD
+METHOD N : UDINT VAR_INPUT v : ANY; END_VAR VAR_IN_OUT CONSTANT c : ST; END_VAR END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS IA
+VAR v : INT; END_VAR
+PROPERTY P : INT GET P := v + 1; END_GET SET v := P; END_SET END_PROPERTY
+METHOD M : POINTER TO INT VAR_INPUT p : POINTER TO INT; task : REFERENCE TO INT; END_VAR M := p; END_METHOD
+METHOD N : UDINT VAR_INPUT v : ANY; END_VAR VAR_IN_OUT CONSTANT c : ST; END_VAR N := 1; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION Fx : INT
+VAR_INPUT i : IA; END_VAR
+Fx := i.P + 5;
+END_FUNCTION
+`,
+      },
+    ],
+    { name: "la", version: "1.0.0", namespace: "la", features: TWINCAT },
+  );
+  const errors = (source: string, options: Partial<CompileOptions>): string[] =>
+    errorsOf(source, { ...options, libraries: [library.archive] });
+
+  it("needs none of them in the program", () => {
+    expect(library.errors).toEqual([]);
+    for (const options of [iec(), DEFAULT, TC]) {
+      for (const [vars, body] of [
+        ["r : INT;", "r := 1;"],
+        ["r : INT; f : FA;", "r := Fx(f);"],
+        ["r : INT; f : FA; i : IA;", "i := f; i.P := 3; r := i.P;"],
+      ] as const) {
+        expect(errors(main(vars, body), options)).toEqual([]);
+      }
+    }
+  });
+
+  it("still asks for them for the program's own forms", () => {
+    const own = `INTERFACE IB EXTENDS IA
+PROPERTY Q : INT GET END_GET END_PROPERTY
+END_INTERFACE
+`;
+    expect(errors(own, DEFAULT)).toEqual([
+      "2:1 PROPERTY in an INTERFACE needs the feature property",
+    ]);
+    const missing = `FUNCTION_BLOCK G IMPLEMENTS IA
+METHOD M : POINTER TO INT VAR_INPUT p : POINTER TO INT; task : REFERENCE TO INT; END_VAR M := p; END_METHOD
+METHOD N : UDINT VAR_INPUT v : ANY; END_VAR VAR_IN_OUT CONSTANT c : ST; END_VAR N := 1; END_METHOD
+END_FUNCTION_BLOCK
+`;
+    expect(errors(missing, DEFAULT)).toEqual([
+      "1:1 FUNCTION_BLOCK 'G' implements 'IA' but does not provide property 'P'.",
+    ]);
   });
 });
 
