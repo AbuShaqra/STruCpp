@@ -170,6 +170,17 @@ END_PROGRAM`,
     ],
   },
   {
+    name: "a fraction before the last unit of a duration",
+    feature: "duration_unit_fractions",
+    source: `PROGRAM Main VAR t : TIME := T#0.5d1.25h2m; END_VAR
+t := T#1.5h30m;
+END_PROGRAM`,
+    refused: [
+      "1: Duration literal 'T#0.5D1.25H2M': a fraction before the last unit needs the feature duration_unit_fractions",
+      "2: Duration literal 'T#1.5H30M': a fraction before the last unit needs the feature duration_unit_fractions",
+    ],
+  },
+  {
     name: "a ';' after each header",
     feature: "pou_header_semicolon",
     source: `FUNCTION F : INT;

@@ -282,13 +282,13 @@ describe("the INTERFACE METHODs of an ABSTRACT block", () => {
     expect(libraryErrors(abstract(""))).toEqual([message]);
   });
 
-  it("leaves a PROPERTY to the derived block, which has to provide it", () => {
-    const open = `INTERFACE K
+  it("names a PROPERTY it leaves open, which only a library's block may leave to a derived one", () => {
+    const block = (clause: string): string => `INTERFACE K
 PROPERTY P : INT
 GET END_GET
 END_PROPERTY
 END_INTERFACE
-FUNCTION_BLOCK ABSTRACT FA IMPLEMENTS K
+FUNCTION_BLOCK ABSTRACT FA${clause}
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK ABSTRACT FM EXTENDS FA
 END_FUNCTION_BLOCK
@@ -300,20 +300,26 @@ END_FUNCTION_BLOCK
     ];
     const given =
       "PROPERTY PUBLIC P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY\n";
-    expect(errorsOf(open + derived(""), IN_TWINCAT)).toEqual(missing);
-    expect(errorsOf(open + derived(given), IN_TWINCAT)).toEqual([]);
-    const built = compileStlib([{ fileName: "lib.st", source: open }], {
+    for (const member of ["", given]) {
+      expect(
+        errorsOf(block(" IMPLEMENTS K") + derived(member), IN_TWINCAT),
+      ).toEqual([
+        "FUNCTION_BLOCK 'FA' implements 'K' but does not provide property 'P'; declare it ABSTRACT or give it a body",
+      ]);
+    }
+    // An archive built before this was refused
+    const built = compileStlib([{ fileName: "lib.st", source: block("") }], {
       name: "OOPLIB",
       version: "1.0.0",
       namespace: "OOPLIB",
       features: TWINCAT,
     });
     expect(built.errors).toEqual([]);
-    const libraries = [
-      loadStlibArchive(
-        JSON.parse(JSON.stringify(built.archive)) as StlibArchive,
-      ),
-    ];
+    const archive = JSON.parse(JSON.stringify(built.archive)) as StlibArchive;
+    for (const fb of archive.manifest.functionBlocks) {
+      if (fb.name.toUpperCase() === "FA") fb.implements = ["K"];
+    }
+    const libraries = [loadStlibArchive(archive)];
     expect(errorsOf(derived(""), { ...IN_TWINCAT, libraries })).toEqual(
       missing,
     );

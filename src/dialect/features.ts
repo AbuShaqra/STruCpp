@@ -563,6 +563,11 @@ export const FEATURES = Object.freeze(
         "a ';' between the header of a POU or METHOD and its declarations",
       constructs: ["';' after the header"],
     },
+    duration_unit_fractions: {
+      docs: "a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one",
+      summary: "a fraction on any unit of a duration literal, T#1.5h30m",
+      constructs: ["Fraction before the last unit of a duration"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

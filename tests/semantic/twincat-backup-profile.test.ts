@@ -32,6 +32,7 @@ const EXPECTED_FEATURES = [
   "contextual_keyword_names",
   "default_var_external_access",
   "differing_signatures",
+  "duration_unit_fractions",
   "dynamic_creation_attribute",
   "dynamic_memory",
   "empty_array_literals",

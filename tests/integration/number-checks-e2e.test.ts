@@ -386,7 +386,7 @@ describe("dates and times that do not exist", () => {
 
 describe("units of a duration", () => {
   it("come from the largest down, each once, a fraction last", () => {
-    for (const units of ["1s1s", "1s1h", "1ms1s", "4ms13d", "1.5h30m"]) {
+    for (const units of ["1s1s", "1s1h", "1ms1s", "4ms13d"]) {
       for (const [type, prefix] of [
         ["TIME", "T#"],
         ["LTIME", "LTIME#-"],
@@ -394,13 +394,16 @@ describe("units of a duration", () => {
         for (const source of places(type, `${prefix}${units}`)) {
           refusedEverywhere(
             source,
-            units.includes(".")
-              ? /: only its last unit takes a fraction$/
-              : /: its units come in the order d, h, m, s, ms, us, ns, each once$/,
+            /: its units come in the order d, h, m, s, ms, us, ns, each once$/,
           );
         }
       }
     }
+    const fractions = program("r : TIME;", "r := T#1.5h30m;");
+    expect(messages(fractions)).toEqual({ errors: [], warnings: [] });
+    expect(messages(fractions, { dialect: "iec-3" }).errors).toEqual([
+      "Duration literal 'T#1.5H30M': a fraction before the last unit needs the feature duration_unit_fractions",
+    ]);
     for (const literal of [
       "T#25h_15m",
       "T#1D2h3m4s5ms",

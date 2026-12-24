@@ -568,11 +568,13 @@ This file is the summary; that file is the detail.
     fails in g++ (two tests accept such a STRUCT: decide between refusing and reordering); a call through a NULL interface reports line 0; `--test-timeout` is not in
     `docs/CLI.md`. The runtime headers must stay C++14 (`tests/integration/runtime-signatures.test.ts` checks it): 1C's `if constexpr` in `iec_struct.hpp` broke that, fixed here.
   - **13B number checks:** AND, OR, XOR and NOT of a REAL, impossible dates (`D#2023-02-30`), duration units out of order or repeated and `REAL#` literals past
-    their range are errors; constant MOD and function calls are exact past DINT. The order of units rests on Beckhoff's help, not measured. Open: EXPT of two
+    their range are errors (units, dates and TOD measured in TwinCAT 4026.22); constant MOD and function calls are exact past DINT. A fraction before the last unit
+    (`T#1.5h30m`) has the switch `duration_unit_fractions`, on in the default and TwinCAT sets, off under `iec-3`: TwinCAT adds the parts up (measured), Ed. 3 allows it in
+    the last unit only. Open: EXPT of two
     integers is typed INT but gives an LREAL (`i MOD EXPT(2, 3)` fails in g++), `MAX(x, 100000 * 100000)` into a LINT wraps without a message.
   - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
-    outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors. Open:
-    TwinCAT is not measured for a PROPERTY an ABSTRACT block leaves open (accepted there, asked of the first derived block that is not ABSTRACT).
+    outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors.
+    A PROPERTY an ABSTRACT block leaves open is an error at that block, as in TwinCAT (C0087, measured); only a library's block may still leave it to a derived one.
   - **Speed:** `refuseInterfaceOperand` (from an earlier package) walked the left operand at each operator, so `compiler-size-limits-e2e` ran over 20 minutes and
     held up every full run; it asks the operand's type first now (27 s). A check called per operator must not walk its operand.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.

@@ -708,14 +708,18 @@ function durationParts(
 }
 
 /** Why the units of a duration literal are not Ed. 3's Duration: falling, each once, a fraction in the last. */
-function durationUnitsRefusal(literal: LiteralExpression): string | undefined {
+function durationUnitsRefusal(
+  literal: LiteralExpression,
+  features: ReadonlySet<string>,
+): string | undefined {
   const parts = durationParts(literal);
   const start = `Duration literal '${literal.rawValue}'`;
   if (parts.some((p, i) => i > 0 && p.unit <= parts[i - 1]!.unit)) {
     return `${start}: its units come in the order d, h, m, s, ms, us, ns, each once`;
   }
-  return parts.slice(0, -1).some((p) => p.fraction)
-    ? `${start}: only its last unit takes a fraction`
+  return !hasFeature(features, FEATURES.duration_unit_fractions) &&
+    parts.slice(0, -1).some((p) => p.fraction)
+    ? `${start}: a fraction before the last unit needs the feature duration_unit_fractions`
     : undefined;
 }
 
@@ -2422,12 +2426,14 @@ export class SemanticAnalyzer {
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
     if (!hasFeature(this.features, FEATURES.property)) return;
-    // An ABSTRACT base may leave a PROPERTY of its interfaces to this block
+    // A library's ABSTRACT base may leave a PROPERTY of its interfaces to
+    // this block; one of the sources is checked itself
     const implemented = new Map(
       (fb.implements ?? []).map((name) => [name.toUpperCase(), name]),
     );
     for (const base of this.baseBlocks(fb, fbMap)) {
       if (!base.isAbstract) break;
+      if (fbMap.has(base.name.toUpperCase())) continue;
       for (const name of base.implements ?? []) {
         const upper = name.toUpperCase();
         if (!implemented.has(upper)) implemented.set(upper, name);
@@ -2477,7 +2483,7 @@ export class SemanticAnalyzer {
         if (!property) {
           if (unrecorded) continue;
           this.addError(
-            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'.`,
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'${fb.isAbstract ? "; declare it ABSTRACT or give it a body" : "."}`,
             fb.sourceSpan.startLine,
             fb.sourceSpan.startCol,
             fb.sourceSpan.file,
@@ -5006,7 +5012,7 @@ export class SemanticAnalyzer {
     const refusal =
       temporal32LiteralRefusal(literal) ??
       missingMomentRefusal(literal) ??
-      durationUnitsRefusal(literal);
+      durationUnitsRefusal(literal, this.features);
     if (refusal !== undefined) {
       this.addError(refusal, at.startLine, at.startCol, at.file);
       return false;
@@ -6275,9 +6281,7 @@ export class SemanticAnalyzer {
         }
       }
 
-      if (!fb.isAbstract) {
-        this.validateImplementedProperties(fb, fbMap, ifaceDecls);
-      }
+      this.validateImplementedProperties(fb, fbMap, ifaceDecls);
       // IMPLEMENTS contract validation: check all interface methods are
       // provided; an ABSTRACT block at least declares each one ABSTRACT
       if (fb.implements) {

@@ -112,6 +112,7 @@ const EXPECTED_FEATURE_IDS = [
   "address_words",
   "standard_parameter_names",
   "pou_header_semicolon",
+  "duration_unit_fractions",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -123,6 +124,7 @@ const DEFAULT_FEATURE_IDS = [
   "char_integer_compare",
   "contextual_keyword_names",
   "default_var_external_access",
+  "duration_unit_fractions",
   "dynamic_memory",
   "empty_array_literals",
   "empty_init_parens",

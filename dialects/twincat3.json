@@ -94,7 +94,8 @@
     "persistent_variables",
     "address_words",
     "standard_parameter_names",
-    "pou_header_semicolon"
+    "pou_header_semicolon",
+    "duration_unit_fractions"
   ],
   "semantics": {}
 }
