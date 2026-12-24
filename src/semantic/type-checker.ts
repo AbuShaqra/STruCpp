@@ -20539,6 +20539,32 @@ export class TypeChecker {
     }
   }
 
+  /** The type a call's ARRAY result, a PROPERTY or a member of a call result has; undefined for any other value. */
+  private arrayTemporary(
+    value: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (
+      value.kind === "FunctionCallExpression" ||
+      value.kind === "MethodCallExpression"
+    ) {
+      return this.arrayCallResult(value, scope);
+    }
+    const type =
+      value.kind === "CallResultAccessExpression"
+        ? this.callResultAccessType(
+            value,
+            value.accessChain,
+            scope,
+            this.memberOrPropertyLookup,
+          )
+        : value.kind === "VariableExpression" &&
+            this.accessedType(value, scope) === undefined
+          ? this.accessedDeclaredType(value, scope)
+          : undefined;
+    return type;
+  }
+
   /**
    * A VAR_INPUT ARRAY[*] is a view of the caller's array: a literal or an
    * ARRAY result of its rank and element is held for the call, another call
@@ -20565,7 +20591,17 @@ export class TypeChecker {
       if (!this.isVariableLengthType(input.type)) continue;
       const value = unparenthesized(arg.value);
       // A view of another element type or rank: no C++ view of it exists
+      const temporary = this.arrayTemporary(value, scope);
+      if (
+        value.kind === "VariableExpression" &&
+        temporary !== undefined &&
+        this.viewableResult(input.type, temporary)
+      ) {
+        value.viewedResult = true;
+        continue;
+      }
       if (value.kind === "VariableExpression") {
+        const errors = this.errors.length;
         this.refuseArrayBinding(
           `VAR_INPUT '${input.name}'`,
           input.type,
@@ -20575,22 +20611,30 @@ export class TypeChecker {
           true,
         );
         this.refuseViewElementSpelling(input.name, input.type, value, scope);
-        continue;
+        if (temporary === undefined || this.errors.length > errors) continue;
       }
       const what =
         value.kind === "ArrayLiteralExpression"
           ? "an array literal"
           : value.kind === "FunctionCallExpression" ||
-              value.kind === "MethodCallExpression"
+              value.kind === "MethodCallExpression" ||
+              // Without the feature the access itself is refused
+              (value.kind === "CallResultAccessExpression" &&
+                hasFeature(this.features, FEATURES.call_result_access))
             ? "a call result"
-            : undefined;
+            : value.kind === "VariableExpression" &&
+                temporary !== undefined &&
+                (temporary.referenceKind ?? "none") === "none"
+              ? "a PROPERTY's value"
+              : undefined;
       if (what === undefined) continue;
       // A FUNCTION's or METHOD's ARRAY result of the view's rank and element:
       // viewed while the call runs
       if (
         (value.kind === "FunctionCallExpression" ||
-          value.kind === "MethodCallExpression") &&
-        this.viewableResult(input.type, value, scope)
+          value.kind === "MethodCallExpression" ||
+          value.kind === "CallResultAccessExpression") &&
+        this.viewableResult(input.type, temporary)
       ) {
         value.viewedResult = true;
         continue;
@@ -36405,16 +36449,14 @@ export class TypeChecker {
   }
 
   /**
-   * A FUNCTION's or METHOD's ARRAY result that an ARRAY[*] `view` can refer
-   * to: the same rank and element (STRING and WSTRING elements aside, whose
+   * An ARRAY `result` of a FUNCTION, METHOD or PROPERTY, or a member of one,
+   * that an ARRAY[*] `view` can refer to: the same rank and element (STRING and WSTRING elements aside, whose
    * lengths a view does not convert).
    */
   private viewableResult(
     view: AccessType,
-    value: FunctionCallExpression | MethodCallExpression,
-    scope: Scope,
+    result: AccessType | undefined,
   ): boolean {
-    const result = this.arrayCallResult(value, scope);
     if (result === undefined) return false;
     const want = this.bindingShapeOf(view);
     const have = this.bindingShapeOf(result);

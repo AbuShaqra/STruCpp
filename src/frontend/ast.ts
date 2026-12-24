@@ -1272,6 +1272,8 @@ export interface CallResultAccessExpression extends TypedNode {
   kind: "CallResultAccessExpression";
   /** Set when the call returns a REFERENCE TO, which the selectors dereference implicitly. */
   implicitReference?: true;
+  /** Set by the type checker: an ARRAY member a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
+  viewedResult?: true;
   /** The call whose result is accessed: a function, method or chained call. */
   call: FunctionCallExpression | MethodCallExpression;
   /** The selectors after the call, in source order (fields and subscripts only). */
@@ -1384,6 +1386,8 @@ export type AccessStep =
  */
 export interface VariableExpression extends TypedNode {
   kind: "VariableExpression";
+  /** Set by the type checker: the ARRAY value of a PROPERTY a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
+  viewedResult?: true;
   /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type, or base STRUCT. */
   boundAs?: string;
   name: string;
