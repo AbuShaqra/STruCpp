@@ -52897,6 +52897,21 @@ export class TypeChecker {
       : "unknown";
   }
 
+  /** The scope of the global a VAR_EXTERNAL `name` stands for: the file's, or that of the one CONFIGURATION declaring it. */
+  private scopeOfGlobal(name: string): Scope {
+    const { globalScope } = this.symbolTables;
+    const owners = (this.ast?.configurations ?? []).filter((c) =>
+      c.varBlocks.some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+        ),
+      ),
+    );
+    return globalScope.lookup(name) === undefined && owners.length === 1
+      ? this.configurationGlobalScope(owners[0]!.varBlocks)
+      : globalScope;
+  }
+
   /**
    * The value of a constant duration: a TIME or LTIME literal or constant,
    * their sums and differences, and one times or divided by an integer
@@ -52963,12 +52978,10 @@ export class TypeChecker {
         const external =
           (symbol?.kind === "variable" || symbol?.kind === "constant") &&
           symbol.isExternal === true;
-        const decl = this.durationConstantDeclaration(
-          e,
-          external ? this.symbolTables.globalScope : scope,
-        );
+        const from = external ? this.scopeOfGlobal(e.name) : scope;
+        const decl = this.durationConstantDeclaration(e, from);
         if (decl?.initialValue === undefined) return undefined;
-        const v = this.constantDuration(decl.initialValue, scope, depth + 1);
+        const v = this.constantDuration(decl.initialValue, from, depth + 1);
         // A TIME constant holds its LTIME initial value cut
         const long =
           canonicalElementaryName(this.aliasBase(decl.type.name)) === "LTIME";
