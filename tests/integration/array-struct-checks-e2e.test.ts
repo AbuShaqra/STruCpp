@@ -650,3 +650,22 @@ PROGRAM Main VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..1] OF S1; i : INT; END_VAR
     ]);
   });
 });
+
+describe.skipIf(!hasGpp)("lists that stay accepted", () => {
+  it("beside values, and in calls of blocks and FUNCTIONs named like standard ones", () => {
+    expect(
+      run(`TYPE T : ARRAY[0..1] OF INT; S1 : STRUCT a : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B VAR_INPUT i : T; s : S1; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC LEN : INT VAR_INPUT i : T; END_VAR LEN := i[1]; END_METHOD
+METHOD PUBLIC X : INT X := LEN([3, 4]); END_METHOD
+o := i[1]; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR k : T := [4, 5]; d : ARRAY[0..1,0..1] OF T := [k, [1, 2], [3]]; e : ARRAY[0..1,0..1,0..1] OF T;
+  to_int : B; sel : B; m : ARRAY[0..1] OF B; x : S1; r : ARRAY[0..7] OF DINT; END_VAR
+r[0] := d[0,0][1]; r[1] := d[1,0][0]; e := [[1, 2], k, [5, 6], k, [9, 1]]; r[2] := e[0,1,0][1]; r[3] := e[1,0,0][0];
+to_int(i := [1, 2]); r[4] := to_int.o; sel([1, 6], x); r[5] := sel.o; m[1](i := [1, 7]); r[6] := m[1].o; r[7] := sel.X();
+END_PROGRAM
+`),
+    ).toBe("5 3 6 9 2 6 7 4");
+  });
+});

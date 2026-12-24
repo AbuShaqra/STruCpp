@@ -39768,7 +39768,7 @@ export class TypeChecker {
       (conversion === undefined && !generic) ||
       arg === undefined ||
       arg.isOutput ||
-      this.findUserFunction(expr.functionName) !== undefined
+      !this.isStandardFunctionCall(expr, scope)
     ) {
       return false;
     }
@@ -39826,7 +39826,7 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     if (nameUpper !== "SEL" && nameUpper !== "MUX") return false;
-    if (!this.isStandardFunctionName(nameUpper)) return false;
+    if (!this.isStandardFunctionCall(expr, scope)) return false;
     const values = stripEnEno([...expr.arguments])
       .filter((a) => !a.isOutput)
       .slice(1)
@@ -39879,11 +39879,11 @@ export class TypeChecker {
       ARRAY_REFUSING_FUNCTIONS.has(nameUpper) ||
       nameUpper === "LOWER_BOUND" ||
       nameUpper === "UPPER_BOUND" ||
+      !this.isStandardFunctionCall(expr, scope) ||
       !(
-        this.isStandardFunctionName(nameUpper) ||
         nameUpper === "SIZEOF" ||
-        (this.findUserFunction(expr.functionName) === undefined &&
-          this.stdRegistry?.resolveConversion(nameUpper) !== undefined)
+        nameUpper.startsWith("TO_") ||
+        this.stdRegistry?.isStandardFunction(nameUpper) === true
       )
     ) {
       return false;

@@ -4375,6 +4375,12 @@ export class SemanticAnalyzer {
     const span = literal.sourceSpan;
     const where = depth === 0 ? "" : ` at nesting level ${depth + 1}`;
     const elementArray = this.elementArrayShape(shape, ast);
+    // `[k, [1, 2]]`: a value that is an element array stands beside lists of one
+    const elementLevels =
+      elementArray === undefined ? 0 : this.arrayListLevels(elementArray, ast);
+    const isElementArray = (e: Expression): boolean =>
+      elementLevels > 0 &&
+      this.typeChecker.initializerLevels.get(e) === elementLevels;
     // `[[1, 2], [3, 4], ...]` for `ARRAY[0..1, 0..1] OF <array>`: its elements in storage order
     if (
       depth === 0 &&
@@ -4382,7 +4388,10 @@ export class SemanticAnalyzer {
       shape.dims.length > 1 &&
       shape.dims.length <= 3 &&
       literal.listForm === "flat" &&
-      literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
+      literal.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+      literal.elements.every(
+        (e) => e.kind === "ArrayLiteralExpression" || isElementArray(e),
+      )
     ) {
       const total = arrayTotalSize(shape.dims);
       return this.checkArrayLiteralShape(
@@ -4396,13 +4405,6 @@ export class SemanticAnalyzer {
         0,
       );
     }
-    // `[k, [1, 2]]`: a value that is an element array stands beside lists of one
-    const elementLevels =
-      elementArray === undefined ? 0 : this.arrayListLevels(elementArray, ast);
-    const isElementArray = (e: Expression): boolean =>
-      shape.dims.length === 1 &&
-      elementLevels > 0 &&
-      this.typeChecker.initializerLevels.get(e) === elementLevels;
     const nestedCount = literal.elements.filter(
       (e) => e.kind === "ArrayLiteralExpression",
     ).length;
@@ -4410,7 +4412,9 @@ export class SemanticAnalyzer {
     if (
       nestedCount > 0 &&
       literal.elements.some(
-        (e) => e.kind !== "ArrayLiteralExpression" && !isElementArray(e),
+        (e) =>
+          e.kind !== "ArrayLiteralExpression" &&
+          !(shape.dims.length === 1 && isElementArray(e)),
       )
     ) {
       this.addError(
