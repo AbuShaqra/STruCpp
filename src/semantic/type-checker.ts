@@ -23285,8 +23285,15 @@ export class TypeChecker {
       }
       const sym = scope.lookup(e.name);
       if (sym?.kind === "enumValue") return sym.enumType;
-      if (sym?.kind !== "variable" && sym?.kind !== "constant")
-        return undefined;
+      // A PROPERTY's value in its accessor, and one of the block or a base
+      if (e.name.toUpperCase() === this.currentPropertyName) {
+        return valueName(this.currentPropertyType);
+      }
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return this.currentFBName === undefined
+          ? undefined
+          : valueName(this.fbPropertyType(this.currentFBName, e.name));
+      }
     }
     return valueName(
       this.accessedType(e, scope) ?? this.propertyTargetType(e, scope),
