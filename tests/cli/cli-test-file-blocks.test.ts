@@ -224,7 +224,7 @@ e := E.q1;
 END_TEST`,
       );
       expect(outcome.status).not.toBe(0);
-      expect(outcome.text).toContain("t.st:2:6: error: 'Q9' is not a value");
+      expect(outcome.text).toContain("t.st:2:6: error: 'q9' is not a value");
       expect(outcome.text).toContain("t.st:3:6: error: A variable of the enum");
     },
     TIMEOUT,
