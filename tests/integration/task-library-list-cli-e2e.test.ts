@@ -445,7 +445,8 @@ describe("The command line", () => {
     ]) {
       const r = cli(...files, ...options);
       expect(r.status).toBe(1);
-      expect(r.err).toContain(
+      // --compile-lib shows the path with the separators of the system
+      expect(r.err.replaceAll("\\", "/")).toContain(
         "b/m.st:4:8: error: Undeclared variable 'bogus'\n   4 | FB2 := bogus;",
       );
     }
