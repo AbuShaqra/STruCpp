@@ -7162,6 +7162,7 @@ export class TypeChecker {
               expr.stringElement = true;
               step.stringElement = true;
               if (selfAccess) annotatedSelfAccess = true;
+              this.refuseStringUnitIndex(expr, index, step.indices[0], scope);
               if (this.rawStringBaseAt(expr, index, symbol)) {
                 step.rawStringBase = true;
               }
@@ -7880,9 +7881,9 @@ export class TypeChecker {
       // A string alias keeps its name: it is held raw
       return this.pointerAliasDefinition(type.name) ?? type;
     };
+    this.checkStringUnitRange(typeAt(at), step.indices[0], scope);
     if (this.stringUnits) {
       step.stringUnit = true;
-      this.checkStringUnitRange(typeAt(at), step.indices[0]);
       return element;
     }
     step.stringElement = true;
@@ -31496,7 +31497,7 @@ export class TypeChecker {
     return hasFeature(this.features, FEATURES.string_byte_index);
   }
 
-  /** A constant `i` in `s[i]` outside 0 to the declared length of `s`. */
+  /** A constant `i` in `s[i]` outside the declared length of `s`. */
   private refuseStringUnitIndex(
     expr: VariableExpression,
     at: number,
@@ -31520,25 +31521,34 @@ export class TypeChecker {
     );
   }
 
-  /** A constant `index` into a string of `type` outside 0 to its declared length. */
+  /** A constant `index` into a string of `type` outside its declared length: from 0 with string_byte_index, else from 1. */
   private checkStringUnitRange(
     type: AccessType | undefined,
     index: Expression | undefined,
   ): void {
+      scope,
     const value =
-      index === undefined ? undefined : this.constantIntegerValue(index);
+      index === undefined
+        ? undefined
+        : (this.constantIntegerValue(index) ??
+          this.foldIntegerConstant(index, scope, 0));
     if (value === undefined) return;
     const declared =
       type === undefined
         ? undefined
         : (type.maxLength ??
+    scope: Scope,
           this.stringAliasResolved({ chain: [], base: type.name }).length);
     const length = typeof declared === "number" ? declared : undefined;
-    if (value >= 0n && (length === undefined || value <= BigInt(length))) {
+    const first = this.stringUnits ? 0 : 1;
+    if (
+      value >= BigInt(first) &&
+      (length === undefined || value <= BigInt(length))
+    ) {
       return;
     }
     this.addError(
-      `The index ${value} of a string is outside ${length === undefined ? "the string: it counts from 0" : `0..${length}`}`,
+      `The index ${value} of a string is outside ${length === undefined ? `the string: it counts from ${first}` : `${first}..${length}`}`,
       index!.sourceSpan.startLine,
       index!.sourceSpan.startCol,
       index!.sourceSpan.file,
