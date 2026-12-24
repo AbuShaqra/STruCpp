@@ -1035,12 +1035,28 @@ inline IECString<254> TO_STRING(T v) noexcept {
     return IECString<254>(buf);
 }
 
+namespace detail {
+inline bool reads_back(const char* text, float v) noexcept { return std::strtof(text, nullptr) == v; }
+inline bool reads_back(const char* text, double v) noexcept { return std::strtod(text, nullptr) == v; }
+
+/** The text of `v` with the fewest digits, from `least` to `most`, that reads back as `v`. */
+template<typename T>
+inline IECString<254> real_text(T v, int least, int most) noexcept {
+    char buf[64];
+    for (int digits = least; digits <= most; ++digits) {
+        std::snprintf(buf, sizeof(buf), "%.*g", digits, static_cast<double>(v));
+        if (v != v || reads_back(buf, v)) break;
+    }
+    return IECString<254>(buf);
+}
+inline IECString<254> real_text(float v) noexcept { return real_text(v, 6, 9); }
+inline IECString<254> real_text(double v) noexcept { return real_text(v, 15, 17); }
+}  // namespace detail
+
 template<typename T,
     std::enable_if_t<std::is_floating_point<decltype(iec_unwrap(std::declval<T>()))>::value, int> = 0>
 inline IECString<254> TO_STRING(T v) noexcept {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%g", static_cast<double>(iec_unwrap(v)));
-    return IECString<254>(buf);
+    return detail::real_text(iec_unwrap(v));
 }
 
 // BOOL → STRING; a plain bool (the literal TRUE) too, ahead of the integral template

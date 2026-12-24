@@ -137,4 +137,14 @@ END_PROGRAM
       "'123456789.125' '100000.5' '0.1' '0.2' '0.3' '1.5' '1e+300' '-1234.56789' 1",
     );
   });
+
+  it("TO_STRING keeps a STRING longer than 254", () => {
+    const source = `PROGRAM Main
+VAR s, t : STRING(400); i, a, b : INT; END_VAR
+FOR i := 1 TO 40 DO s := CONCAT(s, '0123456789'); END_FOR
+t := TO_STRING(s); a := LEN(t); b := LEN(TO_STRING(CONCAT(s, 'x')));
+END_PROGRAM
+`;
+    expect(run(source, ["a", "b"])).toBe("400 400");
+  });
 });

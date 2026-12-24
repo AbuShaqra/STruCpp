@@ -1067,15 +1067,15 @@ inline IECString<254> TO_STRING(bool v) noexcept {
     return IECString<254>(v ? "TRUE" : "FALSE");
 }
 
-// IECString → STRING (identity / cross-size copy)
+// IECString → STRING, as long as the argument when that is longer than a STRING
 template<size_t N>
-inline IECString<254> TO_STRING(const IECString<N>& v) noexcept {
-    return IECString<254>(v.c_str());
+inline IECString<(N > 254 ? N : 254)> TO_STRING(const IECString<N>& v) noexcept {
+    return IECString<(N > 254 ? N : 254)>(v);
 }
 
 template<size_t N>
-inline IECString<254> TO_STRING(const IECStringVar<N>& v) noexcept {
-    return IECString<254>(v.get().c_str());
+inline IECString<(N > 254 ? N : 254)> TO_STRING(const IECStringVar<N>& v) noexcept {
+    return TO_STRING(v.get());
 }
 
 // =============================================================================
