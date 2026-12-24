@@ -1177,7 +1177,7 @@ class FieldOrder {
     if (definition.kind !== "StructDefinition") return [];
     const errors: CompileError[] = [];
     for (const decl of this.own) {
-      const { reads, addressed } = this.namedIn(decl);
+      const { reads, addressed, addressesGlobal } = this.namedIn(decl);
       const field = `${this.type.name}.${decl.names[0] ?? ""}`.toUpperCase();
       const refuse = (at: ASTNode, message: string): void => {
         const { startLine, startCol, file } = at.sourceSpan;
@@ -1190,6 +1190,17 @@ class FieldOrder {
         });
       };
       const first = reads.find((r) => !r.measured)?.expr;
+      if (addressesGlobal && definition.isUnion !== true) {
+        // The globals are declared after the STRUCT in C++
+        decl.defaultNeedsGlobals = true;
+        if (addressed) {
+          refuse(
+            decl.initialValue!,
+            `takes the address of a field and of a global variable; assign '${field}' in the body instead`,
+          );
+          continue;
+        }
+      }
       if (first === undefined) continue;
       if (constantsOnly) {
         refuse(
@@ -1248,21 +1259,39 @@ class FieldOrder {
           first,
           `reads a field declared after it and needs the address of a field; declare the fields it reads before it`,
         );
-      } else if (later) {
+      } else if (
+        addressesGlobal &&
+        (calling ?? fromLibrary) !== undefined &&
+        !later
+      ) {
+        refuse(
+          first,
+          `takes the address of a global variable and reads field '${first.name}'; assign '${field}' in the body instead`,
+        );
+      } else if (addressesGlobal && takesAddress) {
+        refuse(
+          first,
+          `takes the address of a global variable and needs that of a field; assign '${field}' in the body instead`,
+        );
+      } else if (later || addressesGlobal) {
         decl.defaultReadsFields = needed;
       }
     }
     return errors;
   }
 
-  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one. */
+  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one, `addressesGlobal` when they take another variable. */
   private namedIn(decl: VarDeclaration): {
     reads: Array<{ expr: VariableExpression; measured: boolean }>;
     addressed: boolean;
+    addressesGlobal: boolean;
   } {
     const reads: Array<{ expr: VariableExpression; measured: boolean }> = [];
     let addressed = false;
-    if (decl.initialValue === undefined) return { reads, addressed };
+    let addressesGlobal = false;
+    if (decl.initialValue === undefined) {
+      return { reads, addressed, addressesGlobal };
+    }
     const names = (e: ASTNode): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       (e as VariableExpression).typedLiteral !== true &&
@@ -1275,6 +1304,8 @@ class FieldOrder {
       if (node.kind === "RefExpression") {
         const { operand } = node as RefExpression;
         addressed ||= names(operand);
+        addressesGlobal ||=
+          operand.kind === "VariableExpression" && !names(operand);
         return operand.kind !== "VariableExpression";
       }
       if (node.kind === "FunctionCallExpression") {
@@ -1283,6 +1314,7 @@ class FieldOrder {
         if (operand?.kind !== "VariableExpression") return true;
         if (/^(ADR|BITADR)$/i.test(call.functionName)) {
           addressed ||= names(operand);
+          addressesGlobal ||= !names(operand);
           return false;
         }
         if (/^X?SIZEOF$/i.test(call.functionName)) {
@@ -1293,7 +1325,7 @@ class FieldOrder {
       if (names(node)) reads.push({ expr: node, measured: false });
       return true;
     });
-    return { reads, addressed };
+    return { reads, addressed, addressesGlobal };
   }
 
   /** Whether making a value for `decl` calls a FUNCTION, in its default or a default of its type's members. */

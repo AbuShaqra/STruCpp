@@ -15,6 +15,7 @@ import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 const DEFAULT: Options = {};
+const IEC: Options = { dialect: "iec-3" };
 const TWINCAT: Options = {
   dialect: "twincat3",
   dialectFiles: [path.resolve(__dirname, "../../dialects/twincat3.json")],
@@ -167,4 +168,76 @@ PROGRAM Main VAR s : S; r1, r2, r3 : INT; END_VAR ${body} END_PROGRAM`;
       }
     },
   );
+});
+
+describe("the feature sibling_field_defaults beside --dialect iec-3", () => {
+  const text = `TYPE S : STRUCT K : INT := 1; a : INT := K; b : INT := L; L : INT := 4; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
+PROGRAM Main VAR s : S; r1, r2 : INT; END_VAR r1 := s.a; r2 := s.b; END_PROGRAM`;
+
+  it("is off in iec-3 itself", () => {
+    expect(errors(text, IEC)).toEqual([
+      "The default of STRUCT field 'S.b' must be a constant expression: 'L' is a field of the STRUCT, not a constant",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "lets a default read another field when switched on",
+    () => {
+      const on: Options = { ...IEC, features: ["+sibling_field_defaults"] };
+      expect(run(text, 2, on)).toBe("1 4");
+      expect(run(text, 2, TWINCAT)).toBe("1 4");
+      expect(run(text, 2, DEFAULT)).toBe("3 4");
+    },
+  );
+});
+
+describe("an address as a STRUCT default", () => {
+  const program = (fields: string, body = ""): string =>
+    `TYPE T1 : STRUCT x : INT; y : INT; END_STRUCT;
+S : STRUCT ${fields} END_STRUCT; END_TYPE
+VAR_GLOBAL g : T1; h : INT; gs : S; END_VAR
+PROGRAM Main VAR s : S; l : ARRAY[0..1] OF S; r1, r2, r3 : BOOL; END_VAR ${body} END_PROGRAM`;
+  const narrow = (op: string, type: string): string =>
+    `${op} gives a 64-bit address, which ${type} cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT`;
+
+  it.each([
+    ["f : INT := REF(h);", "INT"],
+    ["f : BOOL := REF(h);", "BOOL"],
+    ["f : ARRAY[0..1] OF INT := [1, REF(h)];", "INT"],
+    ["f : T1 := (x := REF(h));", "INT"],
+  ])("is refused in a type that cannot hold it: %s", (fields, type) => {
+    for (const options of [DEFAULT, IEC, TWINCAT]) {
+      expect(errors(program(fields), options)).toEqual([narrow("REF", type)]);
+    }
+  });
+
+  it("is refused for ADR in a narrow integer, and for a field's beside a global's", () => {
+    for (const options of [DEFAULT, TWINCAT]) {
+      expect(errors(program("f : DINT := ADR(h) + 1;"), options)).toEqual([
+        narrow("ADR", "DINT"),
+      ]);
+      expect(
+        errors(
+          program("n : INT; f : ULINT := SEL(TRUE, ADR(h), ADR(n));"),
+          options,
+        ),
+      ).toEqual([
+        "The default of STRUCT field 'S.f' takes the address of a field and of a global variable; assign 'S.f' in the body instead",
+      ]);
+    }
+  });
+
+  it.skipIf(!hasGpp)("is a global's own address in a wide integer", () => {
+    const text = program(
+      `n : INT := 2; a : ULINT := ADR(g.y); b : ULINT := ADR(g) + n;
+       c : ARRAY[0..1] OF LWORD := [ADR(h), 0]; d : ULINT := ADR(g) + z; z : INT := 4;`,
+      `r1 := s.a = ADR(g.y) AND s.b = ADR(g) + 2;
+       r2 := s.c[0] = ADR(h) AND s.d = ADR(g) + 4;
+       r3 := gs.a = ADR(g.y) AND l[1].a = ADR(g.y);`,
+    );
+    for (const options of [DEFAULT, TWINCAT]) {
+      expect(run(text, 3, options)).toBe("1 1 1");
+    }
+  });
 });

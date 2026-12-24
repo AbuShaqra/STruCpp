@@ -4632,6 +4632,7 @@ export class TypeChecker {
       isField &&
       fieldKind !== "none" &&
       !(fieldKind !== "reference_to" && isNullInitializer(decl.initialValue));
+    const errors = this.errors.length;
     this.checkInitializerElements(
       decl.type,
       decl.initialValue,
@@ -4639,6 +4640,13 @@ export class TypeChecker {
       isField,
       fieldDefaultRefused,
     );
+    if (isField && fieldKind === "none" && this.errors.length === errors) {
+      this.refuseNarrowAddressNested(
+        decl.type,
+        decl.initialValue,
+        this.initializerScope,
+      );
+    }
     // An LTIME initial value of a TIME: converted, a warning by default
     decl.initialValue = this.ltimeElementIntoTime(decl.type, decl.initialValue);
     this.typeInitializerNots(decl.type, decl.initialValue);
