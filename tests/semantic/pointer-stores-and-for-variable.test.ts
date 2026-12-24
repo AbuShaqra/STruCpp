@@ -79,3 +79,38 @@ END_FUNCTION
     ).toEqual({ errors: [], warnings: [] });
   });
 });
+
+describe("a number stored into a dereferenced CHAR", () => {
+  const VARS =
+    "c : CHAR; w : WCHAR; p : POINTER TO CHAR; pw : POINTER TO WCHAR; b : BYTE; pi : POINTER TO INT;";
+
+  it("is refused as for a CHAR variable, in every mode", () => {
+    for (const options of [{}, { strict: true }]) {
+      expect(
+        run(program(VARS, "p^ := 65;\npw^ := 65;\np^ := b;"), options).errors,
+      ).toEqual([
+        "2:7: Cannot assign INT to CHAR",
+        "3:8: Cannot assign INT to WCHAR",
+        "4:7: Cannot assign BYTE to CHAR",
+      ]);
+    }
+  });
+
+  it("keeps a character and a converted number", () => {
+    expect(
+      run(
+        program(
+          VARS,
+          "p^ := 'A';\np^ := c;\npw^ := w;\np^ := BYTE_TO_CHAR(b);",
+        ),
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("keeps a number read through a pointer a warning, as for c := pi^", () => {
+    expect(run(program(VARS, "p^ := pi^;"))).toEqual({
+      errors: [],
+      warnings: ["2:7: Cannot assign INT to CHAR"],
+    });
+  });
+});

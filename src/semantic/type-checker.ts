@@ -9384,8 +9384,8 @@ export class TypeChecker {
     }
     const valueType = value.resolvedType;
     const valueChar = this.charTypeOf(valueType);
-    // `p^ := 65`: a number into a CHAR. C++ converts it, so a warning by
-    // default and an error under iec-3 and --strict, as a CHAR variable refuses.
+    // `p^ := 65`: a number into a CHAR, refused as for a CHAR variable. One
+    // read through a pointer (`p^ := q^`) stays a warning by default.
     if (
       valueType?.typeKind === "elementary" &&
       valueChar === undefined &&
@@ -9396,7 +9396,11 @@ export class TypeChecker {
       this.reportedCharValues.add(value);
       const message = `Cannot assign ${typeNameUtil(valueType)} to ${charType}`;
       const span = value.sourceSpan;
-      if (this.strict || this.inOutErrors) {
+      if (
+        this.strict ||
+        this.inOutErrors ||
+        !this.reachesThroughDereference(unparenthesized(value))
+      ) {
         this.addError(message, span.startLine, span.startCol, span.file);
       } else {
         this.addWarning(message, span.startLine, span.startCol, span.file);
