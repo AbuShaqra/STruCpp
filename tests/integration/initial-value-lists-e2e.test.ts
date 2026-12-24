@@ -269,6 +269,22 @@ END_PROGRAM
     expected: "9 9 9 9 9 9 22 11 33 4 86 18 9",
   },
   {
+    name: "REFERENCE TO members bound by a call that returns one",
+    shared: `TYPE RI : REFERENCE TO INT; END_TYPE
+VAR_GLOBAL g : INT := 5; END_VAR
+FUNCTION GR : REFERENCE TO INT
+GR REF= g;
+END_FUNCTION
+TYPE S : STRUCT x : REFERENCE TO INT; y : RI; END_STRUCT END_TYPE
+`,
+    program: `PROGRAM Main
+VAR a : S := (x := GR(), y := GR()); r : ARRAY[0..1] OF DINT; END_VAR
+g := 9; r[0] := a.x; r[1] := a.y;
+END_PROGRAM
+`,
+    expected: "9 9",
+  },
+  {
     name: "STRUCT fields of TYPEs whose default reads a global or calls",
     shared: `FUNCTION_BLOCK L
 VAR_OUTPUT q : INT := 7; END_VAR
@@ -427,7 +443,8 @@ END_PROGRAM
         ).errors.map((e) => e.message);
       expect(of("x := 5")).toEqual([only("x")]);
       expect(of("y := 5")).toEqual([only("y")]);
-      expect(of("x := d + 1")).toEqual([only("x")]);
+      expect(of("y := 0")).toEqual([only("y")]);
+    expect(of("x := d + 1")).toEqual([only("x")]);
       for (const value of ["x := d", "y := d"]) {
         expect(of(value)).toEqual([
           "REFERENCE TO INT cannot refer to a DINT variable",
@@ -435,6 +452,17 @@ END_PROGRAM
       }
     },
   );
+
+  it("refuses a number in an ARRAY OF REFERENCE TO", () => {
+    expect(
+      errorsOf(`PROGRAM Main
+VAR a : ARRAY[0..0] OF REFERENCE TO INT := [0]; END_VAR
+END_PROGRAM
+`),
+    ).toEqual([
+      "An element of an ARRAY OF REFERENCE TO is bound only to a variable: x or REF(x)",
+    ]);
+  });
 
   it("reports a global whose STRUCT's default reads it back", () => {
     expect(

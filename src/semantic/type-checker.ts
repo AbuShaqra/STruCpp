@@ -1568,6 +1568,17 @@ function boundVariable(value: Expression): Expression {
     : value;
 }
 
+/** Whether an initializer's `value` can bind a REFERENCE TO: REF(x), NULL or a call, which may return one. */
+function bindsReference(value: Expression): boolean {
+  const { kind } = unparenthesized(value);
+  return (
+    kind === "RefExpression" ||
+    kind === "FunctionCallExpression" ||
+    kind === "MethodCallExpression" ||
+    isNullLiteral(value)
+  );
+}
+
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
   SINT: 8,
@@ -4213,6 +4224,16 @@ export class TypeChecker {
           }
           if (element !== undefined && this.isReferenceToType(element)) {
             e = list.elements[i] = boundVariable(e);
+            if (e.kind === "LiteralExpression" && !bindsReference(e)) {
+              const at = e.sourceSpan;
+              this.addError(
+                "An element of an ARRAY OF REFERENCE TO is bound only to a variable: x or REF(x)",
+                at.startLine,
+                at.startCol,
+                at.file,
+              );
+              return;
+            }
           }
           this.arrayElementDepth++;
           this.checkedListElement = e;
@@ -4368,8 +4389,8 @@ export class TypeChecker {
         this.libraryStructFieldType(upper, el.name);
       if (memberType !== undefined && this.isReferenceToType(memberType)) {
         el.value = boundVariable(el.value);
-        const { kind, sourceSpan: at } = el.value;
-        if (kind !== "RefExpression" && !isNullLiteral(el.value)) {
+        const at = el.value.sourceSpan;
+        if (!bindsReference(el.value)) {
           this.addError(
             `Element '${el.name}' of ${upper} is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)`,
             at.startLine,
