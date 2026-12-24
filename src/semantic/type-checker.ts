@@ -21222,6 +21222,7 @@ export class TypeChecker {
           const shape = referenceShapeOf(decl.type);
           if (shape) {
             this.refuseAdrLevelMismatch(shape, decl.initialValue, scope);
+            this.warnUnrelatedPointee(shape, decl.initialValue, scope);
           }
           continue;
         }
@@ -24494,6 +24495,11 @@ export class TypeChecker {
           break;
         }
         if (this.refusePointerForValue(stmt.target, stmt.value, scope)) break;
+        this.warnUnrelatedPointee(
+          this.usedShapeOf(stmt.target, scope),
+          stmt.value,
+          scope,
+        );
         this.checkCopiedConstantPointer(stmt.value, scope);
         const pointerShape = this.declaredReferenceShape(stmt.target, scope);
         if (
@@ -35038,6 +35044,7 @@ export class TypeChecker {
         return;
       }
       if (input.inOut) return;
+      this.warnUnrelatedPointee(expanded, arg.value, scope);
       if (
         level !== "pointer_to" &&
         level !== "ref_to" &&
@@ -35455,6 +35462,63 @@ export class TypeChecker {
     return shape.chain[0] === "reference_to"
       ? { ...shape, chain: shape.chain.slice(1) }
       : shape;
+  }
+
+  /**
+   * `p := THIS` or `p := ADR(fb)`, p a POINTER TO a block that instance is
+   * neither of, derived from nor a base of: taken, as any pointer is, with a warning.
+   */
+  private warnUnrelatedPointee(
+    target: ReferenceShape | undefined,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      target === undefined ||
+      target.chain.length !== 1 ||
+      target.chain[0] !== "pointer_to" ||
+      target.arrayKey !== undefined
+    ) {
+      return;
+    }
+    const to = this.aliasTarget(target.base);
+    if (!this.isFbTypeName(to)) return;
+    const given = unparenthesized(value);
+    const operand = isBareThis(given)
+      ? given
+      : isAddressOf(given) && given.arguments[0] !== undefined
+        ? unparenthesized(given.arguments[0].value)
+        : undefined;
+    if (operand === undefined) return;
+    let from: string | undefined;
+    if (
+      operand.kind === "VariableExpression" &&
+      operand.name.toUpperCase() === "THIS" &&
+      operand.fieldAccess.length === 0 &&
+      operand.subscripts.length === 0
+    ) {
+      from = this.currentFBName;
+    } else {
+      const shape = this.usedShapeOf(operand, scope);
+      if (shape?.chain.length === 0 && shape.arrayKey === undefined) {
+        from = this.aliasTarget(shape.base);
+      }
+    }
+    if (
+      from === undefined ||
+      !this.isFbTypeName(from) ||
+      !this.fbUnrelated(from, to) ||
+      !this.fbUnrelated(to, from)
+    ) {
+      return;
+    }
+    const span = value.sourceSpan;
+    this.addWarning(
+      `The address of an instance of ${from.toUpperCase()} is stored in a POINTER TO ${to.toUpperCase()}, a block it has nothing in common with`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /** {@link refusePointerForValue} for a target of the shape `to`. */
