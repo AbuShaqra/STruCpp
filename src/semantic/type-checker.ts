@@ -35473,9 +35473,7 @@ export class TypeChecker {
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
-  stringCapacity(
-    type: AccessType,
-  ): { kind: string; max: number } | undefined {
+  stringCapacity(type: AccessType): { kind: string; max: number } | undefined {
     let current: AccessType | undefined = type;
     for (let depth = 0; depth < 32 && current !== undefined; depth++) {
       if (
@@ -46190,6 +46188,38 @@ export class TypeChecker {
         arg.isOutput ? undefined : boundInput(inputs, arg, i)?.type,
       )
     );
+  }
+
+  /** The arguments of `call`, in the body of block `fbName`, that it may write: its outputs and in-outs. */
+  writtenArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): Expression[] {
+    this.currentFBName = fbName;
+    try {
+      let inputs: CallInput[] | undefined;
+      if (call.kind === "FunctionCallExpression") {
+        inputs = this.argumentInputs(call, scope);
+      } else {
+        const object = structuredClone(call.object);
+        this.resolveExprType(object, scope);
+        const owner = this.accessedDeclaredType(object, scope)?.name;
+        inputs =
+          owner === undefined
+            ? undefined
+            : (this.methodInputsOf(owner, call.methodName) ??
+              this.interfaceMethodInputs(owner, call.methodName) ??
+              this.libraryMethodInputs(owner, call.methodName));
+      }
+      return stripEnEno(call.arguments).flatMap((arg, i) =>
+        arg.isOutput || (inputs && boundInput(inputs, arg, i)?.inOut === true)
+          ? [arg.value]
+          : [],
+      );
+    } finally {
+      this.currentFBName = undefined;
+    }
   }
 
   /** A call of block `fbType` with more positional arguments than inputs and in-outs are left for. */

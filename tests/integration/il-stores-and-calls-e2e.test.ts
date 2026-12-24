@@ -568,6 +568,7 @@ const CASES: Case[] = [
   ...SUBRANGE_CASES,
   ...LITERAL_CASES,
   ...NUMBER_CASES,
+  ...INSTANCE_CASES,
 ];
 
 /** The declarations and one PROGRAM for each of `cases`. */
@@ -648,4 +649,66 @@ describe.skipIf(!hasGpp)("values", () => {
     },
     120_000,
   );
+});
+
+/** The errors of a PROGRAM with `vars` and `body`, as `line:column message`, line 1 being the body's first. */
+const errorsOf = (vars: string, body: string, options: Options): string[] =>
+  compile(
+    `${(DECLARATIONS + METHODS).replace(/\n/g, " ")}PROGRAM Main VAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`,
+    { ...options, libraries },
+  ).errors.map((e) => `${e.line - 1}:${e.column} ${e.message}`);
+
+describe("an instance changed after it was loaded", () => {
+  const VARS =
+    "t : CTU; u : CTU; c : CTU; f : ARRAY[0..2] OF CTU; i : INT; n : INT; io : Io; ix : Ix;";
+  const BLOCKS =
+    "FUNCTION_BLOCK Io VAR_IN_OUT n : CTU; END_VAR n(CU := TRUE); END_FUNCTION_BLOCK FUNCTION_BLOCK Ix VAR_IN_OUT n : INT; END_VAR n := n + 1; END_FUNCTION_BLOCK ";
+  const run = (vars: string, body: string, options: Options): string[] =>
+    compile(
+      `${BLOCKS}PROGRAM Main VAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`,
+      { ...options, libraries },
+    ).errors.map((e) => `${e.line - 1}:${e.column} ${e.message}`);
+  const refusal = (line: number): string =>
+    `The accumulator cannot carry this value past line ${line + 1}, which may change it: no variable holds a copy of it`;
+
+  it.each([
+    ["LD t\nCAL t(CU := TRUE, PV := 5)\nST u", 2],
+    ["LD t\nST c\nCAL t(CU := TRUE)\nST u", 3],
+    ["LD t\nJMP L\nL: CAL t(CU := TRUE)\nST u", 3],
+    ["LD f[i]\nCAL f[1](CU := TRUE)\nST u", 2],
+    ["LD f[i]\nCAL ix(n := i)\nST u", 2],
+    ["LD t\nCAL io(n := t)\nST u", 2],
+    ["LD t\nCAL c(CV => t.PV)\nST u", 2],
+  ])("%j is refused", (body, line) => {
+    for (const options of Object.values(SETS)) {
+      expect(run(VARS, body, options)).toEqual([`1:4 ${refusal(line)}`]);
+    }
+  });
+
+  it("through a pointer and by a METHOD of the block", () => {
+    for (const set of VENDOR_SETS) {
+      expect(
+        run(
+          "t : CTU; u : CTU; p : POINTER TO CTU := ADR(t);",
+          "LD t\nCAL p^(CU := TRUE)\nST u",
+          SETS[set],
+        ),
+      ).toEqual([`1:4 ${refusal(2)}`]);
+    }
+    const source =
+      "FUNCTION_BLOCK Own VAR t : CTU; u : CTU; END_VAR METHOD PUBLIC M : BOOL t(CU := TRUE); END_METHOD\nLD t\nCAL M()\nST u\nEND_FUNCTION_BLOCK\nPROGRAM Main VAR o : Own; END_VAR o(); END_PROGRAM\n";
+    expect(compile(source, { libraries }).errors.map((e) => e.message)).toEqual(
+      [refusal(2)],
+    );
+  });
+
+  it.each([
+    "LD f[2]\nCAL f[1](CU := TRUE)\nST u",
+    "LD t\nCAL c(PV := i)\nST u\nCAL t(CU := TRUE)",
+    "T: LD t\nJMP L\nL: ST u\nCAL t(CU := TRUE)\nLD n\nADD 1\nST n\nLT 3\nJMPC T",
+  ])("%j is accepted", (body) => {
+    for (const options of Object.values(SETS)) {
+      expect(run(VARS, body, options)).toEqual([]);
+    }
+  });
 });

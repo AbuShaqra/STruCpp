@@ -32,6 +32,7 @@ import { blockNamed } from "../frontend/declaration-index.js";
 import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
 import { INTEGER_TYPES, commonIntegerType } from "./calculation-type.js";
 import type { IntegerType } from "./calculation-type.js";
+import { changeBeforeRead, type CodeOwner } from "./il-value-changes.js";
 import type { Scope, SymbolTables } from "./symbol-table.js";
 import type { HeldType, TypeChecker } from "./type-checker.js";
 import {
@@ -70,7 +71,7 @@ interface Held {
   mixed?: "unlike" | "wider";
 }
 
-interface Body {
+interface Body extends CodeOwner {
   varBlocks: VarBlock[];
   body: Statement[];
 }
@@ -173,6 +174,7 @@ class AccumulatorTyper {
         continue;
       }
       if (value !== undefined && second === undefined) {
+        this.refuseChanged(pou, t.name, value, scope, fbName);
         this.writeInPlace(pou, t.name, value);
         t.held = {
           type: { name: "LINT", referenceKind: "none" },
@@ -381,6 +383,40 @@ class AccumulatorTyper {
       }
     });
     return found;
+  }
+
+  /** An error where `value`, read in the place of the temporary `name`, may not be the one loaded any more. */
+  private refuseChanged(
+    pou: Body,
+    name: string,
+    value: Expression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): void {
+    const upper = name.toUpperCase();
+    let load: Statement | undefined;
+    this.eachNode(pou.body, (node) => {
+      if (
+        node.kind === "AssignmentStatement" &&
+        temporaryName((node as AssignmentStatement).target) === upper
+      ) {
+        load = node as AssignmentStatement;
+      }
+    });
+    if (load === undefined) return;
+    const { ast, tables, checker } = this;
+    const change = changeBeforeRead(
+      pou.body,
+      load,
+      value,
+      (e) => temporaryName(e) === upper,
+      { pou, ast, tables, checker, scope, fbName },
+    );
+    if (change === undefined) return;
+    this.report(
+      `The accumulator cannot carry this value past line ${change.sourceSpan.startLine}, which may change it: no variable holds a copy of it`,
+      value.sourceSpan,
+    );
   }
 
   /** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
