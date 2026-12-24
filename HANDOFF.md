@@ -2975,8 +2975,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 parallel, each on its own `claude/*` branch. The branch `cloud-work` holds their list (`WORKERS.tsv`), their jobs and
 rules (`WORK.md`) and the check:
 `git fetch -q origin cloud-work && git show origin/cloud-work:check-workers.sh | bash`
-QUIET (no push for 25 minutes) or MISSING (no branch): read the run's log (`RemoteTrigger`, `get_run_log`) and start the
-job again. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
+The account runs about 13 containers at once (measured 2026-12-24). A run beyond that logs `Too many tasks at once` or stays at
+`Allocating sandbox`: a run of the worker trigger waits, a scheduled one is tried again about every 6 minutes. Test shards wait in
+the same line. So NO-BRANCH mostly means waiting: do not start the job twice. `list_runs` shows `worker_status: running` for a real one.
+QUIET (no push for 25 minutes): read the run's log (`RemoteTrigger`, `get_run_log`) and start the job again if it ended. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
 `{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 12 minutes)
 ends with its session: create it again. Keep as many workers busy as is useful until Saturday morning, 2026-12-26. Nothing
 private may go into a job. A worker never merges: its branch is reviewed, tested as a whole and merged from here.
