@@ -55,7 +55,11 @@ import {
   type ConstantLookup,
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
-import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
+import {
+  exactIntegerValue,
+  exactNumber,
+  integerTypeRange,
+} from "../literal-utils.js";
 
 /**
  * A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name.
@@ -3371,17 +3375,23 @@ export function resolveArrayBounds(
   };
   const bound = (expr: Expression): number | undefined => {
     const result = evaluate(expr, "an ARRAY");
-    if ("value" in result) {
-      // A bound of constants is used exactly (a sum past 2^53 is not a double)
-      const exact = resolver.exact(expr);
-      if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-        return Number(exact);
-      }
-      return result.value;
-    }
+    // A bound of constants is used exactly (a sum past 2^53 is not a double)
     const exact = resolver.exact(expr);
-    if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-      return Number(exact);
+    const value =
+      exact !== undefined
+        ? exactNumber(exact)
+        : "value" in result && Number.isSafeInteger(result.value)
+          ? result.value
+          : undefined;
+    if (value !== undefined) return value;
+    if (exact !== undefined || "value" in result) {
+      errors.push(
+        diagnostic(
+          expr,
+          `The ARRAY bound ${exact ?? "here"} is not supported: past 2^53 (9007199254740992) not every bound can be held exactly`,
+        ),
+      );
+      return undefined;
     }
     errors.push({
       message: `The bounds of an ARRAY must be integer constants: ${

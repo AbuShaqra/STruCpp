@@ -242,6 +242,48 @@ describe("the constants a library's archive records", () => {
   });
 });
 
+describe("an ARRAY bound past 2^53", () => {
+  const refusal = (value: string): string =>
+    `The ARRAY bound ${value} is not supported: past 2^53 (9007199254740992) not every bound can be held exactly`;
+  const wide = "9007199254740995..9007199254740997";
+  const both = ["9007199254740995", "9007199254740997"].map(refusal);
+
+  it.each([
+    ["a variable", program([wide]), both],
+    [
+      "a named type",
+      `TYPE TA : ARRAY[${wide}] OF INT; END_TYPE\n${program([])}`,
+      both,
+    ],
+    [
+      "a POINTER TO ARRAY",
+      `PROGRAM Main VAR p : POINTER TO ARRAY[${wide}] OF INT; END_VAR END_PROGRAM`,
+      both,
+    ],
+    [
+      "a STRUCT's member",
+      `TYPE S : STRUCT a : ARRAY[${wide}] OF INT; END_STRUCT END_TYPE\n${program([])}`,
+      both,
+    ],
+    [
+      "a constant and a negative bound",
+      program(
+        ["-9007199254740993..K - 9007199254740994"],
+        "VAR_GLOBAL CONSTANT K : LINT := 1; END_VAR",
+      ),
+      ["-9007199254740993", "-9007199254740993"].map(refusal),
+    ],
+  ])("is refused where its double is another: %s", (_, st, expected) => {
+    expect(messages(build(st))).toEqual(expected);
+  });
+
+  it("is taken where it is held exactly", () => {
+    const r = build(program(["9007199254740992..9007199254740994"]));
+    expect(messages(r)).toEqual([]);
+    expect(bounds(r)).toEqual(["9007199254740992, 9007199254740994"]);
+  });
+});
+
 describe("a constant two libraries declare", () => {
   const constant = "VAR_GLOBAL CONSTANT CN : INT := 3; END_VAR";
   const warning =

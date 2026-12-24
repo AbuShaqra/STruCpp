@@ -13,6 +13,7 @@ import {
   decodeStringLiteral,
   exactIntegerLiteralValue,
   exactIntegerValue,
+  exactNumber,
 } from "../literal-utils.js";
 import type {
   CompilationUnit,
@@ -5249,7 +5250,8 @@ export class ASTBuilder {
       if (expr.kind === "LiteralExpression") {
         // A typed integer literal is exact (`SINT#16#FF` is -1)
         const exact = exactIntegerValue(expr);
-        if (exact !== undefined) return Number(exact);
+        // Past 2^53 its double may be another: resolveArrayBounds refuses that
+        if (exact !== undefined) return exactNumber(exact);
         // `TRUE`, `'5'` and `2.0` are no integers
         if (expr.literalType !== "INT") return undefined;
         const val = Number(expr.value);
