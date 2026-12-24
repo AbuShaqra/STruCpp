@@ -8,7 +8,9 @@
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
 
-const source = (properties: string): string => `TYPE Pri : INT(0..9) := 4; END_TYPE
+const source = (
+  properties: string,
+): string => `TYPE Pri : INT(0..9) := 4; END_TYPE
 VAR_GLOBAL CONSTANT ft : LTIME := LTIME#3ms; zero : INT; END_VAR
 PROGRAM PA
 VAR n : INT; END_VAR

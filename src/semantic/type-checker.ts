@@ -150,6 +150,7 @@ import {
   orderConfigurationGlobals,
   orderGlobals,
 } from "./global-order.js";
+import { enumMemberSets, isEnumLiteralReference } from "./fb-init-stores.js";
 import { staleFbInitReads } from "./fb-init-order.js";
 import {
   enumNameClashes,
@@ -586,6 +587,14 @@ const MEASURING_FUNCTIONS = new Set([
   "LOWER_BOUND",
   "SIZEOF",
   "XSIZEOF",
+]);
+
+/** Functions whose argument is measured or addressed, not read. */
+const UNREAD_ARGUMENT_FUNCTIONS = new Set([
+  ...MEASURING_FUNCTIONS,
+  "ADR",
+  "REF",
+  "__ISVALIDREF",
 ]);
 
 /** A bare variable name (no index, member or dereference), upper-cased. */
@@ -17021,6 +17030,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.fb_init)) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
+    this.refuseGlobalSelfReads(ast, all, later);
     if (this.strict || this.inOutErrors) {
       const topLevel = orderGlobals(ast);
       for (const [ordered, outer] of [
@@ -17052,6 +17062,53 @@ export class TypeChecker {
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
     this.warnUnboundInstanceReferenceReads(ast);
+  }
+
+  /**
+   * A global whose initial value reads it by name: its storage is not set yet.
+   * Its address, size and bounds are known, and a read through code is a cycle.
+   */
+  private refuseGlobalSelfReads(
+    ast: CompilationUnit,
+    { order, cycles }: GlobalOrder,
+    errors: Array<{ message: string; span: SourceSpan }>,
+  ): void {
+    const enumMembers = enumMemberSets(ast);
+    for (const { decl, name } of order) {
+      const self = name.toUpperCase();
+      if (
+        decl.initialValue === undefined ||
+        cycles.some((c) => c.length === 1 && c[0] === self)
+      ) {
+        continue;
+      }
+      let at: SourceSpan | undefined;
+      walkAST(decl.initialValue, (node) => {
+        if (at !== undefined) return false;
+        if (node.kind === "FunctionCallExpression") {
+          const callee = (node as FunctionCallExpression).functionName;
+          return UNREAD_ARGUMENT_FUNCTIONS.has(callee.toUpperCase()) &&
+            this.findUserFunction(callee) === undefined
+            ? false
+            : undefined;
+        }
+        if (node.kind !== "VariableExpression") return undefined;
+        const v = node as VariableExpression;
+        if (
+          v.name.toUpperCase() === self &&
+          !isEnumLiteralReference(v, enumMembers)
+        ) {
+          at = v.sourceSpan;
+        }
+        return undefined;
+      });
+      if (at !== undefined) {
+        errors.push({
+          message: `The initial value of global '${name}' reads '${name}' itself, which has no value yet`,
+          span: at,
+        });
+      }
+    }
   }
 
   /**
