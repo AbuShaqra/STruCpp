@@ -1557,12 +1557,166 @@ END_PROGRAM
   },
 ];
 
+/** What a FUNCTION, METHOD or PROPERTY of a renamed enumeration's alias starts at. */
+const RESULTS: Case[] = [
+  {
+    name: "a FUNCTION result",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Mid : (Q1, Q2, Q3); Trb : Mid := Q3;
+END_TYPE
+FUNCTION F : Trb
+VAR_INPUT b : BOOL; END_VAR
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r : INT; END_VAR
+r := TO_INT(F(TRUE));
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "2",
+  },
+  {
+    name: "METHOD and PROPERTY results and inputs left out",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Mid : (Q1, Q2, Q3); Trb : Mid := Q3;
+END_TYPE
+TYPE Arr : ARRAY[0..1] OF Mid := [Q3, Q2];
+END_TYPE
+FUNCTION_BLOCK G
+METHOD M : Trb
+END_METHOD
+PROPERTY P : Trb GET END_GET
+END_PROPERTY
+METHOD N : INT
+VAR_INPUT e : Trb; END_VAR
+N := TO_INT(e);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION I : INT
+VAR_INPUT e : Trb; END_VAR
+I := TO_INT(e);
+END_FUNCTION
+FUNCTION J : INT
+VAR_INPUT e : Arr; END_VAR
+J := TO_INT(e[0]);
+END_FUNCTION
+FUNCTION A2 : Arr
+VAR_INPUT x : BOOL; END_VAR
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR g : G; a : Arr; r : INT; END_VAR
+a := A2(TRUE); r := TO_INT(g.M())+TO_INT(g.P)*10+g.N()*100+I()*1000+J()*10000; r := r + TO_INT(a[1]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "22223",
+  },
+  {
+    name: "the same in a second library",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Mid : (Q1, Q2, Q3); Trb : Mid := Q3;
+END_TYPE
+TYPE Arr : ARRAY[0..1] OF Mid := [Q3, Q2];
+END_TYPE
+`,
+      LB: `
+FUNCTION F : Trb
+VAR_INPUT b : BOOL; END_VAR
+END_FUNCTION
+FUNCTION_BLOCK G
+METHOD M : Trb
+END_METHOD
+PROPERTY P : Trb GET END_GET
+END_PROPERTY
+METHOD N : INT
+VAR_INPUT e : Trb; END_VAR
+N := TO_INT(e);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION I : INT
+VAR_INPUT e : Trb; END_VAR
+I := TO_INT(e);
+END_FUNCTION
+FUNCTION J : INT
+VAR_INPUT e : Arr; END_VAR
+J := TO_INT(e[0]);
+END_FUNCTION
+FUNCTION AA : Arr
+VAR_INPUT x : BOOL; END_VAR
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR g : G; a : Arr; r : INT; END_VAR
+a := AA(TRUE); r := TO_INT(g.M())+TO_INT(g.P)*10+g.N()*100+I()*1000+J()*10000; r := r + TO_INT(a[1]) + TO_INT(F(TRUE));
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "22225",
+  },
+  {
+    name: "the same in the program",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Mid : (Q1, Q2, Q3); Trb : Mid := Q3;
+END_TYPE
+TYPE Arr : ARRAY[0..1] OF Mid := [Q3, Q2];
+END_TYPE
+`,
+    },
+    program: `
+FUNCTION F : Trb
+VAR_INPUT b : BOOL; END_VAR
+END_FUNCTION
+FUNCTION_BLOCK G
+METHOD M : Trb
+END_METHOD
+PROPERTY P : Trb GET END_GET
+END_PROPERTY
+METHOD N : INT
+VAR_INPUT e : Trb; END_VAR
+N := TO_INT(e);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION I : INT
+VAR_INPUT e : Trb; END_VAR
+I := TO_INT(e);
+END_FUNCTION
+FUNCTION J : INT
+VAR_INPUT e : Arr; END_VAR
+J := TO_INT(e[0]);
+END_FUNCTION
+PROGRAM Main
+VAR g : G; a : Arr; r : INT; END_VAR
+r := TO_INT(g.M())+TO_INT(g.P)*10+g.N()*100+I()*1000+J()*10000; r := r + TO_INT(a[1]) + TO_INT(F(TRUE));
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "22225",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
   ["A library's FUNCTION named like a standard one", STANDARD_NAMES],
   ["A TYPE's default holding lists", LISTS],
   ["A TYPE named like a runtime name in a second library", RENAMED_TYPES],
+  ["A result or input of a renamed enumeration's alias", RESULTS],
 ];
 
 function optionsOf(set: DialectSet): {
