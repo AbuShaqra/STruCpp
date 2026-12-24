@@ -51,7 +51,7 @@ const MAX_BIT_ADDRESS = 0x0fffffff;
 
 interface Context {
   /** The value of `__POUNAME()` here, or undefined where there is none. */
-  pouName: string | undefined;
+  pouName: () => string | undefined;
   section: "Decl" | "Impl";
   /** Variables in scope, by upper-case name, innermost first. */
   variables: Pick<NameScope<VarDeclaration>, "get" | "has">;
@@ -366,8 +366,8 @@ export function lowerPouOperators(
           : `Line ${span.startLine} (Decl)`;
       return stringLiteral(text, span);
     }
-    if (ctx.pouName === undefined) return undefined;
-    return stringLiteral(ctx.pouName, span);
+    const pouName = ctx.pouName();
+    return pouName === undefined ? undefined : stringLiteral(pouName, span);
   };
 
   const rewrite = (node: unknown, ctx: Context): void => {
@@ -411,8 +411,9 @@ export function lowerPouOperators(
   };
 
   const noMethods: ReadonlySet<string> = new Set();
+  // The name is a function: its spelling costs reading the file's tokens
   const pou = (
-    pouName: string | undefined,
+    pouName: () => string | undefined,
     variables: Pick<NameScope<VarDeclaration>, "get" | "has">,
     decls: unknown,
     body: unknown,
@@ -471,18 +472,18 @@ export function lowerPouOperators(
 
   const owners = [...ast.programs, ...ast.functionBlocks];
   for (const fn of ast.functions) {
-    pou(name(fn.name, fn.sourceSpan), scope(fn.varBlocks), fn.varBlocks, [
+    pou(() => name(fn.name, fn.sourceSpan), scope(fn.varBlocks), fn.varBlocks, [
       fn.body,
     ]);
   }
   for (const owner of owners) {
-    const ownerName = name(owner.name, owner.sourceSpan);
+    const ownerName = (): string => name(owner.name, owner.sourceSpan);
     const ownerScope = scope(owner.varBlocks);
     const methods = callables(owner);
     pou(ownerName, ownerScope, owner.varBlocks, owner.body, methods);
     for (const m of owner.methods) {
       pou(
-        `${ownerName}.${name(m.name, m.nameSpan ?? m.sourceSpan)}`,
+        () => `${ownerName()}.${name(m.name, m.nameSpan ?? m.sourceSpan)}`,
         scope(m.varBlocks, owner.varBlocks),
         [m.varBlocks, m.returnType],
         m.body,
@@ -491,7 +492,7 @@ export function lowerPouOperators(
     }
     for (const a of owner.actions) {
       pou(
-        `${ownerName}.${name(a.name, a.sourceSpan)}`,
+        () => `${ownerName()}.${name(a.name, a.sourceSpan)}`,
         ownerScope,
         [],
         a.body,
@@ -500,7 +501,8 @@ export function lowerPouOperators(
     }
     if (owner.kind === "FunctionBlockDeclaration") {
       for (const p of owner.properties) {
-        const propName = `${ownerName}.${name(p.name, p.sourceSpan)}`;
+        const propName = (): string =>
+          `${ownerName()}.${name(p.name, p.sourceSpan)}`;
         // Each accessor's locals are in scope only in that accessor.
         for (const [blocks, body] of [
           [p.getterVarBlocks ?? [], p.getter],
@@ -515,11 +517,13 @@ export function lowerPouOperators(
     const owner = owners.find(
       (o) => o.name.toUpperCase() === a.owner?.toUpperCase(),
     );
-    const ownerName = owner ? name(owner.name, owner.sourceSpan) : a.owner;
     pou(
-      ownerName === undefined
-        ? undefined
-        : `${ownerName}.${name(a.name, a.sourceSpan)}`,
+      () => {
+        const ownerName = owner ? name(owner.name, owner.sourceSpan) : a.owner;
+        return ownerName === undefined
+          ? undefined
+          : `${ownerName}.${name(a.name, a.sourceSpan)}`;
+      },
       owner ? scope(owner.varBlocks) : globals,
       [],
       a.body,
@@ -528,17 +532,17 @@ export function lowerPouOperators(
   }
   for (const t of ast.types) {
     pou(
-      name(t.name, t.sourceSpan),
+      () => name(t.name, t.sourceSpan),
       globals,
       [t.definition, t.defaultValue],
       [],
     );
   }
   for (const block of ast.globalVarBlocks) {
-    pou(block.globalListName, globals, [block], []);
+    pou(() => block.globalListName, globals, [block], []);
   }
   for (const c of ast.configurations) {
-    pou(name(c.name, c.sourceSpan), globals, c.varBlocks, []);
+    pou(() => name(c.name, c.sourceSpan), globals, c.varBlocks, []);
   }
   return errors;
 }

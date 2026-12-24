@@ -539,13 +539,27 @@ export function memberNameCollisions(
     }
     return out;
   };
+  const byCppName = (
+    entries: readonly Entry[],
+  ): ReadonlyMap<string, readonly Entry[]> => {
+    const out = new Map<string, Entry[]>();
+    for (const e of entries) {
+      const same = out.get(e.cpp);
+      if (same === undefined) out.set(e.cpp, [e]);
+      else same.push(e);
+    }
+    return out;
+  };
   // Of two entries of one C++ name, the one keeping its written name moves
-  const scan = (own: Entry[], others: Entry[]): boolean => {
+  const scan = (
+    own: Entry[],
+    ...others: ReadonlyArray<ReadonlyMap<string, readonly Entry[]>>
+  ): boolean => {
     let grew = false;
-    const all = [...own, ...others];
+    const all = [byCppName(own), ...others];
     for (const e of own) {
-      for (const o of all) {
-        if (o === e || o.cpp !== e.cpp || o.written === e.written) continue;
+      for (const o of all.flatMap((entries) => entries.get(e.cpp) ?? [])) {
+        if (o === e || o.written === e.written) continue;
         if (
           o.methodOf !== undefined &&
           e.cpp !== e.written &&
@@ -585,13 +599,14 @@ export function memberNameCollisions(
     members: Entry[],
   ): boolean => {
     let grew = false;
+    const inherited = byCppName(members);
     for (const m of methods) {
       const scope = collisionScope(owner, m.name);
       const own = [
         ...declared(scope, m.varBlocks, isLocal, undefined),
         ...parameters(scope, m.varBlocks, m.returnType),
       ];
-      if (scan(own, [...members, ...externals(m.varBlocks)])) grew = true;
+      if (scan(own, inherited, byCppName(externals(m.varBlocks)))) grew = true;
     }
     return grew;
   };
@@ -601,12 +616,7 @@ export function memberNameCollisions(
       const all = classEntries(fb.name);
       const upper = fb.name.toUpperCase();
       const own = all.filter((e) => e.scope === upper);
-      if (
-        scan(
-          own,
-          all.filter((e) => e.scope !== upper),
-        )
-      )
+      if (scan(own, byCppName(all.filter((e) => e.scope !== upper))))
         grew = true;
       if (methodLocals(fb.name, fb.methods, classEntries(fb.name))) grew = true;
     }
@@ -617,7 +627,7 @@ export function memberNameCollisions(
         ...fixed(prog.methods.map((m) => m.name)),
         ...externals(prog.varBlocks),
       ];
-      if (scan(own, others)) grew = true;
+      if (scan(own, byCppName(others))) grew = true;
       const members = [
         ...declared(upper, prog.varBlocks, isMember, undefined),
         ...others,
@@ -630,7 +640,7 @@ export function memberNameCollisions(
         ...declared(upper, fn.varBlocks, isLocal, undefined),
         ...parameters(upper, fn.varBlocks, fn.returnType),
       ];
-      if (scan(own, externals(fn.varBlocks))) grew = true;
+      if (scan(own, byCppName(externals(fn.varBlocks)))) grew = true;
     }
     for (const t of ast.types) {
       // A UNION's members share their storage; not scanned
@@ -645,7 +655,7 @@ export function memberNameCollisions(
           scope: upper,
         })),
       );
-      if (scan(own, [])) grew = true;
+      if (scan(own)) grew = true;
     }
     if (!grew) break;
   }

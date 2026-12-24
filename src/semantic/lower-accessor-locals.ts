@@ -205,6 +205,7 @@ export function lowerAccessorLocals(
 ): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
+    let names: InstanceNames | undefined;
     for (const prop of fb.properties) {
       // A GET is a const C++ member: one that changes or calls the instance
       // runs as a method too, as one with locals does.
@@ -214,9 +215,8 @@ export function lowerAccessorLocals(
         prop.getter.length > 0 &&
         getterChangesInstance(
           unit,
-          fb,
+          (names ??= instanceNames(unit, fb, libraryBase)),
           prop,
-          libraryBase,
           libraryTypeDefinition,
           libraryInterface,
         )
@@ -343,23 +343,22 @@ function bindsMember(
   });
 }
 
-/**
- * Whether a GET body writes a member of its FB (a base's included), calls a
- * method of it, invokes a member, or returns an interface: what a const C++
- * getter cannot do.
- */
-function getterChangesInstance(
+interface InstanceNames {
+  /** Variables and PROPERTYs, upper-cased. */
+  members: ReadonlySet<string>;
+  methods: ReadonlySet<string>;
+}
+
+/** The names of a block's members and METHODs, its bases' included. */
+function instanceNames(
   unit: CompilationUnit,
   fb: FunctionBlockDeclaration,
-  prop: PropertyDeclaration,
   libraryBase: (
     upper: string,
     fromLibrary?: string,
     fromBlock?: string,
   ) => LibraryBaseShape | undefined,
-  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
-  libraryInterface: (upper: string) => boolean = () => false,
-): boolean {
+): InstanceNames {
   const members = new Set<string>();
   const methods = new Set<string>();
   const seen = new Set<string>();
@@ -393,6 +392,21 @@ function getterChangesInstance(
       current = base === undefined ? undefined : blockNamed(unit, base);
     }
   }
+  return { members, methods };
+}
+
+/**
+ * Whether a GET body writes a member of its FB (a base's included), calls a
+ * method of it, invokes a member, or returns an interface: what a const C++
+ * getter cannot do.
+ */
+function getterChangesInstance(
+  unit: CompilationUnit,
+  { members, methods }: InstanceNames,
+  prop: PropertyDeclaration,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
+  libraryInterface: (upper: string) => boolean = () => false,
+): boolean {
   // An interface result refers to an instance: bound in a const getter, the
   // instance would be const (`PJ := inner`).
   if (namesInterface(unit, prop.type, libraryInterface, libraryTypeDefinition))

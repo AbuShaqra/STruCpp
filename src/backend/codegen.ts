@@ -48,6 +48,7 @@ import type {
   MethodDeclaration,
   VarBlock,
   InterfaceDeclaration,
+  ProgramDeclaration,
   PropertyDeclaration,
   Visibility,
   ASTNode,
@@ -1452,6 +1453,11 @@ export class CodeGenerator {
   private functionEffectsCache = new Map<string, BodyEffects>();
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
   private implementingPousCache = new Map<string, string[] | undefined>();
+  private derivedBlockNames: ReadonlyMap<string, string[]> | undefined;
+  private readonly methodPous = new WeakMap<
+    MethodDeclaration,
+    FunctionBlockDeclaration | ProgramDeclaration
+  >();
   private readonly blockChains = new Map<
     FunctionBlockDeclaration,
     readonly FunctionBlockDeclaration[]
@@ -12129,15 +12135,49 @@ export class CodeGenerator {
       const decl = this.findMethodDeclaration(owner, name);
       if (decl === undefined) return undefined;
       if (out.some((b) => b.decl === decl)) continue;
-      const fb = this.ast.functionBlocks.find((f) => f.methods.includes(decl));
-      const prog =
-        fb === undefined
-          ? this.ast.programs.find((p) => p.methods.includes(decl))
-          : undefined;
-      const declaring = fb?.name ?? prog?.name;
-      if (declaring === undefined) return undefined;
-      out.push({ decl, declaring, program: prog !== undefined });
+      const pou = this.pouDeclaring(this.ast, decl);
+      if (pou === undefined) return undefined;
+      out.push({
+        decl,
+        declaring: pou.name,
+        program: pou.kind === "ProgramDeclaration",
+      });
     }
+    return out;
+  }
+
+  /** The FUNCTION_BLOCK, else the PROGRAM, of `ast` that declares `method`. */
+  private pouDeclaring(
+    ast: CompilationUnit,
+    method: MethodDeclaration,
+  ): FunctionBlockDeclaration | ProgramDeclaration | undefined {
+    const known = this.methodPous.get(method);
+    if (known !== undefined) return known;
+    const pou =
+      ast.functionBlocks.find((f) => f.methods.includes(method)) ??
+      ast.programs.find((p) => p.methods.includes(method));
+    // One search fills in the METHODs beside it
+    for (const m of pou?.methods ?? []) this.methodPous.set(m, pou!);
+    return pou;
+  }
+
+  /** Every FUNCTION_BLOCK's name under each block it is, itself included, in source order. */
+  private derivedBlocks(
+    fbs: readonly FunctionBlockDeclaration[],
+    chain: (
+      fb: FunctionBlockDeclaration,
+    ) => readonly FunctionBlockDeclaration[],
+  ): ReadonlyMap<string, string[]> {
+    if (this.derivedBlockNames !== undefined) return this.derivedBlockNames;
+    const out = new Map<string, string[]>();
+    for (const fb of fbs) {
+      for (const base of new Set(chain(fb).map((f) => f.name.toUpperCase()))) {
+        const names = out.get(base);
+        if (names === undefined) out.set(base, [fb.name]);
+        else names.push(fb.name);
+      }
+    }
+    this.derivedBlockNames = out;
     return out;
   }
 
@@ -12190,9 +12230,7 @@ export class CodeGenerator {
           .map((fb) => fb.name);
         out = found.length > 0 ? found : undefined;
       } else if (declarationNamed(fbs, upper) !== undefined) {
-        out = fbs
-          .filter((fb) => chain(fb).some((f) => f.name.toUpperCase() === upper))
-          .map((fb) => fb.name);
+        out = this.derivedBlocks(fbs, chain).get(upper) ?? [];
       } else {
         const prog = declarationNamed(ast.programs, upper);
         out = prog === undefined ? undefined : [prog.name];
@@ -24828,20 +24866,28 @@ export class CodeGenerator {
 
     const sorted: HeaderClassNode[] = [];
     const drain = (): void => {
-      while (queue.length > 0) {
-        const key = queue.shift()!;
+      // The nodes naming each one, in the order of `deps`
+      const dependents = new Map<string, string[]>();
+      for (const [nodeKey, nodeDeps] of deps) {
+        for (const dep of nodeDeps) {
+          const users = dependents.get(dep);
+          if (users === undefined) dependents.set(dep, [nodeKey]);
+          else users.push(nodeKey);
+        }
+      }
+      for (let next = 0; next < queue.length; next++) {
+        const key = queue[next]!;
         sorted.push(nodeMap.get(key)!);
 
         // Reduce in-degree for nodes that depend on this one
-        for (const [nodeKey, nodeDeps] of deps) {
-          if (nodeDeps.has(key)) {
-            nodeDeps.delete(key);
-            const newDeg = inDegree.get(nodeKey)! - 1;
-            inDegree.set(nodeKey, newDeg);
-            if (newDeg === 0) queue.push(nodeKey);
-          }
+        for (const nodeKey of dependents.get(key) ?? []) {
+          if (deps.get(nodeKey)?.delete(key) !== true) continue;
+          const newDeg = inDegree.get(nodeKey)! - 1;
+          inDegree.set(nodeKey, newDeg);
+          if (newDeg === 0) queue.push(nodeKey);
         }
       }
+      queue.length = 0;
     };
     drain();
 
