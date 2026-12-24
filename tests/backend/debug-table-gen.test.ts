@@ -428,8 +428,8 @@ END_CONFIGURATION
       // `.value`.
       const result = compile(globalsSource);
       const cpp = result.debugTableCpp!;
-      expect(cpp).toContain("&GXRUN.value");
-      expect(cpp).toContain("&GICOUNT.value");
+      expect(cpp).toContain("&::strucpp::GXRUN.value");
+      expect(cpp).toContain("&::strucpp::GICOUNT.value");
       // Must NOT reach through the configuration instance any more.
       expect(cpp).not.toContain("&g_config.GXRUN.value");
     });
