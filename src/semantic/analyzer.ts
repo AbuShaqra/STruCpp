@@ -796,6 +796,11 @@ function droppedFractionDigits(literal: LiteralExpression): string | undefined {
   return `${unit[0]} literal '${literal.rawValue}' has digits below ${unit[2]}, the ${unit[0]} resolution`;
 }
 
+/** The error for THIS or SUPER in a POU without instances. */
+function outsideBlockMessage(name: string): string {
+  return `${name} exists only in a FUNCTION_BLOCK, which has instances`;
+}
+
 /** Where a METHOD differs from the one it stands for. */
 interface SignatureMismatch {
   detail: string;
@@ -13063,7 +13068,9 @@ export class SemanticAnalyzer {
       return;
     }
     this.addError(
-      `Undeclared function '${upper}'`,
+      upper === "THIS" || upper === "SUPER"
+        ? outsideBlockMessage(upper)
+        : `Undeclared function '${upper}'`,
       span.startLine,
       span.startCol,
       span.file,
@@ -13290,7 +13297,7 @@ export class SemanticAnalyzer {
     if (name === "") return;
     this.addError(
       upper === "THIS" || upper === "SUPER"
-        ? `${upper} exists only in a FUNCTION_BLOCK, which has instances`
+        ? outsideBlockMessage(upper)
         : name.startsWith("%")
           ? `The direct address ${name} is no variable here; only the body of a PROGRAM, FUNCTION or FUNCTION_BLOCK uses an address without a name`
           : `Undeclared variable '${name}'`,
