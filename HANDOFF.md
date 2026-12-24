@@ -758,7 +758,8 @@ This file is the summary; that file is the detail.
   - 37B: a pointer is no longer typed as what it points to; `REFERENCE TO POINTER TO` works. `q - p` is an INT for every pointee.
   - 40A: a CASE range ends where the selector's type does, with a warning, in every set. 40C: TO_STRING, TO_WSTRING and TO_BOOL of an address warn; `strucpp_force_capture` returns 5 also while a global's lock is held.
 - **A default that completes a list (`addWrittenNodes`, `type-defaults.ts`, `wip/merge-clean`):** a TEST's own variable K was read in a TYPE's default K where an earlier pass had completed the list. Test: `cli-test-type-defaults`.
-  - 30B: the blocks of a test file stand in any order; a CONFIGURATION's constant is a bound in a test; large variables of a TEST are on the heap; MOCK reaches a block through its base. Left: package 44B.
+  - 30B: the blocks of a test file stand in any order; a CONFIGURATION's constant is a bound in a test; large variables of a TEST are on the heap; MOCK reaches a block through its base.
+  - 44B: a member of a PROGRAM (`MAIN.x`) has its declared type in statements and tests (`headSymbol`, `type-checker.ts`): checks and warnings as for a STRUCT member. Left: items 468 to 471.
   - 40B: the POU's own result is checked and copied as a local variable is: a type mismatch is a warning with a copy, under iec-3 an error. VAR_STAT is ready before the global instances. Left: package 45A.
   - 41D: after `MOCK x` a TEST or SETUP writes x's outputs, in every set, no switch. The order is checked as written, not as run. Left: package 45A; branches that join (`IF n < 1 THEN n := 1; END_IF`) still warn before a FOR, on purpose.
   - 41A: named arguments of a standard function run as written; the edge of an inherited input is computed in the derived block too (a base from an older archive: rebuild the library; not where a METHOD, ACTION or PROPERTY calls SUPER^()). Left: package 46A.
@@ -769,7 +770,7 @@ This file is the summary; that file is the detail.
   - 42B: each call in an index, address or copied in-out runs once, in written order; a getter's effects are in the archive (rebuild libraries to have them).
   - 44A: start-up: `lookahead.ts` builds the parser's tables with a hash on first use, keywords are looked up by word. 71,892 parses and 1,326 compilations equal to before. `STLexer` and `TestLexer` are no longer exported.
 - **Review r6 (31A, 31C, 35A, 36A, 37A, 37B):** `(us - ui) - (-ud)` is wrong in the default set and iec-3 (regression, package 45A). `F(ui - 5)` with an INT subrange faults in the TwinCAT set; measured (Probe160): TwinCAT cuts it to the base type first, so -2 is in range (item 460, package 47B).
-- **Hunts 20 and 23 to 26 are read:** packages 40A to 42B, 44A and 47A. Hunt 27 (deep inheritance) and review r7 are the last ones: no new ones (user, 2026-12-24). Findings without a package: FINDINGS-NEW.md on `cloud-work`, items 461 to 467.
+- **Hunts 20 and 23 to 26 are read:** packages 40A to 42B, 44A and 47A. Hunt 27 (deep inheritance) and review r7 are the last ones: no new ones (user, 2026-12-24). Findings without a package: FINDINGS-NEW.md on `cloud-work`, items 461 to 471.
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
 - **Two private projects built with TwinCAT 4024.79 (copies, 2026-12-24):** the errors our check gives for the PLC code of the one that builds there come from the declarations the toolkit passes, not from the compiler: a constant list of a
