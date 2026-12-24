@@ -1181,9 +1181,18 @@ export class STParser extends CstParser {
           {
             ALT: () => {
               // Typed enum: member, member, ...
-              this.AT_LEAST_ONE_SEP({
-                SEP: tokens.Comma,
-                DEF: () => this.SUBRULE(this.enumMember),
+              this.SUBRULE(this.enumMember);
+              this.MANY({
+                GATE: (): boolean =>
+                  this.LA(1).tokenType === tokens.Comma &&
+                  this.LA(2).tokenType !== tokens.RParen,
+                DEF: (): void => {
+                  this.CONSUME(tokens.Comma);
+                  this.SUBRULE2(this.enumMember);
+                },
+              });
+              this.OPTION2(() => {
+                this.CONSUME2(tokens.Comma);
               });
             },
           },
