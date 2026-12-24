@@ -177,6 +177,8 @@ import {
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
   BY_VALUE_COMPARE,
+  dividesMixedSigns,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
@@ -2512,6 +2514,7 @@ export class CodeGenerator {
         if (!["+", "-", "*", "/", "MOD"].includes(expr.operator)) {
           return undefined;
         }
+        if (expr.divideAs !== undefined) return expr.divideAs;
         const l = this.widenedPowerType(expr.left);
         const r = this.widenedPowerType(expr.right);
         if (l === "real" || r === "real") return "real";
@@ -2519,6 +2522,10 @@ export class CodeGenerator {
         if (r === undefined) return l;
         return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
       }
+      case "FunctionCallExpression":
+        return expr.comparisonOperator !== undefined && dividesMixedSigns(expr)
+          ? "LINT"
+          : undefined;
       default:
         return undefined;
     }
@@ -19563,6 +19570,7 @@ export class CodeGenerator {
     left: string,
     right: string,
   ): string {
+    [left, right] = divisionOperands(expr, left, right);
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -21800,6 +21808,7 @@ export class CodeGenerator {
       if (a.value.signedAs !== undefined) return a.value.signedAs;
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
+      if (dividesMixedSigns(a.value)) return "LINT";
       const t = this.inferExprType(a.value);
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
@@ -22953,7 +22962,11 @@ export class CodeGenerator {
         // An unsigned number is its own absolute value, a difference computed wide too
         if (nameUpper === "ABS" && args.length === 1) {
           const type = this.baseTypeName(expr.arguments[0]!.value);
-          if (type !== undefined && /^U(S|D|L)?INT$/.test(type)) {
+          if (
+            type !== undefined &&
+            /^U(S|D|L)?INT$/.test(type) &&
+            !dividesMixedSigns(expr.arguments[0]!.value)
+          ) {
             return `(${args[0]!})`;
           }
         }

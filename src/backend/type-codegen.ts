@@ -40,6 +40,7 @@ import {
   isBoolLogic,
   isComparison,
   isComparisonExpr,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   parenthesizedCpp,
@@ -1409,8 +1410,11 @@ export class TypeCodeGenerator {
   }
 
   private binaryExprToCpp(expr: BinaryExpression): string {
-    const left = this.expressionToCpp(expr.left);
-    const right = this.expressionToCpp(expr.right);
+    const [left, right] = divisionOperands(
+      expr,
+      this.expressionToCpp(expr.left),
+      this.expressionToCpp(expr.right),
+    );
     // An integer power stored in a REAL or LREAL (markRealPowers); else a
     // constant integer power is its exact value
     if (expr.operator === "**") {
@@ -1545,6 +1549,7 @@ export class TypeCodeGenerator {
         e.kind === "BinaryExpression" &&
         ["+", "-", "*", "/", "MOD"].includes(e.operator)
       ) {
+        wide ||= e.divideAs !== undefined;
         visit(e.left);
         visit(e.right);
       } else {

@@ -390,3 +390,88 @@ END_PROGRAM
     },
   );
 });
+
+const SIGNS =
+  "d : DINT := -7; ud : UDINT := 3; l : LINT := -7; ul : ULINT := 3; dw : DWORD := 3; lw : LWORD := 3; i : INT := -7;";
+
+const DIVISION_PROGRAM = `
+TYPE SD : DINT(-10..10); SU : UDINT(0..10);
+  S : STRUCT a : LINT := DINT#-7 / UDINT#3; b : LINT := MOD(DINT#-7, UDINT#3); END_STRUCT;
+END_TYPE
+VAR_GLOBAL CONSTANT K : LINT := DINT#-7 / UDINT#3; END_VAR
+FUNCTION G : LINT VAR_INPUT a : DINT; b : UDINT; END_VAR G := a / b; END_FUNCTION
+PROGRAM Main
+VAR r : ARRAY[1..26] OF LINT; ${SIGNS} sd : SD := -7; su : SU := 3; q : S; big : UDINT := 4000000000; one : DINT := 1;
+  a : ARRAY[0..1] OF LINT := [2(DINT#-7 MOD UDINT#3)]; p : REF_TO UDINT; s : STRING; END_VAR
+r[1] := d / ud; r[2] := d MOD ud; r[3] := DIV(d, ud); r[4] := MOD(d, ud); r[5] := i / ud;
+r[6] := d / dw; r[7] := ud / d; r[8] := ud / -1; r[9] := -7 / ud; r[10] := (1 - 8) / ud;
+r[11] := DIV(-7, ud); r[12] := DIV(IN2 := ud, IN1 := d); r[13] := DIV(sd, su); r[14] := sd / su;
+r[15] := big / one + 1; r[16] := one + (d / ud) * 2; r[17] := ABS(ud / -1); r[18] := MAX(ud / -1, -5);
+r[19] := q.a; r[20] := q.b; r[21] := K; r[22] := a[1]; r[23] := G(-7, 3);
+p := REF(ud); r[24] := d / p^; s := TO_STRING(d / ud); IF s = '-2' THEN r[25] := 1; END_IF; r[26] := -(d / ud);
+END_PROGRAM
+`;
+
+describe("division of a signed and an unsigned integer", () => {
+  for (const [name, options] of SETS) {
+    it.skipIf(!hasGpp)(`goes by value for 32 bits (${name})`, () => {
+      expect(run(DIVISION_PROGRAM, 26, options)).toEqual(
+        "-2 -1 -2 -1 -2 -2 0 -3 -2 -2 -2 -2 -2 -2 4000000001 -3 3 -3 -2 -1 -2 -1 -2 -2 1 2".split(
+          " ",
+        ),
+      );
+    });
+  }
+
+  it.skipIf(!hasGpp)("is signed for 64 bits", () => {
+    const body = `r[1] := l / ul; r[2] := DIV(l, ul); r[3] := l MOD ul; r[4] := MOD(l, ul); r[5] := l / lw; r[6] := ul / -1;`;
+    expect(
+      run(
+        `PROGRAM Main\nVAR r : ARRAY[1..6] OF LINT; ${SIGNS} END_VAR\n${body}\nEND_PROGRAM\n`,
+        6,
+      ),
+    ).toEqual(["-2", "-2", "-1", "-1", "-2", "-3"]);
+  });
+
+  it("warns for 64 bits, an error under iec-3 and --strict", () => {
+    for (const [body, message] of [
+      [
+        "l := l / ul;",
+        "'/' mixes unsigned ULINT and signed LINT: divided as LINT, not by value; convert one of them",
+      ],
+      [
+        "l := MOD(l, ul);",
+        "MOD mixes unsigned ULINT and signed LINT: divided as LINT, not by value; convert one of them",
+      ],
+      [
+        "ul := ul / -1;",
+        "'/' mixes unsigned ULINT and a negative constant: divided as LINT, not by value; convert one of them",
+      ],
+    ] as const) {
+      for (const options of [{}, { dialect: TWINCAT }]) {
+        expect(messages(SIGNS, body, options)).toEqual({
+          errors: [],
+          warnings: [message],
+        });
+      }
+      for (const options of [{ dialect: "iec-3" }, { strict: true }]) {
+        expect(messages(SIGNS, body, options).errors).toEqual([message]);
+      }
+    }
+  });
+
+  it("says nothing where the division is exact as written", () => {
+    for (const body of [
+      "d := d / ud;",
+      "ud := ud / 5;",
+      "ul := ul / DINT#2;",
+      "l := l / ud;",
+      "ul := ul MOD 7;",
+    ]) {
+      expect(messages(SIGNS, body, { strict: true })).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    }
+  });
+});

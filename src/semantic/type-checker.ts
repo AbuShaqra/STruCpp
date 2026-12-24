@@ -3882,7 +3882,7 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
-          this.typeTemporalCalls(t.defaultValue);
+          this.typeInitializerCalls(t.defaultValue);
           this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
           this.checkEnumElementAssignment(t.name, t.defaultValue);
         }
@@ -3989,11 +3989,11 @@ export class TypeChecker {
   }
 
   /**
-   * Check and type the standard function calls of dates and times in an
-   * initial value no statement check types (a default, an initializer's
+   * Check and type the standard function calls of dates and times, and DIV,
+   * MOD and NEG, in an initial value no statement check types (a default, an initializer's
    * element), so they are built as in a statement.
    */
-  private typeTemporalCalls(value: Expression): void {
+  private typeInitializerCalls(value: Expression): void {
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
     const temporal = (node: ASTNode): boolean => {
       if (node.kind === "LiteralExpression") {
@@ -4021,28 +4021,31 @@ export class TypeChecker {
       const call = node as FunctionCallExpression;
       if (
         call.resolvedType !== undefined ||
-        this.temporalCallsTyped.has(call) ||
+        this.initializerCallsTyped.has(call) ||
         !this.isStandardFunctionCall(call, scope) ||
         isConversion(call.functionName)
       ) {
         return;
       }
-      let found = false;
+      // DIV, MOD and NEG are built as their operators, as in a statement
+      let found = ["DIV", "MOD", "NEG"].includes(
+        call.functionName.toUpperCase(),
+      );
       walkAST(call, (inner) => {
         found ||= temporal(inner);
       });
       if (!found) return;
       walkAST(call, (inner) => {
         if (inner.kind === "FunctionCallExpression") {
-          this.temporalCallsTyped.add(inner as FunctionCallExpression);
+          this.initializerCallsTyped.add(inner as FunctionCallExpression);
         }
       });
       this.resolveExprType(call, scope);
     });
   }
 
-  /** The calls {@link typeTemporalCalls} has typed or refused. */
-  private temporalCallsTyped = new WeakSet<FunctionCallExpression>();
+  /** The calls {@link typeInitializerCalls} has typed or refused. */
+  private initializerCallsTyped = new WeakSet<FunctionCallExpression>();
 
   /** Set while an initial value is only given its types: `--strict` errors are for the checks. */
   private typingInitializer = false;
@@ -4396,7 +4399,7 @@ export class TypeChecker {
       }
       // A scalar TYPE's own default copied in is checked (and converted) once, as that default
       if (nested && !this.scalarTypeDefaults.has(value)) {
-        this.typeTemporalCalls(value);
+        this.typeInitializerCalls(value);
         this.refuseElementOfOtherKind(type.name, value);
       }
       if (nested) this.checkEnumElementAssignment(type.name, value);
@@ -8253,6 +8256,7 @@ export class TypeChecker {
     if (COMPARISON_OPS.has(expr.operator)) {
       this.checkMixedSignComparison(expr);
     }
+    this.checkMixedSignDivision(expr);
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
     if (
@@ -8407,6 +8411,7 @@ export class TypeChecker {
       if (COMPARISON_OPS.has(expr.operator)) {
         this.checkMixedSignComparison(expr);
       }
+      this.checkMixedSignDivision(expr);
     } else if (this.checkEnumOperands(expr, leftType, rightType)) {
       return undefined;
     }
@@ -38632,6 +38637,69 @@ export class TypeChecker {
     }
   }
 
+  /** Divisions already reported by {@link reportMixedSignDivision}. */
+  private mixedSignDivisionReported = new WeakSet<Expression>();
+
+  /** {@link mixedSignPair} of a `/` or MOD, a negative constant expression (`(1 - 8) / ud`) included. */
+  private mixedSignDivisionPair(
+    left: Expression,
+    right: Expression,
+  ): { unsigned: string; signed: string; at: Expression } | undefined {
+    const pair = this.mixedSignPair(left, right);
+    if (pair !== undefined) return pair;
+    for (const [constant, other] of [
+      [left, right],
+      [right, left],
+    ] as const) {
+      if ((untypedIntegerConstant(constant)?.value ?? 0n) >= 0n) continue;
+      const type = other.resolvedType;
+      const unsigned =
+        type === undefined || untypedIntegerConstant(other) !== undefined
+          ? undefined
+          : this.integerOrBitBase(type);
+      if (unsigned !== undefined && (UNSIGNED_BITS[unsigned] ?? 0) >= 32) {
+        return { unsigned, signed: "a negative constant", at: constant };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * `/` or MOD of an unsigned integer of 32 bits or more and a signed one, or
+   * a negative constant, which C++ divides unsigned: both are divided as
+   * LINT, by value for 32 bits. LINT cannot hold every ULINT or LWORD: that
+   * warns (an error under iec-3 and --strict), as the comparisons do.
+   */
+  private checkMixedSignDivision(expr: BinaryExpression): void {
+    delete expr.divideAs;
+    if (expr.operator !== "/" && expr.operator !== "MOD") return;
+    const pair = this.mixedSignDivisionPair(expr.left, expr.right);
+    if (pair === undefined) return;
+    expr.divideAs = "LINT";
+    this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  private reportMixedSignDivision(
+    expr: Expression,
+    name: string,
+    pair: { unsigned: string; signed: string; at: Expression },
+  ): void {
+    if (
+      UNSIGNED_BITS[pair.unsigned]! < 64 ||
+      this.mixedSignDivisionReported.has(expr)
+    ) {
+      return;
+    }
+    this.mixedSignDivisionReported.add(expr);
+    const message = `${name} mixes unsigned ${pair.unsigned} and ${pair.signed}: divided as LINT, not by value; convert one of them`;
+    const at = pair.at.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
+    }
+  }
+
   /**
    * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
    * unsigned integer of 32 bits or more and a signed one: the runtime
@@ -41491,12 +41559,13 @@ export class TypeChecker {
   ): IECType | undefined {
     const operator =
       ARITHMETIC_FUNCTION_OPERATORS[expr.functionName.toUpperCase()];
+    const args = stripEnEno(expr.arguments);
     if (
       operator === undefined ||
       expr.comparisonOperator !== undefined ||
       expr.durationOperator !== undefined ||
-      expr.arguments.length < 2 ||
-      expr.arguments.some(
+      args.length < 2 ||
+      args.some(
         (a, i) =>
           a.isOutput ||
           (a.name !== undefined && a.name.toUpperCase() !== `IN${i + 1}`),
@@ -41505,8 +41574,12 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    const mixedDivision =
+      (operator === "/" || operator === "MOD") &&
+      args.length === 2 &&
+      this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !== undefined;
     const types = new Set<string>();
-    for (const { value } of expr.arguments) {
+    for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
       const name = canonicalElementaryName(
@@ -41530,9 +41603,11 @@ export class TypeChecker {
     }
     // One type of 8 or 16 bits: the sum is computed in 32 bits, as `u + u` is
     const [only = ""] = types;
-    if (types.size < 2 && !/^U?S?INT$/.test(only)) return undefined;
+    if (!mixedDivision && types.size < 2 && !/^U?S?INT$/.test(only)) {
+      return undefined;
+    }
     // The operands themselves: the order they run in is known by them
-    const operands = expr.arguments.map((a) => a.value);
+    const operands = args.map((a) => a.value);
     const binary = operands.reduce(
       (left, right): Expression => ({
         kind: "BinaryExpression",
@@ -41542,6 +41617,12 @@ export class TypeChecker {
         sourceSpan: expr.sourceSpan,
       }),
     ) as BinaryExpression;
+    // A mixed-sign division is reported for the call, below
+    const chain: BinaryExpression[] = [binary];
+    while (chain.length < operands.length - 1) {
+      chain.push(chain[chain.length - 1]!.left as BinaryExpression);
+    }
+    for (const node of chain) this.mixedSignDivisionReported.add(node);
     const errors = this.errors.length;
     const warnings = this.warnings.length;
     const type = this.resolveExprType(binary, scope);
@@ -41552,6 +41633,19 @@ export class TypeChecker {
       return undefined;
     }
     expr.comparisonOperator = binary;
+    for (const node of chain) {
+      const pair =
+        node.divideAs === undefined
+          ? undefined
+          : this.mixedSignDivisionPair(node.left, node.right);
+      if (pair !== undefined) {
+        this.reportMixedSignDivision(
+          expr,
+          expr.functionName.toUpperCase(),
+          pair,
+        );
+      }
+    }
     expr.resolvedType = type;
     return type;
   }

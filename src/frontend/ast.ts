@@ -1070,6 +1070,8 @@ export interface BinaryExpression extends TypedNode {
   compareAs?: string;
   /** Set by the type checker on a comparison of a 64-bit unsigned integer and a signed one: the unsigned operand; both compare by value through `iec_cmp_*`. */
   compareByValue?: "left" | "right";
+  /** Set by the type checker on `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are divided in. */
+  divideAs?: "LINT";
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
