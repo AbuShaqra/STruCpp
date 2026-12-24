@@ -296,6 +296,20 @@ const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
 
 /** An argument passed to a call by copy-in / copy-out; `cppType` types its
  *  temporary when that differs from the argument's own type. */
+/** One walk over the bodies a body calls, to find their effects (see bodyEffects). */
+interface EffectsRound {
+  /** What each body is known to do so far, over all rounds. */
+  effects: Map<string, BodyEffects>;
+  /** The bodies walked in this round. */
+  done: Set<string>;
+  /** The bodies being walked. */
+  open: Set<string>;
+  /** A body being walked was called. */
+  recursive: boolean;
+  /** A body gained an effect in this round. */
+  changed: boolean;
+}
+
 /** What a call may change or read beyond its arguments' values (see callEffects). */
 interface CallEffects {
   /** Upper-case root names of the variables it binds by reference. */
@@ -1457,6 +1471,8 @@ export class CodeGenerator {
 
   /** Copy-ins of a call's shared-element arguments, emitted inside its EN guard. */
   private deferredCopyIns: string[] = [];
+  /** The walk bodyEffects is in. */
+  private effectsRound: EffectsRound | undefined;
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
@@ -12715,17 +12731,55 @@ export class CodeGenerator {
   ): BodyEffects {
     const cached = this.functionEffectsCache.get(cacheKey);
     if (cached !== undefined) return cached;
-    // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(cacheKey, {
-      reads: true,
-      writes: true,
-      instance: true,
-    });
-    const result = this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
-      this.walkBodyEffects(name, varBlocks, body, members),
-    );
-    this.functionEffectsCache.set(cacheKey, result);
-    return result;
+    const evaluate = (round: EffectsRound): BodyEffects => {
+      const known = round.effects.get(cacheKey) ?? {
+        reads: false,
+        writes: false,
+        instance: false,
+      };
+      if (round.done.has(cacheKey)) return known;
+      if (round.open.has(cacheKey)) {
+        round.recursive = true;
+        return known;
+      }
+      round.open.add(cacheKey);
+      const found = this.inBodyScope(
+        pou,
+        name,
+        [...members, ...varBlocks],
+        () => this.walkBodyEffects(name, varBlocks, body, members),
+      );
+      round.open.delete(cacheKey);
+      round.done.add(cacheKey);
+      round.changed ||=
+        found.reads !== known.reads ||
+        found.writes !== known.writes ||
+        found.instance !== known.instance;
+      round.effects.set(cacheKey, found);
+      return found;
+    };
+    if (this.effectsRound !== undefined) return evaluate(this.effectsRound);
+    // Recursion: a body starts with no effects, and all are walked again
+    // until none gains one
+    const effects = new Map<string, BodyEffects>();
+    try {
+      for (;;) {
+        const round: EffectsRound = {
+          effects,
+          done: new Set(),
+          open: new Set(),
+          recursive: false,
+          changed: false,
+        };
+        this.effectsRound = round;
+        const found = evaluate(round);
+        if (round.recursive && round.changed) continue;
+        for (const [key, e] of effects) this.functionEffectsCache.set(key, e);
+        return found;
+      }
+    } finally {
+      this.effectsRound = undefined;
+    }
   }
 
   /** The analysis of bodyEffects, in the body's scope. */
