@@ -9983,7 +9983,8 @@ export class CodeGenerator {
         // Initialize task
         const intervalNs = task.interval?.nanoseconds ?? 0;
         const priority = task.priority ?? 0;
-        const programCount = task.programInstances.length;
+        const programCount =
+          task.notStarted === true ? 0 : task.programInstances.length;
         this.emit(
           `    tasks_storage[${taskIndex}] = TaskInstance("${task.name}", ${intervalNs}LL, ${priority}, &task_programs_storage[${taskProgramStart}], ${programCount});`,
         );

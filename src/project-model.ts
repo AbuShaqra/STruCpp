@@ -41,6 +41,7 @@ import {
   type TaskConstant,
   type TaskConstantLookup,
 } from "./semantic/task-properties.js";
+import { parseAddress } from "./semantic/located-addresses.js";
 import { declarationNamed } from "./frontend/declaration-index.js";
 import {
   subrangeText,
@@ -210,6 +211,8 @@ export interface TaskDecl {
   name: string;
   interval?: TimeValue;
   priority?: number;
+  /** Set for a task only the event of its SINGLE would start: its programs never run. */
+  notStarted?: true;
   programInstances: ProgramInstanceDecl[];
 }
 
@@ -1407,7 +1410,9 @@ export class ProjectModelBuilder {
     // First, collect all tasks
     const taskMap = new Map<string, TaskDecl>();
     for (const task of resource.tasks) {
-      const taskDecl = this.processTask(task, lookup);
+      const taskDecl = this.processTask(task, lookup, (expr) =>
+        this.taskEventType(expr, config, resource),
+      );
       taskMap.set(task.name.toUpperCase(), taskDecl);
       tasks.push(taskDecl);
     }
@@ -1458,7 +1463,7 @@ export class ProjectModelBuilder {
         }
       } else {
         // Program instance without task: the first task runs it, or a default one
-        const firstTask = tasks[0];
+        const firstTask = tasks.find((t) => t.notStarted !== true);
         if (firstTask === undefined) {
           tasks.push({ ...DEFAULT_TASK, programInstances: [instanceDecl] });
         } else {
@@ -1552,6 +1557,84 @@ export class ProjectModelBuilder {
     };
   }
 
+  /**
+   * The elementary type of the global variable, or VAR_OUTPUT of a program
+   * instance, that a TASK's SINGLE reads; undefined when it names none.
+   */
+  private taskEventType(
+    expr: Expression,
+    config: ConfigurationDeclaration,
+    resource: ResourceDeclaration,
+  ): string | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.taskEventType(expr.expression, config, resource);
+    }
+    if (
+      expr.kind !== "VariableExpression" ||
+      expr.isDereference ||
+      expr.subscripts.length > 0
+    ) {
+      return undefined;
+    }
+    const typeIn = (
+      blocks: readonly VarBlock[],
+      name: string,
+    ): string | undefined => {
+      const type = blocks
+        .flatMap((b) => b.declarations)
+        .find((d) => d.names.some((n) => n.toUpperCase() === name))?.type;
+      if (type === undefined) return undefined;
+      return type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+        ? "ARRAY"
+        : this.elementaryBase(type.name).toUpperCase();
+    };
+    const fileBlocks = this.unit?.globalVarBlocks ?? [];
+    const configured = config.varBlocks.filter(
+      (b) =>
+        b.blockType === "VAR_GLOBAL" &&
+        (b.resourceName === undefined ||
+          b.resourceName.toUpperCase() === resource.name.toUpperCase()),
+    );
+    let path = [expr.name, ...expr.fieldAccess].map((n) => n.toUpperCase());
+    for (const owner of [config.name, resource.name]) {
+      if (path.length > 1 && path[0] === owner.toUpperCase()) {
+        path = path.slice(1);
+      }
+    }
+    const [name, member] = path;
+    if (name === undefined || path.length > 2) return undefined;
+    if (name.startsWith("%")) {
+      const bit = parseAddress(name)?.size === "X" && member === undefined;
+      return bit ? "BOOL" : undefined;
+    }
+    if (member === undefined) {
+      const entry = this.libraryGlobals.get(name)?.entry;
+      return (
+        typeIn([...configured, ...fileBlocks], name) ??
+        entry?.type.toUpperCase()
+      );
+    }
+    const instance = resource.programInstances.find(
+      (i) => i.instanceName.toUpperCase() === name,
+    );
+    if (instance !== undefined) {
+      const blocks =
+        declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
+        )?.varBlocks ?? [];
+      return typeIn(
+        blocks.filter((b) => b.blockType === "VAR_OUTPUT"),
+        member,
+      );
+    }
+    return typeIn(
+      fileBlocks.filter((b) => b.globalListName?.toUpperCase() === name),
+      member,
+    );
+  }
+
   /** The type an alias or subrange of the sources names in the end. */
   private elementaryBase(typeName: string): string {
     let name = typeName;
@@ -1573,7 +1656,9 @@ export class ProjectModelBuilder {
   private processTask(
     task: TaskDeclaration,
     lookup: TaskConstantLookup,
+    eventType: (expr: Expression) => string | undefined,
   ): TaskDecl {
+    let single: { value?: boolean; span: SourceSpan } | undefined;
     let interval: TimeValue | undefined;
     let priority: number | undefined;
     const refuse = (message: string, span: SourceSpan): void =>
@@ -1650,9 +1735,13 @@ export class ProjectModelBuilder {
       } else if (upperName === "SINGLE") {
         // FALSE is the default: the task runs by its INTERVAL
         const value = foldTaskConstant(expr, lookup);
-        if (value?.kind !== "bool" || value.value) {
+        if (value?.kind === "bool") {
+          if (value.value) single = { value: true, span: expr.sourceSpan };
+        } else if (value === undefined && eventType(expr) === "BOOL") {
+          single = { span: expr.sourceSpan };
+        } else {
           refuse(
-            "SINGLE is not supported: a task runs by its INTERVAL, not on a rising edge",
+            "SINGLE takes a constant, a global variable or a program output of type BOOL, or a direct address of a bit",
             expr.sourceSpan,
           );
         }
@@ -1664,9 +1753,23 @@ export class ProjectModelBuilder {
       }
     }
 
+    // INTERVAL runs a task only while its SINGLE is FALSE
+    const notStarted =
+      single !== undefined &&
+      (single.value === true || (interval?.exact ?? 0n) === 0n);
+    if (single !== undefined) {
+      this.addWarning(
+        `Task '${task.name}' is not started by the rising edge of its SINGLE, which is not supported: ${notStarted ? "its programs never run" : "it runs by its INTERVAL only"}`,
+        single.span.startLine,
+        single.span.startCol,
+        task.sourceSpan.file,
+      );
+    }
+
     // Use conditional spreading for optional properties to comply with exactOptionalPropertyTypes
     return {
       name: task.name,
+      ...(notStarted ? { notStarted: true as const } : {}),
       programInstances: [],
       ...(interval !== undefined ? { interval } : {}),
       ...(priority !== undefined ? { priority } : {}),

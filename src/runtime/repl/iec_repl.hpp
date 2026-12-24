@@ -73,7 +73,7 @@ struct ProgramDescriptor {
     size_t var_count;
     int64_t interval_ns;  // Task interval in nanoseconds (0 = default 20ms)
     const char* task = nullptr;  // The task that runs it, named in a run-time fault
-    bool stopped = false;        // Its task faulted: it no longer runs
+    bool stopped = false;        // Its task faulted, or is never started: it does not run
 };
 
 /**
