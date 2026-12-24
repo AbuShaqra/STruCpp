@@ -50,7 +50,10 @@ import {
   RUNTIME_TEXT_HELPERS,
 } from "./runtime-functions.js";
 import { RUNTIME_HELPERS, runtimeHelperParams } from "./runtime-helpers.js";
-import { exactTimeLiteralNanoseconds } from "../project-model.js";
+import {
+  exactTimeLiteralNanoseconds,
+  parseDateLiteralToDays,
+} from "../project-model.js";
 import type {
   AdvanceTimeStatement,
   AnyArgument,
@@ -16969,6 +16972,7 @@ export class TypeChecker {
       this.checkConversionArgument(expr, scope);
       this.refuseCompositeConversion(expr, scope);
       this.checkMeaninglessConversion(expr, scope);
+      this.warnLdatePastLdt(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
 
@@ -49336,6 +49340,54 @@ export class TypeChecker {
     } else {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
+  }
+
+  /** The literal `value` is, through parentheses and the names of constants. */
+  private constantLiteral(
+    value: Expression,
+    scope: Scope,
+  ): LiteralExpression | undefined {
+    let current: Expression | undefined = unparenthesized(value);
+    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+      if (current.kind === "LiteralExpression") return current;
+      if (!this.isBareName(current)) return undefined;
+      const symbol = scope.lookup(current.name);
+      if (
+        !isConstantSymbol(symbol) ||
+        (symbol?.kind !== "constant" && symbol?.kind !== "variable")
+      ) {
+        return undefined;
+      }
+      const initial: Expression | undefined = symbol.declaration?.initialValue;
+      current = initial && unparenthesized(initial);
+    }
+    return undefined;
+  }
+
+  private readonly ldatePastLdtWarned = new WeakSet<FunctionCallExpression>();
+
+  /** LDATE_TO_LDT or TO_LDT of a constant LDATE whose nanoseconds since 1970 no LDT holds: they wrap. */
+  private warnLdatePastLdt(expr: FunctionCallExpression, scope: Scope): void {
+    if (
+      !/^(LDATE_|LD_)?TO_(LDT|LDATE_AND_TIME)$/i.test(expr.functionName) ||
+      this.ldatePastLdtWarned.has(expr) ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return;
+    }
+    const arg = stripEnEno(expr.arguments).find((a) => !a.isOutput)?.value;
+    const literal = arg && this.constantLiteral(arg, scope);
+    if (arg === undefined || literal?.literalType !== "LDATE") return;
+    const ns = parseDateLiteralToDays(String(literal.value)) * 86400000000000n;
+    if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
+    this.ldatePastLdtWarned.add(expr);
+    const { startLine, startCol, file } = arg.sourceSpan;
+    this.addWarning(
+      `${literal.rawValue} is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807): it wraps`,
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**

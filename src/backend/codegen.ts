@@ -915,7 +915,8 @@ function longTemporalConversion(
   } else if (fk === "dt" && tk === "date") {
     long = `iec_floor_div(${value}, ${NS_PER_DAY})`;
   } else if (f === "dt" && t === "tod") long = `TOD_NORMALIZE(${value})`;
-  else if (fk === "date" && tk === "dt") long = `(${value}) * ${NS_PER_DAY}`;
+  else if (fk === "date" && tk === "dt")
+    long = `strucpp::iec_mul<int64_t>({${value}, ${NS_PER_DAY}})`;
   else if (f === "tod" && t === "dt") long = value;
   else return undefined;
   return toLong

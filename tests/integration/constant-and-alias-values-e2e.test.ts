@@ -228,6 +228,42 @@ PROGRAM Main VAR a : AR; a3 : A3; ad : AD; s : ST; p : REF_TO AR := REF(a); i : 
   });
 });
 
+describe("a constant LDATE no LDT holds", () => {
+  const RANGE =
+    "is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807): it wraps";
+
+  it("is warned about where it is converted", () => {
+    const warned = (value: string, options: Options = {}) =>
+      check(
+        `VAR_GLOBAL CONSTANT GD : LDATE := LDATE#9999-12-31; G2 : LDATE := GD; END_VAR
+PROGRAM Main VAR CONSTANT LC : LDATE := (LD#1600-01-01); END_VAR VAR a : LDT := ${value}; l : ARRAY[0..0] OF LDT := [${value}]; v : LDATE; END_VAR a := ${value}; END_PROGRAM`,
+        options,
+      ).warned;
+    for (const options of [{}, IEC3, STRICT]) {
+      expect(warned("LDATE_TO_LDT(LDATE#9999-12-31)", options)).toEqual(
+        Array<string>(3).fill(`LDATE#9999-12-31 ${RANGE}`),
+      );
+    }
+    for (const [value, literal] of [
+      ["LDATE_TO_LDT(LDATE#2262-04-12)", "LDATE#2262-04-12"],
+      ["TO_LDT(GD)", "LDATE#9999-12-31"],
+      ["LDATE_TO_LDT(G2)", "LDATE#9999-12-31"],
+      ["LDATE_TO_LDT(LC)", "LD#1600-01-01"],
+    ] as const) {
+      expect(warned(value), value).toEqual(
+        Array<string>(3).fill(`${literal} ${RANGE}`),
+      );
+    }
+    for (const value of [
+      "LDATE_TO_LDT(LDATE#2262-04-11)",
+      "LDATE_TO_LDT(LDATE#1677-09-22)",
+      "TO_LDT(D#2020-01-01)",
+    ]) {
+      expect(warned(value), value).toEqual([]);
+    }
+  });
+});
+
 describe.skipIf(!hasGpp)("stored values (g++)", () => {
   let tempDir: string;
   let pchPath: string;
