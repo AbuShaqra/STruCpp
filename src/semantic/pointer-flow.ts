@@ -46,7 +46,7 @@ import type {
   VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
-import { walkAST } from "../ast-utils.js";
+import { leftChain, walkAST } from "../ast-utils.js";
 import {
   declarationNamed,
   declarationsNamed,
@@ -775,8 +775,10 @@ export class PointerFlow {
       );
     }
     if (e.kind === "BinaryExpression") {
+      const chain = leftChain(e);
       return (
-        this.mayBePointer(e.left, scope) || this.mayBePointer(e.right, scope)
+        this.mayBePointer(chain[0]!.left, scope) ||
+        chain.some((b) => this.mayBePointer(b.right, scope))
       );
     }
     if (e.kind === "UnaryExpression") {
@@ -842,14 +844,22 @@ export class PointerFlow {
     }
     if (e.kind === "LiteralExpression") return "null";
     if (e.kind === "BinaryExpression") {
-      const b = e;
-      if (b.operator !== "+" && b.operator !== "-") return "fail";
-      const sides = [b.left, b.right].map((side) =>
-        this.flow(cell, side, scope),
-      );
-      if (sides.includes("fail")) return "fail";
-      // Arithmetic on no pointer gives an address nothing tells
-      return sides.includes("pointer") ? "pointer" : "fail";
+      const chain = leftChain(e);
+      if (chain.some((b) => b.operator !== "+" && b.operator !== "-")) {
+        return "fail";
+      }
+      let left = this.flow(cell, chain[0]!.left, scope);
+      for (const b of chain) {
+        const right = this.flow(cell, b.right, scope);
+        // Arithmetic on no pointer gives an address nothing tells
+        left =
+          left !== "fail" &&
+          right !== "fail" &&
+          (left === "pointer" || right === "pointer")
+            ? "pointer"
+            : "fail";
+      }
+      return left;
     }
     if (e.kind === "VariableExpression") {
       const v = e;

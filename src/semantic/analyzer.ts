@@ -14405,33 +14405,25 @@ function parameterNames(varBlocks: readonly VarBlock[]): string[] {
 }
 
 /**
- * Replace every RefExpression under `value` with a one-argument call named REF
- * when `shouldRewrite` is true; returns the replacement node.
+ * Replace every RefExpression under `root` with a one-argument call named REF
+ * when `shouldRewrite` is true. An explicit stack: a chain of binary
+ * operators nests as deep as it has terms.
  */
-function rewriteRefExpressions(
-  value: unknown,
-  shouldRewrite: boolean,
-  seen: WeakSet<object> = new WeakSet(),
-): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (seen.has(value)) return value;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      value[i] = rewriteRefExpressions(value[i], shouldRewrite, seen);
+function rewriteRefExpressions(root: unknown, shouldRewrite: boolean): void {
+  if (!shouldRewrite) return;
+  const pending: object[] = [];
+  // Each object met, with what stands in its place
+  const seen = new Map<object, object>();
+  const visit = (value: unknown): unknown => {
+    if (value === null || typeof value !== "object") return value;
+    const known = seen.get(value);
+    if (known !== undefined) return known;
+    const record = value as Record<string, unknown>;
+    if (record.kind !== "RefExpression" || record.operand === undefined) {
+      seen.set(value, value);
+      pending.push(value);
+      return value;
     }
-    return value;
-  }
-  if (value instanceof Map) {
-    for (const [key, item] of value) {
-      value.set(key, rewriteRefExpressions(item, shouldRewrite, seen));
-    }
-    return value;
-  }
-  const record = value as Record<string, unknown>;
-  if (record.kind === "RefExpression" && record.operand !== undefined) {
-    record.operand = rewriteRefExpressions(record.operand, shouldRewrite, seen);
-    if (!shouldRewrite) return record;
     const operand = record.operand as Expression;
     const span =
       (record.sourceSpan as SourceSpan | undefined) ?? operand.sourceSpan;
@@ -14441,17 +14433,29 @@ function rewriteRefExpressions(
       isOutput: false,
       value: operand,
     };
-    return {
+    const call = {
       kind: "FunctionCallExpression",
       sourceSpan: span,
       functionName: "REF",
       arguments: [argument],
     } satisfies FunctionCallExpression;
+    seen.set(value, call);
+    pending.push(argument);
+    return call;
+  };
+  visit(root);
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (Array.isArray(node)) {
+      const items = node as unknown[];
+      for (let i = 0; i < items.length; i++) items[i] = visit(items[i]);
+    } else if (node instanceof Map) {
+      const map = node as Map<unknown, unknown>;
+      for (const [key, item] of map) map.set(key, visit(item));
+    } else {
+      const record = node as Record<string, unknown>;
+      for (const key of Object.keys(record)) record[key] = visit(record[key]);
+    }
   }
-  for (const key of Object.keys(record)) {
-    record[key] = rewriteRefExpressions(record[key], shouldRewrite, seen);
-  }
-  return record;
 }
 
 /** The unit declares its own FUNCTION or global TRUNC, which a `TRUNC(x)` call then names. */

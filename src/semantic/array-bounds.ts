@@ -41,7 +41,7 @@ import type {
   StlibArchive,
 } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
-import { walkAST } from "../ast-utils.js";
+import { leftChain, walkAST } from "../ast-utils.js";
 import { mergeInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import { listQualifiedName } from "./global-lists.js";
 import {
@@ -1345,41 +1345,14 @@ class BoundResolver {
         return undefined;
       }
       case "BinaryExpression": {
-        const l = this.exact(expr.left, depth + 1);
-        const r = this.exact(expr.right, depth + 1);
-        if (l === undefined || r === undefined) return undefined;
-        switch (expr.operator) {
-          case "+":
-            return l + r;
-          case "-":
-            return l - r;
-          case "*":
-            return l * r;
-          case "/":
-            return r === 0n ? undefined : l / r;
-          case "MOD":
-            return r === 0n ? 0n : l % r;
-          case "AND":
-            return l & r;
-          case "OR":
-            return l | r;
-          case "XOR":
-            return l ^ r;
-          case "=":
-            return l === r ? 1n : 0n;
-          case "<>":
-            return l !== r ? 1n : 0n;
-          case "<":
-            return l < r ? 1n : 0n;
-          case ">":
-            return l > r ? 1n : 0n;
-          case "<=":
-            return l <= r ? 1n : 0n;
-          case ">=":
-            return l >= r ? 1n : 0n;
-          default:
-            return undefined;
+        const chain = leftChain(expr);
+        let l = this.exact(chain[0]!.left, depth + 1);
+        for (const { operator, right } of chain) {
+          const r = this.exact(right, depth + 1);
+          if (l === undefined || r === undefined) return undefined;
+          l = foldExact(operator, l, r);
         }
+        return l;
       }
       case "FunctionCallExpression": {
         const size = this.sizeofType(expr);
@@ -1805,8 +1778,8 @@ class BoundResolver {
   private commonType(
     values: readonly Expression[],
     chosen = false,
+    types = values.map((v) => this.writtenType(v)),
   ): string | undefined {
-    const types = values.map((v) => this.writtenType(v));
     const type = types.reduce((a, b) => this.joinedType(a, b), undefined);
     if (type === undefined || types.every((t) => t !== undefined)) return type;
     const range = valueRange(type);
@@ -1903,12 +1876,22 @@ class BoundResolver {
       case "UnaryExpression":
         return this.writtenType(expr.operand);
       case "BinaryExpression": {
-        const type = this.commonType([expr.left, expr.right]);
-        // Calculated in 32 bits at run time, past these types' ends
-        return /^US?INT$/.test(type ?? "") &&
-          /^(\+|-|\*|\/|MOD)$/.test(expr.operator)
-          ? UNKNOWN_TYPE
-          : type;
+        const chain = leftChain(expr);
+        let type = this.writtenType(chain[0]!.left);
+        for (const { operator, left, right } of chain) {
+          type = this.commonType([left, right], false, [
+            type,
+            this.writtenType(right),
+          ]);
+          // Calculated in 32 bits at run time, past these types' ends
+          if (
+            /^US?INT$/.test(type ?? "") &&
+            /^(\+|-|\*|\/|MOD)$/.test(operator)
+          ) {
+            type = UNKNOWN_TYPE;
+          }
+        }
+        return type;
       }
       case "FunctionCallExpression": {
         const args = this.standardCall(expr)?.args;
@@ -2011,19 +1994,23 @@ class BoundResolver {
         return operand === undefined ? undefined : 1n - operand;
       }
       case "BinaryExpression": {
-        if (["=", "<>", "<", ">", "<=", ">="].includes(expr.operator)) {
-          return this.exact(expr);
+        const compares = (e: BinaryExpression): boolean =>
+          ["=", "<>", "<", ">", "<=", ">="].includes(e.operator);
+        if (compares(expr)) return this.exact(expr);
+        // From the last comparison of the chain on: `a = b AND c OR d`
+        const chain = leftChain(expr);
+        const from = chain.map(compares).lastIndexOf(true) + 1;
+        let left =
+          from > 0 ? this.exact(chain[from - 1]!) : this.truth(chain[0]!.left);
+        for (const { operator, right: operand } of chain.slice(from)) {
+          const right = this.truth(operand);
+          if (left === undefined || right === undefined) return undefined;
+          if (operator === "AND" || operator === "AND_THEN") left &= right;
+          else if (operator === "OR" || operator === "OR_ELSE") left |= right;
+          else if (operator === "XOR") left ^= right;
+          else return undefined;
         }
-        const left = this.truth(expr.left);
-        const right = this.truth(expr.right);
-        if (left === undefined || right === undefined) return undefined;
-        if (expr.operator === "AND" || expr.operator === "AND_THEN") {
-          return left & right;
-        }
-        if (expr.operator === "OR" || expr.operator === "OR_ELSE") {
-          return left | right;
-        }
-        return expr.operator === "XOR" ? left ^ right : undefined;
+        return left;
       }
       case "VariableExpression": {
         const element = this.readElement(
@@ -2486,44 +2473,15 @@ class BoundResolver {
         return { unknown: expr.operator };
       }
       case "BinaryExpression": {
-        const left = this.evaluate(expr.left);
-        if ("unknown" in left) return left;
-        const right = this.evaluate(expr.right);
-        if ("unknown" in right) return right;
-        const [l, r] = [left.value, right.value];
-        switch (expr.operator) {
-          case "+":
-            return { value: l + r };
-          case "-":
-            return { value: l - r };
-          case "*":
-            return { value: l * r };
-          case "/":
-            return r === 0 ? { unknown: "/ 0" } : { value: Math.trunc(l / r) };
-          case "MOD":
-            // Table 29 note e: MOD by 0 is 0
-            return { value: r === 0 ? 0 : l % r };
-          case "AND":
-            return { value: l & r };
-          case "OR":
-            return { value: l | r };
-          case "XOR":
-            return { value: l ^ r };
-          case "=":
-            return { value: l === r ? 1 : 0 };
-          case "<>":
-            return { value: l !== r ? 1 : 0 };
-          case "<":
-            return { value: l < r ? 1 : 0 };
-          case ">":
-            return { value: l > r ? 1 : 0 };
-          case "<=":
-            return { value: l <= r ? 1 : 0 };
-          case ">=":
-            return { value: l >= r ? 1 : 0 };
-          default:
-            return { unknown: expr.operator };
+        const chain = leftChain(expr);
+        let left = this.evaluate(chain[0]!.left);
+        for (const e of chain) {
+          if ("unknown" in left) return left;
+          const right = this.evaluate(e.right);
+          if ("unknown" in right) return right;
+          left = foldNumbers(e.operator, left.value, right.value);
         }
+        return left;
       }
       case "VariableExpression": {
         const element = this.constantElement(expr);
@@ -2581,6 +2539,79 @@ class BoundResolver {
       default:
         return { unknown: "the expression" };
     }
+  }
+}
+
+/** `l operator r` of two whole numbers; undefined for a division by 0 or no integer operator. */
+function foldExact(operator: string, l: bigint, r: bigint): bigint | undefined {
+  switch (operator) {
+    case "+":
+      return l + r;
+    case "-":
+      return l - r;
+    case "*":
+      return l * r;
+    case "/":
+      return r === 0n ? undefined : l / r;
+    case "MOD":
+      return r === 0n ? 0n : l % r;
+    case "AND":
+      return l & r;
+    case "OR":
+      return l | r;
+    case "XOR":
+      return l ^ r;
+    case "=":
+      return l === r ? 1n : 0n;
+    case "<>":
+      return l !== r ? 1n : 0n;
+    case "<":
+      return l < r ? 1n : 0n;
+    case ">":
+      return l > r ? 1n : 0n;
+    case "<=":
+      return l <= r ? 1n : 0n;
+    case ">=":
+      return l >= r ? 1n : 0n;
+    default:
+      return undefined;
+  }
+}
+
+/** As foldExact in doubles, naming what has no value. */
+function foldNumbers(operator: string, l: number, r: number): Evaluated {
+  switch (operator) {
+    case "+":
+      return { value: l + r };
+    case "-":
+      return { value: l - r };
+    case "*":
+      return { value: l * r };
+    case "/":
+      return r === 0 ? { unknown: "/ 0" } : { value: Math.trunc(l / r) };
+    case "MOD":
+      // Table 29 note e: MOD by 0 is 0
+      return { value: r === 0 ? 0 : l % r };
+    case "AND":
+      return { value: l & r };
+    case "OR":
+      return { value: l | r };
+    case "XOR":
+      return { value: l ^ r };
+    case "=":
+      return { value: l === r ? 1 : 0 };
+    case "<>":
+      return { value: l !== r ? 1 : 0 };
+    case "<":
+      return { value: l < r ? 1 : 0 };
+    case ">":
+      return { value: l > r ? 1 : 0 };
+    case "<=":
+      return { value: l <= r ? 1 : 0 };
+    case ">=":
+      return { value: l >= r ? 1 : 0 };
+    default:
+      return { unknown: operator };
   }
 }
 
@@ -3404,23 +3435,19 @@ export function resolveArrayBounds(
           : localInteger(named.initial, named.scope, depth + 1);
       }
       case "BinaryExpression": {
-        const l = localInteger(expr.left, scope, depth + 1);
-        const r = localInteger(expr.right, scope, depth + 1);
-        if (l === undefined || r === undefined) return undefined;
-        switch (expr.operator) {
-          case "+":
-            return l + r;
-          case "-":
-            return l - r;
-          case "*":
-            return l * r;
-          case "MOD":
-            return r === 0 ? undefined : l % r;
-          case "/":
-            return r === 0 ? undefined : Math.trunc(l / r);
-          default:
-            return undefined;
+        const chain = leftChain(expr);
+        let l = localInteger(chain[0]!.left, scope, depth + 1);
+        for (const { operator, right } of chain) {
+          const r = localInteger(right, scope, depth + 1);
+          if (l === undefined || r === undefined) return undefined;
+          if (operator === "+") l += r;
+          else if (operator === "-") l -= r;
+          else if (operator === "*") l *= r;
+          else if (operator === "MOD" && r !== 0) l %= r;
+          else if (operator === "/" && r !== 0) l = Math.trunc(l / r);
+          else return undefined;
         }
+        return l;
       }
       default:
         return undefined;

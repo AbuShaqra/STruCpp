@@ -21,6 +21,94 @@ const errorsOf = (source: string): string[] =>
     (e) => e.message,
   );
 
+describe("a chain of 8000 operators compiles", () => {
+  const cases: Array<[string, string]> = [
+    ["AND of BOOLs", program("k, y : BOOL;", `y := ${chain("k", "AND")};`)],
+    [
+      "OR_ELSE of comparisons",
+      program("k : INT; y : BOOL;", `y := ${chain("k = 1", "OR_ELSE")};`),
+    ],
+    ["OR of WORDs", program("k, y : WORD;", `y := ${chain("k", "OR")};`)],
+    ["a sum of DINTs", program("k, y : DINT;", `y := ${chain("k", "+")};`)],
+    ["REAL differences", program("k, y : REAL;", `y := ${chain("k", "-")};`)],
+    ["MOD", program("k, y : DINT;", `y := ${chain("k", "MOD")};`)],
+    ["a TIME sum", program("k, y : TIME;", `y := ${chain("k", "+")};`)],
+    [
+      "a converted sum",
+      program("k : DINT; y : INT;", `y := DINT_TO_INT(${chain("k", "+")});`),
+    ],
+    ["a negated sum", program("k : DINT;", `k := -(${chain("k", "+")});`)],
+    ["a NOT", program("k : BOOL;", `k := NOT (${chain("k", "AND")});`)],
+    [
+      "conditions",
+      program(
+        "k : BOOL; i : DINT;",
+        `IF ${chain("k", "AND")} THEN k := FALSE; END_IF;
+WHILE ${chain("i", "+")} > 3 DO EXIT; END_WHILE;`,
+      ),
+    ],
+    [
+      "a CASE selector and label",
+      program(
+        "k : DINT;",
+        `CASE ${chain("k", "+")} OF ${chain("1", "+")}: k := 1; END_CASE;`,
+      ),
+    ],
+    [
+      "an initial value",
+      program(`k : DINT := ${chain("1", "+")};`, "k := k + 1;"),
+    ],
+    [
+      "constants and type defaults",
+      `VAR_GLOBAL CONSTANT K : DINT := 1; L : DINT := ${chain("K", "+")}; END_VAR
+TYPE S : STRUCT a : DINT := ${chain("K", "+")}; b : BOOL := ${chain("TRUE", "AND")}; END_STRUCT; END_TYPE
+TYPE E : (A := ${chain("1", "+")}, B); END_TYPE
+${program("s : S; e : E; a : ARRAY[0..L] OF INT;", "s.a := L; a[L] := 1;")}`,
+    ],
+    [
+      "a METHOD, a PROPERTY and a FUNCTION",
+      `FUNCTION_BLOCK FB
+VAR x : DINT; END_VAR
+METHOD M : DINT M := ${chain("x", "+")}; END_METHOD
+PROPERTY P : DINT GET P := ${chain("x", "-")}; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION F : BOOL VAR_INPUT x : BOOL; END_VAR F := ${chain("x", "XOR")}; END_FUNCTION
+${program("f1 : FB; x : DINT;", "x := f1.M() + f1.P;")}`,
+    ],
+    [
+      "references",
+      program(
+        "x : DINT; r : REF_TO DINT;",
+        `r := REF(x); x := ${chain("r^", "+")};`,
+      ),
+    ],
+  ];
+  it.each(cases)("%s", (_, source) => {
+    expect(errorsOf(source)).toEqual([]);
+  });
+
+  it("orders 1000 calls that write a global", () => {
+    const source = `VAR_GLOBAL g : DINT; END_VAR
+FUNCTION F : DINT
+VAR_EXTERNAL g : DINT; END_VAR
+g := g + 1; F := g;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR x : DINT; END_VAR
+x := g + ${chain("F()", "+", 1000)};
+END_PROGRAM
+`;
+    expect(errorsOf(source)).toEqual([]);
+  });
+
+  it("refuses a wrong operand at its end by name", () => {
+    expect(
+      errorsOf(program("k : DINT;", `k := ${chain("k", "+")} + nope;`)),
+    ).toEqual(["Undeclared variable 'nope'"]);
+  });
+});
+
 describe("a chain of 1000 calls compiles", () => {
   const N = 1000;
   const each = (text: (i: number, last: boolean) => string): string =>
@@ -108,6 +196,33 @@ ${calls.map((c) => `  std::cout << static_cast<int64_t>(${c}) << "\\n";`).join("
       .trim()
       .split("\n");
   };
+
+  it("operators and calls", () => {
+    const source = `VAR_GLOBAL CONSTANT K : LINT := 9007199254740993${" + 1 - 1".repeat(30)}; END_VAR
+FUNCTION FB1 : BOOL VAR k : BOOL := TRUE; END_VAR FB1 := ${chain("k", "AND", 600)} AND NOT k; END_FUNCTION
+FUNCTION FW1 : WORD VAR k : WORD := 5; END_VAR FW1 := ${chain("k", "XOR", 601)}; END_FUNCTION
+FUNCTION FD1 : DINT VAR k : DINT := 1; END_VAR FD1 := 1000 - ${chain("k", "-", 300)}; END_FUNCTION
+FUNCTION FK1 : LINT VAR_EXTERNAL CONSTANT K : LINT; END_VAR FK1 := K; END_FUNCTION
+TYPE S : STRUCT a : DINT := ${chain("2", "-", 500)}; END_STRUCT; END_TYPE
+FUNCTION FS1 : DINT VAR s1 : S; END_VAR FS1 := s1.a; END_FUNCTION
+FUNCTION_BLOCK FB
+VAR v : DINT := 1; END_VAR
+${Array.from({ length: 1000 }, (_, i) => `METHOD M${i} : DINT ${i === 999 ? "v := 7; M999 := 1" : `M${i} := M${i + 1}() + 1`}; END_METHOD`).join("\n")}
+METHOD Both : DINT Both := v * 10000 + M0(); END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FM1 : DINT VAR f : FB; END_VAR FM1 := f.Both(); END_FUNCTION
+${program("y : INT;", "y := 1;")}`;
+    expect(
+      run("size_ops", source, [
+        "FB1()",
+        "FW1()",
+        "FD1()",
+        "FK1()",
+        "FS1()",
+        "FM1()",
+      ]),
+    ).toEqual(["0", "5", "700", "9007199254740993", "-996", "11000"]);
+  });
 
   it("CASE ranges", () => {
     const tests: Array<

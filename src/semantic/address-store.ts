@@ -178,6 +178,15 @@ export function passThroughArguments(
     .map((a) => a.value);
 }
 
+/** The left operand of a + or -, through parentheses; undefined for another expression. */
+function leftOfSum(e: Expression): Expression | undefined {
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  return e.kind === "BinaryExpression" &&
+    (e.operator === "+" || e.operator === "-")
+    ? e.left
+    : undefined;
+}
+
 /** Comparisons: an address compared stays a valid operand. */
 const COMPARISONS = new Set(["=", "<>", "<", ">", "<=", ">="]);
 
@@ -206,13 +215,24 @@ export function addressMisuse(
   const isAddress = (e: Expression): boolean => {
     const hit = addressCache.get(e);
     if (hit !== undefined) return hit;
-    const value =
-      addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
-      pointerRead(e) ||
-      isOffsetPointer(e);
+    // The left operands of a chain first, innermost outwards
+    const chain: Expression[] = [];
+    for (
+      let left = leftOfSum(e);
+      left !== undefined && !addressCache.has(left);
+      left = leftOfSum(left)
+    ) {
+      chain.push(left);
+    }
+    for (const left of chain.reverse()) addressCache.set(left, addressOf(left));
+    const value = addressOf(e);
     addressCache.set(e, value);
     return value;
   };
+  const addressOf = (e: Expression): boolean =>
+    addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
+    pointerRead(e) ||
+    isOffsetPointer(e);
   interface Frame {
     e: Expression;
     phase: number;

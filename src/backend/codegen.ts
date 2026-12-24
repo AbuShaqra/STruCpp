@@ -1952,12 +1952,12 @@ export class CodeGenerator {
     late: ReadonlySet<string>,
   ): void {
     const named = new Set<string>();
-    const collect = (node: unknown): void => {
-      if (node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-        node.forEach(collect);
-        return;
-      }
+    const pending: unknown[] = ast.types
+      .filter((t) => !late.has(t.name))
+      .map((t) => t.definition);
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object") continue;
       for (const [key, value] of Object.entries(node)) {
         if (
           (key === "name" || key === "elementTypeName") &&
@@ -1965,12 +1965,9 @@ export class CodeGenerator {
         ) {
           named.add(value.toUpperCase());
         } else if (key !== "sourceSpan") {
-          collect(value);
+          pending.push(value);
         }
       }
-    };
-    for (const t of ast.types) {
-      if (!late.has(t.name)) collect(t.definition);
     }
     if (named.size === 0) return;
     const chunks = new Map<string, LibraryChunk>();
@@ -2526,6 +2523,19 @@ export class CodeGenerator {
   private fitsDint(expr: Expression): boolean {
     const cached = this.fitsDintCache.get(expr);
     if (cached !== undefined) return cached;
+    // The left operands of a chain first, innermost outwards
+    const chain: Expression[] = [];
+    let first = expr;
+    while (
+      first.kind === "BinaryExpression" &&
+      !this.fitsDintCache.has(first)
+    ) {
+      chain.push(first);
+      first = first.left;
+    }
+    for (const e of chain.reverse()) {
+      this.fitsDintCache.set(e, this.fitsDintUncached(e));
+    }
     const value = this.fitsDintUncached(expr);
     this.fitsDintCache.set(expr, value);
     return value;
@@ -11504,6 +11514,27 @@ export class CodeGenerator {
       set.add(n);
       ordered.push(n);
     };
+    // Every node after its parent, and the place of each one's parent
+    const nodes: ASTNode[] = [];
+    const places = new Map<ASTNode, number>();
+    const parentPlaces: number[] = [];
+    for (const start of parent.keys()) {
+      const path: ASTNode[] = [];
+      let n: ASTNode | undefined = start;
+      for (; n !== undefined && !places.has(n); n = parent.get(n)) path.push(n);
+      for (const p of path.reverse()) {
+        const owner = parent.get(p);
+        parentPlaces.push(owner === undefined ? -1 : places.get(owner)!);
+        places.set(p, nodes.length);
+        nodes.push(p);
+      }
+    }
+    const readers = [...vars, ...calls].map((x) => ({
+      x,
+      place: places.get(x)!,
+      reads: effects.get(x)?.reads === true,
+      name: x.kind === "VariableExpression" ? x.name.toUpperCase() : undefined,
+    }));
     const target =
       stmt.kind === "AssignmentStatement" ? stmt.target : undefined;
     // The statement computes the target's indices, and its value, one by one
@@ -11513,20 +11544,23 @@ export class CodeGenerator {
     for (const w of calls) {
       const e = effects.get(w)!;
       if (!e.writes && e.bound.size === 0) continue;
-      const wChain = chain(w);
-      const wSet = new Set(wChain);
-      for (const x of [...vars, ...calls]) {
-        if (wSet.has(x)) continue;
-        const xChain = chain(x);
-        // Inside w: evaluated before w's call
-        if (xChain.includes(w)) continue;
+      // The innermost node each one shares with w
+      const wPlace = places.get(w)!;
+      const shared = new Int32Array(nodes.length).fill(-1);
+      for (let p = wPlace; p >= 0; p = parentPlaces[p]!) shared[p] = p;
+      for (let p = 0; p < shared.length; p++) {
+        if (shared[p] === -1 && parentPlaces[p]! >= 0) {
+          shared[p] = shared[parentPlaces[p]!]!;
+        }
+      }
+      for (const { x, place, reads, name } of readers) {
         const hit =
-          (x.kind === "VariableExpression" &&
-            (e.writes || e.bound.has(x.name.toUpperCase()))) ||
-          effects.get(x)?.reads === true;
+          reads || (name !== undefined && (e.writes || e.bound.has(name)));
         if (!hit) continue;
-        const xSet = new Set(xChain);
-        const lca = wChain.find((n) => xSet.has(n));
+        const met = shared[place]!;
+        // Around w, or inside it: evaluated before w's call
+        if (met === place || met === wPlace) continue;
+        const lca = nodes[met];
         let ok = false;
         if (lca?.kind === "BinaryExpression") {
           mark(lca as Expression, this.sequencedBinaries);
@@ -11559,7 +11593,9 @@ export class CodeGenerator {
           ok = true;
         }
         note(w, ok);
-        for (const n of xChain) note(copyOwner.get(n), ok);
+        if (copyOwner.size > 0) {
+          for (const n of chain(x)) note(copyOwner.get(n), ok);
+        }
       }
     }
     // In the right operand of AND_THEN or OR_ELSE, which may not run
@@ -14998,11 +15034,13 @@ export class CodeGenerator {
     if (/^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) return undefined;
     let calculates = false;
     // An untyped constant is its value until an operand gives it a type
+    const constantOf = (e: Expression): bigint | undefined =>
+      untypedIntegerConstant(e, false, this.untypedConstantCache)?.value;
     const typeOf = (e: Expression): IntegerType | bigint | undefined => {
       if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
         return typeOf(e.expression);
       }
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = constantOf(e);
       if (constant !== undefined) return constant;
       if (e.kind === "UnaryExpression" && e.operator === "-") {
         const operand = typeOf(e.operand);
@@ -15014,12 +15052,22 @@ export class CodeGenerator {
           ? operand
           : { bits: operand.bits * 2, signed: true };
       }
-      if (
-        e.kind === "BinaryExpression" &&
-        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(e.operator)
-      ) {
-        if (!["AND", "OR", "XOR"].includes(e.operator)) calculates = true;
-        return commonIntegerType([typeOf(e.left), typeOf(e.right)]);
+      const calculated = (b: Expression): b is BinaryExpression =>
+        b.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(b.operator);
+      if (calculated(e)) {
+        const chain = [e];
+        let first = e.left;
+        while (calculated(first) && constantOf(first) === undefined) {
+          chain.push(first);
+          first = first.left;
+        }
+        let left = typeOf(first);
+        for (const b of chain.reverse()) {
+          if (!["AND", "OR", "XOR"].includes(b.operator)) calculates = true;
+          left = commonIntegerType([left, typeOf(b.right)]);
+        }
+        return left;
       }
       if (
         e.kind === "FunctionCallExpression" &&

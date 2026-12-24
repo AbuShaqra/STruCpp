@@ -5,7 +5,7 @@
  * block are stored: a variable after the ones its value reads.
  */
 
-import { walkAST } from "../ast-utils.js";
+import { leftChain, walkAST } from "../ast-utils.js";
 import type {
   ASTNode,
   Expression,
@@ -52,8 +52,10 @@ function addressedOperands(value: Expression): Set<Expression> {
         visit(e.expression);
         break;
       case "BinaryExpression":
-        visit(e.left);
-        visit(e.right);
+        for (const b of leftChain(e)) {
+          if (b.left.kind !== "BinaryExpression") visit(b.left);
+          visit(b.right);
+        }
         break;
       case "RefExpression":
         out.add(e.operand);
