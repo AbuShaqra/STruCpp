@@ -6,10 +6,13 @@
  * name and not through the unqualified global namespace.
  * `{attribute 'strict'}` on a TYPE enumeration: it takes its own values only
  * and no arithmetic.
+ * `{attribute 'linkalways'}` on a POU or a top-level VAR_GLOBAL block: it is
+ * compiled though no PROGRAM uses it.
  */
 
 import type { IToken } from "chevrotain";
 import type {
+  ASTNode,
   CompilationUnit,
   TypeDeclaration,
   VarBlock,
@@ -25,7 +28,9 @@ export function isQualifiedOnlyAttribute(text: string): boolean {
 
 const STRICT = /^\{\s*attribute\s+'strict'\s*\}$/i;
 
-/** One qualified-only or strict attribute position in a source file. */
+const LINK_ALWAYS = /^\{\s*attribute\s+'linkalways'\s*\}$/i;
+
+/** One attribute position in a source file. */
 export interface QualifiedOnlyPragma {
   file: string;
   startOffset: number;
@@ -41,6 +46,17 @@ export function strictEnumPragmas(
   file: string,
 ): QualifiedOnlyPragma[] {
   return attributePragmas(pragmas, source, file, (text) => STRICT.test(text));
+}
+
+/** The `{attribute 'linkalways'}` pragmas among a file's pragma tokens. */
+export function linkAlwaysPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, (text) =>
+    LINK_ALWAYS.test(text),
+  );
 }
 
 /** The qualified-only attributes among a file's pragma tokens. */
@@ -159,8 +175,9 @@ function qualifyOwnDefault(type: TypeDeclaration): void {
 }
 
 /**
- * Mark each TYPE enumeration or top-level VAR_GLOBAL block an attribute
- * immediately precedes with `qualifiedOnly`.
+ * Mark each TYPE enumeration an attribute immediately precedes with
+ * `qualifiedOnly`, and each top-level VAR_GLOBAL block with the list's blocks
+ * after it. `ast` is one file, which is one list.
  */
 export function markQualifiedOnly(
   ast: CompilationUnit,
@@ -174,7 +191,16 @@ export function markQualifiedOnly(
       qualifyOwnDefault(type);
     },
     block: (block) => {
-      block.qualifiedOnly = true;
+      // The attribute is the list's: its later blocks have it too
+      const from = ast.globalVarBlocks.indexOf(block);
+      for (const later of ast.globalVarBlocks.slice(from)) {
+        if (
+          later.blockType === "VAR_GLOBAL" &&
+          later.sourceSpan.file === block.sourceSpan.file
+        ) {
+          later.qualifiedOnly = true;
+        }
+      }
     },
   });
 }
@@ -193,6 +219,30 @@ export function markStrictEnums(
   });
 }
 
+/**
+ * Mark each POU and top-level VAR_GLOBAL block such an attribute precedes with
+ * `linkAlways`. A PROGRAM is compiled anyway, so there it only counts.
+ */
+export function markLinkAlways(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+): Set<number> {
+  const mark = (node: { linkAlways?: true }) => (): void => {
+    node.linkAlways = true;
+  };
+  return markDeclarations(ast, pragmas, source, [], {
+    pous: [
+      ...ast.programs.map((node) => ({ node, mark: (): void => {} })),
+      ...ast.functions.map((node) => ({ node, mark: mark(node) })),
+      ...ast.functionBlocks.map((node) => ({ node, mark: mark(node) })),
+    ],
+    block: (block) => {
+      block.linkAlways = true;
+    },
+  });
+}
+
 /** Mark what each attribute stands before; the offsets of those that count. */
 function markDeclarations(
   ast: CompilationUnit,
@@ -200,20 +250,34 @@ function markDeclarations(
   source: string,
   tokens: ReadonlyArray<IToken>,
   marks: {
-    type: (type: TypeDeclaration) => void;
+    type?: (type: TypeDeclaration) => void;
     block?: (block: VarBlock) => void;
+    pous?: ReadonlyArray<{ node: ASTNode; mark: () => void }>;
   },
 ): Set<number> {
   const applied = new Set<number>();
   if (pragmas.length === 0) return applied;
   type Candidate = {
-    kind: "type" | "block";
+    kind: "type" | "block" | "pou";
     file: string;
     start: number;
     mark: () => void;
   };
   const candidates: Candidate[] = [];
-  for (const type of ast.types) {
+  for (const { node, mark } of marks.pous ?? []) {
+    candidates.push({
+      kind: "pou",
+      file: node.sourceSpan.file ?? "",
+      start: offsetOf(
+        source,
+        node.sourceSpan.startLine,
+        node.sourceSpan.startCol,
+      ),
+      mark,
+    });
+  }
+  const markType = marks.type;
+  for (const type of markType === undefined ? [] : ast.types) {
     if (type.inline?.owner !== undefined) continue;
     candidates.push({
       kind: "type",
@@ -223,7 +287,7 @@ function markDeclarations(
         type.sourceSpan.startLine,
         type.sourceSpan.startCol,
       ),
-      mark: () => marks.type(type),
+      mark: () => markType?.(type),
     });
   }
   const markBlock = marks.block;

@@ -275,7 +275,7 @@ describe("a STRING(N) length in a TYPE or a VAR_GLOBAL", () => {
   const message =
     "The length of STRING(N) must be an integer constant: 'N' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name";
   it("refuses a name that is no global constant (a POU's own constant)", () => {
-    for (const [, options] of MODES) {
+    for (const [label, options] of MODES) {
       expect(
         diagnostics(
           `TYPE ASN : STRING(N); END_TYPE
@@ -288,7 +288,14 @@ END_PROGRAM
 `,
           options,
         ).errors,
-      ).toEqual([message, message]);
+      ).toEqual(
+        // iec-3 takes no name as a length
+        label === "iec-3"
+          ? Array<string>(3).fill(
+              "a STRING length written as the name of a constant needs the feature string_length_expressions",
+            )
+          : [message, message],
+      );
     }
   });
 

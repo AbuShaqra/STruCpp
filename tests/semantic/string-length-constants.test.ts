@@ -2,7 +2,7 @@
  * STRING(N) / WSTRING(N) with N an ST constant (a VAR_GLOBAL CONSTANT, a POU's
  * VAR CONSTANT, a constant expression) takes the constant's value, which the
  * C++ type needs; a caller-supplied constant keeps its name, which the C++
- * declares.
+ * declares. Under iec-3 a length is a number (Ed. 3 Unsigned_Int).
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -10,7 +10,6 @@ import { compile } from "../../src/index.js";
 type Options = Parameters<typeof compile>[1];
 const MODES: Array<[string, Options]> = [
   ["no dialect", {}],
-  ["iec-3", { dialect: "iec-3" }],
   ["strict", { strict: true }],
 ];
 

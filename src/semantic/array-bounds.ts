@@ -2820,6 +2820,8 @@ export interface BoundOptions {
   sizes?: TypeSizeOptions | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
   stringLengthRefusal?: string | undefined;
+  /** The message for `STRING(K)` where a length is a number only (iec-3). */
+  stringLengthNameRefusal?: string | undefined;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -3059,6 +3061,10 @@ export function resolveArrayBounds(
   };
   const stringLength = (type: TypeReference): void => {
     const length = (name: string, written: string): number | string => {
+      if (options.stringLengthNameRefusal !== undefined) {
+        errors.push(diagnostic(type, options.stringLengthNameRefusal));
+        return 1;
+      }
       const value = resolver.stringLength(name, type.ownList);
       if (value !== undefined) return value;
       if (name.startsWith(".")) {
