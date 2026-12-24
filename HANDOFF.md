@@ -656,9 +656,6 @@ This file is the summary; that file is the detail.
   - **20F valid programs refused:** a block's own METHOD goes before a PROGRAM of the name; subranges and aliases beside dates, in SEL and MUX, and derived types for
     a VAR_IN_OUT REFERENCE TO their base are taken (a REFERENCE TO D variable is not, on purpose). Open: a getter `PP := THIS` for a POINTER TO, and `o => b.Me().PD`
     with a PROPERTY of a call's result, fail in g++; `f.kp[1] := 5`, kp a PROPERTY giving a pointer, is refused as read-only.
-  - **Tests left failing between packages (run on `39c88a3d`):** `array-struct-checks-e2e` "are not converted" expects the text from before 17B's "a conversion takes
-    one value"; `generated-values-e2e` "is refused in arithmetic without pointer_to" gets a second error for `THIS + 1`, "Operator '+' does not apply to B" (19A
-    beside 20E).
   - **Docs these packages owe** (the jobs left `docs/` alone): `IEC_COMPLIANCE.md` (UPPER and LOWER do not exist, FUNCTION without a result, `/* */`, edge inputs),
     `RUNTIME.md` (UPPER, LOWER), `CLI.md` (unknown options), `TESTING.md` (mocked elements, allowed sections), `DIALECTS.md` (a library FUNCTION named like a
     standard one, `chained_assignments` with a PROPERTY).
@@ -679,7 +676,10 @@ This file is the summary; that file is the detail.
   (`markSelectionType`, `selectAs`), measured in TwinCAT 4026.22 (Probes 105 and 106); without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
   MIN and MAX of three or more arguments whose first two differ in type no longer fail in g++ (all are compared in their C++ common type).
   Left: TwinCAT compares three arguments pair by pair, so beside a constant past 32 bits a UDINT past DINT is first cut to DINT there; here all are LINT.
-  Open, new: a plain difference of UINTs is the 32-bit unsigned number in TwinCAT (`l := u - u3` is 4294967096, `(u - u3) > 5` TRUE; Probe107), here -200.
+  **Unsigned arithmetic (switch `unsigned_arithmetic`, TwinCAT set only; Probes 107, 123, 130 and 132, 4026.22):** `u - u3` and `u * u3` of USINT, UINT, BYTE and WORD are computed as UDINT
+  (`narrowUnsignedAs`, `markNarrowUnsigned`): zero-extended into a LINT, LREAL or a comparison with a constant; signed 32 bits once a signed variable or `INT#5` joins; an index, a CASE
+  selector and the end of a FOR with a signed variable take it as a DINT. `FOR u := 0 TO n - 1` with n = 0 therefore never ends, as in TwinCAT. By value in the other sets, where `m * m` of two
+  16-bit factors is a LINT (it wrapped to a negative number). Test `unsigned-arithmetic-e2e.test.ts`. TwinCAT takes a CASE without a label, a STRUCT without a field and a string over a line end (Probe133).
   New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
   200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
   SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. CTU, CTD and CTUD: switch `word_counters`, below. Test `mixed-sign-selection-e2e.test.ts`.
