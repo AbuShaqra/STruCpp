@@ -214,3 +214,26 @@ describe("an untyped constant expression as a FOR bound", () => {
     expect(warnings(loop("ULINT", "0 TO i"))).toContain(message("ULINT"));
   });
 });
+
+describe("a call of the own body through THIS", () => {
+  const OUTSIDE = "THIS exists only in a FUNCTION_BLOCK, which has instances";
+  const OWN =
+    "A FUNCTION_BLOCK's own body cannot be called through THIS; put its statements in a METHOD and call that";
+  it.each([
+    ["PROGRAM Main THIS^(); END_PROGRAM", OUTSIDE],
+    ["PROGRAM Main IF TRUE THEN THIS^(i := 3); END_IF; END_PROGRAM", OUTSIDE],
+    ["PROGRAM Main THIS(); END_PROGRAM", OUTSIDE],
+    ["FUNCTION F : INT THIS^(); F := 1; END_FUNCTION", OUTSIDE],
+    [
+      "FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR METHOD PUBLIC M THIS^(i := 3); END_METHOD END_FUNCTION_BLOCK",
+      OWN,
+    ],
+  ])("is refused with one message: %s", (source, message) => {
+    for (const options of [{}, IEC3, TWINCAT]) {
+      expect(messages(source, options)).toContain(message);
+      expect(
+        messages(source, options).filter((m) => /Expected|Unexpected/.test(m)),
+      ).toEqual([]);
+    }
+  });
+});

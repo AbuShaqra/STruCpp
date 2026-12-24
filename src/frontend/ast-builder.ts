@@ -2733,6 +2733,23 @@ export class ASTBuilder {
         call: this.buildMemberChainCall(callNode),
       };
     }
+    if (children.thisBodyCallStatement) {
+      const call = getFirstNode(children.thisBodyCallStatement)!;
+      const args = getFirstNode((call.children as CstChildren).argumentList);
+      return {
+        kind: "FunctionCallStatement",
+        sourceSpan: nodeToSourceSpan(call),
+        call: this.withOmittedArguments(
+          {
+            kind: "FunctionCallExpression",
+            sourceSpan: nodeToSourceSpan(call),
+            functionName: "THIS",
+            arguments: this.buildArguments(args),
+          },
+          args,
+        ),
+      };
+    }
     if (children.thisStatement) {
       return this.buildThisStatement(getFirstNode(children.thisStatement)!);
     }

@@ -1741,6 +1741,11 @@ export class STParser extends CstParser {
           ALT: () => this.SUBRULE(this.refAssignStatement),
           GATE: () => this.isRefAssignAhead(),
         },
+        // `THIS^();`: parsed so that one error says what is wrong with it.
+        {
+          ALT: (): CstNode => this.SUBRULE(this.thisBodyCallStatement),
+          GATE: (): boolean => this.isThisBodyCallAhead(),
+        },
         {
           ALT: () => this.SUBRULE(this.thisStatement),
           GATE: () => this.LA(1).tokenType === tokens.THIS,
@@ -1837,6 +1842,22 @@ export class STParser extends CstParser {
       ],
       IGNORE_AMBIGUITIES: true,
     });
+  });
+
+  private isThisBodyCallAhead(): boolean {
+    if (this.LA(1).tokenType !== tokens.THIS) return false;
+    const next = this.LA(2).tokenType === tokens.Caret ? 3 : 2;
+    return this.LA(next).tokenType === tokens.LParen;
+  }
+
+  /** `THIS^(args);`, `THIS(args);`: a call of the block's own body, which the analyzer refuses. */
+  public thisBodyCallStatement = this.RULE("thisBodyCallStatement", () => {
+    this.CONSUME(tokens.THIS);
+    this.OPTION(() => this.CONSUME(tokens.Caret));
+    this.CONSUME(tokens.LParen);
+    this.OPTION2(() => this.SUBRULE(this.argumentList));
+    this.CONSUME(tokens.RParen);
+    this.CONSUME(tokens.Semicolon);
   });
 
   /**
