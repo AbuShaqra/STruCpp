@@ -211,3 +211,125 @@ describe("a STRUCT with two members of one name", () => {
     expect(messages(derived + main, [library(base)])).toEqual(expected);
   });
 });
+
+describe("an index on what is no ARRAY", () => {
+  const notArray = (path: string, what: string): string =>
+    `Cannot index '${path}': ${what} is not an ARRAY`;
+  const INT = "a value of type 'INT'";
+
+  it("is refused for every kind of variable", () => {
+    expect(
+      refused(`TYPE S1 : STRUCT x : INT; END_STRUCT; E1 : (e0, e1); A1 : ARRAY[0..1] OF INT; AL : INT; END_TYPE
+FUNCTION_BLOCK G VAR_OUTPUT q : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT x : INT; END_VAR F := x; F[0] := 1; END_FUNCTION
+VAR_GLOBAL gg : INT; END_VAR
+PROGRAM Main
+VAR i : INT; b : BOOL; rl : REAL; ali : AL; en : E1; s : S1; fb : G; a : ARRAY[0..1] OF INT; aa : ARRAY[0..1] OF A1; r : REF_TO INT; END_VAR
+VAR_EXTERNAL gg : INT; END_VAR
+i[0] := 3; b := b[0]; rl := rl[0]; i := ali[0]; i := en[0]; i := s[0].x; i := s.x[0]; i := gg[0];
+fb[7](); i := fb.q[1]; i := a[0][0]; i := aa[0][1][0]; i := r^[0]; i := r[0]; i := F(i[1]);
+END_PROGRAM
+`).sort(),
+    ).toEqual(
+      [
+        notArray("F", INT),
+        notArray("i", INT),
+        notArray("b", "a value of type 'BOOL'"),
+        notArray("rl", "a value of type 'REAL'"),
+        notArray("ali", INT),
+        notArray("en", "a value of type 'E1'"),
+        notArray("s", "a value of type 'S1'"),
+        notArray("s.x", INT),
+        notArray("gg", INT),
+        notArray("fb", "an instance of FUNCTION_BLOCK 'G'"),
+        notArray("fb.q", INT),
+        notArray("a[...]", INT),
+        notArray("aa[...][...]", INT),
+        notArray("r^", INT),
+        "Cannot index 'r': a REF_TO takes no index; dereference it with ^ first",
+        notArray("i", INT),
+      ].sort(),
+    );
+  });
+
+  it("is refused in every statement, argument and initial value", () => {
+    expect(
+      refused(`FUNCTION F : INT VAR_IN_OUT x : INT; END_VAR VAR_OUTPUT y : INT; END_VAR F := x; END_FUNCTION
+PROGRAM Main
+VAR i, j : INT; a : ARRAY[0..1] OF INT; k : INT := i[0]; END_VAR
+CASE i[0] OF 1: j := 2; END_CASE;
+WHILE i[1] > 2 DO j := 2; END_WHILE;
+REPEAT j := 1; UNTIL i[2] = 1 END_REPEAT;
+FOR j := i[3] TO i[4] BY i[5] DO a[0] := j; END_FOR;
+IF i[6] = 1 THEN j := 1; ELSIF i[7] = 2 THEN j := 3; END_IF;
+a[i[8]] := 1; j := ABS(i[9]); j := -(i[10]); F(x := i[11], y => i[12]);
+END_PROGRAM
+`),
+    ).toEqual(Array(14).fill(notArray("i", INT)));
+  });
+
+  it("is refused in a METHOD, a derived block and a PROPERTY", () => {
+    expect(
+      errorsOf(
+        `FUNCTION_BLOCK G
+VAR z : INT; a : ARRAY[0..1] OF INT; END_VAR
+METHOD PUBLIC M : INT z[0] := 1; M := THIS^.z[0] + THIS^.a[0,1]; END_METHOD
+PROPERTY PUBLIC P : INT GET P := z[0]; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H EXTENDS G z[1] := 1; a[0,1] := 1; END_FUNCTION_BLOCK
+PROGRAM Main VAR h : H; i : INT; END_VAR h(); i := h.M() + h.P; END_PROGRAM
+`,
+        "twincat3",
+      ).sort(),
+    ).toEqual([
+      "'THIS.a' has 1 dimension but is indexed with 2 indices.",
+      "'a' has 1 dimension but is indexed with 2 indices.",
+      notArray("THIS.z", INT),
+      notArray("z", INT),
+      notArray("z", INT),
+      notArray("z", INT),
+    ]);
+  });
+
+  it("counts the indices of a result, an ARRAY[*] and a POINTER TO", () => {
+    expect(
+      errorsOf(`TYPE A1 : ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : A1 F[0,1] := 1; END_FUNCTION
+FUNCTION W : INT VAR_IN_OUT v : ARRAY[*,*] OF INT; END_VAR v[0] := 1; v[0,1][0] := 1; END_FUNCTION
+PROGRAM Main VAR p : POINTER TO INT; i : INT := 1; q : POINTER TO A1; END_VAR
+i := p[0,1]; i := q^[0,1]; i := p[0]; i := q^[1];
+END_PROGRAM
+`).sort(),
+    ).toEqual([
+      "'F' has 1 dimension but is indexed with 2 indices.",
+      "'q^' has 1 dimension but is indexed with 2 indices.",
+      "'v' has 2 dimensions but is indexed with 1 index.",
+      "Cannot index 'p': a POINTER TO takes one index, not 2",
+      notArray("v[...]", INT),
+    ]);
+  });
+
+  it("is refused for a library's types", () => {
+    const lib =
+      library(`TYPE LA : ARRAY[0..1] OF INT; LS : STRUCT x : INT; a : LA; END_STRUCT; END_TYPE
+FUNCTION_BLOCK LB VAR_OUTPUT q : INT; a : LA; END_VAR q := 1; END_FUNCTION_BLOCK
+`);
+    const result = compile(
+      `PROGRAM Main
+VAR s : LS; a : LA; b : LB; m : ARRAY[0..1] OF LB; i : INT; END_VAR
+i := s.a[0] + a[1] + b.a[0] + m[0].a[1];
+i := s.x[0]; i := a[0][1]; i := a[0,1]; i := b.q[0]; b[0](); i := m[0].q[1];
+END_PROGRAM
+`,
+      { libraries: [lib] },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([
+      notArray("s.x", INT),
+      notArray("a[...]", INT),
+      "'a' has 1 dimension but is indexed with 2 indices.",
+      notArray("b.q", INT),
+      notArray("b", "an instance of FUNCTION_BLOCK 'LB'"),
+      notArray("m[...].q", INT),
+    ]);
+  });
+});

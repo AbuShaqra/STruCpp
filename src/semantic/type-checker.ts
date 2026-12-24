@@ -1881,6 +1881,7 @@ export class TypeChecker {
         : expr.fieldAccess.map((name) => ({ kind: "field" as const, name })));
     if (steps === undefined || steps.length === 0) return;
     const sym = scope.lookup(expr.name);
+    if (sym !== undefined && this.refuseUnfitIndex(expr, sym)) return;
     let declared: AccessType | undefined;
     let rest = steps;
     if (sym?.kind === "variable" || sym?.kind === "constant") {
@@ -6832,6 +6833,11 @@ export class TypeChecker {
       symbol = selfSymbol;
     }
 
+    // The result variable of the enclosing FUNCTION
+    if (symbol.kind === "function" && this.refuseUnfitIndex(expr, symbol)) {
+      return undefined;
+    }
+
     // A value named like a FUNCTION, which has no value uncalled
     if (
       symbol.kind === "function" &&
@@ -6906,6 +6912,7 @@ export class TypeChecker {
 
     this.refuseReferenceToCaret(expr, symbol);
     if (this.refuseMismatchedCaret(expr, scope)) return undefined;
+    if (this.refuseUnfitIndex(expr, symbol)) return undefined;
 
     // Whether the storage reached so far lies in a UNION (reset by a dereference).
     let inUnion = false;
@@ -30187,6 +30194,119 @@ export class TypeChecker {
     lit.value = raw;
     lit.resolvedType = this.elementaryTypes[charType]!;
     return true;
+  }
+
+  /** The declared type the access of `expr` starts from and the steps it takes from there; undefined when not known. */
+  private accessRoot(
+    expr: VariableExpression,
+    symbol: AnySymbol,
+  ): { type: AccessType; steps: readonly AccessStep[] } | undefined {
+    const steps = expr.accessChain;
+    if (steps === undefined) return undefined;
+    // `MAIN.x[0]`: the program's variable
+    if (symbol.kind === "program") {
+      const [head, ...rest] = steps;
+      if (head?.kind !== "field") return undefined;
+      const upper = head.name.toUpperCase();
+      const member = symbol.declaration.varBlocks
+        .flatMap((b) => b.declarations)
+        .find((d) => d.names.some((n) => n.toUpperCase() === upper));
+      return member && { type: member.type, steps: rest };
+    }
+    const type =
+      (symbol.kind === "variable" || symbol.kind === "constant"
+        ? (symbol.declaration as VarDeclaration | undefined)?.type
+        : undefined) ?? this.resultVariableType(expr.name);
+    return type && { type, steps };
+  }
+
+  /** Accesses whose index refuseUnfitIndex has refused. */
+  private readonly unfitIndexes = new WeakSet<VariableExpression>();
+
+  /**
+   * An index on a value that is no ARRAY, STRING or POINTER TO (`n[0]`,
+   * `a[0][1]` of one dimension), or of another number of dimensions. True when
+   * it was refused.
+   */
+  private refuseUnfitIndex(
+    expr: VariableExpression,
+    symbol: AnySymbol,
+  ): boolean {
+    if (this.unfitIndexes.has(expr)) return true;
+    if (!this.ast) return false;
+    const root = this.accessRoot(expr, symbol);
+    if (root === undefined) return false;
+    const { type, steps } = root;
+    for (const [i, step] of steps.entries()) {
+      if (step.kind !== "subscript") continue;
+      const accessChain = steps.slice(0, i);
+      const before =
+        i === 0
+          ? type
+          : resolveAccessType(
+              type,
+              { ...expr, accessChain },
+              this.accessLookup,
+            );
+      if (before === undefined) return false;
+      const why = this.unfitIndexText(before, step.indices.length);
+      if (why === undefined) continue;
+      this.unfitIndexes.add(expr);
+      const skipped = (expr.accessChain?.length ?? 0) - steps.length;
+      const indexed = this.chainText({
+        ...expr,
+        accessChain: expr.accessChain?.slice(0, skipped + i) ?? [],
+      });
+      const span = expr.sourceSpan;
+      this.addError(
+        why.startsWith("has ")
+          ? `'${indexed}' ${why}.`
+          : `Cannot index '${indexed}': ${why}`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** Why a value of `type` does not take `count` indices; undefined when it does or is not known. */
+  private unfitIndexText(type: AccessType, count: number): string | undefined {
+    let reached = this.bitAliasTarget(type);
+    if (reached.referenceKind === "reference_to") {
+      reached = this.bitAliasTarget(dereferenced(reached));
+    }
+    if (reached.referenceKind === "ref_to") {
+      return "a REF_TO takes no index; dereference it with ^ first";
+    }
+    if (reached.referenceKind === "pointer_to") {
+      return count === 1
+        ? undefined
+        : `a POINTER TO takes one index, not ${count}`;
+    }
+    const shape = this.arrayShapeOf(reached);
+    if (shape !== undefined && "rank" in shape) {
+      return shape.rank === count
+        ? undefined
+        : `has ${shape.rank} dimension${shape.rank === 1 ? "" : "s"} but is indexed with ${count} ${count === 1 ? "index" : "indices"}`;
+    }
+    // An ARRAY of unknown bounds
+    if (
+      reached.arrayDimensions !== undefined ||
+      this.isArrayTypeName(reached.name)
+    ) {
+      return undefined;
+    }
+    const base = this.aliasBase(reached.name);
+    // The index count of a STRING: refuseStringIndexCount
+    if (base === "STRING" || base === "WSTRING") return undefined;
+    const what =
+      this.uncallableText(reached) ??
+      (this.knownFunctionBlockName(base)
+        ? `an instance of FUNCTION_BLOCK '${base}'`
+        : undefined);
+    return what === undefined ? undefined : `${what} is not an ARRAY`;
   }
 
   /** A STRING or WSTRING (not an ARRAY of them) takes exactly one index. */

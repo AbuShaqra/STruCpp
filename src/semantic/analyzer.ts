@@ -3530,9 +3530,6 @@ export class SemanticAnalyzer {
     // EN/ENO only on a call written as a statement or a whole right-hand side
     this.validateEnEnoPlacement([ast]);
 
-    // Validate array initializer shape/size and subscript counts
-    this.validateArrayShapes(ast);
-
     // Validate that structure initializers only appear where IEC allows them
     this.validateStructInitializerPlacement([ast]);
 
@@ -4185,72 +4182,6 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * Validate array accesses: a subscript must supply one index per dimension
-   * (initializers are validateInitializerShapes').
-   *
-   * Every check is skipped rather than guessed at when the shape isn't statically
-   * known (variable-length `ARRAY[*]`, non-constant bounds, a type that doesn't
-   * resolve), so this can only ever add diagnostics for definite mistakes.
-   */
-  private validateArrayShapes(ast: CompilationUnit): void {
-    const checkPou = this.subscriptCountCheck(ast);
-    for (const prog of ast.programs) {
-      checkPou(prog.varBlocks, [prog.body]);
-      for (const method of prog.methods) {
-        checkPou([...prog.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
-    for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
-    for (const fb of ast.functionBlocks) {
-      checkPou(fb.varBlocks, [fb.body]);
-      for (const method of fb.methods) {
-        // A method sees its own locals plus the FB's members.
-        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
-  }
-
-  /** Checks the subscript counts in the bodies of a POU declaring `blocks`. */
-  private subscriptCountCheck(
-    ast: CompilationUnit,
-  ): (blocks: readonly VarBlock[], bodies: Statement[][]) => void {
-    // Globals are visible to every POU, and are the fallback when a name isn't
-    // one of the POU's own variables.
-    const globals = new Map<string, TypeReference>();
-    const addDecls = (
-      blocks: readonly VarBlock[],
-      into: NameScope<TypeReference>,
-    ): void => {
-      for (const block of blocks) {
-        for (const decl of block.declarations) {
-          for (const name of decl.names)
-            into.set(name.toUpperCase(), decl.type);
-        }
-      }
-    };
-    addDecls(ast.globalVarBlocks, globals);
-    for (const config of ast.configurations)
-      addDecls(config.varBlocks, globals);
-    // Library globals, for the subscript counts (their types are TypeReferences)
-    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
-      if (sym.kind !== "variable") continue;
-      const declared = sym.declaration as VarDeclaration | undefined;
-      if (
-        declared?.type !== undefined &&
-        !globals.has(sym.name.toUpperCase())
-      ) {
-        globals.set(sym.name.toUpperCase(), declared.type);
-      }
-    }
-
-    return (blocks, bodies) => {
-      const scope = nestedScope(globals);
-      addDecls(blocks, scope);
-      for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
-    };
-  }
-
   /** Check every declaration's initializer against its array shape, everywhere a declaration can appear. */
   private validateInitializerShapes(ast: CompilationUnit): void {
     const visit = (root: ASTNode): void =>
@@ -4396,37 +4327,6 @@ export class SemanticAnalyzer {
         return undefined;
       }
       name = def.name;
-    }
-    return undefined;
-  }
-
-  /** Member `field` of a library STRUCT or FUNCTION_BLOCK type, by its declared type. */
-  private libraryFieldType(
-    typeName: string,
-    field: string,
-  ): string | undefined {
-    const upper = field.toUpperCase();
-    const definition =
-      this.symbolTables.lookupType(typeName)?.declaration?.definition;
-    if (definition?.kind === "StructDefinition") {
-      const declared = definition.fields.find((f) =>
-        f.names.some((n) => n.toUpperCase() === upper),
-      );
-      return declared?.type.name;
-    }
-    let fb = this.symbolTables.lookupFunctionBlock(typeName);
-    const seen = new Set<FunctionBlockSymbol>();
-    while (fb !== undefined && !seen.has(fb)) {
-      seen.add(fb);
-      const member = [
-        ...fb.inputs,
-        ...fb.outputs,
-        ...fb.inouts,
-        ...fb.locals,
-        ...(fb.temps ?? []),
-      ].find((m) => m.name.toUpperCase() === upper);
-      if (member !== undefined) return member.declaration?.type?.name;
-      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return undefined;
   }
@@ -4595,98 +4495,6 @@ export class SemanticAnalyzer {
       }
     }
     return false;
-  }
-
-  /**
-   * Walk statements and check that every array subscript supplies one index per
-   * dimension. `arr[i, j]` on a 1-dimensional array and `arr[i]` on a
-   * 2-dimensional one are both static mistakes that used to reach g++ as
-   * "no matching member function for call to 'at'".
-   */
-  private checkSubscriptCounts(
-    statements: Statement[],
-    scope: NameScope<TypeReference>,
-    ast: CompilationUnit,
-  ): void {
-    const seen = new Set<Expression>();
-    for (const stmt of statements) {
-      walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
-        const expr = node as VariableExpression;
-        if (seen.has(expr)) return;
-        seen.add(expr);
-        this.checkVariableSubscripts(expr, scope, ast);
-      });
-    }
-  }
-
-  /**
-   * Check one variable reference's subscripts, walking its access chain so that
-   * `a[0][1]` (two single-index steps into an array of arrays) is not confused
-   * with `a[0, 1]` (one two-index step into a 2D array).
-   */
-  private checkVariableSubscripts(
-    expr: VariableExpression,
-    scope: NameScope<TypeReference>,
-    ast: CompilationUnit,
-  ): void {
-    const declared = scope.get(expr.name.toUpperCase());
-    if (!declared) return;
-
-    // Only the ordered chain distinguishes the two spellings above; without it
-    // the flat `subscripts` list is ambiguous, so there is nothing safe to check.
-    const chain = expr.accessChain;
-    if (!chain || chain.length === 0) return;
-
-    let currentTypeName: string | undefined = declared.name;
-    let currentShape =
-      resolveArrayShape(declared, ast) ?? this.libraryArrayShape(declared.name);
-
-    for (const step of chain) {
-      if (step.kind === "subscript") {
-        if (!currentShape) return; // not a known array — nothing to check
-        if (step.indices.length !== currentShape.dims.length) {
-          this.addError(
-            `'${expr.name}' has ${currentShape.dims.length} dimension` +
-              `${currentShape.dims.length === 1 ? "" : "s"} but is indexed with ` +
-              `${step.indices.length} ` +
-              `${step.indices.length === 1 ? "index" : "indices"}.`,
-            expr.sourceSpan.startLine,
-            expr.sourceSpan.startCol,
-            expr.sourceSpan.file,
-          );
-          return;
-        }
-        currentTypeName = currentShape.elementTypeName;
-        currentShape = currentTypeName
-          ? (resolveArrayShapeByName(currentTypeName, ast) ??
-            this.libraryArrayShape(currentTypeName))
-          : undefined;
-      } else if (step.kind === "field") {
-        if (!currentTypeName) return;
-        const fieldDecl = resolveFieldDeclaration(
-          currentTypeName,
-          step.name,
-          ast,
-        );
-        if (fieldDecl !== undefined) {
-          currentTypeName = fieldDecl.type.name;
-          currentShape =
-            resolveArrayShape(fieldDecl.type, ast) ??
-            this.libraryArrayShape(fieldDecl.type.name);
-        } else {
-          const fieldType = this.libraryFieldType(currentTypeName, step.name);
-          if (!fieldType) return;
-          currentTypeName = fieldType;
-          currentShape =
-            resolveArrayShapeByName(fieldType, ast) ??
-            this.libraryArrayShape(fieldType);
-        }
-      } else {
-        // Dereference — pointer semantics are out of scope for this check.
-        return;
-      }
-    }
   }
 
   /**
@@ -13146,7 +12954,6 @@ export class SemanticAnalyzer {
       },
       ...testFile.testCases.map((tc) => ({ own: tc.varBlocks, body: tc.body })),
     ];
-    const checkSubscripts = this.subscriptCountCheck(ast);
     this.typeChecker.useUnit(ast);
     this.callOwner = {};
     for (const { own, body } of bodies) {
@@ -13157,7 +12964,6 @@ export class SemanticAnalyzer {
         this.buildVarTypeMap(visible),
         ast,
       );
-      checkSubscripts(visible, [statements]);
       for (const block of own) {
         for (const decl of block.declarations) {
           this.checkDeclarationInitializer(decl, ast);
