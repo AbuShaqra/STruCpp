@@ -32,6 +32,7 @@ FUNCTION GA : INT VAR_INPUT x : RAR; END_VAR GA := x[1]; END_FUNCTION
 FUNCTION_BLOCK FH VAR_INPUT s : RST; END_VAR END_FUNCTION_BLOCK
 TYPE PAR : POINTER TO AR; RAI : REFERENCE TO ARRAY[0..1] OF INT; END_TYPE
 FUNCTION TI : INT VAR_INPUT x : REFERENCE TO INT; END_VAR TI := x; x := x + 1; END_FUNCTION
+FUNCTION GT : INT VAR_INPUT x : RST; END_VAR GT := x.a; END_FUNCTION
 FUNCTION GS : INT VAR_INPUT x : RSR; END_VAR GS := x; END_FUNCTION
 FUNCTION_BLOCK FP VAR n : ST; k : INT := 6; END_VAR
 PROPERTY PUBLIC S : ST GET S := n; END_GET END_PROPERTY
@@ -76,6 +77,12 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       "REFERENCE TO SR cannot refer to an INT variable",
     ]);
     expect(errorsOf("f : FP;", "r := TI(f.S.a);")).toEqual([PROPERTY]);
+    expect(errorsOf("i : INT; z : RSR;", "z REF= i;")).toEqual([
+      "REFERENCE TO SR cannot refer to an INT variable",
+    ]);
+    expect(errorsOf("h : H;", "r := GT(h);")).toEqual([
+      "REFERENCE TO ST cannot refer to a H variable",
+    ]);
     for (const value of ["S.a", "THIS^.S.a", "SUPER^.S.a"]) {
       expect(
         build(
@@ -95,6 +102,7 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       "(name := value, ...) takes no further parentheses",
     ],
     ["s : ST := EN.Bb;", "Cannot assign EN to ST"],
+    ["s : ST := Bb;", "Cannot assign EN to ST"],
     ["a : AR := -1;", "Cannot assign a single value to an array"],
     ["a : AR := 1 + 2;", "Cannot assign a single value to an array"],
     ["s : ST; a : AR := s;", "Cannot assign a structure to an array"],

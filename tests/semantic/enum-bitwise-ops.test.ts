@@ -66,7 +66,10 @@ PROGRAM Main END_PROGRAM`,
       const source = `TYPE E : INT (A := 1, B := 2); END_TYPE
 PROGRAM Main VAR e1 : E; e2 : E; r : INT; END_VAR r := e1 ${op} e2; END_PROGRAM`;
       const ok = compile(source, { headerFileName: "generated.hpp" });
-      expect(ok.errors.map((e) => e.message), op).toEqual([]);
+      expect(
+        ok.errors.map((e) => e.message),
+        op,
+      ).toEqual([]);
       for (const options of [
         { dialect: "iec-3" as const },
         { strict: true },
@@ -76,7 +79,10 @@ PROGRAM Main VAR e1 : E; e2 : E; r : INT; END_VAR r := e1 ${op} e2; END_PROGRAM`
           headerFileName: "generated.hpp",
           ...options,
         });
-        expect(r.errors.map((e) => e.message), `${op} ${JSON.stringify(options)}`).toEqual([
+        expect(
+          r.errors.map((e) => e.message),
+          `${op} ${JSON.stringify(options)}`,
+        ).toEqual([
           `Operator '${op}' cannot be applied to the enumeration E; convert it first, for example with TO_INT`,
         ]);
       }
@@ -143,7 +149,10 @@ END_PROGRAM`,
     ];
     for (const [i, source] of contexts.entries()) {
       const ok = compile(source, { headerFileName: "generated.hpp" });
-      expect(ok.errors.map((e) => e.message), `context ${i}`).toEqual([]);
+      expect(
+        ok.errors.map((e) => e.message),
+        `context ${i}`,
+      ).toEqual([]);
       const generated = `${ok.headerCode}\n${ok.cppCode}`;
       expect(generated, `context ${i}`).toContain("static_cast<INT_t>");
       expect(generated, `context ${i}`).toContain("static_cast<E>");
@@ -221,7 +230,10 @@ END_PROGRAM`,
         { strict: true },
         { features: ["-enum_integer_ops"] },
       ]) {
-        const g = compile(source, { headerFileName: "generated.hpp", ...options });
+        const g = compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        });
         expect(
           g.errors.map((e) => e.message),
           `${op} ${JSON.stringify(options)}`,
@@ -394,6 +406,31 @@ PROGRAM Main VAR e : E; flag : BOOL; b : BOOL; END_VAR b := e AND flag; END_PROG
     );
     expect(boolOperand.errors.map((e) => e.message)).toEqual([
       "Operator 'AND' cannot be applied to the enumeration E; convert it first, for example with TO_INT",
+    ]);
+  });
+});
+
+describe("operands that are no ANY_BIT under iec-3", () => {
+  const errorsOf = (type: string, body: string, dialect: "iec-3" | undefined) =>
+    compile(
+      `TYPE EE : (A0 := 1, B0 := 3); SR : INT(0..10); END_TYPE PROGRAM Main VAR CONSTANT K : ${type} := ${type === "EE" ? "B0" : "3"}; END_VAR ${body} END_PROGRAM`,
+      dialect === undefined ? {} : { dialect },
+    ).errors.map((e) => e.message);
+  const inBound = "VAR a : ARRAY[0..K AND 3] OF INT; END_VAR a[0] := 1;";
+  const integer =
+    "AND takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not INT; convert it with INT_TO_WORD or the like";
+
+  it("a subrange of an integer", () => {
+    expect(errorsOf("SR", inBound, "iec-3")).toEqual([integer]);
+    expect(
+      errorsOf("SR", "VAR i : INT; END_VAR i := K AND 3;", "iec-3"),
+    ).toEqual([integer]);
+    expect(errorsOf("SR", inBound, undefined)).toEqual([]);
+  });
+
+  it("an enumeration in a bound", () => {
+    expect(errorsOf("EE", inBound, "iec-3")).toEqual([
+      "Operator 'AND' cannot be applied to the enumeration EE; convert it first, for example with TO_INT",
     ]);
   });
 });

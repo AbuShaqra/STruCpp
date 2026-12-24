@@ -4073,6 +4073,11 @@ export class TypeChecker {
         ? scope.lookup(value.name)
         : undefined;
     if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
+    const valueOf =
+      sym !== undefined && value.kind === "VariableExpression"
+        ? this.enumValueType(value, sym)
+        : undefined;
+    if (valueOf !== undefined) return typeNameUtil(valueOf).toUpperCase();
     const type =
       sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -8837,6 +8842,13 @@ export class TypeChecker {
     );
   }
 
+  /** The integer type of a bit operation's operand, also a subrange's. */
+  private bitOperandInteger(t: IECType): string | undefined {
+    if (t.typeKind !== "elementary") return undefined;
+    const base = this.subrangeAsBase((t as ElementaryType).name)!;
+    return /^U?(SINT|INT|DINT|LINT)$/.test(base) ? base : undefined;
+  }
+
   /**
    * AND, OR or XOR of a date or time operand (`t AND 16#F0`): no C++ operator
    * takes it. Refused at the operator, naming the operands, instead of letting
@@ -8908,15 +8920,15 @@ export class TypeChecker {
       // and an inner AND/OR/XOR was refused at its own operand already
       let inner: Expression = operand;
       while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      const base = this.bitOperandInteger(type);
       if (
-        !this.isIntegerType(type) ||
+        base === undefined ||
         this.isUntypedBitConstant(operand) ||
         (inner.kind === "BinaryExpression" &&
           ["AND", "OR", "XOR"].includes(inner.operator))
       ) {
         continue;
       }
-      const base = this.aliasBase(typeNameUtil(type));
       this.addError(
         `${expr.operator} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
         operand.sourceSpan.startLine,
@@ -8979,7 +8991,10 @@ export class TypeChecker {
     }
     const type = arg?.value.resolvedType;
     if (arg === undefined || type?.typeKind !== "elementary") return;
-    const base = this.aliasBase((type as ElementaryType).name).toUpperCase();
+    const base =
+      this.strict || this.inOutErrors
+        ? (this.bitOperandInteger(type) ?? "")
+        : this.aliasBase((type as ElementaryType).name).toUpperCase();
     const bits = SIGNED_SHIFT_BIT_STRING[base];
     if (bits === undefined || this.isUntypedBitConstant(arg.value)) return;
     this.signedShiftChecked.add(expr);
@@ -9119,9 +9134,9 @@ export class TypeChecker {
       // An inner AND/OR/XOR/NOT was refused at its own operand already
       let inner: Expression = arg.value;
       while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      const base = type && this.bitOperandInteger(type);
       if (
-        !type ||
-        !this.isIntegerType(type) ||
+        base === undefined ||
         this.isUntypedBitConstant(arg.value) ||
         (inner.kind === "BinaryExpression" &&
           ["AND", "OR", "XOR"].includes(inner.operator)) ||
@@ -9133,7 +9148,6 @@ export class TypeChecker {
       ) {
         continue;
       }
-      const base = this.aliasBase(typeNameUtil(type));
       this.addError(
         `${nameUpper} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
         arg.value.sourceSpan.startLine,
@@ -12750,12 +12764,12 @@ export class TypeChecker {
       type =
         this.unsignedNotType(expr, expr.operand, operandType) ?? operandType;
       // Table 31: NOT on a typed integer is refused under iec-3 and --strict
+      const base = this.bitOperandInteger(operandType);
       if (
         (this.strict || this.inOutErrors) &&
-        this.isIntegerType(operandType) &&
+        base !== undefined &&
         !isUntypedIntegerConstant(expr.operand)
       ) {
-        const base = this.aliasBase(typeNameUtil(operandType));
         this.addError(
           `NOT takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
           expr.operand.sourceSpan.startLine,
@@ -27435,7 +27449,7 @@ export class TypeChecker {
         return undefined;
       }
     }
-    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(this.aliasBase(source.base)) : ""}${this.selfPointerHint(value, "THIS^")}`;
+    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(source.base) : ""}${this.selfPointerHint(value, "THIS^")}`;
   }
 
   /**
@@ -31507,9 +31521,7 @@ export class TypeChecker {
 
   /** Why a variable of declared type `name` cannot back a REFERENCE TO of another name. */
   private referenceMismatchReason(name: string): string {
-    const upper = name.toUpperCase();
-    const def = typeNamed(this.ast, upper)?.definition;
-    if (def?.kind === "SubrangeDefinition") {
+    if (this.subrangeThroughAliases(name) !== undefined) {
       return ": writes through the reference would not be checked against the subrange";
     }
     return "";
@@ -31520,6 +31532,8 @@ export class TypeChecker {
     if (this.isExactlyKnownType(name)) return true;
     const upper = name.toUpperCase();
     return (
+      this.isLibraryStructType(upper) ||
+      this.isEnumerationTypeName(upper) ||
       typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined
