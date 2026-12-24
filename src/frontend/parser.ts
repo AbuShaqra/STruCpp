@@ -624,6 +624,11 @@ export class STParser extends CstParser {
     });
   });
 
+  /** `R_EDGE` or `F_EDGE` after the type of an input. */
+  public edgeQualifier = this.RULE("edgeQualifier", () => {
+    this.CONSUME(tokens.Identifier);
+  });
+
   /** `INTERNAL`, accepted where a METHOD or PROPERTY visibility is written. */
   public internalVisibility = this.RULE("internalVisibility", () => {
     this.CONSUME(tokens.Identifier);
@@ -804,6 +809,15 @@ export class STParser extends CstParser {
         },
       },
     ]);
+    // `x : BOOL R_EDGE;` (Ed. 3): the words are no keywords elsewhere
+    this.MANY9({
+      GATE: (): boolean => {
+        const isEdge = (token: IToken): boolean =>
+          this.isWord(token, "R_EDGE") || this.isWord(token, "F_EDGE");
+        return isEdge(this.LA(1)) && !isEdge(this.LA(0));
+      },
+      DEF: (): CstNode => this.SUBRULE(this.edgeQualifier),
+    });
     // Init arguments of an FB instance, `fb : FB_A(p := 1)` (feature fb_init).
     this.OPTION7({
       GATE: () =>

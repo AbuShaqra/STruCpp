@@ -170,6 +170,70 @@ IF t.w[3] = "c" AND p[1] = 'x' THEN r := r + 1000; END_IF;`,
     expected: "1111",
     options: [DEFAULT, iec()],
   },
+  {
+    name: "R_EDGE and F_EDGE inputs of a FUNCTION_BLOCK",
+    source: `FUNCTION_BLOCK C
+VAR_INPUT up, up2 : BOOL R_EDGE; dn : BOOL F_EDGE; plain : BOOL; END_VAR
+VAR_OUTPUT nu : INT; nd : INT; END_VAR
+IF up THEN nu := nu + 1; END_IF;
+IF dn THEN nd := nd + 1; END_IF;
+IF up2 OR plain THEN nu := 100; END_IF;
+END_FUNCTION_BLOCK
+${main(
+  "f : C; r : INT;",
+  `f(up := FALSE, dn := FALSE);
+f(up := TRUE, dn := TRUE); f(up := TRUE, dn := TRUE);
+f(up := FALSE, dn := FALSE); f(up := FALSE, dn := FALSE);
+r := f.nu * 10 + f.nd;`,
+)}`,
+    expected: "33",
+    options: [iec(), DEFAULT, TC],
+  },
+  {
+    name: "an R_EDGE input read in an IL body",
+    source: `FUNCTION_BLOCK C
+VAR_INPUT x : BOOL R_EDGE; END_VAR
+VAR_OUTPUT n : INT; END_VAR
+LD x
+JMPCN e
+LD n
+ADD 1
+ST n
+e:
+END_FUNCTION_BLOCK
+${main("f : C; r : INT;", "f(x := TRUE); f(x := TRUE); r := f.n;")}`,
+    expected: "1",
+    options: [iec()],
+  },
+  {
+    name: "edge inputs read in METHODs, ACTIONs, PROPERTYs and derived blocks",
+    source: `FUNCTION_BLOCK B
+VAR_INPUT x : BOOL R_EDGE; END_VAR
+VAR PUBLIC n : INT; m : INT; a : INT; p : INT; END_VAR
+METHOD PUBLIC M1 : BOOL M1 := x; END_METHOD
+METHOD PUBLIC M2 : BOOL VAR_INPUT x : BOOL; END_VAR M2 := x; END_METHOD
+PROPERTY Pr : BOOL GET Pr := THIS^.x; END_GET END_PROPERTY
+ACTION Act: IF x THEN a := a + 1; END_IF; END_ACTION
+IF THIS^.x THEN n := n + 1; END_IF;
+IF M1() AND M2(x := TRUE) THEN m := m + 1; END_IF;
+Act();
+IF Pr THEN p := p + 1; END_IF;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR_INPUT y : BOOL F_EDGE; END_VAR
+VAR PUBLIC k : INT; j : INT; END_VAR
+SUPER^();
+IF x THEN k := k + 1; END_IF;
+IF y THEN j := j + 1; END_IF;
+END_FUNCTION_BLOCK
+${main(
+  "f : D; r : DINT;",
+  `f(x := TRUE, y := TRUE); f(y := FALSE); f(x := FALSE);
+r := f.n * 100000 + f.m * 10000 + f.a * 1000 + f.p * 100 + f.k * 10 + f.j;`,
+)}`,
+    expected: "333333",
+    options: [TC],
+  },
 ];
 
 describe.skipIf(!hasGpp)("dialect checks: programs that run", () => {
@@ -438,5 +502,47 @@ END_TEST
     ]);
     expect(errors(iec("+trailing_enum_commas"))).toEqual([]);
     expect(errors(DEFAULT)).toEqual([]);
+  });
+
+  it("refuses R_EDGE and F_EDGE outside a BOOL input of a block", () => {
+    const place =
+      "is written only on a BOOL in the VAR_INPUT of a FUNCTION_BLOCK or PROGRAM";
+    const cases: Array<[string, string]> = [
+      [
+        "FUNCTION F : INT VAR_INPUT a : BOOL R_EDGE; END_VAR F := 1; END_FUNCTION",
+        `1:37 R_EDGE ${place}`,
+      ],
+      [
+        "FUNCTION_BLOCK C VAR_INPUT i : INT F_EDGE; END_VAR ; END_FUNCTION_BLOCK",
+        "1:36 F_EDGE needs an input of type BOOL",
+      ],
+      [
+        "FUNCTION_BLOCK C VAR_INPUT b : BOOL F_EDGE := TRUE; END_VAR ; END_FUNCTION_BLOCK",
+        "1:37 An input with F_EDGE takes no initial value",
+      ],
+      [
+        "FUNCTION_BLOCK C VAR v : BOOL R_EDGE; END_VAR ; END_FUNCTION_BLOCK",
+        `1:31 R_EDGE ${place}`,
+      ],
+      [
+        "TYPE S : STRUCT e : BOOL R_EDGE; END_STRUCT; END_TYPE",
+        `1:26 R_EDGE ${place}`,
+      ],
+      [
+        "FUNCTION_BLOCK C VAR_INPUT x : BOOL R_EDGE; END_VAR x := FALSE; END_FUNCTION_BLOCK",
+        "1:53 The edge input 'x' cannot be written: the block reads its edge, not its value",
+      ],
+    ];
+    for (const [source, error] of cases) {
+      for (const options of [iec(), DEFAULT]) {
+        expect(errorsOf(source, options)).toEqual([error]);
+      }
+    }
+    expect(
+      parseTestFile(
+        "TEST 'x' VAR b : BOOL R_EDGE; END_VAR ; END_TEST",
+        "t.st",
+      ).errors.map((e) => e.message),
+    ).toEqual([`R_EDGE ${place}`]);
   });
 });

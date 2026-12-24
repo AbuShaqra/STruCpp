@@ -440,6 +440,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** `x : BOOL R_EDGE`: the block reads the input's edge (lower-edge-inputs.ts). */
+  edge?: { kind: "R_EDGE" | "F_EDGE"; span: SourceSpan };
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
   /** Set by lower-input-defaults.ts on a FUNCTION input whose default reads another input: no caller can evaluate it. */

@@ -115,6 +115,7 @@ import {
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
+import { lowerEdgeInputs } from "./semantic/lower-edge-inputs.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
@@ -3116,6 +3117,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
+      ...lowerEdgeInputs(ast, libraryFbFor),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,

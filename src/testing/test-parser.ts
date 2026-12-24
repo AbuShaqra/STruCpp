@@ -23,6 +23,7 @@ import {
 } from "../semantic/string-default-length.js";
 import type { TestFile } from "./test-model.js";
 import type { CompileError, CompileOptions, SourceSpan } from "../types.js";
+import { misplacedEdges } from "../semantic/lower-edge-inputs.js";
 import { tokenizeTest } from "../frontend/lexer.js";
 import { markGlobalScopeDots } from "../frontend/global-scope-operator.js";
 import { literalUnderscoreErrors } from "../semantic/iec3-rules.js";
@@ -169,6 +170,12 @@ export function parseTestFile(
         hasFeature(dialect.features, FEATURES.array_of_arrays),
         hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
+    );
+    errors.push(
+      ...misplacedEdges([
+        ...(testFile.setup?.varBlocks ?? []),
+        ...testFile.testCases.flatMap((tc) => tc.varBlocks),
+      ]),
     );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));
