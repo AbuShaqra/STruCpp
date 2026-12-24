@@ -1328,3 +1328,24 @@ export function enumBehindAlias(
   }
   return undefined;
 }
+
+/**
+ * The exact value of an integer `base ** exponent`, as the runtime's iec_expt
+ * computes it before it wraps: a negative exponent gives 0, or 1 / -1 for a
+ * base of 1 / -1. Undefined for 0 to a negative power and huge exponents.
+ */
+export function constantIntegerPower(
+  base: bigint,
+  exponent: bigint,
+): bigint | undefined {
+  if (exponent < 0n) {
+    if (base === 0n) return undefined;
+    if (base === 1n) return 1n;
+    if (base === -1n) return exponent % 2n === 0n ? 1n : -1n;
+    return 0n;
+  }
+  if (base !== 0n && base !== 1n && base !== -1n && exponent > 256n) {
+    return undefined;
+  }
+  return base ** exponent;
+}

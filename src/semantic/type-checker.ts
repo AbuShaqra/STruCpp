@@ -141,6 +141,7 @@ import {
   typeName as typeNameUtil,
   isGenericGroupType,
   canonicalElementaryName,
+  constantIntegerPower,
   REFERABLE_ALIAS_BASES,
   getBitAccessWidth,
   resolveAccessType,
@@ -1299,27 +1300,6 @@ const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
   ["SEL", 1],
   ["MUX", 1],
 ]);
-
-/**
- * The exact value of an integer `base ** exponent`, as the runtime's iec_expt
- * computes it before it wraps: a negative exponent gives 0, or 1 / -1 for a
- * base of 1 / -1. Undefined for 0 to a negative power and huge exponents.
- */
-function constantIntegerPower(
-  base: bigint,
-  exponent: bigint,
-): bigint | undefined {
-  if (exponent < 0n) {
-    if (base === 0n) return undefined;
-    if (base === 1n) return 1n;
-    if (base === -1n) return exponent % 2n === 0n ? 1n : -1n;
-    return 0n;
-  }
-  if (base !== 0n && base !== 1n && base !== -1n && exponent > 256n) {
-    return undefined;
-  }
-  return base ** exponent;
-}
 
 /** The bit string of a signed integer's width (SHL/SHR/ROL/ROR take ANY_BIT). */
 const SIGNED_SHIFT_BIT_STRING: Readonly<Record<string, string>> = {
