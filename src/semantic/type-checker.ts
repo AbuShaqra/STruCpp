@@ -32042,7 +32042,10 @@ export class TypeChecker {
         }
         result =
           (isAddressOf(cur) && !this.isUserAdrCall(cur)) ||
-          this.isReferenceItself(cur, scope);
+          this.isReferenceItself(cur, scope) ||
+          // The pointer a call returns or SEL, MUX selects
+          (cur.kind !== "VariableExpression" &&
+            this.isPointerResult(cur, scope));
         this.addressValueCache.set(cur, { scope, value: result });
         stack.pop();
         continue;
