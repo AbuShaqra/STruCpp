@@ -27,7 +27,11 @@ import { CodeGenerator } from "./codegen.js";
 import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CodeGenOptions } from "./codegen.js";
-import { buildEnumMemberMap } from "../semantic/type-utils.js";
+import {
+  buildEnumMemberMap,
+  sourceNamesOverLibraryEnums,
+  withLibraryEnumMembers,
+} from "../semantic/type-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { collectFileScopeGlobals } from "../project-model.js";
@@ -123,12 +127,23 @@ export class TestCodeGenerator extends CodeGenerator {
     this.withFaultPou(section, undefined, emit);
   }
 
+  /** The names the sources declare, which a library enumeration's value does not take. */
+  private sourceNames: ReadonlySet<string> = new Set();
+
   /**
    * Register library metadata as the base class does, and note each library
    * function block whose compiled C++ cannot take the test-build mock hooks.
    */
   override registerLibraryArchives(archives: StlibArchive[]): void {
     super.registerLibraryArchives(archives);
+    // Bare values of the libraries' enumerations, as in a program
+    this.enumMemberToType = withLibraryEnumMembers(
+      this.enumMemberToType,
+      this.libraryEnums.filter(
+        (e) => !this.sourceNames.has(e.name.toUpperCase()),
+      ),
+      this.sourceNames,
+    );
     for (const archive of archives) {
       for (const chunk of archive.chunks ?? []) {
         if (
@@ -288,6 +303,7 @@ export class TestCodeGenerator extends CodeGenerator {
       }
     }
     this.enumMemberToType = buildEnumMemberMap(enumDescriptors);
+    this.sourceNames = sourceNamesOverLibraryEnums(ast);
     for (const prog of ast.programs) {
       this.knownProgramTypes.add(prog.name.toUpperCase());
     }

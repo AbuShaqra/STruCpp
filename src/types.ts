@@ -135,6 +135,13 @@ export interface CompileOptions {
   usedNames?: readonly string[];
 
   /**
+   * The parsed test files of a test build. A library declaration one of them
+   * names past another of its name (`LB.F`) is compiled in under a name of its
+   * own, as where the sources write it. They are not changed.
+   */
+  testFiles?: readonly import("./frontend/ast.js").TestFile[];
+
+  /**
    * The generated C++ is built with STRUCPP_THREADED (each task on its own
    * thread). The warnings about a shared global reached by reference then
    * apply even to a single-task CONFIGURATION. The CLI sets it for `--build`

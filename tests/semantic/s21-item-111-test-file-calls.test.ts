@@ -194,8 +194,8 @@ END_TEST
       compiled.ast,
     ).errors.map((e) => e.message);
     expect(errors).toEqual([
-      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
-      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
+      "Cannot pass a value of type INT to input 'd', which takes a STRUCT",
+      "Cannot pass a value of type INT to input 'd', which takes a STRUCT",
     ]);
     const aliasLib = compileStlib(
       [
@@ -250,8 +250,8 @@ END_TEST
         aliasCompiled.ast,
       ).errors.map((e) => e.message),
     ).toEqual([
-      "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
-      "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
+      "Cannot pass a value of type INT to input 'D', which takes a STRUCT",
+      "Cannot pass a value of type INT to input 'D', which takes a STRUCT",
     ]);
     const own = compile(
       `FUNCTION SSYS : INT
@@ -282,8 +282,8 @@ END_TEST
         own.ast,
       ).errors.map((e) => e.message),
     ).toEqual([
-      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
-      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
+      "Cannot pass a value of type INT to input 'd', which takes a STRUCT",
+      "Cannot pass a value of type INT to input 'd', which takes a STRUCT",
     ]);
   });
 });

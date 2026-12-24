@@ -41,6 +41,7 @@ import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
+import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
   rewriteAmbiguousRefCalls,
@@ -133,6 +134,7 @@ import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
   lowerLibraryNamespaces,
+  lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
 } from "./semantic/library-namespaces.js";
 import {
@@ -2754,6 +2756,20 @@ function runPipeline(
           : {}),
       },
     );
+    // What only a test file names so; its own analysis reports what is refused
+    if (
+      mergedOptions.cppNamesAsDeclared !== true &&
+      hasFeature(dialect.features, FEATURES.library_namespaces)
+    ) {
+      for (const testFile of mergedOptions.testFiles ?? []) {
+        lowerTestFileLibraryNamespaces(
+          structuredClone(testFile),
+          ast,
+          mergedOptions.libraries ?? [],
+          { clashRenames, enabled: true, featureMessage: () => "" },
+        );
+      }
+    }
     // A library declaration named past another library's of its name is renamed
     if (clashRenames.size > 0) {
       const renamed = renameClashingDeclarations(
@@ -3079,6 +3095,21 @@ function runPipeline(
             l.manifest.types.map((t) => t.name.toUpperCase()),
           ),
         ),
+        (unit) => {
+          const tables = new SymbolTables();
+          for (const { manifest } of mergedOptions.libraries ?? []) {
+            registerLibrarySymbols(manifest, tables);
+          }
+          const withInterfaces = {
+            ...unit,
+            interfaces: [...unit.interfaces],
+          };
+          addLibraryInterfaces(withInterfaces, mergedOptions.libraries ?? []);
+          return {
+            ...libraryDeclarationsIn(tables.globalScope),
+            interfaces: withInterfaces.interfaces,
+          };
+        },
       ),
     ];
     lowerReferenceArrayAliases(
