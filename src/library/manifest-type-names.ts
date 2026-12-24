@@ -6,6 +6,7 @@
  * the types have in C++ (`Max`, not `MAX__L`).
  */
 import type { CompilationUnit } from "../frontend/ast.js";
+import { clashRenamedName } from "./clash-renames.js";
 import type { LibraryManifest, StlibArchive } from "./library-manifest.js";
 
 /** The manifest fields that hold the name of a type. */
@@ -23,24 +24,34 @@ const TYPE_NAME_FIELDS: ReadonlySet<string> = new Set([
 const EMBEDDED_NAME = /^(__INLINE_ARRAY_|__VLA_\d+D_)(.+)$/i;
 
 /**
- * Upper-case C++ name → declared name of each type of `dependencies` with a
- * C++ name of its own. One whose declared name `ast` or a second dependency
- * declares too keeps its C++ name, which alone tells it apart.
+ * Upper-case name in `ast` → name in the manifest of each type of
+ * `dependencies`: its declared one, or its C++ name of its own. A type whose
+ * declared name the library or a second dependency declares too is `X__NS`,
+ * which alone tells it apart, also where the dependency emits it as `X`.
  */
-function declaredTypeNames(
+function dependencyTypeNames(
+  manifest: LibraryManifest,
   dependencies: readonly StlibArchive[],
   ast: CompilationUnit,
 ): Map<string, string> {
-  const entries = dependencies.flatMap(({ manifest }) => [
-    ...manifest.types,
-    ...manifest.functionBlocks,
-    ...(manifest.interfaces ?? []),
-  ]);
+  const entries = dependencies.flatMap(({ manifest: m }) =>
+    [...m.types, ...m.functionBlocks, ...(m.interfaces ?? [])].map((e) => ({
+      ...e,
+      upper: e.name.toUpperCase(),
+      library: m.name,
+      isCopy: (e as { reexportedFrom?: string }).reexportedFrom !== undefined,
+      isBuiltin: m.isBuiltin === true,
+    })),
+  );
   const owners = new Map<string, number>();
-  for (const { name } of entries) {
-    const upper = name.toUpperCase();
+  /** The declarations of a name that no other library's replaces. */
+  const declarers = new Map<string, number>();
+  for (const { upper, isBuiltin, isCopy } of entries) {
     owners.set(upper, (owners.get(upper) ?? 0) + 1);
+    if (isBuiltin || isCopy) continue;
+    declarers.set(upper, (declarers.get(upper) ?? 0) + 1);
   }
+  // What a name of the tree is, unless renamed there, and what the manifest declares
   const own = new Set(
     [
       ...ast.types,
@@ -48,28 +59,44 @@ function declaredTypeNames(
       ...ast.interfaces.filter((i) => i.library === undefined),
     ].map((d) => d.name.toUpperCase()),
   );
+  const declared = new Set(
+    [
+      ...manifest.types,
+      ...manifest.functionBlocks,
+      ...(manifest.interfaces ?? []),
+    ].map((d) => d.name.toUpperCase()),
+  );
   const names = new Map<string, string>();
-  for (const { name, cppName } of entries) {
-    const upper = name.toUpperCase();
-    if (
-      cppName !== undefined &&
-      cppName.toUpperCase() !== upper &&
-      owners.get(upper) === 1 &&
-      !own.has(upper)
+  for (const { name, upper, cppName, library, isBuiltin, isCopy } of entries) {
+    const emitted = cppName?.toUpperCase() ?? upper;
+    if (own.has(emitted) || names.has(emitted)) continue;
+    const shared = declared.has(upper) || own.has(upper);
+    if (owners.get(upper) === 1 && !shared) {
+      names.set(emitted, emitted === upper ? emitted : name);
+    } else if (
+      emitted === upper &&
+      !isBuiltin &&
+      !isCopy &&
+      (shared || (declarers.get(upper) ?? 0) > 1)
     ) {
-      names.set(cppName.toUpperCase(), name);
+      names.set(emitted, clashRenamedName(upper, library));
+    } else {
+      names.set(emitted, emitted);
     }
+  }
+  for (const [emitted, name] of names) {
+    if (emitted === name) names.delete(emitted);
   }
   return names;
 }
 
-/** Give the types of `dependencies` that `manifest` names their declared names. */
+/** Give the types of `dependencies` that `manifest` names the names it knows them by. */
 export function nameDependencyTypes(
   manifest: LibraryManifest,
   dependencies: readonly StlibArchive[],
   ast: CompilationUnit,
 ): void {
-  const names = declaredTypeNames(dependencies, ast);
+  const names = dependencyTypeNames(manifest, dependencies, ast);
   if (names.size === 0) return;
   const declared = (name: string): string => {
     const [, prefix = "", element = name] = EMBEDDED_NAME.exec(name) ?? [];

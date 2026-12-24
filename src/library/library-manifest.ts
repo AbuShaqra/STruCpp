@@ -810,8 +810,9 @@ export interface StlibArchive {
    * 3 when a function, function block or method takes an `ANY`/`ANY_<type>`
    * input (`anyInput`), which older compilers would call with a plain value;
    * 4 when a STRUCT has a BIT member, which they would name as an ordinary one;
-   * 5 when a chunk depends on `X__NS`, the `X` of a library whose archive
-   * emits it as `X` (see clash-renames.ts), which they would not find;
+   * 5 when a chunk depends on `X__NS`, or the manifest names it, the `X` of
+   * a library whose archive emits it as `X` (see clash-renames.ts), which they
+   * would not find;
    * 1 otherwise.
    */
   formatVersion: 1 | 2 | 3 | 4 | 5;

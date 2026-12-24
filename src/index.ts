@@ -2394,11 +2394,14 @@ function runPipeline(
     mergedOptions.globalConstants ?? {},
   );
   const errors: CompileError[] = [];
+  /** The libraries as given, under the C++ names the others name them by. */
+  let namedLibraries: readonly StlibArchive[] = [];
   if (mergedOptions.libraries !== undefined) {
     const named = withRecordedCppNames(
       dedupeStlibArchives(mergedOptions.libraries),
     );
     mergedOptions.libraries = named.archives;
+    namedLibraries = named.archives;
     errors.push(...named.errors.map(libraryError));
   }
   const warnings: CompileError[] = [];
@@ -4176,8 +4179,8 @@ function runPipeline(
   }
 
   // Spelled as the caller's archives declare them
-  respellClashRenames(errors, clashRenames, options.libraries ?? []);
-  respellClashRenames(warnings, clashRenames, options.libraries ?? []);
+  respellClashRenames(errors, clashRenames, namedLibraries);
+  respellClashRenames(warnings, clashRenames, namedLibraries);
   if (ast !== undefined) {
     const spellings = spellingsOf(ast)?.spellings();
     respellSharedDeclarationNames(errors, groupSharedPlan, spellings);

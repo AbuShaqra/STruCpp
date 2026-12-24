@@ -210,4 +210,124 @@ FUNCTION_BLOCK B METHOD PUBLIC M : INT M := F(2); END_METHOD END_FUNCTION_BLOCK`
       );
     },
   );
+
+  it.each(["namespaces", "twincat"] as const)(
+    "a manifest names another library's TYPE as that library's (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `TYPE S : INT := 5; END_TYPE
+TYPE N : INT := 17; END_TYPE
+TYPE R : LREAL; END_TYPE
+TYPE D : DWORD; END_TYPE`,
+          `TYPE S : INT := 7; END_TYPE
+TYPE R : INT; END_TYPE
+TYPE D : BYTE; END_TYPE
+TYPE A : LA.S; L : ARRAY[0..1] OF LA.S; N : ARRAY[0..1] OF LA.N; END_TYPE
+TYPE W : STRUCT s : LA.S; own : S; d : LA.D := 16#1FF; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B VAR_INPUT x : LA.R; END_VAR
+METHOD PUBLIC M : LA.R VAR_INPUT y : LA.R; END_VAR M := y / 2; END_METHOD
+END_FUNCTION_BLOCK`,
+        ],
+        "a : A; l : L; n : LB.N; w : W; b : B;",
+        `b(x := 2.5);
+o := a + l[1] * 10 + n[1] * 100 + (w.s + w.own) * 10000 + b.x + b.M(3.5) / 8;
+IF (NOT w.d) = 16#FFFFFE00 THEN o := o + 1000000; END_IF;`,
+        "1.12176e+06",
+      );
+    },
+  );
+
+  it.each(["namespaces", "twincat"] as const)(
+    "a STRUCT, enumeration, block and INTERFACE of a name both declare (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `TYPE S : STRUCT q : INT := 4; END_STRUCT; END_TYPE
+TYPE E : (P1, P2, P3); END_TYPE
+INTERFACE I METHOD A : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK X IMPLEMENTS I METHOD PUBLIC A : INT A := 3; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK C VAR_OUTPUT q : INT := 1; END_VAR END_FUNCTION_BLOCK`,
+          `TYPE S : STRUCT r : INT := 5; END_STRUCT; END_TYPE
+TYPE E : (Q1, Q2, Q3) := Q3; END_TYPE
+INTERFACE I METHOD B : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK C VAR_OUTPUT r : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION Fs : INT VAR_INPUT x : LA.S; y : S; END_VAR Fs := x.q + y.r; END_FUNCTION
+FUNCTION Fi : INT VAR_INPUT i : LA.I; END_VAR Fi := i.A(); END_FUNCTION
+FUNCTION_BLOCK Be VAR_INPUT e : LA.E; f : E; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := TO_INT(e) * 10 + TO_INT(f);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS LA.C VAR_OUTPUT k : LA.C; own : C; END_VAR END_FUNCTION_BLOCK`,
+        ],
+        "x : LA.S; y : LB.S; i : X; b : Be; d : D;",
+        `b(e := P3);
+o := Fs(x, y) + Fi(i) * 10 + b.o * 100 + (d.q + d.k.q + d.own.r) * 10000;`,
+        "72239",
+      );
+    },
+  );
+
+  it("a value of the wrong library's TYPE stays refused with each mix", () => {
+    const seen = everyMix(
+      "namespaces",
+      [
+        `TYPE S : STRUCT q : INT := 4; END_STRUCT; END_TYPE`,
+        `TYPE S : STRUCT r : INT := 5; END_STRUCT; END_TYPE
+FUNCTION Fs : INT VAR_INPUT x : LA.S; END_VAR Fs := x.q; END_FUNCTION`,
+      ],
+      "y : LB.S;",
+      "o := Fs(y);",
+    );
+    expect(Object.keys(seen)).toHaveLength(1);
+    expect(Object.keys(seen)[0]).toMatch(/^Cannot assign LB\.S to .*LA\.S$/);
+  });
+
+  it.each(["namespaces", "twincat"] as const)(
+    "an archive built against `X` finds it emitted as `X__LA` (%s)",
+    (set) => {
+      same(
+        set,
+        [
+          `TYPE S : STRUCT a : INT := 1; END_STRUCT; END_TYPE
+TYPE E : (P1, P2, P3) := P3; END_TYPE
+TYPE R : INT(1..9) := 4; END_TYPE
+VAR_GLOBAL g : INT := 6; END_VAR
+FUNCTION F : INT F := g; END_FUNCTION
+INTERFACE I METHOD A : INT END_METHOD END_INTERFACE`,
+          `TYPE S : STRUCT a : INT := 2; END_STRUCT; END_TYPE
+TYPE E : (Q1, Q2); END_TYPE
+TYPE R : INT(0..3); END_TYPE
+VAR_GLOBAL g : INT := 7; END_VAR
+FUNCTION F : INT F := g; END_FUNCTION
+INTERFACE I METHOD B : INT END_METHOD END_INTERFACE
+TYPE U : STRUCT c : LA.S; d : S; END_STRUCT; END_TYPE
+FUNCTION Fb : INT
+VAR e : LA.E; r : LA.R; END_VAR
+Fb := LA.F() * 1000 + F() * 100 + TO_INT(e) * 10 + r;
+END_FUNCTION
+FUNCTION_BLOCK X IMPLEMENTS LA.I METHOD PUBLIC A : INT A := 8; END_METHOD END_FUNCTION_BLOCK`,
+        ],
+        "u : U; x : X; i : LA.I;",
+        "i := x; o := Fb() + (u.c.a * 100 + u.d.a * 10 + i.A()) * 10000 - 1280000;",
+        "6724",
+      );
+    },
+  );
+
+  it("three libraries, the last using the first's", () => {
+    same(
+      "twincat",
+      [
+        `TYPE S : INT := 1; END_TYPE FUNCTION F : INT F := 30; END_FUNCTION`,
+        `TYPE S : INT := 2; END_TYPE FUNCTION F : INT F := 2; END_FUNCTION`,
+        `FUNCTION G : INT VAR s : LA.S; t : LB.S; END_VAR G := s * 100 + t * 10 + LA.F() - LB.F(); END_FUNCTION`,
+      ],
+      "",
+      "o := G();",
+      "148",
+    );
+  });
 });

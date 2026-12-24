@@ -630,6 +630,25 @@ function writtenStringLengths(typeRef: TypeReference): {
   };
 }
 
+/** The C++ name of each TYPE, FUNCTION_BLOCK and INTERFACE of `dependencies`, by upper-case name and C++ name: the first one's. */
+function dependencyCppTypeNames(
+  dependencies: readonly StlibArchive[],
+): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const { manifest: m } of dependencies) {
+    for (const { name, cppName = name } of [
+      ...m.types,
+      ...m.functionBlocks,
+      ...(m.interfaces ?? []),
+    ]) {
+      for (const key of [name.toUpperCase(), cppName.toUpperCase()]) {
+        if (!names.has(key)) names.set(key, cppName);
+      }
+    }
+  }
+  return names;
+}
+
 /** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
 function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
   return ast.types.filter((t) => t.systemType !== true);
@@ -641,7 +660,8 @@ function archiveFormatVersion(
   chunks: LibraryChunk[],
   dependencies: readonly StlibArchive[],
 ): StlibArchive["formatVersion"] {
-  if (recordedCppRenames([{ chunks }], dependencies).size > 0) return 5;
+  if (recordedCppRenames([{ chunks, manifest }], dependencies).size > 0)
+    return 5;
   if (manifest.types.some((t) => t.fields?.some((f) => f.bit === true))) {
     return 4;
   }
@@ -1565,16 +1585,24 @@ function buildLibraryManifest(
   const userTypes = userDefinedTypeNames(ast);
   const shadowingNames = typeShadowingMemberNames(input.emittedAst);
   const memberFunctions = memberFunctionNamesByFB(input.emittedAst);
-  const cppTypeName = (n: string): string =>
-    input.renamed.get(n.toUpperCase()) ?? n;
+  const libraryTypes = dependencyCppTypeNames(input.dependencies);
+  const cppTypeName = (n: string): string => {
+    const upper = n.toUpperCase();
+    return (
+      input.renamed.get(upper) ??
+      (userTypes.has(upper) ? n : (libraryTypes.get(upper) ?? n))
+    );
+  };
+  const isUserDefinedType = (n: string): boolean =>
+    userTypes.has(n.toUpperCase()) || libraryTypes.has(n.toUpperCase());
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
-    isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+    isUserDefinedType,
     memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
     shadowingNames,
     collisions: collisionsIn(input.emittedAst, fb.name),
-    ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+    cppTypeName,
   });
 
   const declaredParameterName = (name: string): string =>
@@ -1766,10 +1794,10 @@ function buildLibraryManifest(
                 if (decl.type.bit === true) field.bit = true;
                 // Renamed as its STRUCT declares it (a member named like a type)
                 const cppName = mangledMemberName(name, decl.type.name, {
-                  isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+                  isUserDefinedType,
                   shadowingNames,
                   collisions: collisionsIn(input.emittedAst, t.name),
-                  ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+                  cppTypeName,
                 });
                 if (cppName !== name) field.cppName = cppName;
                 return field;
