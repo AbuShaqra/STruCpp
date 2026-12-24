@@ -335,11 +335,19 @@ export function planSharedDeclarationNames(
   // A name two libraries declare, written bare in one that does not: the first's
   const borrowed = new Map<string, Map<string, NamePlan>>();
   const everyName = new Map<string, Set<string>>();
+  /** Of these, the names of more than a global or a list. */
+  const hidingTypes = new Map<string, Set<string>>();
   for (const declaration of ownership.declarations) {
     const libUpper = declaration.library.toUpperCase();
     const own = everyName.get(libUpper) ?? new Set<string>();
     own.add(declaration.name.toUpperCase());
     everyName.set(libUpper, own);
+    if (declaration.kind === "global" || declaration.kind === "globalList") {
+      continue;
+    }
+    const hiding = hidingTypes.get(libUpper) ?? new Set<string>();
+    hiding.add(declaration.name.toUpperCase());
+    hidingTypes.set(libUpper, hiding);
   }
   for (const library of metadata.libraries) {
     const libUpper = library.name.toUpperCase();
@@ -349,8 +357,18 @@ export function planSharedDeclarationNames(
       if (declarer === library) continue;
       for (const [upper, plan] of byLibrary.get(declarer.name.toUpperCase()) ??
         []) {
-        if (own?.has(upper) === true || names.has(upper)) continue;
+        if (names.has(upper)) continue;
         if (elsewhere(upper, "other")) continue;
+        if (own?.has(upper) === true) {
+          // `VAR_GLOBAL fb1 : FB1` of another library's FB1: the type alone
+          if (
+            plan.types !== undefined &&
+            hidingTypes.get(libUpper)?.has(upper) !== true
+          ) {
+            names.set(upper, { types: plan.types });
+          }
+          continue;
+        }
         if (plan.functions !== undefined && elsewhere(upper, "function")) {
           const rest = { ...plan };
           delete rest.functions;
@@ -442,6 +460,18 @@ export function separateFromDependencies(
   if (plan.renames.length === 0) return undefined;
   applySharedDeclarationNames(ast, metadata, plan, dependencies);
   return plan;
+}
+
+/** The names a library sees: a borrowed type stands beside its own global of the name. */
+function withOwnNames(
+  borrowed: ReadonlyMap<string, NamePlan> | undefined,
+  own: ReadonlyMap<string, NamePlan> | undefined,
+): Map<string, NamePlan> {
+  const names = new Map(borrowed);
+  for (const [upper, entry] of own ?? []) {
+    names.set(upper, { ...names.get(upper), ...entry });
+  }
+  return names;
 }
 
 /** Rewrite a type-like name in `map`, including an inline-array prefix. */
@@ -581,10 +611,7 @@ export function applySharedDeclarationNames(
       const upper = library.name.toUpperCase();
       return [
         upper,
-        new Map([
-          ...(plan.borrowed.get(upper) ?? []),
-          ...(plan.byLibrary.get(upper) ?? []),
-        ]),
+        withOwnNames(plan.borrowed.get(upper), plan.byLibrary.get(upper)),
       ] as const;
     }),
   );
@@ -1092,7 +1119,8 @@ export function applySharedDeclarationNames(
               arg.subscripts.length === 0 &&
               !arg.isDereference &&
               (arg.accessChain?.length ?? 0) === 0 &&
-              !shadow.has(arg.name.toUpperCase())
+              !shadow.has(arg.name.toUpperCase()) &&
+              map.get(arg.name.toUpperCase())?.globals === undefined
             ) {
               arg.name = mappedTypeName(map, arg.name);
             }
@@ -1140,17 +1168,13 @@ export function applySharedDeclarationNames(
               v.name = entry.types!.emittedName;
             } else if (entry.globals !== undefined) {
               v.name = entry.globals.emittedName;
+            } else if (ctx.selfFunction?.original === upper) {
+              v.name = ctx.selfFunction.emitted;
             } else if (
-              (entry.types !== undefined &&
-                (v.fieldAccess.length > 0 ||
-                  (v.accessChain?.length ?? 0) > 0)) ||
-              (ctx.selfFunction !== undefined &&
-                ctx.selfFunction.original === upper)
+              entry.types !== undefined &&
+              (v.fieldAccess.length > 0 || (v.accessChain?.length ?? 0) > 0)
             ) {
-              v.name =
-                entry.types?.emittedName ??
-                entry.functions?.emittedName ??
-                v.name;
+              v.name = entry.types.emittedName;
             }
           }
         } else if (
