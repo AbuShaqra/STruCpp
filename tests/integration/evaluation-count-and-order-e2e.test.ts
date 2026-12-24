@@ -268,4 +268,38 @@ x := 1; y := 2; END_FUNCTION_BLOCK
       "5 2 5 2",
     ]);
   });
+
+  it.each(ALL)("runs METHODs as indices from left to right: %s", (set) => {
+    const property =
+      set === "iec-3" ? BLOCKS.replace(/^PROPERTY.*\n/gm, "") : BLOCKS;
+    expect(
+      steps(
+        `${property}FUNCTION O2 : INT VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := 9; O2 := i; END_FUNCTION
+FUNCTION_BLOCK E EXTENDS C
+VAR a, b : ARRAY[0..5, 0..5] OF INT; w : ARRAY[0..5, 0..5] OF WORD; END_VAR
+METHOD PUBLIC Own : DINT a[M(), M()] := 1; b[THIS.M(), SUPER.M()] := 1;
+Own := a[0, 1] * 10 + b[2, 3]; END_METHOD
+END_FUNCTION_BLOCK
+`,
+        "a@ : ARRAY[0..5, 0..5] OF INT; w@ : ARRAY[0..5, 0..5] OF WORD; c@ : C; e@ : E; g@ : ARRAY[0..5] OF INT := [0, 5, 6, 7, 8, 9]; h@ : ARRAY[0..5] OF DINT;",
+        [
+          ["a@[c@.M(), c@.M()] := 1;", "a@[0, 1]", "a@[1, 0]"],
+          ["w@[c@.M(), c@.M()].0 := TRUE;", "w@[0, 1]", "w@[1, 0]"],
+          ["a@[c@.M(), c@.M() + 1] := 1;", "a@[0, 2]", "a@[1, 1]"],
+          ["a@[0, 1] := 4; a@[1, 0] := 5;", "a@[c@.M(), c@.M()]"],
+          ["", "e@.Own()"],
+          [
+            "g@[c@.M()] := O2(g@[c@.M()], q => h@[c@.M()]);",
+            "g@[0]",
+            "g@[1]",
+            "g@[2]",
+            "h@[0]",
+            "h@[1]",
+            "h@[2]",
+          ],
+        ],
+        set,
+      ),
+    ).toEqual(["1 0", "1 0", "1 0", "4", "11", "0 5 0 0 9 0"]);
+  });
 });

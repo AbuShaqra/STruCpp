@@ -13365,10 +13365,55 @@ export class CodeGenerator {
         n.kind === "FunctionCallExpression" ||
         n.kind === "MethodCallExpression"
       ) {
-        if (writes) reads = true;
+        reads ||=
+          writes ||
+          (bound.size > 0 &&
+            this.callReads(
+              n as FunctionCallExpression | MethodCallExpression,
+              bound,
+            ));
       }
     });
     return reads;
+  }
+
+  /** Whether the callee of `call` reads one of `roots` itself: its instance's, or a global. */
+  private callReads(
+    call: FunctionCallExpression | MethodCallExpression,
+    roots: ReadonlySet<string>,
+  ): boolean {
+    const isGlobal = (root: string): boolean =>
+      root !== "THIS" &&
+      (this.programExternals.has(root) || !this.currentScopeVarTypes.has(root));
+    const called = this.calledMethod(call);
+    if (called === undefined) {
+      return [...roots].some(isGlobal) && this.calleeEffects(call).reads;
+    }
+    if (!called.byValue) return true;
+    if (called.own) {
+      if (roots.has("THIS")) return true;
+      const members = this.memberBlocks(
+        this.currentFBName ?? this.currentProgramName,
+      ).flatMap((b) => b.declarations.flatMap((d) => d.names));
+      if (members.some((n) => roots.has(n.toUpperCase()))) return true;
+    } else if (roots.has(called.object?.toUpperCase() ?? "")) return true;
+    if (![...roots].some(isGlobal)) return false;
+    const bodies = this.methodBodies(called.owner, called.name, called.exact);
+    if (bodies === undefined) {
+      const recorded = this.libraryMethodEffectsOf(called);
+      return recorded === undefined || recorded.reads === true;
+    }
+    return bodies.some(
+      ({ decl, declaring, program }) =>
+        this.bodyEffects(
+          decl.name,
+          `${declaring.toUpperCase()}.${decl.name.toUpperCase()}`,
+          decl.varBlocks,
+          decl.body,
+          this.memberBlocks(declaring),
+          { name: declaring, program },
+        ).reads,
+    );
   }
 
   /** The access steps of `v` after its root, in order. */
