@@ -685,3 +685,47 @@ x(i := 2); fb1(i := 10); G := fb1.o + x.o; END_FUNCTION`,
     expect(run(program("", "r := G();"), "twincat", [base, user])).toBe("14");
   });
 });
+
+describe("a list stored through a REF_TO an ARRAY", () => {
+  it.skipIf(!hasGpp).each([
+    ["ARRAY[0..1] OF INT", "[1, 2]", "2"],
+    ["A", "[1, 2]", "2"],
+    ["ARRAY[0..1] OF INT", "[2(7)]", "7"],
+    ["ARRAY[0..1] OF REAL", "[1.5, 3]", "3"],
+  ])("to %s: %s", (type, list, expected) => {
+    const source = program(
+      `a : ${type}; p : REF_TO ${type};`,
+      `p := REF(a); p^ := ${list}; r := TO_INT(a[1]);`,
+      "TYPE A : ARRAY[0..1] OF INT; END_TYPE",
+    );
+    expect(run(source)).toBe(expected);
+    expect(run(source, "iec-3")).toBe(expected);
+  });
+
+  it.skipIf(!hasGpp)("held in a STRUCT, and in the STRUCT it refers to", () => {
+    const source = program(
+      "a : ARRAY[0..1] OF INT; s1 : S; t1 : T; q : REF_TO T;",
+      "s1.p := REF(a); s1.p^ := [1, 2]; q := REF(t1); q^.a := [3, 4]; r := a[1] * 10 + t1.a[1];",
+      `TYPE S : STRUCT p : REF_TO ARRAY[0..1] OF INT; END_STRUCT END_TYPE
+TYPE T : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT END_TYPE`,
+    );
+    expect(run(source)).toBe("24");
+  });
+
+  it("checks the elements against the ARRAY's", () => {
+    expect(
+      errorsOf(
+        program(
+          "a : ARRAY[0..1] OF INT; p : REF_TO ARRAY[0..1] OF INT;",
+          "p := REF(a); p^ := ['x', 2];",
+        ),
+      ),
+    ).toBe("Cannot assign STRING to INT");
+  });
+
+  it("is still refused for the REF_TO itself", () => {
+    expect(
+      errorsOf(program("p : REF_TO ARRAY[0..1] OF INT;", "p := [1, 2];")),
+    ).toMatch(/An integer is not a reference/);
+  });
+});

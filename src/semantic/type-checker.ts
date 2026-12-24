@@ -30664,7 +30664,12 @@ export class TypeChecker {
         {
           kind: "VariableExpression",
           sourceSpan: e.sourceSpan,
-          name: target.kind === "VariableExpression" ? target.name : "",
+          // `p^ := [1, 2]` stores into what p refers to, not into p
+          name:
+            target.kind === "VariableExpression" &&
+            !this.hasMemberAccess(target)
+              ? target.name
+              : "",
           subscripts: [],
           fieldAccess: [],
           isDereference: false,
