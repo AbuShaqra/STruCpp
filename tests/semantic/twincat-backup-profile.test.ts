@@ -87,6 +87,7 @@ const EXPECTED_FEATURES = [
   "self_caret",
   "set_reset_assignments",
   "short_circuit_boolean_ops",
+  "sibling_field_defaults",
   "signed_negation",
   "sizeof_bounds",
   "st_actions",

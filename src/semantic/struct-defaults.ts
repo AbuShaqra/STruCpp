@@ -74,6 +74,8 @@ interface Globals {
   libraryConstants: Set<string>;
   /** Internal `LIST__NAME` identifiers of qualified-only globals. */
   hiddenInternal: Set<string>;
+  /** A field's name is the field, not the constant of that name (feature sibling_field_defaults). */
+  fieldsFirst: boolean;
 }
 
 function collect(blocks: readonly VarBlock[], into: Globals): void {
@@ -192,10 +194,13 @@ class Folder {
   private namesConstant(expr: VariableExpression, upper: string): boolean {
     const { constants, enumMembers, enumValues, libraryConstants, lists } =
       this.globals;
+    const fieldFirst = this.globals.fieldsFirst && !this.own.has(upper);
+    if (fieldFirst && expr.fieldAccess.length === 0) return false;
     if (
-      constants.has(upper) ||
-      libraryConstants.has(upper) ||
-      Object.keys(this.supplied).some((key) => key.toUpperCase() === upper)
+      !fieldFirst &&
+      (constants.has(upper) ||
+        libraryConstants.has(upper) ||
+        Object.keys(this.supplied).some((key) => key.toUpperCase() === upper))
     ) {
       return true;
     }
@@ -874,6 +879,8 @@ export function foldStructFieldDefaults(
   layout?: TypeSizeOptions,
   /** Refuse a default that reads another field, which is no constant. */
   constantsOnly = false,
+  /** A field's name is the field, not the constant of that name. */
+  fieldsFirst = false,
 ): CompileError[] {
   const standard = new StdFunctionRegistry();
   const globals: Globals = {
@@ -891,6 +898,7 @@ export function foldStructFieldDefaults(
     enumValues: new Set<string>(),
     libraryConstants: new Set<string>(),
     hiddenInternal: new Set<string>(),
+    fieldsFirst,
   };
   for (const block of unit.globalVarBlocks) {
     if (block.qualifiedOnly !== true) continue;

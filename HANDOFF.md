@@ -659,6 +659,12 @@ This file is the summary; that file is the detail.
   - **Docs these packages owe** (the jobs left `docs/` alone): `IEC_COMPLIANCE.md` (UPPER and LOWER do not exist, FUNCTION without a result, `/* */`, edge inputs),
     `RUNTIME.md` (UPPER, LOWER), `CLI.md` (unknown options), `TESTING.md` (mocked elements, allowed sections), `DIALECTS.md` (a library FUNCTION named like a
     standard one, `chained_assignments` with a PROPERTY).
+- **A field's name in a STRUCT default (switch `sibling_field_defaults`, TwinCAT set only; Probe142, 4026.22):** where a field and a global constant share a name, TwinCAT takes the field, also one declared later;
+  Ed. 3 wants a constant expression there, so every other set takes the constant. A field's own name in its default is the global in both. Left: TwinCAT refuses such a name as an ARRAY bound of a field (C0161), taken here as the constant.
+- **Merged from the cloud on 2026-12-24, after 20F:** 20B (IL conversion), 20G (valid programs that failed in g++), 21A (binding of instances and ARRAYs, manifest field `inoutPositions`), 21B (missing checks, slow operator chains; a local
+  instance returned as an interface is an error now), 23B (IL: line ends, unused operands, deep nesting, pragmas), the outdated docs. Each branch's last commit message is its report. Reviews r1 and r2 of `a1981b65`: their findings are
+  packages 24A and 24B (`FINDINGS-NEW.md` 145 to 161 on the branch `cloud-work`).
+- **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
   Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member
   of an ANY input can be written from outside: the same here in every case.

@@ -3470,6 +3470,7 @@ function runPipeline(
           defaultStringLength(dialect.features),
         ),
         iec3Rules || mergedOptions.strict === true,
+        hasFeature(dialect.features, FEATURES.sibling_field_defaults),
       ),
       ...lowerActions(
         ast,

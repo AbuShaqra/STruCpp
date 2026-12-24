@@ -100,6 +100,7 @@ const EXPECTED_FEATURE_IDS = [
   "sizeof_bounds",
   "string_length_expressions",
   "same_width_comparison",
+  "sibling_field_defaults",
   "unsigned_arithmetic",
   "unsigned_abs",
   "action_override",

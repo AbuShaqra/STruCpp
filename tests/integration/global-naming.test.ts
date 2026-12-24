@@ -53,6 +53,10 @@ describe.skipIf(!hasGpp)("global named like a runtime name — g++", () => {
         // Aliases no runtime header calls
         "IEC_STRING",
         "IEC_WSTRING",
+        "STRING",
+        "WSTRING",
+        "NULL",
+        "STRUCPP_DEBUG_FLASH",
       ]),
     ].filter((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
     // Every header the generated header includes, then one global per line.

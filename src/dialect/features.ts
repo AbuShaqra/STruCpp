@@ -490,6 +490,12 @@ export const FEATURES = Object.freeze(
         "MAX, MIN and LIMIT of integers of different signs and bit strings",
       ],
     },
+    sibling_field_defaults: {
+      docs: "in the default of a STRUCT field the name of another field is that field, also where a global constant has the name: with `K : INT := 3` a global constant, `STRUCT K : INT := 1; a : INT := K; END_STRUCT` starts `a` at 1; without the feature a constant's name is the constant, 3",
+      summary:
+        "a name in a STRUCT field's default is the field before a constant",
+      constructs: ["a STRUCT field's default naming a field and a constant"],
+    },
     unsigned_arithmetic: {
       docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside one of them or a `UDINT` or `DWORD` makes `+ - * /` and MOD signed in 32 bits, while AND, OR and XOR with one stay unsigned; without the feature all of these are computed by value, -200",
       summary: "unsigned 32-bit arithmetic of USINT, UINT, BYTE and WORD",

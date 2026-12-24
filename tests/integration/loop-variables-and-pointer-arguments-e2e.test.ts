@@ -98,7 +98,7 @@ r[4] := INO(q^); r[5] := TKI(pf^); ps := ADR(s); r[6] := TPS(ps) + TPS(ADR(s)); 
   ],
 ];
 
-const CALL_FOO = "'Foo' names a function; call it with 'FOO(...)'";
+const CALL_FOO = "'Foo' names a function; call it with 'Foo(...)'";
 const CARET = "write '^' after the pointer to take what it points to";
 const REFUSED: Array<[string, string]> = [
   ["IF Foo = 7 THEN ; END_IF", CALL_FOO],

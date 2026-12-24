@@ -131,7 +131,7 @@ END_PROGRAM`;
       [library(LIB, "lsx")],
     );
     expect(r.errors).toEqual([
-      "Field 'A' of STRUCT 'MS' is already inherited from 'LS'",
+      "Field 'a' of STRUCT 'MS' is already inherited from 'LS'",
     ]);
   });
 

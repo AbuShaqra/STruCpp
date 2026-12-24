@@ -142,4 +142,26 @@ TYPE ST : STRUCT i : INT; r : REFERENCE TO INT := ${value}; END_STRUCT END_TYPE`
       "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(41), 1});",
     );
   });
+
+  it("takes a field before a constant of its name with sibling_field_defaults", () => {
+    const defaults = (features: string[]): string[] => {
+      const result = compile(
+        program(`TYPE ST : STRUCT K : INT := 1; J : INT := J; a : INT := K; b : INT := L + 1; L : INT := 5; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 3; J : INT := 4; L : INT := 6; END_VAR`),
+        { headerFileName: "generated.hpp", features },
+      );
+      expect(result.errors).toEqual([]);
+      return ["J", "A"].map(
+        (n) => new RegExp(`IEC_INT ${n} = (.*);`).exec(result.headerCode)![1]!,
+      );
+    };
+    expect(defaults([])).toEqual([
+      "static_cast<IEC_INT>(4)",
+      "static_cast<IEC_INT>(3)",
+    ]);
+    expect(defaults(["+sibling_field_defaults"])).toEqual([
+      "static_cast<IEC_INT>(4)",
+      "K",
+    ]);
+  });
 });

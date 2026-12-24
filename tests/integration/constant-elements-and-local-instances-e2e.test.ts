@@ -631,7 +631,7 @@ VAR r : ARRAY[0..0] OF DINT; i : INT := 9; END_VAR
 CASE i OF MyF(9): r[0] := 7; END_CASE
 END_PROGRAM
 `,
-      "CASE label is not a constant expression: the value of 'MYF(...)' is not known to the compiler",
+      "CASE label is not a constant expression: the value of 'MyF(...)' is not known to the compiler",
     ],
     [
       "a variable in a CASE label's call",
