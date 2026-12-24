@@ -51,6 +51,7 @@ import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import { declaredPouNames } from "./pou-naming.js";
 import {
   nameSpelling,
@@ -1381,7 +1382,7 @@ class TestFunctionGenerator {
 }
 
 /**
- * `text` with its ST comments (parenthesis-star, nested as the lexer nests
+ * `text` with its ST comments (block comments, nested as the lexer nests
  * them, and `//` to the end of the line) replaced by a space; string literals
  * are kept whole.
  */
@@ -1397,21 +1398,9 @@ function withoutComments(text: string): string {
       while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
-    } else if (two === "(*") {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        const pair = text.slice(i, i + 2);
-        if (pair === "(*") {
-          depth++;
-          i += 2;
-        } else if (pair === "*)") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
+    } else if (blockCommentEnd(text, i) !== undefined) {
+      const end = blockCommentEnd(text, i)!;
+      i = end < 0 ? text.length : end;
       out += " ";
     } else if (two === "//") {
       const end = text.indexOf("\n", i);

@@ -215,6 +215,7 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.trailing_call_commas,
     match: (node) => {
+      if (node.kind === "EnumDefinition") return undefined;
       const marked = node as MarkerNode;
       const span = marked.trailingComma ?? marked.initTrailingComma;
       return span === undefined

@@ -1245,7 +1245,6 @@ function foldHiddenTypeDefaults(
         globals.lists.has(upper)
       ) {
         named.globalDot = named.sourceSpan;
-        named.impliedDot = true;
       }
     });
   }

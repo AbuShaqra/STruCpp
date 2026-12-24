@@ -59,6 +59,9 @@ import {
   constantPathInitializer,
   type ConstantLookup,
 } from "../library/constant-values.js";
+import { FEATURES } from "../dialect.js";
+import { acceptedWith } from "./feature-hints.js";
+import { platformTypeTarget } from "./platform-types.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
   charLiteralUnits,
@@ -607,6 +610,7 @@ class BoundResolver {
   /** The POU whose declarations are being resolved (for its own METHOD names). */
   private owner: string | undefined;
   private readonly sizes: TypeSizes | undefined;
+  private readonly vendorOperators: boolean;
   /** The variables of each scope table, for `SIZEOF(v)`. */
   private readonly variablesOf = new WeakMap<
     Constants,
@@ -630,6 +634,7 @@ class BoundResolver {
     /** The libraries whose types the constants may have. */
     private readonly libraries: readonly StlibArchive[] = [],
   ) {
+    this.vendorOperators = sizes?.vendorOperators === true;
     if (sizes !== undefined) {
       this.sizes = new TypeSizes(
         ast,
@@ -2690,6 +2695,9 @@ class BoundResolver {
   private sizeofType(expr: FunctionCallExpression): number | undefined {
     const name = this.sizeofOperand(expr);
     if (name === undefined || this.sizes === undefined) return undefined;
+    if (!this.vendorOperators && /^X/i.test(expr.functionName)) {
+      return undefined;
+    }
     const upper = name.toUpperCase();
     const level = [...this.locals]
       .reverse()
@@ -3552,7 +3560,18 @@ export function resolveArrayBounds(
       ? undefined
       : options.sizes === undefined
         ? `${unknown} in a constant expression needs the feature sizeof_bounds`
-        : `the size of ${unknown} is not known here`;
+        : /^X/i.test(unknown) && !options.sizes.vendorOperators
+          ? `XSIZEOF needs the feature ${FEATURES.vendor_operators.id}`
+          : `the size of ${unknown} is not known here`;
+  /** `the size of SIZEOF(PVOID) is not known here`, without the feature. */
+  const namesPlatformType = (message: string): boolean => {
+    const type = /the size of \w+\((\w+)\) is not known here$/.exec(message);
+    return (
+      type !== null &&
+      options.sizes?.platformTypes === false &&
+      platformTypeTarget(type[1]!) !== undefined
+    );
+  };
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
@@ -3564,6 +3583,9 @@ export function resolveArrayBounds(
     severity,
     ...(expr.sourceSpan.file !== undefined
       ? { file: expr.sourceSpan.file }
+      : {}),
+    ...(namesPlatformType(message)
+      ? { suggestion: acceptedWith(FEATURES.platform_types) }
       : {}),
   });
   // An enumeration whose members never settle names no value: a cycle
@@ -3644,22 +3666,19 @@ export function resolveArrayBounds(
       );
       return undefined;
     }
-    errors.push({
-      message: `The bounds of an ARRAY must be integer constants: ${
-        sizeofNote(result.unknown) ??
-        (result.shared === true
-          ? sharedNote(result.unknown)
-          : result.libraryMember === true
-            ? memberNote(result.unknown)
-            : noValue(result.unknown))
-      }`,
-      line: expr.sourceSpan.startLine,
-      column: expr.sourceSpan.startCol,
-      severity: "error",
-      ...(expr.sourceSpan.file !== undefined
-        ? { file: expr.sourceSpan.file }
-        : {}),
-    });
+    const reason =
+      sizeofNote(result.unknown) ??
+      (result.shared === true
+        ? sharedNote(result.unknown)
+        : result.libraryMember === true
+          ? memberNote(result.unknown)
+          : noValue(result.unknown));
+    errors.push(
+      diagnostic(
+        expr,
+        `The bounds of an ARRAY must be integer constants: ${reason}`,
+      ),
+    );
     return undefined;
   };
   const literal = (expr: Expression, value: number): Expression => ({
