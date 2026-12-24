@@ -29,6 +29,8 @@ PROPERTY PUBLIC P : BOOL GET P := held; END_GET SET held := P; END_SET END_PROPE
 q := x > 3; n := x;
 ACTION Act : q := x > 3; END_ACTION
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK E VAR_INPUT EN : BOOL; END_VAR VAR_OUTPUT ENO : BOOL; END_VAR ENO := FALSE; END_FUNCTION_BLOCK
+FUNCTION Fe : INT VAR_INPUT EN : BOOL; END_VAR VAR_OUTPUT ENO : BOOL; END_VAR ENO := FALSE; Fe := 1; END_FUNCTION
 FUNCTION_BLOCK C
 VAR_IN_OUT z : BOOL; a : ARRAY[*] OF BOOL; END_VAR VAR i : INT; b : B; END_VAR
 i := F(x := 1, NOT q => z); b(x := 1, NOT q => a[1]); i := b.M(1, NOT q => a[0]);
@@ -88,6 +90,14 @@ const TRUE_WHEN_NEGATED: ReadonlyArray<readonly [string, string]> = [
     "i := F(EN := FALSE, x := 5, NOT ENO => r); i := F(x := 5, NOT ENO => r2); ok := r AND NOT r2;",
   ],
   ["ENO of a block", "b(EN := FALSE, x := 5, NOT ENO => r); ok := r;"],
+  [
+    "ENO of a block that runs",
+    "b(EN := i = 0, x := 5, NOT ENO => r, q => r2); ok := r2 AND NOT r;",
+  ],
+  [
+    "a declared ENO",
+    "e(EN := FALSE, NOT ENO => r); e(EN := TRUE, NOT ENO => r2); i := Fe(EN := FALSE, NOT ENO => w.1); i := Fe(EN := TRUE, NOT ENO => w.2); ok := r AND r2 AND w = 6;",
+  ],
 ];
 
 describe.skipIf(!hasGpp)("negated outputs", () => {
@@ -142,7 +152,7 @@ FUNCTION_BLOCK Lb VAR_INPUT x : INT; END_VAR VAR_OUTPUT q : BOOL; END_VAR q := x
     expect(lib.success).toBe(true);
     const programs = TRUE_WHEN_NEGATED.map(
       ([, body], i) => `PROGRAM T${i}
-VAR b : B; bs : ARRAY[0..1] OF B; pb : POINTER TO B; m : Meter; c : C; lib : Lb; s : Rec; a : ARRAY[0..1] OF BOOL;
+VAR b : B; bs : ARRAY[0..1] OF B; pb : POINTER TO B; m : Meter; c : C; e : E; lib : Lb; s : Rec; a : ARRAY[0..1] OF BOOL;
 w : WORD; p : POINTER TO BOOL; i : INT; k : INT; r : BOOL; r2 : BOOL; ok : BOOL; END_VAR
 ${body}
 END_PROGRAM`,
