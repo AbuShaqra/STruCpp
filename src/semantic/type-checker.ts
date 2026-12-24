@@ -2007,11 +2007,10 @@ export class TypeChecker {
           this.refuseConstantAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
         } else if (node.kind === "RefExpression") {
-          this.refuseConstantAddress(
-            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-            "REF()",
-            scope,
-          );
+          const operand = (node as RefExpression).operand;
+          if (!this.refusePropertyAddress(operand, "REF()", scope)) {
+            this.refuseConstantAddress(operand, "REF()", scope);
+          }
         } else if (node.kind === "RefAssignStatement") {
           // `r REF= kc`: a write through `r` would change the constant
           const source = (node as RefAssignStatement).source;
@@ -5689,6 +5688,9 @@ export class TypeChecker {
           return undefined;
         }
         const operandType = this.resolveExprType(expr.operand, scope);
+        if (this.refusePropertyAddress(expr.operand, "REF()", scope)) {
+          return undefined;
+        }
         if (this.refuseStringElement(expr.operand, "REF() cannot take")) {
           return undefined;
         }
@@ -17141,6 +17143,57 @@ export class TypeChecker {
   ): void {
     if (target.kind !== "VariableExpression") return;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
+    const copyProperty = this.copiedPropertyValue(
+      target,
+      scope,
+      rebinding,
+      wholeProperty,
+    );
+    if (copyProperty === undefined) return;
+    this.addError(
+      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
+      target.sourceSpan.startLine,
+      target.sourceSpan.startCol,
+      target.sourceSpan.file,
+    );
+  }
+
+  /** Operands of ADR and REF refused as a PROPERTY's value, reported once. */
+  private refusedPropertyAddresses = new WeakSet<Expression>();
+
+  /** `ADR(fb.P)`, `REF(fb.P.x)`: a getter's value is a copy with no address. True when refused. */
+  private refusePropertyAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const taken = unparenthesized(operand);
+    if (this.refusedPropertyAddresses.has(taken)) return true;
+    if (taken.kind !== "VariableExpression") return false;
+    const property = this.copiedPropertyValue(taken, scope, false, true, true);
+    if (property === undefined) return false;
+    this.refusedPropertyAddresses.add(taken);
+    this.addError(
+      `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
+      taken.sourceSpan.startLine,
+      taken.sourceSpan.startCol,
+      taken.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The PROPERTY whose getter's copy `target` names or leads into; undefined
+   * for storage, also reached through a REFERENCE TO, a pointer or an interface.
+   * `wholeProperty` counts the property itself, `address` also one that gives a pointer.
+   */
+  private copiedPropertyValue(
+    target: VariableExpression,
+    scope: Scope,
+    rebinding: boolean,
+    wholeProperty: boolean,
+    address = false,
+  ): string | undefined {
     const steps = target.accessChain ?? [
       ...(target.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: target.subscripts }]
@@ -17148,12 +17201,21 @@ export class TypeChecker {
       ...target.fieldAccess.map((name) => ({ kind: "field" as const, name })),
       ...(target.isDereference ? [{ kind: "dereference" as const }] : []),
     ];
-    if (steps.length === 0 && !wholeProperty) return;
+    if (steps.length === 0 && !wholeProperty) return undefined;
     const fbName = this.currentFBName;
     const root = target.name.toUpperCase();
     // In the accessors the PROPERTY's name is their own variable
-    if (root === this.currentPropertyName) return;
-    const sym = scope.lookup(target.name);
+    if (root === this.currentPropertyName) return undefined;
+    const found = scope.lookup(target.name);
+    // Inside the block its PROPERTY hides a global of the name, as in C++
+    const sym =
+      address &&
+      fbName !== undefined &&
+      found !== undefined &&
+      this.symbolTables.globalScope.lookupLocal(target.name) === found &&
+      this.fbPropertyType(fbName, target.name) !== undefined
+        ? undefined
+        : found;
     const refShape = (type: AccessType): ReferenceShape | undefined => {
       const shape = this.referenceShapeOfType(type);
       if (shape === undefined) return undefined;
@@ -17172,11 +17234,11 @@ export class TypeChecker {
     let inCopy = false;
     if (fbName !== undefined && (root === "THIS" || root === "SUPER")) {
       const owner = root === "THIS" ? fbName : this.fbExtends(fbName);
-      if (owner === undefined) return;
+      if (owner === undefined) return undefined;
       current = { name: owner, referenceKind: "none" };
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       current = (sym.declaration as VarDeclaration | undefined)?.type;
-      if (current === undefined) return;
+      if (current === undefined) return undefined;
     } else if (sym === undefined && fbName !== undefined) {
       const rootProp = this.fbPropertyType(fbName, target.name);
       if (rootProp !== undefined) {
@@ -17184,7 +17246,7 @@ export class TypeChecker {
         const kind = shape?.chain[0] ?? "none";
         if (kind === "none") {
           if (steps.length === 0) {
-            if (!wholeProperty) return;
+            if (!wholeProperty) return undefined;
             copyProperty = target.name;
             inCopy = true;
           } else if (
@@ -17199,12 +17261,16 @@ export class TypeChecker {
             if (!rebinding || steps.length > 0) inCopy = false;
             current = shape === undefined ? rootProp : afterReference(shape);
           } else {
+            if (address && steps.length === 0) {
+              copyProperty = target.name;
+              inCopy = true;
+            }
             current = rootProp;
           }
         }
       } else {
         const inherited = this.inheritedMemberType(target.name);
-        if (inherited === undefined) return;
+        if (inherited === undefined) return undefined;
         const shape = refShape(inherited);
         const kind = shape?.chain[0] ?? "none";
         if (kind === "reference_to" || kind === "ref_to") {
@@ -17215,7 +17281,7 @@ export class TypeChecker {
         }
       }
     } else {
-      return;
+      return undefined;
     }
     for (let index = 0; index < steps.length; index++) {
       const step = steps[index]!;
@@ -17269,6 +17335,10 @@ export class TypeChecker {
           if (!rebinding || !last) inCopy = false;
           current = shape === undefined ? prop : afterReference(shape);
         } else {
+          if (address && last) {
+            copyProperty = step.name;
+            inCopy = true;
+          }
           current = prop;
         }
         continue;
@@ -17290,13 +17360,7 @@ export class TypeChecker {
         current = memberType;
       }
     }
-    if (copyProperty === undefined || !inCopy) return;
-    this.addError(
-      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
-      target.sourceSpan.startLine,
-      target.sourceSpan.startCol,
-      target.sourceSpan.file,
-    );
+    return inCopy ? copyProperty : undefined;
   }
 
   /** Whether a whole-property target names a PROPERTY without a SET accessor. */
@@ -29584,6 +29648,7 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (this.refusePropertyAddress(args[0]!.value, `${name}()`, scope)) return;
     if (name === "ADR" && this.readOnlyConstantAddresses.has(expr)) return;
     if (
       name === "ADR" &&
@@ -29607,12 +29672,10 @@ export class TypeChecker {
   private refuseConstantAddressesIn(value: Expression, scope: Scope): void {
     walkAST(value, (node) => {
       if (node.kind === "RefExpression") {
+        const operand = (node as RefExpression).operand;
+        if (this.refusePropertyAddress(operand, "REF()", scope)) return;
         if (this.referenceToInitializers.has(node as Expression)) return;
-        this.refuseConstantAddress(
-          (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-          "REF()",
-          scope,
-        );
+        this.refuseConstantAddress(operand, "REF()", scope);
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
         this.markReadOnlyConstantAddressArguments(call, scope);
