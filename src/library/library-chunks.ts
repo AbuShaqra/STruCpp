@@ -324,6 +324,8 @@ interface EnumIndex {
   ownerOf: ReadonlyMap<string, string>;
   /** Upper-cased enum type name -> its upper-cased member names. */
   membersOf: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Upper-cased names of the library's own ones. */
+  own?: ReadonlySet<string>;
 }
 
 const NO_ENUMS: EnumIndex = { ownerOf: new Map(), membersOf: new Map() };
@@ -420,7 +422,24 @@ function collectReferencedNames(
           (ve.accessChain?.length ?? 0) === 0;
         // `.gx` is the global, whatever local has its name
         if (ve.globalDot !== undefined || !locals.reads.has(upper)) {
+          const steps =
+            ve.accessChain ??
+            ve.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+          const step = steps.length === 1 ? steps[0] : undefined;
+          // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
+          const enumValue =
+            !bare &&
+            step?.kind === "field" &&
+            ve.libraryGlobal !== true &&
+            enumMembers.membersOf.get(upper)?.has(step.name.toUpperCase()) ===
+              true;
+          if (enumValue) out.types.add(upper);
           if (
+            enumValue &&
+            (ve.typedLiteral === true || enumMembers.own?.has(upper) === true)
+          ) {
+            // No global of a dependency's that has the name of the TYPE
+          } else if (
             bare &&
             enumMembers.ownerOf.has(upper) &&
             ve.libraryGlobal !== true
@@ -429,20 +448,6 @@ function collectReferencedNames(
             if (owner !== undefined) out.types.add(owner);
           } else {
             out.variables.add(upper).add(listedGlobalName(upper, ve));
-          }
-          // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
-          const steps =
-            ve.accessChain ??
-            ve.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-          const step = steps.length === 1 ? steps[0] : undefined;
-          if (
-            !bare &&
-            step?.kind === "field" &&
-            ve.libraryGlobal !== true &&
-            enumMembers.membersOf.get(upper)?.has(step.name.toUpperCase()) ===
-              true
-          ) {
-            out.types.add(upper);
           }
         }
         addNamedBit(ve);
@@ -712,6 +717,7 @@ function chunkDepIndex(
       for (const m of members) enumOwnerOf.set(m, t.name.toUpperCase());
     }
   }
+  const own = new Set(enumMembersOf.keys());
   // A name this library declares shadows a dependency's enum member
   const ownDeclared = new Set<string>();
   for (const d of [
@@ -749,6 +755,7 @@ function chunkDepIndex(
   const enumMembers: EnumIndex = {
     ownerOf: enumOwnerOf,
     membersOf: enumMembersOf,
+    own,
   };
 
   // The kinds of the chunks that `library:name` names: a library may have a

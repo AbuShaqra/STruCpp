@@ -457,7 +457,7 @@ function dependsOn(dep: LibraryChunkDep, r: Renaming): boolean {
 }
 
 /** `manifest` with every type-naming string renamed; `own` declarations renamed too. */
-function renamedManifest(
+export function renamedManifest(
   manifest: LibraryManifest,
   typeNames: ReadonlyMap<string, string>,
   valueNames: ReadonlyMap<string, string>,

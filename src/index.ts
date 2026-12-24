@@ -192,6 +192,7 @@ import {
   libraryGroupDuplicateExportErrors,
   type LibraryGroupOwnership,
 } from "./library/library-ownership.js";
+import { constantReads, type ConstantReads } from "./library/constant-reads.js";
 import { nativeLanguageFor } from "./library/native-sources.js";
 import { alignSignatureAliases } from "./semantic/interface-signature-aliases.js";
 import {
@@ -1393,7 +1394,7 @@ function recordedTypeNames(archive: StlibArchive): Set<string> {
 }
 
 /**
- * TYPEs and FUNCTION_BLOCKs the program needs from a library while an earlier
+ * TYPEs, FUNCTION_BLOCKs and INTERFACEs the program needs from a library while an earlier
  * one declares the name too: the symbol table would bind the name inside the
  * later library's declarations (a STRUCT's field) to the earlier library's.
  * Likewise what the program needs of a library whose name it declares itself.
@@ -1406,10 +1407,18 @@ function addHiddenLibraryTypes(
 ): boolean {
   const owners = new Map<string, string>();
   const hidden = new Map<string, string>();
+  /** Names of INTERFACEs, which the program is given as declarations: any use counts. */
+  const interfaces = new Set<string>();
   for (const { manifest } of archives) {
     // A bundled block of the name is replaced, not hidden (withLibraryOverrides)
     if (manifest.isBuiltin) continue;
-    for (const { name } of [...manifest.types, ...manifest.functionBlocks]) {
+    const itfs = manifest.interfaces ?? [];
+    for (const { name } of itfs) interfaces.add(name.toUpperCase());
+    for (const { name } of [
+      ...manifest.types,
+      ...manifest.functionBlocks,
+      ...itfs,
+    ]) {
       const upper = name.toUpperCase();
       const first = owners.get(upper);
       if (first === undefined) owners.set(upper, manifest.name);
@@ -1456,7 +1465,7 @@ function addHiddenLibraryTypes(
       const first = hidden.get(upper);
       if (
         first === undefined ||
-        used.get(library)?.has(upper) !== true ||
+        (used.get(library)?.has(upper) !== true && !interfaces.has(upper)) ||
         first === library ||
         first === STD_FUNCTIONS_LIBRARY ||
         clashRenameRefusal(archive, upper, archives) !== undefined ||
@@ -1515,10 +1524,13 @@ function addLibraryInterfaces(
     ].map((d) => d.name.toUpperCase()),
   );
   const libraryNameTaken = new Set(taken);
+  const declarers = typeNameDeclarers(archives);
   for (const archive of archives) {
     for (const entry of archive.manifest.interfaces ?? []) {
       const emittedUpper = (entry.cppName ?? entry.name).toUpperCase();
       if (taken.has(emittedUpper)) continue;
+      // The name is an earlier library's TYPE or block
+      if (declarers.get(emittedUpper) !== archive) continue;
       const decl = libraryInterfaceDeclaration(
         entry,
         archive.manifest.name,
@@ -1591,20 +1603,59 @@ function withDeclaredNames(
   return message.replace(re, (m) => names.get(m.toUpperCase()) ?? m);
 }
 
-/** Errors for libraries compiled with a declaration of another one that has changed since. */
-function staleReexportErrors(
+/** The libraries whose constants or TYPEs `reads` names, which leave no trace in the C++. */
+function constantOwners(
   archives: readonly StlibArchive[],
+  reads: ConstantReads,
+): string[] {
+  const names = [...reads.values()].flatMap((r) => [...r]);
+  return names.flatMap((name) => {
+    const parts = name.split(".");
+    const owner = archives.find(({ manifest: m }) =>
+      [...m.types, ...(m.globals ?? [])].some((d) =>
+        [d.name, d.cppName].some((n) => parts.includes(n?.toUpperCase() ?? "")),
+      ),
+    );
+    return owner === undefined ? [] : [owner.manifest.name];
+  });
+}
+
+/**
+ * Errors for libraries compiled with a declaration of another one that has
+ * changed since; for a library being compiled a warning, as the libraries of a
+ * group that use each other are compiled one after the other.
+ */
+function staleLibraryErrors(
+  archives: readonly StlibArchive[],
+  inUse: ReadonlySet<string>,
+  compilingLibrary: boolean,
 ): CompileError[] {
-  return archives.flatMap((archive) =>
-    (archive.staleReexports ?? []).map(({ name, library }) => ({
-      message:
-        `Library '${archive.manifest.name}' was compiled with '${name}' of library '${library}', ` +
-        `which declares it differently now: recompile '${archive.manifest.name}'`,
-      line: 0,
-      column: 0,
-      severity: "error" as const,
-    })),
-  );
+  return archives.flatMap((archive) => {
+    const library = archive.manifest.name;
+    const reexports = archive.staleReexports ?? [];
+    const uses = (inUse.has(library) ? (archive.staleUses ?? []) : []).filter(
+      (u) =>
+        !reexports.some(
+          (r) =>
+            r.library === u.library &&
+            r.name.toUpperCase() === u.name.toUpperCase(),
+        ),
+    );
+    const message = (u: {
+      name: string;
+      library: string;
+      missing?: true;
+    }): string =>
+      `Library '${library}' was compiled with '${u.name}' of library '${u.library}', ` +
+      `which ${u.missing === true ? "no longer declares it" : "declares it differently now"}: recompile '${library}'`;
+    return [
+      ...reexports.map((u) => libraryError(message(u))),
+      ...uses.map((u) => ({
+        ...libraryError(message(u)),
+        ...(compilingLibrary ? { severity: "warning" as const } : {}),
+      })),
+    ];
+  });
 }
 
 /**
@@ -1665,6 +1716,8 @@ function libraryShadowErrors(
   /** The libraries' global instances run their FB_init. */
   fbInit = false,
   testFiles: readonly TestFile[] = [],
+  /** What the sources' constant expressions read. */
+  reads: ConstantReads = new Map(),
 ): CompileError[] {
   const needer = compilingLibrary
     ? "the library being compiled needs"
@@ -1725,7 +1778,16 @@ function libraryShadowErrors(
   return [
     ...clashErrors,
     ...missingErrors,
-    ...staleReexportErrors(archives),
+    ...staleLibraryErrors(
+      archives,
+      new Set([
+        ...[...shake.byLibrary].flatMap(([l, names]) =>
+          names.size > 0 ? [l] : [],
+        ),
+        ...constantOwners(archives, reads),
+      ]),
+      compilingLibrary,
+    ),
     ...libraryOverrideErrors(
       testFiles.length === 0 || blocked.size === 0
         ? shake.overrideConflicts
@@ -2427,6 +2489,7 @@ interface PipelineResult {
   libraryOwnership?: LibraryGroupOwnership;
   /** Declarations of a library being compiled that are another library's. */
   libraryReexports?: readonly LibraryReexport[];
+  constantReads?: ConstantReads;
 }
 
 /** The values of the sources' own enumerations that a bare name means, by upper-case name. */
@@ -2588,6 +2651,7 @@ function runPipeline(
   let groupSharedPlan: SharedDeclarationPlan | undefined;
   let namedElsewhere: NamedElsewhere = () => false;
   let libraryReexports: readonly LibraryReexport[] = [];
+  let libraryConstantReads: ConstantReads | undefined;
   /** A group compile stopped before project model, analysis and codegen. */
   let groupRejected = false;
 
@@ -3691,6 +3755,19 @@ function runPipeline(
         enumValues,
       ),
     );
+    if (
+      mergedOptions.cppNamesAsDeclared === true ||
+      (mergedOptions.libraries ?? []).some((a) => a.staleUses !== undefined)
+    ) {
+      // Before the bounds and lengths are replaced by their values
+      const library = mergedOptions.libraryName ?? "";
+      libraryConstantReads = constantReads(
+        ast,
+        groupMetadata !== undefined
+          ? groupOwnerOf(groupMetadata)
+          : () => library,
+      );
+    }
     const loweringErrors = [
       ...namespaceErrors,
       // Before the operators, which look up the variable an argument names
@@ -4346,6 +4423,7 @@ function runPipeline(
     mergedOptions.cppNamesAsDeclared === true,
     hasFeature(dialect.features, FEATURES.fb_init),
     mergedOptions.testFiles,
+    libraryConstantReads,
   )) {
     (found.severity === "warning" ? warnings : errors).push(found);
   }
@@ -4429,6 +4507,9 @@ function runPipeline(
       ? { libraryOwnership: groupOwnership }
       : {}),
     libraryReexports,
+    ...(libraryConstantReads !== undefined
+      ? { constantReads: libraryConstantReads }
+      : {}),
   };
 }
 
@@ -4538,6 +4619,7 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   const aliasTargets = new Map<string, string>();
   const arrays = new Map<string, ArrayShape>();
   const subrangeLows = new Map<string, Expression>();
+  const declarers = typeNameDeclarers(archives);
   for (const archive of archives) {
     const typeHeaders = new Map(
       archive.chunks
@@ -4548,6 +4630,8 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
     for (const { t, key } of archive.manifest.types.flatMap((t) =>
       typeKeys(t).map((key) => ({ t, key })),
     )) {
+      // Another library's block or TYPE has the name: it takes none of this one's
+      if (declarers.get(key) !== archive) continue;
       if (
         t.kind === "alias" &&
         t.arrayDimensions !== undefined &&
@@ -4616,6 +4700,32 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
     }
   }
   return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** Each upper-cased name of a TYPE, block or INTERFACE → the first archive declaring it, a bundled one last. */
+function typeNameDeclarers(
+  archives: readonly StlibArchive[],
+): ReadonlyMap<string, StlibArchive> {
+  const declarers = new Map<string, StlibArchive>();
+  for (const archive of archives) {
+    const m = archive.manifest;
+    for (const d of [
+      ...m.types,
+      ...m.functionBlocks,
+      ...(m.interfaces ?? []),
+    ]) {
+      for (const key of typeKeys(d)) {
+        const before = declarers.get(key);
+        if (
+          before === undefined ||
+          (before.manifest.isBuiltin && !m.isBuiltin)
+        ) {
+          declarers.set(key, archive);
+        }
+      }
+    }
+  }
+  return declarers;
 }
 
 /** The names a library type is found by: its own and its C++ name, upper-cased. */
@@ -4988,6 +5098,9 @@ function compileOnce(
       : {}),
     ...(pipeline.libraryReexports !== undefined
       ? { libraryReexports: pipeline.libraryReexports }
+      : {}),
+    ...(pipeline.constantReads !== undefined
+      ? { constantReads: pipeline.constantReads }
       : {}),
     ...(pipeline.libraryOwnership !== undefined
       ? { libraryOwnership: pipeline.libraryOwnership }

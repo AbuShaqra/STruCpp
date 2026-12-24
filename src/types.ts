@@ -419,6 +419,9 @@ export interface CompileResult {
   /** Declarations a compiled library exports that are another library's. */
   libraryReexports?: readonly import("./library/library-merged-declarations.js").LibraryReexport[];
 
+  /** What the constant expressions of each compiled library read. */
+  constantReads?: import("./library/constant-reads.js").ConstantReads;
+
   /**
    * With cppNamesAsDeclared: the libraries as this compile named them. One
    * whose declaration it uses beside an earlier library's of the name records

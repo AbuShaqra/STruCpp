@@ -684,9 +684,26 @@ export function lowerLibraryNamespaces(
       ? declared
       : (declaredByOwner.get(library) ?? emptyNames);
   };
+  /** Upper-cased names of the group's sources that are not only a list's. */
+  const groupNames: ReadonlySet<string> = groupMode
+    ? sourceDeclaredNames(ast, false)
+    : emptyNames;
   const takenForSpan = (span: SourceSpan): ReadonlySet<string> => {
     if (!groupMode) return taken;
-    return new Set([...declaredForSpan(span), ...nonFunctionNames]);
+    const names = new Set([...declaredForSpan(span), ...nonFunctionNames]);
+    const library = ownerOfSpan(span);
+    for (const [ns, info] of options.enabled ? namespaces : []) {
+      // As for one library alone: only a list has the library's name
+      if (
+        info.source === true &&
+        info.library.toUpperCase() === library &&
+        !nonFunctionNames.has(ns) &&
+        !groupNames.has(ns)
+      ) {
+        names.delete(ns);
+      }
+    }
+    return names;
   };
   const formNames = bundledFormNames(archives, options.bundledForms ?? {});
   /** What the bundled library's `name` is lowered to: a counter's form with WORD values, say. */
@@ -803,16 +820,26 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const space = declaringNamespace(upper, member);
-    if (
-      space?.source === true &&
-      space.lists?.get(upper)?.variables.has(member) === true
-    ) {
+    const listed =
+      space?.source === true
+        ? space.lists?.get(upper)?.variables.get(member)
+        : undefined;
+    if (listed !== undefined) {
+      // A list named like its library: `LA.g` is the library's global g either way
+      if (options.enabled && listed.toUpperCase() === member) {
+        if (!locals.has(member)) return undefined;
+        const emitted = space?.emittedValueNames.get(member) ?? second;
+        return { path: [first, emitted, ...path.slice(2)], settled: true };
+      }
       return { path: [...path], settled: true };
     }
     if (space?.names.has(member) === true) {
       // `LA.g` of the own library beside a local g: the list reaches it
       const list =
-        upper === ownNamespace &&
+        (upper === ownNamespace ||
+          (groupMode &&
+            space.source === true &&
+            space.library.toUpperCase() === ownerOfSpan(span))) &&
         locals.has(member) &&
         options.enabled &&
         options.globalLists?.enabled === true
@@ -820,12 +847,19 @@ export function lowerLibraryNamespaces(
               ([name, l]) =>
                 l.variables.has(member) &&
                 !locals.has(name) &&
-                !declaredBesideLists.has(name),
+                !(groupMode ? groupNames : declaredBesideLists).has(name),
             )
           : undefined;
       return list === undefined
         ? undefined
-        : { path: [list[1].spelled, ...path.slice(1)], settled: true };
+        : {
+            path: [
+              list[1].spelled,
+              space.emittedValueNames.get(member) ?? second,
+              ...path.slice(2),
+            ],
+            settled: true,
+          };
     }
     const inSpace = space?.lists?.get(member);
     if (inSpace !== undefined && third !== undefined) {
