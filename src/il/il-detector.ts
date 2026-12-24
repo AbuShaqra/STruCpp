@@ -144,8 +144,10 @@ const LABEL_ONLY_PATTERN = /^\s*\w+\s*:\s*$/;
 /** Matches a closing paren line. */
 const CLOSE_PAREN_PATTERN = /^\s*\)\s*$/;
 
-/** The offset of the `)` that closes the `(` at `open`, strings skipped; -1 without one. */
+/** The offset of the `)` or `]` that closes the `(` or `[` at `open`, strings skipped; -1 without one. */
 export function closingParen(text: string, open: number): number {
+  const opening = text[open];
+  const closing = opening === "[" ? "]" : ")";
   let depth = 0;
   let quote: string | undefined;
   for (let i = open; i < text.length; i++) {
@@ -155,16 +157,30 @@ export function closingParen(text: string, open: number): number {
       if (c === "$") i++;
       else if (c === quote) quote = undefined;
     } else if (c === "'" || c === '"') quote = c;
-    else if (c === "(") depth++;
-    else if (c === ")" && --depth === 0) return i;
+    else if (c === opening) depth++;
+    else if (c === closing && --depth === 0) return i;
   }
   return -1;
+}
+
+/** The offset of what follows the accesses (`.name`, `[..]`, `(..)`, `^`) at `at`; -1 for an open bracket. */
+function pathEnd(text: string, at: number): number {
+  for (;;) {
+    const step = /^\s*(?:\^|\.\s*\w+)?\s*/.exec(text.slice(at))![0];
+    at += step.length;
+    if (text[at] === "(" || text[at] === "[") {
+      const close = closingParen(text, at);
+      if (close < 0) return -1;
+      at = close + 1;
+    } else if (step.trim() === "") return at;
+  }
 }
 
 /**
  * Whether `text`, which starts at a line matching the IL pattern, is an ST
  * statement on an instance or variable named like the operator: `r(` ... `);`
- * over any number of lines, or `s` followed by `:=` or an access.
+ * over any number of lines, or `s` followed by `:=`, `^` or a path that a
+ * `:=` or `;` ends: `LD .k` and `LD [1, 2]` are instructions.
  */
 function startsStatement(text: string): boolean {
   const head = /^\s*(?:\w+\s*:(?!=)\s*)?\w+\??/.exec(text)?.[0].length ?? 0;
@@ -174,7 +190,8 @@ function startsStatement(text: string): boolean {
     const close = closingParen(text, next);
     return close >= 0 && /^\s*;/.test(text.slice(close + 1));
   }
-  return /^(?::=|\?=|REF=|\.|\[|\^|;)/i.test(text.slice(next));
+  const end = pathEnd(text, next);
+  return end >= 0 && /^(?::=|\?=|REF=|;)/i.test(text.slice(end));
 }
 
 /**
