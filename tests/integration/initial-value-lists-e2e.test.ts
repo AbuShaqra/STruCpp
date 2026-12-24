@@ -192,6 +192,31 @@ END_PROGRAM
 `,
     expected: "4 11 4 6 4 2 4 2 2 4 4 4 4 4 4 4 4 11",
   },
+  {
+    name: "calls as the elements of a list",
+    shared: `FUNCTION F : INT
+VAR_INPUT a : INT; b : INT := 2; END_VAR
+F := a + b;
+END_FUNCTION
+`,
+    program: `FUNCTION_BLOCK K
+VAR a : ARRAY[0..2] OF INT := [M(1), THIS^.M(2), F(b := 1, a := 3)]; END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT x : INT; END_VAR
+M := x * 3;
+END_METHOD
+METHOD PUBLIC S : INT
+S := a[0] + a[1] * 10 + a[2] * 100;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gl : ARRAY[0..2] OF INT := [F(1), F(a := 2), ABS(-3)]; END_VAR
+PROGRAM Main
+VAR k1 : K; i : INT := 3; l : ARRAY[0..2] OF INT := [2(F(i)), MAX(1, i)]; r : ARRAY[0..6] OF DINT; END_VAR
+r[0] := k1.S(); r[1] := gl[0]; r[2] := gl[1]; r[3] := gl[2]; r[4] := l[0]; r[5] := l[1]; r[6] := l[2];
+END_PROGRAM
+`,
+    expected: "463 3 4 3 5 5 3",
+  },
 ];
 
 const TEST_FILE = `SETUP
@@ -246,6 +271,68 @@ END_PROGRAM
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatch(/'a' has 3 values but the array holds 2/);
     expect(errors[1]).toMatch(/'b' stops nesting at level 2/);
+  });
+});
+
+describe("Calls and repeat counts in a list", () => {
+  const COUNT =
+    "'N' cannot be a repeat count: the count of an ARRAY initializer is written as an integer literal, such as 3(0)";
+  const CONSTANT = "VAR CONSTANT N : INT := 3; END_VAR";
+  const GLOBAL = "VAR_GLOBAL CONSTANT N : INT := 3; END_VAR";
+  const LIST = "a : ARRAY[0..2] OF INT := [N(7)];";
+  const main = (vars: string): string => `PROGRAM Main\n${vars}\nEND_PROGRAM\n`;
+
+  it.each([
+    ["a constant", main(`${CONSTANT} VAR ${LIST} END_VAR`)],
+    ["a variable", main(`VAR N : INT := 3; ${LIST} END_VAR`)],
+    ["a global", `${GLOBAL}\n${main(`VAR ${LIST} END_VAR`)}`],
+    ["a global's list", `${GLOBAL}\nVAR_GLOBAL ${LIST} END_VAR\n${main("")}`],
+    [
+      "a member of a structure initializer",
+      `TYPE S : STRUCT a : ARRAY[0..2] OF INT; END_STRUCT END_TYPE
+${main(`${CONSTANT} VAR s : S := (a := [N(7)]); END_VAR`)}`,
+    ],
+    [
+      "a FUNCTION",
+      `FUNCTION F : INT
+${CONSTANT} VAR ${LIST} END_VAR
+F := a[0];
+END_FUNCTION
+${main("VAR x : INT := F(); END_VAR")}`,
+    ],
+    [
+      "a METHOD",
+      `FUNCTION_BLOCK K
+METHOD PUBLIC M
+${CONSTANT} VAR ${LIST} END_VAR
+END_METHOD
+END_FUNCTION_BLOCK
+${main("VAR b : K; END_VAR\nb.M();")}`,
+    ],
+  ])("refuses a name as a repeat count, %s", (_where, source) => {
+    expect(errorsOf(source)).toEqual([COUNT]);
+    expect(
+      compile(source, { dialect: "iec-3" }).errors.map((e) => e.message),
+    ).toContain(COUNT);
+  });
+
+  it("refuses the name of a library constant as a repeat count", () => {
+    const r = build(main(`VAR ${LIST} END_VAR`), [library(GLOBAL)]);
+    expect(r.errors.map((e) => e.message)).toEqual([COUNT]);
+  });
+
+  it("checks the arguments of a call in a list", () => {
+    const f = `FUNCTION F : INT
+VAR_INPUT a : INT; END_VAR
+F := a;
+END_FUNCTION
+`;
+    const list = "a : ARRAY[0..1] OF INT := [F('a'), 1];";
+    const wrong = ["Cannot assign STRING to INT"];
+    expect(errorsOf(f + main(`VAR ${list} END_VAR`))).toEqual(wrong);
+    expect(errorsOf(`${f}VAR_GLOBAL ${list} END_VAR\n${main("")}`)).toEqual(
+      wrong,
+    );
   });
 });
 

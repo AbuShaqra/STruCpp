@@ -4601,6 +4601,7 @@ export class TypeChecker {
     else value.listForm = form;
     const visit = (list: ArrayLiteralExpression, above: number): void => {
       for (const e of list.elements) {
+        if (e.kind === "FunctionCallExpression") this.listedCalls.add(e);
         if (e.kind === "ArrayLiteralExpression") {
           if (above > 0) visit(e, above - 1);
           else if (element) this.classifyLists(element, e, scope);
@@ -4789,6 +4790,21 @@ export class TypeChecker {
     const what = type === undefined ? undefined : this.uncallableText(type);
     if (what === undefined) return false;
     this.refusedUncallable.add(expr);
+    const [argument] = expr.arguments;
+    if (
+      called === undefined &&
+      this.listedCalls.has(expr) &&
+      expr.arguments.length === 1 &&
+      argument?.name === undefined
+    ) {
+      this.addError(
+        `'${name}' cannot be a repeat count: the count of an ARRAY initializer is written as an integer literal, such as 3(0)`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return true;
+    }
     this.addError(
       `Cannot call '${called === undefined ? name : this.chainText(called)}': ${what} is not a function block instance`,
       expr.sourceSpan.startLine,
@@ -5778,9 +5794,12 @@ export class TypeChecker {
     }
   }
 
+  /** Calls that are an ARRAY list's element as a whole, where `N(7)` reads as a repeat count. */
+  private listedCalls = new WeakSet<FunctionCallExpression>();
+
   /**
-   * Type the elements of a list that reach through a call's result
-   * (`[f().m, 1]`): their code depends on what the call returns.
+   * Type the elements of a list that hold a call (`[f().m, g(1)]`): its
+   * arguments are checked, and their code depends on what it returns.
    */
   private resolveListedCalls(value: Expression, scope: Scope): void {
     if (value.kind === "ArrayLiteralExpression") {
@@ -5795,14 +5814,15 @@ export class TypeChecker {
       return;
     }
     if (value.resolvedType !== undefined) return;
-    let throughCall = false;
+    let calls = false;
     walkAST(value, (node) => {
-      throughCall ||=
+      calls ||=
         node.kind === "CallResultAccessExpression" ||
-        node.kind === "MethodCallExpression";
-      return throughCall ? false : undefined;
+        node.kind === "MethodCallExpression" ||
+        node.kind === "FunctionCallExpression";
+      return calls ? false : undefined;
     });
-    if (throughCall) this.resolveExprType(value, scope);
+    if (calls) this.resolveExprType(value, scope);
   }
 
   /**
@@ -16215,6 +16235,12 @@ export class TypeChecker {
               },
               value,
             );
+          }
+          if (
+            value.kind === "ArrayLiteralExpression" ||
+            value.kind === "StructInitializerExpression"
+          ) {
+            this.resolveListedCalls(value, scope);
           }
         }
       }
