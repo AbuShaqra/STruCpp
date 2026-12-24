@@ -50084,6 +50084,8 @@ export class TypeChecker {
         : operator === "*" &&
           this.multipliesMixedSigns(args[0]!.value, args[1]!.value));
     const types = new Set<string>();
+    let realLiteral = false;
+    let integerLiteral = false;
     for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
@@ -50104,11 +50106,24 @@ export class TypeChecker {
         literal.literalType === "NULL"
       ) {
         types.add(name);
+      } else if (name === "REAL" || name === "LREAL") {
+        realLiteral = true;
+      } else {
+        integerLiteral = true;
       }
     }
     // One type of 8 or 16 bits: the sum is computed in 32 bits, as `u + u` is
     const [only = ""] = types;
-    if (!mixedDivision && types.size < 2 && !/^U?S?INT$/.test(only)) {
+    // `MUL(u, 0.5)`, `MUL(2, 0.5)`: an integer beside a REAL constant
+    const mixesReal =
+      realLiteral &&
+      (types.size === 0 ? integerLiteral : INTEGER_STORAGE[only] !== undefined);
+    if (
+      !mixedDivision &&
+      !mixesReal &&
+      types.size < 2 &&
+      !/^U?S?INT$/.test(only)
+    ) {
       return undefined;
     }
     // The operands themselves: the order they run in is known by them

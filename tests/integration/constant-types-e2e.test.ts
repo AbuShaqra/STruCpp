@@ -193,3 +193,21 @@ END_PROGRAM`,
     },
   );
 });
+
+describe("standard functions of mixed numbers", () => {
+  it.skipIf(!hasGpp)(
+    "ADD, SUB, MUL and DIV of an integer and a REAL constant",
+    () => {
+      const source = `PROGRAM Main
+VAR a, b, c, d, e, f, g, h, k : LREAL; i : INT := 2; di : DINT := 3; u : UDINT := 3;
+  w : WORD := 5; dw : DWORD := 6; ul : ULINT := 7; li : LINT := -6; END_VAR
+a := MUL(u, 0.5); b := MUL(0.5, di); c := MUL(ul, 0.5); d := ADD(u * i, 0.5); e := SUB(li, 0.5);
+f := DIV(dw, 0.5); g := ADD(di, 1, 0.5); h := MUL(2, 0.5); k := MUL(IN1 := u, IN2 := -0.5);
+END_PROGRAM`;
+      const names = ["a", "b", "c", "d", "e", "f", "g", "h", "k"];
+      const values = "1.5 1.5 3.5 6.5 -6.5 12 4.5 1 -1.5";
+      expect(run(source, names)).toBe(values);
+      expect(run(source, names, IEC3)).toBe(values);
+    },
+  );
+});
