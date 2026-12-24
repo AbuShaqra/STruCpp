@@ -20703,14 +20703,32 @@ export class TypeChecker {
         .map((i) => i.name.toUpperCase()),
     );
     const known = new Set(visible.map((i) => i.name.toUpperCase()));
+    const declared = new Map(
+      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
+    );
+    // The libraries' globals no global of the sources hides
+    const globalScope = this.symbolTables.globalScope;
+    for (const symbol of globalScope.getAllSymbols()) {
+      const upper = symbol.name.toUpperCase();
+      if (
+        symbol.kind !== "variable" ||
+        symbol.isGlobal !== true ||
+        known.has(upper) ||
+        !globalScope.definedByLibrary(symbol.name)
+      ) {
+        continue;
+      }
+      known.add(upper);
+      const declaration = symbol.declaration as VarDeclaration | undefined;
+      if (declaration?.type !== undefined)
+        declared.set(upper, declaration.type);
+      if (declaration?.libraryConstant === true) constant.add(upper);
+    }
     // A name declared twice is reported as such; which one is read is moot
     const duplicated = new Set([
       ...duplicates,
       ...outer.map((i) => i.name.toUpperCase()).filter((n) => own.has(n)),
     ]);
-    const declared = new Map(
-      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
-    );
     for (const item of order) {
       const value = item.decl.initialValue;
       if (value === undefined || item.decl.names[0] !== item.name) continue;
@@ -20833,7 +20851,14 @@ export class TypeChecker {
     const shape = this.ast
       ? resolveArrayShapeByName(type.name, this.ast)
       : undefined;
-    return shape !== undefined && shape.dims.every((d) => d !== null);
+    if (shape !== undefined) return shape.dims.every((d) => d !== null);
+    const library = this.symbolTables.lookupType(type.name);
+    const def = library?.declaration?.definition;
+    return (
+      library?.resolvedType?.typeKind === "array" ||
+      def?.kind === "ArrayDefinition" ||
+      (def?.kind === "TypeReference" && (def.arrayDimensions?.length ?? 0) > 0)
+    );
   }
 
   /** Report each cycle of `ordered`, at its first global. */
