@@ -1036,6 +1036,9 @@ const COMPUTED_ARGUMENT_KINDS: ReadonlySet<string> = new Set([
   "CallResultAccessExpression",
 ]);
 
+/** Standard functions of one deduced bit string type. */
+const BIT_LOGIC_FUNCTIONS: ReadonlySet<string> = new Set(["AND", "OR", "XOR"]);
+
 /** Standard functions whose runtime overloads take arguments of different types, at any count. */
 const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "LIMIT",
@@ -22347,6 +22350,21 @@ export class CodeGenerator {
           args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
         }
       }
+    }
+
+    // A comparison, a bit and an operator yield a raw bool, a variable an
+    // IECVar<bool>: AND, OR and XOR take all of them as IEC_BOOL.
+    if (dominant === "BOOL" && BIT_LOGIC_FUNCTIONS.has(name)) {
+      for (let i = 0; i < args.length && i < argExprs.length; i++) {
+        if (
+          argTypes[i] === "BOOL" &&
+          !isEnEnoArgument(argExprs[i]!) &&
+          !args[i]!.startsWith("static_cast<IEC_BOOL>(")
+        ) {
+          args[i] = `static_cast<IEC_BOOL>(${args[i]})`;
+        }
+      }
+      return;
     }
 
     // A computed integer is a raw C++ number: beside a variable (an IECVar<T>)

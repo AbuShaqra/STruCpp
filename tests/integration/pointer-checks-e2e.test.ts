@@ -188,6 +188,82 @@ p := ADR(x); r := F(p^);
 END_PROGRAM
 `,
   },
+  {
+    name: "types a comparison with NULL as BOOL in conditions and logic functions",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : REF_TO INT; r : INT; b : BOOL; END_VAR
+IF AND(p = NULL, TRUE) THEN r := 1; END_IF;
+IF XOR(p = NULL, FALSE) THEN r := r * 1; ELSE r := 0; END_IF;
+b := NOT (p <> NULL);
+IF NOT b THEN r := 0; END_IF;
+WHILE NOT (p = NULL) DO r := 0; EXIT; END_WHILE;
+REPEAT UNTIL NOT (p <> NULL) END_REPEAT;
+IF OR(p <> NULL, p <> NULL) OR NOT (NULL = p) THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "types a comparison of a POINTER TO with NULL as BOOL",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; r : INT; END_VAR
+IF NOT (p <> NULL) AND AND(p = NULL, TRUE) AND NULL <= p AND NOT (p > NULL) THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "types a comparison of an interface with NULL as BOOL",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "1",
+    source: `
+INTERFACE I
+METHOD M END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK B IMPLEMENTS I
+METHOD PUBLIC M END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : I; r : INT; END_VAR
+IF NOT (p <> NULL) AND AND(p = NULL, TRUE) THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "passes a comparison with NULL where a BOOL is taken",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "5",
+    source: `
+FUNCTION F : INT VAR_INPUT b : BOOL; END_VAR F := SEL(b, 1, 5); END_FUNCTION
+PROGRAM Main
+VAR p : REF_TO INT; r : INT; b : BOOL; w : BYTE; s : STRING; END_VAR
+b := p = NULL;
+r := F(p = NULL);
+w := BOOL_TO_BYTE(p = NULL);
+s := BOOL_TO_STRING(p <> NULL);
+r := r + BOOL_TO_INT(p <> NULL);
+IF NOT ((p = NULL) = TRUE AND (p <> NULL) = FALSE) THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "takes comparisons, bits and variables together in AND, OR and XOR",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "1",
+    source: `
+FUNCTION F : BOOL F := TRUE; END_FUNCTION
+PROGRAM Main
+VAR r : INT; b : BOOL := TRUE; w : WORD := 1; END_VAR
+IF AND(r = 0, TRUE) AND AND(b, r = 0) AND AND(r = 0, TRUE, r < 5)
+  AND AND(b AND b, (r < 5), b) AND XOR(NOT b, r < 5) AND OR(FALSE, NOT (r = 7))
+  AND AND(F(), r = 0) AND AND(w.0, b) AND AND(r = 0, w.0) THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {

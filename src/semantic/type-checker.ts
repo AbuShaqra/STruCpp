@@ -8446,7 +8446,10 @@ export class TypeChecker {
       ) {
         this.checkStrictArithmetic(expr, l, r);
       }
-      return undefined;
+      // `p <> NULL`: a comparison is a BOOL whatever its operands are
+      return COMPARISON_OPS.has(expr.operator)
+        ? ELEMENTARY_TYPES["BOOL"]
+        : undefined;
     }
 
     // CHAR and WCHAR: compared only with their own type, no arithmetic.
@@ -10004,9 +10007,21 @@ export class TypeChecker {
     const address = (e: Expression): boolean =>
       this.isRefToValue(e, scope) ||
       this.isPointerToValue(e, scope) ||
+      isNullLiteral(e) ||
       this.isAddressValue(e, scope);
     const operand = sides.find((side) => this.isRefToValue(side, scope));
-    if (operand === undefined || !sides.every(address)) return false;
+    if (!sides.every(address)) return false;
+    if (operand === undefined) {
+      // `NULL <= p`: the address 0, as in `0 <= p`
+      for (const side of sides) {
+        if (!isNullLiteral(side)) continue;
+        const literal = side as LiteralExpression;
+        literal.literalType = "INT";
+        literal.value = 0;
+        literal.rawValue = "0";
+      }
+      return false;
+    }
     this.addError(
       "A REF_TO has no order; compare it with = or <>, or use a POINTER TO and ADR(...) to order addresses",
       operand.sourceSpan.startLine,
