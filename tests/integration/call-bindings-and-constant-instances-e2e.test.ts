@@ -142,3 +142,87 @@ END_PROGRAM`,
     ).toEqual([`10: ${message("kq")}`, `11: ${message("ka[..]")}`]);
   });
 });
+
+describe.skipIf(!hasGpp)("what a call binds, run", () => {
+  let tempDir: string;
+  let pchPath: string;
+  let count = 0;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-call-bindings-"));
+    pchPath = createPCH(tempDir);
+  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  /** Compile, run Main once and return its DINT array `o` of `size` values. */
+  const run = (source: string, size: number, options: Options = {}): string => {
+    const r = build(source, options);
+    expect(r.errors).toEqual([]);
+    const inConfiguration = /^CONFIGURATION /m.test(source);
+    return compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: `bindings_${count++}`,
+      mainCode: `#include <iostream>
+int main() {
+    ${inConfiguration ? "static strucpp::Configuration_C c; auto& m = c.P1;" : "static strucpp::Program_MAIN m;"}
+    m.run();
+    for (int i = 0; i < ${size}; ++i) std::cout << (i ? " " : "") << m.O.at(i).get();
+    return 0;
+}
+`,
+    }).trim();
+  };
+
+  const COUNT = `FUNCTION Cnt : INT
+VAR_IN_OUT c : DINT; END_VAR
+VAR_INPUT w : INT; END_VAR
+c := c * 10 + w; Cnt := 1;
+END_FUNCTION
+`;
+
+  it("leaves an in-out's path alone with EN FALSE", () => {
+    const block = (kind: string, name: string, type: string): string =>
+      `${kind} ${name}
+VAR_INPUT i : INT; END_VAR
+VAR_IN_OUT io : ${type}; END_VAR
+VAR_OUTPUT r : INT; END_VAR
+r := r + 1;
+END_${kind}
+`;
+    const lib = block("FUNCTION_BLOCK", "LFB", "INT");
+    const source = `${COUNT}${block("FUNCTION_BLOCK", "FB", "INT")}${block("FUNCTION_BLOCK", "FBR", "REAL")}${block("FUNCTION_BLOCK", "FBV", "ARRAY[*] OF INT")}${block("PROGRAM", "PQ", "INT")}TYPE SH : STRUCT f : FB; END_STRUCT END_TYPE
+PROGRAM Main
+VAR
+  f : FB; af : ARRAY[0..1] OF FB; h : SH; fr : FBR; fv : FBV; pq1 : PQ; l : LFB;
+  b : ARRAY[0..2] OF INT; aa : ARRAY[0..1] OF ARRAY[0..1] OF INT;
+  p : POINTER TO INT; ref : REFERENCE TO INT;
+  c : DINT; o : ARRAY[0..4] OF DINT;
+END_VAR
+f(EN := FALSE, i := 7, io := b[Cnt(c, 1)]);
+af[1](EN := FALSE, io := b[Cnt(c, 2)]);
+h.f(EN := FALSE, io := b[Cnt(c, 3)]);
+fr(EN := FALSE, io := b[Cnt(c, 4)]);
+fv(EN := FALSE, io := aa[Cnt(c, 5)]);
+pq1(EN := FALSE, io := b[Cnt(c, 6)]);
+l(EN := FALSE, io := b[Cnt(c, 7)]);
+f(EN := p <> 0, io := p^);
+f(EN := __ISVALIDREF(ref), io := ref);
+o[0] := c;
+o[1] := f.i;
+f(EN := TRUE, io := b[Cnt(c, 1)]);
+af[1](EN := TRUE, io := b[Cnt(c, 2)]);
+h.f(EN := TRUE, io := b[Cnt(c, 3)]);
+fr(EN := TRUE, io := b[Cnt(c, 4)]);
+fv(EN := TRUE, io := aa[Cnt(c, 5)]);
+pq1(EN := TRUE, io := b[Cnt(c, 6)]);
+l(EN := TRUE, io := b[Cnt(c, 7)]);
+o[2] := c;
+o[3] := f.r + af[1].r + h.f.r + fr.r + fv.r + pq1.r + l.r;
+END_PROGRAM`;
+    for (const set of [{}, { twincat: true }] as const) {
+      expect(run(source, 4, { lib, ...set })).toBe("0 7 1234567 7");
+    }
+  });
+});

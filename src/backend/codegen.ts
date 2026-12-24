@@ -10963,6 +10963,19 @@ export class CodeGenerator {
     return indices;
   }
 
+  /** Whether reaching `value` runs nothing and cannot fault: no index, `^` or reference on its path. */
+  private isPlainPath(value: Expression): boolean {
+    return (
+      value.kind === "LiteralExpression" ||
+      (value.kind === "VariableExpression" &&
+        value.subscripts.length === 0 &&
+        !value.isDereference &&
+        (value.accessChain ?? []).every((step) => step.kind === "field") &&
+        // A checked access is a C++ call
+        !/[\w>]\(/.test(this.generateLvalue(value)))
+    );
+  }
+
   /** The value a copied in/out of type `type` starts at, and the way back from it. */
   private copiedInOut(
     type: TypeReference | undefined,
@@ -25662,6 +25675,8 @@ export class CodeGenerator {
     emitBody: (bodyIndent: string) => void,
     instanceEnoTarget: string | null = null,
     instanceEnoDeclared = false,
+    /** What still runs with EN FALSE. */
+    emitSkipped: (bodyIndent: string) => void = () => {},
   ): void {
     // A declared BOOL ENO: TRUE before the body, which may clear it; the
     // caller's ENO => target then reads it.
@@ -25682,6 +25697,7 @@ export class CodeGenerator {
       this.emit(`${indent}if (${enExpr}) {`);
       run(bodyIndent);
       this.emit(`${indent}} else {`);
+      emitSkipped(bodyIndent);
       this.emit(`${bodyIndent}${instanceEnoTarget} = false;`);
       copyOut(bodyIndent, "false");
       this.emit(`${indent}}`);
@@ -25703,6 +25719,7 @@ export class CodeGenerator {
       emitBody(bodyIndent);
       writeTargets(bodyIndent, true);
       this.emit(`${indent}} else {`);
+      emitSkipped(bodyIndent);
       writeTargets(bodyIndent, false);
       this.emit(`${indent}}`);
     } else {
@@ -25857,8 +25874,20 @@ export class CodeGenerator {
     };
     const tempHeld = (b: { arg: Argument }): boolean =>
       b.arg.inOutTemp === true;
+    // With EN FALSE an in-out binds nothing: a path with an index or `^` is
+    // reached only when the body runs. The inputs are assigned either way.
+    const guarded = (b: { arg: Argument; param: string }): boolean =>
+      kindOf(b.param) !== undefined && !this.isPlainPath(b.arg.value);
+    const guard = enExpr !== null && bindings.some(guarded);
+    // A variable bound by reference, as it was without EN
+    const isPlainBinding = (b: { arg: Argument; param: string }): boolean =>
+      !guarded(b) &&
+      b.arg.value.kind === "VariableExpression" &&
+      !this.isStackRooted(b.arg.value) &&
+      !(tempHeld(b) || byCopy(b) || viewHeld(b) || interfaceHeld(b));
     const outerIndent = indent;
     if (
+      !guard &&
       bindings.some(
         (b) => tempHeld(b) || byCopy(b) || viewHeld(b) || interfaceHeld(b),
       )
@@ -25871,7 +25900,10 @@ export class CodeGenerator {
     const copyBacks: string[] = [];
     const unbinds: string[] = [];
     const held: Expression[] = [];
-    for (const binding of bindings) {
+    const bind = (
+      binding: { arg: Argument; param: string },
+      indent: string,
+    ): void => {
       const { arg, param } = binding;
       const member = `${instanceName}.${this.fbParamMemberName(param, fbTypeName)}`;
       const kind = kindOf(param);
@@ -25993,7 +26025,8 @@ export class CodeGenerator {
           `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value, member, indent)};`,
         );
       }
-    }
+    };
+    if (!guard) for (const b of bindings) bind(b, indent);
 
     // Capture output arguments (=> syntax), excluding ENO (already handled)
     const captureOutputs = (atIndent: string): void => {
@@ -26042,6 +26075,7 @@ export class CodeGenerator {
       enExpr,
       enoVar,
       (bi) => {
+        if (guard) for (const b of bindings) bind(b, bi);
         if (programType !== undefined) {
           this.emit(`${bi}${instanceName}.run();`);
         } else {
@@ -26054,9 +26088,19 @@ export class CodeGenerator {
           for (const line of copyBacks) this.emit(`${bi}${line}`);
           captureOutputs(bi);
         }
+        if (guard) {
+          for (const line of unbinds) this.emit(`${bi}${line}`);
+          for (const ix of held) this.argumentSnapshots.delete(ix);
+        }
       },
       `${instanceName}.ENO`,
       fbTypeName !== undefined && this.declaredEnoType(fbTypeName) === "BOOL",
+      (bi) => {
+        if (!guard) return;
+        for (const b of bindings) {
+          if (kindOf(b.param) === undefined || isPlainBinding(b)) bind(b, bi);
+        }
+      },
     );
 
     // Copy-outs of in-outs passed by copy, then the bindings that end with
@@ -26067,8 +26111,10 @@ export class CodeGenerator {
       }
       for (const line of copyBacks) this.emit(`${indent}${line}`);
     }
-    for (const line of unbinds) this.emit(`${indent}${line}`);
-    for (const ix of held) this.argumentSnapshots.delete(ix);
+    if (!guard) {
+      for (const line of unbinds) this.emit(`${indent}${line}`);
+      for (const ix of held) this.argumentSnapshots.delete(ix);
+    }
     if (indent !== outerIndent) this.emit(`${outerIndent}}`);
     indent = outerIndent;
 
