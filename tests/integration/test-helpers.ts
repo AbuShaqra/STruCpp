@@ -110,9 +110,12 @@ export function runProgramRaw(
           { ...spawnOptions, timeout: timeout + 5000 },
         );
   const error = result.error as NodeJS.ErrnoException | undefined;
+  // A program on Windows ends its lines with CR LF
+  const lines = (text: string | null | undefined): string =>
+    (text ?? '').replace(/\r\n/g, '\n');
   return {
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
+    stdout: lines(result.stdout),
+    stderr: lines(result.stderr),
     status: result.status,
     signal: result.signal,
     timedOut:

@@ -68,7 +68,7 @@ END_RESOURCE
 END_CONFIGURATION
 `);
     expect(cpp).toContain(
-      "G = static_cast<LINT_t>(-7) | static_cast<LINT_t>(4000000000);",
+      "G = static_cast<LINT_t>(static_cast<IEC_DINT>(-7)) | static_cast<LINT_t>(static_cast<IEC_UDINT>(4000000000));",
     );
     expect(cpp).toContain(
       "G1 = static_cast<LINT_t>(static_cast<IEC_DINT>(-7)) | static_cast<LINT_t>(static_cast<IEC_UDINT>(4000000000));",

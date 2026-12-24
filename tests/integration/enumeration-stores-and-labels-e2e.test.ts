@@ -392,7 +392,7 @@ END_PROGRAM
       check(program("CASE d OF UDINT#4000000000: x := 1; END_CASE"), DEFAULT)
         .warnings,
     ).toEqual([
-      "CASE label 4000000000 is outside DINT, the type of the selector",
+      "CASE label 4000000000 is outside DINT, the type of the selector: it never matches",
     ]);
   });
 

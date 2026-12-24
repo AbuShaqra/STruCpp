@@ -123,8 +123,8 @@ export interface TypeCodeGenOptions {
   libraryEnumNames?: ReadonlySet<string> | undefined;
   /** Whether a type name this unit does not declare is a library subrange, held as its raw number. */
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
-  /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
-  callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
+  /** The C++ of a call or operator in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
+  valueToCpp?: ((value: Expression) => string) | undefined;
   /** The elementary type a call yields, in a default no type checker saw. */
   callType?: ((call: FunctionCallExpression) => string | undefined) | undefined;
   /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
@@ -318,7 +318,7 @@ export class TypeCodeGenerator {
   private aliasTargets: Map<string, string> = new Map();
 
   private structInitEmitter: StructInitEmitter = {
-    emitValue: (value: Expression): string => this.expressionToCpp(value),
+    emitValue: (value: Expression): string => this.fieldValueToCpp(value),
     memberName: (fieldName: string, owner: string | undefined): string =>
       this.bitInitMember(fieldName, owner) ??
       this.options.memberCppName?.(fieldName, owner) ??
@@ -351,7 +351,7 @@ export class TypeCodeGenerator {
       ) {
         return `static_cast<${elementCppType}>(IEC_NULL)`;
       }
-      return `static_cast<${elementCppType}>(${this.expressionToCpp(value)})`;
+      return `static_cast<${elementCppType}>(${this.fieldValueToCpp(value)})`;
     },
     typeCppName: (typeName: string): string | undefined => {
       const known = this.options.structCppName?.(typeName);
@@ -907,7 +907,7 @@ export class TypeCodeGenerator {
         ? // Inherited from a library STRUCT, whose bits lie at the same places
           `${this.mapTypeRefToCpp({ name: field.libraryDefault.struct })}{}.${bitRunMemberName(run.index)}.${field.libraryDefault.field}`
         : field.initialValue
-          ? `static_cast<bool>(${this.expressionToCpp(field.initialValue)})`
+          ? `static_cast<bool>(${this.fieldValueToCpp(field.initialValue)})`
           : "false";
       const member = this.structFieldEmitName(fieldName, field.type, owner);
       this.emit(`${this.options.indent}bool ${member} : 1;`);
@@ -1241,6 +1241,27 @@ export class TypeCodeGenerator {
     return code;
   }
 
+  /** A STRUCT field's default (or a value in it): literals, operators and calls as a body emits them. */
+  private fieldValueToCpp(value: Expression): string {
+    // The field's own emission converts an integer into an address
+    let inner = value;
+    while (
+      inner.integerAddress !== true &&
+      inner.kind === "ParenthesizedExpression"
+    ) {
+      inner = inner.expression;
+    }
+    return this.options.valueToCpp !== undefined &&
+      inner.integerAddress !== true &&
+      (value.kind === "LiteralExpression" ||
+        value.kind === "BinaryExpression" ||
+        value.kind === "UnaryExpression" ||
+        value.kind === "ParenthesizedExpression" ||
+        value.kind === "FunctionCallExpression")
+      ? this.options.valueToCpp(value)
+      : this.expressionToCpp(value);
+  }
+
   /**
    * Convert an AST expression to C++ code
    */
@@ -1327,8 +1348,8 @@ export class TypeCodeGenerator {
           }
         }
         // The body's emission maps the name (a conversion, LEN) and its arguments
-        if (this.options.callToCpp !== undefined) {
-          return this.options.callToCpp(expr);
+        if (this.options.valueToCpp !== undefined) {
+          return this.options.valueToCpp(expr);
         }
         // Positional arguments are kept (`LEN('abc')`)
         return expr.arguments.some((a) => a.name !== undefined || a.isOutput)

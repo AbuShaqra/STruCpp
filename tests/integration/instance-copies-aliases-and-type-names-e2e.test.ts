@@ -250,7 +250,7 @@ END_FUNCTION
     ["FOR AL := 1 TO 3 DO i := 1; END_FOR;", "AL", "type"],
   ])("refuses %s", (statement, name, kind) => {
     expect(errorsOf(`${TYPES}${main("i : INT;", statement)}`)).toEqual([
-      `'${name}' names a ${kind}, not a variable; it cannot be assigned`,
+      `'${name}' names a ${kind}, not a variable`,
     ]);
   });
 
