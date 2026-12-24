@@ -3939,6 +3939,13 @@ export class TypeChecker {
     /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
     fieldDefault = false,
   ): void {
+    // `[F().m]`: through the reference the call returns
+    if (nested && value.kind === "CallResultAccessExpression") {
+      this.resolveExprType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+    }
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
       if (nested && this.isInterfaceDeclType(type)) {
@@ -4752,6 +4759,23 @@ export class TypeChecker {
       if (type?.typeKind === "elementary") {
         valueName = (type as ElementaryType).name;
       }
+    } else if (
+      value.kind === "FunctionCallExpression" ||
+      value.kind === "MethodCallExpression"
+    ) {
+      const result = this.callResultType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+      if (
+        result !== undefined &&
+        result.arrayDimensions === undefined &&
+        ((result.referenceKind ?? "none") === "none" ||
+          (result.referenceKind === "reference_to" &&
+            (result.referenceChain?.length ?? 1) === 1))
+      ) {
+        valueName = result.name;
+      }
     }
     if (valueName === undefined) return;
     const source = canonicalElementaryName(this.elementaryAliasName(valueName));
@@ -5152,9 +5176,14 @@ export class TypeChecker {
     const valueType = this.resolveExprType(value, scope);
     if (valueType === undefined) return;
     const source = this.aliasTarget(typeNameUtil(valueType));
+    // A generic input's descriptor has a refusal of its own
+    const single =
+      valueType.typeKind === "elementary" &&
+      !target.toUpperCase().startsWith("__SYSTEM_");
     if (
-      !(this.isStructType(source) || this.isLibraryStructType(source)) ||
-      this.isUnionType(source)
+      !single &&
+      (!(this.isStructType(source) || this.isLibraryStructType(source)) ||
+        this.isUnionType(source))
     ) {
       return;
     }
@@ -6418,6 +6447,24 @@ export class TypeChecker {
       symbol = selfSymbol;
     }
 
+    // A value named like a FUNCTION, which has no value uncalled
+    if (
+      symbol.kind === "function" &&
+      expr.enumType === undefined &&
+      this.isBareName(expr) &&
+      this.resultVariableType(expr.name) === undefined
+    ) {
+      // Of several enumerations, the target's settles it (settleEnumMember)
+      const owners = this.sourceEnumsOwning(expr.name);
+      const type =
+        owners.length !== 1
+          ? undefined
+          : this.symbolTables.lookupType(owners[0]!)?.resolvedType;
+      if (type?.typeKind === "enum") {
+        expr.resolvedType = type;
+        return type;
+      }
+    }
     // A value its context settled as an enumeration's (`u : UE := LK` beside
     // a library global `LK`)
     if (
@@ -21735,13 +21782,20 @@ export class TypeChecker {
 
   /** The enumeration of the sources that has the value `name`; undefined otherwise. */
   private sourceEnumOwning(name: string): string | undefined {
+    return this.sourceEnumsOwning(name)[0];
+  }
+
+  /** Every enumeration of the sources that has the value `name`. */
+  private sourceEnumsOwning(name: string): string[] {
     const upper = name.toUpperCase();
-    return (this.ast?.types ?? []).find(
-      (t) =>
-        t.definition.kind === "EnumDefinition" &&
-        t.qualifiedOnly !== true &&
-        t.definition.members.some((m) => m.name.toUpperCase() === upper),
-    )?.name;
+    return (this.ast?.types ?? [])
+      .filter(
+        (t) =>
+          t.definition.kind === "EnumDefinition" &&
+          t.qualifiedOnly !== true &&
+          t.definition.members.some((m) => m.name.toUpperCase() === upper),
+      )
+      .map((t) => t.name);
   }
 
   /** A TYPE, FB, FUNCTION or PROGRAM of the sources has the name `name`. */
@@ -22251,6 +22305,7 @@ export class TypeChecker {
           ) {
             break;
           }
+          this.checkStoredList(declared, stmt.target, stmt.value, scope);
         }
         if (this.isTimerPresetTakingLtime(stmt.target, valueType, scope)) {
           break;
@@ -27398,6 +27453,86 @@ export class TypeChecker {
       return;
     }
     byTemp();
+  }
+
+  /** The elements of a list stored into an ARRAY: each as a store of its own. */
+  private checkStoredList(
+    type: AccessType | undefined,
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const list = unparenthesized(value);
+    if (type === undefined || list.kind !== "ArrayLiteralExpression") return;
+    const element = this.initializerElementType(type);
+    if (element === undefined) return;
+    const itf = this.isInterfaceDeclType(element);
+    if ((this.referenceShapeOfType(element)?.chain.length ?? 0) > 0) return;
+    const nested = this.bindingShapeOf(element)?.kind === "array";
+    const elementType = nested ? undefined : this.accessTypeToIECType(element);
+    const seen = new Set<Expression>();
+    const check = (e: Expression): void => {
+      if (seen.has(e)) return;
+      seen.add(e);
+      const inner = unparenthesized(e);
+      if (inner.kind === "ArrayLiteralExpression") {
+        // A row of the same ARRAY (`[[1, 2], [3, 4]]`), or an element that is an ARRAY
+        this.checkStoredList(nested ? element : type, target, inner, scope);
+        return;
+      }
+      if (
+        elementType === undefined ||
+        inner.kind === "StructInitializerExpression"
+      ) {
+        return;
+      }
+      // A REF_TO ARRAY has a refusal of its own (refuseRefToArrayValueUse)
+      if (inner.kind === "VariableExpression") {
+        const shape = this.declaredReferenceShape(inner, scope);
+        if (shape?.chain[0] === "ref_to" && shape.arrayKey !== undefined) {
+          return;
+        }
+      }
+      const { startLine, startCol, file } = e.sourceSpan;
+      const reported = this.errors.some(
+        (error) =>
+          error.line === startLine &&
+          error.column === startCol &&
+          error.file === file,
+      );
+      if (reported) return;
+      if (itf) {
+        this.checkInterfaceInitializer(element, e, scope);
+        return;
+      }
+      if (
+        this.refusePointerForShape(
+          { chain: [], base: element.name },
+          e,
+          scope,
+        ) ||
+        this.checkAddressStore(element.name, e, undefined, scope)
+      ) {
+        return;
+      }
+      this.ltimeStores.add(e);
+      this.validateAssignment(
+        elementType,
+        this.resolveExprType(e, scope),
+        {
+          kind: "VariableExpression",
+          sourceSpan: e.sourceSpan,
+          name: target.kind === "VariableExpression" ? target.name : "",
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+          resolvedType: elementType,
+        },
+        e,
+      );
+    };
+    list.elements.forEach(check);
+    if (list.fillRest !== undefined) check(list.fillRest);
   }
 
   /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
@@ -36847,7 +36982,45 @@ export class TypeChecker {
   /** Memory built-in calls already refused with the feature off. */
   private memoryFeatureReported = new WeakSet<FunctionCallExpression>();
 
-  /** An enumeration value or an address as an array index: neither is a C++ index. */
+  /**
+   * What `index` is where no ARRAY or string takes it: a REAL, BOOL, time,
+   * string, STRUCT, block or ARRAY; undefined for any other type.
+   */
+  private noIndexName(
+    type: IECType | undefined,
+    index: Expression,
+    scope: Scope,
+  ): string | undefined {
+    if (type?.typeKind === "elementary") {
+      const name = (type as ElementaryType).name;
+      if (
+        /^(L?REAL|BOOL|BIT|W?STRING|W?CHAR|L?TIME|L?DATE|L?TOD|L?DT|L?TIME_OF_DAY|L?DATE_AND_TIME)$/.test(
+          this.aliasBase(name).toUpperCase(),
+        )
+      ) {
+        return name;
+      }
+    }
+    const itf = this.interfaceTypeOf(type);
+    if (itf !== undefined) return `INTERFACE ${itf}`;
+    const whole = this.uncomparableOperand(index, scope);
+    if (whole !== undefined) return "array" in whole ? "an ARRAY" : whole.fb;
+    if (index.kind !== "VariableExpression") return undefined;
+    const declared = this.accessedType(index, scope);
+    if (
+      declared === undefined ||
+      (declared.referenceKind ?? "none") !== "none" ||
+      declared.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const base = this.aliasTarget(declared.name);
+    return this.isStructType(base) || this.isLibraryStructType(base)
+      ? declared.name
+      : undefined;
+  }
+
+  /** An enumeration value, an address or a value of no integer type as an array index. */
   private refuseEnumIndex(index: Expression, scope: Scope): void {
     if (this.checkedEnumIndices.has(index)) return;
     this.checkedEnumIndices.add(index);
@@ -36871,6 +37044,16 @@ export class TypeChecker {
     if (refTo || pointer) {
       this.addError(
         "Array index must be an integer, got an address; convert it explicitly",
+        index.sourceSpan.startLine,
+        index.sourceSpan.startCol,
+        index.sourceSpan.file,
+      );
+      return;
+    }
+    const noIndex = this.noIndexName(type, inner, scope);
+    if (noIndex !== undefined) {
+      this.addError(
+        `Array index must be an integer, got ${noIndex}`,
         index.sourceSpan.startLine,
         index.sourceSpan.startCol,
         index.sourceSpan.file,

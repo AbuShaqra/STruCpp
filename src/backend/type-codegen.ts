@@ -1568,10 +1568,25 @@ export class TypeCodeGenerator {
       ? undefined
       : (this.enumOperandBase(operandExpr) ??
         this.operandBitString(operandExpr));
+    // A sum or product, not typed here: its C++ type decides
+    if (base === undefined && this.isTypedArithmetic(operandExpr)) {
+      return `strucpp::iec_not(${operand})`;
+    }
     // NOT of an integer is its complement in its type, as in a body
     return base === undefined
       ? `!${operand}`
       : `static_cast<${unsigned ?? base}_t>(~static_cast<${base}_t>(${operand}))`;
+  }
+
+  /** `a + 1`, `a MOD b`, in parentheses or not, but no untyped constant. */
+  private isTypedArithmetic(expr: Expression): boolean {
+    let inner = expr;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    return (
+      inner.kind === "BinaryExpression" &&
+      ["+", "-", "*", "/", "MOD"].includes(inner.operator) &&
+      !isUntypedIntegerConstant(inner)
+    );
   }
 
   /** The integer or bit-string type an operand is known to have: its type, or a typed literal's prefix. */

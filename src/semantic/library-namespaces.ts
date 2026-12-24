@@ -96,6 +96,8 @@ interface NamespaceInfo {
   qualifiedOnlyEnums: Set<string>;
   /** Upper-cased FUNCTION and global names: what a qualified call can name. */
   functions: Set<string>;
+  /** Upper-cased global names of an archive. */
+  globals?: ReadonlySet<string>;
   /** Upper-cased names the archive emits under a `cppName`. */
   cppNamed: Set<string>;
   /** Upper-cased declared type/interface/FB name -> emitted C++ name (`cppName`). */
@@ -395,6 +397,7 @@ export function lowerLibraryNamespaces(
     for (const d of [...m.functions, ...(m.globals ?? [])]) {
       info.functions.add(d.name.toUpperCase());
     }
+    info.globals = new Set((m.globals ?? []).map((g) => g.name.toUpperCase()));
     const recordCppName = (
       d: { name: string; cppName?: string },
       kind: "type" | "value" | "function",
@@ -1169,6 +1172,8 @@ export function lowerLibraryNamespaces(
             renamedDeclarations.get(bare)?.library ?? owner.get(upper);
           if (targetInfo?.source !== true && library !== undefined) {
             v.libraryQualified = library;
+            if (targetInfo?.globals?.has(upper) === true)
+              v.libraryGlobal = true;
           }
           v.fieldAccess = v.fieldAccess.slice(1);
           if (v.accessChain !== undefined) {

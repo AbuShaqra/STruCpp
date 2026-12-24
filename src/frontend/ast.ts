@@ -246,6 +246,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   isAbstract: boolean;
   isFinal: boolean;
   extends?: string;
+  /** The way a refused circular EXTENDS, taken off `extends`, goes round (`A EXTENDS B EXTENDS A`). */
+  circularExtends?: string;
   implements?: string[];
   varBlocks: VarBlock[];
   methods: MethodDeclaration[];
@@ -302,6 +304,8 @@ export interface InterfaceDeclaration extends ASTNode {
   kind: "InterfaceDeclaration";
   name: string;
   extends?: string[];
+  /** As for a FUNCTION_BLOCK. */
+  circularExtends?: string;
   methods: MethodDeclaration[];
   /** PROPERTY prototypes (feature property); each accessor present has no body. */
   properties: PropertyDeclaration[];
@@ -1346,6 +1350,7 @@ export interface VariableExpression extends TypedNode {
    * Set by the type checker on a bare name that is both a value of an
    * enumeration of the sources and a library's global, read as the global:
    * its context is the global's own enumeration, STRUCT, FB or ARRAY type.
+   * Also set on a library's global written `NS.name`.
    */
   libraryGlobal?: true;
   /** Set when written as `NS.name` with a library namespace, which was removed: that library's name. */
@@ -1514,7 +1519,12 @@ export interface TestFile {
   /** Its numeric literals whose underscores Ed. 3 refuses; reported under iec-3 and --strict. */
   literalUnderscoreErrors?: CompileError[];
   /** Set by its analysis: list-qualified names of globals a test variable hides, declared by test_main.cpp. */
-  globalListAliases?: Array<{ name: string; alias: string }>;
+  globalListAliases?: Array<{
+    name: string;
+    alias: string;
+    /** A CONFIGURATION's global: the alias is its storage. */
+    configuration?: true;
+  }>;
   /** Set once resolveTestFileArrayBounds has resolved its bounds. */
   boundsResolved?: true;
   /** Set once lowerTestFileLibraryNamespaces has lowered its qualified names. */
