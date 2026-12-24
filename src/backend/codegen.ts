@@ -13967,7 +13967,9 @@ export class CodeGenerator {
     }
     return (
       (value.kind === "FunctionCallExpression" ||
-        value.kind === "MethodCallExpression") &&
+        value.kind === "MethodCallExpression" ||
+        value.kind === "CallResultAccessExpression" ||
+        value.kind === "VariableExpression") &&
       value.viewedResult === true
     );
   }
@@ -16418,7 +16420,9 @@ export class CodeGenerator {
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
-        expr.kind === "MethodCallExpression") &&
+        expr.kind === "MethodCallExpression" ||
+        expr.kind === "CallResultAccessExpression" ||
+        expr.kind === "VariableExpression") &&
       expr.viewedResult === true
     ) {
       code = `strucpp::iec_viewed_result(${code})`;

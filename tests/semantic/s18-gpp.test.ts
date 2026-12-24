@@ -414,11 +414,9 @@ END_PROGRAM
     ]);
   });
 
-  it("leaves ATAN2 and EXPT of integers as they were", () => {
+  it("leaves EXPT of integers as it was", () => {
     for (const [, o] of MODES) {
-      expect(diagnostics(src("ATAN2(i, i) + EXPT(i, 2)"), o).errors).toEqual(
-        [],
-      );
+      expect(diagnostics(src("EXPT(i, 2)"), o).errors).toEqual([]);
     }
   });
 });

@@ -1195,6 +1195,23 @@ function operandForResult(
 const CALCULATING_FUNCTION =
   /^(ABS|SQRT|LN|LOG|EXP|SIN|COS|TAN|ASIN|ACOS|ATAN|ATAN2|ADD|SUB|MUL|DIV|MOD|EXPT|MAX|MIN|LIMIT|SHL|SHR|ROL|ROR|TRUNC|TRUNC_\w+|FLOOR|CEIL|TO_\w+|\w+_TO_\w+)$/i;
 
+/** `NULL + 1`, `1 + NULL`: an operator with a NULL the checker made a number (settleNullOperand). */
+function calculatesWithNull(expr: Expression): boolean {
+  let e = unparenthesized(expr);
+  while (e.kind === "BinaryExpression") {
+    const right = unparenthesized(e.right);
+    if (isNullNumber(right) || calculatesWithNull(right)) return true;
+    e = unparenthesized(e.left);
+    if (isNullNumber(e)) return true;
+  }
+  return false;
+}
+
+/** A NULL lowered to a 64-bit zero. */
+function isNullNumber(expr: Expression): boolean {
+  return expr.kind === "LiteralExpression" && expr.rawValue === "ULINT#0";
+}
+
 /** An untyped integer literal 0 (`0`, `16#0`), not `INT#0`. */
 function isUntypedZero(expr: Expression): expr is LiteralExpression {
   return (
@@ -3477,6 +3494,18 @@ export class TypeChecker {
   ): boolean {
     const kind = (expr: Expression): "array" | "scalar" | undefined => {
       if (this.arrayCallResult(expr, scope) !== undefined) return "array";
+      if (expr.kind === "CallResultAccessExpression") {
+        if (this.isArrayMemberOfCall(expr, scope)) return "array";
+        const type = expr.resolvedType;
+        return type?.typeKind === "elementary" &&
+          this.elementaryTypes[
+            canonicalElementaryName(
+              this.aliasBase((type as ElementaryType).name),
+            )
+          ] !== undefined
+          ? "scalar"
+          : undefined;
+      }
       // The standard MOVE returns its argument
       if (
         expr.kind === "FunctionCallExpression" &&
@@ -9371,6 +9400,10 @@ export class TypeChecker {
           this.innerChainNodes.add(side);
         }
       }
+    }
+    // `NULL + 1`: NULL is a number before it is typed
+    if (STRICT_ARITHMETIC_OPS.has(nodes[nodes.length - 1]!.operator)) {
+      this.settleNullOperand(leftOperand);
     }
     let leftType = this.resolveExprType(leftOperand, scope);
     const saved = this.binaryChainCache;
@@ -20398,6 +20431,20 @@ export class TypeChecker {
     Object.assign(node, call);
   }
 
+  /** `F().a`, `F().m[1]`: an ARRAY, by value, as a member of a call result. */
+  private isArrayMemberOfCall(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    const type = this.callResultAccessType(
+      value,
+      value.accessChain,
+      scope,
+      this.memberOrPropertyLookup,
+    );
+    return type !== undefined && this.bindingShapeOf(type)?.kind === "array";
+  }
+
   /**
    * What a compared operand is that no comparison takes: an instance of a
    * FUNCTION_BLOCK (`o`, `THIS` where it stays one, `THIS.o`) or an ARRAY.
@@ -20423,6 +20470,9 @@ export class TypeChecker {
           this.isArrayTypeName(this.aliasBase(result.name)))
         ? { array: true }
         : undefined;
+    }
+    if (e.kind === "CallResultAccessExpression") {
+      return this.isArrayMemberOfCall(e, scope) ? { array: true } : undefined;
     }
     if (e.kind !== "VariableExpression" || this.isPointerValued(e, scope)) {
       return undefined;
@@ -39296,6 +39346,7 @@ export class TypeChecker {
       "An integer is not a reference; a REF_TO takes REF(...), another reference or 0";
     const wide =
       unparenthesized(value).kind !== "LiteralExpression" &&
+      !calculatesWithNull(value) &&
       (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer));
     if (wide && !this.strict && !this.inOutErrors) {
       this.addWarning(message, span.startLine, span.startCol, span.file);
@@ -45858,10 +45909,13 @@ export class TypeChecker {
       const kind = this.uncomparableOperand(o, scope);
       return kind !== undefined && "array" in kind;
     });
-    if (operand?.kind !== "VariableExpression") return false;
+    // A list is refused where it is written
+    if (operand === undefined || operand.kind === "ArrayLiteralExpression") {
+      return false;
+    }
     const span = operand.sourceSpan;
     this.addError(
-      `'${this.chainText(operand)}' is an ARRAY, which ${operator} cannot take; apply it to its elements`,
+      `'${this.callText(operand)}' is an ARRAY, which ${operator} cannot take; apply it to its elements`,
       span.startLine,
       span.startCol,
       span.file,
@@ -46966,22 +47020,28 @@ export class TypeChecker {
     const expected =
       param.constraint === "specific"
         ? param.specificType
-        : ENUM_REFUSING_CONSTRAINTS.has(param.constraint)
+        : ENUM_REFUSING_CONSTRAINTS.has(param.constraint) ||
+            param.constraint === "ANY_STRING"
           ? param.constraint
           : undefined;
     if (expected === undefined) return;
     // The call has no result type then: no second error where it is stored
     this.enumArgumentCalls.add(expr);
     const argType = arg.value.resolvedType!;
-    const kind = expected === "ANY_BIT" ? "bit string" : "number";
+    const text = expected === "ANY_STRING";
+    const kind = text
+      ? "string"
+      : expected === "ANY_BIT"
+        ? "bit string"
+        : "number";
     this.addError(
-      `Argument '${param.name}' of '${nameUpper}' expects ${expected}, got ${typeNameUtil(argType)}; an enumeration is no ${kind}: convert it with TO_INT or the like`,
+      `Argument '${param.name}' of '${nameUpper}' expects ${expected}, got ${typeNameUtil(argType)}; an enumeration is no ${kind}: convert it with ${text ? "TO_STRING" : "TO_INT or the like"}`,
       arg.value.sourceSpan.startLine,
       arg.value.sourceSpan.startCol,
       arg.value.sourceSpan.file,
     );
     // Ed. 3's ANY_REAL takes no integer
-    if (expected !== "ANY_REAL" || !this.inOutErrors) {
+    if (!text && (expected !== "ANY_REAL" || !this.inOutErrors)) {
       this.hintEnumArgument(expr);
     }
   }
