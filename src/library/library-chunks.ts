@@ -37,6 +37,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import type { CompileError } from "../types.js";
+import { staticDefinitionsBlock } from "../semantic/static-variables.js";
 import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
@@ -1184,11 +1185,34 @@ export function buildChunks(
     });
   }
 
+  linkStaticDefinitions(chunks, ownLibraryName);
   return {
     chunks,
     cleanHeader: headerExtraction.stripped,
     cleanCpp: cppExtraction.stripped,
   };
+}
+
+/**
+ * A chunk of a block's VAR_STAT definitions and the block's own need each
+ * other: whichever is reached brings the other.
+ */
+function linkStaticDefinitions(chunks: LibraryChunk[], library: string): void {
+  for (const chunk of chunks) {
+    const name =
+      chunk.kind === "inlineGlobal"
+        ? staticDefinitionsBlock(chunk.name)
+        : undefined;
+    const block = chunks.find(
+      (c) => c.kind === "functionBlock" && c.name === name,
+    );
+    if (block === undefined) continue;
+    chunk.deps = [
+      { library, name: block.name.toUpperCase() },
+      ...block.deps.filter((d) => staticDefinitionsBlock(d.name) !== name),
+    ];
+    block.deps.push({ library, name: chunk.name.toUpperCase() });
+  }
 }
 
 /** Build the symbol-ownership map for a shared multi-library group AST. */
@@ -1519,6 +1543,9 @@ export function buildGroupChunks(
       ),
     });
     chunksByLibrary.set(library, list);
+  }
+  for (const [library, chunks] of chunksByLibrary) {
+    linkStaticDefinitions(chunks, library);
   }
 
   return {

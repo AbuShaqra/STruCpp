@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * Whether an unsigned difference (`n - 1`, `a - b`) in the end value of a FOR
- * loop is known not to be below 0 where the loop starts: by the condition of an
- * enclosing IF or WHILE, by an IF before the loop that leaves when it would be,
- * or by an assignment of a constant or of a quotient of SIZEOFs.
+ * loop, or in the offset of an address, is known not to be below 0 where the
+ * loop starts or the offset is added: by the condition of an enclosing IF or
+ * WHILE, by an IF before it that leaves when it would be, or by an assignment
+ * of a constant or of a quotient of SIZEOFs.
  *
  * The difference and each compared pair are sums of variables with constant
  * factors. A comparison `a > b` says `a - b - 1 >= 0`; it proves the difference
@@ -340,6 +341,8 @@ class Walk {
     private readonly goal: Sum,
     private readonly loop: Statement,
     private readonly ask: CountGuardQueries,
+    /** The expression of `loop` that holds the difference, when `loop` is no FOR. */
+    private readonly within?: Expression,
   ) {}
 
   /** Whether running `node` may store to a variable of the difference. */
@@ -393,20 +396,86 @@ class Walk {
     return nodes.some((n) => this.changes(n));
   }
 
-  private holds(node: Statement): boolean {
+  private holds(node: ASTNode, sought: ASTNode = this.loop): boolean {
     let found = false;
     walkAST(node, (n) => {
-      if (n === this.loop) found = true;
+      if (n === sought) found = true;
       return found ? false : undefined;
     });
     return found;
+  }
+
+  /** `known` at the start of the statement carried on to the expression `within` of it. */
+  private inside(
+    stmt: Statement,
+    before: boolean,
+    within: Expression,
+  ): boolean {
+    const { goal, ask } = this;
+    if (stmt.kind === "AssignmentStatement") {
+      // Stored once both sides are known
+      return this.inExpression(
+        this.holds(stmt.value, within) ? stmt.value : stmt.target,
+        before && !this.changesAny([stmt.target, stmt.value]),
+        within,
+      );
+    }
+    if (stmt.kind === "IfStatement") {
+      let known = before;
+      for (const { condition } of [stmt, ...stmt.elsifClauses]) {
+        const kept = !this.changes(condition);
+        if (this.holds(condition, within)) {
+          return this.inExpression(condition, known && kept, within);
+        }
+        known = kept && (known || provenBy(condition, false, goal, ask));
+      }
+      return false;
+    }
+    if (stmt.kind === "CaseStatement") {
+      return before && !this.changes(stmt.selector);
+    }
+    if (stmt.kind === "WhileStatement" || stmt.kind === "RepeatStatement") {
+      return this.inExpression(
+        stmt.condition,
+        before && !this.changes(stmt),
+        within,
+      );
+    }
+    return before && !this.changes(stmt);
+  }
+
+  /** `known`, or what the left operand of an AND_THEN or OR_ELSE around `within` proves. */
+  private inExpression(
+    e: Expression,
+    known: boolean,
+    within: Expression,
+  ): boolean {
+    const { goal, ask } = this;
+    let proven = known;
+    walkAST(e, (n) => {
+      if (proven || n.kind !== "BinaryExpression") return undefined;
+      const { operator, left, right } = n as BinaryExpression;
+      if (
+        (operator === "AND_THEN" || operator === "OR_ELSE") &&
+        this.holds(right, within) &&
+        !this.changes(e)
+      ) {
+        proven = provenBy(left, operator === "AND_THEN", goal, ask);
+      }
+      return undefined;
+    });
+    return proven;
   }
 
   /** `proven` at the start of `body` carried on to the loop; undefined when it is not in it. */
   reach(body: readonly Statement[], proven: boolean): boolean | undefined {
     let known = proven;
     for (const stmt of body) {
-      if (stmt === this.loop) return known && !this.changes(stmt);
+      if (stmt === this.loop) {
+        return this.within === undefined
+          ? known && !this.changes(stmt)
+          : this.inside(stmt, known, this.within);
+      }
       if (this.holds(stmt)) return this.enter(stmt, known);
       known = this.after(stmt, known);
     }
@@ -532,7 +601,8 @@ function startsAt(
 }
 
 /**
- * Whether none of `differences`, in the end value of `loop`, is below 0 there.
+ * Whether none of `differences`, in the end value of `loop` or, for another
+ * statement, in its expression `within`, is below 0 there.
  * `body` is the whole body the loop stands in; `initial` gives the count
  * of elements a variable is declared with, when nothing else stores to it.
  */
@@ -542,6 +612,7 @@ export function differencesProven(
   differences: readonly Expression[],
   ask: CountGuardQueries,
   initial: (e: Expression) => Expression | undefined,
+  within?: Expression,
 ): boolean {
   return differences.every((difference) => {
     const goal = sumOf(difference, ask, true);
@@ -556,6 +627,6 @@ export function differencesProven(
         start ||= startsAt(goal, target, value, ask);
       }
     });
-    return new Walk(goal, loop, ask).reach(body, start) ?? false;
+    return new Walk(goal, loop, ask, within).reach(body, start) ?? false;
   });
 }

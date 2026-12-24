@@ -193,6 +193,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  mayLeaveSubrangeBase,
   signedComputeType,
   isEnEnoArgument,
   isEnoArgument,
@@ -15276,7 +15277,7 @@ export class TypeChecker {
    * variable may be besides. False when it is refused here.
    */
   private checkForTarget(stmt: WhileStatement, scope: Scope): boolean {
-    const { target, start, end, step, withoutBody } = stmt.forLoop!;
+    const { target, withoutBody } = stmt.forLoop!;
     if (this.strict && withoutBody === true) {
       this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
     }
@@ -15308,14 +15309,31 @@ export class TypeChecker {
       );
       return false;
     }
+    return true;
+  }
+
+  /** {@link warnEndlessFor} of a FOR written out, whose condition is typed: `end` is the end in it. */
+  private warnEndlessWritten(
+    stmt: WhileStatement,
+    end: Expression,
+    scope: Scope,
+  ): void {
+    const { target, start, step } = stmt.forLoop!;
+    const type = target.resolvedType;
+    if (
+      type === undefined ||
+      !hasFeature(this.features, FEATURES.for_any_variable) ||
+      this.isPointerValued(target, scope)
+    ) {
+      return;
+    }
     this.warnEndlessFor(
       { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
-      name,
+      forTargetText(target),
       type,
       scope,
       stmt,
     );
-    return true;
   }
 
   /** The type of a FOR bound that counts as its code or raw value beside an integer control variable, else "". */
@@ -28148,15 +28166,21 @@ export class TypeChecker {
    */
   private checkStatements(stmts: Statement[], scope: Scope): void {
     const outer = this.checkedBody;
+    const outerStatement = this.checkedStatement;
     this.checkedBody ??= stmts;
     try {
       for (const stmt of stmts) {
+        this.checkedStatement = stmt;
         this.checkStatement(stmt, scope);
       }
     } finally {
       this.checkedBody = outer;
+      this.checkedStatement = outerStatement;
     }
   }
+
+  /** The innermost statement being checked. */
+  private checkedStatement: Statement | undefined;
 
   /** The whole body whose statements are being checked. */
   private checkedBody: readonly Statement[] | undefined;
@@ -30141,6 +30165,7 @@ export class TypeChecker {
             this.gradeWrittenBound("start", start.value, control, start.since);
           }
           this.gradeWrittenBound("end", end, control, beforeCondition);
+          this.warnEndlessWritten(stmt, end, scope);
         }
         this.validateCondition(condType, stmt.condition);
         const loop =
@@ -30896,6 +30921,8 @@ export class TypeChecker {
     loop: Statement,
     differences: readonly Expression[],
     scope: Scope,
+    /** For a statement that is no FOR: its expression with the differences. */
+    within?: Expression,
   ): boolean {
     const body = this.checkedBody;
     if (body === undefined) return false;
@@ -30911,12 +30938,13 @@ export class TypeChecker {
       storesArgument: (call, arg) => this.bindsInOut(call, arg, scope) === true,
       storesByName: (call, root) => this.callStoresName(call, root, scope),
     };
-    return differencesProven(body, loop, differences, queries, (e) => {
+    const initial = (e: Expression): Expression | undefined => {
       const name = bareName(e);
       return name === undefined
         ? undefined
         : this.declaredElementCount(name, body, scope);
-    });
+    };
+    return differencesProven(body, loop, differences, queries, initial, within);
   }
 
   /** Whether `arg` of `call` is given to a VAR_IN_OUT; undefined for a callee not known here. */
@@ -33014,12 +33042,11 @@ export class TypeChecker {
     const from = canonicalElementaryName(
       this.subrangeBase(this.aliasBase((valueType as ElementaryType).name)),
     );
+    const base = canonicalElementaryName(this.subrangeBase(subrange));
     return (
       strictKind(from) !== undefined &&
-      !everyValueFits(
-        from,
-        canonicalElementaryName(this.subrangeBase(subrange)),
-      )
+      (!everyValueFits(from, base) ||
+        mayLeaveSubrangeBase(value, base, (call) => this.passedValues(call)))
     );
   }
 
@@ -49905,6 +49932,36 @@ export class TypeChecker {
     }
   }
 
+  /** The values a call of the standard SEL, MUX, MAX, MIN, LIMIT or MOVE gives one of. */
+  private selectedValues(
+    expr: FunctionCallExpression,
+  ): Expression[] | undefined {
+    const upper = expr.functionName.toUpperCase();
+    const selects = upper === "SEL" || upper === "MUX";
+    if (
+      (!selects && !["MAX", "MIN", "LIMIT", "MOVE"].includes(upper)) ||
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return undefined;
+    }
+    const all = stripEnEno([...expr.arguments]);
+    return (selects ? selectedInputs(all) : all).map((a) => a.value);
+  }
+
+  /** The arguments a standard selection, MOVE or ABS gives back in their own C++ type. */
+  private passedValues(call: FunctionCallExpression): Expression[] {
+    const selected = this.selectedValues(call);
+    if (selected !== undefined) return selected;
+    return call.functionName.toUpperCase() !== "ABS" ||
+      call.instance !== undefined ||
+      this.findUserFunction("ABS") ||
+      this.ownMethod("ABS")
+      ? []
+      : stripEnEno([...call.arguments]).map((a) => a.value);
+  }
+
   /** Arguments that {@link markComputedSelection} marked: the call keeps its checked type. */
   private computedSelections = new WeakSet<Expression>();
 
@@ -49916,23 +49973,13 @@ export class TypeChecker {
   private markComputedSelection(expr: FunctionCallExpression): void {
     delete expr.signedAs;
     const upper = expr.functionName.toUpperCase();
-    const selects = upper === "SEL" || upper === "MUX";
-    if (
-      (!selects &&
-        upper !== "MAX" &&
-        upper !== "MIN" &&
-        upper !== "LIMIT" &&
-        upper !== "MOVE") ||
-      expr.instance ||
-      this.findUserFunction(upper) ||
-      this.ownMethod(upper)
-    ) {
-      return;
+    const args = this.selectedValues(expr);
+    if (args === undefined) return;
+    if (upper === "SEL" || upper === "MUX") {
+      for (const e of args) delete e.selectAs;
     }
-    const all = stripEnEno([...expr.arguments]);
-    const args = (selects ? selectedInputs(all) : all).map((a) => a.value);
-    if (selects) for (const e of args) delete e.selectAs;
     if (args.some((e) => e.selectAs !== undefined)) return;
+    this.signBesideSigned(args);
     const computed = args.find((e) => signedComputeType(e) !== undefined);
     if (computed === undefined) return;
     if (upper === "MOVE") {
@@ -50132,6 +50179,155 @@ export class TypeChecker {
     return this.typedSignPair(a, b, sameWidth) ?? this.computedSignPair(a, b);
   }
 
+  /**
+   * `-ud` and `ud - 10` beside an operand that C++ holds as a signed number
+   * (`us - 5`) are computed as LINT too: a wrapped one is a large number there.
+   */
+  private signBesideSigned(operands: readonly Expression[]): void {
+    if (
+      hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+      !operands.some((e) => signedComputeType(e) !== undefined)
+    ) {
+      return;
+    }
+    for (const e of operands) {
+      if (
+        signedComputeType(e) === undefined &&
+        this.holdsUnsignedDifference(e)
+      ) {
+        this.computeSigned(e);
+      }
+    }
+  }
+
+  /**
+   * The operands of `e` when it is integer arithmetic, NEG, SUB and the like,
+   * or a selection; `wraps` when it may give a number below 0 as an unsigned one.
+   */
+  private arithmeticOperands(
+    e: Expression,
+  ): { node: Expression; operands: Expression[]; wraps: boolean } | undefined {
+    const node = unparenthesized(e);
+    if (this.untypedConstant(node) !== undefined) return undefined;
+    const bits = (o: Expression): number =>
+      o.resolvedType === undefined
+        ? 0
+        : (UNSIGNED_BITS[this.integerOrBitBase(o.resolvedType) ?? ""] ?? 0);
+    const integer =
+      node.resolvedType !== undefined &&
+      this.integerOrBitBase(node.resolvedType) !== undefined;
+    if (node.kind === "UnaryExpression") {
+      return node.operator === "NOT" || !integer
+        ? undefined
+        : {
+            node,
+            operands: [node.operand],
+            wraps: node.operator === "-" && bits(node) >= 32,
+          };
+    }
+    if (node.kind === "BinaryExpression") {
+      return !["+", "-", "*", "/", "MOD"].includes(node.operator) ||
+        node.addressArithmetic === true ||
+        !integer
+        ? undefined
+        : {
+            node,
+            operands: [node.left, node.right],
+            wraps: node.operator === "-" && bits(node) >= 32,
+          };
+    }
+    if (node.kind !== "FunctionCallExpression") return undefined;
+    if (node.comparisonOperator !== undefined) {
+      return this.arithmeticOperands(node.comparisonOperator);
+    }
+    // `SUB(ud, ud2)`: of one type, so it is not built as an operator yet
+    const called = this.calledOperands(
+      node,
+      this.lastResolvedScope ?? this.symbolTables.globalScope,
+    );
+    if (called !== undefined) {
+      return !integer
+        ? undefined
+        : {
+            node,
+            operands: called.args.map((a) => a.value),
+            wraps: called.operator === "-" && bits(node) >= 32,
+          };
+    }
+    const operands = this.selectedValues(node);
+    if (
+      operands?.every(
+        (o) =>
+          this.untypedConstant(o) !== undefined ||
+          (o.resolvedType !== undefined &&
+            this.integerOrBitBase(o.resolvedType) !== undefined),
+      ) !== true
+    ) {
+      return undefined;
+    }
+    // `SEL(b, ud, d)` gives a signed input as an unsigned number
+    const wraps =
+      ["SEL", "MUX"].includes(node.functionName.toUpperCase()) &&
+      operands.some((o) => bits(o) >= 32) &&
+      operands.some(
+        (o) =>
+          signedComputeType(o) !== undefined ||
+          (this.untypedConstant(o) ?? 0n) < 0n ||
+          SIGNED_BITS[this.elementaryBase(o) ?? ""] !== undefined,
+      );
+    return { node, operands, wraps };
+  }
+
+  /** Whether `e` may hold a number below 0 of 32 bits or more as an unsigned one. */
+  private holdsUnsignedDifference(e: Expression): boolean {
+    const stack = [e];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const found = this.arithmeticOperands(next);
+      if (found === undefined) continue;
+      if (found.wraps) return true;
+      stack.push(...found.operands);
+    }
+    return false;
+  }
+
+  /** Compute the arithmetic of `e` as LINT, at every depth. */
+  private computeSigned(e: Expression): void {
+    const stack = [e];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const found = this.arithmeticOperands(next);
+      if (found === undefined) continue;
+      const { node, operands } = found;
+      if (node.kind === "BinaryExpression") {
+        node.divideAs = "LINT";
+        delete node.divideByValue;
+      } else if (node.kind === "FunctionCallExpression") {
+        const operator =
+          ARITHMETIC_FUNCTION_OPERATORS[node.functionName.toUpperCase()];
+        if (operator !== undefined) {
+          node.comparisonOperator = operands.map(groupedOperand).reduce(
+            (left, right): Expression => ({
+              kind: "BinaryExpression",
+              operator,
+              left,
+              right,
+              sourceSpan: node.sourceSpan,
+              resolvedType: node.resolvedType!,
+              divideAs: "LINT",
+              signedAs: "LINT",
+            }),
+          ) as BinaryExpression;
+        } else if (node.functionName.toUpperCase() !== "MOVE") {
+          for (const input of operands) {
+            input.selectAs = "LINT";
+            this.computedSelections.add(input);
+          }
+        }
+      }
+      node.signedAs = "LINT";
+      stack.push(...operands);
+    }
+  }
+
   /** `us - 5` and a UDINT: a signed number in C++ that was checked as unsigned beside a type as wide or wider. */
   private computedSignPair(
     a: Expression,
@@ -50275,6 +50471,7 @@ export class TypeChecker {
    * unsigned beside a negative constant.
    */
   private checkMixedSignComparison(expr: BinaryExpression): void {
+    this.signBesideSigned([expr.left, expr.right]);
     const sameWidth = hasFeature(this.features, FEATURES.same_width_comparison);
     const pair = this.mixedSignPair(expr.left, expr.right, sameWidth);
     if (pair === undefined) {
@@ -50372,6 +50569,9 @@ export class TypeChecker {
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.signedAs;
+    if (["+", "-", "*", "/", "MOD"].includes(expr.operator)) {
+      this.signBesideSigned([expr.left, expr.right]);
+    }
     this.markMixedSignArithmetic(expr);
     if (
       expr.addressArithmetic === true ||
@@ -50769,7 +50969,7 @@ export class TypeChecker {
     return widest > 0 ? 16 : undefined;
   }
 
-  /** Offsets already reported by {@link warnUnsignedOffset}. */
+  /** Offsets {@link warnUnsignedOffset} has reported or found proven. */
   private unsignedOffsetReported = new WeakSet<Expression>();
 
   /** `p + (u - v)`: a 32-bit unsigned difference below 0 moves the 64-bit address up by about 4 GB. */
@@ -50784,6 +50984,17 @@ export class TypeChecker {
         continue;
       }
       this.unsignedOffsetReported.add(side);
+      if (
+        this.checkedStatement !== undefined &&
+        this.provenNotBelowZero(
+          this.checkedStatement,
+          this.wrappingDifferences(side).map((d) => d.at),
+          scope,
+          side,
+        )
+      ) {
+        continue;
+      }
       const { startLine, startCol, file } = side.sourceSpan;
       this.addWarning(
         "The offset of the address is an unsigned 32-bit difference: below 0 it wraps to a large number, not back; write 'p + a - b' without the parentheses",
@@ -55143,16 +55354,11 @@ export class TypeChecker {
     return bool;
   }
 
-  /**
-   * `ADD(d, ul)`, and SUB, MUL, DIV and MOD of numbers of different types or
-   * of 8 or 16 bits: built as `d + ul`, whose result type is returned.
-   * Undefined when they have one wider type (an untyped literal takes the
-   * others') or are no numbers.
-   */
-  private arithmeticAsOperator(
+  /** The operator and operands of a call of the standard ADD, SUB, MUL, DIV or MOD that is not built as one. */
+  private calledOperands(
     expr: FunctionCallExpression,
     scope: Scope,
-  ): IECType | undefined {
+  ): { operator: BinaryOperator; args: Argument[] } | undefined {
     const operator =
       ARITHMETIC_FUNCTION_OPERATORS[expr.functionName.toUpperCase()];
     const args = stripEnEno(expr.arguments);
@@ -55170,6 +55376,22 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    return { operator, args };
+  }
+
+  /**
+   * `ADD(d, ul)`, and SUB, MUL, DIV and MOD of numbers of different types or
+   * of 8 or 16 bits: built as `d + ul`, whose result type is returned.
+   * Undefined when they have one wider type (an untyped literal takes the
+   * others') or are no numbers.
+   */
+  private arithmeticAsOperator(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const called = this.calledOperands(expr, scope);
+    if (called === undefined) return undefined;
+    const { operator, args } = called;
     const mixedDivision =
       args.length === 2 &&
       (operator === "/" || operator === "MOD"
