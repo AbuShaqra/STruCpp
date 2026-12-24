@@ -3727,9 +3727,8 @@ export class SemanticAnalyzer {
         }
         next = base;
       }
-      const { extends: _base, ...plain } = own.declaration;
       const block: FunctionBlockDeclaration = {
-        ...plain,
+        ...own.declaration,
         varBlocks: [...chain]
           .reverse()
           .flatMap((b) =>
@@ -3740,6 +3739,7 @@ export class SemanticAnalyzer {
         methods: chain.flatMap((b) => b.libraryMethods?.() ?? []),
         properties: chain.flatMap((b) => b.declaration.properties),
       };
+      delete block.extends;
       if (!complete) incomplete.add(block);
       if (
         chain.length > 1 ||
