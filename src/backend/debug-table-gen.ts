@@ -905,7 +905,8 @@ export function generateDebugTable(
    * The members of an instance of function block `fbSym` (written `shownName`):
    * those of the block it EXTENDS first, as C++ inherits them, then its own.
    * A member a derived block declares again (`hiddenBy`) is listed under its
-   * qualified name (`INST.FB_A::Y`, C++ `inst.FB_A::Y`), so each has one entry.
+   * qualified name (`INST.FB_A::Y`, C++ `inst.FB_A::Y`), so each has one entry;
+   * one only a derived METHOD hides keeps its plain path, C++ qualified.
    * `seen` holds the blocks walked already, so a cyclic chain ends.
    */
   const openStatics = new Set<string>();
@@ -927,13 +928,15 @@ export function generateDebugTable(
     // A derived METHOD hides a member of its name unless this block renamed it
     const ownFunctions = fbInterfaceMethods.get(name);
     /** A member's path step and C++ member, qualified when a derived block hides it. */
-    const step = (member: string, cppMember: string): [string, string] =>
-      hiddenBy.has(member) ||
-      (hiddenByMethods.has(member) &&
+    const step = (member: string, cppMember: string): [string, string] => {
+      const qualified = `${cppName}::${cppMember}`;
+      if (hiddenBy.has(member)) return [`${name}::${member}`, qualified];
+      return hiddenByMethods.has(member) &&
         ownFunctions?.has(member) !== true &&
-        cppMember.toUpperCase() === member)
-        ? [`${name}::${member}`, `${cppName}::${cppMember}`]
+        cppMember.toUpperCase() === member
+        ? [member, qualified]
         : [member, cppMember];
+    };
     const base = fbSym.declaration.extends;
     if (base !== undefined) {
       const baseSym = symbolTables.lookupFunctionBlockBase(fbSym);
