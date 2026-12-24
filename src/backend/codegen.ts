@@ -330,6 +330,12 @@ interface LateValuesPou {
   >;
 }
 
+/** A body bodyEffects has to analyse, under its key in the cache. */
+interface CalledBody {
+  cacheKey: string;
+  walk: () => BodyEffects;
+}
+
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
 export interface BodyEffects {
   reads: boolean;
@@ -1457,6 +1463,9 @@ export class CodeGenerator {
   private deferredCopyIns: string[] = [];
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
+
+  /** While bodyEffects walks a body: the bodies it calls that are not analysed yet. */
+  private calledBodies: CalledBody[] | undefined;
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
   private implementingPousCache = new Map<string, string[] | undefined>();
   private derivedBlockNames: ReadonlyMap<string, string[]> | undefined;
@@ -12708,19 +12717,50 @@ export class CodeGenerator {
     members: readonly VarBlock[],
     pou: { name: string; program: boolean } | undefined,
   ): BodyEffects {
-    const cached = this.functionEffectsCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-    // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(cacheKey, {
-      reads: true,
-      writes: true,
-      instance: true,
-    });
-    const result = this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
-      this.walkBodyEffects(name, varBlocks, body, members),
-    );
-    this.functionEffectsCache.set(cacheKey, result);
-    return result;
+    const known = this.functionEffectsCache.get(cacheKey);
+    if (known !== undefined) return known;
+    const unknown: BodyEffects = { reads: true, writes: true, instance: true };
+    const root = {
+      cacheKey,
+      walk: () =>
+        this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
+          this.walkBodyEffects(name, varBlocks, body, members),
+        ),
+    };
+    // Called from a body being walked: analysed first, then that body again
+    if (this.calledBodies !== undefined) {
+      this.calledBodies.push(root);
+      return unknown;
+    }
+    const stack = [root];
+    const started = new Set<CalledBody>();
+    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+      if (!started.has(top)) {
+        // Another caller had it analysed meanwhile
+        if (this.functionEffectsCache.has(top.cacheKey)) {
+          stack.pop();
+          continue;
+        }
+        started.add(top);
+        // Recursion: assume the worst while the body is walked
+        this.functionEffectsCache.set(top.cacheKey, unknown);
+      }
+      const called: CalledBody[] = [];
+      this.calledBodies = called;
+      let result: BodyEffects;
+      try {
+        result = top.walk();
+      } finally {
+        this.calledBodies = undefined;
+      }
+      if (called.length === 0) {
+        this.functionEffectsCache.set(top.cacheKey, result);
+        stack.pop();
+      } else {
+        for (const c of called.reverse()) stack.push(c);
+      }
+    }
+    return this.functionEffectsCache.get(cacheKey) ?? unknown;
   }
 
   /** The analysis of bodyEffects, in the body's scope. */
