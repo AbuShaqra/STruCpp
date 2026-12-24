@@ -124,7 +124,10 @@ import type {
   CompileLibrariesOptions,
   LibraryGroupSourceFile,
 } from "../library/library-compiler.js";
-import type { LibraryGroupManifest } from "../library/library-group.js";
+import {
+  libraryNameProblem,
+  type LibraryGroupManifest,
+} from "../library/library-group.js";
 import { importCodesysLibraryFromBytes } from "../library/codesys-import/index.js";
 import { GENERATED_CXX_STD } from "../backend/cxx-standard.js";
 
@@ -1170,14 +1173,52 @@ function withBundledLibraryHints<T extends { message: string }>(
   });
 }
 
+/** End a library compile whose `--lib-name` is missing or no name. */
+function requireLibraryName(options: CLIOptions, mode: string): string {
+  const name = options.libName;
+  const problem = name ? libraryNameProblem(name) : undefined;
+  if (!name || problem !== undefined) {
+    console.error(
+      problem === undefined
+        ? `Error: --lib-name is required with ${mode}`
+        : `Error: --lib-name: ${problem}`,
+    );
+    process.exit(1);
+  }
+  return name;
+}
+
+/** End the run: a file or folder could not be written. */
+function cannotWrite(what: string, path: string, e: unknown): never {
+  console.error(
+    `Error: Cannot ${what}: ${path}: ${e instanceof Error ? e.message : String(e)}`,
+  );
+  process.exit(1);
+}
+
+/** Create the output folder of a library mode, if it is not there. */
+function makeOutputFolder(path: string): void {
+  try {
+    if (!existsSync(path)) mkdirSync(path, { recursive: true });
+  } catch (e) {
+    cannotWrite("create output directory", path, e);
+  }
+}
+
+/** Write a library archive. */
+function writeArchive(path: string, archive: StlibArchive): void {
+  try {
+    writeFileSync(path, JSON.stringify(archive, null, 2), "utf-8");
+  } catch (e) {
+    cannotWrite("write library archive", path, e);
+  }
+}
+
 /**
  * Library compilation mode: compile ST sources into a single .stlib archive.
  */
 function compileLibraryMode(options: CLIOptions): void {
-  if (!options.libName) {
-    console.error("Error: --lib-name is required with --compile-lib");
-    process.exit(1);
-  }
+  const libName = requireLibraryName(options, "--compile-lib");
 
   if (options.inputs.length === 0) {
     console.error("Error: No input files specified");
@@ -1185,12 +1226,9 @@ function compileLibraryMode(options: CLIOptions): void {
   }
 
   const outputDir = options.output ? resolve(options.output) : process.cwd();
-  if (!existsSync(outputDir)) {
-    mkdirSync(outputDir, { recursive: true });
-  }
 
   const libNamespace =
-    options.libNamespace ?? options.libName.replace(/[^a-zA-Z0-9_]/g, "_");
+    options.libNamespace ?? libName.replace(/[^a-zA-Z0-9_]/g, "_");
 
   // Collect input files — if an input is a directory, discover .st files
   // recursively. Each entry remembers its discovery root so we can later
@@ -1256,14 +1294,14 @@ function compileLibraryMode(options: CLIOptions): void {
     process.exit(1);
   }
 
-  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
+  const stlibPath = resolve(outputDir, `${libName}.stlib`);
   refuseOverwrite(
     [...filePaths.map(({ path }) => path), ...options.dialectFiles],
     [stlibPath],
   );
 
   console.log(
-    `Compiling library "${options.libName}" from ${sources.length} source file(s)...`,
+    `Compiling library "${libName}" from ${sources.length} source file(s)...`,
   );
 
   // Load dependency libraries from explicit -L paths only.
@@ -1282,7 +1320,7 @@ function compileLibraryMode(options: CLIOptions): void {
   }
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
-    name: options.libName,
+    name: libName,
     version: options.libVersion ?? "1.0.0",
     namespace: libNamespace,
     ...(options.libStNamespace !== undefined
@@ -1317,7 +1355,8 @@ function compileLibraryMode(options: CLIOptions): void {
 
   // Write single .stlib archive
   withBaseNames(result.archive);
-  writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
+  makeOutputFolder(outputDir);
+  writeArchive(stlibPath, result.archive);
   console.log(`Library archive written to ${stlibPath}`);
   console.log("Library compilation successful!");
 }
@@ -1437,27 +1476,11 @@ function compileLibrariesMode(options: CLIOptions): void {
     process.exit(1);
   }
   printDiagnostics(warnings, sources, "warn");
-  try {
-    if (!existsSync(outputDir)) {
-      mkdirSync(outputDir, { recursive: true });
-    }
-  } catch (e) {
-    console.error(
-      `Error: Cannot create output directory: ${outputDir}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-    process.exit(1);
-  }
+  makeOutputFolder(outputDir);
   console.log(`Output directory: ${outputDir}`);
   for (const archive of result.archives) {
     const stlibPath = resolve(outputDir, `${archive.manifest.name}.stlib`);
-    try {
-      writeFileSync(stlibPath, JSON.stringify(archive, null, 2), "utf-8");
-    } catch (e) {
-      console.error(
-        `Error: Cannot write library archive: ${stlibPath}: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      process.exit(1);
-    }
+    writeArchive(stlibPath, archive);
     console.log(`Library archive written to ${stlibPath}`);
   }
   console.log("Library compilation successful!");
@@ -1973,12 +1996,16 @@ function decompileLibMode(options: CLIOptions): void {
     [options.decompileLib!],
     paths.map((path) => join(outputDir, path)),
   );
-  mkdirSync(outputDir, { recursive: true });
+  makeOutputFolder(outputDir);
 
   archive.sources.forEach((src, i) => {
     const outPath = join(outputDir, paths[i]!);
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, src.source, "utf-8");
+    makeOutputFolder(dirname(outPath));
+    try {
+      writeFileSync(outPath, src.source, "utf-8");
+    } catch (e) {
+      cannotWrite("write source file", outPath, e);
+    }
     const own = basename(paths[i]!) === basename(src.fileName);
     console.log(
       `  ${outPath}${own ? "" : ` (another source is named '${src.fileName}')`}`,
@@ -2005,18 +2032,12 @@ function decompileLibMode(options: CLIOptions): void {
  * Extracts ST source from the binary, then compiles via compileStlib().
  */
 async function importLibMode(options: CLIOptions): Promise<void> {
-  if (!options.libName) {
-    console.error("Error: --lib-name is required with --import-lib");
-    process.exit(1);
-  }
+  const libName = requireLibraryName(options, "--import-lib");
 
   const outputDir = options.output ? resolve(options.output) : process.cwd();
-  if (!existsSync(outputDir)) {
-    mkdirSync(outputDir, { recursive: true });
-  }
 
   const libPath = resolve(options.importLib!);
-  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
+  const stlibPath = resolve(outputDir, `${libName}.stlib`);
   refuseOverwrite([libPath, ...options.dialectFiles], [stlibPath]);
 
   console.log(`Importing CODESYS library: ${options.importLib!}`);
@@ -2053,7 +2074,7 @@ async function importLibMode(options: CLIOptions): Promise<void> {
 
   // Now compile the extracted sources into a .stlib archive
   const libNamespace =
-    options.libNamespace ?? options.libName.replace(/[^a-zA-Z0-9_]/g, "_");
+    options.libNamespace ?? libName.replace(/[^a-zA-Z0-9_]/g, "_");
 
   // Load dependency libraries from explicit -L paths only
   const dependencies: import("../library/library-manifest.js").StlibArchive[] =
@@ -2069,11 +2090,11 @@ async function importLibMode(options: CLIOptions): Promise<void> {
   }
 
   console.log(
-    `\nCompiling library "${options.libName}" from ${importResult.sources.length} extracted source(s)...`,
+    `\nCompiling library "${libName}" from ${importResult.sources.length} extracted source(s)...`,
   );
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
-    name: options.libName,
+    name: libName,
     version: options.libVersion ?? "1.0.0",
     namespace: libNamespace,
     ...(options.libStNamespace !== undefined
@@ -2110,7 +2131,8 @@ async function importLibMode(options: CLIOptions): Promise<void> {
     process.exit(1);
   }
 
-  writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
+  makeOutputFolder(outputDir);
+  writeArchive(stlibPath, result.archive);
   console.log(`\nLibrary archive written to ${stlibPath}`);
   console.log("Import successful!");
 }
@@ -2538,7 +2560,11 @@ async function main(): Promise<void> {
         ? { lineMap: result.lineMap, headerLineMap: result.headerLineMap }
         : {}),
     });
-    writeFileSync(mainCppPath, mainCppCode, "utf-8");
+    try {
+      writeFileSync(mainCppPath, mainCppCode, "utf-8");
+    } catch (e) {
+      cannotWrite("write output file", mainCppPath, e);
+    }
     console.log(`REPL main written to ${mainCppPath}`);
 
     // Step 1: Compile isocline.c as C (uses execFileSync to avoid shell injection)

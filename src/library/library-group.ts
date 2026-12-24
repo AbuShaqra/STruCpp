@@ -98,6 +98,13 @@ function requireNonEmptyString(
   return value;
 }
 
+/** Why `name` cannot name a library, whose archive is the file `<name>.stlib`; undefined when it can. */
+export function libraryNameProblem(name: string): string | undefined {
+  return /[\\/]/.test(name) || name === "." || name === ".."
+    ? `"${name}" is not a library name: it names a path, and the archive is written as <name>.stlib in the output folder`
+    : undefined;
+}
+
 /** Whether a normalized file path is empty or names a directory marker. */
 function isDirectoryOrEmptyPath(file: string, key: string): boolean {
   if (key === "" || key === "/" || /^[A-Za-z]:$/.test(key)) return true;
@@ -166,6 +173,10 @@ export function validateLibraryGroupManifest(
     rejectUnknownFields(entry, LIBRARY_FIELDS, where, sourceLabel);
 
     const name = requireNonEmptyString(entry.name, "name", where, sourceLabel);
+    const nameProblem = libraryNameProblem(name);
+    if (nameProblem !== undefined) {
+      throw new Error(`${sourceLabel}: ${where}: ${nameProblem}`);
+    }
     const nameKey = name.toUpperCase();
     const priorName = names.get(nameKey);
     if (priorName !== undefined) {

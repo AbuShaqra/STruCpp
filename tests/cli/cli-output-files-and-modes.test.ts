@@ -390,3 +390,59 @@ describe("two modes in one command", () => {
     });
   });
 });
+
+describe("the archive a library compile writes", () => {
+  const F = "FUNCTION F : INT F := 1; END_FUNCTION";
+
+  it("has no path for a name", async () => {
+    await each(["../b", "a/b", "a\\b", "..", "."], async (name) => {
+      const p = project({
+        "in/f.st": F,
+        "in/m.json": JSON.stringify({ libraries: [{ name, files: ["f.st"] }] }),
+      });
+      for (const args of [
+        ["--compile-lib", "in/f.st", "--lib-name", name, "-o", "in"],
+        ["--compile-libs", "in/m.json", "-o", "in"],
+        ["--import-lib", "in/f.st", "--lib-name", name, "-o", "in"],
+      ]) {
+        const r = await p.run(...args);
+        expect(r.status, args.join(" ")).toBe(1);
+        expect(r.err).toContain(`"${name}" is not a library name`);
+      }
+      expect(p.list()).toEqual(["in"]);
+      expect(readdirSync(join(p.dir, "in")).sort()).toEqual(["f.st", "m.json"]);
+    });
+    const p = project({ "f.st": F });
+    const r = await p.run("--compile-lib", "f.st", "--lib-name", "my-lib..2");
+    expect(r.status, r.err).toBe(0);
+    expect(p.has("my-lib..2.stlib")).toBe(true);
+  });
+
+  it("is reported in one line when it cannot be written", async () => {
+    const p = project({ "f.st": F, file: "" });
+    const compile = ["--compile-lib", "f.st", "--lib-name", "a", "-o"];
+    expect((await p.run(...compile, "lib")).status).toBe(0);
+    await each(
+      [
+        [...compile, "file"],
+        [...compile, "file/below"],
+        ["--decompile-lib", "lib/a.stlib", "-o", "file"],
+      ],
+      async (args) => {
+        const r = await p.run(...args);
+        expect(r.status, args.join(" ")).toBe(1);
+        expect(r.err).toMatch(/^Error: Cannot (create|write) /m);
+        expect(r.err).not.toContain("    at ");
+      },
+    );
+  });
+
+  it("leaves no folder when the compile fails", async () => {
+    const p = project({ "f.st": "FUNCTION F : INT F := x; END_FUNCTION" });
+    const r = await p.run(
+      ...["--compile-lib", "f.st", "--lib-name", "a", "-o", "out"],
+    );
+    expect(r.status).toBe(1);
+    expect(p.list()).toEqual(["f.st"]);
+  });
+});
