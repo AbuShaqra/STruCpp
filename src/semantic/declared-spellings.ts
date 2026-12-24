@@ -361,7 +361,7 @@ const QUOTED_NAME =
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
   /^Cannot assign to CONSTANT variable '([^']+)'/,
-  /^Cannot call the CONSTANT function block instance '([^']+)'/,
+  /^Cannot call the CONSTANT (?:function block|program) instance '([^']+)'/,
   /^REF= cannot rebind '([^']+)': the reference is part of a constant/,
   / the constant '([^']+)'/,
   /^CONSTANT variable '([^']+)' has no initializer/,

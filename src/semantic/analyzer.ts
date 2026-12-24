@@ -5031,7 +5031,7 @@ export class SemanticAnalyzer {
   private constantAst: CompilationUnit | undefined;
 
   /**
-   * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
+   * A call of a FUNCTION_BLOCK or PROGRAM instance declared CONSTANT (`kfb(i := 4)`,
    * `kfb.M()`, `kfbs[1]()`): the call writes its inputs, outputs and state.
    */
   private refuseConstantInstanceCalls(
@@ -5043,7 +5043,7 @@ export class SemanticAnalyzer {
     // path as written when that instance is, or lies in, a constant
     const constantCalled = (
       targets: readonly Expression[],
-    ): string | undefined => {
+    ): { path: string; program?: true } | undefined => {
       for (const target of targets) {
         const instance = fbInstanceAt(
           target,
@@ -5054,7 +5054,7 @@ export class SemanticAnalyzer {
           this.constantAst,
         );
         if (instance !== undefined) {
-          return instance.constant ? instance.path : undefined;
+          return instance.constant ? instance : undefined;
         }
       }
       return undefined;
@@ -5088,7 +5088,7 @@ export class SemanticAnalyzer {
     });
     for (const stmt of stmts) {
       walkAST(stmt, (node) => {
-        let found: string | undefined;
+        let found: { path: string; program?: true } | undefined;
         if (node.kind === "MethodCallExpression") {
           // `s.fa[1].kc()`, `rr^.kc()`: a member instance called; else
           // `kfbs[1].M()`, `gs[0].kc.M()`: a method of the object's instance
@@ -5117,7 +5117,7 @@ export class SemanticAnalyzer {
         if (found === undefined) return;
         const span = node.sourceSpan;
         this.addError(
-          `Cannot call the CONSTANT function block instance '${found}': a call changes its inputs, outputs and state`,
+          `Cannot call the CONSTANT ${found.program === true ? "program" : "function block"} instance '${found.path}': a call changes its inputs, outputs and state`,
           span.startLine,
           span.startCol,
           span.file,

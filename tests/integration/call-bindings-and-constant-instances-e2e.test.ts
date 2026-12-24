@@ -117,4 +117,28 @@ VAR a : D; b : D; k : K; END_VAR
 END_PROGRAM`),
     ).toEqual([]);
   });
+
+  it.each(SETS)("refuses the call of a CONSTANT program in %s", (_, set) => {
+    const message = (name: string): string =>
+      `Cannot call the CONSTANT program instance '${name}': a call changes its inputs, outputs and state`;
+    expect(
+      errorsOf(
+        `PROGRAM Q
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT b : INT; END_VAR
+b := a;
+END_PROGRAM
+TYPE AQ : Q; END_TYPE
+PROGRAM Main
+VAR CONSTANT kq : AQ; ka : ARRAY[0..1] OF Q; END_VAR
+VAR n : Q; r : INT; END_VAR
+kq(a := 1);
+ka[1](a := 1);
+n(a := 4);
+r := kq.b;
+END_PROGRAM`,
+        set,
+      ),
+    ).toEqual([`10: ${message("kq")}`, `11: ${message("ka[..]")}`]);
+  });
 });
