@@ -9,7 +9,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const root = path.resolve(
@@ -29,9 +30,14 @@ const SETS = {
 } as const;
 type SetName = keyof typeof SETS;
 
-const compiled = (source: string, set: SetName) => {
+const compiled = (
+  source: string,
+  set: SetName,
+  libraries: StlibArchive[] = [],
+) => {
   const features = SETS[set];
   return compile(source, {
+    libraries,
     ...(features !== undefined ? { features: [...features] } : {}),
   });
 };
@@ -52,8 +58,9 @@ describe.skipIf(!hasGpp)("built with g++", () => {
     names: readonly string[],
     set: SetName,
     runs = 1,
+    libraries: StlibArchive[] = [],
   ): string => {
-    const r = compiled(source, set);
+    const r = compiled(source, set, libraries);
     expect(r.errors).toEqual([]);
     return compileAndRunStandalone({
       tempDir: dir,
@@ -252,5 +259,107 @@ z := f1.M(q => a[c1.P]); r := a[0];
 END_PROGRAM
 `;
     expect(values(source, ["z", "r"], "twincat")).toBe("7 7");
+  });
+
+  describe("the edge of an inherited input", () => {
+    const BASE = `FUNCTION_BLOCK Base
+VAR_INPUT x : BOOL R_EDGE; y : BOOL F_EDGE; END_VAR VAR_OUTPUT n, f : INT; END_VAR
+IF x THEN n := n + 1; END_IF; IF y THEN f := f + 1; END_IF;
+END_FUNCTION_BLOCK
+`;
+    const COUNT = "IF x THEN k := k + 1; END_IF; IF y THEN g := g + 1; END_IF;";
+    const derived = (body: string, name = "Der", base = "Base", more = "") =>
+      `FUNCTION_BLOCK ${name} EXTENDS ${base}
+VAR_OUTPUT k${name}, g${name} : INT; END_VAR
+${more}
+${body.replace(/\b([kg])\b/g, `$1${name}`)}
+END_FUNCTION_BLOCK
+`;
+    // x rises in calls 2 and 5, y falls in calls 3 and 5
+    const main = (outputs: readonly string[], type = "Der"): string =>
+      `PROGRAM Main
+VAR i : ${type}; t : INT; ${outputs.map((_, i) => `r${i}`).join(", ")} : INT; END_VAR
+t := t + 1;
+i(x := (t = 2) OR (t = 3) OR (t = 5), y := (t = 1) OR (t = 2) OR (t = 4));
+${outputs.map((o, i) => `r${i} := i.${o};`).join(" ")}
+END_PROGRAM
+`;
+    const OUT = ["kDer", "gDer", "n", "f"];
+    const counts = (
+      declarations: string,
+      set: SetName,
+      outputs: readonly string[] = OUT,
+      type?: string,
+      libraries?: StlibArchive[],
+    ): string =>
+      values(
+        declarations + main(outputs, type),
+        outputs.map((_, i) => `r${i}`),
+        set,
+        6,
+        libraries,
+      );
+
+    it.each([
+      ["default", COUNT, "2 2 0 0"],
+      ["twincat", COUNT, "2 2 0 0"],
+      ["iec-3", COUNT, "2 2 0 0"],
+      ["iec-3", `SUPER(); ${COUNT}`, "2 2 2 2"],
+      ["iec-3", `${COUNT} SUPER();`, "2 2 2 2"],
+      ["iec-3", `${COUNT} IF k > 1 THEN SUPER(); END_IF`, "2 2 1 1"],
+      ["iec-3", "IF x THEN k := k + 1; RETURN; END_IF; g := g + 1;", "2 4 0 0"],
+    ] as const)("in %s with the body %s", (set, body, expected) => {
+      expect(counts(BASE + derived(body), set)).toBe(expected);
+    });
+
+    it("through two levels", () => {
+      const middle = BASE + derived(`${COUNT} SUPER();`);
+      const outputs = [...OUT, "kLast", "gLast"];
+      for (const [body, expected] of [
+        [`${COUNT} SUPER();`, "2 2 2 2 2 2"],
+        [COUNT, "0 0 0 0 2 2"],
+      ] as const) {
+        expect(
+          counts(
+            middle + derived(body, "Last", "Der"),
+            "default",
+            outputs,
+            "Last",
+          ),
+        ).toBe(expected);
+      }
+    });
+
+    it("read by a METHOD, and by one that runs the base's body", () => {
+      const method = (body: string): string =>
+        `METHOD PUBLIC M ${body.replace(/\b([kg])\b/g, "$1Der")} END_METHOD`;
+      expect(
+        counts(BASE + derived("M();", "Der", "Base", method(COUNT)), "default"),
+      ).toBe("2 2 0 0");
+      expect(
+        counts(
+          BASE + derived("M();", "Der", "Base", method(`SUPER^(); ${COUNT}`)),
+          "default",
+        ),
+      ).toBe("2 2 2 2");
+    });
+
+    it("of a library's block", () => {
+      const { archive, errors } = compileStlib(
+        [{ source: BASE, fileName: "base.st" }],
+        { name: "EdgeLib", version: "1.0.0", namespace: "EdgeLib" },
+      );
+      expect(errors).toEqual([]);
+      const block = archive.manifest.functionBlocks[0]!;
+      expect(block.edgeInputs).toEqual({ X: "R_EDGE", Y: "F_EDGE" });
+      const run = (body: string, lib: StlibArchive): string =>
+        counts(derived(body), "default", OUT, "Der", [lib]);
+      expect(run(COUNT, archive)).toBe("2 2 0 0");
+      expect(run(`${COUNT} SUPER();`, archive)).toBe("2 2 2 2");
+      // An older archive does not tell the edges: the base computes them
+      const older = structuredClone(archive);
+      delete older.manifest.functionBlocks[0]!.edgeInputs;
+      expect(run(`SUPER(); ${COUNT}`, older)).toBe("2 2 2 2");
+    });
   });
 });
