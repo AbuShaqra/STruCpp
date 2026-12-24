@@ -18376,6 +18376,7 @@ export class TypeChecker {
   ): void {
     if (target.kind !== "VariableExpression") return;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
+    if (this.refuseTypeAsTarget(target, scope)) return;
     const copyProperty = this.copiedPropertyValue(
       target,
       scope,
@@ -23424,6 +23425,48 @@ export class TypeChecker {
     }
   }
 
+  /** What `name` names here when that is a type of the sources or a library and no variable or value. */
+  private namedTypeKind(
+    name: string,
+    scope: Scope,
+  ): "type" | "function block" | undefined {
+    const sym = scope.lookup(name);
+    if (sym?.kind !== "type" && sym?.kind !== "functionBlock") return undefined;
+    // Only a POU-level type, not one a POU's own scope declares (an
+    // accessor's property), nor a member of the block being checked, nor an
+    // enumeration value no TYPE or FB of the sources shares its name with
+    if (
+      this.symbolTables.globalScope.lookup(name) !== sym ||
+      (this.isEnumValueName(name) && !this.isSourceTypeName(name)) ||
+      (this.currentFBName !== undefined &&
+        (this.fbMemberNames(this.currentFBName)?.has(name.toUpperCase()) ??
+          true))
+    ) {
+      return undefined;
+    }
+    return sym.kind === "type" ? "type" : "function block";
+  }
+
+  /** `En := 1`, `AR[0] := 1`: a store into a type's name. True when refused. */
+  private refuseTypeAsTarget(
+    target: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    // A member of a type (`S.A := 1`) has its own refusal
+    if (target.fieldAccess.length > 0) return false;
+    if (this.resultTargetType(target) !== undefined) return false;
+    const kind = this.namedTypeKind(target.name, scope);
+    if (kind === undefined) return false;
+    const span = target.sourceSpan;
+    this.addError(
+      `'${target.name}' names a ${kind}, not a variable; it cannot be assigned`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
   /**
    * `r := ST;`: a type or function block name (of the sources or a library)
    * stored as a value, alone or as an operand, has no C++ value. True when
@@ -23464,33 +23507,14 @@ export class TypeChecker {
         ) {
           continue;
         }
-        const sym = scope.lookup(e.name);
-        const kind = sym?.kind;
-        if (kind !== "type" && kind !== "functionBlock") {
-          continue;
-        }
-        // Only a POU-level type, not one a POU's own scope declares (an
-        // accessor's property), nor a member of the block being checked,
-        // nor the name of an enumeration value (`k := Motor`)
-        if (this.symbolTables.globalScope.lookup(e.name) !== sym) continue;
-        // An enumeration value of the name: the one the target's type is,
-        // or one no TYPE or FB of the sources shares its name with
-        if (
-          this.enumValueOfTarget(e.name, context) ||
-          (this.isEnumValueName(e.name) && !this.isSourceTypeName(e.name))
-        ) {
-          continue;
-        }
-        if (
-          this.currentFBName !== undefined &&
-          (this.fbMemberNames(this.currentFBName)?.has(e.name.toUpperCase()) ??
-            true)
-        ) {
+        const kind = this.namedTypeKind(e.name, scope);
+        // An enumeration value of the name: the one the target's type is
+        if (kind === undefined || this.enumValueOfTarget(e.name, context)) {
           continue;
         }
         refused = true;
         this.addError(
-          `'${e.name}' names a ${kind === "type" ? "type" : "function block"}, not a value`,
+          `'${e.name}' names a ${kind}, not a value`,
           e.sourceSpan.startLine,
           e.sourceSpan.startCol,
           e.sourceSpan.file,
@@ -24895,17 +24919,17 @@ export class TypeChecker {
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
         if (controlSym?.kind !== "variable") {
-          this.refuseEnumValueAsVariable(
-            {
-              kind: "VariableExpression",
-              sourceSpan: stmt.sourceSpan,
-              name: stmt.controlVariable,
-              subscripts: [],
-              fieldAccess: [],
-              isDereference: false,
-            },
-            scope,
-          );
+          const control: VariableExpression = {
+            kind: "VariableExpression",
+            sourceSpan: stmt.sourceSpan,
+            name: stmt.controlVariable,
+            subscripts: [],
+            fieldAccess: [],
+            isDereference: false,
+          };
+          if (!this.refuseEnumValueAsVariable(control, scope)) {
+            this.refuseTypeAsTarget(control, scope);
+          }
         }
         const controlType =
           controlSym?.kind === "variable" || controlSym?.kind === "constant"
