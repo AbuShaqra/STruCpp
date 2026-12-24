@@ -2182,11 +2182,32 @@ inline void subrange_check_one(const E& elem, T lo, T hi, const char* name, iec_
         subrange_fault(v, lo, hi, name, site);
     }
 }
+/**
+ * Whether every element of `arr` lies in `lo..hi`: one pass without a branch,
+ * which the compiler can vectorize. Elements held as another type, or
+ * wrapped, are left to the pass that names the faulty one.
+ */
+template<typename A, typename T>
+inline bool subrange_all_within(const A& arr, T lo, T hi, std::true_type) {
+    T outside = 0;
+    for (const T& elem : arr) {
+        outside = static_cast<T>(outside | static_cast<T>((elem < lo) | (hi < elem)));
+    }
+    return outside == 0;
+}
+template<typename A, typename T>
+inline bool subrange_all_within(const A&, T, T, std::false_type) { return false; }
+
 template<typename A, typename T>
 inline void subrange_check_array(const A& arr, T lo, T hi, const char* name, iec_site site) {
+    using E = typename A::element_type;
+    if (subrange_all_within(arr, lo, hi,
+            std::integral_constant<bool, std::is_integral<T>::value && std::is_same<E, T>::value>{})) {
+        return;
+    }
     for (const auto& elem : arr) {
         subrange_check_one(elem, lo, hi, name, site,
-            std::integral_constant<bool, iec_is_nested_array<typename A::element_type>::value>{});
+            std::integral_constant<bool, iec_is_nested_array<E>::value>{});
     }
 }
 }  // namespace detail
