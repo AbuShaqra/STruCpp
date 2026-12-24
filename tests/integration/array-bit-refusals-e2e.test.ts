@@ -283,3 +283,52 @@ END_PROGRAM`;
     ).toBe("0 4 7");
   });
 });
+
+describe("ARRAY[*] beside fixed bounds", () => {
+  const message =
+    "An ARRAY mixes '*' with fixed bounds: '*' stands for every dimension or for none";
+
+  it("is refused wherever an ARRAY type is written", () => {
+    expect(
+      errorsOf(`FUNCTION F : INT
+VAR_IN_OUT
+a : ARRAY[*, 0..1] OF INT;
+b : ARRAY[0..1, *] OF INT;
+c : ARRAY[*, *] OF INT;
+END_VAR
+F := a[0, 1];
+END_FUNCTION
+FUNCTION_BLOCK FB
+METHOD M
+VAR_INPUT
+d : ARRAY[*, *, 1..2] OF INT;
+END_VAR
+END_METHOD
+END_FUNCTION_BLOCK`),
+    ).toEqual([`3: ${message}`, `4: ${message}`, `12: ${message}`]);
+  });
+});
+
+describe("a FOR control variable that is a member or an element", () => {
+  const message =
+    "The control variable of a FOR must be a plain variable, not a member or an element";
+
+  it("gives one message", () => {
+    expect(
+      errorsOf(`TYPE S : STRUCT i : INT; step : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB
+VAR i : INT; n : INT; p : POINTER TO INT; END_VAR
+FOR THIS.i := 0 TO 3 DO n := n + 1; IF n > 2 THEN EXIT; END_IF END_FOR
+FOR p^ := 0 TO 3 DO n := n + 1; END_FOR
+FOR THIS := 0 TO 3 DO n := n + 1; END_FOR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S; a : ARRAY[0..3] OF INT; l : INT; END_VAR
+FOR s.i := 0 TO 3 DO l := l + 1; END_FOR
+FOR s.step := 0 TO 6 BY 2 DO l := l + 1; END_FOR
+FOR a[0] := 0 TO 3 DO l := l + 1; END_FOR
+FOR l := 0 TO 3 DO a[l] := l; END_FOR
+END_PROGRAM`),
+    ).toEqual([4, 5, 6, 10, 11, 12].map((line) => `${line}: ${message}`));
+  });
+});

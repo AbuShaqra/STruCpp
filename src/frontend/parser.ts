@@ -1214,13 +1214,21 @@ export class STParser extends CstParser {
    */
   public arrayType = this.RULE("arrayType", () => {
     this.CONSUME(tokens.ARRAY);
-    this.CONSUME(tokens.LBracket);
+    const open = this.CONSUME(tokens.LBracket);
+    const variable: boolean[] = [this.isStarDimensionAhead()];
     this.SUBRULE(this.arrayDimension);
     this.MANY(() => {
       this.CONSUME(tokens.Comma);
+      variable.push(this.isStarDimensionAhead());
       this.SUBRULE2(this.arrayDimension);
     });
     this.CONSUME(tokens.RBracket);
+    if (new Set(variable).size > 1) {
+      this.refuse(
+        "An ARRAY mixes '*' with fixed bounds: '*' stands for every dimension or for none",
+        open,
+      );
+    }
     this.CONSUME(tokens.OF);
     // `ARRAY[..] OF ARRAY[..] OF T`: an array of arrays, as TwinCAT and CODESYS
     // write it; lowered to a TYPE by lowerInlineArrayElements.
@@ -2417,6 +2425,26 @@ export class STParser extends CstParser {
     );
   }
 
+  /** The forms parsed only to be refused with one message, in source order. */
+  public refusals: Array<{ message: string; line: number; column: number }> =
+    [];
+
+  /** Report `message` at `at` as an error of the parse. */
+  private refuse(message: string, at: IToken): void {
+    this.ACTION(() => {
+      this.refusals.push({
+        message,
+        line: at.startLine ?? 1,
+        column: at.startColumn ?? 1,
+      });
+    });
+  }
+
+  /** `*` as an ARRAY's dimension next. */
+  private isStarDimensionAhead(): boolean {
+    return this.LA(1).tokenType === tokens.Star;
+  }
+
   /** A further step of an access path next: `.name`, `.0`, `[i]` or `^`. */
   private isMemberStepAhead(): boolean {
     const t = this.LA(1).tokenType;
@@ -2904,7 +2932,23 @@ export class STParser extends CstParser {
    */
   public forStatement = this.RULE("forStatement", () => {
     this.CONSUME(tokens.FOR);
-    this.CONSUME(tokens.Identifier);
+    const first = this.LA(1);
+    this.OR([
+      { ALT: (): IToken => this.CONSUME(tokens.Identifier) },
+      { ALT: (): IToken => this.CONSUME(tokens.THIS) },
+    ]);
+    // Parsed whole, so that one message says what is wrong with it
+    const plain = first.tokenType !== tokens.THIS && !this.isMemberStepAhead();
+    this.OPTION({
+      GATE: (): boolean => this.isMemberStepAhead(),
+      DEF: () => this.SUBRULE(this.memberSteps),
+    });
+    if (!plain) {
+      this.refuse(
+        "The control variable of a FOR must be a plain variable, not a member or an element",
+        first,
+      );
+    }
     this.CONSUME(tokens.Assign);
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.TO);
@@ -3975,11 +4019,12 @@ export function parse(
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
+  parser.refusals = [];
   const cst = parser.compilationUnit();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parser.errors],
+    errors: [...lexResult.errors, ...parser.errors, ...parser.refusals],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
@@ -4017,11 +4062,12 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
+  testParser.refusals = [];
   const cst = testParser.testFile();
 
   return {
     cst,
-    errors: [...lexResult.errors, ...testParser.errors],
+    errors: [...lexResult.errors, ...testParser.errors, ...testParser.refusals],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
