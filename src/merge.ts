@@ -10,6 +10,37 @@
 import type { CompilationUnit } from "./frontend/ast.js";
 import { createCompilationUnit } from "./frontend/ast.js";
 import { applyTypeDefaults } from "./frontend/type-defaults.js";
+import { byCode } from "./literal-utils.js";
+import type { SourceSpan } from "./types.js";
+
+/**
+ * The declarations of one name in `list` in the order of their files' names
+ * and their places, in the slots they have: which of them is reported, and
+ * which one the rest is checked with, is then the same for every file order.
+ */
+function orderClashes<T extends { name: string; sourceSpan: SourceSpan }>(
+  list: T[],
+): void {
+  const slots = new Map<string, number[]>();
+  for (const [i, { name }] of list.entries()) {
+    const upper = name.toUpperCase();
+    const at = slots.get(upper);
+    if (at === undefined) slots.set(upper, [i]);
+    else at.push(i);
+  }
+  for (const at of slots.values()) {
+    if (at.length < 2) continue;
+    const ordered = at
+      .map((i) => list[i]!)
+      .sort(
+        ({ sourceSpan: a }, { sourceSpan: b }) =>
+          byCode(a.file, b.file) ||
+          a.startLine - b.startLine ||
+          a.startCol - b.startCol,
+      );
+    for (const [k, i] of at.entries()) list[i] = ordered[k]!;
+  }
+}
 
 /**
  * Merge multiple CompilationUnits into a single unit.
@@ -38,6 +69,16 @@ export function mergeCompilationUnits(
     merged.configurations.push(...unit.configurations);
     merged.globalVarBlocks.push(...unit.globalVarBlocks);
     merged.actions.push(...unit.actions);
+  }
+
+  for (const list of [
+    merged.programs,
+    merged.functions,
+    merged.functionBlocks,
+    merged.interfaces,
+    merged.types,
+  ]) {
+    orderClashes<{ name: string; sourceSpan: SourceSpan }>(list);
   }
 
   const orphanLabels = units.flatMap(

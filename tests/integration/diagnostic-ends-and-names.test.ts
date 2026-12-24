@@ -4,7 +4,7 @@
  * Where a diagnostic ends, and how it spells the names it quotes.
  */
 import { describe, expect, it } from "vitest";
-import { analyze, parse, parseTestFile } from "../../src/index.js";
+import { analyze, compile, parse, parseTestFile } from "../../src/index.js";
 import { formatDiagnostic } from "../../src/diagnostic-formatter.js";
 import type { CompileError } from "../../src/types.js";
 
@@ -176,4 +176,93 @@ END_PROGRAM
       /^The length of STRING\(x\) .*'x' has none$/,
     );
   });
+});
+
+describe("analyze() and compile()", () => {
+  const text = (list: readonly CompileError[]): string[] =>
+    list.map((d) => `${d.file}:${d.line}:${d.column} ${d.message}`);
+  const CONFIG = `CONFIGURATION c
+RESOURCE r ON PLC
+TASK t(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p WITH t : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+  const LEFT_OUT = `TYPE S1 : STRUCT a : INT; q : POINTER TO INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Fb1
+VAR r : REF_TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR RETAIN s : S1; END_VAR
+VAR f : Fb1; one : ARRAY[3..3] OF S1; m : ARRAY[0..4, 0..2] OF Fb1; END_VAR
+f();
+END_PROGRAM
+${CONFIG}`;
+
+  it("give the same warnings for what the debugger does not show", () => {
+    const options = { fileName: "m.st" };
+    const analysed = analyze(LEFT_OUT, options);
+    const built = compile(LEFT_OUT, options);
+    expect([analysed.errors, built.errors]).toEqual([[], []]);
+    const found = text(analysed.warnings);
+    expect(found).toEqual(text(built.warnings));
+    expect(
+      found.filter((w) => w.includes("is not debuggable")).length,
+    ).toBeGreaterThan(1);
+    expect(found.join("\n")).toContain("m.st:3:5 ");
+  });
+
+  it("does not write out a large array to find them", () => {
+    const big = LEFT_OUT.replace(
+      "one : ",
+      "big : ARRAY[0..9999999] OF S1; one : ",
+    );
+    const started = performance.now();
+    const { warnings } = analyze(big, { fileName: "m.st" });
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(text(warnings).join("\n")).toContain("P.BIG[*].Q");
+  });
+
+  it.each([
+    [
+      "TYPE",
+      "TYPE T1 : INT; END_TYPE\n",
+      "\nTYPE T1 : BOOL; END_TYPE\n",
+      "b.st:2:6 Duplicate TYPE declaration: T1",
+    ],
+    [
+      "FUNCTION_BLOCK",
+      "FUNCTION_BLOCK T1\nVAR a : INT; END_VAR\nEND_FUNCTION_BLOCK\n",
+      "\nFUNCTION_BLOCK T1\nVAR b : INT; END_VAR\nEND_FUNCTION_BLOCK\n",
+      "b.st:2:1 Duplicate function block declaration: T1",
+    ],
+  ])(
+    "name the same one of two of a %s in every file order",
+    (_, a, b, message) => {
+      const source: Record<string, string> = {
+        "a.st": a,
+        "b.st": b,
+        "m.st": "PROGRAM Main\nVAR t : T1; END_VAR\nEND_PROGRAM\n",
+      };
+      for (const [first, ...rest] of [
+        ["a.st", "b.st", "m.st"],
+        ["b.st", "a.st", "m.st"],
+        ["m.st", "b.st", "a.st"],
+      ]) {
+        const options = {
+          fileName: first!,
+          additionalSources: rest.map((fileName) => ({
+            fileName,
+            source: source[fileName]!,
+          })),
+        };
+        expect(text(analyze(source[first!]!, options).errors)).toEqual([
+          message,
+        ]);
+        expect(text(compile(source[first!]!, options).errors)).toEqual([
+          message,
+        ]);
+      }
+    },
+  );
 });

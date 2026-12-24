@@ -77,7 +77,10 @@ import {
 } from "./backend/codegen.js";
 import {
   generateDebugTable,
+  retainedGlobalsOf,
   type DebugMapV2,
+  type DebugTableResult,
+  type RetainedLibraryGlobal,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
 import {
@@ -4643,64 +4646,16 @@ function compileOnce(
   // return the primary compile output; the debug artifacts are just omitted.
   let debugTableCpp: string | undefined;
   let debugMap: DebugMapV2 | undefined;
-  if (pipeline.projectModel && pipeline.symbolTables) {
-    const ast = pipeline.ast;
-    const projectModel = pipeline.projectModel;
-    const symbolTables = pipeline.symbolTables;
-    const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
-      generateDebugTable(ast, projectModel, symbolTables, {
-        md5: pipeline.mergedOptions.md5 ?? "",
-        stringDefaultLength: pipeline.stringDefaultLength,
-        primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
-        libraryGlobals: codeResult.retainedLibraryGlobals ?? [],
-        ...(pipeline.mergedOptions.globalConstants !== undefined
-          ? { globalConstants: pipeline.mergedOptions.globalConstants }
-          : {}),
-      }),
-    );
+  const ast = pipeline.ast;
+  const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
+    debugTableOf(pipeline, ast, codeResult.retainedLibraryGlobals ?? []),
+  );
+  if (dbg !== undefined) {
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
-
-    const warnLeftOut = (
-      items: ReturnType<typeof generateDebugTable>["skipped"],
-      what: string,
-    ): void => {
-      const found = items.map(
-        ({ path, reason, span }): CompileError => ({
-          message: withDeclaredNames(
-            `${path} ${what}: ${reason}`,
-            pouDisplayNames,
-          ),
-          line: span?.startLine ?? 0,
-          column: span?.startCol ?? 0,
-          severity: "warning",
-          ...(span?.file ? { file: span.file } : {}),
-        }),
-      );
-      annotateErrorsWithPouContext(
-        found,
-        ast,
-        givenSources(source, pipeline.mergedOptions),
-      );
-      pipeline.warnings.push(...found);
-    };
-
-    // A RETAIN the walk could not follow all the way down is a WARNING, not an
-    // error. The program still builds and its visible surface is still
-    // retained; refusing would strand anyone using a third-party .stlib they
-    // have no way to rebuild. But the retain is partial, and a partial retain
-    // nobody is told about is a fault discovered after a power cycle with
-    // nothing in the build to point at — so it is said, every build.
-    warnLeftOut(dbg.incomplete, "is retained in part");
-
-    // A leaf the walk could not register is not debuggable: it is absent from
-    // the debugger's watch list and from anything built on the debug table,
-    // OPC-UA included. That was silent — `skipped` was collected and dropped —
-    // so a variable simply was not there, with nothing in the build to say why
-    // or which. Same reasoning as `incomplete` above: the program still builds,
-    // but a drop nobody is told about is found later, at a debugger that shows
-    // nothing, with no thread back to the cause.
-    warnLeftOut(dbg.skipped, "is not debuggable");
+    pipeline.warnings.push(
+      ...leftOutWarnings(dbg, pipeline, ast, source, pouDisplayNames),
+    );
   }
 
   return {
@@ -4750,6 +4705,96 @@ function compileOnce(
     ...(debugTableCpp !== undefined ? { debugTableCpp } : {}),
     ...(debugMap !== undefined ? { debugMap } : {}),
   };
+}
+
+/** The debug table of an analysed pipeline; undefined without its tables. */
+function debugTableOf(
+  {
+    projectModel,
+    symbolTables,
+    stringDefaultLength,
+    ...pipeline
+  }: PipelineResult,
+  ast: CompilationUnit,
+  libraryGlobals: RetainedLibraryGlobal[],
+  leftOutOnly = false,
+): DebugTableResult | undefined {
+  if (projectModel === undefined || symbolTables === undefined) {
+    return undefined;
+  }
+  const { md5, fileName, globalConstants } = pipeline.mergedOptions;
+  return generateDebugTable(ast, projectModel, symbolTables, {
+    md5: md5 ?? "",
+    stringDefaultLength,
+    primaryFile: fileName ?? "main.st",
+    libraryGlobals,
+    leftOutOnly,
+    ...(globalConstants !== undefined ? { globalConstants } : {}),
+  });
+}
+
+/**
+ * The warnings for what `dbg` leaves out: a RETAIN not followed all the way
+ * down, and a variable the debugger and OPC UA do not show. The program still
+ * builds, so neither is an error.
+ */
+function leftOutWarnings(
+  dbg: DebugTableResult,
+  pipeline: PipelineResult,
+  ast: CompilationUnit,
+  source: string,
+  displayNames: ReadonlyMap<string, string>,
+): CompileError[] {
+  const warningsOf = (
+    items: DebugTableResult["skipped"],
+    what: string,
+  ): CompileError[] =>
+    items.map(({ path, reason, span }) => ({
+      message: withDeclaredNames(`${path} ${what}: ${reason}`, displayNames),
+      line: span?.startLine ?? 0,
+      column: span?.startCol ?? 0,
+      severity: "warning",
+      ...(span?.file ? { file: span.file } : {}),
+    }));
+  const found = [
+    ...warningsOf(dbg.incomplete, "is retained in part"),
+    ...warningsOf(dbg.skipped, "is not debuggable"),
+  ];
+  annotateErrorsWithPouContext(
+    found,
+    ast,
+    givenSources(source, pipeline.mergedOptions),
+  );
+  return found;
+}
+
+/** The warnings of {@link leftOutWarnings} a build of `pipeline` gives, without generating its code. */
+function leftOutOfAnalysis(
+  pipeline: PipelineResult,
+  ast: CompilationUnit,
+  source: string,
+): CompileError[] {
+  const reachable = collectUsedSymbols(
+    ast,
+    pipeline.allArchives,
+    pipeline.mergedOptions.isTestBuild ?? false,
+    pipeline.blockedOverrides,
+    pipeline.fbInit,
+  );
+  const dbg = debugTableOf(
+    pipeline,
+    ast,
+    inDependencyOrder(pipeline.allArchives).flatMap((archive) =>
+      retainedGlobalsOf(
+        archive,
+        reachable.get(archive.manifest.name) ?? new Set(),
+      ),
+    ),
+    true,
+  );
+  return dbg === undefined
+    ? []
+    : leftOutWarnings(dbg, pipeline, ast, source, new Map());
 }
 
 /**
@@ -5062,6 +5107,15 @@ function analyzeOnce(
     respellDiagnostics(racy, spellingsOf(pipeline.ast));
     attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);
     pipeline.warnings.push(...racy);
+  }
+  if (pipeline.errors.length === 0 && pipeline.ast !== undefined) {
+    try {
+      pipeline.warnings.push(
+        ...leftOutOfAnalysis(pipeline, pipeline.ast, source),
+      );
+    } catch {
+      // A debug table that cannot be made adds nothing the analysis can report
+    }
   }
 
   return {
