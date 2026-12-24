@@ -104,6 +104,7 @@ const EXPECTED_FEATURE_IDS = [
   "enum_as_number",
   "strict_enumerations",
   "var_in_out_constant",
+  "word_counters",
 ];
 
 const DEFAULT_FEATURE_IDS = [

@@ -99,6 +99,7 @@ const EXPECTED_FEATURES = [
   "var_stat",
   "vendor_operators",
   "void_call_results",
+  "word_counters",
 ];
 
 function load(request: Parameters<typeof resolveDialect>[0]) {

@@ -36,6 +36,7 @@ import {
 } from "../library/library-manifest.js";
 import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
+import { wordCounterNames } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import {
@@ -141,6 +142,8 @@ export interface SiblingLibraryNamespace {
 export interface LibraryNamespaceOptions {
   /** The feature library_namespaces is on. */
   enabled: boolean;
+  /** The feature word_counters is on: the bundled CTU, CTD and CTUD are those with WORD values. */
+  wordCounters?: boolean;
   /** Receives what is odd but usable. */
   warn?: (message: string, span: SourceSpan) => void;
   /** The message for a qualified name written without the feature. */
@@ -565,6 +568,32 @@ export function lowerLibraryNamespaces(
     if (!groupMode) return taken;
     return new Set([...declaredForSpan(span), ...nonFunctionNames]);
   };
+  const wordNames =
+    options.wordCounters === true
+      ? wordCounterNames(archives)
+      : new Map<string, string>();
+  /** What the bundled library's `name` is lowered to: a counter's form with WORD values. */
+  const bundledName = (name: string): string =>
+    wordNames.get(name.toUpperCase()) ?? name;
+  // A bare name is the sources' or another library's first
+  const blockNames = new Set(
+    [
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+    ].map((d) => d.name.toUpperCase()),
+  );
+  const bareWordNames = new Map(
+    [...wordNames].filter(
+      ([upper]) =>
+        !blockNames.has(upper) &&
+        ![...namespaces.values()].some(
+          (n) => n.names.has(upper) && !BUILT_IN_LIBRARIES.has(n.library),
+        ),
+    ),
+  );
   /** Each renamed name → the library and upper-cased name it was lowered from. */
   const renamedDeclarations = new Map<
     string,
@@ -727,16 +756,30 @@ export function lowerLibraryNamespaces(
         (groupMode || !ownDeclared.has(upper)) &&
         !locals.has(upper)
       ) {
-        return name;
+        return info.library === YIELDING_FUNCTIONS_LIBRARY
+          ? bundledName(name)
+          : name;
       }
       return undefined;
+    }
+    // Under a name of its own, no declaration called CTU hides it
+    const wordName =
+      info.library === YIELDING_FUNCTIONS_LIBRARY
+        ? wordNames.get(upper)
+        : undefined;
+    if (wordName !== undefined) {
+      renamedDeclarations.set(wordName, {
+        library: info.library,
+        upper: wordName,
+      });
+      return wordName;
     }
     if (
       standsForStandard(info, upper) &&
       !locals.has(upper) &&
       !ownDeclared.has(upper)
     ) {
-      return name;
+      return bundledName(name);
     }
     if (!info.names.has(upper)) {
       report(
@@ -940,6 +983,8 @@ export function lowerLibraryNamespaces(
    */
   const bareLibraryType = (name: string): string => {
     const upper = name.toUpperCase();
+    const wordName = bareWordNames.get(upper);
+    if (wordName !== undefined) return wordName;
     const library = owner.get(upper);
     if (
       library === undefined ||
@@ -1110,9 +1155,12 @@ export function lowerLibraryNamespaces(
           dropOuterNamespaces(v, locals);
           const step = v.accessChain?.[0];
           // `EE.v`, `SIZEOF(T)`: a library type named bare
+          const named = v.name.toUpperCase();
           if (
             (v.fieldAccess.length > 0 || typeOperands.has(v)) &&
-            !locals.has(v.name.toUpperCase())
+            !locals.has(named) &&
+            // A global `ctu` is not the block
+            !(bareWordNames.has(named) && declared.has(named))
           ) {
             v.name = bareLibraryType(v.name);
           }
