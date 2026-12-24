@@ -239,7 +239,7 @@ import {
 } from "./type-utils.js";
 import {
   isEnArgument,
-  isEnEnoArgument,
+  controlsCall,
   isEnoArgument,
   stripEnEno,
   walkAST,
@@ -4049,7 +4049,7 @@ export class SemanticAnalyzer {
       }
       const call = node as FunctionCallExpression | MethodCallExpression;
       if (wrapped.has(call)) return;
-      const arg = call.arguments.find(isEnEnoArgument);
+      const arg = call.arguments.find(controlsCall);
       if (arg === undefined) return;
       if (
         call.kind === "FunctionCallExpression" &&

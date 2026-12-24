@@ -99,6 +99,18 @@ export function isEnEnoArgument(arg: Argument): boolean {
 }
 
 /**
+ * An EN or ENO that decides whether the call runs, one the callee declares
+ * included; not one of plain_en_eno, which is an ordinary parameter.
+ */
+export function controlsCall(arg: Argument): boolean {
+  return (
+    isEnEnoArgument(arg) ||
+    arg.declaredEnEno === "EN" ||
+    arg.declaredEnEno === "ENO"
+  );
+}
+
+/**
  * Filter EN/ENO out of an argument list. Returns the user-supplied arguments
  * that the function's declared parameters should be matched against.
  */
