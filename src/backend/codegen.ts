@@ -10529,7 +10529,9 @@ export class CodeGenerator {
       }
       const lib = this.librarySubrangeNames.get(name);
       if (lib !== undefined) return lib;
-      const base = this.libraryAliasBases.get(name);
+      const base =
+        this.libraryAliasBases.get(name) ??
+        this.referenceToAliasBase(name)?.toUpperCase();
       if (base === undefined || base === name) return undefined;
       name = base;
     }
@@ -18632,8 +18634,16 @@ export class CodeGenerator {
         declarationNamed(this.ast?.programs, owner);
       if (!fb) {
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
+        const named = this.libraryFBFieldTypes.get(`${owner}.${upper}`);
+        if (
+          shape?.arrayDimensions === undefined &&
+          (shape?.referenceKind ?? "none") === "none" &&
+          this.isReferenceToAliasName(named)
+        ) {
+          return "reference_to";
+        }
         if (shape !== undefined) return shape.referenceKind;
-        if (this.libraryFBFieldTypes.has(`${owner}.${upper}`)) return undefined;
+        if (named !== undefined) return undefined;
         const base = this.libraryFBExtends.get(owner);
         current = this.resolvedTypeName(base)?.toUpperCase();
         continue;
@@ -23989,6 +23999,16 @@ export class CodeGenerator {
         const shape =
           this.libraryFBFieldTypeRefs.get(member) ??
           this.libraryStructShapeField(owner, field)?.type;
+        if (
+          shape?.arrayDimensions === undefined &&
+          (shape?.referenceKind ?? "none") === "none" &&
+          this.isReferenceToAliasName(
+            this.libraryFBFieldTypes.get(member) ??
+              this.libraryStructShapeField(owner, field)?.type.name,
+          )
+        ) {
+          return true;
+        }
         return (
           shape?.referenceKind === "reference_to" &&
           (arrays || shape.arrayDimensions === undefined)
@@ -27716,6 +27736,14 @@ export class CodeGenerator {
     ) {
       return `${cppType}()`;
     }
+    // `x : RI REF= b` through an alias of REFERENCE TO: `b` itself
+    if (
+      value.kind === "VariableExpression" &&
+      this.isReferenceToAliasName(stTypeName) &&
+      this.heldAsElementaryAlias(value)
+    ) {
+      return this.referenceBindTarget(value);
+    }
     // `[1, 2]` for an ARRAY of a type with a default: typed by the array's elements
     const referenceArrayValue =
       value.kind === "ArrayLiteralExpression" &&
@@ -27823,7 +27851,10 @@ export class CodeGenerator {
       depth < 16 && upper !== undefined && this.ast;
       depth++
     ) {
-      const def = typeNamed(this.ast, upper)?.definition;
+      const def =
+        typeNamed(this.ast, upper)?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition ??
+        this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference") return [];
       const kind = def.referenceKind ?? "none";
       if (kind !== "none") return [kind, ...(def.referenceChain ?? [])];
