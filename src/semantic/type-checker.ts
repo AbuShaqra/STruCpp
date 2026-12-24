@@ -8771,7 +8771,7 @@ export class TypeChecker {
       expr.globalDot === undefined &&
       this.currentFBName !== undefined &&
       symbol === this.symbolTables.globalScope.lookup(expr.name) &&
-      this.hidesGlobalAsOwnProperty(expr)
+      this.hidesGlobalAsOwnProperty(expr, scope)
     ) {
       result = this.fbPropertyType(this.currentFBName, expr.name);
     }
@@ -17681,7 +17681,7 @@ export class TypeChecker {
       (!dotted &&
         (this.resultVariableType(expr.name) !== undefined ||
           this.inheritedMemberType(expr.name) !== undefined ||
-          this.hidesGlobalAsOwnProperty(expr) ||
+          this.hidesGlobalAsOwnProperty(expr, scope) ||
           expr.name.toUpperCase() === this.currentPropertyName))
     ) {
       return undefined;
@@ -35956,14 +35956,50 @@ export class TypeChecker {
       value.accessChain?.map((s) => (s.kind === "field" ? s.name : "")) ??
       value.fieldAccess;
     if (/^\d+$/.test(steps[steps.length - 1] ?? "")) return true;
-    if (this.hidesGlobalAsOwnProperty(value)) return false;
+    if (this.hidesGlobalAsOwnProperty(value, scope)) return false;
     if (this.writeTargetInfo(value, scope) !== undefined) return true;
     const upper = value.name.toUpperCase();
     const sym =
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
         : scope.lookup(value.name);
-    return sym === undefined || sym.kind !== "variable";
+    if (sym?.kind === "variable") return false;
+    const root = this.undeclaredRootType(value, scope);
+    if (root === undefined) return true;
+    // A member of a PROPERTY's value is one of a copy
+    return this.copiedPropertyValue(value, scope, true, true) !== undefined;
+  }
+
+  /** The declared type of what `value` starts from, except THIS and SUPER. */
+  private accessRootType(
+    value: VariableExpression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    const sym = scope.lookup(value.name);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    return declared ?? this.undeclaredRootType(value, scope);
+  }
+
+  /**
+   * The type of what `value` starts from where no variable of the scope has
+   * the name: the result of the POU being checked, or a member the enclosing
+   * block inherits or a PROPERTY of it, both written bare.
+   */
+  private undeclaredRootType(
+    value: VariableExpression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    if (value.globalDot !== undefined || value.typedLiteral === true) {
+      return undefined;
+    }
+    const own = this.ownResultType(value.name, scope);
+    if (own !== undefined) return own;
+    return scope.lookup(value.name) === undefined
+      ? this.selfAccessBaseType(value)
+      : undefined;
   }
 
   /** `p^` of an elementary or enumeration target is a raw C++ value: bound as the variable it is. */
@@ -36151,7 +36187,7 @@ export class TypeChecker {
       fail("a bit of a variable");
       return;
     }
-    if (this.hidesGlobalAsOwnProperty(value)) {
+    if (this.hidesGlobalAsOwnProperty(value, scope)) {
       this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
       return;
     }
@@ -36179,14 +36215,9 @@ export class TypeChecker {
       fail("an enumeration value");
       return;
     }
-    // `Val^` in the PROPERTY's own accessor: its value, no variable of the scope
     const variable = sym?.kind === "variable" ? sym : undefined;
     const declaredType =
-      variable !== undefined
-        ? (variable.declaration as VarDeclaration | undefined)?.type
-        : upper === this.currentPropertyName
-          ? this.currentPropertyType
-          : undefined;
+      variable?.declaration?.type ?? this.undeclaredRootType(value, scope);
     if (
       variable?.isInput === true &&
       !variable.isGlobal &&
@@ -36516,7 +36547,7 @@ export class TypeChecker {
       byTemp();
       return;
     }
-    if (this.hidesGlobalAsOwnProperty(value)) {
+    if (this.hidesGlobalAsOwnProperty(value, scope)) {
       byTemp();
       return;
     }
@@ -38173,10 +38204,21 @@ export class TypeChecker {
   }
 
   /** The enclosing FB's bare PROPERTY of this name hides a global constant. */
-  private hidesGlobalAsOwnProperty(expr: Expression): boolean {
+  private hidesGlobalAsOwnProperty(expr: Expression, scope: Scope): boolean {
     if (expr.kind !== "VariableExpression") return false;
     const fb = this.currentFBName;
     if (fb === undefined) return false;
+    // In its own accessors the name is the value's variable, as a local's is
+    const found = scope.lookup(expr.name);
+    if (
+      expr.name.toUpperCase() === this.currentPropertyName ||
+      ((found?.kind === "variable" || found?.kind === "constant") &&
+        found.declaration !== undefined &&
+        !(found.kind === "variable" && found.isExternal) &&
+        found !== this.symbolTables.globalScope.lookup(expr.name))
+    ) {
+      return false;
+    }
     if (
       expr.isDereference ||
       expr.fieldAccess.length > 0 ||
@@ -38198,7 +38240,7 @@ export class TypeChecker {
   ): { path: string; root: boolean; readOnlyInOut?: true } | undefined {
     const e = unparenthesized(expr);
     if (e.kind !== "VariableExpression") return undefined;
-    if (this.hidesGlobalAsOwnProperty(e)) return undefined;
+    if (this.hidesGlobalAsOwnProperty(e, scope)) return undefined;
     if (
       !hasFeature(this.features, FEATURES.program_methods) &&
       scope.lookup(e.name)?.kind === "program"
@@ -39980,13 +40022,11 @@ export class TypeChecker {
     if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
       return undefined;
     }
-    const sym = scope.lookup(value.name);
-    if (sym?.kind !== "variable") return undefined;
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return undefined;
+    const root = this.accessRootType(value, scope);
+    if (root === undefined) return undefined;
     const type = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.accessLookup)
-      : declared.type;
+      ? resolveAccessType(root, value, this.accessLookup)
+      : root;
     if (type === undefined) return undefined;
     const levels = type.referenceChain ?? [type.referenceKind ?? "none"];
     return levels.some((k) => k !== "none") ? undefined : type;
@@ -39997,8 +40037,14 @@ export class TypeChecker {
     value: VariableExpression,
     scope: Scope,
   ): AccessType | undefined {
-    if (scope.lookup(value.name)?.kind !== "variable") return undefined;
-    let type = this.accessedDeclaredType(value, scope);
+    const root = value.name.toUpperCase();
+    const self = root === "THIS" || root === "SUPER";
+    const declared = self ? undefined : this.accessRootType(value, scope);
+    if (!self && declared === undefined) return undefined;
+    let type: AccessType | undefined =
+      self || this.hasMemberAccess(value)
+        ? this.accessedDeclaredType(value, scope)
+        : declared;
     if (type === undefined) return undefined;
     type = this.expandAccessAlias(type);
     while (type.referenceKind === "reference_to") {
@@ -40745,7 +40791,6 @@ export class TypeChecker {
       }
       return;
     }
-    const sym = scope.lookup(value.name);
     const written = this.writtenConstant(value, scope);
     if (written !== undefined) {
       this.addError(
@@ -40764,10 +40809,8 @@ export class TypeChecker {
       /^\d+$/.test(steps[steps.length - 1] ?? "") ||
       value.isDereference ||
       value.accessChain?.some((st) => st.kind === "dereference") === true ||
-      (sym?.kind === "variable" &&
-        !this.hasMemberAccess(value) &&
-        (sym.declaration as VarDeclaration | undefined)?.type.referenceKind ===
-          "reference_to");
+      (!this.hasMemberAccess(value) &&
+        this.accessRootType(value, scope)?.referenceKind === "reference_to");
     const bound = indirect ? undefined : this.boundAccessType(value, scope);
     const boundName = bound?.name;
     const paramType = this.resolveNamedType(param.name);
@@ -40903,16 +40946,38 @@ export class TypeChecker {
     scope: Scope,
   ): AccessType | undefined {
     const root = value.name.toUpperCase();
-    const sym =
-      root === "THIS" || root === "SUPER"
-        ? this.selfAccessSymbol(value)
-        : (scope.lookup(value.name) ?? this.selfAccessSymbol(value));
-    if (sym?.kind !== "variable") return undefined;
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return undefined;
-    const reached = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.accessLookup)
-      : declared.type;
+    const self = root === "THIS" || root === "SUPER";
+    const selfType = self ? this.selfAccessDeclaration(value)?.type : undefined;
+    const selfReached =
+      selfType === undefined
+        ? undefined
+        : resolveAccessType(selfType, value, this.memberOrPropertyLookup);
+    if (self && selfReached === undefined) {
+      const field = value.fieldAccess[0];
+      if (
+        this.currentFBName === undefined ||
+        value.fieldAccess.length !== 1 ||
+        field === undefined ||
+        value.subscripts.length > 0 ||
+        value.accessChain?.some((s) => s.kind !== "field") === true
+      ) {
+        return undefined;
+      }
+      const owner =
+        root === "THIS"
+          ? this.currentFBName
+          : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
+      const name =
+        owner === undefined
+          ? undefined
+          : this.resolveFieldTypeAnywhere(this.aliasBase(owner), field);
+      return name === undefined ? undefined : { name, referenceKind: "none" };
+    }
+    const rootType = self ? undefined : this.accessRootType(value, scope);
+    const reached =
+      rootType !== undefined && this.hasMemberAccess(value)
+        ? resolveAccessType(rootType, value, this.memberOrPropertyLookup)
+        : (rootType ?? selfReached);
     // A REFERENCE TO member is its target
     const type: AccessType | undefined =
       reached?.referenceKind === "reference_to" &&
