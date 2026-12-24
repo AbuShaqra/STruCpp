@@ -35273,6 +35273,12 @@ export class TypeChecker {
     );
     if (this.errors.length > errorsBefore) return;
     if (
+      ["struct", "array"].includes(this.inOutValueKind(input.type) ?? "") &&
+      this.refuseUncopiableInOut(input, argType, value)
+    ) {
+      return;
+    }
+    if (
       value.structCopyFrom !== undefined &&
       value.structCopyTo !== undefined
     ) {
@@ -35573,6 +35579,12 @@ export class TypeChecker {
       return;
     }
     this.validateLibraryInOutTemp(input, value, scope);
+    if (
+      (input.type.referenceKind ?? "none") === "none" &&
+      !this.refuseScalarIntoComposite(input, value, scope)
+    ) {
+      this.refuseCompositeArgument(input, value, scope);
+    }
   }
 
   /** Validate an array literal passed to a read-only in-out or a VAR_INPUT ARRAY[*]: its shape and elements. */
@@ -35936,6 +35948,12 @@ export class TypeChecker {
 
   /** The kind of value a variable of `type` holds, for inOutCopies; undefined when not known. */
   private inOutValueKind(type: AccessType): InOutValueKind | undefined {
+    if (
+      (type.referenceKind ?? "none") === "none" &&
+      this.isVariableLengthType(type)
+    ) {
+      return "array";
+    }
     const { chain, base } = this.aliasExpandedShape(
       this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
     );
@@ -37965,10 +37983,10 @@ export class TypeChecker {
     if ((param.referenceKind ?? "none") !== "none") return;
     const expected = this.bindingShapeOf(param);
     if (expected === undefined || expected.kind === "scalar") return;
-    if (value.kind !== "VariableExpression" || value.isDereference) return;
-    if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
-      return;
-    }
+    if (value.kind !== "VariableExpression") return;
+    const dereferenced =
+      value.isDereference ||
+      value.accessChain?.some((st) => st.kind === "dereference") === true;
     const sym = scope.lookup(value.name);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
@@ -37977,12 +37995,15 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, value, this.accessLookup)
       : declared.type;
     if (arg === undefined) return;
+    // `p^`: an array reached through a pointer is left to the call
+    if (dereferenced && this.bindingShapeOf(arg)?.kind !== "scalar") return;
     const argLevels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
     if (argLevels.some((k) => k !== "none")) return;
     const actual =
       this.bindingShapeOf(arg) ??
       (this.isInterfaceDeclType(arg) ||
-      this.isFbTypeName(this.aliasBase(arg.name))
+      this.isFbTypeName(this.aliasBase(arg.name)) ||
+      (!view && this.isStructType(this.aliasTarget(arg.name)))
         ? { kind: "scalar" as const, text: arg.name.toUpperCase() }
         : undefined);
     if (actual === undefined) return;
@@ -52482,6 +52503,14 @@ export class TypeChecker {
     );
   }
 
+  /** An error is reported at the start of `value`. */
+  private errorReportedAt(value: Expression): boolean {
+    const { startLine, startCol, file } = value.sourceSpan;
+    return this.errors.some(
+      (e) => e.line === startLine && e.column === startCol && e.file === file,
+    );
+  }
+
   /**
    * An address, a pointer or an elementary value bound to an ARRAY or STRUCT
    * input (`F(ADR(arr))`): no C++ conversion exists, so it is refused in
@@ -52494,7 +52523,8 @@ export class TypeChecker {
   ): boolean {
     const name = input.type.name;
     const kind =
-      input.type.arrayDimensions !== undefined
+      input.type.arrayDimensions !== undefined ||
+      this.isVariableLengthType(input.type)
         ? "ARRAY"
         : this.aliasBase(name).toUpperCase() === ANY_TYPE_NAME
           ? "STRUCT"
@@ -52505,7 +52535,13 @@ export class TypeChecker {
     // A UNION input has its own check (validateStructArguments).
     if (kind === undefined || this.isUnionType(name)) return false;
     let what: string | undefined;
-    if (this.yieldsAddress(value, scope)) {
+    const literal = unparenthesized(value);
+    if (
+      literal.kind === "LiteralExpression" &&
+      literal.literalType === "NULL"
+    ) {
+      what = "NULL";
+    } else if (this.yieldsAddress(value, scope)) {
       what = "an address";
     } else if (value.resolvedType?.typeKind === "elementary") {
       const base = canonicalElementaryName(
@@ -52515,8 +52551,9 @@ export class TypeChecker {
         what = `a value of type ${base}`;
     }
     if (what === undefined) return false;
+    if (this.errorReportedAt(value)) return true;
     this.addError(
-      `Cannot pass ${what} to input '${input.name}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
+      `Cannot pass ${what} to ${input.inOut ? "VAR_IN_OUT" : "input"} '${input.name}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
@@ -52599,6 +52636,7 @@ export class TypeChecker {
       source = this.interfaceTypeOf(valueType);
     }
     if (source === undefined) return false;
+    if (this.errorReportedAt(value)) return true;
     this.addError(
       target === "array"
         ? `Cannot pass a value of type ${source} to input '${input.name}', which takes an ARRAY`
