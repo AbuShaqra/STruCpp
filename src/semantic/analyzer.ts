@@ -65,7 +65,11 @@ import type {
   Visibility,
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
-import { describeInlineType } from "../frontend/lower-inline-types.js";
+import {
+  describeInlineType,
+  displayInlineTypes,
+} from "../frontend/lower-inline-types.js";
+import { respellClashRenames } from "../library/clash-renames.js";
 import {
   displayInlineElementTypes,
   isInlineElementType,
@@ -813,6 +817,7 @@ export class SemanticAnalyzer {
     displayInternalTypeNames(this.warnings);
     displayInlineElementTypes(this.errors);
     displayInlineElementTypes(this.warnings);
+    displayInlineTypes([...this.errors, ...this.warnings], ast.types);
 
     return {
       success: this.errors.length === 0,
@@ -6410,25 +6415,44 @@ export class SemanticAnalyzer {
     return withInlineTypeKeys(key, this.symbolTables);
   }
 
-  /** `VAR_INST q : INT := q + 1;`: the name is the variable itself, not yet set. */
+  /**
+   * An initial value or init argument of a VAR_INST variable that reads the
+   * variable itself, or a local of the METHOD: it is set when the block's
+   * instance starts, before any call has locals.
+   */
   private refuseSelfReadingInstances(method: MethodDeclaration): void {
+    const locals = new Set(
+      method.varBlocks
+        .filter((b) => b.blockType !== "VAR_INST")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
     for (const block of method.varBlocks) {
       if (block.blockType !== "VAR_INST") continue;
       for (const decl of block.declarations) {
-        if (decl.initialValue === undefined) continue;
         const names = new Set(decl.names.map((n) => n.toUpperCase()));
-        walkAST(decl.initialValue, (node) => {
+        const visit = (node: ASTNode): boolean | undefined => {
           if (node.kind !== "VariableExpression") return undefined;
-          const { name, sourceSpan } = node as VariableExpression;
-          if (!names.has(name.toUpperCase())) return undefined;
+          const { name, sourceSpan, globalDot } = node as VariableExpression;
+          const upper = name.toUpperCase();
+          const own = names.has(upper);
+          if (!own && (globalDot !== undefined || !locals.has(upper))) {
+            return undefined;
+          }
           this.addError(
-            `The initial value of VAR_INST variable '${name}' reads the variable itself`,
+            own
+              ? `The initial value of VAR_INST variable '${name}' reads the variable itself`
+              : `The initial value of VAR_INST variable '${decl.names[0] ?? ""}' reads '${name}', a local variable of ${/^__[GS]ET_/.test(method.name) ? "the PROPERTY" : `METHOD '${method.name}'`}: it is set when the instance starts, not at a call`,
             sourceSpan.startLine,
             sourceSpan.startCol,
             sourceSpan.file,
           );
           return false;
-        });
+        };
+        if (decl.initialValue !== undefined) walkAST(decl.initialValue, visit);
+        for (const arg of decl.fbInitArguments ?? []) {
+          walkAST(arg.value, visit);
+        }
       }
     }
   }
@@ -8386,17 +8410,26 @@ export class SemanticAnalyzer {
     const methodName = functionName.substring(dotIndex + 1);
     if (methodName.includes(".")) return;
     const self = objName.toUpperCase();
+    const instance =
+      callerFB !== null && (self === "THIS" || self === "SUPER")
+        ? undefined
+        : dotIndex < 0
+          ? undefined
+          : (varTypeMap.get(self) ??
+            this.globalInstanceType(self, callerFB, getAncestors));
     const calleeFBType =
       self === "THIS" && callerFB !== null
         ? callerFB
         : self === "SUPER" && callerFB !== null
           ? [...getAncestors(callerFB)][0]
-          : dotIndex < 0
-            ? undefined
-            : (
-                varTypeMap.get(self) ??
-                this.globalInstanceType(self, callerFB, getAncestors)
-              )?.name.toUpperCase();
+          : instance &&
+            this.throughAliases(
+              // `q.M()` of a REFERENCE TO calls the block it refers to
+              instance.referenceKind === "reference_to" &&
+                instance.arrayDimensions === undefined
+                ? { ...instance, referenceKind: "none", isReference: false }
+                : instance,
+            ).name.toUpperCase();
     if (!calleeFBType) return;
     // A bare name a variable of the FB holds is an instance call, not a method
     if (
@@ -8412,6 +8445,7 @@ export class SemanticAnalyzer {
       methodVisibility,
       callerFB,
       getAncestors,
+      instance !== undefined,
     );
   }
 
@@ -8419,7 +8453,8 @@ export class SemanticAnalyzer {
    * A call of `methodName` on an instance of `calleeFBType`, from `callerFB`
    * (null: a PROGRAM or FUNCTION): refused when the method, declared by the
    * type or inherited from a base, is PRIVATE to another FB or PROTECTED
-   * outside its FB and the FBs derived from it.
+   * outside its FB and the FBs derived from it. One of a library's block is
+   * refused on `another` instance too: its C++ keeps the method protected.
    */
   private checkMethodVisibility(
     calleeFBType: string,
@@ -8428,6 +8463,7 @@ export class SemanticAnalyzer {
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
+    another = false,
   ): void {
     const upper = methodName.toUpperCase();
     // The FB that declares the method: the type, else its nearest base.
@@ -8464,6 +8500,23 @@ export class SemanticAnalyzer {
         if (!ancestors.has(owner)) {
           this.addError(
             `Cannot call PROTECTED method '${methodName}' of '${owner}' from '${callerFB ?? "PROGRAM"}'.`,
+            sourceSpan.startLine,
+            sourceSpan.startCol,
+            sourceSpan.file,
+          );
+        } else if (
+          another &&
+          callerFB !== null &&
+          calleeFBType !== callerFB &&
+          !getAncestors(calleeFBType).has(callerFB)
+        ) {
+          // C++ gives a derived class no protected member of its base's instances
+          if (method !== undefined) {
+            method.calledOnAnother = true;
+            return;
+          }
+          this.addError(
+            `Cannot call PROTECTED method '${methodName}' of '${owner}' on another instance from '${callerFB}'; a derived block calls it on itself only`,
             sourceSpan.startLine,
             sourceSpan.startCol,
             sourceSpan.file,
@@ -8887,6 +8940,28 @@ export class SemanticAnalyzer {
       case "FunctionCallExpression":
         if (expr.functionName.toUpperCase() === "ADR") {
           this.requireFeature(FEATURES.pointer_to, "ADR", expr.sourceSpan);
+          let target = expr.arguments[0]?.value;
+          while (target?.kind === "ParenthesizedExpression") {
+            target = target.expression;
+          }
+          // Selectors on a call's result are settled later, by the type checker
+          if (
+            (target?.kind === "FunctionCallExpression" ||
+              target?.kind === "MethodCallExpression" ||
+              target?.kind === "BinaryExpression" ||
+              target?.kind === "UnaryExpression" ||
+              (target?.kind === "LiteralExpression" &&
+                target.literalType === "INT")) &&
+            (this.symbolTables.lookupFunction("ADR") === undefined ||
+              this.symbolTables.globalScope.definedByLibrary("ADR"))
+          ) {
+            this.addError(
+              "ADR() requires a variable reference, not an expression",
+              expr.sourceSpan.startLine,
+              expr.sourceSpan.startCol,
+              expr.sourceSpan.file,
+            );
+          }
         }
         for (const arg of expr.arguments) this.requireAdrFeatureIn(arg.value);
         break;
@@ -13896,6 +13971,18 @@ export function analyzeTestFile(
   );
   if (sourceAst !== undefined) {
     showDeclaredNames([...result.errors, ...result.warnings], sourceAst);
+  }
+  const found = [...result.errors, ...result.warnings];
+  displayInlineTypes(found, [
+    ...(testFile.inlineTypes ?? []),
+    ...(sourceAst?.types ?? []),
+  ]);
+  if (sourceSymbolTables.clashRenames !== undefined) {
+    respellClashRenames(
+      found,
+      sourceSymbolTables.clashRenames,
+      libraries ?? [],
+    );
   }
   const spellings = testFileSpellings(
     testFile,

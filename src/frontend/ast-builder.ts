@@ -660,7 +660,7 @@ export class ASTBuilder {
     const arrayTypeNode = getFirstNode(children.arrayType);
     let returnType: TypeReference;
     if (arrayTypeNode) {
-      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+      returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
     } else {
@@ -839,7 +839,7 @@ export class ASTBuilder {
     const arrayTypeNode = getFirstNode(children.arrayType);
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     if (arrayTypeNode) {
-      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+      returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
     }
@@ -891,7 +891,7 @@ export class ASTBuilder {
     const arrayTypeNode = getFirstNode(children.arrayType);
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     if (arrayTypeNode) {
-      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+      returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
     }
@@ -1365,17 +1365,20 @@ export class ASTBuilder {
     // Get element type from dataType
     const dataTypeNode = elementDataType(children);
     const elementArray = this.buildInlineArrayElement(children);
-    const elementType: TypeReference = dataTypeNode
-      ? this.buildTypeReference(dataTypeNode)
-      : {
-          kind: "TypeReference",
-          sourceSpan: elementArray
-            ? elementArray.definition.sourceSpan
-            : nodeToSourceSpan(node),
-          name: elementArray ? INLINE_ARRAY_ELEMENT_PLACEHOLDER : "INT",
-          isReference: false,
-          referenceKind: "none",
-        };
+    const elementEnum = getFirstNode(children.inlineEnumType);
+    const elementType: TypeReference = elementEnum
+      ? this.buildInlineEnumTypeReference(elementEnum)
+      : dataTypeNode
+        ? this.buildTypeReference(dataTypeNode)
+        : {
+            kind: "TypeReference",
+            sourceSpan: elementArray
+              ? elementArray.definition.sourceSpan
+              : nodeToSourceSpan(node),
+            name: elementArray ? INLINE_ARRAY_ELEMENT_PLACEHOLDER : "INT",
+            isReference: false,
+            referenceKind: "none",
+          };
 
     return {
       kind: "ArrayDefinition",
@@ -1405,6 +1408,13 @@ export class ASTBuilder {
         target: true,
       },
     };
+  }
+
+  /** An inline ARRAY as a result; one of an enumeration written in place becomes a TYPE, as a PROPERTY's does. */
+  private buildArrayResultType(arrayNode: CstNode): TypeReference {
+    return getFirstNode((arrayNode.children as CstChildren).inlineEnumType)
+      ? this.referenceToInlineArray(arrayNode, arrayNode, [])
+      : this.buildInlineArrayTypeReference(arrayNode);
   }
 
   /** A PROPERTY's type: a REFERENCE TO ARRAY stays one, whose getter returns the reference. */
@@ -1498,9 +1508,14 @@ export class ASTBuilder {
     // Get element type from nested dataType
     const elementTypeNode = elementDataType(arrayChildren);
     const elementArray = this.buildInlineElement(arrayChildren);
+    const enumNode = getFirstNode(arrayChildren.inlineEnumType);
+    const elementEnum =
+      enumNode && this.buildInlineEnumTypeReference(enumNode).inlineDefinition;
     let elementTypeName = elementArray
       ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
-      : "INT";
+      : elementEnum
+        ? INLINE_ENUM_PLACEHOLDER
+        : "INT";
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemNameToken = getFirstToken(elemChildren.Identifier);
@@ -1539,6 +1554,8 @@ export class ASTBuilder {
       referenceKind: "pointer_to",
     };
     if (elementArray) result.elementArray = elementArray;
+    if (elementEnum?.kind === "EnumDefinition")
+      result.elementEnum = elementEnum;
     if (elementTypeNode) {
       const { outer } = typeNameParts(elementTypeNode.children as CstChildren);
       if (outer.length > 0) result.outerNamespaces = outer;
@@ -2266,9 +2283,14 @@ export class ASTBuilder {
     // Get element type from nested dataType
     const elementTypeNode = elementDataType(arrayChildren);
     const elementArray = this.buildInlineElement(arrayChildren);
+    const enumNode = getFirstNode(arrayChildren.inlineEnumType);
+    const elementEnum =
+      enumNode && this.buildInlineEnumTypeReference(enumNode).inlineDefinition;
     let elementTypeName = elementArray
       ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
-      : "INT";
+      : elementEnum
+        ? INLINE_ENUM_PLACEHOLDER
+        : "INT";
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemNameToken = getFirstToken(elemChildren.Identifier);
@@ -2337,6 +2359,8 @@ export class ASTBuilder {
       result.elementTypeName = elementTypeName;
     }
     if (elementArray) result.elementArray = elementArray;
+    if (elementEnum?.kind === "EnumDefinition")
+      result.elementEnum = elementEnum;
     if (elementTypeNode) {
       const { outer } = typeNameParts(elementTypeNode.children as CstChildren);
       if (outer.length > 0) result.outerNamespaces = outer;

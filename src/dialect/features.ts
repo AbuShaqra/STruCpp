@@ -457,6 +457,11 @@ export const FEATURES = Object.freeze(
       summary: "a subrange as an ARRAY element type or a result type",
       constructs: ["A subrange as the element type of an ARRAY or a result"],
     },
+    inline_enum_elements: {
+      docs: "an enumeration written as the element type of an `ARRAY`, `ARRAY[0..1] OF (Idle, Run)`",
+      summary: "an inline enumeration as an ARRAY element type",
+      constructs: ["An inline enumeration as the element type of an ARRAY"],
+    },
     sizeof_bounds: {
       docs: "`SIZEOF(T)` of a type or a variable in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`",
       summary: "SIZEOF of a type in a constant bound",

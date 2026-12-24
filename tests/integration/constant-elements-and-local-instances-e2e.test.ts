@@ -654,16 +654,16 @@ END_PROGRAM
       "The bounds of an ARRAY must be integer constants: 'ROL(...)' is not a constant",
     ],
     [
-      "a REAL halfway between two integers",
+      "a number REAL and LREAL round to different integers",
       `TYPE TR : ARRAY[0..1] OF INT; END_TYPE TYPE TN : ARRAY[0..1] OF TR; END_TYPE
 TYPE SK : STRUCT m : INT := 2; n : INT := 3; a : ARRAY[0..1] OF INT := [6, 7]; END_STRUCT END_TYPE
 VAR_GLOBAL CONSTANT KA : ARRAY[0..1] OF INT := [2, 3]; KS : SK := (m := 4); KB : ARRAY[0..1,0..1] OF INT := [1, 2, 3, 4]; KR : ARRAY[1..4] OF INT := [2(5), 2(8)]; KN : TN := [[1, 2], [3, 9]]; KT : ARRAY[0..1] OF SK := [(m := 1), (n := 5)]; K1 : INT := KA[1]; K2 : INT := KS.m; K3 : INT := SEL(TRUE, 2, 3); END_VAR
 PROGRAM Main
-VAR r : ARRAY[0..0] OF DINT; a : ARRAY[0..TO_INT(2.5)] OF INT; END_VAR
+VAR r : ARRAY[0..0] OF DINT; a : ARRAY[0..TO_INT(2.4999999999)] OF INT; END_VAR
 ;
 END_PROGRAM
 `,
-      "The bounds of an ARRAY must be integer constants: '2.5' is not a constant",
+      "The bounds of an ARRAY must be integer constants: '2.4999999999' is not a constant",
     ],
   ];
   it.each(REFUSED)("%s", (_title, source, message) => {

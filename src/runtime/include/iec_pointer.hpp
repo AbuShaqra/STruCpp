@@ -1515,6 +1515,10 @@ public:
     template<typename J, if_derived<J> = 0>
     IEC_ITF(const IEC_ITF<J>& other) noexcept : ptr_(other.get()) {}
 
+    /** Refer to the instance a REFERENCE TO is bound to (`itf := F()`). */
+    template<typename U, if_derived<U> = 0>
+    IEC_ITF(const IEC_REFERENCE_TO<U>& ref) : ptr_(&ref.target()) {}
+
     IEC_ITF& operator=(std::nullptr_t) noexcept {
         ptr_ = nullptr;
         return *this;
@@ -1529,6 +1533,12 @@ public:
     template<typename J, if_derived<J> = 0>
     IEC_ITF& operator=(const IEC_ITF<J>& other) noexcept {
         ptr_ = other.get();
+        return *this;
+    }
+
+    template<typename U, if_derived<U> = 0>
+    IEC_ITF& operator=(const IEC_REFERENCE_TO<U>& ref) {
+        ptr_ = &ref.target();
         return *this;
     }
 
@@ -1588,6 +1598,20 @@ inline bool operator!=(const IEC_ITF<I>& a, const U& obj) noexcept { return !(a 
 template<typename I, typename U,
          typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
 inline bool operator!=(const U& obj, const IEC_ITF<I>& a) noexcept { return !(a == obj); }
+
+/** `itf = F()` of a returned REFERENCE TO: compares with the instance it is bound to. */
+template<typename I, typename U,
+         typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
+inline bool operator==(const IEC_ITF<I>& a, const IEC_REFERENCE_TO<U>& b) { return (a == b.target()); }
+template<typename I, typename U,
+         typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
+inline bool operator==(const IEC_REFERENCE_TO<U>& b, const IEC_ITF<I>& a) { return (a == b.target()); }
+template<typename I, typename U,
+         typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
+inline bool operator!=(const IEC_ITF<I>& a, const IEC_REFERENCE_TO<U>& b) { return !(a == b.target()); }
+template<typename I, typename U,
+         typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
+inline bool operator!=(const IEC_REFERENCE_TO<U>& b, const IEC_ITF<I>& a) { return !(a == b.target()); }
 
 template<typename I>
 inline bool operator==(std::nullptr_t, const IEC_ITF<I>& b) noexcept { return b.is_null(); }

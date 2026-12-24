@@ -23,7 +23,11 @@
  */
 
 import { UNION_HELPER_GUARD } from "../backend/union-codegen.js";
-import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import {
+  libraryStNamespace,
+  stNamespaceOfName,
+} from "../semantic/library-namespaces.js";
+import type { CompileError } from "../types.js";
 import type {
   LibraryChunk,
   LibraryManifest,
@@ -549,4 +553,45 @@ export function renameClashingDeclarations(
     });
   }
   return { archives: result, errors };
+}
+
+/** `diagnostics` with each renamed library declaration shown as `NS.X`. */
+export function respellClashRenames(
+  diagnostics: CompileError[],
+  renames: ReadonlyMap<string, ReadonlySet<string>>,
+  archives: readonly StlibArchive[],
+): void {
+  const shown = new Map<string, string>();
+  for (const [lib, names] of renames) {
+    const archive = archives.find((a) => a.manifest.name === lib);
+    if (archive === undefined) continue;
+    for (const upper of names) {
+      const declared = declaredSpelling(archive, upper);
+      shown.set(
+        clashRenamedName(upper, lib),
+        `${libraryStNamespace(archive)}.${declared}`,
+      );
+    }
+  }
+  // Of one group compile, two libraries' declarations of a name are recorded so
+  for (const archive of archives) {
+    const { name: lib, functions, functionBlocks, types } = archive.manifest;
+    for (const { name, cppName } of [
+      ...functions,
+      ...functionBlocks,
+      ...types,
+    ]) {
+      const renamed = clashRenamedName(name, lib);
+      if (cppName !== renamed || shown.has(renamed)) continue;
+      shown.set(
+        renamed,
+        `${libraryStNamespace(archive)}.${declaredSpelling(archive, name.toUpperCase())}`,
+      );
+    }
+  }
+  if (shown.size === 0) return;
+  const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
+  for (const d of diagnostics) {
+    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
+  }
 }

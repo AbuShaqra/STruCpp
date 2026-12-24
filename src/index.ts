@@ -86,7 +86,10 @@ import type {
 import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
-import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import {
+  inlineElementRefusal,
+  lowerInlineTypes,
+} from "./frontend/lower-inline-types.js";
 import {
   lowerInlineArrayElements,
   registerLibraryElementTypes,
@@ -127,7 +130,6 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
-  libraryStNamespace,
   lowerLibraryNamespaces,
   sourceDeclaredNames,
 } from "./semantic/library-namespaces.js";
@@ -163,8 +165,8 @@ import {
   clashRenameTakenBy,
   clashRenamedName,
   declaredNameOfEmitted,
-  declaredSpelling,
   renameClashingDeclarations,
+  respellClashRenames,
   type ClashRenames,
 } from "./library/clash-renames.js";
 import { lowerAnyInputs } from "./semantic/any-inputs.js";
@@ -1212,47 +1214,6 @@ function respellSharedDeclarationNames(
         ? `${plan.byEmitted.get(m)?.stNamespace ?? ""}.${name}`
         : name;
     });
-  }
-}
-
-/** `diagnostics` with each renamed library declaration shown as `NS.X`. */
-function respellClashRenames(
-  diagnostics: CompileError[],
-  renames: ClashRenames,
-  archives: readonly StlibArchive[],
-): void {
-  const shown = new Map<string, string>();
-  for (const [lib, names] of renames) {
-    const archive = archives.find((a) => a.manifest.name === lib);
-    if (archive === undefined) continue;
-    for (const upper of names) {
-      const declared = declaredSpelling(archive, upper);
-      shown.set(
-        clashRenamedName(upper, lib),
-        `${libraryStNamespace(archive)}.${declared}`,
-      );
-    }
-  }
-  // Of one group compile, two libraries' declarations of a name are recorded so
-  for (const archive of archives) {
-    const { name: lib, functions, functionBlocks, types } = archive.manifest;
-    for (const { name, cppName } of [
-      ...functions,
-      ...functionBlocks,
-      ...types,
-    ]) {
-      const renamed = clashRenamedName(name, lib);
-      if (cppName !== renamed || shown.has(renamed)) continue;
-      shown.set(
-        renamed,
-        `${libraryStNamespace(archive)}.${declaredSpelling(archive, name.toUpperCase())}`,
-      );
-    }
-  }
-  if (shown.size === 0) return;
-  const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
-  for (const d of diagnostics) {
-    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
   }
 }
 
@@ -3044,7 +3005,15 @@ function runPipeline(
         },
         (name, span) => locateSuperArgument(name, span).spelling,
       ),
-      ...lowerInlineTypes(ast),
+      ...lowerInlineTypes(
+        ast,
+        inlineElementRefusal(dialect.features),
+        new Set(
+          (mergedOptions.libraries ?? []).flatMap((l) =>
+            l.manifest.types.map((t) => t.name.toUpperCase()),
+          ),
+        ),
+      ),
     ];
     lowerReferenceArrayAliases(
       ast,

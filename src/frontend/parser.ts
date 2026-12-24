@@ -1225,6 +1225,11 @@ export class STParser extends CstParser {
           GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
           ALT: (): CstNode => this.SUBRULE(this.arrayType),
         },
+        {
+          // `ARRAY[..] OF (Idle, Run)` (feature inline_enum_elements)
+          GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
+          ALT: (): CstNode => this.SUBRULE(this.inlineEnumType),
+        },
         { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ],
       IGNORE_AMBIGUITIES: true,

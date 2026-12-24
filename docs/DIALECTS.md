@@ -175,6 +175,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `unsigned_not`                | `NOT` of a signed integer or an enumeration is the unsigned complement in its width: `l := NOT i` of an INT 1 is 65534, without the feature -2                                                                                                                                                                                                                              |
 | `signed_negation`             | `-` of an unsigned integer or bit string of 32 or 64 bits is signed in its width: `l := -ud` of a UDINT 5 is -5 and `-ud < 0` is TRUE; without the feature it stays unsigned, 4294967291                                                                                                                                                                                    |
 | `inline_subranges`            | a subrange written as the element type of an `ARRAY` or as the type of a FUNCTION, METHOD or PROPERTY, `ARRAY[1..2] OF UINT(1..5)`, `FUNCTION F : UINT(0..3)`                                                                                                                                                                                                               |
+| `inline_enum_elements`        | an enumeration written as the element type of an `ARRAY`, `ARRAY[0..1] OF (Idle, Run)`                                                                                                                                                                                                                                                                                      |
 | `sizeof_bounds`               | `SIZEOF(T)` of a type or a variable in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`                                                                                                                                                                                                                                   |
 | `string_length_expressions`   | the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant                                                                                                                                                                        |
 | `same_width_comparison`       | a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too                                                            |
@@ -967,10 +968,11 @@ END_PROGRAM
   `SUPER.FB_init(...)` (or `SUPER^.FB_init(...)`) is refused by compile: `FB_init of the base runs
   automatically; remove the explicit call SUPER.FB_init`.
 - **Local instances.** An instance in `VAR` of a FUNCTION, METHOD or PROPERTY, or in `VAR_TEMP`, runs its FB_init at
-  every call, one in `VAR_STAT` once. Its init arguments may read the inputs of the call.
+  every call, one in `VAR_STAT` once. Its init arguments may read the inputs of the call. One in `VAR_INST` runs it when the
+  block's instance starts, so its init arguments may not read a local variable or constant of the METHOD.
 - Not supported yet (refused by compile only, so `--check` accepts it): an instance whose type has
   FB_init work (an FB_init in it or in a member) as a `VAR_OUTPUT` of a FUNCTION or METHOD (`FB_init of
-  'O' is not supported yet: it is a VAR_OUTPUT of FUNCTION 'F_X'`), in `VAR_INST`, or in a `VAR_STAT` whose type
+  'O' is not supported yet: it is a VAR_OUTPUT of FUNCTION 'F_X'`), or in a `VAR_STAT` whose type
   stores an instance of the block that declares it.
   A CONFIGURATION `VAR_GLOBAL` cannot hold a FUNCTION_BLOCK, as before.
 - **Objects of `__NEW` and results.** `__NEW(FB_A)`, `__NEW(FB_A(p := 1))` and `__NEW(ST_A, 3)` run the FB_init of the new

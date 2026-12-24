@@ -11,13 +11,16 @@
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
-import { typeNamed } from "../frontend/declaration-index.js";
+import { walkAST } from "../ast-utils.js";
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
+  ASTNode,
   CompilationUnit,
   Expression,
   FunctionCallExpression,
   IECType,
   LiteralExpression,
+  PropertyDeclaration,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -124,6 +127,8 @@ class Folder {
   shadowed: ReadonlySet<string> = new Set();
   /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
   own: ReadonlySet<string> = new Set();
+  /** Leave a constant whose value is a structure or an array by its name. */
+  keepLists = false;
   private lookup: ConstantLookup | undefined;
   private readonly sizes: TypeSizes | undefined;
 
@@ -308,6 +313,19 @@ class Folder {
 
   /** `expr` with every global constant it names replaced by its value. */
   fold(expr: Expression, field: string): Expression {
+    if (this.keepLists && expr.kind === "VariableExpression") {
+      const folded = this.foldNames(expr, field);
+      let value = folded;
+      while (value.kind === "ParenthesizedExpression") value = value.expression;
+      return value.kind === "StructInitializerExpression" ||
+        value.kind === "ArrayLiteralExpression"
+        ? expr
+        : folded;
+    }
+    return this.foldNames(expr, field);
+  }
+
+  private foldNames(expr: Expression, field: string): Expression {
     switch (expr.kind) {
       case "VariableExpression": {
         if (this.refuseDottedField(expr)) return expr;
@@ -449,10 +467,12 @@ class Folder {
           arguments: expr.arguments.map((a) => ({
             ...a,
             // `e : UDINT := SIZEOF(E)` measures the type, not the field
+            // and `ADR(K)` takes the constant's own address
             value:
-              /^X?SIZEOF$/i.test(expr.functionName) &&
               a.value.kind === "VariableExpression" &&
-              this.own.has(a.value.name.toUpperCase())
+              (/^(ADR|BITADR)$/i.test(expr.functionName) ||
+                (/^X?SIZEOF$/i.test(expr.functionName) &&
+                  this.own.has(a.value.name.toUpperCase())))
                 ? a.value
                 : this.fold(a.value, field),
           })),
@@ -929,5 +949,133 @@ export function foldStructFieldDefaults(
       }
     }
   }
+  foldHiddenTypeDefaults(
+    unit,
+    libraries,
+    globals,
+    (scratch) =>
+      new Folder(
+        globals,
+        supplied,
+        scratch,
+        namedGlobalLists,
+        unit,
+        libraries,
+        layout,
+      ),
+  );
   return errors;
+}
+
+/**
+ * The upper-case names the POUs of `unit` declare: variables and PROPERTYs,
+ * with those of every library block where a block extends one.
+ */
+function pouNames(
+  unit: CompilationUnit,
+  libraries: readonly StlibArchive[],
+): Set<string> {
+  // A METHOD and a FUNCTION hold their result under their own name
+  const names = new Set<string>(
+    [
+      ...unit.functions,
+      ...[...unit.programs, ...unit.functionBlocks].flatMap((p) => p.methods),
+    ].map((p) => p.name.toUpperCase()),
+  );
+  const extendsLibrary = unit.functionBlocks.some(
+    (f) => f.extends !== undefined && !blockNamed(unit, f.extends),
+  );
+  if (extendsLibrary) {
+    for (const block of libraries.flatMap((l) => l.manifest.functionBlocks)) {
+      for (const { name } of [
+        ...block.inputs,
+        ...block.outputs,
+        ...block.inouts,
+        ...(block.locals ?? []),
+        ...(block.properties ?? []),
+      ]) {
+        names.add(name.toUpperCase());
+      }
+    }
+  }
+  for (const pou of [
+    ...unit.programs,
+    ...unit.functionBlocks,
+    ...unit.functions,
+  ]) {
+    walkAST(pou, (node) => {
+      if (node.kind === "PropertyDeclaration") {
+        names.add((node as PropertyDeclaration).name.toUpperCase());
+      }
+      if (node.kind !== "VarBlock") return;
+      const block = node as VarBlock;
+      if (block.blockType === "VAR_EXTERNAL") return;
+      for (const d of block.declarations) {
+        for (const n of d.names) names.add(n.toUpperCase());
+      }
+    });
+  }
+  return names;
+}
+
+/**
+ * A TYPE's default names the globals, but its copies stand in POUs whose own
+ * names may hide them: fold such a default, in place, as the copies share the
+ * expression. A global that stays in it is named as `.K` names it.
+ */
+function foldHiddenTypeDefaults(
+  unit: CompilationUnit,
+  libraries: readonly StlibArchive[],
+  globals: Globals,
+  folderFor: (errors: CompileError[]) => Folder,
+): void {
+  const written = unit.types.flatMap((t) => t.defaultValue ?? []);
+  if (written.length === 0) return;
+  const hidden = pouNames(unit, libraries);
+  /** The global variable `node` reads or calls through, where a POU's name hides it. */
+  const hiddenGlobal = (
+    node: ASTNode,
+  ): VariableExpression | FunctionCallExpression | undefined => {
+    if (node.kind === "VariableExpression") {
+      const variable = node as VariableExpression;
+      return hidden.has(variable.name.toUpperCase()) ? variable : undefined;
+    }
+    if (node.kind !== "FunctionCallExpression") return undefined;
+    // `f.M()` of a global instance f
+    const call = node as FunctionCallExpression;
+    const [head, member] = call.functionName.toUpperCase().split(".");
+    return member !== undefined && hidden.has(head!) ? call : undefined;
+  };
+  for (const value of new Set(written)) {
+    let names = false;
+    walkAST(value, (node) => {
+      names ||= hiddenGlobal(node) !== undefined;
+    });
+    if (!names) continue;
+    // What the folder refuses it leaves as written
+    const folder = folderFor([]);
+    folder.keepLists = true;
+    const folded = folder.fold(value, "");
+    if (folded !== value) {
+      for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
+      Object.assign(value, folded);
+    }
+    walkAST(value, (node) => {
+      const named = hiddenGlobal(node);
+      if (named === undefined || named.globalDot !== undefined) return;
+      const upper = (
+        named.kind === "VariableExpression"
+          ? named.name
+          : named.functionName.split(".")[0]!
+      ).toUpperCase();
+      if (
+        globals.constants.has(upper) ||
+        globals.variables.has(upper) ||
+        globals.lists.has(upper)
+      ) {
+        named.globalDot = named.sourceSpan;
+        named.impliedDot = true;
+      }
+    });
+  }
 }
