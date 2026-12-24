@@ -1887,4 +1887,53 @@ inline auto iec_ref_member(const R& r, const char* name, iec_site site, F&& f)
     return out;
 }
 
+/**
+ * The bindings one statement reads of the references `f(i...)` names, by
+ * their indices as each use evaluates them (`gs.arr[F()].r`): the first use
+ * of an element reads its binding, a later one gets that same binding, so a
+ * rebind by another task cannot mix targets. `Uses` is how many it can hold.
+ */
+template<size_t Uses, size_t Dims, typename F>
+class iec_binding_memo {
+    template<size_t... D>
+    static auto read(const F& f, const int64_t (&key)[Dims], std::index_sequence<D...>) {
+        return f(key[D]...);
+    }
+    static auto read(const F& f, const int64_t (&key)[Dims]) {
+        return read(f, key, std::make_index_sequence<Dims>());
+    }
+    using binding = decltype(read(std::declval<const F&>(), std::declval<const int64_t (&)[Dims]>()));
+
+    F f_;
+    size_t count_ = 0;
+    int64_t keys_[Uses][Dims] = {};
+    binding bindings_[Uses];
+
+public:
+    explicit iec_binding_memo(F f) : f_(std::move(f)) {}
+
+    template<typename... I>
+    binding operator()(I... idx) {
+        static_assert(sizeof...(I) == Dims, "one index per dimension");
+        const int64_t key[Dims] = {static_cast<int64_t>(idx)...};
+        for (size_t n = 0; n < count_; ++n) {
+            size_t same = 0;
+            while (same < Dims && key[same] == keys_[n][same]) ++same;
+            if (same == Dims) return bindings_[n];
+        }
+        binding b = read(f_, key);
+        if (count_ < Uses) {
+            for (size_t d = 0; d < Dims; ++d) keys_[count_][d] = key[d];
+            bindings_[count_++] = b;
+        }
+        return b;
+    }
+};
+
+/** An iec_binding_memo of `f`, whose type only the call can name. */
+template<size_t Uses, size_t Dims, typename F>
+inline iec_binding_memo<Uses, Dims, F> iec_bindings(F f) {
+    return iec_binding_memo<Uses, Dims, F>(std::move(f));
+}
+
 }  // namespace strucpp
