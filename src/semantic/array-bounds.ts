@@ -1324,6 +1324,33 @@ class BoundResolver {
 
   private readonly hidden = new Set<string>();
 
+  /** `result` as the integer type `decl` declares holds it: `INT := 16#FFFF` is -1. */
+  private asDeclared(
+    result: Evaluated,
+    decl: VarDeclaration | typeof VARIABLE | undefined,
+  ): Evaluated {
+    if (
+      !("value" in result) ||
+      !Number.isSafeInteger(result.value) ||
+      decl === undefined ||
+      decl === VARIABLE ||
+      decl.type.arrayDimensions !== undefined ||
+      (decl.type.referenceKind ?? "none") !== "none"
+    ) {
+      return result;
+    }
+    const range = valueRange(
+      baseTypeName(this.ast, decl.type.name, this.libraries),
+    );
+    const value = BigInt(result.value);
+    if (range === undefined || (value >= range.min && value <= range.max)) {
+      return result;
+    }
+    const span = range.max - range.min + 1n;
+    const wrapped = (((value - range.min) % span) + span) % span;
+    return { ...result, value: Number(wrapped + range.min) };
+  }
+
   /**
    * The value of the constant `name` names. `scope`: "global" (`LIST.K`)
    * takes the sources' own globals before the POU's names and no library's,
@@ -1402,7 +1429,12 @@ class BoundResolver {
         this.evaluating.add(entry);
         const outer = this.locals;
         this.locals = levels;
-        result = this.evaluate(entry);
+        result = this.asDeclared(
+          this.evaluate(entry),
+          table === this.globals
+            ? this.globalDecls.get(upper)
+            : levels[levels.length - 1]?.decls.get(upper),
+        );
         this.locals = outer;
         this.evaluating.delete(entry);
         if ("value" in result && !this.allowFallbackEnums) {

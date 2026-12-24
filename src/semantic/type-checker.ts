@@ -49031,9 +49031,15 @@ export class TypeChecker {
       const sym = this.caseLabelSymbol(e.name, scope);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        return isConstantSymbol(sym) && decl?.initialValue !== undefined
-          ? evalIntConst(decl.initialValue)
-          : undefined;
+        if (!isConstantSymbol(sym) || decl?.initialValue === undefined) {
+          return undefined;
+        }
+        const written = evalIntConst(decl.initialValue);
+        // The value as the declared type holds it; a REAL's stays as written
+        if (written === undefined || !Number.isSafeInteger(written)) {
+          return written;
+        }
+        return Number(foldIntegerConstant(e, scope, true) ?? written);
       }
     }
     const typed =
