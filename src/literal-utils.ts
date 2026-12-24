@@ -422,3 +422,33 @@ export function decodeStringLiteral(image: string): string {
   }
   return out;
 }
+
+const TIME_UNIT_NS: Record<string, bigint> = {
+  d: 86_400_000_000_000n,
+  h: 3_600_000_000_000n,
+  m: 60_000_000_000n,
+  s: 1_000_000_000n,
+  ms: 1_000_000n,
+  us: 1_000n,
+  ns: 1n,
+};
+
+/**
+ * The exact nanosecond count of a TIME or LTIME literal (`T#1d2h`, `LTIME#-1_500ms`,
+ * `LT#1.5s`): prefix and underscores dropped, each number times its unit, a
+ * fraction truncated to whole nanoseconds.
+ */
+export function exactTimeLiteralNanoseconds(literal: string): bigint {
+  let value = literal.replace(/^(?:LTIME|LT|TIME|T)#/i, "").replace(/_/g, "");
+  const negative = value.startsWith("-");
+  value = value.replace(/^[+-]/, "");
+  let total = 0n;
+  for (const m of value.matchAll(/(\d+)(?:\.(\d+))?(ms|us|ns|d|h|m|s)/gi)) {
+    const unit = TIME_UNIT_NS[m[3]!.toLowerCase()]!;
+    total += BigInt(m[1]!) * unit;
+    if (m[2] !== undefined) {
+      total += (BigInt(m[2]) * unit) / 10n ** BigInt(m[2].length);
+    }
+  }
+  return negative ? -total : total;
+}
