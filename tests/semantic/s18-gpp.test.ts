@@ -57,7 +57,7 @@ function diagnostics(
 describe("item 1: a global FB instance `ge` with an FB_init", () => {
   const SRC = `FUNCTION_BLOCK FB
 VAR_OUTPUT o : INT; END_VAR
-METHOD FB_init : BOOL
+METHOD PUBLIC FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
 o := 5;
 END_METHOD
@@ -79,10 +79,10 @@ END_PROGRAM
 describe("item 2: a member renamed onto a METHOD's written name", () => {
   const SRC = `FUNCTION_BLOCK FB
 VAR start : INT := 1; start_ : INT := 2; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
-METHOD start__ : INT
+METHOD PUBLIC start__ : INT
 start__ := 3;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -127,7 +127,7 @@ END_INTERFACE
     [
       "a base block",
       `FUNCTION_BLOCK FBB
-METHOD start_ : INT
+METHOD PUBLIC start_ : INT
 start_ := 3;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -151,10 +151,10 @@ END_FUNCTION_BLOCK
         const errors = compiled(
           `FUNCTION_BLOCK FB ${head}
 VAR start : INT := 1; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
-METHOD start_ : INT
+METHOD PUBLIC start_ : INT
 start_ := 3;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -183,10 +183,10 @@ END_PROGRAM
         {
           source: `FUNCTION_BLOCK FBL
 VAR start : INT := 1; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
-METHOD start_ : INT
+METHOD PUBLIC start_ : INT
 start_ := 3;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -217,10 +217,10 @@ INTERFACE I_X EXTENDS I_B
 METHOD Other : INT END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS I_X
-METHOD I_X : INT
+METHOD PUBLIC I_X : INT
   I_X := 5;
 END_METHOD
-METHOD Other : INT
+METHOD PUBLIC Other : INT
   Other := 6;
 END_METHOD
 END_FUNCTION_BLOCK

@@ -36,6 +36,7 @@ import {
 } from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
+import { unspecifiedAccess } from "./oop-rules.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
@@ -16097,7 +16098,7 @@ export class TypeChecker {
     error(
       method.visibility === "PRIVATE"
         ? `Cannot call PRIVATE method '${method.name}' of '${declaring.name}' from outside '${declaring.name}'.`
-        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
       span,
     );
   }
@@ -36562,18 +36563,36 @@ export class TypeChecker {
   ): void {
     if (fbType === undefined) return;
     const name = this.aliasBase(fbType);
-    // A block with a base that is not known may inherit inputs
     let block = this.symbolTables.lookupFunctionBlock(name);
     const declared = block?.name ?? name;
-    for (let depth = 0; block !== undefined; depth++) {
-      if (block.declaration?.extends === undefined) break;
+    const names: string[] = [];
+    for (let depth = 0; ; depth++) {
+      // A block or base that is not known may have inputs
+      if (block === undefined || depth > 32) return;
+      const own =
+        block.libraryName !== undefined
+          ? [...block.inputs, ...block.inouts].map((v) => v.name)
+          : block.declaration.varBlocks
+              .filter(
+                (b) =>
+                  b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+              )
+              .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      for (const n of own) {
+        if (!names.includes(n.toUpperCase())) names.push(n.toUpperCase());
+      }
+      if (block.declaration?.extends === undefined) {
+        // An older archive does not record a base
+        if (
+          block.libraryName !== undefined &&
+          block.libraryMethodNames === undefined
+        ) {
+          return;
+        }
+        break;
+      }
       block = this.symbolTables.lookupFunctionBlockBase(block);
-      if (depth > 32) return;
     }
-    if (block === undefined) return;
-    const names = (this.fbPositionalParameters(name) ?? []).map((p) =>
-      p.name.toUpperCase(),
-    );
     const args = stripEnEno([...call.arguments]).filter((a) => !a.isOutput);
     const claimed = claimedArgumentSlots(args, call.omittedArguments);
     const taken = names.filter((n) => claimed.has(n)).length;
@@ -36597,7 +36616,12 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (expr.arguments.some((a) => a.name === undefined)) {
+    // A METHOD of the own block goes before a global instance of its name
+    const ownMethod =
+      this.ownMethod(expr.functionName) !== undefined ||
+      (this.currentFBName !== undefined &&
+        this.libraryChainHasMethod(this.currentFBName, expr.functionName));
+    if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
       this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
     }
     const hasOutput = expr.arguments.some((a) => a.isOutput);

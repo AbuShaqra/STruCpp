@@ -13,7 +13,7 @@ import { compile } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const SOURCE3 = `FUNCTION_BLOCK FB
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INST c : Cnt; s : S; END_VAR
 c(start := 0); s.k(); M := c.n * 10 + s.k.n;
 END_METHOD
@@ -51,11 +51,11 @@ TYPE S : STRUCT a : INT; c : Cnt; END_STRUCT; END_TYPE
 FUNCTION_BLOCK FB
 VAR_TEMP c : Cnt := (start := 5); ts : S; arr : ARRAY[0..1] OF Cnt; END_VAR
 VAR_OUTPUT o, o1, o2 : INT; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_TEMP mc : Cnt; END_VAR
 mc(); M := mc.n;
 END_METHOD
-METHOD K : INT
+METHOD PUBLIC K : INT
 VAR_INST kc : Cnt; END_VAR
 kc(start := 0); K := kc.n;
 END_METHOD
@@ -89,7 +89,7 @@ END_PROGRAM
 FUNCTION_BLOCK FB
 VAR_TEMP t : INT := 5; s : STRING := 'x'; arr : ARRAY[0..1] OF INT; END_VAR
 VAR_OUTPUT o : INT; os : STRING; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INST k : INT := 40; v : ARRAY[0..1] OF INT := [7, 8]; END_VAR
 k := k + 1; M := k * 100 + v[1];
 END_METHOD

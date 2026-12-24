@@ -28,7 +28,7 @@ VAR
   pg : POINTER TO INT := ADR(gx);
 END_VAR
 VAR_OUTPUT o : INT; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR t : INT := 4; pt : POINTER TO INT := ADR(t); pm : POINTER TO INT := ADR(v); END_VAR
   pt^ := pt^ + 1;
   M := pt^ + pm^;
@@ -121,7 +121,7 @@ END_FUNCTION`),
     ]);
     expect(
       errorsFor(`FUNCTION_BLOCK FB
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR pm : POINTER TO INT := ADR(t.x); t : ST; END_VAR
   M := pm^;
 END_METHOD

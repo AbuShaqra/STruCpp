@@ -34,14 +34,14 @@ VAR PUBLIC pub : INT; END_VAR
 VAR PRIVATE priv : INT; END_VAR
 VAR PROTECTED prot : INT; END_VAR
 VAR INTERNAL intl : INT; END_VAR
-METHOD Own : INT
+METHOD PUBLIC Own : INT
 VAR other : FB_A; END_VAR
   Own := v + t + priv + THIS.priv + other.v + other.i + other.priv;
 END_METHOD
   o := i + v;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_D EXTENDS FB_A
-METHOD M : INT
+METHOD PUBLIC M : INT
   M := v + THIS.v + SUPER.prot + intl + i;
 END_METHOD
 END_FUNCTION_BLOCK

@@ -9,6 +9,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
+import { analyzeTestFile } from "../../src/semantic/analyzer.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
@@ -538,4 +540,256 @@ ${main(
       refusal(name, takes, got),
     ]);
   });
+});
+
+const redeclared = (
+  base: string,
+  own: string,
+  [baseVars, ownVars] = ["", ""],
+): string => `
+FUNCTION_BLOCK FA
+METHOD ${base} M : INT
+${baseVars}
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+METHOD ${own} M : INT
+${ownVars}
+M := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+
+describe.each(ALL)("the parameters of an OVERRIDE (%s)", (_name, options) => {
+  const vars = (base: string, own: string): string =>
+    redeclared("PUBLIC", "PUBLIC OVERRIDE", [base, own]);
+  const input = "VAR_INPUT a : INT; END_VAR";
+  const mismatch = (want: string, got: string): string =>
+    `Method 'M' in 'FB' has different signature than parent method in 'FA'. Expected: (${want}) : INT, got: (${got}) : INT.`;
+
+  it("are the base's", () => {
+    const all = `${input} VAR_OUTPUT b : INT; END_VAR VAR_IN_OUT c : REAL; END_VAR`;
+    expect(errorsOf(vars(all, all), options)).toEqual([]);
+    expect(errorsOf(vars(all, all.toLowerCase()), options)).toEqual([]);
+  });
+
+  it.each([
+    ["VAR_IN_OUT a : INT; END_VAR", "VAR_IN_OUT INT"],
+    ["VAR_OUTPUT a : INT; END_VAR", "VAR_OUTPUT INT"],
+    [`${input} VAR_OUTPUT b : REAL; END_VAR`, "INT, VAR_OUTPUT REAL"],
+    ["", "void"],
+  ])("have their kind: %s", (own, got) => {
+    expect(errorsOf(vars(input, own), options)).toEqual([mismatch("INT", got)]);
+  });
+
+  it("have their names", () => {
+    expect(
+      errorsOf(vars(input, "VAR_INPUT bb : INT; END_VAR"), options),
+    ).toEqual([
+      "Parameter 1 'bb' of method 'M' in 'FB' is named 'a' in the method of 'FA' it overrides",
+    ]);
+  });
+});
+
+describe.each(VENDOR)("a METHOD without OVERRIDE (%s)", (_name, options) => {
+  const other =
+    "Method 'M' of FUNCTION_BLOCK 'FB' has other parameters than the one it redeclares";
+  it("is a warning where its parameters are of another kind", () => {
+    const vars = (base: string, own: string): string[] =>
+      warningsOf(
+        redeclared("", "", [
+          `${base} a : INT; END_VAR`,
+          `${own} a : INT; END_VAR`,
+        ]),
+        options,
+      );
+    expect(vars("VAR_INPUT", "VAR_IN_OUT")).toContain(
+      `${other}: a call through the base block runs the base's`,
+    );
+    expect(vars("VAR_OUTPUT", "VAR_IN_OUT")).toContain(other);
+    expect(vars("VAR_INPUT", "VAR_INPUT")).toEqual([]);
+  });
+});
+
+describe("the access specifier of an OVERRIDE", () => {
+  const message = (own: string, base: string): string =>
+    `Method 'M' of FUNCTION_BLOCK 'FB' is ${own}, the one of 'FA' it overrides is ${base}: give both the same access specifier`;
+
+  it("is a warning in the vendor sets and an error under iec-3", () => {
+    const source = redeclared("PUBLIC", "PRIVATE OVERRIDE");
+    for (const [, options] of VENDOR) {
+      expect(warningsOf(source, options)).toContain(
+        message("PRIVATE", "PUBLIC"),
+      );
+    }
+    expect(errorsOf(source, IEC)).toEqual([message("PRIVATE", "PUBLIC")]);
+    for (const [, options] of ALL) {
+      expect(
+        warningsOf(redeclared("PROTECTED", "PROTECTED OVERRIDE"), options),
+      ).toEqual([]);
+    }
+  });
+
+  it("is PUBLIC when left out, and PROTECTED under iec-3", () => {
+    for (const [, options] of VENDOR) {
+      expect(warningsOf(redeclared("PUBLIC", "OVERRIDE"), options)).toEqual([]);
+    }
+    expect(errorsOf(redeclared("PUBLIC", "OVERRIDE"), IEC)).toEqual([
+      message(
+        "PROTECTED (it has no access specifier, which IEC 61131-3 reads as PROTECTED)",
+        "PUBLIC",
+      ),
+    ]);
+    expect(errorsOf(redeclared("", "OVERRIDE"), IEC)).toEqual([]);
+  });
+
+  it.each(ALL)("cannot reach a PRIVATE METHOD (%s)", (_name, options) => {
+    expect(errorsOf(redeclared("PRIVATE", "PUBLIC OVERRIDE"), options)).toEqual(
+      [
+        "Method 'M' of FUNCTION_BLOCK 'FB' cannot override the one of 'FA', which is PRIVATE to it",
+      ],
+    );
+    expect(errorsOf(redeclared("PRIVATE", "PUBLIC"), options)).toEqual([]);
+  });
+
+  it.each(VENDOR)("holds for a PROPERTY (%s)", (_name, options) => {
+    const prop = (head: string): string =>
+      `PROPERTY ${head} P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY`;
+    const source = (base: string, own: string): string =>
+      `FUNCTION_BLOCK FA\n${base}\nEND_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA\n${own}\nEND_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    expect(
+      warningsOf(source(prop("PUBLIC"), prop("PROTECTED OVERRIDE")), options),
+    ).toContain(
+      "Property 'P' of FUNCTION_BLOCK 'FB' is PROTECTED, the one of 'FA' it overrides is PUBLIC: give both the same access specifier",
+    );
+    expect(
+      errorsOf(source(prop("PRIVATE"), prop("OVERRIDE")), options),
+    ).toEqual([
+      "Property 'P' of FUNCTION_BLOCK 'FB' cannot override the one of 'FA', which is PRIVATE to it",
+    ]);
+    expect(errorsOf(source("", prop("OVERRIDE")), options)).toEqual([
+      "Property 'P' in 'FB' is marked OVERRIDE but no property 'P' exists in parent 'FA'.",
+    ]);
+  });
+});
+
+describe("OVERRIDE left out", () => {
+  const needed =
+    "Method 'M' of FUNCTION_BLOCK 'FB' replaces the one it inherits from 'FA': IEC 61131-3 requires OVERRIDE";
+  it("is an error under iec-3 only", () => {
+    expect(errorsOf(redeclared("PUBLIC", "PUBLIC"), IEC)).toEqual([needed]);
+    for (const [, options] of VENDOR) {
+      expect(warningsOf(redeclared("PUBLIC", "PUBLIC"), options)).toEqual([]);
+    }
+  });
+
+  it("is an error for a library's METHOD", () => {
+    const lib = library(
+      "FUNCTION_BLOCK FA\nMETHOD PUBLIC M : INT\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+    );
+    const source = (head: string): string =>
+      `FUNCTION_BLOCK FB EXTENDS FA\nMETHOD PUBLIC ${head} M : INT\nM := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\n${main("y : FB;")}`;
+    const options = { ...IEC, libraries: [lib] };
+    expect(errorsOf(source(""), options)).toEqual([needed]);
+    expect(errorsOf(source("OVERRIDE"), options)).toEqual([]);
+  });
+});
+
+describe("a METHOD without an access specifier", () => {
+  const source = (access: string): string => `
+FUNCTION_BLOCK FA
+METHOD ${access} M : INT
+M := 1;
+END_METHOD
+METHOD PUBLIC Own : INT
+Own := M() + THIS.M();
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+METHOD PUBLIC Derived : INT
+Derived := M();
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE S : STRUCT f : FA; END_STRUCT END_TYPE
+${main(
+  "y : FA; z : FB; s1 : S; i : INT;",
+  "i := y.Own() + z.Derived();\ni := y.M();\ni := s1.f.M();",
+)}`;
+  const refusal =
+    "Cannot call PROTECTED method 'M' of 'FA' from 'PROGRAM' (it has no access specifier, which IEC 61131-3 reads as PROTECTED).";
+
+  it("is PROTECTED under iec-3 and PUBLIC elsewhere", () => {
+    expect(errorsOf(source(""), IEC)).toEqual([refusal, refusal]);
+    for (const [, options] of [...VENDOR, ["", { strict: true }] as const]) {
+      expect(errorsOf(source(""), options)).toEqual([]);
+    }
+    expect(errorsOf(source("PUBLIC"), IEC)).toEqual([]);
+  });
+
+  it("does not provide an INTERFACE's METHOD under iec-3", () => {
+    const itf = (access: string): string => `
+INTERFACE I
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS I
+METHOD ${access} M : INT
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("y : FA; q : I; i : INT;", "q := y; i := q.M();")}`;
+    expect(errorsOf(itf(""), IEC)).toEqual([
+      "Method 'M' of FUNCTION_BLOCK 'FA' is PROTECTED (it has no access specifier, which IEC 61131-3 reads as PROTECTED), but INTERFACE 'I' declares it, whose members are PUBLIC",
+    ]);
+    expect(errorsOf(itf("PUBLIC"), IEC)).toEqual([]);
+    expect(errorsOf(itf(""))).toEqual([]);
+  });
+});
+
+it("counts a block's positional arguments in a test file", () => {
+  const source = `FUNCTION_BLOCK BASE
+VAR_INPUT a : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS BASE
+VAR_IN_OUT b : INT; END_VAR
+END_FUNCTION_BLOCK
+`;
+  const project = compile(source);
+  expect(project.errors).toEqual([]);
+  const errors = (call: string): string[] => {
+    const file = parseTestFile(
+      `TEST 't'\nVAR z : FB; r : INT; END_VAR\n${call}\nASSERT_TRUE(TRUE);\nEND_TEST\n`,
+      "t.st",
+    );
+    expect(file.errors).toEqual([]);
+    return analyzeTestFile(
+      file.testFile!,
+      project.symbolTables!,
+      project.ast,
+    ).errors.map((e) => e.message);
+  };
+  expect(errors("z(1, r);")).toEqual([]);
+  expect(errors("z(1, r, 3);")).toEqual([
+    "FUNCTION_BLOCK 'FB' takes 2 arguments, got 3",
+  ]);
+});
+
+it("counts a METHOD's arguments, not those of a global of its name", () => {
+  const source = (base: string): string => `
+FUNCTION_BLOCK NONE
+END_FUNCTION_BLOCK
+VAR_GLOBAL gr : NONE; END_VAR
+${base}
+FUNCTION_BLOCK FB EXTENDS FA
+VAR_OUTPUT w : INT; END_VAR
+w := GR(3);
+END_FUNCTION_BLOCK
+${main("y : FB;", "y();")}`;
+  const block =
+    "FUNCTION_BLOCK FA\nMETHOD PUBLIC GR : INT\nVAR_INPUT k : INT; END_VAR\nGR := k;\nEND_METHOD\nEND_FUNCTION_BLOCK\n";
+  expect(errorsOf(source(block))).toEqual([]);
+  expect(errorsOf(source(""), { libraries: [library(block)] })).toEqual([]);
 });

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * Rules for the members of a FUNCTION_BLOCK and an INTERFACE that need the
- * declarations only (IEC 61131-3 Ed. 3, 6.6.5 to 6.6.7).
+ * declarations only (IEC 61131-3 Ed. 3).
  */
 
 import type {
@@ -86,7 +86,7 @@ export function interfaceAccessProblems(
         }
         problems.push(
           error(
-            `${kindOf(member)} '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
+            `${kindOf(member)} '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}${member.kind === "MethodDeclaration" ? unspecifiedAccess(member) : ""}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
             member.sourceSpan,
           ),
         );
@@ -94,6 +94,100 @@ export function interfaceAccessProblems(
     }
   }
   return problems;
+}
+
+/** A redeclared METHOD with the one of the nearest base that has it, when the block knows that one. */
+export interface Redeclared {
+  own: MethodDeclaration;
+  base: MethodDeclaration;
+  /** The block that declares `base`. */
+  from: string;
+}
+
+/** The METHODs of `fb` a base has too. A base's ACTION is no METHOD. */
+export function redeclaredMethods(
+  fb: FunctionBlockDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+): Redeclared[] {
+  return ownMethods(fb).flatMap((own) => {
+    const upper = own.name.toUpperCase();
+    // Each block of a chain has its own FB_init, FB_reinit and FB_exit
+    if (/^FB_(RE)?INIT$|^FB_EXIT$/.test(upper)) return [];
+    for (const block of bases) {
+      const base = ownMethods(block).find(
+        (m) => m.name.toUpperCase() === upper,
+      );
+      if (base !== undefined) return [{ own, base, from: block.name }];
+    }
+    return [];
+  });
+}
+
+/** A METHOD that replaces an inherited one carries OVERRIDE; the rule of `iec-3`. */
+export function missingOverrideProblems(
+  fb: FunctionBlockDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+): OopProblem[] {
+  return redeclaredMethods(fb, bases)
+    .filter(({ own, base }) => !own.isOverride && base.visibility !== "PRIVATE")
+    .map(({ own, from }) =>
+      error(
+        `Method '${own.name}' of FUNCTION_BLOCK '${fb.name}' replaces the one it inherits from '${from}': IEC 61131-3 requires OVERRIDE`,
+        own.sourceSpan,
+      ),
+    );
+}
+
+const accessText = (m: MethodDeclaration | PropertyDeclaration): string =>
+  m.internal === true ? "INTERNAL" : m.visibility;
+
+/** An OVERRIDE keeps the base's access specifier: an error in `iec-3`, a warning elsewhere. */
+export function overrideAccessProblems(
+  fb: FunctionBlockDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+  iec3: boolean,
+): OopProblem[] {
+  type Pair = {
+    own: MethodDeclaration | PropertyDeclaration;
+    base: MethodDeclaration | PropertyDeclaration;
+    from: string;
+  };
+  const pairs: Pair[] = redeclaredMethods(fb, bases);
+  for (const own of fb.properties) {
+    for (const block of bases) {
+      const base = block.properties.find(
+        (p) => p.name.toUpperCase() === own.name.toUpperCase(),
+      );
+      if (base === undefined) continue;
+      pairs.push({ own, base, from: block.name });
+      break;
+    }
+  }
+  return pairs.flatMap(({ own, base, from }) => {
+    if (own.isOverride !== true) return [];
+    const what = `${kindOf(own)} '${own.name}' of FUNCTION_BLOCK '${fb.name}'`;
+    if (base.visibility === "PRIVATE") {
+      return [
+        error(
+          `${what} cannot override the one of '${from}', which is PRIVATE to it`,
+          own.sourceSpan,
+        ),
+      ];
+    }
+    if (accessText(own) === accessText(base)) return [];
+    const why = own.kind === "MethodDeclaration" ? unspecifiedAccess(own) : "";
+    const message = `${what} is ${accessText(own)}${why}, the one of '${from}' it overrides is ${accessText(base)}: give both the same access specifier`;
+    return [(iec3 ? error : warning)(message, own.sourceSpan)];
+  });
+}
+
+/** Why a METHOD written without an access specifier is PROTECTED; empty for any other. */
+export function unspecifiedAccess(
+  method: MethodDeclaration | undefined,
+): string {
+  return method?.defaultAccess === true && method.visibility === "PROTECTED"
+    ? " (it has no access specifier, which IEC 61131-3 reads as PROTECTED)"
+    : "";
 }
 
 /** The kind and name of a member, as a message gives them. */
