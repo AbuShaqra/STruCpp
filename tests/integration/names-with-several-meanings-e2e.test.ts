@@ -421,4 +421,25 @@ int main() { strucpp::Configuration_C c; c.P1.run(); std::cout << c.P1.R.get(); 
       run("", "s1 : S;", "r[0] := s1.a; r[1] := s1.m;", [base, derived]),
     ).toBe("3 7 0 0");
   });
+
+  it("a qualified library FUNCTION named like a standard one", () => {
+    const lib = library(
+      "LADD",
+      `FUNCTION ADD : INT VAR_INPUT a : INT; b : INT; END_VAR ADD := 9; END_FUNCTION
+       FUNCTION LIMIT : INT VAR_INPUT a : INT; b : INT; c : INT; END_VAR LIMIT := 9; END_FUNCTION
+       FUNCTION ROUND : INT VAR_INPUT a : INT; b : INT; END_VAR ROUND := 9; END_FUNCTION`,
+    );
+    const { errors } = check(
+      main("", "", "r[0] := LADD.ADD(1, 2); r[1] := ladd.LIMIT(1, 2, 3);"),
+      [lib],
+    );
+    expect(errors).toEqual(
+      ["ADD", "LIMIT"].map(
+        (name) =>
+          `'${name}' of library LADD cannot be called by its qualified name: the standard function '${name}' takes the same arguments and would be called; rename the library's FUNCTION`,
+      ),
+    );
+    // Arguments only the library's takes reach it
+    expect(run("", "", "r[0] := LADD.ROUND(1, 2);", [lib])).toBe("9 0 0 0");
+  });
 });

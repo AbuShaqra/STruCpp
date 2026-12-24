@@ -177,7 +177,10 @@ import {
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
-import { libraryOverloadFor } from "./library-overload.js";
+import {
+  libraryOverloadFor,
+  standardOverQualified,
+} from "./library-overload.js";
 import {
   exactIntegerValue,
   charLiteralUnits,
@@ -12859,6 +12862,7 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     if (isAnyArgument(expr)) return this.inferAnyArgument(expr, scope);
+    if (this.refuseQualifiedStandardName(expr)) return undefined;
     const errorsBefore = this.errors.length;
     delete expr.comparisonOperator;
     const type = this.inferCallType(expr, scope);
@@ -12873,6 +12877,30 @@ export class TypeChecker {
     expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
   }
+
+  /** Refuse `NS.LIMIT(1, 2, 3)` where the standard LIMIT would run instead of the library's. */
+  private refuseQualifiedStandardName(expr: FunctionCallExpression): boolean {
+    const library = standardOverQualified(
+      expr,
+      this.symbolTables,
+      this.stdRegistry,
+    );
+    if (library === undefined) return false;
+    if (!this.qualifiedStandardNames.has(expr)) {
+      this.qualifiedStandardNames.add(expr);
+      const span = expr.sourceSpan;
+      this.addError(
+        `'${expr.functionName}' of library ${library} cannot be called by its qualified name: the standard function '${expr.functionName}' takes the same arguments and would be called; rename the library's FUNCTION`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+    return true;
+  }
+
+  private readonly qualifiedStandardNames =
+    new WeakSet<FunctionCallExpression>();
 
   /** Whether the unit has an ANY input (any-inputs.ts added its descriptor TYPE). */
   private declaresAnyInputs(): boolean {
