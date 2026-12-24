@@ -510,7 +510,7 @@ Template implementations of all IEC 61131-3 standard functions:
 | Bitwise | AND, OR, XOR, NOT, MOVE |
 | Bit Shift | SHL, SHR, ROR, ROL |
 | Conversion | *_TO_* functions (INT_TO_REAL, REAL_TO_INT, etc.) |
-| String | LEN, LEFT, RIGHT, MID, CONCAT, FIND, REPLACE, INSERT, DELETE, UPPER, LOWER, TRIM |
+| String | LEN, LEFT, RIGHT, MID, CONCAT, FIND, REPLACE, INSERT, DELETE; TRIM (not of the standard) |
 | System | ADR, SIZEOF |
 
 Variadic functions (ADD, MUL, MIN, MAX) accept 2+ arguments via template parameter packs.

@@ -58,7 +58,7 @@ strucpp counter.st --test test_counter.st
 ```
 
 `--test --json` prints one machine-readable report instead of text (for an IDE): each file's tests with
-`name`, declaration `line`, `status` (`passed`, `failed` or `faulted`), and every failure's line, assertion kind
+`name`, declaration `line`, `status` (`passed`, `failed`, `faulted` or `skipped`), and every failure's line, assertion kind
 and message (operands spelled as written in the test file; a run-time fault names its site, `TEST`, `SETUP`,
 `TEARDOWN` or the POU, whose line is then in that POU's file); `diagnostics` is always present; `--list-tests --json` lists the tests without
 g++ or execution.
@@ -73,7 +73,7 @@ The report is one JSON object (`version: 2`):
     "tests": [{
       "name": "counts each call",
       "line": 6,
-      "status": "passed | failed | faulted",
+      "status": "passed | failed | faulted | skipped",
       "durationMs": 0,
       "failures": [{ "line": 9, "message": "c.Count expected 2, got 1", "assertion": "ASSERT_EQ" }]
     }]
@@ -85,9 +85,12 @@ The report is one JSON object (`version: 2`):
 
 `assertion` is the check's kind: `ASSERT_EQ`, `ASSERT_TRUE`, … as written, `ASSERT_TRUE` for a STRUCT
 `ASSERT_EQ`/`ASSERT_NEQ` and for `MOCK_VERIFY_CALLED`, `ASSERT_EQ` for `MOCK_VERIFY_CALL_COUNT`, and `EXCEPTION`
-for a run-time fault. `durationMs` is `0` (not measured); `skipped` is counted but no test is skipped today.
-Exit codes are `0` when all pass, `1` when a test fails or faults, and `2` on a compile/usage/link failure
-(then `files` is empty and `diagnostics` says why). For `--list-tests --json`, tests hold only `name` and
+for a run-time fault. `durationMs` is `0` (not measured). When a run ends early (a crash, or the time limit
+below), the test it ended in is `faulted` and those after it are `skipped`.
+Exit codes are `0` when all pass, `1` when a test fails or faults, and `2` when the tests could not run: a compile
+or link failure, no g++, an unreadable file, no test in the files, a bad dialect (then `files` is empty and
+`diagnostics` says why). A usage error such as an unknown option prints its message on stderr and no report
+([CLI.md](CLI.md#usage-errors-and-exit-codes)). For `--list-tests --json`, tests hold only `name` and
 `line`, `diagnostics` is empty when the files check, and `summary` has only `files` and `tests`.
 
 A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU compiled from the same sources — the
@@ -133,6 +136,26 @@ END_TEARDOWN
 ```
 
 SETUP runs before each test case, its variables starting from their declared initial values. TEARDOWN runs after each test case, also in a file with no SETUP, and also when the test failed, ended with `RETURN` or stopped on a run-time fault (a division by zero, an index out of bounds): the fault is reported as the test's failure after TEARDOWN has run. Variables declared in SETUP are accessible in all TEST blocks within the same file. A TEST variable of the same name hides the SETUP one in that test. With `named_global_lists`, `GVL.x` reaches the list global x also where a SETUP or TEST variable is named x.
+
+### Variable sections
+
+SETUP and TEST declare their variables in `VAR` blocks, `VAR CONSTANT` included. `VAR_TEMP`, the qualifiers RETAIN, NON_RETAIN and
+PERSISTENT (the feature `persistent_variables`) and `VAR_STAT` (the feature `var_stat`) are accepted too. A `VAR_EXTERNAL` must name a global of
+the sources and is that global (`VAR_EXTERNAL 'gx' in TEST 'x' has no matching VAR_GLOBAL declaration`); naming the global directly needs no
+declaration. TEARDOWN has no variables of its own: it uses SETUP's.
+
+Refused, each with a message of its own:
+
+| Written | Message |
+|---------|---------|
+| `VAR_INPUT`, `VAR_OUTPUT`, `VAR_IN_OUT` | `VAR_INPUT is not allowed in TEST 'a': it has no caller; declare the variables in VAR` |
+| `VAR_GLOBAL` | `VAR_GLOBAL is not allowed in TEST 'a': a test names a global of the sources directly` |
+| `VAR PUBLIC` and the other access specifiers | `PUBLIC applies only to a VAR section of a FUNCTION_BLOCK, not to VAR here` |
+| `a AT %IX0.0 : BOOL` | `Located variable 'a' at %IX0.0 not allowed in TEST 'a': a test has no process image` |
+| `a : ARRAY[*] OF INT` | `'a' is a variable-length ARRAY[*] in TEST 'a': it needs fixed bounds there` |
+
+The words of the test syntax (`TEST`, `SETUP`, `MOCK` and the like) are names where they do not start their construct: a variable
+`mock : INT` or an input `b(test := 2)` works.
 
 ### TEST Blocks
 
@@ -186,7 +209,7 @@ With custom message:
 ASSERT_EQ(result, expected, 'calculation should match');
 ```
 
-An assertion of two values compares them as the operator does (`ASSERT_LT(a, b)` as `a < b`), with the same type rules, so two values that `=` refuses are refused here too. ASSERT_TRUE and ASSERT_FALSE take what an `IF` takes, so an INT is refused there: write `ASSERT_TRUE(i <> 0)`. ASSERT_NEAR takes numbers only. The values are read from left to right (`ASSERT_LT(Next(), Next())`). Under `iec-3` a comparison of a signed and an unsigned integer is refused in an assertion as elsewhere. A failure shows a pointer's value as an address (`16#...`, or `NULL`).
+An assertion of two values compares them as the operator does (`ASSERT_LT(a, b)` as `a < b`), with the same type rules, so two values that `=` refuses are refused here too. ASSERT_TRUE and ASSERT_FALSE take what an `IF` takes, so an INT is refused there: write `ASSERT_TRUE(i <> 0)`. ASSERT_NEAR takes numbers only. The values are read from left to right (`ASSERT_LT(Next(), Next())`). Under `iec-3` a comparison of a signed and an unsigned integer that share no type of 32 bits, such as a DINT and a UDINT, is refused in an assertion as elsewhere; an INT and a UINT compare. A failure shows a pointer's value as an address (`16#...`, or `NULL`).
 
 `ASSERT_EQ` and `ASSERT_NEQ` of two STRUCT values compare them field by field, as `a = b` does in a test body; like `a = b`, that needs the feature `struct_compare`. The dialect flags of the run (`--dialect`, `--feature`) apply to the test files too, so `XSIZEOF` works there under `vendor_operators`.
 
@@ -242,11 +265,26 @@ TEST 'controller uses sensor'
 END_TEST
 ```
 
-`MOCK instance` prevents the FB's body from executing but preserves its output values and tracks call count. Nested paths are supported: `MOCK config.device.sensor`. A test follows the member access rule of any code outside a function block (inputs written, outputs read, `VAR PUBLIC` sections; see the FUNCTION_BLOCK row of [IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)), with one exception: it may reach an instance it MOCKs, and the instances on the path to it, even when they are internal (`MOCK ctrl.sensor; ASSERT_EQ(ctrl.sensor.value, 0);`). Members of the mocked instance itself follow the normal rule.
+`MOCK instance` prevents the FB's body from executing but preserves its output values and tracks call count. What it names is an instance as any statement would write it: a variable, a member (`MOCK config.device.sensor`), an element, also with a computed index (`MOCK a[i]`, `MOCK ctrl.axes[1]`), a dereference (`MOCK p^`) or a `REFERENCE TO`. An index outside the bounds is a run-time fault. Anything but an instance is refused, a whole ARRAY included (`MOCK takes an instance of a FUNCTION_BLOCK; 'b' is an ARRAY`). A test follows the member access rule of any code outside a function block (inputs written, outputs read, `VAR PUBLIC` sections; see the FUNCTION_BLOCK row of [IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)), with one exception: it may reach an instance it MOCKs, and the instances on the path to it, even when they are internal (`MOCK ctrl.sensor; ASSERT_EQ(ctrl.sensor.value, 0);`). Members of the mocked instance itself follow the normal rule.
 
 A mock belongs to the test that set it. An instance that outlives the test (a global, or a member of the one instance
 of a PROGRAM such as `MAIN.fa`) is no longer mocked when the next test starts, and its call count starts from 0 again; its
 variables keep their values, as every global's do. A `MOCK` in SETUP holds for each test of the file.
+
+The mock statements may stand inside `IF`, `CASE`, `FOR`, `WHILE` or `REPEAT` in a TEST or SETUP body, as assertions may, and act when they run:
+
+```
+TEST 'every axis is called once'
+VAR ctrl : Controller; i : INT; END_VAR
+    FOR i := 0 TO 2 DO
+        MOCK ctrl.axes[i];
+    END_FOR;
+    ctrl();
+    FOR i := 0 TO 2 DO
+        MOCK_VERIFY_CALL_COUNT(ctrl.axes[i], 1);
+    END_FOR;
+END_TEST
+```
 
 What a MOCK skips is the instance's body: a call `inst(...)` still counts, but runs none of the block's code, nor the base body a `SUPER^()` in it would run. A METHOD or property called on a mocked instance still runs, and a member instance the mocked block holds keeps its own mock state. A path through a PROGRAM instance names its member as written (`VAR m : MAIN; END_VAR MOCK m.cell.axis;`).
 
@@ -265,7 +303,7 @@ TEST 'uses mocked Add'
 END_TEST
 ```
 
-The mock is scoped to the current test -- the real function is restored for the next test.
+The mock starts where the statement runs (one in an `IF` that is not taken mocks nothing) and is scoped to the current test: the real function is restored for the next test. A `MOCK_FUNCTION` in SETUP holds for each test of the file.
 
 ### Mock Verification
 
@@ -273,6 +311,8 @@ The mock is scoped to the current test -- the real function is restored for the 
 |-----------|-------------|
 | `MOCK_VERIFY_CALLED(instance)` | Assert the mocked FB was invoked at least once |
 | `MOCK_VERIFY_CALL_COUNT(instance, n)` | Assert exact invocation count |
+
+Only calls made while the instance is mocked are counted: for one that is not mocked, `MOCK_VERIFY_CALLED` fails.
 
 ## How It Works
 
@@ -289,15 +329,52 @@ The `--test` mode:
 5. Compiles the test binary with g++ (C++17)
 6. Runs the binary and reports results
 
-The exit code is 0 if all tests pass, non-zero otherwise.
+All tests of a run together may take 30 seconds; `--test-timeout <seconds>` sets another limit (`0`: none). A run that reaches it is
+stopped, as a run is that crashes. The tests that finished keep their results, the one it ended in fails, and the rest is not run:
+
+```
+  [PASS] ok
+  [FAIL] l (the test run took longer than its limit of 2 s, which --test-timeout <seconds> sets)
+
+1 test was not run
+```
+
+A crash reads `[FAIL] crash (crashed with signal SIGSEGV: a wild pointer or endless recursion)`.
+
+The exit code is 0 if all tests pass and 1 if one fails or the sources or test files do not compile; with `--json` and `--list-tests` the
+latter is 2 (see [CLI.md](CLI.md#usage-errors-and-exit-codes)).
 
 ## Output
 
 ```
-[test_counter.st]
-  PASS: increments on each call
-  FAIL: reset clears count
-    Assertion failed at line 15: ASSERT_EQ(c.count, 0) - got 3
+STruC++ Test Runner v1.0
 
-Results: 1 passed, 1 failed
+test_counter.st
+  [PASS] increments on each call
+         ASSERT_EQ failed: c.count expected 0, got 3
+         at test_counter.st:18
+  [FAIL] reset clears count
+
+-----------------------------------------
+2 tests, 1 passed, 1 failed
 ```
+
+A failure stands above the name of its test, with the place of the assertion and, on a line `Message: ...`, the assertion's own message.
+Each test file has a report of its own, with its own count; there is no total over several files.
+
+| Assertion | Failure text |
+|-----------|--------------|
+| `ASSERT_EQ(a, 3)` | `ASSERT_EQ failed: a expected 3, got 2` |
+| `ASSERT_NEQ(a, 2)` | `ASSERT_NEQ failed: a should not equal 2` |
+| `ASSERT_TRUE(b)`, `ASSERT_FALSE(b)` | `ASSERT_TRUE failed: b expected TRUE, got FALSE` |
+| `ASSERT_GT(a, 5)`, and `<`, `>=`, `<=` alike | `ASSERT_GT failed: a expected > 5, got 2` |
+| `ASSERT_NEAR(a, 3.0, 0.1)` | `ASSERT_NEAR failed: a expected 3 +/- 0.1, got 2` |
+| `ASSERT_EQ(x, y)` of two STRUCTs | `ASSERT_TRUE failed: x = y expected TRUE, got FALSE` |
+| `MOCK_VERIFY_CALLED(f)` | `ASSERT_TRUE failed: MOCK_VERIFY_CALLED(f) expected TRUE, got FALSE` |
+| `MOCK_VERIFY_CALL_COUNT(f, 2)` | `ASSERT_EQ failed: f call count expected 2, got 1` |
+
+Values are written as in ST: a BOOL as `TRUE` or `FALSE`, a duration, date or time as its literal (`LTIME#1s`, `D#2020-01-01`), an
+enumeration by the name of its value (`e1 expected Run, got Idle`), a STRING in quotes. A REAL is written with the digits that tell it apart: `r` of 0.3
+compared with the LREAL literal `0.3` gives `r expected 0.3, got 0.30000001192092896`.
+
+A run-time fault is given beside the name: `[FAIL] fault (exception: Division by zero in DV, line 5, task TEST 'fault')`.
