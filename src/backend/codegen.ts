@@ -15400,7 +15400,10 @@ export class CodeGenerator {
           : (this.currentScopeVarTypeRefs.get(nameUpper) ??
             (nameUpper === this.currentFunctionName?.toUpperCase()
               ? this.currentFunctionResult
-              : undefined));
+              : (this.inheritedMemberTypeRef(nameUpper) ??
+                (this.baseChainDeclared()
+                  ? this.namespaceGlobalTypeRef(nameUpper)
+                  : undefined))));
     const reached = !hasAccess
       ? base
       : base === undefined

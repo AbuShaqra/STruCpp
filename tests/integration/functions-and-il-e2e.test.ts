@@ -492,13 +492,8 @@ END_PROGRAM
 });
 
 describe("REF= with a REF_TO that is a global", () => {
-  const message = (line: number, name: string): string =>
-    `${line}: REF= binds a REFERENCE TO; '${name}' is a REF_TO: assign it with ':= REF(...)'`;
-
-  it("refuses the global, its member, element and alias, and a PROPERTY", () => {
-    const src = `TYPE T : STRUCT p : REF_TO INT; END_STRUCT; END_TYPE
-TYPE RI : REF_TO INT; END_TYPE
-VAR_GLOBAL gp : REF_TO INT; g : T; ga : ARRAY[0..1] OF REF_TO INT; gr : RI; gx : INT; END_VAR
+  it("refuses a PROPERTY of one, whose SET takes REF(...)", () => {
+    const src = `VAR_GLOBAL gx : INT; END_VAR
 FUNCTION_BLOCK FB
 VAR p : REF_TO INT; END_VAR
 PROPERTY PUBLIC Q : REF_TO INT
@@ -508,19 +503,11 @@ END_PROPERTY
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR f : FB; END_VAR
-gp REF= gx;
-g.p REF= gx;
-ga[1] REF= gx;
-gr REF= gx;
 f.Q REF= gx;
 END_PROGRAM
 `;
     const expected = [
-      message(13, "gp"),
-      message(14, "g.p"),
-      message(15, "ga[...]"),
-      message(16, "gr"),
-      message(17, "f.Q"),
+      "11: REF= cannot bind the PROPERTY 'f.Q', a REF_TO: assign it with ':= REF(...)'",
     ];
     expect(errorsOf(src)).toEqual(expected);
     expect(errorsOf(src, SETS.twincat)).toEqual(expected);

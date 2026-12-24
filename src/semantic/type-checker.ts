@@ -21185,23 +21185,15 @@ export class TypeChecker {
     );
   }
 
-  /** Positions of the REF= targets refused by {@link refuseGlobalRefToRebind}. */
+  /** Positions of the REF= targets refused by {@link refusePropertyRefToRebind}. */
   private refusedRefToRebinds = new Set<string>();
 
-  /**
-   * `gp REF= x` with `gp` a global REF_TO, or a member, element or PROPERTY of
-   * that type: REF= binds a REFERENCE TO; a REF_TO is assigned REF(x).
-   */
-  private refuseGlobalRefToRebind(
+  /** `f.P REF= x` with P a PROPERTY of a REF_TO: its SET takes REF(x). */
+  private refusePropertyRefToRebind(
     target: VariableExpression,
     scope: Scope,
   ): void {
-    const sym = this.isSelfMember(target)
-      ? undefined
-      : scope.lookup(target.name);
-    const global = sym?.kind === "variable" && sym.isGlobal && !sym.isExternal;
     if (
-      !global &&
       this.copiedPropertyValue(target, scope, false, true, true) === undefined
     ) {
       return;
@@ -21212,7 +21204,7 @@ export class TypeChecker {
     this.refusedRefToRebinds.add(at);
     const name = [target.name, ...target.fieldAccess].join(".");
     this.addError(
-      `REF= binds a REFERENCE TO; '${name}${target.subscripts.length > 0 ? "[...]" : ""}' is a REF_TO: assign it with ':= REF(...)'`,
+      `REF= cannot bind the PROPERTY '${name}', a REF_TO: assign it with ':= REF(...)'`,
       startLine,
       startCol,
       file,
@@ -28372,8 +28364,17 @@ export class TypeChecker {
                 stmt.target.sourceSpan.startCol,
                 stmt.target.sourceSpan.file,
               );
-            } else if (refKind === "ref_to") {
-              this.refuseGlobalRefToRebind(stmt.target, scope);
+            } else {
+              if (refKind === "ref_to") {
+                this.refusePropertyRefToRebind(stmt.target, scope);
+              }
+              this.refuseUnlikeKinds(
+                dereferenced(this.expandAccessAlias(declared)),
+                this.declaredValueType(stmt.source, scope),
+                stmt.source,
+                (to, from) =>
+                  `A reference to ${to} cannot refer to a variable of type ${from}`,
+              );
             }
           }
         }
