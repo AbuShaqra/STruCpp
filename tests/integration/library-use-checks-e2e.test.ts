@@ -777,6 +777,20 @@ p := REF(a); p^ := 7; r[7] := Fq(); FOR a := 1 TO 3 DO r[8] := r[8] + a; END_FOR
     ]);
   });
 
+  it("leaves an unknown name to the namespace of the list's name", () => {
+    const libraries = [
+      library(`${QUALIFIED}VAR_GLOBAL a : INT := 4; END_VAR\n`, TWINCAT),
+    ];
+    const of = (value: string): string[] =>
+      messages(
+        build(main("r : INT;", `r := ${value};`), libraries, TWINCAT).errors,
+      );
+    expect(of("LA.a")).toEqual([]);
+    expect(of("LA.zz")).toEqual([
+      "Library LA (namespace 'LA') declares no 'ZZ'",
+    ]);
+  });
+
   it("needs the features the sources' lists and namespaces need", () => {
     const libraries = [
       library([

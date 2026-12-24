@@ -835,9 +835,14 @@ export function lowerLibraryNamespaces(
       }
       return listVariable([space!], member, path.slice(1), span);
     }
-    const having = [...namespaces.values()].filter(
-      (n) => n.source !== true && n.lists?.has(upper) === true,
-    );
+    // Of a list and a namespace of one name, the namespace reports what neither has
+    const having = [...namespaces.values()].filter((n) => {
+      const list = n.source === true ? undefined : n.lists?.get(upper);
+      return (
+        list !== undefined &&
+        (space === undefined || list.variables.has(member))
+      );
+    });
     return having.length === 0
       ? undefined
       : listVariable(having, upper, path, span);
