@@ -2000,6 +2000,15 @@ export class STParser extends CstParser {
     );
   }
 
+  /** `NOT q =>`: an output captured as its complement. */
+  private isNegatedOutputAhead(): boolean {
+    return (
+      this.LA(1).tokenType === tokens.NOT &&
+      this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
+      this.LA(3).tokenType === tokens.OutputAssign
+    );
+  }
+
   private isIdentifierOrKeywordToken(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier || CONTEXTUAL_KEYWORDS.has(tokenType)
@@ -2088,6 +2097,11 @@ export class STParser extends CstParser {
    * long label lists.
    */
   private isCaseLabelStart(): boolean {
+    // `MOD(7, 4)`: the operator's name as a function call
+    const callAt = (i: number): boolean =>
+      [tokens.MOD, tokens.AND, tokens.OR, tokens.XOR].includes(
+        this.LA(i).tokenType,
+      ) && this.LA(i + 1).tokenType === tokens.LParen;
     const la1Type = this.LA(1).tokenType;
     // Case labels must start with a value expression: integer literal,
     // identifier, contextual keyword, typed literal (INT#-7) or typed enum
@@ -2102,6 +2116,7 @@ export class STParser extends CstParser {
       la1Type !== tokens.WideStringLiteral &&
       la1Type !== tokens.TypedStringLiteral &&
       la1Type !== tokens.LParen &&
+      !callAt(1) &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;
@@ -2142,6 +2157,10 @@ export class STParser extends CstParser {
         continue;
       } else if (OPERATOR_KEYWORDS.has(t)) {
         if (needValue) {
+          if (callAt(i)) {
+            previousPrefix = undefined;
+            continue;
+          }
           if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
             needValue = false;
             previousPrefix = undefined;
@@ -3248,11 +3267,11 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Power expression
+   * Power expression: `a ** b ** c` is `(a ** b) ** c` (Ed. 3, Power_Expr)
    */
   public powerExpression = this.RULE("powerExpression", () => {
     this.SUBRULE(this.unaryExpression);
-    this.OPTION(() => {
+    this.MANY(() => {
       this.CONSUME(tokens.Power);
       this.SUBRULE2(this.unaryExpression);
     });
@@ -3753,13 +3772,18 @@ export class STParser extends CstParser {
 
   /**
    * Single argument (positional or named). A named argument may omit its
-   * value (`X := ,`, `Y => )`).
+   * value (`X := ,`, `Y => )`), and `NOT` may stand before an output's name.
    */
   public argument = this.RULE("argument", () => {
     this.OR([
       {
-        GATE: (): boolean => this.isNamedArgumentAhead(),
+        GATE: (): boolean =>
+          this.isNamedArgumentAhead() || this.isNegatedOutputAhead(),
         ALT: (): void => {
+          this.OPTION2({
+            GATE: (): boolean => this.isNegatedOutputAhead(),
+            DEF: (): IToken => this.CONSUME(tokens.NOT),
+          });
           this.SUBRULE(this.identifierOrKeyword);
           this.OR2([
             { ALT: () => this.CONSUME(tokens.Assign) },

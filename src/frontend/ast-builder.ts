@@ -4915,6 +4915,9 @@ export class ASTBuilder {
       value,
       ...(name !== undefined ? { name } : {}),
       ...(exprNode === undefined ? { omitted: true as const } : {}),
+      ...(isOutput && children.NOT !== undefined
+        ? { negated: true as const }
+        : {}),
     };
   }
 

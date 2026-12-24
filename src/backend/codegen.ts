@@ -428,6 +428,8 @@ interface InOutCopyArg {
   widenOut?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
   ltimeIntoTime?: true;
+  /** `NOT q => x`: a BOOL copied in and out as its complement. */
+  negated?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
   valueRef?: true;
   /** An element or bit of a composite shared global: its indices read once, outside the lock. */
@@ -11476,7 +11478,7 @@ export class CodeGenerator {
     if (propWrite !== undefined && cppType !== undefined) {
       const outValue = capture
         ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
-        : this.capturedEnum(arg, tmp);
+        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
       return {
         declaration: `${cppType} ${tmp};`,
         copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
@@ -11486,21 +11488,24 @@ export class CodeGenerator {
     const copyIn =
       copyArg.ltimeIntoTime === true
         ? `TO_LTIME(${read})`
-        : arg.inOutEnum !== undefined
-          ? this.inOutEnumCast(
-              arg,
-              arg.unionMember === true ? `union_value(${read})` : read,
-              true,
-            )
-          : arg.unionMember === true
-            ? `union_value(${read})`
-            : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
-              ? this.structBaseCopyExpression(
-                  read,
-                  arg.structCopyFrom,
-                  arg.structCopyTo,
-                )
-              : read;
+        : copyArg.negated === true
+          ? `!${arg.unionMember === true ? `union_value(${read})` : read}`
+          : arg.inOutEnum !== undefined
+            ? this.inOutEnumCast(
+                arg,
+                arg.unionMember === true ? `union_value(${read})` : read,
+                true,
+              )
+            : arg.unionMember === true
+              ? `union_value(${read})`
+              : arg.structCopyFrom !== undefined &&
+                  arg.structCopyTo !== undefined
+                ? this.structBaseCopyExpression(
+                    read,
+                    arg.structCopyFrom,
+                    arg.structCopyTo,
+                  )
+                : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
@@ -11537,7 +11542,9 @@ export class CodeGenerator {
           ? `${copyArg.widenOut}(${v})`
           : copyArg.ltimeIntoTime === true
             ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
-            : v;
+            : copyArg.negated === true
+              ? `!${v}`
+              : v;
     const outRaw = outOf(tmp);
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
@@ -11594,7 +11601,13 @@ export class CodeGenerator {
       copyOut === `${read} = ${out};`
     ) {
       const inOf = (v: string): string =>
-        narrowed(copyArg.ltimeIntoTime === true ? `TO_LTIME(${v})` : v);
+        narrowed(
+          copyArg.ltimeIntoTime === true
+            ? `TO_LTIME(${v})`
+            : copyArg.negated === true
+              ? `!${v}`
+              : v,
+        );
       return {
         declaration: `auto& ${tmp}_ref = ${read}; ${cppType} ${tmp}; ${tmp} = ${inOf(`${tmp}_ref`)};`,
         copyOut: `${tmp}_ref = ${out};`,
@@ -13775,6 +13788,7 @@ export class CodeGenerator {
       (call.arguments.some(
         (a) =>
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.value.kind === "VariableExpression" &&
             a.value.inOutReference === true) ||
@@ -13803,6 +13817,7 @@ export class CodeGenerator {
           isUnionMember(a.value) ||
           rendersBound(a.value) ||
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.isOutput && isProperty(a.value)),
       )
@@ -13848,6 +13863,7 @@ export class CodeGenerator {
       if (arg.inOutTemp === true) continue;
       const value = arg.value;
       if (value.kind !== "VariableExpression") continue;
+      const negated = arg.negated === true ? { negated: true as const } : {};
       // A STRING of another length bound to a plain STRING (254) parameter
       // of a library POU, which keeps its own default: copied.
       const otherLength =
@@ -13940,11 +13956,13 @@ export class CodeGenerator {
           value,
           cppType: this.inOutParamType(param.type),
           property: true as const,
+          ...negated,
         });
       } else if (
         param.blockType === "VAR_OUTPUT" &&
         !isUnionMember(value) &&
         (arg.inOutCopy === true ||
+          arg.negated === true ||
           otherLength ||
           (this.sizedStringLength(param.type) !== undefined &&
             !this.hasStringLength(
@@ -13978,6 +13996,7 @@ export class CodeGenerator {
           ...(arg.ltimeIntoTime === true
             ? { ltimeIntoTime: true as const }
             : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -13987,6 +14006,7 @@ export class CodeGenerator {
         const otherSize =
           isUnionMember(value) &&
           (arg.inOutCopy === true ||
+            arg.negated === true ||
             otherLength ||
             (this.sizedStringLength(param.type) !== undefined &&
               !this.hasStringLength(
@@ -13997,6 +14017,7 @@ export class CodeGenerator {
           value,
           ...(otherSize ? { cppType: this.inOutParamType(param.type) } : {}),
           ...(isCompositeGlobal(value) ? { sharedElement: true as const } : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -18732,7 +18753,13 @@ export class CodeGenerator {
    * UNION member, another type) rather than bound to it.
    */
   private isCopiedArgument(a: Argument): boolean {
-    if (a.inOutCopy === true || a.inOutBindsTarget === true) return true;
+    if (
+      a.inOutCopy === true ||
+      a.negated === true ||
+      a.inOutBindsTarget === true
+    ) {
+      return true;
+    }
     const v = a.value;
     if (v.kind !== "VariableExpression") return false;
     if (v.unionMember === true) return true;
@@ -21538,7 +21565,11 @@ export class CodeGenerator {
         for (const arg of outputs) {
           if (arg.name === undefined) continue;
           const member = `${recv}.${this.fbParamMemberName(arg.name.toUpperCase(), ownerType)}`;
-          this.emitCaptureToLvalue(arg.value, member, bi);
+          this.emitCaptureToLvalue(
+            arg.value,
+            arg.negated === true ? `!${member}` : member,
+            bi,
+          );
         }
       },
       `${recv}.ENO`,
@@ -22275,10 +22306,44 @@ export class CodeGenerator {
     args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
   }
 
+  /** Whether `expr` yields a BOOL, also in an initial value no checker typed. */
+  private yieldsBool(expr: Expression): boolean {
+    const known = expr.resolvedType;
+    if (known?.typeKind === "elementary") {
+      return this.elementaryAliasBase(typeNameUtil(known)) === "BOOL";
+    }
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.yieldsBool(expr.expression);
+      case "UnaryExpression":
+        return expr.operator === "NOT" && this.yieldsBool(expr.operand);
+      case "BinaryExpression":
+        return (
+          isComparison(expr.operator) ||
+          (["AND", "OR", "XOR"].includes(expr.operator) &&
+            this.yieldsBool(expr.left) &&
+            this.yieldsBool(expr.right))
+        );
+      case "FunctionCallExpression": {
+        const name = expr.functionName.toUpperCase();
+        if (["AND", "OR", "XOR", "NOT"].includes(name)) {
+          return stripEnEno([...expr.arguments]).every((a) =>
+            this.yieldsBool(a.value),
+          );
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return this.elementaryAliasBase(this.inferExprType(expr)) === "BOOL";
+  }
+
   /**
    * AND/OR/XOR whose arguments are of different integer or bit-string types:
    * every argument is passed as the call's type, which the checker gave as the
-   * infix form's (a signed and an unsigned one widen). True when cast.
+   * infix form's (a signed and an unsigned one widen). A BOOL call takes every
+   * argument as IEC_BOOL: a comparison is a raw bool. True when cast.
    */
   private castBitwiseCallArgs(
     args: string[],
@@ -22291,10 +22356,13 @@ export class CodeGenerator {
       type?.typeKind === "elementary"
         ? typeNameUtil(type).toUpperCase()
         : (expr.enumResultBase?.toUpperCase() ?? "");
-    const typeName = this.elementaryAliasBase(rawTypeName) ?? rawTypeName;
+    const typeName =
+      rawTypeName === "" && this.yieldsBool(expr)
+        ? "BOOL"
+        : (this.elementaryAliasBase(rawTypeName) ?? rawTypeName);
     if (
       INTEGER_RANGES[typeName] === undefined &&
-      !["BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
+      !["BOOL", "BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
     ) {
       return false;
     }
@@ -22305,7 +22373,7 @@ export class CodeGenerator {
         : this.inferExprType(a.value),
     );
     const typed = values.filter((t): t is string => t !== undefined);
-    if (typed.every((t) => t === typeName)) return false;
+    if (typeName !== "BOOL" && typed.every((t) => t === typeName)) return false;
     expr.arguments.forEach((a, i) => {
       if (isEnEnoArgument(a) || a.isOutput) return;
       args[i] = `static_cast<${this.iecValueType(typeName)}>(${args[i]})`;
@@ -22485,6 +22553,26 @@ export class CodeGenerator {
       }
     });
 
+    // A subrange variable is no IECVar<T> to the one-type templates: it is
+    // passed as its base type
+    if (!mixedOverloads && name !== "EXPT") {
+      argExprs.forEach((a, i) => {
+        if (isEnEnoArgument(a) || args[i] === undefined) return;
+        const declared = this.inferExprType(a.value);
+        const type = argTypes[i];
+        if (
+          type !== undefined &&
+          declared !== undefined &&
+          INTEGER_RANGES[type] !== undefined &&
+          a.value.addressInto === undefined &&
+          a.value.selectAs === undefined &&
+          this.heldAsSubrange(declared)
+        ) {
+          args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
+        }
+      });
+    }
+
     // Separate variable types from literal types
     const varTypes: string[] = [];
     const literalIndices: number[] = [];
@@ -22527,6 +22615,17 @@ export class CodeGenerator {
           const bits2 = getTypeBits(varTypes[i]!) ?? 0;
           if (bits2 > bits1) dominant = varTypes[i]!;
         }
+      }
+      // So does a long date or time literal beside a short value (`MAX(t, LTIME#3s)`)
+      const long = LONG_TEMPORAL_OF[SHORT_TEMPORAL[dominant] ?? dominant];
+      if (
+        long !== undefined &&
+        literalIndices.some((i) => {
+          const t = argTypes[i];
+          return t !== undefined && (SHORT_TEMPORAL[t] ?? t) === long;
+        })
+      ) {
+        dominant = long;
       }
       // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
       for (const i of mixedOverloads ? [] : literalIndices) {
@@ -26711,6 +26810,7 @@ export class CodeGenerator {
         enExpr = this.generateExpression(arg.value);
       } else if (nameUpper === "ENO" && arg.isOutput) {
         enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
       } else {
         filteredArgs.push(arg);
       }
@@ -26718,6 +26818,9 @@ export class CodeGenerator {
 
     return { enExpr, enoVar, filteredArgs };
   }
+
+  /** The targets written `NOT ENO => x`. */
+  private negatedEnos = new WeakSet<Expression>();
 
   /** `call` without its EN/ENO arguments, ordered as `call` is (sequencedCalls). */
   private strippedCall<T extends FunctionCallExpression | MethodCallExpression>(
@@ -26770,7 +26873,13 @@ export class CodeGenerator {
     // caller's ENO => target then reads it.
     if (instanceEnoDeclared && instanceEnoTarget !== null) {
       const copyOut = (atIndent: string, value: string): void => {
-        if (enoVar !== null) this.emitCaptureToLvalue(enoVar, value, atIndent);
+        if (enoVar !== null) {
+          this.emitCaptureToLvalue(
+            enoVar,
+            this.negatedEnos.has(enoVar) ? `!${value}` : value,
+            atIndent,
+          );
+        }
       };
       const run = (atIndent: string): void => {
         this.emit(`${atIndent}${instanceEnoTarget} = true;`);
@@ -26793,7 +26902,11 @@ export class CodeGenerator {
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
       if (enoVar !== null) {
-        this.emitCaptureToLvalue(enoVar, String(value), atIndent);
+        this.emitCaptureToLvalue(
+          enoVar,
+          String(this.negatedEnos.has(enoVar) ? !value : value),
+          atIndent,
+        );
       }
       if (instanceEnoTarget !== null) {
         this.emit(`${atIndent}${instanceEnoTarget} = ${value};`);
@@ -27125,6 +27238,7 @@ export class CodeGenerator {
               source,
             );
           }
+          if (arg.negated === true) source = `!${source}`;
           this.emitCaptureToLvalue(
             arg.value,
             arg.addressInto === undefined

@@ -859,6 +859,31 @@ const SHORT_TEMPORAL_KIND: Readonly<Record<string, string>> = {
   LDT: "DT",
 };
 
+/**
+ * Conversions from one kind of value to another whose result means nothing:
+ * neither Tables 22 to 27 nor the vendor conversions define one. A duration
+ * converts to and from a date as the time since 1970-01-01.
+ */
+const MEANINGLESS_CONVERSIONS: ReadonlyMap<string, readonly string[]> = new Map(
+  [
+    ["DATE", ["TOD"]],
+    ["TOD", ["DATE", "DT"]],
+    ["BOOL", ["TIME", "DATE", "TOD", "DT"]],
+    ["CHAR", ["TIME", "DATE", "TOD", "DT"]],
+    ["WCHAR", ["TIME", "DATE", "TOD", "DT"]],
+  ],
+);
+
+const SHIFT_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+]);
+
+/** The length and position inputs of the string functions. */
+const STRING_POSITIONS: ReadonlySet<string> = new Set(["L", "P"]);
+
 /** The number types a date or time meets in arithmetic (ANY_NUM and ANY_BIT but BOOL). */
 const TABLE35_NUMBERS: ReadonlySet<string> = new Set([
   "SINT",
@@ -2679,6 +2704,7 @@ export class TypeChecker {
         if (node.kind === "FunctionCallExpression") {
           this.checkInitialBoundCall(node as FunctionCallExpression, scope);
           this.refuseRealModCall(node as FunctionCallExpression, scope);
+          this.checkInitialStandardCall(node as FunctionCallExpression, scope);
           return;
         }
         if (node.kind !== "BinaryExpression") return;
@@ -2779,6 +2805,45 @@ export class TypeChecker {
           this.typeDefaultNotCalls(field.initialValue, global);
         }
       }
+    }
+  }
+
+  /**
+   * The argument types of a standard function call in an initial value that no
+   * typing reached (a STRUCT or TYPE default, an element of an initializer).
+   * On a copy: the call itself stays untyped.
+   */
+  private checkInitialStandardCall(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (
+      call.resolvedType !== undefined ||
+      this.boundStdFunctionCalls.has(call) ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return;
+    }
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    const copy = structuredClone(call);
+    this.bindStdFunctionCallArguments(copy, scope);
+    for (const arg of copy.arguments) this.resolveExprType(arg.value, scope);
+    this.errors.length = errors;
+    this.warnings.length = warnings;
+    if (this.checkTemporalFunction(copy, scope)) return;
+    this.validateFunctionCallArgs(copy, scope);
+    this.checkMeaninglessConversion(copy, scope);
+    // A TYPE's default is visited again in each variable that takes it
+    const once = (list: CompileError[], before: number): CompileError[] => {
+      const key = (e: CompileError): string =>
+        `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
+      const seen = new Set(list.slice(0, before).map(key));
+      return list.filter((e, i) => i < before || !seen.has(key(e)));
+    };
+    if (this.errors.length > errors) this.errors = once(this.errors, errors);
+    if (this.warnings.length > warnings) {
+      this.warnings = once(this.warnings, warnings);
     }
   }
 
@@ -15270,6 +15335,7 @@ export class TypeChecker {
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
       this.refuseArrayConversion(expr, scope);
+      this.checkMeaninglessConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
 
@@ -33961,6 +34027,23 @@ export class TypeChecker {
     return base !== undefined && base === shape(b);
   }
 
+  /** `NOT q => x` of an output that is no BOOL: an error. True when refused. */
+  private refuseNegatedOutput(arg: Argument, output: AccessType): boolean {
+    if (arg.negated !== true) return false;
+    const shape =
+      output.arrayDimensions !== undefined ||
+      (output.referenceKind ?? "none") !== "none";
+    if (!shape && this.ordinalBase(output.name) === "BOOL") return false;
+    const { startLine, startCol, file } = arg.sourceSpan;
+    this.addError(
+      `NOT before the output '${arg.name}': only a BOOL output is captured negated`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
+  }
+
   /** One output binding (see checkOutputBindings). */
   private checkOutputBinding(
     param: AccessType,
@@ -33968,6 +34051,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const value = arg.value;
+    if (this.refuseNegatedOutput(arg, param)) return;
     if (value.kind === "CallResultAccessExpression") {
       this.bindResultTarget(
         "A function or method's output",
@@ -39318,6 +39402,9 @@ export class TypeChecker {
       const upper = arg.name.toUpperCase();
       if (upper === "ENO") continue;
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
+      if (out !== undefined && this.refuseNegatedOutput(arg, out.type)) {
+        continue;
+      }
       if (arg.value.kind === "CallResultAccessExpression") {
         const boundType =
           arg.value.resolvedType ?? this.resolveExprType(arg.value, scope);
@@ -42781,6 +42868,7 @@ export class TypeChecker {
     if (this.refuseBoolArithmeticCall(expr, nameUpper, desc, scope)) return;
     this.refuseIntegerBitwiseCall(expr, nameUpper);
     this.checkSignedShiftOperand(expr, nameUpper);
+    this.checkBoolBesideNumber(expr, nameUpper);
 
     // Argument types against parameter constraints. EN/ENO are stripped:
     // they are not in the declared signature and would shift positions.
@@ -42824,6 +42912,15 @@ export class TypeChecker {
       // An alias (`TYPE TS : STRING(20)`) or subrange is checked as its base type.
       const argDisplay = (argType as ElementaryType).name;
       const argTypeName = this.subrangeBase(this.aliasBase(argDisplay));
+
+      const counted = this.checkIntegerArgument(
+        nameUpper,
+        param,
+        arg.value,
+        argTypeName,
+      );
+      if (counted) continue;
+      if (nameUpper === "ABS") this.checkBitStringAbs(arg.value, argTypeName);
 
       // Check specific type constraint
       if (param.constraint === "specific" && param.specificType) {
@@ -42900,6 +42997,141 @@ export class TypeChecker {
           );
         if (!canWiden) this.addError(message, startLine, startCol, file);
       }
+    }
+  }
+
+  /**
+   * The shift count N, MUX's selector K and the lengths and positions of the
+   * string functions are ANY_INT (Ed. 3 Tables 30, 32 and 34). A BOOL is an
+   * error, a REAL too for N and K, and a constant negative N a warning (an
+   * error under iec-3 and --strict). True when `value` needs no other check.
+   */
+  private checkIntegerArgument(
+    nameUpper: string,
+    param: { name: string; constraint: string; specificType?: string },
+    value: Expression,
+    typeName: string,
+  ): boolean {
+    const shift = SHIFT_FUNCTIONS.has(nameUpper) && param.name === "N";
+    const selector = nameUpper === "MUX" && param.name === "K";
+    const position =
+      param.specificType === "INT" && STRING_POSITIONS.has(param.name);
+    if (!shift && !selector && !position) return false;
+    const base = canonicalElementaryName(typeName).toUpperCase();
+    const { startLine, startCol, file } = value.sourceSpan;
+    const real = base === "REAL" || base === "LREAL";
+    if (
+      base === "BOOL" ||
+      (real && (!position || (this.inOutErrors && !this.strict)))
+    ) {
+      this.addError(
+        `Argument '${param.name}' of '${nameUpper}' expects ANY_INT, got ${base}; convert it with ${base}_TO_INT`,
+        startLine,
+        startCol,
+        file,
+      );
+      return true;
+    }
+    if (BIT_STRING_BITS[base] !== undefined) {
+      if (this.strict) {
+        this.addStrictError(strictConversionMessage(base, "INT"), value);
+      }
+      return true;
+    }
+    if (!shift || INTEGER_STORAGE[base] === undefined) return false;
+    const count = this.knownIntegerValue(value);
+    if (count !== undefined && count < 0n) {
+      const rotates = nameUpper === "ROL" || nameUpper === "ROR";
+      const message = `${nameUpper} by the negative count ${count}: a count below 0 is an error (IEC 61131-3 Table 30)`;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, startLine, startCol, file);
+      } else {
+        this.addWarning(
+          `${message}; ${rotates ? "it rotates the other way" : "the result is 0"}`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+    }
+    return true;
+  }
+
+  /**
+   * ABS of a bit string, which is no ANY_NUM: a warning, an error under iec-3
+   * and --strict; the feature unsigned_abs takes it.
+   */
+  private checkBitStringAbs(value: Expression, typeName: string): void {
+    const base = canonicalElementaryName(typeName).toUpperCase();
+    if (
+      BIT_STRING_BITS[base] === undefined ||
+      hasFeature(this.features, FEATURES.unsigned_abs)
+    ) {
+      return;
+    }
+    const message = `Argument 'IN' of 'ABS' expects ANY_NUM, got ${base}; a bit string is not a number: convert it with ${base}_TO_DINT or the like`;
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, startLine, startCol, file);
+    } else {
+      this.addWarning(message, startLine, startCol, file);
+    }
+  }
+
+  /**
+   * The inputs of MAX, MIN, LIMIT, SEL, MUX and the comparison functions are
+   * of one type, and BOOL converts to no number: an error for MAX, MIN and
+   * LIMIT, for the others a warning (an error under iec-3 and --strict). An
+   * untyped 0 or 1 beside a BOOL is a BOOL.
+   */
+  private checkBoolBesideNumber(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): void {
+    const skip = CHAR_COMPARE_FUNCTIONS.get(nameUpper);
+    if (skip === undefined || !this.isStandardFunctionName(nameUpper)) return;
+    const inputs = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(skip)
+      .map((a) => a.value);
+    const kinds = inputs.map((value) => {
+      const type = value.resolvedType;
+      if (type?.typeKind !== "elementary") return undefined;
+      const base = canonicalElementaryName(
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+      ).toUpperCase();
+      if (isUntypedIntegerConstant(value)) {
+        const constant = this.constantIntegerValue(unparenthesized(value));
+        return constant === 0n || constant === 1n ? undefined : base;
+      }
+      return base;
+    });
+    const bool = kinds.indexOf("BOOL");
+    const number = kinds.findIndex(
+      (k) =>
+        k === "REAL" ||
+        k === "LREAL" ||
+        (k !== undefined &&
+          INTEGER_STORAGE[k] !== undefined &&
+          k !== "BOOL" &&
+          BIT_STRING_BITS[k] === undefined),
+    );
+    if (bool < 0 || number < 0) return;
+    const { startLine, startCol, file } = inputs[bool]!.sourceSpan;
+    const message = `The inputs of '${nameUpper}' are of one type, and a BOOL is no ${kinds[number]!}; convert it with BOOL_TO_${kinds[number]!}`;
+    if (this.strict) {
+      this.addStrictError(
+        strictConversionMessage("BOOL", kinds[number]!),
+        inputs[bool]!,
+      );
+      return;
+    }
+    const always =
+      nameUpper === "MAX" || nameUpper === "MIN" || nameUpper === "LIMIT";
+    if (always || this.inOutErrors) {
+      this.addError(message, startLine, startCol, file);
+    } else {
+      this.addWarning(message, startLine, startCol, file);
     }
   }
 
@@ -44266,7 +44498,7 @@ export class TypeChecker {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
       const name = canonicalElementaryName(
-        this.aliasBase((type as ElementaryType).name),
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
       ).toUpperCase();
       if (
         INTEGER_STORAGE[name] === undefined &&
@@ -44407,6 +44639,56 @@ export class TypeChecker {
     }
     const message = `${upper} of an address keeps only part of it: ${narrow} cannot hold a 64-bit address; convert to __XWORD, LWORD or ULINT to keep it`;
     const span = arg.value.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
+  /**
+   * A conversion between kinds of value that has no meaning. A date or time
+   * into a character is an error; one of MEANINGLESS_CONVERSIONS is a
+   * warning, an error under iec-3 and --strict.
+   */
+  private checkMeaninglessConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(upper);
+    const target = typed?.toType ?? /^TO_(\w+)$/.exec(upper)?.[1];
+    const arg = stripEnEno(expr.arguments)[0];
+    if (target === undefined || arg === undefined) return;
+    if (!this.isStandardFunctionCall(expr, scope)) return;
+    const value = arg.value.resolvedType;
+    const source =
+      typed?.fromType ??
+      (value?.typeKind === "elementary"
+        ? this.subrangeBase(this.aliasBase((value as ElementaryType).name))
+        : undefined);
+    if (source === undefined) return;
+    const from = canonicalElementaryName(source).toUpperCase();
+    const to = canonicalElementaryName(target).toUpperCase();
+    const fromKind = SHORT_TEMPORAL_KIND[from] ?? from;
+    const toKind = SHORT_TEMPORAL_KIND[to] ?? to;
+    const span = expr.sourceSpan;
+    if (
+      SHORT_TEMPORAL_KIND[from] !== undefined &&
+      (to === "CHAR" || to === "WCHAR")
+    ) {
+      this.addError(
+        `'${upper}': IEC 61131-3 defines no conversion of ${from} to ${to}; convert it to a STRING with ${from}_TO_STRING`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+    if (MEANINGLESS_CONVERSIONS.get(fromKind)?.includes(toKind) !== true) {
+      return;
+    }
+    const message = `'${upper}' has no meaning: IEC 61131-3 defines no conversion of ${from} to ${to}`;
     if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
