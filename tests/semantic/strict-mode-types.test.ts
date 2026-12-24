@@ -254,7 +254,9 @@ END_PROGRAM
     pin(
       src,
       [],
-      [],
+      [
+        "13: The number 2 stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE",
+      ],
       [`11: ${conv("BOOL", "INT")}`, `13: ${conv("INT", "BOOL")}`],
     );
   });
