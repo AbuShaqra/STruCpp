@@ -48182,6 +48182,13 @@ export class TypeChecker {
     if (operand === undefined || operand.kind === "ArrayLiteralExpression") {
       return false;
     }
+    // Without the feature the access itself is refused
+    if (
+      operand.kind === "CallResultAccessExpression" &&
+      !hasFeature(this.features, FEATURES.call_result_access)
+    ) {
+      return true;
+    }
     const span = operand.sourceSpan;
     this.addError(
       `'${this.callText(operand)}' is an ARRAY, which ${operator} cannot take; apply it to its elements`,
