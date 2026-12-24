@@ -353,6 +353,8 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
   `STRING[1__0]`; Ed. 3 Table 5; also refused under `--dialect iec-3`, see DIALECTS.md);
 - the reserved names ON, STEP and MOVE for a variable, POU, method, type, field, enum value,
   configuration, resource, task or program instance (a FUNCTION may still be named MOVE);
+- positional and named arguments in one call, `f(3, o => z)`: a call names all its arguments or none
+  (also refused under `--dialect iec-3`);
 - a FOR loop with no statement in its body (an empty statement, `DO ; END_FOR`, is a
   body), a function result that is discarded, a missing `;` after END_IF, END_CASE,
   END_FOR, END_WHILE or END_REPEAT, an FB call naming a parameter the FB lacks, and a
