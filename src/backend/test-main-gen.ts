@@ -836,8 +836,7 @@ class TestFunctionGenerator {
           }
         }
       }
-      for (const stmt of setup?.body ?? [])
-        this.generateTestStatement(lines, stmt);
+      this.generateTestStatements(lines, setup?.body ?? []);
     });
     lines.push("        return true;");
     this.indent = savedIndent;
@@ -850,8 +849,7 @@ class TestFunctionGenerator {
     if (teardown) {
       this.indent = "        ";
       this.testCodegen.withTestFaultSite("TEARDOWN", () => {
-        for (const stmt of teardown.body)
-          this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, teardown.body);
       });
       this.indent = savedIndent;
     }
@@ -982,7 +980,7 @@ class TestFunctionGenerator {
       // Locals inside the lambda: a fault in their initialization still runs TEARDOWN
       this.testCodegen.withTestFaultSite("TEST", () => {
         this.generateTestLocals(lines, tc.varBlocks);
-        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, tc.body);
       });
       lines.push(`${this.indent}return true;`);
       this.indent = savedIndent;
@@ -995,7 +993,7 @@ class TestFunctionGenerator {
       // No teardown: generate body directly with early returns
       this.testCodegen.withTestFaultSite("TEST", () => {
         this.generateTestLocals(lines, tc.varBlocks);
-        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+        this.generateTestStatements(lines, tc.body);
       });
       lines.push(`${this.indent}return true;`);
     }
@@ -1112,6 +1110,27 @@ class TestFunctionGenerator {
       }
     }
     return testCodegen.lateStores(late);
+  }
+
+  /** Assignments that follow each other go together: those of one chain share their indices. */
+  private generateTestStatements(
+    lines: string[],
+    stmts: readonly TestStatement[],
+  ): void {
+    for (let i = 0; i < stmts.length; ) {
+      const run: Statement[] = [];
+      for (let s = stmts[i]; s?.kind === "AssignmentStatement"; s = stmts[i]) {
+        run.push(s);
+        i++;
+      }
+      if (run.length === 0) {
+        this.generateTestStatement(lines, stmts[i++]!);
+        continue;
+      }
+      this.testCodegen.clearOutput();
+      this.testCodegen.emitStatements(run, this.indent);
+      lines.push(...this.testCodegen.getOutput());
+    }
   }
 
   private generateTestStatement(lines: string[], stmt: TestStatement): void {

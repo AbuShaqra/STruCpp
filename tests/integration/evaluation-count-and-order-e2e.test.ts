@@ -12,7 +12,12 @@ import { fileURLToPath } from "url";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -431,4 +436,33 @@ END_CONFIGURATION
       }
     },
   );
+
+  it("computes the index of a chained assignment in a TEST once", () => {
+    const chain = (n: string): string => `x := a[N(${n})] := y := 4;
+ASSERT_EQ(x, 4); ASSERT_EQ(y, 4); ASSERT_EQ(a[0], 4); ASSERT_EQ(${n}, 0);
+`;
+    const { stdout, exitCode } = runE2ETestPipeline({
+      sourceST: `FUNCTION N : INT VAR_IN_OUT c : INT; END_VAR c := c + 1; N := c; END_FUNCTION
+PROGRAM Main VAR v : INT; END_VAR v := 1; END_PROGRAM
+`,
+      testST: `SETUP
+VAR a : ARRAY[0..5] OF INT; c : INT := -1; x, y : INT; END_VAR
+x := a[N(c)] := y := 4;
+END_SETUP
+TEARDOWN
+c := -1; x := a[N(c)] := y := 5;
+ASSERT_EQ(x, 5); ASSERT_EQ(c, 0);
+END_TEARDOWN
+TEST 'chain in SETUP'
+ASSERT_EQ(x, 4); ASSERT_EQ(y, 4); ASSERT_EQ(c, 0);
+END_TEST
+TEST 'chain'
+VAR d : INT := -1; END_VAR
+a[0] := 0; x := 1; y := 2;
+${chain("d")}END_TEST
+`,
+    });
+    expect(stdout).toContain("2 passed");
+    expect(exitCode).toBe(0);
+  });
 });
