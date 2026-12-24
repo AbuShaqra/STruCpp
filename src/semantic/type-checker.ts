@@ -158,7 +158,7 @@ import {
   type LibraryNames,
   type SpelledName,
 } from "./enum-name-clash.js";
-import { stripEnEno, walkAST } from "../ast-utils.js";
+import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
 import {
   addressFit,
   addressMisuse,
@@ -662,11 +662,22 @@ function callInputsOfBlocks(blocks: readonly VarBlock[]): CallInput[] {
 /** A parameter of a call, in declaration order (VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT). */
 interface CallParameter {
   name: string;
+  /** An input without an initial value, which a call has to give. */
+  required?: true;
   /** Its place among all the POU's parameters, as a positional argument binds it. */
   position: number;
   output: boolean;
   /** The input record, for a parameter that is not a VAR_OUTPUT. */
   input?: CallInput;
+}
+
+/** Whether `decl` of `block` is an input that neither an initial value nor an attribute fills. */
+function isRequiredInput(block: VarBlock, decl: VarDeclaration): boolean {
+  return (
+    block.blockType === "VAR_INPUT" &&
+    decl.initialValue === undefined &&
+    decl.implicitParameter === undefined
+  );
 }
 
 /** Every parameter of one POU's blocks, in declaration order. */
@@ -686,6 +697,7 @@ function callParametersOfBlocks(blocks: readonly VarBlock[]): CallParameter[] {
           name,
           position,
           output,
+          ...(isRequiredInput(b, d) ? { required: true as const } : {}),
           ...(output
             ? {}
             : {
@@ -14382,6 +14394,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    this.checkFunctionArgumentList(expr, scope);
     if (this.declaresAnyInputs()) {
       this.wrapAnyArguments(
         expr.arguments,
@@ -15074,6 +15087,7 @@ export class TypeChecker {
         owner?.name !== undefined
           ? this.methodCallArgumentsOf(owner.name, expr.methodName)
           : undefined;
+      this.checkMethodArgumentList(expr, owner?.name, chainParams);
       const chainBinding =
         chainParams === undefined
           ? undefined
@@ -15164,6 +15178,7 @@ export class TypeChecker {
       methodOwner !== undefined
         ? this.methodCallArgumentsOf(methodOwner, expr.methodName)
         : undefined;
+    this.checkMethodArgumentList(expr, methodOwner, methodParams);
     const methodBinding =
       methodParams === undefined
         ? undefined
@@ -37460,6 +37475,9 @@ export class TypeChecker {
               name: member.name,
               position: position++,
               output: false,
+              ...(!inOut && member.initialValue === undefined
+                ? { required: true as const }
+                : {}),
               input: {
                 name: member.name,
                 type,
@@ -37495,6 +37513,9 @@ export class TypeChecker {
           for (const name of decl.names) {
             params.push({
               name,
+              ...(isRequiredInput(block, decl)
+                ? { required: true as const }
+                : {}),
               position: position++,
               output: false,
               input: {
@@ -37512,6 +37533,231 @@ export class TypeChecker {
       }
     }
     return params.length > 0 ? params : undefined;
+  }
+
+  /** Calls whose argument list checkArgumentList has checked. */
+  private checkedArgumentLists = new WeakSet<
+    FunctionCallExpression | MethodCallExpression
+  >();
+
+  /** checkArgumentList for `F(...)`, `fb(...)`, `M(...)` and `fb.M(...)`. */
+  private checkFunctionArgumentList(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.programCallDeclaration(expr, scope) !== undefined) return;
+    const blockType = this.calledFbType(expr, scope);
+    if (blockType !== undefined) {
+      this.checkArgumentList(
+        expr,
+        "FUNCTION_BLOCK",
+        blockType,
+        this.fbPositionalParameters(blockType),
+      );
+      return;
+    }
+    const name = expr.functionName;
+    const method =
+      this.ownMethod(name) ??
+      (name.includes(".") ? this.dottedMethodAnywhere(name, scope) : undefined);
+    if (method !== undefined) {
+      this.checkArgumentList(
+        expr,
+        method.fromAction === true ? "ACTION" : "METHOD",
+        method.name,
+        this.callParameters(expr, scope),
+      );
+      return;
+    }
+    const standard =
+      this.isStandardFunctionCall(expr, scope) &&
+      this.libraryOverload(expr) === undefined
+        ? this.stdRegistry?.lookup(name.toUpperCase())
+        : undefined;
+    this.checkArgumentList(
+      expr,
+      "FUNCTION",
+      name,
+      standard === undefined
+        ? this.callParameters(expr, scope)
+        : standard.params.map((p, position) => ({
+            name: p.name,
+            position,
+            output: false,
+          })),
+    );
+  }
+
+  /** checkArgumentList for `obj.M(...)`, METHOD `M` or a block instance in `obj`, of type `owner`. */
+  private checkMethodArgumentList(
+    expr: MethodCallExpression,
+    owner: string | undefined,
+    params: CallParameter[] | undefined,
+  ): void {
+    if (owner === undefined) return;
+    if (params !== undefined) {
+      const found = this.lookupChainMethod(
+        this.aliasBase(owner).toUpperCase(),
+        expr.methodName,
+      );
+      const action =
+        typeof found === "object"
+          ? found.fromAction
+          : this.libraryMethodOf(this.aliasBase(owner), expr.methodName)?.method
+              .fromAction;
+      this.checkArgumentList(
+        expr,
+        action === true ? "ACTION" : "METHOD",
+        expr.methodName,
+        params,
+      );
+      return;
+    }
+    const blockType = this.resolveFieldTypeAnywhere(
+      this.aliasBase(owner),
+      expr.methodName,
+    );
+    const blockParams = this.fbPositionalParameters(blockType);
+    if (blockType === undefined || blockParams === undefined) return;
+    this.checkArgumentList(expr, "FUNCTION_BLOCK", blockType, blockParams);
+  }
+
+  /**
+   * The argument list of a call as a whole. Ed. 3 (6.6.1.4.2) has a formal
+   * list, every argument named, and a non-formal one, which gives every
+   * parameter by its place; the two mixed are refused under iec-3 and --strict
+   * and warn where a name moves a positional argument to another parameter.
+   */
+  private checkArgumentList(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    params: readonly CallParameter[] | undefined,
+  ): void {
+    if (this.checkedArgumentLists.has(expr)) return;
+    this.checkedArgumentLists.add(expr);
+    // As written: an omitted `X := ,` is kept apart from the others
+    const args = stripEnEno(
+      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
+    ).sort(
+      ({ sourceSpan: a }, { sourceSpan: b }) =>
+        a.startLine - b.startLine || a.startCol - b.startCol,
+    );
+    const positional = args.filter((a) => a.name === undefined);
+    const mixed = positional.length > 0 && positional.length < args.length;
+    const strict = this.strict || this.inOutErrors;
+    if (mixed && strict) {
+      this.addStrictErrorAt(
+        `The call of '${name}' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call`,
+        expr.sourceSpan,
+      );
+      return;
+    }
+    if (params === undefined) return;
+    const bound = bindCallArguments(
+      params,
+      expr.arguments.filter((a) => !isEnEnoArgument(a)),
+      expr.omittedArguments,
+    );
+    if (mixed) this.checkMixedArguments(name, args, params, bound);
+    const given = new Set([...bound.values()].map((p) => p.name.toUpperCase()));
+    for (const a of args) if (a.name) given.add(a.name.toUpperCase());
+    const missing = params
+      .filter((p) => p.required === true && !given.has(p.name.toUpperCase()))
+      .filter((p) => !["EN", "ENO"].includes(p.name.toUpperCase()));
+    if (missing.length === 0) return;
+    this.reportMissingInputs(expr, kind, name, missing, {
+      positional: positional.length > 0 && !mixed,
+      strict,
+    });
+  }
+
+  /** A positional argument that named ones move off its place, or leave no parameter. */
+  private checkMixedArguments(
+    name: string,
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+    bound: ReadonlyMap<Argument, CallParameter>,
+  ): void {
+    // An output captured with `=>` takes no place
+    const captured = new Set(
+      args.filter((a) => a.isOutput).map((a) => a.name?.toUpperCase()),
+    );
+    const places = params.filter((p) => !captured.has(p.name.toUpperCase()));
+    let number = 0;
+    args
+      .filter((a) => !a.isOutput)
+      .forEach((arg, place) => {
+        if (arg.name !== undefined) return;
+        number++;
+        const param = bound.get(arg);
+        if (param !== undefined && places[place] === param) return;
+        const at = arg.sourceSpan;
+        if (param === undefined) {
+          this.addError(
+            `Positional argument ${number} of '${name}' has no parameter left: the named arguments take the others`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        } else {
+          this.addWarning(
+            `Positional argument ${number} of '${name}' is given to '${param.name}', the next parameter no argument names`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+      });
+  }
+
+  /** The inputs a call leaves out (a FUNCTION's: checkRequiredFunctionInputs of the analyzer). */
+  private reportMissingInputs(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    missing: readonly CallParameter[],
+    call: { positional: boolean; strict: boolean },
+  ): void {
+    if (kind === "FUNCTION") return;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    const several = missing.length > 1;
+    const list = missing.map((p) => `'${p.name}'`).join(", ");
+    if (kind === "METHOD") {
+      if (call.positional) {
+        this.addError(
+          `'${name}' is missing required input${several ? "s" : ""}: ${missing.map((p) => p.name).join(", ")}`,
+          startLine,
+          startCol,
+          file,
+        );
+      } else {
+        this.addWarning(
+          `'${name}' is called without its input${several ? "s" : ""} ${list}, which ${several ? "have" : "has"} the default value of the type`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return;
+    }
+    // A named list may leave out inputs, which keep their last value
+    if (!call.positional) return;
+    if (call.strict) {
+      this.addError(
+        `The positional arguments of '${name}' leave out ${list}: IEC 61131-3 Ed. 3 needs every parameter in such a list`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else {
+      this.addWarning(
+        `The positional arguments of '${name}' leave out ${list}, which ${several ? "keep their last values" : "keeps its last value"}`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
   }
 
   /**

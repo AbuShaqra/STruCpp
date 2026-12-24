@@ -39,6 +39,11 @@ const errorsOf = (
   options: Partial<CompileOptions> = {},
 ): string[] => analyze(source, options).errors.map((e) => e.message);
 
+const warningsOf = (
+  source: string,
+  options: Partial<CompileOptions> = {},
+): string[] => analyze(source, options).warnings.map((e) => e.message);
+
 const library = (
   source: string,
   options: Partial<CompileOptions> = {},
@@ -225,6 +230,134 @@ describe("'=>' to an input or in/out", () => {
           passSourceAst: true,
         }),
       ).toThrow("is no VAR_OUTPUT: give it with ':=', not '=>'");
+    }
+  });
+});
+
+/** The default and the TwinCAT set, which take what the standard's two forms do not. */
+const LENIENT = SETS.filter(([name]) => name !== "iec-3");
+/** Where the standard's argument lists are required. */
+const STANDARD_LISTS: Array<[string, Partial<CompileOptions>]> = [
+  ["iec-3", { dialect: "iec-3" }],
+  ["--strict", { strict: true }],
+];
+
+describe("named and positional arguments in one call", () => {
+  const MIXED: Array<[string, string]> = [
+    ["x := Fi(1, a := 2);", "Fi"],
+    ["x := Fi(1, b := 2);", "Fi"],
+    ["x := k.Mi(1, a := 2);", "Mi"],
+    ["x := s.f.Mi(1, a := 2);", "Mi"],
+    ["x := i.Mi(1, b := 2);", "Mi"],
+    ["k(1, a := 2);", "Kb"],
+    ["e[0](1, a := 2);", "Kb"],
+    ["s.f(1, b := 2);", "Kb"],
+    ["k(1, 2, o => x);", "Kb"],
+    ["x := SEL(TRUE, 1, IN0 := 2);", "SEL"],
+  ];
+  for (const [set, options] of STANDARD_LISTS) {
+    it.each(MIXED)(`is refused by the standard (${set}): %s`, (body, name) => {
+      expect(
+        errorsOf(CALLEES + program(CALLEE_VARIABLES, body), options),
+      ).toEqual([
+        `The call of '${name}' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call`,
+      ]);
+    });
+  }
+
+  const moved = (n: number, callee: string, input: string): string =>
+    `Positional argument ${n} of '${callee}' is given to '${input}', the next parameter no argument names`;
+  it.each<[string, string[]]>([
+    ["x := Fi(1, a := 2);", [moved(1, "Fi", "b")]],
+    ["x := Fi(b := 2, 3);", [moved(1, "Fi", "a")]],
+    ["x := k.Mi(1, a := 2);", [moved(1, "Mi", "b")]],
+    ["x := i.Mi(1, a := 2);", [moved(1, "Mi", "b")]],
+    ["k(1, a := 2);", [moved(1, "Kb", "b")]],
+    ["s.f(1, a := 2);", [moved(1, "Kb", "b")]],
+    ["x := SEL(TRUE, 1, IN0 := 2);", [moved(2, "SEL", "IN1")]],
+    // Each positional argument has the parameter of its place
+    ["x := Fi(1, b := 2);", []],
+    ["x := Fi(1, 2, o => x);", []],
+    ["x := k.Mi(1, b := 2);", []],
+    ["x := k.Mi(EN := TRUE, 1, 2);", []],
+    ["k(1, 2, o => x);", []],
+    ["k(1, b := 2);", []],
+  ])("warns elsewhere where a place is lost: %s", (body, expected) => {
+    for (const [, options] of LENIENT) {
+      const source = CALLEES + program(CALLEE_VARIABLES, body);
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual(expected);
+    }
+  });
+
+  it("refuses an argument the names leave no parameter", () => {
+    expect(
+      errorsOf(CALLEES + program(CALLEE_VARIABLES, "k(1, 2, a := 3);")),
+    ).toEqual([
+      "Positional argument 2 of 'Kb' has no parameter left: the named arguments take the others",
+    ]);
+  });
+});
+
+describe("inputs a call leaves out", () => {
+  const METHODS = ["k.Mi", "d.Mi", "s.f.Mi", "e[1].Mi", "i.Mi"];
+
+  it.each(METHODS)("refuses a positional list too short: %s", (method) => {
+    for (const [, options] of SETS) {
+      expect(
+        errorsOf(
+          CALLEES + program(CALLEE_VARIABLES, `x := ${method}(1);`),
+          options,
+        ).map((m) => m.toUpperCase()),
+      ).toEqual(["'MI' IS MISSING REQUIRED INPUT: B"]);
+    }
+  });
+
+  it.each(METHODS)("warns about a named list without one: %s", (method) => {
+    const source =
+      CALLEES + program(CALLEE_VARIABLES, `x := ${method}(a := 1);`);
+    for (const [, options] of SETS) {
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual([
+        "'Mi' is called without its input 'b', which has the default value of the type",
+      ]);
+    }
+  });
+
+  it("takes a METHOD's input with an initial value as given", () => {
+    const source = `FUNCTION_BLOCK K
+METHOD PUBLIC M : INT VAR_INPUT a : INT; b : INT := 2; END_VAR M := a + b; END_METHOD
+END_FUNCTION_BLOCK
+${program("k : K; x : INT;", "x := k.M(1); x := k.M(a := 1);")}`;
+    for (const [, options] of SETS) {
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual([]);
+    }
+  });
+
+  it.each(["k(1);", "s.f(1);", "e[1](1);", "d(1);"])(
+    "a positional list of a block too short: %s",
+    (body) => {
+      const source = CALLEES + program(CALLEE_VARIABLES, body);
+      for (const [, options] of STANDARD_LISTS) {
+        expect(errorsOf(source, options)).toEqual([
+          expect.stringContaining("leave out 'b': IEC 61131-3 Ed. 3 needs"),
+        ]);
+      }
+      for (const [, options] of LENIENT) {
+        expect(errorsOf(source, options)).toEqual([]);
+        expect(warningsOf(source, options)).toEqual([
+          expect.stringContaining("leave out 'b', which keeps its last value"),
+        ]);
+      }
+    },
+  );
+
+  it("says nothing of a block's named or empty list", () => {
+    const source = CALLEES + program(CALLEE_VARIABLES, "k(a := 1); k();");
+    for (const [, options] of SETS) {
+      expect(errorsOf(source, options)).toEqual([]);
+      expect(warningsOf(source, options)).toEqual([]);
     }
   });
 });
