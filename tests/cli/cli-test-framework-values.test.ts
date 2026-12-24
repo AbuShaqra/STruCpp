@@ -361,24 +361,20 @@ x := b1.M.q; END_PROGRAM`,
     expect(inBody).toEqual([`3: ${variable}`]);
   });
 
-  it("refuses a TYPE and an ARRAY OF ARRAY that hold a PROGRAM", async () => {
+  it("refuses an ARRAY OF ARRAY of a PROGRAM", async () => {
     const P = "PROGRAM PP VAR k : INT; END_VAR k := k + 1; END_PROGRAM";
+    const nested = "b : ARRAY[0..1] OF ARRAY[1..2] OF PP;";
     const why =
-      "cannot hold the PROGRAM 'PP'; declare a variable or a plain ARRAY of it";
-    const [types, nested] = await Promise.all([
+      "An ARRAY OF ARRAY cannot hold the PROGRAM 'PP'; declare one ARRAY of it, with several dimensions if needed";
+    const [inTest, inBlock] = await Promise.all([
+      errors(P, `TEST 'a' VAR ${nested} END_VAR END_TEST`),
       errors(
-        `${P}
-TYPE A : ARRAY[0..1] OF PP; END_TYPE
-TYPE S : STRUCT p : PP; END_STRUCT; END_TYPE`,
+        `${P}\nFUNCTION_BLOCK F VAR ${nested} END_VAR END_FUNCTION_BLOCK`,
         "TEST 'a' END_TEST",
       ),
-      errors(
-        P,
-        "TEST 'a' VAR b : ARRAY[0..1] OF ARRAY[1..2] OF PP; END_VAR END_TEST",
-      ),
     ]);
-    expect(types).toEqual([`2: TYPE 'A' ${why}`, `3: TYPE 'S' ${why}`]);
-    expect(nested).toEqual([`1: An ARRAY OF ARRAY ${why}`]);
+    expect(inTest).toEqual([`1: ${why}`]);
+    expect(inBlock).toEqual([`2: ${why}`]);
   });
 
   it("names the FUNCTION of the sources that a library FUNCTION of a test needs", async () => {

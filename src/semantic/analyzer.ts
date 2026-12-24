@@ -863,7 +863,7 @@ export class SemanticAnalyzer {
     this.validatePostfixEnumBases(ast);
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateNoGlobalPrograms(ast);
-    this.refuseProgramsInTypes(ast.types, ast);
+    this.refuseNestedProgramArrays(ast.types, ast);
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
@@ -2410,34 +2410,25 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** A TYPE, or the inner array of an ARRAY OF ARRAY, cannot hold a PROGRAM by value. */
-  private refuseProgramsInTypes(
+  /** The inner array of an ARRAY OF ARRAY, a type of its own in C++, cannot hold a PROGRAM. */
+  private refuseNestedProgramArrays(
     types: readonly TypeDeclaration[],
     ast: CompilationUnit,
   ): void {
     const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
-    if (programs.size === 0) return;
     for (const { name, definition, sourceSpan } of types) {
-      const parts: Array<{ type: TypeReference; span: SourceSpan }> =
-        definition.kind === "StructDefinition"
-          ? definition.fields.map((d) => ({ type: d.type, span: d.sourceSpan }))
-          : definition.kind === "ArrayDefinition"
-            ? [{ type: definition.elementType, span: sourceSpan }]
-            : definition.kind === "TypeReference"
-              ? [{ type: definition, span: sourceSpan }]
-              : [];
-      for (const { type, span } of parts) {
-        const held = typeNamesHeldByValue(type).find((n) =>
-          programs.has(n.toUpperCase()),
-        );
-        if (held === undefined) continue;
-        this.addError(
-          `${name.startsWith("__INLINE") ? "An ARRAY OF ARRAY" : `TYPE '${name}'`} cannot hold the PROGRAM '${held}'; declare a variable or a plain ARRAY of it`,
-          span.startLine,
-          span.startCol,
-          span.file,
-        );
-      }
+      if (!name.startsWith("__INLINE")) continue;
+      if (definition.kind !== "ArrayDefinition") continue;
+      const held = typeNamesHeldByValue(definition.elementType).find((n) =>
+        programs.has(n.toUpperCase()),
+      );
+      if (held === undefined) continue;
+      this.addError(
+        `An ARRAY OF ARRAY cannot hold the PROGRAM '${held}'; declare one ARRAY of it, with several dimensions if needed`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
     }
   }
 
@@ -12682,7 +12673,7 @@ export class SemanticAnalyzer {
     }
 
     if (sourceAst !== undefined) {
-      this.refuseProgramsInTypes(testFile.inlineTypes ?? [], sourceAst);
+      this.refuseNestedProgramArrays(testFile.inlineTypes ?? [], sourceAst);
     }
     this.mockTargetAst =
       sourceAst === undefined || testFile.inlineTypes === undefined

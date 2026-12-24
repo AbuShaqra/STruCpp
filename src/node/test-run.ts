@@ -75,8 +75,11 @@ function crashText(signal: string): string {
     : `crashed with signal ${signal}`;
 }
 
+/** What a progress line of the test binary starts with (iec_test.hpp). */
+const PROGRESS_MARK = "\x1e";
+
 /** A line of the text report that says which test of the file starts. */
-const PROGRESS_LINE = /^\x1e(\d+)\r?\n/gm;
+const PROGRESS_LINE = new RegExp(`^${PROGRESS_MARK}\\d+\\r?\\n`, "gm");
 
 /**
  * The text report without its progress lines; after a run that ended early,
