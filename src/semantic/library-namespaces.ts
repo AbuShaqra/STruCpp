@@ -1009,10 +1009,7 @@ export function lowerLibraryNamespaces(
     }
   };
 
-  /**
-   * The globals of the sources whose name no TYPE or POU of theirs has;
-   * without the feature a file-level one hides a library's TYPE instead.
-   */
+  /** The globals of the sources whose name no TYPE or POU of theirs has. */
   const sourceValues = new Map<string, TypeReference>();
   if (!groupMode) {
     const others = new Set(
@@ -1026,7 +1023,7 @@ export function lowerLibraryNamespaces(
       ].map((d) => d.name.toUpperCase()),
     );
     for (const block of [
-      ...(options.enabled ? ast.globalVarBlocks : []),
+      ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),
     ]) {
       for (const decl of block.declarations) {
@@ -1039,7 +1036,7 @@ export function lowerLibraryNamespaces(
   }
 
   /**
-   * The name of the first library's TYPE or FUNCTION_BLOCK `upper` in a type
+   * The name of the first library's TYPE, FUNCTION_BLOCK or INTERFACE `upper` in a type
    * position beside a global of the sources: a global names no type, so the
    * library's declaration is renamed beside it; undefined where none can be.
    */
@@ -1049,9 +1046,11 @@ export function lowerLibraryNamespaces(
     span: SourceSpan,
   ): string | undefined => {
     const archive = archives.find((a) =>
-      [...a.manifest.types, ...a.manifest.functionBlocks].some(
-        (d) => d.name.toUpperCase() === upper,
-      ),
+      [
+        ...a.manifest.types,
+        ...a.manifest.functionBlocks,
+        ...(a.manifest.interfaces ?? []),
+      ].some((d) => d.name.toUpperCase() === upper),
     );
     if (archive === undefined || options.clashRenames === undefined) {
       return undefined;

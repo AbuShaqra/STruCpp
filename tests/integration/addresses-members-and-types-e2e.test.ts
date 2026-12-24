@@ -639,3 +639,49 @@ describe("an ARRAY of pointers to an ARRAY[*]", () => {
     expect(run(source)).toBe("5");
   });
 });
+
+describe.skipIf(!hasGpp)("a global named as its library type", () => {
+  const LIB = `FUNCTION_BLOCK FB1 VAR_INPUT i : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT M := 5; END_METHOD
+o := i + 1; END_FUNCTION_BLOCK
+TYPE S1 : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE E1 : (Aa, Bb); END_TYPE
+TYPE A1 : ARRAY[0..1] OF INT; END_TYPE
+INTERFACE I1 METHOD M : INT END_METHOD END_INTERFACE`;
+  it("keeps the type, in every set", () => {
+    const source = `VAR_GLOBAL fb1 : FB1; s1 : S1; e1 : E1; a1 : A1 := [5, 6]; i1 : I1; END_VAR
+FUNCTION_BLOCK F IMPLEMENTS I1 METHOD PUBLIC M : INT M := 1000; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS FB1 END_FUNCTION_BLOCK
+FUNCTION G : INT VAR_IN_OUT x : FB1; END_VAR x(i := 1); G := x.o; END_FUNCTION
+PROGRAM MAIN
+VAR_EXTERNAL fb1 : FB1; END_VAR
+VAR y : FB1; z : S1; f1 : F; d1 : D; r : INT; END_VAR
+fb1(i := 3); y(i := 9); s1.x := 20; z := s1; e1 := E1#Bb; i1 := f1;
+r := fb1.o + y.o + z.x + TO_INT(e1) + a1[1] + i1.M() + d1.M() + G(x := y) + G(x := fb1);
+END_PROGRAM`;
+    for (const set of ["default", "iec-3", "twincat"] as const) {
+      expect(run(source, set, [library("TypeLib", LIB, set)])).toBe("1050");
+    }
+  });
+
+  it("beside a global of another type", () => {
+    const source = `VAR_GLOBAL fb1 : INT := 4; x1 : FB1; END_VAR
+${program("", "x1(i := 3); r := x1.o + fb1;")}`;
+    expect(run(source, "default", [library("TypeLib", LIB, "default")])).toBe(
+      "8",
+    );
+  });
+
+  it("in a library that uses another", () => {
+    const base = library("TypeLib", LIB, "twincat");
+    const user = library(
+      "UserLib",
+      `VAR_GLOBAL fb1 : FB1; END_VAR
+FUNCTION G : INT VAR_EXTERNAL fb1 : FB1; END_VAR VAR x : FB1; END_VAR
+x(i := 2); fb1(i := 10); G := fb1.o + x.o; END_FUNCTION`,
+      "twincat",
+      [base],
+    );
+    expect(run(program("", "r := G();"), "twincat", [base, user])).toBe("14");
+  });
+});

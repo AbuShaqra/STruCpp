@@ -312,7 +312,7 @@ END_PROGRAM
     ).toBe(false);
   });
 
-  it("refuses the type once user code declares the value's name", () => {
+  it("still finds the type beside a global of the sources with its name", () => {
     const program = `VAR_GLOBAL Float : INT := 3; END_VAR
 PROGRAM MAIN
 VAR x : FLOAT := 1.5; END_VAR
@@ -327,10 +327,7 @@ END_PROGRAM
         headerFileName: "generated.hpp",
         libraries: libs,
       });
-      expect(r.success).toBe(false);
-      expect(
-        r.errors?.some((e) => e.message.includes("Undefined type 'FLOAT'")),
-      ).toBe(true);
+      expect(r.errors).toEqual([]);
     }
   });
 
