@@ -8,7 +8,11 @@
  * instantiation code.
  */
 
-import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
+import type {
+  CompilationUnit,
+  TypeReference,
+  VarBlock,
+} from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
 import type { LineMapEntry } from "../types.js";
 import { getProjectNamespace, instanceMemberName } from "../project-model.js";
@@ -65,20 +69,25 @@ const TYPE_TAG_MAP: Record<string, string> = {
   STRING: "STRING",
 };
 
-/**
- * Get the VarTypeTag for a given IEC type name.
- */
-function getTypeTag(typeName: string): string {
-  return TYPE_TAG_MAP[typeName.toUpperCase()] ?? "OTHER";
+/** A PROGRAM variable the REPL shows. */
+interface ReplVar {
+  name: string;
+  typeName: string;
+  /** VarTypeTag enumerator */
+  tag: string;
+}
+
+/** The VarTypeTag of a type; a pointer or reference is no value of its target. */
+function getTypeTag(type: TypeReference): string {
+  if (type.referenceKind !== "none") return "OTHER";
+  return TYPE_TAG_MAP[type.name.toUpperCase()] ?? "OTHER";
 }
 
 /**
  * Collect variable names and types from var blocks (only VAR, VAR_INPUT, VAR_OUTPUT).
  */
-function collectVarsFromBlocks(
-  varBlocks: VarBlock[],
-): Array<{ name: string; typeName: string }> {
-  const vars: Array<{ name: string; typeName: string }> = [];
+function collectVarsFromBlocks(varBlocks: VarBlock[]): ReplVar[] {
+  const vars: ReplVar[] = [];
   for (const block of varBlocks) {
     // Include VAR, VAR_INPUT, VAR_OUTPUT — skip VAR_EXTERNAL, VAR_TEMP, VAR_IN_OUT
     if (
@@ -88,7 +97,11 @@ function collectVarsFromBlocks(
     ) {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          vars.push({ name, typeName: decl.type.name });
+          vars.push({
+            name,
+            typeName: decl.type.name,
+            tag: getTypeTag(decl.type),
+          });
         }
       }
     }
@@ -241,7 +254,7 @@ interface ProgramInfo {
   /** Name for the VarDescriptor array */
   varsDescName: string;
   /** Variables to expose in the REPL */
-  vars: Array<{ name: string; typeName: string }>;
+  vars: ReplVar[];
   /** The PROGRAM type, whose renamed variables the member names follow */
   programType?: string;
   /** Task interval in nanoseconds (0 = REPL applies 20ms default) */
@@ -272,7 +285,6 @@ function emitVarDescriptors(
     if (prog.vars.length > 0) {
       lines.push(`static VarDescriptor ${prog.varsDescName}[] = {`);
       for (const v of prog.vars) {
-        const tag = getTypeTag(v.typeName);
         // The address must name the member as codegen declared it — a variable
         // named after its own type is emitted with a trailing underscore (see
         // member-mangling.ts). The descriptor's display name stays the ST name,
@@ -282,7 +294,7 @@ function emitVarDescriptors(
           collisions: collisionsIn(ast, prog.programType),
         });
         lines.push(
-          `    {"${v.name}", VarTypeTag::${tag}, &${prog.instanceExpr}.${member}},`,
+          `    {"${v.name}", VarTypeTag::${v.tag}, &${prog.instanceExpr}.${member}},`,
         );
       }
       lines.push("};");

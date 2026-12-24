@@ -361,6 +361,11 @@ inline bool parse_qualified_name(const std::string& input, std::string& prog_nam
     return true;
 }
 
+/** The refusal of `set` and `force` for a pointer, a reference or another type the REPL has no text form for. */
+inline std::string not_writable(const std::string& prog, const std::string& var) {
+    return "ERR: " + prog + "." + var + " cannot be written: the REPL writes only the elementary types it shows";
+}
+
 // =============================================================================
 // Shared Command Processor
 // =============================================================================
@@ -417,6 +422,7 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
+        if (var->type == VarTypeTag::OTHER) return not_writable(pn, vn);
         if (var_set_value(var->type, var->var_ptr, val)) {
             return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(var->type, var->var_ptr);
         }
@@ -437,6 +443,7 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
+        if (var->type == VarTypeTag::OTHER) return not_writable(pn, vn);
         const ForceResult forced = var_force_value(var->type, var->var_ptr, val);
         if (forced == ForceResult::Ok) {
             return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(var->type, var->var_ptr);
