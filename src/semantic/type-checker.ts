@@ -10987,7 +10987,7 @@ export class TypeChecker {
    */
   private checkCharStdArguments(
     expr: FunctionCallExpression,
-    scope?: Scope,
+    scope: Scope | undefined = this.lastResolvedScope,
   ): void {
     const name = expr.functionName.toUpperCase();
     const skip = CHAR_COMPARE_FUNCTIONS.get(name);
@@ -11016,9 +11016,17 @@ export class TypeChecker {
       if (
         t !== undefined &&
         this.charTypeOf(t) !== charType &&
+        // Refused by its own check
+        this.hasElementaryBase(t) &&
+        !(
+          scope !== undefined &&
+          (this.isReferenceValue(arg.value, scope) ||
+            this.callReturnsPointer(arg.value, scope))
+        ) &&
         !this.reportedCharValues.has(arg.value)
       ) {
         this.reportedCharValues.add(arg.value);
+        this.mixedTextCalls.add(expr);
         this.addError(
           `Argument of '${name}' is ${typeNameUtil(t)} where the others are ${charType}; ${charType} does not convert implicitly`,
           arg.value.sourceSpan.startLine,
@@ -12854,6 +12862,19 @@ export class TypeChecker {
     );
   }
 
+  /** Calls of MAX, SEL and the like refused for a text among other values. */
+  private readonly mixedTextCalls = new WeakSet<Expression>();
+
+  /** Whether `t` is an elementary type or an alias of one: no ARRAY, STRUCT, block or enumeration. */
+  private hasElementaryBase(t: IECType): boolean {
+    return (
+      t.typeKind === "elementary" &&
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(typeNameUtil(t))).toUpperCase()
+      ] !== undefined
+    );
+  }
+
   /**
    * MAX, MIN, LIMIT, the comparison functions, SEL and MUX with a STRING or
    * WSTRING argument: every compared or selected argument is that same string
@@ -12895,14 +12916,12 @@ export class TypeChecker {
         t === undefined ||
         isGenericGroupType(t) ||
         this.stringKindOf(t) === kind ||
-        // MAX, MIN and LIMIT refuse an enumeration on their own.
-        (t.typeKind === "enum" &&
-          CHAR_SELECTION_FUNCTIONS.has(name) &&
-          name !== "SEL" &&
-          name !== "MUX")
+        // An ARRAY, STRUCT, block or enumeration is refused by its own check
+        !this.hasElementaryBase(t)
       ) {
         return;
       }
+      this.mixedTextCalls.add(expr);
       this.addError(
         `Argument of '${name}' is ${typeNameUtil(t)} where the others are ${kind}; ${kind} does not convert implicitly`,
         arg.value.sourceSpan.startLine,
@@ -17441,6 +17460,8 @@ export class TypeChecker {
     }
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
+    // Refused: it has no type a second message could name
+    if (this.mixedTextCalls.has(expr)) return undefined;
     this.warnNegativeStringCounts(expr);
     this.checkStringPairArguments(expr, scope);
     const helped = this.runtimeTextCall(expr, scope);
