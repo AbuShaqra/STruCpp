@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A PROPERTY of a FUNCTION_BLOCK named like a global variable, a TYPE or an
- * enumeration value: inside the block the bare name is the PROPERTY, the
+ * A PROPERTY of a FUNCTION_BLOCK named like a global variable, a PROGRAM, a
+ * TYPE or an enumeration value: inside the block the bare name is the PROPERTY, the
  * nearer declaration. Each such use is written `THIS.P`, and an accessor of
  * the PROPERTY itself, where the name is its value, runs as a method, whose
  * scope declares the name (lower-accessor-locals.ts).
@@ -43,7 +43,7 @@ interface OuterName {
   enums?: string[];
   /** A TYPE or a block, not of an enumeration value's or a variable's name. */
   type?: true;
-  /** A global variable, which a derived block names past a base's PRIVATE PROPERTY. */
+  /** A global variable or PROGRAM, which a derived block names past a base's PRIVATE PROPERTY. */
   variable?: true;
   /** The upper-cased values of the enumeration TYPE of the name. */
   values?: ReadonlySet<string>;
@@ -113,6 +113,9 @@ function outerNames(
   }
   for (const n of declaredNames(unit.globalVarBlocks)) {
     names.set(n, { variable: true });
+  }
+  for (const { name } of unit.programs) {
+    names.set(name.toUpperCase(), { variable: true });
   }
   return names;
 }

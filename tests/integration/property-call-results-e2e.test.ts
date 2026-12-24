@@ -46,7 +46,21 @@ VAR _x : FB_X; END_VAR
 PROPERTY itf : I_X GET itf := _x; END_GET END_PROPERTY
 PROPERTY r : REFERENCE TO FB_X GET r REF= _x; END_GET END_PROPERTY
 PROPERTY dup : I_X GET dup := _x; END_GET END_PROPERTY
+PROPERTY Prg : I_X GET Prg := _x; END_GET END_PROPERTY
+PROPERTY PrgR : REFERENCE TO FB_X GET PrgR REF= _x; END_GET END_PROPERTY
 `;
+
+/** PROGRAMs named as PROPERTYs of FB_H, with METHODs of the same names and other signatures. */
+const PROGRAMS = ["Prg", "PrgR"]
+  .map(
+    (name) => `PROGRAM ${name}
+METHOD Clear : INT Clear := 1; END_METHOD
+METHOD Me : INT Me := 1; END_METHOD
+METHOD Add : STRING VAR_INPUT q : STRING; END_VAR Add := q; END_METHOD
+END_PROGRAM
+`,
+  )
+  .join("");
 
 /** Statements on `@`, the receiver; `s` is the STRING each case leaves. */
 const CASES: [string, string, string][] = [
@@ -75,8 +89,17 @@ const CASES: [string, string, string][] = [
   ],
 ];
 
-/** `_x` is the form that worked before; `dup` has a global's name. */
-const RECEIVERS = ["_x", "itf", "r", "dup", "THIS^.itf", "THIS^.r"];
+/** `_x` is the form that worked before; `dup` has a global's name, `Prg` and `PrgR` a PROGRAM's. */
+const RECEIVERS = [
+  "_x",
+  "itf",
+  "r",
+  "dup",
+  "Prg",
+  "PrgR",
+  "THIS^.itf",
+  "THIS^.r",
+];
 
 describe.skipIf(!hasGpp)("a METHOD called on a PROPERTY of the block", () => {
   let dir = "";
@@ -112,6 +135,7 @@ ${checks
   )
   .join("\n")}
 END_FUNCTION_BLOCK
+${PROGRAMS}
 PROGRAM Main VAR h : ${block}; END_VAR h(); END_PROGRAM
 `;
     const result = compile(source, {
@@ -150,12 +174,18 @@ int main() {
   it("checks the call as one on a variable", () => {
     const messages = (body: string): string[] =>
       compile(
-        `${DECLARATIONS} ${body} END_FUNCTION_BLOCK PROGRAM Main VAR h : FB_H; END_VAR h(); END_PROGRAM`,
+        `${DECLARATIONS} ${body} END_FUNCTION_BLOCK ${PROGRAMS} PROGRAM Main VAR h : FB_H; END_VAR h(); END_PROGRAM`,
         TWINCAT_PROFILE,
       ).errors.map((e) => e.message);
     const named = (on: string): string[] =>
       messages(`${on}.Missing();`).map((m) => m.replaceAll(`'${on}'`, "'@'"));
     expect(named("itf")).toHaveLength(1);
-    expect(messages("itf.Add('text');")).toEqual(messages("_x.Add('text');"));
+    expect(named("Prg")).toEqual(named("itf"));
+    expect(messages("_x.Add('text');")).toHaveLength(1);
+    for (const on of ["itf", "Prg", "PrgR"]) {
+      expect(messages(`${on}.Add('text');`)).toEqual(
+        messages("_x.Add('text');"),
+      );
+    }
   });
 });
