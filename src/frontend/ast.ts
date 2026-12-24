@@ -1491,6 +1491,11 @@ export interface ArrayLiteralExpression extends TypedNode {
    * lists fit neither.
    */
   listForm?: "rows" | "flat";
+  /** Set by the type checker on a list given to an ARRAY[*] parameter: its type and the length of each dimension. */
+  viewedAs?: {
+    type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
+    sizes: number[];
+  };
 }
 
 /**

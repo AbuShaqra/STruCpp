@@ -643,7 +643,7 @@ END_PROGRAM`),
     ]);
   });
 
-  it("reports an enumeration value named like a library constant once, as ambiguous", () => {
+  it("takes a library constant named like an enumeration value where storage is needed", () => {
     const found = messages(`TYPE E : (LK, EX); END_TYPE
 PROGRAM MAIN
 VAR p : POINTER TO INT; END_VAR
@@ -651,10 +651,9 @@ LK := 1;
 p := ADR(LK);
 END_PROGRAM`);
     expect(found).toEqual([
-      "'LK' is both a value of enumeration E and a library global; write E#LK for the value",
-      "'LK' is both a value of enumeration E and a library global; write E#LK for the value",
+      "ADR() cannot take the constant 'LK': a write through the address would change it",
+      ASSIGN("LK"),
     ]);
-    // A loop variable gets no ambiguity message: the constant is refused
     expect(
       messages(`TYPE E : (LK, EX); END_TYPE
 PROGRAM MAIN VAR v : INT; END_VAR

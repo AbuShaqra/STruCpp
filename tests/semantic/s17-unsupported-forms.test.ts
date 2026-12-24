@@ -205,10 +205,10 @@ r := F(a := G()) + F(G()) + F(a := (G()));
   );
 
   it.each(MODES)(
-    "another element, rank or STRING element, a scalar result or an array literal: refused as before (%s)",
+    "another element, rank or STRING element, or a scalar result: refused as before (%s)",
     (_mode, options) => {
       const r = run(
-        `${SOURCE}r := F(a := GD()) + F2(a := G()) + FS(a := GS()) + F(a := GI()) + F(a := [1, 2]);
+        `${SOURCE}r := F(a := GD()) + F2(a := G()) + FS(a := GS()) + F(a := GI());
 END_PROGRAM`,
         options,
       );
@@ -217,7 +217,6 @@ END_PROGRAM`,
         REFUSED("a call result"),
         REFUSED("a call result"),
         REFUSED("a call result"),
-        REFUSED("an array literal"),
       ]);
     },
   );

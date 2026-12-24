@@ -761,3 +761,10 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
   return children;
 }
+
+/** `e` without the parentheses around it. */
+export function withoutParentheses(e: Expression): Expression {
+  let inner = e;
+  while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+  return inner;
+}

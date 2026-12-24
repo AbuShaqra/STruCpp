@@ -72,7 +72,7 @@ public:
     FB_X();
 
     // Execute function block
-    void operator()();
+    virtual void operator()();
 
     virtual IEC_INT BUMP();
 

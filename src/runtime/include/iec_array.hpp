@@ -969,6 +969,21 @@ private:
     }
 };
 
+/** The array of these lengths, each dimension from 0, that a View refers to: a list given to an ARRAY[*]. */
+template<typename View, int64_t... Sizes> struct viewed_array;
+template<typename T, int64_t N>
+struct viewed_array<ArrayView1D<T>, N> { using type = Array1D<T, 0, N - 1>; };
+template<typename T, int64_t N1, int64_t N2>
+struct viewed_array<ArrayView2D<T>, N1, N2> {
+    using type = Array2D<T, 0, N1 - 1, 0, N2 - 1>;
+};
+template<typename T, int64_t N1, int64_t N2, int64_t N3>
+struct viewed_array<ArrayView3D<T>, N1, N2, N3> {
+    using type = Array3D<T, 0, N1 - 1, 0, N2 - 1, 0, N3 - 1>;
+};
+template<typename View, int64_t... Sizes>
+using viewed_array_t = typename viewed_array<View, Sizes...>::type;
+
 /**
  * Element-by-element equality of two arrays of the same shape (a STRUCT
  * `=` / `<>` comparing an ARRAY member): `eq(x, y)` for each element pair.

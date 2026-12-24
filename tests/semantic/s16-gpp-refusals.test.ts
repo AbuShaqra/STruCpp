@@ -332,7 +332,7 @@ describe("other refusals", () => {
     ).toEqual([]);
   });
 
-  it("an array literal given to a VAR_INPUT ARRAY[*]; a call result of its rank and element is viewed (S17)", () => {
+  it("an array literal and a call result of its rank and element are viewed by a VAR_INPUT ARRAY[*] (S17)", () => {
     const source = (
       arg: string,
     ): string => `TYPE A3 : ARRAY[0..2] OF INT; END_TYPE
@@ -342,9 +342,8 @@ END_FUNCTION
 FUNCTION Mk : A3
 END_FUNCTION
 ${program("v : DINT; arr : A3;", `v := SumA(${arg});`)}`;
-    expect(errors(source("[4, 5]"))).toEqual([
-      "'a' is a VAR_INPUT ARRAY[*], a view of the caller's array: it cannot take an array literal; store it in an array variable first",
-    ]);
+    expect(errors(source("[4, 5]"))).toEqual([]);
+    expect(errors(source("[4, 'b']"))).toEqual(["Cannot assign STRING to INT"]);
     expect(errors(source("Mk()"))).toEqual([]);
     expect(errors(source("arr"))).toEqual([]);
   });
@@ -506,13 +505,15 @@ END_FUNCTION_BLOCK`),
     ]);
   });
 
-  it("an inline VAR_IN_OUT REFERENCE TO ARRAY stays refused (pinned)", () => {
+  it("a VAR_IN_OUT REFERENCE TO ARRAY given an array of other bounds", () => {
     expect(
       errors(`FUNCTION G : INT
 VAR_IN_OUT a : REFERENCE TO ARRAY[0..2] OF INT; END_VAR
-END_FUNCTION`),
+G := a[0];
+END_FUNCTION
+${program("i : INT; x : ARRAY[0..1] OF INT; y : ARRAY[0..2] OF INT;", "i := G(y);\ni := G(x);")}`),
     ).toEqual([
-      "A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+      "VAR_IN_OUT 'a' of type REFERENCE TO ARRAY[0..2] OF INT cannot refer to a variable of type ARRAY[0..1] OF INT",
     ]);
   });
 });

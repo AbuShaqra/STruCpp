@@ -75,6 +75,7 @@ import {
   stripEnEno,
   walkAST,
   holdsCall,
+  withoutParentheses,
 } from "../ast-utils.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import type {
@@ -2978,7 +2979,44 @@ export class CodeGenerator {
     if (net === 0 || net + xwordNet === 0) {
       return `static_cast<std::intptr_t>(${total})`;
     }
+    // `ADR(a) + ADR(b) - xw`: the balance is an address held in an integer
+    if (net + xwordNet === 1) {
+      return `static_cast<std::uintptr_t>(${total})`;
+    }
     return undefined;
+  }
+
+  /** A + / - chain that adrArithmetic computes as an address. */
+  private isAddressChain(value: Expression): boolean {
+    const e = withoutParentheses(value);
+    return (
+      e.kind === "BinaryExpression" &&
+      (e.operator === "+" || e.operator === "-") &&
+      (this.holdsAdrTerm(e) || this.addressTermCount(e) >= 2) &&
+      this.addressTermNet(e) === 1
+    );
+  }
+
+  /** The address terms added in a + / - chain less the ones subtracted. */
+  private addressTermNet(chain: Expression): number {
+    let net = 0;
+    const pending = [{ e: chain, sign: 1 }];
+    while (pending.length > 0) {
+      const { e: wrapped, sign } = pending.pop()!;
+      const e = withoutParentheses(wrapped);
+      if (this.isAdrCall(e) || this.isPointerVariable(e)) {
+        net += sign;
+      } else if (
+        e.kind === "BinaryExpression" &&
+        (e.operator === "+" || e.operator === "-")
+      ) {
+        pending.push(
+          { e: e.left, sign },
+          { e: e.right, sign: e.operator === "-" ? -sign : sign },
+        );
+      }
+    }
+    return net;
   }
 
   /** A POINTER TO variable or ARRAY OF POINTER TO element, read whole: an address term (pointerReadTarget, as the type checker). */
@@ -13171,10 +13209,21 @@ export class CodeGenerator {
     return out;
   }
 
-  /** An argument that is an ARRAY result a VAR_INPUT ARRAY[*] views (set by the type checker). */
+  /** A list given to an ARRAY[*] parameter: an array from 0 of its own, which lives while the call runs. */
+  private viewedList(list: ArrayLiteralExpression): string {
+    const { type, sizes } = list.viewedAs!;
+    const plain = { ...list };
+    delete plain.viewedAs;
+    const view = this.typeInBody(type);
+    return `strucpp::iec_viewed_result(strucpp::viewed_array_t<${view}, ${sizes.join(", ")}>${this.generateExpression(plain)})`;
+  }
+
+  /** An argument that is an ARRAY result or a list a VAR_INPUT ARRAY[*] views (set by the type checker). */
   private isViewedResult(arg: Argument): boolean {
-    let value = arg.value;
-    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const value = withoutParentheses(arg.value);
+    if (value.kind === "ArrayLiteralExpression") {
+      return value.viewedAs !== undefined;
+    }
     return (
       (value.kind === "FunctionCallExpression" ||
         value.kind === "MethodCallExpression") &&
@@ -13303,7 +13352,7 @@ export class CodeGenerator {
   }
 
   /** The C++ type of `type` inside a body, whose variables may hide its names. */
-  private typeInBody(type: TypeReference): string {
+  private typeInBody(type: TypeShape): string {
     const saved = this.hiddenTypeNames;
     const names = new Set([...saved, ...this.currentScopeVarTypes.keys()]);
     const own = this.currentFBName ?? this.currentProgramName;
@@ -13516,7 +13565,7 @@ export class CodeGenerator {
       if ((param.blockType === "VAR_IN_OUT" && !arg.isOutput) || viewOutput) {
         const sized = this.sizedStringLength(param.type);
         if (
-          param.type.referenceKind === "reference_to" &&
+          this.isReferenceToParameter(param.type) &&
           (arg.inOutCopy === true || arg.inOutBindsTarget === true)
         ) {
           // A REFERENCE TO in-out: a reference temporary (see inOutCopy)
@@ -15602,6 +15651,7 @@ export class CodeGenerator {
         return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
+        if (expr.viewedAs !== undefined) return this.viewedList(expr);
         const itf = this.interfaceLists.get(expr);
         const elements = expr.elements.map((e) => {
           if (itf === undefined) return this.listElement(e);
@@ -17071,15 +17121,20 @@ export class CodeGenerator {
     if (this.pointeeOfWrapper(operand)) {
       return `strucpp::iec_pointee_var(${code})`;
     }
-    if (
-      operand.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${code})`;
     }
     return this.heldAsElementaryAlias(operand)
       ? `strucpp::iec_var_at(${code})`
       : code;
+  }
+
+  /** `s[i]` or `f()^.txt[i]`, a character of a string. */
+  private isStringCharacter(e: Expression): boolean {
+    if (e.kind === "VariableExpression") return e.stringElement === true;
+    if (e.kind !== "CallResultAccessExpression") return false;
+    const last = e.accessChain[e.accessChain.length - 1];
+    return last?.kind === "subscript" && last.stringElement === true;
   }
 
   /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
@@ -17127,10 +17182,7 @@ export class CodeGenerator {
     ) {
       return `strucpp::iec_pointee_var(${bound})`;
     }
-    if (
-      operand?.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (operand !== undefined && this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${bound})`;
     }
     return operand !== undefined && this.heldAsElementaryAlias(operand)
@@ -19881,6 +19933,14 @@ export class CodeGenerator {
     // A comparison nested directly in a comparison comes from a chain such
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
+      // The pointer an address chain gives is unrelated to an ADR's in C++
+      if (
+        [expr.left, expr.right].some((e) => this.isAddressChain(e)) &&
+        this.isAddressOperand(expr.left) &&
+        this.isAddressOperand(expr.right)
+      ) {
+        return `strucpp::address_bits(${left}) ${cppOp} strucpp::address_bits(${right})`;
+      }
       if (expr.addressEqual === true) {
         const equal = `strucpp::address_equal(${left}, ${right})`;
         return expr.operator === "<>" ? `!${equal}` : equal;
@@ -23592,6 +23652,15 @@ export class CodeGenerator {
     return `auto ${name} = ${this.generateExpression(value)};`;
   }
 
+  /** A REFERENCE TO, or a TYPE alias of one. */
+  private isReferenceToParameter(type: TypeShape | undefined): boolean {
+    if (type === undefined) return false;
+    return (type.referenceKind ?? "none") === "none"
+      ? type.arrayDimensions === undefined &&
+          this.isReferenceToAliasName(type.name)
+      : type.referenceKind === "reference_to";
+  }
+
   /** A temporary copy of an expression passed to a library or read-only VAR_IN_OUT. */
   private tempInOutArgument(value: Expression, type: TypeReference): string {
     if (VLA_TYPE_NAME.test(type.name) && this.pendingCallTemps !== undefined) {
@@ -26429,7 +26498,7 @@ export class CodeGenerator {
       } else if (
         kind === "ref" &&
         byCopy(binding) &&
-        this.fbInOutType(fbTypeName, param)?.referenceKind === "reference_to"
+        this.isReferenceToParameter(this.inOutTypeRef(fbTypeName, param))
       ) {
         // A REFERENCE TO in-out: a reference bound to the variable, or to a
         // copy of it of the reference's target type

@@ -15,7 +15,7 @@ import type {
   TypeReference,
   VariableExpression,
 } from "../frontend/ast.js";
-import { stripEnEno } from "../ast-utils.js";
+import { stripEnEno, withoutParentheses } from "../ast-utils.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** The ADR or REF an address-valued expression takes its address from. */
@@ -54,9 +54,17 @@ export function addressSource(
   interface Frame {
     e: Expression;
     phase: number;
+    /** An operand of a + / - chain, which is judged with the whole chain. */
+    inner?: boolean;
     args?: Expression[];
     idx?: number;
   }
+  const source = (e: Expression): AddressSource | undefined =>
+    addressSource(e, userFunction, pointerRead, cache);
+  const crossedSum = (e: Expression): AddressSum | undefined => {
+    const sum = sumOf(e, (t) => pointerRead(t) || source(t) !== undefined);
+    return sum?.crossed === true ? sum : undefined;
+  };
   const stack: Frame[] = [{ e: value, phase: 0 }];
   let result: AddressSource | undefined;
   const finish = (v: AddressSource | undefined): void => {
@@ -68,11 +76,18 @@ export function addressSource(
     const f = stack[stack.length - 1]!;
     const e = f.e;
     if (f.phase === 0) {
+      const crossed = f.inner === true ? undefined : crossedSum(e);
       if (cache !== undefined && cache.has(e)) {
         finish(cache.get(e));
       } else if (e.kind === "ParenthesizedExpression") {
         f.phase = 5;
-        stack.push({ e: e.expression, phase: 0 });
+        stack.push({ e: e.expression, phase: 0, inner: f.inner === true });
+      } else if (crossed !== undefined) {
+        const from =
+          crossed.balance === 1
+            ? crossed.terms.find((t) => source(t) !== undefined)
+            : undefined;
+        finish(from === undefined ? undefined : source(from));
       } else if (e.kind === "RefExpression") {
         finish({ op: "REF", node: e, operand: e.operand });
       } else if (e.kind === "FunctionCallExpression") {
@@ -113,10 +128,10 @@ export function addressSource(
         }
       } else if (e.kind === "BinaryExpression" && e.operator === "+") {
         f.phase = 3;
-        stack.push({ e: e.left, phase: 0 });
+        stack.push({ e: e.left, phase: 0, inner: true });
       } else if (e.kind === "BinaryExpression" && e.operator === "-") {
         f.phase = 4;
-        stack.push({ e: e.right, phase: 0 });
+        stack.push({ e: e.right, phase: 0, inner: true });
       } else {
         finish(undefined);
       }
@@ -129,7 +144,7 @@ export function addressSource(
         finish(result);
       } else {
         f.phase = 6;
-        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+        stack.push({ e: (e as BinaryExpression).right, phase: 0, inner: true });
       }
     } else if (f.phase === 6) {
       finish(result);
@@ -137,7 +152,7 @@ export function addressSource(
       // ADR(x) - n is an address; ADR(x) - ADR(y) or - p is a difference, an integer.
       if (result === undefined && !pointerRead((e as BinaryExpression).right)) {
         f.phase = 7;
-        stack.push({ e: (e as BinaryExpression).left, phase: 0 });
+        stack.push({ e: (e as BinaryExpression).left, phase: 0, inner: true });
       } else {
         finish(undefined);
       }
@@ -178,15 +193,6 @@ export function passThroughArguments(
     .map((a) => a.value);
 }
 
-/** The left operand of a + or -, through parentheses; undefined for another expression. */
-function leftOfSum(e: Expression): Expression | undefined {
-  while (e.kind === "ParenthesizedExpression") e = e.expression;
-  return e.kind === "BinaryExpression" &&
-    (e.operator === "+" || e.operator === "-")
-    ? e.left
-    : undefined;
-}
-
 /** Comparisons: an address compared stays a valid operand. */
 const COMPARISONS = new Set(["=", "<>", "<", ">", "<=", ">="]);
 
@@ -202,100 +208,129 @@ export function addressMisuse(
 ): boolean {
   const sourceCache = new Map<Expression, AddressSource | undefined>();
   const addressCache = new Map<Expression, boolean>();
-  /** `(F(p) + 4)`: a pointer read with an offset. */
-  const isOffsetPointer = (e: Expression): boolean => {
-    let sum = e;
-    while (sum.kind === "ParenthesizedExpression") sum = sum.expression;
-    if (sum.kind !== "BinaryExpression") return false;
-    if (sum.operator === "+") {
-      return isAddress(sum.left) !== isAddress(sum.right);
-    }
-    return sum.operator === "-" && isAddress(sum.left) && !isAddress(sum.right);
-  };
   const isAddress = (e: Expression): boolean => {
     const hit = addressCache.get(e);
     if (hit !== undefined) return hit;
-    // The left operands of a chain first, innermost outwards
-    const chain: Expression[] = [];
-    for (
-      let left = leftOfSum(e);
-      left !== undefined && !addressCache.has(left);
-      left = leftOfSum(left)
-    ) {
-      chain.push(left);
-    }
-    for (const left of chain.reverse()) addressCache.set(left, addressOf(left));
-    const value = addressOf(e);
+    const value =
+      addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
+      pointerRead(e) ||
+      sumOf(withoutParentheses(e), isAddress)?.address === true;
     addressCache.set(e, value);
     return value;
   };
-  const addressOf = (e: Expression): boolean =>
-    addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
-    pointerRead(e) ||
-    isOffsetPointer(e);
-  interface Frame {
-    e: Expression;
-    phase: number;
-    l?: boolean;
+  const pending: Expression[] = [value];
+  while (pending.length > 0) {
+    const e = withoutParentheses(pending.pop()!);
+    if (e.kind === "UnaryExpression") {
+      if (isAddress(e.operand)) return true;
+      pending.push(e.operand);
+      continue;
+    }
+    if (e.kind !== "BinaryExpression") continue;
+    const sum = sumOf(e, isAddress);
+    if (sum !== undefined) {
+      if (sum.crossed && sum.balance === undefined) return true;
+      pending.push(...sum.terms);
+      continue;
+    }
+    if (
+      !COMPARISONS.has(e.operator) &&
+      (isAddress(e.left) || isAddress(e.right))
+    ) {
+      return true;
+    }
+    pending.push(e.left, e.right);
   }
-  const stack: Frame[] = [{ e: value, phase: 0 }];
-  let result = false;
-  const pop = (v: boolean): void => {
-    stack.pop();
-    result = v;
-  };
+  return false;
+}
+
+/** A + / - chain, through parentheses. */
+interface AddressSum {
+  /** Its operands. */
+  terms: Expression[];
+  /** Whether an inner sum adds two addresses, or takes one from a number. */
+  crossed: boolean;
+  /** 1 when the addresses leave an address, 0 when they leave a byte count. */
+  balance: 0 | 1 | undefined;
+  /** Whether it is one address with offsets, or balances to one. */
+  address: boolean;
+}
+
+function sumOf(
+  value: Expression,
+  isAddress: (e: Expression) => boolean,
+): AddressSum | undefined {
+  if (
+    value.kind !== "BinaryExpression" ||
+    (value.operator !== "+" && value.operator !== "-")
+  ) {
+    return undefined;
+  }
+  const terms: Expression[] = [];
+  let crossed = false;
+  let net = 0;
+  let xword = 0;
+  const stack: Array<{ e: Expression; sign: number; done: boolean }> = [
+    { e: value, sign: 1, done: false },
+  ];
+  // Whether each finished operand is an address
+  const addresses: boolean[] = [];
   while (stack.length > 0) {
-    const top = stack[stack.length - 1]!;
-    const e = top.e;
-    if (top.phase === 0) {
-      if (e.kind === "ParenthesizedExpression") {
-        top.phase = 3;
-        stack.push({ e: e.expression, phase: 0 });
-      } else if (e.kind === "UnaryExpression") {
-        if (isAddress(e.operand)) {
-          pop(true);
-        } else {
-          top.phase = 3;
-          stack.push({ e: e.operand, phase: 0 });
-        }
-      } else if (e.kind === "BinaryExpression") {
-        top.phase = 1;
-        stack.push({ e: e.left, phase: 0 });
-      } else {
-        pop(false);
-      }
+    const { e: wrapped, sign, done } = stack.pop()!;
+    const e = withoutParentheses(wrapped);
+    if (
+      e.kind !== "BinaryExpression" ||
+      (e.operator !== "+" && e.operator !== "-")
+    ) {
+      const address = isAddress(e);
+      if (address) net += sign;
+      else if (isXword(e)) xword += sign;
+      terms.push(e);
+      addresses.push(address);
       continue;
     }
-    if (top.phase === 1) {
-      if (result) {
-        pop(true);
-      } else {
-        top.l = false;
-        top.phase = 2;
-        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
-      }
+    const minus = e.operator === "-";
+    if (!done) {
+      stack.push(
+        { e, sign, done: true },
+        { e: e.right, sign: minus ? -sign : sign, done: false },
+        { e: e.left, sign, done: false },
+      );
       continue;
     }
-    if (top.phase === 2) {
-      if (result || e.kind !== "BinaryExpression") {
-        pop(result || false);
-        continue;
-      }
-      if (COMPARISONS.has(e.operator)) {
-        pop(false);
-        continue;
-      }
-      const left = isAddress(e.left);
-      const right = isAddress(e.right);
-      if (e.operator === "+") pop(left && right);
-      else if (e.operator === "-") pop(right && !left && !isXword(e.left));
-      else pop(left || right);
-      continue;
+    const right = addresses.pop()!;
+    const left = addresses.pop()!;
+    if (minus ? right && !left && !isXword(e.left) : left && right) {
+      crossed = true;
     }
-    // phase 3: parenthesized/unary operand result already in `result`
-    pop(result);
+    addresses.push(minus ? left && !right : left !== right);
   }
-  return result;
+  const balance = [net, net + xword].find((n) => n === 0 || n === 1);
+  return {
+    terms,
+    crossed,
+    balance,
+    address: crossed ? balance === 1 : addresses[0] === true,
+  };
+}
+
+/**
+ * `ADR(a) + ADR(b) - ADR(a)`, `4 - ADR(a) + ADR(b)`: a chain whose addresses
+ * balance only as a whole, 1 when they leave an address and 0 when they leave
+ * a byte count; undefined for any other expression.
+ */
+export function balancedAddressSum(
+  value: Expression,
+  userFunction: (name: string) => boolean = () => false,
+  pointerRead: (e: Expression) => boolean = () => false,
+): 0 | 1 | undefined {
+  const sum = sumOf(
+    withoutParentheses(value),
+    (e) =>
+      pointerRead(e) ||
+      addressSource(e, userFunction, pointerRead) !== undefined,
+  );
+  return sum?.crossed === true ? sum.balance : undefined;
 }
 
 /** A value typed `__XWORD` (an address held in an integer), as the checker resolved it. */

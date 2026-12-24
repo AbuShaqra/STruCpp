@@ -116,7 +116,6 @@ import {
   constantWriteTarget,
   fbInstanceAt,
   isConstantSymbol,
-  isEnumValueNameIn,
 } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
@@ -5007,7 +5006,6 @@ export class SemanticAnalyzer {
    * included) and an FB's PROPERTY accessors.
    */
   private validateConstantAssignments(ast: CompilationUnit): void {
-    this.constantCheckTypes = ast.types;
     this.constantCheckInternals = false;
     this.constantAst = ast;
     this.forEachPouBody(ast, (body, scope, ctx) => {
@@ -5025,8 +5023,6 @@ export class SemanticAnalyzer {
     });
   }
 
-  /** The TYPEs whose enumeration values the constant checks set apart. */
-  private constantCheckTypes: readonly TypeDeclaration[] = [];
   /** The constant checks follow FB members from anywhere (a test file). */
   private constantCheckInternals = false;
   /** The sources whose getter pointers the constant checks follow. */
@@ -5206,17 +5202,7 @@ export class SemanticAnalyzer {
           return false;
         }
       }
-      const sym = scope.lookupStorage(name);
-      if (!isConstantSymbol(sym)) return false;
-      // A library constant named like an enumeration value is reported as ambiguous
-      return (
-        sym!.kind === "constant" ||
-        !isEnumValueNameIn(
-          name,
-          this.constantCheckTypes,
-          this.symbolTables.globalScope,
-        )
-      );
+      return isConstantSymbol(scope.lookupStorage(name));
     };
     const report = (name: string, span: SourceSpan): void => {
       this.addError(
@@ -9008,58 +8994,6 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]` (or a TYPE alias of one): the in-out is the reference already, so it is refused. */
-  private refuseInOutReferenceArray(
-    block: VarBlock,
-    typeRef: TypeReference,
-    context: string,
-  ): void {
-    if (block.blockType !== "VAR_IN_OUT") return;
-    if (
-      (typeRef.arrayDimensions !== undefined ||
-        (typeRef.referenceKind ?? "none") !== "none") &&
-      typeRef.misplacedReferenceArray === true
-    ) {
-      return;
-    }
-    const arrayRefKind = (
-      t: TypeReference,
-    ): "reference_to" | "ref_to" | undefined =>
-      t.referenceKind === "reference_to" && t.arrayDimensions !== undefined
-        ? "reference_to"
-        : t.referenceKind === "ref_to" && t.arrayDimensions !== undefined
-          ? "ref_to"
-          : undefined;
-    let kind = arrayRefKind(typeRef);
-    if (kind === undefined && (typeRef.referenceKind ?? "none") === "none") {
-      let upper = typeRef.name.toUpperCase();
-      const seen = new Set<string>();
-      for (let depth = 0; depth < 32; depth++) {
-        if (seen.has(upper)) break;
-        seen.add(upper);
-        const def =
-          this.symbolTables.lookupType(upper)?.declaration?.definition;
-        if (def?.kind !== "TypeReference") break;
-        const resolved = arrayRefKind(def);
-        if (resolved !== undefined) {
-          kind = resolved;
-          break;
-        }
-        if ((def.referenceKind ?? "none") !== "none") break;
-        upper = def.name.toUpperCase();
-      }
-    }
-    if (kind === undefined) return;
-    const text =
-      kind === "reference_to" ? "REFERENCE TO ARRAY" : "REF_TO ARRAY";
-    this.addError(
-      `A VAR_IN_OUT cannot be a ${text} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
-      typeRef.sourceSpan.startLine,
-      typeRef.sourceSpan.startCol,
-      typeRef.sourceSpan.file,
-    );
-  }
-
   /** POINTER TO and REFERENCE TO are dialect features: refuse them where the feature is off. */
   private requireReferenceFeatures(typeRef: TypeReference): void {
     // `pvalue` of `__SYSTEM.AnyType` is the runtime's, in every dialect
@@ -9238,7 +9172,6 @@ export class SemanticAnalyzer {
         for (const decl of block.declarations) {
           this.validateSingleTypeReference(decl.type, context);
           this.requireInitialValueFeatures(decl);
-          this.refuseInOutReferenceArray(block, decl.type, context);
         }
       }
     };
@@ -12490,7 +12423,6 @@ export class SemanticAnalyzer {
       this.settleTestInitialNames(testFile, sourceAst);
     }
 
-    this.constantCheckTypes = sourceAst?.types ?? [];
     this.constantAst = sourceAst;
     // A test file reaches an FB's internals
     this.constantCheckInternals = true;
