@@ -262,3 +262,46 @@ END_PROGRAM`,
     },
   );
 });
+
+describe.skipIf(!hasGpp)("a text converted to BOOL", () => {
+  const TRUE_TEXTS = ["TRUE", "true", "True", "1"];
+  const FALSE_TEXTS = [
+    ...["Tomorrow", "T", "t", "10", "1x", "TRUE1", "TRU", "", "FALSE", "0"],
+    ...["BOOL#1", "tru\u00e5", "TRUE "],
+  ];
+  const texts = [...TRUE_TEXTS, ...FALSE_TEXTS];
+
+  it("is TRUE where the whole text is TRUE or 1", () => {
+    const convert = (call: string, type: string, quote: string): string =>
+      texts
+        .map(
+          (t, k) => `s := ${quote}${t}${quote}; ${type} := s;
+IF ${call}(${type}) <> ${k < TRUE_TEXTS.length ? "TRUE" : "FALSE"} THEN n := n + 1; END_IF
+IF ${call}(${quote}${t}${quote}) <> ${k < TRUE_TEXTS.length ? "TRUE" : "FALSE"} THEN n := n + 100; END_IF`,
+        )
+        .join("\n")
+        .replace(/\bs := /g, `${type}0 := `)
+        .replace(/:= s;/g, `:= ${type}0;`);
+    expect(
+      result(`PROGRAM Main
+VAR n : INT; a, a0 : STRING(12); w, w0 : WSTRING(12); END_VAR
+${convert("STRING_TO_BOOL", "a", "'")}
+${convert("TO_BOOL", "a", "'")}
+${convert("WSTRING_TO_BOOL", "w", '"')}
+END_PROGRAM`),
+    ).toBe(0);
+  });
+
+  it("in a constant, an initial value and a STRUCT field's default", () => {
+    expect(
+      result(`VAR_GLOBAL CONSTANT k : BOOL := STRING_TO_BOOL('Tomorrow'); END_VAR
+TYPE S1 : STRUCT a : BOOL := STRING_TO_BOOL('10'); b : BOOL := TO_BOOL('true'); END_STRUCT; END_TYPE
+PROGRAM Main
+VAR CONSTANT c : BOOL := TO_BOOL('tx'); END_VAR
+VAR s1 : S1; v : BOOL := STRING_TO_BOOL('1'); n : INT; END_VAR
+IF k OR c OR s1.a THEN n := 10; END_IF
+IF s1.b AND v THEN n := n + 1; END_IF
+END_PROGRAM`),
+    ).toBe(1);
+  });
+});

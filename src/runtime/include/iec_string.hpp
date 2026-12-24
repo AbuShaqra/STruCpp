@@ -1257,6 +1257,16 @@ inline double read_real(const IECString<N>& text) noexcept {
     return std::strtod(plain, nullptr);
 }
 
+/** Whether the whole text is `TRUE`, in any case, or `1`. */
+inline bool read_bool(const char* s) noexcept {
+    if (s[0] == '1' && s[1] == '\0') return true;
+    const char* word = "TRUE";
+    for (; *word != '\0'; ++s, ++word) {
+        if (*s != *word && *s != static_cast<char>(*word - 'A' + 'a')) return false;
+    }
+    return *s == '\0';
+}
+
 }  // namespace iec_strparse
 
 template<size_t N>
@@ -1384,8 +1394,7 @@ inline IEC_LWORD TO_LWORD(const IECStringVar<N>& s) noexcept {
 
 template<size_t N>
 inline IEC_BOOL TO_BOOL(const IECString<N>& s) noexcept {
-    // "TRUE" or "1" → true, everything else → false
-    return IEC_BOOL(s.length() > 0 && (s[0] == 'T' || s[0] == 't' || s[0] == '1'));
+    return IEC_BOOL(iec_strparse::read_bool(s.c_str()));
 }
 template<size_t N>
 inline IEC_BOOL TO_BOOL(const IECStringVar<N>& s) noexcept {
