@@ -487,3 +487,8 @@ export function exactTimeLiteralNanoseconds(literal: string): bigint {
   }
   return negative ? -total : total;
 }
+
+/** The order of two texts by their UTF-16 codes, the same on every machine and locale. */
+export function byCode(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

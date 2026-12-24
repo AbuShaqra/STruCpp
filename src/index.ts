@@ -253,6 +253,7 @@ import type {
   StlibArchive,
 } from "./library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "./library/library-manifest.js";
+import { recordSourceTokens } from "./source-names.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
   iec3IdentifierErrors,
@@ -1769,7 +1770,6 @@ function prepareFile(
   stopsOnError: boolean;
   /** Every error is one of an IL body. */
   onlyIlErrors: boolean;
-  blankedLines: number[];
   /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
   ilText?: string;
   /** IL operands in the generated ST and the IL positions naming them. */
@@ -1782,7 +1782,6 @@ function prepareFile(
   const labelErrors: CompileError[] = [];
   let out = text;
   let stopsOnError = false;
-  let blankedLines: number[] = [];
   let operandOrigins: NonNullable<
     ReturnType<typeof transpileILSource>["operandOrigins"]
   > = [];
@@ -1794,7 +1793,6 @@ function prepareFile(
       new Map(Object.entries(fileDefines ?? {})),
     );
     out = pragmaResult.text;
-    blankedLines = pragmaResult.blankedLines;
     if (pragmaResult.errors.length > 0) {
       errors.push(...toCompileErrors(pragmaResult.errors, fileName));
       stopsOnError = true;
@@ -1855,7 +1853,6 @@ function prepareFile(
     labelErrors,
     stopsOnError,
     onlyIlErrors: pragmaErrors === 0,
-    blankedLines,
     operandOrigins,
     ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
   };
@@ -2231,6 +2228,20 @@ function dropUncalledStatements(
 // Shared pipeline
 // ---------------------------------------------------------------------------
 
+/** The text of each source as the caller gave it, by file name. */
+function givenSources(
+  source: string,
+  options: Partial<CompileOptions>,
+): Map<string, string> {
+  return new Map([
+    ...(options.additionalSources ?? []).map((s): [string, string] => [
+      s.fileName,
+      s.source,
+    ]),
+    [options.fileName ?? "main.st", source],
+  ]);
+}
+
 interface PipelineResult {
   ast: CompilationUnit | undefined;
   projectModel: import("./project-model.js").ProjectModel | undefined;
@@ -2249,8 +2260,6 @@ interface PipelineResult {
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
   stringDefaultLength: number;
-  /** File name → lines the conditional-pragma pass blanked (set once analysis ran). */
-  blankedByFile?: ReadonlyMap<string, ReadonlySet<number>>;
   /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
   ilOrigins?: OperandOrigins;
   /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
@@ -2407,8 +2416,6 @@ function runPipeline(
 
   // Phase 0: conditional pragmas, then IL→ST transpilation
   let effectiveSource = source;
-  /** File name → lines the conditional-pragma pass blanked. */
-  const blankedByFile = new Map<string, ReadonlySet<number>>();
   /** File name → its IL operands in the generated ST. */
   const ilOrigins: OperandOrigins = new Map();
   /** File name → its text as written where it differs from the parsed one (IL bodies). */
@@ -2462,12 +2469,6 @@ function runPipeline(
       writtenByFile.set(mergedOptions.fileName ?? "main.st", prepared.ilText);
     }
     warnings.push(...prepared.warnings);
-    if (prepared.blankedLines.length > 0) {
-      blankedByFile.set(
-        mergedOptions.fileName ?? "main.st",
-        new Set(prepared.blankedLines),
-      );
-    }
     const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
     errors.push(...own);
     if (
@@ -2722,12 +2723,6 @@ function runPipeline(
           writtenByFile.set(addlSource.fileName, prepared.ilText);
         }
         warnings.push(...prepared.warnings);
-        if (prepared.blankedLines.length > 0) {
-          blankedByFile.set(
-            addlSource.fileName,
-            new Set(prepared.blankedLines),
-          );
-        }
         const own = syntaxErrorsOf(prepared, addlSource.fileName);
         errors.push(...own);
         if (prepared.stopsOnError && own.length > 0) {
@@ -2859,6 +2854,7 @@ function runPipeline(
     }
 
     ast = mergeCompilationUnits(units);
+    recordSourceTokens(ast, tokensByFile);
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&
@@ -4090,8 +4086,9 @@ function runPipeline(
   moveToIlOperands(errors, ilOrigins, primaryFile);
   moveToIlOperands(warnings, ilOrigins, primaryFile);
   if (ast) {
-    annotateErrorsWithPouContext(errors, ast, blankedByFile);
-    annotateErrorsWithPouContext(warnings, ast, blankedByFile);
+    const given = givenSources(source, mergedOptions);
+    annotateErrorsWithPouContext(errors, ast, given);
+    annotateErrorsWithPouContext(warnings, ast, given);
     const written = new Map([...sourcesByFile, ...writtenByFile]);
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
@@ -4124,7 +4121,6 @@ function runPipeline(
     fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
-    blankedByFile,
     ilOrigins,
     blockedOverrides: overridden.blocked,
     ...(groupOwnership !== undefined
@@ -4655,23 +4651,37 @@ function compileOnce(
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
 
+    const warnLeftOut = (
+      items: ReturnType<typeof generateDebugTable>["skipped"],
+      what: string,
+    ): void => {
+      const found = items.map(
+        ({ path, reason, span }): CompileError => ({
+          message: withDeclaredNames(
+            `${path} ${what}: ${reason}`,
+            pouDisplayNames,
+          ),
+          line: span?.startLine ?? 0,
+          column: span?.startCol ?? 0,
+          severity: "warning",
+          ...(span?.file ? { file: span.file } : {}),
+        }),
+      );
+      annotateErrorsWithPouContext(
+        found,
+        ast,
+        givenSources(source, pipeline.mergedOptions),
+      );
+      pipeline.warnings.push(...found);
+    };
+
     // A RETAIN the walk could not follow all the way down is a WARNING, not an
     // error. The program still builds and its visible surface is still
     // retained; refusing would strand anyone using a third-party .stlib they
     // have no way to rebuild. But the retain is partial, and a partial retain
     // nobody is told about is a fault discovered after a power cycle with
     // nothing in the build to point at — so it is said, every build.
-    for (const item of dbg.incomplete) {
-      pipeline.warnings.push({
-        message: withDeclaredNames(
-          `${item.path} is retained in part: ${item.reason}`,
-          pouDisplayNames,
-        ),
-        line: 0,
-        column: 0,
-        severity: "warning",
-      });
-    }
+    warnLeftOut(dbg.incomplete, "is retained in part");
 
     // A leaf the walk could not register is not debuggable: it is absent from
     // the debugger's watch list and from anything built on the debug table,
@@ -4680,17 +4690,7 @@ function compileOnce(
     // or which. Same reasoning as `incomplete` above: the program still builds,
     // but a drop nobody is told about is found later, at a debugger that shows
     // nothing, with no thread back to the cause.
-    for (const item of dbg.skipped) {
-      pipeline.warnings.push({
-        message: withDeclaredNames(
-          `${item.path} is not debuggable: ${item.reason}`,
-          pouDisplayNames,
-        ),
-        line: 0,
-        column: 0,
-        severity: "warning",
-      });
-    }
+    warnLeftOut(dbg.skipped, "is not debuggable");
   }
 
   return {
@@ -4713,8 +4713,13 @@ function compileOnce(
     ...(codeResult.fbExitTypes !== undefined
       ? { fbExitTypes: codeResult.fbExitTypes }
       : {}),
-    lineMap: codeResult.lineMap,
-    headerLineMap: codeResult.headerLineMap,
+    ...(pipeline.mergedOptions.lineMapping !== false
+      ? {
+          lineMap: codeResult.lineMap,
+          headerLineMap: codeResult.headerLineMap,
+          lineMapsByFile: codeResult.lineMapsByFile,
+        }
+      : { lineMap: new Map(), headerLineMap: new Map() }),
     errors: pipeline.errors,
     warnings: pipeline.warnings,
     ast: pipeline.ast,
@@ -5042,7 +5047,7 @@ function analyzeOnce(
     annotateErrorsWithPouContext(
       racy,
       pipeline.ast,
-      pipeline.blankedByFile ?? new Map(),
+      givenSources(source, pipeline.mergedOptions),
     );
     respellDiagnostics(racy, spellingsOf(pipeline.ast));
     attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);
@@ -5062,6 +5067,9 @@ function analyzeOnce(
 /**
  * Parse ST source code and return the AST without code generation.
  * Useful for syntax checking and IDE integration.
+ *
+ * Takes ST as the default dialect parses it: an IL body is a syntax error, and
+ * so are the directives of conditional pragmas. `analyze()` takes both.
  *
  * @param source - The ST source code to parse
  * @returns The parsed AST or parse errors
@@ -5096,6 +5104,10 @@ export function parse(source: string): {
   }
   try {
     const ast = buildAST(parseResult.cst);
+    recordSourceTokens(
+      ast,
+      new Map([[ast.sourceSpan.file, parseResult.tokens]]),
+    );
     return { ast, errors };
   } catch (e) {
     errors.push({
@@ -5169,7 +5181,12 @@ export type {
   CompileError,
   AnalysisResult,
 } from "./types.js";
-export type { SourceSpan, LineMapEntry, Severity } from "./types.js";
+export type {
+  SourceSpan,
+  LineMapEntry,
+  SourceLineMaps,
+  Severity,
+} from "./types.js";
 
 // Re-export diagnostic formatting helpers
 export {
@@ -5276,6 +5293,7 @@ export {
   findEnclosingPOU,
 } from "./ast-utils.js";
 export type { EnclosingScope } from "./ast-utils.js";
+export type { NameReference, NameRole } from "./source-names.js";
 
 // Re-export dialect profiles
 export {

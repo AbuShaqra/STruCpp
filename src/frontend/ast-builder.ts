@@ -3122,9 +3122,16 @@ export class ASTBuilder {
       const elsifStatements = this.extractStatementsFromList(
         statementLists[i + 1],
       );
+      const last = statementLists[i + 1] ?? expressions[i + 1];
+      const keyword = tokenToSourceSpan(elsifTokens[i]!);
+      const end = last !== undefined ? spanOfNode(last) : keyword;
       elsifClauses.push({
         kind: "ElsifClause",
-        sourceSpan: tokenToSourceSpan(elsifTokens[i]!),
+        // An empty statement list has no end of its own
+        sourceSpan:
+          end.endLine >= keyword.endLine
+            ? { ...keyword, endLine: end.endLine, endCol: end.endCol }
+            : keyword,
         condition: elsifCondition,
         statements: elsifStatements,
       });

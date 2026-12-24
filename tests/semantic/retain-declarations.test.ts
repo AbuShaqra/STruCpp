@@ -46,8 +46,8 @@ describe("RETAIN of an address", () => {
 FUNCTION_BLOCK F VAR r : REF_TO INT; END_VAR END_FUNCTION_BLOCK
 PROGRAM Main VAR RETAIN s : S; f : F; END_VAR VAR t : S; END_VAR END_PROGRAM`);
     expect(found.filter((w) => w.includes("RETAIN"))).toEqual([
-      "0: I.S.P is not debuggable: a POINTER TO holds an address, which the debugger cannot show or write. RETAIN does not keep it.",
-      "0: I.F.R is not debuggable: a REF_TO holds an address, which the debugger cannot show or write. RETAIN does not keep it.",
+      "1: I.S.P is not debuggable: a POINTER TO holds an address, which the debugger cannot show or write. RETAIN does not keep it.",
+      "2: I.F.R is not debuggable: a REF_TO holds an address, which the debugger cannot show or write. RETAIN does not keep it.",
     ]);
   });
 

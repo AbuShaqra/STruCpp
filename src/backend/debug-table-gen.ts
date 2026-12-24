@@ -60,6 +60,7 @@ import {
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
+import type { SourceSpan } from "../types.js";
 
 // ---------------------------------------------------------------------------
 // Type tags — MUST match TypeTag enum in runtime/include/debug_dispatch.hpp.
@@ -415,10 +416,20 @@ export interface DebugTableResult {
   debugMap: DebugMapV2;
   /** Any leaves that couldn't be classified (unsupported type construct,
    *  user-defined enum, reference, etc.). Useful for warnings. */
-  skipped: Array<{ path: string; reason: string }>;
+  skipped: LeftOut[];
   /** Retained state the walk could not reach; surfaced as compile warnings. */
-  incomplete: Array<{ path: string; reason: string }>;
+  incomplete: LeftOut[];
 }
+
+/** State the debug table leaves out, `span` being the declaration in the sources that holds it. */
+export interface LeftOut {
+  path: string;
+  reason: string;
+  span?: SourceSpan;
+}
+
+/** With the declaration (`TYPE.MEMBER`) it is grouped under. */
+type DeclaredLeftOut = LeftOut & { decl?: string };
 
 // ---------------------------------------------------------------------------
 // Options
@@ -576,19 +587,48 @@ export function generateDebugTable(
   const leaves: DebugLeaf[] = [];
   /** Retained leaves in walk order — the order the blob packs them. */
   const retainVars: RetainedLeaf[] = [];
-  const skipped: Array<{ path: string; reason: string; decl?: string }> = [];
+  const skipped: DeclaredLeftOut[] = [];
   /** The declaration (`TYPE.MEMBER`, a program's `PROG.VAR` or a global) being walked. */
   let currentDecl: string | undefined;
+  /** Where the sources declare what is being walked; a library's member keeps its instance's place. */
+  let currentSpan: SourceSpan | undefined;
+  /** Walk `fn` for the name `upper` of `declared`. */
+  const inPlace = (
+    declared: VarDeclaration | undefined,
+    upper: string,
+    fn: () => void,
+  ): void => {
+    const outer = currentSpan;
+    const at = declared?.names.findIndex((n) => n.toUpperCase() === upper);
+    const span = declared?.nameSpans?.[at ?? -1] ?? declared?.sourceSpan;
+    if (span !== undefined && span.startLine > 0) currentSpan = span;
+    try {
+      fn();
+    } finally {
+      currentSpan = outer;
+    }
+  };
   /** Walk `fn` under declaration `decl`, for grouping its skips. */
-  const inDecl = (decl: string, fn: () => void): void => {
+  const inDecl = (
+    decl: string,
+    declared: VarDeclaration | undefined,
+    upper: string,
+    fn: () => void,
+  ): void => {
     const outer = currentDecl;
     currentDecl = decl;
     try {
-      fn();
+      inPlace(declared, upper, fn);
     } finally {
       currentDecl = outer;
     }
   };
+  /** `item` with the declaration being walked. */
+  const located = (item: LeftOut): DeclaredLeftOut => ({
+    ...item,
+    ...(currentDecl !== undefined ? { decl: currentDecl } : {}),
+    ...(currentSpan !== undefined ? { span: currentSpan } : {}),
+  });
   /** Leaves left out without a warning (a non-RETAIN file-level global). */
   let silentSkips = false;
   /** The flags of the leaf being walked: a RETAIN one is warned about even in a silent walk. */
@@ -604,9 +644,7 @@ export function generateDebugTable(
     if ((silentSkips || retainOnly) && (leafFlags & LEAF_FLAG_RETAIN) === 0) {
       return;
     }
-    skipped.push(
-      currentDecl !== undefined ? { ...item, decl: currentDecl } : item,
-    );
+    skipped.push(located(item));
   };
   /**
    * Retained state the walk could not reach — today only a RETAIN on a library
@@ -618,7 +656,7 @@ export function generateDebugTable(
    * anyone using a third-party .stlib they cannot rebuild. But a partial
    * retain that nobody is told about is exactly the failure this reports.
    */
-  const incomplete: Array<{ path: string; reason: string; decl?: string }> = [];
+  const incomplete: DeclaredLeftOut[] = [];
 
   const tail = (): Entry[] => arrays[arrays.length - 1]!;
 
@@ -872,12 +910,14 @@ export function generateDebugTable(
   ): void => {
     const size = storedLayout(typeRef)?.size;
     if (size === undefined) {
-      incomplete.push({
-        path,
-        reason:
-          `RETAIN: the size of UNION ${typeRef.name} is not known, so its ` +
-          `value is not retained.`,
-      });
+      incomplete.push(
+        located({
+          path,
+          reason:
+            `RETAIN: the size of UNION ${typeRef.name} is not known, so its ` +
+            `value is not retained.`,
+        }),
+      );
       return;
     }
     for (let i = 0; i < size; i++) {
@@ -1194,7 +1234,7 @@ export function generateDebugTable(
             v.name.toUpperCase(),
             libraryMemberCppName(v, name),
           );
-          inDecl(`${name}.${v.name.toUpperCase()}`, () =>
+          inDecl(`${name}.${v.name.toUpperCase()}`, undefined, "", () =>
             visitTypeRef(
               `${path}.${seg}`,
               `${cppExpr}.${cpp}`,
@@ -1238,15 +1278,16 @@ export function generateDebugTable(
             // anyone using a third-party .stlib they cannot rebuild — but it
             // is a partial retain, so it is said out loud rather than left to
             // be discovered after a power cycle.
-            incomplete.push({
-              ...(currentDecl !== undefined ? { decl: currentDecl } : {}),
-              path,
-              reason:
-                `RETAIN on ${shownName}: the archive of library ` +
-                `${fbSym.libraryName ?? "?"} lists no internal variables of the block ` +
-                `(an archive built before they were recorded), so only its inputs ` +
-                `and outputs are retained. Rebuild that library to retain the rest.`,
-            });
+            incomplete.push(
+              located({
+                path,
+                reason:
+                  `RETAIN on ${shownName}: the archive of library ` +
+                  `${fbSym.libraryName ?? "?"} lists no internal variables of the block ` +
+                  `(an archive built before they were recorded), so only its inputs ` +
+                  `and outputs are retained. Rebuild that library to retain the rest.`,
+              }),
+            );
           }
           const outerRetainOnly = retainOnly;
           for (const v of localsToWalk) {
@@ -1255,7 +1296,7 @@ export function generateDebugTable(
               libraryMemberCppName(v, name),
             );
             retainOnly = outerRetainOnly || (!instanceRetained && !v.isRetain);
-            inDecl(`${name}.${v.name.toUpperCase()}`, () =>
+            inDecl(`${name}.${v.name.toUpperCase()}`, undefined, "", () =>
               visitTypeRef(
                 `${path}.${seg}`,
                 `${cppExpr}.${cpp}`,
@@ -1295,13 +1336,17 @@ export function generateDebugTable(
                 fieldName.toUpperCase(),
                 memberCppName(fieldName, fieldDecl.type, name),
               );
-              inDecl(`${name}.${fieldName.toUpperCase()}`, () =>
-                visitTypeRef(
-                  `${path}.${seg}`,
-                  `${cppExpr}.${cpp}`,
-                  fieldDecl.type,
-                  memberFlags,
-                ),
+              inDecl(
+                `${name}.${fieldName.toUpperCase()}`,
+                fieldDecl,
+                fieldName.toUpperCase(),
+                () =>
+                  visitTypeRef(
+                    `${path}.${seg}`,
+                    `${cppExpr}.${cpp}`,
+                    fieldDecl.type,
+                    memberFlags,
+                  ),
               );
               openStatics.delete(shared);
             }
@@ -1331,7 +1376,7 @@ export function generateDebugTable(
       const [seg, cpp] = step(key, cppName);
       const outerRetainOnly = retainOnly;
       retainOnly = outerRetainOnly || !retained;
-      inDecl(`${ownerName}.${key}`, () =>
+      inDecl(`${ownerName}.${key}`, decl, key, () =>
         visitTypeRef(
           `${path}.${seg}`,
           `${cppExpr}.${cpp}`,
@@ -1693,25 +1738,29 @@ export function generateDebugTable(
           );
           continue;
         }
-        inDecl(`${structName}.${fieldName.toUpperCase()}`, () =>
-          visitTypeRef(
-            `${path}.${fieldName.toUpperCase()}`,
-            // No owner: a STRUCT implements no interfaces, so only the
-            // field-name-matches-its-type collision can apply.
-            `${cppExpr}.${
-              fieldDecl.libraryCppName ??
-              (ownStructs.has(structName.toUpperCase())
-                ? memberCppName(
-                    fieldName,
-                    fieldDecl.type,
-                    undefined,
-                    structName,
-                  )
-                : libraryCppName(fieldName, fieldDecl.type))
-            }`,
-            fieldDecl.type,
-            flags,
-          ),
+        inDecl(
+          `${structName}.${fieldName.toUpperCase()}`,
+          ownStructs.has(structName.toUpperCase()) ? fieldDecl : undefined,
+          fieldName.toUpperCase(),
+          () =>
+            visitTypeRef(
+              `${path}.${fieldName.toUpperCase()}`,
+              // No owner: a STRUCT implements no interfaces, so only the
+              // field-name-matches-its-type collision can apply.
+              `${cppExpr}.${
+                fieldDecl.libraryCppName ??
+                (ownStructs.has(structName.toUpperCase())
+                  ? memberCppName(
+                      fieldName,
+                      fieldDecl.type,
+                      undefined,
+                      structName,
+                    )
+                  : libraryCppName(fieldName, fieldDecl.type))
+              }`,
+              fieldDecl.type,
+              flags,
+            ),
         );
       }
     }
@@ -1857,12 +1906,17 @@ export function generateDebugTable(
     scope?: string,
   ): void => {
     for (const varName of decl.names) {
-      visitTypeRef(
-        `${path}.${varName.toUpperCase()}`,
-        `${cppExpr}.${memberCppName(varName, decl.type, undefined, scope)}`,
-        decl.type,
-        flags,
-      );
+      const upper = varName.toUpperCase();
+      const walk = (): void =>
+        visitTypeRef(
+          `${path}.${upper}`,
+          `${cppExpr}.${memberCppName(varName, decl.type, undefined, scope)}`,
+          decl.type,
+          flags,
+        );
+      // A program's variable is placed by its caller already
+      if (currentDecl !== undefined) walk();
+      else inPlace(decl, upper, walk);
     }
   };
 
@@ -1887,14 +1941,18 @@ export function generateDebugTable(
       const declFlags = applyBlockFlags(flags, block);
       for (const decl of block.declarations) {
         for (const varName of decl.names) {
-          inDecl(`${prog.name.toUpperCase()}.${varName.toUpperCase()}`, () =>
-            visitVarDecl(
-              path,
-              cppExpr,
-              { ...decl, names: [varName] },
-              declFlags,
-              prog.name,
-            ),
+          inDecl(
+            `${prog.name.toUpperCase()}.${varName.toUpperCase()}`,
+            decl,
+            varName.toUpperCase(),
+            () =>
+              visitVarDecl(
+                path,
+                cppExpr,
+                { ...decl, names: [varName] },
+                declFlags,
+                prog.name,
+              ),
           );
         }
       }
@@ -1927,11 +1985,13 @@ export function generateDebugTable(
           const key = varName.toUpperCase();
           if (seenGlobals.has(key)) continue;
           seenGlobals.add(key);
-          visitTypeRef(
-            key,
-            `${globalNamespace}${globalCppName(varName)}.value`,
-            decl.type,
-            applyBlockFlags(0, block),
+          inPlace(decl, key, () =>
+            visitTypeRef(
+              key,
+              `${globalNamespace}${globalCppName(varName)}.value`,
+              decl.type,
+              applyBlockFlags(0, block),
+            ),
           );
         }
       }
@@ -1968,7 +2028,7 @@ export function generateDebugTable(
         // when retained, where leaving it out loses data at a power cycle.
         silentSkips = true;
         try {
-          inDecl(path, () =>
+          inDecl(path, decl, key, () =>
             visitTypeRef(
               path,
               `${globalNamespace}${globalCppName(varName)}`,
@@ -1988,7 +2048,9 @@ export function generateDebugTable(
     // A global of the unit or of an earlier library has the bare path
     const path = seenGlobals.has(key) ? `${library.toUpperCase()}.${key}` : key;
     seenGlobals.add(key);
-    inDecl(path, () => visitTypeRef(path, cppName, type, LEAF_FLAG_RETAIN));
+    inDecl(path, undefined, key, () =>
+      visitTypeRef(path, cppName, type, LEAF_FLAG_RETAIN),
+    );
   }
 
   // Arrays filled so far hold globals only: the first program instance starts
@@ -2107,13 +2169,10 @@ export function collapseElementSkips<
  * with the first instance paths named; any other entry as it is.
  */
 export function groupSkipsByDeclaration(
-  skipped: ReadonlyArray<{ path: string; reason: string; decl?: string }>,
-): Array<{ path: string; reason: string }> {
-  const groups = new Map<
-    string,
-    Array<{ path: string; reason: string; decl?: string }>
-  >();
-  const order: Array<{ path: string; reason: string; decl?: string }[]> = [];
+  skipped: readonly DeclaredLeftOut[],
+): LeftOut[] {
+  const groups = new Map<string, DeclaredLeftOut[]>();
+  const order: DeclaredLeftOut[][] = [];
   for (const item of skipped) {
     const key =
       item.decl !== undefined
@@ -2130,7 +2189,10 @@ export function groupSkipsByDeclaration(
   const shown = 2;
   return order.map((group) => {
     const first = group[0]!;
-    if (group.length === 1) return { path: first.path, reason: first.reason };
+    const place = first.span !== undefined ? { span: first.span } : {};
+    if (group.length === 1) {
+      return { path: first.path, reason: first.reason, ...place };
+    }
     const named = group
       .slice(0, shown)
       .map((g) => g.path)
@@ -2139,6 +2201,7 @@ export function groupSkipsByDeclaration(
     return {
       path: `${first.decl!} (in ${group.length} places: ${named}${more > 0 ? ` and ${more} more` : ""})`,
       reason: first.reason,
+      ...place,
     };
   });
 }

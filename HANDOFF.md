@@ -702,6 +702,8 @@ This file is the summary; that file is the detail.
   - 25B: item 179 left: `s1 : S := (a := 3)` still runs the default of `a` when it calls a FUNCTION. To decide first: whether `j := k + 10` in a block given `(k := 5)` sees the default of k (today) or 5.
 - **29C merged (branch `wip/merge-clean`, not merged):** the BCD conversions (Table 22), TO/FROM_BIG/LITTLE_ENDIAN (Table 37), IS_VALID and IS_VALID_BCD (Table 39), in every set without a switch (they are Ed. 3; TwinCAT 4026 does not have them).
   An invalid BCD digit gives 0. `a := MOVE(b)` of two ARRAYs with other bounds is an error, as `a := b` is.
+- **28B merged (branch `wip/merge-clean`, not merged):** `lineMap` and `headerLineMap` hold the first source only; `CompileResult.lineMapsByFile` has the maps of every source. New `memberName` and `memberKind` in the JSON of `--check`.
+  Sorting goes by code (`byCode`), not by locale. `-O 1`, `-O 2` and `--source-comments` do nothing and say so. Left: package 34A.
 - **Review r4 is read:** its regressions 1 to 3 are fixed in `fix/cloud-packages`; regression 4 and points 5 to 9 are package 32A. Open findings of 25B, 27B, 27C and 28A are package 33A.
 - **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.

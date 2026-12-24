@@ -54,6 +54,7 @@ import {
   promoteConstantLists,
   readDeclarationHeader,
 } from "./declaration-text.js";
+import { byCode } from "../../literal-utils.js";
 import type { ExtractedPOU } from "./types.js";
 import { readZipEntries } from "./zip-reader.js";
 
@@ -792,7 +793,7 @@ export async function parseV3Library(data: Uint8Array): Promise<{
     .forEach((pou, i) => (pou.name = `GVL_${i}`));
 
   // Sort by name for deterministic output
-  kept.sort((a, b) => a.name.localeCompare(b.name));
+  kept.sort((a, b) => byCode(a.name, b.name));
 
   return { pous: kept, guid, globalConstants, warnings, errors };
 }

@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { compile } from "../src/index.js";
+import { analyze, compile } from "../src/index.js";
 
 describe("CompileError POU annotation", () => {
   describe("var-block errors", () => {
@@ -122,6 +122,93 @@ END_PROGRAM
       expect(alphaErr?.variableName).toBe("A");
       expect(betaErr?.section).toBe("body");
       expect(betaErr?.bodyLine).toBe(1);
+    });
+  });
+
+  describe("the first line of a body", () => {
+    /** Section and body line of the one error naming `nope`. */
+    const nope = (source: string) => {
+      const found = analyze(source).errors.filter((e) =>
+        /nope/i.test(e.message),
+      );
+      expect(found).toHaveLength(1);
+      const { section, bodyLine, memberKind, memberName, variableName } =
+        found[0]!;
+      return { section, bodyLine, memberKind, memberName, variableName };
+    };
+    const head = "PROGRAM P\nVAR k : INT; END_VAR\n";
+
+    it.each([
+      [
+        "an IL body",
+        `${head}LD 1\nST k\nLD k\nADD nope\nST k\nEND_PROGRAM\n`,
+        4,
+      ],
+      ["the first IL instruction", `${head}LD nope\nST k\nEND_PROGRAM\n`, 1],
+      [
+        "comments first",
+        `${head}\n(* a *)\n// b\nk := 1;\nk := nope;\nEND_PROGRAM\n`,
+        4,
+      ],
+      [
+        "a comment behind END_VAR",
+        "PROGRAM P\nVAR k : INT; END_VAR // c\n\nk := 1;\nk := nope;\nEND_PROGRAM\n",
+        2,
+      ],
+      ["one line", "PROGRAM P VAR k : INT; END_VAR k := nope; END_PROGRAM", 1],
+      [
+        "no VAR block",
+        "FUNCTION F : ARRAY[0..1] OF INT // k\n// c\nF[0] := nope;\nEND_FUNCTION\n",
+        2,
+      ],
+      [
+        "a METHOD in front of the body",
+        "FUNCTION_BLOCK FB\nVAR k : INT; END_VAR\nMETHOD M\nk := 1;\nEND_METHOD\n// body\nk := nope;\nEND_FUNCTION_BLOCK\n",
+        2,
+      ],
+    ])("%s", (_, source, bodyLine) => {
+      expect(nope(source)).toEqual({ section: "body", bodyLine });
+    });
+
+    it.each([
+      ["METHOD", "M", "METHOD M : INT\n// c\nM := nope;\nEND_METHOD", 2],
+      ["ACTION", "A", "ACTION A:\nk := 1;\nk := nope;\nEND_ACTION", 2],
+      [
+        "GET",
+        "Q",
+        "PROPERTY Q : INT\nGET\nQ := nope;\nEND_GET\nEND_PROPERTY",
+        1,
+      ],
+      [
+        "SET",
+        "Q",
+        "PROPERTY Q : INT\nSET\nk := Q;\nk := nope;\nEND_SET\nEND_PROPERTY",
+        2,
+      ],
+    ])(
+      "a %s counts from its own body and is named",
+      (memberKind, memberName, member, bodyLine) => {
+        const block = `FUNCTION_BLOCK FB\nVAR k : INT; END_VAR\n${member}\nk := 1;\nEND_FUNCTION_BLOCK\n`;
+        expect(nope(block)).toEqual({
+          section: "body",
+          bodyLine,
+          memberKind,
+          memberName,
+        });
+      },
+    );
+
+    it("an ACTION outside its block belongs to it", () => {
+      const source = `${head}k := 1;\nEND_PROGRAM\nACTION P.A:\nk := nope;\nEND_ACTION\n`;
+      expect(nope(source)).toMatchObject({
+        memberKind: "ACTION",
+        memberName: "A",
+        bodyLine: 1,
+      });
+      expect(analyze(source).errors[0]).toMatchObject({
+        pouName: "P",
+        pouKind: "PROGRAM",
+      });
     });
   });
 

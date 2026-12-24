@@ -49,6 +49,7 @@ import {
   plainName,
 } from "./for-control-references.js";
 import { loneCrAsLf, stretchAt } from "../frontend/source-scanner.js";
+import { byCode } from "../literal-utils.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -328,7 +329,7 @@ export function iec3IdentifierErrors(
 ): CompileError[] {
   const names = unitDeclaredNames(unit).sort(
     (a, b) =>
-      a.span.file.localeCompare(b.span.file) ||
+      byCode(a.span.file, b.span.file) ||
       a.span.startLine - b.span.startLine ||
       a.span.startCol - b.span.startCol,
   );

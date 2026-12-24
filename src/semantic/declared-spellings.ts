@@ -676,6 +676,7 @@ const NAMED_AT_POSITION = [
   /^Undefined type '/,
   /^Undeclared function '/,
   /^The label '/,
+  /^Unknown (?:program type|task) '/,
   /' is a REFERENCE TO: assigning /,
   /^MOCK_FUNCTION replaces a FUNCTION /,
 ];

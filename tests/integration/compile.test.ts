@@ -678,7 +678,7 @@ describe('Error Handling Tests', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(result.errors.some(e => e.message.includes('NONEXISTENTTASK'))).toBe(true);
+      expect(result.errors.some(e => e.message.includes('NonExistentTask'))).toBe(true);
     });
   });
 });
