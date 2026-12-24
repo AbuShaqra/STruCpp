@@ -719,17 +719,31 @@ export class STParser extends CstParser {
    * alias that reaches a real compile is still an error, and says so.
    */
   public varDeclaration = this.RULE("varDeclaration", () => {
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.identifierOrKeyword),
+    // A direct variable without a name: `AT %IW6 : INT;`
+    let unnamed = false;
+    this.OPTION4({
+      GATE: () =>
+        this.LA(1).tokenType === tokens.AT &&
+        this.LA(2).tokenType === tokens.DirectAddress,
+      DEF: (): void => {
+        this.CONSUME3(tokens.AT);
+        this.CONSUME3(tokens.DirectAddress);
+        unnamed = true;
+      },
     });
-    this.OPTION(() => {
-      this.CONSUME(tokens.AT);
-      this.OR2([
-        { ALT: () => this.CONSUME(tokens.DirectAddress) },
-        { ALT: () => this.CONSUME(tokens.Identifier) },
-      ]);
-    });
+    if (this.RECORDING_PHASE || !unnamed) {
+      this.AT_LEAST_ONE_SEP({
+        SEP: tokens.Comma,
+        DEF: () => this.SUBRULE(this.identifierOrKeyword),
+      });
+      this.OPTION(() => {
+        this.CONSUME(tokens.AT);
+        this.OR2([
+          { ALT: () => this.CONSUME(tokens.DirectAddress) },
+          { ALT: () => this.CONSUME(tokens.Identifier) },
+        ]);
+      });
+    }
     this.CONSUME(tokens.Colon);
     // Optional POINTER TO prefix (for POINTER TO ARRAY[...] OF REAL etc.)
     this.OPTION5(() => {
@@ -1827,6 +1841,7 @@ export class STParser extends CstParser {
     if (
       first !== tokens.THIS &&
       first !== tokens.SUPER &&
+      first !== tokens.DirectAddress &&
       !this.isIdentifierToken(first) &&
       !this.isIdentifierOrKeywordToken(first)
     ) {
@@ -3542,10 +3557,22 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Variable reference (with optional array subscripts and field access)
+   * Variable reference (with optional array subscripts and field access), by
+   * name or by direct address (`%IW6`)
    */
   public variable = this.RULE("variable", () => {
-    this.SUBRULE(this.identifierOrKeyword);
+    this.OR2([
+      {
+        ALT: (): void => {
+          this.SUBRULE(this.identifierOrKeyword);
+        },
+      },
+      {
+        ALT: (): void => {
+          this.CONSUME(tokens.DirectAddress);
+        },
+      },
+    ]);
     this.MANY(() => {
       this.OR([
         {

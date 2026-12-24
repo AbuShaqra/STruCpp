@@ -119,6 +119,7 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   externalCodePragma: "parsing an external-code pragma",
   setupBlock: "parsing a __setup block",
   identifierOrKeyword: "parsing an identifier",
+  variable: "parsing an identifier",
   interfaceMethodDeclaration: "parsing an interface method signature",
   propertyGetter: "parsing a property GET accessor",
   propertySetter: "parsing a property SET accessor",

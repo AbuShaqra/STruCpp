@@ -2098,6 +2098,17 @@ export class ASTBuilder {
       }
     }
 
+    // `AT %IW6 : INT;`: the address is its name, until lowerDirectAddresses
+    if (
+      names.length === 0 &&
+      addressKind === "direct" &&
+      address &&
+      addressSpan
+    ) {
+      names.push(address.toUpperCase());
+      nameSpans.push(addressSpan);
+    }
+
     // Init arguments of an FB instance (feature fb_init)
     const fbInitLists = getFirstNode(children.fbInitArgumentLists);
     const fbInitNodes = getAllNodes(
@@ -4166,20 +4177,23 @@ export class ASTBuilder {
    */
   buildVariableExpression(node: CstNode): VariableExpression {
     const children = node.children as CstChildren;
-    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors
+    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors.
+    // A direct address (`%IW6`) is the name itself, and every node a field accessor.
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
-    const name = idOrKwNodes[0]
-      ? getIdentifierOrKeywordImage(idOrKwNodes[0])
-      : "";
+    const direct = getFirstToken(children.DirectAddress);
+    const firstField = direct !== undefined ? 0 : 1;
+    const name =
+      direct?.image.toUpperCase() ??
+      (idOrKwNodes[0] ? getIdentifierOrKeywordImage(idOrKwNodes[0]) : "");
 
     // Check for dereference operator (^)
     const isDereference = !!children.Caret;
 
-    // Get additional field access from identifierOrKeyword nodes (index 1+)
+    // Get additional field access from the other identifierOrKeyword nodes
     // Also include IntegerLiteral tokens for bit access (var.0, var.31)
     const allIntLiterals = getAllTokens(children.IntegerLiteral);
     const fieldAccess: string[] = [];
-    for (let i = 1; i < idOrKwNodes.length; i++) {
+    for (let i = firstField; i < idOrKwNodes.length; i++) {
       const node = idOrKwNodes[i];
       if (node) fieldAccess.push(getIdentifierOrKeywordImage(node));
     }
@@ -4197,7 +4211,7 @@ export class ASTBuilder {
 
     // Build ordered access chain by sorting markers by source position.
     // This preserves the interleaving of field accesses, subscripts, and dereferences.
-    const accessChain = this.buildAccessChain(children);
+    const accessChain = this.buildAccessChain(children, firstField);
 
     const varExpr: VariableExpression = {
       kind: "VariableExpression",
