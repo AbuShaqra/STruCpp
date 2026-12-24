@@ -9,7 +9,7 @@ shipped here.
 
 | Given                                       | Features in effect                                          |
 | ------------------------------------------- | ----------------------------------------------------------- |
-| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`, `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`, `pou_header_semicolon` |
+| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`, `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`, `pou_header_semicolon`, `duration_unit_fractions` |
 | `--dialect iec-3`                           | none                                                        |
 | `--dialect <id>`                            | the profile's features plus those it inherits               |
 | one `--dialect-file <path>`, no `--dialect` | that file's profile                                         |
@@ -56,7 +56,7 @@ profile object), so the order the sources are given in never decides which profi
 
 ```bash
 $ strucpp --print-dialect
-{"id":null,"features":["action_arguments","address_words","array_of_arrays","bare_self_caret","chained_assignments","char_integer_compare","contextual_keyword_names","default_var_external_access","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","persistent_variables","pointer_to","pou_header_semicolon","property_header_semicolon","qualified_only_attribute","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","standard_parameter_names","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_in_out_constant","var_inst","void_call_results"]}
+{"id":null,"features":["action_arguments","address_words","array_of_arrays","bare_self_caret","chained_assignments","char_integer_compare","contextual_keyword_names","default_var_external_access","duration_unit_fractions","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","persistent_variables","pointer_to","pou_header_semicolon","property_header_semicolon","qualified_only_attribute","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","standard_parameter_names","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_in_out_constant","var_inst","void_call_results"]}
 $ strucpp --dialect iec-3 --feature +program_methods --print-dialect
 {"id":"iec-3","features":["program_methods"]}
 ```
@@ -106,7 +106,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `self_caret`                  | `THIS^.member` and `THIS^.M()`                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `property`                    | `PROPERTY` prototypes in an `INTERFACE`                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `postfix_enum_base`           | an enumeration base type after the value list, `(A, B) DINT`                                                                                                                                                                                                                                                                                                                                                                               |
-| `named_global_lists`          | a global qualified by its list name, `GVL_A.x`                                                                                                                                                                                                                                                                                                                                                                                             |
+| `named_global_lists`          | a global qualified by its list name, `GVL_A.x`, of the sources or of a library                                                                                                                                                                                                                                                                                                                                                             |
 | `struct_extends`              | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`, and copies member-wise into its base STRUCT                                                                                                                                                                                                                                                                                                                                  |
 | `union`                       | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`                                                                                                                                                                                                                                                                                                                                                                                    |
 | `fb_init`                     | init arguments `fb : FB_A(p := 1)` or `fb : FB_A(1)`, one list for each element in `ARRAY[0..1] OF FB_A[(1), (2)]`, and FB_init at start-up                                                                                                                                                                                                                                                                                                |
@@ -129,7 +129,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `dynamic_memory`              | `__NEW(type)` and `__DELETE(p)` (default set)                                                                                                                                                                                                                                                                                                                                                                                              |
 | `var_inst`                    | `VAR_INST` blocks in a METHOD or a property accessor (default set)                                                                                                                                                                                                                                                                                                                                                                         |
 | `call_result_access`          | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))                                                                                                                                                                                                                                                                         |
-| `library_namespaces`          | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))                                                                                                                                                                                                                                                                                      |
+| `library_namespaces`          | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON`, also by the library itself ([below](#library-namespaces))                                                                                                                                                                                                                                                          |
 | `inline_array_result`         | a FUNCTION or METHOD result or a PROPERTY written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))                                                                                                                                                                                                                                                                   |
 | `query_interface`             | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators))                                                                                                                                                                                                                                                                                                                                                      |
 | `query_pointer`               | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators))                                                                                                                                                                                                                                                                                                                                                        |
@@ -144,11 +144,11 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `property_header_semicolon`   | `PROPERTY P : T;` (a trailing `;` after the property header) (default set)                                                                                                                                                                                                                                                                                                                                                                 |
 | `trailing_enum_commas`        | `(A, B,)` (a trailing comma in an inline or named enumeration member list) (default set)                                                                                                                                                                                                                                                                                                                                                   |
 | `set_reset_assignments`       | `S=` and `R=` set/reset assignments (`b S= x`, `b R= x`) (default set)                                                                                                                                                                                                                                                                                                                                                                     |
-| `enum_integer_ops`            | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise (default set) |
+| `enum_integer_ops`            | TwinCAT/CODESYS enumerations: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds and steps with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be stored in each other nor combined arithmetically/bitwise (default set) |
 | `global_scope_operator`       | a leading dot, `.x`, `.GVL.x`, `.FN()` or `.E1.A1`, naming a global variable, FUNCTION or enumeration value also where a local variable hides it (the global namespace operator)                                                                                                                                                                                                                                                           |
 | `repeated_semicolons`         | a repeated `;` after a declaration or a PROPERTY header, `x : INT;;`                                                                                                                                                                                                                                                                                                                                                                       |
 | `case_else_anywhere`          | labels after the `ELSE` branch of a `CASE`, or an `ELSE` before the first one; the branch still runs only when no label matches                                                                                                                                                                                                                                                                                                            |
-| `repeated_named_args`         | a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, an output given twice in any call, or a member given twice in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed; the others are still checked                                                                                                                                                              |
+| `repeated_named_args`         | an input given more than once in a FUNCTION_BLOCK call, `fb(a := 1, a := 2)`, an output in any call or a member in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed. An input of a FUNCTION or METHOD, an earlier value that holds a call and an output captured into two variables stay errors                                                                                             |
 | `integer_into_pointer`        | an integer stored in a `POINTER TO`: assignments, initial values, input arguments and captured outputs take 8-, 16- and 64-bit integers and integer constants, with a warning unless the integer is 64 bits wide; 32-bit variables and differences of addresses stay errors                                                                                                                                                                |
 | `mixed_pointer_selection`     | `SEL` and `MUX` of `POINTER TO` values to different types: the selection has the first one's type, as a `POINTER TO` takes a pointer to another type; `--strict` and `REF_TO` values keep one type                                                                                                                                                                                                                                         |
 | `unused_declarations`         | errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention and an `{attribute 'linkalways'}` count as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM                                                                                                                                       |
@@ -159,14 +159,14 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `reference_property_writes`   | writes through a GET-only `REFERENCE TO` property (interfaces and function blocks) (default set)                                                                                                                                                                                                                                                                                                                                           |
 | `generic_inputs`              | a generic `ANY`/`ANY_<type>` input of a user FUNCTION, FUNCTION_BLOCK or METHOD (default set)                                                                                                                                                                                                                                                                                                                                              |
 | `array_of_arrays`             | an inline `ARRAY` as the element type of an `ARRAY`, `ARRAY[0..1] OF ARRAY[0..2] OF INT` (default set)                                                                                                                                                                                                                                                                                                                                     |
-| `void_call_results`           | a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output) (default set)                                                                                                                                                                                                                                                                                                                                        |
+| `void_call_results`           | a METHOD without a result used as a value, `x := fb.M()`: the value is its first `VAR_OUTPUT`; one without a `VAR_OUTPUT`, an ACTION and a FUNCTION without a result have none (default set)                                                                                                                                                                                                                                               |
 | `action_arguments`            | arguments on an ACTION call, binding its owner block inputs and outputs (default set)                                                                                                                                                                                                                                                                                                                                                      |
 | `char_integer_compare`        | comparing a `CHAR` with an integer by its character code, `c = 16#41` (default set)                                                                                                                                                                                                                                                                                                                                                        |
 | `fb_input_read`               | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                                                                                                                                                                                                                                                  |
 | `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                                                                                                                                                                                                                                                   |
 | `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block, which hides the list's later blocks too (default set)                                                                                                                                                                                                                                                                                             |
 | `bit_variables`               | `BIT` as the type of a FUNCTION_BLOCK's variable, input or output and of a METHOD's or PROPERTY's result, stored as a BOOL ([below](#bit-members))                                                                                                                                                                                                                                                                                         |
-| `differing_signatures`        | a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))                                                                                     |
+| `differing_signatures`        | a PROPERTY, or an inherited METHOD, whose types differ from the INTERFACE's: integers and bit strings, REAL and LREAL or strings of other lengths; an inherited METHOD with more parameters, with a warning; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))                                                                 |
 | `accessor_parameters`         | `VAR_INPUT` and `VAR_OUTPUT` blocks in a property accessor, which are its local variables: no call can pass them                                                                                                                                                                                                                                                                                                                           |
 | `string_reference_lengths`    | a `REFERENCE TO STRING(n)` or `REFERENCE TO WSTRING(n)` bound to a string variable of another length, which it reads and writes as a string of its own length                                                                                                                                                                                                                                                                              |
 | `literal_references`          | a string literal passed to a `REFERENCE TO STRING` or `REFERENCE TO WSTRING` input, which refers to a constant copy of it                                                                                                                                                                                                                                                                                                                  |
@@ -187,7 +187,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `var_in_out_constant`         | `VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it (default set)                                                                                                                                                                                                                                                                                                                                                   |
 | `dynamic_creation_attribute`  | `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources needs `{attribute 'enable_dynamic_creation'}` on its declaration, a derived one on its own; an alias counts as the type it names. A library's types are not checked. Without the feature the attribute is not needed                                                                                                                                                           |
 | `word_counters`               | `CTU`, `CTD` and `CTUD` of the bundled library, bare or as `iec_standard_fb.CTU`, count in WORD: `PV` and `CV` go to 65535; without the feature they are INT, as in IEC 61131-3. A CTU of the sources or of another library stays as declared, and a library keeps the counters it was compiled with                                                                                                                                       |
-| `chained_assignments`         | a chained assignment, `a := b := x;`: every target gets the value, from right to left (default set)                                                                                                                                                                                                                                                                                                                                        |
+| `chained_assignments`         | a chained assignment, `a := b := x;`, from right to left: each target gets the value the one after it holds then. A PROPERTY can only be the first target (default set)                                                                                                                                                                                                                                                                    |
 | `persistent_variables`        | the qualifier `PERSISTENT` of a variable block, `VAR PERSISTENT` or `VAR RETAIN PERSISTENT`, compiled as `RETAIN` (default set)                                                                                                                                                                                                                                                                                                            |
 | `address_words`               | the type `__XWORD`, an unsigned number as wide as an address (with `platform_types` too), and `REF_LINK(x)`, the reference to `x` as a call (default set)                                                                                                                                                                                                                                                                                  |
 | `standard_parameter_names`    | TwinCAT's names for the parameters of the standard counters, bistables and string functions, beside the standard's: `ctu(RESET := x)` for `R`, `ctd(LOAD := x)` for `LD`, `sr(SET1 := x)` for `S1`, `LEN(STR := s)` for `IN`, `LEFT(STR := s, SIZE := 2)` (default set)                                                                                                                                                                    |
@@ -308,12 +308,19 @@ is, which stays valid as well. The namespace is compared in any letter case. A `
 VAR blocks and the SETUP, TEST and TEARDOWN bodies lower the same qualified names under the run's feature;
 without it each is refused with the feature message.
 
-A qualified call names the library's FUNCTION. Qualifying a standard function's name works where the
-library's FUNCTION has a C++ name of its own (manifest `cppName`, given when its declaration could not
-build beside the runtime's, as `ADD_TIME(TIME, TIME)`): `NS.ADD_TIME(a, b)` calls the library's. A library
-FUNCTION that overloads the runtime's (`ADD(INT, INT)`, OSCAT's `TRIM`) keeps its name, its calls
-resolve as before, and qualifying it is refused as a name two libraries declare; so is it for an archive
-written before `cppName` was recorded.
+With `named_global_lists` too, a global may be written with its list's name, `NS.GVL_A.x`, or `GVL_A.x` where only
+one library has a list of that name (two: `'GVL_A.x' is in the global variable lists 'GVL_A' of the libraries L and
+K; qualify it as L.GVL_A.X or K.GVL_A.X`). `GVL_A.x` alone needs `named_global_lists` only. The list's name is the
+one it has when the library is compiled; an archive written before it was recorded (manifest `list`) has none.
+
+A library may name itself: its own sources write `NS.F(1)` or `NS.G` with the namespace it is compiled under.
+
+A qualified call names the library's FUNCTION, also one named like a standard function (`NS.ADD(1, 2)`,
+`oscat_basic.TRIM(s)`): it has a C++ name of its own (manifest `cppName`). A bare call of such a name reaches the
+library's FUNCTION when the arguments fit it by number and name, else the standard function. OSCAT's `ROUND` and
+`ATAN2` keep their C++ name, as does a FUNCTION of an archive written before `cppName` was recorded: a bare call
+reaches them only with arguments the standard function does not take, and qualifying them is refused as a name two
+libraries declare.
 
 Two libraries may declare one FUNCTION, FUNCTION_BLOCK or TYPE name (STRUCT, enumeration, alias,
 subrange) and the program may need both: `fa : LA.FB_X; fb : LB.FB_X;`, or `LA.F_X(1)` beside an
@@ -322,9 +329,7 @@ warns (user, 2026-12-08): `'F_X' is ambiguous: the libraries 'LA' and 'LB' decla
 declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`. It warns once per name in each POU (in
 a `--test` file, each TEST, SETUP and TEARDOWN), at the first use: a call, a variable, base, interface or element
 type, an `EXTENDS`/`IMPLEMENTS`, a global, an enumeration value `E#M` or `E.M`, a
-`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. The hint lists only the qualified forms that build: a global,
-an INTERFACE or another declaration refused below past the first library is left out, and so is every one but
-the first's in a library being compiled. No warning for a qualified `NS.F_X`, a name the sources declare (an
+`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. The hint lists only the qualified forms that build. No warning for a qualified `NS.F_X`, a name the sources declare (an
 enumeration value of theirs included), a variable of the body, or a METHOD, PROPERTY or ACTION the POU has or
 inherits, a library's own references to its declarations, a bundled declaration a user library replaces,
 a yielded Table 36 FUNCTION (`DAY_OF_WEEK`) or a standard function a library overloads (`ROUND`). With the feature
@@ -335,7 +340,7 @@ its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a 
 and the references to it in the chunks of every library that depends on it, so each library's own calls reach
 its own declaration; a member of the name (`s.F_X` of another library's STRUCT) is kept. Diagnostics show it as
 `NS.F_X`. A program needing no such pair compiles as before. Globals and INTERFACEs are renamed alike. Not renamed,
-and refused as below: a declaration beside a standard function of its name.
+and refused as below: OSCAT's `ROUND` and `ATAN2`, and a FUNCTION named like a standard one in an archive without `cppName`.
 The program's own declaration is told from a library's the same way: beside a `TYPE SH` of the sources (or a local
 variable of that name) `LA.SH` is LA's, and what LA's own FUNCTIONs and blocks use stays LA's. A library being compiled that
 declares `SH` itself and names `LA.SH` of a dependency emits its own as `SH__LIB` (`cppName` in the manifest).
@@ -388,9 +393,7 @@ keep first-loaded resolution. Bare enum-dot struct field defaults resolve the en
 global. Interfaces from different libraries with the same ST name
 remain distinct (`Nsa.I` is not assignable to `Nsb.I`); a bare interface name is the first-loaded archive's
 interface, and a legacy first-loaded archive without `cppName` keeps that bare name when a shared archive is loaded
-beside it. Limit: a legacy archive without `cppName` loaded _after_ a shared archive cannot be qualified
-(`Nsl.I` is refused as a name two libraries declare); load the legacy archive first when both interfaces are
-needed. Duplicate exports within one library are still refused, and cross-library duplicate PROGRAM/CONFIGURATION
+beside it. Loaded after the shared archive it is qualified as any other (`Nsl.I`). Duplicate exports within one library are still refused, and cross-library duplicate PROGRAM/CONFIGURATION
 names stay refused.
 
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,
@@ -409,8 +412,8 @@ access), with the feature on or off. Refused (each an error):
 | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `NS.F(1)`, the feature off                  | `Qualifying 'F' by the namespace of library L needs the feature library_namespaces`      |
 | `NS.X`, X not declared by the library       | `Library L (namespace 'NS') declares no 'X'`                                              |
-| `NS.F`, F a global, an INTERFACE or a standard function also declared by the sources | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here` |
-| `NS.F`, F a standard function also declared by an earlier library | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
+| `NS.F`, F also declared by the sources (or a local variable), where the library's cannot take the name `F__NS` | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here` |
+| `NS.F`, F named like a standard function and without a C++ name of its own | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
 | `NS.T(1)`, T a TYPE or FUNCTION_BLOCK of L  | `'NS.T' calls 'T' of library L, which is not a FUNCTION`                                  |
 
 The feature is off with no dialect flag and under `iec-3`.
@@ -476,6 +479,12 @@ generates (`__NEW`, `__DELETE`, `__ISVALIDREF`, `__POUNAME`, `__POSITION`, `__XW
 and names beginning `__INLINE_`, `__VLA_` or `__IL_`) and the names a library declares, which are not
 checked when a program uses them.
 
+**Access and OVERRIDE of a METHOD.** A METHOD without an access specifier is PROTECTED: a call from outside its
+block (`Cannot call PROTECTED method 'M' of 'B' from 'PROGRAM' ...`) and its use for an INTERFACE's METHOD are errors.
+A METHOD that replaces an inherited one needs `OVERRIDE` (`Method 'M' of FUNCTION_BLOCK 'C' replaces the one it
+inherits from 'B': IEC 61131-3 requires OVERRIDE`) and the access specifier of the base's. With no dialect flag it is
+PUBLIC, `OVERRIDE` may be left out, and another specifier than the base's is a warning.
+
 **Underscores in numeric literals** (Ed. 3, Table 5; Table 8 for durations). Under `--dialect iec-3`, and
 under `--strict` in any dialect (as the AND, OR, XOR and NOT refusals above), an underscore in a numeric
 literal must stand between two digits of its base. A leading, trailing or doubled underscore, or one next to
@@ -492,10 +501,10 @@ the same way under `--dialect iec-3` and under `--strict`, its declarations (STR
 included.
 
 **Generic inputs.** A generic type (`ANY`, `ANY_<type>`) written in a user POU is an error under
-`--dialect iec-3`, where it types only the standard functions' inputs: `Generic type 'ANY_NUM' in VAR_INPUT
+`--dialect iec-3`, where it types only the standard functions' inputs, unless the feature `generic_inputs` is on: `Generic type 'ANY_NUM' in VAR_INPUT
 'v' of FUNCTION 'F_I' is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`.
-A library FUNCTION's generic input is called as a standard function's is. With no dialect flag and under a
-profile that extends `iec-3`, a generic input of a FUNCTION, FUNCTION_BLOCK or METHOD is accepted
+A library FUNCTION's generic input is called as a standard function's is. With `generic_inputs`
+(in the default set) a generic input of a FUNCTION, FUNCTION_BLOCK or METHOD is accepted in every profile
 ([Generic inputs](#generic-inputs)). A library FUNCTION_BLOCK's or METHOD's is called there too.
 
 **Arrays of arrays.** An inline ARRAY as an array's element type (`ARRAY[0..2] OF ARRAY[0..1] OF INT`,
@@ -614,11 +623,20 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `FUNCTION F : INT;` before a declaration, also of a FUNCTION_BLOCK, PROGRAM or METHOD | `pou_header_semicolon` | `';' after the header of a FUNCTION needs the feature pou_header_semicolon` (at the `;`; with no declaration after it, it is an empty statement of the body) |
 | `T#1.5h30m`, a fraction before the last unit | `duration_unit_fractions` | `Duration literal 'T#1.5h30m': a fraction before the last unit needs the feature duration_unit_fractions` |
 | `ARRAY[0..E1#B + 1]`, `V1 := E1#B + 1` (an operator on an enumeration in a constant) | `enum_integer_ops` | `'+' on the enumeration value 'E1#B' in a constant needs the feature enum_integer_ops`; an enumeration's own values may define its others, `White := Red OR Blue` |
-| `fb.GetState()` on a value-less METHOD | `void_call_results` | the METHOD result refusal without the feature |
+| `x := fb.M()` of a METHOD without a result | `void_call_results` | `METHOD 'M' returns no value: call it as a statement`; with the feature `x` gets its first `VAR_OUTPUT`, and one without any is refused with the same message, as are an ACTION and a FUNCTION without a result |
 | `fb.Action(x := 1)` | `action_arguments` | the ACTION argument refusal without the feature |
 | `c = 16#41` (CHAR with integer) | `char_integer_compare` | `Cannot compare CHAR with INT; a CHAR compares only with a CHAR` |
 | reading `fb.i` of a VAR_INPUT outside | `fb_input_read` | `'i' is a VAR_INPUT of FUNCTION_BLOCK 'FB'; from outside it can be written, not read` |
 | external access to a default VAR member of a source FB or PROGRAM | `default_var_external_access` | `'v' is an internal variable of FUNCTION_BLOCK 'FB' and cannot be accessed from outside` (or `... of PROGRAM 'P' ...`) |
+
+A chained assignment runs from right to left, and each target gets the value the one after it holds then:
+`r := i := 2.7;` with an INT `i` stores 2 in `i` and 2.0 in an LREAL `r`. A PROPERTY can only be the first target: `fb.P := x := 4;`
+runs its SET, while `x := fb.P := 4;` is an error in every set, as TwinCAT refuses it too: `PROPERTY 'P' can only be the
+first target of a chained assignment; write an assignment of its own for it`.
+
+With `repeated_named_args` a repeated argument is still refused in three cases: an input of a FUNCTION, METHOD or
+standard function; an input whose earlier value holds a call, which would not run (`fb(a := G(), a := 2)`); and an output
+captured into two different variables (`fb(o => x, o => y)`).
 
 When profiles were loaded and some have the feature, the message ends with `(profiles: a, b)`.
 `POINTER TO` and `REFERENCE TO` are refused wherever a type is written, CONFIGURATION `VAR_GLOBAL` blocks
@@ -1069,7 +1087,7 @@ profiles.
 `--strict` check: see [Strict checks a feature relaxes](#strict-checks-a-feature-relaxes).
 
 `program_methods` is not in the default set: a `METHOD` in a `PROGRAM` is refused with no dialect flag too
-(before profiles it did not parse at all). `--strict` does not change any feature. A refused method is still
+(before profiles it did not parse at all). `--strict` switches no feature off, but it refuses some forms that a feature allows ([below](#strict-checks-a-feature-relaxes)). A refused method is still
 registered and checked, so a call to it adds no second error. Program methods go before the body, interleaved with the VAR blocks
 as in a FUNCTION_BLOCK; ABSTRACT and OVERRIDE are refused on them (a PROGRAM has no inheritance), and a
 PROGRAM takes no PROPERTY. Without the feature a program's actions may be called only inside their program
@@ -1346,8 +1364,9 @@ TwinCAT and CODESYS let a user FUNCTION, FUNCTION_BLOCK or METHOD declare an inp
 or `ANY_<type>`. This compiler accepts `ANY`, `ANY_ELEMENTARY`, `ANY_MAGNITUDE`, `ANY_NUM`, `ANY_REAL`,
 `ANY_INT`, `ANY_BIT`, `ANY_STRING` and `ANY_DATE` (the classes the standard functions use) as the type of a
 `VAR_INPUT` of a FUNCTION, a FUNCTION_BLOCK or a METHOD (of a block, a PROGRAM or an INTERFACE), in the
-sources and in a library. It needs no feature: it is accepted with no dialect flag and
-under every profile that extends `iec-3`, and refused under the built-in `iec-3` itself (see
+sources and in a library. It needs the feature `generic_inputs`, which the default set and the TwinCAT profile
+have. Without it the input is refused (`Generic input 'ANY' in VAR_INPUT 'v' of FUNCTION 'F' needs the feature
+generic_inputs`), under the built-in `iec-3` with a message of its own (see
 [Rules of the iec-3 profile itself](#rules-of-the-iec-3-profile-itself)).
 
 ```iecst
@@ -1553,7 +1572,7 @@ Under `strict_enumerations`, `{attribute 'strict'}` before a TYPE makes its enum
   `XOR` and `NOT` do, with an integer as result;
 - it is read as an integer as any enumeration is. A library records the attribute (manifest `types[].strict`).
 
-One difference: TwinCAT also refuses `S1 + 1` of two constants in an initial value, which is accepted here.
+`S1 + 1` of two constants is an error in an initial value, as in TwinCAT, and a warning in a body.
 
 ## BIT members
 
@@ -1621,8 +1640,10 @@ TwinCAT does not compare all of them. With `differing_signatures` (TwinCAT profi
 - A PROPERTY may have another type than the INTERFACE's, and a METHOD inherited from a base block other types
   of its `VAR_INPUT`s, when the values convert: integers and bit strings, REAL and LREAL, STRINGs or WSTRINGs of
   other lengths, but no subrange. A call through the INTERFACE converts them, cutting off what the narrower type cannot hold.
-  The block's own METHOD must still match (TwinCAT: C0539), as must result types, the number of parameters,
-  `VAR_OUTPUT` and `VAR_IN_OUT`; TwinCAT accepts those of an inherited METHOD, this compiler does not.
+  The block's own METHOD must still match (TwinCAT: C0539), as must the result types and the types of `VAR_OUTPUT` and
+  `VAR_IN_OUT`; TwinCAT accepts those of an inherited METHOD, this compiler does not.
+- An inherited METHOD may have further inputs and outputs, with a warning for each: a call through the INTERFACE passes
+  an input's initial value, or its type's default, and drops an output's value. One with fewer parameters than the INTERFACE's is an error.
 - An alias and the type it stands for are one type in a METHOD's `VAR_INPUT`s, `VAR_OUTPUT`s and result: `METHOD M : HR` with
   `TYPE HR : DINT; END_TYPE` provides an INTERFACE's `METHOD M : DINT`. The same holds for a TYPE that names a pointer, an
   ARRAY or a subrange, and for the ABSTRACT METHOD of a base block. In a `VAR_IN_OUT` they are two types, as in TwinCAT.
@@ -1655,7 +1676,9 @@ a property accessor.
 ## Strict checks a feature relaxes
 
 `--strict` and the dialect are separate: `--strict` adds checks, and by itself a feature never removes
-one. These features are the exceptions. Each relaxes exactly one `--strict` check when it is on, and
+one. So it refuses, with the feature on too, a bit string as `FOR` control variable (`permissive_for`), an enumeration
+beside an integer (`enum_integer_ops`, `enum_as_number`) or another enumeration (`enum_conversions`), and the forms of
+`void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read` and `constant_addresses`. These features are the exceptions. Each relaxes exactly one `--strict` check when it is on, and
 changes nothing without `--strict`:
 
 | Feature                  | `--strict` check it relaxes                                                   |
