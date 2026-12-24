@@ -13151,7 +13151,9 @@ export class TypeChecker {
     delete expr.comparisonOperator;
     const type = this.inferCallType(expr, scope);
     if (this.errors.length === errorsBefore) {
-      const sum = this.arithmeticAsOperator(expr, scope);
+      const sum =
+        this.arithmeticAsOperator(expr, scope) ??
+        this.negationAsOperator(expr, scope);
       if (sum !== undefined) return sum;
     }
     if (this.checkTemporalFunction(expr, scope)) return undefined;
@@ -41646,6 +41648,47 @@ export class TypeChecker {
         );
       }
     }
+    expr.resolvedType = type;
+    return type;
+  }
+
+  /** `NEG(u)` of an integer or bit string: built as `-u`, whose type is returned. */
+  private negationAsOperator(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      expr.functionName.toUpperCase() !== "NEG" ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const operand = args[0];
+    if (
+      args.length !== 1 ||
+      operand === undefined ||
+      operand.isOutput ||
+      operand.value.resolvedType === undefined ||
+      this.integerOrBitBase(operand.value.resolvedType) === undefined
+    ) {
+      return undefined;
+    }
+    const negation: UnaryExpression = {
+      kind: "UnaryExpression",
+      operator: "-",
+      operand: operand.value,
+      sourceSpan: expr.sourceSpan,
+    };
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    const type = this.resolveExprType(negation, scope);
+    this.warnings.length = warnings;
+    if (this.errors.length > errors || type === undefined) {
+      this.errors.length = errors;
+      return undefined;
+    }
+    expr.comparisonOperator = negation;
     expr.resolvedType = type;
     return type;
   }

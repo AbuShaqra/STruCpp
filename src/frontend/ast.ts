@@ -1142,8 +1142,8 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
-  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, built as this operator. */
-  comparisonOperator?: BinaryExpression;
+  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, or NEG of an integer, built as this operator. */
+  comparisonOperator?: BinaryExpression | UnaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
   /** Set by the type checker: the names of a runtime function's inputs in its C++ order (CONCAT_DATE_TOD). */

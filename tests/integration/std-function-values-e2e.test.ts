@@ -475,3 +475,26 @@ describe("division of a signed and an unsigned integer", () => {
     }
   });
 });
+
+describe.skipIf(!hasGpp)("NEG of an integer", () => {
+  it("is the unary minus", () => {
+    const source = `
+TYPE SR : USINT(0..200); S : STRUCT a : INT := NEG(USINT#200); END_STRUCT; END_TYPE
+PROGRAM Main
+VAR r : ARRAY[1..12] OF LINT; u : USINT := 200; ui : UINT := 60000; w : WORD := 3; i : INT := -32768;
+  sr : SR := 5; q : S; m : LINT := LINT#-9223372036854775808; b : USINT; s : STRING; END_VAR
+r[1] := NEG(u); r[2] := NEG(IN := ui); r[3] := NEG(w); r[4] := NEG(i); r[5] := NEG(sr); r[6] := q.a;
+r[7] := NEG(m); b := NEG(u); r[8] := b; r[9] := NEG(u) + 1; r[10] := NEG(NEG(u));
+r[11] := ABS(NEG(u)) + ABS(-u);
+s := TO_STRING(NEG(u)); IF s = '-200' THEN r[12] := 1; END_IF;
+END_PROGRAM
+`;
+    for (const [, options] of SETS) {
+      expect(run(source, 12, options)).toEqual(
+        "-200 -60000 -3 32768 -5 -200 -9223372036854775808 56 -199 200 400 1".split(
+          " ",
+        ),
+      );
+    }
+  });
+});

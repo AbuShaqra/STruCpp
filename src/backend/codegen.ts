@@ -184,6 +184,7 @@ import {
   stringLiteralLength,
   stringLiteralValue,
   parenthesizedCpp,
+  isNegation,
   isNonZeroIntegerLiteral,
   literalTemporalType,
   translateIECString,
@@ -22965,7 +22966,8 @@ export class CodeGenerator {
           if (
             type !== undefined &&
             /^U(S|D|L)?INT$/.test(type) &&
-            !dividesMixedSigns(expr.arguments[0]!.value)
+            !dividesMixedSigns(expr.arguments[0]!.value) &&
+            !isNegation(expr.arguments[0]!.value)
           ) {
             return `(${args[0]!})`;
           }

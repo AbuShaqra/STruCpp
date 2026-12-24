@@ -107,6 +107,20 @@ export function dividesMixedSigns(expr: Expression): boolean {
   }
 }
 
+/** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
+export function isNegation(expr: Expression): boolean {
+  if (expr.kind === "ParenthesizedExpression") {
+    return isNegation(expr.expression);
+  }
+  if (expr.kind === "FunctionCallExpression") {
+    return (
+      expr.comparisonOperator !== undefined &&
+      isNegation(expr.comparisonOperator)
+    );
+  }
+  return expr.kind === "UnaryExpression" && expr.operator === "-";
+}
+
 /** True when `expr` is an unparenthesised comparison. */
 export function isComparisonExpr(expr: Expression): boolean {
   return expr.kind === "BinaryExpression" && isComparison(expr.operator);
