@@ -5977,7 +5977,7 @@ export class TypeChecker {
         const own = this.valueLevels(e, scope);
         if (own !== undefined) this.initializerLevels.set(e, own);
         if (element) {
-          this.markRealElement(element, e);
+          this.markListConstant(element, e);
           this.classifyLists(element, e, scope);
         }
       }
@@ -6000,14 +6000,29 @@ export class TypeChecker {
     visit(value, form === "rows" ? rank - 1 : 0);
   }
 
-  /** Mark an untyped REAL constant given for a list's integer or bit string `element`. */
-  private markRealElement(element: AccessType, value: Expression): void {
+  /**
+   * Mark an untyped constant given for a list's number `element` that it does
+   * not hold as written: C++ lists refuse to narrow it.
+   */
+  private markListConstant(element: AccessType, value: Expression): void {
     if (element.referenceKind !== "none") return;
-    const base = this.subrangeBase(this.aliasBase(element.name));
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(element.name)),
+    );
     const kind = strictKind(base);
-    if (kind !== "int" && kind !== "bit") return;
-    if (this.untypedConstantKind(value) === "REAL") {
+    if (kind !== "int" && kind !== "bit" && kind !== "real") return;
+    if (kind !== "real" && this.untypedConstantKind(value) === "REAL") {
       value.realIntoInteger = true;
+      return;
+    }
+    const constant = untypedIntegerConstant(value)?.value;
+    if (constant === undefined) return;
+    const range =
+      kind === "real"
+        ? EXACT_INTEGERS[base]
+        : (integerTypeRange(base) ?? bitStringRange(base));
+    if (range !== undefined && (constant < range.min || constant > range.max)) {
+      value.narrowedTo = base;
     }
   }
 
@@ -6036,7 +6051,7 @@ export class TypeChecker {
       this.bindingShapeOf(element)?.kind === "array" ? element : type;
     for (const e of list.elements) {
       if (e.kind === "ArrayLiteralExpression") this.markRealElements(nested, e);
-      else this.markRealElement(element, e);
+      else this.markListConstant(element, e);
     }
   }
 
@@ -55103,6 +55118,14 @@ function temporalLiteralNanoseconds(
       return undefined;
   }
 }
+
+/** The integers a REAL type holds without rounding. */
+const EXACT_INTEGERS: Readonly<
+  Record<string, { min: bigint; max: bigint } | undefined>
+> = {
+  REAL: { min: -(1n << 24n), max: 1n << 24n },
+  LREAL: { min: -(1n << 53n), max: 1n << 53n },
+};
 
 function bitStringRange(
   name: string,

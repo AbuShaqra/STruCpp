@@ -379,3 +379,51 @@ END_PROGRAM`;
     }
   });
 });
+
+describe("a list with a constant its element type does not hold as written", () => {
+  it.skipIf(!hasGpp).each(EVERY)("wraps it in every place (%s)", (_s, o) => {
+    expect(
+      run(
+        `TYPE A2 : ARRAY[0..1] OF INT; T : STRUCT a : A2 := [16#FFFF, 1]; END_STRUCT; END_TYPE
+VAR_GLOBAL gi : INT := 3; g : ARRAY[0..1] OF INT := [gi, 16#FFFF]; END_VAR
+FUNCTION F : INT VAR_INPUT i : INT; END_VAR VAR a : A2 := [i, 16#FFFE]; END_VAR F := a[1]; END_FUNCTION
+FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR VAR a : A2 := [i, 16#FFFD]; END_VAR
+METHOD PUBLIC M : INT VAR a1 : A2 := [i, 16#FFFC]; END_VAR M := a1[1] + a[1]; END_METHOD END_FUNCTION_BLOCK\n` +
+          main(
+            `i : INT := 4; f1 : B; b : ARRAY[0..2] OF INT := [i, 2(16#FFFF)]; c : ARRAY[0..1, 0..1] OF INT := [i, 16#FFFF, 1, 2];
+t : T := (a := [i, 16#FFFB]); d : ARRAY[0..1] OF DINT := [1, 16#FFFFFFFF]; e : ARRAY[0..1] OF LINT := [i, 16#FFFFFFFFFFFFFFFF]; r : ARRAY[0..7] OF LINT;`,
+            "r[0] := g[1]; r[1] := F(1); r[2] := f1.M(); r[3] := b[2]; r[4] := c[0, 1]; r[5] := t.a[1]; r[6] := d[1]; r[7] := e[1];",
+          ),
+        o,
+      ),
+    ).toBe("-1 -2 -7 -1 -1 -5 -1 -1");
+  });
+
+  it.skipIf(!hasGpp)(
+    "beside a REAL, in a STRUCT field and rounded in a REAL list",
+    () => {
+      expect(
+        run(
+          `TYPE S : STRUCT i : INT := 3; a : ARRAY[0..1] OF INT := [i, 16#FFFF]; END_STRUCT; END_TYPE\n` +
+            main(
+              "v : S; x : REAL := 1.5; a : ARRAY[0..1] OF INT := [2.7, 16#FFFF]; b : ARRAY[0..1] OF REAL := [x, 16777217]; r : ARRAY[0..4] OF LINT;",
+              "r[0] := v.a[0]; r[1] := v.a[1]; r[2] := a[0]; r[3] := a[1]; r[4] := REAL_TO_LINT(b[1]);",
+            ),
+        ),
+      ).toBe("3 -1 2 -1 16777216");
+    },
+  );
+
+  it.skipIf(!hasGpp).each(VENDOR)("also in a statement (%s)", (_s, o) => {
+    expect(
+      run(
+        "FUNCTION F : INT VAR_INPUT a : ARRAY[0..1] OF INT; END_VAR F := a[1]; END_FUNCTION\n" +
+          main(
+            "i : INT; a : ARRAY[0..1] OF INT; r : ARRAY[0..1] OF INT;",
+            "a := [i, 16#FFFF]; r[0] := a[1]; r[1] := F([i, 16#FFFE]);",
+          ),
+        o,
+      ),
+    ).toBe("-1 -2");
+  });
+});
