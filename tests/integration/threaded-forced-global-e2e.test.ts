@@ -138,7 +138,7 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
     const r = compile(SOURCE, { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
     expect(r.debugTableCpp).toContain("void* debug_leaf_lock(");
-    expect(r.debugTableCpp).toContain("&G.mutex(),");
+    expect(r.debugTableCpp).toContain("&::strucpp::G.mutex(),");
     fs.writeFileSync(path.join(dir, "generated.hpp"), r.headerCode);
     fs.writeFileSync(path.join(dir, "generated.cpp"), r.cppCode);
     fs.writeFileSync(path.join(dir, "generated_debug.cpp"), r.debugTableCpp!);
