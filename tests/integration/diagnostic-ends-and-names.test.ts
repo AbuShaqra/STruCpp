@@ -220,7 +220,9 @@ ${CONFIG}`;
     const started = performance.now();
     const { warnings } = analyze(big, { fileName: "m.st" });
     expect(performance.now() - started).toBeLessThan(5000);
-    expect(text(warnings).join("\n")).toContain("P.BIG[*].Q");
+    expect(text(warnings).join("\n")).toContain(
+      "P.BIG is not debuggable: its 10000000 values",
+    );
   });
 
   it.each([
