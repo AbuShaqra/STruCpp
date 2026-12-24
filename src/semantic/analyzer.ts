@@ -633,6 +633,97 @@ function temporal32LiteralRefusal(
   }
 }
 
+/** The days of a month (1 to 12) of the Gregorian calendar. */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/** Why a date or time of day literal names no moment (`D#2024-02-30`, `TOD#01:99:00`). */
+function missingMomentRefusal(literal: LiteralExpression): string | undefined {
+  const label = {
+    DATE: "DATE",
+    LDATE: "LDATE",
+    TIME_OF_DAY: "TOD",
+    LTIME_OF_DAY: "LTOD",
+    DATE_AND_TIME: "DT",
+    LDATE_AND_TIME: "LDT",
+  }[literal.literalType as string];
+  const fields = /#(?:(\d+)-(\d+)-(\d+))?-?(?:(\d+):(\d+)(?::(\d+))?)?/.exec(
+    literal.rawValue,
+  );
+  if (label === undefined || fields === null) return undefined;
+  const [year, month, day, hour, minute, second] = fields
+    .slice(1)
+    .map((f: string | undefined) => (f === undefined ? undefined : Number(f)));
+  const refuse = (why: string): string =>
+    `${label} literal '${literal.rawValue}' does not exist: ${why}`;
+  if (year !== undefined && month !== undefined && day !== undefined) {
+    if (month < 1 || month > 12) return refuse(`there is no month ${month}`);
+    const days = daysInMonth(year, month);
+    if (day < 1 || day > days) {
+      return refuse(`that month has the days 1 to ${days}`);
+    }
+  }
+  if ((hour ?? 0) > 23) return refuse("the hours are 0 to 23");
+  if ((minute ?? 0) > 59) return refuse("the minutes are 0 to 59");
+  if ((second ?? 0) > 59) return refuse("the seconds are 0 to 59");
+  return undefined;
+}
+
+/** The units of a duration, from the largest, with how many of each make one of the next larger. */
+const DURATION_UNITS: ReadonlyArray<readonly [string, number]> = [
+  ["d", Infinity],
+  ["h", 24],
+  ["m", 60],
+  ["s", 60],
+  ["ms", 1000],
+  ["us", 1000],
+  ["ns", 1000],
+];
+
+/** The parts of a TIME or LTIME literal: each number with the place of its unit in DURATION_UNITS. */
+function durationParts(
+  literal: LiteralExpression,
+): Array<{ whole: number; fraction: boolean; unit: number }> {
+  if (literal.literalType !== "TIME" && literal.literalType !== "LTIME") {
+    return [];
+  }
+  const parts = literal.rawValue
+    .replace(/_/g, "")
+    .matchAll(/(\d+)(\.\d+)?(ms|us|ns|d|h|m|s)/gi);
+  return [...parts].map((m) => ({
+    whole: Number(m[1]),
+    fraction: m[2] !== undefined,
+    unit: DURATION_UNITS.findIndex(([u]) => u === m[3]!.toLowerCase()),
+  }));
+}
+
+/** Why the units of a duration literal are not Ed. 3's Duration: falling, each once, a fraction in the last. */
+function durationUnitsRefusal(literal: LiteralExpression): string | undefined {
+  const parts = durationParts(literal);
+  const start = `Duration literal '${literal.rawValue}'`;
+  if (parts.some((p, i) => i > 0 && p.unit <= parts[i - 1]!.unit)) {
+    return `${start}: its units come in the order d, h, m, s, ms, us, ns, each once`;
+  }
+  return parts.slice(0, -1).some((p) => p.fraction)
+    ? `${start}: only its last unit takes a fraction`
+    : undefined;
+}
+
+/** What is wrong with a duration literal whose unit after the first overflows (`T#1h90m`). */
+function durationOverflow(literal: LiteralExpression): string | undefined {
+  const parts = durationParts(literal);
+  for (const { whole, unit } of parts.slice(1)) {
+    const [name, limit] = DURATION_UNITS[unit]!;
+    if (whole < limit) continue;
+    return `Duration literal '${literal.rawValue}': ${whole}${name} is 1${DURATION_UNITS[unit - 1]![0]} or more; only the first unit may overflow`;
+  }
+  return undefined;
+}
+
 /** Fraction digits each date and time literal type holds: TOD ms, DT s, LTOD and LDT ns. */
 const TEMPORAL_FRACTION_DIGITS: Readonly<
   Record<string, [string, number, string]>
@@ -4854,17 +4945,32 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an untyped real literal no LREAL can hold (`1E400`): its value would
-   * be infinite, which the C++ compiler refuses.
+   * Reject a real literal its type cannot hold (`REAL#1E39`), or no LREAL when
+   * untyped (`1E400`): its value would be infinite.
    */
   private validateRealLiteralRange(roots: readonly ASTNode[]): void {
     walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      if (literal.literalType !== "REAL" || (literal.typePrefix ?? "") !== "") {
+      const prefix = (literal.typePrefix ?? "").toUpperCase();
+      if (prefix === "REAL" || prefix === "LREAL") {
+        const text = literal.rawValue
+          .slice(literal.rawValue.indexOf("#") + 1)
+          .replace(/_/g, "");
+        const value = Number(text);
+        const stored = prefix === "REAL" ? Math.fround(value) : value;
+        if (Math.abs(stored) !== Infinity) return;
+        const at = literal.sourceSpan;
+        this.addError(
+          `Typed literal '${literal.rawValue}' is outside the range of ${prefix}`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
         return;
       }
+      if (literal.literalType !== "REAL" || prefix !== "") return;
       if (Number.isFinite(Number(literal.value))) return;
       const span = literal.sourceSpan;
       this.addError(
@@ -4874,6 +4980,28 @@ export class SemanticAnalyzer {
         span.file,
       );
     });
+  }
+
+  /** The form and value of a duration, date or time of day literal. False when refused. */
+  private checkTemporalLiteral(literal: LiteralExpression): boolean {
+    const at = literal.sourceSpan;
+    const refusal =
+      temporal32LiteralRefusal(literal) ??
+      missingMomentRefusal(literal) ??
+      durationUnitsRefusal(literal);
+    if (refusal !== undefined) {
+      this.addError(refusal, at.startLine, at.startCol, at.file);
+      return false;
+    }
+    this.reportDroppedFractionDigits(literal);
+    const overflow = durationOverflow(literal);
+    if (overflow === undefined) return true;
+    if (this.iec3Rules || this.options.strict === true) {
+      this.addError(overflow, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(overflow, at.startLine, at.startCol, at.file);
+    }
+    return true;
   }
 
   /**
@@ -4910,13 +5038,7 @@ export class SemanticAnalyzer {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      const refusal = temporal32LiteralRefusal(literal);
-      if (refusal !== undefined) {
-        const at = literal.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
-        return;
-      }
-      this.reportDroppedFractionDigits(literal);
+      if (!this.checkTemporalLiteral(literal)) return;
       if (literal.literalType !== "LTIME") return;
       const ns = exactTimeLiteralNanoseconds(literal.rawValue);
       if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
@@ -12924,13 +13046,7 @@ export class SemanticAnalyzer {
     for (const root of testRoots) {
       walkAST(root, (node) => {
         if (node.kind !== "LiteralExpression") return;
-        const refusal = temporal32LiteralRefusal(node as LiteralExpression);
-        if (refusal === undefined) {
-          this.reportDroppedFractionDigits(node as LiteralExpression);
-          return;
-        }
-        const at = node.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
+        this.checkTemporalLiteral(node as LiteralExpression);
       });
     }
 

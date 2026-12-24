@@ -1478,6 +1478,34 @@ const STRICT_CONSTANT_OPS: ReadonlySet<string> = new Set([
   ...STRICT_ARITHMETIC_OPS,
   "**",
 ]);
+const least = (values: readonly bigint[]): bigint =>
+  values.reduce((a, b) => (b < a ? b : a));
+const greatest = (values: readonly bigint[]): bigint =>
+  values.reduce((a, b) => (b > a ? b : a));
+type ConstantCall = (values: readonly bigint[]) => bigint | undefined;
+/** A function of `count` inputs. */
+const fixedCall =
+  (count: number, evaluate: ConstantCall): ConstantCall =>
+  (values) =>
+    values.length === count ? evaluate(values) : undefined;
+/** A function of two inputs or more. */
+const openCall =
+  (evaluate: ConstantCall): ConstantCall =>
+  (values) =>
+    values.length >= 2 ? evaluate(values) : undefined;
+/** Standard functions whose value is known for untyped integer constants. */
+const CONSTANT_CALLS: ReadonlyMap<string, ConstantCall> = new Map([
+  ["ADD", openCall((v) => v.reduce((a, b) => a + b))],
+  ["MUL", openCall((v) => v.reduce((a, b) => a * b))],
+  ["SUB", fixedCall(2, ([a, b]) => a! - b!)],
+  ["DIV", fixedCall(2, ([a, b]) => (b === 0n ? undefined : a! / b!))],
+  ["MOD", fixedCall(2, ([a, b]) => (b === 0n ? undefined : a! % b!))],
+  ["MAX", openCall(greatest)],
+  ["MIN", openCall(least)],
+  ["LIMIT", fixedCall(3, ([mn, x, mx]) => least([greatest([mn!, x!]), mx!]))],
+  ["ABS", fixedCall(1, ([a]) => (a! < 0n ? -a! : a))],
+  ["MOVE", fixedCall(1, ([a]) => a)],
+]);
 /** The target validateAssignment reports an input argument against (it names no variable). */
 const ARGUMENT_TARGET: VariableExpression = {
   kind: "VariableExpression",
@@ -2725,9 +2753,24 @@ export class TypeChecker {
     const global = this.symbolTables.globalScope;
     const visit = (value: Expression | undefined, scope: Scope): void => {
       if (value === undefined) return;
+      // An untyped INT literal is an INT here: nothing inferred it
+      const operandType = (e: Expression): IECType | undefined => {
+        let inner = e;
+        while (inner.kind === "ParenthesizedExpression") {
+          inner = inner.expression;
+        }
+        // An untyped constant composite (`-1`, `NOT FALSE`, `1 + 2`)
+        const kind = this.untypedConstantKind(inner);
+        return (
+          this.knownOperandType(e, scope) ??
+          (kind !== undefined ? this.elementaryTypes[kind] : undefined)
+        );
+      };
       walkAST(value, (node) => {
         if (node.kind === "UnaryExpression") {
-          this.refuseNegatedTimeConstant(node as UnaryExpression, scope);
+          const unary = node as UnaryExpression;
+          this.refuseNegatedTimeConstant(unary, scope);
+          this.refuseNotOfReal(unary, operandType(unary.operand));
           return;
         }
         if (node.kind === "FunctionCallExpression") {
@@ -2738,19 +2781,6 @@ export class TypeChecker {
         }
         if (node.kind !== "BinaryExpression") return;
         const expr = node as BinaryExpression;
-        // An untyped INT literal is an INT here: nothing inferred it
-        const operandType = (e: Expression): IECType | undefined => {
-          let inner = e;
-          while (inner.kind === "ParenthesizedExpression") {
-            inner = inner.expression;
-          }
-          // An untyped constant composite (`-1`, `NOT FALSE`, `1 + 2`)
-          const kind = this.untypedConstantKind(inner);
-          return (
-            this.knownOperandType(e, scope) ??
-            (kind !== undefined ? this.elementaryTypes[kind] : undefined)
-          );
-        };
         // Table 35 in a STRUCT field default or an initializer element
         this.withLeafOperandTypes(expr, scope, () => {
           if (!this.refuseTemporalOperands(expr, scope)) {
@@ -6264,6 +6294,7 @@ export class TypeChecker {
         return this.inferUnaryType(expr, scope);
       case "FunctionCallExpression": {
         const type = this.inferFunctionCallType(expr, scope);
+        this.markPastDintCall(expr);
         this.refuseValuelessMethodCall(expr, scope);
         return type;
       }
@@ -9102,24 +9133,9 @@ export class TypeChecker {
     }
     if (expr.operator === "MOD") {
       this.refuseRealMod(expr, leftType, rightType, scope);
-      // MOD's operands are integers: a `**` there is an exact integer power
-      // in its own type, unless a target already widened it
-      for (const [side, t] of [
-        [expr.left, leftType],
-        [expr.right, rightType],
-      ] as const) {
-        if (
-          this.holdsPower(side) &&
-          t?.typeKind === "elementary" &&
-          this.isIntegerType(t)
-        ) {
-          this.markIntegerPowers(
-            side,
-            this.aliasBase((t as ElementaryType).name).toUpperCase(),
-            true,
-          );
-        }
-      }
+      this.markOperandPowers(expr, leftType, rightType);
+    } else if (["AND", "OR", "XOR"].includes(expr.operator)) {
+      this.markOperandPowers(expr, leftType, rightType);
     }
 
     let type: IECType | undefined;
@@ -9860,8 +9876,8 @@ export class TypeChecker {
   }
 
   /**
-   * AND, OR or XOR of a date or time operand (`t AND 16#F0`): no C++ operator
-   * takes it. Refused at the operator, naming the operands, instead of letting
+   * AND, OR or XOR of a date, time or REAL operand (`t AND 16#F0`): no C++
+   * operator takes it. Refused at the operator, naming the operands, instead of letting
    * the BOOL fallback report `Cannot assign BOOL to TIME`. True when refused.
    */
   private refuseLogicalOperandKinds(
@@ -9875,10 +9891,45 @@ export class TypeChecker {
       TEMPORAL_ANY_NAMES.has(
         this.aliasBase((t as ElementaryType).name).toUpperCase(),
       );
-    if (!temporal(leftType) && !temporal(rightType)) return false;
+    const dated = temporal(leftType) || temporal(rightType);
+    if (!dated && !this.isRealOperand(leftType, rightType)) return false;
     this.refusedLogicalOperands.add(expr);
     this.addError(
-      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take no date or time operand`,
+      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take ${dated ? "no date or time operand" : "bit strings or BOOL, no REAL or LREAL"}`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** Whether one of `types` is REAL or LREAL (or an alias of one). */
+  private isRealOperand(...types: IECType[]): boolean {
+    return types.some(
+      (t) =>
+        t.typeKind === "elementary" &&
+        /^L?REAL$/.test(
+          this.aliasBase((t as ElementaryType).name).toUpperCase(),
+        ),
+    );
+  }
+
+  /** `NOT x` of a REAL or LREAL, which has no bits to invert. True when refused. */
+  private refuseNotOfReal(
+    expr: UnaryExpression,
+    operandType: IECType | undefined,
+  ): boolean {
+    if (this.refusedLogicalOperands.has(expr)) return true;
+    if (
+      expr.operator !== "NOT" ||
+      operandType === undefined ||
+      !this.isRealOperand(operandType)
+    ) {
+      return false;
+    }
+    this.refusedLogicalOperands.add(expr);
+    this.addError(
+      `Operator 'NOT' does not apply to ${typeNameUtil(operandType)}; NOT takes a bit string or BOOL`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
@@ -11455,6 +11506,7 @@ export class TypeChecker {
     this.overflowChecked.add(value);
     this.markConstantRotate(targetType as ElementaryType, value);
     this.markWideConstantShifts(targetType as ElementaryType, value);
+    this.warnRealOverflow(targetType as ElementaryType, value);
     // A typed literal has its own range check
     if (value.kind === "LiteralExpression" && (value.typePrefix ?? "") !== "") {
       return;
@@ -11516,6 +11568,40 @@ export class TypeChecker {
     if (negativeIntoUnsigned32 && this.inOutErrors) return;
     if (this.basedLiteralFitsWidth(value, v, name)) return;
     if (this.warnOverflowAt(value, v, name)) this.wrapWarned.add(value);
+  }
+
+  /** An untyped real literal (signed or in parentheses) stored in a REAL that cannot hold it (`1.0E300`). */
+  private warnRealOverflow(target: ElementaryType, value: Expression): void {
+    if (this.aliasBase(target.name).toUpperCase() !== "REAL") return;
+    let literal = value;
+    while (
+      literal.kind === "ParenthesizedExpression" ||
+      (literal.kind === "UnaryExpression" && literal.operator !== "NOT")
+    ) {
+      literal =
+        literal.kind === "ParenthesizedExpression"
+          ? literal.expression
+          : literal.operand;
+    }
+    if (
+      literal.kind !== "LiteralExpression" ||
+      literal.literalType !== "REAL" ||
+      (literal.typePrefix ?? "") !== ""
+    ) {
+      return;
+    }
+    // One no LREAL holds is refused on its own
+    const number = Number(literal.value);
+    if (!Number.isFinite(number) || Number.isFinite(Math.fround(number))) {
+      return;
+    }
+    const span = value.sourceSpan;
+    this.addWarning(
+      `The constant ${literal.rawValue} is outside REAL (up to 3.4028235E38): it becomes infinite`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /**
@@ -12284,6 +12370,8 @@ export class TypeChecker {
         } else if (e.kind === "BinaryExpression") {
           top.phase = 1;
           stack.push({ e: e.left, phase: 0 });
+        } else if (e.kind === "FunctionCallExpression") {
+          pop(this.constantCallValue(e));
         } else {
           pop(undefined);
         }
@@ -12329,6 +12417,14 @@ export class TypeChecker {
           case "**":
             pop(constantIntegerPower(l, r));
             break;
+          case "MOD":
+            // Typed operands may wrap before the MOD
+            pop(
+              r === 0n || this.untypedConstantKind(e) !== "INT"
+                ? undefined
+                : l % r,
+            );
+            break;
           default:
             pop(undefined);
         }
@@ -12345,6 +12441,54 @@ export class TypeChecker {
       }
     }
     return have ? result : undefined;
+  }
+
+  /**
+   * A numeric function of untyped integer constants, one of which or whose
+   * result lies outside DINT, is its exact value, as an operator there is.
+   */
+  private markPastDintCall(call: FunctionCallExpression): void {
+    const value = this.constantCallValue(call);
+    if (value === undefined) return;
+    const inputs = call.arguments.map((a) =>
+      untypedIntegerConstant(a.value, true),
+    );
+    if (inputs.includes(undefined)) return;
+    if (
+      BigInt.asIntN(32, value) !== value ||
+      inputs.some((c) => c?.pastDint === true)
+    ) {
+      call.constantValue = value.toString();
+    }
+  }
+
+  /**
+   * The value of a standard numeric function of untyped integer constants
+   * (`MAX(5, 6)`, `ADD(1, 2)`); undefined for any other call.
+   */
+  private constantCallValue(call: FunctionCallExpression): bigint | undefined {
+    const name = call.functionName.toUpperCase();
+    const evaluate = CONSTANT_CALLS.get(name);
+    if (
+      evaluate === undefined ||
+      call.instance !== undefined ||
+      this.untypedConstantKind(call) !== "INT"
+    ) {
+      return undefined;
+    }
+    const inputs = stripEnEno([...call.arguments]);
+    if (inputs.length !== call.arguments.length) return undefined;
+    const params = this.stdRegistry?.lookup(name)?.params ?? [];
+    const place = (arg: Argument, at: number): number => {
+      const named = params.findIndex((p) => p.name === arg.name?.toUpperCase());
+      return named < 0 ? at : named;
+    };
+    const ordered = inputs
+      .map((arg, at) => ({ at: place(arg, at), value: arg.value }))
+      .sort((a, b) => a.at - b.at)
+      .map((arg) => this.constantIntegerValue(arg.value));
+    const values = ordered.filter((v): v is bigint => v !== undefined);
+    return values.length === ordered.length ? evaluate(values) : undefined;
   }
 
   /** The declared or implicit base integer type name of an enumeration. */
@@ -13707,7 +13851,9 @@ export class TypeChecker {
   private refusedTemporalOperands = new WeakSet<BinaryExpression>();
 
   /** Binary expressions the logical-operand check already refused. */
-  private refusedLogicalOperands = new WeakSet<BinaryExpression>();
+  private refusedLogicalOperands = new WeakSet<
+    BinaryExpression | UnaryExpression
+  >();
 
   /**
    * `*`, `**`, `/` and MOD with a TIME, DATE, TOD or DT operand that mean
@@ -14078,6 +14224,8 @@ export class TypeChecker {
     if (expr.operator === "-" && this.refuseNegatedDate(expr, operandType)) {
       return undefined;
     }
+
+    if (this.refuseNotOfReal(expr, operandType)) return undefined;
 
     let type: IECType | undefined;
     if (expr.operator === "NOT") {
@@ -25875,6 +26023,31 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * The operands of MOD, AND, OR and XOR are no REALs: a `**` of integers
+   * there is an exact integer power in its own type (beside a bit string at
+   * least as wide as that), unless a target already widened it.
+   */
+  private markOperandPowers(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): void {
+    const nameOf = (t: IECType): string | undefined =>
+      t.typeKind === "elementary" &&
+      (this.isIntegerType(t) || this.isBitStringTarget(t))
+        ? this.aliasBase((t as ElementaryType).name).toUpperCase()
+        : undefined;
+    for (const [side, own, other] of [
+      [expr.left, nameOf(leftType), nameOf(rightType)],
+      [expr.right, nameOf(rightType), nameOf(leftType)],
+    ] as const) {
+      if (own === undefined || !this.holdsPower(side)) continue;
+      const target = expr.operator === "MOD" ? own : (other ?? own);
+      this.markIntegerPowers(side, target, true);
+    }
+  }
+
   /** Whether markIntegerPowers may meet a `**` in an expression, by expression. */
   private powerHolders = new WeakMap<Expression, boolean>();
 
@@ -25941,7 +26114,17 @@ export class TypeChecker {
           stack.push(value.right, value.left);
         }
       } else if (value.kind === "FunctionCallExpression") {
-        for (const a of this.realPowerOperands(value) ?? []) stack.push(a);
+        const operands = this.realPowerOperands(value);
+        if (operands === undefined) continue;
+        // `MAX(2 ** 40 / 3, 1)` into an LREAL is no integer constant
+        if (value.constantValue !== undefined) {
+          walkAST(value, (n) => {
+            if ((n as BinaryExpression).operator === "**") {
+              delete value.constantValue;
+            }
+          });
+        }
+        stack.push(...operands);
       }
     }
   }
@@ -28011,9 +28194,13 @@ export class TypeChecker {
 
       // `1 + 1`, `4294967295 + 1` into a UDINT: a non-negative untyped integer constant expression adapts as a literal does
       const shift = this.untypedConstantShift(value);
-      const constant =
-        untypedIntegerConstant(value) ??
-        (shift !== undefined ? { value: shift, pastDint: false } : undefined);
+      const known =
+        untypedIntegerConstant(value)?.value ??
+        shift ??
+        (this.untypedConstantKind(value) === "INT"
+          ? this.constantIntegerValue(value)
+          : undefined);
+      const constant = known === undefined ? undefined : { value: known };
       // `-1` into a UDINT or ULINT wraps (the warning says so); refused under iec-3 and --strict
       if (
         constant !== undefined &&
@@ -28064,6 +28251,13 @@ export class TypeChecker {
           value.sourceSpan.startCol,
           value.sourceSpan.file,
         );
+        // C++ has no conversion from the nanoseconds of an LTIME literal
+        if (
+          this.elementaryAliasName(tName) === "TIME" &&
+          this.elementaryAliasName(vName) === "LTIME"
+        ) {
+          this.convertLtimeInPlace(value);
+        }
         return;
       }
       this.addError(
