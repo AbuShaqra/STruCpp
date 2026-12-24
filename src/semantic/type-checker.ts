@@ -23725,6 +23725,8 @@ export class TypeChecker {
           selectorType?.typeKind === "enum"
             ? typeNameUtil(selectorType)
             : undefined;
+        // Labels of a refused STRING selector are not reported one by one
+        const stringSelector = this.stringKindOf(selectorType) !== undefined;
         const compared: Array<() => void> = [];
         for (const c of stmt.cases) {
           for (const label of c.labels) {
@@ -23756,6 +23758,7 @@ export class TypeChecker {
               }
               continue;
             }
+            if (stringSelector) continue;
             compared.push(() => {
               this.validateCaseLabelType(selectorType, label.start);
               if (label.end) {
