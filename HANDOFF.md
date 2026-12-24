@@ -636,7 +636,7 @@ This file is the summary; that file is the detail.
     call of a library block that declares VAR_IN_OUT before VAR_INPUT is refused.
   - **18B functions and IL:** `CAL b(5)`, `F 2, 3` and `F(a := 1)` in IL; the date and time helpers check their arguments (`runtime-helpers.ts`); UDINT times DINT
     counts as LINT; ARRAY[*] OF an interface works; `p REF= x` with a global REF_TO is refused, with one of the POU accepted. A BOOL beside a number in `+` or `>`
-    warns, an error under `iec-3` and `--strict`. Open: `ud + d` goes by its first operand (4294967292, `d + ud` is -4), `ud * -1` is unsigned. In IL, wrong values:
+    warns, an error under `iec-3` and `--strict`. `ud * -1` is unsigned. In IL, wrong values:
     a second `ST` computes the expression again, the accumulator is lost at a jump; a body that starts with `F(a := 1)` is read as ST.
   - **19A values and g++:** EXPT of two integers is the integer `**`; ADR of an unbound REFERENCE TO is NULL, also in an initial value (measured), while REF of it
     still faults; a FOR end past 2**63 or with a comparison counts right; an IL call whose result is dropped runs. Open: `x := MAX(x, 10000000000)` into a DINT
@@ -686,6 +686,11 @@ This file is the summary; that file is the detail.
   (`narrowUnsignedAs`, `markNarrowUnsigned`): zero-extended into a LINT, LREAL or a comparison with a constant; signed 32 bits once a signed variable or `INT#5` joins; an index, a CASE
   selector and the end of a FOR with a signed variable take it as a DINT. `FOR u := 0 TO n - 1` with n = 0 therefore never ends, as in TwinCAT. By value in the other sets, where `m * m` of two
   16-bit factors is a LINT (it wrapped to a negative number). Test `unsigned-arithmetic-e2e.test.ts`. TwinCAT takes a CASE without a label, a STRUCT without a field and a string over a line end (Probe133).
+  **UDINT, DWORD and ULINT beside a signed operand (Probes 134 to 141):** in the TwinCAT set `+ - * /` and MOD of a UDINT or DWORD and a signed variable or typed literal of up to 32 bits are computed
+  in 32 bits signed, whichever stands first (`markSignedUdint`); an untyped constant leaves them unsigned, a negative one too (`ud / -1` is 0). Every other set computes them as a LINT, by value (`divideAs`),
+  `+` and `-` included. A ULINT or LWORD divided by a signed operand goes by value (`divideByValue`, `iec_quotient`), in the TwinCAT set as LINT; a constant that is not negative divides it without a message.
+  AND, OR and XOR of an unsigned operand of up to 32 bits and a signed one are unsigned in the TwinCAT set (`markUnsignedBitwise`). SHR, ROL and ROR of a USINT or UINT sum work in the width of its type in
+  every set (ROL and ROR of one failed in g++), SHL keeps 32 bits. Left: TwinCAT's ROL of a wrapped sum leaves bits above the type's width in a LINT; comparisons stay by value.
   New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
   200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
   SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. CTU, CTD and CTUD: switch `word_counters`, below. Test `mixed-sign-selection-e2e.test.ts`.

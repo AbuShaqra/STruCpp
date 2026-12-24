@@ -812,7 +812,8 @@ export function dividesMixedSigns(expr: Expression): boolean {
 export function isNarrowUnsigned(expr: Expression): boolean {
   const inner = withoutParentheses(expr);
   return (
-    inner.kind === "BinaryExpression" && inner.narrowUnsignedAs === "UDINT"
+    inner.kind === "BinaryExpression" &&
+    (inner.narrowUnsignedAs === "UDINT" || inner.narrowBitwise === true)
   );
 }
 

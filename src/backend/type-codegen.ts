@@ -1614,8 +1614,14 @@ export class TypeCodeGenerator {
         return `iec_temporal_mod(${left}, ${right})`;
       }
     }
+    if (expr.divideByValue !== undefined && expr.operator === "/") {
+      return `iec_quotient(${left}, ${right})`;
+    }
     // MOD by a divisor that may be 0 gives 0 (Table 29, note e)
-    if (expr.operator === "MOD" && !isNonZeroIntegerLiteral(expr.right)) {
+    if (
+      expr.operator === "MOD" &&
+      (expr.divideByValue !== undefined || !isNonZeroIntegerLiteral(expr.right))
+    ) {
       return `iec_mod(${left}, ${right})`;
     }
     const wrapped = WRAPPING_ARITHMETIC[expr.operator];

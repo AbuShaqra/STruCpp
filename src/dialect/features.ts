@@ -491,7 +491,7 @@ export const FEATURES = Object.freeze(
       ],
     },
     unsigned_arithmetic: {
-      docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside it makes it signed; without the feature it is computed by value, -200",
+      docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside one of them or a `UDINT` or `DWORD` makes `+ - * /` and MOD signed in 32 bits, while AND, OR and XOR with one stay unsigned; without the feature all of these are computed by value, -200",
       summary: "unsigned 32-bit arithmetic of USINT, UINT, BYTE and WORD",
       constructs: ["a difference of USINT, UINT, BYTE or WORD below 0"],
     },

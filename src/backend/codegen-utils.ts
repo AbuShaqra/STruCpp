@@ -78,6 +78,11 @@ export function divisionOperands(
   left: string,
   right: string,
 ): [string, string] {
+  if (expr.divideByValue !== undefined) {
+    const [l, r] =
+      expr.divideByValue === "left" ? ["ULINT", "LINT"] : ["LINT", "ULINT"];
+    return [`static_cast<${l}_t>(${left})`, `static_cast<${r}_t>(${right})`];
+  }
   const divides = expr.operator === "/" || expr.operator === "MOD";
   const type = expr.divideAs ?? (divides ? expr.narrowUnsignedAs : undefined);
   return type === undefined
