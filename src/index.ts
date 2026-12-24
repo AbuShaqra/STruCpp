@@ -1340,9 +1340,15 @@ function renameNeededClashes(
     );
     const more: ClashRenames = new Map();
     for (const clash of shake.clashes) {
-      if (clash.declared !== undefined) continue;
+      const { declared: names } = clash;
+      // `Sqrt` and `SQRT_`: the program may name either, so neither is renamed
+      if (names?.some((n) => n.toUpperCase() !== names[0]!.toUpperCase())) {
+        continue;
+      }
       const first = archives.find((a) =>
-        (a.chunks ?? []).some((c) => c.name.toUpperCase() === clash.name),
+        names === undefined
+          ? (a.chunks ?? []).some((c) => c.name.toUpperCase() === clash.name)
+          : clash.libraries.includes(a.manifest.name),
       );
       if (
         first === undefined ||
@@ -1354,9 +1360,11 @@ function renameNeededClashes(
         if (lib === first.manifest.name) continue;
         const archive = archives.find((a) => a.manifest.name === lib);
         const declared =
-          archive === undefined
-            ? clash.name
-            : declaredNameOfEmitted(archive, clash.name);
+          names !== undefined
+            ? names[0]!.toUpperCase()
+            : archive === undefined
+              ? clash.name
+              : declaredNameOfEmitted(archive, clash.name);
         // Not renamable, or its new name taken: the clash is reported as before
         if (
           archive === undefined ||
