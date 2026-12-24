@@ -247,6 +247,7 @@ import type {
   StlibArchive,
 } from "./library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "./library/library-manifest.js";
+import { recordSourceTokens } from "./source-names.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
   iec3IdentifierErrors,
@@ -2837,6 +2838,7 @@ function runPipeline(
     }
 
     ast = mergeCompilationUnits(units);
+    recordSourceTokens(ast, tokensByFile);
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&
@@ -5049,6 +5051,9 @@ function analyzeOnce(
  * Parse ST source code and return the AST without code generation.
  * Useful for syntax checking and IDE integration.
  *
+ * Takes ST as the default dialect parses it: an IL body is a syntax error, and
+ * so are the directives of conditional pragmas. `analyze()` takes both.
+ *
  * @param source - The ST source code to parse
  * @returns The parsed AST or parse errors
  */
@@ -5082,6 +5087,10 @@ export function parse(source: string): {
   }
   try {
     const ast = buildAST(parseResult.cst);
+    recordSourceTokens(
+      ast,
+      new Map([[ast.sourceSpan.file, parseResult.tokens]]),
+    );
     return { ast, errors };
   } catch (e) {
     errors.push({
@@ -5267,6 +5276,7 @@ export {
   findEnclosingPOU,
 } from "./ast-utils.js";
 export type { EnclosingScope } from "./ast-utils.js";
+export type { NameReference, NameRole } from "./source-names.js";
 
 // Re-export dialect profiles
 export {

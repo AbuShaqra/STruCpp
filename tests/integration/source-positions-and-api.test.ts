@@ -7,7 +7,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { describe, expect, it } from "vitest";
-import { compile } from "../../src/index.js";
+import {
+  analyze,
+  collectReferences,
+  compile,
+  findInnermostExpression,
+  findNodeAtPosition,
+  parse,
+} from "../../src/index.js";
+import type { NameReference } from "../../src/index.js";
 import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
 
 const F_SOURCE =
@@ -196,4 +204,152 @@ int main() {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("names and nodes for editors", () => {
+  const source = `VAR_GLOBAL CONSTANT N : INT := 3; END_VAR
+TYPE S : STRUCT v : INT := N; w : ARRAY[0..N] OF INT; END_STRUCT; END_TYPE
+INTERFACE IT1 METHOD M : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK B0 VAR_INPUT k : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B0 IMPLEMENTS IT1
+VAR j : INT; END_VAR
+METHOD PUBLIC M : INT M := j; END_METHOD
+PROPERTY P : INT GET P := j; END_GET END_PROPERTY
+ACTION Ac: j := 1; END_ACTION
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : ARRAY[0..N] OF INT; i, x, y : INT; s : STRING[N]; f : FB; t : S; END_VAR
+FOR i := 0 TO 3 DO a[i] := i; END_FOR;
+x := f.k; x := f.P; f.Ac(); f.M(); x := t.v;
+f(k := 2);
+IF x = 0 THEN y := 1; ELSIF x = 1 THEN y := 2; END_IF;
+END_PROGRAM
+`;
+  const lines = source.split("\n");
+  /** The 1-based place of `text`, `offset` columns in. */
+  const place = (text: string, offset = 0): [number, number] => {
+    const line = lines.findIndex((l) => l.includes(text));
+    expect(line).toBeGreaterThan(-1);
+    return [line + 1, lines[line]!.indexOf(text) + 1 + offset];
+  };
+  const other = "PROGRAM Other VAR q : INT; END_VAR\nq := 1;\nEND_PROGRAM\n";
+  const result = analyze(other, {
+    fileName: "other.st",
+    additionalSources: [{ source, fileName: "s.st" }],
+  });
+  const ast = result.ast!;
+  const found = (name: string, scope?: string): string[] =>
+    collectReferences(ast, name, scope)
+      .map((n) => {
+        const { startLine, startCol } = n.sourceSpan;
+        const role =
+          n.kind === "NameReference" ? (n as NameReference).role : n.kind;
+        return `${startLine}:${startCol} ${role}`;
+      })
+      .sort();
+  const at = (text: string, offset = 0) => place(text, offset).join(":");
+
+  it("analyses the program", () => {
+    expect(result.errors).toEqual([]);
+  });
+
+  it("collects the variable of a FOR", () => {
+    expect(found("i", "Main")).toEqual(
+      [
+        `${at("i, x, y")} VarDeclaration`,
+        `${at("i := 0")} VariableExpression`,
+        `${at("a[i]", 2)} VariableExpression`,
+        `${at(":= i;", 3)} VariableExpression`,
+      ].sort(),
+    );
+  });
+
+  it("collects members, properties, actions, methods and arguments", () => {
+    expect(found("k")).toEqual(
+      [
+        `${at("k : INT")} VarDeclaration`,
+        `${at("f.k", 2)} member`,
+        `${at("f(k", 2)} argument`,
+      ].sort(),
+    );
+    expect(found("P")).toContain(`${at("f.P", 2)} member`);
+    expect(found("P")).toContain(`${at("PROPERTY P")} PropertyDeclaration`);
+    expect(found("Ac")).toEqual(
+      [
+        `${at("ACTION Ac")} MethodDeclaration`,
+        `${at("f.Ac", 2)} member`,
+      ].sort(),
+    );
+    expect(found("M")).toContain(`${at("f.M()", 2)} member`);
+    expect(found("v")).toContain(`${at("t.v", 2)} member`);
+    // A member of an instance is no symbol of the scope it is written in
+    expect(found("k", "Main")).toEqual([]);
+  });
+
+  it("collects constants in bounds, lengths and field defaults", () => {
+    expect(found("N")).toEqual(
+      [
+        `${at("N : INT := 3")} VarDeclaration`,
+        `${at(":= N;", 3)} VariableExpression`,
+        `${at("w : ARRAY[0..N]", 13)} VariableExpression`,
+        `${at("a : ARRAY[0..N]", 13)} VariableExpression`,
+        `${at("STRING[N]", 7)} VariableExpression`,
+      ].sort(),
+    );
+  });
+
+  it("collects EXTENDS, IMPLEMENTS and the declarations of types", () => {
+    expect(found("B0")).toEqual(
+      [
+        `${at("FUNCTION_BLOCK B0")} FunctionBlockDeclaration`,
+        `${at("B0 IMPL")} base`,
+      ].sort(),
+    );
+    expect(found("IT1")).toEqual(
+      [
+        `${at("INTERFACE IT1")} InterfaceDeclaration`,
+        `${at("IMPLEMENTS IT1", 11)} base`,
+      ].sort(),
+    );
+    expect(found("S").some((r) => r.endsWith("TypeDeclaration"))).toBe(true);
+  });
+
+  it.each([
+    ["ELSIF x = 1", 6, "X"],
+    ["y := 2", 0, "Y"],
+    ["i := 0 TO", 0, "I"],
+    ["a : ARRAY[0..N]", 13, "N"],
+  ])("finds the variable at %s", (text, offset, name) => {
+    const [line, column] = place(text, offset);
+    const expected = { kind: "VariableExpression", name };
+    expect(findInnermostExpression(ast, "s.st", line, column)).toMatchObject(
+      expected,
+    );
+    expect(findNodeAtPosition(ast, "s.st", line, column)).toMatchObject(
+      expected,
+    );
+  });
+
+  it("finds a base block, and no expression at a keyword", () => {
+    const [line, column] = place("B0 IMPL");
+    expect(findNodeAtPosition(ast, "s.st", line, column)).toMatchObject({
+      kind: "NameReference",
+      name: "B0",
+      role: "base",
+    });
+    expect(findInnermostExpression(ast, "s.st", line, column)).toBeUndefined();
+    const [forLine, forColumn] = place("FOR i");
+    expect(
+      findInnermostExpression(ast, "s.st", forLine, forColumn),
+    ).toBeUndefined();
+  });
+
+  it("answers for the tree of parse(), with its ACTIONs", () => {
+    const parsed = parse(source).ast!;
+    expect(collectReferences(parsed, "Ac").map((n) => n.kind)).toEqual([
+      "ActionDeclaration",
+      "NameReference",
+    ]);
+    expect(collectReferences(parsed, "i", "Main")).toHaveLength(4);
+  });
 });
