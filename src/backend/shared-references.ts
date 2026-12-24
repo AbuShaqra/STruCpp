@@ -462,14 +462,21 @@ interface CallableTarget {
   inputRefs: boolean[];
 }
 
+interface CallableInput {
+  name: string;
+  isRef: boolean;
+  /** A VAR_IN_OUT: the callee binds the caller's own variable. */
+  inOut: boolean;
+}
+
 interface CallableInfo {
-  inputs: Array<{ name: string; isRef: boolean }>;
+  inputs: CallableInput[];
   targets: CallableTarget[];
 }
 
 function singleTargetCallable(
   scope: string,
-  inputs: Array<{ name: string; isRef: boolean }>,
+  inputs: CallableInput[],
 ): CallableInfo {
   return {
     inputs,
@@ -511,8 +518,8 @@ function isReferenceTo(ast: CompilationUnit, type: TypeReference): boolean {
 function inputDecls(
   ast: CompilationUnit,
   blocks: readonly VarBlock[],
-): Array<{ name: string; isRef: boolean }> {
-  const inputs: Array<{ name: string; isRef: boolean }> = [];
+): CallableInput[] {
+  const inputs: CallableInput[] = [];
   for (const block of blocks) {
     if (block.blockType !== "VAR_INPUT" && block.blockType !== "VAR_IN_OUT") {
       continue;
@@ -520,19 +527,20 @@ function inputDecls(
     for (const decl of block.declarations) {
       const isRef = isReferenceTo(ast, decl.type);
       for (const name of decl.names) {
-        inputs.push({ name: name.toUpperCase(), isRef });
+        inputs.push({
+          name: name.toUpperCase(),
+          isRef,
+          inOut: block.blockType === "VAR_IN_OUT",
+        });
       }
     }
   }
   return inputs;
 }
 
-function fbInputs(
-  ast: CompilationUnit,
-  fbName: string,
-): Array<{ name: string; isRef: boolean }> {
+function fbInputs(ast: CompilationUnit, fbName: string): CallableInput[] {
   const seen = new Set<string>();
-  const result: Array<{ name: string; isRef: boolean }> = [];
+  const result: CallableInput[] = [];
   for (const fb of fbChain(ast, fbName)) {
     for (const input of inputDecls(ast, fb.varBlocks)) {
       if (seen.has(input.name)) continue;
@@ -1030,7 +1038,7 @@ function callableForFunctionCall(
 function bindArguments(
   info: CallableInfo,
   args: readonly Argument[],
-): Array<{ input: { name: string; isRef: boolean }; value: Expression }> {
+): Array<{ input: CallableInput; value: Expression }> {
   const named = new Set<string>();
   for (const arg of args) {
     if (arg.name !== undefined) {
@@ -1040,7 +1048,7 @@ function bindArguments(
   }
   const free = info.inputs.filter((i) => !named.has(i.name));
   const bound: Array<{
-    input: { name: string; isRef: boolean };
+    input: CallableInput;
     value: Expression;
   }> = [];
   let position = 0;
@@ -1122,6 +1130,71 @@ function addFbSuffixes(
   }
 }
 
+/**
+ * `tokens` cut before the first field named twice (`n.next.next.r`): the
+ * shorter path covers it, and a cyclic structure gives finitely many paths.
+ */
+function withoutRepeats(tokens: readonly PathToken[]): PathToken[] {
+  const seen = new Set<string>();
+  const end = tokens.findIndex((t) => {
+    if (t.kind !== "field") return false;
+    if (seen.has(t.name)) return true;
+    seen.add(t.name);
+    return false;
+  });
+  return tokens.slice(0, end < 0 ? tokens.length : end);
+}
+
+/** The steps of a path suffix (see tokenPath). */
+function suffixTokens(suffix: string): PathToken[] {
+  return suffix
+    .split(".")
+    .map((part) =>
+      part === "*"
+        ? { kind: "subscript" }
+        : part === "^"
+          ? { kind: "deref" }
+          : { kind: "field", name: part },
+    );
+}
+
+/**
+ * The references inside `from` that may bind a shared global are ones of
+ * `to` as well: `to` is a copy of it, or names the same variable.
+ */
+function shareMembers(
+  ast: CompilationUnit,
+  scopes: Map<string, ScopeState>,
+  scopeKey: string,
+  from: Expression,
+  to: Expression,
+  changed: { value: boolean },
+  library?: SharedReferenceLibrary,
+): void {
+  if (from.kind === "ParenthesizedExpression") from = from.expression;
+  if (from.kind !== "VariableExpression") return;
+  const path = sharedReferencePath(from);
+  if (path === undefined) return;
+  const root = from.name.toUpperCase();
+  const visible = visiblePathsForRoot(
+    scopes,
+    scopeKey,
+    path.split(".")[0]!,
+    root === "THIS" || root === "SUPER",
+  );
+  for (const suffix of memberSuffixes(visible, path)) {
+    addBoundTarget(
+      ast,
+      scopes,
+      scopeKey,
+      to,
+      changed,
+      library,
+      suffixTokens(suffix),
+    );
+  }
+}
+
 function addBoundTarget(
   ast: CompilationUnit,
   scopes: Map<string, ScopeState>,
@@ -1129,9 +1202,14 @@ function addBoundTarget(
   target: Expression,
   changed: { value: boolean },
   library?: SharedReferenceLibrary,
+  /** Steps from `target` on to the reference that is bound. */
+  suffix: readonly PathToken[] = [],
 ): void {
   if (target.kind !== "VariableExpression") return;
-  const tokens = accessTokens(target);
+  const tokens =
+    suffix.length === 0
+      ? accessTokens(target)
+      : withoutRepeats([...accessTokens(target), ...suffix]);
   const upper = target.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
     const selfKey = scopes.get(scopeKey)?.selfKey ?? scopeKey;
@@ -1153,6 +1231,10 @@ function addBoundTarget(
   const fullPath = rootPath === undefined ? upper : `${upper}.${rootPath}`;
   addPath(scopes, resolved.key, fullPath, changed);
   const scope = scopes.get(resolved.key);
+  // A VAR_EXTERNAL names one variable in every POU that declares it
+  if (scope?.externals.has(upper) === true) {
+    addPath(scopes, GLOBAL_REFERENCE_SCOPE, fullPath, changed);
+  }
   if (
     scope !== undefined &&
     scope.key.startsWith("FB:") &&
@@ -1370,12 +1452,14 @@ function processCallNode(
     const info = callableForFunctionCall(ast, scopes, scopeKey, call, library);
     if (info === undefined) return;
     propagateCallArguments(
+      ast,
       scopes,
       scopeKey,
       configNames,
       info,
       call.arguments,
       changed,
+      library,
     );
     return;
   }
@@ -1391,12 +1475,14 @@ function processCallNode(
     const info = callableForMethodType(ast, receiver, call.methodName, library);
     if (info === undefined) return;
     propagateCallArguments(
+      ast,
       scopes,
       scopeKey,
       configNames,
       info,
       call.arguments,
       changed,
+      library,
     );
   }
 }
@@ -1508,6 +1594,21 @@ export function analyzeSharedReferences(
                 changed,
                 library,
               );
+              if (!isReferenceTo(ast, decl.type)) continue;
+              // `lr : REFERENCE TO T REF= gs`: one variable by two names
+              const init = decl.initialValue;
+              const source =
+                init.kind === "RefExpression" ? init.operand : init;
+              const own: VariableExpression = {
+                kind: "VariableExpression",
+                name,
+                subscripts: [],
+                fieldAccess: [],
+                isDereference: false,
+                sourceSpan: decl.sourceSpan,
+              };
+              shareMembers(ast, scopes, key, source, own, changed, library);
+              shareMembers(ast, scopes, key, own, source, changed, library);
             }
             walkCalls(decl.initialValue, (node) =>
               processCallNode(
@@ -1533,6 +1634,7 @@ export function analyzeSharedReferences(
             );
             if (initMethod !== undefined) {
               propagateCallArguments(
+                ast,
                 scopes,
                 key,
                 configNames,
@@ -1545,6 +1647,7 @@ export function analyzeSharedReferences(
                 ),
                 decl.fbInitArguments,
                 changed,
+                library,
               );
             }
           }
@@ -1570,14 +1673,22 @@ export function analyzeSharedReferences(
             if (sourceMayBindShared(stmt.source, key, scopes, configNames)) {
               addBoundTarget(ast, scopes, key, stmt.target, changed, library);
             }
+            const { source, target } = stmt;
+            shareMembers(ast, scopes, key, source, target, changed, library);
+            shareMembers(ast, scopes, key, target, source, changed, library);
             return;
           }
           if (node.kind === "AssignmentStatement") {
             const stmt = node as AssignmentStatement;
-            if (stmt.value.kind !== "RefExpression") return;
-            if (
-              sourceMayBindShared(stmt.value.operand, key, scopes, configNames)
-            ) {
+            const { value, target } = stmt;
+            if (value.kind !== "RefExpression") {
+              shareMembers(ast, scopes, key, value, target, changed, library);
+              return;
+            }
+            const { operand } = value;
+            shareMembers(ast, scopes, key, operand, target, changed, library);
+            shareMembers(ast, scopes, key, target, operand, changed, library);
+            if (sourceMayBindShared(operand, key, scopes, configNames)) {
               addBoundTarget(ast, scopes, key, stmt.target, changed, library);
             }
             return;
@@ -1611,12 +1722,14 @@ export function analyzeSharedReferences(
 }
 
 function propagateCallArguments(
+  ast: CompilationUnit,
   scopes: Map<string, ScopeState>,
   scopeKey: string,
   configNames: ReadonlySet<string>,
   info: CallableInfo,
   args: readonly Argument[],
   changed: { value: boolean },
+  library?: SharedReferenceLibrary,
 ): void {
   for (const { input, value } of bindArguments(info, args)) {
     const index = info.inputs.indexOf(input);
@@ -1641,6 +1754,17 @@ function propagateCallArguments(
       for (const target of info.targets) {
         const name = target.inputNames[index] ?? input.name;
         addPath(scopes, target.scope, `${name}.${suffix}`, changed);
+      }
+    }
+    // What the callee binds inside the caller's variable
+    for (const target of info.targets) {
+      if (!input.inOut && target.inputRefs[index] !== true) continue;
+      const name = target.inputNames[index] ?? input.name;
+      const paths = scopes.get(target.scope)?.paths ?? new Set<string>();
+      const suffixes = memberSuffixes(paths, name).map(suffixTokens);
+      if (input.inOut && input.isRef && paths.has(name)) suffixes.push([]);
+      for (const suffix of suffixes) {
+        addBoundTarget(ast, scopes, scopeKey, base, changed, library, suffix);
       }
     }
   }
@@ -1789,6 +1913,14 @@ export function sharedReferenceScopeHasPaths(
   };
   if (visit(scopeKey, new Set())) return true;
   return (analysis.paths.get(GLOBAL_REFERENCE_SCOPE)?.size ?? 0) > 0;
+}
+
+/** Whether any scope of the unit has a path that may bind a shared global. */
+export function sharedReferencesExist(
+  analysis: SharedReferenceAnalysis,
+): boolean {
+  if (analysis.all) return true;
+  return [...analysis.paths.values()].some((paths) => paths.size > 0);
 }
 
 /** Whether `path` in `scopeKey` may bind a shared global. */

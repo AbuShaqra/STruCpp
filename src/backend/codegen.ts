@@ -139,6 +139,7 @@ import {
   sharedReferencePathMayBind,
   sharedReferencePathMayLeadTo,
   sharedReferenceScopeHasPaths,
+  sharedReferencesExist,
   type SharedReferenceAnalysis,
   type SharedReferenceLibrary,
 } from "./shared-references.js";
@@ -17327,7 +17328,11 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      !this.scopeMayHaveSharedReferences() ||
+      (!this.scopeMayHaveSharedReferences() &&
+        !(
+          this.programExternals.has(upper) &&
+          sharedReferencesExist(this.sharedReferences)
+        )) ||
       this.isCurrentFunctionResult(upper) ||
       (viaReference &&
         !this.isLockedSharedReference(upper) &&
@@ -18260,6 +18265,7 @@ export class CodeGenerator {
           ? programReferenceScope(key.slice(2))
           : GLOBAL_REFERENCE_SCOPE;
     const scopeShared = this.scopeMayHaveSharedReferences(scopeKey);
+    const unitShared = sharedReferencesExist(this.sharedReferences);
     for (const { blocks, body } of pou.bodies) {
       const types = new Map<string, string>();
       for (const block of [...pou.varBlocks, ...blocks]) {
@@ -18280,7 +18286,7 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-              if (holdsRef && scopeShared) result.globals.add("*");
+              if (holdsRef && unitShared) result.globals.add("*");
             } else if (
               (lockedRef && this.referencePathMayBindShared(upper, scopeKey)) ||
               (holdsRef && scopeShared)
