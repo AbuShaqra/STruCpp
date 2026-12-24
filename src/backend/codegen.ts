@@ -15674,6 +15674,8 @@ export class CodeGenerator {
         return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
+        // A list in a statement or argument, with its elements' defaults
+        if (expr.storedAs !== undefined) return this.storedListCpp(expr);
         const itf = this.interfaceLists.get(expr);
         const elements = expr.elements.map((e) => {
           if (itf === undefined) return this.listElement(e);
@@ -15742,6 +15744,21 @@ export class CodeGenerator {
           this.isOwnReferencePropertyRead(inner, code)
         ? this.refTarget(code, inner.name, inner)
         : this.referencePropertyTarget(inner, code);
+  }
+
+  /** A list with its elements' defaults, as a value of the ARRAY type it is stored into. */
+  private storedListCpp(list: ArrayLiteralExpression): string {
+    const type = list.storedAs!;
+    const cppType = this.mapTypeRefToCpp(type);
+    const value = generateInitializerValue(
+      list,
+      cppType,
+      type.name,
+      this.getStructInitEmitter(),
+      0,
+      { declaredType: type },
+    ).replace(/\[\]\(auto& v(\d+)\)/g, "[&](auto& v$1)");
+    return `${cppType}(${value})`;
   }
 
   /** The values of initial values and lists whose place is of a subrange type, or an ARRAY of one. */

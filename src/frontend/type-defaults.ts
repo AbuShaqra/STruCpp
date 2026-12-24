@@ -434,6 +434,32 @@ function inheritMembers(
   init.elements.unshift(...missing);
 }
 
+/**
+ * Complete `list`, stored into an ARRAY of type `type` by a statement or an
+ * argument, as a declaration's list is: true when it takes a default.
+ */
+export function completeStoredList(
+  list: ArrayLiteralExpression,
+  type: ValueType,
+  unit: CompilationUnit,
+): boolean {
+  const shapes = unitShapes.get(unit);
+  if (shapes === undefined) return false;
+  const shape = valueArrayShape(type, shapes);
+  if (shape === undefined) return false;
+  completeArrayShape(list, shape, unit, shapes);
+  return takesDefault(list);
+}
+
+function takesDefault(value: Expression): boolean {
+  return (
+    value.kind === "ArrayLiteralExpression" &&
+    (value.fill === true ||
+      value.fillRest !== undefined ||
+      value.elements.some(takesDefault))
+  );
+}
+
 /** `[4]` as a STRUCT initializer's field (`(f := [4])`): the rest takes the element default. */
 function completeStructInitializers(
   unit: CompilationUnit,

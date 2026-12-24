@@ -37,7 +37,10 @@ import {
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
-import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import {
+  arrayTypeDefaults,
+  completeStoredList,
+} from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
@@ -2002,6 +2005,12 @@ export class TypeChecker {
         if (node.kind === "AssignmentStatement") {
           const stmt = node as AssignmentStatement;
           const target = this.resolveExprType(stmt.target, scope);
+          this.settleStoredList(
+            this.accessedDeclaredType(stmt.target, scope),
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           this.refuseMisalignedPointerStore(
             this.storeTargetDeclaredType(stmt.target, scope),
             stmt.value,
@@ -23297,6 +23306,24 @@ export class TypeChecker {
             stmt.target.kind === "CallResultAccessExpression"
               ? stmt.target.storeType
               : this.accessedDeclaredType(stmt.target, scope);
+          // The result of the FUNCTION or METHOD (`F := [1]`), or a member of it
+          const result =
+            declared === undefined &&
+            stmt.target.kind === "VariableExpression" &&
+            stmt.target.name.toUpperCase() ===
+              this.currentReturn?.name.toUpperCase()
+              ? resolveAccessType(
+                  this.currentReturn.type,
+                  stmt.target,
+                  this.memberOrPropertyLookup,
+                )
+              : undefined;
+          this.settleStoredList(
+            declared ?? result,
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           if (
             declared !== undefined &&
             this.checkArrayValue(undefined, declared, stmt.value, scope)
@@ -28900,6 +28927,52 @@ export class TypeChecker {
     byTemp();
   }
 
+  /** The lists statements and arguments store, with their ARRAY type and the name of what takes them. */
+  readonly storedLists: Array<{
+    list: ArrayLiteralExpression;
+    type: AccessType;
+    name: string;
+  }> = [];
+
+  /** Give a list stored into an ARRAY of `type` the element defaults a declaration's list takes. */
+  private settleStoredList(
+    type: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+    name: string,
+  ): void {
+    const list = unparenthesized(value);
+    if (
+      type === undefined ||
+      this.ast === undefined ||
+      list.kind !== "ArrayLiteralExpression" ||
+      list.storedAs !== undefined
+    ) {
+      return;
+    }
+    const target =
+      type.referenceKind === "reference_to" &&
+      (type.referenceChain?.length ?? 1) === 1
+        ? dereferenced(type)
+        : type;
+    if ((target.referenceKind ?? "none") !== "none") return;
+    const shape = this.bindingShapeOf(target);
+    if (shape?.kind !== "array" || shape.dims === undefined) return;
+    this.storedLists.push({ list, type: target, name });
+    this.classifyLists(target, list, scope);
+    const sizes = shape.dims.map((d) => d.end - d.start + 1);
+    const room =
+      list.listForm === "rows"
+        ? (sizes[0] ?? 0)
+        : sizes.reduce((n, size) => n * size, 1);
+    if (
+      list.elements.length <= room &&
+      completeStoredList(list, target, this.ast)
+    ) {
+      list.storedAs = target;
+    }
+  }
+
   /** The elements of a list stored into an ARRAY: each as a store of its own. */
   private checkStoredList(
     type: AccessType | undefined,
@@ -28977,7 +29050,14 @@ export class TypeChecker {
       );
     };
     list.elements.forEach(check);
-    if (list.fillRest !== undefined) check(list.fillRest);
+    // One default pads many lists: its own diagnostics once
+    if (
+      list.fillRest !== undefined &&
+      !this.checkedPadding.has(list.fillRest)
+    ) {
+      this.checkedPadding.add(list.fillRest);
+      check(list.fillRest);
+    }
   }
 
   /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
@@ -28987,6 +29067,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const literal = unparenthesized(value);
+    this.settleStoredList(input.type, value, scope, input.name);
     if (
       literal.kind === "ArrayLiteralExpression" &&
       (input.type.referenceKind ?? "none") === "none"
@@ -41631,6 +41712,7 @@ export class TypeChecker {
         return;
       }
       if (!input.inOut) {
+        this.settleStoredList(input.type, arg.value, scope, input.name);
         this.checkArrayValue(input.name, input.type, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
@@ -42761,6 +42843,13 @@ function takesAddress(expr: Expression): boolean {
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
+/** The variable a store names, with its members (`s.a`), for a message. */
+function storedName(target: Expression): string {
+  return target.kind === "VariableExpression"
+    ? [target.name, ...target.fieldAccess].join(".")
+    : "the target";
+}
+
 function unparenthesized(expr: Expression): Expression {
   let inner = expr;
   while (inner.kind === "ParenthesizedExpression") inner = inner.expression;

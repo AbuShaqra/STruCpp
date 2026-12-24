@@ -966,10 +966,12 @@ export class SemanticAnalyzer {
     this.typeChecker.classifyInitializers(ast);
     this.validateInitializerShapes(ast);
     completePartialInitializers(ast);
+    this.typeChecker.storedLists.length = 0;
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
     this.warnings.push(...typeResult.warnings);
+    this.validateSubrangeInitialValues(ast, [], this.typeChecker.storedLists);
   }
 
   /**
@@ -9937,6 +9939,8 @@ export class SemanticAnalyzer {
   private validateSubrangeInitialValues(
     ast: CompilationUnit,
     roots: readonly ASTNode[],
+    /** Lists statements and arguments store, checked instead of the TYPEs' defaults. */
+    stored?: TypeChecker["storedLists"],
   ): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
     const rangeOf = (
@@ -9959,11 +9963,37 @@ export class SemanticAnalyzer {
       }
       return undefined;
     };
-    const elementOf = (type: TypeReference): string | undefined => {
-      if (type.arrayDimensions !== undefined) return type.elementTypeName;
-      const def = types.get(type.name.toUpperCase())?.definition;
-      return def?.kind === "ArrayDefinition" ? def.elementType.name : undefined;
+    /** The innermost element type of an ARRAY type; undefined for any other. */
+    const elementOfName = (name: string): string | undefined => {
+      let upper = name.toUpperCase();
+      let element: string | undefined;
+      for (let i = 0; i < 32; i++) {
+        const def = types.get(upper)?.definition;
+        if (def?.kind === "ArrayDefinition") {
+          element = def.elementType.name;
+        } else if (def?.kind !== "TypeReference") {
+          return element;
+        } else if (def.arrayDimensions !== undefined) {
+          element = def.elementTypeName;
+        }
+        const next =
+          def.kind === "TypeReference" && def.arrayDimensions === undefined
+            ? def.name
+            : element;
+        if (next === undefined) return element;
+        upper = next.toUpperCase();
+      }
+      return element;
     };
+    const elementOf = (
+      type: Pick<TypeReference, "name"> &
+        Partial<Pick<TypeReference, "arrayDimensions" | "elementTypeName">>,
+    ): string | undefined =>
+      type.arrayDimensions === undefined
+        ? elementOfName(type.name)
+        : type.elementTypeName === undefined
+          ? undefined
+          : (elementOfName(type.elementTypeName) ?? type.elementTypeName);
     const reported = new Set<Expression>();
     const check = (
       value: Expression,
@@ -9977,7 +10007,7 @@ export class SemanticAnalyzer {
       if (v >= range.lo && v <= range.hi) return;
       reported.add(value);
       this.addError(
-        `The initial value ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
+        `The ${stored === undefined ? "initial value" : "value"} ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
@@ -9986,7 +10016,7 @@ export class SemanticAnalyzer {
     // Into STRUCT initialisers and ARRAY literals, nested ones included
     const checkValue = (
       value: Expression,
-      type: TypeReference | undefined,
+      type: Parameters<typeof elementOf>[0] | undefined,
       typeName: string | undefined,
       owner: string,
     ): void => {
@@ -10024,10 +10054,6 @@ export class SemanticAnalyzer {
         check(value, typeName, owner);
       }
     };
-    const elementOfName = (name: string): string | undefined => {
-      const def = types.get(name.toUpperCase())?.definition;
-      return def?.kind === "ArrayDefinition" ? def.elementType.name : undefined;
-    };
     const checkDecl = (decl: VarDeclaration): void => {
       if (decl.initialValue === undefined) return;
       checkValue(
@@ -10037,6 +10063,10 @@ export class SemanticAnalyzer {
         decl.names.join(", "),
       );
     };
+    for (const { list, type, name } of stored ?? []) {
+      checkValue(list, type, undefined, name);
+    }
+    if (stored !== undefined) return;
     for (const type of ast.types) {
       if (type.defaultValue !== undefined) {
         checkValue(type.defaultValue, undefined, type.name, type.name);
@@ -12994,6 +13024,7 @@ export class SemanticAnalyzer {
     this.errors.push(...found.errors);
     this.warnings.push(...found.warnings);
     if (sourceAst === undefined) return;
+    this.validateSubrangeInitialValues(sourceAst, [], checker.storedLists);
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
         completeTestInitializer(decl, sourceAst);

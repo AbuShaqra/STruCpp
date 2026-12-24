@@ -1489,6 +1489,11 @@ export interface ArrayLiteralExpression extends TypedNode {
    * lists fit neither.
    */
   listForm?: "rows" | "flat";
+  /**
+   * The ARRAY type a list in a statement or argument is stored into, set by the
+   * type checker when the list takes defaults of its elements' type.
+   */
+  storedAs?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**
