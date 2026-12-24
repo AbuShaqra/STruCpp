@@ -692,20 +692,11 @@ export class ASTBuilder {
     // Get return type from the dataType subrule, or an inline ARRAY
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     const arrayTypeNode = getFirstNode(children.arrayType);
-    let returnType: TypeReference;
+    let returnType: TypeReference | undefined;
     if (arrayTypeNode) {
       returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
-    } else {
-      // Fallback to VOID if no return type specified
-      returnType = {
-        kind: "TypeReference",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
-        isReference: false,
-        referenceKind: "none",
-      };
     }
 
     const varBlocks: VarBlock[] = [];
@@ -729,7 +720,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       ...headerSemicolonOf(children),
-      returnType,
+      ...(returnType !== undefined ? { returnType } : {}),
       varBlocks,
       body,
     };
@@ -2553,7 +2544,11 @@ export class ASTBuilder {
           : nodeToSourceSpan(labeled);
         const first = Array.isArray(built) ? built[0] : built;
         if (first !== undefined) {
-          first.statementLabels = [...(first.statementLabels ?? []), labelSpan];
+          const name = labelNode ? getIdentifierOrKeywordImage(labelNode) : "";
+          first.statementLabels = [
+            ...(first.statementLabels ?? []),
+            { ...labelSpan, name },
+          ];
         } else {
           this.orphanStatementLabels.push(labelSpan);
         }

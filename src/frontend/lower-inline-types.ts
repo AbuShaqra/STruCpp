@@ -1321,10 +1321,14 @@ export function lowerInlineTypes(
     }
   }
   for (const fn of unit.functions) {
-    byTarget([fn.varBlocks, fn.body], fn.varBlocks, undefined, {
-      name: fn.name,
-      type: fn.returnType,
-    });
+    byTarget(
+      [fn.varBlocks, fn.body],
+      fn.varBlocks,
+      undefined,
+      fn.returnType !== undefined
+        ? { name: fn.name, type: fn.returnType }
+        : undefined,
+    );
   }
   for (const fb of unit.functionBlocks) {
     byTarget([fb.varBlocks, fb.body, fb.properties], fb.varBlocks, fb.name);

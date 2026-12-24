@@ -54,6 +54,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
+  ELEMENTARY_TYPES,
   dereferenced,
   elementOf,
   resolveArrayElementAccessType,
@@ -191,7 +192,8 @@ function addDeclarations(
   }
 }
 
-function libraryResult(fn: LibraryFunctionEntry): AccessType {
+function libraryResult(fn: LibraryFunctionEntry): AccessType | undefined {
+  if (fn.returnType === undefined) return undefined;
   return {
     name: fn.returnType,
     referenceKind: fn.returnReferenceKind ?? "none",
@@ -347,7 +349,7 @@ class StandardParameterNames {
   /** Functions declared by the sources or by another library. */
   private readonly declaredFunctions = new Set<string>();
   /** The function results: the sources' first, then the libraries'. */
-  private readonly functionResults = new Map<string, AccessType>();
+  private readonly functionResults = new Map<string, AccessType | undefined>();
   private readonly interfaces = new Map<
     string,
     InterfaceDeclaration | LibraryInterfaceEntry
@@ -908,7 +910,6 @@ class StandardParameterNames {
     for (const part of [...parts]) {
       if (part.name === undefined) continue;
       const key = part.name.toUpperCase();
-      if (key === "EN" || key === "ENO") continue;
       if (given.has(key)) {
         // TwinCAT counts the inputs of a FUNCTION or METHOD call (C0040)
         if (
@@ -1369,13 +1370,26 @@ class StandardParameterNames {
     return owner === undefined ? undefined : this.value(owner).name;
   }
 
+  /** Whether `type` is elementary, an ARRAY, a STRUCT or an enumeration: nothing a call can name. */
+  private holdsData(type: AccessType): boolean {
+    const value = this.value(type);
+    const upper = value.name.toUpperCase();
+    return (
+      value.arrayDimensions !== undefined ||
+      ELEMENTARY_TYPES[upper] !== undefined ||
+      this.types.has(upper) ||
+      this.libraryTypes.has(upper)
+    );
+  }
+
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
     if (!call.arguments.some((a) => a.name !== undefined)) return;
     const callee =
       call.instance !== undefined
         ? this.typeOf(call.instance, ctx)
         : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
-    if (callee !== undefined) {
+    // A variable that is no instance (`f := F(...)`) hides no FUNCTION
+    if (callee !== undefined && !this.holdsData(callee)) {
       this.renameAll(callee, call.arguments, call.arguments);
       return;
     }
@@ -1471,7 +1485,9 @@ class StandardParameterNames {
         const fn = node as FunctionDeclaration;
         inner = {
           ...this.scope(fn.varBlocks, undefined),
-          result: { name: fn.name, type: fn.returnType },
+          ...(fn.returnType !== undefined
+            ? { result: { name: fn.name, type: fn.returnType } }
+            : {}),
         };
         break;
       }

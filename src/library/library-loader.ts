@@ -516,9 +516,12 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
           `Invalid library manifest: functions[${i}].name must be a non-empty string`,
         );
       }
-      if (typeof fn.returnType !== "string" || fn.returnType.length === 0) {
+      if (
+        fn.returnType !== undefined &&
+        (typeof fn.returnType !== "string" || fn.returnType.length === 0)
+      ) {
         throw new LibraryManifestError(
-          `Invalid library manifest: functions[${i}].returnType must be a non-empty string`,
+          `Invalid library manifest: functions[${i}].returnType must be a non-empty string or absent`,
         );
       }
       if (!Array.isArray(fn.parameters)) {
@@ -804,14 +807,14 @@ export function registerLibrarySymbols(
 ): void {
   // Register functions
   for (const fn of manifest.functions) {
-    const returnType: ElementaryType = elementaryOf(
-      fn.returnType,
-      manifest,
-    ) ?? {
-      typeKind: "elementary",
-      name: fn.returnType,
-      sizeBits: 0,
-    };
+    const returnType: ElementaryType | undefined =
+      fn.returnType === undefined
+        ? undefined
+        : (elementaryOf(fn.returnType, manifest) ?? {
+            typeKind: "elementary",
+            name: fn.returnType,
+            sizeBits: 0,
+          });
 
     const symbol: FunctionSymbol = {
       name: fn.name,
@@ -822,33 +825,39 @@ export function registerLibrarySymbols(
         kind: "FunctionDeclaration",
         sourceSpan: createDefaultSourceSpan(),
         name: fn.name,
-        returnType: {
-          kind: "TypeReference",
-          sourceSpan: createDefaultSourceSpan(),
-          name: fn.returnType,
-          isReference: isReferenceKind(fn.returnReferenceKind),
-          referenceKind: isReferenceKind(fn.returnReferenceKind)
-            ? fn.returnReferenceKind
-            : "none",
-          ...(fn.returnReferenceChain?.every(isReferenceKind) === true &&
-          fn.returnReferenceChain.length > 1
-            ? { referenceChain: fn.returnReferenceChain }
-            : {}),
-          ...returnArrayShape(fn.returnArray),
-          ...(isStringLength(fn.returnMaxLength)
-            ? { maxLength: fn.returnMaxLength }
-            : manifest.stringDefaultLength !== undefined &&
-                ["STRING", "WSTRING"].includes(fn.returnType.toUpperCase())
-              ? {
-                  maxLength: manifest.stringDefaultLength,
-                  defaultLength: true as const,
-                }
-              : {}),
-        },
+        ...(fn.returnType !== undefined
+          ? {
+              returnType: {
+                kind: "TypeReference",
+                sourceSpan: createDefaultSourceSpan(),
+                name: fn.returnType,
+                isReference: isReferenceKind(fn.returnReferenceKind),
+                referenceKind: isReferenceKind(fn.returnReferenceKind)
+                  ? fn.returnReferenceKind
+                  : "none",
+                ...(fn.returnReferenceChain?.every(isReferenceKind) === true &&
+                fn.returnReferenceChain.length > 1
+                  ? { referenceChain: fn.returnReferenceChain }
+                  : {}),
+                ...returnArrayShape(fn.returnArray),
+                ...(isStringLength(fn.returnMaxLength)
+                  ? { maxLength: fn.returnMaxLength }
+                  : manifest.stringDefaultLength !== undefined &&
+                      ["STRING", "WSTRING"].includes(
+                        fn.returnType.toUpperCase(),
+                      )
+                    ? {
+                        maxLength: manifest.stringDefaultLength,
+                        defaultLength: true as const,
+                      }
+                    : {}),
+              },
+            }
+          : {}),
         varBlocks: [],
         body: [],
       },
-      returnType,
+      ...(returnType !== undefined ? { returnType } : {}),
       parameters: fn.parameters.map((p) => {
         const sym = makeVarSymbol(
           {

@@ -511,6 +511,7 @@ export function withDeclaredSpelling(
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
   /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
@@ -596,6 +597,7 @@ const NAMED_AT_POSITION = [
   / has no member '/,
   /^Undefined type '/,
   /^Undeclared function '/,
+  /^The label '/,
   /' is a REFERENCE TO: assigning /,
 ];
 

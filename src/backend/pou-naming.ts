@@ -898,7 +898,9 @@ function renameInProjectModel(model: ProjectModel, renamer: PouRenamer): void {
   }
   for (const fn of [...model.functions.values()]) {
     vars(fn.parameters);
-    fn.returnType = renamer.typeName(fn.returnType);
+    if (fn.returnType !== undefined) {
+      fn.returnType = renamer.typeName(fn.returnType);
+    }
     const cpp = renamer.functions.get(fn.name.toUpperCase());
     if (cpp !== undefined) {
       fn.name = cpp;
