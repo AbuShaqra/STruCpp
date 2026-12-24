@@ -382,10 +382,10 @@ export class CallReadTracer {
       if (ty === undefined || ty === UNKNOWN) return;
       if ("array" in ty) return visit(ty.array);
       if (ty.refs.length > 0) return;
-      const base = this.deAlias(ty);
-      if (base !== ty) return visit(base);
       if (seen.has(ty.name)) return;
       seen.add(ty.name);
+      const base = this.deAlias(ty);
+      if (base !== ty) return visit(base);
       const struct = this.structs.get(ty.name);
       if (struct !== undefined) {
         for (const field of struct.fields) visit(this.tyOf(field.type));

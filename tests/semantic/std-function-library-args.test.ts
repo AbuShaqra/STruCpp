@@ -64,13 +64,19 @@ describe.skipIf(!libsAvailable)(
           ]);
         });
 
-        it("accepts valid arguments and an unrefined generic result", () => {
+        it("accepts valid arguments and types LIMIT by them", () => {
           expect(
             errors(
               "i := LEN(s);\ns := CONCAT(s, 'x');\ni := TRUNC(LIMIT(0.0, x, 1.0));",
               options,
             ),
-          ).toEqual([]);
+          ).toEqual(
+            label === "strict"
+              ? [
+                  "Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+                ]
+              : [],
+          );
         });
 
         it("keeps a library function's own signature", () => {
