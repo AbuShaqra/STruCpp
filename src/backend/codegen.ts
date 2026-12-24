@@ -17767,7 +17767,12 @@ export class CodeGenerator {
               (e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `,
             )
             .join("");
-          return `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+          const read = `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+          const parts = this.lockedReadParts(locked);
+          if (parts !== undefined) {
+            this.memberReadParts.set(read, { ...parts, reads });
+          }
+          return read;
         } finally {
           for (const e of early) this.argumentSnapshots.delete(e.ix);
         }
@@ -19476,7 +19481,9 @@ export class CodeGenerator {
       const reads = early
         .map((e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `)
         .join("");
-      return `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+      const read = `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+      this.memberReadParts.set(read, { args, tail, reads });
+      return read;
     } finally {
       for (const e of early) this.argumentSnapshots.delete(e.ix);
     }
@@ -20406,21 +20413,24 @@ export class CodeGenerator {
     if (read !== null) return `strucpp::iec_ref(${read[1]!})`;
     const parts = this.lockedReadParts(generated);
     if (parts === undefined) return generated;
-    return parts.tail.replace(
+    const access = parts.tail.replace(
       "(*__glk)",
       () => `strucpp::iec_ref(${parts.args})`,
     );
+    return parts.reads === undefined
+      ? access
+      : `[&]() -> decltype(auto) { ${parts.reads}return (${access}); }()`;
   }
 
   /**
    * A shared reference's target part read under its lock
    * (`iec_ref_lock(args, …{ return tail; })`) split into `args` and `tail`:
    * as memberReferenceRead recorded it, whose binding may itself hold such a
-   * read (`gs.ri.r2`), else parsed.
+   * read (`gs.ri.r2`), else parsed. `reads`: the indices taken before the lock.
    */
   private lockedReadParts(
     generated: string,
-  ): { args: string; tail: string } | undefined {
+  ): { args: string; tail: string; reads?: string } | undefined {
     const recorded = this.memberReadParts.get(generated);
     if (recorded !== undefined) return recorded;
     const m =
@@ -20431,7 +20441,10 @@ export class CodeGenerator {
   }
 
   /** memberReferenceRead's reads by their generated code (see lockedReadParts). */
-  private memberReadParts = new Map<string, { args: string; tail: string }>();
+  private memberReadParts = new Map<
+    string,
+    { args: string; tail: string; reads?: string }
+  >();
 
   /**
    * A part of a shared reference's target read under its lock
@@ -20445,9 +20458,12 @@ export class CodeGenerator {
   ): string | undefined {
     const parts = this.lockedReadParts(generated);
     if (parts === undefined || parts.tail === "(*__glk)") return undefined;
+    const member = `strucpp::iec_ref_member(${parts.args}, [&](auto* __glk) -> decltype(auto) { return (${parts.tail}); })`;
     return this.boundAsTarget(
       operand,
-      `strucpp::iec_ref_member(${parts.args}, [&](auto* __glk) -> decltype(auto) { return (${parts.tail}); })`,
+      parts.reads === undefined
+        ? member
+        : `[&]() { ${parts.reads}return ${member}; }()`,
     );
   }
 
