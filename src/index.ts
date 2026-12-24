@@ -550,8 +550,50 @@ interface MissingDependency {
   name: string;
   /** The library that needs it. */
   needer: string;
-  /** The sources declare the name too: that declaration is another one. */
-  declaredHere?: true;
+  /**
+   * The sources declare the name, which stands in for it: "used" by the
+   * library's C++, or "refused" where a class of it needs the block complete.
+   */
+  standIn?: "used" | "refused";
+}
+
+/**
+ * Whether the C++ declaration of `chunk` needs a class of `blocks` complete: a
+ * base, or a member or global held by value, not a pointer or reference to it.
+ */
+function needsCompleteBlock(
+  chunk: LibraryChunk,
+  blocks: ReadonlySet<string>,
+): boolean {
+  if (chunk.kind === "function" || blocks.size === 0) return false;
+  const name = `(?:${[...blocks].join("|")})\\b`;
+  return new RegExp(
+    `^\\s*(?:class \\w+[^{;]*[:,][^{;]*\\b${name}|(?:inline )?(?:Array\\dD<)*${name}[^(*&]*;\\s*$)`,
+    "m",
+  ).test(chunk.header);
+}
+
+/** `blocks` with the library TYPEs that are ARRAYs of one of them (`using T = Array1D<B, 0, 1>;`). */
+function withArrayAliases(
+  archives: readonly StlibArchive[],
+  blocks: ReadonlySet<string>,
+): Set<string> {
+  const names = new Set(blocks);
+  if (names.size === 0) return names;
+  for (let size = -1; size !== names.size; ) {
+    size = names.size;
+    const alias = new RegExp(
+      `^\\s*using (\\w+) = (?:Array\\dD<)*(?:${[...names].join("|")})\\b[^*&]*;`,
+      "gm",
+    );
+    for (const archive of archives) {
+      for (const chunk of archive.chunks ?? []) {
+        if (chunk.kind !== "type") continue;
+        for (const match of chunk.header.matchAll(alias)) names.add(match[1]!);
+      }
+    }
+  }
+  return names;
 }
 
 /**
@@ -632,6 +674,17 @@ function shakeLibraryChunks(
   missing: Map<string, MissingDependency>;
 } {
   const missing = new Map<string, MissingDependency>();
+  /** Each name of a library not loaded that the sources declare too. */
+  const standIns = new Map<
+    string,
+    readonly [library: string, at: MissingDependency]
+  >();
+  const sourceBlocks = new Set(
+    [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ].map((d) => d.name.toUpperCase()),
+  );
   const loaded = new Set(archives.map((a) => a.manifest.name));
   const conflicts: ShadowConflict[] = [];
   const overrideConflicts: Array<{
@@ -1031,18 +1084,14 @@ function shakeLibraryChunks(
         }
         const targets = chunkByKey.get(depKey);
         if (!targets || targets.length === 0) {
-          const declaredHere = shadowed.has(dep.name.toUpperCase());
-          if (
-            !loaded.has(dep.library) &&
-            // A name the sources declare too is the one to report
-            (!missing.has(dep.library) ||
-              (declaredHere && missing.get(dep.library)?.declaredHere !== true))
-          ) {
-            missing.set(dep.library, {
-              name: dep.name,
-              needer: cur.library,
-              ...(declaredHere ? { declaredHere } : {}),
-            });
+          if (!loaded.has(dep.library)) {
+            const upper = dep.name.toUpperCase();
+            const at = { name: dep.name, needer: cur.library };
+            if (shadowed.has(upper)) {
+              standIns.set(`${dep.library}:${upper}`, [dep.library, at]);
+            } else if (!missing.has(dep.library)) {
+              missing.set(dep.library, at);
+            }
           }
           continue;
         }
@@ -1062,6 +1111,26 @@ function shakeLibraryChunks(
         queue.push({ library: dep.library, chunk });
       }
     }
+  }
+
+  // A block needed complete stops the build: it is reported before one that stands in
+  const refused = [...standIns.values()].filter(([, { name }]) => {
+    const upper = name.toUpperCase();
+    if (!sourceBlocks.has(upper)) return false;
+    const names = withArrayAliases(archives, new Set([upper]));
+    return [...reachable].some((key) =>
+      (chunkLookup.get(key) ?? []).some(({ chunk }) =>
+        needsCompleteBlock(chunk, names),
+      ),
+    );
+  });
+  for (const [library, at] of refused) {
+    if (!missing.has(library)) {
+      missing.set(library, { ...at, standIn: "refused" });
+    }
+  }
+  for (const [library, at] of standIns.values()) {
+    if (!missing.has(library)) missing.set(library, { ...at, standIn: "used" });
   }
 
   // Group reachable chunks by library.
@@ -1477,14 +1546,23 @@ function libraryShadowErrors(
     }));
   const missingErrors = compilingLibrary
     ? []
-    : [...shake.missing].map(([library, { name, needer: by, declaredHere }]) =>
-        libraryError(
-          `Library '${by}', which this program uses, needs '${declaredBeside(name, library)}' of library '${library}', which is not loaded: load '${library}' too` +
-            (declaredHere === true
-              ? `, and rename the '${declaredBeside(name, library)}' declared here, which is not the library's`
-              : ""),
-        ),
-      );
+    : [...shake.missing].map(([library, { name, needer: by, standIn }]) => {
+        const written = declaredBeside(name, library);
+        const needs = `Library '${by}', which this program uses, needs '${written}' of library '${library}', which is not loaded: `;
+        if (standIn === undefined) {
+          return libraryError(`${needs}load '${library}' too`);
+        }
+        return standIn === "refused"
+          ? libraryError(
+              `${needs}load '${library}' too and rename the '${written}' declared here, which cannot take its place`,
+            )
+          : {
+              ...libraryError(
+                `${needs}the '${written}' declared here takes its place; load '${library}' and rename this one to use the library's`,
+              ),
+              severity: "warning" as const,
+            };
+      });
   return [
     ...clashErrors,
     ...missingErrors,
@@ -3847,17 +3925,17 @@ function runPipeline(
       ),
     );
   }
-  errors.push(
-    ...libraryShadowErrors(
-      ast,
-      allArchives,
-      overridden.blocked,
-      new Set(duplicateNames.map((d) => d.name.toUpperCase())),
-      mergedOptions.cppNamesAsDeclared === true,
-      hasFeature(dialect.features, FEATURES.fb_init),
-      mergedOptions.testFiles,
-    ),
-  );
+  for (const found of libraryShadowErrors(
+    ast,
+    allArchives,
+    overridden.blocked,
+    new Set(duplicateNames.map((d) => d.name.toUpperCase())),
+    mergedOptions.cppNamesAsDeclared === true,
+    hasFeature(dialect.features, FEATURES.fb_init),
+    mergedOptions.testFiles,
+  )) {
+    (found.severity === "warning" ? warnings : errors).push(found);
+  }
   const primaryFile = mergedOptions.fileName ?? "main.st";
   const refusedNames = refusedNameDeclarations(
     ast,
