@@ -1657,6 +1657,7 @@ export class TypeChecker {
     for (const root of nodes) {
       walkAST(root, (node) => this.settleStorageNames(node, scope));
     }
+    for (const block of varBlocks) this.collectInitialValues(block);
     this.checkTestDeclarations(varBlocks, scope);
     this.checkStatements(body as Statement[], scope);
     const reported = new Set<string>();
@@ -1987,6 +1988,7 @@ export class TypeChecker {
     this.warnings = [];
     this.ast = ast;
     this.collectWriteTargets(roots);
+    for (const block of varBlocks) this.collectInitialValues(block);
     this.misalignedReported.clear();
     // The initial values' types, as a POU's are checked
     this.checkVarBlocks(varBlocks as VarBlock[], scope);
@@ -12119,23 +12121,62 @@ export class TypeChecker {
     return refused;
   }
 
-  /** Arithmetic with a strict enumeration's variable; its values are constants. */
+  private readonly strictArithmeticReported = new WeakSet<Expression>();
+  private initialValuesOf: CompilationUnit | undefined;
+  private initialValueNodes = new WeakSet<ASTNode>();
+
+  /** Record the expressions of every initial value `root` declares. */
+  private collectInitialValues(root: ASTNode): void {
+    walkAST(root, (node) => {
+      const value =
+        node.kind === "VarDeclaration"
+          ? (node as VarDeclaration).initialValue
+          : node.kind === "TypeDeclaration"
+            ? (node as TypeDeclaration).defaultValue
+            : undefined;
+      if (value === undefined) return;
+      walkAST(value, (part) => {
+        this.initialValueNodes.add(part);
+      });
+    });
+  }
+
+  /** Whether `e` is part of a declaration's, STRUCT field's or TYPE's initial value. */
+  private isInInitialValue(e: Expression): boolean {
+    if (this.ast !== undefined && this.initialValuesOf !== this.ast) {
+      this.initialValuesOf = this.ast;
+      this.collectInitialValues(this.ast);
+    }
+    return this.initialValueNodes.has(e);
+  }
+
+  /**
+   * Arithmetic with a strict enumeration: an error for its variable and in an
+   * initial value, a warning for its values, which are constants, in a body.
+   */
   private refuseStrictEnumArithmetic(
     operator: string,
     operands: ReadonlyArray<readonly [Expression, IECType]>,
     at: Expression,
   ): void {
-    const strict = operands.find(
-      ([e, type]) =>
-        this.isStrictEnum(type) && this.constantOrdinal(e) === undefined,
+    const strict = operands.filter(([, type]) => this.isStrictEnum(type));
+    const variable = strict.find(
+      ([e]) => this.constantOrdinal(e) === undefined,
     );
-    if (strict === undefined) return;
-    this.addError(
-      `Operator '${operator}' cannot be applied to ${typeNameUtil(strict[1])}: with {attribute 'strict'} an enumeration takes no arithmetic; convert it first, for example with TO_INT`,
-      at.sourceSpan.startLine,
-      at.sourceSpan.startCol,
-      at.sourceSpan.file,
-    );
+    const operand = variable ?? strict[0];
+    if (operand === undefined || this.strictArithmeticReported.has(at)) return;
+    this.strictArithmeticReported.add(at);
+    const message = `Operator '${operator}' cannot be applied to ${typeNameUtil(operand[1])}: with {attribute 'strict'} an enumeration takes no arithmetic; convert it first, for example with TO_INT`;
+    const { startLine, startCol, file } = at.sourceSpan;
+    if (
+      variable !== undefined ||
+      this.initializerScope !== undefined ||
+      this.isInInitialValue(at)
+    ) {
+      this.addError(message, startLine, startCol, file);
+    } else {
+      this.addWarning(message, startLine, startCol, file);
+    }
   }
 
   /** Emit `value`, of the enumeration `from`, as a value of the enumeration `to`. */
@@ -12146,7 +12187,16 @@ export class TypeChecker {
 
   private readonly enumNarrowWarned = new WeakSet<Expression>();
 
-  /** An integer stored in an enumeration: the warnings its store into the base type gives. */
+  /** Whether TwinCAT's width rules between enumerations and integers are errors. */
+  private refusesWiderEnumStores(): boolean {
+    return !this.strict && hasFeature(this.features, FEATURES.enum_conversions);
+  }
+
+  /**
+   * An integer stored in an enumeration: the warnings its store into the base
+   * type gives. One with more bits than the base type is an error with
+   * enum_conversions, whatever a typed literal's value.
+   */
   private warnIntegerIntoEnum(
     target: IECType,
     valueType: IECType,
@@ -12162,20 +12212,122 @@ export class TypeChecker {
       return;
     }
     this.enumNarrowWarned.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    const constant = this.constantIntegerValue(value);
+    const untyped = this.untypedConstantKind(value) === "INT";
+    if (
+      untyped &&
+      constant !== undefined &&
+      this.refusesWiderEnumStores() &&
+      !this.baseHoldsLiteral(base, value, constant)
+    ) {
+      this.addError(
+        `Cannot store ${constant} in ${typeNameUtil(target)}: its base type ${base.name} does not hold it`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     this.warnConstantOverflow(base, value);
+    const wider =
+      (this.elementaryTypes[from]?.sizeBits ?? 0) > (base.sizeBits ?? 64);
     if (
       this.wrapWarned.has(value) ||
-      !isNarrowingConversion(base.name, from) ||
-      this.constantIntegerValue(value) !== undefined ||
+      !(wider || isNarrowingConversion(base.name, from)) ||
+      (constant !== undefined && (untyped || !wider)) ||
       this.valueFitsNarrowTarget(value, base.name)
     ) {
       return;
     }
+    if (wider && this.refusesWiderEnumStores()) {
+      this.addError(
+        `Cannot assign ${from} to ${typeNameUtil(target)}: its base type ${base.name} is narrower; convert the value first, for example with TO_${base.name}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     this.addWarning(
       `Implicit narrowing conversion from ${from} to ${typeNameUtil(target)} (${base.name})`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /** Whether `base` holds the untyped constant, a based literal (`16#FFFF`) by its bits. */
+  private baseHoldsLiteral(
+    base: ElementaryType,
+    value: Expression,
+    constant: bigint,
+  ): boolean {
+    const range = integerTypeRange(base.name) ?? bitStringRange(base.name);
+    if (range === undefined) return true;
+    if (constant >= range.min && constant <= range.max) return true;
+    const inner = unparenthesized(value);
+    return (
+      inner.kind === "LiteralExpression" &&
+      inner.rawValue.includes("#") &&
+      constant >> BigInt(base.sizeBits ?? 64) === 0n
+    );
+  }
+
+  /**
+   * An enumeration stored in an integer or bit string of fewer bits than its
+   * base type: an error with enum_conversions, else a warning. A value of it
+   * that fits is a constant and taken; arithmetic on it is an integer, whose
+   * narrowing warns.
+   */
+  private checkEnumIntoNarrower(
+    targetType: IECType,
+    valueType: IECType,
+    value: Expression,
+  ): void {
+    const base = this.enumBaseElementary(valueType);
+    const to = this.integerOrBitBase(targetType);
+    const bits = to === undefined ? undefined : this.elementaryTypes[to];
+    if (
+      base === undefined ||
+      to === undefined ||
+      bits === undefined ||
+      (base.sizeBits ?? 0) <= (bits.sizeBits ?? 64) ||
+      this.enumNarrowWarned.has(value)
+    ) {
+      return;
+    }
+    const constant = this.constantOrdinal(value);
+    const range = integerTypeRange(to) ?? bitStringRange(to);
+    if (
+      typeof constant === "number" &&
+      range !== undefined &&
+      constant >= Number(range.min) &&
+      constant <= Number(range.max)
+    ) {
+      return;
+    }
+    this.enumNarrowWarned.add(value);
+    const from = typeNameUtil(valueType);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (
+      this.refusesWiderEnumStores() &&
+      constant !== null &&
+      this.enumArithmeticResult(value) === undefined
+    ) {
+      this.addError(
+        `Cannot assign ${from} to ${typeNameUtil(targetType)}: its base type ${base.name} is wider; convert it first, for example with TO_${to}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
+    this.addWarning(
+      `Implicit narrowing conversion from ${from} (${base.name}) to ${typeNameUtil(targetType)}`,
+      startLine,
+      startCol,
+      file,
     );
   }
 
@@ -12230,6 +12382,7 @@ export class TypeChecker {
           )
         : undefined);
     if (targetBase === undefined) return false;
+    this.checkEnumIntoNarrower(targetType, valueType, value);
     value.enumBaseCast = targetBase;
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
     this.keepEnumArithmeticWide(value, "target");
@@ -26361,6 +26514,7 @@ export class TypeChecker {
         this.enumArithmeticResult(value) !== undefined &&
         (this.isIntegerType(targetType) || this.isBitStringTarget(targetType))
       ) {
+        this.checkEnumIntoNarrower(targetType, valueType, value);
         value.enumBaseCast = canonicalElementaryName(
           this.elementaryAliasName(typeNameUtil(targetType)),
         );
@@ -32706,7 +32860,26 @@ export class TypeChecker {
       const expanded = this.aliasExpandedShape(t);
       if (expanded.chain.length > 0) t = expanded;
     }
-    if (t) this.validateReferenceValue(t, value, scope);
+    if (!t) return;
+    this.validateReferenceValue(t, value, scope);
+    if (t.chain[0] === "ref_to")
+      this.refuseSelectedNonReference(t, value, scope);
+  }
+
+  /**
+   * `rd := SEL(g, ADR(x), n)`: a selected value beside an address must be one
+   * a REF_TO takes by itself. True when refused.
+   */
+  private refuseSelectedNonReference(
+    t: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const refused = this.addressSelectionInputs(value, scope)?.others.some(
+      (v) => this.refuseNonReference(t, v, scope),
+    );
+    if (refused === true) this.refusedSelections.add(unparenthesized(value));
+    return refused === true;
   }
 
   /**
@@ -35471,6 +35644,13 @@ export class TypeChecker {
       checkOperand(inner.operand);
       return;
     }
+    const selected = this.addressSelectionInputs(inner, scope);
+    if (selected !== undefined) {
+      const before = this.errors.length;
+      selected.addresses.forEach(checkOperand);
+      if (this.errors.length > before) this.refusedSelections.add(inner);
+      return;
+    }
     if (inner.kind === "FunctionCallExpression") {
       const adr =
         inner.functionName.toUpperCase() === "ADR" &&
@@ -35530,6 +35710,61 @@ export class TypeChecker {
       describeReferenceShape({ chain: levels, base: keys.display }),
       holdSuffix,
     );
+  }
+
+  /**
+   * A value beside an ADR in a selection for a REF_TO that is no reference.
+   * True when refused; a 64-bit integer, which may hold an address, only
+   * warns by default.
+   */
+  private refuseNonReference(
+    t: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const v = unparenthesized(value);
+    if (
+      isNullLiteral(v) ||
+      isUntypedZero(value) ||
+      this.foldIntegerConstant(value, scope, 0) === 0n
+    ) {
+      return false;
+    }
+    if (this.addressSelectionInputs(v, scope) !== undefined) {
+      this.validateReferenceValue(t, value, scope);
+      return (
+        this.refusedSelections.has(v) ||
+        this.refuseSelectedNonReference(t, value, scope)
+      );
+    }
+    if (this.carriesAddress(v, scope)) return false;
+    const type = value.resolvedType ?? this.resolveExprType(value, scope);
+    const integer = this.storedIntegerBase(value, scope);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (integer !== undefined) {
+      const message =
+        "An integer is not a reference; a REF_TO takes REF(...), another reference or 0";
+      if (
+        !this.strict &&
+        v.kind !== "LiteralExpression" &&
+        (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer))
+      ) {
+        this.addWarning(message, startLine, startCol, file);
+        return false;
+      }
+      this.addError(message, startLine, startCol, file);
+      return true;
+    }
+    if (type?.typeKind !== "elementary" && type?.typeKind !== "enum") {
+      return false;
+    }
+    this.addError(
+      `Cannot assign ${this.aliasBase(typeNameUtil(type))} to ${describeReferenceShape(t)}: a REF_TO takes REF(...), another reference or 0`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
   }
 
   /** Report `value` when it cannot be held by a target of shape `t`. */
@@ -40708,6 +40943,7 @@ export class TypeChecker {
           this.markCaseLabelConstant(value, scope);
           if (!variable) this.refuseCalledCaseLabel(value);
           this.checkMixedSignLabel(stmt.selector, label, value);
+          this.warnLabelOutsideSelector(stmt.selector, label, value, scope);
         }
         let named =
           !this.isLiteralLabel(label.start) ||
@@ -40767,6 +41003,54 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /** `CASE s OF INT#300:` of a SINT: the label or range bound is no value of the selector's type. */
+  private warnLabelOutsideSelector(
+    selector: Expression,
+    label: CaseLabel,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    // Arithmetic is computed in 32 bits, past its operands' type
+    const kind = unparenthesized(selector).kind;
+    if (kind === "BinaryExpression" || kind === "UnaryExpression") return;
+    const type =
+      selector.resolvedType ?? this.accessedElementaryType(selector, scope);
+    const base = type && this.integerOrBitBase(type);
+    if (base === undefined) return;
+    const range = integerTypeRange(base) ?? bitStringRange(base);
+    const inner = unparenthesized(value);
+    // `-UINT#5` converts to the selector's type
+    if (
+      range === undefined ||
+      (inner.kind === "UnaryExpression" &&
+        inner.operand.kind === "LiteralExpression" &&
+        (inner.operand.typePrefix ?? "") !== "")
+    ) {
+      return;
+    }
+    const named = this.namedLabelValue(value, scope);
+    // A REAL constant, refused as a label of another type
+    if (named !== undefined && !Number.isSafeInteger(named)) return;
+    const number =
+      exactIntegerValue(value) ??
+      (named === undefined
+        ? this.foldIntegerConstant(value, scope, 0)
+        : BigInt(named));
+    if (number === undefined || (number >= range.min && number <= range.max)) {
+      return;
+    }
+    // C++ compares narrower types as 32-bit integers
+    const never =
+      label.end === undefined &&
+      (this.elementaryTypes[base]?.sizeBits ?? 64) < 32;
+    this.addWarning(
+      `CASE ${label.end === undefined ? "label" : "range bound"} ${number} is outside ${base}, the type of the selector${never ? ": it never matches" : ""}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
   }
 
   /**

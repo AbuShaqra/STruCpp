@@ -9775,6 +9775,7 @@ export class SemanticAnalyzer {
     const type = this.symbolTables.lookupType(name)?.declaration;
     const refuse = (message: string): void =>
       this.addError(message, at.startLine, at.startCol, at.file);
+    this.checkSubrangeOrder(def);
     if (range === undefined) {
       // One not declared is reported already; a subrange may be of a subrange
       if (
@@ -9796,6 +9797,27 @@ export class SemanticAnalyzer {
         );
         return;
       }
+    }
+  }
+
+  /**
+   * `INT(4..1)` holds no value: an error, a warning in the default set, which
+   * is the one with neither the iec-3 rules nor `inline_subranges`.
+   */
+  private checkSubrangeOrder(def: SubrangeDefinition): void {
+    const low = exactIntegerValue(def.lowerBound);
+    const high = exactIntegerValue(def.upperBound);
+    if (low === undefined || high === undefined || high >= low) return;
+    const at = def.upperBound.sourceSpan;
+    const message = `The upper bound ${high} of a subrange is below its lower bound ${low}: it holds no value`;
+    if (
+      this.iec3Rules ||
+      this.options.strict === true ||
+      hasFeature(this.features, FEATURES.inline_subranges)
+    ) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
     }
   }
 
@@ -9908,6 +9930,8 @@ export class SemanticAnalyzer {
       const v = exactIntegerValue(value);
       if (range === undefined || v === undefined) return;
       if (v >= range.lo && v <= range.hi) return;
+      // The start value of an empty subrange, which is reported itself
+      if (range.hi < range.lo && v === range.lo) return;
       reported.add(value);
       this.addError(
         `The initial value ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
