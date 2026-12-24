@@ -2933,12 +2933,14 @@ export class STParser extends CstParser {
   public forStatement = this.RULE("forStatement", () => {
     this.CONSUME(tokens.FOR);
     const first = this.LA(1);
-    this.OR([
-      { ALT: (): IToken => this.CONSUME(tokens.Identifier) },
-      { ALT: (): IToken => this.CONSUME(tokens.THIS) },
-    ]);
+    const own = first.tokenType === tokens.THIS;
+    this.OPTION5({
+      GATE: (): boolean => own,
+      DEF: () => this.CONSUME(tokens.THIS),
+    });
+    if (this.RECORDING_PHASE || !own) this.CONSUME(tokens.Identifier);
     // Parsed whole, so that one message says what is wrong with it
-    const plain = first.tokenType !== tokens.THIS && !this.isMemberStepAhead();
+    const plain = !own && !this.isMemberStepAhead();
     this.OPTION({
       GATE: (): boolean => this.isMemberStepAhead(),
       DEF: () => this.SUBRULE(this.memberSteps),
