@@ -368,26 +368,30 @@ interface TargetContext {
   inlineEnums: Map<string, TypeDeclaration>;
   /** Bare values a declared enumeration target already settles. */
   resolved?: WeakSet<VariableExpression>;
+  /** Such a value is written `E.Member`, clear beside other enumerations'. */
+  qualifies?: true;
   /** The function or method whose result name a target may be. */
   result?: { name: string; type: TypeReference };
 }
 
-/** Whether `typeName` (through aliases) is a declared enumeration with `member`. */
-function declaredEnumHasMember(
+/** The declared enumeration `typeName` is (through aliases), when it has `member`. */
+function declaredEnumWithMember(
   typeName: string,
   member: string,
   unit: CompilationUnit,
-): boolean {
+): TypeDeclaration | undefined {
   const seen = new Set<string>();
   let current = typeName.toUpperCase();
   while (!seen.has(current)) {
     seen.add(current);
     const type = declarationNamed(unit.types, current);
-    if (type === undefined) return false;
+    if (type === undefined) return undefined;
     if (type.definition.kind === "EnumDefinition") {
       return type.definition.members.some(
         (m) => m.name.toUpperCase() === member,
-      );
+      )
+        ? type
+        : undefined;
     }
     const def = type.definition;
     if (
@@ -395,11 +399,11 @@ function declaredEnumHasMember(
       def.arrayDimensions !== undefined ||
       (def.referenceKind ?? "none") !== "none"
     ) {
-      return false;
+      return undefined;
     }
     current = def.name.toUpperCase();
   }
-  return false;
+  return undefined;
 }
 
 interface InputDecl {
@@ -534,11 +538,12 @@ function qualifyAs(
     qualify(value, enumType);
     return;
   }
-  if (
-    ctx.resolved !== undefined &&
-    declaredEnumHasMember(type.name, upper, ctx.unit)
-  ) {
-    ctx.resolved.add(value);
+  if (ctx.resolved === undefined) return;
+  const declared = declaredEnumWithMember(type.name, upper, ctx.unit);
+  if (declared === undefined) return;
+  ctx.resolved.add(value);
+  if (ctx.qualifies === true && declared.qualifiedOnly !== true) {
+    qualify(value, declared);
   }
 }
 
@@ -1141,6 +1146,7 @@ export function settleTestInlineMembers(
       varTypes: variableTypes(blocks, new Map(globals)),
       inlineEnums: new Map(inline.map((d) => [d.name.toUpperCase(), d])),
       resolved,
+      qualifies: true,
     });
     for (const [v, type] of bare) {
       if (!resolved.has(v) && isBare(v)) qualify(v, type);

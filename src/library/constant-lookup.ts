@@ -356,6 +356,16 @@ export function constantLookupOf(
     },
     withoutNamespace,
     enumDefault: (name, at) => enumStartValue(name, at, ast),
+    typeDefault: (name) => {
+      let upper = name.toUpperCase();
+      for (let depth = 0; depth < 32; depth++) {
+        const type = typeNamed(ast, upper);
+        if (type?.defaultValue !== undefined) return type.defaultValue;
+        if (type?.definition.kind !== "TypeReference") return undefined;
+        upper = type.definition.name.toUpperCase();
+      }
+      return undefined;
+    },
     stringLength: (type) => {
       let current: TypeReference | undefined = type;
       for (let depth = 0; depth < 32 && current !== undefined; depth++) {

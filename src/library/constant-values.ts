@@ -45,6 +45,8 @@ export interface ConstantLookup {
   index?: (index: Expression) => bigint | undefined;
   /** What a variable of enumeration `name` starts with, as `E.Member`; undefined for another type. */
   enumDefault: (name: string, at: Expression) => Expression | undefined;
+  /** The default TYPE `name` of the sources declares, or the nearest one it is an alias of. */
+  typeDefault: (name: string) => Expression | undefined;
   /** The length of a STRING or WSTRING `type`, through aliases. */
   stringLength: (type: TypeReference) => number | undefined;
   /**
@@ -329,6 +331,14 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
       if (step.kind === "field") {
         const member = lookup.member(at.type, step.name);
         if (member === undefined) return undefined;
+        if (at.value === undefined) {
+          // `S3 : S1 := (e := Cc)`: the TYPE's own default gives its fields
+          const own = lookup.typeDefault(at.type.name);
+          if (own !== undefined) {
+            at = { value: own, type: at.type };
+            typeDefault = true;
+          }
+        }
         const given =
           at.value?.kind === "StructInitializerExpression"
             ? at.value.elements.find(

@@ -203,7 +203,10 @@ function lowerCall(
     if (arg.isOutput) {
       after.push(assignment(arg.value, superMember(arg.name, arg.sourceSpan)));
     } else {
-      before.push(assignment(superMember(arg.name, arg.sourceSpan), arg.value));
+      before.push({
+        ...assignment(superMember(arg.name, arg.sourceSpan), arg.value),
+        givesInput: true,
+      });
     }
   }
   // `SUPER^(x := )`: only its name is checked

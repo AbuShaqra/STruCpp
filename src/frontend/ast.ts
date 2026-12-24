@@ -817,6 +817,8 @@ export interface AssignmentStatement extends ASTNode {
   value: Expression;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
+  /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */
+  givesInput?: true;
   /** Set on TwinCAT `target S= value;` or `target R= value;`; needs feature set_reset_assignments. */
   setReset?: "S" | "R";
 }

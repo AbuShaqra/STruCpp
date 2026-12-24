@@ -62,6 +62,20 @@ describe("a value given to a REFERENCE TO input", () => {
       ).toEqual([message]);
     }
   });
+
+  it.each([
+    ["RQ", []],
+    ["SUPER^.RQ", []],
+    ["THIS^.RQ", []],
+    ["Q", [PROPERTY]],
+    ["SUPER^.Q", [PROPERTY]],
+  ])("a block's own %s", (value, messages) => {
+    expect(
+      errorsOf(
+        `${REFERENCES}FUNCTION_BLOCK FD EXTENDS FP METHOD PUBLIC M : INT M := FF(${value}); END_METHOD END_FUNCTION_BLOCK PROGRAM Main VAR i : INT; d : FD; END_VAR i := d.M(); END_PROGRAM`,
+      ),
+    ).toEqual(messages);
+  });
 });
 
 describe("bit operations of integers in bounds", () => {
@@ -80,6 +94,15 @@ describe("bit operations of integers in bounds", () => {
     expect(iec("U AND 3")).toEqual([
       "AND takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not UINT; convert it with UINT_TO_WORD or the like",
     ]);
+  });
+
+  it("comparisons are BOOL", () => {
+    for (const bound of [
+      "SEL(K > 0 AND K < 5, 3, 4)",
+      "SEL((K > 0) OR (U > 0), 3, 4)",
+    ]) {
+      expect(iec(bound)).toEqual([]);
+    }
   });
 
   it("bit strings are accepted there, integers in the other dialects", () => {
@@ -121,6 +144,8 @@ describe("a base's inputs", () => {
       "Cannot assign to CONSTANT variable 'x'",
     ]);
     expect(program(";")).toEqual([]);
+    // The call gives the input, as `a(x := 3)` does
+    expect(program("SUPER^(x := 3);")).toEqual([]);
   });
 });
 
@@ -182,6 +207,33 @@ END_PROGRAM`,
     ).toBe("5 3 6 5 2 5");
   });
 
+  it("a TYPE's own default gives the members left out", () => {
+    expect(
+      run(
+        "type-defaults",
+        `TYPE E1 : (Aa := 4, Bb, Cc); S1 : STRUCT e : E1; i : INT := 3; END_STRUCT; S3 : S1 := (e := Cc, i := 7); S4 : S3; END_TYPE
+VAR_GLOBAL CONSTANT K : ARRAY[0..1] OF S4 := [(e := Aa)]; END_VAR
+PROGRAM Main VAR r : ARRAY[0..3] OF DINT; a : ARRAY[0..K[1].e] OF BYTE; b : ARRAY[0..K[1].i] OF BYTE; END_VAR
+r[0] := TO_DINT(SIZEOF(a)); r[1] := TO_DINT(K[1].e); r[2] := TO_DINT(SIZEOF(b)); r[3] := K[1].i;
+END_PROGRAM`,
+        4,
+      ),
+    ).toBe("7 6 8 7");
+  });
+
+  it("an accessor gives its own name to a REFERENCE TO input", () => {
+    expect(
+      run(
+        "setter",
+        `${REFERENCES}FUNCTION_BLOCK FS VAR n : INT; END_VAR
+PROPERTY PUBLIC Q : INT GET Q := n; END_GET SET n := FF(Q); END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR r : ARRAY[0..0] OF DINT; f : FS; END_VAR f.Q := 9; r[0] := f.Q; END_PROGRAM`,
+        1,
+      ),
+    ).toBe("9");
+  });
+
   it("references given to FB_init, a queried interface behind a reference", () => {
     expect(
       run(
@@ -234,7 +286,7 @@ END_TEST
 
   it("a value of an inline and a declared enumeration is its target's", () => {
     const output = runTests(
-      "TYPE E1 : (Aa, Bb, Cc); SE : STRUCT e : E1; END_STRUCT END_TYPE FUNCTION FE : INT VAR_INPUT e : E1; END_VAR FE := TO_INT(e); END_FUNCTION",
+      "TYPE E1 : (Aa, Bb, Cc); E2 : (Bb, Dd); SE : STRUCT e : E1; END_STRUCT END_TYPE FUNCTION FE : INT VAR_INPUT e : E1; END_VAR FE := TO_INT(e); END_FUNCTION",
       `SETUP
 VAR y : (Cc, Qq); g : E1; END_VAR
 g := Cc; y := Cc;

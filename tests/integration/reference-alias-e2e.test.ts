@@ -128,3 +128,36 @@ describe.skipIf(!hasGpp)("aliases of REFERENCE TO, run", () => {
     },
   );
 });
+
+describe("an alias of REFERENCE TO an ARRAY as an input", () => {
+  const TYPES = `TYPE AR : ARRAY[0..1] OF INT; AR2 : AR; AR3 : AR2; RAR : REFERENCE TO AR; RI : REFERENCE TO INT;
+A2 : ARRAY[0..1, 0..1] OF INT; A3 : A2; RA2 : REFERENCE TO A2; AD : ARRAY[0..1] OF DINT; UU : UNION i : INT; w : WORD; END_UNION END_TYPE
+FUNCTION G : INT VAR_INPUT x : RAR; END_VAR G := x[1]; END_FUNCTION
+FUNCTION GM : INT VAR_INPUT x : RA2; END_VAR GM := x[1, 1]; END_FUNCTION
+FUNCTION GI : INT VAR_INPUT x : RI; END_VAR GI := x; END_FUNCTION
+`;
+  const errorsOf = (type: string, call: string): string[] =>
+    compile(
+      `${TYPES}PROGRAM Main VAR i : INT; v : ${type}; END_VAR i := ${call}; END_PROGRAM`,
+      { features: FEATURES },
+    ).errors.map((e) => e.message);
+
+  it.each([
+    ["AR", "G(v)"],
+    ["AR2", "G(v)"],
+    ["AR3", "G(v)"],
+    ["ARRAY[0..1] OF INT", "G(v)"],
+    ["A3", "GM(v)"],
+  ])("takes a variable of %s", (type, call) => {
+    expect(errorsOf(type, call)).toEqual([]);
+  });
+
+  it("refuses another array and a UNION member", () => {
+    expect(errorsOf("AD", "G(v)")).toEqual([
+      "REFERENCE TO AR cannot refer to an AD variable",
+    ]);
+    expect(errorsOf("UU", "GI(v.i)")).toEqual([
+      "REFERENCE TO input 'x': a reference to a UNION member is not supported yet",
+    ]);
+  });
+});

@@ -26807,7 +26807,8 @@ export class TypeChecker {
         return;
       }
       if (
-        input.type.referenceKind === "reference_to" &&
+        (input.type.referenceKind === "reference_to" ||
+          this.isReferenceToAlias(input.type)) &&
         value.kind === "VariableExpression" &&
         value.unionMember === true
       ) {
@@ -26880,11 +26881,7 @@ export class TypeChecker {
         return;
       }
       const source = this.declaredReferenceShape(value, scope);
-      if (
-        (source === undefined ||
-          this.aliasExpandedShape(source).chain[0] !== "reference_to") &&
-        this.namesProperty(value, scope, true)
-      ) {
+      if (this.givesPropertyValue(value, source, scope)) {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not the value a PROPERTY gives`,
         );
@@ -26894,6 +26891,37 @@ export class TypeChecker {
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);
     });
+  }
+
+  /** Whether `value` reads a PROPERTY that gives a value, not a REFERENCE TO. */
+  private givesPropertyValue(
+    value: VariableExpression,
+    shape: ReferenceShape | undefined,
+    scope: Scope,
+  ): boolean {
+    if (!this.namesProperty(value, scope, true)) return false;
+    const bare = value.fieldAccess.length === 0 && !value.isDereference;
+    // In its own accessors the name is the result or the value to set
+    if (bare && value.name.toUpperCase() === this.currentPropertyName) {
+      return false;
+    }
+    const root = value.name.toUpperCase();
+    const own = this.currentFBName;
+    let given = shape;
+    if (own !== undefined && (bare || root === "THIS" || root === "SUPER")) {
+      const owner = root === "SUPER" ? this.fbExtends(own) : own;
+      const name = bare ? value.name : value.fieldAccess[0];
+      const type =
+        owner !== undefined && name !== undefined
+          ? this.fbPropertyType(owner, name)
+          : undefined;
+      if (type === undefined) return false;
+      given = referenceShapeOf(type) ?? { chain: [], base: type.name };
+    }
+    return (
+      given !== undefined &&
+      this.aliasExpandedShape(given).chain[0] !== "reference_to"
+    );
   }
 
   /** `f : FB := (Cfg := k)`: SET of a REFERENCE TO property gets a reference to `k`. */
@@ -27021,10 +27049,20 @@ export class TypeChecker {
    * element type, the refusal when it is known not to be, else undefined.
    */
   private arrayReferenceBinding(
-    target: AccessType,
+    declaredTarget: AccessType,
     source: Expression,
     scope: Scope,
   ): "ok" | { message: string } | undefined {
+    // `RAR : REFERENCE TO AR` is its target's reference
+    const alias =
+      (declaredTarget.referenceKind ?? "none") === "none" &&
+      declaredTarget.arrayDimensions === undefined
+        ? this.referenceAliasTarget(declaredTarget.name)
+        : undefined;
+    const target: AccessType =
+      alias?.levels.length === 1 && alias.levels[0] === "reference_to"
+        ? { ...alias.target, referenceKind: "reference_to" }
+        : declaredTarget;
     if (
       target.referenceKind !== "reference_to" ||
       (target.referenceChain?.length ?? 1) !== 1 ||

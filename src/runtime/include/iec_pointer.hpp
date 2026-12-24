@@ -1720,7 +1720,7 @@ inline bool query_interface(const IEC_ITF<I>& source,
 /** Into what a REFERENCE TO an interface refers to; an unbound one faults, as in a store. */
 template<typename I, typename J>
 inline bool query_interface(const IEC_ITF<I>& source,
-                            IEC_REFERENCE_TO<IEC_ITF<J>>& dest) {
+                            const IEC_REFERENCE_TO<IEC_ITF<J>>& dest) {
     return query_interface(source, dest.target());
 }
 

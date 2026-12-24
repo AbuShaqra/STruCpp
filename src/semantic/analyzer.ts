@@ -5143,7 +5143,7 @@ export class SemanticAnalyzer {
       );
     };
     for (const stmt of stmts) {
-      if (stmt.kind === "AssignmentStatement") {
+      if (stmt.kind === "AssignmentStatement" && stmt.givesInput !== true) {
         const target = stmt.target;
         if (target.kind === "VariableExpression") {
           // `m.k`, `THIS^.kb`, `SUPER^.kb` (`Main.k` is refused with the PROGRAM's reach)

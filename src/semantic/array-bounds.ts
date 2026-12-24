@@ -1775,7 +1775,9 @@ class BoundResolver {
       let inner = operand;
       while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
       const nested =
-        (inner.kind === "BinaryExpression" && BITWISE.has(inner.operator)) ||
+        // Checked at its own operands, or a comparison's BOOL
+        (inner.kind === "BinaryExpression" &&
+          !/^(\+|-|\*|\/|MOD|\*\*)$/i.test(inner.operator)) ||
         (inner.kind === "UnaryExpression" && inner.operator === "NOT");
       const type = nested ? undefined : this.writtenType(operand);
       const range = type === undefined ? undefined : valueRange(type);
