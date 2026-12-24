@@ -4975,30 +4975,67 @@ export class CodeGenerator {
     return names;
   }
 
-  /** Whether `expr` reads a library global emitted after this compile's types (not one `declared` hides), or calls a library FUNCTION. */
+  /**
+   * Whether `expr` reads a library global emitted after this compile's types
+   * (not one `declared` hides), or calls a library FUNCTION: itself, or in the
+   * FUNCTIONs and FUNCTION_BLOCKs of this compile it runs.
+   */
   private usesLateLibraryCode(
     expr: Expression,
     declared: ReadonlySet<string>,
   ): boolean {
     let found = false;
-    walkAST(expr, (n) => {
-      if (n.kind === "FunctionCallExpression") {
-        const called = (n as FunctionCallExpression).functionName;
-        if (
-          this.libraryFunctionNames.has(called.toUpperCase()) &&
-          declarationNamed(this.ast?.functions, called.toUpperCase()) ===
-            undefined
-        ) {
+    const pous = new Set<
+      FunctionDeclaration | FunctionBlockDeclaration | TypeDeclaration
+    >();
+    const visit = (root: ASTNode, hidden: ReadonlySet<string>): void => {
+      const global = (name: string): void => {
+        const upper = name.toUpperCase();
+        if (this.lateLibraryGlobals.has(upper) && !hidden.has(upper)) {
           found = true;
         }
+      };
+      walkAST(root, (n) => {
+        if (found) return false;
+        if (n.kind === "TypeReference") {
+          for (const held of typeNamesHeldByValue(n as TypeReference)) {
+            const type =
+              blockNamed(this.ast, held.toUpperCase()) ??
+              typeNamed(this.ast, held.toUpperCase());
+            if (type !== undefined) pous.add(type);
+          }
+        } else if (n.kind === "FunctionCallExpression") {
+          const upper = (
+            n as FunctionCallExpression
+          ).functionName.toUpperCase();
+          const own = declarationNamed(this.ast?.functions, upper);
+          if (own !== undefined) pous.add(own);
+          else if (this.libraryFunctionNames.has(upper)) found = true;
+          // `g.M()`: the instance g is in the name of the call
+          else if (upper.includes(".")) global(upper.split(".")[0]!);
+        } else if (n.kind === "VariableExpression") {
+          global((n as VariableExpression).name);
+        }
         return;
+      });
+    };
+    visit(expr, declared);
+    // A set is iterated over what is added meanwhile
+    for (const pou of pous) {
+      if (found) break;
+      if (pou.kind === "TypeDeclaration") {
+        visit(pou, declared);
+        continue;
       }
-      if (n.kind !== "VariableExpression") return;
-      const upper = (n as VariableExpression).name.toUpperCase();
-      if (this.lateLibraryGlobals.has(upper) && !declared.has(upper)) {
-        found = true;
+      if (pou.kind === "FunctionBlockDeclaration" && pou.extends) {
+        const base = blockNamed(this.ast, pou.extends.toUpperCase());
+        if (base !== undefined) pous.add(base);
       }
-    });
+      const locals = pou.varBlocks
+        .filter((b) => b.blockType !== "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      visit(pou, new Set([...declared, ...locals.map((n) => n.toUpperCase())]));
+    }
     return found;
   }
 

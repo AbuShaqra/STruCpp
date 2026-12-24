@@ -351,3 +351,37 @@ PROGRAM Main VAR r : ARRAY[0..1] OF INT; t : S; END_VAR t := F(); r[0] := t.fb.o
     expect(run(build(source, [library(TYPES)]), 2)).toBe("10 1");
   });
 });
+
+describe("A library's instance in a global's initial value", () => {
+  const LIBRARY = `FUNCTION_BLOCK FB
+VAR_INPUT k : INT := 3; END_VAR VAR v : INT := 7; END_VAR
+METHOD PUBLIC M : INT VAR_INPUT d : INT; END_VAR M := v + d; END_METHOD
+PROPERTY PUBLIC P : INT GET P := v + 1; END_GET END_PROPERTY END_FUNCTION_BLOCK
+VAR_GLOBAL gb : FB; gba : ARRAY[0..1] OF FB; END_VAR
+`;
+  const USE = `FUNCTION G : INT G := gb.M(1); END_FUNCTION
+FUNCTION G2 : INT G2 := G(); END_FUNCTION
+FUNCTION_BLOCK Own METHOD PUBLIC R : INT R := gb.M(2); END_METHOD END_FUNCTION_BLOCK
+TYPE SO : STRUCT o : Own; END_STRUCT; END_TYPE
+FUNCTION G3 : INT VAR o : Own; END_VAR G3 := o.R(); END_FUNCTION
+FUNCTION G4 : INT VAR s : SO; END_VAR G4 := s.o.R(); END_FUNCTION
+VAR_GLOBAL p1 : INT := gb.M(0); p2 : INT := G2(); p3 : INT := G3(); p4 : INT := G4();
+  p5 : INT := gba[1].M(5); p6 : INT := gb.P; p7 : INT := p1 + 1; p8 : ARRAY[0..1] OF INT := [gb.M(6), 2]; END_VAR
+PROGRAM Main VAR r : ARRAY[0..7] OF INT; END_VAR
+r[0] := p1; r[1] := p2; r[2] := p3; r[3] := p4; r[4] := p5; r[5] := p6; r[6] := p7; r[7] := p8[0];
+END_PROGRAM
+`;
+  const VALUES = "7 8 9 9 12 8 8 13";
+  it.skipIf(!hasGpp)("is created before the global", () => {
+    expect(run(build(USE, [library(LIBRARY)]), 8)).toBe(VALUES);
+    expect(run(build(LIBRARY + USE), 8)).toBe(VALUES);
+  });
+
+  it("is refused as a STRUCT field's default", () => {
+    const source =
+      "TYPE S : STRUCT a : INT := gb.M(0); END_STRUCT; END_TYPE PROGRAM Main VAR v : S; END_VAR END_PROGRAM";
+    expect(messages(build(source, [library(LIBRARY)]).errors)).toEqual([
+      "The default of STRUCT field 'S.a' must be a constant expression: 'gb.M' is a METHOD call",
+    ]);
+  });
+});
