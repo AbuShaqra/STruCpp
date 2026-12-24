@@ -47545,17 +47545,57 @@ export class TypeChecker {
       .filter((a) => !a.isOutput)
       .slice(1)
       .map((a) => unparenthesized(a.value));
-    if (!values.some(isArray)) return false;
+    const accessOf = (v: Expression): AccessType | undefined => {
+      switch (v.kind) {
+        case "FunctionCallExpression":
+        case "MethodCallExpression":
+          return (
+            this.selectionResultAccessType(v, scope) ??
+            this.declaredCallResult(v, scope)
+          );
+        case "CallResultAccessExpression":
+          return this.callResultAccessType(
+            v,
+            v.accessChain,
+            scope,
+            this.memberOrPropertyLookup,
+          );
+        default:
+          return this.accessedDeclaredType(v, scope);
+      }
+    };
+    const isScalarName = (name: string): boolean =>
+      this.elementaryTypes[canonicalElementaryName(this.aliasBase(name))] !==
+      undefined;
     // An ARRAY's bounds and element (name, reference levels, STRING length),
-    // a named one of unknown shape "array", a scalar's "scalar"
+    // one of unknown shape "array", a scalar's "scalar", undefined for the rest
     const shape = (v: Expression): string | undefined => {
       if (v.kind === "LiteralExpression") return "scalar";
-      if (v.kind !== "VariableExpression" || v.isDereference) return undefined;
-      const access = this.accessedType(v, scope);
-      if (access === undefined || (access.referenceKind ?? "none") !== "none") {
-        return undefined;
+      // `SEL(g, a, b)`, `MOVE(a)`: what it selects from
+      if (
+        v.kind === "FunctionCallExpression" &&
+        ["SEL", "MUX", "MOVE"].includes(v.functionName.toUpperCase()) &&
+        this.isStandardFunctionCall(v, scope)
+      ) {
+        const inputs = stripEnEno([...v.arguments]).filter((a) => !a.isOutput);
+        const from = v.functionName.toUpperCase() === "MOVE" ? 0 : 1;
+        const inner = inputs
+          .slice(from)
+          .map((a) => shape(unparenthesized(a.value)));
+        return inner.every((s) => s === inner[0])
+          ? inner[0]
+          : inner.find((s) => s !== undefined && s !== "scalar");
       }
-      if (isArray(v)) {
+      const access = accessOf(v);
+      const holdsArray =
+        access !== undefined &&
+        accessLevels(access).every((level) => level === "reference_to") &&
+        (access.arrayDimensions !== undefined ||
+          this.isArrayTypeName(this.aliasBase(access.name)));
+      if (holdsArray || isArray(v)) {
+        if (access === undefined || accessLevels(access).length > 0) {
+          return "array";
+        }
         if (access.arrayDimensions === undefined) {
           return this.namedArrayShape(access.name) ?? "array";
         }
@@ -47565,21 +47605,34 @@ export class TypeChecker {
           access.elementMaxLength,
         );
         return element === undefined
-          ? undefined
+          ? "array"
           : JSON.stringify([access.arrayDimensions, element]);
       }
-      return access.arrayDimensions === undefined &&
-        this.elementaryTypes[
-          canonicalElementaryName(this.aliasBase(access.name))
-        ] !== undefined
+      if (access !== undefined) {
+        return accessLevels(access).length === 0 &&
+          access.arrayDimensions === undefined &&
+          isScalarName(access.name)
+          ? "scalar"
+          : undefined;
+      }
+      // An operation, a conversion or another standard function's result
+      const type = v.resolvedType;
+      return type?.typeKind === "enum" ||
+        (type?.typeKind === "elementary" &&
+          isScalarName((type as ElementaryType).name))
         ? "scalar"
         : undefined;
     };
     const shapes = values.map(shape);
-    if (shapes.some((s) => s === undefined)) return false;
+    if (!shapes.some((s) => s !== undefined && s !== "scalar")) return false;
     const scalar = shapes.includes("scalar");
     // Two ARRAYs are judged only by inline bounds both declare
-    if (!scalar && (shapes.includes("array") || new Set(shapes).size === 1)) {
+    if (
+      !scalar &&
+      (shapes.includes(undefined) ||
+        shapes.includes("array") ||
+        new Set(shapes).size === 1)
+    ) {
       return false;
     }
     this.addError(
