@@ -311,7 +311,7 @@ r1 := c / KI; r2 := c MOD KI; r3 := c / KD; r4 := DIV(c, KI); r5 := w / KI;
 END_PROGRAM`;
 
   it.skipIf(!hasGpp)("goes by value without a message", () => {
-    for (const options of [DEFAULT, IEC, TWINCAT]) {
+    for (const options of [DEFAULT, IEC]) {
       expect(compile(text(10), options).warnings).toEqual([]);
       expect(run(text(10), 5, options)).toBe(
         "1000000000000000000 3 1000000000000000000 1000000000000000000 1844674407370955161",
@@ -319,12 +319,15 @@ END_PROGRAM`;
     }
   });
 
-  it("still warns for a negative one", () => {
-    expect(
-      compile(text(-10), TWINCAT).warnings.map((w) => w.message),
-    ).toContain(
-      "'/' mixes unsigned ULINT and signed INT: divided as LINT, not by value; convert one of them",
-    );
+  // TwinCAT 4026.29, Probe153: C0195 and C0196 name LINT for `ul / kt`, not for `ul / 10`
+  it("goes as LINT in the TwinCAT set, with a warning", () => {
+    for (const value of [10, -10]) {
+      expect(
+        compile(text(value), TWINCAT).warnings.map((w) => w.message),
+      ).toContain(
+        "'/' mixes unsigned ULINT and signed INT: divided as LINT, not by value; convert one of them",
+      );
+    }
   });
 });
 

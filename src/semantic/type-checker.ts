@@ -48297,6 +48297,7 @@ export class TypeChecker {
     if (pair !== undefined) {
       // `ul / K` of a constant K that is not negative: divided unsigned, by value
       const known =
+        hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
         unparenthesized(pair.at).kind !== "VariableExpression"
           ? undefined
           : this.constantOrdinal(pair.at);

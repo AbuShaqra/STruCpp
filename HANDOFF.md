@@ -714,9 +714,10 @@ This file is the summary; that file is the detail.
   `no_positional_block_arguments` (`fb(4)` and `THIS^(4)` are errors, as in TwinCAT 4024.79 and 4026.29, Probe152; METHODs and FUNCTIONs take unnamed arguments there; IL `CAL f(3, TRUE)` is refused too, not measured: XAE loads no IL written as text). An archive holds an enumeration value past 2^53 as decimal digits: an older compiler misreads it.
 - **25A, 31B, 31D and 32A merged (branch `wip/merge-clean`, not merged):** what they left is package 38A.
   - 25A: bindings of unlike kinds (a subrange given an ARRAY, an INTERFACE as a number) are refused in assignments, inputs, outputs and REF=; a variable over 2,000,000,000 bytes is an error (`variable-sizes.ts`).
-  - 31B: a CASE label the selector's computed type cannot hold never matches, with a warning; a range of a plain variable still wraps, on purpose. An alias or subrange of UINT counts as UINT in arithmetic, so `i := 9 - a` warns now.
+  - 31B: a CASE label the selector's computed type cannot hold never matches, with a warning; a range of a plain variable still wraps (item 358; TwinCAT refuses such a label or bound, C0032, Probe153). An alias or subrange of UINT counts as UINT in arithmetic, so `i := 9 - a` warns now.
   - 31D: a REAL stored through an alias, a pointer or a list saturates as in a plain store; a default holds what its constant holds after its own store.
-  - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant goes by the constant's value (not measured in TwinCAT, Probe153).
+  - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant that is not negative goes by value,
+    in the TwinCAT set as LINT with a warning (TwinCAT 4026.29, Probe153: `ul / kt`, `ul MOD kt`, `ul / (kt * 2)`; only the literal `ul / 10` stays unsigned).
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
 - **Two private projects built with TwinCAT 4024.79 (copies, 2026-12-24):** the errors our check gives for the PLC code of the one that builds there come from the declarations the toolkit passes, not from the compiler: a constant list of a
@@ -754,7 +755,7 @@ This file is the summary; that file is the detail.
   16-bit factors is a LINT (it wrapped to a negative number). Test `unsigned-arithmetic-e2e.test.ts`. TwinCAT takes a CASE without a label, a STRUCT without a field and a string over a line end (Probe133).
   **UDINT, DWORD and ULINT beside a signed operand (Probes 134 to 141):** in the TwinCAT set `+ - * /` and MOD of a UDINT or DWORD and a signed variable or typed literal of up to 32 bits are computed
   in 32 bits signed, whichever stands first (`markSignedUdint`); an untyped constant leaves them unsigned, a negative one too (`ud / -1` is 0). Every other set computes them as a LINT, by value (`divideAs`),
-  `+` and `-` included. A ULINT or LWORD divided by a signed operand goes by value (`divideByValue`, `iec_quotient`), in the TwinCAT set as LINT; a constant that is not negative divides it without a message.
+  `+` and `-` included. A ULINT or LWORD divided by a signed operand goes by value (`divideByValue`, `iec_quotient`), in the TwinCAT set as LINT; a constant that is not negative divides it without a message, in the TwinCAT set only a literal does.
   AND, OR and XOR of an unsigned operand of up to 32 bits and a signed one are unsigned in the TwinCAT set (`markUnsignedBitwise`). SHR, ROL and ROR of a USINT or UINT sum work in the width of its type in
   every set (ROL and ROR of one failed in g++), SHL keeps 32 bits. Left: TwinCAT's ROL of a wrapped sum leaves bits above the type's width in a LINT; comparisons stay by value.
   New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
