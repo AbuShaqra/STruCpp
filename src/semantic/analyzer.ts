@@ -12021,6 +12021,14 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    // `v()`: a base's PRIVATE member is nearer than a global instance `v`
+    if (
+      hit?.kind === "variable" &&
+      call.globalList === undefined &&
+      hit === this.symbolTables.globalScope.lookupLocal(upper)
+    ) {
+      this.refuseInheritedPrivate(upper, ctx, call.sourceSpan);
+    }
     if (hit && hit.kind !== "enumValue") {
       if (hit.kind === "program") {
         call.bareInstance = true;
@@ -12224,6 +12232,13 @@ export class SemanticAnalyzer {
       // A FUNCTION's bare name beside a value of the name is the value
       !(scopeHit.kind === "function" && this.enumMemberMap.has(upper))
     ) {
+      // A base's member is nearer than a global, also one that is PRIVATE
+      if (
+        (scopeHit.kind === "variable" || scopeHit.kind === "constant") &&
+        scopeHit === this.symbolTables.globalScope.lookupLocal(upper)
+      ) {
+        this.refuseInheritedPrivate(upper, ctx, sourceSpan);
+      }
       return;
     }
 

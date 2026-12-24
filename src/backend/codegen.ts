@@ -27804,7 +27804,8 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     if (
       this.isGlobalHiddenByMemberFunction(upper) ||
-      this.isGlobalHiddenByRenamedMember(upper)
+      this.isGlobalHiddenByRenamedMember(upper) ||
+      this.isExternalHiddenByInheritedMember(upper)
     ) {
       const ns = this.projectModel
         ? getProjectNamespace(this.projectModel)
@@ -27841,6 +27842,18 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /** The global of an FB's VAR_EXTERNAL whose name a base's member, PRIVATE there, has too. */
+  private isExternalHiddenByInheritedMember(upper: string): boolean {
+    return (
+      this.currentFBExtends !== undefined &&
+      this.scopeExternalNames.has(upper) &&
+      !this.programExternals.has(upper) &&
+      (this.inheritsOwnMember(upper) ||
+        this.inheritedMemberTypeName(upper) !== undefined) &&
+      this.isNamespaceGlobal(upper)
+    );
   }
 
   /**
