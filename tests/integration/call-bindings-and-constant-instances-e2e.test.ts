@@ -577,4 +577,67 @@ END_PROGRAM
       expect(run(source, 5, set)).toBe("1 1 22510 4 5");
     }
   });
+
+  it("shows a write through one in-out in another bound to the same variable", () => {
+    const types = `TYPE
+  EA : INT (A0, A1, A2); EB : INT (B0, B1, B2); EL : DINT (L0, L1, L2);
+  SE : STRUCT m : EA; END_STRUCT
+END_TYPE
+`;
+    const callees = (prefix: string): string => `FUNCTION ${prefix}F : INT
+VAR_IN_OUT x : EA; y : EB; END_VAR
+x := A1; ${prefix}F := y; y := B2; ${prefix}F := ${prefix}F * 10 + x;
+END_FUNCTION
+FUNCTION ${prefix}I : INT
+VAR_IN_OUT x : INT; y : EB; END_VAR
+x := 1; ${prefix}I := y; y := B2; ${prefix}I := ${prefix}I * 10 + x;
+END_FUNCTION
+FUNCTION ${prefix}L : INT
+VAR_IN_OUT x : EL; END_VAR
+${prefix}L := x; x := L2;
+END_FUNCTION
+FUNCTION_BLOCK ${prefix}B
+VAR_IN_OUT x : EA; y : EB; END_VAR
+VAR_OUTPUT r : INT; END_VAR
+METHOD M : INT
+VAR_IN_OUT x : EA; y : EB; END_VAR
+x := A1; M := y; y := B2; M := M * 10 + x;
+END_METHOD
+x := A1; r := y; y := B2; r := r * 10 + x;
+END_FUNCTION_BLOCK
+`;
+    const body = ["Own", "Lib"]
+      .map(
+        (p, i) => `v := A0; o[${i * 8}] := ${p}F(x := v, y := v) * 10 + v;
+v := A0; b${i}(x := v, y := v); o[${i * 8 + 1}] := b${i}.r * 10 + v;
+v := A0; o[${i * 8 + 2}] := b${i}.M(x := v, y := v) * 10 + v;
+e[1] := A0; o[${i * 8 + 3}] := ${p}F(e[1], e[1]) * 10 + e[1];
+s.m := A0; o[${i * 8 + 4}] := ${p}F(s.m, s.m) * 10 + s.m;
+n := 0; o[${i * 8 + 5}] := ${p}I(n, n) * 10 + n;
+v := A0; p := ADR(v); o[${i * 8 + 6}] := ${p}F(v, p^) * 10 + v;
+n := 1; o[${i * 8 + 7}] := ${p}L(n) * 10 + n;`,
+      )
+      .join("\n");
+    const source = `${callees("Own")}PROGRAM Main
+VAR
+  v : EA; e : ARRAY[0..1] OF EA; s : SE; n : INT; p : POINTER TO EA;
+  b0 : OwnB; b1 : LibB; o : ARRAY[0..15] OF DINT;
+END_VAR
+${body}
+END_PROGRAM
+`;
+    const lib = types + callees("Lib");
+    const values = "122 122 122 122 122 122 122 12";
+    expect(run(source, 16, { lib, twincat: true })).toBe(`${values} ${values}`);
+    const warnings = build(source, { lib, twincat: true }).warnings.map(
+      (w) => w.message,
+    );
+    expect(new Set(warnings.filter((w) => w.startsWith("VAR_IN_OUT")))).toEqual(
+      new Set([
+        "VAR_IN_OUT 'y' of type EB is bound to a variable of type EA; the two have the same storage, so it is bound by reference",
+        "VAR_IN_OUT 'y' of type EB is bound to a variable of type INT; the two have the same storage, so it is bound by reference",
+        "VAR_IN_OUT 'x' of type EL is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
+      ]),
+    );
+  });
 });

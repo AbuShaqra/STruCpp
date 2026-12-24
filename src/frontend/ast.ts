@@ -1250,6 +1250,12 @@ export interface Argument extends ASTNode {
    */
   inOutAliasBase?: true;
   /**
+   * With inOutCopy: an enumeration in-out given a variable of another
+   * enumeration or an integer of its base's size (or the reverse); codegen
+   * binds the variable's storage by reference where it can.
+   */
+  inOutSameStorage?: true;
+  /**
    * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
    * type LTIME (a warning by default): copied in with TO_LTIME and copied out
    * converted, as LTIME_TO_TIME does.

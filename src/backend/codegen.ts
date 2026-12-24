@@ -387,6 +387,8 @@ interface InOutCopyArg {
   ltimeIntoTime?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
   valueRef?: true;
+  /** The variable's storage as the parameter's type `cppType`, by reference (Argument.inOutSameStorage). */
+  storageRef?: true;
   /** An element or bit of a composite shared global: its indices read once, outside the lock. */
   sharedElement?: true;
 }
@@ -10970,7 +10972,9 @@ export class CodeGenerator {
     copyArg: InOutCopyArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
-    if (copyArg.valueRef === true) return this.inOutCopyCore(copyArg, tmp);
+    if (copyArg.valueRef === true || copyArg.storageRef === true) {
+      return this.inOutCopyCore(copyArg, tmp);
+    }
     // `F(o => ga[Tick()])`: the index is read once, before the lock, and the
     // copy-out stores into the same element (item 139)
     const indices = this.changingIndices(copyArg.value);
@@ -11124,6 +11128,12 @@ export class CodeGenerator {
     if (copyArg.valueRef === true) {
       return {
         declaration: `auto& ${tmp} = strucpp::iec_value_ref(${this.renderInOutBound(arg)});`,
+        copyOut: "",
+      };
+    }
+    if (copyArg.storageRef === true && cppType !== undefined) {
+      return {
+        declaration: `auto& ${tmp} = strucpp::iec_same_storage<${cppType}>(${this.renderInOutBound(arg)});`,
         copyOut: "",
       };
     }
@@ -13535,6 +13545,18 @@ export class CodeGenerator {
         } else if (arg.inOutAliasBase === true && this.bindsAliasValue(value)) {
           // A TYPE alias in-out given its base type: the variable's value itself
           result.push({ value, valueRef: true });
+          if (this.programExternals.has(value.name.toUpperCase())) {
+            this.warnSharedGlobalInOut(value.name, param.name, call);
+          }
+        } else if (
+          arg.inOutSameStorage === true &&
+          this.bindsAliasValue(value)
+        ) {
+          result.push({
+            value,
+            storageRef: true,
+            cppType: this.inOutParamType(param.type),
+          });
           if (this.programExternals.has(value.name.toUpperCase())) {
             this.warnSharedGlobalInOut(value.name, param.name, call);
           }
@@ -20657,6 +20679,17 @@ export class CodeGenerator {
           this.emit(`${inner}${member}.bind(${tmp});`);
           unbinds.push(`${inner}${member}.unbind();`);
         } else if (
+          arg.inOutSameStorage === true &&
+          arg.value.kind === "VariableExpression" &&
+          this.bindsAliasValue(arg.value)
+        ) {
+          this.emit(
+            `${inner}${member}.bind(strucpp::iec_same_storage<decltype(${member})::value_type>(${this.inOutBindTarget(arg.value, name, expr)}));`,
+          );
+          if (this.isStackRooted(arg.value)) {
+            unbinds.push(`${inner}${member}.unbind();`);
+          }
+        } else if (
           arg.inOutCopy === true ||
           arg.inOutBindsTarget === true ||
           (arg.value.kind === "VariableExpression" &&
@@ -26124,6 +26157,16 @@ export class CodeGenerator {
         // A TYPE alias in-out given its base type: the variable's value itself
         this.emit(
           `${indent}${member}.bind(strucpp::iec_value_ref(${this.inOutBindTarget(arg.value, param, call)}));`,
+        );
+        if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
+      } else if (
+        kind === "ref" &&
+        arg.inOutSameStorage === true &&
+        arg.value.kind === "VariableExpression" &&
+        this.bindsAliasValue(arg.value)
+      ) {
+        this.emit(
+          `${indent}${member}.bind(strucpp::iec_same_storage<decltype(${member})::value_type>(${this.inOutBindTarget(arg.value, param, call)}));`,
         );
         if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {

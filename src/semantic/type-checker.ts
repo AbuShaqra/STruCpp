@@ -551,6 +551,10 @@ export function isLtimeConstantExpression(expr: Expression): boolean {
 /**
  * Type checker for IEC 61131-3 programs.
  */
+/** What the warning of an in-out bound to another type of the same storage says. */
+const SAME_STORAGE_TEXT =
+  "the two have the same storage, so it is bound by reference";
+
 /** The value a variable holds, as far as copying it into an in-out goes (inOutValueKind). */
 type InOutValueKind =
   | "integer"
@@ -26965,6 +26969,34 @@ export class TypeChecker {
       : undefined;
   }
 
+  /**
+   * An in-out of an enumeration or integer type, not an alias, and a variable
+   * of another one of its size, no subrange: one can refer to the other.
+   */
+  private sharesInOutStorage(param: AccessType, arg: AccessType): boolean {
+    const bits = (t: AccessType, alias: boolean): number | undefined => {
+      if (
+        (t.referenceKind ?? "none") !== "none" ||
+        t.arrayDimensions !== undefined ||
+        this.subrangeThroughAliases(t.name) !== undefined
+      ) {
+        return undefined;
+      }
+      const upper = t.name.toUpperCase();
+      const name = alias ? this.aliasBase(upper).toUpperCase() : upper;
+      const integer = this.elementaryTypes[canonicalElementaryName(name)];
+      if (integer !== undefined) return integer.sizeBits;
+      const definition =
+        typeNamed(this.ast, name)?.definition ??
+        this.symbolTables.lookupType(name)?.declaration?.definition;
+      return definition?.kind === "EnumDefinition"
+        ? this.enumBaseElementary(this.resolveNamedType(name))?.sizeBits
+        : undefined;
+    };
+    const size = bits(param, false);
+    return size !== undefined && size === bits(arg, true);
+  }
+
   /** The casts of an in/out between an enumeration and an integer or bit string; undefined for other pairs. */
   private integerEnumBase(
     paramType: AccessType,
@@ -28124,6 +28156,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     delete arg.inOutCopy;
+    delete arg.inOutSameStorage;
     delete arg.inOutBindsTarget;
     let value = arg.value;
     if (value.kind === "VariableExpression") {
@@ -28281,12 +28314,24 @@ export class TypeChecker {
     if (enumMismatch !== undefined) {
       const base = this.sameBaseEnums(input.type, enumArgType);
       if (base !== undefined) {
+        value.inOutEnum = { base, ...enumMismatch };
+        if (
+          this.sharesInOutStorage(input.type, enumArgType) &&
+          this.bindsAliasValue(
+            value,
+            variable?.isExternal === true,
+            declaredType,
+          )
+        ) {
+          arg.inOutSameStorage = true;
+        }
         this.inOutDiagnostic(
           `VAR_IN_OUT '${input.name}' of type ${enumMismatch.param} is bound to a variable of type ${enumMismatch.arg}`,
-          "it is passed by copy-in / copy-out, not by reference",
+          arg.inOutSameStorage === true
+            ? SAME_STORAGE_TEXT
+            : "it is passed by copy-in / copy-out, not by reference",
           value,
         );
-        value.inOutEnum = { base, ...enumMismatch };
         arg.inOutCopy = true;
         return;
       }
@@ -28396,14 +28441,24 @@ export class TypeChecker {
       arg.inOutAliasBase = true;
       return;
     }
-    this.inOutDiagnostic(
-      `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
-      "it is passed by copy-in / copy-out, not by reference",
-      value,
-    );
     // An integer variable bound to an enumeration in/out, or the reverse
     const mixed = this.integerEnumBase(input.type, enumArgType);
-    if (mixed !== undefined) value.inOutEnum = mixed;
+    if (mixed !== undefined) {
+      value.inOutEnum = mixed;
+      if (
+        this.sharesInOutStorage(input.type, enumArgType) &&
+        this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
+      ) {
+        arg.inOutSameStorage = true;
+      }
+    }
+    this.inOutDiagnostic(
+      `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+      arg.inOutSameStorage === true
+        ? SAME_STORAGE_TEXT
+        : "it is passed by copy-in / copy-out, not by reference",
+      value,
+    );
     arg.inOutCopy = true;
   }
 

@@ -84,7 +84,7 @@ describe("TwinCAT type rules in the checker", () => {
     expect(check("d := FE(e2);")).toEqual({
       errors: [],
       warnings: [
-        "VAR_IN_OUT 'x' of type E1 is bound to a variable of type E2; it is passed by copy-in / copy-out, not by reference",
+        "VAR_IN_OUT 'x' of type E1 is bound to a variable of type E2; the two have the same storage, so it is bound by reference",
       ],
     });
     expect(check("d := FE(e2);", {}).errors).toEqual([refused]);
