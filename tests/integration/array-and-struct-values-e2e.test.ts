@@ -352,6 +352,25 @@ END_TEST
     expect(exitCode).toBe(0);
   }, 180_000);
 
+  it("takes in a STRUCT field the members of a default that calls or reads a global", () => {
+    const types = `FUNCTION FG : INT FG := 6; END_FUNCTION
+VAR_GLOBAL gv : I := (a := 7, b := 8); g2 : INT := 4; END_VAR
+TYPE I : STRUCT a : INT := 2; b : INT := 3; END_STRUCT; J : I := (a := FG()); V : I := gv;
+O : STRUCT k : V := (b := 9); m : ARRAY[0..2] OF J := [(b := 1)]; END_STRUCT; END_TYPE
+`;
+    const main = `PROGRAM Main
+VAR o1 : O; r : ARRAY[0..5] OF INT; END_VAR
+r := [o1.k.a, o1.k.b, o1.m[0].a, o1.m[0].b, o1.m[1].a, o1.m[1].b];
+END_PROGRAM
+`;
+    expect(values(types + main)).toBe("7 9 6 1 6 3");
+    expect(values(main, { libraries: [library(types)] })).toBe("7 9 6 1 6 3");
+    const refused = compile(types.replace("(b := 9)", "(b := g2)") + main);
+    expect(refused.errors.map((e) => e.message)).toEqual([
+      "The default of STRUCT field 'O.k' must be a constant expression: 'g2' is a global variable, not a constant",
+    ]);
+  }, 180_000);
+
   it("reads a member C++ renames through '.G' past a local of its name", () => {
     expect(
       values(

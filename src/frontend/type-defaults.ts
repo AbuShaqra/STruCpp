@@ -412,6 +412,30 @@ export function takenFromVariables(value: Expression): Expression[] {
   return taken;
 }
 
+/** The members initializers took from a TYPE's default. */
+const inheritedMembers = new WeakSet<StructElementInitializer>();
+
+/** `value` without the members it took from TYPE defaults; `value` itself where it took none. */
+export function withoutInheritedMembers(value: Expression): Expression {
+  if (value.kind === "ArrayLiteralExpression") {
+    const elements = value.elements.map(withoutInheritedMembers);
+    return elements.every((e, i) => e === value.elements[i])
+      ? value
+      : { ...value, elements };
+  }
+  if (value.kind !== "StructInitializerExpression") return value;
+  const elements = value.elements
+    .filter((el) => !inheritedMembers.has(el))
+    .map((el) => {
+      const own = withoutInheritedMembers(el.value);
+      return own === el.value ? el : { ...el, value: own };
+    });
+  return elements.length === value.elements.length &&
+    elements.every((el, i) => el === value.elements[i])
+    ? value
+    : { ...value, elements };
+}
+
 /** The members of `base` that `init` leaves out, also inside the structures both give. */
 function inheritMembers(
   init: StructInitializerExpression,
@@ -443,6 +467,7 @@ function inheritMembers(
   });
   // In place: a constant's copies (struct-defaults) share the list
   init.elements.unshift(...missing);
+  for (const el of missing) inheritedMembers.add(el);
 }
 
 /**

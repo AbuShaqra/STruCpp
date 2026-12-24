@@ -27,7 +27,10 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
-import { takenFromVariables } from "../frontend/type-defaults.js";
+import {
+  takenFromVariables,
+  withoutInheritedMembers,
+} from "../frontend/type-defaults.js";
 import type { CompileError } from "../types.js";
 import type {
   LibraryTypeEntry,
@@ -946,9 +949,17 @@ export function foldStructFieldDefaults(
         field.defaultNeedsGlobals = true;
         continue;
       }
+      const own = withoutInheritedMembers(written);
+      const ownRefused: CompileError[] = [];
+      if (own !== written) {
+        const check = folderFor(ownRefused);
+        check.own = folder.own;
+        check.fold(own, name);
+      }
       if (
         type.definition.isUnion !== true &&
-        isTypeDefault(written, typeDefaults)
+        ownRefused.length === 0 &&
+        (own !== written || isTypeDefault(written, typeDefaults))
       ) {
         const refused: CompileError[] = [];
         folderFor(refused).fold(written, name);
@@ -957,7 +968,11 @@ export function foldStructFieldDefaults(
           continue;
         }
       }
-      field.initialValue = folder.fold(written, name);
+      // An error in the members written, not in those taken from a TYPE
+      field.initialValue = folder.fold(
+        ownRefused.length > 0 ? own : written,
+        name,
+      );
       let folded: Expression = field.initialValue;
       while (folded.kind === "ParenthesizedExpression") {
         folded = folded.expression;
