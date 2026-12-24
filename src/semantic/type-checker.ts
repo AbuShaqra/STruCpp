@@ -19311,6 +19311,11 @@ export class TypeChecker {
 
     const found = this.lookupChainMethod(upper, expr.methodName);
     if (found === "missing") {
+      // A PROPERTY of a block type: its call is refused by lower-property-calls
+      const property = this.fbPropertyType(owner.name, expr.methodName);
+      if (property !== undefined && this.callTargetKind(property) === "fb") {
+        return undefined;
+      }
       error(
         `${isFb ? "Function block" : "Interface"} '${owner.name}' has no method '${expr.methodName}'`,
         expr.methodNameSpan ?? expr.sourceSpan,
