@@ -292,4 +292,55 @@ describe.skipIf(!hasGpp)("run", () => {
       });
     },
   );
+
+  const OWNERS = `TYPE Foo : STRUCT a : INT := 3; END_STRUCT EF : (e0, e1); AF : ARRAY[0..1] OF INT; END_TYPE
+    FUNCTION_BLOCK BF VAR_OUTPUT o : INT := 6; END_VAR END_FUNCTION_BLOCK`;
+
+  it.each([
+    ["Foo", "Foo", "s.a", 7],
+    ["EF", "EF := EF#e1", "TO_INT(s)", 5],
+    ["BF", "BF", "s.o", 10],
+    ["AF", "AF := [1, 5]", "s[1]", 9],
+  ])(
+    "a CONFIGURATION global named like the library's %s",
+    (name, type, read, expected) => {
+      const result = compile(
+        `PROGRAM Main VAR s : ${type}; r : INT; END_VAR VAR_EXTERNAL ${name} : INT; END_VAR
+         r := ${read} + ${name}; END_PROGRAM
+         CONFIGURATION C VAR_GLOBAL ${name} : INT := 4; END_VAR
+         RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T : Main; END_RESOURCE END_CONFIGURATION`,
+        {
+          features: FEATURES,
+          headerFileName: "generated.hpp",
+          libraries: [library("ET", OWNERS)],
+        },
+      );
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+      expect(
+        compileAndRunStandalone({
+          tempDir: dir,
+          pchPath: pch,
+          headerCode: result.headerCode,
+          cppCode: result.cppCode,
+          testName: `t${id++}`,
+          mainCode: `#include <iostream>
+int main() { strucpp::Configuration_C c; c.P1.run(); std::cout << c.P1.R.get(); }
+`,
+        }).trim(),
+      ).toBe(String(expected));
+    },
+  );
+
+  it("a file-level global named like a library's types", () => {
+    expect(
+      run(
+        `VAR_GLOBAL Foo : INT := 4; BF : INT; AF : INT; EF : INT := 5; END_VAR
+         TYPE AL : Foo; X EXTENDS Foo : STRUCT z : INT; END_STRUCT END_TYPE
+         FUNCTION_BLOCK D EXTENDS BF END_FUNCTION_BLOCK`,
+        "a1 : ARRAY[0..1] OF Foo; al1 : AL; x1 : X; d1 : D; q : AF := [1, 5]; e : EF := EF.e1;",
+        "r[0] := a1[1].a + al1.a + x1.a; r[1] := q[1] + d1.o; r[2] := TO_DINT(e) + TO_DINT(EF#e1); r[3] := Foo + EF;",
+        [library("ET", OWNERS)],
+      ),
+    ).toBe("9 11 2 9");
+  });
 });
