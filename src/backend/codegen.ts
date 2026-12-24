@@ -10421,6 +10421,7 @@ export class CodeGenerator {
     let isCompound = false;
     switch (stmt.kind) {
       case "AssignmentStatement":
+        this.keepMockedOutput(stmt, indent);
         if (
           !this.setsProperty(stmt) &&
           this.targetReadsCopiedRoot(stmt.target, hoisted)
@@ -10736,6 +10737,12 @@ export class CodeGenerator {
    * Generate code for an assignment statement.
    * ST: target := value;  →  C++: target = value;
    */
+  /** Test files: before a store into an output of a mocked instance. */
+  protected keepMockedOutput(
+    _stmt: AssignmentStatement,
+    _indent: string,
+  ): void {}
+
   private generateAssignmentStatement(
     stmt: AssignmentStatement,
     indent: string,
@@ -17564,7 +17571,7 @@ export class CodeGenerator {
    * Generate C++ for an expression written to (or whose address is taken): a
    * UNION member stays its proxy instead of being read (see generateExpression).
    */
-  private generateLvalue(expr: Expression): string {
+  protected generateLvalue(expr: Expression): string {
     // A member read under a reference's lock is a copy: the member itself
     return expr.kind === "VariableExpression"
       ? this.unlockedAccess(this.generateVariableExpression(expr))

@@ -2315,18 +2315,26 @@ export class TypeChecker {
     return { errors: [...this.errors], warnings: [...this.warnings] };
   }
 
+  /** Test files: the targets that store into an output of a mocked instance, with the count of steps to it. */
+  private mockedOutputs = new Map<Expression, number>();
+
   /** Record what the statements below `roots` write, rebind and take references to. */
   private collectWriteTargets(roots: readonly ASTNode[]): void {
     this.writeTargets = new Set();
     this.referenceSources = new Set();
     this.rebindTargets = new Set();
+    this.mockedOutputs = new Map();
     const setResetReads = new Set<Expression>();
     this.setResetReads = setResetReads;
     for (const root of roots) {
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
-          const { target, value, setReset } = node as AssignmentStatement;
+          const { target, value, setReset, mockedOutput } =
+            node as AssignmentStatement;
           this.writeTargets.add(target);
+          if (mockedOutput !== undefined) {
+            this.mockedOutputs.set(target, mockedOutput.steps);
+          }
           if (setReset !== undefined && value.kind === "BinaryExpression") {
             setResetReads.add(value.left);
           }
@@ -4028,7 +4036,10 @@ export class TypeChecker {
         (write ||
           (!this.strict &&
             hasFeature(this.features, FEATURES.fb_input_read)))) ||
-      (owner.kind === "output" && !write)
+      (owner.kind === "output" &&
+        (!write ||
+          (step !== undefined &&
+            this.mockedOutputs.get(expr as Expression) === step.index + 1)))
     ) {
       return true;
     }

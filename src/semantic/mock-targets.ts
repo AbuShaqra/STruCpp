@@ -176,7 +176,7 @@ function rootPlace(
 }
 
 /** The steps of the access `text`, each as written: `a`, `.b`, `[1]`, `^`. */
-function writtenSteps(text: string): string[] {
+export function writtenSteps(text: string): string[] {
   const steps: string[] = [];
   let at = 0;
   while (at < text.length) {

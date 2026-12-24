@@ -125,7 +125,7 @@ import { lowerTestPropertyCalls } from "./lower-property-calls.js";
 import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
-import { mockTargetProblem } from "./mock-targets.js";
+import { mockTargetProblem, writtenSteps } from "./mock-targets.js";
 import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
 import {
   STD_FUNCTIONS_LIBRARY,
@@ -268,6 +268,7 @@ import {
 import { cp1252Byte } from "../byte-utils.js";
 import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import { forTargetText } from "../frontend/for-target.js";
 import {
   exactTimeLiteralNanoseconds,
   externalTypeMismatch,
@@ -14188,7 +14189,13 @@ export class SemanticAnalyzer {
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.teardown.body, setupScope);
-      this.checkTestMemberAccess(testFile.teardown.body, setupScope, sourceAst);
+      this.checkTestMemberAccess(
+        testFile.teardown.body,
+        setupScope,
+        sourceAst,
+        [],
+        false,
+      );
     }
 
     const testRoots = [
@@ -15060,7 +15067,8 @@ export class SemanticAnalyzer {
    * A test body is outside every function block: `inst.x` follows the same
    * rule as in a PROGRAM (inputs written, outputs read, PUBLIC sections; no
    * internal variable, in-out or VAR_EXTERNAL), except on the path to an
-   * instance the test or its SETUP MOCKs; from the mock down the rule holds.
+   * instance the test or its SETUP MOCKs; from the mock down the rule holds,
+   * but a TEST or SETUP may assign to an output of an instance mocked before.
    * A variable of a PROGRAM type (`p.x`) reaches its members as `MAIN.x`
    * does, and an array element (`arr[1].x`) its element type's.
    */
@@ -15069,12 +15077,30 @@ export class SemanticAnalyzer {
     scope: Scope,
     sourceAst: CompilationUnit | undefined,
     inherited: readonly TestStatement[] = [],
+    /** False in TEARDOWN, where no output is set. */
+    setsOutputs = true,
   ): void {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
     const mocked: string[][] = [];
     // What a mock statement names is no access to a member
     const named = new Set<ASTNode>();
+    // The mocked instances and the assignments, in the order written
+    const mocks: { place: string; at: number }[] = [];
+    const stores = new Map<
+      Expression,
+      { statement: AssignmentStatement; at: number }
+    >();
+    const placeOf = (
+      root: string,
+      steps: readonly AccessStep[],
+    ): string | undefined => instancePlace(root, steps, scope);
+    let order = 0;
     walkRoots([...inherited, ...stmts], (node) => {
+      order++;
+      if (node.kind === "AssignmentStatement") {
+        const statement = node as AssignmentStatement;
+        stores.set(statement.target, { statement, at: order });
+      }
       if (
         node.kind !== "MockFBStatement" &&
         node.kind !== "MockVerifyCalledStatement" &&
@@ -15085,6 +15111,8 @@ export class SemanticAnalyzer {
       const { instance } = node as MockFBStatement;
       named.add(instance);
       if (node.kind !== "MockFBStatement") return;
+      const place = placeOf(instance.name, stepsOfAccess(instance));
+      if (place !== undefined) mocks.push({ place, at: order });
       const path = [instance.name.toUpperCase()];
       for (const step of instance.accessChain ?? []) {
         // A dereferenced step is no name of its own on the path
@@ -15218,9 +15246,7 @@ export class SemanticAnalyzer {
         if (node.kind !== "VariableExpression" || named.has(node)) return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
-        const steps: readonly AccessStep[] =
-          expr.accessChain ??
-          expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+        const steps: readonly AccessStep[] = stepsOfAccess(expr);
         const rootShape: TestTypeShape | undefined =
           sym?.kind === "variable" || sym?.kind === "constant"
             ? shapeFromTypeRef(sym.declaration?.type)
@@ -15325,6 +15351,25 @@ export class SemanticAnalyzer {
               shapeFromTypeRef(found.typeRef),
               steps.slice(steps.indexOf(step) + 1),
             );
+          const at = steps.indexOf(step);
+          const store =
+            found.kind === "output" && write && setsOutputs
+              ? stores.get(expr)
+              : undefined;
+          const place =
+            store === undefined
+              ? undefined
+              : placeOf(expr.name, steps.slice(0, at));
+          const setsMocked =
+            store !== undefined &&
+            place !== undefined &&
+            mocks.some((m) => m.place === place && m.at < store.at);
+          if (setsMocked) {
+            store.statement.mockedOutput = {
+              steps: at + 1,
+              reference: found.typeRef?.referenceKind === "reference_to",
+            };
+          }
           const vendorLenient =
             this.options.strict !== true &&
             hasFeature(this.features, FEATURES.fb_input_read);
@@ -15332,6 +15377,7 @@ export class SemanticAnalyzer {
             found.kind === "internal" && found.library !== true;
           const refused =
             !onMockPath(path) &&
+            !setsMocked &&
             found.access !== "PUBLIC" &&
             !(internalStorage && this.testInternalAccess) &&
             !(found.kind === "input" && (write || vendorLenient)) &&
@@ -15354,6 +15400,26 @@ export class SemanticAnalyzer {
               expr.sourceSpan.startCol,
               expr.sourceSpan.file,
             );
+            const error = this.errors[this.errors.length - 1]!;
+            if (store !== undefined) {
+              const spelled = writtenSteps(
+                this.writtenText(expr.sourceSpan) ?? "",
+              );
+              const instance =
+                spelled.length > steps.length
+                  ? spelled.slice(0, at - steps.length).join("")
+                  : forTargetText({
+                      ...expr,
+                      accessChain: steps.slice(0, at),
+                      fieldAccess: [],
+                    });
+              error.message += `; a test sets it after 'MOCK ${instance}'`;
+              // In place of the type checker's text for the same store
+              this.refusedMocks.set(
+                `${error.file}:${error.line}:${error.column}`,
+                error.message,
+              );
+            }
             return;
           }
           applyShape(
@@ -16003,6 +16069,46 @@ export class SemanticAnalyzer {
       ...(file ? { file } : {}),
     });
   }
+}
+
+/** The steps of an access, in order. */
+function stepsOfAccess(expr: VariableExpression): readonly AccessStep[] {
+  return (
+    expr.accessChain ??
+    expr.fieldAccess.map((name) => ({ kind: "field" as const, name }))
+  );
+}
+
+/**
+ * The instance an access names, for comparing it with another: a computed
+ * index is any element, and an index that calls names no one element.
+ */
+function instancePlace(
+  root: string,
+  steps: readonly AccessStep[],
+  scope: Scope,
+): string | undefined {
+  const parts = [root.toUpperCase()];
+  for (const step of steps) {
+    if (step.kind === "field") parts.push(`.${step.name.toUpperCase()}`);
+    else if (step.kind === "dereference") parts.push("^");
+    else {
+      for (const index of step.indices) {
+        let calls = false;
+        walkAST(index, (node) => {
+          if (
+            node.kind === "FunctionCallExpression" ||
+            node.kind === "MethodCallExpression"
+          ) {
+            calls = true;
+          }
+        });
+        if (calls) return undefined;
+        parts.push(`[${foldIntegerConstant(index, scope) ?? "*"}]`);
+      }
+    }
+  }
+  return parts.join("");
 }
 
 /** The variable sections a SETUP or TEST holds. */
