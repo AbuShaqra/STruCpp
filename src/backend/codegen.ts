@@ -25433,6 +25433,14 @@ export class CodeGenerator {
         if (operand !== undefined && this.uncheckedNotOperand(operand)) {
           return `strucpp::iec_not(${this.generateExpression(operand)})`;
         }
+        // An untyped constant that no use gave a type: logical, as `NOT 255`
+        if (
+          operands.length === 1 &&
+          operands.length === expr.arguments.length &&
+          isUntypedIntegerConstant(operand!)
+        ) {
+          return `!(${this.generateExpression(operand!)})`;
+        }
       }
 
       // 0. ADR(x) → &(x) (CODESYS address-of operator)

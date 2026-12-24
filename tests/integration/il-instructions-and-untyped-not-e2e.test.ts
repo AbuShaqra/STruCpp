@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * NOT of an untyped constant beside a typed operand, in ST and IL, and the
+ * forms of IL instructions: operators, operands, labels, parentheses, calls.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+type Options = NonNullable<Parameters<typeof compile>[1]>;
+type SetName = "default" | "iec-3" | "TwinCAT";
+
+const SETS: Record<SetName, Options> = {
+  default: {},
+  "iec-3": { dialect: "iec-3" },
+  TwinCAT: {
+    dialectFiles: [path.resolve(__dirname, "../../dialects/twincat3.json")],
+    dialectIO: nodeDialectIO,
+  },
+};
+
+interface Case {
+  name: string;
+  vars: string;
+  /** The body, or with `pou` the whole POU after its name. */
+  body: string;
+  /** Variable → value after one cycle. */
+  want: Record<string, number>;
+  /** The cycles run; 1 by default. */
+  cycles?: number;
+  /** The sets it is valid in; all by default. */
+  sets?: SetName[];
+}
+
+/** ST expressions and IL bodies with NOT of an untyped constant. */
+const NOT_CASES: Case[] = [
+  ...(
+    [
+      ["SHL(a AND NOT 255, 1)", 9216],
+      ["SHL(NOT 255 AND a, 1)", 9216],
+      ["SHL(NOT 255 AND NOT 15 AND a, 1)", 9216],
+      ["SHL(a AND NOT (255), 1)", 9216],
+      ["SHL(a AND (NOT 255), 1)", 9216],
+      ["SHL(a AND NOT WORD#255, 1)", 9216],
+      ["SHL(a & NOT 255, 1)", 9216],
+      ["NOT (a OR NOT 16#0F0F)", 3339],
+      ["NOT (a AND NOT (255))", 60927],
+      ["ROR(a AND NOT 255, 4)", 288],
+      ["SHL(a XOR NOT 255, 0)", 60724],
+      ["SHL(AND(a, NOT 255), 1)", 9216],
+      ["AND(NOT 255, a)", 4608],
+      ["NOT OR(a, NOT (16#0F0F))", 3339],
+      ["SHL(a AND SEL(t, NOT 1, NOT 255), 1)", 9216],
+      ["SHL(al AND NOT 255, 1)", 9216],
+      ["SHL(m.w AND NOT 255, 1)", 9216],
+      ["bt OR NOT 16#FFF", 61458],
+      ["SHL(NOT (255), 1)", 0],
+    ] as Array<[string, number]>
+  ).map(([value, r]) => ({
+    name: value,
+    vars: "a : WORD := 16#1234; al : Wo := 16#1234; bt : BYTE := 16#12; m : Rec; t : BOOL := TRUE; r : WORD;",
+    body: `r := ${value};`,
+    want: { r },
+  })),
+  {
+    name: "a wider target leaves the type of the operand",
+    vars: "a : WORD := 16#1234; r : DWORD; q : DWORD;",
+    body: "r := a OR NOT 255; q := SHL(a OR NOT 255, 0);",
+    want: { r: 65332, q: 65332 },
+  },
+  {
+    name: "beside a BOOL it is logical",
+    vars: "t : BOOL := TRUE; r : BOOL; q : BOOL;",
+    body: "r := t AND NOT 1; q := NOT (t AND NOT 1);",
+    want: { r: 0, q: 1 },
+  },
+  {
+    name: "a CASE selector and an index",
+    vars: "a : WORD := 16#1234; r : INT; t : ARRAY[0..20] OF INT; q : INT;",
+    body: "CASE a AND NOT 255 OF 16#1200: r := 1; ELSE r := 2; END_CASE;\nt[WORD_TO_INT(SHR(a AND NOT 255, 8))] := 5; q := t[18];",
+    want: { r: 1, q: 5 },
+  },
+  {
+    name: "initial values",
+    vars: "x : Rec; r : WORD; q : WORD := SHL(WORD#16#1234 AND NOT 255, 1); g : WORD;",
+    body: "r := x.d; g := Gw;",
+    want: { r: 9216, q: 9216, g: 9216 },
+  },
+  {
+    name: "an INT operand",
+    vars: "i : INT := 1000; r : INT;",
+    body: "r := ABS(i AND NOT 255);",
+    want: { r: 768 },
+    sets: ["default", "TwinCAT"],
+  },
+  {
+    name: "a dereference, a PROPERTY and a METHOD",
+    vars: "a : WORD := 16#1234; p : POINTER TO WORD; f : Holder; r : WORD; q : WORD; g : WORD;",
+    body: "p := ADR(a); r := SHL(p^ AND NOT 255, 1); q := SHL(f.P AND NOT 255, 1); g := SHL(f.M() AND NOT 255, 1);",
+    want: { r: 9216, q: 9216, g: 9216 },
+    sets: ["default", "TwinCAT"],
+  },
+  {
+    name: "ANDN before another operator",
+    vars: "a : WORD := 16#1234; r : WORD; q : WORD;",
+    body: "LD a\nANDN 255\nSHR 4\nST r\nLD a\nANDN 255\nSTN q",
+    want: { r: 288, q: 60927 },
+  },
+];
+
+const CASES: Case[] = [...NOT_CASES];
+
+const DECLARATIONS = `TYPE Wo : WORD; END_TYPE
+TYPE Rec : STRUCT w : WORD := 16#1234; d : WORD := SHL(WORD#16#1234 AND NOT 255, 1); END_STRUCT; END_TYPE
+VAR_GLOBAL Gw : WORD := SHL(WORD#16#1234 AND NOT 255, 1); END_VAR
+`;
+
+/** Declarations iec-3 has no form for. */
+const VENDOR = `FUNCTION_BLOCK Holder VAR v : WORD := 16#1234; END_VAR
+METHOD PUBLIC M : WORD M := v; END_METHOD
+PROPERTY PUBLIC P : WORD GET P := v; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+
+describe.skipIf(!hasGpp)("values", () => {
+  let tempDir: string;
+  let pchPath: string;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-il-forms-"));
+    pchPath = createPCH(tempDir);
+  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  it.each(Object.entries(SETS))(
+    "%s",
+    (name, options) => {
+      const cases = CASES.filter(
+        (c) => c.sets === undefined || c.sets.includes(name as SetName),
+      );
+      const source = `${DECLARATIONS}${name === "iec-3" ? "" : VENDOR}${cases
+        .map(
+          (c, i) =>
+            `PROGRAM P${i}\nVAR ${c.vars} END_VAR\n${c.body}\nEND_PROGRAM\n`,
+        )
+        .join("")}`;
+      const result = compile(source, {
+        ...options,
+        headerFileName: "generated.hpp",
+      });
+      expect(
+        result.errors.map(
+          (e) => `${source.split("\n")[e.line - 1]}: ${e.message}`,
+        ),
+      ).toEqual([]);
+      const runs = cases.map((c, i) => {
+        const shown = Object.keys(c.want)
+          .map((v) => `std::cout << " " << +p.${v.toUpperCase()}.get();`)
+          .join(" ");
+        return `{ strucpp::Program_P${i} p; for (int k = 0; k < ${c.cycles ?? 1}; ++k) p.run(); ${shown} std::cout << "\\n"; }`;
+      });
+      const lines = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        mainCode: `#include <iostream>\n#include "generated.hpp"\nint main() {\n${runs.join("\n")}\n}`,
+        testName: `il_forms_${name.replace(/\W/g, "_")}`,
+      }).split("\n");
+      expect(
+        cases.map((c, i) => `${c.name}: ${(lines[i] ?? "").trim()}`),
+      ).toEqual(
+        cases.map((c) => `${c.name}: ${Object.values(c.want).join(" ")}`),
+      );
+    },
+    120_000,
+  );
+});

@@ -271,6 +271,7 @@ import {
 } from "../literal-utils.js";
 import {
   isUntypedIntegerConstant,
+  typeNotBesideOperand,
   typeUntypedNot,
   untypedNotTarget,
 } from "./untyped-not.js";
@@ -10341,6 +10342,14 @@ export class TypeChecker {
         rightType = expr.right.resolvedType;
       }
     }
+    // `w AND NOT 255`: the NOT takes the other operand's type
+    if (["AND", "OR", "XOR"].includes(expr.operator)) {
+      if (this.typeNotBeside(expr.left, expr.right, rightType, scope)) {
+        leftType = expr.left.resolvedType;
+      } else if (this.typeNotBeside(expr.right, expr.left, leftType, scope)) {
+        rightType = expr.right.resolvedType;
+      }
+    }
     // `(g + 1) = NULL`, `MEMCPY(...) = NULL`: a number beside NULL
     if (COMPARISON_OPS.has(expr.operator)) {
       for (const [value, other, type] of [
@@ -17838,6 +17847,9 @@ export class TypeChecker {
       ["AND", "OR", "XOR", "NOT"].includes(bitwiseCallName) &&
       this.isStandardFunctionCall(expr, scope)
     ) {
+      if (bitwiseCallName !== "NOT") {
+        this.typeNotArguments(stripEnEno([...expr.arguments]));
+      }
       const relaxedEnum = this.relaxedEnumBitwiseCall(
         expr,
         bitwiseCallName,
@@ -40427,6 +40439,42 @@ export class TypeChecker {
       typeof expected === "string" ? expected : typeNameUtil(expected);
     typeUntypedNot(value, this.aliasBase(name).toUpperCase());
     return untypedNotTarget(value) !== undefined;
+  }
+
+  /**
+   * Type each NOT of an untyped constant in `value`, an operand of AND, OR or
+   * XOR, from `other`, the operand beside it. True when `value` itself is
+   * such a NOT, now typed.
+   */
+  private typeNotBeside(
+    value: Expression,
+    other: Expression,
+    otherType: IECType | undefined,
+    scope: Scope,
+  ): boolean {
+    const inner = unparenthesized(value);
+    // A chain with a typed operand has its NOTs typed already
+    if (
+      inner.kind === "BinaryExpression" &&
+      !this.isUntypedBitConstant(inner)
+    ) {
+      return false;
+    }
+    if (this.isUntypedBitConstant(other)) return false;
+    const type = otherType ?? this.accessedElementaryType(other, scope);
+    if (type?.typeKind !== "elementary") return false;
+    typeNotBesideOperand(value, this.ordinalBase(typeNameUtil(type)));
+    return untypedNotTarget(value) !== undefined;
+  }
+
+  /** The same for the arguments of a call of AND, OR or XOR. */
+  private typeNotArguments(args: readonly Argument[]): void {
+    const typed = args.filter((a) => !this.isUntypedBitConstant(a.value));
+    if (typed.length === args.length) return;
+    const type = this.bitwiseCallType(typed) ?? typed[0]?.value.resolvedType;
+    if (type?.typeKind !== "elementary") return;
+    const name = this.ordinalBase(typeNameUtil(type));
+    for (const a of args) typeNotBesideOperand(a.value, name);
   }
 
   /**
