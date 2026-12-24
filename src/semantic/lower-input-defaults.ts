@@ -179,6 +179,15 @@ function usesIn(expr: Expression): Use[] {
   return uses;
 }
 
+/** `REF(value)`. */
+function refTo(value: Expression): RefExpression {
+  return {
+    kind: "RefExpression",
+    sourceSpan: value.sourceSpan,
+    operand: value,
+  };
+}
+
 /** Whether `value` calls a FUNCTION the sources or a library declare. */
 function callsDeclared(value: Expression): boolean {
   let calls = false;
@@ -313,7 +322,7 @@ class InputDefaults {
    */
   private lowerTypeDefault(type: TypeDeclaration): void {
     const { definition: def, defaultValue } = type;
-    if (defaultValue === undefined || !callsDeclared(defaultValue)) return;
+    if (defaultValue === undefined) return;
     const base =
       def.kind === "TypeReference"
         ? def
@@ -325,25 +334,25 @@ class InputDefaults {
         ? { list: def.elementType }
         : base && { value: base };
     if (place === undefined) return;
-    const value = this.withDefaultFunctions(
-      writtenInitializer(defaultValue),
-      place,
-      type.name,
-    );
-    if (value !== undefined) type.libraryDefault = value;
+    const written = writtenInitializer(defaultValue);
+    const value = this.withDefaultFunctions(written, place, type.name);
+    if (value !== written) type.libraryDefault = value;
   }
 
-  /** `value` at `place` with a FUNCTION for each part that calls one; undefined when a part's type is not known. */
+  /**
+   * `value` at `place` with a FUNCTION for each part that calls one or binds a
+   * REFERENCE TO; a part whose type is not known stays as it is.
+   */
   private withDefaultFunctions(
-    value: Expression,
+    given: Expression,
     place: ValuePlace,
     owner: string,
-  ): Expression | undefined {
-    if (!callsDeclared(value)) return value;
-    if (value.kind === "ArrayLiteralExpression") {
+  ): Expression {
+    let bound = given;
+    if (given.kind === "ArrayLiteralExpression") {
       const element = this.elementPlace(place);
-      if (element === undefined) return undefined;
-      const elements = value.elements.map((e) =>
+      if (element === undefined) return given;
+      const elements = given.elements.map((e) =>
         this.withDefaultFunctions(
           e,
           // A row of one ARRAY[..., ...] holds the elements of the whole
@@ -354,40 +363,57 @@ class InputDefaults {
           owner,
         ),
       );
-      return elements.includes(undefined)
-        ? undefined
-        : { ...value, elements: elements as Expression[] };
+      return elements.every((e, i) => e === given.elements[i])
+        ? given
+        : { ...given, elements };
     }
-    if (place.value === undefined) return undefined;
-    if (value.kind === "StructInitializerExpression") {
+    if (place.value === undefined) return given;
+    if (given.kind === "StructInitializerExpression") {
       const fields = this.structOf(place.value)?.fields;
-      const elements = value.elements.map((e) => {
-        const upper = e.name.toUpperCase();
-        const type = fields?.find((f) =>
-          f.names.some((n) => n.toUpperCase() === upper),
+      const typeOf = (member: string): TypeReference | undefined =>
+        fields?.find((f) =>
+          f.names.some((n) => n.toUpperCase() === member.toUpperCase()),
         )?.type;
-        const part =
-          type === undefined
-            ? undefined
-            : this.withDefaultFunctions(e.value, { value: type }, owner);
-        return part === undefined ? undefined : { ...e, value: part };
+      const references = given.elements.map((e) => {
+        const type = typeOf(e.name);
+        return type !== undefined && this.isReferenceTo(type);
       });
-      return elements.includes(undefined)
-        ? undefined
-        : { ...value, elements: elements as typeof value.elements };
+      if (!references.includes(true)) {
+        const elements = given.elements.map((e) => {
+          const type = typeOf(e.name);
+          const part =
+            type === undefined
+              ? e.value
+              : this.withDefaultFunctions(e.value, { value: type }, owner);
+          return part === e.value ? e : { ...e, value: part };
+        });
+        return elements.every((e, i) => e === given.elements[i])
+          ? given
+          : { ...given, elements };
+      }
+      bound = {
+        ...given,
+        elements: given.elements.map((e, i) =>
+          references[i] === true && e.value.kind === "VariableExpression"
+            ? { ...e, value: refTo(e.value) }
+            : e,
+        ),
+      };
+    } else if (!callsDeclared(given)) {
+      return given;
     }
     // The type under aliases with a default: its result would start by calling the FUNCTION again
     const type = this.withoutDefault(place.value);
-    if (type === undefined) return undefined;
+    if (type === undefined) return given;
     return this.hoistValue(
       {
         kind: "VarDeclaration",
-        sourceSpan: value.sourceSpan,
+        sourceSpan: given.sourceSpan,
         names: [],
         type,
-        initialValue: value,
+        initialValue: bound,
       },
-      value,
+      bound,
       { copies: [], params: [] },
       owner,
       [this.library ?? "", owner],

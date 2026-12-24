@@ -324,6 +324,24 @@ END_PROGRAM
 `,
     expected: "9 9 12 9 8 5 13 8 3 5 9 78 9 12 9",
   },
+  {
+    name: "structure initializers in defaults that bind a REFERENCE TO",
+    shared: `VAR_GLOBAL g : INT := 6; END_VAR
+TYPE RI : REFERENCE TO INT; END_TYPE
+TYPE S : STRUCT x : REFERENCE TO INT; y : RI; k : INT := 5; END_STRUCT END_TYPE
+TYPE TS : S := (x := REF(g), k := 2); END_TYPE
+TYPE TSA : ARRAY[0..1] OF S := [(x := g), (y := g)]; END_TYPE
+TYPE T : STRUCT a : ARRAY[0..1] OF S := [(x := g, k := 1), (y := REF(g))]; b : TSA; c : TS; END_STRUCT END_TYPE
+`,
+    program: `TYPE U : STRUCT s : S := (x := g); END_STRUCT END_TYPE
+PROGRAM Main
+VAR s : TS; t : TSA; u : T; v : U; r : ARRAY[0..11] OF DINT; END_VAR
+g := 9;
+r[0] := s.x; r[1] := s.k; r[2] := t[0].x; r[3] := t[1].y; r[4] := t[1].k; r[5] := u.a[0].x; r[6] := u.a[1].y; r[7] := u.b[0].x; r[8] := u.a[0].k; r[9] := u.c.x; r[10] := v.s.x; r[11] := v.s.k;
+END_PROGRAM
+`,
+    expected: "9 2 9 9 5 9 9 9 1 9 9 5",
+  },
 ];
 
 const TEST_FILE = `SETUP

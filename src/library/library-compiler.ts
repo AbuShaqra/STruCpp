@@ -898,6 +898,20 @@ function holdsStructInitializer(value: Expression): boolean {
   );
 }
 
+/** Whether `type` is a REFERENCE TO, through the unit's aliases. */
+function isReferenceTo(type: TypeReference, ast: CompilationUnit): boolean {
+  let current: TypeReference = type;
+  for (let depth = 0; depth < 32; depth++) {
+    if (current.referenceKind === "reference_to") return true;
+    const def = typeNamed(ast, current.name)?.definition;
+    if (def?.kind !== "TypeReference" || current.referenceKind !== "none") {
+      return false;
+    }
+    current = def;
+  }
+  return false;
+}
+
 function namedType(
   name: string,
   sourceSpan: TypeReference["sourceSpan"],
@@ -970,6 +984,10 @@ function structuredDefaultText(
     const parts = value.elements.map((e) => {
       const member =
         type === undefined ? undefined : memberDeclaration(type, e.name, ast);
+      // Its value would name an object of the program, or none
+      if (member !== undefined && isReferenceTo(member.type, ast)) {
+        return undefined;
+      }
       const text = structuredDefaultText(
         member?.type,
         e.value,

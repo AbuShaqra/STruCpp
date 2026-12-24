@@ -23,6 +23,7 @@ import type {
   IECType,
   LiteralExpression,
   PropertyDeclaration,
+  ReferenceKind,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -928,6 +929,10 @@ export function foldStructFieldDefaults(
       const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
       folder.own = new Set(field.names.map((n) => n.toUpperCase()));
       const written = field.initialValue;
+      if (bindsReference(written, field.type, unit, libraryTypes)) {
+        field.defaultNeedsGlobals = true;
+        continue;
+      }
       if (
         type.definition.isUnion !== true &&
         isTypeDefault(written, typeDefaults)
@@ -999,6 +1004,88 @@ function isReferenceAlias(
     upper = def.name.toUpperCase();
   }
   return false;
+}
+
+/** The type of member `member` of STRUCT `type`, or of an element of ARRAY `type` without one. */
+function partType(
+  type: FieldType,
+  member: string | undefined,
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): FieldType | undefined {
+  const elementOf = (t: FieldType): FieldType | undefined =>
+    t.elementTypeName === undefined
+      ? undefined
+      : {
+          name: t.elementTypeName,
+          referenceKind: t.elementReferenceChain?.[0] ?? "none",
+        };
+  if (member === undefined && type.elementTypeName !== undefined) {
+    return elementOf(type);
+  }
+  const upper = member?.toUpperCase();
+  let name = aliasBaseOf(unit, type.name);
+  for (let depth = 0; depth < 32; depth++) {
+    const def = typeNamed(unit, name)?.definition;
+    if (def?.kind === "ArrayDefinition") {
+      return member === undefined ? def.elementType : undefined;
+    }
+    if (def?.kind === "StructDefinition") {
+      return def.fields.find((f) =>
+        f.names.some((n) => n.toUpperCase() === upper),
+      )?.type;
+    }
+    if (def !== undefined) return undefined;
+    const entry = libraryTypes.get(name);
+    if (entry?.elementTypeName !== undefined) {
+      return member === undefined
+        ? { name: entry.elementTypeName, referenceKind: "none" }
+        : undefined;
+    }
+    const field = entry?.fields?.find((f) => f.name.toUpperCase() === upper);
+    if (field !== undefined) return { ...field, name: field.type };
+    const base = entry?.kind === "alias" ? entry.baseType : entry?.extends;
+    if (base === undefined) return undefined;
+    name = base.toUpperCase();
+  }
+  return undefined;
+}
+
+/** What of a declared type partType reads. */
+interface FieldType {
+  name: string;
+  referenceKind?: ReferenceKind;
+  elementTypeName?: string;
+  elementReferenceChain?: ReferenceKind[];
+}
+
+/** Whether the list or structure initializer `value` of `type` binds a REFERENCE TO. */
+function bindsReference(
+  value: Expression,
+  type: FieldType,
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): boolean {
+  const binds = (v: Expression, t: FieldType | undefined): boolean =>
+    t !== undefined &&
+    (t.referenceKind === "reference_to" ||
+      isReferenceAlias(t.name, unit, libraryTypes) ||
+      bindsReference(v, t, unit, libraryTypes));
+  if (value.kind === "StructInitializerExpression") {
+    return value.elements.some((e) =>
+      binds(e.value, partType(type, e.name, unit, libraryTypes)),
+    );
+  }
+  if (value.kind !== "ArrayLiteralExpression") return false;
+  // The rows of one ARRAY[..., ...] share its element type
+  const element = partType(type, undefined, unit, libraryTypes) ?? type;
+  return value.elements.some(
+    (e) =>
+      e.kind === "StructInitializerExpression" ||
+      e.kind === "ArrayLiteralExpression"
+        ? bindsReference(e, element, unit, libraryTypes)
+        : false, // an ARRAY OF REFERENCE TO takes no default
+  );
 }
 
 /** Whether `value` is a TYPE's default, or the fill of an ARRAY with one. */
