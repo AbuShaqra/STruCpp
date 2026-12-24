@@ -385,7 +385,7 @@ describe("a list with a constant its element type does not hold as written", () 
     expect(
       run(
         `TYPE A2 : ARRAY[0..1] OF INT; T : STRUCT a : A2 := [16#FFFF, 1]; END_STRUCT; END_TYPE
-VAR_GLOBAL gi : INT := 3; g : ARRAY[0..1] OF INT := [gi, 16#FFFF]; END_VAR
+VAR_GLOBAL CONSTANT gi : INT := 3; END_VAR VAR_GLOBAL g : ARRAY[0..1] OF INT := [gi, 16#FFFF]; END_VAR
 FUNCTION F : INT VAR_INPUT i : INT; END_VAR VAR a : A2 := [i, 16#FFFE]; END_VAR F := a[1]; END_FUNCTION
 FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR VAR a : A2 := [i, 16#FFFD]; END_VAR
 METHOD PUBLIC M : INT VAR a1 : A2 := [i, 16#FFFC]; END_VAR M := a1[1] + a[1]; END_METHOD END_FUNCTION_BLOCK\n` +
@@ -425,5 +425,20 @@ t : T := (a := [i, 16#FFFB]); d : ARRAY[0..1] OF DINT := [1, 16#FFFFFFFF]; e : A
         o,
       ),
     ).toBe("-1 -2");
+  });
+});
+
+describe("a library TYPE's default that names a constant given a REAL call", () => {
+  const TYPES = `VAR_GLOBAL CONSTANT K : INT := SQRT(7.0); KM : DINT := -SQRT(7.0); KB : BYTE := SQRT(7.0); KS : SINT := EXP(12.0); END_VAR
+TYPE D : LREAL := K; DM : LREAL := KM; DB : LREAL := KB; DS : LREAL := KS; DH : LREAL := K / 2; DT1 : INT := LREAL_TRUNC_INT(LREAL#2.7); S : STRUCT a : LREAL := K; END_STRUCT; END_TYPE\n`;
+  const SOURCE = main(
+    "a : D; b : DM; c : DB; d : DS; e : DH; f : DT1; s : S; r : ARRAY[0..6] OF LREAL;",
+    "r[0] := a; r[1] := b; r[2] := c; r[3] := d; r[4] := e; r[5] := f; r[6] := s.a;",
+  );
+  const EXPECTED = "2 -2 2 127 1 2 2";
+
+  it.skipIf(!hasGpp)("is cut as a store cuts it", () => {
+    expect(run(SOURCE, { libraries: [library(TYPES)] })).toBe(EXPECTED);
+    expect(run(TYPES + SOURCE)).toBe(EXPECTED);
   });
 });

@@ -153,8 +153,7 @@ function isSelfContained(expr: Expression): boolean {
       return (
         expr.instance === undefined &&
         expr.libraryFunction === undefined &&
-        (STD_FUNCTIONS.lookup(expr.functionName) !== undefined ||
-          STD_FUNCTIONS.resolveConversion(expr.functionName) !== undefined) &&
+        STD_FUNCTIONS.isStandardFunction(expr.functionName) &&
         expr.arguments.every(
           (a) =>
             a.name === undefined && !a.isOutput && isSelfContained(a.value),
@@ -212,8 +211,7 @@ function callsDeclared(value: Expression): boolean {
       call.instance === undefined &&
       !isInputDefaultFunction(call.functionName) &&
       (call.libraryFunction !== undefined ||
-        (STD_FUNCTIONS.lookup(call.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(call.functionName) === undefined));
+        !STD_FUNCTIONS.isStandardFunction(call.functionName));
   });
   return calls;
 }
