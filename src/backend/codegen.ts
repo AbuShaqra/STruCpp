@@ -16061,9 +16061,8 @@ export class CodeGenerator {
 
   /**
    * The values of the selector a label of integer literals matches: none for
-   * one outside its type; a range as far as the type of a computed selector
-   * goes, while one of a variable converts to its type. Undefined for a label
-   * that is no literal, or a selector that is no integer.
+   * one outside its type; a range as far as that type goes. Undefined for a
+   * label that is no literal, or a selector that is no integer.
    */
   private labelValues(
     selector: Expression,
@@ -16076,16 +16075,19 @@ export class CodeGenerator {
       return undefined;
     }
     const sameWidth = label.sameWidth === true;
-    const start = labelInSelectorType(label.start, from, type, sameWidth);
-    const end =
-      label.end === undefined
-        ? start
-        : labelInSelectorType(label.end, to, type, sameWidth);
+    // A bound of a range narrower than 32 bits goes by its value
+    const byValue = label.end !== undefined && (INTEGER_BITS[type] ?? 64) < 32;
+    const placed = (
+      bound: Expression,
+      value: bigint,
+    ): ReturnType<typeof labelInSelectorType> => {
+      const place = labelInSelectorType(bound, value, type, sameWidth);
+      return byValue && place === "pattern" ? "outside" : place;
+    };
+    const start = placed(label.start, from);
+    const end = label.end === undefined ? start : placed(label.end, to);
     if (start === undefined || end === undefined) return undefined;
-    if (
-      (start !== "outside" && end !== "outside") ||
-      (label.end !== undefined && !isOperation(selector))
-    ) {
+    if (start !== "outside" && end !== "outside") {
       return this.wrappedRange(from, to, type);
     }
     const { min, max } = integerTypeRange(type) ?? {
@@ -18492,8 +18494,11 @@ export class CodeGenerator {
     // `p^` / `p^.x` on a VAR_EXTERNAL POINTER TO / REF_TO: dereference the
     // pointer the shared global holds, read under its lock.
     if (this.programExternals.has(nameUpper) && expr.isDereference) {
+      const held = this.sharedReferenceBinding(expr.name);
       return this.renderAccessTail(
-        this.sharedReferenceBinding(expr.name),
+        this.reachesThroughReference(expr)
+          ? this.reachedTarget(held, expr)
+          : held,
         expr,
         nameUpper,
       );
@@ -18783,7 +18788,7 @@ export class CodeGenerator {
     }
 
     if (this.reachesThroughReference(expr)) {
-      result = this.refTarget(result, expr.name, expr);
+      result = this.reachedTarget(result, expr);
     } else if (
       !this.keepReferenceWrapper &&
       (this.isPlainReference(expr) ||
@@ -21320,7 +21325,8 @@ export class CodeGenerator {
     const reference = this.isCurrentFunctionResult(upper)
       ? this.resultIsReference()
       : kind === "reference_to" || this.isGlobalReferenceRoot(upper);
-    if (!reference || expr.isDereference) return false;
+    if (!reference) return false;
+    // In `r.p^` the `^` applies to the member, in `r^.p` to the reference
     const first = expr.accessChain?.[0];
     if (first !== undefined) {
       return (
@@ -21330,6 +21336,7 @@ export class CodeGenerator {
           !(expr.namedBitIndex === true && expr.accessChain!.length === 1))
       );
     }
+    if (expr.isDereference) return false;
     if (expr.subscripts.length > 0) return true;
     const field = expr.fieldAccess[0];
     return (
@@ -21337,6 +21344,15 @@ export class CodeGenerator {
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
     );
+  }
+
+  /** The object the reference `bound` refers to; for `r.p^` into a shared global its value, read under the global's lock. */
+  private reachedTarget(bound: string, expr: VariableExpression): string {
+    const target = this.refTarget(bound, expr.name, expr);
+    return expr.isDereference &&
+      this.isLockedSharedReference(expr.name.toUpperCase())
+      ? target.replace(/^strucpp::iec_ref\(/, "strucpp::iec_ref_read(")
+      : target;
   }
 
   /** The current FUNCTION, METHOD or accessor returns a REFERENCE TO, through an alias too. */

@@ -771,7 +771,7 @@ END_PROGRAM
     ).toBe("1");
   });
 
-  it("converts CASE range labels to the selector's type", () => {
+  it("compares CASE range labels past the selector's type by value", () => {
     expect(
       run(
         `PROGRAM Main
@@ -796,7 +796,7 @@ END_PROGRAM
         3,
         "s21_124_caserangeconv",
       ),
-    ).toBe("1 3 5");
+    ).toBe("2 4 6");
   });
 
   it("descends a FOR loop on an inherited signed control shadowing a global", () => {
@@ -853,7 +853,7 @@ END_PROGRAM
 VAR b : BYTE; r : ARRAY[0..1] OF LINT; END_VAR
 b := 4;
 CASE b OF
-  250..260: r[0] := 1;
+  1..5: r[0] := 1;
   4: r[1] := 2;
 END_CASE;
 END_PROGRAM
@@ -873,7 +873,7 @@ VAR b : BYTE; r : ARRAY[0..1] OF LINT; END_VAR
 b := 4;
 CASE b OF
   4: r[0] := 1;
-  250..260: r[1] := 2;
+  1..5: r[1] := 2;
 END_CASE;
 END_PROGRAM
 `;

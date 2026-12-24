@@ -2977,6 +2977,7 @@ export class TypeChecker {
     this.markReturnedInstances(ast);
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
+    this.warnLaterEnumValues(ast);
     this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
     this.checkAllInitializerElements(ast);
 
@@ -9886,9 +9887,9 @@ export class TypeChecker {
   }
 
   /**
-   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer or REF_TO
-   * has its declared type (the library declares ANY), a REF_TO input's when
-   * there is one, whatever the input order. Undefined for ADR-only or refused.
+   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer or REF_TO, or
+   * a MOVE of one, has its declared type (the library declares ANY), a REF_TO
+   * input's when there is one. Undefined for ADR-only or refused.
    */
   private selectionResultAccessType(
     call: Expression,
@@ -9899,7 +9900,7 @@ export class TypeChecker {
     }
     const name = call.functionName.toUpperCase();
     if (
-      (name !== "SEL" && name !== "MUX") ||
+      (name !== "SEL" && name !== "MUX" && name !== "MOVE") ||
       !this.isStandardFunctionName(name) ||
       this.refusedSelections.has(call)
     ) {
@@ -9907,11 +9908,33 @@ export class TypeChecker {
     }
     return this.selectedPointerType(
       stripEnEno([...call.arguments])
-        .slice(1)
+        .slice(name === "MOVE" ? 0 : 1)
         .filter((arg) => !arg.isOutput)
         .map((arg) => arg.value),
       scope,
     );
+  }
+
+  /** The pointer type of the standard `MOVE(p + 8)`, `MOVE(8 + p)` or `MOVE(p - 2)`: that of `p`. */
+  private movedOffsetType(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (
+      call.functionName.toUpperCase() !== "MOVE" ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return undefined;
+    }
+    const arg = stripEnEno([...call.arguments]).find((a) => !a.isOutput);
+    const moved = arg && unparenthesized(arg.value);
+    if (moved?.kind === "FunctionCallExpression") {
+      return this.movedOffsetType(moved, scope);
+    }
+    return moved?.kind === "BinaryExpression" &&
+      this.isPointerOffset(moved, scope)
+      ? this.selectedPointerType([moved.left, moved.right], scope)
+      : undefined;
   }
 
   /** The pointer or REF_TO type SEL/MUX `inputs` select (a REF_TO input's first). */
@@ -44986,7 +45009,9 @@ export class TypeChecker {
         }
       }
       // `SEL(g, p, ADR(x))`: the pointer or REF_TO it selects
-      const selected = this.selectionResultAccessType(expr, scope);
+      const selected =
+        this.selectionResultAccessType(expr, scope) ??
+        this.movedOffsetType(expr, scope);
       if (selected !== undefined) {
         const shape = this.referenceShapeOfType(selected);
         if (shape !== undefined) return shape;
@@ -51392,7 +51417,8 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (!this.stdRegistry) return;
+    // `len[1](a := 3)` calls an instance, whatever its name
+    if (!this.stdRegistry || expr.instance) return;
 
     const nameUpper = expr.functionName.toUpperCase();
     if (this.refuseListArguments(expr, nameUpper, scope)) return;
@@ -52562,6 +52588,31 @@ export class TypeChecker {
       next = own + 1n;
     }
     return numbers;
+  }
+
+  /** `e1 := B` where a later inline enumeration of the POU has a B of another number, which TwinCAT takes. */
+  private warnLaterEnumValues(ast: CompilationUnit): void {
+    if (!hasFeature(this.features, FEATURES.enum_as_number)) return;
+    walkAST(ast, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const { name, fieldAccess, laterEnum, sourceSpan } =
+        node as VariableExpression;
+      const member = fieldAccess[0];
+      if (laterEnum === undefined || member === undefined) return;
+      const [own, later] = [name, laterEnum].map((type) => {
+        const def = typeNamed(ast, type.toUpperCase())?.definition;
+        return def?.kind === "EnumDefinition"
+          ? this.enumNumbers(def).get(member.toUpperCase())
+          : undefined;
+      });
+      if (own === undefined || later === undefined || own === later) return;
+      this.addWarning(
+        `'${member}' is ${own} here, as in ${name}; TwinCAT takes ${later}, its number in ${laterEnum}, which is declared later; rename one of the values`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+    });
   }
 
   /** An integer or an enum value (its upper-case name), else undefined. */
