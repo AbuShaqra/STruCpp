@@ -3707,6 +3707,7 @@ export class TypeChecker {
     // `a : ARRAY[0..3] OF INT := 0` as a STRUCT field is its zero value
     if (
       isField &&
+      decl.type.arrayDimensions !== undefined &&
       decl.initialValue.kind === "LiteralExpression" &&
       decl.initialValue.literalType === "INT" &&
       decl.initialValue.value === 0 &&
@@ -3970,11 +3971,19 @@ export class TypeChecker {
     if (array && value === this.checkedListElement) return false;
     if (base.toUpperCase() === "__SYSTEM_ANYTYPE") return false;
     const block = !array && this.isFbTypeName(base);
-    const struct = !array && !block && this.isStructType(base);
+    const struct =
+      !array &&
+      !block &&
+      (this.isStructType(base) || this.isLibraryStructType(base));
     if (!array && !block && !struct) return false;
     const inner = unparenthesized(value);
     let message: string | undefined;
-    if (inner.kind === "ArrayLiteralExpression") {
+    if (
+      inner.kind === "StructInitializerExpression" &&
+      value.kind === "ParenthesizedExpression"
+    ) {
+      message = "(name := value, ...) takes no further parentheses";
+    } else if (inner.kind === "ArrayLiteralExpression") {
       if (!array) {
         message = `A list [...] initialises an ARRAY, not ${withArticle(base.toUpperCase())}: write (name := value, ...)`;
       }
@@ -3985,7 +3994,13 @@ export class TypeChecker {
       }
     } else {
       const single = this.singleValueType(inner);
-      if (single !== undefined && (array || block || all)) {
+      if (single === undefined && array && this.givesStructure(inner)) {
+        message = "Cannot assign a structure to an array";
+      }
+      if (
+        single !== undefined &&
+        (array || block || all || this.isEnumerationTypeName(single))
+      ) {
         message = array
           ? "Cannot assign a single value to an array"
           : `Cannot assign ${single} to ${base.toUpperCase()}`;
@@ -3997,6 +4012,32 @@ export class TypeChecker {
     return true;
   }
 
+  /** Whether `value` names a STRUCT or FUNCTION_BLOCK, not a list of them. */
+  private givesStructure(value: Expression): boolean {
+    if (value.kind !== "VariableExpression") return false;
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const sym = this.hasMemberAccess(value)
+      ? undefined
+      : scope.lookup(value.name);
+    const type =
+      sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.accessedDeclaredType(value, scope);
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return false;
+    }
+    const base = this.aliasBase(type.name);
+    return (
+      this.isStructType(base) ||
+      this.isLibraryStructType(base) ||
+      this.isFbTypeName(base)
+    );
+  }
+
   /** The element of a list being checked against its type. */
   private checkedListElement: Expression | undefined;
 
@@ -4006,10 +4047,32 @@ export class TypeChecker {
       return value.literalType === "NULL" ? undefined : value.literalType;
     }
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    // An operator gives one value; its type may not be known yet
+    if (value.kind === "UnaryExpression" || value.kind === "BinaryExpression") {
+      const type = value.resolvedType;
+      return type?.typeKind === "elementary"
+        ? (type as ElementaryType).name
+        : "a single value";
+    }
+    // `E.e1`, unless a variable or constant hides the type
+    const named =
+      value.kind === "VariableExpression"
+        ? scope.lookup(value.name)?.kind
+        : undefined;
+    if (
+      value.kind === "VariableExpression" &&
+      value.fieldAccess.length === 1 &&
+      named !== "variable" &&
+      named !== "constant" &&
+      this.isEnumerationTypeName(value.name.toUpperCase())
+    ) {
+      return value.name.toUpperCase();
+    }
     const sym =
       value.kind === "VariableExpression" && !this.hasMemberAccess(value)
         ? scope.lookup(value.name)
         : undefined;
+    if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
     const type =
       sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -4169,6 +4232,23 @@ export class TypeChecker {
     ) {
       this.checkCharInitialValue(type.name, value);
       this.checkEnumInitialValue(type.name, value);
+      // `x : RAR REF= a`, RAR an alias of a REFERENCE TO an ARRAY
+      const bound =
+        !nested &&
+        value.kind === "VariableExpression" &&
+        this.isReferenceToAlias(type)
+          ? this.arrayReferenceBinding(
+              type,
+              value,
+              this.initializerScope ?? this.symbolTables.globalScope,
+            )
+          : undefined;
+      if (bound === "ok") return;
+      if (bound !== undefined) {
+        const span = value.sourceSpan;
+        this.addError(bound.message, span.startLine, span.startCol, span.file);
+        return;
+      }
       const whole = this.uncomparableOperand(
         value,
         this.initializerScope ?? this.symbolTables.globalScope,
@@ -13918,7 +13998,12 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
-    this.validateReferenceToArguments(inputs, expr.arguments, scope, binding);
+    this.validateReferenceToArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      scope,
+      binding,
+    );
     if (inputs === undefined) {
       this.refuseInterfaceReferenceArguments(
         pointerInputs,
@@ -25315,6 +25400,9 @@ export class TypeChecker {
     value: Expression,
     argument?: ArgumentAssignment,
   ): void {
+    // An alias of REFERENCE TO an enumeration takes its values
+    const referenced = targetType && this.referencedType(targetType);
+    if (referenced?.typeKind === "enum") targetType = referenced;
     if (this.refuseRefToArrayAsValue(targetType, target, value)) return;
     if (this.refuseValueIntoReference(target, value, valueType) !== false) {
       return;
@@ -27058,15 +27146,17 @@ export class TypeChecker {
     scope: Scope,
   ): "ok" | { message: string } | undefined {
     // `RAR : REFERENCE TO AR` is its target's reference
-    const alias =
-      (declaredTarget.referenceKind ?? "none") === "none" &&
-      declaredTarget.arrayDimensions === undefined
-        ? this.referenceAliasTarget(declaredTarget.name)
-        : undefined;
-    const target: AccessType =
-      alias?.levels.length === 1 && alias.levels[0] === "reference_to"
+    const behindAlias = (type: AccessType): AccessType => {
+      const alias =
+        (type.referenceKind ?? "none") === "none" &&
+        type.arrayDimensions === undefined
+          ? this.referenceAliasTarget(type.name)
+          : undefined;
+      return alias?.levels.length === 1 && alias.levels[0] === "reference_to"
         ? { ...alias.target, referenceKind: "reference_to" }
-        : declaredTarget;
+        : type;
+    };
+    const target = behindAlias(declaredTarget);
     if (
       target.referenceKind !== "reference_to" ||
       (target.referenceChain?.length ?? 1) !== 1 ||
@@ -27095,8 +27185,9 @@ export class TypeChecker {
     if (want === undefined && !this.isReferableType(target.name)) {
       return undefined;
     }
-    const declared = called ?? this.accessedDeclaredType(source, scope);
-    if (declared === undefined) return undefined;
+    const given = called ?? this.accessedDeclaredType(source, scope);
+    if (given === undefined) return undefined;
+    const declared = behindAlias(given);
     const kind = declared.referenceKind ?? "none";
     const have =
       kind === "none" || kind === "reference_to"
@@ -31256,6 +31347,8 @@ export class TypeChecker {
     value: VariableExpression,
   ): void {
     if (source.chain.length !== 0) return;
+    // An alias of a reference is itself a reference
+    if (this.aliasExpandedShape(source).chain.length !== 0) return;
     const alias = source.base.toUpperCase();
     if (this.aliasBase(alias) === alias) return;
     // An alias of a subrange is held as the subrange is: a reference to that subrange binds it
@@ -31283,6 +31376,14 @@ export class TypeChecker {
       this.aliasBase(target.base) === base &&
       (this.isAliasCompositeBase(base) ||
         this.interfaceNamed(base) !== undefined)
+    ) {
+      return;
+    }
+    // So is a block's; a reference to a base block binds a derived one
+    if (
+      target.chain.join() === "reference_to" &&
+      this.isFbTypeName(base) &&
+      this.fbReferenceDerived(this.aliasBase(target.base), base)
     ) {
       return;
     }

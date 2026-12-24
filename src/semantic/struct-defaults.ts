@@ -238,6 +238,13 @@ class Folder {
     typeName: string | undefined,
     at: VariableExpression,
   ): Expression {
+    // A list stands as written: `((a := 3))` is no initial value
+    if (
+      value.kind === "StructInitializerExpression" ||
+      value.kind === "ArrayLiteralExpression"
+    ) {
+      return { ...value, sourceSpan: at.sourceSpan };
+    }
     const type =
       typeName !== undefined
         ? (ELEMENTARY_TYPES[typeName] ??
