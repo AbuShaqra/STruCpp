@@ -334,9 +334,9 @@ PROGRAM Main VAR a : ARRAY[0..3] OF INT; END_VAR F(a); END_PROGRAM`).errors;
 
 describe("an address that outlives its variable", () => {
   const kept = (at: string, target: string, source: string): string =>
-    `${at}: ${target} keeps the address of ${source}, which exists during this call only: read after it, it reaches freed memory`;
+    `${at}: '${target}' keeps the address of '${source}', which exists during this call only: read after it, it reaches freed memory`;
   const held = (at: string, target: string, source: string): string =>
-    `${at}: ${target} keeps the address ${source} holds, of a variable that exists during this call only: read after it, it reaches freed memory`;
+    `${at}: '${target}' keeps the address '${source}' holds, of a variable that exists during this call only: read after it, it reaches freed memory`;
   const keeps = (
     source: string,
     options: Partial<CompileOptions> = {},
@@ -377,11 +377,11 @@ END_PROGRAM`,
           options,
         ),
       ).toEqual([
-        kept("8:1", "FF", "X"),
-        kept("9:1", "IO", "X"),
-        kept("10:1", "O", "X"),
-        kept("11:1", "GP", "X"),
-        kept("12:1", "GS.P", "X"),
+        kept("8:1", "FF", "x"),
+        kept("9:1", "io", "x"),
+        kept("10:1", "o", "x"),
+        kept("11:1", "gp", "x"),
+        kept("12:1", "gs.p", "x"),
       ]);
     },
   );
@@ -408,13 +408,13 @@ VAR p : POINTER TO INT; r : REFERENCE TO INT; END_VAR
 p := FF(1); r REF= FR();
 END_PROGRAM`),
     ).toEqual([
-      kept("4:1", "FF", "I"),
-      held("6:1", "FF", "Q"),
-      held("7:1", "FF", "P"),
-      kept("8:1", "FF", "A[...]"),
-      held("9:1", "FF", "P"),
-      kept("13:1", "FR", "X"),
-      held("14:15", "FR", "R"),
+      kept("4:1", "FF", "i"),
+      held("6:1", "FF", "q"),
+      held("7:1", "FF", "p"),
+      kept("8:1", "FF", "a[...]"),
+      held("9:1", "FF", "p"),
+      kept("13:1", "FR", "x"),
+      held("14:15", "FR", "r"),
     ]);
   });
 
@@ -453,12 +453,12 @@ END_PROGRAM`,
       ).sort(),
     ).toEqual(
       [
-        kept("7:1", "P", "X"),
-        kept("8:1", "THIS.PP", "X"),
-        kept("13:1", "Q", "Z"),
-        kept("16:1", "O", "T"),
-        kept("21:1", "PP", "X"),
-        kept("27:6", "PM", "T"),
+        kept("7:1", "p", "x"),
+        kept("8:1", "THIS.pp", "x"),
+        kept("13:1", "Q", "z"),
+        kept("16:1", "o", "t"),
+        kept("21:1", "pp", "x"),
+        kept("27:6", "pm", "t"),
       ].sort(),
     );
   });
@@ -480,9 +480,9 @@ PROGRAM Main VAR f : FB; END_VAR f.M(); END_PROGRAM`,
       { features: TWINCAT },
     );
     expect(warnings.filter((w) => /this call/.test(w))).toEqual([
-      kept("6:1", "PS^.R", "X"),
-      kept("7:1", "RS.P", "X"),
-      kept("8:1", "A[...].R", "X"),
+      kept("6:1", "ps^.r", "x"),
+      kept("7:1", "rs.p", "x"),
+      kept("8:1", "a[...].r", "x"),
     ]);
   });
 

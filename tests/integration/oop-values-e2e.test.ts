@@ -151,7 +151,7 @@ describe("an interface or reference that outlives its instance", () => {
     `'${holder}' cannot refer to '${name}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`;
 
   const keeps = (holder: string): string =>
-    `${holder} keeps the address of X, which exists during this call only: read after it, it reaches freed memory`;
+    `'${holder}' keeps the address of 'x', which exists during this call only: read after it, it reaches freed memory`;
 
   it("warns for an in/out, a global and a reference, refuses a result and an output", () => {
     const source = `${INTERFACES}VAR_GLOBAL gi : I; gs : ST; gr : REFERENCE TO FX; gp : REF_TO FX; END_VAR
@@ -174,8 +174,8 @@ ${main("r : INT; t : I;", "r := F2(); t := F1(z := t);")}`;
         outlives("z", "s.f"),
         outlives("gi", "a"),
         outlives("gs.i", "x"),
-        keeps("GR"),
-        keeps("GP"),
+        keeps("gr"),
+        keeps("gp"),
         keeps("F2"),
       ]),
     );

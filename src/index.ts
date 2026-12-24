@@ -8,6 +8,7 @@
  */
 
 import { typeLayoutOptions, typeSizeOptions } from "./semantic/type-sizes.js";
+import { refuseHugeVariables } from "./semantic/variable-sizes.js";
 import {
   declarationAt,
   unusedDeclarations,
@@ -3666,6 +3667,14 @@ function runPipeline(
           !hasFeature(dialect.features, FEATURES.sibling_field_defaults)) ||
           mergedOptions.strict === true,
         hasFeature(dialect.features, FEATURES.sibling_field_defaults),
+      ),
+      ...refuseHugeVariables(
+        ast,
+        typeLayoutOptions(
+          dialect.features,
+          mergedOptions.libraries ?? [],
+          defaultStringLength(dialect.features),
+        ),
       ),
       ...lowerActions(
         ast,

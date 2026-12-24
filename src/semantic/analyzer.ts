@@ -11640,7 +11640,12 @@ export class SemanticAnalyzer {
           ...(fb.kind === "FunctionBlockDeclaration" && fb.extends !== undefined
             ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
             : []),
-          ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),
+          ...members(fb.varBlocks, [
+            "VAR",
+            "VAR_INPUT",
+            "VAR_OUTPUT",
+            "VAR_TEMP",
+          ]),
           ...fb.methods.flatMap((m) =>
             members(m.varBlocks, ["VAR_INST"]).map((x) => ({
               type: x.type,
