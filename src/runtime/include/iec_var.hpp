@@ -677,6 +677,10 @@ template<int K>
 inline IECVar<IecTemporal32<K>> operator-(const IECVar<IecTemporal32<K>>& a) noexcept {
     return IECVar<IecTemporal32<K>>(-a.get());
 }
+template<int K>
+inline IECVar<IecTemporal32<K>> operator+(const IECVar<IecTemporal32<K>>& a) noexcept {
+    return IECVar<IecTemporal32<K>>(a.get());
+}
 
 // IEC v3 Long time types
 using IEC_LTIME = IECVar<LTIME_t>;

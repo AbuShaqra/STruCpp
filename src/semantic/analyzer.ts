@@ -98,7 +98,7 @@ import {
   completePartialInitializers,
   completeTestInitializer,
 } from "../frontend/type-defaults.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { isRuntimeCallable } from "./runtime-functions.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import {
   ANY_ARGUMENT_CALL,
@@ -10000,7 +10000,7 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** An enumeration's values are stored in an integer or bit-string type. */
+  /** An enumeration's values are stored in an integer, bit-string or character type. */
   private checkEnumBase(def: EnumDefinition): void {
     if (
       def.baseType === undefined ||
@@ -10008,9 +10008,11 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
+    const { name } = this.throughAliases(def.baseType);
+    if (/^W?CHAR$/i.test(name)) return;
     const at = def.baseType.sourceSpan;
     this.addError(
-      `An enumeration needs an integer type for its values, not ${def.baseType.name}`,
+      `An enumeration needs an integer, bit string or character type for its values, not ${def.baseType.name}`,
       at.startLine,
       at.startCol,
       at.file,
@@ -12184,7 +12186,7 @@ export class SemanticAnalyzer {
       this.symbolTables.lookupFunction(upper) !== undefined ||
       // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
       declarationNamed(this.undeclaredUnit?.functions, upper) !== undefined ||
-      RUNTIME_CALLABLE_NAMES.has(upper) ||
+      isRuntimeCallable(upper) ||
       TABLE35_FUNCTIONS.has(upper)
     );
   }
@@ -12340,7 +12342,7 @@ export class SemanticAnalyzer {
     if (this.isOwnMethod(upper, ctx)) return;
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
-    if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (isRuntimeCallable(upper)) return;
     if (upper === ANY_ARGUMENT_CALL) return;
     if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)

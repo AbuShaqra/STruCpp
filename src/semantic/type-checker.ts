@@ -40,7 +40,10 @@ import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import {
+  isRuntimeCallable,
+  RUNTIME_TEXT_HELPERS,
+} from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
@@ -76,6 +79,7 @@ import type {
   IECType,
   ElementaryType,
   ReferenceType,
+  EnumDefinition,
   EnumType,
   StructType,
   ArrayType,
@@ -1104,6 +1108,14 @@ function adrThroughDereference(value: Expression): boolean {
   );
 }
 
+/** The string inputs of the functions that join or search strings (CONCAT: all of its inputs). */
+const STRING_PAIR_FUNCTIONS: ReadonlyMap<string, number> = new Map([
+  ["CONCAT", Infinity],
+  ["INSERT", 2],
+  ["REPLACE", 2],
+  ["FIND", 2],
+]);
+
 /** Standard functions comparing or selecting their arguments, by leading arguments to skip. */
 const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
   ["MAX", 0],
@@ -1165,6 +1177,11 @@ const CHAR_SELECTION_FUNCTIONS: ReadonlySet<string> = new Set([
   "SEL",
   "MUX",
 ]);
+
+/** Whether the result of the standard function `name` is one of its arguments as is. */
+function yieldsItsArgument(name: string): boolean {
+  return name === "MOVE" || CHAR_SELECTION_FUNCTIONS.has(name);
+}
 
 /** The C++ storage of each integer and bit-string type (same storage, same C++ type). */
 const INTEGER_STORAGE: Readonly<Record<string, string>> = {
@@ -4066,6 +4083,9 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
       }
+      if (t.definition.kind === "EnumDefinition") {
+        this.checkEnumTextValues(t.definition);
+      }
       if (
         !this.strict &&
         t.defaultValue &&
@@ -5215,7 +5235,7 @@ export class TypeChecker {
         this.symbolTables.lookupFunction(name) !== undefined ||
         this.stdRegistry?.isStandardFunction(name) === true ||
         // The list also holds template parameters of the headers (R, T), no functions
-        (name.length > 2 && RUNTIME_CALLABLE_NAMES.has(name.toUpperCase())) ||
+        (name.length > 2 && isRuntimeCallable(name.toUpperCase())) ||
         TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
         // A system operator's name has its own message
         vendorOperatorNamed(name.toUpperCase()) !== undefined)
@@ -10342,11 +10362,17 @@ export class TypeChecker {
     const sym = scope.lookup(expr.name);
     const declared =
       sym?.kind === "variable" || sym?.kind === "constant"
-        ? (sym.declaration as VarDeclaration | undefined)
-        : this.selfAccessDeclaration(expr);
-    if (!declared) return undefined;
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.selfAccessDeclaration(expr)?.type;
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(expr)
+        ? this.resultVariableType(expr.name)
+        : undefined);
+    if (!root) return undefined;
     const type = resolveAccessType(
-      this.bitAliasTarget(declared.type),
+      this.bitAliasTarget(root),
       expr,
       this.aliasedMemberLookup,
     );
@@ -11348,6 +11374,98 @@ export class TypeChecker {
       this.negativeCountsWarned.add(arg.value);
       this.addWarning(
         `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+  }
+
+  /**
+   * A call of a runtime text helper no declaration names (`TRIM(s)`): its
+   * one argument is checked. The type of its result, where it has one.
+   */
+  private runtimeTextCall(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const name = expr.functionName.toUpperCase();
+    const helper = RUNTIME_TEXT_HELPERS.get(name);
+    if (
+      helper === undefined ||
+      expr.instance !== undefined ||
+      this.findUserFunction(name) !== undefined ||
+      this.symbolTables.lookupFunction(name) !== undefined ||
+      this.ownMethod(name) ||
+      this.calledInstance(name, scope)
+    ) {
+      return undefined;
+    }
+    const fail = (message: string, at: Expression): void =>
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    const [arg, ...more] = expr.arguments;
+    if (arg === undefined || more.length > 0) {
+      fail(`'${name}' takes 1 argument, not ${expr.arguments.length}`, expr);
+      return undefined;
+    }
+    const type =
+      arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+    const kind = this.stringKindOf(type);
+    const fits =
+      type === undefined ||
+      isGenericGroupType(type) ||
+      (helper.input === "STRING"
+        ? kind === "STRING"
+        : kind === undefined && !_isTypeInCategory(type, "ANY_DATE"));
+    if (!fits) {
+      fail(
+        `Argument of '${name}' expects ${helper.input}, got ${typeNameUtil(type)}`,
+        arg.value,
+      );
+    }
+    if (helper.result === undefined) return undefined;
+    const result = this.elementaryTypes[helper.result]!;
+    expr.resolvedType = result;
+    return result;
+  }
+
+  /**
+   * CONCAT, INSERT, REPLACE and FIND take strings of one type: a STRING
+   * beside a WSTRING is refused, as there is no implicit conversion. Any
+   * other argument is judged by the parameter's own ANY_STRING.
+   */
+  private checkStringPairArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const count = STRING_PAIR_FUNCTIONS.get(name);
+    if (
+      count === undefined ||
+      expr.instance !== undefined ||
+      this.ownMethod(name) ||
+      !this.isStdCharFunction(name)
+    ) {
+      return;
+    }
+    let first: "STRING" | "WSTRING" | undefined;
+    stripEnEno([...expr.arguments]).forEach((arg, i) => {
+      const isString =
+        arg.name !== undefined ? /^IN\d*$/i.test(arg.name) : i < count;
+      if (arg.isOutput || !isString) return;
+      const type =
+        arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+      const kind = this.stringKindOf(type);
+      if (kind === undefined) return;
+      first ??= kind;
+      if (kind === first) return;
+      this.addError(
+        `Argument of '${name}' is ${kind} where the others are ${first}; convert one with STRING_TO_WSTRING or WSTRING_TO_STRING`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -12558,19 +12676,23 @@ export class TypeChecker {
     const wide =
       (base.sizeBits ?? 64) < 32 &&
       this.keepEnumArithmeticWide(arg.value, "operand");
-    arg.value = {
-      kind: "FunctionCallExpression",
-      sourceSpan: arg.value.sourceSpan,
-      functionName: wide ? "TO_DINT" : `TO_${base.name.toUpperCase()}`,
-      arguments: [
-        {
-          kind: "Argument",
-          sourceSpan: arg.value.sourceSpan,
-          value: arg.value,
-          isOutput: false,
-        },
-      ],
+    const convert = (to: string): void => {
+      const { sourceSpan } = arg.value;
+      arg.value = {
+        kind: "FunctionCallExpression",
+        sourceSpan,
+        functionName: `TO_${to}`,
+        arguments: [
+          { kind: "Argument", sourceSpan, value: arg.value, isOutput: false },
+        ],
+      };
     };
+    // A character is reached through its code: only numbers take the enumeration
+    const character = this.charTypeOf(base);
+    if (character !== undefined) {
+      convert(character === "CHAR" ? "USINT" : "UINT");
+    }
+    convert(wide ? "DINT" : base.name.toUpperCase());
     this.resolveExprType(arg.value, scope);
   }
 
@@ -13909,6 +14031,21 @@ export class TypeChecker {
     return false;
   }
 
+  /** The STRING, WSTRING, date or duration type a unary operator does not take. */
+  private unaryRefusedType(
+    operator: UnaryExpression["operator"],
+    type: IECType | undefined,
+  ): string | undefined {
+    if (type?.typeKind !== "elementary") return undefined;
+    const kind = this.stringKindOf(type);
+    if (kind !== undefined) return kind;
+    if (operator !== "NOT") return undefined;
+    const name = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    );
+    return TEMPORAL_ANY_NAMES.has(name) ? name : undefined;
+  }
+
   /**
    * Infer type of a unary expression.
    */
@@ -13947,6 +14084,19 @@ export class TypeChecker {
     if (operandChar !== undefined) {
       this.addError(
         `Operator '${expr.operator}' does not apply to ${operandChar}`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return undefined;
+    }
+    const unsupported = this.unaryRefusedType(
+      expr.operator,
+      operandType ?? this.accessedElementaryType(expr.operand, scope),
+    );
+    if (unsupported !== undefined) {
+      this.addError(
+        `Operator '${expr.operator}' does not apply to ${unsupported}`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
@@ -14054,7 +14204,7 @@ export class TypeChecker {
       if (sum !== undefined) return sum;
     }
     if (this.checkTemporalFunction(expr, scope)) return undefined;
-    const charType = this.charSelectionType(expr);
+    const charType = this.charSelectionType(expr, scope);
     if (charType === undefined) return type;
     expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
@@ -15251,6 +15401,9 @@ export class TypeChecker {
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
     this.warnNegativeStringCounts(expr);
+    this.checkStringPairArguments(expr, scope);
+    const helped = this.runtimeTextCall(expr, scope);
+    if (helped !== undefined) return helped;
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
@@ -22985,8 +23138,14 @@ export class TypeChecker {
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : undefined;
-    if (declared === undefined) return undefined;
-    return resolveAccessType(declared, target, lookup);
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(target)
+        ? this.resultVariableType(target.name)
+        : undefined);
+    if (root === undefined) return undefined;
+    return resolveAccessType(root, target, lookup);
   }
 
   /**
@@ -25091,6 +25250,8 @@ export class TypeChecker {
           selectorType?.typeKind === "enum"
             ? typeNameUtil(selectorType)
             : undefined;
+        // Labels of a refused STRING selector are not reported one by one
+        const stringSelector = this.stringKindOf(selectorType) !== undefined;
         const compared: Array<() => void> = [];
         for (const c of stmt.cases) {
           for (const label of c.labels) {
@@ -25122,6 +25283,7 @@ export class TypeChecker {
               }
               continue;
             }
+            if (stringSelector) continue;
             compared.push(() => {
               this.validateCaseLabelType(selectorType, label.start);
               if (label.end) {
@@ -27853,7 +28015,7 @@ export class TypeChecker {
       // variable named like a standard function (`lt`) is checked
       if (
         target.kind === "VariableExpression" &&
-        this.resultTargetType(target) === undefined &&
+        this.resultVariableType(target.name) === undefined &&
         (this.lastResolvedScope === undefined ||
           this.accessRootSymbol(target, this.lastResolvedScope)?.kind !==
             "variable")
@@ -30730,6 +30892,15 @@ export class TypeChecker {
       arg.inOutAliasBase = true;
       return;
     }
+    if (this.hasNoCopy(input.type, enumArgType)) {
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     this.inOutDiagnostic(
       `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
       "it is passed by copy-in / copy-out, not by reference",
@@ -30739,6 +30910,34 @@ export class TypeChecker {
     const mixed = this.integerEnumBase(input.type, enumArgType);
     if (mixed !== undefined) value.inOutEnum = mixed;
     arg.inOutCopy = true;
+  }
+
+  /**
+   * True for two values of which one is a string, a character or a 32-bit
+   * date or time of a kind the other is not of: no assignment copies them.
+   */
+  private hasNoCopy(param: AccessType, arg: AccessType): boolean {
+    const group = (type: AccessType): string | undefined => {
+      if (
+        type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      const base = this.aliasBase(type.name);
+      const resolved = this.resolveNamedType(base);
+      const text = this.stringKindOf(resolved) ?? this.charTypeOf(resolved);
+      if (text !== undefined) return text;
+      const name = canonicalElementaryName(base);
+      return TEMPORAL_ANY_NAMES.has(name) ? name.replace(/^L/, "") : "OTHER";
+    };
+    const from = group(arg);
+    const to = group(param);
+    if (from === undefined || to === undefined || from === to) return false;
+    const converts = (type: AccessType): boolean =>
+      /^(OTHER|TIME|DATE|TOD|DT)$/.test(group(type)!) &&
+      !TEMPORAL32_NAMES.has(canonicalElementaryName(this.aliasBase(type.name)));
+    return !(converts(param) && converts(arg));
   }
 
   /**
@@ -32276,6 +32475,25 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `E : CHAR (A := 'a')`: a one-character literal is the character's code.
+   * Any other text is refused; one in an enumeration of numbers is already.
+   */
+  private checkEnumTextValues(def: EnumDefinition): void {
+    const base = def.baseType?.name;
+    if (base === undefined || this.charTypeOfName(base) === undefined) return;
+    for (const { value } of def.members) {
+      if (value === undefined) continue;
+      const literal = unparenthesized(value);
+      if (
+        literal.kind === "LiteralExpression" &&
+        /^W?(STRING|CHAR)$/.test(literal.literalType)
+      ) {
+        this.checkCharInitialValue(base, literal);
+      }
+    }
+  }
+
   /** The type a literal names: its prefix when typed, else its literal type. */
   private charLiteralSourceType(lit: LiteralExpression): string {
     return lit.typePrefix !== undefined && lit.typePrefix !== ""
@@ -32354,19 +32572,29 @@ export class TypeChecker {
    */
   private charSelectionType(
     expr: FunctionCallExpression,
+    scope?: Scope,
   ): "CHAR" | "WCHAR" | undefined {
     const name = expr.functionName.toUpperCase();
-    if (!CHAR_SELECTION_FUNCTIONS.has(name) || !this.isStdCharFunction(name)) {
+    if (!yieldsItsArgument(name) || !this.isStdCharFunction(name)) {
       return undefined;
     }
     const args = stripEnEno(expr.arguments).slice(
       CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
     );
-    const first = this.charTypeOf(args[0]?.value.resolvedType);
+    // `MAX(r^, 'a')`: a dereference has no expression type; its declared one counts
+    const charOf = (value: Expression): "CHAR" | "WCHAR" | undefined =>
+      this.charTypeOf(
+        value.resolvedType ??
+          (scope && this.accessedElementaryType(value, scope)),
+      );
+    // Settled where its scope was known
+    if (scope === undefined) {
+      const settled = this.charTypeOf(expr.resolvedType);
+      if (settled !== undefined) return settled;
+    }
+    const first = args[0] && charOf(args[0].value);
     if (first === undefined) return undefined;
-    return args.every((a) => this.charTypeOf(a.value.resolvedType) === first)
-      ? first
-      : undefined;
+    return args.every((a) => charOf(a.value) === first) ? first : undefined;
   }
 
   /**
@@ -32422,7 +32650,7 @@ export class TypeChecker {
     }
     if (expr.kind === "FunctionCallExpression") {
       const name = expr.functionName.toUpperCase();
-      if (!CHAR_SELECTION_FUNCTIONS.has(name)) return false;
+      if (!yieldsItsArgument(name)) return false;
       if (!this.isStdCharFunction(name)) return false;
       const args = stripEnEno(expr.arguments).slice(
         CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
@@ -38320,20 +38548,22 @@ export class TypeChecker {
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
-    // A member (`s.r`) is shaped by its own declaration.
-    // Some symbols (a method's return variable) carry no declaration.
-    const declared = sym.declaration as VarDeclaration | undefined;
+    // A member (`s.r`) is shaped by its own declaration; the result variable
+    // has none, only its type.
+    const declared =
+      (sym.declaration as VarDeclaration | undefined)?.type ??
+      this.resultVariableType(expr.name);
     if (!declared) return undefined;
     const type = this.hasMemberAccess(expr)
-      ? resolveAccessType(declared.type, expr, this.memberOrPropertyLookup)
-      : declared.type;
+      ? resolveAccessType(declared, expr, this.memberOrPropertyLookup)
+      : declared;
     const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;
     // one reached through any other path may not carry it.
     if (
       shape &&
       this.hasSubscript(expr) &&
-      !this.isDirectElementOfDeclaredArray(expr, declared.type)
+      !this.isDirectElementOfDeclaredArray(expr, declared)
     ) {
       shape.lengthUnknown = true;
     }

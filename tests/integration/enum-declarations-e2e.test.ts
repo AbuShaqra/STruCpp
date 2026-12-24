@@ -237,7 +237,7 @@ PROGRAM Main END_PROGRAM
     ]);
   });
 
-  it.each(["REAL", "BOOL", "CHAR", "TIME", "STRING", "X", "S", "FB"])(
+  it.each(["REAL", "BOOL", "TIME", "STRING", "X", "S", "FB"])(
     "refuses the base type %s",
     (base) => {
       expect(
@@ -245,7 +245,7 @@ PROGRAM Main END_PROGRAM
           `FUNCTION_BLOCK FB END_FUNCTION_BLOCK\n${using(`TYPE X : (C, D); S : STRUCT a : INT; END_STRUCT END_TYPE\nTYPE E : ${base} (A, B); END_TYPE`)}`,
         ),
       ).toEqual([
-        `An enumeration needs an integer type for its values, not ${base}`,
+        `An enumeration needs an integer, bit string or character type for its values, not ${base}`,
       ]);
     },
   );

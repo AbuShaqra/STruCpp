@@ -84,6 +84,7 @@ import type {
   FunctionBlockSymbol,
   SymbolTables,
 } from "../semantic/symbol-table.js";
+import { RUNTIME_TEXT_HELPERS } from "../semantic/runtime-functions.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
@@ -23850,6 +23851,19 @@ export class CodeGenerator {
         ? this.tempInOutArgument(arg.value, param.type)
         : this.generateExpression(arg.value);
     });
+    // `TRIM('a')`: the runtime's text helpers are templates of a string's length
+    if (calleeBlocks === undefined && RUNTIME_TEXT_HELPERS.has(nameUpper)) {
+      expr.arguments.forEach(({ value }, i) => {
+        let text = value;
+        while (text.kind === "ParenthesizedExpression") text = text.expression;
+        if (
+          text.kind === "LiteralExpression" &&
+          text.literalType === "STRING"
+        ) {
+          args[i] = `TO_STRING(${args[i]})`;
+        }
+      });
+    }
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
     if (calleeBlocks)

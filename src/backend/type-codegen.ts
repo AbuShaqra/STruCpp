@@ -945,12 +945,18 @@ export class TypeCodeGenerator {
       def.baseType?.name ?? implicitEnumBaseName(def.members),
     )}`;
 
-    const members = def.members.map((member) => {
-      if (member.value) {
-        const val = this.expressionToCpp(member.value);
-        return `${member.name} = ${val}`;
-      }
-      return member.name;
+    // Codes above 127 do not fit a signed `char` without a cast
+    const character = /^ : (W?CHAR_t)$/.exec(baseType)?.[1];
+    const members = def.members.map((member, i) => {
+      const before = def.members[i - 1];
+      const val =
+        member.value !== undefined
+          ? this.expressionToCpp(member.value)
+          : character !== undefined && before !== undefined
+            ? `${before.name} + 1`
+            : undefined;
+      if (val === undefined) return member.name;
+      return `${member.name} = ${character !== undefined ? `static_cast<${character}>(${val})` : val}`;
     });
 
     this.emit(`enum class ${name}${baseType} { ${members.join(", ")} };`);
