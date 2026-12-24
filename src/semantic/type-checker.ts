@@ -18544,7 +18544,8 @@ export class TypeChecker {
     const upper = this.aliasBase(type.name);
     if (
       kind !== "value" &&
-      this.lookupChainMethod(upper, methodName) !== "missing"
+      this.lookupChainMethod(upper, methodName) !== "missing" &&
+      !this.isLibraryValueProperty(upper, methodName)
     ) {
       return;
     }
@@ -18609,7 +18610,12 @@ export class TypeChecker {
     if ((blockNamed(this.ast, upper) !== undefined) === true) {
       return;
     }
-    if (this.resolveFieldTypeAnywhere(upper, methodName) !== undefined) return;
+    if (
+      this.resolveFieldTypeAnywhere(upper, methodName) !== undefined &&
+      !this.isLibraryValueProperty(upper, methodName)
+    ) {
+      return;
+    }
     const methodUpper = methodName.toUpperCase();
     const seen = new Set<FunctionBlockSymbol>();
     let lib = this.symbolTables.lookupFunctionBlock(upper);
@@ -18631,6 +18637,14 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /** Whether `name` of block `owner` is a PROPERTY of a library block that holds no block, and no METHOD. */
+  private isLibraryValueProperty(owner: string, name: string): boolean {
+    if (typeof this.lookupChainMethod(owner, name) === "object") return false;
+    if (this.libraryChainHasMethod(owner, name)) return false;
+    const property = this.fbPropertyType(owner, name);
+    return property !== undefined && this.callTargetKind(property) === "value";
   }
 
   /**
@@ -19309,7 +19323,9 @@ export class TypeChecker {
       return undefined;
     }
 
-    const found = this.lookupChainMethod(upper, expr.methodName);
+    const found = this.isLibraryValueProperty(upper, expr.methodName)
+      ? "missing"
+      : this.lookupChainMethod(upper, expr.methodName);
     if (found === "missing") {
       // A PROPERTY of a block type: its call is refused by lower-property-calls
       const property = this.fbPropertyType(owner.name, expr.methodName);

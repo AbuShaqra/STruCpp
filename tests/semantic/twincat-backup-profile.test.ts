@@ -58,6 +58,7 @@ const EXPECTED_FEATURES = [
   "library_namespaces",
   "literal_references",
   "memory_builtins",
+  "method_under_property",
   "mixed_pointer_selection",
   "multiline_strings",
   "named_global_lists",

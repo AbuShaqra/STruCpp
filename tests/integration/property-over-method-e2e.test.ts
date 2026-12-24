@@ -130,24 +130,14 @@ END_PROGRAM
     }
   });
 
-  it.each(["METHOD", "both"])(
-    "keeps the refusal of the other way (%s)",
-    (w) => {
-      const property =
-        "PROPERTY PUBLIC X : INT\nGET\nX := 1;\nEND_GET\nEND_PROPERTY\n";
-      const method = "METHOD PUBLIC X : INT\nX := 2;\nEND_METHOD\n";
-      const source =
-        w === "both"
-          ? `FUNCTION_BLOCK FB\n${method}${property}END_FUNCTION_BLOCK\n`
-          : `FUNCTION_BLOCK FA\n${property}END_FUNCTION_BLOCK\nFUNCTION_BLOCK FB EXTENDS FA\n${method}END_FUNCTION_BLOCK\n`;
-      const errors = errorsOf(
-        `${source}PROGRAM Main\nVAR f : FB; END_VAR\nf();\nEND_PROGRAM\n`,
-        TWINCAT,
-      );
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).toMatch(/rename one of them$/);
-    },
-  );
+  it("keeps the refusal of both in one block", () => {
+    const errors = errorsOf(
+      "FUNCTION_BLOCK FB\nMETHOD PUBLIC X : INT\nX := 2;\nEND_METHOD\nPROPERTY PUBLIC X : INT\nGET\nX := 1;\nEND_GET\nEND_PROPERTY\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR f : FB; END_VAR\nf();\nEND_PROGRAM\n",
+      TWINCAT,
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/rename one of them$/);
+  });
 });
 
 describe.skipIf(!hasGpp)("a PROPERTY that hides a METHOD, run", () => {
