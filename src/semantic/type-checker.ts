@@ -2940,17 +2940,6 @@ export class TypeChecker {
       if (cached !== undefined) expr.resolvedType = cached;
       return cached;
     }
-    // A named constant folded into a STRUCT default keeps its declared type
-    if (
-      expr.kind === "ParenthesizedExpression" &&
-      expr.foldedConstant === true &&
-      expr.resolvedType !== undefined
-    ) {
-      const declared = expr.resolvedType;
-      this.inferType(expr, scope);
-      expr.resolvedType = declared;
-      return declared;
-    }
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
     const type = inferred && (this.referencedType(inferred) ?? inferred);
@@ -5007,7 +4996,10 @@ export class TypeChecker {
     });
     if (callsValue) return;
     const errors = this.errors.length;
+    // What `--strict` alone refuses inside the value is not checked here
+    this.typingInitializer = true;
     const type = this.resolveExprType(value, scope);
+    this.typingInitializer = false;
     if (this.errors.length > errors) {
       this.elementExpressions.add(value);
       return;
@@ -5985,6 +5977,13 @@ export class TypeChecker {
         return this.inferCallResultAccessType(expr, scope);
       case "ParenthesizedExpression": {
         const { expression } = expr;
+        // A named constant folded into a STRUCT default keeps its declared type
+        const declared =
+          expr.foldedConstant === true ? expr.resolvedType : undefined;
+        if (declared !== undefined) {
+          this.inferType(expression, scope);
+          return declared;
+        }
         // `(K)` in a STRUCT default: K's folded value keeps its declared type
         const inner =
           expression.kind === "ParenthesizedExpression"
@@ -9720,7 +9719,10 @@ export class TypeChecker {
           stack.pop();
           continue;
         }
-        if (cur.kind === "ParenthesizedExpression") {
+        if (
+          cur.kind === "ParenthesizedExpression" &&
+          cur.foldedConstant !== true
+        ) {
           f.phase = 1;
           stack.push({ e: cur.expression, phase: 0 });
           continue;
@@ -42879,7 +42881,11 @@ export class TypeChecker {
         }
         break;
       case "ParenthesizedExpression":
-        result = this.untypedConstantKind(expr.expression);
+        // A named constant folded into a STRUCT default has its declared type
+        result =
+          expr.foldedConstant === true
+            ? undefined
+            : this.untypedConstantKind(expr.expression);
         break;
       case "UnaryExpression": {
         const k = this.untypedConstantKind(expr.operand);
@@ -42995,7 +43001,10 @@ export class TypeChecker {
   private strictExprType(expr: Expression): IECType | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
-        return this.strictExprType(expr.expression);
+        // A named constant folded into a STRUCT default has its declared type
+        return expr.foldedConstant === true
+          ? expr.resolvedType
+          : this.strictExprType(expr.expression);
       case "UnaryExpression":
         return expr.operator === "NOT"
           ? expr.resolvedType
