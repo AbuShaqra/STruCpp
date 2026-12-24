@@ -77,6 +77,7 @@ import type {
   IECType,
   ElementaryType,
   ReferenceType,
+  EnumDefinition,
   EnumType,
   StructType,
   ArrayType,
@@ -3876,6 +3877,9 @@ export class TypeChecker {
       }
       if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
+      }
+      if (t.definition.kind === "EnumDefinition") {
+        this.checkEnumTextValues(t.definition);
       }
       if (
         t.defaultValue &&
@@ -30334,6 +30338,34 @@ export class TypeChecker {
       value.sourceSpan.startCol,
       value.sourceSpan.file,
     );
+  }
+
+  /**
+   * `E : CHAR (A := 'a')`: a one-character literal is the character's code.
+   * Any other text, or a text of an enumeration of numbers, is refused.
+   */
+  private checkEnumTextValues(def: EnumDefinition): void {
+    const base = def.baseType?.name;
+    for (const { value } of def.members) {
+      if (value === undefined) continue;
+      const literal = unparenthesized(value);
+      if (
+        literal.kind !== "LiteralExpression" ||
+        (literal.literalType !== "STRING" && literal.literalType !== "WSTRING")
+      ) {
+        continue;
+      }
+      if (base !== undefined && this.charTypeOfName(base) !== undefined) {
+        this.checkCharInitialValue(base, literal);
+        continue;
+      }
+      this.addError(
+        `The value of an enumeration of ${(base ?? "INT").toUpperCase()} is a number, not a ${this.charLiteralSourceType(literal)}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+    }
   }
 
   /** The type a literal names: its prefix when typed, else its literal type. */

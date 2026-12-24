@@ -9912,6 +9912,7 @@ export class SemanticAnalyzer {
       case "EnumDefinition":
         if (def.baseType) {
           this.validateSingleTypeReference(def.baseType, `ENUM '${typeName}'`);
+          this.checkEnumBase(def.baseType);
         }
         break;
       case "TypeReference":
@@ -9919,6 +9920,29 @@ export class SemanticAnalyzer {
         this.validateSingleTypeReference(def, `type alias '${typeName}'`);
         break;
     }
+  }
+
+  /** An enumeration's values are numbers or characters: no text, REAL, date or duration holds them. */
+  private checkEnumBase(base: TypeReference): void {
+    const { name } = this.throughAliases(base);
+    const elementary =
+      ELEMENTARY_TYPES[canonicalElementaryName(name.toUpperCase())];
+    if (
+      elementary === undefined ||
+      !(["ANY_REAL", "ANY_STRING", "ANY_DATE"] as const).some((c) =>
+        isTypeInCategory(elementary, c),
+      ) ||
+      ["CHAR", "WCHAR"].includes(elementary.name)
+    ) {
+      return;
+    }
+    const at = base.sourceSpan;
+    this.addError(
+      `An enumeration needs an integer, bit string or character type as its base, not ${base.name.toUpperCase()}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
   }
 
   // =============================================================================
