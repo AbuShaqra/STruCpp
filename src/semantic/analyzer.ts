@@ -143,6 +143,7 @@ import {
   isConstantSymbol,
 } from "./symbol-table.js";
 import { typeAccumulators } from "./il-accumulators.js";
+import { lowerIlSetReset } from "./il-set-reset.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
@@ -1090,22 +1091,20 @@ export class SemanticAnalyzer {
     // Before type checking, so every later pass sees the unqualified form.
     this.resolveGlobalListAccess(ast);
     this.qualifyValuesNamedAsTypes(ast);
-    typeAccumulators(
-      ast,
-      this.symbolTables,
-      () => {
-        const checker = new TypeChecker(
-          this.symbolTables,
-          this.stdRegistry,
-          false,
-          this.features,
-        );
-        checker.useUnit(ast);
-        return checker;
-      },
-      (message, span) =>
-        this.addError(message, span.startLine, span.startCol, span.file),
-    );
+    const ilChecker = (): TypeChecker => {
+      const checker = new TypeChecker(
+        this.symbolTables,
+        this.stdRegistry,
+        false,
+        this.features,
+      );
+      checker.useUnit(ast);
+      return checker;
+    };
+    const ilError = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    lowerIlSetReset(ast, this.symbolTables, ilChecker, ilError);
+    typeAccumulators(ast, this.symbolTables, ilChecker, ilError);
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
     this.validateVendorFormFeatures(ast);

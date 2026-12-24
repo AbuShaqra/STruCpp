@@ -303,3 +303,147 @@ END_TEST
     expect(r.status).toBe(0);
   });
 });
+
+describe("IL: S and R with a block instance", () => {
+  const errorsOf = (declarations: string, body: string): string[] =>
+    compile(
+      `PROGRAM Main\nVAR ${declarations} END_VAR\n${body}\nEND_PROGRAM\n`,
+      {
+        libraries,
+      },
+    ).errors.map((e) => `${e.line}: ${e.message}`);
+
+  it("names the way out where the block has no such input", () => {
+    expect(errorsOf("c : SR;", "LD TRUE\nS c")).toEqual([
+      "4: S needs a BOOL or an instance with an input S, and SR has none; use S1",
+    ]);
+    expect(errorsOf("c : RS;", "LD TRUE\nR c")).toEqual([
+      "4: R needs a BOOL or an instance with an input R, and RS has none; use R1",
+    ]);
+    expect(errorsOf("t : TON;", "LD TRUE\nR t")).toEqual([
+      "4: R needs a BOOL or an instance with an input R, and TON has none",
+    ]);
+  });
+
+  it("does not take an IF of ST for one", () => {
+    expect(errorsOf("c : CTU;", "IF TRUE THEN c := TRUE; END_IF;")).toEqual([
+      "3: Cannot assign BOOL to CTU",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("stores the input and calls the block", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR n, cv : INT; c : CTU := (PV := 9); s : SR; r : RS; qs, qr : BOOL; END_VAR
+LD n
+ADD 1
+ST n
+LD TRUE
+CAL c(CU := FALSE)
+CU c
+LD n
+EQ 3
+R c
+LD c.CV
+ST cv
+LD n
+EQ 2
+S1 s
+S r
+LD n
+EQ 4
+R s
+R1 r
+LD s.Q1
+ST qs
+LD r.Q1
+ST qr
+END_PROGRAM
+`,
+        ["CV", "QS", "QR"],
+        [0, 1, 2, 3, 4],
+      ),
+    ).toEqual(["1 0 0", "2 1 1", "0 1 1", "0 0 0", "1 0 0"]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "does so for every form of instance and beside jumps",
+    () => {
+      expect(
+        run(
+          `TYPE D : RS; T : STRUCT m : RS; END_STRUCT; END_TYPE
+VAR_GLOBAL g : RS; END_VAR
+FUNCTION_BLOCK Count
+VAR_INPUT S, R : BOOL; END_VAR
+VAR_OUTPUT n : INT; END_VAR
+IF S THEN n := n + 1; END_IF;
+IF R THEN n := 0; END_IF;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Count
+SUPER();
+END_FUNCTION_BLOCK
+FUNCTION ByRef : BOOL
+VAR_IN_OUT c : RS; END_VAR
+LD TRUE
+S c
+LD c.Q1
+ST ByRef
+END_FUNCTION
+FUNCTION_BLOCK Jumps
+VAR_INPUT skip : BOOL; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR u : Count; b : BOOL; END_VAR
+LD TRUE
+S b
+S u
+LD skip
+JMPC done
+S1st: LD b
+S u
+done: LD u.n
+ST o
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  a : ARRAY[0..1] OF D; t : T; ta : ARRAY[0..1] OF T; d : Derived; j, k : Jumps;
+  x : RS; i : INT := 1; w : WORD; b : ARRAY[0..1] OF BOOL;
+  q1, q2, q3, q4, q5, q6 : BOOL; dn, jo, ko : INT;
+END_VAR
+LD TRUE
+S a[i]
+S t.m
+S ta[i].m
+S g
+S d
+S w.3
+S b[i]
+LD a[1].Q1
+ST q1
+LD t.m.Q1
+ST q2
+LD ta[1].m.Q1
+ST q3
+LD g.Q1
+ST q4
+LD b[1]
+ST q5
+ByRef(c := x)
+ST q6
+LD d.n
+ST dn
+CAL j(skip := TRUE)
+CAL k(skip := FALSE)
+LD j.o
+ST jo
+LD k.o
+ST ko
+END_PROGRAM
+`,
+          ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "W", "DN", "JO", "KO"],
+          [0, 1],
+        ),
+      ).toEqual(["1 1 1 1 1 1 8 1 1 2", "1 1 1 1 1 1 8 2 2 4"]);
+    },
+  );
+});

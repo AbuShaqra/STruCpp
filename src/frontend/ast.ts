@@ -939,6 +939,8 @@ export interface IfStatement extends ASTNode {
   elseStatements: Statement[];
   /** Set when written `RETURN (cond);`: the RETURN statement; needs the feature conditional_return. */
   conditionalReturn?: SourceSpan;
+  /** Set for the IL instruction `S x` or `R x`, written `IF acc THEN x := TRUE; END_IF;` (semantic/il-set-reset.ts). */
+  ilOperator?: "S" | "R";
 }
 
 /**

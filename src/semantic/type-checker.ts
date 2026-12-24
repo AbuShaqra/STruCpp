@@ -45547,6 +45547,14 @@ export class TypeChecker {
     return out;
   }
 
+  /** The names of the VAR_INPUTs of a function block type, upper-cased; undefined for another type. */
+  blockInputNames(typeName: string): string[] | undefined {
+    if (!this.isFbTypeName(this.aliasBase(typeName))) return undefined;
+    return (this.fbInputsOf(typeName) ?? [])
+      .filter((i) => !i.inOut)
+      .map((i) => i.name.toUpperCase());
+  }
+
   /** The VAR_INPUT and VAR_IN_OUT of a function block type, its bases' first; a library's too. */
   private fbInputsOf(fbTypeName: string): CallInput[] | undefined {
     const fromBlocks = (blocks: readonly VarBlock[]): CallInput[] =>
