@@ -366,3 +366,87 @@ describe("a store outside a subrange", () => {
     expect(run(RANGES + ranged(vars, "r := x;"))).toBe("3");
   });
 });
+
+const HIDDEN = `TYPE E : (A, B, C); END_TYPE
+TYPE S : INT(1..5); END_TYPE
+TYPE ST : STRUCT k : E; END_STRUCT END_TYPE
+FUNCTION F : E F := B; END_FUNCTION
+FUNCTION FI : INT VAR_INPUT x : E; END_VAR FI := TO_INT(x); END_FUNCTION
+FUNCTION G : INT G := 7; END_FUNCTION
+FUNCTION_BLOCK FB VAR_OUTPUT m : E := B; END_VAR END_FUNCTION_BLOCK
+`;
+
+describe.skipIf(!hasGpp)("a variable named as a library's declaration", () => {
+  // Name, sources before the program, VARs, body, r
+  const RUNS: Array<[string, string, string, string, string]> = [
+    [
+      "an INT",
+      "",
+      "e : INT := 1; x : LA.E := LA.E.B;",
+      "r := SEL(x = LA.E.B, 0, 5) + e;",
+      "6",
+    ],
+    [
+      "LA.E#B",
+      "",
+      "e : INT; x : LA.E := LA.E#B;",
+      "r := SEL(x = LA.E#B, 0, 5);",
+      "5",
+    ],
+    [
+      "of the type itself",
+      "",
+      "e : E := E.B;",
+      "r := SEL(e = LA.E.B, 0, 5);",
+      "5",
+    ],
+    [
+      "a FUNCTION's result",
+      "",
+      "e : INT; x : LA.E;",
+      "x := LA.F(); r := SEL(x = LA.E.B, 0, 5) + FI(LA.E.C);",
+      "7",
+    ],
+    [
+      "blocks and STRUCTs",
+      "",
+      "e : INT; f1 : FB; q : LA.ST;",
+      "f1(); q.k := LA.E.B; r := SEL(f1.m = q.k, 0, 5);",
+      "5",
+    ],
+    [
+      "in another POU",
+      "FUNCTION H : E VAR e : INT; END_VAR e := 1; H := LA.E.C; END_FUNCTION",
+      "x : E;",
+      "x := H(); r := TO_INT(x);",
+      "2",
+    ],
+    [
+      "types of the sources",
+      "TYPE MS : STRUCT f : E := E.C; END_STRUCT END_TYPE\nTYPE AE : E; END_TYPE",
+      "e : INT; q : MS; a1 : AE := LA.E.B;",
+      "r := TO_INT(q.f) * 10 + TO_INT(a1);",
+      "21",
+    ],
+    [
+      "a STRUCT's own member B",
+      "TYPE SX : STRUCT B : INT; END_STRUCT END_TYPE",
+      "e : SX;",
+      "e.B := 4; r := e.B + TO_INT(LA.E.B);",
+      "5",
+    ],
+    [
+      "a FUNCTION also called bare",
+      "FUNCTION K : INT K := G(); END_FUNCTION",
+      "g : INT := 3;",
+      "r := LA.G() * 10 + K() + g;",
+      "80",
+    ],
+    ["a subrange", "", "s : LA.S := 3; x : LA.S;", "x := 4; r := s + x;", "7"],
+  ];
+  it.each(RUNS)("%s", (_name, before, vars, body, value) => {
+    const la = library("LA", HIDDEN, "twincat");
+    const source = `${before}\nPROGRAM Main VAR r : INT; ${vars} END_VAR ${body} END_PROGRAM`;
+    expect(run(source, "twincat", [la])).toBe(value);
+  });
+});

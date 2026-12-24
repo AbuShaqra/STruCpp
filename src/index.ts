@@ -140,6 +140,7 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
+  hiddenDeclarationRenames,
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
@@ -2782,12 +2783,25 @@ function runPipeline(
     }
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
+    const renamesHidden =
+      mergedOptions.cppNamesAsDeclared !== true &&
+      groupMetadata === undefined &&
+      hasFeature(dialect.features, FEATURES.library_namespaces);
+    const renamedAnyway = renamesHidden
+      ? hiddenDeclarationRenames(
+          ast,
+          mergedOptions.testFiles ?? [],
+          mergedOptions.libraries ?? [],
+          () => "",
+        )
+      : undefined;
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
       {
         // A library compile renames nothing: its archive would record the renamed names
         ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
+        ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         warn: (message, span) =>
           warnings.push({
@@ -2821,7 +2835,12 @@ function runPipeline(
           structuredClone(testFile),
           ast,
           mergedOptions.libraries ?? [],
-          { clashRenames, enabled: true, featureMessage: () => "" },
+          {
+            clashRenames,
+            ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
+            enabled: true,
+            featureMessage: () => "",
+          },
         );
       }
     }
