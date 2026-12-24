@@ -442,6 +442,27 @@ interface PouContext {
   /** The variables in scope, own before owner's before global, by upper-cased name. */
   vars: Map<string, TypeReference>;
   unit: CompilationUnit;
+  /** The blocks of the FUNCTION, METHOD or ACTION itself; the PROGRAM's or FUNCTION_BLOCK's are its owner's. */
+  own: readonly VarBlock[];
+  owner?: ProgramDeclaration | FunctionBlockDeclaration;
+  index: UnitBodies;
+}
+
+/** A reference to `operand` stored in the plain variable `target`, both upper-cased. */
+interface TakenReference {
+  pou: PouContext;
+  target: string;
+  operand: string;
+}
+
+/** The bodies of a unit, and what their calls may do to a variable another one steps. */
+interface UnitBodies {
+  /** By the declaration the body belongs to. */
+  bodies: Map<ASTNode, PouContext>;
+  globals: readonly VarBlock[];
+  taken: TakenReference[];
+  /** Per variable: whether a body stores to it, as its own instance's and as another's. */
+  stores: Map<VarDeclaration, Map<PouContext, [boolean?, boolean?]>>;
 }
 
 /** Map each FOR loop of `unit` to the POU it is written in. */
@@ -453,9 +474,17 @@ function mapLoopPous(
     ...unit.globalVarBlocks,
     ...unit.configurations.flatMap((c) => c.varBlocks),
   ];
+  const index: UnitBodies = {
+    bodies: new Map(),
+    globals,
+    taken: [],
+    stores: new Map(),
+  };
   const add = (
+    node: ASTNode,
     body: readonly ASTNode[],
     blocks: ReadonlyArray<readonly VarBlock[]>,
+    owner?: ProgramDeclaration | FunctionBlockDeclaration,
   ): void => {
     const vars = new Map<string, TypeReference>();
     for (const list of [globals, ...[...blocks].reverse()]) {
@@ -465,7 +494,16 @@ function mapLoopPous(
         }
       }
     }
-    const ctx: PouContext = { body, vars, unit };
+    const ctx: PouContext = {
+      body,
+      vars,
+      unit,
+      own: owner !== undefined && blocks.length === 1 ? [] : (blocks[0] ?? []),
+      ...(owner !== undefined ? { owner } : {}),
+      index,
+    };
+    index.bodies.set(node, ctx);
+    index.taken.push(...takenReferences(ctx));
     for (const stmt of body) {
       walkAST(stmt, (n) => {
         if (n.kind === "ForStatement") out.set(n as ForStatement, ctx);
@@ -473,52 +511,244 @@ function mapLoopPous(
     }
   };
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
-    add(pou.body, [pou.varBlocks]);
-    for (const m of pou.methods) add(m.body, [m.varBlocks, pou.varBlocks]);
-    for (const a of pou.actions) add(a.body, [pou.varBlocks]);
+    add(pou, pou.body, [pou.varBlocks], pou);
+    for (const m of pou.methods) {
+      add(m, m.body, [m.varBlocks, pou.varBlocks], pou);
+    }
+    for (const a of pou.actions) add(a, a.body, [pou.varBlocks], pou);
   }
-  for (const f of unit.functions) add(f.body, [f.varBlocks]);
+  for (const f of unit.functions) add(f, f.body, [f.varBlocks]);
+}
+
+/** `owner` and the FUNCTION_BLOCKs of the unit it extends, nearest first. */
+function lineage(
+  unit: CompilationUnit,
+  owner: ProgramDeclaration | FunctionBlockDeclaration | undefined,
+): Array<ProgramDeclaration | FunctionBlockDeclaration> {
+  const out: Array<ProgramDeclaration | FunctionBlockDeclaration> = [];
+  let at = owner;
+  while (at !== undefined && !out.includes(at)) {
+    out.push(at);
+    const base: string | undefined =
+      at.kind === "FunctionBlockDeclaration" ? at.extends : undefined;
+    at = base === undefined ? undefined : blockNamed(unit, base.toUpperCase());
+  }
+  return out;
+}
+
+/** The declaration `upper` names in `pou`; a VAR_EXTERNAL names its global. */
+function declarationOf(
+  pou: PouContext,
+  upper: string,
+): VarDeclaration | undefined {
+  const levels = [
+    pou.own,
+    ...lineage(pou.unit, pou.owner).map((o) => o.varBlocks),
+  ];
+  const find = (
+    blocks: readonly VarBlock[],
+  ): { decl: VarDeclaration; external: boolean } | undefined => {
+    for (const b of blocks) {
+      for (const decl of b.declarations) {
+        if (decl.names.some((n) => n.toUpperCase() === upper)) {
+          return { decl, external: b.blockType === "VAR_EXTERNAL" };
+        }
+      }
+    }
+    return undefined;
+  };
+  for (const blocks of levels) {
+    const found = find(blocks);
+    if (found?.external === true) break;
+    if (found !== undefined) return found.decl;
+  }
+  return find(pou.index.globals)?.decl;
+}
+
+/** The bodies `call` in `pou` runs: `own` when on the instance `pou` runs on. */
+function calledBody(
+  call: FunctionCallExpression | MethodCallExpression,
+  pou: PouContext,
+): { body: PouContext; own: boolean } | undefined {
+  const blockOf = (name: string): FunctionBlockDeclaration | undefined => {
+    const type = pou.vars.get(name.toUpperCase());
+    return type === undefined || type.arrayDimensions !== undefined
+      ? undefined
+      : blockNamed(pou.unit, type.name.toUpperCase());
+  };
+  const member = (
+    owner: ProgramDeclaration | FunctionBlockDeclaration | undefined,
+    name: string,
+    own: boolean,
+  ): { body: PouContext; own: boolean } | undefined => {
+    for (const o of lineage(pou.unit, owner)) {
+      const found =
+        declarationNamed(o.methods, name) ?? declarationNamed(o.actions, name);
+      const body = found && pou.index.bodies.get(found);
+      if (body !== undefined) return { body, own };
+    }
+    return undefined;
+  };
+  let object: string | undefined;
+  let name: string;
+  if (call.kind === "MethodCallExpression") {
+    object = plainName(call.object)?.toUpperCase();
+    if (object === undefined) return undefined;
+    name = call.methodName.toUpperCase();
+  } else {
+    if (call.instance !== undefined) return undefined;
+    const parts = call.functionName.toUpperCase().split(".");
+    if (parts.length > 2) return undefined;
+    name = parts[parts.length - 1]!;
+    if (parts.length === 2) object = parts[0]!;
+  }
+  if (object === "THIS") return member(pou.owner, name, true);
+  if (object === "SUPER") {
+    return member(lineage(pou.unit, pou.owner)[1], name, true);
+  }
+  if (object !== undefined) return member(blockOf(object), name, false);
+  const mine = member(pou.owner, name, true);
+  if (mine !== undefined) return mine;
+  const callee = pou.vars.has(name)
+    ? blockOf(name)
+    : declarationNamed(pou.unit.functions, name);
+  const body = callee && pou.index.bodies.get(callee);
+  return body === undefined ? undefined : { body, own: false };
 }
 
 /**
- * The plain variables of `pou` that are given a reference to `control`
- * (`r := REF(i)`, `p := ADR(i)`, `r REF= i`), by upper-cased name.
+ * Whether a call that runs `pou` stores to the variable `decl`, named `upper`:
+ * directly, through a reference to it, as a FOR control variable, or in a
+ * body it calls. `own` tells the call is on the instance `decl` belongs to.
  */
-function aliasesOf(pou: PouContext, control: string): Set<string> {
-  const out = new Set<string>();
-  const isRefTo = (e: ASTNode): boolean => {
-    if (e.kind === "RefExpression") {
-      return plainName((e as RefExpression).operand)?.toUpperCase() === control;
+function bodyStoresTo(
+  pou: PouContext,
+  own: boolean,
+  upper: string,
+  decl: VarDeclaration,
+): boolean {
+  let known = pou.index.stores.get(decl);
+  if (known === undefined) {
+    known = new Map();
+    pou.index.stores.set(decl, known);
+  }
+  const slot = own ? 0 : 1;
+  const cached = known.get(pou)?.[slot];
+  if (cached !== undefined) return cached;
+  const global = pou.index.globals.some((b) => b.declarations.includes(decl));
+  const seen = new Map<PouContext, Set<boolean>>();
+  const pending = [{ body: pou, own }];
+  let stores = false;
+  while (!stores && pending.length > 0) {
+    const at = pending.pop()!;
+    const visited = seen.get(at.body) ?? new Set<boolean>();
+    if (visited.has(at.own)) continue;
+    seen.set(at.body, visited.add(at.own));
+    const reaches = global || at.own;
+    const names = reaches && declarationOf(at.body, upper) === decl;
+    const aliases = reaches
+      ? aliasesOf(at.body, upper, decl)
+      : new Set<string>();
+    for (const stmt of at.body.body) {
+      walkAST(stmt, (n) => {
+        if (n.kind === "AssignmentStatement") {
+          const a = n as AssignmentStatement;
+          if (
+            (names && storesTo(a, upper)) ||
+            storesThrough(a, aliases, at.body)
+          ) {
+            stores = true;
+          }
+        } else if (n.kind === "ForStatement") {
+          if (
+            names &&
+            (n as ForStatement).controlVariable.toUpperCase() === upper
+          ) {
+            stores = true;
+          }
+        } else if (
+          n.kind === "FunctionCallExpression" ||
+          n.kind === "MethodCallExpression"
+        ) {
+          const next = calledBody(
+            n as FunctionCallExpression | MethodCallExpression,
+            at.body,
+          );
+          if (next !== undefined) {
+            pending.push({ body: next.body, own: at.own && next.own });
+          }
+        }
+      });
     }
-    if (e.kind !== "FunctionCallExpression") return false;
+  }
+  const slots = known.get(pou) ?? [];
+  slots[slot] = stores;
+  known.set(pou, slots);
+  return stores;
+}
+
+/** Each `r := REF(i)`, `p := ADR(i)` and `r REF= i` of plain variables in `pou`. */
+function takenReferences(pou: PouContext): TakenReference[] {
+  const out: TakenReference[] = [];
+  const operandOf = (e: ASTNode): string | undefined => {
+    if (e.kind === "RefExpression") {
+      return plainName((e as RefExpression).operand);
+    }
+    if (e.kind !== "FunctionCallExpression") return undefined;
     const call = e as FunctionCallExpression;
     const fn = call.functionName.toUpperCase();
-    if ((fn !== "REF" && fn !== "ADR") || call.arguments.length !== 1) {
-      return false;
-    }
-    return plainName(call.arguments[0]!.value)?.toUpperCase() === control;
+    return (fn === "REF" || fn === "ADR") && call.arguments.length === 1
+      ? plainName(call.arguments[0]!.value)
+      : undefined;
   };
   for (const stmt of pou.body) {
     walkAST(stmt, (n) => {
+      let target: string | undefined;
+      let operand: string | undefined;
       if (n.kind === "AssignmentStatement") {
         const a = n as AssignmentStatement;
-        const target = plainName(a.target);
-        if (target !== undefined && isRefTo(a.value)) {
-          out.add(target.toUpperCase());
-        }
+        target = plainName(a.target);
+        operand = operandOf(a.value);
       } else if (n.kind === "RefAssignStatement") {
         const a = n as RefAssignStatement;
-        const target = plainName(a.target);
-        if (
-          target !== undefined &&
-          plainName(a.source)?.toUpperCase() === control
-        ) {
-          out.add(target.toUpperCase());
-        }
+        target = plainName(a.target);
+        operand = plainName(a.source);
       }
+      if (target === undefined || operand === undefined) return;
+      out.push({
+        pou,
+        target: target.toUpperCase(),
+        operand: operand.toUpperCase(),
+      });
     });
   }
-  out.delete(control);
+  return out;
+}
+
+/**
+ * The plain variables of `pou` that are given a reference to `control`, there
+ * or in another body that shares both (globals, a FUNCTION_BLOCK's members),
+ * by upper-cased name. `decl` is the declaration `control` names.
+ */
+function aliasesOf(
+  pou: PouContext,
+  control: string,
+  decl: VarDeclaration | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  const here = declarationOf(pou, control) === decl;
+  for (const t of pou.index.taken) {
+    if (t.operand !== control || out.has(t.target)) continue;
+    if (t.pou === pou) {
+      if (here) out.add(t.target);
+    } else if (decl !== undefined && declarationOf(t.pou, control) === decl) {
+      const shared = declarationOf(t.pou, t.target);
+      if (shared !== undefined && declarationOf(pou, t.target) === shared) {
+        out.add(t.target);
+      }
+    }
+  }
+  if (here) out.delete(control);
   return out;
 }
 
@@ -749,8 +979,10 @@ export function iec3Warnings(
         const loop = node as ForStatement;
         const control = loop.controlVariable.toUpperCase();
         const pou = loopPou.get(loop);
+        const decl =
+          pou === undefined ? undefined : declarationOf(pou, control);
         const aliases =
-          pou === undefined ? new Set<string>() : aliasesOf(pou, control);
+          pou === undefined ? new Set<string>() : aliasesOf(pou, control, decl);
         // The AST holds names upper-cased: spell it as the FOR statement does
         const spelling =
           locate?.(loop.controlVariable, loop.sourceSpan).spelling ??
@@ -778,6 +1010,23 @@ export function iec3Warnings(
               return;
             }
             const call = inner as FunctionCallExpression | MethodCallExpression;
+            const run =
+              pou === undefined || decl === undefined
+                ? undefined
+                : calledBody(call, pou);
+            if (
+              run !== undefined &&
+              bodyStoresTo(run.body, run.own, control, decl!)
+            ) {
+              const called = (
+                call.kind === "MethodCallExpression"
+                  ? call.methodName
+                  : call.functionName
+              ).replace(/^.*\./, "");
+              const shown =
+                locate?.(called, call.sourceSpan).spelling ?? called;
+              changed(call.sourceSpan, ` (here by the call of '${shown}')`);
+            }
             const slots =
               pou !== undefined && inner.kind === "FunctionCallExpression"
                 ? paramSlots(inner as FunctionCallExpression, pou)

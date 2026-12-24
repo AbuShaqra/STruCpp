@@ -266,3 +266,102 @@ END_FUNCTION
     expect(warnings.some((w) => w.endsWith(message))).toBe(false);
   });
 });
+
+describe("iec-3: a FOR control variable changed by a call in the body", () => {
+  const sites = (source: string): string[] =>
+    run(source, { dialect: "iec-3" })
+      .warnings.filter((w) => w.includes("FOR control variable"))
+      .map((w) => (w.match(/^\d+:\d+|\(here[^)]*\)/g) ?? []).join(" "));
+
+  const DECLS = `VAR_GLOBAL gi : INT; gq : REF_TO INT; END_VAR
+FUNCTION Fd : INT
+VAR_EXTERNAL gi : INT; END_VAR
+gi := 0;
+END_FUNCTION
+FUNCTION Fz : INT
+VAR_EXTERNAL gi : INT; END_VAR
+VAR q : REF_TO INT; END_VAR
+q := REF(gi); q^ := 0;
+END_FUNCTION
+FUNCTION Fset : INT
+VAR_EXTERNAL gi : INT; gq : REF_TO INT; END_VAR
+gq := REF(gi);
+END_FUNCTION
+FUNCTION Fown : INT
+VAR gi : INT; q : REF_TO INT; END_VAR
+q := REF(gi); q^ := 0; gi := 3;
+END_FUNCTION
+FUNCTION Fread : INT
+VAR_EXTERNAL gi : INT; END_VAR
+VAR q : REF_TO INT; END_VAR
+q := REF(gi); Fread := q^;
+END_FUNCTION
+FUNCTION Fdeep : INT
+Fdeep := Fz();
+END_FUNCTION
+FUNCTION_BLOCK Gb
+VAR_EXTERNAL gi : INT; END_VAR
+METHOD M : INT
+gi := 0;
+END_METHOD
+gi := 0;
+END_FUNCTION_BLOCK
+`;
+  const main = (body: string): string =>
+    `PROGRAM Main VAR_EXTERNAL gi : INT; gq : REF_TO INT; END_VAR VAR k : INT; g : Gb; END_VAR
+FOR gi := 0 TO 3 DO
+${body}
+END_FOR;
+END_PROGRAM
+${DECLS}`;
+
+  it.each([
+    ["k := Fz();", "3:6 (here by the call of 'Fz')"],
+    ["k := Fd();", "3:6 (here by the call of 'Fd')"],
+    ["k := Fdeep();", "3:6 (here by the call of 'Fdeep')"],
+    ["g();", "3:1 (here by the call of 'g')"],
+    ["k := g.M();", "3:6 (here by the call of 'M')"],
+    ["gq^ := 0;", "3:1 (here through a reference to it)"],
+  ])("warns: %s", (body, site) => {
+    expect(sites(main(body))).toEqual([site]);
+  });
+
+  it("does not warn for another variable of the name or a read", () => {
+    expect(sites(main("k := Fown();\nk := Fread();\nk := Fset();"))).toEqual(
+      [],
+    );
+  });
+
+  it("follows the members of the block's own instance only", () => {
+    expect(
+      sites(`FUNCTION_BLOCK Ba
+VAR i : INT; END_VAR
+METHOD W : INT
+i := 0;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Bb EXTENDS Ba
+VAR o : Ba; k : INT; END_VAR
+METHOD L : INT
+FOR i := 0 TO 3 DO
+k := W();
+k := THIS.W();
+k := SUPER.W();
+k := o.W();
+END_FOR;
+END_METHOD
+END_FUNCTION_BLOCK
+`),
+    ).toEqual([
+      "11:6 (here by the call of 'W')",
+      "12:6 (here by the call of 'W')",
+      "13:6 (here by the call of 'W')",
+    ]);
+  });
+
+  it("gives no warning by default", () => {
+    expect(
+      run(main("k := Fz();")).warnings.filter((w) => w.includes("FOR")),
+    ).toEqual([]);
+  });
+});
