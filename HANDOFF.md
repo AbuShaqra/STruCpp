@@ -267,7 +267,7 @@ This file is the summary; that file is the detail.
   SIZEOF of a REFERENCE TO, a returned one too, is the size of its target (probes 49 and 50; `iec_size_of_type`).
   From the review, measured in probes 51 to 53: `X_TO_Y(v)` takes `v` as an X first (`INT_TO_DINT` of the UINT 65528 is -8); a sum of 8- or
   16-bit enumerations is cut by a conversion only, not by MAX, LIMIT, SHL or AND/OR; `NOT i = -8` is FALSE and `CASE NOT i OF -8` no match for an
-  INT, both match for a DINT; `ABS` of an unsigned difference is that difference in TwinCAT (-200), ours its absolute value.
+  INT, both match for a DINT; `ABS` of an unsigned difference is that difference in TwinCAT (switch `unsigned_abs`).
   (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
   global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
@@ -489,15 +489,26 @@ This file is the summary; that file is the detail.
   without a fault. (F229) a library STRUCT took a list; an operator's value, an enumeration value and a STRUCT for a composite were g++ errors. (F230) a library FUNCTION's arguments are checked. (F231) an alias of REFERENCE TO is its target for bits, as a
   FUNCTION's result, for an enumeration output, in `x : RAR REF= a` and through an alias of an alias; bits of `AW : WORD` too. (F232) test files take `.FN()`, `.B1`, `.EN.B1`. (F233) `h.s.a` and `x : RI REF= b` with `b : AI` build. (F234) `((a := 5))` is refused.
   A FOR control variable is no reference, inline or by an alias, on purpose.
-- **Last reference arguments (2026-12-24, branch `fix/findings-last-references`, merged):** (F238) an INT for a library FUNCTION's input of `REFERENCE TO SR` is refused with a message. (F239) `TI(p^)` with a POINTER TO, `x REF= p` with `x : REFERENCE TO PAR`,
+- **Last reference arguments (2026-12-24, merged):** (F238) an INT for a library FUNCTION's input of `REFERENCE TO SR` is refused with a message. (F239) `TI(p^)` with a POINTER TO, `x REF= p` with `x : REFERENCE TO PAR`,
   `PAR : POINTER TO AR`, and `x : RAI REF= a` with `RAI : REFERENCE TO ARRAY[0..1] OF INT` work. (F236) a member of the STRUCT a PROPERTY gives (`p.S.x`) is refused as the property's value is. Test: `library-reference-aliases-e2e`.
   A library's STRUCT, enumeration and subrange are checked in references as the sources' are. (F237) Under `iec-3` and `--strict` a subrange of an integer is no operand of AND, OR, XOR, NOT, SHL and the like, nor an enumeration in a bound: neither is ANY_BIT.
 - **References between enumerations (F240, 2026-12-24, branch `feature/enumeration-references`, merged):** with `enum_conversions` a REFERENCE TO an enumeration binds a variable of another enumeration or integer of the same base type, and the reverse, as TwinCAT does; another base type is refused (C0032, C0201; Probe95).
   The checker marks the variable (`boundAs`, `sharesEnumBase`), codegen wraps it (`boundAsTarget`, runtime `iec_bound_as`, layout-checked). VAR_IN_OUT was copied in and out already. REF_TO and POINTER TO are unchanged. Test: `enumeration-references-e2e`.
   Elements of ARRAY and STRUCT initial values and FB_init arguments given as `REF(x)` are checked too (`refuseElementBinding`): another type was a g++ error, or for an integer a crash at run time. UINT for a REFERENCE TO WORD (USINT for BYTE), which some of these forms took, is refused as with `REF=`.
-- **Small reference findings (2026-12-24, branch `fix/findings-small-leftovers`, merged):** (F242, F243, F244, F246, F247, F248) and older gaps. A REFERENCE TO a STRUCT binds one that EXTENDS it (`boundAs`, as for enumerations), `F((x))` and `F(REF(x))` bind x, an ARRAY of an alias of an enumeration binds as that of the enumeration: TwinCAT accepts all (Probe96).
+- **Small reference findings (2026-12-24, merged):** (F242, F243, F244, F246, F247, F248) and older gaps. A REFERENCE TO a STRUCT binds one that EXTENDS it (`boundAs`, as for enumerations), `F((x))` and `F(REF(x))` bind x, an ARRAY of an alias of an enumeration binds as that of the enumeration: TwinCAT accepts all (Probe96).
   A bit named by a constant works behind a REFERENCE TO (`z.w.kb`), a member behind an alias of one is checked, `p^.1` works through an alias of POINTER TO, a global named as an enumeration is reached (`COLOR.a`), a constant ARRAY of a library's type is folded. TwinCAT refuses a REFERENCE TO output (C0222); here it stays accepted. Test: `reference-leftovers-e2e`.
-- **Names of values and types (2026-12-24, branch `fix/findings-open-leftovers`, merged):** (F245) a bare enumeration value that a TYPE or FUNCTION_BLOCK shares its name with (`TYPE E1 : (e0, e1)`) is qualified before the checks (`qualifyValuesNamedAsTypes`: `E1#e1`), unless a variable or member of the name hides it.
+- **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, merged):** with `same_width_comparison` (TwinCAT
+  set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string compare and return the signed type of the widest, 32 bits at least, a typed
+  constant (`INT#5`) counting as a variable; an unsigned one beside an untyped negative constant compares as unsigned (`MAX(ud, -1)` is 4294967295)
+  (`markSelectionType`, `selectAs`), measured in TwinCAT 4026.22 (Probes 105 and 106); without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
+  MIN and MAX of three or more arguments whose first two differ in type no longer fail in g++ (all are compared in their C++ common type).
+  Left: TwinCAT compares three arguments pair by pair, so beside a constant past 32 bits a UDINT past DINT is first cut to DINT there; here all are LINT.
+  Open, new: a plain difference of UINTs is the 32-bit unsigned number in TwinCAT (`l := u - u3` is 4294967096, `(u - u3) > 5` TRUE; Probe107), here -200.
+  New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
+  200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
+  SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. Open: CTU, CTD and CTUD have `PV` and `CV` as INT (IEC); TwinCAT has WORD, which needs a switch
+  of its own. Test `mixed-sign-selection-e2e.test.ts`.
+- **Names of values and types (2026-12-24, merged):** (F245) a bare enumeration value that a TYPE or FUNCTION_BLOCK shares its name with (`TYPE E1 : (e0, e1)`) is qualified before the checks (`qualifyValuesNamedAsTypes`: `E1#e1`), unless a variable or member of the name hides it.
   (F241) `libraryConstantTable` gives a constant's type through the library's aliases and subranges, so `iec-3` refuses `K AND 4` in a bound as in the sources. (F249) `registerLibrarySymbols` takes the archive's dependencies: in a manifest a plain `EA` beside an own `EA` with a `cppName` is the dependency's.
   From batch 6's review: a REFERENCE TO a STRUCT does not bind a derived one whose first BIT member shares a byte with the base's last (`sharesBitStorage`); `F(REF(a))` binds an ARRAY; REF_TO an alias of an enumeration is compared as the enumeration; `COLOR.red` of a global STRUCT is its member.
   Open from it: `s.pw^.1` with a member of an alias of POINTER TO; a constant ARRAY of a library's type in a bound (`ARRAY[0..KA[0]]`); g++ errors for `F(a1)` of a REFERENCE TO ARRAY input, `FK(x)` with x a REFERENCE TO an INTERFACE, `g(o => e)` with a REFERENCE TO output into a plain enumeration, `p^.kw` and `w.kb` with a named bit, `COLOR.a` of a library's global.
@@ -2968,8 +2979,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 parallel, each on its own `claude/*` branch. The branch `cloud-work` holds their list (`WORKERS.tsv`), their jobs and
 rules (`WORK.md`) and the check:
 `git fetch -q origin cloud-work && git show origin/cloud-work:check-workers.sh | bash`
-QUIET (no push for 25 minutes) or MISSING (no branch): read the run's log (`RemoteTrigger`, `get_run_log`) and start the
-job again. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
+The account runs about 13 containers at once (measured 2026-12-24). A run beyond that logs `Too many tasks at once` or stays at
+`Allocating sandbox`: a run of the worker trigger waits, a scheduled one is tried again about every 6 minutes. Test shards wait in
+the same line. So NO-BRANCH mostly means waiting: do not start the job twice. `list_runs` shows `worker_status: running` for a real one.
+QUIET (no push for 25 minutes): read the run's log (`RemoteTrigger`, `get_run_log`) and start the job again if it ended. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
 `{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 12 minutes)
 ends with its session: create it again. Keep as many workers busy as is useful until Saturday morning, 2026-12-26. Nothing
 private may go into a job. A worker never merges: its branch is reviewed, tested as a whole and merged from here.

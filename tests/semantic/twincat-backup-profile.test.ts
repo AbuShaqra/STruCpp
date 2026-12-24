@@ -92,6 +92,7 @@ const EXPECTED_FEATURES = [
   "trunc_dint",
   "type_colon_optional",
   "union",
+  "unsigned_abs",
   "unsigned_not",
   "unused_declarations",
   "var_in_out_constant",

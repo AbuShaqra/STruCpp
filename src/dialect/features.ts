@@ -478,13 +478,19 @@ export const FEATURES = Object.freeze(
       constructs: ["STRING lengths as expressions"],
     },
     same_width_comparison: {
-      docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too",
+      docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too, and `MAX`, `MIN` and `LIMIT` compare in that type, a WORD or BYTE beside a signed integer as DINT, and give it",
       summary:
         "a signed and an unsigned integer compared in their width, not by value",
       constructs: [
         "comparison operators of a signed and an unsigned integer of 32 or 64 bits",
         "the variable and the end of a FOR loop of different signs",
+        "MAX, MIN and LIMIT of integers of different signs and bit strings",
       ],
+    },
+    unsigned_abs: {
+      docs: "`ABS` of an unsigned integer expression gives it unchanged, as 32 bits at least: `ABS(u - u3)` of the UINTs 100 and 300 is 4294967096; without the feature the difference is taken by value, 200. A constant is taken by value either way",
+      summary: "ABS of an unsigned integer expression leaves it unchanged",
+      constructs: ["ABS of an unsigned difference"],
     },
     action_override: {
       docs: "an ACTION of a derived FUNCTION_BLOCK with the name of an ACTION or a parameterless METHOD of its base block, or a METHOD with the name of a base ACTION, which overrides it ([below](#redeclared-actions))",

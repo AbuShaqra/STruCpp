@@ -77,7 +77,7 @@ describe("S20 item 46: MIN, MAX and LIMIT of an unsigned and a signed operand", 
 
   it("refuses a negative constant beside a 64-bit unsigned operand", () => {
     expect(at("x := LIMIT(-5, u, 20);")).toEqual([
-      "error LIMIT compares ULINT and negative constant as unsigned: a negative value counts as a large ULINT; convert one of them",
+      "error LIMIT compares ULINT and a negative constant as unsigned: a negative value counts as a large ULINT; convert one of them",
     ]);
     expect(at("x := MAX(ud, -5);")).toEqual([]);
   });
