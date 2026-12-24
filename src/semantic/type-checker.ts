@@ -2623,9 +2623,24 @@ export class TypeChecker {
     const global = this.symbolTables.globalScope;
     const visit = (value: Expression | undefined, scope: Scope): void => {
       if (value === undefined) return;
+      // An untyped INT literal is an INT here: nothing inferred it
+      const operandType = (e: Expression): IECType | undefined => {
+        let inner = e;
+        while (inner.kind === "ParenthesizedExpression") {
+          inner = inner.expression;
+        }
+        // An untyped constant composite (`-1`, `NOT FALSE`, `1 + 2`)
+        const kind = this.untypedConstantKind(inner);
+        return (
+          this.knownOperandType(e, scope) ??
+          (kind !== undefined ? this.elementaryTypes[kind] : undefined)
+        );
+      };
       walkAST(value, (node) => {
         if (node.kind === "UnaryExpression") {
-          this.refuseNegatedTimeConstant(node as UnaryExpression, scope);
+          const unary = node as UnaryExpression;
+          this.refuseNegatedTimeConstant(unary, scope);
+          this.refuseNotOfReal(unary, operandType(unary.operand));
           return;
         }
         if (node.kind === "FunctionCallExpression") {
@@ -2635,19 +2650,6 @@ export class TypeChecker {
         }
         if (node.kind !== "BinaryExpression") return;
         const expr = node as BinaryExpression;
-        // An untyped INT literal is an INT here: nothing inferred it
-        const operandType = (e: Expression): IECType | undefined => {
-          let inner = e;
-          while (inner.kind === "ParenthesizedExpression") {
-            inner = inner.expression;
-          }
-          // An untyped constant composite (`-1`, `NOT FALSE`, `1 + 2`)
-          const kind = this.untypedConstantKind(inner);
-          return (
-            this.knownOperandType(e, scope) ??
-            (kind !== undefined ? this.elementaryTypes[kind] : undefined)
-          );
-        };
         // Table 35 in a STRUCT field default or an initializer element
         this.withLeafOperandTypes(expr, scope, () => {
           if (!this.refuseTemporalOperands(expr, scope)) {
@@ -8582,24 +8584,9 @@ export class TypeChecker {
     }
     if (expr.operator === "MOD") {
       this.refuseRealMod(expr, leftType, rightType, scope);
-      // MOD's operands are integers: a `**` there is an exact integer power
-      // in its own type, unless a target already widened it
-      for (const [side, t] of [
-        [expr.left, leftType],
-        [expr.right, rightType],
-      ] as const) {
-        if (
-          this.holdsPower(side) &&
-          t?.typeKind === "elementary" &&
-          this.isIntegerType(t)
-        ) {
-          this.markIntegerPowers(
-            side,
-            this.aliasBase((t as ElementaryType).name).toUpperCase(),
-            true,
-          );
-        }
-      }
+      this.markOperandPowers(expr, leftType, rightType);
+    } else if (["AND", "OR", "XOR"].includes(expr.operator)) {
+      this.markOperandPowers(expr, leftType, rightType);
     }
 
     let type: IECType | undefined;
@@ -9172,8 +9159,8 @@ export class TypeChecker {
   }
 
   /**
-   * AND, OR or XOR of a date or time operand (`t AND 16#F0`): no C++ operator
-   * takes it. Refused at the operator, naming the operands, instead of letting
+   * AND, OR or XOR of a date, time or REAL operand (`t AND 16#F0`): no C++
+   * operator takes it. Refused at the operator, naming the operands, instead of letting
    * the BOOL fallback report `Cannot assign BOOL to TIME`. True when refused.
    */
   private refuseLogicalOperandKinds(
@@ -9187,10 +9174,45 @@ export class TypeChecker {
       TEMPORAL_ANY_NAMES.has(
         this.aliasBase((t as ElementaryType).name).toUpperCase(),
       );
-    if (!temporal(leftType) && !temporal(rightType)) return false;
+    const dated = temporal(leftType) || temporal(rightType);
+    if (!dated && !this.isRealOperand(leftType, rightType)) return false;
     this.refusedLogicalOperands.add(expr);
     this.addError(
-      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take no date or time operand`,
+      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take ${dated ? "no date or time operand" : "bit strings or BOOL, no REAL or LREAL"}`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** Whether one of `types` is REAL or LREAL (or an alias of one). */
+  private isRealOperand(...types: IECType[]): boolean {
+    return types.some(
+      (t) =>
+        t.typeKind === "elementary" &&
+        /^L?REAL$/.test(
+          this.aliasBase((t as ElementaryType).name).toUpperCase(),
+        ),
+    );
+  }
+
+  /** `NOT x` of a REAL or LREAL, which has no bits to invert. True when refused. */
+  private refuseNotOfReal(
+    expr: UnaryExpression,
+    operandType: IECType | undefined,
+  ): boolean {
+    if (this.refusedLogicalOperands.has(expr)) return true;
+    if (
+      expr.operator !== "NOT" ||
+      operandType === undefined ||
+      !this.isRealOperand(operandType)
+    ) {
+      return false;
+    }
+    this.refusedLogicalOperands.add(expr);
+    this.addError(
+      `Operator 'NOT' does not apply to ${typeNameUtil(operandType)}; NOT takes a bit string or BOOL`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
@@ -12985,7 +13007,9 @@ export class TypeChecker {
   private refusedTemporalOperands = new WeakSet<BinaryExpression>();
 
   /** Binary expressions the logical-operand check already refused. */
-  private refusedLogicalOperands = new WeakSet<BinaryExpression>();
+  private refusedLogicalOperands = new WeakSet<
+    BinaryExpression | UnaryExpression
+  >();
 
   /**
    * `*`, `**`, `/` and MOD with a TIME, DATE, TOD or DT operand that mean
@@ -13384,6 +13408,8 @@ export class TypeChecker {
     if (expr.operator === "-" && this.refuseNegatedDate(expr, operandType)) {
       return undefined;
     }
+
+    if (this.refuseNotOfReal(expr, operandType)) return undefined;
 
     let type: IECType | undefined;
     if (expr.operator === "NOT") {
@@ -25052,6 +25078,31 @@ export class TypeChecker {
           stack.push(value.right, value.left);
         }
       }
+    }
+  }
+
+  /**
+   * The operands of MOD, AND, OR and XOR are no REALs: a `**` of integers
+   * there is an exact integer power in its own type (beside a bit string at
+   * least as wide as that), unless a target already widened it.
+   */
+  private markOperandPowers(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): void {
+    const nameOf = (t: IECType): string | undefined =>
+      t.typeKind === "elementary" &&
+      (this.isIntegerType(t) || this.isBitStringTarget(t))
+        ? this.aliasBase((t as ElementaryType).name).toUpperCase()
+        : undefined;
+    for (const [side, own, other] of [
+      [expr.left, nameOf(leftType), nameOf(rightType)],
+      [expr.right, nameOf(rightType), nameOf(leftType)],
+    ] as const) {
+      if (own === undefined || !this.holdsPower(side)) continue;
+      const target = expr.operator === "MOD" ? own : (other ?? own);
+      this.markIntegerPowers(side, target, true);
     }
   }
 

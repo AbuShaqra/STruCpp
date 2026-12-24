@@ -100,6 +100,68 @@ const values = (
   }).split("\n");
 };
 
+describe("bit operators on a REAL", () => {
+  it("refuses AND, OR and XOR", () => {
+    for (const [vars, body] of [
+      ["r : DWORD; a : REAL; w : DWORD;", "r := a AND w;"],
+      ["r : BOOL; a : REAL; b : BOOL;", "r := a AND b;"],
+      ["w : DWORD;", "w := w OR 1.5;"],
+      ["r : REAL; a : REAL;", "r := a XOR 3;"],
+      ["r : BOOL; a : A;", "r := a XOR a;"],
+      ["r : DWORD := 1.5 AND 3;", ""],
+      ["r : ARRAY[0..0] OF DWORD := [1.5 AND 3];", ""],
+    ] as const) {
+      refusedEverywhere(
+        program(vars, body, "TYPE A : LREAL; END_TYPE"),
+        /^Operator '(AND|OR|XOR)' does not apply to .*; AND, OR and XOR take bit strings or BOOL, no REAL or LREAL$/,
+      );
+    }
+  });
+
+  it("refuses NOT", () => {
+    for (const [vars, body] of [
+      ["r : REAL; a : REAL;", "r := NOT a;"],
+      ["r : BOOL; a : A;", "r := NOT a;"],
+      ["r : BOOL;", "r := NOT 1.5;"],
+      ["r : BOOL; a : LREAL;", "IF NOT a THEN r := TRUE; END_IF"],
+      ["r : DWORD := NOT 1.5;", ""],
+      ["r : ARRAY[0..0] OF BOOL := [NOT 1.5];", ""],
+      ["s : S;", ""],
+    ] as const) {
+      const type = vars.startsWith("s : S")
+        ? "TYPE S : STRUCT f : BOOL := NOT 1.5; END_STRUCT END_TYPE"
+        : "TYPE A : LREAL; END_TYPE";
+      refusedEverywhere(
+        program(vars, body, type),
+        /^Operator 'NOT' does not apply to \w+; NOT takes a bit string or BOOL$/,
+      );
+    }
+  });
+
+  it("keeps comparisons of REALs and integer powers", () => {
+    cleanEverywhere(
+      program(
+        "r : BOOL; a : REAL; w : DWORD;",
+        "r := NOT (a > 1.0) AND a < 2.0; w := w OR 2 ** 3;",
+      ),
+    );
+  });
+
+  it.runIf(hasGpp)("computes an integer power as an operand", () => {
+    expect(
+      values(
+        program(
+          "r : ARRAY[0..4] OF ULINT; w : DWORD := 1; l : LWORD := 1; i : INT := 2; c : DWORD := K OR 2 ** 3;",
+          `r[0] := w OR 2 ** 31; r[1] := 2 ** 40 OR l; r[2] := w XOR i ** 2 + 1;
+           IF (i ** 2 AND 4) = 4 THEN r[3] := 1; END_IF r[4] := c;`,
+          "VAR_GLOBAL CONSTANT K : DWORD := 1; END_VAR",
+        ),
+        5,
+      ),
+    ).toEqual(["2147483649", "1099511627777", "4", "1", "9"]);
+  });
+});
+
 describe("subrange bounds with parentheses", () => {
   it.runIf(hasGpp)("takes them in every declaration", () => {
     const units = `
