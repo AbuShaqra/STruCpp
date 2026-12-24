@@ -728,6 +728,7 @@ export function getChildren(node: ASTNode): ASTNode[] {
     case "ArrayLiteralExpression": {
       const ale = node as ArrayLiteralExpression;
       children.push(...ale.elements);
+      if (ale.fillRest) children.push(ale.fillRest);
       break;
     }
 

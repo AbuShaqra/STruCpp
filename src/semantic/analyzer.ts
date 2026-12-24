@@ -111,6 +111,7 @@ import {
   completeTestInitializer,
   shareTypeShapes,
 } from "../frontend/type-defaults.js";
+import { foldStructPadding } from "./struct-defaults.js";
 import { isRuntimeCallable } from "./runtime-functions.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import {
@@ -1187,6 +1188,7 @@ export class SemanticAnalyzer {
     completePartialInitializers(ast, (owner, member) =>
       this.typeChecker.initializedMemberType(owner, member),
     );
+    foldStructPadding(ast);
     shareInheritedDefaults(ast);
     this.typeChecker.storedLists.length = 0;
     const typeResult = this.typeChecker.check(ast);

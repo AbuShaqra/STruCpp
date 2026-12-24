@@ -211,3 +211,83 @@ END_CONFIGURATION`,
     30_000,
   );
 });
+
+describe.skipIf(!hasGpp)("the elements of a list are converted", () => {
+  it.each(WHERE)(
+    "into a result, and into an ARRAY of an alias of the %s",
+    (where) => {
+      expect(
+        run(
+          `${ALIASES}FUNCTION SUM : LTIME VAR_INPUT v : AAL; END_VAR SUM := v[0] + v[1]; END_FUNCTION
+`,
+          `FUNCTION F : AA VAR_INPUT l : LREAL; END_VAR F := [l]; END_FUNCTION
+FUNCTION FT : AAL VAR_INPUT t : TIME; END_VAR FT := [T#5ms, t]; END_FUNCTION
+FUNCTION_BLOCK B METHOD PUBLIC M : AA VAR_INPUT l : LREAL; END_VAR M := [1, l]; END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; y : AA; k : AAL; n : ARRAY[0..1] OF AL; a : ARRAY[0..1] OF ATO; d : ARRAY[0..1] OF ALD;
+  c : ARRAY[0..1] OF ADA; t : TIME := T#6ms;
+  r1, r2 : INT; t1, t2, t3, t4, t5 : LINT; e1, e2, e3 : BOOL; END_VAR
+y := F(40000.5); r1 := y[0]; y := b.M(40000.5); r2 := y[1];
+k := FT(t); t1 := LTIME_TO_LINT(k[0]); t2 := LTIME_TO_LINT(k[1]);
+n := [T#5ms, t]; t3 := LTIME_TO_LINT(n[0]); t4 := LTIME_TO_LINT(n[1]); t5 := LTIME_TO_LINT(SUM([t, T#5ms]));
+a := [TOD#00:00:01]; d := [DT#1970-01-02-00:00:00]; c := [D#1970-01-02];
+e1 := a[0] = LTOD#00:00:01; e2 := d[0] = LDT#1970-01-02-00:00:00; e3 := c[0] = LDATE#1970-01-02;
+END_PROGRAM`,
+          "R1 R2 T1 T2 T3 T4 T5 E1 E2 E3".split(" "),
+          where,
+        ),
+      ).toBe("32767 32767 5000000 6000000 5000000 6000000 11000000 1 1 1");
+    },
+    30_000,
+  );
+});
+
+describe.skipIf(!hasGpp)("the elements a list leaves out", () => {
+  it.each(WHERE)(
+    "take the constant their TYPE's default names, in a STRUCT of the %s",
+    (where) => {
+      expect(
+        run(
+          `VAR_GLOBAL CONSTANT K : INT := 6; KS : STRING := 'abc'; KT : TIME := T#5ms; KA : ARRAY[0..1] OF INT := [6, 8]; END_VAR
+VAR_GLOBAL gv : INT := 9; END_VAR
+TYPE D : INT := K; DX : INT := K + 1; DS : STRING := KS; DT1 : LTIME := KT; DA : INT := KA[1]; DV : INT := gv;
+  I : STRUCT h : ARRAY[0..2] OF D; END_STRUCT;
+  S : STRUCT h : ARRAY[0..2] OF D := [5]; x : ARRAY[0..2] OF DX := [5]; s : ARRAY[0..1] OF DS := ['x'];
+    t : ARRAY[0..1] OF DT1 := [LT#1ms]; a : ARRAY[0..1] OF DA := [5]; v : ARRAY[0..1] OF DV := [5];
+    m : ARRAY[0..1, 0..1] OF D := [[5]]; i : I := (h := [5]); K : INT := 3; END_STRUCT;
+END_TYPE`,
+          `PROGRAM Main
+VAR s : S; r1, r2, r3, r4, r5, r6, r7, r8 : INT; t : LINT; c : STRING; END_VAR
+r1 := s.h[0]; r2 := s.h[2]; r3 := s.x[2]; r4 := s.a[1]; r5 := s.v[1]; r6 := s.m[0, 1]; r7 := s.m[1, 0];
+r8 := s.i.h[2]; t := LTIME_TO_LINT(s.t[1]); c := s.s[1];
+END_PROGRAM`,
+          "R1 R2 R3 R4 R5 R6 R7 R8 T s:C".split(" "),
+          where,
+        ),
+      ).toBe("5 6 7 8 9 6 6 6 5000000 abc");
+    },
+    30_000,
+  );
+
+  it.each(WHERE)(
+    "take what a FUNCTION of the %s gives",
+    (where) => {
+      expect(
+        run(
+          `FUNCTION G : INT G := 7; END_FUNCTION
+TYPE D : INT := G(); A : ARRAY[0..1] OF D := [5]; S : STRUCT g : ARRAY[0..1] OF D; END_STRUCT; END_TYPE
+FUNCTION H : INT VAR_INPUT v : ARRAY[0..1] OF D; END_VAR H := v[1]; END_FUNCTION`,
+          `VAR_GLOBAL v : ARRAY[0..1] OF D := [5]; w : S := (g := [3]); END_VAR
+VAR_GLOBAL CONSTANT c : ARRAY[0..1] OF D := [5]; END_VAR
+PROGRAM Main
+VAR p : ARRAY[0..1] OF D := [5]; q : S := (g := [3]); a : A; r1, r2, r3, r4, r5, r6, r7 : INT; END_VAR
+r1 := v[1]; r2 := w.g[1]; r3 := c[1]; r4 := p[1]; r5 := q.g[1]; r6 := a[1]; r7 := H([5]);
+END_PROGRAM`,
+          "R1 R2 R3 R4 R5 R6 R7".split(" "),
+          where,
+        ),
+      ).toBe("7 7 7 7 7 7 7");
+    },
+    30_000,
+  );
+});

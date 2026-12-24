@@ -19,6 +19,7 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { leftChain, walkAST } from "../ast-utils.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
+  ArrayLiteralExpression,
   ASTNode,
   CompilationUnit,
   Expression,
@@ -565,6 +566,9 @@ class Folder {
         return {
           ...expr,
           elements: expr.elements.map((e) => this.fold(e, field)),
+          ...(expr.fillRest !== undefined
+            ? { fillRest: this.fold(expr.fillRest, field) }
+            : {}),
         };
       case "StructInitializerExpression":
         return {
@@ -1077,7 +1081,47 @@ export function foldStructFieldDefaults(
     }
     errors.push(...order.settle(constantsOnly));
   }
+  paddingFolds.set(unit, () => foldPadding(unit, typeDefaults, folderFor));
   return errors;
+}
+
+/** For each unit foldStructFieldDefaults ran on, the same for the padding its lists get later. */
+const paddingFolds = new WeakMap<CompilationUnit, () => void>();
+
+/**
+ * Fold the global constants in the element defaults that complete the lists of
+ * a STRUCT's field defaults (completePartialInitializers): the STRUCT stands
+ * before the constants in C++.
+ */
+export function foldStructPadding(unit: CompilationUnit): void {
+  paddingFolds.get(unit)?.();
+  paddingFolds.delete(unit);
+}
+
+function foldPadding(
+  unit: CompilationUnit,
+  typeDefaults: ReadonlySet<Expression>,
+  folderFor: (errors: CompileError[]) => Folder,
+): void {
+  /** A TYPE's default folded; one that needs a global variable stays, and is given later. */
+  const folded = (value: Expression): Expression => {
+    if (!isTypeDefault(value, typeDefaults)) return value;
+    const refused: CompileError[] = [];
+    const result = folderFor(refused).fold(value, "");
+    return refused.length > 0 ? value : result;
+  };
+  for (const type of unit.types) {
+    if (type.definition.kind !== "StructDefinition") continue;
+    for (const { initialValue } of type.definition.fields) {
+      if (initialValue === undefined) continue;
+      walkAST(initialValue, (node) => {
+        if (node.kind !== "ArrayLiteralExpression") return;
+        const list = node as ArrayLiteralExpression;
+        list.elements = list.elements.map(folded);
+        if (list.fillRest !== undefined) list.fillRest = folded(list.fillRest);
+      });
+    }
+  }
 }
 
 /** The fields the defaults of one STRUCT read, and the order their values are needed in. */
