@@ -323,7 +323,12 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
     | undefined => {
     const steps = accessSteps(path);
     let typeDefault = false;
-    let at: { value: Expression | undefined; type: TypeReference } = {
+    let at: {
+      value: Expression | undefined;
+      type: TypeReference;
+      /** The defaults of the place, nearest first, for what `value` leaves out. */
+      bases?: Expression[];
+    } = {
       value: root.initialValue,
       type: root.type,
     };
@@ -339,12 +344,27 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
             typeDefault = true;
           }
         }
-        const given =
-          at.value?.kind === "StructInitializerExpression"
-            ? at.value.elements.find(
+        const memberIn = (
+          list: Expression | undefined,
+        ): Expression | undefined =>
+          list?.kind === "StructInitializerExpression"
+            ? list.elements.find(
                 (e) => e.name.toUpperCase() === step.name.toUpperCase(),
               )?.value
             : undefined;
+        const written = memberIn(at.value);
+        const bases = at.bases ?? [];
+        if (
+          written === undefined &&
+          bases.some((b) => b.kind !== "StructInitializerExpression")
+        ) {
+          return undefined;
+        }
+        const inherited = [...bases.map(memberIn), member.initialValue].filter(
+          (e) => e !== undefined,
+        );
+        const given =
+          written ?? bases.map(memberIn).find((e) => e !== undefined);
         // A value that is no list, as a call's result, has no member to read;
         // a library STRUCT's default is not recorded
         if (
@@ -355,7 +375,11 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
           return undefined;
         }
         typeDefault ||= given === undefined;
-        at = { value: given ?? member.initialValue, type: member.type };
+        at = {
+          value: given ?? member.initialValue,
+          type: member.type,
+          bases: written === undefined ? inherited.slice(1) : inherited,
+        };
       } else if (step.kind === "subscript") {
         const array = lookup.array(at.type);
         const list = at.value;

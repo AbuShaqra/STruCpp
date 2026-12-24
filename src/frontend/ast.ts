@@ -1516,6 +1516,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
+  whole?: true;
 }
 
 // =============================================================================

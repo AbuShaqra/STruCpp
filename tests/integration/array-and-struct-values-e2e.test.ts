@@ -271,4 +271,99 @@ END_PROGRAM
       ),
     ).toBe("4 4 3 4 1");
   }, 180_000);
+
+  const DEFAULTS = `TYPE I : STRUCT a : INT := 2; b : INT := 3; c : INT := 4; END_STRUCT;
+J : I := (a := 7); K : J := (b := 8);
+S : STRUCT j : I := (a := 7); k : K; END_STRUCT;
+S2 : S := (j := (c := 9), k := (c := 6)); A2 : ARRAY[0..1] OF K := [(c := 5)]; END_TYPE
+`;
+
+  it.each(SETS)(
+    "keeps the TYPE's default of a member the initializer leaves out (%s)",
+    (_, options) => {
+      expect(
+        values(
+          `${DEFAULTS}VAR_GLOBAL g : J := (b := 1); gs : S := (j := (b := 1)); END_VAR
+FUNCTION F : INT VAR j : J := (b := 1); s : S := (j := (b := 1)); END_VAR F := j.a * 10 + s.j.a; END_FUNCTION
+PROGRAM Main
+VAR o : J := (b := 1); q : J; k : K := (c := 1); s : S2 := (j := (b := 1)); aa : A2;
+x : ARRAY[0..1] OF S := [(j := (b := 1), k := (a := 0))]; r : ARRAY[0..21] OF INT; END_VAR
+r[0] := o.a; r[1] := q.a; r[2] := k.a; r[3] := k.b; r[4] := k.c;
+r[5] := s.j.a; r[6] := s.j.b; r[7] := s.j.c; r[8] := s.k.a; r[9] := s.k.b; r[10] := s.k.c;
+r[11] := aa[0].a; r[12] := aa[0].b; r[13] := aa[0].c; r[14] := aa[1].c;
+r[15] := x[0].j.a; r[16] := x[0].k.a; r[17] := x[0].k.b; r[18] := x[1].j.a;
+r[19] := F(); r[20] := g.a; r[21] := gs.j.a;
+END_PROGRAM
+`,
+          options,
+        ),
+      ).toBe("7 7 7 8 1 7 1 9 7 8 6 7 8 5 4 7 0 8 7 77 7 7");
+    },
+    180_000,
+  );
+
+  it.each(SETS)(
+    "takes those defaults in constants, blocks and through a constant (%s)",
+    (_, options) => {
+      expect(
+        values(
+          `${DEFAULTS}FUNCTION_BLOCK F1 VAR_INPUT a : INT := 2; b : INT := 3; END_VAR VAR_OUTPUT o : INT; END_VAR o := a * 10 + b; END_FUNCTION_BLOCK
+TYPE F2 : F1 := (a := 7); T : STRUCT f : F1 := (a := 7); END_STRUCT;
+H : I := KI; W : STRUCT f : I := KJ; h : H := KB; END_STRUCT; N : I := (a := KN); END_TYPE
+VAR_GLOBAL CONSTANT KI : I := (a := 6); KJ : J := (b := 1); KB : I := (b := 5); KS : S := (j := (b := 1)); KN : INT := 5; END_VAR
+PROGRAM Main
+VAR f : F2 := (b := 1); t : T := (f := (b := 1)); h : H := (b := 1); w : W; z : ARRAY[0..KJ.a] OF INT; y : ARRAY[0..KS.j.a] OF INT;
+KN : INT := 1; n : N := (b := 1); r : ARRAY[0..8] OF INT; END_VAR
+f(o => r[0]); t.f(o => r[1]); r[2] := h.a; r[3] := h.b; r[4] := w.f.a; r[5] := w.h.a;
+r[6] := DINT_TO_INT(UPPER_BOUND(z, 1)); r[7] := DINT_TO_INT(UPPER_BOUND(y, 1)); r[8] := n.a;
+END_PROGRAM
+`,
+          options,
+        ),
+      ).toBe("71 71 6 1 7 2 7 7 5");
+    },
+    180_000,
+  );
+
+  it("takes a library TYPE's defaults, in a program and a test file", () => {
+    const la =
+      library(`TYPE LI : STRUCT a : INT := 2; b : INT := 3; END_STRUCT; LJ : LI := (a := 7);
+LS : STRUCT j : LI := (a := 7); k : LJ; END_STRUCT; END_TYPE
+FUNCTION LF : INT VAR j : LJ := (b := 1); END_VAR LF := j.a; END_FUNCTION
+`);
+    const { stdout, exitCode } = runE2ETestPipeline({
+      sourceST: `TYPE P : LS := (j := (a := 9)); W : STRUCT f : LI := KJ; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT KJ : LJ := (b := 1); END_VAR
+FUNCTION_BLOCK FB
+VAR x : LJ := (b := 1); y : LS := (j := (b := 1), k := (b := 1)); z : P := (j := (b := 1)); w : W; v : INT; END_VAR
+v := LF();
+END_FUNCTION_BLOCK
+`,
+      testST: `TEST 'defaults'
+VAR t : FB; j : LJ := (b := 1); s : LS := (j := (b := 1)); a : ARRAY[0..1] OF LJ := [(b := 1)]; END_VAR
+ASSERT_EQ(t.x.a, 7); ASSERT_EQ(t.y.j.a, 7); ASSERT_EQ(t.y.k.a, 7); ASSERT_EQ(t.z.j.a, 9); ASSERT_EQ(t.z.j.b, 1);
+ASSERT_EQ(t.w.f.a, 7); t(); ASSERT_EQ(t.v, 7); ASSERT_EQ(j.a, 7); ASSERT_EQ(s.j.a, 7); ASSERT_EQ(a[0].a, 7); ASSERT_EQ(a[1].b, 3);
+END_TEST
+`,
+      passSourceAst: true,
+      compileOptions: { libraries: [la] },
+    });
+    expect(stdout).toContain("1 passed");
+    expect(exitCode).toBe(0);
+  }, 180_000);
+
+  it("reads a member C++ renames through '.G' past a local of its name", () => {
+    expect(
+      values(
+        `TYPE N : STRUCT p : INT := 4; END_STRUCT; I : STRUCT n : N; END_STRUCT; END_TYPE
+VAR_GLOBAL g : I; END_VAR
+PROGRAM Main
+VAR g : INT := 1; p : N; r : ARRAY[0..1] OF INT; END_VAR
+p := .g.n; r[0] := p.p; r[1] := g;
+END_PROGRAM
+`,
+        { features: FEATURES },
+      ),
+    ).toBe("4 1");
+  }, 180_000);
 });

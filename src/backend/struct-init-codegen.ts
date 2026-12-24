@@ -441,6 +441,16 @@ function structInPlace(
       ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
       fieldName: element.name,
     };
+    // Onto the member as built: what the initializer leaves out keeps the member's own default
+    if (element.value.kind === "StructInitializerExpression") {
+      const body = structInPlace(
+        element.value,
+        memberStType,
+        emitter,
+        depth + 1,
+      );
+      return `[](auto& v${depth + 1}) { ${body} }(${member});`;
+    }
     if (runsSetter(element.value, memberStType, emitter)) {
       return valueInPlace(
         element.value,
