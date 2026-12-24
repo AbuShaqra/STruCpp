@@ -165,3 +165,161 @@ q := ADR(a); o := q^; END_FUNCTION_BLOCK`,
     expect(run(source, "default", [lib])).toBe("10");
   });
 });
+
+describe("a member of what a pointer or a FUNCTION's result holds", () => {
+  const INT_ERROR = "A value of type 'INT' has no member 'zz'";
+  it.each([
+    ["a variable", program("p : POINTER TO INT;", "r := p^.zz;"), INT_ERROR],
+    ["a store", program("p : POINTER TO INT;", "p^.zz := 1;"), INT_ERROR],
+    [
+      "an element",
+      program("p : ARRAY[0..1] OF POINTER TO INT;", "r := p[0]^.zz;"),
+      INT_ERROR,
+    ],
+    [
+      "two levels",
+      program("p : POINTER TO POINTER TO INT;", "r := p^^.zz;"),
+      INT_ERROR,
+    ],
+    [
+      "a member",
+      program(
+        "s1 : S;",
+        "r := s1.p^.zz;",
+        "TYPE S : STRUCT p : POINTER TO INT; END_STRUCT END_TYPE",
+      ),
+      INT_ERROR,
+    ],
+    [
+      "an alias",
+      program("p : PI;", "r := p^.zz;", "TYPE PI : POINTER TO INT; END_TYPE"),
+      INT_ERROR,
+    ],
+    [
+      "a STRING",
+      program("p : POINTER TO STRING;", "r := p^.zz;"),
+      "A value of type 'STRING' has no member 'zz'",
+    ],
+    [
+      "a PROPERTY",
+      program(
+        "b1 : B;",
+        "r := b1.P^.zz;",
+        `FUNCTION_BLOCK B VAR i : INT; END_VAR
+PROPERTY PUBLIC P : POINTER TO INT GET P := ADR(i); END_GET END_PROPERTY
+END_FUNCTION_BLOCK`,
+      ),
+      INT_ERROR,
+    ],
+    [
+      "a METHOD's input",
+      program(
+        "b1 : B;",
+        "",
+        `FUNCTION_BLOCK B
+METHOD PUBLIC M : INT VAR_INPUT p : POINTER TO INT; END_VAR M := p^.zz; END_METHOD
+END_FUNCTION_BLOCK`,
+      ),
+      INT_ERROR,
+    ],
+    [
+      "a FUNCTION's own pointer result",
+      program(
+        "p : POINTER TO INT;",
+        "p := F(r);",
+        `FUNCTION F : POINTER TO INT VAR_IN_OUT a : INT; END_VAR
+F := ADR(a); F^.zz := 1; END_FUNCTION`,
+      ),
+      INT_ERROR,
+    ],
+    [
+      "a FUNCTION's own STRUCT result",
+      program(
+        "s1 : S;",
+        "s1 := F();",
+        `TYPE S : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION F : S F.zz := 1; END_FUNCTION`,
+      ),
+      "STRUCT 'S' has no member 'zz'",
+    ],
+  ])("is refused when it does not exist: %s", (_, source, message) => {
+    expect(errorsOf(source)).toBe(message);
+    expect(errorsOf(source, "twincat")).toBe(message);
+  });
+
+  it("is refused behind a REF_TO under iec-3", () => {
+    expect(errorsOf(program("p : REF_TO INT;", "r := p^.zz;"), "iec-3")).toBe(
+      INT_ERROR,
+    );
+  });
+
+  it("checks what is stored in a FUNCTION's own result", () => {
+    const own = (body: string): string =>
+      program(
+        "",
+        "",
+        `TYPE S : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION F : S ${body} END_FUNCTION`,
+      );
+    expect(errorsOf(own("F.x := 'abc';"))).toBe("Cannot assign STRING to INT");
+    expect(errorsOf(own("F.x := 5;"))).toBe("");
+  });
+
+  it.skipIf(!hasGpp)("selects a bit by a constant behind a pointer", () => {
+    const source = `${program(
+      "a : WORD := 6; p : POINTER TO WORD;",
+      "p := ADR(a); IF p^.1 THEN r := 1; END_IF; IF p^.cb THEN r := r + 2; END_IF;",
+    ).replace("VAR a", "VAR CONSTANT cb : INT := 2; END_VAR VAR a")}`;
+    expect(run(source)).toBe("3");
+  });
+});
+
+describe("the characters of a FUNCTION's own STRING result", () => {
+  const own = (type: string, body: string, compare: string): string =>
+    program(
+      `s : ${type.startsWith("W") ? "WSTRING" : "STRING"};`,
+      `s := F(); IF s = ${compare} THEN r := 1; END_IF;`,
+      `TYPE T5 : STRING[5]; END_TYPE
+FUNCTION F : ${type} VAR c : CHAR; END_VAR ${body} END_FUNCTION`,
+    );
+  it.skipIf(!hasGpp).each([
+    ["STRING", "F := 'abc'; F[1] := 'x';", "'xbc'"],
+    ["STRING[5]", "F := 'abc'; F[1] := 'x';", "'xbc'"],
+    ["T5", "F := 'abc'; F[1] := 'x';", "'xbc'"],
+    ["WSTRING", 'F := "abc"; F[1] := "x";', '"xbc"'],
+    [
+      "STRING",
+      "F := 'abc'; c := F[2]; F[1] := c; F[3] := F[1]; IF F[1] = 'b' THEN F[2] := 'y'; END_IF;",
+      "'byb'",
+    ],
+  ])("are read and stored: %s, %s", (type, body, compare) => {
+    expect(run(own(type, body, compare))).toBe("1");
+    expect(run(own(type, body, compare), "iec-3")).toBe("1");
+  });
+
+  it.skipIf(!hasGpp)("inside a STRUCT result and from a library", () => {
+    const fn = `TYPE S : STRUCT t : STRING; a : ARRAY[0..1] OF STRING; END_STRUCT END_TYPE
+FUNCTION F : S F.t := 'abc'; F.t[1] := 'x'; F.a[1] := 'de'; F.a[1][2] := 'z'; END_FUNCTION`;
+    const main = (before: string): string =>
+      program(
+        "s1 : S;",
+        "s1 := F(); IF s1.t = 'xbc' AND s1.a[1] = 'dz' THEN r := 1; END_IF;",
+        before,
+      );
+    expect(run(main(fn))).toBe("1");
+    expect(run(main(""), "default", [library("ResLib", fn, "default")])).toBe(
+      "1",
+    );
+  });
+
+  it("are BYTEs in the TwinCAT set, as a METHOD's result's are", () => {
+    expect(
+      errorsOf(own("STRING", "F := 'abc'; F[1] := 'x';", "'xbc'"), "twincat"),
+    ).toBe("Cannot assign STRING to BYTE");
+    if (hasGpp) {
+      expect(
+        run(own("STRING", "F := 'abc'; F[1] := 88;", "'aXc'"), "twincat"),
+      ).toBe("1");
+    }
+  });
+});

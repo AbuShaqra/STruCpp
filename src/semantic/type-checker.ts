@@ -7137,6 +7137,33 @@ export class TypeChecker {
       selfAccess = true;
       symbol = selfSymbol;
     }
+    // `F.x`, `F[1]`, `F^` in the body of FUNCTION F: its result, typed as a variable
+    if (
+      symbol.kind === "function" &&
+      expr.globalDot === undefined &&
+      this.hasMemberAccess(expr)
+    ) {
+      const own = this.resultVariableType(expr.name);
+      if (own !== undefined) {
+        symbol = {
+          name: expr.name,
+          kind: "variable",
+          type: this.resolveNamedType(own.name),
+          declaration: {
+            kind: "VarDeclaration",
+            sourceSpan: own.sourceSpan,
+            names: [expr.name],
+            type: own,
+          },
+          isInput: false,
+          isOutput: false,
+          isInOut: false,
+          isExternal: false,
+          isGlobal: false,
+          isRetain: false,
+        };
+      }
+    }
 
     // A value named like a FUNCTION, which has no value uncalled
     if (
@@ -7277,6 +7304,7 @@ export class TypeChecker {
         }
         if (!currentTypeName) {
           if (pointee !== undefined) continue;
+          this.refuseElementaryPointeeMember(expr, index, symbol, scope);
           break;
         }
 
@@ -22848,6 +22876,17 @@ export class TypeChecker {
     }
   }
 
+  /** `F.x`, `F[1]`, `F^` in the body of FUNCTION or METHOD F: a part of its result. */
+  private isOwnResultMember(target: Expression): boolean {
+    return (
+      target.kind === "VariableExpression" &&
+      target.globalDot === undefined &&
+      this.currentReturn !== undefined &&
+      target.name.toUpperCase() === this.currentReturn.name.toUpperCase() &&
+      this.hasMemberAccess(target)
+    );
+  }
+
   /** The declared result type when `target` is the bare FUNCTION or METHOD result. */
   private resultTargetType(target: Expression): TypeReference | undefined {
     return this.currentReturn !== undefined &&
@@ -27521,6 +27560,7 @@ export class TypeChecker {
       if (
         target.kind === "VariableExpression" &&
         this.resultTargetType(target) === undefined &&
+        !this.isOwnResultMember(target) &&
         this.lastResolvedScope?.lookup(target.name)?.kind !== "variable"
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
@@ -28164,7 +28204,8 @@ export class TypeChecker {
     if (this.errors.length === errorsBefore || targetType === undefined) return;
     if (
       valueType === undefined ||
-      this.resultTargetType(target) === undefined
+      (this.resultTargetType(target) === undefined &&
+        !this.isOwnResultMember(target))
     ) {
       return;
     }
@@ -36350,6 +36391,44 @@ export class TypeChecker {
       return this.pointerAliasDefinition(reached.name) ?? reached;
     }
     return reached;
+  }
+
+  /** `p^.x` from step `from` on, where `p^` is an elementary value: no member, or a named bit. */
+  private refuseElementaryPointeeMember(
+    expr: VariableExpression,
+    from: number,
+    symbol: AnySymbol,
+    scope: Scope,
+  ): void {
+    const chain = expr.accessChain ?? [];
+    let index = from;
+    while (chain[index]?.kind === "dereference") index++;
+    const step = chain[index];
+    if (step?.kind !== "field" || chain[index - 1]?.kind !== "dereference") {
+      return;
+    }
+    const declared =
+      symbol.kind === "variable"
+        ? ((symbol.declaration as VarDeclaration | undefined)?.type ??
+          this.resultVariableType(expr.name))
+        : undefined;
+    if (declared === undefined) return;
+    const reached = resolveAccessType(
+      this.expandReferenceAliases(declared) ?? declared,
+      { ...expr, accessChain: chain.slice(0, index) },
+      this.memberOrPropertyLookup,
+    );
+    if (
+      reached === undefined ||
+      (reached.referenceKind ?? "none") !== "none" ||
+      reached.arrayDimensions !== undefined ||
+      this.elementaryTypes[
+        canonicalElementaryName(this.aliasBase(reached.name))
+      ] === undefined
+    ) {
+      return;
+    }
+    this.reportUnknownMember(reached.name, step.name, expr, scope);
   }
 
   /** declaredPointee, counted for the statement being checked (softenTypedDereferences). */
