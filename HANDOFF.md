@@ -2960,6 +2960,11 @@ what to do instead. Delete an entry once the trap itself is gone.
   CLAUDE.md are the upstream author's process (Jira-keyed `feature/`/`bugfix/` branches, MisterFlow, a confirmation
   before each commit/push/PR/merge); they do not apply to work on this fork. CLAUDE.md stays unchanged, close to
   upstream; its build, architecture and code conventions still apply.
+- **Full test runs go to the cloud (user, 2026-12-24).** The user asked for cloud containers. Push the commit to a throwaway branch `ci-shards/<name>`
+  with one more commit that adds a workflow (`on: push: branches: ["ci-shards/**"]`, `contents: read`, a matrix of 10: `npm ci`, `npm run build`,
+  `npx vitest run --shard=N/10` on `ubuntu-latest`, Node 22): GitHub Actions runs all of it in about 7 minutes, without the failures known on Windows, so any
+  failure there is real. Merge only a run that passed on the branch's own tree, then delete the throwaway branch; the workflow stays out of `development`.
+  It does not cover Windows: run suites about paths, line endings or program starts there. The Agent tool's `isolation: "remote"` ran on the user's machine, not in a cloud.
 - `development` has no CI. Before opening a PR run `npm run lint`, `npm run format:check`, `npm run typecheck`,
   `npm run build` and `npm run test:coverage`, with g++ installed (a skipped g++ test is not a pass).
 - Every behaviour change is checked as a matrix: the `development` head vs the PR head, in default, iec-3 and
