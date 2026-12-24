@@ -4227,6 +4227,23 @@ export class TypeChecker {
     ) {
       this.checkCharInitialValue(type.name, value);
       this.checkEnumInitialValue(type.name, value);
+      // `x : RAR REF= a`, RAR an alias of a REFERENCE TO an ARRAY
+      const bound =
+        !nested &&
+        value.kind === "VariableExpression" &&
+        this.isReferenceToAlias(type)
+          ? this.arrayReferenceBinding(
+              type,
+              value,
+              this.initializerScope ?? this.symbolTables.globalScope,
+            )
+          : undefined;
+      if (bound === "ok") return;
+      if (bound !== undefined) {
+        const span = value.sourceSpan;
+        this.addError(bound.message, span.startLine, span.startCol, span.file);
+        return;
+      }
       const whole = this.uncomparableOperand(
         value,
         this.initializerScope ?? this.symbolTables.globalScope,
@@ -25378,6 +25395,9 @@ export class TypeChecker {
     value: Expression,
     argument?: ArgumentAssignment,
   ): void {
+    // An alias of REFERENCE TO an enumeration takes its values
+    const referenced = targetType && this.referencedType(targetType);
+    if (referenced?.typeKind === "enum") targetType = referenced;
     if (this.refuseRefToArrayAsValue(targetType, target, value)) return;
     if (this.refuseValueIntoReference(target, value, valueType) !== false) {
       return;

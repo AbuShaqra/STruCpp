@@ -8136,7 +8136,7 @@ export class SemanticAnalyzer {
         if (!typeName) return;
       }
 
-      const typeUpper = typeName.toUpperCase();
+      const typeUpper = this.referencedElementary(typeName);
       const bits = getBitAccessWidth(typeUpper);
       if (bits === undefined) {
         // Type doesn't support bit access (REAL, STRING, user-defined, etc.)
@@ -12640,6 +12640,32 @@ export class SemanticAnalyzer {
       errors,
       warnings: [...this.warnings],
     };
+  }
+
+  /** The type `name` is through aliases, one of them perhaps a REFERENCE TO; upper case. */
+  private referencedElementary(name: string): string {
+    let upper = name.toUpperCase();
+    let referenced = false;
+    for (let depth = 0; depth < 32; depth++) {
+      const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        break;
+      }
+      const kind = def.referenceKind ?? "none";
+      if (
+        kind !== "none" &&
+        (kind !== "reference_to" ||
+          referenced ||
+          (def.referenceChain?.length ?? 1) !== 1)
+      ) {
+        break;
+      }
+      referenced ||= kind !== "none";
+      const next = def.name.toUpperCase();
+      if (next === upper) break;
+      upper = next;
+    }
+    return upper;
   }
 
   /** Whether `name` is a POU, a type, an enumeration value or another global name. */

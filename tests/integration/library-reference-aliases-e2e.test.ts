@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Aliases of REFERENCE TO from a library and from the sources: arguments,
+ * members and stores as with the inline spelling. Initial values of another
+ * form for a library's types. A leading dot in a test file.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawnSync } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const ROOT = path.resolve(__dirname, "../..");
+const CLI = path.join(ROOT, "dist/node/cli.js");
+const PROFILE = path.join(ROOT, "dialects/twincat3.json");
+const FEATURES = (
+  JSON.parse(fs.readFileSync(PROFILE, "utf8")) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
+
+const TYPES = `TYPE SR : INT(0..10); RSR : REFERENCE TO SR; RI : REFERENCE TO INT; RB : REFERENCE TO BOOL; RRI : RI;
+ST : STRUCT a : INT; b : INT; END_STRUCT; RST : REFERENCE TO ST; H : STRUCT s : RST; i : RI; END_STRUCT;
+AR : ARRAY[0..1] OF INT; RAR : REFERENCE TO AR; AI : INT; EN : (Aa, Bb, Cc); REN : REFERENCE TO EN; AW : WORD; RW : REFERENCE TO AW; END_TYPE
+FUNCTION GI : INT VAR_INPUT x : RI; END_VAR GI := x; END_FUNCTION
+FUNCTION GB : INT VAR_INPUT x : RB; END_VAR GB := BOOL_TO_INT(x); END_FUNCTION
+FUNCTION OE : INT VAR_OUTPUT a : EN; END_VAR a := Bb; END_FUNCTION
+FUNCTION_BLOCK FH VAR_INPUT s : RST; END_VAR END_FUNCTION_BLOCK
+`;
+
+const library = (): StlibArchive => {
+  const { archive, errors } = compileStlib(
+    [{ fileName: "l.st", source: TYPES }],
+    { name: "LR", version: "1.0.0", namespace: "lr", features: FEATURES },
+  );
+  expect(errors).toEqual([]);
+  return archive;
+};
+
+describe.each(["sources", "library"])("types of the %s", (from) => {
+  const build = (program: string): ReturnType<typeof compile> =>
+    compile(from === "library" ? program : TYPES + program, {
+      features: FEATURES,
+      headerFileName: "generated.hpp",
+      ...(from === "library" ? { libraries: [library()] } : {}),
+    });
+  const errorsOf = (vars: string, body = ";"): string[] =>
+    build(
+      `PROGRAM Main VAR r : INT; ${vars} END_VAR ${body} END_PROGRAM`,
+    ).errors.map((e) => e.message);
+
+  it("arguments a REFERENCE TO alias does not take are refused", () => {
+    expect(errorsOf("d : DINT;", "r := GI(d);")).toEqual([
+      "REFERENCE TO INT cannot refer to a DINT variable",
+    ]);
+    expect(errorsOf("w : WORD;", "r := GB(w.0);")).toEqual([
+      "REFERENCE TO input 'x' cannot be bound to a bit of a variable: a bit has no address of its own",
+    ]);
+  });
+
+  it.each([
+    [
+      "s : ST := [5];",
+      "A list [...] initialises an ARRAY, not a ST: write (name := value, ...)",
+    ],
+    [
+      "s : ST := ((a := 5));",
+      "(name := value, ...) takes no further parentheses",
+    ],
+    ["s : ST := EN.Bb;", "Cannot assign EN to ST"],
+    ["a : AR := -1;", "Cannot assign a single value to an array"],
+    ["a : AR := 1 + 2;", "Cannot assign a single value to an array"],
+    ["s : ST; a : AR := s;", "Cannot assign a structure to an array"],
+    [
+      "i : INT; x : RAR REF= i;",
+      "REFERENCE TO AR cannot refer to an INT variable",
+    ],
+  ])("%s", (vars, message) => {
+    expect(errorsOf(vars)).toEqual([message]);
+  });
+
+  it("bits past the width of an alias are refused", () => {
+    expect(errorsOf("w : AW;", "w.16 := TRUE;")).toEqual([
+      "Bit index 16 is out of range for type AW (0..15)",
+    ]);
+  });
+
+  describe.skipIf(!hasGpp)("run", () => {
+    let dir = "";
+    let pch = "";
+    beforeAll(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-refalias-"));
+      pch = createPCH(dir);
+    });
+    afterAll(() => {
+      if (dir !== "") fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const run = (name: string, vars: string, body: string): string => {
+      const result = build(
+        `PROGRAM Main VAR r : ARRAY[0..3] OF DINT; ${vars} END_VAR ${body} END_PROGRAM`,
+      );
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+      return compileAndRunStandalone({
+        tempDir: dir,
+        pchPath: pch,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: name,
+        mainCode: `#include <iostream>\nint main() { strucpp::Program_MAIN p; p.run(); for (int i = 0; i < 4; i++) std::cout << (long long)p.R[i].get() << " "; }\n`,
+      }).trim();
+    };
+
+    it("members of a STRUCT and a block", () => {
+      expect(
+        run(
+          "members",
+          "e : ST := (a := 5); j : INT := 7; h : H; f : FH;",
+          "h.s REF= e; h.i REF= j; r[0] := h.s.a; r[1] := h.i; h.s.a := 8; f(s := e); r[2] := f.s.a; h.i := 9; r[3] := j;",
+        ),
+      ).toBe("5 7 8 9");
+    });
+
+    it("declarations, aliases of aliases, bits and enumeration outputs", () => {
+      expect(
+        run(
+          "bindings",
+          "b : AI := 6; x : RI REF= b; a : AR := [1, 2]; y : RAR REF= a; i : INT; z : RRI; q : RI; w : AW := 5; v : RW; e : EN; n : REN;",
+          "z REF= b; q REF= z; r[0] := x + q; r[1] := y[1]; v REF= w; w.3 := v.0; v.1 := TRUE; r[2] := WORD_TO_INT(w); n REF= e; i := OE(a => n); r[3] := TO_INT(e);",
+        ),
+      ).toBe("12 2 15 1");
+    });
+  });
+
+  it("a store through a reference to a subrange is checked", () => {
+    const { cppCode, errors } = build(
+      "PROGRAM Main VAR s : SR; z : RSR; i : INT := 12; END_VAR z REF= s; z := i; END_PROGRAM",
+    );
+    expect(errors).toEqual([]);
+    expect(cppCode).toContain(
+      '= strucpp::iec_subrange_store(I, ::strucpp::SR_MIN, ::strucpp::SR_MAX, "Z"',
+    );
+  });
+});
+
+it("a FUNCTION giving an alias of REFERENCE TO an enumeration takes its values", () => {
+  expect(
+    compile(
+      `${TYPES}VAR_GLOBAL ge : EN; END_VAR FUNCTION HE : REN HE REF= ge; HE := Cc; END_FUNCTION PROGRAM Main VAR i : INT; END_VAR i := TO_INT(HE()); END_PROGRAM`,
+      { features: FEATURES },
+    ).errors.map((e) => e.message),
+  ).toEqual([]);
+});
+
+it.skipIf(!hasGpp)(
+  "a leading dot in a test file reaches a FUNCTION, an enumeration and its value",
+  () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-dot-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "s.st"),
+        `TYPE EN : (Aa, B1); END_TYPE
+VAR_GLOBAL gx : INT := 3; END_VAR
+{attribute 'qualified_only'}
+VAR_GLOBAL q : INT; END_VAR
+FUNCTION FN : INT FN := 4; END_FUNCTION
+PROGRAM Main VAR i : INT; END_VAR i := i; END_PROGRAM
+`,
+      );
+      fs.writeFileSync(
+        path.join(dir, "s.test.st"),
+        `TEST 'a'
+VAR i : INT; e : EN; END_VAR
+i := .FN(); ASSERT_EQ(i, 4);
+e := .B1; ASSERT_EQ(TO_INT(e), 1);
+e := Aa; e := .EN.B1; ASSERT_EQ(TO_INT(e), 1);
+END_TEST
+`,
+      );
+      const { stdout, stderr } = spawnSync(
+        "node",
+        [CLI, "s.st", "--test", "s.test.st", "--dialect-file", PROFILE],
+        { cwd: dir, encoding: "utf8" },
+      );
+      expect(stdout + stderr).toContain("1 test, 1 passed, 0 failed");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
