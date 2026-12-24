@@ -64,6 +64,11 @@ export interface TypedNode extends ASTNode {
    * elementary type (`u := E.A`): the base type name, cast to in C++.
    */
   enumBaseCast?: string;
+  /**
+   * Set by the type checker on a REAL element of a list for an integer or bit
+   * string: the elementary type it is cast to in C++.
+   */
+  narrowedTo?: string;
   /** The enumeration's C++ type name, for the cast through it. */
   enumBaseFrom?: string;
   /** Set when an arithmetic expression on an enumeration yields that enumeration. */

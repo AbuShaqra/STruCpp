@@ -43,6 +43,11 @@ import type {
   CompilationUnit,
   ElementaryType,
   EnumType,
+  BinaryExpression,
+  CaseStatement,
+  ForStatement,
+  IfStatement,
+  UnaryExpression,
   Expression,
   FunctionBlockDeclaration,
   FunctionDeclaration,
@@ -169,6 +174,7 @@ import {
 import {
   DEFAULT_FEATURES,
   FEATURES,
+  DEFAULT_PROFILE,
   IEC_PROFILE,
   featureRefusalMessage,
   hasFeature,
@@ -723,6 +729,12 @@ export class SemanticAnalyzer {
   /** Language features enabled for this analysis (the dialect's, or the default set). */
   readonly features: ReadonlySet<string>;
 
+  /** A dialect profile other than the default set is selected. */
+  private profileSelected(): boolean {
+    const id = (this.options.dialect ?? this.testFileDialect)?.id ?? null;
+    return id !== null && id !== DEFAULT_PROFILE.id;
+  }
+
   /** Default `VAR` members of source blocks are externally accessible. */
   private defaultVarExternalAccess(): boolean {
     return (
@@ -753,6 +765,7 @@ export class SemanticAnalyzer {
       (feature, construct) => this.featureMessage(feature, construct),
       this.options.dialect?.id === IEC_PROFILE.id,
     );
+    this.typeChecker.profileSelected = this.profileSelected();
   }
 
   /**
@@ -784,6 +797,7 @@ export class SemanticAnalyzer {
         (feature, construct) => this.featureMessage(feature, construct),
         this.options.dialect?.id === IEC_PROFILE.id,
       );
+      this.typeChecker.profileSelected = this.profileSelected();
     }
 
     rewriteAmbiguousRefCalls(ast, existingSymbolTables);
@@ -958,6 +972,7 @@ export class SemanticAnalyzer {
         : undefined;
     this.typeChecker.forAlterationSites.clear();
     this.typeChecker.useUnit(ast);
+    this.typeChecker.listShapeCheck = this.listShapeCheck(ast);
     // Each TYPE default once: every declaration, result and padding shares it
     for (const t of ast.types) {
       if (t.defaultValue !== undefined) {
@@ -3532,6 +3547,7 @@ export class SemanticAnalyzer {
 
     // Validate that structure initializers only appear where IEC allows them
     this.validateStructInitializerPlacement([ast]);
+    this.validateArrayLiteralPlacement([ast]);
 
     // Validate that an enumeration type's default is one of its values
     this.validateEnumTypeDefaults(ast);
@@ -4225,6 +4241,17 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** checkValueShape for the type checker's stored lists; true when it reported an error. */
+  private listShapeCheck(
+    ast: CompilationUnit,
+  ): (type: AccessType, list: Expression, name: string) => boolean {
+    return (type, list, name) => {
+      const before = this.errors.length;
+      this.checkValueShape(type, list, name, ast);
+      return this.errors.length > before;
+    };
+  }
+
   /** The array lists of `value`, given for a `type`, also inside its structure initializers. */
   private checkValueShape(
     type: AccessType,
@@ -4369,11 +4396,23 @@ export class SemanticAnalyzer {
         0,
       );
     }
+    // `[k, [1, 2]]`: a value that is an element array stands beside lists of one
+    const elementLevels =
+      elementArray === undefined ? 0 : this.arrayListLevels(elementArray, ast);
+    const isElementArray = (e: Expression): boolean =>
+      shape.dims.length === 1 &&
+      elementLevels > 0 &&
+      this.typeChecker.initializerLevels.get(e) === elementLevels;
     const nestedCount = literal.elements.filter(
       (e) => e.kind === "ArrayLiteralExpression",
     ).length;
 
-    if (nestedCount > 0 && nestedCount !== literal.elements.length) {
+    if (
+      nestedCount > 0 &&
+      literal.elements.some(
+        (e) => e.kind !== "ArrayLiteralExpression" && !isElementArray(e),
+      )
+    ) {
       this.addError(
         `Initializer for '${declName}' mixes nested and flat values${where}. ` +
           `Either give every element its own list, or write the whole array flat.`,
@@ -4400,10 +4439,7 @@ export class SemanticAnalyzer {
         );
         return true;
       }
-      const expected =
-        elementArray === undefined
-          ? 0
-          : this.arrayListLevels(elementArray, ast);
+      const expected = elementLevels;
       const other =
         shape.elementIsReference === true
           ? undefined
@@ -4483,8 +4519,9 @@ export class SemanticAnalyzer {
 
     for (const element of literal.elements) {
       if (
+        element.kind === "ArrayLiteralExpression" &&
         this.checkArrayLiteralShape(
-          element as ArrayLiteralExpression,
+          element,
           innerShape,
           declName,
           ast,
@@ -4531,6 +4568,57 @@ export class SemanticAnalyzer {
         value.sourceSpan.file,
       );
     }
+  }
+
+  /**
+   * A list `[...]` is stored in an ARRAY or passed to one; as an operand or a
+   * condition it has no type. Comparisons and indices have their own message.
+   */
+  private validateArrayLiteralPlacement(roots: readonly ASTNode[]): void {
+    const refuse = (...values: Array<Expression | undefined>): void => {
+      for (const value of values) {
+        let inner = value;
+        while (inner?.kind === "ParenthesizedExpression") {
+          inner = inner.expression;
+        }
+        if (inner?.kind !== "ArrayLiteralExpression") continue;
+        const span = inner.sourceSpan;
+        this.addError(
+          "An array literal '[...]' has no value of its own: store it in an array variable first",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    };
+    walkRoots(roots, (node) => {
+      switch (node.kind) {
+        case "BinaryExpression": {
+          const { operator, left, right } = node as BinaryExpression;
+          if (!["=", "<>", "<", ">", "<=", ">="].includes(operator)) {
+            refuse(left, right);
+          }
+          break;
+        }
+        case "UnaryExpression":
+          refuse((node as UnaryExpression).operand);
+          break;
+        case "IfStatement":
+        case "ElsifClause":
+        case "WhileStatement":
+        case "RepeatStatement":
+          refuse((node as IfStatement).condition);
+          break;
+        case "CaseStatement":
+          refuse((node as CaseStatement).selector);
+          break;
+        case "ForStatement": {
+          const { start, end, step } = node as ForStatement;
+          refuse(start, end, step);
+          break;
+        }
+      }
+    });
   }
 
   /**
@@ -12820,6 +12908,10 @@ export class SemanticAnalyzer {
     );
     this.errors.push(...bounds.errors);
     this.warnings.push(...bounds.warnings);
+    checker.profileSelected = this.profileSelected();
+    if (sourceAst !== undefined) {
+      checker.listShapeCheck = this.listShapeCheck(sourceAst);
+    }
     const found = checker.checkTestAddressStores(
       varBlocks,
       stmts as readonly ASTNode[],
@@ -12976,6 +13068,7 @@ export class SemanticAnalyzer {
     ]);
     this.validateConstantZeroDivisors(nodes);
     this.validateStructInitializerPlacement(nodes);
+    this.validateArrayLiteralPlacement(nodes);
     this.validateIntegerLiteralRange(nodes);
     this.validateRealLiteralRange(nodes);
     this.validateSubrangeInitialValues(ast, nodes);
@@ -13041,6 +13134,7 @@ export class SemanticAnalyzer {
       (feature, construct) => this.featureMessage(feature, construct),
       this.iec3Rules,
     );
+    checker.profileSelected = this.profileSelected();
     const found = checker.settleTestInitialNames({
       ...sourceAst,
       types: [...sourceAst.types, ...(testFile.inlineTypes ?? [])],

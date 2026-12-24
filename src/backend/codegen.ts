@@ -15270,6 +15270,9 @@ export class CodeGenerator {
       expr.enumWide === undefined ? expr.enumBaseFrom : undefined,
       expr.enumTargetCast,
     );
+    if (expr.narrowedTo !== undefined) {
+      return `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.narrowedTo)}>(${code})`;
+    }
     if (expr.selectedAddress === true || expr.integerAddress === true) {
       return `strucpp::selected_address(${code})`;
     }

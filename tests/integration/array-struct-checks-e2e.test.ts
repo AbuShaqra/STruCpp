@@ -403,3 +403,125 @@ FUNCTION_BLOCK G VAR_INPUT i : INT; END_VAR END_FUNCTION_BLOCK
     ]);
   });
 });
+
+describe("a REAL literal for an integer", () => {
+  const REALS = `TYPE S1 : STRUCT f : INT; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT t : ARRAY[0..1] OF INT; END_VAR F := t[1]; END_FUNCTION
+FUNCTION K : INT VAR_INPUT v : INT; END_VAR K := v; END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT := [1, 2.5]; b : ARRAY[0..1,0..1] OF INT := [[1, 3.5], [3, 4]];
+  c : ARRAY[0..1] OF INT := [1, -4.5]; d : ARRAY[0..1,0..1,0..1,0..1] OF INT := [1, 5.5];
+  w : ARRAY[0..1] OF WORD := [1, 6.5]; s : S1 := (f := 7.5); x : INT := 8.5; r : ARRAY[0..11] OF DINT;
+END_VAR
+r[0] := a[1]; r[1] := b[0,1]; r[2] := c[1]; r[3] := d[0,0,0,1]; r[4] := w[1]; r[5] := s.f; r[6] := x;
+x := 9.5; r[7] := x; a := [1, 10.5]; r[8] := a[1]; r[9] := F([1, 11.5]); r[10] := K(12.5); x := LREAL#13.5; r[11] := x;
+END_PROGRAM
+`;
+
+  it.skipIf(!hasGpp)("is cut toward zero, with a warning by default", () => {
+    expect(run(REALS)).toBe("2 3 -4 5 6 7 8 9 10 11 12 13");
+    expect(compile(REALS).warnings.map((w) => w.message)).toEqual([
+      ...Array(4).fill("Implicit narrowing conversion from REAL to INT"),
+      "Implicit narrowing conversion from REAL to WORD",
+      ...Array(6).fill("Implicit narrowing conversion from REAL to INT"),
+      "Implicit narrowing conversion from LREAL to INT",
+    ]);
+  });
+
+  it("is an error under a dialect profile", () => {
+    const expected = [
+      ...Array(4).fill("Cannot assign REAL to INT"),
+      "Cannot assign REAL to WORD",
+      ...Array(6).fill("Cannot assign REAL to INT"),
+      "Cannot assign LREAL to INT",
+    ];
+    expect(errorsOf(REALS, "iec-3")).toEqual(expected);
+    expect(errorsOf(REALS, "twincat3")).toEqual(expected);
+  });
+
+  it("in a TYPE's default, a subrange and a local is graded the same", () => {
+    const st = `TYPE T1 : INT := 1.5; SR : INT(0..5); END_TYPE
+FUNCTION F : INT VAR x : INT := 2.5; END_VAR F := x; END_FUNCTION
+PROGRAM Main VAR a : T1; b : SR := 3.5; i : INT; END_VAR i := F(); END_PROGRAM
+`;
+    expect(errorsOf(st)).toEqual([]);
+    expect(errorsOf(st, "iec-3")).toEqual(
+      Array(3).fill("Cannot assign REAL to INT"),
+    );
+  });
+});
+
+describe("a list in a statement or an argument", () => {
+  const TOO_MANY = (name: string, count: number, holds: number): string =>
+    `Initializer for '${name}' has ${count} values but the array holds ${holds}. The extra values would be discarded.`;
+  const TYPES = `TYPE A1 : ARRAY[0..1] OF INT; S1 : STRUCT f : A1; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT t : A1; END_VAR F := t[1]; END_FUNCTION
+FUNCTION_BLOCK G VAR_INPUT t : A1; END_VAR VAR_OUTPUT q : INT; END_VAR
+METHOD PUBLIC M : INT VAR_INPUT u : A1; END_VAR M := u[1]; END_METHOD
+q := t[1]; END_FUNCTION_BLOCK
+`;
+  const main = (body: string): string => `${TYPES}PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..1,0..1] OF INT; aa : ARRAY[0..1] OF A1; m : ARRAY[0..1,0..1] OF A1;
+  s : S1; x : INT; g : G; k : A1 := [6, 7]; c : BOOL; r : ARRAY[0..9] OF DINT; END_VAR
+${body}
+END_PROGRAM
+`;
+
+  it("must fit the ARRAY it is stored in", () => {
+    expect(refused(main("a := [1, 2, 3];"))).toEqual([TOO_MANY("a", 3, 2)]);
+    expect(refused(main("b := [[1, 2, 9], [3, 4]];"))).toEqual([
+      TOO_MANY("b", 3, 2),
+    ]);
+    expect(refused(main("s.f := [1, 2, 3]; aa[0] := [1, 2, 3];"))).toEqual([
+      TOO_MANY("s.f", 3, 2),
+      TOO_MANY("aa[...]", 3, 2),
+    ]);
+    expect(refused(main("a := [[1, 2], [3, 4]];"))).toEqual([
+      expect.stringContaining("is nested 2 levels deep"),
+    ]);
+    expect(
+      refused(`TYPE A1 : ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : A1 F := [1, 2, 3]; END_FUNCTION
+PROGRAM Main VAR a : A1; END_VAR a := F(); END_PROGRAM
+`),
+    ).toEqual([TOO_MANY("F", 3, 2)]);
+  });
+
+  it("must fit the input it is passed to", () => {
+    expect(
+      refused(
+        main("x := F([1, 2, 3]); g(t := [1, 2, 3]); x := g.M([1, 2, 3]);"),
+      ),
+    ).toEqual([TOO_MANY("t", 3, 2), TOO_MANY("t", 3, 2), TOO_MANY("u", 3, 2)]);
+    expect(refused(main("a := SEL(c, a, [1, 2, 3]);"))).toEqual([
+      TOO_MANY("SEL", 3, 2),
+    ]);
+  });
+
+  it("is refused where no ARRAY takes it", () => {
+    const NO_VALUE =
+      "An array literal '[...]' has no value of its own: store it in an array variable first";
+    expect(refused(main("x := [1]; s := [1];"))).toEqual([
+      "Cannot assign an array to a single value",
+      "Cannot assign an array to S1",
+    ]);
+    expect(refused(main("a := MOVE([1, 2]); x := LEN(['a']);"))).toEqual([
+      "'MOVE' cannot take an array literal; store it in an array variable first",
+      "'LEN' cannot take an array literal; store it in an array variable first",
+    ]);
+    expect(
+      refused(main("x := [1] + 1; x := -[1]; IF [TRUE] THEN x := 1; END_IF")),
+    ).toEqual([NO_VALUE, NO_VALUE, NO_VALUE]);
+  });
+
+  it.skipIf(!hasGpp)("fills the ARRAY as an initial value does", () => {
+    expect(
+      run(
+        main(`a := [1, 2]; r[0] := a[1]; b := [[1], [3, 4]]; r[1] := b[1,1]; b := [4(9)]; r[2] := b[1,0];
+aa := [[1, 2], [3, 4]]; r[3] := aa[1][1]; aa := [k, [8, 9]]; r[4] := aa[0][1] + aa[1][0];
+m := [[1, 2], [3, 4], [5, 6]]; r[5] := m[1,0][1]; m := [[k, k], [k, k]]; r[6] := m[1,1][0];
+r[7] := F([1, 3]); g(t := [1, 4]); r[8] := g.q; a := SEL(TRUE, a, [1, 5]); r[9] := a[1];`),
+      ),
+    ).toBe("2 4 9 4 15 6 6 3 4 5");
+  });
+});

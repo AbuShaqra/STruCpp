@@ -1961,6 +1961,36 @@ export class TypeChecker {
     }
   }
 
+  /** The list or REAL constant a test statement stores, checked as in a POU. */
+  private checkTestStoredConstants(
+    stmt: AssignmentStatement,
+    scope: Scope,
+  ): void {
+    const { target, value } = stmt;
+    const declared = this.accessedDeclaredType(target, scope);
+    if (declared === undefined) return;
+    const name = target.kind === "VariableExpression" ? target.name : "";
+    if (this.refuseStoredList(declared, value, name, scope)) return;
+    const grade = (typeName: string, stored: Expression): void => {
+      const inner = unparenthesized(stored);
+      if (inner.kind === "ArrayLiteralExpression") {
+        for (const e of inner.elements) {
+          this.castRealElement(typeName, e);
+          grade(typeName, e);
+        }
+        return;
+      }
+      this.gradeRealConstant(typeName, stored);
+    };
+    let type = declared;
+    for (let depth = 0; depth < 32; depth++) {
+      const element = this.initializerElementType(type);
+      if (element === undefined) break;
+      type = element;
+    }
+    if ((type.referenceKind ?? "none") === "none") grade(type.name, value);
+  }
+
   /**
    * The address stores of a test file's VAR blocks and statements (see
    * checkAddressStore): initial values, assignments and call arguments.
@@ -1991,6 +2021,7 @@ export class TypeChecker {
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
           const stmt = node as AssignmentStatement;
+          this.checkTestStoredConstants(stmt, scope);
           const target = this.resolveExprType(stmt.target, scope);
           this.refuseMisalignedPointerStore(
             this.storeTargetDeclaredType(stmt.target, scope),
@@ -3852,8 +3883,19 @@ export class TypeChecker {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
       }
       if (
+        !this.strict &&
+        t.defaultValue &&
+        (t.definition.kind === "SubrangeDefinition" ||
+          (t.definition.kind === "TypeReference" &&
+            t.definition.arrayDimensions === undefined &&
+            (t.definition.referenceKind ?? "none") === "none"))
+      ) {
+        this.gradeRealConstant(t.name, t.defaultValue);
+      }
+      if (
         t.defaultValue &&
         (t.definition.kind === "TypeReference" ||
+          t.definition.kind === "SubrangeDefinition" ||
           t.definition.kind === "ArrayDefinition")
       ) {
         this.refuseUnfitComposite(
@@ -4388,6 +4430,8 @@ export class TypeChecker {
       // An array or structure initializer's element: fit and real powers
       const elementType = this.resolveNamedType(type.name);
       this.warnConstantOverflow(elementType, value);
+      if (nested) this.castRealElement(type.name, value);
+      if (!this.strict && this.gradeRealConstant(type.name, value)) return;
       if (nested) this.gradeInitializerElement(type.name, value);
       if (this.isRealTarget(elementType)) this.markRealPowers(value);
     }
@@ -4894,6 +4938,84 @@ export class TypeChecker {
       this.symbolTables.lookupType(upper)?.declaration?.definition;
     if (def === undefined || def.kind === "TypeReference") return undefined;
     return pointer ? `a pointer to '${upper}'` : `a value of type '${upper}'`;
+  }
+
+  /** A dialect profile is selected (iec-3 or an add-on built on it), not the default feature set. */
+  profileSelected = false;
+
+  /**
+   * A REAL literal, or a constant expression of them, stored in an integer or
+   * bit string: the value is cut toward zero. A warning by default, an error
+   * where a dialect profile is selected. True when `value` was one.
+   */
+  private gradeRealConstant(targetName: string, value: Expression): boolean {
+    const from = this.realConstantType(value);
+    if (from === undefined) return false;
+    const target = canonicalElementaryName(
+      this.ordinalBase(this.elementaryAliasName(targetName)),
+    );
+    const kind = strictKind(target);
+    if (kind === undefined || kind === "real") return false;
+    if (this.realConstantsGraded.has(value)) return true;
+    this.realConstantsGraded.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (this.profileSelected) {
+      this.addError(
+        `Cannot assign ${from} to ${target}`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else {
+      this.addWarning(
+        `Implicit narrowing conversion from ${from} to ${target}`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+    return true;
+  }
+
+  /** The type of a REAL literal (`2.5`, `-2.5`, `LREAL#2.5`) or a constant expression of untyped ones. */
+  private realConstantType(value: Expression): string | undefined {
+    if (this.untypedConstantKind(value) === "REAL") return "REAL";
+    let inner = unparenthesized(value);
+    if (inner.kind === "UnaryExpression" && inner.operator !== "NOT") {
+      inner = unparenthesized(inner.operand);
+    }
+    const prefix =
+      inner.kind === "LiteralExpression"
+        ? inner.typePrefix?.toUpperCase()
+        : undefined;
+    return prefix === "REAL" || prefix === "LREAL" ? prefix : undefined;
+  }
+
+  /** REAL constants reported by gradeRealConstant. */
+  private realConstantsGraded = new WeakSet<Expression>();
+
+  /** An element of kind REAL in a list for an integer or bit string is cast to it: C++ lists do not narrow. */
+  private castRealElement(targetName: string, value: Expression): void {
+    const target = canonicalElementaryName(
+      this.ordinalBase(this.elementaryAliasName(targetName)),
+    );
+    const kind = strictKind(target);
+    if (kind !== "int" && kind !== "bit" && kind !== "bool") return;
+    const inner = unparenthesized(value);
+    const type =
+      this.realConstantType(value) ??
+      (inner.kind === "LiteralExpression"
+        ? inner.typePrefix
+        : value.resolvedType?.typeKind === "elementary"
+          ? (value.resolvedType as ElementaryType).name
+          : undefined);
+    if (type === undefined) return;
+    if (
+      strictKind(canonicalElementaryName(this.elementaryAliasName(type))) ===
+      "real"
+    ) {
+      value.narrowedTo = target;
+    }
   }
 
   /**
@@ -23290,7 +23412,24 @@ export class TypeChecker {
           ) {
             break;
           }
-          this.checkStoredList(declared, stmt.target, stmt.value, scope);
+          if (
+            this.refuseStoredList(
+              declared ?? this.resultAccessType(stmt.target),
+              stmt.value,
+              stmt.target.kind === "VariableExpression"
+                ? this.chainText(stmt.target)
+                : "",
+              scope,
+            )
+          ) {
+            break;
+          }
+          this.checkStoredList(
+            declared ?? this.resultAccessType(stmt.target),
+            stmt.target,
+            stmt.value,
+            scope,
+          );
         }
         if (this.isTimerPresetTakingLtime(stmt.target, valueType, scope)) {
           break;
@@ -26172,6 +26311,13 @@ export class TypeChecker {
 
     if (this.strict && this.checkStrictConversion(targetType, value)) return;
 
+    if (
+      targetType.typeKind === "elementary" &&
+      this.gradeRealConstant((targetType as ElementaryType).name, value)
+    ) {
+      return;
+    }
+
     // Integer/real/bool literals without explicit type prefix are polymorphic:
     // they can be assigned to any compatible numeric or bit type.
     if (this.isUntypedNumericLiteral(value)) {
@@ -28873,6 +29019,98 @@ export class TypeChecker {
     byTemp();
   }
 
+  /** A list stored in a value of `type`, which is no ARRAY. True when it was refused. */
+  private refuseListInto(type: AccessType, list: Expression): boolean {
+    if (this.refuseUnfitSingle(type.name, list)) return true;
+    const name = this.aliasBase(type.name);
+    if (
+      !this.isStructType(name) &&
+      !this.isLibraryStructType(name) &&
+      !this.isFbTypeName(name) &&
+      !this.isInterfaceDeclType(type)
+    ) {
+      return false;
+    }
+    const { startLine, startCol, file } = list.sourceSpan;
+    this.addError(
+      `Cannot assign an array to ${name}`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
+  }
+
+  /**
+   * `[[1, 2], [3, 4], [5, 6]]` stored in an ARRAY[0..1, 0..1] OF <array>: its
+   * element lists are grouped by row, as C++ would take them for rows.
+   */
+  private groupFlatRows(type: AccessType, list: ArrayLiteralExpression): void {
+    const shape = this.bindingShapeOf(type);
+    if (shape?.kind !== "array" || shape.dims === undefined) return;
+    if (list.listForm !== "flat" || shape.dims.length < 2) return;
+    if (!list.elements.some((e) => e.kind === "ArrayLiteralExpression")) return;
+    let { elements } = list;
+    for (const { start, end } of shape.dims.slice(1).reverse()) {
+      const size = end - start + 1;
+      const rows: Expression[] = [];
+      for (let i = 0; i < elements.length; i += size) {
+        const row: ArrayLiteralExpression = {
+          kind: "ArrayLiteralExpression",
+          sourceSpan: list.sourceSpan,
+          elements: elements.slice(i, i + size),
+        };
+        rows.push(row);
+      }
+      elements = rows;
+    }
+    list.elements = elements;
+    list.listForm = "rows";
+    delete list.elementsAreArrays;
+  }
+
+  /** The analyzer's check of a list against the dimensions of a `type`; true when it reported something. */
+  listShapeCheck?: (
+    type: AccessType,
+    list: Expression,
+    name: string,
+  ) => boolean;
+  /** Whether the shape check refused a stored list. */
+  private storedListRefused = new WeakMap<Expression, boolean>();
+
+  /**
+   * A list stored in a value of `type` in a statement or passed to an input:
+   * its shape is checked as an initial value's is, and any other type takes
+   * none. True when it was refused.
+   */
+  private refuseStoredList(
+    declared: AccessType | undefined,
+    value: Expression,
+    name: string,
+    scope: Scope,
+  ): boolean {
+    const list = unparenthesized(value);
+    if (declared === undefined || list.kind !== "ArrayLiteralExpression") {
+      return false;
+    }
+    const known = this.storedListRefused.get(list);
+    if (known !== undefined) return known;
+    let type = this.bitAliasTarget(declared);
+    if (type.referenceKind === "reference_to") {
+      type = this.bitAliasTarget(dereferenced(type));
+    }
+    let refused = false;
+    if (this.bindingShapeOf(type)?.kind === "array") {
+      this.classifyLists(type, list, scope);
+      refused = this.listShapeCheck?.(type, list, name) === true;
+      if (!refused) this.groupFlatRows(type, list);
+    } else if ((type.referenceKind ?? "none") === "none") {
+      refused = this.refuseListInto(type, list);
+    }
+    this.storedListRefused.set(list, refused);
+    return refused;
+  }
+
   /** The elements of a list stored into an ARRAY: each as a store of its own. */
   private checkStoredList(
     type: AccessType | undefined,
@@ -28911,6 +29149,7 @@ export class TypeChecker {
           return;
         }
       }
+      this.castRealElement(element.name, e);
       const { startLine, startCol, file } = e.sourceSpan;
       const reported = this.errors.some(
         (error) =>
@@ -29649,6 +29888,15 @@ export class TypeChecker {
     return this.currentPropertyName === upper
       ? this.currentPropertyType
       : undefined;
+  }
+
+  /** The declared type a store into the enclosing POU's result (`F := `, `F[0] := `) reaches. */
+  private resultAccessType(target: Expression): AccessType | undefined {
+    if (target.kind !== "VariableExpression") return undefined;
+    const result = this.resultVariableType(target.name);
+    return result && this.hasMemberAccess(target)
+      ? resolveAccessType(result, target, this.accessLookup)
+      : result;
   }
 
   /** A type with its TYPE aliases (`T : ST_B`, `T : POINTER TO ST_B`) expanded. */
@@ -39422,6 +39670,57 @@ export class TypeChecker {
   }
 
   /**
+   * A list `[...]` given to a standard function, which has no ARRAY type to
+   * build it as. A SEL or MUX takes one beside an ARRAY variable, whose shape
+   * it must fit. True when refused.
+   */
+  private refuseListArguments(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): boolean {
+    const isList = (v: Expression): boolean =>
+      unparenthesized(v).kind === "ArrayLiteralExpression";
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    if (
+      !args.some((a) => isList(a.value)) ||
+      // These name the ARRAY argument themselves
+      ARRAY_REFUSING_FUNCTIONS.has(nameUpper) ||
+      nameUpper === "LOWER_BOUND" ||
+      nameUpper === "UPPER_BOUND" ||
+      !(
+        this.isStandardFunctionName(nameUpper) ||
+        nameUpper === "SIZEOF" ||
+        (this.findUserFunction(expr.functionName) === undefined &&
+          this.stdRegistry?.resolveConversion(nameUpper) !== undefined)
+      )
+    ) {
+      return false;
+    }
+    if (nameUpper === "SEL" || nameUpper === "MUX") {
+      const selected = args.slice(1).map((a) => a.value);
+      const sibling = selected
+        .filter((v) => !isList(v))
+        .map((v) => this.accessedDeclaredType(unparenthesized(v), scope))
+        .find((t) => t !== undefined);
+      if (sibling !== undefined) {
+        return selected.some((v) =>
+          this.refuseStoredList(sibling, v, nameUpper, scope),
+        );
+      }
+      if (selected.some((v) => !isList(v))) return false;
+    }
+    const span = expr.sourceSpan;
+    this.addError(
+      `'${nameUpper}' cannot take an array literal; store it in an array variable first`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
+  /**
    * ARRAY operands no C++ overload takes: `MAX(THIS.a1, 1)`, `ADD(THIS.a1, 1)`
    * (an operand typed as an ARRAY is refused by the constraint check), and a
    * SEL/MUX of an ARRAY beside a scalar or an ARRAY of other bounds or
@@ -40041,6 +40340,7 @@ export class TypeChecker {
     if (!this.stdRegistry) return;
 
     const nameUpper = expr.functionName.toUpperCase();
+    if (this.refuseListArguments(expr, nameUpper, scope)) return;
     const desc =
       this.stdRegistry.lookup(nameUpper) ??
       this.stdRegistry.resolveTypedTrunc(nameUpper);
@@ -41711,6 +42011,10 @@ export class TypeChecker {
       }
       if (!input.inOut) {
         this.checkArrayValue(input.name, input.type, arg.value, scope);
+        if (this.refuseStoredList(input.type, arg.value, input.name, scope)) {
+          return;
+        }
+        this.checkStoredList(input.type, arg.value, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
       if (input.inOut) {
