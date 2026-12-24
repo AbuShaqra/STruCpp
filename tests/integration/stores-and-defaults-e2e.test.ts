@@ -375,3 +375,112 @@ END_PROGRAM`,
     ).toBe("32767 abc 5000000");
   }, 30_000);
 });
+
+const CHARS = `TYPE AC : CHAR; END_TYPE
+FUNCTION FC : CHAR VAR_INPUT x : CHAR; END_VAR FC := x; END_FUNCTION
+FUNCTION FW : WCHAR VAR_INPUT x : WCHAR; END_VAR FW := x; END_FUNCTION
+FUNCTION FA : AC VAR_INPUT i : INT; x : AC; END_VAR FA := x; END_FUNCTION
+FUNCTION FS : STRING VAR_INPUT x : STRING; END_VAR FS := x; END_FUNCTION`;
+
+describe.skipIf(!hasGpp)("a literal of one character", () => {
+  it.each(WHERE)(
+    "is a CHAR for a FUNCTION of the %s",
+    (where) => {
+      expect(
+        run(
+          CHARS,
+          `PROGRAM Main
+VAR n : CHAR := FC('i'); c : CHAR; w : WCHAR; a : AC; s : STRING; r1, r2, r3, r4, r5 : BOOL; END_VAR
+c := FC('x'); w := FW("y"); a := FA(1, 'z'); s := FS('q');
+r1 := n = CHAR#'i'; r2 := c = CHAR#'x'; r3 := w = WCHAR#"y"; r4 := a = CHAR#'z'; r5 := FC(x := FC('v')) = 'v';
+END_PROGRAM`,
+          ["R1", "R2", "R3", "R4", "R5", "s:S"],
+          where,
+        ),
+      ).toBe("1 1 1 1 1 q");
+    },
+    30_000,
+  );
+});
+
+describe("a value a CHAR input of a library FUNCTION cannot take", () => {
+  it.each([
+    ["FC('xy')", "STRING"],
+    ["FC(i)", "INT"],
+    ["FC(5)", "INT"],
+  ])("is refused: %s", (call, type) => {
+    const result = compile(
+      `PROGRAM Main VAR c : CHAR; i : INT; END_VAR c := ${call}; END_PROGRAM`,
+      { libraries: [library(CHARS)] },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([
+      `Cannot assign ${type} to parameter 'x' of type CHAR`,
+    ]);
+  });
+});
+
+describe.skipIf(!hasGpp)("a number as the default of a DATE type", () => {
+  it.each(WHERE)(
+    "is rounded down to whole days in the %s",
+    (where) => {
+      expect(
+        run(
+          `VAR_GLOBAL CONSTANT K : INT := 5; END_VAR
+FUNCTION G : INT G := 5; END_FUNCTION
+TYPE T0 : DATE := 5; T1 : DATE := 86405; AD : DATE; T2 : AD := 5; T3 : DATE := K; T4 : DATE := G(); T5 : LDATE := 5;
+  S : STRUCT a : T1; b : AD := 5; END_STRUCT; END_TYPE`,
+          `PROGRAM Main
+VAR a : T0; b : ARRAY[0..1] OF T1; c : ARRAY[0..1] OF T2; d : ARRAY[0..1] OF T3; e : ARRAY[0..1] OF T4;
+  f : ARRAY[0..1] OF T5; s : S; r0, r1, r2, r3, r4, r5, r6, r7 : BOOL; END_VAR
+r0 := a = D#1970-01-01; r1 := b[1] = D#1970-01-02; r2 := c[1] = D#1970-01-01; r3 := d[1] = D#1970-01-01;
+r4 := e[1] = D#1970-01-01; r5 := f[1] = LDATE#1970-01-01; r6 := s.a = D#1970-01-02; r7 := s.b = D#1970-01-01;
+END_PROGRAM`,
+          "R0 R1 R2 R3 R4 R5 R6 R7".split(" "),
+          where,
+        ),
+      ).toBe("1 1 1 1 1 1 1 1");
+    },
+    30_000,
+  );
+
+  it("is warned about, and refused under iec-3", () => {
+    const source = "TYPE TE : DATE := 5; END_TYPE";
+    expect(compile(source).warnings.map((w) => w.message)).toEqual([
+      "Cannot assign INT to TE without a conversion; use INT_TO_DATE (the value is rounded down to whole days)",
+    ]);
+    expect(
+      compile(source, { dialect: "iec-3" }).errors.map((e) => e.message),
+    ).toEqual([
+      "Cannot assign INT to TE without a conversion; use INT_TO_DATE (the value is rounded down to whole days)",
+    ]);
+  });
+});
+
+describe.skipIf(!hasGpp)("a value for a VAR_IN_OUT CONSTANT", () => {
+  it.each(WHERE)(
+    "of an alias type of the %s is converted",
+    (where) => {
+      expect(
+        run(
+          `${ALIASES}FUNCTION CT : LTIME VAR_IN_OUT CONSTANT c : AL; END_VAR CT := c; END_FUNCTION
+FUNCTION CR : INT VAR_IN_OUT CONSTANT c : AI; END_VAR CR := c; END_FUNCTION
+FUNCTION CA : LTIME VAR_IN_OUT CONSTANT c : AAL; END_VAR CA := c[0]; END_FUNCTION
+FUNCTION CD : BOOL VAR_IN_OUT CONSTANT a : ATO; b : ALD; c : ADA; END_VAR
+CD := a = LTOD#00:00:01 AND b = LDT#1970-01-02-00:00:00 AND c = LDATE#1970-01-02; END_FUNCTION
+FUNCTION_BLOCK CB VAR_IN_OUT CONSTANT c : AI; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT VAR_IN_OUT CONSTANT c : AI; END_VAR M := c; END_METHOD
+o := c; END_FUNCTION_BLOCK`,
+          `PROGRAM Main
+VAR l : LREAL := 40000.5; t : TIME := T#6ms; b : CB; t1, t2, t3 : LINT; r1, r2, r3 : INT; q : BOOL; END_VAR
+t1 := LTIME_TO_LINT(CT(c := T#5ms)); t2 := LTIME_TO_LINT(CT(c := t)); t3 := LTIME_TO_LINT(CA(c := [T#5ms, t]));
+r1 := CR(c := l); b(c := l); r2 := b.o; r3 := b.M(c := l);
+q := CD(a := TOD#00:00:01, b := DT#1970-01-02-00:00:00, c := D#1970-01-02);
+END_PROGRAM`,
+          "T1 T2 T3 R1 R2 R3 Q".split(" "),
+          where,
+        ),
+      ).toBe("5000000 6000000 5000000 32767 32767 32767 1");
+    },
+    30_000,
+  );
+});

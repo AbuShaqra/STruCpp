@@ -6468,7 +6468,7 @@ export class TypeChecker {
    * or bit string and a CHAR into a STRING become the conversion
    * (`LTIME_TO_DINT`, `CHAR_TO_STRING`): a warning by default, an error under
    * iec-3 and --strict, as the assignment is there. A number into a DATE is
-   * rounded down to whole days (said so); a TYPE default keeps it unconverted.
+   * rounded down to whole days (said so).
    * A date and time kind's short form into its long one is converted silently,
    * the long form into the short one refused (LTIME into TIME has its own rule).
    */
@@ -6624,10 +6624,8 @@ export class TypeChecker {
       }
     }
     const conversion = `${from}_TO_${to}`;
-    // A number's conversion to a DATE keeps whole days (said so); a TYPE
-    // default keeps its raw value, as it did
+    // A number's conversion to a DATE keeps whole days (said so)
     const toDate = valueKind === "number" && targetKind === "date";
-    const rawDate = toDate && typeDefault;
     if (this.stdRegistry?.resolveConversion(conversion) === undefined) {
       refuse(
         `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
@@ -6639,13 +6637,13 @@ export class TypeChecker {
         ? to === "LTIME"
           ? "An integer cannot be used as LTIME; write an LTIME literal such as LTIME#100ms"
           : `An integer cannot be used as ${targetName.toUpperCase()}; write a TIME literal such as T#100ms`
-        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}${toDate && !rawDate ? " (the value is rounded down to whole days)" : ""}`;
+        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}${toDate ? " (the value is rounded down to whole days)" : ""}`;
     if (this.strict || this.inOutErrors) {
       refuse(message);
       return;
     }
     this.addWarning(message, span.startLine, span.startCol, span.file);
-    if (!rawDate) this.convertInPlace(value, conversion, target);
+    this.convertInPlace(value, conversion, target);
   }
 
   /**
@@ -17443,7 +17441,9 @@ export class TypeChecker {
       this.dottedMethodInputs(expr.functionName, scope);
     const binding = this.argumentBinding(expr, scope);
     this.adaptCharArguments(
-      inputs ?? this.anyCallInputs(expr, scope),
+      inputs ??
+        this.anyCallInputs(expr, scope) ??
+        this.libraryShapedFunctionInputs(expr, scope),
       expr.arguments,
       binding,
     );
