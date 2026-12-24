@@ -21510,14 +21510,25 @@ export class CodeGenerator {
     const argTypes: (string | undefined)[] = argExprs.map((a) => {
       // An address lowered to its integer value takes that type
       if (a.value.addressInto !== undefined) return a.value.addressInto;
+      if (a.value.signedAs !== undefined) return a.value.signedAs;
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
       const t = this.inferExprType(a.value);
-      return t !== undefined && t.startsWith("ANY") ? undefined : t;
+      if (t === undefined || t.startsWith("ANY")) return undefined;
+      // An alias or subrange of a number is compared as its base type
+      const base = this.elementaryAliasBase(t.toUpperCase());
+      return base !== undefined && getTypeCategory(base) !== undefined
+        ? base
+        : t;
     });
 
     // A lowered address is a raw integer: as the IECVar its type names, T deduces
     argExprs.forEach((a, i) => {
+      const signed = a.value.signedAs;
+      if (signed !== undefined && args[i] !== undefined) {
+        args[i] =
+          `static_cast<${this.iecValueType(signed)}>(static_cast<${signed}_t>(${args[i]}))`;
+      }
       const into = a.value.addressInto;
       if (into !== undefined && args[i] !== undefined) {
         args[i] = `static_cast<${this.iecValueType(into)}>(${args[i]})`;
@@ -22643,6 +22654,13 @@ export class CodeGenerator {
         // code, and EN/ENO of a nested call not taken as operands.
         const charCall = this.charStdCall(stdFunc, expr, args);
         if (charCall !== undefined) return charCall;
+        // An unsigned number is its own absolute value, a difference computed wide too
+        if (nameUpper === "ABS" && args.length === 1) {
+          const type = this.baseTypeName(expr.arguments[0]!.value);
+          if (type !== undefined && /^U(S|D|L)?INT$/.test(type)) {
+            return `(${args[0]!})`;
+          }
+        }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
         if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
         if (nameUpper === "SEL" || nameUpper === "MUX") {

@@ -478,12 +478,13 @@ export const FEATURES = Object.freeze(
       constructs: ["STRING lengths as expressions"],
     },
     same_width_comparison: {
-      docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too",
+      docs: "a signed and an unsigned integer compared in their common width: `d < ud` compares both as DINT, `l = ul` as LINT, and an unsigned variable beside a negative constant as unsigned (`ud > -1` is FALSE); without the feature by value. It warns either way. A FOR loop compares its variable with its end so too, and `MAX`, `MIN` and `LIMIT` compare and give the signed type",
       summary:
         "a signed and an unsigned integer compared in their width, not by value",
       constructs: [
         "comparison operators of a signed and an unsigned integer of 32 or 64 bits",
         "the variable and the end of a FOR loop of different signs",
+        "MAX, MIN and LIMIT of signed and unsigned integers",
       ],
     },
     action_override: {

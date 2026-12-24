@@ -11471,6 +11471,23 @@ export class TypeChecker {
   }
 
   /**
+   * The type of a CASE selector: NOT of an enumeration is the unsigned number
+   * of its base type's width (feature unsigned_not), not the enumeration.
+   */
+  private unsignedNotSelector(selector: Expression): IECType | undefined {
+    const not = unparenthesized(selector);
+    if (not.unsignedNot === undefined || not.enumResultCast === undefined) {
+      return selector.resolvedType;
+    }
+    const type = this.elementaryTypes[not.unsignedNot]!;
+    delete not.enumResultCast;
+    delete not.enumResultBase;
+    not.resolvedType = type;
+    selector.resolvedType = type;
+    return type;
+  }
+
+  /**
    * NOT of a signed integer stored in a subrange of that width: its bits are
    * those of the signed value, which the range check then sees.
    */
@@ -14218,10 +14235,9 @@ export class TypeChecker {
           return undefined;
         }
         const userArgs = stripEnEno(expr.arguments);
-        const firstArgType = operandForResult(
-          nameUpper,
-          userArgs,
-        )?.resolvedType;
+        const signedResult = this.signedSelectionType(userArgs);
+        const firstArgType =
+          signedResult ?? operandForResult(nameUpper, userArgs)?.resolvedType;
         const mappedName =
           desc?.returnTypeFor &&
           firstArgType &&
@@ -14244,7 +14260,10 @@ export class TypeChecker {
             this.selectedInputsType(selectedInputs(userArgs), scope) ??
             returnType;
         } else if (desc && nameUpper === "LIMIT") {
-          returnType = this.limitedIntegerType(userArgs, scope) ?? returnType;
+          returnType =
+            signedResult ??
+            this.limitedIntegerType(userArgs, scope) ??
+            returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
           returnType = this.bitwiseCallType(userArgs) ?? returnType;
@@ -14326,10 +14345,9 @@ export class TypeChecker {
           }
         }
         if (nameUpper === "LIMIT") {
-          const limited = this.limitedIntegerType(
-            stripEnEno(expr.arguments),
-            scope,
-          );
+          const limited =
+            this.signedSelectionType(stripEnEno(expr.arguments)) ??
+            this.limitedIntegerType(stripEnEno(expr.arguments), scope);
           if (limited) {
             expr.resolvedType = limited;
             return limited;
@@ -14340,10 +14358,9 @@ export class TypeChecker {
         if (desc.returnMatchesFirstParam) {
           const userArgs = stripEnEno(expr.arguments);
           if (userArgs.length > 0) {
-            const firstArgType = operandForResult(
-              nameUpper,
-              userArgs,
-            )?.resolvedType;
+            const firstArgType =
+              this.signedSelectionType(userArgs) ??
+              operandForResult(nameUpper, userArgs)?.resolvedType;
             if (firstArgType) {
               const result =
                 (nameUpper === "NOT"
@@ -23125,7 +23142,9 @@ export class TypeChecker {
 
       case "CaseStatement": {
         this.checkStrictTerminator(stmt);
-        const selectorType = this.resolveExprType(stmt.selector, scope);
+        const selectorType =
+          this.resolveExprType(stmt.selector, scope) &&
+          this.unsignedNotSelector(stmt.selector);
         const { pointerish, signature, chain } = this.pointerOperandInfo(
           stmt.selector,
           scope,
@@ -37762,6 +37781,7 @@ export class TypeChecker {
       return;
     }
     const args = stripEnEno([...expr.arguments]).map((a) => a.value);
+    const signedAs = this.markSignedSelection(args);
     const nameOf = (e: Expression): string | undefined => {
       const t = e.resolvedType;
       return t?.typeKind === "elementary"
@@ -37820,7 +37840,10 @@ export class TypeChecker {
         }
       }
       const signedName = constant(e) ? "negative constant" : nameOf(e)!;
-      const message = `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
+      const message =
+        signedAs !== undefined
+          ? `${upper} mixes ${unsigned} and ${signedName}: compared as ${signedAs}, not by value; convert one of them`
+          : `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
       const at = e.sourceSpan;
       if (constant(e) || this.strict || this.inOutErrors) {
         this.addError(message, at.startLine, at.startCol, at.file);
@@ -37829,6 +37852,48 @@ export class TypeChecker {
       }
       return;
     }
+  }
+
+  /**
+   * MAX, MIN or LIMIT of signed integers and unsigned ones (or bit strings) of
+   * 32 bits or more: all are taken in the signed type of the widest (feature
+   * same_width_comparison), which is the result's type.
+   */
+  private markSignedSelection(args: Expression[]): "DINT" | "LINT" | undefined {
+    for (const e of args) delete e.signedAs;
+    if (
+      this.strict ||
+      !hasFeature(this.features, FEATURES.same_width_comparison)
+    ) {
+      return undefined;
+    }
+    let signed = false;
+    let unsigned = false;
+    let bits = 32;
+    const variables: Expression[] = [];
+    for (const e of args) {
+      if (e.resolvedType === undefined) return undefined;
+      if (isUntypedIntegerConstant(e)) continue;
+      const base = this.integerOrBitBase(e.resolvedType);
+      if (base === undefined) return undefined;
+      const width = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
+      if (width === undefined) return undefined;
+      if (SIGNED_BITS[base] !== undefined) signed = true;
+      else if (width >= 32) unsigned = true;
+      bits = Math.max(bits, width);
+      variables.push(e);
+    }
+    if (!signed || !unsigned) return undefined;
+    const type = bits > 32 ? "LINT" : "DINT";
+    for (const e of variables) e.signedAs = type;
+    return type;
+  }
+
+  /** The result type of a call whose arguments {@link markSignedSelection} marked. */
+  private signedSelectionType(args: readonly Argument[]): IECType | undefined {
+    const type = args.find((a) => a.value.signedAs !== undefined)?.value
+      .signedAs;
+    return type === undefined ? undefined : this.elementaryTypes[type];
   }
 
   /** The type a loop's variable and its end are compared in, where C++ takes another. */

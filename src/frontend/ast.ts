@@ -75,6 +75,8 @@ export interface TypedNode extends ASTNode {
    * "operand" keeps the value uncut, "target" casts it to enumBaseCast only.
    */
   enumWide?: "operand" | "target";
+  /** Set on an integer given to MAX, MIN or LIMIT (feature same_width_comparison): the signed type compared in. */
+  signedAs?: "DINT" | "LINT";
   /** Set on `-` of an unsigned integer (feature signed_negation): the signed type of its value. */
   signedNegation?: "DINT" | "LINT";
   /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */
