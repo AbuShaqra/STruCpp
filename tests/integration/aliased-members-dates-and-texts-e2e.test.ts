@@ -306,7 +306,7 @@ END_PROGRAM`),
   });
 });
 
-describe("CASE labels past 2^53", () => {
+describe("enumeration values and CASE labels past 2^53", () => {
   const DECLARED = `VAR_GLOBAL CONSTANT k1 : LINT := 9007199254740992; k2 : LINT := 9007199254740993; END_VAR
 TYPE
   EB : LINT (a := 9007199254740992, b, c := 9007199254740993);
@@ -347,6 +347,19 @@ END_PROGRAM`;
     expect(messages(program(type, labels)).warnings).toEqual([overlaps(label)]);
     expect(messages(program(type, labels), { strict: true }).errors).toEqual([
       `Duplicate CASE label ${label}`,
+    ]);
+  });
+
+  it("a strict enumeration takes its own value only", () => {
+    const store = (value: string): string[] =>
+      messages(
+        `{attribute 'strict'} TYPE E : (a := 9007199254740992) LINT; END_TYPE
+PROGRAM Main VAR v : E; END_VAR v := ${value}; END_PROGRAM`,
+        { features: twincat },
+      ).errors;
+    expect(store("9007199254740992")).toEqual([]);
+    expect(store("9007199254740993")).toEqual([
+      "Cannot store 9007199254740993 in E: with {attribute 'strict'} an enumeration takes its own values only",
     ]);
   });
 

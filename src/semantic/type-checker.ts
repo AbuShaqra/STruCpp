@@ -4727,7 +4727,9 @@ export class TypeChecker {
   ): Scope {
     const own = new Set(field.names.map((n) => n.toUpperCase()));
     let namesOwn = false;
-    walkAST(field.initialValue!, (node) => {
+    const value = field.initialValue;
+    if (value === undefined) return this.symbolTables.globalScope;
+    walkAST(value, (node) => {
       namesOwn ||=
         node.kind === "VariableExpression" &&
         own.has((node as VariableExpression).name.toUpperCase());
@@ -14947,19 +14949,18 @@ export class TypeChecker {
    * values. null when it is constant but its value is not known here, undefined
    * when it is not constant.
    */
-  private constantOrdinal(e: Expression): number | null | undefined {
+  private constantOrdinal(e: Expression): bigint | null | undefined {
     if (e.kind === "ParenthesizedExpression") {
       return this.constantOrdinal(e.expression);
     }
     if (e.kind === "LiteralExpression") {
       if (e.literalType !== "INT") return undefined;
-      const value = this.constantIntegerValue(e);
-      return value === undefined ? null : Number(value);
+      return this.constantIntegerValue(e) ?? null;
     }
     if (e.kind === "UnaryExpression") {
       if (e.operator !== "-" && e.operator !== "+") return undefined;
       const value = this.constantOrdinal(e.operand);
-      return typeof value === "number" && e.operator === "-" ? -value : value;
+      return typeof value === "bigint" && e.operator === "-" ? -value : value;
     }
     if (e.kind === "BinaryExpression") {
       const l = this.constantOrdinal(e.left);
@@ -14974,9 +14975,9 @@ export class TypeChecker {
         case "*":
           return l * r;
         case "/":
-          return r === 0 ? null : Math.trunc(l / r);
+          return r === 0n ? null : l / r;
         case "MOD":
-          return r === 0 ? null : l % r;
+          return r === 0n ? null : l % r;
         default:
           return undefined;
       }
@@ -14987,24 +14988,21 @@ export class TypeChecker {
       this.lastResolvedScope ??
       this.symbolTables.globalScope;
     const value = this.namedConstantValue(e, scope);
-    if (value !== undefined) return Number(value);
+    // A REAL constant is no integer
+    if (value !== undefined)
+      return typeof value === "bigint" ? value : undefined;
     const written = this.writtenConstant(e, scope);
     return written !== undefined ? null : undefined;
   }
 
   /** The numbers of an enumeration's values; undefined when one is not known. */
-  private enumOrdinals(type: IECType): Set<number> | undefined {
+  private enumOrdinals(type: IECType): Set<bigint> | undefined {
     const def = this.enumDeclaration(type)?.definition;
     if (def?.kind !== "EnumDefinition") return undefined;
-    const values = new Set<number>();
-    let next = 0;
-    for (const m of def.members) {
-      const v = m.value === undefined ? next : evalIntConst(m.value);
-      if (v === undefined) return undefined;
-      values.add(v);
-      next = v + 1;
-    }
-    return values;
+    const numbers = this.enumNumbers(def);
+    return def.members.every((m) => numbers.has(m.name.toUpperCase()))
+      ? new Set(numbers.values())
+      : undefined;
   }
 
   private readonly strictEnumChecked = new WeakMap<Expression, boolean>();
@@ -15230,10 +15228,10 @@ export class TypeChecker {
     const constant = this.constantOrdinal(value);
     const range = integerTypeRange(to) ?? bitStringRange(to);
     if (
-      typeof constant === "number" &&
+      typeof constant === "bigint" &&
       range !== undefined &&
-      constant >= Number(range.min) &&
-      constant <= Number(range.max)
+      constant >= range.min &&
+      constant <= range.max
     ) {
       return;
     }
@@ -47676,7 +47674,7 @@ export class TypeChecker {
         unparenthesized(pair.at).kind !== "VariableExpression"
           ? undefined
           : this.constantOrdinal(pair.at);
-      return typeof known === "number" && known >= 0 ? undefined : pair;
+      return typeof known === "bigint" && known >= 0n ? undefined : pair;
     }
     for (const [constant, other] of [
       [left, right],
