@@ -23319,10 +23319,18 @@ export class TypeChecker {
         }
         // Start, end and step are stored in the control variable.
         const addressBound = new Set<Expression>();
-        const controlDeclared =
+        const controlWritten =
           controlSym?.kind === "variable"
             ? (controlSym.declaration as VarDeclaration | undefined)?.type
             : undefined;
+        const controlExpanded = this.expandReferenceAliases(controlWritten);
+        // An alias of a POINTER TO, REF_TO or REFERENCE TO steps as that type
+        const controlAliased =
+          (controlWritten?.referenceKind ?? "none") === "none" &&
+          (controlExpanded?.referenceKind ?? "none") !== "none";
+        const controlDeclared = controlAliased
+          ? controlExpanded
+          : controlWritten;
         if (
           controlSym?.kind === "variable" &&
           controlSym.type &&
@@ -23341,7 +23349,15 @@ export class TypeChecker {
           controlSym?.kind === "variable" ||
           controlSym?.kind === "constant"
         ) {
-          const ctrlType = controlSym.type;
+          const ctrlType =
+            controlAliased && controlDeclared !== undefined
+              ? (this.elementaryTypes[
+                  canonicalElementaryName(this.aliasBase(controlDeclared.name))
+                ] ??
+                this.symbolTables.lookupType(controlDeclared.name)
+                  ?.resolvedType ??
+                controlSym.type)
+              : controlSym.type;
           // An alias or a subrange steps as the integer it names
           const stepped =
             ctrlType &&
