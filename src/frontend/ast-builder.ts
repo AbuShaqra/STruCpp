@@ -1731,13 +1731,67 @@ export class ASTBuilder {
       }
     }
 
+    const unsupported = this.unsupportedConfigurationForms(children);
     return {
       kind: "ConfigurationDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
       varBlocks,
       resources,
+      ...(unsupported.length > 0 ? { unsupported } : {}),
     };
+  }
+
+  /** The forms of a CONFIGURATION (6.8.1) that parse and have no implementation. */
+  private unsupportedConfigurationForms(
+    children: CstChildren,
+  ): NonNullable<ConfigurationDeclaration["unsupported"]> {
+    const found: NonNullable<ConfigurationDeclaration["unsupported"]> = [];
+    const refuse = (node: CstNode, message: string): void => {
+      found.push({ message, sourceSpan: nodeToSourceSpan(node) });
+    };
+    for (const node of getAllNodes(children.accessVarBlock)) {
+      refuse(node, "VAR_ACCESS is not supported");
+    }
+    for (const node of getAllNodes(children.configVarBlock)) {
+      refuse(
+        node,
+        "VAR_CONFIG is not supported; give a variable its location and initial value where it is declared",
+      );
+    }
+    const direct = [
+      ...getAllNodes(children.taskDeclaration),
+      ...getAllNodes(children.programInstance),
+    ][0];
+    if (direct !== undefined) {
+      refuse(
+        direct,
+        "A TASK or PROGRAM directly in a CONFIGURATION is not supported; declare it in a RESOURCE",
+      );
+    }
+    const instances = getAllNodes(children.resourceDeclaration).flatMap(
+      (resource) =>
+        getAllNodes((resource.children as CstChildren).programInstance),
+    );
+    for (const instance of instances) {
+      const parts = instance.children as CstChildren;
+      const name = getAllTokens(parts.Identifier)[0]?.image ?? "";
+      if (parts.RETAIN !== undefined || parts.NON_RETAIN !== undefined) {
+        const word = parts.RETAIN !== undefined ? "RETAIN" : "NON_RETAIN";
+        refuse(
+          instance,
+          `${word} of program instance '${name}' is not supported; declare the variables of the PROGRAM ${word}`,
+        );
+      }
+      const elements = getFirstNode(parts.programElements);
+      if (elements !== undefined) {
+        refuse(
+          elements,
+          `The connections of program instance '${name}' are not supported; connect the PROGRAM by VAR_EXTERNAL`,
+        );
+      }
+    }
+    return found;
   }
 
   /**

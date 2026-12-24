@@ -760,6 +760,8 @@ export interface ConfigurationDeclaration extends ASTNode {
   name: string;
   varBlocks: VarBlock[];
   resources: ResourceDeclaration[];
+  /** Forms that parse and are not supported, each with its refusal. */
+  unsupported?: Array<{ message: string; sourceSpan: SourceSpan }>;
 }
 
 /**

@@ -964,6 +964,10 @@ export class ProjectModelBuilder {
    */
   private processConfiguration(config: ConfigurationDeclaration): void {
     const globalVars: ProjectVarDeclaration[] = [];
+    for (const { message, sourceSpan } of config.unsupported ?? []) {
+      const { startLine, startCol, file } = sourceSpan;
+      this.addError(message, startLine, startCol, file);
+    }
 
     // Collect VAR_GLOBAL declarations
     for (const block of config.varBlocks) {

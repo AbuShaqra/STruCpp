@@ -356,3 +356,54 @@ TEST 'ext' VAR_EXTERNAL s : INT; END_VAR END_TEST`),
     ]);
   });
 });
+
+describe("forms of a CONFIGURATION that are not supported", () => {
+  const at = (from: string, to: string, blocks = ""): string[] =>
+    compile(
+      `${PROGRAM}CONFIGURATION Cfg
+${blocks}${RESOURCE.replace(from, to)}END_CONFIGURATION
+`,
+    ).errors.map((e) => `${e.line}: ${e.message}`);
+
+  it("are refused by name, once", () => {
+    expect(at(": PA;", ": PA(x := a, y => %QW1, f WITH T1);")).toEqual([
+      "5: The connections of program instance 'ia' are not supported; connect the PROGRAM by VAR_EXTERNAL",
+    ]);
+    expect(at("PROGRAM ia", "PROGRAM RETAIN ia")).toEqual([
+      "5: RETAIN of program instance 'ia' is not supported; declare the variables of the PROGRAM RETAIN",
+    ]);
+    expect(
+      at(
+        "",
+        "",
+        "VAR_ACCESS a1 : R.ia.a : INT READ_WRITE; a2 : %IX1.1 : BOOL; END_VAR\n",
+      ),
+    ).toEqual(["3: VAR_ACCESS is not supported"]);
+    expect(
+      at(
+        "",
+        "",
+        "VAR_CONFIG R.ia.a AT %IW2 : INT := 5; R.ia.b[1] : INT := 5; END_VAR\n",
+      ),
+    ).toEqual([
+      "3: VAR_CONFIG is not supported; give a variable its location and initial value where it is declared",
+    ]);
+    expect(
+      at(
+        "",
+        "",
+        "TASK T0(INTERVAL := T#1s, PRIORITY := 1);\nPROGRAM ix WITH T0 : PA;\n",
+      ),
+    ).toEqual([
+      "3: A TASK or PROGRAM directly in a CONFIGURATION is not supported; declare it in a RESOURCE",
+    ]);
+  });
+
+  it("leave the names VAR_ACCESS and VAR_CONFIG free", () => {
+    expect(
+      errors(
+        "PROGRAM PA VAR var_access, var_config : INT; END_VAR var_access := var_config; END_PROGRAM",
+      ),
+    ).toEqual([]);
+  });
+});
