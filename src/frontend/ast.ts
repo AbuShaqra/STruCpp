@@ -95,6 +95,11 @@ export interface TypedNode extends ASTNode {
   enumWide?: "operand" | "target";
   /** Set on an integer given to MAX, MIN or LIMIT (feature same_width_comparison): the type compared in. */
   selectAs?: "DINT" | "LINT" | "UDINT" | "ULINT";
+  /**
+   * Set on arithmetic of narrow unsigned integers that may be below 0 (`us - 5`),
+   * and on a selection of it: the signed type its value has in C++.
+   */
+  signedAs?: "DINT" | "LINT";
   /** Set on `-` of an unsigned integer (feature signed_negation): the signed type of its value. */
   signedNegation?: "DINT" | "LINT";
   /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */

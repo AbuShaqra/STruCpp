@@ -997,27 +997,38 @@ export function groupedOperand(e: Expression): Expression {
     : e;
 }
 
-/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
-export function dividesMixedSigns(expr: Expression): boolean {
-  switch (expr.kind) {
-    case "ParenthesizedExpression":
-      return dividesMixedSigns(expr.expression);
-    case "UnaryExpression":
-      return expr.operator !== "NOT" && dividesMixedSigns(expr.operand);
+/**
+ * The signed type an integer operation has in C++, whatever unsigned or
+ * narrower type it was checked as. The type checker marks each operation from
+ * its operands, so a long chain is not walked again.
+ */
+export function signedComputeType(
+  expr: Expression,
+): "DINT" | "LINT" | undefined {
+  const inner = withoutParentheses(expr);
+  if (inner.signedAs !== undefined) return inner.signedAs;
+  switch (inner.kind) {
     case "BinaryExpression":
       return (
-        expr.divideAs !== undefined ||
-        (["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
-          (dividesMixedSigns(expr.left) || dividesMixedSigns(expr.right)))
+        inner.divideAs ??
+        (inner.narrowUnsignedAs === "DINT" ? "DINT" : undefined)
       );
+    case "UnaryExpression":
+      return inner.operator === "NOT"
+        ? undefined
+        : signedComputeType(inner.operand);
     case "FunctionCallExpression":
-      return (
-        expr.comparisonOperator !== undefined &&
-        dividesMixedSigns(expr.comparisonOperator)
-      );
+      return inner.comparisonOperator === undefined
+        ? undefined
+        : signedComputeType(inner.comparisonOperator);
     default:
-      return false;
+      return undefined;
   }
+}
+
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+export function dividesMixedSigns(expr: Expression): boolean {
+  return signedComputeType(expr) === "LINT";
 }
 
 /** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
