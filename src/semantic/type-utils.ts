@@ -757,11 +757,9 @@ export function resolveAccessType(
     ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
     ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
   ];
-  let current: AccessType | undefined = base;
-  for (const step of steps) {
-    if (current === undefined) return undefined;
-    let cur: AccessType = current;
-    // A plain TYPE alias naming another type is followed first.
+  // A plain TYPE alias naming another type is followed first.
+  const unaliased = (type: AccessType): AccessType => {
+    let cur = type;
     const seenAlias = new Set<string>();
     for (let depth = 0; depth < 32; depth++) {
       if (
@@ -777,11 +775,21 @@ export function resolveAccessType(
       seenAlias.add(upper);
       cur = { ...alias };
     }
+    return cur;
+  };
+  let current: AccessType | undefined = base;
+  for (const step of steps) {
+    if (current === undefined) return undefined;
+    let cur: AccessType = unaliased(current);
     // A REFERENCE TO is used as its target.
     if (step.kind !== "dereference" && cur.referenceKind === "reference_to") {
       cur = dereferenced(cur);
     }
     if (step.kind === "dereference") {
+      // `rp^` of a REFERENCE TO a pointer: the pointer it refers to
+      if (referenceLevels(cur)[0] === "reference_to") {
+        cur = unaliased(dereferenced(cur));
+      }
       const outer = referenceLevels(cur)[0];
       if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
       cur = dereferenced(cur);

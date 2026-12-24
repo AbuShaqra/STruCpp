@@ -462,9 +462,12 @@ export function pointerReadTarget(
     e.subscripts.length > 0 ||
     (e.accessChain ?? []).some((step) => step.kind === "subscript");
   if (!subscripted) {
+    // A REFERENCE TO POINTER TO is read as the pointer it refers to
+    const levels = declared.referenceChain ?? [declared.referenceKind];
+    const own = levels[0] === "reference_to" ? levels.slice(1) : levels;
     return declared.arrayDimensions === undefined &&
-      declared.referenceKind === "pointer_to" &&
-      (declared.referenceChain?.length ?? 1) === 1
+      own.length === 1 &&
+      own[0] === "pointer_to"
       ? declared.name
       : undefined;
   }

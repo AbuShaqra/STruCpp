@@ -2920,31 +2920,19 @@ export class CodeGenerator {
     const isAddress = (kind: string | undefined): boolean =>
       kind === "pointer_to" || kind === "ref_to";
     if (isAddress(this.refAssignTargetKind(e))) return true;
-    const nameUpper = e.name.toUpperCase();
-    const hasAccess =
-      e.subscripts.length > 0 ||
-      e.fieldAccess.length > 0 ||
-      e.isDereference ||
-      (e.accessChain !== undefined && e.accessChain.length > 0);
-    const base = this.currentScopeVarTypeRefs.get(nameUpper);
-    const declared =
-      base === undefined || !hasAccess
-        ? base
-        : resolveAccessType(base, e, this.accessLookup);
-    let name =
-      (declared?.referenceKind ?? "none") === "none"
-        ? declared?.name
-        : undefined;
-    for (let i = 0; name !== undefined && i < 32; i++) {
-      const current = name.toUpperCase();
-      const def = typeNamed(this.ast, current)?.definition;
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-        return false;
-      }
-      if (isAddress(def.referenceKind)) return true;
-      name = def.name;
+    // An enumeration value may have the name of a library's global
+    if (e.enumType !== undefined) return false;
+    // Also a file-level global, a result or a library's
+    const declared = this.declaredStoreType(e);
+    if (declared === undefined || declared.arrayDimensions !== undefined) {
+      return false;
     }
-    return false;
+    // A REFERENCE TO POINTER TO is the pointer it refers to
+    const levels = declared.referenceChain ?? [declared.referenceKind];
+    const own = levels[0] === "reference_to" ? levels[1] : levels[0];
+    return isAddress(
+      (own ?? "none") === "none" ? this.aliasReferenceKind(declared.name) : own,
+    );
   }
 
   /** An untyped integer literal (in parentheses or negated) outside DINT. */
@@ -11040,6 +11028,8 @@ export class CodeGenerator {
     if (type?.typeKind !== "elementary") return false;
     const name = (type as ElementaryType).name.toUpperCase();
     if (name !== "STRING" && name !== "WSTRING") return false;
+    // A pointer to a string, reached through a REFERENCE TO
+    if (this.isAddressOperand(target)) return false;
     return /^\(\*strucpp::iec_deref\(.*\)\)$|^strucpp::iec_ref\(.*\)$/.test(
       code,
     );
@@ -19236,13 +19226,17 @@ export class CodeGenerator {
     // A REF_TO dereference already yields the variable wrapper; only a
     // POINTER TO dereference yields the raw value a wrapper holds.
     const target = this.dereferencedOperandType(operand);
-    const kind =
+    const levels =
       target === undefined
-        ? "pointer_to"
-        : (target.referenceChain?.[0] ??
+        ? (["pointer_to"] as const)
+        : (target.referenceChain ??
           ((target.referenceKind ?? "none") !== "none"
-            ? target.referenceKind
-            : this.aliasReferenceKind(target.name)));
+            ? [target.referenceKind]
+            : []));
+    // `rp^` of a REFERENCE TO POINTER TO: the pointer it refers to counts
+    const kind =
+      (levels[0] === "reference_to" ? levels[1] : levels[0]) ??
+      (target && this.aliasReferenceKind(target.name));
     if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
     if (pointee === undefined) return true;
@@ -22487,6 +22481,8 @@ export class CodeGenerator {
   private temporalBase(e: Expression): string | undefined {
     if (e.kind === "ParenthesizedExpression")
       return this.temporalBase(e.expression);
+    // A pointer is typed as what it points to
+    if (this.isAddressOperand(e)) return undefined;
     // SEL, MUX, LIMIT, MAX and MIN yield the type their operands share.
     const selected = this.selectionOperands(e);
     if (selected !== undefined) {
@@ -22661,6 +22657,8 @@ export class CodeGenerator {
     if (e.dereferencedChar === true) return true;
     const t = e.resolvedType;
     if (t?.typeKind !== "elementary") return false;
+    // A pointer is typed as what it points to
+    if (this.isAddressOperand(e)) return false;
     let name = (t as ElementaryType).name.toUpperCase();
     for (let i = 0; i < 32 && name !== "CHAR"; i++) {
       const upper = name;
@@ -22837,17 +22835,16 @@ export class CodeGenerator {
       if (this.comparedFieldsOf(rt.name) !== undefined) return rt.name;
     }
     if (expr.kind !== "VariableExpression") return undefined;
-    const upper = expr.name.toUpperCase();
-    const root = this.currentScopeVarTypeRefs.get(upper);
-    if (root === undefined) return undefined;
+    // An enumeration value may have the name of a library's global
+    if (expr.enumType !== undefined || rt?.typeKind === "enum") {
+      return undefined;
+    }
     const hasAccess =
       expr.subscripts.length > 0 ||
       expr.fieldAccess.length > 0 ||
       expr.isDereference ||
       (expr.accessChain !== undefined && expr.accessChain.length > 0);
-    const type = hasAccess
-      ? resolveAccessType(root, expr, this.accessLookup)
-      : root;
+    const type = this.declaredStoreType(expr);
     if (type === undefined || type.arrayDimensions !== undefined) {
       return undefined;
     }
@@ -24590,6 +24587,28 @@ export class CodeGenerator {
     argExprs: FunctionCallExpression["arguments"],
     stdFunc: { name: string; params: Array<{ constraint: string }> },
   ): void {
+    // A long date or time constant is a raw int64: a selection of two has no type
+    if (/^(SEL|MUX)$/i.test(stdFunc.name)) {
+      argExprs.forEach((a, i) => {
+        const value = withoutParentheses(a.value);
+        if (
+          args[i] === undefined ||
+          isEnEnoArgument(a) ||
+          ![
+            "LiteralExpression",
+            "UnaryExpression",
+            "BinaryExpression",
+          ].includes(value.kind)
+        ) {
+          return;
+        }
+        const type = this.temporalBase(value);
+        if (type !== undefined && isLongTemporal(type)) {
+          args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
+        }
+      });
+    }
+
     // Only harmonize when all params share the same generic constraint
     if (stdFunc.params.length === 0) return;
     const firstConstraint = stdFunc.params[0]!.constraint;
@@ -28119,6 +28138,12 @@ export class CodeGenerator {
             });
     }
 
+    // `THIS.p^.P`: the general form keeps the dereference
+    const hasStep =
+      hasSubscript || chain.some((st) => st.kind === "dereference");
+    if (chain[chain.length - 2]?.kind === "dereference")
+      trailingReference = false;
+
     if (!currentType) return undefined;
     const propName = this.resolvePropertyName(currentType, lastField);
     if (!propName) return undefined;
@@ -28129,7 +28154,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS" && !hasSubscript) {
+    if (nameUpper === "THIS" && !hasStep) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -28161,11 +28186,7 @@ export class CodeGenerator {
       }
       objectCode =
         object === undefined ? "this->" : `${this.instanceObject(object, ct)}.`;
-    } else if (
-      nameUpper === "SUPER" &&
-      this.currentFBExtends &&
-      !hasSubscript
-    ) {
+    } else if (nameUpper === "SUPER" && this.currentFBExtends && !hasStep) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
