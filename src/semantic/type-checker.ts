@@ -12975,12 +12975,14 @@ export class TypeChecker {
   /** Calls of MAX, SEL and the like refused for a text among other values. */
   private readonly mixedTextCalls = new WeakSet<Expression>();
 
-  /** Whether `t` is an elementary type or an alias of one: no ARRAY, STRUCT, block or enumeration. */
+  /** Whether `t` is an elementary type, an alias or a subrange of one: no ARRAY, STRUCT, block or enumeration. */
   private hasElementaryBase(t: IECType): boolean {
     return (
       t.typeKind === "elementary" &&
       this.elementaryTypes[
-        canonicalElementaryName(this.aliasBase(typeNameUtil(t))).toUpperCase()
+        canonicalElementaryName(
+          this.subrangeBase(this.aliasBase(typeNameUtil(t))),
+        ).toUpperCase()
       ] !== undefined
     );
   }

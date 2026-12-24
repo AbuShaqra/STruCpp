@@ -337,6 +337,27 @@ int main() {
     expect(run(DERIVED + LOOPS, "for_targets_lib", 20, BLOCK)).toBe(LOOPED);
   }, 120_000);
 
+  // The step may leave the range, as a plain FOR's does; a store in the body may not
+  it("ends a loop over a whole subrange in a member, an element and p^", () => {
+    const source = `TYPE SR : INT(2..9); SS : STRUCT a : SR; END_STRUCT END_TYPE
+VAR_GLOBAL gs : SS; END_VAR
+PROGRAM Main
+VAR_EXTERNAL gs : SS; END_VAR
+VAR r : ARRAY[0..7] OF INT; s : SS; x : SR; ar : ARRAY[0..1] OF SR; p : POINTER TO SR; END_VAR
+FOR x := 2 TO 9 DO r[0] := r[0] + 1; END_FOR
+FOR s.a := 2 TO 9 DO IF s.a = 4 THEN CONTINUE; END_IF r[1] := r[1] + 1; END_FOR
+r[2] := s.a;
+FOR ar[1] := 9 TO 2 BY -1 DO r[3] := r[3] + 1; END_FOR
+r[4] := ar[1];
+p := ADR(x);
+FOR p^ := 2 TO 9 DO r[5] := r[5] + 1; END_FOR
+FOR gs.a := 2 TO 9 BY 4 DO r[6] := r[6] + gs.a; END_FOR
+r[7] := gs.a;
+END_PROGRAM
+`;
+    expect(run(source, "for_subranges", 8)).toBe("8 7 10 8 1 8 8 10");
+  }, 120_000);
+
   it("stores through an in/out POINTER TO a base into the caller's pointer", () => {
     expect(run(BASE + POINTERS, "derived_pointers", 20)).toBe(POINTED);
   }, 120_000);

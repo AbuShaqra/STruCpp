@@ -10958,6 +10958,9 @@ export class CodeGenerator {
     );
   }
 
+  /** The target of the FOR step being generated: it may pass a subrange's end, as a plain FOR's. */
+  private uncheckedStepTarget: Expression | undefined;
+
   /**
    * A store into a variable of a subrange type: the value through
    * `iec_subrange_store`, which faults when it is outside the range.
@@ -10970,6 +10973,7 @@ export class CodeGenerator {
     /** The declared type of the value, when `valueExpr` is not given. */
     sourceType?: TypeShape,
   ): string | undefined {
+    if (target === this.uncheckedStepTarget) return undefined;
     const declared = this.declaredStoreType(target);
     if (
       declared === undefined ||
@@ -16344,13 +16348,26 @@ export class CodeGenerator {
       const top = this.loopExitLabelStack.at(-1)!;
       // Braces of its own: the jump to the step leaves the body's temporaries
       this.emit(`${inner}{`);
+      // The step may pass a subrange's end, but the body sees no such value
+      const target = stmt.forLoop?.target;
+      const seen =
+        target !== undefined
+          ? this.subrangeStore(target, this.generateExpression(target))
+          : undefined;
+      if (seen !== undefined) {
+        this.emit(`${inner}${this.options.indent}static_cast<void>(${seen});`);
+      }
       this.generateStatements(
         stmt.body.slice(0, -1),
         inner + this.options.indent,
       );
       this.emit(`${inner}}`);
       if (step.used) this.emit(`${inner}${step.name}: ;`);
+      const advance = last.thenStatements[0];
+      this.uncheckedStepTarget =
+        advance?.kind === "AssignmentStatement" ? advance.target : undefined;
       this.generateStatements(last.thenStatements, inner);
+      this.uncheckedStepTarget = undefined;
       exitLabel.used = top.used;
     } else {
       this.loopExitLabelStack.push(exitLabel);

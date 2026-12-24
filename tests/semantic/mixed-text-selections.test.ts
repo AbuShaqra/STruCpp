@@ -8,13 +8,13 @@ import { describe, expect, it } from "vitest";
 import { compile } from "../../src/index.js";
 
 const errorsOf = (statement: string): string[] =>
-  compile(`TYPE S1 : STRUCT v : INT; END_STRUCT E1 : (k0, k1); A1 : ARRAY[0..1] OF INT; END_TYPE
+  compile(`TYPE S1 : STRUCT v : INT; END_STRUCT E1 : (k0, k1); A1 : ARRAY[0..1] OF INT; SR : INT(0..5); END_TYPE
 FUNCTION FI : INT FI := 1; END_FUNCTION
 FUNCTION FS : S1 FS.v := 1; END_FUNCTION
 FUNCTION FA : A1 FA[0] := 1; END_FUNCTION
 FUNCTION FE : E1 FE := k1; END_FUNCTION
 PROGRAM Main
-VAR i : INT; s : S1; a : A1; e : E1; p : POINTER TO INT; c : CHAR; t : STRING; END_VAR
+VAR i : INT; s : S1; a : A1; e : E1; p : POINTER TO INT; c : CHAR; t : STRING; sr : SR; END_VAR
 ${statement}
 END_PROGRAM
 `).errors.map((x) => x.message);
@@ -51,6 +51,15 @@ describe("a text beside another value in a selection", () => {
     ["i := MAX(t, FI());", text("MAX", "INT")],
     ["i := MIN(c, i);", text("MIN", "INT", "CHAR")],
   ])("gives one error: %s", (statement, message) => {
+    expect(errorsOf(statement)).toEqual([message]);
+  });
+
+  it.each([
+    ["t := MAX('abc', sr);", text("MAX", "SR")],
+    ["t := SEL(TRUE, 'abc', sr);", text("SEL", "SR")],
+    ["c := SEL(TRUE, c, sr);", text("SEL", "SR", "CHAR")],
+    ["c := MAX(c, sr);", text("MAX", "SR", "CHAR")],
+  ])("refuses a subrange beside a text: %s", (statement, message) => {
     expect(errorsOf(statement)).toEqual([message]);
   });
 
