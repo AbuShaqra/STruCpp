@@ -190,6 +190,7 @@ import {
 import {
   accessIndices,
   dividesMixedSigns,
+  groupedOperand,
   isNarrowUnsigned,
   isEnEnoArgument,
   isEnoArgument,
@@ -15748,7 +15749,7 @@ export class TypeChecker {
       return undefined;
     }
     const operands = args.map((a) => a.value);
-    const binary = operands.reduce(
+    const binary = operands.map(groupedOperand).reduce(
       (left, right): Expression => ({
         kind: "BinaryExpression",
         operator,
@@ -52942,8 +52943,8 @@ export class TypeChecker {
     const binary: BinaryExpression = {
       kind: "BinaryExpression",
       operator,
-      left: cloneAstNode(left, copies) as Expression,
-      right: cloneAstNode(right, copies) as Expression,
+      left: groupedOperand(cloneAstNode(left, copies) as Expression),
+      right: groupedOperand(cloneAstNode(right, copies) as Expression),
       sourceSpan: expr.sourceSpan,
     };
     // The operands were checked as arguments: drop their warnings repeated
@@ -53045,7 +53046,7 @@ export class TypeChecker {
     }
     // The operands themselves: the order they run in is known by them
     const operands = args.map((a) => a.value);
-    const binary = operands.reduce(
+    const binary = operands.map(groupedOperand).reduce(
       (left, right): Expression => ({
         kind: "BinaryExpression",
         operator,
@@ -53163,7 +53164,7 @@ export class TypeChecker {
     const negation: UnaryExpression = {
       kind: "UnaryExpression",
       operator: "-",
-      operand: operand.value,
+      operand: groupedOperand(operand.value),
       sourceSpan: expr.sourceSpan,
     };
     const errors = this.errors.length;
