@@ -4131,6 +4131,13 @@ export class TypeChecker {
         this.referenceKindOfIECType(iecType) ?? targetShape?.chain[0];
       if (
         nested &&
+        kind === "reference_to" &&
+        this.refuseElementBinding(type, value, scope)
+      ) {
+        return;
+      }
+      if (
+        nested &&
         (kind === "ref_to" || kind === "reference_to") &&
         this.refuseReferenceElement(iecType, value, scope)
       ) {
@@ -19750,6 +19757,42 @@ export class TypeChecker {
     }
   }
 
+  /** `[REF(x)]`, `(r := REF(x))`: x is of the type the REFERENCE TO names. True when refused. */
+  private refuseElementBinding(
+    type: AccessType,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const operand = this.referencedOperand(value);
+    if (operand === undefined) return false;
+    const target = this.aliasExpandedShape(
+      this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
+    );
+    this.resolveExprType(operand, scope);
+    const source = this.declaredReferenceShape(operand, scope);
+    if (
+      target.chain[0] !== "reference_to" ||
+      source === undefined ||
+      target.arrayKey !== undefined ||
+      source.arrayKey !== undefined
+    ) {
+      return false;
+    }
+    const mismatch = this.referenceBindingMismatch(target, source, operand);
+    if (mismatch === undefined) return false;
+    const span = operand.sourceSpan;
+    this.addError(mismatch, span.startLine, span.startCol, span.file);
+    return true;
+  }
+
+  /** The variable `x` of `REF(x)`. */
+  private referencedOperand(value: Expression): VariableExpression | undefined {
+    const inner = unparenthesized(value);
+    if (inner.kind !== "RefExpression") return undefined;
+    const operand = unparenthesized(inner.operand);
+    return operand.kind === "VariableExpression" ? operand : undefined;
+  }
+
   /**
    * A structure initializer element for a REFERENCE TO member other than
    * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
@@ -21660,10 +21703,27 @@ export class TypeChecker {
           scope,
         );
       }
+      for (const { type } of binds ? taken : []) {
+        if (this.refuseElementBinding(type, arg.value, scope)) break;
+      }
       if (this.errors.length > checked) continue;
+      const bound = this.referencedOperand(arg.value) ?? arg.value;
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
+        // Bound to a REFERENCE TO an enumeration, not converted to its value
+        if (
+          bound.kind === "VariableExpression" &&
+          bound.boundAs !== undefined &&
+          this.aliasExpandedShape(
+            referenceShapeOf(input.type) ?? {
+              chain: [],
+              base: input.type.name,
+            },
+          ).chain[0] === "reference_to"
+        ) {
+          continue;
+        }
         const before = this.errors.length;
         this.refuseIntegerPointerArguments(
           [{ name, type: input.type, inOut: false }],
@@ -27391,6 +27451,10 @@ export class TypeChecker {
       const expanded = this.aliasExpandedShape(target);
       if (expanded.chain[1] === "pointer_to") target = expanded;
     }
+    if (source.chain.join() === "reference_to") {
+      const expanded = this.aliasExpandedShape(source);
+      if (expanded.chain[1] === "pointer_to") source = expanded;
+    }
     // A TYPE alias of REFERENCE TO refers on, as the inline spelling does
     if (source.chain.length === 0) {
       const expanded = this.aliasExpandedShape(source);
@@ -27418,7 +27482,11 @@ export class TypeChecker {
     }
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
-    if (value.kind === "VariableExpression") {
+    if (
+      value.kind === "VariableExpression" ||
+      value.kind === "FunctionCallExpression" ||
+      value.kind === "MethodCallExpression"
+    ) {
       delete value.boundAs;
       if (
         levelsOk &&
@@ -27427,7 +27495,9 @@ export class TypeChecker {
         this.sharesEnumBase(target.base, source.base)
       ) {
         value.boundAs = this.aliasBase(target.base);
-        delete value.aliasReferenceBinding;
+        if (value.kind === "VariableExpression") {
+          delete value.aliasReferenceBinding;
+        }
         return undefined;
       }
     }
@@ -31510,6 +31580,14 @@ export class TypeChecker {
       this.aliasBase(target.base) === base &&
       (this.isAliasCompositeBase(base) ||
         this.interfaceNamed(base) !== undefined)
+    ) {
+      return;
+    }
+    // So is a block's; a reference to a base block binds a derived one
+    if (
+      target.chain.join() === "reference_to" &&
+      this.isFbTypeName(base) &&
+      this.fbReferenceDerived(this.aliasBase(target.base), base)
     ) {
       return;
     }

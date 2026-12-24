@@ -24,6 +24,9 @@ const TYPES = `TYPE EA : (a0, a1, a2); EB : (b0, b1, b2); EC : (c0, c1) DINT; RE
 FUNCTION FR : INT VAR_INPUT x : REFERENCE TO EA; END_VAR x := a2; FR := TO_INT(x); END_FUNCTION
 FUNCTION FN : INT VAR_INPUT x : REFERENCE TO INT; END_VAR FN := x; x := 2; END_FUNCTION
 FUNCTION_BLOCK FF VAR_INPUT x : REFERENCE TO EA; END_VAR x := a1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK FQ VAR p : REFERENCE TO EA; END_VAR METHOD PUBLIC FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; q : REFERENCE TO EA; END_VAR p REF= q; END_METHOD METHOD PUBLIC Put : BOOL p := a2; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK FZ VAR p : REFERENCE TO EA; e : EB := b1; END_VAR PROPERTY PUBLIC Pw : REFERENCE TO EA SET p REF= Pw; END_SET END_PROPERTY METHOD PUBLIC Put : BOOL p := a2; END_METHOD METHOD PUBLIC Gt : REFERENCE TO EB Gt REF= e; END_METHOD END_FUNCTION_BLOCK
+TYPE SX : STRUCT r : REFERENCE TO EA; END_STRUCT SY : STRUCT r : REA; END_STRUCT END_TYPE
 FUNCTION_BLOCK FP VAR e : EB; d : REFERENCE TO EA REF= e; k : REA REF= e; END_VAR
 PROPERTY PUBLIC Pr : REFERENCE TO EA
 GET
@@ -63,6 +66,21 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
     expect(messages("r[0] := FR(w);", "w : WORD;")).toEqual([
       "REFERENCE TO EA cannot refer to a WORD variable",
     ]);
+    for (const vars of [
+      "c : EC; g : FQ(q := REF(c));",
+      "c : EC; k : SX := (r := REF(c));",
+      "c : EC; k : ARRAY[0..0] OF REFERENCE TO EA := [REF(c)];",
+    ]) {
+      expect(messages(";", vars)).toEqual([
+        "REFERENCE TO EA cannot refer to an EC variable",
+      ]);
+    }
+    expect(
+      messages(
+        ";",
+        "c : DINT; k : ARRAY[0..0] OF REFERENCE TO INT := [REF(c)];",
+      ),
+    ).toEqual(["REFERENCE TO INT cannot refer to a DINT variable"]);
     expect(messages(";", "c : EC; x : REA REF= c;")).toEqual([
       "REFERENCE TO EA cannot refer to an EC variable",
     ]);
@@ -104,6 +122,16 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       ).toBe("2 1 2 12 0");
     });
 
+    it("FB_init, STRUCT, ARRAY and PROPERTY initial values", () => {
+      expect(
+        run(
+          "initial",
+          "g : FQ(q := b); c : EB; h : FQ(q := REF(c)); d : EB; k : SX := (r := REF(d)); m : SY := (r := REF(d)); w : ARRAY[0..1] OF REFERENCE TO EA := [REF(c), REF(d)]; i : INT; z : FZ := (Pw := i);",
+          "g.Put(); r[0] := TO_INT(b); h.Put(); r[1] := TO_INT(c); k.r := a2; m.r := a1; r[2] := TO_INT(d); w[1] := a2; r[3] := TO_INT(d); z.Put(); ra REF= z.Gt(); r[4] := i * 10 + TO_INT(ra);",
+        ),
+      ).toBe("2 2 1 2 21");
+    });
+
     it("inputs, declarations and a property", () => {
       expect(
         run(
@@ -114,4 +142,17 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       ).toBe("22 12 1 12 2");
     });
   });
+});
+
+it("a CONFIGURATION global that is an unbound reference is passed on unbound", () => {
+  const result = compile(
+    `${TYPES}PROGRAM Main VAR_EXTERNAL gq : REFERENCE TO EB; ge : EB; END_VAR VAR z : REFERENCE TO EA; y : REA REF= ge; END_VAR z REF= gq; END_PROGRAM
+CONFIGURATION C VAR_GLOBAL gq : REFERENCE TO EB; ge : EB; END_VAR RESOURCE R ON P TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM I WITH T : Main; END_RESOURCE END_CONFIGURATION`,
+    { features: FEATURES, headerFileName: "generated.hpp" },
+  );
+  expect(result.errors).toEqual([]);
+  expect(result.cppCode).toContain(
+    "Z.bind(strucpp::iec_bound_as<EA>(GQ->read()))",
+  );
+  expect(result.cppCode).toMatch(/iec_shared_ref<\w+>\(strucpp::iec_bound_as/);
 });

@@ -13929,7 +13929,10 @@ export class CodeGenerator {
         : undefined;
     const memberBinding =
       memberSource !== undefined && memberSource.rest.length > 0
-        ? this.lockedMemberBinding(this.generateExpression(stmt.source))
+        ? this.lockedMemberBinding(
+            this.generateExpression(stmt.source),
+            stmt.source,
+          )
         : undefined;
     if (memberBinding !== undefined) sharedRoot = undefined;
     // Bound from another REFERENCE TO: the reference itself, unchecked
@@ -16835,7 +16838,9 @@ export class CodeGenerator {
     bound: string,
   ): string {
     if (
-      operand?.kind !== "VariableExpression" ||
+      (operand?.kind !== "VariableExpression" &&
+        operand?.kind !== "FunctionCallExpression" &&
+        operand?.kind !== "MethodCallExpression") ||
       operand.boundAs === undefined ||
       bound.startsWith("strucpp::iec_bound_as<")
     ) {
@@ -18386,6 +18391,9 @@ export class CodeGenerator {
 
   /** A REFERENCE TO itself, from its checked target: what binds another reference to the same object. */
   private refWrapper(generated: string): string {
+    // Viewed as another type (`boundAsTarget`): the reference inside
+    const view = /^(strucpp::iec_bound_as<[^()]*>\()(.*)\)$/s.exec(generated);
+    if (view !== null) return `${view[1]!}${this.refWrapper(view[2]!)})`;
     const m =
       /^strucpp::iec_ref(?:_read)?\((.*), "[^"]*", strucpp::iec_site\{"[^"]*", \d+\}\)$/.exec(
         generated,
@@ -18441,10 +18449,16 @@ export class CodeGenerator {
    * REFERENCE TO bound to it that keeps that lock (`iec_ref_member`); else
    * undefined.
    */
-  private lockedMemberBinding(generated: string): string | undefined {
+  private lockedMemberBinding(
+    generated: string,
+    operand: Expression | undefined,
+  ): string | undefined {
     const parts = this.lockedReadParts(generated);
     if (parts === undefined || parts.tail === "(*__glk)") return undefined;
-    return `strucpp::iec_ref_member(${parts.args}, [&](auto* __glk) -> decltype(auto) { return (${parts.tail}); })`;
+    return this.boundAsTarget(
+      operand,
+      `strucpp::iec_ref_member(${parts.args}, [&](auto* __glk) -> decltype(auto) { return (${parts.tail}); })`,
+    );
   }
 
   /** Set while a REF= target is generated: it names the reference itself. */
@@ -26445,7 +26459,7 @@ export class CodeGenerator {
       if (/strucpp::iec_(ref|deref)\(/.test(storage)) {
         this.codegenWarnings.length = warned;
         return (
-          this.lockedMemberBinding(generated) ??
+          this.lockedMemberBinding(generated, value) ??
           `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`
         );
       }
@@ -26453,7 +26467,7 @@ export class CodeGenerator {
     }
     // `f(rd := ls.r.a)`: bound with the lock of the global ls.r is bound into
     return (
-      this.lockedMemberBinding(generated) ??
+      this.lockedMemberBinding(generated, value) ??
       `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`
     );
   }
@@ -27767,8 +27781,7 @@ export class CodeGenerator {
       this.isReferenceToAliasName(stTypeName);
     if (referenceTo && value.kind === "RefExpression") {
       const shared = this.sharedRootOf(value.operand);
-      const sharedBinding =
-        shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<");
+      const sharedBinding = shared !== undefined;
       const operand = this.boundAsTarget(
         value.operand,
         this.addressedOperand(value.operand, "REF", value, sharedBinding),
@@ -27784,6 +27797,19 @@ export class CodeGenerator {
       value.literalType === "NULL"
     ) {
       return `${cppType}()`;
+    }
+    // `x : RI REF= g`, g a CONFIGURATION global: as `:= REF(g)`
+    if (
+      value.kind === "VariableExpression" &&
+      this.isReferenceToAliasName(stTypeName) &&
+      this.sharedRootOf(value) !== undefined
+    ) {
+      return this.generateInitializerBody(
+        { kind: "RefExpression", sourceSpan: value.sourceSpan, operand: value },
+        cppType,
+        stTypeName,
+        declaredType,
+      );
     }
     // `x : RI REF= b` through an alias of REFERENCE TO: `b` itself
     if (
@@ -28220,7 +28246,7 @@ export class CodeGenerator {
       typeCppName: (typeName: string): string | undefined =>
         this.structTypeCppName(typeName),
       emitBindTarget: (operand: Expression): string =>
-        this.referenceBindTarget(operand),
+        this.boundAsTarget(operand, this.referenceBindTarget(operand)),
       bindSharedReference: (
         member: string,
         operand: Expression,
@@ -28229,7 +28255,7 @@ export class CodeGenerator {
       ): string | undefined => {
         const shared = this.sharedRootOf(operand);
         if (shared === undefined) return undefined;
-        const target = `static_cast<typename decltype(${member})::target_type&>((${shared}).value)`;
+        const target = `static_cast<typename decltype(${member})::target_type&>(${this.boundAsTarget(operand, `(${shared}).value`)})`;
         return `strucpp::iec_bind_shared(${member}, ${target}, ${shared});`;
       },
       fieldIsReference: (
@@ -28261,9 +28287,9 @@ export class CodeGenerator {
         if (value.kind !== "RefExpression") return undefined;
         const shared = this.sharedRootOf(value.operand);
         if (shared !== undefined) {
-          return `strucpp::iec_shared_ref_bind((${shared}).value, ${shared})`;
+          return `strucpp::iec_shared_ref_bind(${this.boundAsTarget(value.operand, `(${shared}).value`)}, ${shared})`;
         }
-        return `strucpp::ref_bind(${this.referenceBindTarget(value.operand)})`;
+        return `strucpp::ref_bind(${this.boundAsTarget(value.operand, this.referenceBindTarget(value.operand))})`;
       },
       arrayElementIsInterface: (
         typeName: string | undefined,
