@@ -23055,6 +23055,10 @@ export class CodeGenerator {
         if (expr.signedNegation !== undefined) {
           return `strucpp::iec_neg<${expr.signedNegation}_t>(${operand})`;
         }
+        // `-ud`: the value, as `-1 * ud` is
+        if (expr.signedAs === "LINT") {
+          return `strucpp::iec_neg<LINT_t>(${operand})`;
+        }
         // Negating a variable wraps like `0 - x`; a literal stays as written
         const computed =
           expr.operand.kind === "LiteralExpression"

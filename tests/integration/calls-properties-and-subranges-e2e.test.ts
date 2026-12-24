@@ -291,4 +291,67 @@ END_PROGRAM`;
       ]);
     },
   );
+
+  /** Expressions of a UDINT `ud` = 3 and a DINT `d` = 5, each with `-ud` and with `-1 * ud`. */
+  const NEGATED = [
+    "NEG",
+    "NEG + d",
+    "NEG * 2",
+    "NEG / 2",
+    "NEG - ud",
+    "MAX(NEG, 0)",
+    "SEL(TRUE, 0, NEG)",
+    "ABS(NEG)",
+    "BOOL_TO_LINT(NEG < 0)",
+    "LREAL_TO_LINT(NEG)",
+  ];
+
+  it.each([DEFAULT, IEC])(
+    "the sign before a UDINT gives its negative value, as -1 * does, %s set",
+    (name, opts) => {
+      const exprs = NEGATED.filter(
+        (e) => name === "default" || !e.startsWith("LREAL"),
+      );
+      const values = (neg: string): string =>
+        run(
+          `PROGRAM Main
+VAR x : LINT; ud : UDINT := 3; d : DINT := 5; r : LINT; END_VAR
+${exprs.map((e) => `x := ${e.replace("NEG", neg)}; r := r * 7 + x;`).join("\n")}
+END_PROGRAM`,
+          opts,
+        );
+      const expected = [-3, 2, -6, -1, -6, 0, -3, 3, 1, -3]
+        .slice(0, exprs.length)
+        .reduce((r, x) => r * 7 + x, 0);
+      expect(values("-ud")).toBe(String(expected));
+      expect(values("-1 * ud")).toBe(String(expected));
+    },
+  );
+
+  it("the sign before a UDINT is by value in constants, defaults and loops, and wraps in a UDINT", () => {
+    const out = run(
+      `TYPE T : STRUCT a : LINT := -KU; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT KU : UDINT := 5; KN : LINT := -KU; END_VAR
+PROGRAM Main
+VAR t : T; ud, u2 : UDINT := 3; i, k : DINT; r : LINT; dw : DWORD := 2; l : LINT; END_VAR
+FOR i := 0 TO -ud BY -1 DO k := k + 1; END_FOR;
+l := -dw; u2 := -ud;
+r := t.a * 1000 + KN * 100 + l * 10 + k;
+IF u2 <> 4294967293 THEN r := 0; END_IF;
+END_PROGRAM`,
+      {},
+    );
+    expect(out).toBe(String(-5000 - 500 - 20 + 4));
+  });
+
+  it("the TwinCAT set keeps the 32 bits of a sign and of a product", () => {
+    const out = run(
+      `PROGRAM Main
+VAR a, b, r : LINT; ud : UDINT := 1; END_VAR
+a := -ud; b := -1 * ud; r := a + b;
+END_PROGRAM`,
+      TWINCAT,
+    );
+    expect(out).toBe("4294967294");
+  });
 });

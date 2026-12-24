@@ -48879,7 +48879,8 @@ export class TypeChecker {
   /**
    * The signed type of integer arithmetic whose operands are of 8 or 16
    * unsigned bits, or constants, and which may be below 0: computed by value
-   * (DINT, or LINT beside one) without the feature unsigned_arithmetic.
+   * (DINT, or LINT beside one) without the feature unsigned_arithmetic. So is
+   * `-` of 32 unsigned bits, as LINT.
    */
   private signedNarrowType(
     expr: BinaryExpression | UnaryExpression,
@@ -48910,7 +48911,17 @@ export class TypeChecker {
         e.resolvedType === undefined
           ? undefined
           : this.integerOrBitBase(e.resolvedType);
-      if ((UNSIGNED_BITS[base ?? ""] ?? 64) > 16) return undefined;
+      const bits = UNSIGNED_BITS[base ?? ""] ?? 64;
+      // `-ud` is `-1 * ud`: by value, unless the feature gives it a type
+      if (
+        expr.kind === "UnaryExpression" &&
+        bits === 32 &&
+        !hasFeature(this.features, FEATURES.signed_negation)
+      ) {
+        type = "LINT";
+      } else if (bits > 16) {
+        return undefined;
+      }
       narrow = true;
     }
     return narrow && below ? type : undefined;
