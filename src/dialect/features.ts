@@ -315,7 +315,7 @@ export const FEATURES = Object.freeze(
       constructs: ["SEL or MUX of pointers to different types"],
     },
     unused_declarations: {
-      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention and an `{attribute 'linkalways'}` count as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
+      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention and an `{attribute 'linkalways'}` count as a use. A syntax error in it is a warning too, but one at its opening keyword inside another declaration, or an open comment, pragma or literal, stays an error. Not in a library compile or where there is no PROGRAM",
       summary:
         "errors in declarations no PROGRAM uses are warnings, and those are not compiled",
       constructs: ["Error in a declaration no PROGRAM uses"],
@@ -597,6 +597,16 @@ export const FEATURES = Object.freeze(
       docs: "a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called",
       summary: "FB_exit of a FUNCTION_BLOCK runs when __DELETE frees it",
       constructs: ["FB_exit"],
+    },
+    multiline_strings: {
+      docs: "a string or character literal that runs over a line end, which becomes part of its value; IEC 61131-3 writes a line end as `$N`, `$L` or `$R`",
+      summary: "a string literal that runs over a line end",
+      constructs: ["A string literal over a line end"],
+    },
+    empty_constructs: {
+      docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
+      summary: "a CASE without a label and a STRUCT without a field",
+      constructs: ["CASE without a label", "STRUCT without a field"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

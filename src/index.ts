@@ -38,7 +38,11 @@ import {
 } from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
-import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
+import {
+  multilineLiteralErrors,
+  toCompileErrors,
+  pragmaWarnings,
+} from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import {
@@ -2426,6 +2430,14 @@ function runPipeline(
     parseErrorsByFile.set(mergedOptions.fileName ?? "main.st", parseErrors);
     // Both modes go on with the CST Chevrotain recovered.
   }
+  errors.push(
+    ...multilineLiteralErrors(
+      parseResult.tokens,
+      parseErrorsByFile.get(mergedOptions.fileName ?? "main.st") ?? [],
+      dialect,
+      mergedOptions.fileName,
+    ),
+  );
 
   // Phase 2: Build AST from CST (supports multi-file via additionalSources)
   if (!parseResult.cst) {
@@ -2575,6 +2587,14 @@ function runPipeline(
           parseErrorsByFile.set(addlSource.fileName, parseErrors);
           // Built from the CST Chevrotain recovered, in both modes.
         }
+        errors.push(
+          ...multilineLiteralErrors(
+            addlParseResult.tokens,
+            parseErrorsByFile.get(addlSource.fileName) ?? [],
+            dialect,
+            addlSource.fileName,
+          ),
+        );
         if (addlParseResult.cst) {
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);

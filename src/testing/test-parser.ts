@@ -9,7 +9,10 @@
  */
 
 import { parseTestSource } from "../frontend/parser.js";
-import { toCompileErrors } from "../frontend/parse-errors.js";
+import {
+  multilineLiteralErrors,
+  toCompileErrors,
+} from "../frontend/parse-errors.js";
 import { buildTestAST } from "../frontend/ast-builder.js";
 import {
   inlineElementRefusal,
@@ -183,6 +186,9 @@ export function parseTestFile(
         ...(testFile.setup?.varBlocks ?? []),
         ...testFile.testCases.flatMap((tc) => tc.varBlocks),
       ]),
+    );
+    errors.push(
+      ...multilineLiteralErrors(parseResult.tokens, [], dialect, fileName),
     );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));

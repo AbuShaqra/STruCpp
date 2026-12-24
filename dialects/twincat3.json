@@ -101,7 +101,9 @@
     "plain_en_eno",
     "property_over_method",
     "no_new_user_type_arrays",
-    "fb_exit"
+    "fb_exit",
+    "multiline_strings",
+    "empty_constructs"
   ],
   "semantics": {}
 }

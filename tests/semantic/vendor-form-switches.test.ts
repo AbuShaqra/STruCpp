@@ -3,7 +3,8 @@
 /**
  * Vendor forms with a feature of their own: chained assignments, PERSISTENT,
  * MEMCPY, `__XWORD` and REF_LINK, TwinCAT's parameter names, a `;` after a
- * POU's header and an operator on an enumeration in a constant.
+ * POU's header, an operator on an enumeration in a constant, literals over a
+ * line end and empty CASE and STRUCT.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -60,6 +61,9 @@ const parameter = (name: string, owner: string, to: string): string =>
   `Parameter name '${name}' of '${owner}' needs the feature standard_parameter_names; write ${to}`;
 const operation = (operator: string, value: string): string =>
   `'${operator}' on the enumeration value '${value}' in a constant needs the feature enum_integer_ops`;
+
+const MULTILINE =
+  "A string literal over a line end needs the feature multiline_strings; write $N for a line end inside a literal";
 
 const FORMS: Form[] = [
   {
@@ -178,6 +182,44 @@ END_PROGRAM`,
     refused: [
       "1: Duration literal 'T#0.5D1.25H2M': a fraction before the last unit needs the feature duration_unit_fractions",
       "2: Duration literal 'T#1.5H30M': a fraction before the last unit needs the feature duration_unit_fractions",
+    ],
+  },
+  {
+    name: "a string literal over a line end",
+    feature: "multiline_strings",
+    source: `TYPE S1 : STRUCT a : STRING := 'x
+y'; END_STRUCT END_TYPE
+FUNCTION F : INT VAR_INPUT p : STRING; END_VAR
+F := LEN(p);
+END_FUNCTION
+PROGRAM Main VAR s : STRING; w : WSTRING; n : INT; v : S1; END_VAR
+s := 'ab
+c'; w := "d
+e"; n := F(p := STRING#'f
+g');
+s := v.a;
+END_PROGRAM`,
+    refused: [1, 7, 8, 9].map((line) => `${line}: ${MULTILINE}`),
+  },
+  {
+    name: "a CASE without a label and a STRUCT without a field",
+    feature: "empty_constructs",
+    source: `TYPE S1 : STRUCT END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR i : INT; END_VAR
+METHOD PUBLIC M
+CASE i OF END_CASE;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR i : INT; b1 : B; v : S1; END_VAR
+b1.M();
+CASE i OF
+ELSE i := 1;
+END_CASE;
+END_PROGRAM`,
+    refused: [
+      "1: STRUCT without a field needs the feature empty_constructs",
+      "4: CASE without a label needs the feature empty_constructs",
+      "9: CASE without a label needs the feature empty_constructs",
     ],
   },
   {
@@ -432,5 +474,40 @@ a[2] := 1;
 END_TEST`;
     expect(testFileErrors(test)).toEqual([]);
     expect(testFileErrors(test, "iec-3")).toEqual([operation("+", "Xb")]);
+  });
+});
+
+describe("test files and the forms Ed. 3 lacks", () => {
+  const source = `TEST 'T'
+VAR s : STRING; n : INT; END_VAR
+s := 'a
+b';
+CASE n OF ELSE n := 1; END_CASE;
+ASSERT_EQ(n, 1);
+END_TEST
+`;
+  const check = (dialect?: string): string[] => {
+    const parsed = parseTestFile(
+      source,
+      "t.st",
+      dialect === undefined ? {} : { dialect },
+    );
+    const analysed =
+      parsed.testFile === undefined
+        ? []
+        : analyzeTestFile(
+            parsed.testFile,
+            compile("PROGRAM Main END_PROGRAM", {}).symbolTables!,
+          ).errors;
+    return [...parsed.errors, ...analysed].map(
+      (e) => `${e.line}: ${e.message}`,
+    );
+  };
+  it("are refused under iec-3 only", () => {
+    expect(check()).toEqual([]);
+    expect(check("iec-3")).toEqual([
+      `3: ${MULTILINE}`,
+      "5: CASE without a label needs the feature empty_constructs",
+    ]);
   });
 });

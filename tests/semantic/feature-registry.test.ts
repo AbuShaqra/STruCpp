@@ -119,6 +119,8 @@ const EXPECTED_FEATURE_IDS = [
   "property_over_method",
   "no_new_user_type_arrays",
   "fb_exit",
+  "multiline_strings",
+  "empty_constructs",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -133,6 +135,7 @@ const DEFAULT_FEATURE_IDS = [
   "duration_unit_fractions",
   "dynamic_memory",
   "empty_array_literals",
+  "empty_constructs",
   "empty_init_parens",
   "enum_dot_qualify",
   "enum_integer_ops",
@@ -141,6 +144,7 @@ const DEFAULT_FEATURE_IDS = [
   "generic_inputs",
   "library_inout_arguments",
   "memory_builtins",
+  "multiline_strings",
   "omitted_named_args",
   "permissive_for",
   "persistent_variables",
