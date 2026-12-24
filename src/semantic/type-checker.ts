@@ -12980,10 +12980,13 @@ export class TypeChecker {
     });
   }
 
-  private negativeCountsWarned = new WeakSet<Expression>();
+  private stringCountsWarned = new WeakSet<Expression>();
 
-  /** `LEFT(s, -1)`: a negative constant length or position, which the runtime takes as 0. */
-  private warnNegativeStringCounts(expr: FunctionCallExpression): void {
+  /**
+   * `LEFT(s, -1)`: a negative constant length or position, which the runtime
+   * takes as 0; and `MID(s, 2, 0)`: no character has the position 0.
+   */
+  private warnStringCounts(expr: FunctionCallExpression, scope: Scope): void {
     const name = expr.functionName.toUpperCase();
     const desc = this.stdRegistry?.lookup(name);
     if (
@@ -12998,15 +13001,24 @@ export class TypeChecker {
       const param = desc.params[i];
       if (
         param?.specificType !== "INT" ||
-        this.negativeCountsWarned.has(arg.value)
+        this.stringCountsWarned.has(arg.value)
       ) {
         return;
       }
-      const value = this.constantIntegerValue(arg.value);
-      if (value === undefined || value >= 0n) return;
-      this.negativeCountsWarned.add(arg.value);
+      const value =
+        this.constantIntegerValue(arg.value) ??
+        foldIntegerConstant(arg.value, scope);
+      // INSERT at 0 puts the text in front
+      const noCharacter =
+        value === 0n &&
+        param.name === "P" &&
+        (name === "MID" || name === "DELETE" || name === "REPLACE");
+      if (value === undefined || (value >= 0n && !noCharacter)) return;
+      this.stringCountsWarned.add(arg.value);
       this.addWarning(
-        `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
+        noCharacter
+          ? `P of ${name} is 0, but the first character has the position 1: ${name === "MID" ? "the result is empty" : `${name} starts at the first character, as with 1`}`
+          : `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -17469,7 +17481,7 @@ export class TypeChecker {
     }
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
-    this.warnNegativeStringCounts(expr);
+    this.warnStringCounts(expr, scope);
     this.checkStringPairArguments(expr, scope);
     const helped = this.runtimeTextCall(expr, scope);
     if (helped !== undefined) return helped;
