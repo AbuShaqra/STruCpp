@@ -1086,7 +1086,8 @@ export interface CodeGenResult {
 
   /**
    * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
-   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`), and each
+   * accessor's (`FB.P#GET`, `FB.P#SET`).
    */
   pouEffects?: Map<string, BodyEffects>;
 
@@ -1821,6 +1822,11 @@ export class CodeGenerator {
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
   /** Recorded effects of library METHODs, by upper-case `FB.M`. */
   private libraryMethodEffects = new Map<string, LibraryEffects>();
+  /** The effects of the accessors of library PROPERTYs, by `FB.P` in upper case; a getter an older archive does not record writes its instance. */
+  private libraryAccessorEffects = new Map<
+    string,
+    Record<"GET" | "SET", LibraryEffects>
+  >();
   /** The default STRING length of the library declaring each function, when not 254. */
   private libraryFunctionStringDefaults: Map<LibraryFunctionEntry, number> =
     new Map();
@@ -3912,6 +3918,10 @@ export class CodeGenerator {
           const property = `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}`;
           if (!this.propertyNameMap.has(property)) {
             this.propertyNameMap.set(property, prop.name);
+            this.libraryAccessorEffects.set(property, {
+              GET: prop.getEffects ?? { instance: true },
+              SET: prop.setEffects ?? {},
+            });
           }
         }
         if (
@@ -7172,9 +7182,10 @@ export class CodeGenerator {
             );
           });
         }
-        // A FUNCTION is declared after the classes: a member function calls it
-        const calls =
-          decl.initialValue !== undefined && holdsCall(decl.initialValue);
+        // A FUNCTION or global is declared after the classes: a member function reads it
+        const computed =
+          decl.initialValue !== undefined &&
+          !this.isConstantExpression(decl.initialValue);
         result.push({
           mangledName,
           cppType,
@@ -7182,8 +7193,8 @@ export class CodeGenerator {
           init:
             value === undefined
               ? this.scalarTypeInit(decl.type)
-              : ` = ${calls ? `__init${mangledName}()` : value}`,
-          ...(calls && value !== undefined ? { computed: value } : {}),
+              : ` = ${computed ? `__init${mangledName}()` : value}`,
+          ...(computed && value !== undefined ? { computed: value } : {}),
         });
       }
       this.varInstMangledNames.clear();
@@ -9755,28 +9766,10 @@ export class CodeGenerator {
     walkAST(value, (n) => {
       runs ||=
         n.kind === "VariableExpression" &&
-        this.isPropertyValueRead(n as VariableExpression);
+        (this.isPropertyValueRead(n as VariableExpression) ||
+          this.propertiesOn(n as VariableExpression).length > 0);
     });
     return runs;
-  }
-
-  /**
-   * Whether computing `value` twice is as computing it once: it calls nothing
-   * and no step of an access in it is a PROPERTY.
-   */
-  private isRepeatable(value: ASTNode): boolean {
-    let repeatable = !holdsCall(value);
-    walkAST(value, (n) => {
-      if (
-        repeatable &&
-        n.kind === "VariableExpression" &&
-        this.propertyAccessEffects(n as VariableExpression) !== undefined
-      ) {
-        repeatable = false;
-      }
-      return repeatable;
-    });
-    return repeatable;
   }
 
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
@@ -11965,14 +11958,25 @@ export class CodeGenerator {
   ): string {
     // An index reaching another lock's getter or reference: read here, before
     // this lock is taken, not at the statement start (item 139)
-    const early = this.accessSteps(target)
+    const indices = this.accessSteps(target)
       .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
       .filter(
         (ix) =>
-          !this.isConstantExpression(ix) &&
-          !this.argumentSnapshots.has(ix) &&
-          this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+          !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
       );
+    // A bit store names its element twice: an index that runs code runs once
+    const twice = this.lastFieldBitIndex(target) !== undefined;
+    // With the ones before it, as written
+    const early = indices.slice(
+      0,
+      indices
+        .map(
+          (ix) =>
+            (twice && this.runsCode(ix)) ||
+            this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+        )
+        .lastIndexOf(true) + 1,
+    );
     if (early.length > 0) {
       const reads = early.map((ix) => {
         const name = `__gri_${this.tempVarCounter++}`;
@@ -12181,7 +12185,7 @@ export class CodeGenerator {
           !a.isOutput &&
           (a.inOutCopy === true || arg.value.unionMember === true),
       );
-    if (!inOut || !this.isRepeatable(arg.value)) return false;
+    if (!inOut || this.runsCode(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
       "__$1",
@@ -12329,7 +12333,7 @@ export class CodeGenerator {
     tmp: string,
     shared: Map<string, string>,
   ): string | undefined {
-    if (type === undefined || !this.isRepeatable(value)) return undefined;
+    if (type === undefined || this.runsCode(value)) return undefined;
     const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
     const earlier = shared.get(key);
     if (earlier === undefined) shared.set(key, tmp);
@@ -12792,7 +12796,7 @@ export class CodeGenerator {
       const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
       return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
-    // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
+    // An index that runs code (`arr[IDX()].P.2`) is evaluated once: the object is bound first
     const once = this.indexCalls(baseVar);
     // `fb.P.4 := v`: the property's value read, the bit set, the value written back
     const propWrite = this.detectPropertyWrite(baseVar);
@@ -12819,18 +12823,18 @@ export class CodeGenerator {
       )};`;
     }
     const baseCode = this.generateLvalue(baseVar);
-    if (once) return `{ auto& __bv = ${baseCode}; __bv = ${bit("__bv")}; }`;
-    // Behind a PROPERTY returning a reference: its GET runs once, after the value
+    // Through a PROPERTY returning a reference, or read in an index: its GET runs once, after the value
     if (/\bget_\w+\(/.test(baseCode)) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
       return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = ${bit("__bv", tmp)}; }`;
     }
+    if (once) return `{ auto& __bv = ${baseCode}; __bv = ${bit("__bv")}; }`;
     return `${baseCode} = ${bit(baseCode)};`;
   }
 
-  /** An index of `expr` runs code: evaluating the access twice repeats it. */
+  /** An index of `expr` runs code (a call, a PROPERTY read): evaluating the access twice repeats it. */
   private indexCalls(expr: VariableExpression): boolean {
-    return accessIndices(expr).some((index) => !this.isRepeatable(index));
+    return accessIndices(expr).some((ix) => this.runsCode(ix));
   }
 
   /** Write the queued copy-outs of the current statement. */
@@ -13616,7 +13620,7 @@ export class CodeGenerator {
     return { bound, writes };
   }
 
-  /** Index `ix` reads a root in `bound`, or anything (a variable or call) when `writes`. */
+  /** Index `ix` reads a root in `bound`, itself or in a callee, or anything (a variable or call) when `writes`. */
   private indexMayChange(
     ix: Expression,
     bound: ReadonlySet<string>,
@@ -13634,14 +13638,58 @@ export class CodeGenerator {
           reads = true;
         }
       } else if (
-        writes &&
-        (n.kind === "FunctionCallExpression" ||
-          n.kind === "MethodCallExpression")
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
       ) {
-        reads = true;
+        reads ||=
+          writes ||
+          (bound.size > 0 &&
+            this.callReads(
+              n as FunctionCallExpression | MethodCallExpression,
+              bound,
+            ));
       }
     });
     return reads;
+  }
+
+  /** Whether the callee of `call` reads one of `roots` itself: its instance's, or a global. */
+  private callReads(
+    call: FunctionCallExpression | MethodCallExpression,
+    roots: ReadonlySet<string>,
+  ): boolean {
+    const isGlobal = (root: string): boolean =>
+      root !== "THIS" &&
+      (this.programExternals.has(root) || !this.currentScopeVarTypes.has(root));
+    const called = this.calledMethod(call);
+    if (called === undefined) {
+      return [...roots].some(isGlobal) && this.calleeEffects(call).reads;
+    }
+    if (!called.byValue) return true;
+    if (called.own) {
+      if (roots.has("THIS")) return true;
+      const members = this.memberBlocks(
+        this.currentFBName ?? this.currentProgramName,
+      ).flatMap((b) => b.declarations.flatMap((d) => d.names));
+      if (members.some((n) => roots.has(n.toUpperCase()))) return true;
+    } else if (roots.has(called.object?.toUpperCase() ?? "")) return true;
+    if (![...roots].some(isGlobal)) return false;
+    const bodies = this.methodBodies(called.owner, called.name, called.exact);
+    if (bodies === undefined) {
+      const recorded = this.libraryMethodEffectsOf(called);
+      return recorded === undefined || recorded.reads === true;
+    }
+    return bodies.some(
+      ({ decl, declaring, program }) =>
+        this.bodyEffects(
+          decl.name,
+          `${declaring.toUpperCase()}.${decl.name.toUpperCase()}`,
+          decl.varBlocks,
+          decl.body,
+          this.memberBlocks(declaring),
+          { name: declaring, program },
+        ).reads,
+    );
   }
 
   /** The access steps of `v` after its root, in order. */
@@ -13988,18 +14036,13 @@ export class CodeGenerator {
     );
   }
 
-  /**
-   * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
-   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none. With
-   * `stored`, `v` is assigned to: its last PROPERTY runs its setter.
-   */
-  private propertyAccessEffects(
+  /** The PROPERTYs on the way of `v` (`f.P`, `THIS.P`, an own `P`, `a.P.Q`), in order. */
+  private propertiesOn(
     v: VariableExpression,
-    stored = false,
-  ): { reads: boolean; writes: boolean } | undefined {
-    if (!this.ast) return undefined;
-    const root = v.name.toUpperCase();
+  ): Array<{ owner: string; prop: string }> {
     const reads: Array<{ owner: string; prop: string }> = [];
+    if (!this.ast) return reads;
+    const root = v.name.toUpperCase();
     let type: string | undefined;
     if (root === "THIS") type = this.currentFBName;
     else if (root === "SUPER") type = this.currentFBExtends;
@@ -14024,6 +14067,19 @@ export class CodeGenerator {
         type = resolveArrayElementTypeUtil(type, this.ast);
       }
     }
+    return reads;
+  }
+
+  /**
+   * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
+   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none. With
+   * `stored`, `v` is assigned to: its last PROPERTY runs its setter.
+   */
+  private propertyAccessEffects(
+    v: VariableExpression,
+    stored = false,
+  ): { reads: boolean; writes: boolean } | undefined {
+    const reads = this.propertiesOn(v);
     if (reads.length === 0) return undefined;
     const out = { reads: false, writes: false };
     for (const [i, { owner, prop }] of reads.entries()) {
@@ -14041,46 +14097,100 @@ export class CodeGenerator {
     prop: string,
     kind: "GET" | "SET",
   ): { reads: boolean; writes: boolean } {
-    // A library or unresolved accessor: not known, taken as reading and writing nothing
+    // An unresolved accessor: not known, taken as reading and writing nothing
     const none = { reads: false, writes: false };
-    const owners = this.implementingPous(this.resolvedTypeName(type) ?? type);
-    if (owners === undefined || !this.ast) return none;
+    if (!this.ast) return none;
+    const resolved = (this.resolvedTypeName(type) ?? type).toUpperCase();
     const get = kind === "GET";
     const out = { reads: false, writes: false };
+    const addLibrary = (owner: string): boolean => {
+      const e = this.libraryAccessorEffectsOf(owner, prop, kind);
+      out.reads ||= e?.reads === true;
+      out.writes ||= e?.writes === true || (get && e?.instance === true);
+      return e !== undefined;
+    };
+    // A library block, or the ones implementing an interface
+    if (this.isInterfaceType(resolved)) {
+      this.libraryImplementers(resolved).forEach(addLibrary);
+    } else if (blockNamed(this.ast, resolved) === undefined) {
+      addLibrary(resolved);
+    }
+    const owners = this.implementingPous(resolved) ?? [];
     const fbs = this.ast.functionBlocks;
     const upper = prop.toUpperCase();
     for (const owner of owners) {
       // The nearest block declaring the property
       let fb = declarationNamed(fbs, owner.toUpperCase());
       let decl: PropertyDeclaration | undefined;
+      let libraryBase: string | undefined;
       for (let depth = 0; fb !== undefined && depth < 32; depth++) {
         decl = declarationNamed(fb.properties, upper);
         if (decl !== undefined) break;
         const base = fb.extends?.toUpperCase();
         fb = declarationNamed(fbs, base);
+        if (fb === undefined) libraryBase = base;
       }
+      if (libraryBase !== undefined && addLibrary(libraryBase)) continue;
       if (fb === undefined || decl === undefined) return none;
-      const methodName = get ? decl.getterMethod : decl.setterMethod;
-      const method =
-        methodName !== undefined
-          ? declarationNamed(fb.methods, methodName.toUpperCase())
-          : undefined;
-      if (methodName !== undefined && method === undefined) return none;
-      const e = this.bodyEffects(
-        method?.name ?? decl.name,
-        `${fb.name.toUpperCase()}.${upper}#${kind}`,
-        method?.varBlocks ??
-          (get ? decl.getterVarBlocks : decl.setterVarBlocks) ??
-          [],
-        method?.body ?? (get ? decl.getter : decl.setter) ?? [],
-        this.memberBlocks(fb.name),
-        { name: fb.name, program: false },
-      );
+      const accessor = this.accessorBody(fb, decl, kind);
+      if (accessor === undefined) return none;
+      const e = this.accessorBodyEffects(fb, decl, kind, accessor);
       out.reads ||= e.reads;
       // A getter storing into its instance changes what a later read gives
       out.writes ||= e.writes || (get && e.instance);
     }
     return out;
+  }
+
+  /** The variables and statements of an accessor of `prop`, a PROPERTY of `fb`; undefined where the METHOD holding them is not found. */
+  private accessorBody(
+    fb: FunctionBlockDeclaration,
+    prop: PropertyDeclaration,
+    kind: "GET" | "SET",
+  ): { name: string; varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    const get = kind === "GET";
+    const methodName = get ? prop.getterMethod : prop.setterMethod;
+    if (methodName !== undefined) {
+      return declarationNamed(fb.methods, methodName.toUpperCase());
+    }
+    return {
+      name: prop.name,
+      varBlocks: (get ? prop.getterVarBlocks : prop.setterVarBlocks) ?? [],
+      body: (get ? prop.getter : prop.setter) ?? [],
+    };
+  }
+
+  private accessorBodyEffects(
+    fb: FunctionBlockDeclaration,
+    prop: PropertyDeclaration,
+    kind: "GET" | "SET",
+    accessor: { name: string; varBlocks: VarBlock[]; body: Statement[] },
+  ): BodyEffects {
+    return this.bodyEffects(
+      accessor.name,
+      `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}#${kind}`,
+      accessor.varBlocks,
+      accessor.body,
+      this.memberBlocks(fb.name),
+      { name: fb.name, program: false },
+    );
+  }
+
+  /** The effects of an accessor of library PROPERTY `prop` of block `type`, or of the nearest library base declaring it. */
+  private libraryAccessorEffectsOf(
+    type: string,
+    prop: string,
+    kind: "GET" | "SET",
+  ): LibraryEffects | undefined {
+    let owner: string | undefined = type.toUpperCase();
+    for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+      const effects = this.libraryAccessorEffects.get(
+        `${owner}.${prop.toUpperCase()}`,
+      );
+      if (effects !== undefined) return effects[kind];
+      owner = this.libraryFBExtends.get(owner);
+    }
+    return undefined;
   }
 
   /**
@@ -14182,6 +14292,16 @@ export class CodeGenerator {
             { name: fb.name, program: false },
           ),
         );
+      }
+      for (const p of fb.properties) {
+        for (const kind of ["GET", "SET"] as const) {
+          const accessor = this.accessorBody(fb, p, kind);
+          if (accessor === undefined) continue;
+          out.set(
+            `${fb.name.toUpperCase()}.${p.name.toUpperCase()}#${kind}`,
+            this.accessorBodyEffects(fb, p, kind, accessor),
+          );
+        }
       }
     }
     return out;
@@ -14984,6 +15104,40 @@ export class CodeGenerator {
   }
 
   /**
+   * A call of a value-less METHOD whose first output goes to a target that runs
+   * code: generateOutputMethodCall computes it ahead, so the receiver is bound
+   * before.
+   */
+  private holdOutputReceiver(
+    call: FunctionCallExpression | MethodCallExpression,
+    generate: () => string,
+  ): string {
+    if (
+      this.receiverHolds.has(call) ||
+      !call.arguments.some((a) => this.runsCode(a.value)) ||
+      !this.receiverMayMove(call)
+    ) {
+      return generate();
+    }
+    const called = this.calledMethod(call);
+    const method =
+      called && this.findMethodDeclaration(called.owner, called.name);
+    const output = this.methodOutputParam(method);
+    const target =
+      method && output && this.outputArgument(call, method, output.name);
+    if (target === undefined || !this.runsCode(target.value)) {
+      return generate();
+    }
+    const hold = { name: `__sqr${this.tempVarCounter++}`, code: "" };
+    this.receiverHolds.set(call, hold);
+    const body = generate();
+    this.receiverHolds.delete(call);
+    return hold.code === ""
+      ? body
+      : `[&]() -> decltype(auto) { auto&& ${hold.name} = ${hold.code}; return (${body}); }()`;
+  }
+
+  /**
    * Whether `value`, given to an input of INTERFACE `type`, is a block and not
    * an interface value: a copy of a block is never what the input refers to.
    */
@@ -15056,7 +15210,34 @@ export class CodeGenerator {
     const result = `__gio_${this.tempVarCounter++}`;
     const call = generate();
     for (const arg of args) this.globalInOutTemps.delete(arg.value);
+    if (this.givesNoValue(expr)) {
+      return `[&]{ ${copyIns.join(" ")} ${call}; ${copyOuts.join(" ")} }()`;
+    }
     return `[&]{ ${copyIns.join(" ")} auto ${result} = ${call}; ${copyOuts.join(" ")} return ${result}; }()`;
+  }
+
+  /** Whether `expr` calls a FUNCTION or METHOD whose C++ call gives nothing. */
+  private givesNoValue(expr: Expression): boolean {
+    if (
+      expr.kind !== "FunctionCallExpression" &&
+      expr.kind !== "MethodCallExpression"
+    ) {
+      return false;
+    }
+    const called = this.calledMethod(expr);
+    if (called !== undefined) {
+      const method = this.findMethodDeclaration(called.owner, called.name);
+      return (
+        method !== undefined &&
+        method.returnType === undefined &&
+        this.methodOutputParam(method) === undefined
+      );
+    }
+    if (expr.kind === "MethodCallExpression") return false;
+    const func =
+      declarationNamed(this.ast?.functions, expr.functionName.toUpperCase()) ??
+      this.libraryFunctionDeclaration(expr.functionName);
+    return func !== undefined && func.returnType === undefined;
   }
 
   /**
@@ -17322,7 +17503,7 @@ export class CodeGenerator {
       const found: Expression[] = [];
       walkAST(e, (n) => {
         const node = n as Expression;
-        if (node.computedOnce !== undefined && !this.isRepeatable(node)) {
+        if (node.computedOnce !== undefined && this.runsCode(node)) {
           found.push(node);
         }
       });
@@ -17449,7 +17630,7 @@ export class CodeGenerator {
     this.emit(`${indent}{`);
     // The value of a chain runs before the indices of its targets
     const value = chain[0]!.setReset === undefined && chain[0]!.value;
-    if (value !== false && !this.isRepeatable(value)) {
+    if (value !== false && this.runsCode(value)) {
       take(value, `__asv_${this.tempVarCounter++}`);
     }
     for (const stmt of chain) {
@@ -17629,13 +17810,17 @@ export class CodeGenerator {
         }
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
-            this.generateFunctionCallExpression(expr),
+            this.holdOutputReceiver(expr, () =>
+              this.generateFunctionCallExpression(expr),
+            ),
           ),
         );
       case "MethodCallExpression":
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
-            this.generateMethodCallExpression(expr),
+            this.holdOutputReceiver(expr, () =>
+              this.generateMethodCallExpression(expr),
+            ),
           ),
         );
       case "CallResultAccessExpression":
@@ -23676,7 +23861,7 @@ export class CodeGenerator {
     const method = this.findMethodDeclaration(ownerType, expr.methodName);
     return this.generateOutputMethodCall(
       method,
-      expr.arguments,
+      expr,
       () =>
         this.generateMethodCallArgs(
           ownerType,
@@ -25812,7 +25997,7 @@ export class CodeGenerator {
         const method = this.findMethodDeclaration(owner, methodName);
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25841,7 +26026,7 @@ export class CodeGenerator {
         );
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25909,7 +26094,7 @@ export class CodeGenerator {
         );
         return this.generateOutputMethodCall(
           method,
-          expr.arguments,
+          expr,
           () =>
             this.generateMethodCallArgs(
               ownerType,
@@ -25957,7 +26142,7 @@ export class CodeGenerator {
       );
       return this.generateOutputMethodCall(
         ownMethod,
-        expr.arguments,
+        expr,
         () =>
           this.generateMethodCallArgs(
             owner,
@@ -26999,8 +27184,12 @@ export class CodeGenerator {
   /** The parameter declarations of a callable's blocks, in C++ parameter order. */
   private callParameterDecls(
     varBlocks: readonly VarBlock[],
-  ): Array<{ type: TypeReference; blockType: string }> {
-    const params: Array<{ type: TypeReference; blockType: string }> = [];
+  ): Array<{ name: string; type: TypeReference; blockType: string }> {
+    const params: Array<{
+      name: string;
+      type: TypeReference;
+      blockType: string;
+    }> = [];
     for (const block of varBlocks) {
       if (
         block.blockType !== "VAR_INPUT" &&
@@ -27010,8 +27199,8 @@ export class CodeGenerator {
         continue;
       }
       for (const decl of block.declarations) {
-        for (let i = 0; i < decl.names.length; i++) {
-          params.push({ type: decl.type, blockType: block.blockType });
+        for (const name of decl.names) {
+          params.push({ name, type: decl.type, blockType: block.blockType });
         }
       }
     }
@@ -27158,26 +27347,44 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The argument `call` gives VAR_OUTPUT `output` of `method`, by name or by place. */
+  private outputArgument(
+    call: FunctionCallExpression | MethodCallExpression,
+    method: MethodDeclaration,
+    output: string,
+  ): Argument | undefined {
+    const named = call.arguments.find(
+      (a) => a.isOutput && a.name?.toUpperCase() === output,
+    );
+    if (named !== undefined) return named;
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const place = this.callParameterDecls(method.varBlocks)
+      .map(({ name }) => name.toUpperCase())
+      .filter((name) => !claimed.has(name))
+      .indexOf(output);
+    return call.arguments.filter(
+      (a) => a.name === undefined && !isEnEnoArgument(a),
+    )[place];
+  }
+
   /**
    * Render a method call; a value-less METHOD with a VAR_OUTPUT yields its
    * first output as the expression value.
    */
   private generateOutputMethodCall(
     method: MethodDeclaration | undefined,
-    callArgs: readonly Argument[],
+    call: FunctionCallExpression | MethodCallExpression,
     genArgs: () => string[],
     makeCall: (args: string[]) => string,
   ): string {
     const output = this.methodOutputParam(method);
     if (output === undefined) return makeCall(genArgs());
-    const explicit = callArgs.find(
-      (a) => a.isOutput && a.name?.toUpperCase() === output.name,
-    );
+    const explicit = this.outputArgument(call, method!, output.name);
     if (explicit !== undefined) {
       const args = genArgs();
       const value = args[output.index];
-      // `M(q => a[F(k)])`: the target is computed once
-      if (value !== undefined && !this.isRepeatable(explicit.value)) {
+      // `M(q => a[F(k)])`, `M(q => a[f.P])`: the target is computed once
+      if (value !== undefined && this.runsCode(explicit.value)) {
         const target = `__output_${this.tempVarCounter++}`;
         args[output.index] = target;
         return `[&]() -> decltype(auto) { auto&& ${target} = ${value}; ${makeCall(args)}; return (${target}); }()`;

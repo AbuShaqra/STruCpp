@@ -1729,7 +1729,10 @@ function buildLibraryManifest(
                   // interface arrays above are. A RETAINed instance retains these
                   // too; without them a retained TON keeps Q and ET and loses the
                   // state that makes them mean anything.
-                  properties: fb.properties.map(serializeProperty),
+                  properties: fb.properties.map((p) => ({
+                    ...serializeProperty(p),
+                    ...accessorEffects(input.result.pouEffects, fb.name, p),
+                  })),
                   ...serializeEdgeInputs(fb),
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
@@ -2942,6 +2945,25 @@ function recordedEffects(
       ...(e.writes ? { writes: true as const } : {}),
       ...(e.instance ? { instance: true as const } : {}),
     },
+  };
+}
+
+/** The effects of the accessors of PROPERTY `prop` of block `fb`, for its manifest entry. */
+function accessorEffects(
+  effects: CompileResult["pouEffects"],
+  fb: string,
+  prop: PropertyDeclaration,
+): Pick<LibraryPropertyEntry, "getEffects" | "setEffects"> {
+  const key = `${fb.toUpperCase()}.${prop.name.toUpperCase()}`;
+  const get = recordedEffects(effects, `${key}#GET`).effects;
+  const set = recordedEffects(effects, `${key}#SET`).effects;
+  return {
+    ...(prop.getter !== undefined && get !== undefined
+      ? { getEffects: get }
+      : {}),
+    ...(prop.setter !== undefined && set !== undefined
+      ? { setEffects: set }
+      : {}),
   };
 }
 

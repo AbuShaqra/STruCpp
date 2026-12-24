@@ -263,6 +263,10 @@ export interface LibraryPropertyEntry {
   get?: true;
   /** The property has a SET accessor. */
   set?: true;
+  /** Effects of GET (see LibraryEffects). Absent in older archives. */
+  getEffects?: LibraryEffects;
+  /** Effects of SET (see LibraryEffects). Absent in older archives. */
+  setEffects?: LibraryEffects;
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";

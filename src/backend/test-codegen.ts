@@ -805,6 +805,11 @@ export class TestCodeGenerator extends CodeGenerator {
     this.generateStatements([stmt], indent);
   }
 
+  /** Generate C++ statements that follow each other and append to output buffer. */
+  emitStatements(stmts: Statement[], indent: string): void {
+    this.generateStatements(stmts, indent);
+  }
+
   /** Emit a nested assertion or mock statement through `emitter`. */
   setTestStatementEmitter(
     emitter: (stmt: AssertCall | MockStatement, indent: string) => string[],
