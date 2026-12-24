@@ -9210,7 +9210,7 @@ export class CodeGenerator {
         return [
           "{",
           "    size_t __n = 0;",
-          `    ::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+          `    ::strucpp::for_each_element(${cppName}, [&](auto& __e) {`,
           ...temps.map((line) => `        ${line}`),
           "        switch (__n++) {",
           ...lists.flatMap((lines, i) => [
@@ -9227,7 +9227,7 @@ export class CodeGenerator {
       const body = lists[0]!;
       if (stored.dims === 0) return [...temps, ...body, ...late];
       return [
-        `::strucpp::for_each_element(${cppName}, [&](${fb.name}& __e) {`,
+        `::strucpp::for_each_element(${cppName}, [&](auto& __e) {`,
         ...[...temps, ...body].map((line) => `    ${line}`),
         "});",
         ...late,
