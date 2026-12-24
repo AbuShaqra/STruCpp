@@ -141,3 +141,28 @@ END_PROGRAM
     60_000,
   );
 });
+
+describe("a subrange whose upper bound is below its lower one", () => {
+  const MESSAGE =
+    "The upper bound 1 of a subrange is below its lower bound 4: it holds no value";
+
+  it.each([
+    "PROGRAM Main VAR i : INT(4..1); END_VAR END_PROGRAM",
+    "TYPE T : INT(4..1); END_TYPE PROGRAM Main VAR i : T; END_VAR END_PROGRAM",
+    "TYPE T : INT(4..1); END_TYPE PROGRAM Main VAR a : ARRAY[0..1] OF T; END_VAR END_PROGRAM",
+    "TYPE U : INT(0..9); T : U(4..1); END_TYPE PROGRAM Main VAR i : T; END_VAR END_PROGRAM",
+    "TYPE S : STRUCT i : INT(4..1); END_STRUCT END_TYPE PROGRAM Main VAR s1 : S; END_VAR END_PROGRAM",
+    "VAR_GLOBAL CONSTANT K : INT := 4; END_VAR VAR_GLOBAL g : INT(K..K - 3); END_VAR PROGRAM Main END_PROGRAM",
+  ])("%s", (source) => {
+    expect(check(source, TWINCAT).errors).toEqual([MESSAGE]);
+    expect(check(source, IEC3).errors).toEqual([MESSAGE]);
+    expect(check(source, { strict: true }).errors).toEqual([MESSAGE]);
+    expect(check(source, DEFAULT)).toEqual({ errors: [], warnings: [MESSAGE] });
+  });
+
+  it("keeps a subrange of one value", () => {
+    const source = "PROGRAM Main VAR i : INT(4..4); END_VAR END_PROGRAM";
+    expect(check(source, IEC3)).toEqual({ errors: [], warnings: [] });
+  });
+});
+
