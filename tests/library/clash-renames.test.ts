@@ -148,7 +148,7 @@ describe("renameClashingDeclarations", () => {
     ]);
   });
 
-  it("refuses a library with a member named like a renamed declaration", () => {
+  it("keeps a member named like a renamed declaration", () => {
     const LM = library(
       "LM",
       "FUNCTION_BLOCK FB_X VAR_OUTPUT o : INT; END_VAR o := 1; END_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_M VAR_INPUT FB_X : INT; END_VAR END_FUNCTION_BLOCK",
@@ -157,8 +157,29 @@ describe("renameClashingDeclarations", () => {
       [LA, LM],
       new Map([["LM", new Set(["FB_X"])]]),
     );
+    expect(r.errors).toEqual([]);
+    const chunk = (name: string) =>
+      r.archives[1]!.chunks.find((c) => c.name === name)!;
+    expect(chunk("FB_X__LM").header).toMatch(/class FB_X__LM \{/);
+    expect(chunk("FB_M").header).toMatch(/IEC_INT FB_X;/);
+  });
+
+  it("refuses a block using a TYPE beside an inherited member of its C++ name", () => {
+    const S = library(
+      "LS",
+      "FUNCTION_BLOCK FB_BASE VAR_OUTPUT T_X : INT; END_VAR END_FUNCTION_BLOCK",
+    );
+    const T = library(
+      "LT",
+      "TYPE T_X : STRUCT a : INT; END_STRUCT; END_TYPE\nFUNCTION_BLOCK FB_D EXTENDS FB_BASE VAR t : T_X; END_VAR END_FUNCTION_BLOCK",
+      [S],
+    );
+    const r = renameClashingDeclarations(
+      [S, T],
+      new Map([["LT", new Set(["T_X"])]]),
+    );
     expect(r.errors).toEqual([
-      "Library 'LM' has a member named 'FB_X', like the 'FB_X' of library 'LM' that is renamed beside another library's: not supported",
+      "Library 'LT' has a member named 'T_X', like the 'T_X' of library 'LT' that is renamed beside another library's: not supported",
     ]);
   });
 
@@ -167,9 +188,22 @@ describe("renameClashingDeclarations", () => {
       "LG",
       "VAR_GLOBAL N : INT := 1; END_VAR\nINTERFACE I_X METHOD M : INT END_METHOD END_INTERFACE",
     );
-    expect(clashRenameRefusal(LG, "N")).toBe("a global");
-    expect(clashRenameRefusal(LG, "I_X")).toBe("an INTERFACE");
-    expect(clashRenameRefusal(LB, "FB_X")).toBeUndefined();
+    expect(clashRenameRefusal(LG, "N", [LG])).toBeUndefined();
+    expect(clashRenameRefusal(LG, "I_X", [LG])).toBeUndefined();
+    expect(clashRenameRefusal(LB, "FB_X", [LB])).toBeUndefined();
+    expect(clashRenameRefusal(LB, "NOPE", [LB])).toBe(
+      "not a declaration of the library",
+    );
+    const own = {
+      ...LG,
+      manifest: {
+        ...LG.manifest,
+        interfaces: [{ name: "I_X", cppName: "I_X", methods: [] }],
+      },
+    };
+    expect(clashRenameRefusal(own, "I_X", [own])).toBe(
+      "emitted under a C++ name of its own",
+    );
     expect(clashRenamedName("fb_x", "my-lib")).toBe("FB_X__MY_LIB");
   });
 });
@@ -216,7 +250,7 @@ describe("a name two libraries declare, each needed (library_namespaces on)", ()
     expect(messages(r).join("\n")).not.toMatch(/FB_X__LB/);
   });
 
-  it("keeps refusing a global or an INTERFACE two libraries declare", () => {
+  it("builds a global and an INTERFACE two libraries declare", () => {
     const G1 = library(
       "G1",
       "VAR_GLOBAL N : INT := 1; END_VAR\nINTERFACE I_X METHOD M : INT END_METHOD END_INTERFACE",
@@ -225,17 +259,13 @@ describe("a name two libraries declare, each needed (library_namespaces on)", ()
       "G2",
       "VAR_GLOBAL N : INT := 2; END_VAR\nINTERFACE I_X METHOD M : INT END_METHOD END_INTERFACE",
     );
-    expect(
-      messages(
-        compile(program("x : INT; i : G2.I_X;", "x := G2.N;"), {
-          libraries: [G1, G2],
-          ...ON,
-        }),
-      ),
-    ).toEqual([
-      "'G2.I_X' names the 'I_X' of library G2, but library G1 also declares 'I_X' and its one is used; a name two libraries declare cannot be qualified",
-      "'G2.N' names the 'N' of library G2, but library G1 also declares 'N' and its one is used; a name two libraries declare cannot be qualified",
-    ]);
+    const r = compile(program("x : INT; i : G2.I_X;", "x := G2.N;"), {
+      libraries: [G1, G2],
+      ...ON,
+    });
+    expect(messages(r)).toEqual([]);
+    expect(r.cppCode).toMatch(/X = N__G2;/);
+    expect(r.headerCode).toMatch(/IEC_ITF<I_X__G2> I;/);
   });
 
   it("is still refused without the feature", () => {
@@ -344,7 +374,7 @@ describe("what a rename leaves alone (review of item 92)", () => {
     expect(r.cppCode).toMatch(/Q__RB\(\)/);
   });
 
-  it("refuses a block inheriting another library's member named like the renamed declaration", () => {
+  it("keeps another library's member a block inherits, named like the renamed declaration", () => {
     const S = library(
       "LS",
       "FUNCTION_BLOCK FB_BASE VAR_OUTPUT F : INT; END_VAR END_FUNCTION_BLOCK",
@@ -362,12 +392,11 @@ describe("what a rename leaves alone (review of item 92)", () => {
         ...ON,
       },
     );
-    expect(messages(r)).toEqual([
-      "Library 'RB' has a member named 'F', like the 'F' of library 'RB' that is renamed beside another library's: not supported",
-    ]);
+    expect(messages(r)).toEqual([]);
+    expect(r.cppCode).toMatch(/B = F__RB\(\);/);
   });
 
-  it("refuses, compiling a library, another library's declaration past the first one's", () => {
+  it("records, compiling a library, another library's declaration past the first one's by its C++ name", () => {
     const A = library("RA", "FUNCTION F : INT F := 1; END_FUNCTION");
     const B = library("RB", "FUNCTION F : INT F := 2; END_FUNCTION");
     const r = compileStlib(
@@ -386,9 +415,12 @@ describe("what a rename leaves alone (review of item 92)", () => {
         features: ["+library_namespaces"],
       },
     );
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "'RB.F' names the 'F' of library RB, but library RA also declares 'F': a library being compiled can use only the first library's declaration of a name two libraries declare",
+    expect(r.errors).toEqual([]);
+    expect(r.archive.chunks[0]!.deps).toEqual([
+      { library: "RA", name: "F" },
+      { library: "RB", name: "F__RB" },
     ]);
+    expect(r.archive.formatVersion).toBe(5);
   });
 
   it("shows a renamed declaration as its library spells it", () => {
@@ -451,7 +483,7 @@ describe("second review of item 92", () => {
     ]);
   });
 
-  it("says a library being compiled, not a program, needs both", () => {
+  it("compiles a library that needs both, one only through what it calls", () => {
     const A = library("RA", "FUNCTION F_X : INT F_X := 1; END_FUNCTION");
     const B = library(
       "RB",
@@ -473,8 +505,10 @@ describe("second review of item 92", () => {
         features: ["+library_namespaces"],
       },
     );
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "'F_X' is declared by the libraries 'RA' and 'RB', and the library being compiled needs each one's: they cannot share one C++ name",
+    expect(r.errors).toEqual([]);
+    expect(r.archive.chunks[0]!.deps).toEqual([
+      { library: "RA", name: "F_X" },
+      { library: "RB", name: "G" },
     ]);
   });
 

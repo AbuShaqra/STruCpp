@@ -96,7 +96,7 @@ END_PROGRAM
     ).toEqual([]);
   });
 
-  it("still refuses a property of a constant instance as a constant", () => {
+  it("still refuses to bind a property of a constant instance", () => {
     const h = `FUNCTION_BLOCK H
 VAR_INPUT d : INT; END_VAR
 VAR v : INT; END_VAR
@@ -115,7 +115,7 @@ r REF= kh.P;
 END_PROGRAM
 `),
     ).toEqual([
-      "ADR() cannot take the constant 'kh': a write through the address would change it",
+      "ADR() needs a variable, not the value PROPERTY 'P' gives: its getter returns a copy; assign it to a variable first",
       "REF= cannot be bound to the constant 'kh'",
     ]);
     expect(
@@ -157,7 +157,7 @@ END_PROGRAM
     ).toEqual([]);
   });
 
-  it("accepts a call through a VAR_IN_OUT FB member of a constant", () => {
+  it("refuses a call through a VAR_IN_OUT FB member as that access, not as a constant's", () => {
     expect(
       errors(`FUNCTION_BLOCK C
 VAR_INPUT i : INT; END_VAR
@@ -172,7 +172,9 @@ kb.bio();
 END_FUNCTION_BLOCK
 PROGRAM MAIN VAR g : G; END_VAR g(); END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual([
+      "'bio' is a VAR_IN_OUT of FUNCTION_BLOCK 'B'; from outside it is bound in the call, not accessed through the instance",
+    ]);
   });
 
   it("takes a METHOD's PROPERTY before a global constant of its name", () => {

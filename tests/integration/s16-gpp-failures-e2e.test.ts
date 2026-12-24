@@ -519,7 +519,7 @@ END_CONFIGURATION`;
       libraries: BUNDLED,
     });
     const paths = result.debugMap!.leaves.map((l) => l.path);
-    expect(paths).toContain("INST.F.A::GET");
+    expect(paths).toContain("INST.F.GET");
     expect(paths).toContain("INST.F.PEEK");
     const dir = fs.mkdtempSync(path.join(tempDir, "dbg-"));
     fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);

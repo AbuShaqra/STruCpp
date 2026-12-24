@@ -89,6 +89,13 @@ const CASES: Array<
     14,
   ],
   [
+    "nor a global of the program with a library's input",
+    [["LA", GLOBALS + LOCAL_C, []]],
+    "VAR_GLOBAL C : INT := 1; END_VAR " +
+      program("k : K;", "r := k.M() * 10 + C;"),
+    71,
+  ],
+  [
     "nor when another input is given by name",
     [],
     "VAR_GLOBAL CONSTANT C : INT := 7; END_VAR\n" +
@@ -408,7 +415,10 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << (int)p.R.get(); }`,
     const la = library("LA", GLOBALS + LOCAL_C);
     const result = compile(
       "VAR_GLOBAL C : INT := 1; END_VAR " + program("k : K;", "r := k.M();"),
-      { libraries: [la], features: FEATURES },
+      {
+        libraries: [la],
+        features: FEATURES.filter((f) => f !== "library_namespaces"),
+      },
     );
     expect(result.errors[0]?.message).toContain(
       "where 'K', which this program",

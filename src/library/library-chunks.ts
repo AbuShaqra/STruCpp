@@ -15,10 +15,11 @@
  */
 
 import { externalCodeLines, inlineCMacros } from "../backend/c-macros.js";
-import { walkAST } from "../ast-utils.js";
+import { namedBitConstant, walkAST } from "../ast-utils.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type {
   ASTNode,
+  CallResultAccessExpression,
   VariableExpression,
   CompilationUnit,
   FunctionBlockDeclaration,
@@ -289,6 +290,12 @@ function populateManifestSymbols(
     setOwner(ownership, entry.name, libraryName);
     ownership.types.set(entry.name.toUpperCase(), libraryName);
   }
+  // A global's chunk has its C++ name: one declared under another is known here
+  for (const { name, cppName } of manifest.globals ?? []) {
+    if (cppName !== undefined && !ownership.names.has(name.toUpperCase())) {
+      setOwner(ownership, name, libraryName);
+    }
+  }
   // A TYPE owns its names as types only: a value of the same name elsewhere
   // (an enum member) keeps its own library
   for (const entry of [...manifest.types, ...(manifest.interfaces ?? [])]) {
@@ -331,6 +338,15 @@ function collectReferencedNames(
   /** Upper-cased names of library or unit enum members -> their enum type's name. */
   enumMembers: EnumIndex = NO_ENUMS,
 ): void {
+  /** `w.C_BIT` reads the constant. */
+  const addNamedBit = (
+    access: VariableExpression | CallResultAccessExpression,
+  ): void => {
+    const upper = namedBitConstant(access)?.toUpperCase();
+    if (upper !== undefined && !locals.reads.has(upper)) {
+      out.variables.add(upper);
+    }
+  };
   walkAST(node, (n) => {
     // A METHOD, accessor or ACTION adds its own locals to its block's members
     if (n !== node) {
@@ -429,8 +445,12 @@ function collectReferencedNames(
             out.types.add(upper);
           }
         }
+        addNamedBit(ve);
         break;
       }
+      case "CallResultAccessExpression":
+        addNamedBit(n as CallResultAccessExpression);
+        break;
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
         out.types.add(tr.name.toUpperCase());
@@ -581,7 +601,11 @@ function blockMemberScope(
     seen.add(base);
     let entry: LibraryManifest["functionBlocks"][number] | undefined;
     for (const dep of dependencies) {
-      entry = declarationNamed(dep.manifest.functionBlocks, base);
+      const { functionBlocks } = dep.manifest;
+      const cppName = base;
+      entry =
+        declarationNamed(functionBlocks, base) ??
+        functionBlocks.find((f) => f.cppName?.toUpperCase() === cppName);
       if (entry !== undefined) break;
     }
     if (entry === undefined) break;
@@ -670,7 +694,9 @@ function chunkDepIndex(
   const blocks = new Set([
     ...ast.functionBlocks.map((f) => f.name.toUpperCase()),
     ...dependencies.flatMap((d) =>
-      d.manifest.functionBlocks.map((f) => f.name.toUpperCase()),
+      d.manifest.functionBlocks.flatMap((f) =>
+        [f.name, f.cppName ?? f.name].map((n) => n.toUpperCase()),
+      ),
     ),
   ]);
   const isBlock = (upper: string): boolean => blocks.has(upper);
@@ -709,7 +735,9 @@ function chunkDepIndex(
       const members = new Set(
         (t.members ?? []).map((m) => m.name.toUpperCase()),
       );
-      if (!enumMembersOf.has(typeUpper)) enumMembersOf.set(typeUpper, members);
+      for (const name of [typeUpper, t.cppName?.toUpperCase() ?? typeUpper]) {
+        if (!enumMembersOf.has(name)) enumMembersOf.set(name, members);
+      }
       if (t.qualifiedOnly === true) continue;
       for (const upper of members) {
         if (!ownDeclared.has(upper) && !enumOwnerOf.has(upper)) {

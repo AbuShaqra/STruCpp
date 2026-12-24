@@ -162,7 +162,9 @@ export const TYPE_CATEGORIES: Record<string, TypeCategory[]> = {
   TIME: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_DATE"],
   LTIME: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_DATE"],
   DATE: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
+  TOD: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   TIME_OF_DAY: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
+  DT: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   DATE_AND_TIME: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   LDATE: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   LTOD: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
@@ -662,6 +664,7 @@ export type AccessType = Pick<TypeReference, "name" | "referenceKind"> &
       | "maxLength"
       | "elementMaxLength"
       | "anyConstraint"
+      | "resultRefersTo"
     >
   >;
 
@@ -1158,7 +1161,8 @@ export function sourceNamesOverLibraryEnums(ast: CompilationUnit): Set<string> {
   }
   for (const t of ast.types) {
     if (t.definition.kind !== "EnumDefinition") continue;
-    if (t.qualifiedOnly === true) continue;
+    // An inline enumeration's values are names of its own POU only
+    if (t.qualifiedOnly === true || t.inline?.owner !== undefined) continue;
     for (const m of t.definition.members) names.add(m.name.toUpperCase());
   }
   for (const b of [
@@ -1324,4 +1328,25 @@ export function enumBehindAlias(
     current = declarationNamed(types, target);
   }
   return undefined;
+}
+
+/**
+ * The exact value of an integer `base ** exponent`, as the runtime's iec_expt
+ * computes it before it wraps: a negative exponent gives 0, or 1 / -1 for a
+ * base of 1 / -1. Undefined for 0 to a negative power and huge exponents.
+ */
+export function constantIntegerPower(
+  base: bigint,
+  exponent: bigint,
+): bigint | undefined {
+  if (exponent < 0n) {
+    if (base === 0n) return undefined;
+    if (base === 1n) return 1n;
+    if (base === -1n) return exponent % 2n === 0n ? 1n : -1n;
+    return 0n;
+  }
+  if (base !== 0n && base !== 1n && base !== -1n && exponent > 256n) {
+    return undefined;
+  }
+  return base ** exponent;
 }

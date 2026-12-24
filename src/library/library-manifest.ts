@@ -42,8 +42,16 @@ export interface LibraryFunctionEntry {
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
-  /** Return type name (concrete IEC type or generic — see above) */
-  returnType: string;
+  /**
+   * The global instances with FB_init work (upper-case names, this library's
+   * or a dependency's) that calling it reads, through the code it calls too.
+   * Optional, no format bump: absent when there is none.
+   */
+  fbInitReads?: string[];
+  /** Return type name (concrete IEC type or generic — see above); absent for a FUNCTION without a result. */
+  returnType?: string;
+  /** The interface inputs, in upper case, whose instance an interface result may refer to. Absent when none and in older archives. */
+  resultRefersTo?: string[];
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
   returnMaxLength?: number | string;
   /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
@@ -124,6 +132,23 @@ export interface LibraryFunctionEntry {
 }
 
 /**
+ * The value of a constant of a library: a typed literal of an integer, a bit
+ * string or BOOL (`LINT#5`, `BOOL#TRUE`; an enumeration's is of its base
+ * type), or the parts of an ARRAY or STRUCT that have one.
+ */
+export type LibraryConstantValue =
+  | string
+  | {
+      bounds: Array<[number, number]>;
+      /** The elements in row order, null without a value; the last one stands for the rest. */
+      elements: Array<LibraryConstantValue | null>;
+    }
+  | {
+      /** By upper-case name; a member without a value is left out. */
+      members: Record<string, LibraryConstantValue>;
+    };
+
+/**
  * Variable type reference in a library manifest.
  * Stores enough metadata for the codegen to reconstruct the full C++ type,
  * including inline array dimensions and pointer/reference qualifiers.
@@ -168,14 +193,18 @@ export interface LibraryVarType {
   /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_INPUT CONSTANT` or `VAR_IN_OUT CONSTANT`: read-only. */
   readOnly?: true;
   /**
-   * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a
+   * An integer `VAR CONSTANT`'s or `VAR_INPUT CONSTANT`'s value, when its initial value folds to one (a
    * derived block's ARRAY bounds and STRING lengths may name it). Optional, no
    * format bump: absent in older archives and on any other variable.
    */
   value?: number;
+  /** Its value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
+  constantValue?: LibraryConstantValue;
   /** The declaring block was `VAR RETAIN`: retained in every instance, whether
    *  or not the instance itself was declared RETAIN. */
   retain?: true;
+  /** The declaring section is `NON_RETAIN`: left out of a RETAIN instance. Absent in older archives. */
+  nonRetain?: true;
   /** A BIT variable (`type` BOOL), which has no address. */
   bit?: true;
   /** The variable is a `VAR_STAT`, one for all instances. */
@@ -197,6 +226,8 @@ export interface LibraryMethodEntry {
   effects?: LibraryEffects;
   /** Return type (its `name` is the method's); absent for a method without one. */
   returnType?: LibraryVarType;
+  /** As in `LibraryFunctionEntry`; `THIS` is the block's own instance or a member of it. */
+  resultRefersTo?: string[];
   /** VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT parameters in declaration order (the C++ parameter order). */
   parameters: Array<
     LibraryVarType & {
@@ -226,6 +257,8 @@ export interface LibraryPropertyEntry {
   name: string;
   /** Property type (its `name` is the property's). */
   type: LibraryVarType;
+  /** As in `LibraryMethodEntry`, for GET. */
+  resultRefersTo?: string[];
   /** The property has a GET accessor. */
   get?: true;
   /** The property has a SET accessor. */
@@ -278,6 +311,11 @@ export interface LibraryFBEntry {
   /** In-out variables */
   inouts: LibraryVarType[];
   /**
+   * The place of each in-out among the inputs and in-outs together, in
+   * declaration order (positional arguments). Written when a block has both.
+   */
+  inoutPositions?: number[];
+  /**
    * Set by a compiler whose function-block VAR_IN_OUT members are bound by
    * reference at each call (`IEC_INOUT<T>`). Absent on an archive built
    * before that (by-value members): a consumer then copies the argument in
@@ -308,6 +346,13 @@ export interface LibraryFBEntry {
    * nobody is told about is the thing this field exists to prevent.
    */
   locals?: LibraryVarType[];
+  /**
+   * The VAR_INST variables of the block's methods, as `METHOD.VARIABLE` with
+   * the C++ member as `cppName`: state of the instance, which a RETAINed one
+   * retains. Those of a NON_RETAIN block are left out. Absent without any and
+   * in older archives.
+   */
+  methodVariables?: LibraryVarType[];
   /**
    * The block's own methods (ACTIONs included). Present, possibly empty, on
    * an archive that lists methods: a consumer then binds named arguments and
@@ -341,6 +386,18 @@ export interface LibraryFBEntry {
    * absent when there is none.
    */
   fbInitReads?: string[];
+  /**
+   * What its code reads of those instances, as `LibraryFunctionEntry.fbInitReads`,
+   * inherited code included: by METHOD name, `GET P` / `SET P`, `()` for its
+   * body and `__NEW` for its start-up FB_init work (upper-case keys).
+   */
+  fbInitCodeReads?: Record<string, string[]>;
+  /**
+   * Its C++ class defines or inherits `__fb_exit_all`, which runs the FB_exit
+   * of an instance `__DELETE` frees (the library was compiled with the feature
+   * fb_exit). Optional, like {@link fbInit}.
+   */
+  fbExit?: true;
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -404,6 +461,8 @@ export interface LibraryTypeEntry {
    * `__fb_init_struct` runs. Absent in older archives.
    */
   fbInit?: boolean;
+  /** As {@link LibraryFBEntry.fbExit}, for a STRUCT that holds such instances. */
+  fbExit?: true;
   /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
   fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
@@ -526,12 +585,22 @@ export interface LibraryGlobalEntry {
   elementMaxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
+  /** The global variable list that declares it, which qualifies it (`LIST.x`); absent in older archives. */
+  list?: string;
+  /** Its name in that list, when `name` is not it (`LIST__X`). */
+  listVariable?: string;
   /**
    * An integer CONSTANT's value, when its initial value folds to one (a
    * consumer's ARRAY bounds, subranges and CASE labels may name it); absent
    * in older archives and for any other global.
    */
   value?: number;
+  /** The CONSTANT's value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
+  constantValue?: LibraryConstantValue;
+  /** The CONSTANT's initial value as ST text that names no other constant, where `value` does not tell it. Absent in older archives. */
+  initialValue?: string;
+  /** True for a RETAIN global: a consumer lists it in its retain table. Absent in older archives. */
+  retain?: true;
   /**
    * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
    * runs its FB_init work (the library was compiled with the feature
@@ -539,6 +608,8 @@ export interface LibraryGlobalEntry {
    * and on an older archive.
    */
   fbInit?: true;
+  /** That work changes nothing that is read of the instance. Absent in older archives. */
+  fbInitUnread?: true;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }
@@ -600,8 +671,14 @@ export interface LibraryManifest {
   headers: string[];
   /** Whether this is a built-in C++ runtime library */
   isBuiltin: boolean;
+  /** Its FUNCTIONs named like standard ones overload them: a call that fits the standard function keeps it. */
+  overloadsStandard?: true;
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
+  /** The declared spelling of each name above that its source does not write
+   *  in upper case, by upper-cased name (`MYFIELD` → `MyField`). For messages
+   *  and tools; every lookup goes by `name`. Absent in older archives. */
+  spellings?: Record<string, string>;
 }
 
 /**
@@ -730,9 +807,11 @@ export interface StlibArchive {
    * 3 when a function, function block or method takes an `ANY`/`ANY_<type>`
    * input (`anyInput`), which older compilers would call with a plain value;
    * 4 when a STRUCT has a BIT member, which they would name as an ordinary one;
+   * 5 when a chunk depends on `X__NS`, the `X` of a library whose archive
+   * emits it as `X` (see clash-renames.ts), which they would not find;
    * 1 otherwise.
    */
-  formatVersion: 1 | 2 | 3 | 4;
+  formatVersion: 1 | 2 | 3 | 4 | 5;
   /** Library metadata (function/FB/type signatures for symbol registration) */
   manifest: LibraryManifest;
   /** Per-symbol chunks. One entry per top-level declaration emitted

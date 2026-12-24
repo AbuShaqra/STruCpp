@@ -14,7 +14,16 @@ import type { IToken } from "chevrotain";
 import type { CompileError } from "../types.js";
 import { suggestionForParseError } from "./parser-error-message-provider.js";
 import {
+  FEATURES,
+  featureRefusalMessage,
+  hasFeature,
+  profilesWithFeature,
+  type ResolvedDialect,
+} from "../dialect.js";
+import {
   isConditionalPragma,
+  isOpenEnded,
+  multilineLiterals,
   pragmaSourceText,
   shortPragmaText,
 } from "./lexer.js";
@@ -32,6 +41,8 @@ interface RawFrontendError {
   token?: Partial<IToken>;
   /** Recognition exception: the last token consumed before the failure. */
   previousToken?: Partial<IToken>;
+  /** Recognition exception: set by the parser where a dialect feature accepts the form. */
+  suggestion?: unknown;
   /** Recognition exception: rule stack at the failure point. */
   context?: { ruleStack?: unknown };
 }
@@ -66,17 +77,34 @@ function positionOf(err: RawFrontendError): { line: number; column: number } {
 }
 
 /**
+ * `errors` without the parse errors at a token that has one already: each rule
+ * around the one that failed reports the token it stopped at once more.
+ */
+function firstAtEachToken(errors: ReadonlyArray<unknown>): unknown[] {
+  const seen = new Set<number>();
+  return errors.filter((raw) => {
+    const token = (raw as RawFrontendError | null)?.token;
+    if (token === undefined) return true;
+    // The end of the source has no offset
+    const at = Number.isFinite(token.startOffset) ? token.startOffset! : -1;
+    if (seen.has(at)) return false;
+    seen.add(at);
+    return true;
+  });
+}
+
+/**
  * Convert frontend errors to `CompileError`s.
  *
  * @param errors - Errors returned by `parse()` or `parseTestSource()`
  * @param file - Source file name to attach, when known
- * @returns One `CompileError` per input error, in order
+ * @returns The errors in order, of those at one token the first
  */
 export function toCompileErrors(
   errors: ReadonlyArray<unknown>,
   file?: string,
 ): CompileError[] {
-  return errors.map((raw) => {
+  return firstAtEachToken(errors).map((raw) => {
     const err: RawFrontendError =
       typeof raw === "object" && raw !== null ? (raw as RawFrontendError) : {};
     const { line, column } = positionOf(err);
@@ -99,14 +127,53 @@ export function toCompileErrors(
         ? (err.context.ruleStack as unknown[])
         : [];
       const rule = stack[stack.length - 1];
-      const suggestion = suggestionForParseError(
-        typeof rule === "string" ? rule : "",
-        err.token as IToken,
-      );
+      const suggestion =
+        typeof err.suggestion === "string"
+          ? err.suggestion
+          : suggestionForParseError(
+              typeof rule === "string" ? rule : "",
+              err.token as IToken,
+              err.previousToken,
+            );
       if (suggestion !== undefined) entry.suggestion = suggestion;
     }
     return entry;
   });
+}
+
+/**
+ * The literals over a line end among `tokens`, refused without the feature
+ * multiline_strings. From an open quote or comment on, which `parseErrors`
+ * report, the literals pair wrongly and are left out.
+ */
+export function multilineLiteralErrors(
+  tokens: readonly IToken[],
+  parseErrors: readonly CompileError[],
+  dialect: ResolvedDialect,
+  file?: string,
+): CompileError[] {
+  const feature = FEATURES.multiline_strings;
+  if (hasFeature(dialect.features, feature)) return [];
+  const open = parseErrors.filter((e) => isOpenEnded(e.message));
+  const message = `${featureRefusalMessage(
+    feature,
+    "A string literal over a line end",
+    profilesWithFeature(dialect, feature),
+  )}; write $N for a line end inside a literal`;
+  return multilineLiterals(tokens)
+    .map((t) => ({
+      message,
+      line: t.startLine ?? 0,
+      column: t.startColumn ?? 0,
+      severity: "error" as const,
+      ...(file !== undefined ? { file } : {}),
+    }))
+    .filter(
+      (e) =>
+        !open.some(
+          (o) => o.line < e.line || (o.line === e.line && o.column <= e.column),
+        ),
+    );
 }
 
 /**

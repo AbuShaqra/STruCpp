@@ -8,12 +8,14 @@
  * of the project structure, including VAR_GLOBAL and VAR_EXTERNAL resolution.
  */
 
+import { ACCUMULATOR_PREFIX } from "./il/il-to-st.js";
 import type {
   ReferenceKind,
   CompilationUnit,
   ConfigurationDeclaration,
   ResourceDeclaration,
   TaskDeclaration,
+  TypeDeclaration,
   ProgramInstance,
   ProgramDeclaration,
   FunctionDeclaration,
@@ -22,6 +24,7 @@ import type {
   VarDeclaration,
   Expression,
   VariableExpression,
+  FunctionCallExpression,
 } from "./frontend/ast.js";
 import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
@@ -30,14 +33,30 @@ import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
 import type {
   LibraryGlobalEntry,
+  LibraryTypeEntry,
   StlibArchive,
 } from "./library/library-manifest.js";
+import { exactTimeLiteralNanoseconds } from "./literal-utils.js";
+import {
+  foldTaskConstant,
+  type TaskConstant,
+  type TaskConstantLookup,
+} from "./semantic/task-properties.js";
+import { parseAddress } from "./semantic/located-addresses.js";
 import { declarationNamed } from "./frontend/declaration-index.js";
+import {
+  subrangeText,
+  writtenTypeName,
+  type TypeLookup,
+} from "./frontend/inline-type-text.js";
+import { buildLibraryTypeDefinition } from "./library/library-loader.js";
 
 /** Names no TYPE, FUNCTION_BLOCK or INTERFACE may take (CHAR and WCHAR are free in TwinCAT). */
 const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
   Object.keys(ELEMENTARY_TYPES).filter((n) => n !== "CHAR" && n !== "WCHAR"),
 );
+
+export { exactTimeLiteralNanoseconds };
 
 // =============================================================================
 // Project Model Interfaces
@@ -164,7 +183,27 @@ export interface ProgramInstanceDecl {
   instanceName: string;
   programType: string;
   taskName?: string;
+  /** Set when another RESOURCE of the CONFIGURATION has an instance of this name. */
+  qualified?: {
+    /** The name of its C++ member. */
+    member: string;
+    /** `RESOURCE.INSTANCE`, its path in the debug table. */
+    path: string;
+  };
 }
+
+/** The C++ member of the configuration class that holds a program instance. */
+export function instanceMemberName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.member ?? instance.instanceName;
+}
+
+/** The path of a program instance in the debug table. */
+export function instancePathName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.path ?? instance.instanceName;
+}
+
+/** The task of a RESOURCE that declares none; 65535 is the lowest PRIORITY. */
+const DEFAULT_TASK = { name: "DEFAULT", priority: 65535 } as const;
 
 /**
  * Task declaration in the project model.
@@ -173,6 +212,8 @@ export interface TaskDecl {
   name: string;
   interval?: TimeValue;
   priority?: number;
+  /** Set for a task only the event of its SINGLE would start: its programs never run. */
+  notStarted?: true;
   programInstances: ProgramInstanceDecl[];
 }
 
@@ -199,7 +240,8 @@ export interface ConfigurationDecl {
  */
 export interface FunctionDecl {
   name: string;
-  returnType: string;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: string;
   parameters: ProjectVarDeclaration[];
 }
 
@@ -323,6 +365,28 @@ export function toProjectVarDeclaration(
 }
 
 /**
+ * Give the accumulator temporaries of IL PROGRAMs in `model` the types the
+ * analysis found (semantic/il-accumulators.ts): the model is built before it.
+ */
+export function updateAccumulatorTypes(
+  model: ProjectModel,
+  ast: CompilationUnit,
+): void {
+  for (const prog of ast.programs) {
+    const held = model.programs.get(prog.name.toUpperCase())?.varDeclarations;
+    if (held === undefined) continue;
+    for (const block of prog.varBlocks) {
+      for (const decl of block.declarations) {
+        const name = decl.names[0] ?? "";
+        if (!name.startsWith(ACCUMULATOR_PREFIX)) continue;
+        const at = held.findIndex((v) => v.name === name);
+        if (at >= 0) held[at] = toProjectVarDeclaration(name, decl, block);
+      }
+    }
+  }
+}
+
+/**
  * Collect the file-level VAR_GLOBAL blocks of a compilation unit, keyed by
  * upper-case name.
  *
@@ -351,15 +415,19 @@ export function collectFileScopeGlobals(
   return globals;
 }
 
+/** Supplied constants' values by upper-cased name, which a STRING length may name. */
+type LengthConstants = ReadonlyMap<string, number>;
+
 /** A STRING/WSTRING declaration's length; a plain one has the default length. */
-function declaredStringLength(decl: {
-  typeName: string;
-  maxLength?: number | string;
-}): number | string | undefined {
+function declaredStringLength(
+  decl: { typeName: string; maxLength?: number | string },
+  constants: LengthConstants,
+): number | string | undefined {
   const upper = decl.typeName.toUpperCase();
   if (upper !== "STRING" && upper !== "WSTRING") return undefined;
   const len = decl.maxLength ?? IEC_DEFAULT_STRING_LENGTH;
-  return typeof len === "string" ? len.toUpperCase() : len;
+  if (typeof len !== "string") return len;
+  return constants.get(len.toUpperCase()) ?? len.toUpperCase();
 }
 
 /** An array's outer bounds and element, as a global and a VAR_EXTERNAL carry them. */
@@ -398,12 +466,16 @@ function elementOf(type: ArrayShape): {
 }
 
 /** Whether two inline ARRAY types have other outer bounds or STRING element lengths (an unknown shape: no). */
-function arrayShapesDiffer(a: ArrayShape, b: ArrayShape): boolean {
+function arrayShapesDiffer(
+  a: ArrayShape,
+  b: ArrayShape,
+  constants: LengthConstants,
+): boolean {
   return (
     a.arrayDimensions !== undefined &&
     b.arrayDimensions !== undefined &&
     (boundsText(a.arrayDimensions) !== boundsText(b.arrayDimensions) ||
-      stringLengthsDiffer(elementOf(a), elementOf(b)))
+      stringLengthsDiffer(elementOf(a), elementOf(b), constants))
   );
 }
 
@@ -427,16 +499,21 @@ function referenceText(
 }
 
 /** An inline ARRAY type for a message. */
-function arrayTypeText(type: ArrayShape): string {
-  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${referenceText(type.elementReferenceChain)}${stringTypeText(elementOf(type))}`;
+function arrayTypeText(type: ArrayShape, typeOf: TypeLookup): string {
+  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${referenceText(type.elementReferenceChain)}${stringTypeText(elementOf(type), typeOf)}`;
 }
 
 /** The type of a global or a VAR_EXTERNAL, its reference levels included, for a message. */
-function declaredTypeText(type: Omit<ExternalTarget, "configName">): string {
+function declaredTypeText(
+  type: Omit<ExternalTarget, "configName">,
+  typeOf: TypeLookup,
+): string {
   const target =
-    type.arrayDimensions !== undefined
-      ? arrayTypeText(type)
-      : stringTypeText(type);
+    type.arrayDimensions !== undefined && type.elementTypeName !== undefined
+      ? arrayTypeText(type, typeOf)
+      : type.typeName.startsWith("__INLINE_ARRAY_")
+        ? `ARRAY OF ${type.typeName.slice("__INLINE_ARRAY_".length)}`
+        : stringTypeText(type, typeOf);
   return referenceText(type.referenceChain, type.referenceKind) + target;
 }
 
@@ -453,26 +530,60 @@ function referenceLevelsDiffer(
   );
 }
 
-/** Two STRING/WSTRING declarations of different lengths (constant-named lengths of the same name agree). */
+/**
+ * The declared and the expected type of a VAR_EXTERNAL that does not match its
+ * global (`expected 'A' but found 'B'`); undefined when they agree.
+ */
+export function externalTypeMismatch(
+  target: Omit<ExternalTarget, "configName">,
+  ext: Omit<ExternalTarget, "configName">,
+  types: CompilationUnit["types"],
+  typeOf: TypeLookup,
+  constants: LengthConstants = new Map(),
+): string | undefined {
+  const agree =
+    sameTypeNames(target.typeName, ext.typeName, types, typeOf) &&
+    !referenceLevelsDiffer(target, ext) &&
+    !stringLengthsDiffer(target, ext, constants) &&
+    !arrayShapesDiffer(target, ext, constants);
+  return agree
+    ? undefined
+    : `expected '${declaredTypeText(target, typeOf)}' but found '${declaredTypeText(ext, typeOf)}'`;
+}
+
+/** Two STRING/WSTRING declarations of different lengths, a supplied constant by its value (the same name agrees). */
 function stringLengthsDiffer(
   a: { typeName: string; maxLength?: number | string },
   b: { typeName: string; maxLength?: number | string },
+  constants: LengthConstants,
 ): boolean {
-  const la = declaredStringLength(a);
-  const lb = declaredStringLength(b);
+  const la = declaredStringLength(a, constants);
+  const lb = declaredStringLength(b, constants);
   if (la === undefined || lb === undefined) return false;
   if (typeof la !== typeof lb) return false;
   return la !== lb;
 }
 
 /** `STRING(n)` as declared, for a mismatch message. */
-function stringTypeText(decl: {
-  typeName: string;
-  maxLength?: number | string;
-}): string {
+function stringTypeText(
+  decl: { typeName: string; maxLength?: number | string },
+  typeOf: TypeLookup,
+): string {
   return decl.maxLength !== undefined
     ? `${decl.typeName}(${decl.maxLength})`
-    : decl.typeName;
+    : writtenTypeName(decl.typeName, typeOf);
+}
+
+/** Whether `a` and `b` name one type, or two subranges of one base and range. */
+function sameTypeNames(
+  a: string,
+  b: string,
+  types: readonly TypeDeclaration[],
+  typeOf: TypeLookup,
+): boolean {
+  if (sameInlineElementTypes(a, b, types)) return true;
+  const range = subrangeText(a, typeOf);
+  return range !== undefined && range === subrangeText(b, typeOf);
 }
 
 /**
@@ -488,6 +599,20 @@ export interface ProjectModelResult {
 // =============================================================================
 // Time Literal Parsing
 // =============================================================================
+
+/** Milliseconds from 1970-01-01 to a date and time; Date.UTC reads the years 0 to 99 as 1900 to 1999. */
+function utcMilliseconds(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.setUTCHours(hour, minute, second);
+}
 
 /**
  * Parse a TIME literal string to nanoseconds.
@@ -513,7 +638,7 @@ export function parseDateLiteralToDays(literal: string): bigint {
   const m = stripped.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (!m) return 0n;
   const MS_PER_DAY = 86_400_000n;
-  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const ms = utcMilliseconds(Number(m[1]), Number(m[2]), Number(m[3]));
   return BigInt(ms) / MS_PER_DAY;
 }
 
@@ -569,9 +694,9 @@ export function parseDtLiteralToNs(literal: string): bigint {
   const mm = m[5] ?? "0";
   const ss = m[6] ?? "0";
   const frac = m[7] ?? "";
-  const ms = Date.UTC(
+  const ms = utcMilliseconds(
     Number(y),
-    Number(mo) - 1,
+    Number(mo),
     Number(d),
     Number(hh),
     Number(mm),
@@ -584,36 +709,6 @@ export function parseDtLiteralToNs(literal: string): bigint {
 export function parseTimeLiteral(literal: string): TimeValue {
   const exact = exactTimeLiteralNanoseconds(literal);
   return { nanoseconds: Number(exact), exact, rawValue: literal };
-}
-
-const TIME_UNIT_NS: Record<string, bigint> = {
-  d: 86_400_000_000_000n,
-  h: 3_600_000_000_000n,
-  m: 60_000_000_000n,
-  s: 1_000_000_000n,
-  ms: 1_000_000n,
-  us: 1_000n,
-  ns: 1n,
-};
-
-/**
- * The exact nanosecond count of a TIME or LTIME literal (`T#1d2h`, `LTIME#-1_500ms`,
- * `LT#1.5s`): prefix and underscores dropped, each number times its unit, a
- * fraction truncated to whole nanoseconds.
- */
-export function exactTimeLiteralNanoseconds(literal: string): bigint {
-  let value = literal.replace(/^(?:LTIME|LT|TIME|T)#/i, "").replace(/_/g, "");
-  const negative = value.startsWith("-");
-  value = value.replace(/^[+-]/, "");
-  let total = 0n;
-  for (const m of value.matchAll(/(\d+)(?:\.(\d+))?(ms|us|ns|d|h|m|s)/gi)) {
-    const unit = TIME_UNIT_NS[m[3]!.toLowerCase()]!;
-    total += BigInt(m[1]!) * unit;
-    if (m[2] !== undefined) {
-      total += (BigInt(m[2]) * unit) / 10n ** BigInt(m[2].length);
-    }
-  }
-  return negative ? -total : total;
 }
 
 // =============================================================================
@@ -635,11 +730,40 @@ export class ProjectModelBuilder {
   private fileScopeGlobals: Map<string, ProjectVarDeclaration> = new Map();
   /** Each FUNCTION's VAR_EXTERNAL references to CONFIGURATION globals (validated, not in the model). */
   private functionExternals: Map<string, VarExternalDeclaration[]> = new Map();
+  /** The VAR_EXTERNALs of each METHOD, with how messages name it. */
+  private methodExternals: Array<{
+    label: string;
+    externals: VarExternalDeclaration[];
+  }> = [];
   /** Globals of the loaded libraries, by upper-case name. */
   private libraryGlobals = new Map<
     string,
     { entry: LibraryGlobalEntry; library: string }
   >();
+  private readonly lengthConstants: LengthConstants;
+  /** Types of the loaded libraries, by upper-case name. */
+  private libraryTypes = new Map<string, LibraryTypeEntry>();
+  /** The declaration of a type of the sources, else of a library. */
+  private readonly typeOf: TypeLookup = (name) => {
+    const upper = name.toUpperCase();
+    const own = declarationNamed(this.unit?.types, upper);
+    if (own !== undefined) return own;
+    const entry = this.libraryTypes.get(upper);
+    if (entry === undefined) return undefined;
+    const { subrangeLow: low, subrangeHigh: high } = entry;
+    return {
+      definition: buildLibraryTypeDefinition(entry),
+      ...(low !== undefined
+        ? { librarySubrange: { low, ...(high !== undefined ? { high } : {}) } }
+        : {}),
+    };
+  };
+
+  constructor(globalConstants: Readonly<Record<string, number>> = {}) {
+    this.lengthConstants = new Map(
+      Object.entries(globalConstants).map(([k, v]) => [k.toUpperCase(), v]),
+    );
+  }
 
   /**
    * Build the project model from an AST.
@@ -652,7 +776,12 @@ export class ProjectModelBuilder {
     this.errors = [];
     this.warnings = [];
     this.libraryGlobals = new Map();
+    this.libraryTypes = new Map();
     for (const archive of libraries) {
+      for (const type of archive.manifest.types) {
+        const key = type.name.toUpperCase();
+        if (!this.libraryTypes.has(key)) this.libraryTypes.set(key, type);
+      }
       for (const entry of archive.manifest.globals ?? []) {
         const key = entry.name.toUpperCase();
         if (!this.libraryGlobals.has(key)) {
@@ -666,6 +795,7 @@ export class ProjectModelBuilder {
     this.programs = new Map();
     this.functions = new Map();
     this.functionExternals = new Map();
+    this.methodExternals = [];
     this.functionBlocks = new Map();
     this.configurations = [];
     this.fileScopeGlobals = collectFileScopeGlobals(ast);
@@ -749,12 +879,36 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(prog);
     this.programs.set(name, {
       name: prog.name,
       varDeclarations,
       varExternal,
       hasBody: prog.body.length > 0,
     });
+  }
+
+  /** Collect the VAR_EXTERNALs the methods of a PROGRAM or FUNCTION_BLOCK declare. */
+  private processMethodExternals(
+    pou: ProgramDeclaration | FunctionBlockDeclaration,
+  ): void {
+    for (const method of pou.methods) {
+      const label = `method '${pou.name}.${method.name}'`;
+      const externals: VarExternalDeclaration[] = [];
+      for (const block of method.varBlocks) {
+        if (block.blockType !== "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const varName of decl.names) {
+            this.addVarExternal(
+              externals,
+              this.convertVarExternal(varName, decl, block.isConstant === true),
+              label,
+            );
+          }
+        }
+      }
+      if (externals.length > 0) this.methodExternals.push({ label, externals });
+    }
   }
 
   /**
@@ -799,7 +953,9 @@ export class ProjectModelBuilder {
 
     this.functions.set(name, {
       name: func.name,
-      returnType: func.returnType.name,
+      ...(func.returnType !== undefined
+        ? { returnType: func.returnType.name }
+        : {}),
       parameters,
     });
     this.functionExternals.set(name, externals);
@@ -910,6 +1066,7 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(fb);
     this.functionBlocks.set(name, {
       name: fb.name,
       inputs,
@@ -924,7 +1081,33 @@ export class ProjectModelBuilder {
    * Process a configuration declaration.
    */
   private processConfiguration(config: ConfigurationDeclaration): void {
+    const { startLine, startCol, file } = config.sourceSpan;
+    const first = this.configurations[0];
+    if (
+      config.name !== "" &&
+      this.configurations.some(
+        (c) => c.name.toUpperCase() === config.name.toUpperCase(),
+      )
+    ) {
+      this.addError(
+        `Duplicate CONFIGURATION '${config.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else if (first !== undefined) {
+      this.addWarning(
+        `CONFIGURATION '${config.name}' is compiled, but its program instances are not in the debug table nor in the program --build makes: these take the first CONFIGURATION, '${first.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
     const globalVars: ProjectVarDeclaration[] = [];
+    for (const { message, sourceSpan } of config.unsupported ?? []) {
+      const { startLine, startCol, file } = sourceSpan;
+      this.addError(message, startLine, startCol, file);
+    }
 
     // Collect VAR_GLOBAL declarations
     for (const block of config.varBlocks) {
@@ -939,10 +1122,12 @@ export class ProjectModelBuilder {
 
     const resources: ResourceDecl[] = [];
 
+    this.refuseRepeatedNames("RESOURCE", config.resources, config.name);
     for (const resource of config.resources) {
-      resources.push(this.processResource(resource, config.name));
+      resources.push(this.processResource(resource, config));
     }
     this.checkResourceGlobals(config);
+    this.qualifyInstances(resources);
 
     this.configurations.push({
       name: config.name,
@@ -951,21 +1136,100 @@ export class ProjectModelBuilder {
     });
   }
 
+  /** Refuse the second RESOURCE of a configuration, or TASK of a resource, of one name. */
+  private refuseRepeatedNames(
+    kind: "RESOURCE" | "TASK",
+    declarations: ReadonlyArray<ResourceDeclaration | TaskDeclaration>,
+    scope: string,
+  ): void {
+    const seen = new Set<string>();
+    for (const { name, sourceSpan } of declarations) {
+      const key = name.toUpperCase();
+      // A name the parser could not read is refused already
+      if (key !== "" && seen.has(key)) {
+        this.addError(
+          `Duplicate ${kind} declaration: '${scope}' already has a ${kind} '${name}'`,
+          sourceSpan.startLine,
+          sourceSpan.startCol,
+          sourceSpan.file,
+        );
+      }
+      seen.add(key);
+    }
+  }
+
+  /** Give the program instances that share a name across RESOURCEs their own C++ members. */
+  private qualifyInstances(resources: readonly ResourceDecl[]): void {
+    const instances = resources.flatMap((resource) =>
+      resource.tasks.flatMap((task) =>
+        task.programInstances.map((instance) => ({ resource, instance })),
+      ),
+    );
+    const count = new Map<string, number>();
+    for (const { instance } of instances) {
+      const key = instance.instanceName.toUpperCase();
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+    const members = new Set(count.keys());
+    for (const { resource, instance } of instances) {
+      const name = instance.instanceName;
+      if ((count.get(name.toUpperCase()) ?? 0) < 2) continue;
+      let member = `${resource.name}__${name}`;
+      while (members.has(member.toUpperCase())) member += "_";
+      members.add(member.toUpperCase());
+      instance.qualified = { member, path: `${resource.name}.${name}` };
+    }
+  }
+
   /** The unit being built, for the function blocks an instance reaches. */
   private unit: CompilationUnit | undefined;
 
   /**
-   * The VAR_EXTERNAL names of the function blocks a POU's `varBlocks` hold
-   * (members, ARRAY elements, STRUCT fields, nested blocks, bases, methods),
-   * each with the block that declares it.
+   * The VAR_EXTERNAL names of the function blocks a PROGRAM holds (members,
+   * ARRAY elements, STRUCT fields, nested blocks, bases, methods) and of the
+   * FUNCTIONs it or they call, each with the POU that declares it.
    */
   private externalsReachedBy(
-    varBlocks: readonly VarBlock[],
-  ): Array<{ name: string; fb: string }> {
+    program: ProgramDeclaration,
+  ): Array<{ name: string; via: string }> {
     const ast = this.unit;
     if (ast === undefined) return [];
-    const out: Array<{ name: string; fb: string }> = [];
+    const out: Array<{ name: string; via: string }> = [];
     const seen = new Set<string>();
+    const called = new Set<string>();
+    /** The FUNCTIONs `pou` calls, with what they declare and call in turn. */
+    const visitCalls = (
+      pou: ProgramDeclaration | FunctionBlockDeclaration | FunctionDeclaration,
+    ): void => {
+      const variables = new Set(
+        pou.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      );
+      walkAST(pou, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        const upper = (
+          node as FunctionCallExpression
+        ).functionName.toUpperCase();
+        // A variable of the name hides the FUNCTION: the call is its instance's
+        if (called.has(upper) || variables.has(upper)) return;
+        const func = declarationNamed(ast.functions, upper);
+        if (func === undefined) return;
+        called.add(upper);
+        for (const block of func.varBlocks) {
+          for (const decl of block.declarations) {
+            if (block.blockType === "VAR_EXTERNAL") {
+              for (const name of decl.names) {
+                out.push({ name, via: `FUNCTION '${func.name}'` });
+              }
+            } else {
+              visitType(decl.type.elementTypeName ?? decl.type.name);
+            }
+          }
+        }
+        visitCalls(func);
+      });
+    };
     const visitType = (typeName: string | undefined): void => {
       if (typeName === undefined) return;
       const upper = typeName.toUpperCase();
@@ -980,13 +1244,16 @@ export class ProjectModelBuilder {
         for (const block of blocks) {
           for (const decl of block.declarations) {
             if (block.blockType === "VAR_EXTERNAL") {
-              for (const name of decl.names) out.push({ name, fb: fb.name });
+              for (const name of decl.names) {
+                out.push({ name, via: `FUNCTION_BLOCK '${fb.name}'` });
+              }
             } else {
               visitType(decl.type.elementTypeName ?? decl.type.name);
             }
           }
         }
         visitType(fb.extends);
+        visitCalls(fb);
         return;
       }
       const type = declarationNamed(ast.types, upper);
@@ -1001,12 +1268,16 @@ export class ProjectModelBuilder {
         visitType(def.name);
       }
     };
-    for (const block of varBlocks) {
+    for (const block of [
+      ...program.varBlocks,
+      ...program.methods.flatMap((m) => m.varBlocks),
+    ]) {
       if (block.blockType === "VAR_EXTERNAL") continue;
       for (const decl of block.declarations) {
         visitType(decl.type.elementTypeName ?? decl.type.name);
       }
     }
+    visitCalls(program);
     return out;
   }
 
@@ -1020,19 +1291,20 @@ export class ProjectModelBuilder {
     const declaredBy = new Map<string, string | undefined>();
     for (const block of config.varBlocks) {
       const at = block.sourceSpan;
-      if (
-        block.resourceName !== undefined &&
-        block.blockType !== "VAR_GLOBAL"
-      ) {
+      if (block.blockType !== "VAR_GLOBAL") {
+        const [kind, name] =
+          block.resourceName !== undefined
+            ? ["RESOURCE", block.resourceName]
+            : ["CONFIGURATION", config.name];
+        const written = block.isStatic === true ? "VAR_STAT" : block.blockType;
         this.addError(
-          `RESOURCE '${block.resourceName}' declares a ${block.blockType} block; a RESOURCE declares only VAR_GLOBAL`,
+          `${kind} '${name}' declares a ${written} block; a ${kind} declares only VAR_GLOBAL`,
           at.startLine,
           at.startCol,
           at.file,
         );
         continue;
       }
-      if (block.blockType !== "VAR_GLOBAL") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const key = name.toUpperCase();
@@ -1088,7 +1360,21 @@ export class ProjectModelBuilder {
     for (const resource of config.resources) {
       for (const instance of resource.programInstances) {
         const prog = this.programs.get(instance.programType.toUpperCase());
-        for (const ext of prog?.varExternal ?? []) {
+        const progAst = declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
+        );
+        const externals = new Map<string, { name: string }>();
+        for (const name of [
+          ...(prog?.varExternal ?? []).map((ext) => ext.name),
+          ...(progAst?.methods ?? [])
+            .flatMap((m) => m.varBlocks)
+            .filter((b) => b.blockType === "VAR_EXTERNAL")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+        ]) {
+          externals.set(name.toUpperCase(), { name });
+        }
+        for (const ext of externals.values()) {
           const owner = declaredBy.get(ext.name.toUpperCase());
           if (
             owner === undefined ||
@@ -1103,15 +1389,13 @@ export class ProjectModelBuilder {
             instance.sourceSpan.file,
           );
         }
-        // Through the function blocks the program holds
-        const progAst = declarationNamed(
-          this.unit?.programs,
-          instance.programType.toUpperCase(),
-        );
+        // Through the function blocks the program holds and the FUNCTIONs called
         const reported = new Set<string>();
-        for (const ext of this.externalsReachedBy(progAst?.varBlocks ?? [])) {
+        for (const ext of progAst === undefined
+          ? []
+          : this.externalsReachedBy(progAst)) {
           const owner = declaredBy.get(ext.name.toUpperCase());
-          const key = `${ext.fb}.${ext.name}`.toUpperCase();
+          const key = `${ext.via}.${ext.name}`.toUpperCase();
           if (
             owner === undefined ||
             owner.toUpperCase() === resource.name.toUpperCase() ||
@@ -1121,7 +1405,7 @@ export class ProjectModelBuilder {
           }
           reported.add(key);
           this.addError(
-            `Program instance '${instance.instanceName}' of RESOURCE '${resource.name}' reaches '${ext.name}', a global of RESOURCE '${owner}', through FUNCTION_BLOCK '${ext.fb}'`,
+            `Program instance '${instance.instanceName}' of RESOURCE '${resource.name}' reaches '${ext.name}', a global of RESOURCE '${owner}', through ${ext.via}`,
             instance.sourceSpan.startLine,
             instance.sourceSpan.startCol,
             instance.sourceSpan.file,
@@ -1136,21 +1420,41 @@ export class ProjectModelBuilder {
    */
   private processResource(
     resource: ResourceDeclaration,
-    configName: string,
+    config: ConfigurationDeclaration,
   ): ResourceDecl {
     const tasks: TaskDecl[] = [];
+    const lookup = this.taskConstantLookup(config, resource);
 
+    this.refuseRepeatedNames(
+      "TASK",
+      resource.tasks,
+      `${config.name}.${resource.name}`,
+    );
     // First, collect all tasks
     const taskMap = new Map<string, TaskDecl>();
     for (const task of resource.tasks) {
-      const taskDecl = this.processTask(task);
+      const taskDecl = this.processTask(task, lookup, (expr) =>
+        this.taskEventType(expr, config, resource),
+      );
       taskMap.set(task.name.toUpperCase(), taskDecl);
       tasks.push(taskDecl);
     }
 
     // Then, assign program instances to tasks
+    const instanceNames = new Set<string>();
     for (const instance of resource.programInstances) {
-      const instanceDecl = this.processProgramInstance(instance, configName);
+      const key = instance.instanceName.toUpperCase();
+      if (key !== "" && instanceNames.has(key)) {
+        this.addError(
+          `Duplicate program instance '${instance.instanceName}' in RESOURCE '${resource.name}'`,
+          instance.sourceSpan.startLine,
+          instance.sourceSpan.startCol,
+          instance.sourceSpan.file,
+        );
+        continue;
+      }
+      instanceNames.add(key);
+      const instanceDecl = this.processProgramInstance(instance, config.name);
 
       // Validate program type exists (a name the parser could not read is refused already)
       if (
@@ -1164,6 +1468,8 @@ export class ProjectModelBuilder {
           instance.sourceSpan.file,
         );
       }
+
+      this.refuseUnboundInOuts(instance);
 
       // Add to appropriate task
       if (instance.taskName) {
@@ -1179,15 +1485,18 @@ export class ProjectModelBuilder {
           );
         }
       } else {
-        // Program instance without task - add to first task or create warning
-        const firstTask = tasks[0];
-        if (firstTask !== undefined) {
+        // Program instance without task: the first task runs it, or a default one
+        const firstTask = tasks.find((t) => t.notStarted !== true);
+        if (firstTask === undefined) {
+          tasks.push({ ...DEFAULT_TASK, programInstances: [instanceDecl] });
+        } else {
           firstTask.programInstances.push(instanceDecl);
-          if (instance.instanceName !== "") {
+          if (resource.tasks.length > 0 && instance.instanceName !== "") {
             this.addWarning(
-              `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'`,
+              `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'; IEC 61131-3 runs it at the lowest priority instead, so name a task with WITH`,
               instance.sourceSpan.startLine,
               instance.sourceSpan.startCol,
+              instance.sourceSpan.file,
             );
           }
         }
@@ -1201,35 +1510,289 @@ export class ProjectModelBuilder {
     };
   }
 
+  /** A program instance whose PROGRAM has a VAR_IN_OUT: no caller binds it. */
+  private refuseUnboundInOuts(instance: ProgramInstance): void {
+    const names = (
+      declarationNamed(this.unit?.programs, instance.programType.toUpperCase())
+        ?.varBlocks ?? []
+    )
+      .filter((b) => b.blockType === "VAR_IN_OUT")
+      .flatMap((b) => b.declarations.flatMap((d) => d.names));
+    if (names.length === 0) return;
+    this.addError(
+      `Program instance '${instance.instanceName}' cannot bind ${names.map((n) => `'${n}'`).join(", ")}, a VAR_IN_OUT of PROGRAM '${instance.programType}': a task calls the program without arguments; use a VAR_EXTERNAL of a global`,
+      instance.sourceSpan.startLine,
+      instance.sourceSpan.startCol,
+      instance.sourceSpan.file,
+    );
+  }
+
+  /**
+   * The CONSTANT globals the properties of a TASK of `resource` may name: its
+   * own, the CONFIGURATION's, file-level ones and those of the libraries.
+   */
+  private taskConstantLookup(
+    config: ConfigurationDeclaration,
+    resource: ResourceDeclaration,
+  ): TaskConstantLookup {
+    const fileBlocks = this.unit?.globalVarBlocks ?? [];
+    const configured = config.varBlocks.filter(
+      (b) =>
+        b.blockType === "VAR_GLOBAL" &&
+        (b.resourceName === undefined ||
+          b.resourceName.toUpperCase() === resource.name.toUpperCase()),
+    );
+    return (name, member) => {
+      const upper = (member ?? name).toUpperCase();
+      const blocks =
+        member === undefined
+          ? [...configured, ...fileBlocks]
+          : fileBlocks.filter(
+              (b) => b.globalListName?.toUpperCase() === name.toUpperCase(),
+            );
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          if (!decl.names.some((n) => n.toUpperCase() === upper)) continue;
+          const { type, initialValue } = decl;
+          return block.isConstant !== true ||
+            type.arrayDimensions !== undefined ||
+            (type.referenceKind ?? "none") !== "none"
+            ? undefined
+            : {
+                typeName: this.elementaryBase(type.name),
+                ...(initialValue !== undefined
+                  ? { initialValue }
+                  : ELEMENTARY_TYPES[type.name.toUpperCase()] !== undefined
+                    ? { value: 0 }
+                    : {}),
+              };
+        }
+      }
+      if (member !== undefined) return undefined;
+      const entry = this.libraryGlobals.get(upper)?.entry;
+      if (entry !== undefined) {
+        return entry.constant === true && entry.value !== undefined
+          ? { typeName: entry.type, value: entry.value }
+          : undefined;
+      }
+      const value = this.lengthConstants.get(upper);
+      return value === undefined ? undefined : { typeName: "LINT", value };
+    };
+  }
+
+  /**
+   * The elementary type of the global variable, or VAR_OUTPUT of a program
+   * instance, that a TASK's SINGLE reads; undefined when it names none.
+   */
+  private taskEventType(
+    expr: Expression,
+    config: ConfigurationDeclaration,
+    resource: ResourceDeclaration,
+  ): string | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.taskEventType(expr.expression, config, resource);
+    }
+    if (
+      expr.kind !== "VariableExpression" ||
+      expr.isDereference ||
+      expr.subscripts.length > 0
+    ) {
+      return undefined;
+    }
+    const typeIn = (
+      blocks: readonly VarBlock[],
+      name: string,
+    ): string | undefined => {
+      const type = blocks
+        .flatMap((b) => b.declarations)
+        .find((d) => d.names.some((n) => n.toUpperCase() === name))?.type;
+      if (type === undefined) return undefined;
+      return type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+        ? "ARRAY"
+        : this.elementaryBase(type.name).toUpperCase();
+    };
+    const fileBlocks = this.unit?.globalVarBlocks ?? [];
+    const configured = config.varBlocks.filter(
+      (b) =>
+        b.blockType === "VAR_GLOBAL" &&
+        (b.resourceName === undefined ||
+          b.resourceName.toUpperCase() === resource.name.toUpperCase()),
+    );
+    let path = [expr.name, ...expr.fieldAccess].map((n) => n.toUpperCase());
+    for (const owner of [config.name, resource.name]) {
+      if (path.length > 1 && path[0] === owner.toUpperCase()) {
+        path = path.slice(1);
+      }
+    }
+    const [name, member] = path;
+    if (name === undefined || path.length > 2) return undefined;
+    if (name.startsWith("%")) {
+      const bit = parseAddress(name)?.size === "X" && member === undefined;
+      return bit ? "BOOL" : undefined;
+    }
+    if (member === undefined) {
+      const entry = this.libraryGlobals.get(name)?.entry;
+      return (
+        typeIn([...configured, ...fileBlocks], name) ??
+        entry?.type.toUpperCase()
+      );
+    }
+    const instance = resource.programInstances.find(
+      (i) => i.instanceName.toUpperCase() === name,
+    );
+    if (instance !== undefined) {
+      const blocks =
+        declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
+        )?.varBlocks ?? [];
+      return typeIn(
+        blocks.filter((b) => b.blockType === "VAR_OUTPUT"),
+        member,
+      );
+    }
+    return typeIn(
+      fileBlocks.filter((b) => b.globalListName?.toUpperCase() === name),
+      member,
+    );
+  }
+
+  /** The type an alias or subrange of the sources names in the end. */
+  private elementaryBase(typeName: string): string {
+    let name = typeName;
+    for (let depth = 0; depth < 32; depth++) {
+      const def = declarationNamed(
+        this.unit?.types,
+        name.toUpperCase(),
+      )?.definition;
+      if (def?.kind === "SubrangeDefinition") name = def.baseType.name;
+      else if (def?.kind === "TypeReference") name = def.name;
+      else break;
+    }
+    return name;
+  }
+
   /**
    * Process a task declaration.
    */
-  private processTask(task: TaskDeclaration): TaskDecl {
+  private processTask(
+    task: TaskDeclaration,
+    lookup: TaskConstantLookup,
+    eventType: (expr: Expression) => string | undefined,
+  ): TaskDecl {
+    let single: { value?: boolean; span: SourceSpan } | undefined;
     let interval: TimeValue | undefined;
     let priority: number | undefined;
+    const refuse = (message: string, span: SourceSpan): void =>
+      this.addError(
+        `Task '${task.name}' ${message}`,
+        span.startLine,
+        span.startCol,
+        // A property's own span names no file
+        task.sourceSpan.file,
+      );
+    /** The constant of `expr`, reported when it has none or is of another kind. */
+    const constantOf = (
+      property: string,
+      expr: Expression,
+      kind: TaskConstant["kind"],
+      type: string,
+    ): bigint | undefined => {
+      const found = foldTaskConstant(expr, lookup);
+      if (found === undefined && expr.kind !== "LiteralExpression") {
+        refuse(
+          `${property} must be a constant expression of type ${type}: a literal, a CONSTANT global, or a calculation of them`,
+          expr.sourceSpan,
+        );
+      } else if (found?.kind !== kind || typeof found.value !== "bigint") {
+        refuse(`${property} takes a value of type ${type}`, expr.sourceSpan);
+      } else {
+        return found.value;
+      }
+      return undefined;
+    };
 
-    // Extract INTERVAL and PRIORITY from properties
+    if (task.properties.size === 0) {
+      this.addWarning(
+        `Task '${task.name}' gives neither INTERVAL nor PRIORITY`,
+        task.sourceSpan.startLine,
+        task.sourceSpan.startCol,
+        task.sourceSpan.file,
+      );
+    }
+    for (const repeated of task.repeatedProperties ?? []) {
+      if (repeated.name === "") continue;
+      refuse(
+        `gives ${repeated.name.toUpperCase()} more than once`,
+        repeated.sourceSpan,
+      );
+    }
     for (const [propName, expr] of task.properties) {
       const upperName = propName.toUpperCase();
+      // A name the parser could not read is refused already
+      if (upperName === "") continue;
       if (upperName === "INTERVAL") {
-        interval = this.extractTimeValue(expr);
-        if (interval !== undefined && interval.nanoseconds < 0) {
-          const span = expr.sourceSpan;
-          this.addError(
-            `Task '${task.name}' INTERVAL must not be negative`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
+        const exact = constantOf(upperName, expr, "time", "TIME");
+        if (exact === undefined) continue;
+        interval = {
+          nanoseconds: Number(exact),
+          exact,
+          rawValue:
+            expr.kind === "LiteralExpression" ? expr.rawValue : `T#${exact}ns`,
+        };
+        if (exact < 0n) {
+          refuse("INTERVAL must not be negative", expr.sourceSpan);
         }
       } else if (upperName === "PRIORITY") {
-        priority = this.extractIntValue(expr);
+        const value = constantOf(upperName, expr, "int", "UINT");
+        if (value === undefined) continue;
+        if (value < 0n || value > 65535n) {
+          refuse(
+            `PRIORITY is ${value}, outside the range 0..65535 of UINT`,
+            expr.sourceSpan,
+          );
+        } else {
+          priority = Number(value);
+        }
+      } else if (upperName === "SINGLE") {
+        // FALSE is the default: the task runs by its INTERVAL
+        const value = foldTaskConstant(expr, lookup);
+        if (value?.kind === "bool") {
+          if (value.value) single = { value: true, span: expr.sourceSpan };
+        } else if (value === undefined && eventType(expr) === "BOOL") {
+          single = { span: expr.sourceSpan };
+        } else {
+          refuse(
+            "SINGLE takes a constant, a global variable or a program output of type BOOL, or a direct address of a bit",
+            expr.sourceSpan,
+          );
+        }
+      } else {
+        refuse(
+          `has no property '${propName}'; a TASK takes SINGLE, INTERVAL and PRIORITY`,
+          expr.sourceSpan,
+        );
       }
+    }
+
+    // INTERVAL runs a task only while its SINGLE is FALSE
+    const notStarted =
+      single !== undefined &&
+      (single.value === true || (interval?.exact ?? 0n) === 0n);
+    if (single !== undefined) {
+      this.addWarning(
+        `Task '${task.name}' is not started by the rising edge of its SINGLE, which is not supported: ${notStarted ? "its programs never run" : "it runs by its INTERVAL only"}`,
+        single.span.startLine,
+        single.span.startCol,
+        task.sourceSpan.file,
+      );
     }
 
     // Use conditional spreading for optional properties to comply with exactOptionalPropertyTypes
     return {
       name: task.name,
+      ...(notStarted ? { notStarted: true as const } : {}),
       programInstances: [],
       ...(interval !== undefined ? { interval } : {}),
       ...(priority !== undefined ? { priority } : {}),
@@ -1332,41 +1895,30 @@ export class ProjectModelBuilder {
       varExternal.push(ext);
       return;
     }
-    if (
-      !sameInlineElementTypes(
-        fileScope.typeName,
-        ext.typeName,
-        this.unit?.types ?? [],
-      )
-    ) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${fileScope.typeName}' but found '${ext.typeName}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (referenceLevelsDiffer(fileScope, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(fileScope)}' but found '${declaredTypeText(ext)}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (stringLengthsDiffer(fileScope, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(fileScope)}' but found '${stringTypeText(ext)}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    } else if (arrayShapesDiffer(fileScope, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(fileScope)}' but found '${arrayTypeText(ext)}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    }
+    this.reportExternalMismatch(fileScope, ext, ownerLabel);
+  }
+
+  /** Report a VAR_EXTERNAL whose type is not its global's; whether it was. */
+  private reportExternalMismatch(
+    target: Omit<ExternalTarget, "configName">,
+    ext: VarExternalDeclaration,
+    ownerLabel: string,
+  ): boolean {
+    const mismatch = externalTypeMismatch(
+      target,
+      ext,
+      this.unit?.types ?? [],
+      this.typeOf,
+      this.lengthConstants,
+    );
+    if (mismatch === undefined) return false;
+    this.addError(
+      `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: ${mismatch}`,
+      ext.sourceSpan?.startLine ?? 0,
+      ext.sourceSpan?.startCol ?? 0,
+      ext.sourceSpan?.file,
+    );
+    return true;
   }
 
   /** Validate a VAR_EXTERNAL against a library's global of the name; it is not a project global. */
@@ -1400,41 +1952,8 @@ export class ProjectModelBuilder {
         : {}),
     };
     const span = ext.sourceSpan;
-    if (
-      !sameInlineElementTypes(
-        target.typeName,
-        ext.typeName,
-        this.unit?.types ?? [],
-      )
-    ) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${target.typeName}' but found '${ext.typeName}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (referenceLevelsDiffer(target, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(target)}' but found '${declaredTypeText(ext)}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (stringLengthsDiffer(target, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(target)}' but found '${stringTypeText(ext)}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (arrayShapesDiffer(target, ext)) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(target)}' but found '${arrayTypeText(ext)}'`,
-        span?.startLine ?? 0,
-        span?.startCol ?? 0,
-        span?.file,
-      );
-    } else if (entry.constant === true && ext.constant !== true) {
+    if (this.reportExternalMismatch(target, ext, ownerLabel)) return;
+    if (entry.constant === true && ext.constant !== true) {
       this.addError(
         `VAR_EXTERNAL '${ext.name}' names the VAR_GLOBAL CONSTANT '${entry.name}': declare it VAR_EXTERNAL CONSTANT`,
         span?.startLine ?? 0,
@@ -1513,6 +2032,9 @@ export class ProjectModelBuilder {
         globalVarMap,
       );
     }
+    for (const { label, externals } of this.methodExternals) {
+      this.checkVarExternalReferences(externals, label, globalVarMap);
+    }
     // A FUNCTION reaching a CONFIGURATION global through VAR_EXTERNAL (a vendor form) is built as a pointer to it too.
     for (const func of this.functions.values()) {
       this.checkVarExternalReferences(
@@ -1554,41 +2076,8 @@ export class ProjectModelBuilder {
           span?.startCol ?? 0,
           span?.file,
         );
-      } else if (
-        !sameInlineElementTypes(
-          globalVar.typeName,
-          ext.typeName,
-          this.unit?.types ?? [],
-        )
-      ) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${globalVar.typeName}' but found '${ext.typeName}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (referenceLevelsDiffer(globalVar, ext)) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(globalVar)}' but found '${declaredTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (stringLengthsDiffer(globalVar, ext)) {
-        // The external is a pointer to the global's storage: a STRING of another length is another C++ type.
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(globalVar)}' but found '${stringTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (arrayShapesDiffer(globalVar, ext)) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(globalVar)}' but found '${arrayTypeText(ext)}'`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
+      } else {
+        this.reportExternalMismatch(globalVar, ext, ownerLabel);
       }
     }
   }
@@ -1634,39 +2123,6 @@ export class ProjectModelBuilder {
   }
 
   /**
-   * Extract a TIME value from an expression.
-   */
-  private extractTimeValue(expr: Expression): TimeValue | undefined {
-    if (expr.kind === "LiteralExpression") {
-      const lit = expr;
-      if (lit.literalType === "TIME" && typeof lit.value === "string") {
-        return parseTimeLiteral(lit.value);
-      }
-      // Handle raw string that might be a time literal
-      if (
-        typeof lit.rawValue === "string" &&
-        lit.rawValue.match(/^T#|^TIME#/i)
-      ) {
-        return parseTimeLiteral(lit.rawValue);
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Extract an integer value from an expression.
-   */
-  private extractIntValue(expr: Expression): number | undefined {
-    if (expr.kind === "LiteralExpression") {
-      const lit = expr;
-      if (typeof lit.value === "number") {
-        return Math.floor(lit.value);
-      }
-    }
-    return undefined;
-  }
-
-  /**
    * Add an error message.
    */
   private addError(
@@ -1687,12 +2143,18 @@ export class ProjectModelBuilder {
   /**
    * Add a warning message.
    */
-  private addWarning(message: string, line: number, column: number): void {
+  private addWarning(
+    message: string,
+    line: number,
+    column: number,
+    file?: string,
+  ): void {
     this.warnings.push({
       message,
       line,
       column,
       severity: "warning",
+      ...(file !== undefined ? { file } : {}),
     });
   }
 }
@@ -1705,7 +2167,8 @@ export function buildProjectModel(
   ast: CompilationUnit,
   libraries: readonly StlibArchive[] = [],
   syntaxErrors = false,
+  globalConstants: Readonly<Record<string, number>> = {},
 ): ProjectModelResult {
-  const builder = new ProjectModelBuilder();
+  const builder = new ProjectModelBuilder(globalConstants);
   return builder.build(ast, libraries, syntaxErrors);
 }

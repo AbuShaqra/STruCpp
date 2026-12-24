@@ -49,8 +49,13 @@ describe("STRING[n] and WSTRING[n]", () => {
 
   for (const [label, options] of MODES) {
     it(`emits what STRING(n) emits (${label})`, () => {
-      const bracketed = compile(SOURCE, options);
-      const parens = compile(parenthesised, options);
+      // iec-3 takes no constant's name as a length
+      const text = (source: string): string =>
+        label === "iec-3"
+          ? source.replace("[L]", "[6]").replace("(L)", "(6)")
+          : source;
+      const bracketed = compile(text(SOURCE), options);
+      const parens = compile(text(parenthesised), options);
       expect(bracketed.errors).toEqual([]);
       expect(parens.errors).toEqual([]);
       expect(bracketed.headerCode).toBe(parens.headerCode);

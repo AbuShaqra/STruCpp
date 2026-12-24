@@ -96,14 +96,16 @@ END_PROGRAM`,
     ).toEqual([]);
   });
 
-  it("does not refuse a POINTER TO element of a VLA target", () => {
+  it("refuses a POINTER TO element of a VLA target, as a POINTER TO one", () => {
     expect(
       errors(
         `${DECL}PROGRAM Main
 VAR a : ARRAY[0..1] OF POINTER TO T; END_VAR
 END_PROGRAM`,
       ),
-    ).toEqual([]);
+    ).toEqual([
+      "POINTER TO ARRAY[*] is not supported in PROGRAM 'Main'; declare a VAR_IN_OUT ARRAY[*] instead",
+    ]);
   });
 
   it("leaves item 94's inline element refusal as the only error", () => {

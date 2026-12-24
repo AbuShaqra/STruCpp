@@ -29,14 +29,13 @@ describe("STRUCT field defaults naming globals", () => {
       it("folds CONSTANT globals declared before or after the type", () => {
         const before = compile(
           program(`VAR_GLOBAL CONSTANT K : INT := 4; END_VAR
-TYPE ST : STRUCT a : INT := K * 2; b : INT := a; END_STRUCT END_TYPE`),
+TYPE ST : STRUCT a : INT := K * 2; END_STRUCT END_TYPE`),
           { ...options, headerFileName: "generated.hpp" },
         );
         expect(before.errors).toEqual([]);
         expect(before.headerCode).toContain(
           "IEC_INT A = strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(4), 2});",
         );
-        expect(before.headerCode).toContain("IEC_INT B = A;");
         const after = compile(
           program(`TYPE ST : STRUCT a : INT := K + J; END_STRUCT END_TYPE
 VAR_GLOBAL CONSTANT K : INT := J * 2; J : INT := 3; END_VAR`),
@@ -46,6 +45,23 @@ VAR_GLOBAL CONSTANT K : INT := J * 2; J : INT := 3; END_VAR`),
         expect(after.headerCode).toContain(
           "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(3), 2})), static_cast<IEC_INT>(3)});",
         );
+      });
+
+      it("reads another field where a default need not be constant", () => {
+        const result = compile(
+          program(
+            `TYPE ST : STRUCT a : INT := 8; b : INT := a; END_STRUCT END_TYPE`,
+          ),
+          { ...options, headerFileName: "generated.hpp" },
+        );
+        if (label === "no dialect") {
+          expect(result.errors).toEqual([]);
+          expect(result.headerCode).toContain("IEC_INT B = A;");
+          return;
+        }
+        expect(result.errors.map((e) => e.message)).toEqual([
+          "The default of STRUCT field 'ST.b' must be a constant expression: 'a' is a field of the STRUCT, not a constant",
+        ]);
       });
 
       it("refuses a global variable", () => {
@@ -60,7 +76,7 @@ VAR_GLOBAL G : INT := 5; END_VAR`),
         ]);
       });
 
-      it("refuses a REF_TO or REFERENCE TO default, keeps REF_TO := NULL", () => {
+      it("refuses a REF_TO default, keeps REF_TO := NULL", () => {
         expect(
           errors(
             program(`VAR_GLOBAL G : INT; END_VAR
@@ -82,15 +98,25 @@ TYPE ST : STRUCT r : REF_TO INT := REF(G); END_STRUCT END_TYPE`),
     });
   }
 
-  it("refuses a REFERENCE TO default", () => {
-    expect(
+  it("binds a REFERENCE TO default only to a global variable", () => {
+    const field = (value: string): string[] =>
       errors(
-        program(`VAR_GLOBAL G : INT; END_VAR
-TYPE ST : STRUCT r : REFERENCE TO INT := REF(G); END_STRUCT END_TYPE`),
+        program(`VAR_GLOBAL G : INT; D : DINT; END_VAR
+VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
+TYPE ST : STRUCT i : INT; r : REFERENCE TO INT := ${value}; END_STRUCT END_TYPE`),
         {},
-      ),
-    ).toEqual([
-      "REFERENCE TO initializers are not supported in a STRUCT; assign 'ST.r' in the body instead",
+      );
+    const refused =
+      "REFERENCE TO 'ST.r' is bound by its default only to a global variable; assign 'ST.r' in the body instead";
+    expect(field("REF(G)")).toEqual([]);
+    expect(field("G")).toEqual([]);
+    expect(field("i")).toEqual([refused]);
+    expect(field("5")).toEqual([refused]);
+    expect(field("D")).toEqual([
+      "REFERENCE TO INT cannot refer to a DINT variable",
+    ]);
+    expect(field("K")).toEqual([
+      "REFERENCE TO 'r' cannot be bound to the constant 'K'",
     ]);
   });
 
@@ -115,5 +141,27 @@ TYPE ST : STRUCT r : REFERENCE TO INT := REF(G); END_STRUCT END_TYPE`),
     expect(result.headerCode).toContain(
       "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(41), 1});",
     );
+  });
+
+  it("takes a field before a constant of its name with sibling_field_defaults", () => {
+    const defaults = (features: string[]): string[] => {
+      const result = compile(
+        program(`TYPE ST : STRUCT K : INT := 1; J : INT := J; a : INT := K; b : INT := L + 1; L : INT := 5; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 3; J : INT := 4; L : INT := 6; END_VAR`),
+        { headerFileName: "generated.hpp", features },
+      );
+      expect(result.errors).toEqual([]);
+      return ["J", "A"].map(
+        (n) => new RegExp(`IEC_INT ${n} = (.*);`).exec(result.headerCode)![1]!,
+      );
+    };
+    expect(defaults([])).toEqual([
+      "static_cast<IEC_INT>(4)",
+      "static_cast<IEC_INT>(3)",
+    ]);
+    expect(defaults(["+sibling_field_defaults"])).toEqual([
+      "static_cast<IEC_INT>(4)",
+      "K",
+    ]);
   });
 });

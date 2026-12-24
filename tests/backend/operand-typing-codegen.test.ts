@@ -68,7 +68,7 @@ END_RESOURCE
 END_CONFIGURATION
 `);
     expect(cpp).toContain(
-      "G = static_cast<LINT_t>(-7) | static_cast<LINT_t>(4000000000);",
+      "G = static_cast<LINT_t>(static_cast<IEC_DINT>(-7)) | static_cast<LINT_t>(static_cast<IEC_UDINT>(4000000000));",
     );
     expect(cpp).toContain(
       "G1 = static_cast<LINT_t>(static_cast<IEC_DINT>(-7)) | static_cast<LINT_t>(static_cast<IEC_UDINT>(4000000000));",
@@ -138,7 +138,10 @@ END_PROGRAM
     expect(cpp).toContain(
       "MAX(strucpp::iec_add<DINT_t>({W, 1}), strucpp::iec_mul<DINT_t>({W, 2}), static_cast<IEC_WORD>(1))",
     );
-    expect(cpp).toContain("EXPT(I, strucpp::iec_mul<DINT_t>({I, 2}))");
+    // A power of integers is exact, as `i ** (i * 2)` is
+    expect(cpp).toMatch(
+      /R = strucpp::iec_expt<LINT_t>\(I, strucpp::iec_mul<\w+>\(\{I, 2\}\)/,
+    );
     // Only beside an IECVar argument: all computed arguments deduce alike already
     expect(cpp).toContain(
       "ADD(strucpp::iec_add<DINT_t>({W, 1}), strucpp::iec_mul<DINT_t>({W, 2}))",

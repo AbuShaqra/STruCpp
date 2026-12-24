@@ -202,22 +202,14 @@ p := ADR(r); n := p^;
 b := ADR(r) = ADR(x);
 END_PROGRAM
 `;
-  it("is in a body the address of what it is bound to; an initial value keeps the reference", () => {
+  it("is in a body the address of what it is bound to; NULL in an initial value", () => {
     const r = compile(src, { features: POINTERS });
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"MAIN", 13}));',
-    );
-    expect(r.cppCode).toContain(
-      'B = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"MAIN", 14})) == &(X);',
-    );
-    expect(r.cppCode).toContain(
-      'Q = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"FB", 4}));',
-    );
-    expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"FN", 8}));',
-    );
-    expect(r.cppCode).toContain(": P(&(R))");
+    expect(r.cppCode).toContain("P = strucpp::iec_ref_address(R);");
+    expect(r.cppCode).toContain("B = strucpp::iec_ref_address(R) == &(X);");
+    expect(r.cppCode).toContain("Q = strucpp::iec_ref_address(R);");
+    expect(r.cppCode).toContain("P = strucpp::iec_ref_address(R);");
+    expect(r.cppCode).toContain(": P(strucpp::iec_unbound_address(R))");
   });
 
   it.each(Object.entries(MODES))("adds no diagnostic (%s)", (_m, options) => {

@@ -47,6 +47,7 @@ import {
   sourceDeclaredNames,
   type SiblingLibraryNamespace,
 } from "./library-namespaces.js";
+import { spellingsOf } from "./declared-spellings.js";
 import type { NameLocator } from "./iec3-rules.js";
 
 /** One library declaring an ambiguous name. */
@@ -61,7 +62,7 @@ interface Declarer {
 
 /** A name more than one library declares. */
 export interface AmbiguousName {
-  /** As the first library's sources spell it (a manifest keeps it upper-cased). */
+  /** As the first library spells it. */
   name: string;
   /** The declaring libraries, in load order: the first is the one used. */
   declarers: readonly Declarer[];
@@ -73,8 +74,6 @@ export type AmbiguousLibraryNames = ReadonlyMap<string, AmbiguousName>;
 export interface AmbiguousNameOptions {
   /** The feature library_namespaces is on. */
   namespaces: boolean;
-  /** A library is being compiled: `NS.X` past the first library's is refused there. */
-  libraryCompile?: boolean;
   /** Sibling libraries of a multi-library group compile: their qualifiers are known. */
   siblings?: readonly SiblingLibraryNamespace[];
 }
@@ -138,8 +137,7 @@ export function ambiguousLibraryNames(
           options.namespaces &&
           (first ||
             archiveHasCppName(archive, upper) ||
-            (options.libraryCompile !== true &&
-              clashRenameRefusal(archive, upper, effective) === undefined)),
+            clashRenameRefusal(archive, upper, effective) === undefined),
       });
       byName.set(upper, list);
     }
@@ -278,12 +276,36 @@ class UseCollector {
         }
         case "TypeReference": {
           const t = n as TypeReference;
+          // The bounds and lengths, which walkAST does not enter
+          for (const e of [
+            ...(t.unresolvedArray?.dimensions ?? []).flatMap((d) => [
+              d.start,
+              d.end,
+            ]),
+            t.lengthExpression,
+            t.elementLengthExpression,
+          ]) {
+            if (e !== undefined) this.walk(scope, e, locals);
+          }
+          for (const length of [t.maxLength, t.elementMaxLength]) {
+            if (typeof length !== "string") continue;
+            this.use(
+              scope,
+              length.replace(/^\./, ""),
+              t.sourceSpan,
+              locals,
+              true,
+            );
+          }
           if (t.libraryQualified !== undefined) break;
           for (const text of [t.name, t.elementTypeName]) {
             if (text === undefined) continue;
             const bare = text.replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "");
             if (bare.includes(".")) continue;
             this.use(scope, bare, t.sourceSpan, locals, true);
+          }
+          if (t.inlineDefinition !== undefined) {
+            this.walk(scope, t.inlineDefinition, locals);
           }
           // An array of arrays' element, before lowering hoists it to a TYPE
           if (t.elementArray !== undefined) {
@@ -542,7 +564,7 @@ export function siblingBareNameWarnings(
     );
     if (distinct.size < 2 || elsewhere(upper)) continue;
     ambiguous.set(upper, {
-      name: upper,
+      name: spellingsOf(ast)?.spellings().get(upper) ?? upper,
       declarers: list.map((s) => ({
         library: s.name,
         namespace: s.stNamespace,

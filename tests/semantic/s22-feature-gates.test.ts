@@ -196,15 +196,19 @@ END_PROGRAM`;
     ).toContain("Property 'P' of 'C' is read-only (no SET accessor).");
   });
 
-  it("keeps MEMCPY outside the memory_builtins gate", () => {
+  it("gates MEMCPY as the other memory built-ins", () => {
     const source = `PROGRAM Main
 VAR dst : ARRAY[0..3] OF BYTE; src : ARRAY[0..3] OF BYTE; n : UDINT; END_VAR
 n := MEMCPY(ADR(dst), ADR(src), 4);
 END_PROGRAM`;
-    expect(errorsOf(source, { features: ["-memory_builtins"] })).toEqual([]);
+    const refused = ["MEMCPY needs the feature memory_builtins"];
+    expect(errorsOf(source)).toEqual([]);
+    expect(errorsOf(source, { features: ["-memory_builtins"] })).toEqual(
+      refused,
+    );
     expect(
       errorsOf(source, { dialect: "iec-3", features: ["+pointer_to"] }),
-    ).toEqual([]);
+    ).toEqual(refused);
     expect(
       errorsOf(
         `PROGRAM Main

@@ -597,7 +597,7 @@ PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
     const reference = errors(
       `FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
-VAR b2 : B; END_VAR
+VAR b2 : REFERENCE TO B; END_VAR
 PROPERTY A : REFERENCE TO B
 GET A REF= THIS^.A.B2; END_GET
 END_PROPERTY
@@ -654,7 +654,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`;
     // The GET assigns only inside a branch: both values are traced
     const BRANCH = `FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
-VAR v : INT; other : B; b : BOOL; END_VAR
+VAR v : INT; other : REFERENCE TO B; b : BOOL; END_VAR
 PROPERTY PK : POINTER TO B
 GET
 IF b THEN PK := ADR(THIS^); ELSE PK := ADR(THIS^.other); END_IF

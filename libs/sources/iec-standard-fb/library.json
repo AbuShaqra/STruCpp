@@ -36,6 +36,9 @@
     "CTU_ULINT": {
       "documentation": "The up-counter can be used to signal when a count has reached a maximum value."
     },
+    "CTU__WORD": {
+      "documentation": "The up-counter with WORD values: what CTU names with the feature word_counters."
+    },
     "CTD": {
       "documentation": "The down-counter can be used to signal when a count has reached zero, on counting down from a preset value."
     },
@@ -51,6 +54,9 @@
     "CTD_ULINT": {
       "documentation": "The down-counter can be used to signal when a count has reached zero, on counting down from a preset value."
     },
+    "CTD__WORD": {
+      "documentation": "The down-counter with WORD values: what CTD names with the feature word_counters."
+    },
     "CTUD": {
       "documentation": "The up-down counter has two inputs CU and CD. It can be used to both count up on one input and down on the other."
     },
@@ -65,6 +71,9 @@
     },
     "CTUD_ULINT": {
       "documentation": "The up-down counter has two inputs CU and CD. It can be used to both count up on one input and down on the other."
+    },
+    "CTUD__WORD": {
+      "documentation": "The up-down counter with WORD values: what CTUD names with the feature word_counters."
     },
     "TON": {
       "documentation": "The on-delay timer can be used to delay setting an output true, for fixed period after an input becomes true."

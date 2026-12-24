@@ -43,7 +43,7 @@ describe("S20 item 56: method access in the generated header", () => {
     const result = compile(BLOCKS, { headerFileName: "generated.hpp" });
     expect(result.errors).toEqual([]);
     const fb = classOf(result.headerCode);
-    expect(fb).toMatch(/private:\n\s+virtual IEC_INT PRIV\(\);/);
+    expect(fb).toMatch(/private:\n\s+IEC_INT PRIV\(\);/);
     expect(fb).toMatch(/protected:\n\s+virtual IEC_INT PROT\(\);/);
   });
 
@@ -56,7 +56,7 @@ describe("S20 item 56: method access in the generated header", () => {
     const fb = classOf(result.headerCode);
     expect(fb).not.toContain("private:");
     expect(fb).not.toContain("protected:");
-    expect(fb).toContain("virtual IEC_INT PRIV();");
+    expect(fb).toContain("    IEC_INT PRIV();");
     expect(fb).toContain("virtual IEC_INT PROT();");
   });
 });

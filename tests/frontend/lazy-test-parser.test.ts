@@ -1,27 +1,29 @@
 /**
- * The test-file parser is built on first use, not at module load: each
+ * Each parser is built on first use, not at module load: each
  * parser construction runs chevrotain's self-analysis, which dominates a
- * cold start that never parses a test file.
+ * cold start that parses nothing or never a test file.
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { CstParser } from "chevrotain";
 
-describe("lazy test parser", () => {
+describe("lazy parsers", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("constructs only the source parser when the module loads", async () => {
+  it("constructs each parser when it first parses, none when the compiler loads", async () => {
     vi.resetModules();
     const analysis = vi.spyOn(
       CstParser.prototype as unknown as { performSelfAnalysis(): void },
       "performSelfAnalysis",
     );
     const mod = await import("../../src/frontend/parser.js");
-    expect(analysis).toHaveBeenCalledTimes(1);
+    await import("../../src/index.js");
+    expect(analysis).not.toHaveBeenCalled();
 
     mod.parse("PROGRAM P\nEND_PROGRAM\n");
+    mod.parse("PROGRAM Q\nEND_PROGRAM\n");
     expect(analysis).toHaveBeenCalledTimes(1);
 
     const result = mod.parseTestSource('TEST "t"\nEND_TEST\n');

@@ -47,7 +47,7 @@ const MODES: Partial<CompileOptions>[] = [
 describe("implicit-parameter hint", () => {
   it("names the attribute for the inputs that carry it", () => {
     for (const opts of MODES) {
-      expect(errors("b := LOG('x', level := 1);", opts)).toEqual([
+      expect(errors("b := LOG(msg := 'x', level := 1);", opts)).toEqual([
         "16: 'LOG' is missing required inputs: POUNAME, PATH; this compiler does not fill {attribute 'implicit-parameter'} inputs (POUNAME, PATH): pass them or give them an initial value",
       ]);
     }

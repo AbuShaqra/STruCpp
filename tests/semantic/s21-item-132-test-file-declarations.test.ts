@@ -195,7 +195,7 @@ END_TEST
     });
     expect(r.errors).toEqual([]);
     expect(r.main).toContain("Z = LF();");
-    expect(r.main).toContain("LT__L T;");
+    expect(r.main).toContain("LT__L T{};");
     expect(r.main).toContain("LFB FB;");
   });
 

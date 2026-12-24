@@ -191,17 +191,13 @@ describe("a dereferenced POINTER TO STRING", () => {
 describe("a number stored into a dereferenced CHAR", () => {
   const vars = "c : CHAR; p : POINTER TO CHAR; b : BYTE;";
 
-  it("warns by default and is an error under --strict", () => {
-    expect(run("", vars, "p^ := 65;\np^ := b;")).toEqual({
-      errors: [],
-      warnings: [
+  it("is an error in every mode", () => {
+    for (const options of [{}, { strict: true }]) {
+      expect(run("", vars, "p^ := 65;\np^ := b;", options).errors).toEqual([
         "1: Cannot assign INT to CHAR",
         "2: Cannot assign BYTE to CHAR",
-      ],
-    });
-    expect(run("", vars, "p^ := 65;", { strict: true }).errors).toEqual([
-      "1: Cannot assign INT to CHAR",
-    ]);
+      ]);
+    }
   });
 
   it("accepts a character", () => {
@@ -379,7 +375,7 @@ END_PROGRAM
     ]);
   });
 
-  it("refuses REFERENCE TO ARRAY[*] and a VAR_IN_OUT REFERENCE TO ARRAY", () => {
+  it("refuses REFERENCE TO ARRAY[*] and takes a VAR_IN_OUT REFERENCE TO ARRAY", () => {
     expect(
       messages(`FUNCTION F : INT
 VAR_INPUT ra : REFERENCE TO ARRAY[*] OF INT; END_VAR
@@ -392,7 +388,6 @@ END_FUNCTION
 `),
     ).toEqual([
       "2: REFERENCE TO ARRAY[*] is not supported in FUNCTION 'F'; declare a VAR_IN_OUT ARRAY[*] instead",
-      "6: A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
     ]);
   });
 });
@@ -499,22 +494,22 @@ describe("parser recovery around ARRAY in a declaration", () => {
   it("recovers as before the REFERENCE TO ARRAY form was read", () => {
     expect(
       errors("PROGRAM P VAR x : ARRAY; y : INT; END_VAR y := 1; END_PROGRAM"),
-    ).toEqual(["Expected `LBracket`, found `;`."]);
+    ).toEqual(["Expected `[`, found `;`."]);
     expect(
       errors(
         "PROGRAM P VAR x : ARRAY INT; y : INT; END_VAR y := 1; END_PROGRAM",
       ),
     ).toEqual([
-      "Expected `LBracket`, found identifier `INT`.",
-      "Expected `DoubleDot`, found `;`.",
+      "Expected `[`, found identifier `INT`.",
+      "Expected `..`, found `;`.",
     ]);
     expect(
       errors(
         "PROGRAM P VAR x : POINTER TO ARRAY INT; y : INT; END_VAR END_PROGRAM",
       ),
     ).toEqual([
-      "Expected `LBracket`, found identifier `INT`.",
-      "Expected `DoubleDot`, found `;`.",
+      "Expected `[`, found identifier `INT`.",
+      "Expected `..`, found `;`.",
     ]);
   });
 });

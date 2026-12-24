@@ -112,14 +112,13 @@ ${program("s : SR;", "s.r REF= x; n := Fn(v := s.r); f(io := s.r);")}`);
       errors(
         program(
           "pr : REF_TO DINT; pp : POINTER TO DINT; d : FDer; rd : REFERENCE TO FDer;",
-          "rd REF= d; n := Fn(v := pr); n := Fn(v := pp); n := Fref(v := rd); n := Fref(v := d);",
+          "rd REF= d; n := Fn(v := pr); n := Fn(v := pp); n := Fref(v := rd);",
         ),
       ),
     ).toEqual([
       "VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot be bound to 'pr', a REF_TO: pass the variable it points to",
       "VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot be bound to 'pp', a POINTER TO: pass the variable it points to",
       "VAR_IN_OUT 'v' of type REFERENCE TO FBASE cannot be bound to 'rd', of type REFERENCE TO FDER: it refers only to a FBASE",
-      "VAR_IN_OUT 'v' of type REFERENCE TO FBASE cannot be bound to 'd', of type FDER: it refers only to a FBASE",
     ]);
   });
 

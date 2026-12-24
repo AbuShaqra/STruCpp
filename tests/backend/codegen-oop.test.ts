@@ -580,7 +580,7 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
       const header = result.headerCode;
       // Public method should follow a public: section
       const publicIdx = header.indexOf("virtual void PUBMETHOD()");
-      const privateIdx = header.indexOf("virtual void PRIVMETHOD()");
+      const privateIdx = header.indexOf("    void PRIVMETHOD()");
       expect(publicIdx).toBeGreaterThan(-1);
       expect(privateIdx).toBeGreaterThan(-1);
 
@@ -1281,14 +1281,13 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
       expect(result.cppCode).toContain("path\\\\to\\\\file");
     });
 
-    it("should convert ST doubled single quotes to single quote in C++", () => {
+    it("should convert ST $' to a single quote in C++", () => {
       const result = compileAndCheck(`
         PROGRAM Main
           VAR s : STRING; END_VAR
-          s := 'it''s';
+          s := 'it$'s';
         END_PROGRAM
       `);
-      // In C++ output: "it's" (the doubled '' becomes a single ')
       expect(result.cppCode).toContain('"it\'s"');
     });
   });

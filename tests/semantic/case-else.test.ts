@@ -29,7 +29,15 @@ END_PROGRAM
 `,
         { ...options, headerFileName: "generated.hpp" },
       );
-      expect(r.errors, label).toEqual([]);
+      expect(
+        r.errors.map((e) => `${e.line}: ${e.message}`),
+        label,
+      ).toEqual(
+        label === "iec-3"
+          ? ["5: CASE without a label needs the feature empty_constructs"]
+          : [],
+      );
+      if (label === "iec-3") return;
       expect(r.warnings, label).toEqual([]);
       expect(r.cppCode, label).toContain("default:");
     });

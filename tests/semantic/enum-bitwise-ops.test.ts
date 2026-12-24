@@ -133,7 +133,7 @@ Get := E#A;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR fb : FB; a : ARRAY[0..0] OF INT := [fb.Get(1) AND 2]; END_VAR
+VAR fb : FB; a : ARRAY[0..0] OF INT := [fb.Get() AND 2]; END_VAR
 END_PROGRAM`,
       `TYPE E : INT (A := 1, B := 2); END_TYPE
 FUNCTION_BLOCK FB
@@ -430,7 +430,7 @@ describe("operands that are no ANY_BIT under iec-3", () => {
 
   it("an enumeration in a bound", () => {
     expect(errorsOf("EE", inBound, "iec-3")).toEqual([
-      "Operator 'AND' cannot be applied to the enumeration EE; convert it first, for example with TO_INT",
+      "'AND' on the enumeration value 'K' in a constant needs the feature enum_integer_ops",
     ]);
   });
 });

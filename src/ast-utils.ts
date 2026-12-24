@@ -56,6 +56,7 @@ import type {
   StructInitializerExpression,
   StructElementInitializer,
   AssertCall,
+  MockFBStatement,
   MockFunctionStatement,
   MockVerifyCallCountStatement,
   AdvanceTimeStatement,
@@ -66,10 +67,15 @@ import type {
  * Predicate: is this argument the implicit IEC EN input (`EN := <bool>`)?
  * EN gates whether the call body executes — it is not part of the function's
  * declared signature, so callers that validate or type-check arg counts
- * against a signature must filter it out first.
+ * against a signature must filter it out first. One the callee declares is an
+ * ordinary parameter (Argument.declaredEnEno).
  */
 export function isEnArgument(arg: Argument): boolean {
-  return !arg.isOutput && arg.name?.toUpperCase() === "EN";
+  return (
+    !arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "EN"
+  );
 }
 
 /**
@@ -78,7 +84,11 @@ export function isEnArgument(arg: Argument): boolean {
  * not by the function itself.
  */
 export function isEnoArgument(arg: Argument): boolean {
-  return arg.isOutput && arg.name?.toUpperCase() === "ENO";
+  return (
+    arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "ENO"
+  );
 }
 
 /**
@@ -109,6 +119,19 @@ export function holdsCall(root: ASTNode): boolean {
     return !found;
   });
   return found;
+}
+
+/**
+ * `expr` and the binary expressions down its left operands, innermost first.
+ * `a + b + c ...` nests as deep as it has terms, so a pass folds this list in
+ * a loop instead of calling itself for each left operand.
+ */
+export function leftChain(expr: BinaryExpression): BinaryExpression[] {
+  const chain = [expr];
+  for (let e = expr.left; e.kind === "BinaryExpression"; e = e.left) {
+    chain.push(e);
+  }
+  return chain.reverse();
 }
 
 /**
@@ -413,7 +436,8 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "FunctionDeclaration": {
       const fd = node as FunctionDeclaration;
-      children.push(fd.returnType, ...fd.varBlocks, ...fd.body);
+      if (fd.returnType) children.push(fd.returnType);
+      children.push(...fd.varBlocks, ...fd.body);
       break;
     }
 
@@ -658,16 +682,8 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "VariableExpression": {
       const ve = node as VariableExpression;
-      // `accessChain` holds its own clones of the indices — walking both visits each twice.
-      if (ve.accessChain) {
-        for (const step of ve.accessChain) {
-          if (step.kind === "subscript") {
-            children.push(...step.indices);
-          }
-        }
-      } else {
-        children.push(...ve.subscripts);
-      }
+      // `subscripts` and `accessChain` hold the same index nodes: visit each once.
+      children.push(...accessIndices(ve));
       break;
     }
 
@@ -731,7 +747,13 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "MockVerifyCallCountStatement": {
       const mvcc = node as MockVerifyCallCountStatement;
-      children.push(mvcc.expectedCount);
+      children.push(mvcc.instance, mvcc.expectedCount);
+      break;
+    }
+
+    case "MockFBStatement":
+    case "MockVerifyCalledStatement": {
+      children.push((node as MockFBStatement).instance);
       break;
     }
 
@@ -742,9 +764,81 @@ export function getChildren(node: ASTNode): ASTNode[] {
     }
 
     // Leaf nodes: ExitStatement, ContinueStatement, ReturnStatement, ProgramInstance,
-    // TypeReference, LiteralExpression, ExternalCodePragma,
-    // MockFBStatement, MockVerifyCalledStatement
+    // TypeReference, LiteralExpression, ExternalCodePragma
   }
 
   return children;
+}
+
+/** The index expressions of a variable access, each once and in order (`a[i].b[j]`: i and j). */
+export function accessIndices(expr: VariableExpression): Expression[] {
+  if (expr.accessChain === undefined) return expr.subscripts;
+  return expr.accessChain.flatMap((step) =>
+    step.kind === "subscript" ? step.indices : [],
+  );
+}
+
+/** `e` without the parentheses around it. */
+export function withoutParentheses(e: Expression): Expression {
+  let inner = e;
+  while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+  return inner;
+}
+
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+export function dividesMixedSigns(expr: Expression): boolean {
+  switch (expr.kind) {
+    case "ParenthesizedExpression":
+      return dividesMixedSigns(expr.expression);
+    case "UnaryExpression":
+      return expr.operator !== "NOT" && dividesMixedSigns(expr.operand);
+    case "BinaryExpression":
+      return (
+        expr.divideAs !== undefined ||
+        (["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
+          (dividesMixedSigns(expr.left) || dividesMixedSigns(expr.right)))
+      );
+    case "FunctionCallExpression":
+      return (
+        expr.comparisonOperator !== undefined &&
+        dividesMixedSigns(expr.comparisonOperator)
+      );
+    default:
+      return false;
+  }
+}
+
+/** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
+export function isNarrowUnsigned(expr: Expression): boolean {
+  const inner = withoutParentheses(expr);
+  return (
+    inner.kind === "BinaryExpression" &&
+    (inner.narrowUnsignedAs === "UDINT" || inner.narrowBitwise === true)
+  );
+}
+
+/** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
+export function isNegation(expr: Expression): boolean {
+  if (expr.kind === "ParenthesizedExpression") {
+    return isNegation(expr.expression);
+  }
+  if (expr.kind === "FunctionCallExpression") {
+    return (
+      expr.comparisonOperator !== undefined &&
+      isNegation(expr.comparisonOperator)
+    );
+  }
+  return expr.kind === "UnaryExpression" && expr.operator === "-";
+}
+
+/** `w.C_BIT`: the name of the constant that selects the bit, when the type checker found one. */
+export function namedBitConstant(
+  access: VariableExpression | CallResultAccessExpression,
+): string | undefined {
+  if (access.namedBitIndex !== true) return undefined;
+  const step = access.accessChain?.at(-1);
+  if (step?.kind === "field") return step.name;
+  return access.kind === "VariableExpression"
+    ? access.fieldAccess.at(-1)
+    : undefined;
 }

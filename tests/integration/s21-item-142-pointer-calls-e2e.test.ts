@@ -186,7 +186,7 @@ FUNCTION Make : Z VAR z : Z; END_VAR Make := z; END_FUNCTION
 FUNCTION F : INT VAR_INPUT x : I; END_VAR F := x.M(); END_FUNCTION
 FUNCTION FAL : INT VAR_INPUT x : AL; END_VAR FAL := x.M(); END_FUNCTION
 PROGRAM Main
-VAR z : Z; c : C; p : PZ; q : POINTER TO Z; h : Hold;
+VAR z : Z; z2 : Z; c : C; p : PZ; q : POINTER TO Z; h : Hold;
   OUT : ARRAY[0..9] OF INT; END_VAR
 OUT[0] := FAL(z);
 OUT[1] := F(c.P);
@@ -197,8 +197,8 @@ p := ADR(z); q := ADR(z);
 OUT[5] := F(p^);
 OUT[6] := F(q^);
 OUT[7] := F(p^);
-h(x := c.P); OUT[8] := h.o;
-h(x := Make()); OUT[9] := h.o;
+z2 := c.P; h(x := z2); OUT[8] := h.o;
+z2 := Make(); h(x := z2); OUT[9] := h.o;
 END_PROGRAM
 `,
         Array.from({ length: 10 }, (_, i) => `OUT[${i}]`),
@@ -404,12 +404,12 @@ o := x.M();
 END_FUNCTION_BLOCK
 FUNCTION F : INT VAR_INPUT x : I; END_VAR F := x.M(); END_FUNCTION
 PROGRAM Main
-VAR c : C; h : Hold; sel : INT := 1; z : Z; hp : H; az : ARRAY[0..0] OF PZ; rz : REF_TO Z; wrap : Wrap;
+VAR c : C; cv : Z; h : Hold; sel : INT := 1; z : Z; hp : H; az : ARRAY[0..0] OF PZ; rz : REF_TO Z; wrap : Wrap;
   OUT : ARRAY[0..9] OF INT; END_VAR
 h(x := z);
 CASE sel OF
-  1: h(x := c.PV);
-  2: h(x := c.PV);
+  1: cv := c.PV; h(x := cv); OUT[5] := F(c.PV);
+  2: cv := c.PV; h(x := cv); OUT[5] := F(c.PV);
 END_CASE
 OUT[0] := h.o;
 hp.p := ADR(z); az[0] := ADR(z); rz := REF(z);
@@ -419,9 +419,9 @@ OUT[3] := F(rz^);
 OUT[4] := wrap.Call();
 END_PROGRAM
 `,
-        Array.from({ length: 5 }, (_, i) => `OUT[${i}]`),
+        Array.from({ length: 6 }, (_, i) => `OUT[${i}]`),
       );
-      expect(out).toBe("6 4 4 4 18");
+      expect(out).toBe("6 4 4 4 18 6");
     });
 
     it("resolves method defaults through interface and alias receivers", () => {

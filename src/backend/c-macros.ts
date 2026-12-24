@@ -109,7 +109,7 @@ export function externalCodeLines(root: ASTNode | undefined): Set<string> {
   if (root === undefined) return lines;
   walkAST(root, (node) => {
     if (node.kind !== "ExternalCodePragma") return;
-    for (const line of (node as ExternalCodePragma).code.split(/\r?\n/)) {
+    for (const line of (node as ExternalCodePragma).code.split(/\r\n|\r|\n/)) {
       lines.add(line.trim());
     }
   });

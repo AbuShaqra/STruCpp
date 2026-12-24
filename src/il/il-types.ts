@@ -14,6 +14,7 @@ export type ILOperator =
   | "LDN"
   | "ST"
   | "STN"
+  | "ST?"
   // Boolean
   | "AND"
   | "ANDN"
@@ -67,6 +68,7 @@ export const IL_OPERATORS = new Set<string>([
   "LDN",
   "ST",
   "STN",
+  "ST?",
   "AND",
   "ANDN",
   "OR",
@@ -106,20 +108,41 @@ export const IL_OPERATORS = new Set<string>([
   "PT",
 ]);
 
+/** One argument of a CAL or a function. */
+export interface ILCallParam {
+  /** Absent for a positional argument. */
+  name?: string;
+  value: string;
+  isOutput: boolean;
+  /** `NOT q => x` */
+  negated?: true;
+  /** The line and column the value starts at. */
+  line: number;
+  column?: number;
+  /** The offset of the value in the text of the arguments. */
+  start?: number;
+}
+
 /** A single parsed IL instruction. */
 export interface ILInstruction {
   /** Optional label preceding this instruction (e.g., "loop_start") */
   label?: string | undefined;
   /** The IL operator */
   operator: ILOperator;
+  /** Labels directly after `label`, on lines of their own. */
+  moreLabels?: string[];
   /** Optional operand (variable name, literal, label name for jumps) */
   operand?: string | undefined;
-  /** For CAL: formal parameter assignments */
-  callParams?: Array<{ name: string; value: string; isOutput: boolean }>;
+  /** The line of the operand, when it is not the operator's: `AND(` and the operand below it. */
+  operandLine?: number;
+  /** The arguments of a CAL or of a function. */
+  callParams?: ILCallParam[];
   /** Opening parenthesis after operator: e.g., AND( */
   openParen?: boolean | undefined;
   /** For FUNC_CALL: the original function name (e.g., "BCD_TO_INT") */
   functionName?: string | undefined;
+  /** For FUNC_CALL: written `F(a := 1)`, which does not take the accumulator. */
+  formalCall?: true;
   /** Line number in the original IL source */
   sourceLine: number;
 }
@@ -162,8 +185,9 @@ export interface ILTranspileResult {
   /** Each label an IL body declares, as written, where it is written in the original source. */
   ilLabels?: Array<{ name: string; line: number; column: number }>;
   /**
-   * Each IL operand in the generated ST (`line`, `column`, `length`) and the
-   * IL line and column that name it: a diagnostic at the operand belongs there.
+   * Each IL operand and `operator` in the generated ST (`line`, `column`,
+   * `length`) and the IL line and column a diagnostic at it belongs to: the
+   * operand's own, for an operator those of the operand it applies.
    */
   operandOrigins?: Array<{
     line: number;
@@ -171,7 +195,10 @@ export interface ILTranspileResult {
     length: number;
     ilLine: number;
     ilColumn: number;
+    operator?: boolean;
   }>;
+  /** The pragmas of the IL bodies, which the generated ST leaves out. */
+  pragmas?: Array<{ text: string; line: number; column: number }>;
   /** Transpilation errors */
   errors: Array<{
     message: string;

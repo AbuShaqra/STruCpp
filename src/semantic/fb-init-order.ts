@@ -14,17 +14,24 @@
  * the whole global, not known exactly (only ever a warning). Not reported where
  * the reader certainly stores there too (`n := n + 1`, a count), or an
  * earlier instance's FB_init certainly stores all it reads (it reads that).
+ * A read of a later global instance's own member, which the FB_init of that
+ * instance certainly stores, is reported as a warning, also one by a METHOD,
+ * PROPERTY, ACTION or body called on that instance.
+ * An earlier store at a non-constant index is not reported either where the
+ * reader first stores at that same index.
  * Under a CONFIGURATION the PROGRAM instances are created after the
  * globals, so a global's initial value reading what the FB_init of a
- * PROGRAM instance's member certainly stores reads it before as well.
+ * PROGRAM instance's member stores reads it before as well.
  */
 
 import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { CallReadTracer, type ValueRead } from "./call-reads.js";
 import {
+  type FbInitStore,
   type GlobalAccess,
   certainFbInitStores,
+  certainOwnStores,
   enumMemberSets,
   initialValueReads,
   pathsMaybeOverlap,
@@ -60,6 +67,8 @@ export interface StaleFbInitRead {
   prior?: true;
   /** A store or read has a non-constant index: the staleness is possible, not certain. */
   wildcard?: true;
+  /** The writer stores into its own member, which is what is read. */
+  own?: true;
 }
 
 /** The FB_init reads the start-up order makes stale, in source order. */
@@ -79,7 +88,7 @@ export function staleFbInitReads(
       if (alias.name === item.name) owner.set(alias.alias.toUpperCase(), upper);
     }
   }
-  const tracer = new CallReadTracer(ast, owner, decls);
+  const tracer = new CallReadTracer(ast, owner, decls, true);
   const reads = new Map<VarDeclaration, ValueRead[]>();
   // What an FB_init reads, through the code it calls too, by path
   const readsOf = (decl: VarDeclaration): ValueRead[] => {
@@ -90,8 +99,8 @@ export function staleFbInitReads(
     }
     return found;
   };
-  const stores = new Map<VarDeclaration, GlobalAccess[]>();
-  const storesOf = (decl: VarDeclaration): GlobalAccess[] => {
+  const stores = new Map<VarDeclaration, FbInitStore[]>();
+  const storesOf = (decl: VarDeclaration): FbInitStore[] => {
     let found = stores.get(decl);
     if (found === undefined) {
       found = certainFbInitStores(ast, decl, owner);
@@ -113,11 +122,11 @@ export function staleFbInitReads(
   const inOrder = (sequence: readonly Instance[]): void => {
     // The stores of the sequence by the global stored into, in its order
     let byGlobal:
-      | Map<string, Array<{ at: number; store: GlobalAccess }>>
+      | Map<string, Array<{ at: number; store: FbInitStore }>>
       | undefined;
     const storesInto = (
       global: string,
-    ): ReadonlyArray<{ at: number; store: GlobalAccess }> => {
+    ): ReadonlyArray<{ at: number; store: FbInitStore }> => {
       if (byGlobal === undefined) {
         byGlobal = new Map();
         for (const [at, instance] of sequence.entries()) {
@@ -131,6 +140,35 @@ export function staleFbInitReads(
       }
       return byGlobal.get(global) ?? [];
     };
+    // No instance from `at` to `i` changes what the FB_init of `i` reads, but `stored`
+    const readsSameIn = (at: number, i: number, stored: string): boolean => {
+      const own = tracer.fbInitReads(sequence[i]!.decl);
+      return sequence.slice(at, i + 1).every((instance) => {
+        const { writes, unresolved } = tracer.fbInitReads(instance.decl);
+        return (
+          unresolved === undefined &&
+          writes !== undefined &&
+          ![...writes].some((g) => g !== stored && own.globals.has(g))
+        );
+      });
+    };
+    // The FB_init of `i` writes all store `s` of instance `at` wrote, at the
+    // same index, before it reads: none of it is left to read
+    const overwritten = (s: FbInitStore, at: number, i: number): boolean => {
+      const path = s.spelled;
+      return (
+        path !== undefined &&
+        storesOf(sequence[i]!.decl).some(
+          (o) =>
+            o.first === true &&
+            o.global === s.global &&
+            o.spelled !== undefined &&
+            o.spelled.length <= path.length &&
+            o.spelled.every((step, k) => step === path[k]),
+        ) &&
+        readsSameIn(at, i, s.global)
+      );
+    };
     sequence.forEach((reader, i) => {
       // An exact read first: it names the hit
       const exactFirst = [...readsOf(reader.decl)].sort(
@@ -142,7 +180,18 @@ export function staleFbInitReads(
           !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
           !storesInto(r.global).some((e) => e.at < i && covers(e.store, r)),
       );
-      if (read.length === 0) return;
+      // What the code it calls on a later instance reads of that instance
+      const members = (
+        tracer.fbInitReads(reader.decl).memberReads ?? []
+      ).filter(
+        (r) =>
+          r.global !== reader.global &&
+          !storesOf(reader.decl).some((s) => maybeOverlaps(s, r)) &&
+          !storesInto(r.global).some(
+            (e) => e.at < i && maybeOverlaps(e.store, r),
+          ),
+      );
+      if (read.length === 0 && members.length === 0) return;
       const later = [
         ...new Set(
           read.flatMap((r) =>
@@ -191,11 +240,38 @@ export function staleFbInitReads(
         });
         return;
       }
+      // A later instance's own member, which its FB_init stores
+      for (const writer of sequence.slice(i + 1)) {
+        const global = writer.global;
+        const own =
+          global === undefined
+            ? []
+            : [...read, ...members].filter(
+                (r: ValueRead) => r.global === global && r.inexact !== true,
+              );
+        if (global === undefined || own.length === 0) continue;
+        const stored = certainOwnStores(ast, writer.decl, global);
+        const hit = own.find((r) => stored.some((s) => overlaps(s, r)));
+        if (hit === undefined) continue;
+        out.push({
+          span: reader.decl.sourceSpan,
+          reader: reader.label,
+          read: `${declared.get(global) ?? writer.label}${hit.path.join("")}`,
+          writer: writer.label,
+          byFbInit: true,
+          own: true,
+        });
+        return;
+      }
       // No later writer: an earlier store that may, but does not certainly,
       // cover the read (a non-constant index)
       for (const r of read) {
         const at = storesInto(r.global).find(
-          (e) => e.at < i && maybeCovers(e.store, r) && !covers(e.store, r),
+          (e) =>
+            e.at < i &&
+            maybeCovers(e.store, r) &&
+            !covers(e.store, r) &&
+            !overwritten(e.store, e.at, i),
         )?.at;
         const prior = at === undefined ? undefined : sequence[at];
         if (prior === undefined) continue;
@@ -258,6 +334,7 @@ export function staleFbInitReads(
     }
   }
   if (writers.length === 0) return out;
+  const enumMembers = enumMemberSets(ast);
   for (const item of all.order) {
     const upper = item.name.toUpperCase();
     const value = item.decl.initialValue;
@@ -268,24 +345,32 @@ export function staleFbInitReads(
     ) {
       continue;
     }
-    const valueReads = initialValueReads(item.decl, owner, enumMemberSets(ast));
-    for (const writer of writers) {
-      const stored = certainFbInitStores(ast, writer.decl, owner);
-      const hit = valueReads.find((r) =>
-        stored.some(
-          (w) => w.global === r.global && pathsOverlap(w.path, r.path),
-        ),
-      );
-      if (hit === undefined) continue;
-      out.push({
-        span: value.sourceSpan,
-        reader: item.name,
-        read: declared.get(hit.global) ?? hit.global,
-        writer: writer.label,
-        byFbInit: false,
-      });
-      break;
-    }
+    const valueReads = initialValueReads(item.decl, owner, enumMembers);
+    if (valueReads.length === 0) continue;
+    // The first writer certainly storing what is read, else one that may
+    const staleBy = (
+      matches: (w: GlobalAccess, r: GlobalAccess) => boolean,
+    ): { hit: GlobalAccess; writer: string } | undefined => {
+      for (const writer of writers) {
+        const stored = storesOf(writer.decl);
+        const hit = valueReads.find((r) => stored.some((w) => matches(w, r)));
+        if (hit !== undefined) return { hit, writer: writer.label };
+      }
+      return undefined;
+    };
+    const certain = staleBy(overlaps);
+    const found = certain ?? staleBy(maybeOverlaps);
+    if (found === undefined) continue;
+    out.push({
+      span: value.sourceSpan,
+      reader: item.name,
+      read: declared.get(found.hit.global) ?? found.hit.global,
+      writer: found.writer,
+      byFbInit: false,
+      ...(certain === undefined
+        ? { inexact: true as const, wildcard: true as const }
+        : {}),
+    });
   }
   return out;
 }

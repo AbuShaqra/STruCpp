@@ -49,15 +49,25 @@ describe("IL Parser", () => {
     const result = parseILBody("LD x\nST y\n");
     expect(result.errors).toHaveLength(0);
     expect(result.instructions).toHaveLength(2);
-    expect(result.instructions[0]).toMatchObject({ operator: "LD", operand: "x" });
-    expect(result.instructions[1]).toMatchObject({ operator: "ST", operand: "y" });
+    expect(result.instructions[0]).toMatchObject({
+      operator: "LD",
+      operand: "x",
+    });
+    expect(result.instructions[1]).toMatchObject({
+      operator: "ST",
+      operand: "y",
+    });
   });
 
   it("should parse labels", () => {
     const result = parseILBody("start:\nLD x\n");
     expect(result.errors).toHaveLength(0);
     expect(result.instructions).toHaveLength(1);
-    expect(result.instructions[0]).toMatchObject({ operator: "LD", operand: "x", label: "start" });
+    expect(result.instructions[0]).toMatchObject({
+      operator: "LD",
+      operand: "x",
+      label: "start",
+    });
     expect(result.hasControlFlow).toBe(true);
   });
 
@@ -70,7 +80,10 @@ describe("IL Parser", () => {
   it("should parse comparison operators", () => {
     const result = parseILBody("LD x\nEQ 0\n");
     expect(result.errors).toHaveLength(0);
-    expect(result.instructions[1]).toMatchObject({ operator: "EQ", operand: "0" });
+    expect(result.instructions[1]).toMatchObject({
+      operator: "EQ",
+      operand: "0",
+    });
   });
 
   it("should parse jump instructions and mark hasControlFlow", () => {
@@ -81,7 +94,11 @@ describe("IL Parser", () => {
   it("should parse CAL with parameters", () => {
     const result = parseILBody("CAL fb1(IN:=5, PT:=T#1s)\n");
     expect(result.errors).toHaveLength(0);
-    const instr = result.instructions[0] as { operator: string; operand: string; callParams?: Array<{ name: string; value: string }> };
+    const instr = result.instructions[0] as {
+      operator: string;
+      operand: string;
+      callParams?: Array<{ name: string; value: string }>;
+    };
     expect(instr.operator).toBe("CAL");
     expect(instr.operand).toBe("fb1");
     expect(instr.callParams).toHaveLength(2);
@@ -96,7 +113,10 @@ describe("IL Parser", () => {
     const result = parseILBody("BCD_TO_INT\n");
     expect(result.errors).toHaveLength(0);
     expect(result.instructions).toHaveLength(1);
-    const instr = result.instructions[0] as { operator: string; functionName?: string };
+    const instr = result.instructions[0] as {
+      operator: string;
+      functionName?: string;
+    };
     expect(instr.operator).toBe("FUNC_CALL");
     expect(instr.functionName).toBe("BCD_TO_INT");
   });
@@ -392,7 +412,10 @@ END_FUNCTION_BLOCK
   });
 
   it("should compile the real OpenPLC State_Display IL file", () => {
-    const source = readFileSync(resolve(FIXTURES_DIR, "state-display.il"), "utf8");
+    const source = readFileSync(
+      resolve(FIXTURES_DIR, "state-display.il"),
+      "utf8",
+    );
     const result = compile(source);
     expect(result.success).toBe(true);
     expect(result.errors).toHaveLength(0);
@@ -403,28 +426,32 @@ END_FUNCTION_BLOCK
 // PR #102 review regression tests — issues 3, 4, 5, 6, 9, plus mixed-detection
 // =============================================================================
 
-describe("Malformed POU detection (issue 3)", () => {
-  it("should error on a FUNCTION with no VAR declaration block", () => {
-    const result = transpileILSource(`
-FUNCTION Foo : INT
-LD 1
-ST Foo
-END_FUNCTION
-    `);
-    expect(result.errors.length).toBeGreaterThan(0);
-    expect(result.errors[0]!.message).toMatch(/has no variable declaration block/i);
-    expect(result.errors[0]!.message).toMatch(/Foo/);
+describe("POUs with and without variable sections (issue 3)", () => {
+  it.each([
+    ["FUNCTION Foo : INT", "LD 1\nST Foo", "END_FUNCTION"],
+    ["FUNCTION Foo : INT;", "LD 1\nST Foo", "END_FUNCTION"],
+    ["FUNCTION Foo\n  : ARRAY[0..1] OF INT", "LD 1\nST Foo[1]", "END_FUNCTION"],
+    ["FUNCTION Foo : STRING(20)", "LD 'a'\nST Foo", "END_FUNCTION"],
+    [
+      "FUNCTION_BLOCK FINAL Foo EXTENDS B\nIMPLEMENTS I, J",
+      "L: LD 1\nST q",
+      "END_FUNCTION_BLOCK",
+    ],
+    ["PROGRAM Foo", "LD 1\nST q", "END_PROGRAM"],
+  ])("takes the IL body after %j", (header, body, end) => {
+    const source = `${header}\n${body}\n${end}\n`;
+    const { regions } = extractPOURegions(source);
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.headerText).toBe(`${header}\n`);
+    expect(regions[0]!.isIL).toBe(true);
+    expect(transpileILSource(source).errors).toEqual([]);
   });
 
-  it("should error on a FUNCTION_BLOCK with no VAR block", () => {
-    const result = transpileILSource(`
-FUNCTION_BLOCK BareFB
-LD TRUE
-ST y
-END_FUNCTION_BLOCK
-    `);
-    expect(result.errors.length).toBeGreaterThan(0);
-    expect(result.errors[0]!.message).toMatch(/has no variable declaration block/i);
+  it("leaves an ST body without a variable section as it is", () => {
+    const { regions } = extractPOURegions(
+      "FUNCTION G : INT\nG := 1;\nEND_FUNCTION\n",
+    );
+    expect(regions[0]!.isIL).toBe(false);
   });
 
   it("should accept a POU with a single empty VAR ... END_VAR", () => {
@@ -442,38 +469,35 @@ END_FUNCTION
 
 describe("Comment- and string-aware POU detection (issue 4)", () => {
   it("should not match POU keywords inside (* ... *) comments", () => {
-    const { regions, errors } = extractPOURegions(`
+    const { regions } = extractPOURegions(`
 (* TODO: this PROGRAM is half-finished, missing END_PROGRAM in the spec *)
 PROGRAM Real
   VAR x : INT; END_VAR
   x := 1;
 END_PROGRAM
     `);
-    expect(errors).toHaveLength(0);
     expect(regions).toHaveLength(1);
     expect(regions[0]!.headerText).toMatch(/PROGRAM\s+Real/);
   });
 
   it("should not match POU keywords inside // line comments", () => {
-    const { regions, errors } = extractPOURegions(`
+    const { regions } = extractPOURegions(`
 // this comment mentions FUNCTION_BLOCK and PROGRAM but no real POU starts here
 PROGRAM Real
   VAR x : INT; END_VAR
   x := 1;
 END_PROGRAM
     `);
-    expect(errors).toHaveLength(0);
     expect(regions).toHaveLength(1);
   });
 
   it("should not match POU keywords inside string literals", () => {
-    const { regions, errors } = extractPOURegions(`
+    const { regions } = extractPOURegions(`
 PROGRAM Real
   VAR s : STRING; END_VAR
   s := 'this PROGRAM and FUNCTION_BLOCK are inside a string';
 END_PROGRAM
     `);
-    expect(errors).toHaveLength(0);
     expect(regions).toHaveLength(1);
   });
 
@@ -505,7 +529,9 @@ label:
 END_FUNCTION_BLOCK
     `);
     expect(result.errors.length).toBeGreaterThan(0);
-    expect(result.errors[0]!.message).toMatch(/Parenthesized.*not supported.*control flow/i);
+    expect(result.errors[0]!.message).toMatch(
+      /Parenthesized.*not supported.*control flow/i,
+    );
   });
 
   it("should still accept parens in straight-line IL (no control flow)", () => {

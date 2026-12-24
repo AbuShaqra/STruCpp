@@ -6,10 +6,9 @@
  *   TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
  *   ra : RA;                       →  ra : REFERENCE TO ARRAY[0..2] OF INT;
  *
- * The inline form is supported as a variable, an input, a STRUCT member or a
- * PROPERTY result, so a declaration of the alias becomes the inline form and
- * is checked and generated as it is (a VAR_IN_OUT of it is refused as the
- * inline one is). Anywhere else the inline form is refused (a FUNCTION or
+ * The inline form is supported as a variable, an input, an in-out, a STRUCT
+ * member or a PROPERTY result, so a declaration of the alias becomes the
+ * inline form and is checked and generated as it is. Anywhere else the inline form is refused (a FUNCTION or
  * METHOD result, an array element, a pointer's target, another TYPE), the use
  * becomes the inline form marked as misplaced, refused at that use. The TYPE
  * itself is then removed: it has no C++ form of its own. Compilation calls

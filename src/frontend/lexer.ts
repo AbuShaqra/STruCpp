@@ -16,6 +16,7 @@ import {
   type TokenType,
 } from "chevrotain";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
+import { externalTagEnd, loneCrAsLf, stretchAt } from "./source-scanner.js";
 
 // =============================================================================
 // Token Categories
@@ -65,77 +66,10 @@ function matchExternalPragma(
   text: string,
   startOffset: number,
 ): RegExpExecArray | null {
-  // Must start with {external (case insensitive)
-  if (text.charAt(startOffset) !== "{") return null;
-
-  // Check for "external" keyword (case insensitive)
-  const keywordStart = startOffset + 1;
-  let keywordEnd = keywordStart;
-
-  // Skip whitespace after {
-  while (keywordEnd < text.length && /\s/.test(text.charAt(keywordEnd))) {
-    keywordEnd++;
-  }
-
-  // Check for "external" keyword
-  const potentialKeyword = text.substring(keywordEnd, keywordEnd + 8);
-  if (potentialKeyword.toLowerCase() !== "external") {
-    return null;
-  }
-
-  // Find the matching closing brace, counting nested braces
-  let depth = 1;
-  let i = keywordEnd + 8; // After "external"
-
-  while (i < text.length && depth > 0) {
-    const char = text.charAt(i);
-
-    // Handle string literals (don't count braces inside strings)
-    if (char === '"' || char === "'") {
-      const quote = char;
-      i++;
-      while (i < text.length && text.charAt(i) !== quote) {
-        if (text.charAt(i) === "\\") i++; // Skip escape sequences
-        i++;
-      }
-      i++; // Skip closing quote
-      continue;
-    }
-
-    // Handle C++ comments inside external code
-    if (char === "/" && text.charAt(i + 1) === "/") {
-      // Single-line comment - skip to end of line
-      while (i < text.length && text.charAt(i) !== "\n") {
-        i++;
-      }
-      continue;
-    }
-    if (char === "/" && text.charAt(i + 1) === "*") {
-      // Block comment - skip to */
-      i += 2;
-      while (i < text.length - 1) {
-        if (text.charAt(i) === "*" && text.charAt(i + 1) === "/") {
-          i += 2;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-
-    if (char === "{") {
-      depth++;
-    } else if (char === "}") {
-      depth--;
-    }
-    i++;
-  }
-
-  if (depth === 0) {
-    return createMatchResult(text.substring(startOffset, i), startOffset);
-  }
-
-  return null; // Unclosed pragma
+  const found = stretchAt(text, startOffset);
+  return found?.kind === "external" && found.closed
+    ? createMatchResult(text.substring(startOffset, found.end), startOffset)
+    : null;
 }
 
 /**
@@ -147,13 +81,6 @@ export const ExternalPragma = createToken({
   pattern: matchExternalPragma,
   line_breaks: true, // Content can span multiple lines
 });
-
-/** True if `{` at `startOffset` opens an `{external ...}` pragma. */
-function opensExternalPragma(text: string, startOffset: number): boolean {
-  let i = startOffset + 1;
-  while (i < text.length && /\s/.test(text.charAt(i))) i++;
-  return text.substring(i, i + 8).toLowerCase() === "external";
-}
 
 /**
  * Custom pattern matcher for a general pragma `{ ... }` (IEC 61131-3 Ed.3,
@@ -168,11 +95,10 @@ function matchPragma(
   text: string,
   startOffset: number,
 ): RegExpExecArray | null {
-  if (text.charAt(startOffset) !== "{") return null;
-  if (opensExternalPragma(text, startOffset)) return null;
-  const close = text.indexOf("}", startOffset + 1);
-  if (close < 0) return null;
-  return createMatchResult(text.substring(startOffset, close + 1), startOffset);
+  const found = stretchAt(text, startOffset);
+  return found?.kind === "pragma"
+    ? createMatchResult(text.substring(startOffset, found.end), startOffset)
+    : null;
 }
 
 /** Lexer group that collects pragma tokens; see {@link Pragma}. */
@@ -228,7 +154,7 @@ export function hasConditionalPragma(text: string): boolean {
 
 /**
  * Custom pattern for comments with nested block comment support.
- * Handles both // single-line and (* *) block comments.
+ * Handles // single-line comments and both kinds of block comments.
  * Block comments can be nested to arbitrary depth per IEC 61131-3 Ed.3.
  *
  * @param text - The full source text
@@ -239,57 +165,18 @@ function matchComment(
   text: string,
   startOffset: number,
 ): RegExpExecArray | null {
-  // Try single-line comment first: // ...
-  if (
-    text.charAt(startOffset) === "/" &&
-    text.charAt(startOffset + 1) === "/"
-  ) {
-    let end = startOffset + 2;
-    while (
-      end < text.length &&
-      text.charAt(end) !== "\n" &&
-      text.charAt(end) !== "\r"
-    ) {
-      end++;
-    }
-    return createMatchResult(text.substring(startOffset, end), startOffset);
-  }
-
-  // Try block comment: (* ... *) with nesting support
-  if (
-    text.charAt(startOffset) === "(" &&
-    text.charAt(startOffset + 1) === "*"
-  ) {
-    let depth = 1;
-    let i = startOffset + 2;
-
-    while (i < text.length && depth > 0) {
-      if (text.charAt(i) === "(" && text.charAt(i + 1) === "*") {
-        depth++;
-        i += 2;
-      } else if (text.charAt(i) === "*" && text.charAt(i + 1) === ")") {
-        depth--;
-        i += 2;
-      } else {
-        i++;
-      }
-    }
-
-    if (depth === 0) {
-      return createMatchResult(text.substring(startOffset, i), startOffset);
-    }
-
-    // Unclosed comment - return null, lexer will report error
-    return null;
-  }
-
-  return null;
+  // Null for a block comment never closed: findUnclosedBlockComment reports it.
+  const found = stretchAt(text, startOffset);
+  return found?.closed === true &&
+    (found.kind === "line comment" || found.kind === "block comment")
+    ? createMatchResult(text.substring(startOffset, found.end), startOffset)
+    : null;
 }
 
 /**
  * Comment token with support for nested block comments.
  * - Single-line: // ... (to end of line)
- * - Block: (* ... *) with arbitrary nesting depth
+ * - Block: (* ... *) or /* ... *\/ with arbitrary nesting depth
  */
 export const Comment = createToken({
   name: "Comment",
@@ -552,7 +439,7 @@ export const DateTimeLiteral = createToken({
 export const CharLiteral = createToken({
   name: "CharLiteral",
   pattern:
-    /W?CHAR#(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*)|CHAR#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|'')*'|CHAR#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2})*"|WCHAR#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4}|'')*'|WCHAR#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*"/i,
+    /W?CHAR#(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*)|CHAR#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|''|\$(?![$'LNPRTlnprt]|[0-9A-Fa-f]{2}))*(?:\$(?='))?'|CHAR#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|""|\$(?![$"LNPRTlnprt]|[0-9A-Fa-f]{2}))*(?:\$(?="))?"|WCHAR#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4}|''|\$(?![$'LNPRTlnprt]|[0-9A-Fa-f]{4}))*(?:\$(?='))?'|WCHAR#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4}|""|\$(?![$"LNPRTlnprt]|[0-9A-Fa-f]{4}))*(?:\$(?="))?"/i,
 });
 
 // Typed string literal: STRING#'abc', WSTRING#"abc" (Ed. 3 Table 6). A prefix
@@ -560,7 +447,7 @@ export const CharLiteral = createToken({
 export const TypedStringLiteral = createToken({
   name: "TypedStringLiteral",
   pattern:
-    /W?STRING#(?:'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|'')*'|"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*")/i,
+    /W?STRING#(?:'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|''|\$(?![$'LNPRTlnprt]|[0-9A-Fa-f]{2}))*(?:\$(?='))?'|"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4}|""|\$(?![$"LNPRTlnprt]|[0-9A-Fa-f]{4}))*(?:\$(?="))?")/i,
 });
 
 // Typed literal: BYTE#255, DWORD#16#FF, INT#0, BOOL#1, REAL#1.5E10, INT#-123, etc.
@@ -597,16 +484,19 @@ export const IntegerLiteral = createToken({
   pattern: /(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*)/,
 });
 
-// String literal: 'hello world'
+// String literal: 'hello world'. A doubled quote and a `$` that starts no
+// escape lex too, for checkStringLiterals to refuse with one clear message.
 export const StringLiteral = createToken({
   name: "StringLiteral",
-  pattern: /'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|'')*'/,
+  pattern:
+    /'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|''|\$(?![$'LNPRTlnprt]|[0-9A-Fa-f]{2}))*(?:\$(?='))?'/,
 });
 
 // Wide string literal: "hello world"
 export const WideStringLiteral = createToken({
   name: "WideStringLiteral",
-  pattern: /"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*"/,
+  pattern:
+    /"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4}|""|\$(?![$"LNPRTlnprt]|[0-9A-Fa-f]{4}))*(?:\$(?="))?"/,
 });
 
 // =============================================================================
@@ -615,6 +505,11 @@ export const WideStringLiteral = createToken({
 
 export const RefAssign = createToken({ name: "RefAssign", pattern: /REF=/i });
 export const Assign = createToken({ name: "Assign", pattern: /:=/ });
+/** The assignment attempt (Ed. 3 6.6.6.7). */
+export const AssignAttempt = createToken({
+  name: "AssignAttempt",
+  pattern: /\?=/,
+});
 export const OutputAssign = createToken({
   name: "OutputAssign",
   pattern: /=>/,
@@ -750,6 +645,7 @@ export const allTokens = [
   Power,
   RefAssign,
   Assign,
+  AssignAttempt,
   OutputAssign,
   NotEqual,
   LessEqual,
@@ -828,322 +724,134 @@ export const allTestTokens = (() => {
  */
 export const TestLexer = new Lexer(allTestTokens);
 
-/**
- * Check for unclosed block comments in source code.
- * Returns error info if an unclosed comment is found.
- */
+/** The block comment of `source` that is never closed, if any. */
 function findUnclosedBlockComment(
   source: string,
 ): { line: number; column: number; offset: number } | null {
-  let i = 0;
-  let depth = 0;
-  let commentStartOffset = -1;
-  let commentStartLine = 1;
-  let commentStartColumn = 1;
-  let line = 1;
-  let column = 1;
-
-  while (i < source.length) {
-    const char = source.charAt(i);
-    const nextChar = source.charAt(i + 1);
-
-    // Skip single-line comments (only outside block comments)
-    if (char === "/" && nextChar === "/" && depth === 0) {
-      while (i < source.length && source.charAt(i) !== "\n") {
-        i++;
-        column++;
-      }
-      // Don't advance past the newline - let the main loop handle it
-      continue;
+  for (let i = 0; i < source.length; ) {
+    const found = stretchAt(source, i);
+    if (found?.kind === "block comment" && !found.closed) {
+      const before = source.slice(0, i).split(/\r\n|\r|\n/);
+      return {
+        line: before.length,
+        column: before[before.length - 1]!.length + 1,
+        offset: i,
+      };
     }
-
-    // Skip string literals, for the same reason single-line comments are
-    // skipped: their contents are not code. `s : STRING := '(*';` is a valid
-    // IEC declaration, and without this the `(*` inside the literal opened a
-    // comment that never closed, so the whole compilation unit was rejected
-    // with "Unclosed block comment" pointing at a line with no comment on it.
-    // A doubled quote is IEC's escape for a literal quote and does not end the
-    // string; neither does one written `$'`, which is the form `StringLiteral`
-    // itself accepts. Missing that ended the string early, and from there every
-    // quote in the file paired the wrong way: `'It$'s (*';` was reported as an
-    // unclosed block comment, and a genuinely unclosed `(*` further down could
-    // land inside a phantom string and lose its diagnostic altogether.
-    if ((char === "'" || char === '"') && depth === 0) {
-      const quote = char;
-      i++;
-      column++;
-      while (i < source.length) {
-        if (source.charAt(i) === "$") {
-          // `$` escapes whatever follows it — `$'`, `$$`, `$R`, `$0D`. Only the
-          // one character after it matters here: a hex escape's digits are
-          // ordinary characters that end nothing.
-          const escaped = source.charAt(i + 1);
-          if (escaped === "\n") {
-            line++;
-            column = 1;
-          } else {
-            column += 2;
-          }
-          i += 2;
-          continue;
-        }
-        if (source.charAt(i) === quote) {
-          if (source.charAt(i + 1) === quote) {
-            i += 2;
-            column += 2;
-            continue;
-          }
-          i++;
-          column++;
-          break;
-        }
-        if (source.charAt(i) === "\n") {
-          line++;
-          column = 1;
-        } else {
-          column++;
-        }
-        i++;
-      }
-      continue;
-    }
-
-    // Check for block comment start
-    if (char === "(" && nextChar === "*") {
-      if (depth === 0) {
-        commentStartOffset = i;
-        commentStartLine = line;
-        commentStartColumn = column;
-      }
-      depth++;
-      i += 2;
-      column += 2;
-      continue;
-    }
-
-    // Check for block comment end
-    if (char === "*" && nextChar === ")") {
-      if (depth > 0) {
-        depth--;
-      }
-      i += 2;
-      column += 2;
-      continue;
-    }
-
-    // Handle newlines
-    if (char === "\n") {
-      line++;
-      column = 1;
-    } else {
-      column++;
-    }
-    i++;
+    i = found?.end ?? i + 1;
   }
-
-  if (depth > 0) {
-    return {
-      line: commentStartLine,
-      column: commentStartColumn,
-      offset: commentStartOffset,
-    };
-  }
-
   return null;
 }
 
 /**
- * Uppercase ST source while preserving case inside string literals,
- * wide string literals, block comments, and line comments.
+ * `text` in upper case, but for a character whose upper case is longer ('ß'
+ * gives 'SS'), so offsets stay those of the source, and for a non-ASCII one
+ * whose upper case is ASCII ('ı' is not I).
+ */
+function upperCase(text: string): string {
+  return text
+    .replace(/[a-z]+/g, (run) => run.toUpperCase())
+    .replace(/[^\0-\x7f]/g, (ch) => {
+      const upper = ch.toUpperCase();
+      return upper.length === ch.length && upper >= "\u0080" ? upper : ch;
+    });
+}
+
+/**
+ * Uppercase ST source while preserving case inside string literals, comments
+ * and the C++ code of `{external ...}`.
  * IEC 61131-3 is case-insensitive, so this normalizes identifiers/keywords.
  * The result has the source's length: a character whose upper case is longer
  * is kept as written.
  */
 export function uppercaseSource(source: string): string {
-  const len = source.length;
-  const out: string[] = new Array<string>(len);
-  let i = 0;
-
-  // Helper to get char at position (always valid when i < len)
-  const at = (pos: number): string => source.charAt(pos);
-
-  while (i < len) {
-    const ch = at(i);
-
-    // Single-quoted string literal: preserve case
-    if (ch === "'") {
-      out[i] = ch;
+  let out = "";
+  let from = 0;
+  for (let i = 0; i < source.length; ) {
+    const found = stretchAt(source, i);
+    if (found === undefined) {
       i++;
-      while (i < len) {
-        const sc = at(i);
-        if (sc === "$" && i + 1 < len) {
-          out[i] = sc;
-          out[i + 1] = at(i + 1);
-          i += 2;
-          continue;
-        }
-        if (sc === "'" && i + 1 < len && at(i + 1) === "'") {
-          out[i] = sc;
-          out[i + 1] = "'";
-          i += 2;
-          continue;
-        }
-        out[i] = sc;
-        if (sc === "'") {
-          i++;
-          break;
-        }
-        i++;
-      }
       continue;
     }
-
-    // Double-quoted wide string literal: preserve case
-    if (ch === '"') {
-      out[i] = ch;
-      i++;
-      while (i < len) {
-        const sc = at(i);
-        if (sc === "$" && i + 1 < len) {
-          out[i] = sc;
-          out[i + 1] = at(i + 1);
-          i += 2;
-          continue;
-        }
-        out[i] = sc;
-        if (sc === '"') {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-
-    // Block comment (* ... *): preserve case, nesting supported
-    if (ch === "(" && i + 1 < len && at(i + 1) === "*") {
-      let depth = 1;
-      out[i] = ch;
-      out[i + 1] = "*";
-      i += 2;
-      while (i < len && depth > 0) {
-        const c = at(i);
-        if (c === "(" && i + 1 < len && at(i + 1) === "*") {
-          out[i] = c;
-          out[i + 1] = "*";
-          i += 2;
-          depth++;
-        } else if (c === "*" && i + 1 < len && at(i + 1) === ")") {
-          out[i] = c;
-          out[i + 1] = ")";
-          i += 2;
-          depth--;
-        } else {
-          out[i] = c;
-          i++;
-        }
-      }
-      continue;
-    }
-
-    // Line comment // ... : preserve case
-    if (ch === "/" && i + 1 < len && at(i + 1) === "/") {
-      while (i < len && at(i) !== "\n") {
-        out[i] = at(i);
-        i++;
-      }
-      continue;
-    }
-
-    // External code pragma {external ...}: uppercase the tag, preserve body
-    if (ch === "{") {
-      // Skip whitespace after {
-      let probe = i + 1;
-      while (probe < len && /\s/.test(at(probe))) probe++;
-      const keyword = source.substring(probe, probe + 8);
-      if (keyword.toLowerCase() === "external") {
-        // Found {external ...} — preserve body as-is except uppercase the opening keyword
-        out[i] = "{";
-        i++;
-        // Copy whitespace
-        while (i < probe) {
-          out[i] = at(i);
-          i++;
-        }
-        // Uppercase "external"
-        for (let k = 0; k < 8 && i < len; k++, i++) {
-          out[i] = at(i).toUpperCase();
-        }
-        // Now preserve everything else until matching }, counting nested braces
-        let depth = 1;
-        while (i < len && depth > 0) {
-          const pc = at(i);
-          // Handle string literals inside external code
-          if (pc === '"' || pc === "'") {
-            out[i] = pc;
-            i++;
-            while (i < len && at(i) !== pc) {
-              if (at(i) === "\\") {
-                out[i] = at(i);
-                i++;
-              }
-              if (i < len) {
-                out[i] = at(i);
-                i++;
-              }
-            }
-            if (i < len) {
-              out[i] = at(i);
-              i++;
-            }
-            continue;
-          }
-          // Handle C++ line comments inside external code
-          if (pc === "/" && i + 1 < len && at(i + 1) === "/") {
-            while (i < len && at(i) !== "\n") {
-              out[i] = at(i);
-              i++;
-            }
-            continue;
-          }
-          // Handle C++ block comments inside external code
-          if (pc === "/" && i + 1 < len && at(i + 1) === "*") {
-            out[i] = at(i);
-            out[i + 1] = at(i + 1);
-            i += 2;
-            while (i < len - 1) {
-              if (at(i) === "*" && at(i + 1) === "/") {
-                out[i] = at(i);
-                out[i + 1] = at(i + 1);
-                i += 2;
-                break;
-              }
-              out[i] = at(i);
-              i++;
-            }
-            continue;
-          }
-          if (pc === "{") depth++;
-          else if (pc === "}") depth--;
-          out[i] = at(i);
-          i++;
-        }
-        continue;
-      }
-    }
-
-    // Everything else: uppercase, unless that lengthens the character
-    // ('ß' gives 'SS'), so offsets and columns stay those of the source.
-    // A non-ASCII character never becomes ASCII ('ı' is not I).
-    const upper = ch.toUpperCase();
-    out[i] =
-      upper.length === ch.length && (ch < "\u0080" || upper >= "\u0080")
-        ? upper
-        : ch;
-    i++;
+    // A pragma's marks are no code, but its words have no case either
+    const kept =
+      found.kind === "pragma"
+        ? found.end
+        : found.kind === "external"
+          ? (externalTagEnd(source, i) ?? i)
+          : i;
+    out += upperCase(source.slice(from, kept)) + source.slice(kept, found.end);
+    from = i = found.end;
   }
+  return out + upperCase(source.slice(from));
+}
 
-  return out.join("");
+const UNTERMINATED_PRAGMA = "Unterminated pragma: '{' has no closing '}'";
+const UNCLOSED_COMMENT = "Unclosed block comment";
+const UNCLOSED_LITERAL = /^No ['"] closes the literal that starts here/;
+const MISSING_QUOTE = "The literal that starts here runs on to line ";
+
+/**
+ * Whether `message` is of a comment, pragma or literal without its closing
+ * mark: how much of the source it covers is not known.
+ */
+export function isOpenEnded(message: string): boolean {
+  return (
+    message === UNTERMINATED_PRAGMA ||
+    message === UNCLOSED_COMMENT ||
+    UNCLOSED_LITERAL.test(message) ||
+    message.startsWith(MISSING_QUOTE)
+  );
+}
+
+const LINE_END = /\r\n|\r|\n/;
+
+/** The string and character literals among `tokens` that hold a line end. */
+export function multilineLiterals(tokens: readonly IToken[]): IToken[] {
+  return tokens.filter(
+    (t) => QUOTED_LITERALS.has(t.tokenType.name) && LINE_END.test(t.image),
+  );
+}
+
+/**
+ * The error of a quote never closed that pairs with a later literal's: the
+ * first error of the source then stands at the literal over a line end it
+ * opens, or right after it. `errors` are the parser's, by their tokens.
+ */
+export function missingQuoteErrors(
+  lexed: ILexingResult,
+  errors: ReadonlyArray<{ token: IToken }>,
+): ILexingError[] {
+  const long = multilineLiterals(lexed.tokens);
+  if (long.length === 0) return [];
+  const at = [
+    ...lexed.errors
+      .filter((e) => UNCLOSED_LITERAL.test(e.message))
+      .map((e) => e.offset),
+    // The end of the source has no offset
+    ...errors.map((e) => e.token.startOffset).filter((o) => o >= 0),
+  ];
+  if (at.length === 0) return [];
+  const first = Math.min(...at);
+  const open = long.find((t) => {
+    const next = lexed.tokens[lexed.tokens.indexOf(t) + 1];
+    return (
+      first === t.startOffset ||
+      first === t.endOffset! + 1 ||
+      first === next?.startOffset
+    );
+  });
+  if (open === undefined) return [];
+  const quote = /['"]/.exec(open.image)?.[0] ?? "'";
+  return [
+    {
+      offset: open.startOffset,
+      line: open.startLine,
+      column: open.startColumn,
+      length: open.image.split(LINE_END)[0]!.length,
+      message: `${MISSING_QUOTE}${open.endLine}, where the source goes wrong: its closing ${quote} seems to be missing ($${quote} is a quote inside a literal; write $$ for a dollar sign)`,
+    },
+  ];
 }
 
 /**
@@ -1164,7 +872,7 @@ function checkPragmas(
   for (const err of result.errors) {
     const ch = lexed.charAt(err.offset);
     if (ch === "{" && err.message.startsWith("unexpected character")) {
-      err.message = "Unterminated pragma: '{' has no closing '}'";
+      err.message = UNTERMINATED_PRAGMA;
     } else if (ch === "}" && err.message.startsWith("unexpected character")) {
       err.message =
         "Unexpected '}' outside a pragma (pragmas do not nest; the first '}' ends one)";
@@ -1184,6 +892,70 @@ function checkPragmas(
   result.errors.sort((a, b) => a.offset - b.offset);
 }
 
+/** The tokens whose image is, or holds after its prefix, a quoted literal. */
+const QUOTED_LITERALS: ReadonlySet<string> = new Set([
+  StringLiteral.name,
+  WideStringLiteral.name,
+  CharLiteral.name,
+  TypedStringLiteral.name,
+]);
+
+/**
+ * Errors, in place, for a doubled quote and for a `$` that starts no escape
+ * (Ed. 3 Tables 6 and 7) in a string or character literal, and a clear
+ * message at a quote that no other closes. Errors end up sorted by offset.
+ */
+function checkStringLiterals(result: ILexingResult, lexed: string): void {
+  for (const err of result.errors) {
+    const ch = lexed.charAt(err.offset);
+    if (
+      (ch === "'" || ch === '"') &&
+      err.message.startsWith("unexpected character")
+    ) {
+      err.message = `No ${ch} closes the literal that starts here ($${ch} is a quote inside a literal; write $$ for a dollar sign)`;
+    }
+  }
+  for (const token of result.tokens) {
+    if (!QUOTED_LITERALS.has(token.tokenType.name)) continue;
+    const text = token.image;
+    const open = text.search(/['"]/);
+    if (open < 0) continue;
+    const quote = text.charAt(open);
+    const prefix = text.slice(0, open).toUpperCase();
+    const wide = prefix === "" ? quote === '"' : prefix.startsWith("W");
+    const digits = wide && !(prefix === "WSTRING#" && quote === "'") ? 4 : 2;
+    const escape = new RegExp(
+      `^\\$(?:[$LNPRT${quote}]|[0-9A-F]{${digits}})`,
+      "i",
+    );
+    for (let i = open + 1; i < text.length - 1; i++) {
+      const c = text.charAt(i);
+      if (c !== "$" && c !== quote) continue;
+      // The closing quote is part of no escape
+      const found = escape.exec(text.slice(i, -1));
+      if (found !== null) {
+        i += found[0].length - 1;
+        continue;
+      }
+      const before = text.slice(0, i).split(/\r\n|\r|\n/);
+      const last = before[before.length - 1]!.length;
+      result.errors.push({
+        offset: token.startOffset + i,
+        line: (token.startLine ?? 1) + before.length - 1,
+        column:
+          before.length === 1 ? (token.startColumn ?? 1) + last : last + 1,
+        length: c === quote ? 2 : 1,
+        message:
+          c === quote
+            ? `A quote inside a literal is written $${quote}, not ${quote}${quote}`
+            : `$ must be followed by $, ${quote}, L, N, P, R, T or ${digits === 4 ? "four" : "two"} hexadecimal digits; write $$ for a dollar sign`,
+      });
+      if (c === quote) i++;
+    }
+  }
+  result.errors.sort((a, b) => a.offset - b.offset);
+}
+
 /**
  * A pragma token's text as written in `source` (the lexer sees uppercased
  * text). Falls back to the token image if the offsets do not line up.
@@ -1196,7 +968,9 @@ export function pragmaSourceText(tok: IToken, source: string): string {
     tok.startOffset,
     tok.startOffset + tok.image.length,
   );
-  return slice.toUpperCase() === tok.image.toUpperCase() ? slice : tok.image;
+  return loneCrAsLf(slice).toUpperCase() === loneCrAsLf(tok.image).toUpperCase()
+    ? slice
+    : tok.image;
 }
 
 /** Longest pragma text quoted in a diagnostic before it is shortened. */
@@ -1220,6 +994,11 @@ export function shortPragmaText(image: string): string {
  * too when it shows (not only format, control, separator or mark characters).
  */
 function nameLetterMessage(cluster: string): string {
+  const ascii = ASCII_OPERATORS.get(cluster) ?? ASCII_QUOTES.get(cluster);
+  if (ascii !== undefined) {
+    const point = cluster.charCodeAt(0).toString(16).toUpperCase();
+    return `'${cluster}' (U+${point.padStart(4, "0")}) is not a character of ST: write ${ascii}`;
+  }
   const chars = [...cluster];
   const points = chars
     .map(
@@ -1232,6 +1011,67 @@ function nameLetterMessage(cluster: string): string {
   );
   const shown = visible ? `'${cluster}' (${points})` : points;
   return `${shown} is not allowed in a name: identifiers use A–Z, digits and _`;
+}
+
+/** Signs of a text editor or another notation, and the ASCII that ST writes for them. */
+const ASCII_OPERATORS: ReadonlyMap<string, string> = new Map([
+  ["\u2264", "<="],
+  ["\u2265", ">="],
+  ["\u2260", "<>"],
+  ["\u2010", "-"],
+  ["\u2011", "-"],
+  ["\u2012", "-"],
+  ["\u2013", "-"],
+  ["\u2014", "-"],
+  ["\u2212", "-"],
+  ["\u00D7", "*"],
+  ["\u2217", "*"],
+  ["\u00F7", "/"],
+  ["\u2215", "/"],
+  ["\u2026", ".."],
+  ["\u2025", ".."],
+  // Full-width ( ) * + , - . / : ; < = >
+  ...[..."()*+,-./:;<=>"].map((c): [string, string] => [
+    String.fromCharCode(c.charCodeAt(0) + 0xfee0),
+    c,
+  ]),
+]);
+
+/** Typographic quotes, and the straight one. */
+const ASCII_QUOTES: ReadonlyMap<string, string> = new Map([
+  ...[..."\u2018\u2019\u201A\u201B\u2032\uFF07"].map((c): [string, string] => [
+    c,
+    "'",
+  ]),
+  ...[..."\u201C\u201D\u201E\u201F\u2033\uFF02"].map((c): [string, string] => [
+    c,
+    '"',
+  ]),
+]);
+
+/** What ST writes for a sign of another language, by the sign's first character. */
+const OTHER_SIGNS: Readonly<Record<string, string>> = {
+  "!": "a negation is written NOT",
+  "%": "the remainder is written MOD, and a direct address %IX0.0, %QW2 or %MD4",
+  "?": "a choice between two values is written SEL(condition, ifFalse, ifTrue)",
+  "|": "a logical or bitwise or is written OR",
+  "~": "a bitwise complement is written NOT",
+};
+
+/** Replace, in place, the lexer's own text at characters that start no token. */
+function nameOtherSigns(result: ILexingResult, lexed: string): void {
+  for (const err of result.errors) {
+    if (!err.message.startsWith("unexpected character")) continue;
+    const end = err.offset + err.length;
+    const text = lexed.slice(err.offset, end);
+    const hint =
+      text === "!" && lexed.charAt(end) === "="
+        ? "not equal is written <>"
+        : OTHER_SIGNS[text.charAt(0)];
+    err.message =
+      `Unexpected character${text.length > 1 ? "s" : ""} '${text}'` +
+      (hint !== undefined ? `: ${hint}` : "");
+  }
 }
 
 /** A combining mark or a zero-width joiner, kept with the character before it. */
@@ -1346,9 +1186,10 @@ function collectRefused(
 }
 
 /**
- * Lexes `source` as if its refused characters were not there: a first pass
- * finds and refuses them, a second lexes the text without them, its tokens
- * and errors mapped back to the source's offsets, lines and columns.
+ * Lexes `source` as if its refused characters were not there, or were the
+ * operator they look like: a first pass finds and refuses them, a second lexes
+ * the text without them, its tokens and errors mapped back to the source's
+ * offsets, lines and columns.
  */
 function lexWithoutRefused<R extends ILexingResult>(
   source: string,
@@ -1366,6 +1207,10 @@ function lexWithoutRefused<R extends ILexingResult>(
     if (from < k) continue;
     text += source.slice(k, from);
     for (let i = k; i < from; i++) at.push(i);
+    // An operator's look-alike is read as the operator, so that no error follows from it
+    const ascii = ASCII_OPERATORS.get(source.slice(from, to)) ?? "";
+    text += ascii;
+    for (let i = 0; i < ascii.length; i++) at.push(from);
     k = to;
   }
   text += source.slice(k);
@@ -1402,10 +1247,6 @@ function lexWithoutRefused<R extends ILexingResult>(
     const last = at[stripped + e.length - 1];
     if (last !== undefined) e.length = last + 1 - e.offset;
     if (e.line !== undefined) e.column = column(e.offset, e.line);
-    e.message = e.message.replace(
-      `at offset: ${stripped},`,
-      `at offset: ${e.offset},`,
-    );
   }
   second.errors.push(...refusals.errors);
   second.errors.sort((a, b) => a.offset - b.offset);
@@ -1441,11 +1282,13 @@ function lexOnce(
       line: unclosedComment.line,
       column: unclosedComment.column,
       length: 2,
-      message: "Unclosed block comment",
+      message: UNCLOSED_COMMENT,
     });
   }
 
   checkPragmas(result, source, upperSource);
+  checkStringLiterals(result, upperSource);
+  nameOtherSigns(result, upperSource);
   return result;
 }
 

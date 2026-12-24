@@ -144,7 +144,7 @@ END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR_EXTERNAL ${ORDER}; END_VAR
+VAR_EXTERNAL ${ORDER.replace(/ := \[[^\]]*\]/g, "")}; END_VAR
 VAR
   arr : ARRAY[0..3] OF INT := [4, 5, 6, 7]; k : ARRAY[0..1] OF INT; w : WORD; n : INT; h : Holder;
   v : ARRAY[0..6] OF INT;

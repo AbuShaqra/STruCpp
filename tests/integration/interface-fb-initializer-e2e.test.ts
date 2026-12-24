@@ -59,16 +59,18 @@ PROGRAM Main
 VAR
   fb : FB; fb2 : FB2; fb3 : FB3; h : Holder;
   ip1 : I := fb; ip2 : I := fb2; ip3 : I := fb3;
-  ic : I2 := fb3; ia : I := ic;
+  ic : I2 := fb3; ia : I := ic; same : I;
   r1, r2, r3, r4, r5, r6, r7 : INT;
   b1, b2 : BOOL;
 END_VAR
 fb.x := 9;
 r1 := ip1.Get();
-b1 := ip1 = fb;
+same := fb;
+b1 := ip1 = same;
 h.fb.x := 7;
 r2 := h.ip.Get();
-b2 := h.ip = h.fb;
+same := h.fb;
+b2 := h.ip = same;
 fb2.x := 6;
 r3 := ip2.Get();
 r4 := ip3.Get();
@@ -127,10 +129,11 @@ VAR_GLOBAL
   gfb : FB;
 END_VAR
 PROGRAM Main
-VAR s : Self; r1, r2 : INT; b : BOOL; END_VAR
+VAR s : Self; r1, r2 : INT; b : BOOL; same : I; END_VAR
 gfb.x := 13;
 r1 := gip.Get();
-b := gip = gfb;
+same := gfb;
+b := gip = same;
 r2 := s.ip.Get();
 END_PROGRAM
 `,

@@ -27,7 +27,7 @@ b3 := EQ(MAX(SHL(1, 40), li), li);
 b4 := EQ(MIN(SHL(1, 40) + 1, li), li);
 b5 := EQ(LIMIT(0, SHL(1, 40), li + 1), li);
 b6 := EQ(SEL(TRUE, li, SHL(1, 40)), li);
-b7 := EQ(MUX(FALSE, li, SHL(1, 40)), li);
+b7 := EQ(MUX(0, li, SHL(1, 40)), li);
 END_PROGRAM`;
 
 describe("G1/G2: comparison width in operator and function forms", () => {
@@ -86,7 +86,7 @@ END_PROGRAM`,
       { ...options, features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
   });
 
   it("takes the referent of an alias of REFERENCE TO", () => {
@@ -104,8 +104,8 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
-    expect(r.cppCode).toContain("= &(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
+    expect(r.cppCode).toContain("= strucpp::iec_ref_address(");
   });
 
   it("takes the referent of a local alias of REFERENCE TO", () => {
@@ -119,7 +119,7 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("strucpp::REF(strucpp::iec_ref(");
+    expect(r.cppCode).toContain("strucpp::iec_ref_of(");
   });
 
   it("keeps a REF_TO alias's level in REF(), as the inline spelling does", () => {

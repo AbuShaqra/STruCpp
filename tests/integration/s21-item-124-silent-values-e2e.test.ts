@@ -911,25 +911,19 @@ END_PROGRAM
     ).toBe("4");
   });
 
-  it("takes a POU-named control as the POU's result even when a parameter has that name", () => {
-    expect(
-      run(
-        `FUNCTION FU : UINT
+  it("refuses a parameter named as its FUNCTION, whose name is the result", () => {
+    const { errors } = compile(`FUNCTION FU : UINT
 VAR_INPUT FU : INT; END_VAR
-VAR k : INT; END_VAR
-k := 0;
-FOR FU := 5 TO 40000 BY 10000 DO k := k + 1; END_FOR;
-FU := INT_TO_UINT(k);
+FOR FU := 5 TO 40000 BY 10000 DO ; END_FOR;
 END_FUNCTION
 PROGRAM Main
 VAR R : ARRAY[0..0] OF LINT; END_VAR
 R[0] := FU(1);
 END_PROGRAM
-`,
-        1,
-        "s21_124_fnparamfor",
-      ),
-    ).toBe("4");
+`);
+    expect(errors.map((e) => e.message)).toEqual([
+      "Variable 'FU' has the name of its FUNCTION 'FU', which names the result; rename the variable",
+    ]);
   });
 
   it("takes a method-named control as the method's result when a member has that name", () => {

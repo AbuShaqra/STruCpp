@@ -236,7 +236,7 @@ END_PROGRAM
     ]);
   });
 
-  it("checks REF_TO ARRAY inputs and refuses it as a VAR_IN_OUT", () => {
+  it("checks REF_TO ARRAY inputs and an array given to a VAR_IN_OUT of it", () => {
     expect(
       errorsOf(`FUNCTION F : INT
 VAR_INPUT p : REF_TO ARRAY[0..1] OF INT; END_VAR
@@ -262,7 +262,7 @@ fb(r := a);
 END_PROGRAM
 `),
     ).toEqual([
-      "2: A VAR_IN_OUT cannot be a REF_TO ARRAY in FUNCTION_BLOCK 'FB'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+      "5: VAR_IN_OUT 'r' of type REF_TO ARRAY[0..1] OF INT cannot refer to a variable of type ARRAY[0..1] OF INT; pass a variable set with REF(...)",
     ]);
   });
 
@@ -426,7 +426,7 @@ END_PROGRAM
     ]);
   });
 
-  it("validates and refuses a REF_TO ARRAY TYPE alias as an input or VAR_IN_OUT", () => {
+  it("validates a REF_TO ARRAY TYPE alias as an input or VAR_IN_OUT", () => {
     expect(
       errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
 FUNCTION F : INT
@@ -453,7 +453,7 @@ fb(r := a);
 END_PROGRAM
 `),
     ).toEqual([
-      "3: A VAR_IN_OUT cannot be a REF_TO ARRAY in FUNCTION_BLOCK 'FB'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+      "6: VAR_IN_OUT 'r' of type RA cannot refer to a variable of type ARRAY[0..1] OF INT; pass a variable set with REF(...)",
     ]);
   });
 

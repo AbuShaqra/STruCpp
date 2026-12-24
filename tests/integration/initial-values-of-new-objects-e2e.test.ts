@@ -22,7 +22,10 @@ const FEATURES = (
       "utf8",
     ),
   ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  // Its blocks and STRUCTs have no enable_dynamic_creation
+  .filter((f) => f !== "dynamic_creation_attribute")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 /** Title, libraries (each may use the ones before it), program, printed `r`. */
 const RUNS: Array<[string, Array<[string, string]>, string, string]> = [

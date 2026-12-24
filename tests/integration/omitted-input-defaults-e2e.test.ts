@@ -50,7 +50,7 @@ describe.skipIf(!hasGpp)("omitted inputs take their default — g++ e2e", () => 
         IF e <> ALPHA THEN M := -1; END_IF
       END_METHOD
       METHOD Run : INT
-        Run := M(1) + M();
+        Run := M(x := 1) + M();
       END_METHOD
         o := i * 10 + j;
       END_FUNCTION_BLOCK
@@ -64,7 +64,7 @@ describe.skipIf(!hasGpp)("omitted inputs take their default — g++ e2e", () => 
         r2 := F_T(1);
         r3 := F_T();
         r4 := F_T(s := st);
-        r5 := fb.M(2);
+        r5 := fb.M(x := 2);
         r6 := fb.Run();
         fb(i := 1, j := 2);
         fb(j := 3);

@@ -57,8 +57,8 @@ END_FUNCTION_BLOCK
     expect(header.slice(end - 4, end + 1)).toEqual([
       "public:",
       "    // Test mock infrastructure",
-      "    bool __mocked_ = false;",
-      "    struct { int call_count = 0; } __mock_state_;",
+      "    strucpp::MockFlag __mocked_;",
+      "    struct { strucpp::MockCount call_count; } __mock_state_;",
       "};",
     ]);
     const cpp = hooked.cpp.split("\n");
@@ -179,7 +179,7 @@ END_PROGRAM
           test.headerCode.indexOf(`class ${name} {`),
         );
         expect(cls.slice(0, cls.indexOf("\n};"))).toContain(
-          "bool __mocked_ = false;",
+          "strucpp::MockFlag __mocked_;",
         );
         const body = test.cppCode.slice(
           test.cppCode.indexOf(`void ${name}::operator()() {`),

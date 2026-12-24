@@ -108,8 +108,8 @@ export function bindStdFunctionArguments(
     }
     if (arg.isOutput) {
       issues.push({
-        severity: "warning",
-        message: `Output argument '=>' used for input parameter '${slotName(slot, params).toLowerCase()}' — did you mean ':='?`,
+        severity: "error",
+        message: `'${arg.name}' is no VAR_OUTPUT: give it with ':=', not '=>'`,
         argument: arg,
       });
     }

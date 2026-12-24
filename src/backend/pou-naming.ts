@@ -44,6 +44,7 @@ import type {
 } from "../semantic/symbol-table.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type {
   ProjectModel,
   ProjectVarDeclaration,
@@ -80,8 +81,8 @@ const EMBEDDED_TYPE_NAME = /^(__INLINE_ARRAY_|__VLA_\d+D_)(.+)$/i;
 export interface LibraryCppNames {
   /** Upper-cased FUNCTION_BLOCK, INTERFACE and TYPE name → C++ name. */
   types: ReadonlyMap<string, string>;
-  /** The enumeration types among {@link types}. */
-  enums: ReadonlySet<string>;
+  /** The enumeration types among {@link types}, with their upper-cased values; none for an older archive's. */
+  enums: ReadonlyMap<string, ReadonlySet<string>>;
   /** Upper-cased FUNCTION name → the upper-cased library declaring it and its C++ name. */
   functions: ReadonlyMap<string, LibraryFunctionCppName>;
 }
@@ -97,7 +98,7 @@ export function libraryCppNames(
   archives: readonly StlibArchive[],
 ): LibraryCppNames {
   const types = new Map<string, string>();
-  const enums = new Set<string>();
+  const enums = new Map<string, ReadonlySet<string>>();
   const functions = new Map<string, LibraryFunctionCppName>();
   const seenTypes = new Set<string>();
   const seenFunctions = new Set<string>();
@@ -105,7 +106,10 @@ export function libraryCppNames(
     const m = archive.manifest;
     for (const fn of m.functions) {
       const upper = fn.name.toUpperCase();
-      if (seenFunctions.has(upper)) continue;
+      // The standard functions stand beside a library's (library-overload.ts)
+      if (seenFunctions.has(upper) || m.name === STD_FUNCTIONS_LIBRARY) {
+        continue;
+      }
       seenFunctions.add(upper);
       if (fn.cppName !== undefined) {
         functions.set(upper, {
@@ -125,8 +129,12 @@ export function libraryCppNames(
       if (entry.cppName !== undefined) types.set(upper, entry.cppName);
     }
     for (const t of m.types) {
-      if (t.cppName !== undefined && t.kind === "enum") {
-        enums.add(t.name.toUpperCase());
+      const upper = t.name.toUpperCase();
+      if (t.cppName !== undefined && t.kind === "enum" && !enums.has(upper)) {
+        enums.set(
+          upper,
+          new Set((t.members ?? []).map((v) => v.name.toUpperCase())),
+        );
       }
     }
   }
@@ -286,8 +294,8 @@ class PouRenamer {
     readonly types: ReadonlyMap<string, string>,
     /** Upper-cased FUNCTION name → C++ name. */
     readonly functions: ReadonlyMap<string, string>,
-    /** The enumeration types among {@link types}. */
-    private readonly enumTypes: ReadonlySet<string>,
+    /** The enumeration types among {@link types}, with their values. */
+    private readonly enumTypes: ReadonlyMap<string, ReadonlySet<string>>,
     /** Library FUNCTIONs emitted under a C++ name of their own, by upper-cased name. */
     private readonly libraryFunctions: ReadonlyMap<
       string,
@@ -320,6 +328,18 @@ class PouRenamer {
     return element !== undefined ? `${m![1]}${element}` : name;
   }
 
+  /** Whether `E#A` or `E.A` is a value of enumeration `upper`, not a member of a variable of its name. */
+  private namesEnumValue(v: VariableExpression, upper: string): boolean {
+    if (v.typedLiteral === true) return true;
+    const member = v.fieldAccess[0];
+    if (member === undefined) return false;
+    const values = this.enumTypes.get(upper);
+    if (values !== undefined && values.size > 0) {
+      if (!values.has(member.toUpperCase())) return false;
+    }
+    return v.resolvedType === undefined || v.resolvedType.typeKind === "enum";
+  }
+
   /**
    * Rewrite every reference under `node`. `ownFunction` is the upper-cased
    * name of the FUNCTION whose body this is: its result variable.
@@ -333,27 +353,11 @@ class PouRenamer {
   ): void {
     walkAST(node, (n) => {
       this.renameType((n as ASTNode & { resolvedType?: IECType }).resolvedType);
-      const casts = n as ASTNode & {
-        enumTargetCast?: string;
-        enumBaseFrom?: string;
-        enumBaseCast?: string;
-        enumResultCast?: string;
-        enumResultBase?: string;
-      };
-      if (casts.enumTargetCast !== undefined) {
-        casts.enumTargetCast = this.typeName(casts.enumTargetCast);
-      }
-      if (casts.enumBaseFrom !== undefined) {
-        casts.enumBaseFrom = this.typeName(casts.enumBaseFrom);
-      }
-      if (casts.enumBaseCast !== undefined) {
-        casts.enumBaseCast = this.typeName(casts.enumBaseCast);
-      }
-      if (casts.enumResultCast !== undefined) {
-        casts.enumResultCast = this.typeName(casts.enumResultCast);
-      }
-      if (casts.enumResultBase !== undefined) {
-        casts.enumResultBase = this.typeName(casts.enumResultBase);
+      const annotated = n as ASTNode &
+        Partial<Record<(typeof TYPE_NAME_ANNOTATIONS)[number], string>>;
+      for (const key of TYPE_NAME_ANNOTATIONS) {
+        const name = annotated[key];
+        if (name !== undefined) annotated[key] = this.typeName(name);
       }
       const nested = n as ASTNode & {
         enumControl?: { type: string; base: string };
@@ -380,6 +384,11 @@ class PouRenamer {
           // Fields inherited through EXTENDS are not walked: rename them here.
           (n as StructDefinition).fields.forEach((field, i) => {
             this.renameTypeRef(field.type);
+            if (field.libraryDefault !== undefined) {
+              field.libraryDefault.struct = this.typeName(
+                field.libraryDefault.struct,
+              );
+            }
             const inherited =
               i < ((n as StructDefinition).inheritedDeclarations ?? 0);
             if (inherited && field.initialValue !== undefined) {
@@ -414,7 +423,7 @@ class PouRenamer {
             v.name = this.typeName(v.name);
           } else if (
             this.enumTypes.has(upper) &&
-            (v.typedLiteral === true || v.fieldAccess.length > 0)
+            this.namesEnumValue(v, upper)
           ) {
             v.name = this.typeName(v.name);
           } else if (upper === ownFunction && this.functions.has(upper)) {
@@ -467,6 +476,21 @@ class PouRenamer {
     }
   }
 }
+
+/** What analysis sets on an expression that is a type's name. */
+const TYPE_NAME_ANNOTATIONS = [
+  "enumTargetCast",
+  "enumBaseFrom",
+  "enumBaseCast",
+  "enumResultCast",
+  "enumResultBase",
+  "addressInto",
+  "boundAs",
+  "structCopyFrom",
+  "structCopyTo",
+  "structCaptureFrom",
+  "structCaptureTo",
+] as const;
 
 const ELEMENTARY: ReadonlySet<IECType> = new Set(
   Object.values(ELEMENTARY_TYPES),
@@ -660,15 +684,18 @@ export function renameRuntimeCollidingPous(
     ...[...library.types].filter(([upper]) => !ownNames.has(upper)),
     ...ownTypes,
   ]);
-  const enumTypes = new Set([
-    ...ast.types
-      .filter(
-        (t) =>
-          t.definition.kind === "EnumDefinition" &&
-          ownTypes.has(t.name.toUpperCase()),
-      )
-      .map((t) => t.name.toUpperCase()),
-    ...[...library.enums].filter((upper) => !ownNames.has(upper)),
+  const enumTypes = new Map<string, ReadonlySet<string>>([
+    ...[...library.enums].filter(([upper]) => !ownNames.has(upper)),
+    ...ast.types.flatMap(({ name, definition }) =>
+      definition.kind === "EnumDefinition" && ownTypes.has(name.toUpperCase())
+        ? [
+            [
+              name.toUpperCase(),
+              new Set(definition.members.map((m) => m.name.toUpperCase())),
+            ] as const,
+          ]
+        : [],
+    ),
   ]);
   const renamer = new PouRenamer(
     types,
@@ -894,7 +921,9 @@ function renameInProjectModel(model: ProjectModel, renamer: PouRenamer): void {
   }
   for (const fn of [...model.functions.values()]) {
     vars(fn.parameters);
-    fn.returnType = renamer.typeName(fn.returnType);
+    if (fn.returnType !== undefined) {
+      fn.returnType = renamer.typeName(fn.returnType);
+    }
     const cpp = renamer.functions.get(fn.name.toUpperCase());
     if (cpp !== undefined) {
       fn.name = cpp;

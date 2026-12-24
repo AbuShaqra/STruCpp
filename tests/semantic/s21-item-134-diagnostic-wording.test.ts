@@ -137,7 +137,7 @@ t.Nope := 1;
 END_PROGRAM`,
         [closed.archive],
       ),
-    ).toEqual(["Function block 'TON' has no member 'Nope'"]);
+    ).toEqual(["Function block 'Ton' has no member 'Nope'"]);
   });
 
   it("warns once when a default pads both a 1-D and a 2-D list", () => {

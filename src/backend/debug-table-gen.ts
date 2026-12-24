@@ -29,7 +29,11 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
-import { getProjectNamespace } from "../project-model.js";
+import {
+  getProjectNamespace,
+  instanceMemberName,
+  instancePathName,
+} from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import type {
   FunctionBlockSymbol,
@@ -47,6 +51,7 @@ import {
   memberFunctionNamesByFB,
   collisionsIn,
   typeShadowingMemberNames,
+  methodVariablesOf,
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
@@ -417,12 +422,26 @@ export interface DebugTableGenOptions {
   /** The primary source file: its file-level globals come first, before the
    *  additional sources' in file-name order. */
   primaryFile?: string;
+  /** The emitted libraries' RETAIN globals, listed after the unit's own. */
+  libraryGlobals?: readonly RetainedLibraryGlobal[];
+}
+
+/** A RETAIN global of a library the program emits. */
+export interface RetainedLibraryGlobal {
+  library: string;
+  name: string;
+  cppName: string;
+  type: TypeReference;
 }
 
 const DEFAULTS: Required<
   Omit<
     DebugTableGenOptions,
-    "md5" | "stringDefaultLength" | "globalConstants" | "primaryFile"
+    | "md5"
+    | "stringDefaultLength"
+    | "globalConstants"
+    | "primaryFile"
+    | "libraryGlobals"
   >
 > = {
   maxEntriesPerArray: 8000,
@@ -547,8 +566,12 @@ export function generateDebugTable(
   let silentSkips = false;
   /** The flags of the leaf being walked: a RETAIN one is warned about even in a silent walk. */
   let leafFlags = 0;
+  /** Only RETAIN leaves are listed: inside a library block's own VAR, which the debugger does not show. */
+  let retainOnly = false;
   const skip = (item: { path: string; reason: string }): void => {
-    if (silentSkips && (leafFlags & LEAF_FLAG_RETAIN) === 0) return;
+    if ((silentSkips || retainOnly) && (leafFlags & LEAF_FLAG_RETAIN) === 0) {
+      return;
+    }
     skipped.push(
       currentDecl !== undefined ? { ...item, decl: currentDecl } : item,
     );
@@ -579,6 +602,7 @@ export function generateDebugTable(
     /** A STRING / WSTRING leaf's capacity when it is not 254 (LEAF_FLAG_SIZED_STRING). */
     capacity?: number,
   ) => {
+    if (retainOnly && (flags & LEAF_FLAG_RETAIN) === 0) return;
     const tagName = IEC_NAME_TO_TAG[iecName.toUpperCase()];
     if (tagName === undefined) {
       skip({ path, reason: `unknown elementary type: ${iecName}` });
@@ -752,6 +776,7 @@ export function generateDebugTable(
     bit: number,
     flags: number,
   ): void => {
+    if (retainOnly && (flags & LEAF_FLAG_RETAIN) === 0) return;
     ensureRoom();
     const bucket = tail();
     const arrIdx = arrays.length - 1;
@@ -895,20 +920,82 @@ export function generateDebugTable(
           ...fbSym.inouts,
           ...fbSym.locals,
           ...(fbSym.temps ?? []),
+          ...(fbSym.methodVariables ?? []),
         ].map((v) => v.name.toUpperCase())
-      : fbSym.declaration.varBlocks
-          .filter((b) => b.blockType !== "VAR_EXTERNAL")
-          .flatMap((b) => b.declarations.flatMap((d) => d.names))
-          .map((n) => n.toUpperCase());
+      : [
+          ...fbSym.declaration.varBlocks
+            .filter((b) => b.blockType !== "VAR_EXTERNAL")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names))
+            .map((n) => n.toUpperCase()),
+          ...methodVariablesOf(fbSym.declaration).map((v) => v.key),
+        ];
 
   /**
    * The members of an instance of function block `fbSym` (written `shownName`):
    * those of the block it EXTENDS first, as C++ inherits them, then its own.
    * A member a derived block declares again (`hiddenBy`) is listed under its
-   * qualified name (`INST.FB_A::Y`, C++ `inst.FB_A::Y`), so each has one entry.
+   * qualified name (`INST.FB_A::Y`, C++ `inst.FB_A::Y`), so each has one entry;
+   * one only a derived METHOD hides keeps its plain path, C++ qualified.
    * `seen` holds the blocks walked already, so a cyclic chain ends.
    */
   const openStatics = new Set<string>();
+
+  /** Whether an instance of the type, declared without RETAIN, holds a member some block declares RETAIN. */
+  const retainingTypes = new Map<string, boolean>();
+  const holdsRetained = (type: TypeReference): boolean => {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      (type.elementReferenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    const name = (type.elementTypeName ?? type.name).toUpperCase();
+    const known = retainingTypes.get(name);
+    if (known !== undefined) return known;
+    if (IEC_NAME_TO_TAG[name] !== undefined || interfaceNames.has(name)) {
+      return false;
+    }
+    // A type that holds itself ends here
+    retainingTypes.set(name, false);
+    const found = retainedWithin(name);
+    retainingTypes.set(name, found);
+    return found;
+  };
+  const retainedWithin = (name: string): boolean => {
+    const def = symbolTables.lookupType(name)?.declaration?.definition;
+    if (def?.kind === "TypeReference") return holdsRetained(def);
+    if (def?.kind === "ArrayDefinition") return holdsRetained(def.elementType);
+    if (def?.kind === "StructDefinition") {
+      return def.fields.some((f) => holdsRetained(f.type));
+    }
+    const fb = symbolTables.lookupFunctionBlock(name);
+    if (fb === undefined) return false;
+    const base = symbolTables.lookupFunctionBlockBase(fb);
+    if (
+      base !== undefined &&
+      base !== fb &&
+      (retainingTypes.get(base.name.toUpperCase()) ??
+        retainedWithin(base.name.toUpperCase()))
+    ) {
+      return true;
+    }
+    return fb.libraryName !== undefined
+      ? [
+          ...fb.inputs,
+          ...fb.outputs,
+          ...fb.locals,
+          ...(fb.methodVariables ?? []),
+        ].some((v) => v.isRetain || holdsRetained(v.declaration.type))
+      : fb.declaration.varBlocks.some(
+          (b) =>
+            ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType) &&
+            (b.isRetain || b.declarations.some((d) => holdsRetained(d.type))),
+        ) ||
+          methodVariablesOf(fb.declaration).some(
+            ({ block, decl }) => block.isRetain || holdsRetained(decl.type),
+          );
+  };
+
   const visitFunctionBlock = (
     path: string,
     cppExpr: string,
@@ -927,13 +1014,15 @@ export function generateDebugTable(
     // A derived METHOD hides a member of its name unless this block renamed it
     const ownFunctions = fbInterfaceMethods.get(name);
     /** A member's path step and C++ member, qualified when a derived block hides it. */
-    const step = (member: string, cppMember: string): [string, string] =>
-      hiddenBy.has(member) ||
-      (hiddenByMethods.has(member) &&
+    const step = (member: string, cppMember: string): [string, string] => {
+      const qualified = `${cppName}::${cppMember}`;
+      if (hiddenBy.has(member)) return [`${name}::${member}`, qualified];
+      return hiddenByMethods.has(member) &&
         ownFunctions?.has(member) !== true &&
-        cppMember.toUpperCase() === member)
-        ? [`${name}::${member}`, `${cppName}::${cppMember}`]
+        cppMember.toUpperCase() === member
+        ? [member, qualified]
         : [member, cppMember];
+    };
     const base = fbSym.declaration.extends;
     if (base !== undefined) {
       const baseSym = symbolTables.lookupFunctionBlockBase(fbSym);
@@ -977,7 +1066,11 @@ export function generateDebugTable(
               `${path}.${seg}`,
               `${cppExpr}.${cpp}`,
               v.declaration.type,
-              flags,
+              applyBlockFlags(flags, {
+                isConstant: false,
+                isRetain: v.isRetain,
+                isNonRetain: v.isNonRetain === true,
+              }),
             ),
           );
         }
@@ -992,13 +1085,19 @@ export function generateDebugTable(
         // comes back in a configuration it could never have run into: a TON
         // with Q and ET but no STATE restarts its wait on the next scan.
         // Two reasons to descend into a library block's own VAR members:
-        // the instance is RETAINed, or the library itself declared one of them
-        // `VAR RETAIN` — which retains it in every instance, exactly as it
-        // does for a user-defined block.
+        // the instance is RETAINed, or the library itself declared one of them,
+        // or a member of a block one of them holds, `VAR RETAIN` — which
+        // retains it in every instance, as it does for a user-defined block.
         const instanceRetained = (flags & LEAF_FLAG_RETAIN) !== 0;
-        const localsToWalk = instanceRetained
-          ? fbSym.locals.filter((v) => v.isStatic !== true)
-          : fbSym.locals.filter((v) => v.isRetain);
+        const localsToWalk = [
+          ...fbSym.locals,
+          ...(fbSym.methodVariables ?? []),
+        ].filter((v) =>
+          instanceRetained
+            ? v.isStatic !== true
+            : v.isRetain ||
+              (v.isStatic !== true && holdsRetained(v.declaration.type)),
+        );
         if (localsToWalk.length > 0 || instanceRetained) {
           if (
             instanceRetained &&
@@ -1020,20 +1119,27 @@ export function generateDebugTable(
                 `and outputs are retained. Rebuild that library to retain the rest.`,
             });
           }
+          const outerRetainOnly = retainOnly;
           for (const v of localsToWalk) {
             const [seg, cpp] = step(
               v.name.toUpperCase(),
               libraryMemberCppName(v, name),
             );
+            retainOnly = outerRetainOnly || (!instanceRetained && !v.isRetain);
             inDecl(`${name}.${v.name.toUpperCase()}`, () =>
               visitTypeRef(
                 `${path}.${seg}`,
                 `${cppExpr}.${cpp}`,
                 v.declaration.type,
-                v.isRetain ? flags | LEAF_FLAG_RETAIN : flags,
+                applyBlockFlags(flags, {
+                  isConstant: false,
+                  isRetain: v.isRetain,
+                  isNonRetain: v.isNonRetain === true,
+                }),
               ),
             );
           }
+          retainOnly = outerRetainOnly;
         }
       });
     } else {
@@ -1077,6 +1183,38 @@ export function generateDebugTable(
           }
         }
       }
+      visitMethodVariables(path, cppExpr, fbSym.declaration, name, flags, step);
+    }
+  };
+
+  /**
+   * The retained VAR_INST variables of `owner`'s methods, `INST.METHOD.VAR`:
+   * state of the instance, not listed for the debugger otherwise.
+   */
+  const visitMethodVariables = (
+    path: string,
+    cppExpr: string,
+    owner: Parameters<typeof methodVariablesOf>[0],
+    ownerName: string,
+    flags: number,
+    step: (member: string, cppMember: string) => [string, string],
+  ): void => {
+    for (const { key, cppName, decl, block } of methodVariablesOf(owner)) {
+      const memberFlags = applyBlockFlags(flags, block);
+      const retained = (memberFlags & LEAF_FLAG_RETAIN) !== 0;
+      if (!retained && !holdsRetained(decl.type)) continue;
+      const [seg, cpp] = step(key, cppName);
+      const outerRetainOnly = retainOnly;
+      retainOnly = outerRetainOnly || !retained;
+      inDecl(`${ownerName}.${key}`, () =>
+        visitTypeRef(
+          `${path}.${seg}`,
+          `${cppExpr}.${cpp}`,
+          decl.type,
+          memberFlags,
+        ),
+      );
+      retainOnly = outerRetainOnly;
     }
   };
 
@@ -1373,6 +1511,13 @@ export function generateDebugTable(
       return;
     }
 
+    // A PROGRAM's instance held as a member, an element or a STRUCT field
+    const program = programByName.get(name);
+    if (program !== undefined) {
+      visitProgram(path, cppExpr, program, flags);
+      return;
+    }
+
     // A hoisted inline array of a library STRUCT field, whose archive records no shape
     if (libraryOwner !== undefined && name.startsWith("__INLINE_ARRAY_")) {
       skip({
@@ -1584,6 +1729,41 @@ export function generateDebugTable(
     }
   };
 
+  /** The variables of an instance of PROGRAM `prog`. */
+  const visitProgram = (
+    path: string,
+    cppExpr: string,
+    prog: ProgramDeclaration,
+    flags: number,
+  ): void => {
+    for (const block of prog.varBlocks) {
+      // Exclude VAR_EXTERNAL (points to globals handled separately) and
+      // VAR_TEMP / VAR_IN_OUT (not persistent state). Debugger address
+      // persistent local/input/output state.
+      if (
+        block.blockType !== "VAR" &&
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_OUTPUT"
+      ) {
+        continue;
+      }
+      const declFlags = applyBlockFlags(flags, block);
+      for (const decl of block.declarations) {
+        for (const varName of decl.names) {
+          inDecl(`${prog.name.toUpperCase()}.${varName.toUpperCase()}`, () =>
+            visitVarDecl(
+              path,
+              cppExpr,
+              { ...decl, names: [varName] },
+              declFlags,
+              prog.name,
+            ),
+          );
+        }
+      }
+    }
+  };
+
   // Configurations carry both VAR_GLOBAL declarations and the
   // resource → task → program-instance tree. Globals go first so they own
   // a dedicated bucket at the head of the table — that way edits to a
@@ -1664,13 +1844,21 @@ export function generateDebugTable(
     }
   }
 
+  for (const { library, name, cppName, type } of opts.libraryGlobals ?? []) {
+    const key = name.toUpperCase();
+    // A global of the unit or of an earlier library has the bare path
+    const path = seenGlobals.has(key) ? `${library.toUpperCase()}.${key}` : key;
+    seenGlobals.add(key);
+    inDecl(path, () => visitTypeRef(path, cppName, type, LEAF_FLAG_RETAIN));
+  }
+
   // Arrays filled so far hold globals only: the first program instance starts
   // a new array unless the current one is still empty.
   const globalArrayCount =
     tail().length > 0 ? arrays.length : arrays.length - 1;
 
-  // Walk configurations → resources → tasks → instances.
-  for (const config of projectModel.configurations) {
+  // Walk resources → tasks → instances of the configuration `configGlobal` is.
+  for (const config of projectModel.configurations.slice(0, 1)) {
     for (const resource of config.resources) {
       for (const task of resource.tasks) {
         for (const instance of task.programInstances) {
@@ -1680,42 +1868,15 @@ export function generateDebugTable(
           const prog = programByName.get(instance.programType.toUpperCase());
           if (!prog) continue;
 
-          const instName = instance.instanceName.toUpperCase();
+          const instName = instancePathName(instance).toUpperCase();
           const basePath = instName;
           // A reached program's instance is the shared header object; its
           // address stays a compile-time constant (the configuration holds a reference).
           const baseCpp = reached.has(prog.name.toUpperCase())
             ? `::${getProjectNamespace(projectModel)}::__program_${prog.name}`
-            : `${configGlobal}.${instance.instanceName}`;
+            : `${configGlobal}.${instanceMemberName(instance)}`;
 
-          for (const block of prog.varBlocks) {
-            // Exclude VAR_EXTERNAL (points to globals handled separately) and
-            // VAR_TEMP / VAR_IN_OUT (not persistent state). Debugger address
-            // persistent local/input/output state.
-            if (
-              block.blockType !== "VAR" &&
-              block.blockType !== "VAR_INPUT" &&
-              block.blockType !== "VAR_OUTPUT"
-            ) {
-              continue;
-            }
-            const declFlags = applyBlockFlags(0, block);
-            for (const decl of block.declarations) {
-              for (const varName of decl.names) {
-                inDecl(
-                  `${prog.name.toUpperCase()}.${varName.toUpperCase()}`,
-                  () =>
-                    visitVarDecl(
-                      basePath,
-                      baseCpp,
-                      { ...decl, names: [varName] },
-                      declFlags,
-                      prog.name,
-                    ),
-                );
-              }
-            }
-          }
+          visitProgram(basePath, baseCpp, prog, 0);
         }
       }
     }

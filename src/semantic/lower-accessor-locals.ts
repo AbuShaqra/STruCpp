@@ -28,6 +28,7 @@ import type {
   Argument,
   AssignmentStatement,
   CompilationUnit,
+  ForStatement,
   FunctionCallExpression,
   MethodCallExpression,
   RefAssignStatement,
@@ -462,6 +463,9 @@ function getterChangesInstance(
             changes = true;
           }
         }
+      } else if (node.kind === "ForStatement") {
+        const control = rootOf((node as ForStatement).controlVariable);
+        if (control !== self && isInstance(control)) changes = true;
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
         const root = rootOf(call.functionName);

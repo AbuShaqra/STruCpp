@@ -19,6 +19,7 @@ import {
   CompileOptions,
   CompileResult,
   CompileError,
+  SourceSpan,
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
@@ -37,10 +38,19 @@ import {
 } from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
-import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
+import {
+  multilineLiteralErrors,
+  toCompileErrors,
+  pragmaWarnings,
+} from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
-import { buildProjectModel } from "./project-model.js";
+import {
+  buildProjectModel,
+  updateAccumulatorTypes,
+  type ProjectModel,
+} from "./project-model.js";
+import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
   rewriteAmbiguousRefCalls,
@@ -70,6 +80,8 @@ import {
 import type {
   CompilationUnit,
   EnumType,
+  TestFile,
+  CallResultAccessExpression,
   FunctionCallExpression,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
@@ -85,6 +97,8 @@ import type {
 } from "./frontend/ast.js";
 import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
+import { lowerVariableLengthTypes } from "./frontend/lower-variable-length-types.js";
+import { unlockedTaskRaces } from "./semantic/task-races.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import {
   inlineElementRefusal,
@@ -97,21 +111,36 @@ import {
 import {
   libraryConstantTable,
   libraryEnumValueTable,
+  recordOf,
   resolveArrayBounds,
+  signRules,
 } from "./semantic/array-bounds.js";
 import {
+  dynamicCreationPragmas,
+  linkAlwaysPragmas,
+  markDynamicCreation,
+  markLinkAlways,
   markQualifiedOnly,
   markStrictEnums,
   qualifiedOnlyPragmas,
   strictEnumPragmas,
 } from "./semantic/qualified-only.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
+import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
+import { resolveClauseAliases } from "./semantic/oop-clauses.js";
+import { lowerEdgeInputs } from "./semantic/lower-edge-inputs.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
 } from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import {
+  blankRanges,
+  unusedUnparsed,
+  type ParsedText,
+  type TextRange,
+} from "./semantic/unparsed-declarations.js";
 import { lowerPropertyCalls } from "./semantic/lower-property-calls.js";
 import { qualifyOwnPropertyNames } from "./semantic/own-property-names.js";
 import { nameDeclaredNulls } from "./semantic/null-names.js";
@@ -130,8 +159,13 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
+  hiddenDeclarationRenames,
   lowerLibraryNamespaces,
+  lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
+  stNamespaceOfName,
+  type SiblingEmittedName,
+  type SiblingLibraryNamespace,
 } from "./semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -164,14 +198,17 @@ import {
   clashRenameRefusal,
   clashRenameTakenBy,
   clashRenamedName,
+  declaredBeside,
   declaredNameOfEmitted,
   renameClashingDeclarations,
   respellClashRenames,
+  withRecordedCppNames,
   type ClashRenames,
 } from "./library/clash-renames.js";
 import { lowerAnyInputs } from "./semantic/any-inputs.js";
 import {
   applyTypeDefaults,
+  inheritStructDefaults,
   type ArrayShape,
 } from "./frontend/type-defaults.js";
 import { libraryTypeDefault } from "./library/library-methods.js";
@@ -182,7 +219,7 @@ import {
   libraryGlobalsFbInitName,
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
-import { walkAST } from "./ast-utils.js";
+import { namedBitConstant, walkAST } from "./ast-utils.js";
 import {
   buildLibraryTypeDefinition,
   dedupeStlibArchives,
@@ -232,16 +269,22 @@ import {
 import type { ILexingResult, IToken } from "chevrotain";
 import {
   declaredSpellings,
+  nameSpelling,
   respellDiagnostics,
   spellingsOf,
 } from "./semantic/declared-spellings.js";
-import { tokenize } from "./frontend/lexer.js";
+import {
+  isConditionalPragma,
+  shortPragmaText,
+  tokenize,
+} from "./frontend/lexer.js";
+import { loneCrAsLf } from "./frontend/source-scanner.js";
 import {
   applyConditionalPragmas,
   conditionalPragmaHint,
   sourcePrepFor,
   validatePragmaDefines,
-  withPragmaHint,
+  addPragmaHint,
   type SourcePrep,
 } from "./frontend/conditional-pragmas.js";
 
@@ -516,6 +559,98 @@ interface ShadowConflict {
   directEnum?: true;
 }
 
+/** What a reachable chunk needs of a library that is not loaded. */
+interface MissingDependency {
+  name: string;
+  /** The library that needs it. */
+  needer: string;
+  /**
+   * The sources declare the name, which stands in for it: "used" by the
+   * library's C++, or "refused" where a class of it needs the block complete.
+   */
+  standIn?: "used" | "refused";
+}
+
+/**
+ * Whether the C++ declaration of `chunk` needs a class of `blocks` complete: a
+ * base, or a member or global held by value, not a pointer or reference to it.
+ */
+function needsCompleteBlock(
+  chunk: LibraryChunk,
+  blocks: ReadonlySet<string>,
+): boolean {
+  if (chunk.kind === "function" || blocks.size === 0) return false;
+  const name = `(?:${[...blocks].join("|")})\\b`;
+  return new RegExp(
+    `^\\s*(?:class \\w+[^{;]*[:,][^{;]*\\b${name}|(?:inline )?(?:Array\\dD<)*${name}[^(*&]*;\\s*$)`,
+    "m",
+  ).test(chunk.header);
+}
+
+/** `blocks` with the library TYPEs that are ARRAYs of one of them (`using T = Array1D<B, 0, 1>;`). */
+function withArrayAliases(
+  archives: readonly StlibArchive[],
+  blocks: ReadonlySet<string>,
+): Set<string> {
+  const names = new Set(blocks);
+  if (names.size === 0) return names;
+  for (let size = -1; size !== names.size; ) {
+    size = names.size;
+    const alias = new RegExp(
+      `^\\s*using (\\w+) = (?:Array\\dD<)*(?:${[...names].join("|")})\\b[^*&]*;`,
+      "gm",
+    );
+    for (const archive of archives) {
+      for (const chunk of archive.chunks ?? []) {
+        if (chunk.kind !== "type") continue;
+        for (const match of chunk.header.matchAll(alias)) names.add(match[1]!);
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * The upper-cased names a test file calls and uses as types; not a call of one
+ * of its own variables.
+ */
+function testFileUses(testFile: TestFile): {
+  calls: Set<string>;
+  types: Set<string>;
+} {
+  const calls = new Set<string>();
+  const types = new Set<string>();
+  const { setup, teardown, testCases } = testFile;
+  const namesOf = (blocks: readonly VarBlock[]): string[] =>
+    blocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    );
+  const shared = setup?.varBlocks ?? [];
+  const parts = [
+    { own: shared, body: [...(setup?.body ?? []), ...(teardown?.body ?? [])] },
+    ...testCases.map((tc) => ({ own: tc.varBlocks, body: tc.body })),
+  ];
+  for (const { own, body } of parts) {
+    const variables = new Set([...namesOf(shared), ...namesOf(own)]);
+    for (const root of [...own, ...body] as ASTNode[]) {
+      walkAST(root, (node) => {
+        if (node.kind === "FunctionCallExpression") {
+          const call = node as FunctionCallExpression;
+          const upper = call.functionName.toUpperCase();
+          if (!variables.has(upper)) calls.add(upper);
+        } else if (node.kind === "TypeReference") {
+          const type = node as TypeReference;
+          types.add(type.name.toUpperCase());
+          if (type.elementTypeName !== undefined) {
+            types.add(type.elementTypeName.toUpperCase());
+          }
+        }
+      });
+    }
+  }
+  return { calls, types };
+}
+
 /**
  * Tree-shake the archives from the names the user's AST references. A name
  * the user declares never seeds a library chunk; a reachable chunk that still
@@ -528,6 +663,8 @@ function shakeLibraryChunks(
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
   /** Keep each library's global FB_init function (libraryGlobalsFbInitName) and what it needs. */
   fbInit = false,
+  /** Test files whose uses count as the program's. */
+  testFiles: readonly TestFile[] = [],
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
@@ -548,9 +685,20 @@ function shakeLibraryChunks(
     cppName?: string;
   }>;
   /** What reachable chunks need of libraries that are not loaded, by library. */
-  missing: Map<string, { name: string; needer: string }>;
+  missing: Map<string, MissingDependency>;
 } {
-  const missing = new Map<string, { name: string; needer: string }>();
+  const missing = new Map<string, MissingDependency>();
+  /** Each name of a library not loaded that the sources declare too. */
+  const standIns = new Map<
+    string,
+    readonly [library: string, at: MissingDependency]
+  >();
+  const sourceBlocks = new Set(
+    [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ].map((d) => d.name.toUpperCase()),
+  );
   const loaded = new Set(archives.map((a) => a.manifest.name));
   const conflicts: ShadowConflict[] = [];
   const overrideConflicts: Array<{
@@ -628,8 +776,16 @@ function shakeLibraryChunks(
     }
     // `LA.G` names a global by its C++ name, which its chunk does not carry
     for (const { name, cppName } of m.globals ?? []) {
-      const target = symbolIndex.get(name.toUpperCase());
+      const declared = name.toUpperCase();
       const upper = cppName?.toUpperCase();
+      // A list's variable has its chunk named `LIST__NAME`
+      const emitted =
+        upper === undefined ? undefined : chunkByKey.get(`${libName}:${upper}`);
+      if (emitted !== undefined && !chunkByKey.has(`${libName}:${declared}`)) {
+        chunkByKey.set(`${libName}:${declared}`, emitted);
+        if (!symbolIndex.has(declared)) symbolIndex.set(declared, emitted[0]!);
+      }
+      const target = symbolIndex.get(declared);
       if (
         upper !== undefined &&
         target?.library === libName &&
@@ -703,6 +859,13 @@ function shakeLibraryChunks(
     }
     return names;
   };
+  const addNamedBit = (
+    access: VariableExpression | CallResultAccessExpression,
+    localVars: ReadonlySet<string>,
+  ): void => {
+    const upper = namedBitConstant(access)?.toUpperCase();
+    if (upper !== undefined && !localVars.has(upper)) variableNames.add(upper);
+  };
   const visit = (node: ASTNode, localVars: ReadonlySet<string>): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
@@ -770,14 +933,21 @@ function shakeLibraryChunks(
         }
         // `SIZEOF(T)` of a library type needs its class
         if (ve.namesType === true) typeNames.add(ve.name.toUpperCase());
+        addNamedBit(ve, localVars);
         break;
       }
+      case "CallResultAccessExpression":
+        addNamedBit(node as CallResultAccessExpression, localVars);
+        break;
       case "TypeReference": {
         const tr = node as TypeReference;
         typeNames.add(tr.name.toUpperCase());
         if (tr.elementTypeName) {
           typeNames.add(tr.elementTypeName.toUpperCase());
         }
+        // An ARRAY[*] (`__VLA_1D_ST`) names its element
+        const element = /^__VLA_\d+D_(.+)$/i.exec(tr.name)?.[1];
+        if (element !== undefined) typeNames.add(element.toUpperCase());
         break;
       }
       case "FunctionBlockDeclaration": {
@@ -814,6 +984,10 @@ function shakeLibraryChunks(
   for (const block of ast.globalVarBlocks) walkWith(block, new Set());
   for (const action of ast.actions) walkWith(action, new Set());
   for (const t of ast.referenceArrayAliases ?? []) walkWith(t, new Set());
+  for (const uses of testFiles.map(testFileUses)) {
+    for (const name of uses.calls) referencedNames.add(name);
+    for (const name of uses.types) typeNames.add(name);
+  }
 
   // BFS through the chunk dep graph.
   const reachable = new Set<string>(); // keys: "<library>:<chunk>"
@@ -935,16 +1109,14 @@ function shakeLibraryChunks(
         }
         const targets = chunkByKey.get(depKey);
         if (!targets || targets.length === 0) {
-          if (
-            !loaded.has(dep.library) &&
-            !missing.has(dep.library) &&
-            // The sources declare it themselves
-            !shadowed.has(dep.name.toUpperCase())
-          ) {
-            missing.set(dep.library, {
-              name: dep.name,
-              needer: cur.library,
-            });
+          if (!loaded.has(dep.library)) {
+            const upper = dep.name.toUpperCase();
+            const at = { name: dep.name, needer: cur.library };
+            if (shadowed.has(upper)) {
+              standIns.set(`${dep.library}:${upper}`, [dep.library, at]);
+            } else if (!missing.has(dep.library)) {
+              missing.set(dep.library, at);
+            }
           }
           continue;
         }
@@ -956,10 +1128,34 @@ function shakeLibraryChunks(
           });
           continue;
         }
-        reachable.add(depKey);
-        queue.push({ library: dep.library, chunk: dep.name });
+        // The chunk's own name, where the dependency has the declared one
+        const chunk = targets[0]!.chunk;
+        const chunkKey = `${dep.library}:${chunk}`;
+        if (reachable.has(chunkKey)) continue;
+        reachable.add(chunkKey);
+        queue.push({ library: dep.library, chunk });
       }
     }
+  }
+
+  // A block needed complete stops the build: it is reported before one that stands in
+  const refused = [...standIns.values()].filter(([, { name }]) => {
+    const upper = name.toUpperCase();
+    if (!sourceBlocks.has(upper)) return false;
+    const names = withArrayAliases(archives, new Set([upper]));
+    return [...reachable].some((key) =>
+      (chunkLookup.get(key) ?? []).some(({ chunk }) =>
+        needsCompleteBlock(chunk, names),
+      ),
+    );
+  });
+  for (const [library, at] of refused) {
+    if (!missing.has(library)) {
+      missing.set(library, { ...at, standIn: "refused" });
+    }
+  }
+  for (const [library, at] of standIns.values()) {
+    if (!missing.has(library)) missing.set(library, { ...at, standIn: "used" });
   }
 
   // Group reachable chunks by library.
@@ -1047,6 +1243,10 @@ function renameNeededClashes(
   archives: StlibArchive[],
   blocked: ReadonlyMap<string, OverrideMismatch>,
   renames: ClashRenames,
+  /** A library is being compiled: its dependencies keep their declared names. */
+  keepNames: boolean,
+  /** The libraries' global instances run their FB_init. */
+  fbInit: boolean,
 ): CompileError[] {
   // A rename can make a renamed chunk's dependencies needed: a few rounds
   for (let round = 0; round < 8; round++) {
@@ -1055,6 +1255,7 @@ function renameNeededClashes(
       archives,
       userDeclaredNames(ast, archives),
       blocked,
+      fbInit,
     );
     const more: ClashRenames = new Map();
     for (const clash of shake.clashes) {
@@ -1087,7 +1288,7 @@ function renameNeededClashes(
       }
     }
     if (more.size === 0) return [];
-    const renamed = renameClashingDeclarations(archives, more);
+    const renamed = renameClashingDeclarations(archives, more, keepNames);
     archives.splice(0, archives.length, ...renamed.archives);
     for (const [lib, names] of more) {
       for (const n of names) addClashRename(renames, lib, n);
@@ -1262,6 +1463,23 @@ function addLibraryInterfaces(
   }
 }
 
+/** The definition of the archives' TYPE of the upper-case declared or C++ name `upper`: the first one's. */
+function libraryTypeDefinition(
+  archives: readonly StlibArchive[],
+  upper: string,
+): ReturnType<typeof buildLibraryTypeDefinition> | undefined {
+  for (const { manifest } of archives) {
+    const entry = manifest.types.find(
+      (t) =>
+        t.name.toUpperCase() === upper || t.cppName?.toUpperCase() === upper,
+    );
+    if (entry !== undefined) {
+      return buildLibraryTypeDefinition(entry, manifest.stringDefaultLength);
+    }
+  }
+  return undefined;
+}
+
 /** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased declared and C++ name: the first one's. */
 function libraryReferenceArrayAliases(
   archives: readonly StlibArchive[],
@@ -1324,6 +1542,7 @@ function libraryShadowErrors(
   compilingLibrary = false,
   /** The libraries' global instances run their FB_init. */
   fbInit = false,
+  testFiles: readonly TestFile[] = [],
 ): CompileError[] {
   const needer = compilingLibrary
     ? "the library being compiled needs"
@@ -1352,17 +1571,41 @@ function libraryShadowErrors(
     }));
   const missingErrors = compilingLibrary
     ? []
-    : [...shake.missing].map(([library, { name, needer: by }]) =>
-        libraryError(
-          `Library '${by}', which this program uses, needs '${name}' of library '${library}', which is not loaded: load '${library}' too`,
-        ),
-      );
+    : [...shake.missing].map(([library, { name, needer: by, standIn }]) => {
+        const written = declaredBeside(name, library);
+        const needs = `Library '${by}', which this program uses, needs '${written}' of library '${library}', which is not loaded: `;
+        if (standIn === undefined) {
+          return libraryError(`${needs}load '${library}' too`);
+        }
+        return standIn === "refused"
+          ? libraryError(
+              `${needs}load '${library}' too and rename the '${written}' declared here, which cannot take its place`,
+            )
+          : {
+              ...libraryError(
+                `${needs}the '${written}' declared here takes its place; load '${library}' and rename this one to use the library's`,
+              ),
+              severity: "warning" as const,
+            };
+      });
   return [
     ...clashErrors,
     ...missingErrors,
     ...staleReexportErrors(archives),
-    ...libraryOverrideErrors(shake.overrideConflicts, archives),
-    ...libraryShadowErrorsOnly(ast, archives, compilingLibrary),
+    ...libraryOverrideErrors(
+      testFiles.length === 0 || blocked.size === 0
+        ? shake.overrideConflicts
+        : shakeLibraryChunks(
+            ast,
+            archives,
+            userDeclaredNames(ast, archives),
+            blocked,
+            fbInit,
+            testFiles,
+          ).overrideConflicts,
+      archives,
+    ),
+    ...libraryShadowErrorsOnly(ast, archives, compilingLibrary, testFiles),
   ];
 }
 
@@ -1421,6 +1664,7 @@ function libraryShadowErrorsOnly(
   archives: StlibArchive[],
   /** A library being compiled: its own declaration wins over a dependency's of the name. */
   compilingLibrary = false,
+  testFiles: readonly TestFile[] = [],
 ): CompileError[] {
   const shadowed = userDeclaredNames(ast, archives);
   if (shadowed.size === 0) return [];
@@ -1430,7 +1674,15 @@ function libraryShadowErrorsOnly(
   const errors: CompileError[] = [];
   const reported = new Set<string>();
   const declaredNames = libraryDeclaredCppNames(archives);
-  for (const c of shakeLibraryChunks(ast, archives, shadowed).conflicts) {
+  const { conflicts } = shakeLibraryChunks(
+    ast,
+    archives,
+    shadowed,
+    undefined,
+    undefined,
+    testFiles,
+  );
+  for (const c of conflicts) {
     // The name written in the sources, not a C++ name of its own
     const written = declaredNames.get(c.name.toUpperCase()) ?? c.name;
     const key = written.toUpperCase();
@@ -1509,6 +1761,8 @@ function prepareFile(
   /** Ed. 3 spelling errors of IL labels, which stop no later phase. */
   labelErrors: CompileError[];
   stopsOnError: boolean;
+  /** Every error is one of an IL body. */
+  onlyIlErrors: boolean;
   blankedLines: number[];
   /** The text before IL→ST, when the file has IL: positions moved to IL read it. */
   ilText?: string;
@@ -1540,6 +1794,7 @@ function prepareFile(
       stopsOnError = true;
     }
   }
+  const pragmaErrors = errors.length;
   const ilResult = transpileILSource(out, fileName);
   const beforeIl = out;
   if (ilResult.hasIL) {
@@ -1556,6 +1811,23 @@ function prepareFile(
       if (err.file) entry.file = err.file;
       else if (fileName !== undefined) entry.file = fileName;
       errors.push(entry);
+    }
+    for (const { text: pragma, line, column } of ilResult.pragmas ?? []) {
+      const at = {
+        line,
+        column,
+        ...(fileName !== undefined ? { file: fileName } : {}),
+      };
+      if (isConditionalPragma(pragma)) {
+        const refused = toCompileErrors(lex(pragma).errors);
+        errors.push(...refused.map((e) => ({ ...e, ...at })));
+      } else {
+        warnings.push({
+          message: `Pragma ignored: ${shortPragmaText(pragma)}`,
+          severity: "warning",
+          ...at,
+        });
+      }
     }
     for (const body of warnIl ? (ilResult.ilBodies ?? []) : []) {
       warnings.push({
@@ -1576,27 +1848,28 @@ function prepareFile(
     warnings,
     labelErrors,
     stopsOnError,
+    onlyIlErrors: pragmaErrors === 0,
     blankedLines,
     operandOrigins,
-    ...(ilResult.hasIL ? { ilText: beforeIl } : {}),
+    ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
   };
 }
 
+type OperandOriginList = ReturnType<typeof prepareFile>["operandOrigins"];
+
 /** Origins of IL operands by file, as prepareFile gives them. */
-type OperandOrigins = Map<
-  string,
-  ReturnType<typeof prepareFile>["operandOrigins"]
->;
+type OperandOrigins = Map<string, OperandOriginList>;
 
 /** No IL operand origins (a pipeline that stopped before analysis). */
 function noOperandOrigins(): OperandOrigins {
-  return new Map<string, ReturnType<typeof prepareFile>["operandOrigins"]>();
+  return new Map<string, OperandOriginList>();
 }
 
 /**
  * Each diagnostic at an IL operand of the generated ST moved to the IL line
  * and column naming that operand; a statement's own diagnostics stay on the
- * line of the IL instruction that ends it.
+ * line of the IL instruction that ends it. An accumulator stored twice is
+ * written twice in the ST, its diagnostics given once.
  */
 function moveToIlOperands(
   diagnostics: CompileError[],
@@ -1604,6 +1877,8 @@ function moveToIlOperands(
   primaryFile: string,
 ): void {
   if (origins.size === 0) return;
+  const seen = new Set<string>();
+  const repeated = new Set<CompileError>();
   for (const d of diagnostics) {
     const list = origins.get(d.file ?? primaryFile);
     const o = list?.find(
@@ -1614,42 +1889,57 @@ function moveToIlOperands(
     );
     if (o === undefined) continue;
     d.line = o.ilLine;
-    d.column = o.ilColumn + (d.column - o.column);
+    d.column =
+      o.operator === true ? o.ilColumn : o.ilColumn + (d.column - o.column);
+    const key = `${d.file ?? primaryFile}\u0000${d.line}:${d.column}\u0000${d.message}`;
+    if (seen.has(key)) repeated.add(d);
+    seen.add(key);
   }
+  if (repeated.size === 0) return;
+  const kept = diagnostics.filter((d) => !repeated.has(d));
+  diagnostics.splice(0, diagnostics.length, ...kept);
 }
 
 /**
- * A binary expression an IL body generated (both operands IL operands) starts
- * at its right operand: the IL instruction applying the operator, so an error
- * of the operation is reported there and not at the `LD` of the left one.
+ * A binary expression an IL body generated starts at its operator, whose
+ * origin is the IL instruction applying it: an error of the operation is
+ * reported there, not at the `LD` or the store of the whole expression.
  */
 function anchorIlOperators(
   ast: CompilationUnit,
   origins: OperandOrigins,
   primaryFile: string,
 ): void {
-  if (origins.size === 0) return;
-  const starts = new Map<string, Set<string>>();
+  const operators = new Map<string, OperandOriginList>();
   for (const [file, list] of origins) {
-    starts.set(file, new Set(list.map((o) => `${o.line}:${o.column}`)));
+    const found = list.filter((o) => o.operator === true);
+    if (found.length > 0) operators.set(file, found);
   }
-  const startOf = (e: Expression): string =>
-    `${e.sourceSpan.startLine}:${e.sourceSpan.startCol}`;
+  if (operators.size === 0) return;
   walkAST(ast, (node) => {
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
-    const inFile = starts.get(expr.sourceSpan.file || primaryFile);
-    if (
-      inFile === undefined ||
-      !inFile.has(startOf(expr)) ||
-      !inFile.has(startOf(expr.right)) ||
-      expr.right.sourceSpan.startLine !== expr.sourceSpan.startLine
-    ) {
-      return;
-    }
+    // The spans of a chain without parentheses all end where the chain does
+    let last = expr.left;
+    while (last.kind === "BinaryExpression") last = last.right;
+    const left = last.sourceSpan;
+    const right = expr.right.sourceSpan;
+    // The operator alone stands between its operands; `AND NOT x` holds the
+    // start of its right one
+    const own = operators
+      .get(expr.sourceSpan.file || primaryFile)
+      ?.find(
+        (o) =>
+          o.line === left.endLine &&
+          o.line === right.startLine &&
+          o.column >= left.endCol &&
+          o.column < right.startCol,
+      );
+    if (own === undefined) return;
     expr.sourceSpan = {
       ...expr.sourceSpan,
-      startCol: expr.right.sourceSpan.startCol,
+      startLine: own.line,
+      startCol: own.column,
     };
   });
 }
@@ -1893,6 +2183,43 @@ function dropEchoes(
   diags.splice(start, diags.length - start, ...kept);
 }
 
+/**
+ * Drop the syntax error of `y.M;`, a METHOD or ACTION as a statement without
+ * parentheses: the error that asks for the call says more.
+ */
+function dropUncalledStatements(
+  errors: CompileError[],
+  parseErrorsByFile: ReadonlyMap<string, CompileError[]>,
+  primaryFile: string,
+): void {
+  for (const uncalled of [...errors]) {
+    const name =
+      /^'(\w+)' is an? (?:METHOD|ACTION) of '.*', not a variable: call it /.exec(
+        uncalled.message,
+      )?.[1];
+    if (name === undefined) continue;
+    const syntax = `after identifier \`${name}\` while parsing an assignment.`;
+    const next = (
+      parseErrorsByFile.get(uncalled.file ?? primaryFile) ?? []
+    ).find(
+      (e) =>
+        e.line > uncalled.line ||
+        (e.line === uncalled.line && e.column > uncalled.column),
+    );
+    if (next?.message.toUpperCase().endsWith(syntax.toUpperCase()) !== true) {
+      continue;
+    }
+    const at = errors.findIndex(
+      (e) =>
+        e.message === next.message &&
+        e.line === next.line &&
+        e.column === next.column &&
+        e.file === next.file,
+    );
+    if (at >= 0) errors.splice(at, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Shared pipeline
 // ---------------------------------------------------------------------------
@@ -1907,6 +2234,8 @@ interface PipelineResult {
   mergedOptions: CompileOptions;
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
+  /** True when the resolved dialect has the feature fb_exit. */
+  fbExit?: boolean;
   /** The feature string_byte_index is on (set once analysis ran). */
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
@@ -1932,6 +2261,27 @@ function withoutWarnings(
   return diagnostics.filter((d) => d.severity !== "warning");
 }
 
+/** A warning at each file-level global two tasks use at the same time without a lock. */
+function taskRaceWarnings(
+  ast: CompilationUnit,
+  projectModel: ProjectModel,
+): CompileError[] {
+  return unlockedTaskRaces(ast, projectModel).map(
+    ({ name, decl, writer, other, instance }) => {
+      const { startLine, startCol, file } = decl.sourceSpan;
+      return {
+        message: instance
+          ? `The tasks '${writer}' and '${other}' both run the function block instance '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`
+          : `The global '${name}' is stored by task '${writer}' and used by task '${other}': in a build with STRUCPP_THREADED only a CONFIGURATION global has a lock, so '${name}' can be read half written; declare it in the CONFIGURATION`,
+        line: startLine,
+        column: startCol,
+        severity: "warning" as const,
+        ...(file !== undefined && file !== "" ? { file } : {}),
+      };
+    },
+  );
+}
+
 /**
  * Run phases 1-5 of the compilation pipeline (parse → AST → project model →
  * library loading → semantic analysis).
@@ -1951,10 +2301,14 @@ function runPipeline(
 ): PipelineResult {
   const mergedOptions = { ...defaultOptions, ...options };
   validateCompileOptions(mergedOptions);
-  if (mergedOptions.libraries !== undefined) {
-    mergedOptions.libraries = dedupeStlibArchives(mergedOptions.libraries);
-  }
   const errors: CompileError[] = [];
+  if (mergedOptions.libraries !== undefined) {
+    const named = withRecordedCppNames(
+      dedupeStlibArchives(mergedOptions.libraries),
+    );
+    mergedOptions.libraries = named.archives;
+    errors.push(...named.errors.map(libraryError));
+  }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
   let projectModel: import("./project-model.js").ProjectModel | undefined;
@@ -2021,6 +2375,11 @@ function runPipeline(
     FEATURES.strict_enumerations,
   );
 
+  const unusedDeclarationsEnabled = hasFeature(
+    dialect.features,
+    FEATURES.unused_declarations,
+  );
+
   /** The rules of the built-in iec-3 profile itself (not of one extending it). */
   const iec3Rules = dialect.id === IEC_PROFILE.id;
   const prep = sourcePrepFor(dialect, mergedOptions.pragmaDefines);
@@ -2034,6 +2393,32 @@ function runPipeline(
   const ilOrigins: OperandOrigins = new Map();
   /** File name → its text as written where it differs from the parsed one (IL bodies). */
   const writtenByFile = new Map<string, string>();
+  /** File name → its lexer and parse errors, and those of its IL bodies. */
+  const parseErrorsByFile = new Map<string, CompileError[]>();
+  /** Whether an IL body in error is only parsed on to learn what is unused. */
+  let ilRejected = false;
+  const addParseErrors = (file: string, found: CompileError[]): void => {
+    parseErrorsByFile.set(file, [
+      ...(parseErrorsByFile.get(file) ?? []),
+      ...found,
+    ]);
+  };
+  /** The errors of `prepared` that are not of a declaration left out. */
+  const syntaxErrorsOf = (
+    prepared: ReturnType<typeof prepareFile>,
+    file: string,
+  ): CompileError[] => {
+    const own = addPragmaHint(prepared.errors, pragmaHint).filter(
+      (e) => unused?.skippedErrors.has(errorKey(file, e)) !== true,
+    );
+    if (own.length > 0 && goesOnAfter(prepared)) {
+      parseErrorsByFile.set(file, [...own]);
+      ilRejected = true;
+    }
+    return own;
+  };
+  const goesOnAfter = (prepared: ReturnType<typeof prepareFile>): boolean =>
+    unused !== undefined && unusedDeclarationsEnabled && prepared.onlyIlErrors;
   {
     const prepared = prepareFile(
       source,
@@ -2043,7 +2428,10 @@ function runPipeline(
       mergedOptions.filePragmaDefines,
       iec3Rules,
     );
-    effectiveSource = prepared.text;
+    effectiveSource = blankRanges(
+      prepared.text,
+      unused?.skipped.get(mergedOptions.fileName ?? "main.st"),
+    );
     if (prepared.operandOrigins.length > 0) {
       ilOrigins.set(
         mergedOptions.fileName ?? "main.st",
@@ -2060,8 +2448,14 @@ function runPipeline(
         new Set(prepared.blankedLines),
       );
     }
-    errors.push(...prepared.errors);
-    if (prepared.stopsOnError && errors.length > 0 && !continueOnError) {
+    const own = syntaxErrorsOf(prepared, mergedOptions.fileName ?? "main.st");
+    errors.push(...own);
+    if (
+      prepared.stopsOnError &&
+      errors.length > 0 &&
+      !continueOnError &&
+      !(own.length > 0 && goesOnAfter(prepared))
+    ) {
       return {
         ast,
         projectModel,
@@ -2091,25 +2485,23 @@ function runPipeline(
     caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
   };
   const parseResult = parseSource(effectiveSource, parseOptions);
+  /** The text for the passes that find a line by its LF. */
+  const sourceLines = loneCrAsLf(effectiveSource);
   const implicitPragmas = implicitParameterPragmas(
     parseResult.pragmas,
-    effectiveSource,
+    sourceLines,
     mergedOptions.fileName ?? "main.st",
   );
   /** File name → the text the parser read, for spellings the AST upper-cases. */
   const sourcesByFile = new Map<string, string>([
-    [mergedOptions.fileName ?? "main.st", effectiveSource],
+    [mergedOptions.fileName ?? "main.st", sourceLines],
   ]);
   /** File name → the parser's tokens of that text, so no check lexes it again. */
   const tokensByFile = new Map<string, readonly IToken[]>([
     [mergedOptions.fileName ?? "main.st", parseResult.tokens],
   ]);
   warnings.push(
-    ...pragmaWarnings(
-      parseResult.pragmas,
-      effectiveSource,
-      mergedOptions.fileName,
-    ),
+    ...pragmaWarnings(parseResult.pragmas, sourceLines, mergedOptions.fileName),
   );
   /** Mark the enumerations a file declares strict. */
   const applyStrictEnums = (
@@ -2122,9 +2514,37 @@ function runPipeline(
     if (!strictEnumsEnabled) return;
     const pragmas = strictEnumPragmas(parsed.pragmas, source, fileName);
     const applied = markStrictEnums(unit, pragmas, source, parsed.tokens);
-    dropAppliedQualifiedOnlyWarnings(pragmas, applied, warnedAs);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
   };
-  const dropAppliedQualifiedOnlyWarnings = (
+  /** Mark what a file's `linkalways` attributes keep compiled. */
+  const applyLinkAlways = (
+    unit: CompilationUnit,
+    parsed: typeof parseResult,
+    source: string,
+    fileName: string,
+    warnedAs: string | undefined,
+  ): void => {
+    if (!unusedDeclarationsEnabled) return;
+    const pragmas = linkAlwaysPragmas(parsed.pragmas, source, fileName);
+    const applied = markLinkAlways(unit, pragmas, source);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
+  };
+  /** Mark what a file's `enable_dynamic_creation` attributes let `__NEW` create. */
+  const applyDynamicCreation = (
+    unit: CompilationUnit,
+    parsed: typeof parseResult,
+    source: string,
+    fileName: string,
+    warnedAs: string | undefined,
+  ): void => {
+    if (!hasFeature(dialect.features, FEATURES.dynamic_creation_attribute)) {
+      return;
+    }
+    const pragmas = dynamicCreationPragmas(parsed.pragmas, source, fileName);
+    const applied = markDynamicCreation(unit, pragmas, source, parsed.tokens);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
+  };
+  const dropAppliedPragmaWarnings = (
     pragmas: ReturnType<typeof qualifiedOnlyPragmas>,
     applied: ReadonlySet<number>,
     file: string | undefined,
@@ -2148,8 +2568,6 @@ function runPipeline(
   };
   /** True when a file's parse recovered: analysis sees a repaired tree. */
   let recovered = false;
-  /** File name → its lexer and parse errors. */
-  const parseErrorsByFile = new Map<string, CompileError[]>();
   /** Lowering and project-model errors, which semantic analysis may find again. */
   const echoed: CompileError[] = [];
   if (parseResult.errors.length > 0) {
@@ -2157,20 +2575,35 @@ function runPipeline(
       parseResult.errors,
       mergedOptions.fileName,
     );
-    errors.push(...withPragmaHint(parseErrors, pragmaHint));
+    moveToIlOperands(
+      parseErrors,
+      ilOrigins,
+      mergedOptions.fileName ?? "main.st",
+    );
+    errors.push(...addPragmaHint(parseErrors, pragmaHint));
     recovered = true;
-    parseErrorsByFile.set(mergedOptions.fileName ?? "main.st", parseErrors);
+    addParseErrors(mergedOptions.fileName ?? "main.st", parseErrors);
     // Both modes go on with the CST Chevrotain recovered.
   }
+  errors.push(
+    ...multilineLiteralErrors(
+      parseResult.tokens,
+      parseErrorsByFile.get(mergedOptions.fileName ?? "main.st") ?? [],
+      dialect,
+      mergedOptions.fileName,
+    ),
+  );
 
   // Phase 2: Build AST from CST (supports multi-file via additionalSources)
   if (!parseResult.cst) {
-    errors.push({
-      message: "Parse failed: no CST produced",
-      line: 0,
-      column: 0,
-      severity: "error",
-    });
+    if (parseResult.errors.length === 0) {
+      errors.push({
+        message: "Parse failed: no CST produced",
+        line: 0,
+        column: 0,
+        severity: "error",
+      });
+    }
     return {
       ast,
       projectModel,
@@ -2197,16 +2630,16 @@ function runPipeline(
     if (qualifiedOnlyEnabled) {
       const qualifiedPragmas = qualifiedOnlyPragmas(
         parseResult.pragmas,
-        effectiveSource,
+        sourceLines,
         primaryFileName,
       );
       const applied = markQualifiedOnly(
         primaryAst,
         qualifiedPragmas,
-        effectiveSource,
+        sourceLines,
         parseResult.tokens,
       );
-      dropAppliedQualifiedOnlyWarnings(
+      dropAppliedPragmaWarnings(
         qualifiedPragmas,
         applied,
         mergedOptions.fileName,
@@ -2215,7 +2648,21 @@ function runPipeline(
     applyStrictEnums(
       primaryAst,
       parseResult,
-      effectiveSource,
+      sourceLines,
+      primaryFileName,
+      mergedOptions.fileName,
+    );
+    applyLinkAlways(
+      primaryAst,
+      parseResult,
+      sourceLines,
+      primaryFileName,
+      mergedOptions.fileName,
+    );
+    applyDynamicCreation(
+      primaryAst,
+      parseResult,
+      sourceLines,
       primaryFileName,
       mergedOptions.fileName,
     );
@@ -2243,7 +2690,10 @@ function runPipeline(
           addlSource.pragmaDefines,
           iec3Rules,
         );
-        const effectiveAddlSource = prepared.text;
+        const effectiveAddlSource = blankRanges(
+          prepared.text,
+          unused?.skipped.get(addlSource.fileName),
+        );
         if (prepared.operandOrigins.length > 0) {
           ilOrigins.set(addlSource.fileName, prepared.operandOrigins);
         }
@@ -2257,9 +2707,10 @@ function runPipeline(
             new Set(prepared.blankedLines),
           );
         }
-        errors.push(...prepared.errors);
-        if (prepared.stopsOnError && prepared.errors.length > 0) {
-          if (!continueOnError) {
+        const own = syntaxErrorsOf(prepared, addlSource.fileName);
+        errors.push(...own);
+        if (prepared.stopsOnError && own.length > 0) {
+          if (!continueOnError && !goesOnAfter(prepared)) {
             prepStopped = true;
             continue;
           }
@@ -2267,19 +2718,20 @@ function runPipeline(
         errors.push(...prepared.labelErrors);
 
         const addlParseResult = parseSource(effectiveAddlSource, parseOptions);
+        const addlSourceLines = loneCrAsLf(effectiveAddlSource);
         implicitPragmas.push(
           ...implicitParameterPragmas(
             addlParseResult.pragmas,
-            effectiveAddlSource,
+            addlSourceLines,
             addlSource.fileName,
           ),
         );
-        sourcesByFile.set(addlSource.fileName, effectiveAddlSource);
+        sourcesByFile.set(addlSource.fileName, addlSourceLines);
         tokensByFile.set(addlSource.fileName, addlParseResult.tokens);
         warnings.push(
           ...pragmaWarnings(
             addlParseResult.pragmas,
-            effectiveAddlSource,
+            addlSourceLines,
             addlSource.fileName,
           ),
         );
@@ -2288,11 +2740,20 @@ function runPipeline(
             addlParseResult.errors,
             addlSource.fileName,
           );
-          errors.push(...withPragmaHint(parseErrors, pragmaHint));
+          moveToIlOperands(parseErrors, ilOrigins, primaryFileName);
+          errors.push(...addPragmaHint(parseErrors, pragmaHint));
           recovered = true;
-          parseErrorsByFile.set(addlSource.fileName, parseErrors);
+          addParseErrors(addlSource.fileName, parseErrors);
           // Built from the CST Chevrotain recovered, in both modes.
         }
+        errors.push(
+          ...multilineLiteralErrors(
+            addlParseResult.tokens,
+            parseErrorsByFile.get(addlSource.fileName) ?? [],
+            dialect,
+            addlSource.fileName,
+          ),
+        );
         if (addlParseResult.cst) {
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
@@ -2306,16 +2767,16 @@ function runPipeline(
             if (qualifiedOnlyEnabled) {
               const qualifiedPragmas = qualifiedOnlyPragmas(
                 addlParseResult.pragmas,
-                effectiveAddlSource,
+                addlSourceLines,
                 addlSource.fileName,
               );
               const applied = markQualifiedOnly(
                 addlAst,
                 qualifiedPragmas,
-                effectiveAddlSource,
+                addlSourceLines,
                 addlParseResult.tokens,
               );
-              dropAppliedQualifiedOnlyWarnings(
+              dropAppliedPragmaWarnings(
                 qualifiedPragmas,
                 applied,
                 addlSource.fileName,
@@ -2324,7 +2785,21 @@ function runPipeline(
             applyStrictEnums(
               addlAst,
               addlParseResult,
-              effectiveAddlSource,
+              addlSourceLines,
+              addlSource.fileName,
+              addlSource.fileName,
+            );
+            applyLinkAlways(
+              addlAst,
+              addlParseResult,
+              addlSourceLines,
+              addlSource.fileName,
+              addlSource.fileName,
+            );
+            applyDynamicCreation(
+              addlAst,
+              addlParseResult,
+              addlSourceLines,
               addlSource.fileName,
               addlSource.fileName,
             );
@@ -2362,15 +2837,38 @@ function runPipeline(
     }
 
     ast = mergeCompilationUnits(units);
-    if (
-      unused !== undefined &&
-      // A repaired tree may lack the use of a declaration
-      !recovered &&
-      hasFeature(dialect.features, FEATURES.unused_declarations) &&
+    const leavesUnusedOut =
+      unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&
       (mergedOptions.usedNames !== undefined ||
-        (ast.programs.length > 0 && mergedOptions.isTestBuild !== true))
-    ) {
+        (ast.programs.length > 0 && mergedOptions.isTestBuild !== true));
+    if (unused !== undefined && (recovered || ilRejected) && leavesUnusedOut) {
+      unused.unparsed = new Map(
+        [...tokensByFile].map(([file, fileTokens]) => [
+          file,
+          {
+            text: sourcesByFile.get(file) ?? "",
+            tokens: fileTokens,
+            errors: parseErrorsByFile.get(file) ?? [],
+          },
+        ]),
+      );
+    }
+    if (ilRejected && !continueOnError) {
+      return {
+        ast,
+        projectModel,
+        symbolTables,
+        errors,
+        warnings,
+        allArchives,
+        mergedOptions,
+        fbInit,
+        stringDefaultLength,
+      };
+    }
+    // A repaired tree may lack the use of a declaration
+    if (unused !== undefined && !recovered && !ilRejected && leavesUnusedOut) {
       unused.found = unusedDeclarations(ast, mergedOptions.usedNames ?? []);
       withoutDeclarations(
         ast,
@@ -2461,6 +2959,25 @@ function runPipeline(
         libraryMembers,
         librarySources,
         libraryPous,
+        (mergedOptions.libraries ?? []).flatMap((a) =>
+          (a.sources ?? []).length === 0 && a.manifest.spellings !== undefined
+            ? [a.manifest.spellings]
+            : [],
+        ),
+        (mergedOptions.libraries ?? []).map((a) => ({
+          pous: new Set(
+            [
+              ...a.manifest.functions,
+              ...a.manifest.functionBlocks,
+              ...a.manifest.types,
+              ...(a.manifest.interfaces ?? []),
+            ].map((d) => d.name.toUpperCase()),
+          ),
+          sources: (a.sources ?? []).map((source) => source.source),
+          ...(a.manifest.spellings !== undefined
+            ? { recorded: a.manifest.spellings }
+            : {}),
+        })),
       );
     }
     if (groupMetadata !== undefined) {
@@ -2542,13 +3059,26 @@ function runPipeline(
         stringDefaultLength,
       );
     }
+    if (mergedOptions.cppNamesAsDeclared === true) {
+      warnings.push(...unexportedDeclarationWarnings(ast));
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
+      const primaryName = mergedOptions.fileName ?? "main.st";
       const spelling = iec3IdentifierErrors(
         ast,
         sourceNameLocator(sourcesByFile),
       );
-      errors.push(...spelling);
+      // After a syntax error the parser may take a type or keyword for a name
+      errors.push(
+        ...spelling.filter(
+          (e) =>
+            !(parseErrorsByFile.get(e.file ?? primaryName) ?? []).some(
+              (p) =>
+                p.line < e.line || (p.line === e.line && p.column <= e.column),
+            ),
+        ),
+      );
     }
     // Ed. 3 Table 5: an underscore in a numeric literal stands between two digits.
     if (iec3Rules || mergedOptions.strict === true) {
@@ -2577,7 +3107,6 @@ function runPipeline(
         mergedOptions.libraries ?? [],
         {
           namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
-          libraryCompile: mergedOptions.cppNamesAsDeclared === true,
           ...(siblingNamespacesForWarnings !== undefined
             ? { siblings: siblingNamespacesForWarnings }
             : {}),
@@ -2631,31 +3160,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
-    const siblingEmittedNames =
-      groupSharedPlan === undefined
-        ? undefined
-        : new Map(
-            [...groupSharedPlan.byLibrary].map(([library, entries]) => {
-              const names = new Map<
-                string,
-                { types?: string; values?: string; functions?: string }
-              >();
-              for (const [upper, plan] of entries) {
-                names.set(upper, {
-                  ...(plan.types !== undefined
-                    ? { types: plan.types.emittedName }
-                    : {}),
-                  ...(plan.globals !== undefined
-                    ? { values: plan.globals.emittedName }
-                    : {}),
-                  ...(plan.functions !== undefined
-                    ? { functions: plan.functions.emittedName }
-                    : {}),
-                });
-              }
-              return [library, names] as const;
-            }),
-          );
+    const siblingEmittedNames = plannedEmittedNames(groupSharedPlan);
     const siblingNamespaces =
       groupMetadata === undefined
         ? undefined
@@ -2664,6 +3169,18 @@ function runPipeline(
             groupMetadata,
             siblingEmittedNames,
           );
+    // One library alone: its own names may be written `NS.X` too
+    const ownNamespace =
+      groupMetadata === undefined &&
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined
+        ? ownLibraryNamespace(
+            ast,
+            mergedOptions.libraryName,
+            mergedOptions.libraryStNamespace,
+            sourcesByFile,
+          )
+        : undefined;
     // Before `NS.X` is lowered: a bare name is still the library's own
     if (
       groupMetadata !== undefined &&
@@ -2675,6 +3192,17 @@ function runPipeline(
         groupMetadata,
         groupSharedPlan,
         mergedOptions.libraries ?? [],
+        {
+          namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
+          warn: (message, span) =>
+            warnings.push({
+              message,
+              line: span.startLine,
+              column: span.startCol,
+              severity: "warning",
+              file: span.file,
+            }),
+        },
       );
     } else if (
       groupMetadata === undefined &&
@@ -2688,16 +3216,38 @@ function runPipeline(
         sourcesByFile,
         mergedOptions.libraries ?? [],
       );
+      const emitted = plannedEmittedNames(groupSharedPlan)?.get(
+        mergedOptions.libraryName.toUpperCase(),
+      );
+      if (ownNamespace !== undefined && emitted !== undefined) {
+        ownNamespace.emittedNames = emitted;
+      }
     }
+    // A library's archive records the names other archives declare: only
+    // their C++ names change
+    const recordCppNames = mergedOptions.cppNamesAsDeclared === true;
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
+    const renamesHidden =
+      mergedOptions.cppNamesAsDeclared !== true &&
+      groupMetadata === undefined &&
+      hasFeature(dialect.features, FEATURES.library_namespaces);
+    const renamedAnyway = renamesHidden
+      ? hiddenDeclarationRenames(
+          ast,
+          mergedOptions.testFiles ?? [],
+          mergedOptions.libraries ?? [],
+          () => "",
+        )
+      : undefined;
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
       {
-        // A library compile renames nothing: its archive would record the renamed names
-        ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
+        clashRenames,
+        ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
+        wordCounters: hasFeature(dialect.features, FEATURES.word_counters),
         warn: (message, span) =>
           warnings.push({
             message,
@@ -2712,6 +3262,16 @@ function runPipeline(
             construct,
             profilesWithFeature(dialect, FEATURES.library_namespaces),
           ),
+        globalLists: {
+          enabled: hasFeature(dialect.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            featureRefusalMessage(
+              FEATURES.named_global_lists,
+              construct,
+              profilesWithFeature(dialect, FEATURES.named_global_lists),
+            ),
+        },
+        ...(ownNamespace !== undefined ? { own: ownNamespace } : {}),
         ...(siblingNamespaces !== undefined
           ? { siblings: siblingNamespaces }
           : {}),
@@ -2720,11 +3280,31 @@ function runPipeline(
           : {}),
       },
     );
+    // What only a test file names so; its own analysis reports what is refused
+    if (
+      mergedOptions.cppNamesAsDeclared !== true &&
+      hasFeature(dialect.features, FEATURES.library_namespaces)
+    ) {
+      for (const testFile of mergedOptions.testFiles ?? []) {
+        lowerTestFileLibraryNamespaces(
+          structuredClone(testFile),
+          ast,
+          mergedOptions.libraries ?? [],
+          {
+            clashRenames,
+            ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
+            enabled: true,
+            featureMessage: () => "",
+          },
+        );
+      }
+    }
     // A library declaration named past another library's of its name is renamed
     if (clashRenames.size > 0) {
       const renamed = renameClashingDeclarations(
         mergedOptions.libraries ?? [],
         clashRenames,
+        recordCppNames,
       );
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
@@ -2733,7 +3313,6 @@ function runPipeline(
     for (let round = 0; round < 8; round++) {
       const hiddenTypes: ClashRenames = new Map();
       if (
-        mergedOptions.cppNamesAsDeclared === true ||
         !hasFeature(dialect.features, FEATURES.library_namespaces) ||
         namespaceErrors.length > 0 ||
         !addHiddenLibraryTypes(ast, mergedOptions.libraries ?? [], hiddenTypes)
@@ -2743,6 +3322,7 @@ function runPipeline(
       const renamed = renameClashingDeclarations(
         mergedOptions.libraries ?? [],
         hiddenTypes,
+        recordCppNames,
       );
       // One it cannot rename stays as before
       if (renamed.errors.length > 0) break;
@@ -2803,10 +3383,52 @@ function runPipeline(
       }
       return undefined;
     };
+    // After the namespaces, before any pass follows an EXTENDS chain
+    resolveClauseAliases(
+      ast,
+      (upper) => {
+        for (const { manifest } of mergedOptions.libraries ?? []) {
+          const type = manifest.types.find(
+            (t) =>
+              t.name.toUpperCase() === upper ||
+              t.cppName?.toUpperCase() === upper,
+          );
+          if (type?.kind === "alias") return type.baseType;
+        }
+        return undefined;
+      },
+      (upper) =>
+        (mergedOptions.libraries ?? []).some(({ manifest }) =>
+          [...manifest.functionBlocks, ...(manifest.interfaces ?? [])].some(
+            (d) =>
+              d.name.toUpperCase() === upper ||
+              d.cppName?.toUpperCase() === upper,
+          ),
+        ),
+    );
     // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
+    // Before a constant's value is folded into a STRUCT field's default
+    inheritStructDefaults(
+      ast,
+      libraryTypeDefaults(mergedOptions.libraries ?? []),
+    );
+    if (hasFeature(dialect.features, FEATURES.plain_en_eno)) {
+      ast.plainEnEno = true;
+    }
     const loweringErrors = [
       ...namespaceErrors,
+      // Before the operators, which look up the variable an argument names
+      ...lowerDirectAddresses(ast, (address, span) => {
+        if (!iec3Rules) return;
+        warnings.push({
+          message: `The direct address ${address} in a body is deprecated in IEC 61131-3 Ed. 3; declare a variable AT ${address} and use its name`,
+          line: span.startLine,
+          column: span.startCol,
+          severity: "warning",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+      }),
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
       ...lowerAnyInputs(
         ast,
@@ -2851,11 +3473,22 @@ function runPipeline(
           mergedOptions.globalConstants ?? {},
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
+            libraries: mergedOptions.libraries,
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
             namedGlobalLists: hasFeature(
               dialect.features,
               FEATURES.named_global_lists,
             ),
+            ...(hasFeature(dialect.features, FEATURES.enum_integer_ops)
+              ? {}
+              : {
+                  enumOperationRefusal: (construct: string): string =>
+                    featureRefusalMessage(
+                      FEATURES.enum_integer_ops,
+                      construct,
+                      profilesWithFeature(dialect, FEATURES.enum_integer_ops),
+                    ),
+                }),
             ...(hasFeature(dialect.features, FEATURES.string_length_expressions)
               ? {}
               : {
@@ -2867,12 +3500,25 @@ function runPipeline(
                       FEATURES.string_length_expressions,
                     ),
                   ),
+                  ...(iec3Rules
+                    ? {
+                        stringLengthNameRefusal: featureRefusalMessage(
+                          FEATURES.string_length_expressions,
+                          "a STRING length written as the name of a constant",
+                          profilesWithFeature(
+                            dialect,
+                            FEATURES.string_length_expressions,
+                          ),
+                        ),
+                      }
+                    : {}),
                 }),
             sizes: typeSizeOptions(
               dialect.features,
               mergedOptions.libraries ?? [],
               defaultStringLength(dialect.features),
             ),
+            signs: signRules(dialect.features, mergedOptions.strict === true),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
                 Object.keys(a.globalConstants ?? {}).map((k) =>
@@ -2909,9 +3555,9 @@ function runPipeline(
                 ...(fb.temps ?? []),
               ].map((m) => m.name);
               const constants = new Map(
-                (fb.locals ?? [])
+                [...fb.inputs, ...(fb.locals ?? [])]
                   .filter((m) => m.readOnly === true)
-                  .map((m) => [m.name.toUpperCase(), m.value]),
+                  .map((m) => [m.name.toUpperCase(), recordOf(m)]),
               );
               return {
                 members,
@@ -2934,12 +3580,15 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           defaultStringLength(dialect.features),
         ),
+        iec3Rules || mergedOptions.strict === true,
+        hasFeature(dialect.features, FEATURES.sibling_field_defaults),
       ),
       ...lowerActions(
         ast,
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
+      ...lowerEdgeInputs(ast, libraryFbFor),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,
@@ -2949,6 +3598,14 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.repeated_named_args)
           ? warnings
           : undefined,
+        hasFeature(dialect.features, FEATURES.standard_parameter_names)
+          ? undefined
+          : (construct): string =>
+              featureRefusalMessage(
+                FEATURES.standard_parameter_names,
+                construct,
+                profilesWithFeature(dialect, FEATURES.standard_parameter_names),
+              ),
       ),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&
@@ -2984,22 +3641,7 @@ function runPipeline(
             library: fb.library,
           };
         },
-        (upper) => {
-          for (const archive of mergedOptions.libraries ?? []) {
-            const entry = archive.manifest.types.find(
-              (t) =>
-                t.name.toUpperCase() === upper ||
-                t.cppName?.toUpperCase() === upper,
-            );
-            if (entry !== undefined) {
-              return buildLibraryTypeDefinition(
-                entry,
-                archive.manifest.stringDefaultLength,
-              );
-            }
-          }
-          return undefined;
-        },
+        (upper) => libraryTypeDefinition(mergedOptions.libraries ?? [], upper),
         hasFeature(dialect.features, FEATURES.accessor_parameters),
         (upper) =>
           (mergedOptions.libraries ?? []).some((archive) =>
@@ -3033,11 +3675,29 @@ function runPipeline(
             l.manifest.types.map((t) => t.name.toUpperCase()),
           ),
         ),
+        (unit) => {
+          const tables = new SymbolTables();
+          for (const { manifest } of mergedOptions.libraries ?? []) {
+            registerLibrarySymbols(manifest, tables);
+          }
+          const withInterfaces = {
+            ...unit,
+            interfaces: [...unit.interfaces],
+          };
+          addLibraryInterfaces(withInterfaces, mergedOptions.libraries ?? []);
+          return {
+            ...libraryDeclarationsIn(tables.globalScope),
+            interfaces: withInterfaces.interfaces,
+          };
+        },
       ),
     ];
     lowerReferenceArrayAliases(
       ast,
       libraryReferenceArrayAliases(mergedOptions.libraries ?? []),
+    );
+    lowerVariableLengthTypes(ast, (upper) =>
+      libraryTypeDefinition(mergedOptions.libraries ?? [], upper),
     );
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
     if (hasFeature(dialect.features, FEATURES.program_methods))
@@ -3058,7 +3718,14 @@ function runPipeline(
       lowerPlatformTypes(ast, (name) => libraryTypes.has(name));
     }
     // A library alias TYPE's default, onto this compile's declarations of it
-    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
+    const libraryDefaults = libraryTypeDefaults(mergedOptions.libraries ?? []);
+    // A global of the sources hides a library TYPE of its name
+    for (const block of ast.globalVarBlocks) {
+      for (const name of block.declarations.flatMap((d) => d.names)) {
+        libraryDefaults.defaults.delete(name.toUpperCase());
+      }
+    }
+    applyTypeDefaults(ast, libraryDefaults);
     loweringErrors.push(
       ...lowerBitType(
         ast,
@@ -3158,6 +3825,7 @@ function runPipeline(
       withLibraryOverrides(withYieldedFunctions(mergedOptions.libraries ?? []))
         .archives,
       parseErrorsByFile.size > 0,
+      mergedOptions.globalConstants,
     );
     projectModel = projectModelResult.model;
     for (const err of projectModelResult.errors) {
@@ -3335,6 +4003,7 @@ function runPipeline(
         column: err.column ?? 0,
         severity: "error",
         ...(err.file ? { file: err.file } : {}),
+        ...(err.suggestion !== undefined ? { suggestion: err.suggestion } : {}),
       });
     }
     for (const warn of semanticResult.warnings) {
@@ -3356,34 +4025,36 @@ function runPipeline(
     });
   }
 
+  if (projectModel !== undefined) updateAccumulatorTypes(projectModel, ast);
+
   if (hasFeature(dialect.features, FEATURES.repeated_named_args)) {
     dropOverriddenArguments(ast);
   }
 
   // A name the program needs from two libraries: each but the first one's renamed
-  if (
-    hasFeature(dialect.features, FEATURES.library_namespaces) &&
-    mergedOptions.cppNamesAsDeclared !== true
-  ) {
+  if (hasFeature(dialect.features, FEATURES.library_namespaces)) {
     errors.push(
       ...renameNeededClashes(
         ast,
         allArchives,
         overridden.blocked,
         clashRenames,
+        mergedOptions.cppNamesAsDeclared === true,
+        hasFeature(dialect.features, FEATURES.fb_init),
       ),
     );
   }
-  errors.push(
-    ...libraryShadowErrors(
-      ast,
-      allArchives,
-      overridden.blocked,
-      new Set(duplicateNames.map((d) => d.name.toUpperCase())),
-      mergedOptions.cppNamesAsDeclared === true,
-      hasFeature(dialect.features, FEATURES.fb_init),
-    ),
-  );
+  for (const found of libraryShadowErrors(
+    ast,
+    allArchives,
+    overridden.blocked,
+    new Set(duplicateNames.map((d) => d.name.toUpperCase())),
+    mergedOptions.cppNamesAsDeclared === true,
+    hasFeature(dialect.features, FEATURES.fb_init),
+    mergedOptions.testFiles,
+  )) {
+    (found.severity === "warning" ? warnings : errors).push(found);
+  }
   const primaryFile = mergedOptions.fileName ?? "main.st";
   const refusedNames = refusedNameDeclarations(
     ast,
@@ -3392,6 +4063,12 @@ function runPipeline(
   );
   dropEchoes(errors, earlierErrors, echoed, primaryFile, refusedNames);
   dropEchoes(warnings, semanticWarnings, echoed, primaryFile, refusedNames);
+  dropUncalledStatements(errors, parseErrorsByFile, primaryFile);
+
+  // Only a threaded build runs two tasks at once
+  if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
+    warnings.push(...taskRaceWarnings(ast, projectModel));
+  }
 
   // Annotate errors/warnings with POU + section context so programmatic
   // consumers (e.g. the OpenPLC Editor) can route diagnostics to the
@@ -3426,6 +4103,7 @@ function runPipeline(
     allArchives,
     mergedOptions,
     fbInit,
+    fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
     blankedByFile,
@@ -3465,6 +4143,74 @@ function runPipeline(
  * console.log(result.lineMap);
  * ```
  */
+/** The C++ names `plan` gives shared declarations, by upper-cased library and name. */
+function plannedEmittedNames(
+  plan: SharedDeclarationPlan | undefined,
+): Map<string, Map<string, SiblingEmittedName>> | undefined {
+  if (plan === undefined) return undefined;
+  return new Map(
+    [...plan.byLibrary].map(([library, entries]) => [
+      library,
+      new Map(
+        [...entries].map(([upper, { types, globals, functions }]) => [
+          upper,
+          {
+            ...(types !== undefined ? { types: types.emittedName } : {}),
+            ...(globals !== undefined ? { values: globals.emittedName } : {}),
+            ...(functions !== undefined
+              ? { functions: functions.emittedName }
+              : {}),
+          },
+        ]),
+      ),
+    ]),
+  );
+}
+
+/** The namespace of the one library `ast` is compiled as. */
+function ownLibraryNamespace(
+  ast: CompilationUnit,
+  name: string,
+  stNamespace: string | undefined,
+  sources: ReadonlyMap<string, string>,
+): SiblingLibraryNamespace | undefined {
+  const namespace = stNamespace ?? stNamespaceOfName(name);
+  return buildSiblingLibraryNamespaces(ast, {
+    libraries: [
+      { name, version: "", namespace, stNamespace: namespace, files: [] },
+    ],
+    sourceOwners: [...sources.keys()].map((fileName) => ({
+      fileName,
+      library: name,
+    })),
+  })[0];
+}
+
+/** A warning for each PROGRAM and CONFIGURATION of a library's sources: its archive names neither. */
+function unexportedDeclarationWarnings(ast: CompilationUnit): CompileError[] {
+  const warning = (message: string, span: SourceSpan): CompileError => ({
+    message,
+    line: span.startLine,
+    column: span.startCol,
+    file: span.file,
+    severity: "warning",
+  });
+  return [
+    ...ast.programs.map((p) =>
+      warning(
+        `PROGRAM '${p.name}' is not exported by the library: a program that uses the library cannot name it; write it as a FUNCTION_BLOCK, or declare it in the program`,
+        p.sourceSpan,
+      ),
+    ),
+    ...ast.configurations.map((c) =>
+      warning(
+        `CONFIGURATION '${c.name}' is left out of the library, with its tasks and global variables: the program that uses the library declares its own`,
+        c.sourceSpan,
+      ),
+    ),
+  ];
+}
+
 /** The defaults and alias targets the library archives record for their alias TYPEs. */
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
@@ -3509,7 +4255,27 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
             )?.toString()
           : undefined);
       if (typeof low === "string" && !subrangeLows.has(key)) {
-        subrangeLows.set(key, integerLiteralExpression(low));
+        subrangeLows.set(key, {
+          ...integerLiteralExpression(low),
+          withinSubrange: true,
+        });
+      }
+      // An enumeration's own default, `E#member`
+      if (
+        t.kind === "enum" &&
+        typeof t.defaultMember === "string" &&
+        !defaults.has(key)
+      ) {
+        defaults.set(key, {
+          kind: "VariableExpression",
+          sourceSpan: createDefaultSourceSpan(),
+          name: key === t.name.toUpperCase() ? t.name : (t.cppName ?? t.name),
+          subscripts: [],
+          fieldAccess: [t.defaultMember],
+          isDereference: false,
+          accessChain: [{ kind: "field", name: t.defaultMember }],
+          typedLiteral: true,
+        });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)
       if (
@@ -3615,11 +4381,22 @@ export function compile(
   ).result;
 }
 
+/** What tells one error of a file from another. */
+function errorKey(file: string, e: CompileError): string {
+  return `${file}:${e.line}:${e.column}:${e.message}`;
+}
+
 /** One run of the pipeline: what it finds unused, and what it is to leave out. */
 interface UnusedPass {
   found: UnusedDeclaration[];
   /** By {@link UnusedDeclaration.text}. */
   leftOut: ReadonlySet<string>;
+  /** By file, the text with syntax errors that is left out. */
+  skipped: ReadonlyMap<string, readonly TextRange[]>;
+  /** The errors in it, by {@link errorKey}. */
+  skippedErrors: ReadonlySet<string>;
+  /** The files of a parse with syntax errors, where some may be left out. */
+  unparsed?: ReadonlyMap<string, ParsedText>;
 }
 
 /**
@@ -3634,12 +4411,42 @@ function withoutUnused<
   run: (unused: UnusedPass) => R,
 ): { first: R; result: R } {
   const primaryFile = options.fileName ?? defaultOptions.fileName ?? "main.st";
-  const pass: UnusedPass = { found: [], leftOut: new Set() };
+  const pass: UnusedPass = {
+    found: [],
+    leftOut: new Set(),
+    skipped: new Map(),
+    skippedErrors: new Set(),
+  };
   const first = run(pass);
   let result = first;
   const reported = new Map<string, CompileError>();
   const keyOf = (e: CompileError): string =>
     `${e.file}:${e.line}:${e.column}:${e.message}`;
+  const asWarning = (
+    error: CompileError,
+    declaration: string,
+  ): CompileError => ({
+    ...error,
+    severity: "warning",
+    message: `${error.message} (a warning: no PROGRAM uses ${declaration}, so it is not compiled)`,
+  });
+  // Syntax errors first: what a repaired tree reaches is not known
+  if (pass.unparsed !== undefined) {
+    const { skipped, errors } = unusedUnparsed(
+      pass.unparsed,
+      options.usedNames ?? [],
+    );
+    if (skipped.size > 0) {
+      for (const { error, declaration } of errors) {
+        reported.set(keyOf(error), asWarning(error, declaration));
+      }
+      pass.skipped = skipped;
+      pass.skippedErrors = new Set(
+        errors.map(({ file, error }) => errorKey(file, error)),
+      );
+      result = run(pass);
+    }
+  }
   const leftOut = new Set<string>();
   // The errors of later stages show once those of earlier ones are gone
   while (result.errors.length > 0) {
@@ -3652,11 +4459,7 @@ function withoutUnused<
       const at = declarationAt(pass.found, error, primaryFile);
       if (at === undefined || leftOut.has(at.text)) continue;
       failing.add(at);
-      reported.set(keyOf(error), {
-        ...error,
-        severity: "warning",
-        message: `${error.message} (a warning: no PROGRAM uses ${at.text}, so it is not compiled)`,
-      });
+      reported.set(keyOf(error), asWarning(error, at.text));
     }
     if (failing.size === 0) break;
     for (const d of withDependents(
@@ -3825,6 +4628,7 @@ function compileOnce(
         md5: pipeline.mergedOptions.md5 ?? "",
         stringDefaultLength: pipeline.stringDefaultLength,
         primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
+        libraryGlobals: codeResult.retainedLibraryGlobals ?? [],
         ...(pipeline.mergedOptions.globalConstants !== undefined
           ? { globalConstants: pipeline.mergedOptions.globalConstants }
           : {}),
@@ -3882,8 +4686,14 @@ function compileOnce(
     ...(codeResult.fbInitBlocks !== undefined
       ? { fbInitBlocks: codeResult.fbInitBlocks }
       : {}),
+    ...(codeResult.fbInitCodeReads !== undefined
+      ? { fbInitCodeReads: codeResult.fbInitCodeReads }
+      : {}),
     ...(codeResult.fbInitGlobals !== undefined
       ? { fbInitGlobals: codeResult.fbInitGlobals }
+      : {}),
+    ...(codeResult.fbExitTypes !== undefined
+      ? { fbExitTypes: codeResult.fbExitTypes }
       : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
@@ -3894,6 +4704,9 @@ function compileOnce(
     ...(pipeline.symbolTables ? { symbolTables: pipeline.symbolTables } : {}),
     ...(pipeline.allArchives.length > 0
       ? { resolvedLibraries: pipeline.allArchives }
+      : {}),
+    ...(pipeline.mergedOptions.cppNamesAsDeclared === true
+      ? { usedLibraries: pipeline.mergedOptions.libraries ?? [] }
       : {}),
     ...(pipeline.libraryReexports !== undefined
       ? { libraryReexports: pipeline.libraryReexports }
@@ -4004,9 +4817,9 @@ function generateCode(
   }
 
   // Pass semantic symbol tables to codegen so it can use type info from semantic analysis
-  const spellings = spellingsOf(ast)?.spellings();
+  const spellings = spellingsOf(ast);
   const codegen = new CodeGenerator(pipeline.symbolTables, {
-    spellings: (upper) => spellings?.get(upper) ?? undefined,
+    spellings: (upper) => nameSpelling(spellings, upper),
     sourceComments: pipeline.mergedOptions.debug,
     lineDirectives: pipeline.mergedOptions.lineDirectives ?? false,
     headerFileName: pipeline.mergedOptions.headerFileName ?? "generated.hpp",
@@ -4023,6 +4836,7 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.fbExit === true ? { fbExit: true } : {}),
     ...(pipeline.stringByteIndex ? { stringByteIndex: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }
@@ -4243,7 +5057,7 @@ export function parse(source: string): {
   const parseResult = parseSource(source);
   if (parseResult.errors.length > 0) {
     errors.push(
-      ...withPragmaHint(
+      ...addPragmaHint(
         toCompileErrors(parseResult.errors),
         conditionalPragmaHint(resolveDialect({})),
       ),

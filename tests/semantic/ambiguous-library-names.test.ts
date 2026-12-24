@@ -164,7 +164,7 @@ END_PROGRAM
     expect(warned(r)).toEqual([]);
   });
 
-  it("names only the first library's qualified form for a global or INTERFACE", () => {
+  it("names both libraries' qualified forms for a global or INTERFACE", () => {
     const r = compile(
       `FUNCTION_BLOCK FB_I IMPLEMENTS I_X
 METHOD M : INT M := 1; END_METHOD
@@ -182,13 +182,13 @@ END_PROGRAM
         "g_X",
         "'LA' and 'LB'",
         "LA",
-        ". Write LA.g_X to name it explicitly",
+        ". Write LA.g_X or LB.g_X to choose one",
       ),
       ambiguity(
         "I_X",
         "'LA' and 'LB'",
         "LA",
-        ". Write LA.I_X to name it explicitly",
+        ". Write LA.I_X or LB.I_X to choose one",
       ),
     ]);
   });
@@ -435,7 +435,7 @@ END_PROGRAM
     expect(warned(r)).toEqual([]);
   });
 
-  it("warns in a library being compiled, naming only the first library's qualified form", () => {
+  it("warns in a library being compiled, naming both libraries' qualified forms", () => {
     const r = compileStlib(
       [
         {
@@ -458,7 +458,7 @@ END_PROGRAM
         "F_X",
         "'LA' and 'LB'",
         "LA",
-        ". Write LA.F_X to name it explicitly",
+        ". Write LA.F_X or LB.F_X to choose one",
       ),
     );
   });

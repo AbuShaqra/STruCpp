@@ -145,13 +145,17 @@ describe("a dereference typed by what it reaches", () => {
 });
 
 describe("a TYPE alias of REFERENCE TO ARRAY", () => {
-  it("is a variable, an input and a STRUCT member as the inline form is", () => {
+  it("is a variable, an input, an in-out and a STRUCT member as the inline form is", () => {
     expect(
       diags(`TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
 TYPE ST : STRUCT r : RA; END_STRUCT; END_TYPE
 FUNCTION_BLOCK FB
 VAR_INPUT ri : RA; END_VAR
 END_FUNCTION_BLOCK
+FUNCTION G : INT
+VAR_IN_OUT io : RA; END_VAR
+G := io[0];
+END_FUNCTION
 PROGRAM Main
 VAR arr : ARRAY[0..2] OF INT; ra : RA; s : ST; v : INT; END_VAR
 ra REF= arr;
@@ -169,18 +173,13 @@ END_PROGRAM
 TYPE AA : ARRAY[0..1] OF RA; END_TYPE
 FUNCTION F : RA
 END_FUNCTION
-FUNCTION G : INT
-VAR_IN_OUT io : RA; END_VAR
-G := 0;
-END_FUNCTION
 PROGRAM Main
 VAR b : ARRAY[0..1] OF RA; END_VAR
 END_PROGRAM
 `).errors,
     ).toEqual([
-      misplaced("10:9", "PROGRAM 'Main'"),
+      misplaced("6:9", "PROGRAM 'Main'"),
       misplaced("3:14", "FUNCTION 'F' return type"),
-      "6:17: A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
       misplaced("2:26", "ARRAY type 'AA'"),
     ]);
   });
@@ -263,7 +262,7 @@ VAR_OUTPUT o : LTIME; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FBH
 VAR_OUTPUT inst : FBO; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_OUTPUT o : LTIME; END_VAR
 M := 1;
 END_METHOD
@@ -294,7 +293,7 @@ END_PROGRAM
     const fbInit = `VAR_GLOBAL CONSTANT KL : LTIME := LTIME#5s; END_VAR
 FUNCTION_BLOCK FBI
 VAR_OUTPUT t : TIME; END_VAR
-METHOD FB_init : BOOL
+METHOD PUBLIC FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; lt : TIME; END_VAR
 t := lt;
 END_METHOD
@@ -493,6 +492,8 @@ END_PROGRAM
     expect(diags(src)).toEqual({
       errors: [],
       warnings: [
+        "5:31: Implicit narrowing conversion from REAL to INT",
+        "6:19: Implicit narrowing conversion from REAL to INT",
         "7:31: Implicit narrowing conversion from DINT to INT",
         "9:32: The constant expression is 300, outside BYTE (0..255): it wraps",
         "8:15: Implicit narrowing conversion from DINT to INT",

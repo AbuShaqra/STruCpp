@@ -55,6 +55,7 @@ describe.each(MODES)("S20 item 27 (%s)", (_mode, options) => {
     "out := MUX(1, ADR(ai), pai, ADR(ai))^[2];",
     "SEL(g, pai, ADR(ai))^[0] := 9;",
     "out := SEL(g, pm, ADR(m))^[2, 1];",
+    "arr := SEL(g, pai, ADR(ai))^;",
   ])("accepts %s", (stmt) => {
     expect(errors(arraySource(stmt))).toEqual([]);
   });
@@ -71,10 +72,6 @@ describe.each(MODES)("S20 item 27 (%s)", (_mode, options) => {
     [
       "out := SEL(g, pai, ADR(di))^[1];",
       "'SEL' mixes POINTER TO ARRAY[0..3] OF INT and POINTER TO ARRAY[0..3] OF DINT; a selection takes one type",
-    ],
-    [
-      "arr := SEL(g, pai, ADR(ai))^;",
-      derefNeeds("a REFERENCE TO or POINTER TO"),
     ],
     [
       "out := SEL(g, pm, ADR(m))^[1];",

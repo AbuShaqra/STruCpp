@@ -83,7 +83,10 @@ ${program("s : STRING; t : T;", "s := '😀';")}`;
 
       it("places a bad character of a literal spanning lines on its own line", () => {
         const r = compile(program("s : STRING;", "s := 'ab\n  x☃c';"), options);
-        expect(r.errors.map((e) => [e.line, e.column])).toEqual([[6, 4]]);
+        const found = r.errors.filter(
+          (e) => !e.message.includes("needs the feature multiline_strings"),
+        );
+        expect(found.map((e) => [e.line, e.column])).toEqual([[6, 4]]);
       });
 
       it("says a U+FFFD comes from a source that is not UTF-8", () => {

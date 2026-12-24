@@ -21,7 +21,10 @@ const CLI = path.join(ROOT, "dist/node/cli.js");
 const PROFILE = path.join(ROOT, "dialects/twincat3.json");
 const FEATURES = (
   JSON.parse(fs.readFileSync(PROFILE, "utf8")) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  // Its blocks and STRUCTs have no enable_dynamic_creation
+  .filter((f) => f !== "dynamic_creation_attribute")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 const errorsOf = (source: string): string[] =>
   compile(source, { features: FEATURES }).errors.map((e) => e.message);

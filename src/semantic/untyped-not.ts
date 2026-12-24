@@ -6,6 +6,7 @@
  * (`w := NOT 16#00F0` is 16#FF0F); anywhere else it keeps its logical meaning.
  */
 
+import { leftChain } from "../ast-utils.js";
 import type { Expression } from "../frontend/ast.js";
 import { exactIntegerValue } from "../literal-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
@@ -45,12 +46,14 @@ export function isUntypedIntegerConstant(expr: Expression): boolean {
       );
     case "UnaryExpression":
       return expr.operator === "NOT" && isUntypedIntegerConstant(expr.operand);
-    case "BinaryExpression":
+    case "BinaryExpression": {
+      const chain = leftChain(expr);
       return (
-        ["AND", "OR", "XOR"].includes(expr.operator) &&
-        isUntypedIntegerConstant(expr.left) &&
-        isUntypedIntegerConstant(expr.right)
+        chain.every((e) => ["AND", "OR", "XOR"].includes(e.operator)) &&
+        isUntypedIntegerConstant(chain[0]!.left) &&
+        chain.every((e) => isUntypedIntegerConstant(e.right))
       );
+    }
     case "FunctionCallExpression": {
       const operand = notCallOperand(expr);
       return operand !== undefined && isUntypedIntegerConstant(operand);
@@ -102,7 +105,15 @@ export function typeUntypedNot(value: Expression, target: string): void {
   if (!BIT_STRINGS.has(target) && !INTEGERS.has(target)) return;
   const type = ELEMENTARY_TYPES[target];
   if (type === undefined) return;
-  const walk = (e: Expression): void => {
+  const walk = (from: Expression): void => {
+    let e = from;
+    while (
+      e.kind === "BinaryExpression" &&
+      ["AND", "OR", "XOR"].includes(e.operator)
+    ) {
+      walk(e.right);
+      e = e.left;
+    }
     switch (e.kind) {
       case "ParenthesizedExpression":
         walk(e.expression);
@@ -118,12 +129,6 @@ export function typeUntypedNot(value: Expression, target: string): void {
         for (const v of selectedValues(e)) walk(v);
         return;
       }
-      case "BinaryExpression":
-        if (["AND", "OR", "XOR"].includes(e.operator)) {
-          walk(e.left);
-          walk(e.right);
-        }
-        return;
       default:
         return;
     }
