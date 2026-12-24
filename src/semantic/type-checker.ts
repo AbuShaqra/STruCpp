@@ -3566,6 +3566,7 @@ export class TypeChecker {
       expr.resolvedType = typed;
       return typed;
     }
+    this.writePlainZero(expr, scope);
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
     const type = inferred && (this.referencedType(inferred) ?? inferred);
@@ -3573,6 +3574,41 @@ export class TypeChecker {
       expr.resolvedType = type;
     }
     return type;
+  }
+
+  /**
+   * `MOVE(0)` of the standard function, or `(0)`, as the 0 it yields, which a
+   * pointer or an interface takes.
+   */
+  private writePlainZero(expr: Expression, scope: Scope): void {
+    let zero: Expression;
+    if (expr.kind === "ParenthesizedExpression") {
+      zero = unparenthesized(expr);
+    } else {
+      if (
+        expr.kind !== "FunctionCallExpression" ||
+        expr.functionName.toUpperCase() !== "MOVE" ||
+        expr.instance !== undefined ||
+        expr.arguments.length !== 1 ||
+        this.statementCalls.has(expr) ||
+        !this.isStandardFunctionName("MOVE") ||
+        this.ownMethod("MOVE") !== undefined ||
+        this.calledInstance("MOVE", scope)
+      ) {
+        return;
+      }
+      const { name, value, isOutput } = expr.arguments[0]!;
+      if (isOutput || (name !== undefined && name.toUpperCase() !== "IN")) {
+        return;
+      }
+      zero = unparenthesized(value);
+    }
+    this.writePlainZero(zero, scope);
+    if (!isUntypedZero(zero)) return;
+    const node = expr as unknown as Record<string, unknown>;
+    const { sourceSpan } = expr;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, { ...zero, sourceSpan });
   }
 
   /** Operands typed as a call's arguments, while the operator that stands for the call is typed. */

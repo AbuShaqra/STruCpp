@@ -430,3 +430,54 @@ PROGRAM Main VAR d1 : D; END_VAR d1(); END_PROGRAM`;
     ]);
   });
 });
+
+describe("MOVE(0)", () => {
+  it.skipIf(!hasGpp).each(SETS)(
+    "is NULL for a pointer in %s, as 0 is",
+    (_, options) => {
+      const source = `TYPE PI : POINTER TO INT; ST : STRUCT p : POINTER TO INT; END_STRUCT; END_TYPE
+FUNCTION F : POINTER TO INT VAR_INPUT p : POINTER TO INT; b : BOOL; END_VAR F := MOVE(0); IF p = MOVE(0) THEN F := p; END_IF END_FUNCTION
+FUNCTION G : BOOL VAR_IN_OUT p : POINTER TO INT; END_VAR p := MOVE(0); G := TRUE; END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT p : POINTER TO INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..9] OF BOOL; i : INT; q : POINTER TO INT; al : PI; s : ST; a : ARRAY[0..1] OF POINTER TO INT; qi : POINTER TO INT; f1 : FB; b : BOOL; END_VAR
+q := ADR(i); al := ADR(i); s.p := ADR(i); a[1] := ADR(i); f1.p := ADR(i);
+q := MOVE(0); al := MOVE(0); s.p := MOVE(MOVE(0)); a[1] := (MOVE((0)));
+w[1] := q = 0; w[2] := al = 0; w[3] := s.p = 0; w[4] := a[1] = 0; w[5] := qi = 0;
+f1(p := MOVE(0)); w[6] := f1.p = 0;
+w[7] := F(MOVE(0), b) = 0;
+q := ADR(i); q := SEL(b, MOVE(0), ADR(i)); w[8] := q = 0;
+q := ADR(i); q := MUX(1, ADR(i), MOVE(0)); w[9] := q = 0;
+END_PROGRAM`;
+      expect(run(source, 9, options)).toBe("1 1 1 1 1 1 1 1 1");
+      expect(build(source, options).warnings).toEqual([]);
+    },
+  );
+
+  it.skipIf(!hasGpp).each([...SETS, ["iec-3", IEC] as [string, Options]])(
+    "stays a value elsewhere, and a METHOD named MOVE a METHOD, in %s",
+    (_, options) => {
+      expect(
+        run(
+          `INTERFACE I_A END_INTERFACE
+FUNCTION_BLOCK FB METHOD PRIVATE MOVE : INT VAR_INPUT x : INT; END_VAR MOVE := 5; END_METHOD METHOD PUBLIC T : INT T := MOVE(0); END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..7] OF INT; r : REF_TO INT; i : INT := MOVE(0); f1 : FB; b : BOOL; ar : ARRAY[MOVE(0)..1] OF INT; s : SINT; re : REAL; END_VAR
+r := REF(i); r := MOVE(0); w[1] := BOOL_TO_INT(r = NULL); w[2] := f1.T(); MOVE(0); w[3] := MOVE(0) + 3; b := MOVE(0) = 0; w[4] := BOOL_TO_INT(b); CASE MOVE(0) OF 0: w[5] := 1; END_CASE
+s := MOVE(0); re := MOVE(IN := 0); w[ar[(0)] + 6] := 1 + s; w[7] := MOVE(EN := b, IN := 0);
+END_PROGRAM`,
+          7,
+          options,
+        ),
+      ).toBe("1 5 3 1 1 1 0");
+    },
+  );
+
+  it("another integer is still no address", () => {
+    const main = (value: string) =>
+      `PROGRAM Main VAR q : POINTER TO INT; END_VAR q := ${value}; END_PROGRAM`;
+    for (const value of ["MOVE(16#1000)", "MOVE(INT#0 + 1)", "(1)"]) {
+      expect(errorsOf(main(value))).toEqual([
+        "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      ]);
+    }
+  });
+});
