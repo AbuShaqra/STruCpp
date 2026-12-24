@@ -23291,6 +23291,7 @@ export class TypeChecker {
           : undefined;
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
+        this.refusePropertyAsControl(stmt, controlSym);
         if (controlSym?.kind !== "variable") {
           this.refuseEnumValueAsVariable(
             {
@@ -24116,6 +24117,31 @@ export class TypeChecker {
         }
       });
     }
+  }
+
+  /** A PROPERTY of the enclosing block as a FOR control variable: it has no storage to count in. */
+  private refusePropertyAsControl(
+    stmt: ForStatement,
+    symbol: ReturnType<Scope["lookup"]>,
+  ): void {
+    const name = stmt.controlVariable;
+    if (
+      this.currentFBName === undefined ||
+      name.toUpperCase() === this.currentPropertyName ||
+      (symbol !== undefined &&
+        symbol !== this.symbolTables.globalScope.lookup(name)) ||
+      this.resultVariableType(name) !== undefined ||
+      this.fbPropertyDeclaration(this.currentFBName, name) === undefined
+    ) {
+      return;
+    }
+    const at = this.nameLocator?.(name, stmt.sourceSpan);
+    this.addError(
+      `FOR control variable '${at?.spelling ?? name}' is a PROPERTY, not a variable; count in a variable and assign it to the PROPERTY in the loop`,
+      stmt.sourceSpan.startLine,
+      stmt.sourceSpan.startCol,
+      stmt.sourceSpan.file,
+    );
   }
 
   /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */

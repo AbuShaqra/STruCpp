@@ -14658,10 +14658,29 @@ export class CodeGenerator {
       compareAs !== undefined
         ? `static_cast<${compareAs}_t>(${now}) ${operator} static_cast<${compareAs}_t>(${end})`
         : `${now} ${operator} ${end}`;
-    const advance = (by: string): string =>
-      enumBase !== undefined
-        ? `${varName} = ${this.enumCasts(`${now} + ${by}`, enumBase, undefined, enumType)}`
+    const shared =
+      varName !== `${this.currentFunctionName}_result` &&
+      (this.programExternals.has(variable.name.toUpperCase()) ||
+        this.isLockedLocalReferenceStore(variable));
+    const advance = (by: string): string => {
+      if (enumBase !== undefined) {
+        const next = this.enumCasts(
+          `${now} + ${by}`,
+          enumBase,
+          undefined,
+          enumType,
+        );
+        return shared
+          ? this.sharedControlStore(variable, next)
+          : `${varName} = ${next}`;
+      }
+      return shared
+        ? this.sharedControlStore(variable, now, by)
         : `${varName} += ${by}`;
+    };
+    const begin = shared
+      ? this.sharedControlStore(variable, start)
+      : `${varName} = ${start}`;
     if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
@@ -14673,21 +14692,21 @@ export class CodeGenerator {
       if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
         // The sign is known at run time only
         this.emit(
-          `${indent}for (${varName} = ${start}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else if (stepSign !== undefined && stepSign < 0) {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
         );
       }
     } else {
       // Default step is 1, ascending
       this.emit(
-        `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${enumBase !== undefined ? advance("1") : `${varName}++`}) {`,
+        `${indent}for (${begin}; ${reaches("<=")}; ${enumBase !== undefined || shared ? advance("1") : `${varName}++`}) {`,
       );
     }
     this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
@@ -14704,6 +14723,35 @@ export class CodeGenerator {
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /**
+   * The store of a FOR loop's control variable that lives in a shared global,
+   * as one C++ expression: `value`, plus `by` if given, calculated before the
+   * global's lock is taken.
+   */
+  private sharedControlStore(
+    variable: VariableExpression,
+    value: string,
+    by?: string,
+  ): string {
+    const upper = variable.name.toUpperCase();
+    const tmp = `__fcv_${this.tempVarCounter++}`;
+    const store =
+      this.compositeExternals.has(upper) ||
+      this.isLockedLocalReferenceStore(variable)
+        ? this.compositeGlobalStore(variable, tmp)
+        : this.externalScalarStore(variable, tmp);
+    // Through a reference the value read is the plain C++ number
+    const control = this.controlTypeName(variable.name);
+    const base =
+      control === undefined ? undefined : this.elementaryAliasBase(control);
+    const type =
+      this.isLockedSharedReference(upper) && base !== undefined
+        ? `IEC_${canonicalElementaryName(base)}`
+        : "auto";
+    const step = by === undefined ? "" : `${tmp} += ${by}; `;
+    return `[&]() { ${type} ${tmp} = ${value}; ${step}${store} }()`;
   }
 
   /** Whether `value` has a signed integer type. */
