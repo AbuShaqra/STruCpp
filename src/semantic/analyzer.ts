@@ -4405,6 +4405,10 @@ export class SemanticAnalyzer {
       ) {
         const fb = findFb(type.name);
         if (fb !== undefined) return fbVars(fb);
+        const program = declarationNamed(ast.programs, type.name.toUpperCase());
+        if (program !== undefined) {
+          return program.varBlocks.flatMap((b) => b.declarations);
+        }
       }
       const def = typeDef(type.name);
       if (def?.kind === "StructDefinition") return def.fields;
@@ -4608,6 +4612,17 @@ export class SemanticAnalyzer {
       ) {
         globals.set(sym.name.toUpperCase(), declared.type);
       }
+    }
+    // `MAIN.x`: a member of the PROGRAM's one instance
+    for (const { name, sourceSpan } of ast.programs) {
+      if (globals.has(name.toUpperCase())) continue;
+      globals.set(name.toUpperCase(), {
+        kind: "TypeReference",
+        sourceSpan,
+        name,
+        isReference: false,
+        referenceKind: "none",
+      });
     }
     for (const typeDecl of ast.types) {
       if (typeDecl.definition.kind !== "StructDefinition") continue;

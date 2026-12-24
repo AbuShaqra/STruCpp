@@ -125,6 +125,7 @@ import type {
   SymbolTables,
   Scope,
   ConstantSymbol,
+  ProgramSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
@@ -2029,43 +2030,31 @@ export interface HeldType {
   calculated: boolean;
 }
 
-/**
- * `scope` with each PROGRAM that is visible in it as a variable of its type,
- * which gives a member of the one instance (`MAIN.x`) its type.
- */
-function programsAsVariables(
-  scope: Scope,
-  ast: CompilationUnit | undefined,
-): Scope {
-  const programs = new SymbolScope("programs", scope);
-  for (const { name, sourceSpan } of ast?.programs ?? []) {
-    if (scope.lookup(name)?.kind !== "program") continue;
-    if (programs.lookupLocal(name) !== undefined) continue;
-    programs.define({
-      name,
-      kind: "variable",
-      type: { typeKind: "elementary", name, sizeBits: 0 } as ElementaryType,
-      declaration: {
-        kind: "VarDeclaration",
+/** The one instance of PROGRAM `name` as a variable of its type. */
+function programVariable(name: string, sourceSpan: SourceSpan): VariableSymbol {
+  return {
+    name,
+    kind: "variable",
+    type: { typeKind: "elementary", name, sizeBits: 0 } as ElementaryType,
+    declaration: {
+      kind: "VarDeclaration",
+      sourceSpan,
+      names: [name],
+      type: {
+        kind: "TypeReference",
         sourceSpan,
-        names: [name],
-        type: {
-          kind: "TypeReference",
-          sourceSpan,
-          name,
-          isReference: false,
-          referenceKind: "none",
-        },
+        name,
+        isReference: false,
+        referenceKind: "none",
       },
-      isInput: false,
-      isOutput: false,
-      isInOut: false,
-      isExternal: false,
-      isGlobal: false,
-      isRetain: false,
-    });
-  }
-  return programs;
+    },
+    isInput: false,
+    isOutput: false,
+    isInOut: false,
+    isExternal: false,
+    isGlobal: false,
+    isRetain: false,
+  };
 }
 
 export class TypeChecker {
@@ -2161,21 +2150,6 @@ export class TypeChecker {
 
   /** The values of an assertion: a condition, or two values compared as `=` or `<` compares them. */
   private checkAssertion(assert: AssertCall, scope: Scope): void {
-    this.checkAssertedValues(assert, scope);
-    // Typed only now: the first check refuses what a PROGRAM's name cannot do
-    const ofProgram = assert.args.some(
-      (arg) =>
-        arg.kind === "VariableExpression" &&
-        arg.resolvedType === undefined &&
-        this.hasMemberAccess(arg) &&
-        scope.lookup(arg.name)?.kind === "program",
-    );
-    if (ofProgram) {
-      this.checkAssertedValues(assert, programsAsVariables(scope, this.ast));
-    }
-  }
-
-  private checkAssertedValues(assert: AssertCall, scope: Scope): void {
     const [first, second] = assert.args;
     if (first === undefined) return;
     const operator = ASSERTED_COMPARISONS[assert.assertType];
@@ -2664,7 +2638,7 @@ export class TypeChecker {
         v.fieldAccess.length === 0 &&
         v.subscripts.length === 0 &&
         !v.isDereference
-          ? scope.lookup(v.name)
+          ? this.headSymbol(v, scope)
           : undefined;
       const declaredType =
         sym?.kind === "variable" || sym?.kind === "constant"
@@ -2967,7 +2941,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const sym = scope.lookup(expr.name);
+    const sym = this.headSymbol(expr, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared || (declared.type.referenceKind ?? "none") !== "none") {
@@ -3538,7 +3512,7 @@ export class TypeChecker {
       expr.subscripts.length === 0 &&
       !expr.isDereference
     ) {
-      const symbol = scope.lookup(expr.name);
+      const symbol = this.headSymbol(expr, scope);
       if (symbol?.kind === "variable" || symbol?.kind === "constant") {
         return symbol.type;
       }
@@ -3753,7 +3727,7 @@ export class TypeChecker {
         return read && kind(read);
       }
       if (expr.kind !== "VariableExpression" || !this.ast) return undefined;
-      const sym = scope.lookup(expr.name);
+      const sym = this.headSymbol(expr, scope);
       // A dereference reaches the pointer's target, an ARRAY included
       const deref =
         expr.isDereference ||
@@ -4393,7 +4367,7 @@ export class TypeChecker {
     const own = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (own?.extends === undefined) return;
     if (declarationNamed(own.properties, upper) !== undefined) return;
-    const local = scope.lookup(expr.name);
+    const local = this.headSymbol(expr, scope);
     if (local !== undefined && local.kind !== "functionBlock") {
       const declaredHere = own.varBlocks.some((b) =>
         b.declarations.some((d) =>
@@ -4649,6 +4623,48 @@ export class TypeChecker {
     );
     this.uncalledReported.set(expr, this.errors[this.errors.length - 1]!);
     return true;
+  }
+
+  /** `x.99` of a value that has no such bit. */
+  private refuseMissingBit(expr: VariableExpression, head: AnySymbol): void {
+    const chain = expr.accessChain ?? [];
+    const at = chain.findIndex(
+      (step) => step.kind === "field" && /^\d+$/.test(step.name),
+    );
+    const step = chain[at];
+    const declared =
+      head.kind === "variable" ? head.declaration?.type : undefined;
+    if (step?.kind !== "field" || declared === undefined) return;
+    const owner = resolveAccessType(
+      declared,
+      { ...expr, accessChain: chain.slice(0, at) },
+      this.memberOrPropertyLookup,
+    );
+    if (
+      owner === undefined ||
+      owner.arrayDimensions !== undefined ||
+      !["none", "reference_to"].includes(owner.referenceKind ?? "none")
+    ) {
+      return;
+    }
+    const typeName = owner.name;
+    const bit = step.name;
+    const bits = getBitAccessWidth(
+      canonicalElementaryName(this.bitOwnerBase(typeName)),
+    );
+    if (bits !== undefined && Number(bit) < bits) return;
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${bit}`;
+    if (this.unknownMemberReported.has(key)) return;
+    this.unknownMemberReported.add(key);
+    this.addError(
+      bits === undefined
+        ? `Bit access is not valid on type ${typeName}`
+        : `Bit index ${bit} is out of range for type ${typeName} (0..${bits - 1})`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /** `x.Bb` of a variable `x` of an enumeration: a value belongs to the type, not to its variables. */
@@ -5393,7 +5409,7 @@ export class TypeChecker {
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
     const sym = this.hasMemberAccess(value)
       ? undefined
-      : scope.lookup(value.name);
+      : this.headSymbol(value, scope);
     const type =
       sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -5432,7 +5448,7 @@ export class TypeChecker {
     // `E.e1`, unless a variable or constant hides the type
     const named =
       value.kind === "VariableExpression"
-        ? scope.lookup(value.name)?.kind
+        ? this.headSymbol(value, scope)?.kind
         : undefined;
     if (
       value.kind === "VariableExpression" &&
@@ -5445,7 +5461,7 @@ export class TypeChecker {
     }
     const sym =
       value.kind === "VariableExpression" && !this.hasMemberAccess(value)
-        ? scope.lookup(value.name)
+        ? this.headSymbol(value, scope)
         : undefined;
     if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
     const valueOf =
@@ -6208,7 +6224,7 @@ export class TypeChecker {
       case "RefExpression":
         return 0;
       case "VariableExpression": {
-        const sym = scope.lookup(value.name);
+        const sym = this.headSymbol(value, scope);
         // `LK`, `E#LK`, `E.LK`: an enumeration's value
         if (
           sym?.kind === "enumValue" ||
@@ -6354,7 +6370,10 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const sym = scope.lookup(name);
+    const sym =
+      called === undefined
+        ? scope.lookup(name)
+        : this.headSymbol(called, scope);
     const declared =
       sym?.kind === "variable" || sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -6651,7 +6670,7 @@ export class TypeChecker {
     if (bare.kind === "LiteralExpression") {
       vName = bare.typePrefix ?? bare.literalType;
     } else if (this.isBareName(bare) && bare.enumType === undefined) {
-      const named = scope.lookup(bare.name);
+      const named = this.headSymbol(bare, scope);
       if (
         (named?.kind === "variable" || named?.kind === "constant") &&
         named.type?.typeKind === "elementary"
@@ -7163,7 +7182,7 @@ export class TypeChecker {
         !v.isDereference &&
         v.accessChain === undefined
       ) {
-        const sym = scope.lookup(v.name);
+        const sym = this.headSymbol(v, scope);
         if (
           sym?.kind === "enumValue" ||
           ((sym?.kind === "variable" || sym?.kind === "constant") &&
@@ -7173,7 +7192,7 @@ export class TypeChecker {
           return false;
         }
       }
-      const symbol = scope.lookup(v.name);
+      const symbol = this.headSymbol(v, scope);
       const declared =
         symbol?.kind === "variable"
           ? (symbol.declaration as VarDeclaration | undefined)?.type
@@ -8422,7 +8441,7 @@ export class TypeChecker {
     ) {
       return;
     }
-    const symbol = scope.lookup(expr.name);
+    const symbol = this.headSymbol(expr, scope);
     if (symbol?.kind !== "constant") return;
     const declared = (symbol as { declaration?: { type?: TypeReference } })
       .declaration?.type;
@@ -8717,7 +8736,7 @@ export class TypeChecker {
         return enumType;
       }
     }
-    let symbol = scope.lookup(expr.name);
+    let symbol = this.headSymbol(expr, scope);
     // `E.m1` of a PROPERTY E whose type has m1 is no value of the enumeration E
     const propertyMember =
       symbol?.kind === "type" &&
@@ -8894,6 +8913,10 @@ export class TypeChecker {
         this.resultVariableType(expr.name)?.name;
     }
 
+    // The analyzer checks the bits of a variable, not those of `MAIN.w`
+    if (scope.lookup(expr.name)?.kind === "program") {
+      this.refuseMissingBit(expr, symbol);
+    }
     this.refuseReferenceToCaret(expr, symbol);
     if (this.refuseMismatchedCaret(expr, scope)) return undefined;
     if (this.refuseUnfitIndex(expr, symbol)) return undefined;
@@ -12249,7 +12272,7 @@ export class TypeChecker {
       return this.accessedElementaryType(expr.expression, scope);
     }
     if (expr.kind !== "VariableExpression") return undefined;
-    const sym = scope.lookup(expr.name);
+    const sym = this.headSymbol(expr, scope);
     const declared =
       sym?.kind === "variable" || sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -12842,7 +12865,7 @@ export class TypeChecker {
     e: VariableExpression,
     scope: Scope,
   ): VarDeclaration | undefined {
-    const symbol = scope.lookup(e.name);
+    const symbol = this.headSymbol(e, scope);
     return symbol?.kind === "variable" ? symbol.declaration : undefined;
   }
 
@@ -16161,7 +16184,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const sym = scope.lookup(e.name);
+    const sym = this.headSymbol(e, scope);
     if (sym?.kind !== "constant") return undefined;
     const type = sym.declaration.type;
     if (
@@ -16226,7 +16249,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const sym = scope.lookup(e.name);
+    const sym = this.headSymbol(e, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const type = sym.declaration.type;
     if (
@@ -17057,7 +17080,7 @@ export class TypeChecker {
     if (this.isSelfMember(expr)) {
       base = { name: this.currentFBName!, referenceKind: "none" };
     } else {
-      const sym = scope.lookup(expr.name);
+      const sym = this.headSymbol(expr, scope);
       base =
         sym?.kind === "variable"
           ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -17543,7 +17566,7 @@ export class TypeChecker {
       );
       return descriptor;
     }
-    const sym = scope.lookup(inner.name);
+    const sym = this.headSymbol(inner, scope);
     const bareInOut =
       inner.kind === "VariableExpression" &&
       !this.hasMemberAccess(inner) &&
@@ -17742,7 +17765,7 @@ export class TypeChecker {
     expr: VariableExpression,
     scope: Scope,
   ): string | undefined {
-    const sym = scope.lookup(expr.name);
+    const sym = this.headSymbol(expr, scope);
     const constant = (s: typeof sym): boolean =>
       s?.kind === "constant" ||
       (s?.kind === "variable" &&
@@ -18043,7 +18066,6 @@ export class TypeChecker {
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
     this.refuseConstantProgramInputs(expr, scope);
-    this.refuseMissingProgramCallee(expr, scope);
     this.checkDottedMethodCall(expr, scope);
     this.checkMethodCallArgumentNames(expr, scope);
     this.checkFunctionCallArgumentNames(expr, scope);
@@ -19048,7 +19070,8 @@ export class TypeChecker {
     if (inProgram !== undefined) {
       const { type, access } = inProgram;
       return this.referredType(
-        resolveAccessType(type, access, this.accessLookup),
+        resolveAccessType(type, access, this.accessLookup) ??
+          resolveAccessType(type, access, this.memberOrPropertyLookup),
       );
     }
     let base: AccessType | undefined;
@@ -19060,7 +19083,7 @@ export class TypeChecker {
           : blockNamed(this.ast, fbName?.toUpperCase())?.extends;
       base = name === undefined ? undefined : { name, referenceKind: "none" };
     } else {
-      const sym = scope.lookup(object.name);
+      const sym = this.headSymbol(object, scope);
       base =
         sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -19170,6 +19193,11 @@ export class TypeChecker {
         (sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined);
+      // `MAIN.x()` in a test; the analyzer checks a POU's
+      if (type === undefined && this.testBody && sym?.kind === "program") {
+        type = programVariable(sym.declaration.name, sym.declaration.sourceSpan)
+          .declaration?.type;
+      }
     }
     if (!type) return;
     const span = expr.sourceSpan;
@@ -19182,6 +19210,7 @@ export class TypeChecker {
       );
     const kind = this.callTargetKind(type);
     if (kind === undefined) {
+      if (this.refuseMissingProgramCallee(type, prefix, expr)) return;
       const owner = this.aliasBase(type.name);
       if (
         type.arrayDimensions === undefined &&
@@ -19956,6 +19985,9 @@ export class TypeChecker {
       this.elementaryTypes[upper] !== undefined ||
       typeNamed(this.ast, upper) !== undefined;
     if ((!isFb && !isInterface && !isLibraryFb) || isPlainValue) {
+      if (!isPlainValue && report) {
+        this.refuseMissingProgramCallee(owner, object.text, expr);
+      }
       if (isPlainValue) {
         error(
           `Cannot call method '${expr.methodName}' on '${object.text}': it is not a function block instance`,
@@ -21924,7 +21956,7 @@ export class TypeChecker {
     const root = target.name.toUpperCase();
     // In the accessors the PROPERTY's name is their own variable
     if (root === this.currentPropertyName) return undefined;
-    const found = scope.lookup(target.name);
+    const found = this.headSymbol(target, scope);
     // Inside the block its PROPERTY hides a global of the name, as in C++
     const sym =
       address &&
@@ -22105,7 +22137,7 @@ export class TypeChecker {
             ? this.fbExtends(this.currentFBName)
             : undefined;
     } else {
-      const sym = scope.lookup(target.name);
+      const sym = this.headSymbol(target, scope);
       if (sym?.kind !== "variable") return;
       ownerName = (sym.declaration as VarDeclaration | undefined)?.type.name;
     }
@@ -25290,7 +25322,7 @@ export class TypeChecker {
     walkAST(value, (node) => {
       if (found !== undefined || node.kind !== "VariableExpression") return;
       const v = node as VariableExpression;
-      const sym = scope.lookup(v.name);
+      const sym = this.headSymbol(v, scope);
       if (sym?.kind === "variable" && sym.isInOut) found = v;
     });
     if (found === undefined) return false;
@@ -25830,7 +25862,7 @@ export class TypeChecker {
     scope: Scope,
     initialValue: boolean,
   ): boolean {
-    const sym = scope.lookup(source.name);
+    const sym = this.headSymbol(source, scope);
     const fail = (message: string): true => {
       this.addError(
         message,
@@ -26893,7 +26925,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const sym = scope.lookup(target.name);
+    const sym = this.headSymbol(target, scope);
     const owner =
       target.name.toUpperCase() === "THIS"
         ? this.currentFBName
@@ -26990,7 +27022,7 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const sym = scope.lookup(v.name);
+    const sym = this.headSymbol(v, scope);
     const declared =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -27893,7 +27925,7 @@ export class TypeChecker {
       if (e.libraryGlobal !== true && this.isEnumGlobalName(e, scope)) {
         return undefined;
       }
-      const sym = scope.lookup(e.name);
+      const sym = this.headSymbol(e, scope);
       if (sym?.kind === "enumValue") return sym.enumType;
       // A PROPERTY's value in its accessor, and one of the block or a base
       if (e.name.toUpperCase() === this.currentPropertyName) {
@@ -28953,7 +28985,7 @@ export class TypeChecker {
         // message rather than letting it fall through to a confusing C++
         // error (e.g. `IEC_INT` has no member `bind`).
         if (stmt.target.kind === "VariableExpression") {
-          const sym = scope.lookup(stmt.target.name);
+          const sym = this.headSymbol(stmt.target, scope);
           // A member or element target is checked by its own declaration; one
           // that cannot be resolved falls back to the variable holding it.
           const base =
@@ -29689,7 +29721,7 @@ export class TypeChecker {
       refuse("a PROPERTY");
       return;
     }
-    const sym = scope.lookup(inner.name);
+    const sym = this.headSymbol(inner, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
@@ -29847,7 +29879,7 @@ export class TypeChecker {
     ];
     const fbName = this.currentFBName;
     const root = expr.name.toUpperCase();
-    const sym = scope.lookup(expr.name);
+    const sym = this.headSymbol(expr, scope);
     if (steps.length === 0) {
       // Inside the FB its PROPERTY hides a global of the name, as in C++
       const global =
@@ -30235,7 +30267,7 @@ export class TypeChecker {
     ) {
       return true;
     }
-    const sym = scope.lookup(v.name);
+    const sym = this.headSymbol(v, scope);
     return (
       sym === undefined || sym.kind === "variable" || sym.kind === "constant"
     );
@@ -31014,7 +31046,7 @@ export class TypeChecker {
     if (valueExpr.kind === "RefExpression") {
       const operand = unparenthesized(valueExpr.operand);
       if (operand.kind === "VariableExpression") {
-        const sym = scope.lookup(operand.name);
+        const sym = this.headSymbol(operand, scope);
         const declared =
           sym?.kind === "variable" || sym?.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)
@@ -34246,7 +34278,7 @@ export class TypeChecker {
     } else if (type === undefined) {
       const inner = unparenthesized(expr);
       if (inner.kind !== "VariableExpression") return undefined;
-      const sym = scope.lookup(inner.name);
+      const sym = this.headSymbol(inner, scope);
       if (sym?.kind !== "variable" && sym?.kind !== "constant") {
         return undefined;
       }
@@ -35438,7 +35470,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (value.unionMember !== true || this.ast === undefined) return;
-    const root = scope.lookup(value.name);
+    const root = this.headSymbol(value, scope);
     if (
       root?.kind !== "variable" ||
       (root.isGlobal !== true && root.isExternal !== true)
@@ -35768,7 +35800,7 @@ export class TypeChecker {
     const sym =
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
-        : scope.lookup(value.name);
+        : this.headSymbol(value, scope);
     return sym === undefined || sym.kind !== "variable";
   }
 
@@ -35973,7 +36005,7 @@ export class TypeChecker {
     const sym =
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
-        : scope.lookup(value.name);
+        : this.headSymbol(value, scope);
     const enumValue =
       value.typedLiteral === true ||
       value.enumType !== undefined ||
@@ -36330,7 +36362,7 @@ export class TypeChecker {
     const sym =
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
-        : scope.lookup(value.name);
+        : this.headSymbol(value, scope);
     if (sym === undefined) {
       if (value.resolvedType?.typeKind === "enum") byTemp();
       return;
@@ -36959,7 +36991,7 @@ export class TypeChecker {
     const sym =
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
-        : scope.lookup(value.name);
+        : this.headSymbol(value, scope);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
@@ -37657,7 +37689,7 @@ export class TypeChecker {
     if (target.kind !== "VariableExpression") return;
     const upper = target.name.toUpperCase();
     if (upper === "THIS" || upper === "SUPER") return;
-    const sym = scope.lookup(target.name);
+    const sym = this.headSymbol(target, scope);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
@@ -37830,7 +37862,7 @@ export class TypeChecker {
     if (this.isSelfMember(e)) {
       base = { name: this.currentFBName!, referenceKind: "none" };
     } else {
-      const sym = scope.lookup(e.name);
+      const sym = this.headSymbol(e, scope);
       base =
         sym?.kind === "variable"
           ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -37906,12 +37938,46 @@ export class TypeChecker {
     };
   }
 
+  /** Each PROGRAM as a variable of its type (see headSymbol). */
+  private readonly programVariables = new WeakMap<
+    ProgramSymbol,
+    VariableSymbol
+  >();
+
+  /**
+   * The symbol the path of `expr` starts from. A PROGRAM whose member it names
+   * (`MAIN.x`, where a body may) is a variable of the PROGRAM's type.
+   */
+  private headSymbol(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AnySymbol | undefined {
+    const symbol = scope.lookup(expr.name);
+    if (
+      symbol?.kind !== "program" ||
+      (expr.accessChain?.[0]?.kind ??
+        (expr.fieldAccess.length > 0 ? "field" : undefined)) !== "field" ||
+      !(this.testBody || hasFeature(this.features, FEATURES.program_methods))
+    ) {
+      return symbol;
+    }
+    let variable = this.programVariables.get(symbol);
+    if (variable === undefined) {
+      variable = programVariable(
+        symbol.declaration.name,
+        symbol.declaration.sourceSpan,
+      );
+      this.programVariables.set(symbol, variable);
+    }
+    return variable;
+  }
+
   /** The symbol an access starts from, with the declaration of the result's type (ownResultSymbol). */
   private accessRootSymbol(
     expr: VariableExpression,
     scope: Scope,
   ): AnySymbol | undefined {
-    const symbol = scope.lookup(expr.name);
+    const symbol = this.headSymbol(expr, scope);
     return this.ownResultSymbol(expr, symbol) ?? symbol;
   }
 
@@ -39250,7 +39316,7 @@ export class TypeChecker {
       return false;
     }
     if (target.isDereference) return false;
-    const sym = scope.lookup(target.name);
+    const sym = this.headSymbol(target, scope);
     const declared =
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)
@@ -39279,7 +39345,7 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const valueSym = scope.lookup(value.name);
+    const valueSym = this.headSymbol(value, scope);
     const valueDecl =
       valueSym?.kind === "variable"
         ? (valueSym.declaration as VarDeclaration | undefined)
@@ -39361,7 +39427,7 @@ export class TypeChecker {
     ) {
       // The whole ARRAY a pointer or reference reaches (`r := pa^`)
       throughDereference = true;
-      const sym = scope.lookup(bare.name);
+      const sym = this.headSymbol(bare, scope);
       const declared = this.expandReferenceAliases(
         sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -39378,7 +39444,7 @@ export class TypeChecker {
       arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      const sym = scope.lookup(bare.name);
+      const sym = this.headSymbol(bare, scope);
       arg =
         sym?.kind === "constant"
           ? resolveAccessType(sym.declaration.type, bare, this.accessLookup)
@@ -39786,7 +39852,7 @@ export class TypeChecker {
     if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
       return undefined;
     }
-    const sym = scope.lookup(value.name);
+    const sym = this.headSymbol(value, scope);
     if (sym?.kind !== "variable") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
@@ -39803,7 +39869,7 @@ export class TypeChecker {
     value: VariableExpression,
     scope: Scope,
   ): AccessType | undefined {
-    if (scope.lookup(value.name)?.kind !== "variable") return undefined;
+    if (this.headSymbol(value, scope)?.kind !== "variable") return undefined;
     let type = this.accessedDeclaredType(value, scope);
     if (type === undefined) return undefined;
     type = this.expandAccessAlias(type);
@@ -40551,7 +40617,7 @@ export class TypeChecker {
       }
       return;
     }
-    const sym = scope.lookup(value.name);
+    const sym = this.headSymbol(value, scope);
     const written = this.writtenConstant(value, scope);
     if (written !== undefined) {
       this.addError(
@@ -40712,7 +40778,7 @@ export class TypeChecker {
     const sym =
       root === "THIS" || root === "SUPER"
         ? this.selfAccessSymbol(value)
-        : (scope.lookup(value.name) ?? this.selfAccessSymbol(value));
+        : (this.headSymbol(value, scope) ?? this.selfAccessSymbol(value));
     if (sym?.kind !== "variable") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
@@ -40838,7 +40904,7 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const sym = scope.lookup(target.name);
+    const sym = this.headSymbol(target, scope);
     if (sym?.kind !== "variable") return undefined;
     const type = (sym.declaration as VarDeclaration | undefined)?.type;
     return type !== undefined &&
@@ -42587,7 +42653,7 @@ export class TypeChecker {
         ) {
           return false;
         }
-        const sym = scope.lookup(expr.name);
+        const sym = this.headSymbol(expr, scope);
         if (sym?.kind !== "variable" && sym?.kind !== "constant") return false;
         const declared = sym.declaration as VarDeclaration | undefined;
         if (!declared) return false;
@@ -43245,7 +43311,7 @@ export class TypeChecker {
         (foldIntegerConstant(value, scope) !== undefined ||
           (value.resolvedType?.typeKind === "enum" &&
             !this.hasMemberAccess(plain) &&
-            isConstantSymbol(scope.lookup(plain.name)))))
+            isConstantSymbol(this.headSymbol(plain, scope)))))
     );
   }
 
@@ -43622,7 +43688,7 @@ export class TypeChecker {
   /** `target` is a variable or member declared with a POINTER TO alias of this unit (`p : PINT`). */
   private isPointerAliasTarget(target: Expression, scope: Scope): boolean {
     if (target.kind !== "VariableExpression") return false;
-    const sym = scope.lookup(target.name);
+    const sym = this.headSymbol(target, scope);
     if (sym?.kind !== "variable") return false;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return false;
@@ -46504,7 +46570,7 @@ export class TypeChecker {
       if (upper === "THIS" || upper === "SUPER") {
         accessed = this.memberChainOwner(inst, scope);
       } else {
-        const sym = scope.lookup(inst.name);
+        const sym = this.headSymbol(inst, scope);
         const declared =
           (sym?.kind === "variable"
             ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -46610,34 +46676,43 @@ export class TypeChecker {
     );
   }
 
-  /** `MAIN.x()` in a test: a method or action of the PROGRAM, or an instance it declares. */
+  /**
+   * `m.x()` on a PROGRAM (`type`): x is a method or action of it, or a member
+   * that can be called. True when it was refused.
+   */
   private refuseMissingProgramCallee(
-    expr: FunctionCallExpression,
-    scope: Scope,
-  ): void {
-    if (!this.testBody || expr.instance !== undefined) return;
-    const [own = "", name] = expr.functionName.split(".");
-    const sym = scope.lookup(own);
-    if (name === undefined || sym?.kind !== "program") return;
-    const { methods, varBlocks } = sym.declaration;
+    type: AccessType,
+    receiver: string,
+    call: FunctionCallExpression | MethodCallExpression,
+  ): boolean {
+    const program = declarationNamed(
+      this.ast?.programs,
+      this.aliasBase(type.name).toUpperCase(),
+    );
+    if (program === undefined) return false;
+    const name =
+      call.kind === "MethodCallExpression"
+        ? call.methodName
+        : (call.functionName.split(".")[1] ?? "");
     const upper = name.toUpperCase();
-    if (
-      declarationNamed(methods, upper) !== undefined ||
-      varBlocks.some((b) =>
-        b.declarations.some((d) =>
-          d.names.some((n) => n.toUpperCase() === upper),
-        ),
-      )
-    ) {
-      return;
+    if (declarationNamed(program.methods, upper) !== undefined) return false;
+    const member = this.lookupMember(program.name, name);
+    if (member !== undefined && this.callTargetKind(member.type) !== "value") {
+      return false;
     }
-    const span = expr.sourceSpan;
+    const span =
+      call.kind === "MethodCallExpression"
+        ? (call.methodNameSpan ?? call.sourceSpan)
+        : call.sourceSpan;
     this.addError(
-      `PROGRAM ${sym.declaration.name} has no method or action '${name}'`,
+      member === undefined
+        ? `PROGRAM ${program.name} has no method or action '${name}'`
+        : `Cannot call '${receiver}.${name}': it is a member that is not a function block instance, not a method`,
       span.startLine,
       span.startCol,
       span.file,
     );
+    return true;
   }
 
   /**
@@ -47928,7 +48003,7 @@ export class TypeChecker {
         e.subscripts.length === 0 &&
         !e.isDereference
       ) {
-        const sym = scope.lookup(e.name);
+        const sym = this.headSymbol(e, scope);
         const declared =
           sym?.kind === "variable" || sym?.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -47976,7 +48051,7 @@ export class TypeChecker {
       return { refused: "a literal" };
     }
     if (e.kind !== "VariableExpression") return undefined;
-    const sym = scope.lookup(e.name);
+    const sym = this.headSymbol(e, scope);
     if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
     const declared = (sym.declaration as VarDeclaration | undefined)?.type;
     if (declared === undefined) return undefined;
@@ -51064,7 +51139,7 @@ export class TypeChecker {
         ? { name: this.currentFBName, referenceKind: "none" }
         : this.accessedDeclaredType(inner, scope);
     }
-    const symbol = scope.lookup(inner.name);
+    const symbol = this.headSymbol(inner, scope);
     if (symbol?.kind !== "variable") return undefined;
     const declared = (symbol.declaration as VarDeclaration | undefined)?.type;
     if (declared === undefined) return undefined;
@@ -52581,7 +52656,7 @@ export class TypeChecker {
     ) {
       return;
     }
-    const sym = scope.lookup(e.name);
+    const sym = this.headSymbol(e, scope);
     if (sym?.kind !== "variable" || !this.isLibraryGlobal(e, sym)) return;
     const decl = sym.declaration as VarDeclaration | undefined;
     if (decl?.initialValue !== undefined) e.caseLibraryConstant = true;
@@ -53535,7 +53610,7 @@ export class TypeChecker {
         ? (type as ElementaryType).name
         : undefined;
     if (value.kind === "VariableExpression") {
-      const sym = scope.lookup(value.name);
+      const sym = this.headSymbol(value, scope);
       const declared =
         sym?.kind === "variable"
           ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -54024,7 +54099,7 @@ export class TypeChecker {
     let current = unparenthesized(value);
     for (let depth = 0; depth < 32; depth++) {
       if (!this.isBareName(current)) break;
-      const symbol = scope.lookup(current.name);
+      const symbol = this.headSymbol(current, scope);
       if (
         !isConstantSymbol(symbol) ||
         (symbol?.kind !== "constant" && symbol?.kind !== "variable") ||
@@ -54611,7 +54686,7 @@ export class TypeChecker {
       }
       case "VariableExpression": {
         // A VAR_EXTERNAL has no value of its own: it is the global it names
-        const symbol = scope.lookup(e.name);
+        const symbol = this.headSymbol(e, scope);
         const external =
           (symbol?.kind === "variable" || symbol?.kind === "constant") &&
           symbol.isExternal === true;
@@ -55149,7 +55224,7 @@ export class TypeChecker {
       const inst = expr.instance;
       const sym =
         inst.kind === "VariableExpression"
-          ? scope.lookup(inst.name)
+          ? this.headSymbol(inst, scope)
           : undefined;
       const declared =
         sym?.kind === "variable"
@@ -55663,7 +55738,7 @@ export class TypeChecker {
     expr: VariableExpression,
     scope: Scope,
   ): FollowUpCause | undefined {
-    const sym = scope.lookup(expr.name);
+    const sym = this.headSymbol(expr, scope);
     const type =
       sym?.kind === "variable" || sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type

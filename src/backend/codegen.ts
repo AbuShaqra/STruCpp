@@ -11504,6 +11504,20 @@ export class CodeGenerator {
     if (each !== undefined) this.emit(`    (void)${each};`);
   }
 
+  /** PROGRAM `upper` as the type of its one instance, which `MAIN.x` starts from. */
+  private programTypeRef(upper: string): TypeReference | undefined {
+    const program = declarationNamed(this.ast?.programs, upper);
+    return (
+      program && {
+        kind: "TypeReference",
+        sourceSpan: program.sourceSpan,
+        name: program.name,
+        isReference: false,
+        referenceKind: "none",
+      }
+    );
+  }
+
   /** The declared type of a global (a global variable list's or a CONFIGURATION's) of this name. */
   private globalVarTypeRef(upper: string): TypeReference | undefined {
     const blocks = [
@@ -11515,7 +11529,7 @@ export class CodeGenerator {
         if (decl.names.some((n) => n.toUpperCase() === upper)) return decl.type;
       }
     }
-    return undefined;
+    return this.programTypeRef(upper);
   }
 
   /**
@@ -15703,7 +15717,8 @@ export class CodeGenerator {
               ? this.currentFunctionResult
               : (this.inheritedMemberTypeRef(nameUpper) ??
                 (this.baseChainDeclared()
-                  ? this.namespaceGlobalTypeRef(nameUpper)
+                  ? (this.namespaceGlobalTypeRef(nameUpper) ??
+                    this.programTypeRef(nameUpper))
                   : undefined))));
     const reached = !hasAccess
       ? base
@@ -21230,7 +21245,7 @@ export class CodeGenerator {
         if (decl.names.some((n) => n.toUpperCase() === upper)) return decl.type;
       }
     }
-    return undefined;
+    return this.programTypeRef(upper);
   }
 
   /**
@@ -23971,9 +23986,15 @@ export class CodeGenerator {
         // A subscript reaches the element type (`ar[i]^` of an ARRAY OF
         // REF_TO STRING is a STRING, not `__INLINE_ARRAY_STRING`); a `^`
         // keeps it, as a declared REF_TO / POINTER TO type names its target.
-        let type = this.currentScopeVarTypes.get(expr.name.toUpperCase());
+        const steps = this.accessSteps(expr);
+        const root = expr.name.toUpperCase();
+        let type =
+          this.currentScopeVarTypes.get(root) ??
+          (steps[0]?.kind === "field"
+            ? this.programTypeRef(root)?.name
+            : undefined);
         if (!type) return undefined;
-        for (const step of this.accessSteps(expr)) {
+        for (const step of steps) {
           let next: string | undefined = type;
           if (step.kind === "field") {
             next = this.resolveMemberType(type, step.name);
