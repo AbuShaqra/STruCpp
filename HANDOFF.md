@@ -12,7 +12,7 @@ This file is the summary; that file is the detail.
 ## State (2026-12-22)
 
 - **Decisions (user, 2026-12-22).** (a) TwinCAT only: an enumeration may be assigned, passed or used as a CASE label where
-  another one is expected when its base type is no wider (checked with TwinCAT 4026.22: warning C0327, or C0032 when wider), and
+  another one is expected when its base type is no wider (checked with TwinCAT 4026.29: warning C0327, or C0032 when wider), and
   the other dialects keep the #571 refusal. Done: feature `enum_conversions` (`dialects/twincat3.json`, not in the default set; `enumFitsEnum`,
   `type-checker.ts`), which also lets `+`, AND and the like combine two enumerations, of different base types too, giving an integer. A VAR_IN_OUT and a whole ARRAY
   still need the same enumeration. (b) TwinCAT only: a leading dot (`.x`, the global namespace operator) and a doubled `;` in a
@@ -40,7 +40,8 @@ This file is the summary; that file is the detail.
   of STRUCT read as the STRUCT (1), a bare `PI` beside a qualified-only library list (1); listed in the tctoolkit-team HANDOFF.md.
 - **Ask TwinCAT, do not guess (user, 2026-12-22):** a throwaway XAE project may be built to see what TwinCAT accepts. One
   FUNCTION_BLOCK per question, called from MAIN. A syntax or declaration error anywhere stops the type check of every body, so
-  "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.22 used below: C0xxx.
+  "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.29 used below: C0xxx. 4024.79 is installed too since 2026-12-24: build a probe with
+  `-TcVersion 3.1.4024.79` (32-bit shell; the `.tsproj` must name that version); its messages carry no C0xxx number.
 - **User decisions (2026-12-22), TwinCAT mode only, one PR each before batch 7:** (6a) an integer stored in a POINTER TO is a
   warning, not an error (elsewhere it stays an error): done, see `integer_into_pointer`; (6b) errors in the body of a block no PROGRAM reaches are warnings, as
   TwinCAT does not compile such a block: done, see `unused_declarations`.
@@ -52,7 +53,7 @@ This file is the summary; that file is the detail.
   declaration without errors is compiled as before. Not done: syntax errors stay errors (TwinCAT skips them). An `{attribute 'linkalways'}` counts as a use. A library compile checks everything; in a test build the `--test` files' names count as uses
   (`usedNames`). Tests: `unused-declarations.test.ts`, `cli-unused-declarations.test.ts`.
 - **`integer_into_pointer` (2026-12-22, merged; TwinCAT profile only):** follows XAE
-  4026.22, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
+  4026.29, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
   `type-checker.ts`), with a warning by the user's ruling (TwinCAT warns, C0195, only for signed ones); 64-bit ones without one, now
   also as inputs; 32-bit variables (DINT, UDINT, DWORD) and address differences stay errors, as TwinCAT gives C0032 for them.
   Every accepted integer is marked (`integerAddress`) and emitted through `selected_address`. Tests: `integer-into-pointer-e2e.test.ts`.
@@ -66,7 +67,7 @@ This file is the summary; that file is the detail.
   the same libraries. Kept on purpose: the second full compile when a name collides with the runtime's (`runtimeCollidingNames`);
   analysis is two thirds of a compile, so replacing the first one saves little.
 - **Identical declarations of several libraries (2026-12-22, merged):** TYPEs and
-  INTERFACEs written alike in several libraries are one type, as TwinCAT treats its system types (XAE 4026.22: assignment, FB
+  INTERFACEs written alike in several libraries are one type, as TwinCAT treats its system types (XAE 4026.29: assignment, FB
   input, ADR and REF= between two libraries' copies). `library-merged-declarations.ts` finds them (`identicalDeclarations` for a
   group, `mergeWithDependencies` for `--compile-lib` against archives with sources); the copy is left out of the C++ and
   re-exported (manifest `reexportedFrom`, owner added to `dependencies`, a chunk copy `copyOf` for a program without the owner;
@@ -166,7 +167,7 @@ This file is the summary; that file is the detail.
   side (`markAddressComparison`), with a constant by `IEC_Ptr`'s operators. A pointer declared through any number of aliases counts in
   comparisons and conversions (`isPointerResult`). Tests: `pointer-values-in-expressions-e2e.test.ts`.
 - **UNIONs (PR #588):** an initial value may name several members, stored in the order written, so
-  the last one wins; TwinCAT does the same (XAE 4026.22: the boot file of a build-only probe stores both constants at one address in
+  the last one wins; TwinCAT does the same (XAE 4026.29: the boot file of a build-only probe stores both constants at one address in
   that order). RETAIN of a UNION is saved as the bytes of its storage, BYTE entries of the retain table (`addUnionBytes`,
   `debug-table-gen.ts`; `union_byte` in `iec_union.hpp` asserts the size); one holding a POINTER TO or REF_TO is refused. A default below a
   UNION member finds BIT members (`bitInitStruct`), and a REFERENCE TO named by an alias is refused in a UNION as an inline one is.
@@ -561,7 +562,7 @@ This file is the summary; that file is the detail.
     fails in g++ (two tests accept such a STRUCT: decide between refusing and reordering); a call through a NULL interface reports line 0; `--test-timeout` is not in
     `docs/CLI.md`. The runtime headers must stay C++14 (`tests/integration/runtime-signatures.test.ts` checks it): 1C's `if constexpr` in `iec_struct.hpp` broke that, fixed here.
   - **13B number checks:** AND, OR, XOR and NOT of a REAL, impossible dates (`D#2023-02-30`), duration units out of order or repeated and `REAL#` literals past
-    their range are errors (units, dates and TOD measured in TwinCAT 4026.22); constant MOD and function calls are exact past DINT. A fraction before the last unit
+    their range are errors (units, dates and TOD measured in TwinCAT 4026.29); constant MOD and function calls are exact past DINT. A fraction before the last unit
     (`T#1.5h30m`) has the switch `duration_unit_fractions`, on in the default and TwinCAT sets, off under `iec-3`: TwinCAT adds the parts up (measured), Ed. 3 allows it in
     the last unit only.
   - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
@@ -656,7 +657,7 @@ This file is the summary; that file is the detail.
   - **20F valid programs refused:** a block's own METHOD goes before a PROGRAM of the name; subranges and aliases beside dates, in SEL and MUX, and derived types for
     a VAR_IN_OUT REFERENCE TO their base are taken (a REFERENCE TO D variable is not, on purpose). Open: a getter `PP := THIS` for a POINTER TO, and `o => b.Me().PD`
     with a PROPERTY of a call's result, fail in g++; `f.kp[1] := 5`, kp a PROPERTY giving a pointer, is refused as read-only.
-- **A field's name in a STRUCT default (switch `sibling_field_defaults`, TwinCAT set only; Probe142, 4026.22):** where a field and a global constant share a name, TwinCAT takes the field, also one declared later;
+- **A field's name in a STRUCT default (switch `sibling_field_defaults`, TwinCAT set only; Probe142, 4026.29):** where a field and a global constant share a name, TwinCAT takes the field, also one declared later;
   Ed. 3 wants a constant expression there, so every other set takes the constant. A field's own name in its default is the global in both. Left: TwinCAT refuses such a name as an ARRAY bound of a field (C0161), taken here as the constant.
 - **Merged from the cloud on 2026-12-24, after 20F:** 20B (IL conversion), 20G (valid programs that failed in g++), 21A (binding of instances and ARRAYs, manifest field `inoutPositions`), 21B (missing checks, slow operator chains; a local
   instance returned as an interface is an error now), 23B (IL: line ends, unused operands, deep nesting, pragmas), the outdated docs. Each branch's last commit message is its report. Reviews r1 and r2 of `a1981b65`: their findings are
@@ -665,7 +666,7 @@ This file is the summary; that file is the detail.
   of a call result; `THIS(...)` runs the block's own body in every set, as Ed. 3's grammar has it, `THIS^(...)` with `bare_self_caret`). New messages: `i := SEL(b, 1.5, 2.5)` and an INT member in a UDINT ARRAY literal warn (errors under `iec-3`). Review r3 (composites, references,
   calls) found no value worse than on `development`; its gaps and the leftovers of 20D, 22A and 23B are the packages 25A and 25B (`FINDINGS-NEW.md` 162 to 179).
 - **ABS and mixed signs (Probe146):** in the TwinCAT set `ABS(ud * d)` is the absolute value of the signed 32-bit result, whichever operand stands first; a pointer plus or minus an offset is never part of the number rules (`addressArithmetic`).
-- **TwinCAT 4026.22, measured (Probe148 to 150):** F_TRIG's M starts at TRUE (no edge in a first call with FALSE; Ed. 3 starts it at FALSE); REAL_TO_DWORD and DWORD_TO_REAL call a conversion of the runtime, not a copy of the bits
+- **TwinCAT 4026.29, measured (Probe148 to 150):** F_TRIG's M starts at TRUE (no edge in a first call with FALSE; Ed. 3 starts it at FALSE); REAL_TO_DWORD and DWORD_TO_REAL call a conversion of the runtime, not a copy of the bits
   (Ed. 3, Table 24: the bits); TON with an LTIME preset is refused (C0032; Ed. 3 overloads TON); BCD_TO_INT, INT_TO_BCD, WORD_BCD_TO_UINT, TO_BIG_ENDIAN and IS_VALID do not exist; LEN of a STRING(40000), MID and DELETE at
   position 0 and STRING_TO_INT('16#FF') build (values not measured). Decided: F_TRIG and the conversions follow Ed. 3 under iec-3 only, each behind a switch (package 29D); when 29B is merged, the TwinCAT set refuses the LTIME preset.
 - **A UNION over another library's STRUCT, from a group compile:** its archive carries the STRUCT's UNION helpers (guarded) as one built with `--compile-lib` does (`groupStructsStored` in `type-codegen.ts`). Before, only the STRUCT's own archive
@@ -675,7 +676,7 @@ This file is the summary; that file is the detail.
   of a TYPE of a long form converted twice) was fixed before (`convertInPlace`).
 - **An interface result given an instance of the call** (review r4, finding 1): an error only where nothing that can run after the store may replace it (`src/semantic/store-fate.ts`, by the statement lists; a loop counts whole,
   the other branches of an IF or CASE do not); where a later statement may replace it, a warning, because whether it always does cannot be told.
-- **Measured in TwinCAT 4026.22 (Probe147), no change here yet:** a FOR takes a member, an element, `p^` and a PROPERTY as its control variable, and a VAR_IN_OUT `POINTER TO` a base
+- **Measured in TwinCAT 4026.29 (Probe147), no change here yet:** a FOR takes a member, an element, `p^` and a PROPERTY as its control variable, and a VAR_IN_OUT `POINTER TO` a base
   block takes a POINTER TO a derived one; ours refuses both (package 26A, each a switch of the TwinCAT set). `x.P[1] := v` through a PROPERTY of type POINTER TO is refused there (C0018, C0185;
   `x.P^ := v` is taken), as ours does: leave that refusal.
 - **Merged after 22A:** 22B (`REF` in SEL and MUX of ARRAYs, exact enumeration values past 2^53, a source declaration standing in for an absent library's: a warning) and 23C (deeply nested expressions in milliseconds, one syntax error per place).
@@ -710,12 +711,12 @@ This file is the summary; that file is the detail.
     A bisect must skip 88a7ac8, which does not compile.
   - 31E: the REPL shows and forces STRING, aliases, subranges and enumerations. PUBLIC, PRIVATE and PROTECTED stay no names: accepting them needs `contextual_keyword_names` to list them.
 - **26A merged (branch `wip/merge-clean`, not merged):** three features of the TwinCAT set only, off by default and under iec-3: `for_any_variable` (FOR over a member, element, `p^` or PROPERTY), `derived_pointer_inouts`,
-  `no_positional_block_arguments` (`fb(4)` is an error; `THIS^(4)` and IL `CAL f(3, TRUE)` too, which TwinCAT was not measured for). An archive holds an enumeration value past 2^53 as decimal digits: an older compiler misreads it.
+  `no_positional_block_arguments` (`fb(4)` and `THIS^(4)` are errors, as in TwinCAT 4024.79 and 4026.29, Probe152; METHODs and FUNCTIONs take unnamed arguments there; IL `CAL f(3, TRUE)` is refused too, not measured: XAE loads no IL written as text). An archive holds an enumeration value past 2^53 as decimal digits: an older compiler misreads it.
 - **Review r4 is read:** its regressions 1 to 3 are fixed in `fix/cloud-packages`; regression 4 and points 5 to 9 are package 32A. Open findings of 25B, 27B, 27C and 28A are package 33A.
 - **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
-- **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
+- **Measured and left as it is (TwinCAT 4026.29, 2026-12-24):**
   Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member
   of an ANY input can be written from outside: the same here in every case.
   Names (Probe126): TwinCAT refuses ABSTRACT, FINAL, ACTION, CONTINUE, PROPERTY and PERSISTENT as names of variables and fields; the TwinCAT set takes them on purpose, since declarations made from
@@ -735,10 +736,10 @@ This file is the summary; that file is the detail.
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, merged):** with `same_width_comparison` (TwinCAT
   set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string compare and return the signed type of the widest, 32 bits at least, a typed
   constant (`INT#5`) counting as a variable; an unsigned one beside an untyped negative constant compares as unsigned (`MAX(ud, -1)` is 4294967295)
-  (`markSelectionType`, `selectAs`), measured in TwinCAT 4026.22 (Probes 105 and 106); without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
+  (`markSelectionType`, `selectAs`), measured in TwinCAT 4026.29 (Probes 105 and 106); without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
   MIN and MAX of three or more arguments whose first two differ in type no longer fail in g++ (all are compared in their C++ common type).
   Left: TwinCAT compares three arguments pair by pair, so beside a constant past 32 bits a UDINT past DINT is first cut to DINT there; here all are LINT.
-  **Unsigned arithmetic (switch `unsigned_arithmetic`, TwinCAT set only; Probes 107, 123, 130 and 132, 4026.22):** `u - u3` and `u * u3` of USINT, UINT, BYTE and WORD are computed as UDINT
+  **Unsigned arithmetic (switch `unsigned_arithmetic`, TwinCAT set only; Probes 107, 123, 130 and 132, 4026.29):** `u - u3` and `u * u3` of USINT, UINT, BYTE and WORD are computed as UDINT
   (`narrowUnsignedAs`, `markNarrowUnsigned`): zero-extended into a LINT, LREAL or a comparison with a constant; signed 32 bits once a signed variable or `INT#5` joins; an index, a CASE
   selector and the end of a FOR with a signed variable take it as a DINT. `FOR u := 0 TO n - 1` with n = 0 therefore never ends, as in TwinCAT. By value in the other sets, where `m * m` of two
   16-bit factors is a LINT (it wrapped to a negative number). Test `unsigned-arithmetic-e2e.test.ts`. TwinCAT takes a CASE without a label, a STRUCT without a field and a string over a line end (Probe133).
@@ -841,7 +842,7 @@ This file is the summary; that file is the detail.
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature
   `mixed_pointer_selection` (TwinCAT profile only). `EQ(f.P, 0)` stays refused: TwinCAT has no `EQ()` in ST (C0189). Tests:
   `pointer-results-e2e.test.ts`.
-- **Asked of TwinCAT on 2026-12-23 (XAE 4026.22):** `=` of two STRUCTs is C0066 and of two ARRAYs C0068, whatever they hold;
+- **Asked of TwinCAT on 2026-12-23 (XAE 4026.29):** `=` of two STRUCTs is C0066 and of two ARRAYs C0068, whatever they hold;
   a POINTER TO into an enumeration, BOOL, BYTE or INT is C0032, into a REAL it is accepted. For F55: a block's own METHOD must have the
   interface's return type and its input names and types (C0539; an alias of the type and further inputs are fine), of an inherited
   one only the return type is compared. For F7: `ADR()` of a constant, qualified ones too, is accepted, of a literal or a computed value it is
