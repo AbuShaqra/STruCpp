@@ -18140,6 +18140,7 @@ export class TypeChecker {
         this.refuseReadOnlyPropertyStore(arg.value, scope);
       }
       this.resolveExprType(arg.value, scope);
+      if (arg.isOutput) this.storeThroughReturnedReference(arg, scope);
     }
     const readsValues =
       this.isStandardFunctionCall(expr, scope) &&
@@ -18817,6 +18818,7 @@ export class TypeChecker {
         this.refuseReadOnlyPropertyStore(arg.value, scope);
       }
       this.resolveExprType(arg.value, scope);
+      if (arg.isOutput) this.storeThroughReturnedReference(arg, scope);
     }
 
     if (expr.object.kind === "VariableExpression") {
@@ -36415,6 +36417,14 @@ export class TypeChecker {
       this.resolveExprType(variable, scope);
     }
     return arg.value;
+  }
+
+  /** `o => f.Ri()`: the output is stored into the variable the returned REFERENCE TO refers to. */
+  private storeThroughReturnedReference(arg: Argument, scope: Scope): void {
+    const value = this.returnedReferenceAsVariable(arg, scope);
+    if (value.kind === "CallResultAccessExpression") {
+      this.writeTargets.add(value);
+    }
   }
 
   /**

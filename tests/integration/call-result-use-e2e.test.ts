@@ -297,6 +297,23 @@ int main() {
       run(CASES, BLOCK + FUNCTIONS + program(CASES, "FB_X", own));
     });
   });
+
+  describe("a returned REFERENCE TO as the target of an output", () => {
+    const CASES: Case[] = [
+      ["OUTP(o => f.Ri()); r := f.v;", 5],
+      ["OUTP(o => (f.Ri())); r := f.v;", 5],
+      ["OUTP(o => f.Rf().Ri()); r := f.v;", 5],
+      ["pf := ADR(f); OUTP(o => pf^.Ri()); r := f.v;", 5],
+      ["OUTP(o => FNR(x)); r := x;", 5],
+      ["r := fo.MO(o => f.Ri()) + f.v;", 7],
+      ["fo(io := x, ri := x, o => f.Ri()); r := f.v;", 6],
+      ["OUTP(EN := FALSE, o => f.Ri()); r := f.v;", 7],
+    ];
+
+    it("is the variable it refers to", () => {
+      run(CASES, BLOCK + FUNCTIONS + program(CASES, "FB_B", OWN));
+    });
+  });
 });
 
 describe("a call result that is a copy", () => {
