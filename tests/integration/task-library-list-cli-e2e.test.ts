@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { spawnSync } from "child_process";
 import {
   analyze,
   compile,
@@ -26,6 +27,8 @@ const FEATURES = [
   "+qualified_only_attribute",
   "+string_length_expressions",
 ];
+
+const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
 
 const texts = (list: ReadonlyArray<{ message: string }> = []): string[] =>
   list.map((e) => e.message);
@@ -358,5 +361,124 @@ END_PROGRAM
     ]) {
       expect(all).toContainEqual(expect.stringContaining(part));
     }
+  });
+});
+
+describe("The command line", () => {
+  const cli = (...args: string[]) => {
+    const r = spawnSync("node", [CLI_PATH, ...args], {
+      encoding: "utf-8",
+      cwd: path.join(tempDir, "cli"),
+      timeout: 60000,
+    });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  beforeAll(() => {
+    const write = (file: string, text: string): void => {
+      const to = path.join(tempDir, "cli", file);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, text);
+    };
+    write("s.st", "PROGRAM P VAR x : INT; END_VAR x := x + 1; END_PROGRAM\n");
+    write("t.st", "TEST 'a'\nVAR p : P; END_VAR\np();\nEND_TEST\n");
+    write("empty.st", "SETUP\nEND_SETUP\n");
+    write("a/m.st", "FUNCTION FA : INT\nFA := 1;\nEND_FUNCTION\n");
+    write("b/m.st", "FUNCTION FB2 : INT\n\n\nFB2 := bogus;\nEND_FUNCTION\n");
+    write("c/m.st", "FUNCTION FC : INT\nFC := 1;\nEND_FUNCTION\n");
+  });
+
+  it.each([
+    ["-L"],
+    ["-o"],
+    ["-O"],
+    ["--gpp"],
+    ["--cc"],
+    ["--cxx-flags"],
+    ["--lib-name"],
+    ["--decompile-lib"],
+    ["--import-lib"],
+    ["-L", "--strict"],
+  ])("refuses %s without its value", (...option) => {
+    const r = cli("s.st", ...option);
+    expect(r.status).toBe(2);
+    expect(r.err).toBe(`error: ${option[0]} needs a value\n`);
+  });
+
+  it("refuses an unknown optimization level and option", () => {
+    const level = cli("s.st", "-O", "5");
+    expect(level.status).toBe(2);
+    expect(level.err).toBe("error: -O takes the level 0, 1 or 2, got '5'\n");
+    const option = cli("s.st", "--strcit");
+    expect(option.status).toBe(2);
+    expect(option.err).toBe("error: unknown option '--strcit'\n");
+    const test = cli("s.st", "--test");
+    expect(test.status).toBe(2);
+    expect(test.err).toBe("error: --test needs a test file\n");
+  });
+
+  it("reports a library folder it cannot read", () => {
+    const plain = cli("s.st", "-o", "o.cpp", "-L", "nope");
+    expect(plain.status).toBe(1);
+    expect(plain.err).toMatch(/^Error: Cannot read library directory: /);
+    expect(plain.err).not.toContain("    at ");
+    const json = cli("s.st", "-L", "nope", "--json", "--test", "t.st");
+    expect(json.status).toBe(2);
+    const report = JSON.parse(json.out) as {
+      diagnostics: Array<{ message: string }>;
+    };
+    expect(texts(report.diagnostics)).toEqual([
+      expect.stringContaining("Cannot read library directory"),
+    ]);
+    const file = cli("--import-lib", "nope.lib", "--lib-name", "q");
+    expect(file.status).toBe(1);
+    expect(file.err).toMatch(/^Error: Cannot read library file: /);
+  });
+
+  it.each([
+    ["a compile", ["-o", "o.cpp"]],
+    ["--test", ["--test", "t.st"]],
+    ["--compile-lib", ["--compile-lib", "--lib-name", "q", "-o", "lib"]],
+  ])("tells two files of one name apart in %s", (_what, options) => {
+    for (const files of [
+      ["a/m.st", "b/m.st"],
+      ["b/m.st", "a/m.st"],
+    ]) {
+      const r = cli(...files, ...options);
+      expect(r.status).toBe(1);
+      expect(r.err).toContain(
+        "b/m.st:4:8: error: Undeclared variable 'bogus'\n   4 | FB2 := bogus;",
+      );
+    }
+  });
+
+  it("keeps base names in a library's archive", () => {
+    const r = cli(
+      "--compile-lib",
+      "a/m.st",
+      "c/m.st",
+      "--lib-name",
+      "two",
+      "-o",
+      "lib",
+    );
+    expect(r.err).toBe("");
+    const archive = JSON.parse(
+      fs.readFileSync(path.join(tempDir, "cli/lib/two.stlib"), "utf-8"),
+    ) as {
+      manifest: { sourceFiles: string[] };
+      sources: Array<{ fileName: string }>;
+    };
+    expect(archive.manifest.sourceFiles).toEqual(["m.st", "m.st"]);
+    expect(archive.sources.map((s) => s.fileName)).toEqual(["m.st", "m.st"]);
+  });
+
+  it("says that a test file has no test, as text and JSON", () => {
+    const message = "Error: No test cases found in test files";
+    const plain = cli("s.st", "--test", "empty.st");
+    expect(plain.status).toBe(1);
+    expect(plain.err).toContain(message);
+    const json = cli("s.st", "--json", "--test", "empty.st");
+    expect(json.status).toBe(2);
+    expect(json.out).toContain(message);
   });
 });
