@@ -17,12 +17,11 @@ if (!existsSync(featuresPath) || !existsSync(profilesPath)) {
   console.error("dist/dialect is missing; run npm run build first");
   process.exit(1);
 }
-const distTime = Math.min(
-  statSync(featuresPath).mtimeMs,
-  statSync(profilesPath).mtimeMs,
-);
-for (const source of ["src/dialect/features.ts", "src/dialect/profiles.ts"]) {
-  if (statSync(join(root, source)).mtimeMs > distTime) {
+for (const [source, built] of [
+  ["src/dialect/features.ts", featuresPath],
+  ["src/dialect/profiles.ts", profilesPath],
+]) {
+  if (statSync(join(root, source)).mtimeMs > statSync(built).mtimeMs) {
     console.error(
       `dist/dialect is stale (newer ${source}); run npm run build first`,
     );
