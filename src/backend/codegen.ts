@@ -152,6 +152,7 @@ import {
   symbolTableCreationBlock,
   symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
+import { staticDefinitionsChunk } from "../semantic/static-variables.js";
 import {
   CODE_KEYS,
   CallReadTracer,
@@ -4867,8 +4868,9 @@ export class CodeGenerator {
 
     // Generate function block class declarations and late structs
     // (topologically sorted by dependency)
-    const declaredBlocks = new Set<string>();
+    const declaredClasses = new Set<string>();
     this.pendingStatics = [];
+    this.staticChunks = 0;
     for (const node of this.sortedHeaderClasses) {
       if (node.kind === "type") {
         const typeCode = typeCodeGen.emitTypeDeclarations([node.type], false);
@@ -4876,6 +4878,8 @@ export class CodeGenerator {
         for (const line of typeCode.split(this.options.lineEnding)) {
           this.emitHeader(line);
         }
+        declaredClasses.add(node.type.name.toUpperCase());
+        this.emitReadyStatics(declaredClasses, 1);
         continue;
       }
       if (node.kind === "program") {
@@ -4922,8 +4926,8 @@ export class CodeGenerator {
       this.generateFBHeaderDeclaration(fb);
       this.emitInputDefaultPrototypes(fb.methods);
       this.queueStaticMembers(fb, ast);
-      declaredBlocks.add(fb.name.toUpperCase());
-      this.emitReadyStatics(declaredBlocks, 1);
+      declaredClasses.add(fb.name.toUpperCase());
+      this.emitReadyStatics(declaredClasses, 1, true);
       this.emitHeaderChunkMarker("end", "functionBlock", fb.name);
     }
     this.currentFBInterfaceMethods = new Set();
@@ -4932,7 +4936,7 @@ export class CodeGenerator {
     // GVL globals that hold a function block, now that its class is complete,
     // then their FB_init
     this.emitGlobalSegment(ast, 2);
-    this.emitReadyStatics(declaredBlocks, 2);
+    this.emitReadyStatics(declaredClasses, 2);
     this.emitFbInitSegment(ast, 2);
 
     // Shared instances of PROGRAMs whose VAR_EXTERNALs bind file-scope globals,
@@ -4951,12 +4955,12 @@ export class CodeGenerator {
     // Globals whose creation uses a PROGRAM instance, now that it exists,
     // then the FB_init of those of them that are instances
     this.emitGlobalSegment(ast, 3);
-    this.emitReadyStatics(declaredBlocks, 3);
+    this.emitReadyStatics(declaredClasses, 3);
     this.emitFbInitSegment(ast, 3);
     const { maxStage } = this.planGlobals(ast);
     for (let at = 4; at <= maxStage; at++) {
       this.emitGlobalSegment(ast, at);
-      this.emitReadyStatics(declaredBlocks, at);
+      this.emitReadyStatics(declaredClasses, at);
       this.emitFbInitSegment(ast, at);
     }
     this.emitLibraryGlobalsFbInit();
@@ -7742,31 +7746,53 @@ export class CodeGenerator {
     this.emit("    }");
   }
 
+  /** The number of chunks of VAR_STAT definitions so far. */
+  private staticChunks = 0;
+
   /** The VAR_STAT definitions the header has no place for yet. */
   private pendingStatics: Array<{
     owner: string;
     lines: string[];
-    /** The blocks of the sources whose class has to be complete before it. */
-    blocks: ReadonlySet<string>;
+    /** The blocks and late STRUCTs of the sources that have to be complete before it. */
+    classes: ReadonlySet<string>;
     /** The stage of the globals it takes the address of (see planGlobals). */
     stage: number;
   }> = [];
 
   /**
    * Header: the queued definitions whose classes, and globals up to `stage`,
-   * are declared. In a library compile a global has a chunk of its own, so a
-   * definition waiting for one stays in the .cpp (emitStaticMembers).
+   * are declared. In a library compile a global or late STRUCT has a chunk of
+   * its own, and so have the definitions of a block that wait for one.
    */
-  private emitReadyStatics(declared: ReadonlySet<string>, stage: number): void {
-    if (stage > 1 && this.options.emitChunkMarkers === true) return;
-    this.pendingStatics = this.pendingStatics.filter((item) => {
-      if (item.stage > stage || [...item.blocks].some((b) => !declared.has(b)))
-        return true;
-      item.lines.forEach((line, i) =>
-        this.emitHeader(i === 0 ? `inline ${line}` : line),
-      );
-      return false;
-    });
+  private emitReadyStatics(
+    declared: ReadonlySet<string>,
+    stage: number,
+    /** Whether the header is in the chunk of a block, which they then join. */
+    inChunk = false,
+  ): void {
+    const waits = (item: {
+      stage: number;
+      classes: ReadonlySet<string>;
+    }): boolean =>
+      item.stage > stage || [...item.classes].some((c) => !declared.has(c));
+    const ready = this.pendingStatics.filter((item) => !waits(item));
+    this.pendingStatics = this.pendingStatics.filter(waits);
+    for (const owner of new Set(ready.map((item) => item.owner))) {
+      const chunk = inChunk
+        ? undefined
+        : staticDefinitionsChunk(owner, ++this.staticChunks);
+      if (chunk !== undefined) {
+        this.emitHeaderChunkMarker("begin", "inlineGlobal", chunk);
+      }
+      for (const { lines } of ready.filter((item) => item.owner === owner)) {
+        lines.forEach((line, i) =>
+          this.emitHeader(i === 0 ? `inline ${line}` : line),
+        );
+      }
+      if (chunk !== undefined) {
+        this.emitHeaderChunkMarker("end", "inlineGlobal", chunk);
+      }
+    }
   }
 
   /** Whether a FUNCTION of the sources `value` calls comes to an instance of a block with VAR_STAT variables. */
@@ -7809,9 +7835,14 @@ export class CodeGenerator {
     return found;
   }
 
-  /** The blocks of the sources a value of `type` holds, by upper-case name. */
-  private sourceBlocksHeldBy(type: TypeReference): Set<string> {
+  /** The blocks of the sources a value of `type` holds, by upper-case name; with `late` the types declared among them too. */
+  private sourceBlocksHeldBy(type: TypeReference, late = false): Set<string> {
     const held = new Set<string>();
+    const lateTypes = new Set(
+      this.sortedHeaderClasses.flatMap((n) =>
+        late && n.kind === "type" ? [n.type.name.toUpperCase()] : [],
+      ),
+    );
     const seen = new Set<string>();
     const visit = (name: string): void => {
       const upper = name.toUpperCase();
@@ -7821,6 +7852,7 @@ export class CodeGenerator {
         held.add(upper);
         return;
       }
+      if (lateTypes.has(upper)) held.add(upper);
       const definition = typeNamed(this.ast, upper)?.definition;
       if (definition !== undefined) {
         typeNamesHeldByTypeDefinition(definition).forEach(visit);
@@ -7860,14 +7892,14 @@ export class CodeGenerator {
           ({ decl, lines }) => ({
             owner: fb.name,
             lines,
-            blocks: this.sourceBlocksHeldBy(decl.type),
+            classes: this.sourceBlocksHeldBy(decl.type, true),
             stage: stageOf(decl),
           }),
         );
         // An instance's creation may read the values
         this.pendingStatics.push(
-          ...queued.filter((q) => q.blocks.size === 0),
-          ...queued.filter((q) => q.blocks.size > 0),
+          ...queued.filter((q) => q.classes.size === 0),
+          ...queued.filter((q) => q.classes.size > 0),
         );
         this.exitScope();
         leave();
