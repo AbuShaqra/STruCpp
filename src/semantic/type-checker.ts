@@ -16641,6 +16641,7 @@ export class TypeChecker {
       if (funcSymbol.libraryName === STD_FUNCTIONS_LIBRARY) {
         this.validateFunctionCallArgs(expr, scope);
         if (this.enumArgumentCalls.has(expr)) return undefined;
+        if (this.refusedSelections.has(expr)) return undefined;
       }
       if (
         funcSymbol.libraryName === STD_FUNCTIONS_LIBRARY &&
@@ -16665,6 +16666,14 @@ export class TypeChecker {
           return undefined;
         }
         const userArgs = stripEnEno(expr.arguments);
+        // One error for a selection already refused
+        if (
+          userArgs.some((a) =>
+            this.refusedSelections.has(unparenthesized(a.value)),
+          )
+        ) {
+          return undefined;
+        }
         const signedResult = this.signedSelectionType(userArgs);
         const firstArgType =
           signedResult ?? operandForResult(nameUpper, userArgs)?.resolvedType;
@@ -16710,6 +16719,7 @@ export class TypeChecker {
     // Validate standard function argument types (after resolving args)
     this.validateFunctionCallArgs(expr, scope);
     if (this.enumArgumentCalls.has(expr)) return undefined;
+    if (this.refusedSelections.has(expr)) return undefined;
 
     // Check standard function registry for return type
     if (this.stdRegistry) {
@@ -44141,7 +44151,9 @@ export class TypeChecker {
       const target = this.resolveNamedType(selected.name);
       if (target !== undefined) return target;
     }
-    const types = values.map((a) => a.value.resolvedType);
+    const types = values.map(
+      (a) => a.value.resolvedType ?? this.compositeValueType(a.value, scope),
+    );
     const kind = this.stringKindOf(types[0]);
     if (
       kind !== undefined &&
@@ -44161,9 +44173,9 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const typed = values
-      .filter((a) => this.untypedConstantKind(a.value) === undefined)
-      .map((a) => a.value.resolvedType!);
+    const typed = types.filter(
+      (_, i) => this.untypedConstantKind(values[i]!.value) === undefined,
+    ) as IECType[];
     if (
       typed.length === 0 &&
       types.every((t) => typeNameUtil(t!).toUpperCase() === "BOOL")
@@ -44178,6 +44190,12 @@ export class TypeChecker {
     if (candidates.every((t) => typeNameUtil(t).toUpperCase() === name)) {
       return first;
     }
+    // Aliases and subranges of one type: that type
+    const bases = new Set(candidates.map((t) => this.selectedTypeBase(t)));
+    if (bases.size === 1) {
+      const [base] = bases;
+      return this.elementaryTypes[base!] ?? first;
+    }
     // A date or time beside its long form: the long one (Ed. 3 implicit conversion)
     const names = new Set(
       candidates.map((t) =>
@@ -44191,6 +44209,28 @@ export class TypeChecker {
     const long =
       LONG_TEMPORAL_OF[a] === b ? b : LONG_TEMPORAL_OF[b] === a ? a : undefined;
     return long !== undefined ? this.elementaryTypes[long] : undefined;
+  }
+
+  /** The upper-case type a selected value has through aliases, and through a subrange. */
+  private selectedTypeBase(type: IECType): string {
+    const name = this.aliasTarget(typeNameUtil(type));
+    const ordinal = canonicalElementaryName(this.ordinalBase(name));
+    return this.elementaryTypes[ordinal] !== undefined
+      ? ordinal
+      : name.toUpperCase();
+  }
+
+  /** The STRUCT or block of a value that has no expression type (`p^`). */
+  private compositeValueType(
+    value: Expression,
+    scope: Scope,
+  ): IECType | undefined {
+    const operand = this.uncomparableOperand(value, scope);
+    const name =
+      operand !== undefined && "fb" in operand
+        ? operand.fb
+        : this.structValueName(value, undefined, scope);
+    return name === undefined ? undefined : this.resolveNamedType(name);
   }
 
   /** `5 - ldt` already warned. */

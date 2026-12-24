@@ -199,3 +199,59 @@ l1 := MUL_LTIME(LTIME#6s, s); l2 := DIV_LTIME(LTIME#6s, s);`;
     }
   });
 });
+
+describe("SEL and MUX of a type and its alias", () => {
+  const TYPES = `TYPE S : STRUCT a : INT; END_STRUCT; AS1 : S; AA : AS1; S2 : STRUCT a : INT; END_STRUCT;
+AI : INT; SU : INT(0..5); END_TYPE
+FUNCTION_BLOCK F1 VAR_OUTPUT q : INT; END_VAR q := q + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK F2 END_FUNCTION_BLOCK
+TYPE AF : F1; END_TYPE
+FUNCTION FS : INT VAR_INPUT p : S; END_VAR FS := p.a; END_FUNCTION
+`;
+
+  it.skipIf(!hasGpp).each(ALL)("gives the selected value (%s)", (set) => {
+    const vars =
+      "x : S := (a := 1); y : AS1 := (a := 2); z : AA := (a := 3); o : S; b : BOOL; f : F1; g : AF; h : F1; i : INT := 1; j : AI := 4; k : SU := 5; r1, r2, r3, r4, r5, r6 : INT;";
+    const body = `o := SEL(TRUE, x, y); r1 := o.a; z := MUX(2, x, y, z); r2 := z.a;
+r3 := FS(SEL(b, SEL(TRUE, x, y), z)); g(); g(); h := SEL(TRUE, f, g); r4 := h.q;
+r5 := SEL(TRUE, i, j); r6 := MUX(1, j, k);`;
+    expect(
+      run(
+        ["R1", "R2", "R3", "R4", "R5", "R6"],
+        `${TYPES}${main(vars, body)}`,
+        set,
+      ),
+    ).toBe("2 3 2 2 4 5");
+  });
+
+  it.skipIf(!hasGpp).each(VENDOR)(
+    "takes what a pointer points to (%s)",
+    (set) => {
+      const vars =
+        "x : S := (a := 1); y : AS1 := (a := 2); p : POINTER TO AS1; q : REFERENCE TO S; r, w : INT;";
+      const body =
+        "p := ADR(y); q REF= y; x := SEL(TRUE, x, p^); r := x.a; x.a := 7; x := SEL(FALSE, q, x); w := x.a;";
+      expect(run(["R", "W"], `${TYPES}${main(vars, body)}`, set)).toBe("2 2");
+    },
+  );
+
+  it.each(ALL)("reports a mixed selection once (%s)", (set) => {
+    const errors = (body: string): string[] =>
+      errorsOf(
+        `${TYPES}${main("x : S; y : S2; i : INT; f : F1; g : F2; b : BOOL; s : STRING; j : AI;", body)}`,
+        set,
+      );
+    const struct = "'SEL' mixes S and S2; a selection takes one type";
+    expect(errors("x := SEL(b, x, y);")).toEqual([struct]);
+    expect(errors("x := MOVE(SEL(b, x, y));")).toEqual([struct]);
+    expect(errors("x := MUX(1, x, i);")).toEqual([
+      "'MUX' mixes S and INT; a selection takes one type",
+    ]);
+    expect(errors("f := SEL(b, f, g);")).toEqual([
+      "'SEL' mixes F1 and F2; a selection of an instance takes instances of its FUNCTION_BLOCK only",
+    ]);
+    expect(errors("s := SEL(b, i, j);")).toEqual([
+      "Cannot assign INT to STRING",
+    ]);
+  });
+});
