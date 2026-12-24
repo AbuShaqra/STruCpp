@@ -25231,10 +25231,10 @@ export class TypeChecker {
     });
     for (const { target, source, indirect, span } of found) {
       const named = indirect
-        ? `the address ${source} holds, of a variable that exists`
-        : `the address of ${source}, which exists`;
+        ? `the address '${source}' holds, of a variable that exists`
+        : `the address of '${source}', which exists`;
       this.addWarning(
-        `${target} keeps ${named} during this call only: read after it, it reaches freed memory`,
+        `'${target}' keeps ${named} during this call only: read after it, it reaches freed memory`,
         span.startLine,
         span.startCol,
         span.file,
@@ -44538,11 +44538,33 @@ export class TypeChecker {
         );
       } else if (!this.inOutErrors) {
         // Ed. 3 gives an input that a formal list leaves out its initial value
-        this.addWarning(
-          `'${name}' is called without its input${several ? "s" : ""} ${list}, which ${several ? "have" : "has"} the default value of the type`,
-          startLine,
-          startCol,
-          file,
+        const bound = missing.filter(
+          (p) => p.input === undefined || !this.isReferenceToType(p.input.type),
+        );
+        const unbound = missing.filter((p) => !bound.includes(p));
+        const report = (
+          inputs: readonly CallParameter[],
+          one: string,
+          more: string,
+        ): void => {
+          if (inputs.length === 0) return;
+          const many = inputs.length > 1;
+          this.addWarning(
+            `'${name}' is called without its input${many ? "s" : ""} ${inputs.map((p) => `'${p.name}'`).join(", ")}, ${many ? more : one}`,
+            startLine,
+            startCol,
+            file,
+          );
+        };
+        report(
+          bound,
+          "which has the default value of the type",
+          "which have the default value of the type",
+        );
+        report(
+          unbound,
+          "a REFERENCE TO that is bound to nothing: using it in the call is a fault",
+          "each a REFERENCE TO that is bound to nothing: using one in the call is a fault",
         );
       }
       return;
