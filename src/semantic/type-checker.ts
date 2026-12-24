@@ -2279,6 +2279,7 @@ export class TypeChecker {
     if (steps === undefined || steps.length === 0) return;
     const sym = scope.lookup(expr.name);
     if (sym !== undefined && this.refuseUnfitIndex(expr, sym)) return;
+    if (this.enumQualifying(expr, sym) !== undefined) return;
     let declared: AccessType | undefined;
     let rest = steps;
     if (sym?.kind === "variable" || sym?.kind === "constant") {
@@ -8295,6 +8296,55 @@ export class TypeChecker {
   }
 
   /**
+   * The enumeration E of the value `E.q`; `symbol`: what E is here. A variable
+   * of an enumeration that has the type's name leaves `E.q` the value.
+   */
+  private enumQualifying(
+    expr: VariableExpression,
+    symbol: AnySymbol | undefined,
+  ): IECType | undefined {
+    const member = expr.fieldAccess[0]?.toUpperCase();
+    if (
+      member === undefined ||
+      expr.fieldAccess.length !== 1 ||
+      expr.subscripts.length > 0 ||
+      expr.isDereference ||
+      expr.typedLiteral === true ||
+      expr.enumType !== undefined
+    ) {
+      return undefined;
+    }
+    const type = this.symbolTables.lookupType(expr.name)?.resolvedType;
+    if (
+      type?.typeKind !== "enum" ||
+      !(type as EnumType).values.some((v) => v.toUpperCase() === member)
+    ) {
+      return undefined;
+    }
+    const isVariable =
+      symbol?.kind === "variable" || symbol?.kind === "constant";
+    // The scope of a test file's first checks has no types
+    const held = isVariable
+      ? (symbol.type ??
+        (symbol.declaration === undefined
+          ? undefined
+          : this.resolveNamedType(
+              this.aliasBase(symbol.declaration.type.name),
+            )))
+      : undefined;
+    const isType =
+      symbol === undefined ||
+      symbol.kind === "type" ||
+      (isVariable &&
+        // A variable of the type's name that has no members (`e1 : E1`)
+        (held?.typeKind === "enum" ||
+          (symbol.kind === "variable" &&
+            this.symbolTables.globalScope.definedByLibrary(expr.name) &&
+            !this.variableHasMember(symbol, member))));
+    return isType ? type : undefined;
+  }
+
+  /**
    * Infer type of a variable expression, including access chain resolution.
    */
   /** Whether the declared type of `variable` is a STRUCT or block with `member`. */
@@ -8397,28 +8447,9 @@ export class TypeChecker {
         return type;
       }
     }
-    if (
-      expr.fieldAccess.length === 1 &&
-      expr.subscripts.length === 0 &&
-      !expr.isDereference &&
-      expr.typedLiteral !== true &&
-      expr.enumType === undefined
-    ) {
-      const typeSymbol = this.symbolTables.lookupType(expr.name);
-      const type = typeSymbol?.resolvedType;
-      const member = expr.fieldAccess[0]!.toUpperCase();
-      if (
-        type?.typeKind === "enum" &&
-        (type as EnumType).values.some((v) => v.toUpperCase() === member) &&
-        !propertyMember &&
-        (symbol === undefined ||
-          symbol.kind === "type" ||
-          (symbol.kind === "variable" &&
-            // A variable of the type's name that has no members (`e1 : E1`)
-            (symbol.type?.typeKind === "enum" ||
-              (this.symbolTables.globalScope.definedByLibrary(expr.name) &&
-                !this.variableHasMember(symbol, member)))))
-      ) {
+    if (!propertyMember) {
+      const type = this.enumQualifying(expr, symbol);
+      if (type !== undefined) {
         expr.resolvedType = type;
         return type;
       }

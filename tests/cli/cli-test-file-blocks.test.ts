@@ -188,3 +188,61 @@ TEARDOWN END_TEARDOWN`,
     TIMEOUT,
   );
 });
+
+describe.concurrent("E.q beside a variable e : E in a test file", () => {
+  const TYPES = `TYPE E : (q1, q2); END_TYPE\n`;
+
+  it.skipIf(!hasGpp)(
+    "is the value of the enumeration",
+    async () => {
+      const outcome = await test(
+        TYPES,
+        `SETUP VAR e : E; END_VAR e := E.q2; END_SETUP
+TEARDOWN e := E.q1; END_TEARDOWN
+TEST 'setup' ASSERT_EQ(e, E.q2); END_TEST
+TEST 'statements' VAR e : E; END_VAR e := E.q2; ASSERT_EQ(E.q2, e);
+IF e = E.q2 THEN e := E.q1; END_IF; CASE e OF E.q1: e := E.q2; END_CASE; ASSERT_EQ(e, q2); END_TEST
+TEST 'initial value' VAR e : E := E.q2; END_VAR ASSERT_EQ(e, E#q2); END_TEST
+TEST 'constant' VAR CONSTANT e : E := E.q2; END_VAR VAR x : E; END_VAR x := E.q1; ASSERT_NEQ(e, x); END_TEST`,
+      );
+      expectPassed(outcome, 4);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "is refused where E has no such value or the variable has another name",
+    async () => {
+      const outcome = await test(
+        TYPES,
+        `TEST 'a' VAR e : E; x : E; END_VAR
+e := E.q9;
+e := x.q1;
+END_TEST
+TEST 'b' VAR e : INT; END_VAR
+e := E.q1;
+END_TEST`,
+      );
+      expect(outcome.status).not.toBe(0);
+      expect(outcome.text).toContain("t.st:2:6: error: 'Q9' is not a value");
+      expect(outcome.text).toContain("t.st:3:6: error: A variable of the enum");
+    },
+    TIMEOUT,
+  );
+});
+
+it.skipIf(!hasGpp)(
+  "an initial value of a TEST reads a STRUCT and an ARRAY declared later",
+  async () => {
+    const outcome = await test(
+      `TYPE P : STRUCT x : INT; y : INT; END_STRUCT; END_TYPE
+TYPE AR : ARRAY[0..2] OF INT; END_TYPE
+`,
+      `TEST 'late' VAR p1 : P := (x := q.y, y := 2); q : P := (x := 1, y := 7);
+a : AR := [b[1], 2, 3]; b : AR := [4, 5, 6]; END_VAR
+ASSERT_EQ(p1.x, 7); ASSERT_EQ(a[0], 5); END_TEST`,
+    );
+    expectPassed(outcome, 1);
+  },
+  TIMEOUT,
+);

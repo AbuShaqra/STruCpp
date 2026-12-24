@@ -7926,7 +7926,7 @@ export class CodeGenerator {
     const lines: string[] = [];
     for (const { member, value, readsItself } of late.values()) {
       if (member === undefined || value === undefined) continue;
-      const type = `std::remove_const_t<decltype(${member})>`;
+      const type = `std::remove_const_t<std::remove_reference_t<decltype(${member})>>`;
       lines.push(
         readsItself
           ? `const_cast<${type}&>(${member}) = ${type}(${value});`
