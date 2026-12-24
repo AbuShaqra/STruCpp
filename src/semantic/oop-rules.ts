@@ -96,6 +96,125 @@ export function interfaceAccessProblems(
   return problems;
 }
 
+/** The kind and name of a member, as a message gives them. */
+function memberText(member: MethodDeclaration | PropertyDeclaration): string {
+  const kind =
+    member.kind === "PropertyDeclaration"
+      ? "PROPERTY"
+      : member.fromAction === true
+        ? "ACTION"
+        : "METHOD";
+  return `${kind} '${member.name}'`;
+}
+
+/**
+ * One name for a PROPERTY and a METHOD or ACTION, in one block or in a block
+ * and its bases. A base's PRIVATE member is not known in the block, and an
+ * ABSTRACT one given as another kind is refused with the members to provide.
+ */
+export function memberKindClashes(
+  fb: FunctionBlockDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+): OopProblem[] {
+  const problems: OopProblem[] = [];
+  const members = (
+    block: FunctionBlockDeclaration,
+  ): Array<MethodDeclaration | PropertyDeclaration> => [
+    ...block.methods.filter((m) => m.fromAccessor !== true),
+    ...block.properties,
+  ];
+  const seen = new Set<string>();
+  for (const own of members(fb)) {
+    const upper = own.name.toUpperCase();
+    if (upper === "" || seen.has(upper)) continue;
+    const clash = (m: MethodDeclaration | PropertyDeclaration): boolean =>
+      m.name.toUpperCase() === upper && m.kind !== own.kind;
+    const beside = members(fb).find(clash);
+    if (beside !== undefined) {
+      seen.add(upper);
+      problems.push(
+        error(
+          `FUNCTION_BLOCK '${fb.name}' has both ${memberText(own)} and ${memberText(beside)}; rename one of them`,
+          beside.sourceSpan,
+        ),
+      );
+      continue;
+    }
+    for (const base of bases) {
+      const inherited = members(base).find(
+        (m) => clash(m) && m.visibility !== "PRIVATE",
+      );
+      if (inherited === undefined) continue;
+      if (inherited.isAbstract === true && !fb.isAbstract) break;
+      problems.push(
+        error(
+          `${memberText(own)} of FUNCTION_BLOCK '${fb.name}' has the name of ${memberText(inherited)} it inherits from '${base.name}'; rename one of them`,
+          own.sourceSpan,
+        ),
+      );
+      break;
+    }
+  }
+  return problems;
+}
+
+/**
+ * A member named like a variable the block inherits: a PROPERTY is refused, a
+ * METHOD hides the variable outside the base. `inherited` gives the block
+ * that declares each variable, by upper-case name.
+ */
+export function inheritedVariableClashes(
+  fb: FunctionBlockDeclaration,
+  inherited: ReadonlyMap<string, string>,
+): OopProblem[] {
+  return [...ownMethods(fb), ...fb.properties].flatMap((member) => {
+    const from = inherited.get(member.name.toUpperCase());
+    if (from === undefined) return [];
+    const at = member.sourceSpan;
+    const message = `${memberText(member)} of FUNCTION_BLOCK '${fb.name}' has the name of a variable it inherits from '${from}', which it hides; rename one of them`;
+    return [
+      member.kind === "PropertyDeclaration"
+        ? error(message, at)
+        : warning(message, at),
+    ];
+  });
+}
+
+/** A variable named like a METHOD or PROPERTY the block inherits hides it. */
+export function inheritedMemberClashes(
+  fb: FunctionBlockDeclaration,
+  bases: readonly FunctionBlockDeclaration[],
+): OopProblem[] {
+  const inherited = new Map<string, string>();
+  for (const base of bases) {
+    for (const member of [...ownMethods(base), ...base.properties]) {
+      const upper = member.name.toUpperCase();
+      if (member.visibility === "PRIVATE" || inherited.has(upper)) continue;
+      inherited.set(
+        upper,
+        `${memberText(member)} it inherits from '${base.name}'`,
+      );
+    }
+  }
+  if (inherited.size === 0) return [];
+  return fb.varBlocks
+    .filter((b) => b.blockType !== "VAR_EXTERNAL")
+    .flatMap((b) => b.declarations)
+    .flatMap((d) =>
+      d.names.flatMap((name, i) => {
+        const what = inherited.get(name.toUpperCase());
+        return what === undefined
+          ? []
+          : [
+              warning(
+                `'${name}' of FUNCTION_BLOCK '${fb.name}' has the name of ${what}, which it hides; rename one of them`,
+                d.nameSpans?.[i] ?? d.sourceSpan,
+              ),
+            ];
+      }),
+    );
+}
+
 /** An ABSTRACT member has no body here, and a derived block can reach it to give one. */
 export function abstractMemberProblems(
   fb: FunctionBlockDeclaration,

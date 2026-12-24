@@ -390,3 +390,92 @@ ${main("y : FA;")}`;
     ).toEqual([]);
   });
 });
+
+describe.each(VENDOR)("one name for two members (%s)", (_name, options) => {
+  const MEMBER: Record<string, string> = {
+    METHOD: "METHOD PUBLIC X : INT\nX := 3;\nEND_METHOD",
+    PRIVATE_METHOD: "METHOD PRIVATE X : INT\nX := 3;\nEND_METHOD",
+    PROPERTY: "PROPERTY X : INT\nGET\nX := 2;\nEND_GET\nEND_PROPERTY",
+    PRIVATE_PROPERTY:
+      "PROPERTY PRIVATE X : INT\nGET\nX := 2;\nEND_GET\nEND_PROPERTY",
+    ACTION: "ACTION X:\n;\nEND_ACTION",
+    VAR: "VAR X : INT; END_VAR",
+  };
+  const derived = (base: string, own: string): string =>
+    `FUNCTION_BLOCK FA
+${MEMBER[base]}
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+${MEMBER[own]}
+END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+
+  it("is refused in a block", () => {
+    expect(
+      errorsOf(
+        `FUNCTION_BLOCK FA
+${MEMBER.PROPERTY}
+${MEMBER.METHOD}
+END_FUNCTION_BLOCK
+${main("y : FA;")}`,
+        options,
+      ),
+    ).toEqual([
+      "FUNCTION_BLOCK 'FA' has both METHOD 'X' and PROPERTY 'X'; rename one of them",
+    ]);
+  });
+
+  it.each([
+    ["PROPERTY", "METHOD"],
+    ["METHOD", "PROPERTY"],
+    ["PROPERTY", "ACTION"],
+  ])("is refused for a base's %s and a %s", (base, own) => {
+    expect(errorsOf(derived(base, own), options)).toEqual([
+      `${own} 'X' of FUNCTION_BLOCK 'FB' has the name of ${base} 'X' it inherits from 'FA'; rename one of them`,
+    ]);
+  });
+
+  it("is accepted for a base's PRIVATE member", () => {
+    expect(errorsOf(derived("PRIVATE_PROPERTY", "METHOD"), options)).toEqual(
+      [],
+    );
+    expect(errorsOf(derived("PRIVATE_METHOD", "PROPERTY"), options)).toEqual(
+      [],
+    );
+  });
+
+  it("is refused for a PROPERTY and a variable of the base", () => {
+    expect(errorsOf(derived("VAR", "PROPERTY"), options)).toEqual([
+      "PROPERTY 'X' of FUNCTION_BLOCK 'FB' has the name of a variable it inherits from 'FA', which it hides; rename one of them",
+    ]);
+  });
+
+  it("is a warning for a METHOD and a variable, and a variable and a member", () => {
+    expect(warningsOf(derived("VAR", "METHOD"), options)).toContain(
+      "METHOD 'X' of FUNCTION_BLOCK 'FB' has the name of a variable it inherits from 'FA', which it hides; rename one of them",
+    );
+    for (const base of ["METHOD", "PROPERTY"]) {
+      expect(warningsOf(derived(base, "VAR"), options)).toContain(
+        `'X' of FUNCTION_BLOCK 'FB' has the name of ${base} 'X' it inherits from 'FA', which it hides; rename one of them`,
+      );
+    }
+  });
+
+  it("is refused for a library block's members", () => {
+    const lib = library(
+      "FUNCTION_BLOCK FA\nVAR_INPUT X : INT; END_VAR\nMETHOD PUBLIC Y : INT\nY := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+    );
+    const own = (name: string): string =>
+      `FUNCTION_BLOCK FB EXTENDS FA
+${MEMBER.PROPERTY!.replaceAll("X", name)}
+END_FUNCTION_BLOCK
+${main("y : FB;")}`;
+    const with_ = { ...options, libraries: [lib] };
+    expect(errorsOf(own("X"), with_)).toEqual([
+      "PROPERTY 'X' of FUNCTION_BLOCK 'FB' has the name of a variable it inherits from 'FA', which it hides; rename one of them",
+    ]);
+    expect(errorsOf(own("Y"), with_)).toEqual([
+      "PROPERTY 'Y' of FUNCTION_BLOCK 'FB' has the name of METHOD 'Y' it inherits from 'FA'; rename one of them",
+    ]);
+  });
+});

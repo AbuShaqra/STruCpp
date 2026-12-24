@@ -258,7 +258,10 @@ import {
   abstractMemberProblems,
   accessorlessPropertyProblems,
   baseBodyCallProblems,
+  inheritedMemberClashes,
+  inheritedVariableClashes,
   interfaceAccessProblems,
+  memberKindClashes,
   prototypeProblems,
   repeatedInterfaceProblems,
   type OopProblem,
@@ -1200,6 +1203,7 @@ export class SemanticAnalyzer {
         sym = this.symbolTables.lookupFunctionBlockBase(sym);
       }
       if (inherited.size === 0) continue;
+      this.reportOopProblems(inheritedVariableClashes(fb, inherited));
       for (const vb of fb.varBlocks) {
         if (vb.blockType === "VAR_EXTERNAL") continue;
         for (const decl of vb.declarations) {
@@ -6026,6 +6030,7 @@ export class SemanticAnalyzer {
 
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
+      const bases = this.baseBlocks(fb, fbMap);
       this.reportOopProblems([
         ...baseBodyCallProblems(fb),
         ...interfaceAccessProblems(fb, ifaceDecls),
@@ -6034,6 +6039,8 @@ export class SemanticAnalyzer {
           ? accessorlessPropertyProblems(fb)
           : []),
         ...repeatedInterfaceProblems(fb, ifaceDecls),
+        ...memberKindClashes(fb, bases),
+        ...inheritedMemberClashes(fb, bases),
       ]);
 
       // ABSTRACT method in non-abstract FB is an error
@@ -7238,6 +7245,10 @@ export class SemanticAnalyzer {
       checkStatementsInScope(fb.body, varTypeMap, ownerName, superName);
       for (const method of fb.methods) {
         const methodVarMap = new Map(varTypeMap);
+        // The result, by the METHOD's name, before a PROPERTY of that name
+        if (method.returnType !== undefined) {
+          methodVarMap.set(method.name.toUpperCase(), method.returnType);
+        }
         // Add method-local vars
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
