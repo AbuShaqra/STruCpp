@@ -313,10 +313,10 @@ END_FUNCTION_BLOCK
     expect(initB?.deps).toContainEqual({ library: "LibB", name: "GB" });
     expect(initB?.deps.some((d) => d.library === "LibA")).toBe(false);
     expect(a.manifest.globals).toEqual([
-      { name: "GA", type: "FB_A", fbInit: true, fbInitUnread: true },
+      { name: "GA", type: "FB_A", list: "a", fbInit: true, fbInitUnread: true },
     ]);
     expect(b.manifest.globals).toEqual([
-      { name: "GB", type: "FB_B", fbInit: true, fbInitUnread: true },
+      { name: "GB", type: "FB_B", list: "b", fbInit: true, fbInitUnread: true },
     ]);
     const allChunkNames = result.archives.flatMap(chunkNames);
     expect(
