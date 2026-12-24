@@ -28949,6 +28949,15 @@ export class TypeChecker {
       arg.inOutAliasBase = true;
       return;
     }
+    if (this.hasNoCopy(input.type, enumArgType)) {
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     this.inOutDiagnostic(
       `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
       "it is passed by copy-in / copy-out, not by reference",
@@ -28958,6 +28967,34 @@ export class TypeChecker {
     const mixed = this.integerEnumBase(input.type, enumArgType);
     if (mixed !== undefined) value.inOutEnum = mixed;
     arg.inOutCopy = true;
+  }
+
+  /**
+   * True for two values of which one is a string, a character or a 32-bit
+   * date or time of a kind the other is not of: no assignment copies them.
+   */
+  private hasNoCopy(param: AccessType, arg: AccessType): boolean {
+    const group = (type: AccessType): string | undefined => {
+      if (
+        type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      const base = this.aliasBase(type.name);
+      const resolved = this.resolveNamedType(base);
+      const text = this.stringKindOf(resolved) ?? this.charTypeOf(resolved);
+      if (text !== undefined) return text;
+      const name = canonicalElementaryName(base);
+      return TEMPORAL_ANY_NAMES.has(name) ? name.replace(/^L/, "") : "OTHER";
+    };
+    const from = group(arg);
+    const to = group(param);
+    if (from === undefined || to === undefined || from === to) return false;
+    const converts = (type: AccessType): boolean =>
+      /^(OTHER|TIME|DATE|TOD|DT)$/.test(group(type)!) &&
+      !TEMPORAL32_NAMES.has(canonicalElementaryName(this.aliasBase(type.name)));
+    return !(converts(param) && converts(arg));
   }
 
   /**
