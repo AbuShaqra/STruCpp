@@ -9508,7 +9508,8 @@ export class CodeGenerator {
     walkAST(value, (n) => {
       runs ||=
         n.kind === "VariableExpression" &&
-        this.isPropertyValueRead(n as VariableExpression);
+        (this.isPropertyValueRead(n as VariableExpression) ||
+          this.propertiesOn(n as VariableExpression).length > 0);
     });
     return runs;
   }
@@ -12519,7 +12520,7 @@ export class CodeGenerator {
       const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
       return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
-    // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
+    // An index that runs code (`arr[IDX()].P.2`) is evaluated once: the object is bound first
     const once = this.indexCalls(baseVar);
     // `fb.P.4 := v`: the property's value read, the bit set, the value written back
     const propWrite = this.detectPropertyWrite(baseVar);
@@ -12546,29 +12547,18 @@ export class CodeGenerator {
       )};`;
     }
     const baseCode = this.generateLvalue(baseVar);
-    if (once) return `{ auto& __bv = ${baseCode}; __bv = ${bit("__bv")}; }`;
-    // Behind a PROPERTY returning a reference: its GET runs once, after the value
+    // Through a PROPERTY returning a reference, or read in an index: its GET runs once, after the value
     if (/\bget_\w+\(/.test(baseCode)) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
       return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = ${bit("__bv", tmp)}; }`;
     }
+    if (once) return `{ auto& __bv = ${baseCode}; __bv = ${bit("__bv")}; }`;
     return `${baseCode} = ${bit(baseCode)};`;
   }
 
-  /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
+  /** An index of `expr` runs code (a call, a PROPERTY read): evaluating the access twice repeats it. */
   private indexCalls(expr: VariableExpression): boolean {
-    let calls = false;
-    for (const idx of accessIndices(expr)) {
-      walkAST(idx, (node) => {
-        if (
-          node.kind === "FunctionCallExpression" ||
-          node.kind === "MethodCallExpression"
-        ) {
-          calls = true;
-        }
-      });
-    }
-    return calls;
+    return accessIndices(expr).some((ix) => this.runsCode(ix));
   }
 
   /** Write the queued copy-outs of the current statement. */
@@ -13726,18 +13716,13 @@ export class CodeGenerator {
     );
   }
 
-  /**
-   * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
-   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none. With
-   * `stored`, `v` is assigned to: its last PROPERTY runs its setter.
-   */
-  private propertyAccessEffects(
+  /** The PROPERTYs on the way of `v` (`f.P`, `THIS.P`, an own `P`, `a.P.Q`), in order. */
+  private propertiesOn(
     v: VariableExpression,
-    stored = false,
-  ): { reads: boolean; writes: boolean } | undefined {
-    if (!this.ast) return undefined;
-    const root = v.name.toUpperCase();
+  ): Array<{ owner: string; prop: string }> {
     const reads: Array<{ owner: string; prop: string }> = [];
+    if (!this.ast) return reads;
+    const root = v.name.toUpperCase();
     let type: string | undefined;
     if (root === "THIS") type = this.currentFBName;
     else if (root === "SUPER") type = this.currentFBExtends;
@@ -13762,6 +13747,19 @@ export class CodeGenerator {
         type = resolveArrayElementTypeUtil(type, this.ast);
       }
     }
+    return reads;
+  }
+
+  /**
+   * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
+   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none. With
+   * `stored`, `v` is assigned to: its last PROPERTY runs its setter.
+   */
+  private propertyAccessEffects(
+    v: VariableExpression,
+    stored = false,
+  ): { reads: boolean; writes: boolean } | undefined {
+    const reads = this.propertiesOn(v);
     if (reads.length === 0) return undefined;
     const out = { reads: false, writes: false };
     for (const [i, { owner, prop }] of reads.entries()) {

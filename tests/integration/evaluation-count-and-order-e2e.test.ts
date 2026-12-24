@@ -148,4 +148,40 @@ FUNCTION Y : DATE VAR_IN_OUT c : INT; END_VAR c := c + 1; IF c = 1 THEN Y := D#2
       "172800000",
     ]);
   });
+
+  it.each(OOP)("reaches a bit through a PROPERTY once: %s", (set) => {
+    const list = (["P", "PS.i", "M()"] as const).flatMap((ix) => [
+      [
+        `a@[1].PW := 16#10; a@[c@.${ix}].PW.3 := TRUE;`,
+        "a@[0].PW",
+        "a@[1].PW",
+        "c@.n1()",
+      ] as const,
+      [
+        `s@[1].w := 16#10; s@[c@.${ix}].w.3 := TRUE;`,
+        "s@[0].w",
+        "s@[1].w",
+        "c@.n1()",
+      ] as const,
+      [
+        `s@[1].f.PW := 16#10; s@[c@.${ix}].f.PW.3 := TRUE;`,
+        "s@[0].f.PW",
+        "s@[1].f.PW",
+        "c@.n1()",
+      ] as const,
+    ]);
+    const blocks = BLOCKS.replace(
+      "METHOD PUBLIC M :",
+      "METHOD PUBLIC n1 : INT n1 := n; END_METHOD\nMETHOD PUBLIC M :",
+    );
+    const one = ["8 16 0", "8 16 0", "8 16 0"];
+    expect(
+      steps(
+        `${blocks}TYPE S : STRUCT w : WORD; f : F; END_STRUCT END_TYPE\n`,
+        "a@ : ARRAY[0..5] OF F; s@ : ARRAY[0..5] OF S; c@ : C;",
+        list,
+        set,
+      ),
+    ).toEqual([...one, ...one, ...one]);
+  });
 });
