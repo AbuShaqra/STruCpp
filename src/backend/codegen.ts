@@ -5663,6 +5663,11 @@ export class CodeGenerator {
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${fb.name}${finalSpec}${inheritance} {`);
     this.emitHeader("public:");
+    for (const { name, alias } of fb.globalAliases ?? []) {
+      this.emitHeader(
+        `    static inline auto& ${alias} = ::strucpp::${globalCppName(name)};`,
+      );
+    }
     this.recordHeaderLineMapping(fb.sourceSpan.startLine, classLine);
 
     // Member names in this FB — used to detect a member that shadows the type

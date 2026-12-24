@@ -1719,7 +1719,10 @@ export class SemanticAnalyzer {
       this.features,
       FEATURES.global_scope_operator,
     );
-    if (!lists || (lists.lists.size === 0 && !globalDots)) return;
+    // A derived block may name a library's global past a base's PRIVATE member
+    const always =
+      globalDots || ast.functionBlocks.some((fb) => fb.extends !== undefined);
+    if (!lists || (lists.lists.size === 0 && !always)) return;
     const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     const report = (d: GlobalListDiagnostic): void => this.reportGlobalList(d);
     const globalScope = this.symbolTables.globalScope;
@@ -1731,7 +1734,7 @@ export class SemanticAnalyzer {
         sym.globalList = display.slice(0, display.indexOf("."));
       }
     }
-    const resolver = new GlobalListResolver(lists, enabled, report, globalDots);
+    const resolver = new GlobalListResolver(lists, enabled, report, always);
     this.listRefused = resolver.refused;
     const defineAlias = (name: string, alias: string): boolean => {
       const sym = globalScope.lookupLocal(name);
@@ -1799,8 +1802,40 @@ export class SemanticAnalyzer {
         const upper = name.toUpperCase();
         return (
           scope.lookup(upper) === globalScope.lookupLocal(upper) &&
-          this.inheritedPrivate(upper, ctx)?.kind === "variable"
+          this.inheritedPrivate(upper, ctx) !== undefined
         );
+      },
+      aliasPastPrivate: (name): string | undefined => {
+        const fb = declarationNamed(
+          ast.functionBlocks,
+          ctx.fbName?.toUpperCase() ?? "",
+        );
+        const sym = globalScope.lookupLocal(name.toUpperCase());
+        if (
+          fb === undefined ||
+          (sym?.kind !== "variable" && sym?.kind !== "constant")
+        ) {
+          return undefined;
+        }
+        const alias = `${name.toUpperCase()}__GLOBAL`;
+        const existing = globalScope.lookupLocal(alias);
+        if (existing === undefined) {
+          globalScope.define({ ...sym, name: alias });
+          // Messages name the global as written
+          const defined = globalScope.lookupLocal(alias);
+          if (defined !== undefined) defined.name = sym.name;
+          this.globalListDisplayNames.set(alias, sym.name);
+        } else if (
+          (existing.kind !== "variable" && existing.kind !== "constant") ||
+          existing.declaration !== sym.declaration
+        ) {
+          return undefined;
+        }
+        const aliases = (fb.globalAliases ??= []);
+        if (!aliases.some((a) => a.alias === alias)) {
+          aliases.push({ name, alias });
+        }
+        return alias;
       },
       pastLocal: (name): PastLocal | undefined => {
         const upper = name.toUpperCase();

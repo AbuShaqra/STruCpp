@@ -292,6 +292,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   dynamicCreation?: true;
   /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
   libraryBaseMembers?: { methods: string[]; properties: string[] };
+  /** Set by the analyzer: globals it names though a base has a PRIVATE member of the name, each by an `alias` its class declares. */
+  globalAliases?: Array<{ name: string; alias: string }>;
 }
 
 /**

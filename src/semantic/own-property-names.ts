@@ -34,6 +34,8 @@ type LibraryBlockLookup = (
 interface OuterName {
   /** An enumeration value only: an accessor's value already hides it. */
   enumValue?: true;
+  /** A global variable, which a derived block names past a base's PRIVATE PROPERTY. */
+  variable?: true;
   /** The upper-cased values of the enumeration TYPE of the name. */
   values?: ReadonlySet<string>;
 }
@@ -77,7 +79,9 @@ function outerNames(
         t.qualifiedOnly === true,
       );
     }
-    for (const g of globals ?? []) names.set(g.name.toUpperCase(), {});
+    for (const g of globals ?? []) {
+      names.set(g.name.toUpperCase(), { variable: true });
+    }
   }
   for (const t of unit.types) {
     if (t.definition.kind !== "EnumDefinition") continue;
@@ -87,13 +91,13 @@ function outerNames(
       t.qualifiedOnly === true,
     );
   }
-  for (const block of [
-    ...unit.globalVarBlocks,
-    ...unit.configurations.flatMap((c) => c.varBlocks),
-  ]) {
-    for (const d of block.declarations) {
-      for (const n of d.names) names.set(n.toUpperCase(), {});
-    }
+  for (const n of declaredNames(
+    unit.configurations.flatMap((c) => c.varBlocks),
+  )) {
+    names.set(n, {});
+  }
+  for (const n of declaredNames(unit.globalVarBlocks)) {
+    names.set(n, { variable: true });
   }
   return names;
 }
@@ -111,15 +115,24 @@ function visibleProperties(
   unit: CompilationUnit,
   fb: FunctionBlockDeclaration,
   libraryBlock: LibraryBlockLookup,
+  outer: OuterNames,
 ): Set<string> {
   const properties = new Set<string>();
   const hidden = new Set<string>();
   const add = (
     variables: Iterable<string>,
-    own: ReadonlyArray<{ name: string }>,
+    own: ReadonlyArray<{ name: string; visibility?: string }>,
+    inherited = true,
   ): void => {
     for (const p of own) {
       const upper = p.name.toUpperCase();
+      if (
+        inherited &&
+        p.visibility === "PRIVATE" &&
+        outer.get(upper)?.variable === true
+      ) {
+        continue;
+      }
       if (!hidden.has(upper)) properties.add(upper);
     }
     for (const v of variables) hidden.add(v.toUpperCase());
@@ -133,7 +146,7 @@ function visibleProperties(
     seen.add(name);
     let base: string | undefined;
     if (source !== undefined) {
-      add(declaredNames(source.varBlocks), source.properties);
+      add(declaredNames(source.varBlocks), source.properties, source !== fb);
       base = source.extends;
     } else {
       const block = libraryBlock(name, library, from);
@@ -256,7 +269,7 @@ export function qualifyOwnPropertyNames(
   const outer = outerNames(unit, libraries);
   for (const fb of unit.functionBlocks) {
     const shared = new Set(
-      [...visibleProperties(unit, fb, libraryBlock)].filter((n) =>
+      [...visibleProperties(unit, fb, libraryBlock, outer)].filter((n) =>
         outer.has(n),
       ),
     );

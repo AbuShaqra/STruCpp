@@ -985,6 +985,11 @@ function shakeLibraryChunks(
   for (const c of ast.configurations) walkWith(c, new Set());
   for (const block of ast.globalVarBlocks) walkWith(block, new Set());
   for (const action of ast.actions) walkWith(action, new Set());
+  for (const fb of ast.functionBlocks) {
+    for (const { name } of fb.globalAliases ?? []) {
+      variableNames.add(name.toUpperCase());
+    }
+  }
   for (const t of ast.referenceArrayAliases ?? []) walkWith(t, new Set());
   for (const uses of testFiles.map(testFileUses)) {
     for (const name of uses.calls) referencedNames.add(name);
