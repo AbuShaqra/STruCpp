@@ -27632,6 +27632,12 @@ export class CodeGenerator {
             });
     }
 
+    // `THIS.p^.P`: the general form keeps the dereference
+    const hasStep =
+      hasSubscript || chain.some((st) => st.kind === "dereference");
+    if (chain[chain.length - 2]?.kind === "dereference")
+      trailingReference = false;
+
     if (!currentType) return undefined;
     const propName = this.resolvePropertyName(currentType, lastField);
     if (!propName) return undefined;
@@ -27642,7 +27648,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS" && !hasSubscript) {
+    if (nameUpper === "THIS" && !hasStep) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -27674,11 +27680,7 @@ export class CodeGenerator {
       }
       objectCode =
         object === undefined ? "this->" : `${this.instanceObject(object, ct)}.`;
-    } else if (
-      nameUpper === "SUPER" &&
-      this.currentFBExtends &&
-      !hasSubscript
-    ) {
+    } else if (nameUpper === "SUPER" && this.currentFBExtends && !hasStep) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
