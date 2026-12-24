@@ -26457,7 +26457,9 @@ export class TypeChecker {
         this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
-          this.storeTargetDeclaredType(stmt.target, scope),
+          this.storeTargetDeclaredType(stmt.target, scope) ??
+            // `THIS^.Me := THIS`, and a getter's own PROPERTY name
+            this.accessedDeclaredType(stmt.target, scope),
           stmt.value,
         );
         // The stored value's context is the target's type, whatever it is
@@ -46293,9 +46295,17 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    const args = stripEnEno([...inner.arguments]);
+    // `SEL(g, p, THIS)`: THIS is lowered to ADR(THIS)
+    if (
+      this.currentFBName !== undefined &&
+      args.length === 1 &&
+      isBareThis(args[0]!.value)
+    ) {
+      return `POINTER TO ${this.currentFBName.toUpperCase()}`;
+    }
     const key = this.selectionKey(inner, scope);
     if (legacy === undefined && key !== undefined) return key;
-    const args = stripEnEno([...inner.arguments]);
     if (args.length !== 1) return undefined;
     const operand = args[0]!.value;
     if (operand.resolvedType === undefined) return undefined;
