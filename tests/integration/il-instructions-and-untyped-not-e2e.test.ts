@@ -27,8 +27,9 @@ const SETS: Record<SetName, Options> = {
 interface Case {
   name: string;
   vars: string;
-  /** The body, or with `pou` the whole POU after its name. */
   body: string;
+  /** Declarations before the PROGRAM. */
+  before?: string;
   /** Variable → value after one cycle. */
   want: Record<string, number>;
   /** The cycles run; 1 by default. */
@@ -135,10 +136,59 @@ const LITERAL_CASES: Case[] = [
   },
 ];
 
-const CASES: Case[] = [...NOT_CASES, ...LITERAL_CASES];
+/** A block `name` with an IL body that calls its base's body. */
+const derived = (name: string, body: string): string =>
+  `FUNCTION_BLOCK ${name} EXTENDS Ba VAR_OUTPUT o2 : INT; n : INT; END_VAR\n${body}\nEND_FUNCTION_BLOCK\n`;
+
+/** SUPER() in IL bodies with labels, jumps and returns. */
+const SUPER_CASES: Case[] = (
+  [
+    [
+      "before a conditional return",
+      "CAL SUPER()\nLD o\nGT 100\nRETC\nLD o\nADD 1\nST o2",
+      506,
+    ],
+    [
+      "on two ways that exclude each other",
+      "LD x\nGT 3\nJMPC L\nCAL SUPER()\nJMP E\nL: CAL SUPER()\nE: LD o\nST o2",
+      505,
+    ],
+    [
+      "before a loop",
+      "CAL SUPER()\nL: LD n\nADD 1\nST n\nST o2\nLT 3\nJMPC L",
+      503,
+    ],
+    [
+      "after a loop",
+      "L: LD n\nADD 1\nST n\nST o2\nLT 3\nJMPC L\nCAL SUPER()",
+      503,
+    ],
+    [
+      "on a condition",
+      "LD x\nGT 3\nCALC SUPER()\nLD o\nST o2\nLD x\nGT 9\nJMPC E\nE:",
+      505,
+    ],
+    [
+      "before RET and after it",
+      "LD x\nGT 9\nJMPCN K\nCAL SUPER()\nRET\nK: CAL SUPER()\nLD o\nST o2",
+      505,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r], i) => ({
+  name: `SUPER() ${name}`,
+  before: derived(`Su${i}`, body),
+  vars: `b : Su${i}; r : INT;`,
+  body: "b(x := 5); r := b.o * 100 + b.o2;",
+  want: { r },
+}));
+
+const CASES: Case[] = [...NOT_CASES, ...LITERAL_CASES, ...SUPER_CASES];
 
 const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
 IF CLK THEN q := q + 1; END_IF; z := 100;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Ba VAR_INPUT x : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+o := o + x;
 END_FUNCTION_BLOCK
 TYPE Wo : WORD; END_TYPE
 TYPE Rec : STRUCT w : WORD := 16#1234; d : WORD := SHL(WORD#16#1234 AND NOT 255, 1); END_STRUCT; END_TYPE
@@ -170,7 +220,7 @@ describe.skipIf(!hasGpp)("values", () => {
       const source = `${DECLARATIONS}${name === "iec-3" ? "" : VENDOR}${cases
         .map(
           (c, i) =>
-            `PROGRAM P${i}\nVAR cl : Cl; ${c.vars} END_VAR\n${c.body}\nEND_PROGRAM\n`,
+            `${c.before ?? ""}PROGRAM P${i}\nVAR cl : Cl; ${c.vars} END_VAR\n${c.body}\nEND_PROGRAM\n`,
         )
         .join("")}`;
       const result = compile(source, {
@@ -204,4 +254,42 @@ describe.skipIf(!hasGpp)("values", () => {
     },
     120_000,
   );
+});
+
+describe("refused", () => {
+  /** The errors of `body` as `line:column message`, line 1 being its first. */
+  const errorsOf = (
+    head: string,
+    body: string,
+    foot: string,
+    options: Options = {},
+  ): string[] =>
+    compile(`${DECLARATIONS.replace(/\n/g, " ")}${head}\n${body}\n${foot}\n`, {
+      ...options,
+      fileName: "il.st",
+    }).errors.map((e) => `${e.line - 1}:${e.column} ${e.message}`);
+
+  it.each([
+    [
+      "SUPER() twice on one way",
+      "LD x\nGT 3\nJMPC L\nCAL SUPER()\nL: CAL SUPER()",
+      /^5:8 SUPER\(\) is called twice/,
+    ],
+    [
+      "SUPER() in a loop made by a jump",
+      "L: CAL SUPER()\nLD n\nADD 1\nST n\nLT 3\nJMPC L",
+      /^1:8 SUPER\(\) is not allowed in a loop/,
+    ],
+  ])("%s", (_name, body, message) => {
+    for (const options of [SETS.default, SETS["iec-3"]]) {
+      expect(
+        errorsOf(
+          "FUNCTION_BLOCK D EXTENDS Ba VAR n : INT; END_VAR",
+          body,
+          "END_FUNCTION_BLOCK",
+          options,
+        ),
+      ).toEqual([expect.stringMatching(message)]);
+    }
+  });
 });

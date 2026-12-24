@@ -118,6 +118,9 @@ class SourcedLines {
  */
 export const ACCUMULATOR_PREFIX = "__IL_ACC";
 
+/** The number of the basic block to run next, in a body with labels or jumps. */
+export const STATE_VARIABLE = "__IL_STATE";
+
 /** What the accumulator holds. */
 interface Accumulator {
   text: string;
@@ -193,7 +196,7 @@ export function convertILToST(
     new BlockConverter(lines, names, errors, "  ").run(elements, false);
   }
   const declared = [
-    ...(hasControlFlow ? ["    __IL_STATE : INT := 0;"] : []),
+    ...(hasControlFlow ? [`    ${STATE_VARIABLE} : INT := 0;`] : []),
     ...names.used.map((name) => `    ${name} : INT;`),
   ];
   return {
@@ -798,8 +801,12 @@ function convertWithStateMachine(
   // doesn't support stack-local declarations inside a body. We must reset it
   // to 0 at the top of each invocation; otherwise the second call sees the
   // exit state from the first call and skips the entire state machine.
-  lines.push("  __IL_STATE := 0;", "  REPEAT", "    CASE __IL_STATE OF");
-  const go = (id: number): string => `__IL_STATE := ${id};`;
+  lines.push(
+    `  ${STATE_VARIABLE} := 0;`,
+    "  REPEAT",
+    `    CASE ${STATE_VARIABLE} OF`,
+  );
+  const go = (id: number): string => `${STATE_VARIABLE} := ${id};`;
   for (const block of blocks) {
     if (block.id === exitId) continue;
     lines.at = 0;
