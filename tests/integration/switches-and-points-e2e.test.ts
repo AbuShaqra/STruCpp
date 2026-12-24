@@ -157,3 +157,73 @@ w[1] := LCMP('a'); w[2] := LCMP(b := 'b'); w[3] := WCMP("a"); w[4] := LCMP(SEL(T
     },
   );
 });
+
+describe("a pointer reached through a REFERENCE TO", () => {
+  it.skipIf(!hasGpp).each(SETS)(
+    "is the caller's own as VAR_IN_OUT in %s",
+    (_, options) => {
+      // The callee stores the pointer by its global name, then reads the in-out
+      const source = `TYPE PI : POINTER TO INT; RPI : REFERENCE TO POINTER TO INT; ST : STRUCT p : POINTER TO INT; r : REFERENCE TO POINTER TO INT; END_STRUCT; END_TYPE
+VAR_GLOBAL gp : POINTER TO INT; gal : PI; gc : POINTER TO CHAR; gk : INT; END_VAR
+FUNCTION G : INT VAR_IN_OUT a : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR gp := x; G := BOOL_TO_INT(a = x); gp := 0; a := x; END_FUNCTION
+FUNCTION GA : INT VAR_IN_OUT a : PI; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR gal := x; GA := BOOL_TO_INT(a = x); END_FUNCTION
+FUNCTION GPA : INT VAR_IN_OUT a : PI; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR gp := x; GPA := BOOL_TO_INT(a = x); END_FUNCTION
+FUNCTION GRR : INT VAR_IN_OUT a : REFERENCE TO POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR gp := x; GRR := BOOL_TO_INT(a = x); END_FUNCTION
+FUNCTION GO : INT VAR_OUTPUT o : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR o := x; END_FUNCTION
+FUNCTION_BLOCK FB VAR_IN_OUT a : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT VAR_IN_OUT a : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR gp := x; M := BOOL_TO_INT(a = x); END_METHOD
+gp := x; q := BOOL_TO_INT(a = x);
+END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..14] OF INT; i : INT; rp : REFERENCE TO POINTER TO INT REF= gp; ra : REFERENCE TO PI REF= gal; rt : RPI; f : FB; s : ST; END_VAR
+w[1] := G(rp, ADR(i)); IF gp = ADR(i) THEN w[2] := 1; END_IF
+w[3] := GA(ra, ADR(i)); w[4] := GPA(rp, ADR(w[1])); w[5] := G(gal, ADR(i)); w[6] := GPA(gp, ADR(w[9])); w[7] := GRR(rp, ADR(i));
+rt REF= gp; s.r REF= gp;
+w[8] := G(rt, ADR(w[2]));
+w[9] := G(s.r, ADR(w[3]));
+f(a := rp, x := ADR(w[5])); w[11] := f.q;
+w[12] := f.M(rp, ADR(w[6]));
+
+w[10] := GRR(rt, ADR(w[1])); w[13] := GRR(gp, ADR(w[2]));
+w[14] := G(ra, ADR(w[1]));
+END_PROGRAM`;
+      // The last call passes the pointer `gal`, which the callee does not store
+      expect(run(source, 14, options)).toBe("1 1 1 1 1 1 1 1 1 1 1 1 1 0");
+      const warnings = build(source, options).warnings.map((w) => w.message);
+      expect(warnings.filter((w) => w.includes("copy-in"))).toEqual([]);
+    },
+  );
+
+  it.skipIf(!hasGpp).each(SETS)("takes an output in %s", (_, options) => {
+    expect(
+      run(
+        `TYPE PI : POINTER TO INT; END_TYPE
+VAR_GLOBAL gp : POINTER TO INT; END_VAR
+FUNCTION GO : INT VAR_OUTPUT o : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR o := x; GO := BOOL_TO_INT(gp = x); END_FUNCTION
+FUNCTION GOA : INT VAR_OUTPUT o : PI; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR o := x; GOA := BOOL_TO_INT(gp = x); END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT x : POINTER TO INT; END_VAR VAR_OUTPUT o : POINTER TO INT; END_VAR
+METHOD M : INT VAR_OUTPUT o : POINTER TO INT; END_VAR VAR_INPUT x : POINTER TO INT; END_VAR o := x; M := BOOL_TO_INT(gp = x); END_METHOD
+o := x;
+END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..6] OF INT; i : INT; rp : REFERENCE TO POINTER TO INT REF= gp; f : FB; END_VAR
+w[1] := GO(x := ADR(i), o => rp); w[2] := BOOL_TO_INT(gp = ADR(i)); w[3] := GOA(x := ADR(w[1]), o => rp); w[4] := f.M(x := ADR(w[2]), o => rp);
+f(x := ADR(w[3]), o => rp); w[5] := BOOL_TO_INT(gp = ADR(w[3])); w[6] := GO(x := ADR(w[5]), o => gp);
+END_PROGRAM`,
+        6,
+        options,
+      ),
+    ).toBe("0 1 0 0 1 0");
+  });
+
+  it("a pointer to another type is refused", () => {
+    const source = `FUNCTION G : INT VAR_IN_OUT a : POINTER TO INT; END_VAR END_FUNCTION
+FUNCTION GO : INT VAR_OUTPUT o : POINTER TO INT; END_VAR END_FUNCTION
+PROGRAM Main VAR p : POINTER TO REAL; r : REFERENCE TO POINTER TO REAL REF= p; END_VAR
+G(r); GO(o => r); END_PROGRAM`;
+    for (const [, options] of SETS) {
+      expect(errorsOf(source, options)).toEqual([
+        "VAR_IN_OUT 'a' of type POINTER TO INT cannot be bound to 'r', a POINTER TO REAL: pass a POINTER TO INT variable, set with ADR(...)",
+        "Cannot assign POINTER TO INT to POINTER TO REAL: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type",
+      ]);
+    }
+  });
+});

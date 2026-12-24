@@ -35798,6 +35798,27 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * The pointer a REFERENCE TO POINTER TO (or REF_TO) refers to, which binds to
+   * a `param` that is no reference itself; any other type as it is.
+   */
+  private referredPointer(param: AccessType, type: AccessType): AccessType {
+    const [outer, ...inner] = accessLevels(type);
+    if (
+      outer !== "reference_to" ||
+      type.arrayDimensions !== undefined ||
+      accessLevels(this.expandAccessAlias(param))[0] === "reference_to"
+    ) {
+      return type;
+    }
+    const target: AccessType = { ...type, referenceKind: inner[0] ?? "none" };
+    delete target.referenceChain;
+    if (inner.length > 1) target.referenceChain = inner;
+    return accessLevels(this.expandAccessAlias(target)).length > 0
+      ? target
+      : type;
+  }
+
   /** `type` with a TYPE alias of a REFERENCE TO written out; any other type as it is. */
   private writtenReferenceTo(type: AccessType): AccessType {
     const expanded = this.expandAccessAlias(type);
@@ -36028,7 +36049,10 @@ export class TypeChecker {
         ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
         : declaredType;
     if (!accessed) return;
-    const argType = this.writtenReferenceTo(accessed);
+    const argType = this.referredPointer(
+      input.type,
+      this.writtenReferenceTo(accessed),
+    );
     // A plain in-out given a REFERENCE TO binds, and is judged by, what it refers to
     const boundType: AccessType =
       argType.referenceKind === "reference_to" &&
@@ -36152,6 +36176,7 @@ export class TypeChecker {
       return;
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
+    if (this.bindsPointerReference(input.type, argType, arg, value)) return;
     if (this.pointsToDerivedBlock(input.type, argType)) {
       arg.inOutCopy = true;
       if (
@@ -36212,6 +36237,15 @@ export class TypeChecker {
       );
       arg.inOutCopy = true;
       arg.inOutAliasBase = true;
+      return;
+    }
+    if (this.samePointerType(input.type, argType)) {
+      // `TYPE P : POINTER TO T;` is one C++ type with POINTER TO T
+      this.inOutDiagnostic(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        SAME_STORAGE_TEXT,
+        value,
+      );
       return;
     }
     if (this.hasNoCopy(input.type, boundType)) {
@@ -36929,6 +36963,45 @@ export class TypeChecker {
       );
     }
     return false;
+  }
+
+  /**
+   * A VAR_IN_OUT REFERENCE TO POINTER TO T given one is aliased, and given the
+   * POINTER TO T refers to it, as one REFERENCE TO T does. True when it is.
+   */
+  private bindsPointerReference(
+    param: AccessType,
+    argType: AccessType,
+    arg: Argument,
+    value: VariableExpression,
+  ): boolean {
+    const [outer, ...inner] = accessLevels(param);
+    if (outer !== "reference_to" || inner.length === 0) return false;
+    const target: AccessType = { ...param, referenceKind: inner[0]! };
+    delete target.referenceChain;
+    if (inner.length > 1) target.referenceChain = inner;
+    const levels = accessLevels(argType);
+    if (levels[0] !== "reference_to") {
+      if (!this.samePointerType(target, argType)) return false;
+      arg.inOutBindsTarget = true;
+      return true;
+    }
+    if (!this.samePointerType(param, argType)) return false;
+    value.inOutReference = true;
+    return true;
+  }
+
+  /** Whether `a` and `b` are pointers of the same levels to one type, TYPE aliases of them written out. */
+  private samePointerType(a: AccessType, b: AccessType): boolean {
+    const [l, r] = [this.expandAccessAlias(a), this.expandAccessAlias(b)];
+    return (
+      l.arrayDimensions === undefined &&
+      r.arrayDimensions === undefined &&
+      accessLevels(l).length > 0 &&
+      accessLevels(l).join() === accessLevels(r).join() &&
+      l.name.toUpperCase() === r.name.toUpperCase() &&
+      (l.maxLength ?? "") === (r.maxLength ?? "")
+    );
   }
 
   /** Whether two names are one STRUCT or FUNCTION_BLOCK through TYPE aliases. */
@@ -40489,8 +40562,13 @@ export class TypeChecker {
       if (param.referenceKind === "pointer_to") {
         // The output binds by C++ reference: only a POINTER TO of the exact type builds.
         const target = this.declaredReferenceShape(value, scope);
-        const targetShape =
+        const shape =
           target === undefined ? undefined : this.aliasExpandedShape(target);
+        // A REFERENCE TO POINTER TO is the pointer it refers to
+        const targetShape =
+          shape?.chain[0] === "reference_to" && shape.chain.length > 1
+            ? { ...shape, chain: shape.chain.slice(1) }
+            : shape;
         const paramShape = this.aliasExpandedShape(
           referenceShapeOf(param) ?? {
             chain: ["pointer_to"],
