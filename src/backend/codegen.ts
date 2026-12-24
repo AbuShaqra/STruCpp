@@ -4444,7 +4444,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       interfaceClassOf: (t): string | undefined => this.interfaceTargetName(t),
-      callToCpp: (call): string => this.generateExpression(call),
+      valueToCpp: (value): string => this.generateExpression(value),
       callType: (call): string | undefined => this.baseTypeName(call),
       isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
@@ -14751,6 +14751,7 @@ export class CodeGenerator {
       this.emitLineDirective(caseElement.sourceSpan.startLine);
       const caseLabelLine = this.currentLine;
       for (const label of caseElement.labels) {
+        if (label.neverMatches === true) continue;
         if (label.end) {
           // Range: expand to individual case labels
           const startVal = this.evaluateLiteralInt(label.start);
@@ -14923,7 +14924,8 @@ export class CodeGenerator {
     const literal = (value: bigint): string =>
       `static_cast<${number}>(${this.integerLiteralText(value)})`;
     this.generateCaseBranches(stmt, indent, (caseElement) =>
-      caseElement.labels.flatMap(({ start, end }) => {
+      caseElement.labels.flatMap(({ start, end, neverMatches }) => {
+        if (neverMatches === true) return [];
         if (end === undefined) {
           const value = this.emittedLabelValue(start, selectorType);
           if (value !== undefined) {
@@ -15011,7 +15013,8 @@ export class CodeGenerator {
         test !== undefined
           ? this.binaryExpressionCpp(test, sel, value(e))
           : `${sel} ${operator} ${value(e)}`;
-      return caseElement.labels.map((label) =>
+      const labels = caseElement.labels.filter((l) => l.neverMatches !== true);
+      return labels.map((label) =>
         label.end
           ? `(${compared(label.start, ">=", label.startTest)} && ${compared(label.end, "<=", label.endTest)})`
           : `(${compared(label.start, "==", label.startTest)})`,
@@ -15411,6 +15414,21 @@ export class CodeGenerator {
         );
       }
     }
+    // `CASE d OF 16#FFFFFFFF` of a DINT: the bit pattern of -1, which `case` takes as such only
+    if (
+      literal === expr &&
+      literal.literalType === "INT" &&
+      /^[DL]INT$/i.test(selectorType ?? "")
+    ) {
+      const exact = exactIntegerValue(expr);
+      const wrapped =
+        exact === undefined
+          ? undefined
+          : this.wrapIntegerToType(exact, selectorType);
+      if (wrapped !== undefined && wrapped !== exact) {
+        return this.integerLiteralText(wrapped);
+      }
+    }
     if (literal !== undefined && prefix !== "") {
       // A negated typed literal is no C++ constant expression as an IECVar;
       // its value is the negated number (`-UINT#5` is -5), wrapped to the
@@ -15481,7 +15499,12 @@ export class CodeGenerator {
       literal !== expr &&
       (literal.typePrefix ?? "") !== "" &&
       selectorType !== undefined;
-    return converted ? this.wrapIntegerToType(exact, selectorType) : exact;
+    if (converted) return this.wrapIntegerToType(exact, selectorType);
+    // `case` compares in 32 bits at least: 4294967295 and -1 are one label of a DINT
+    const bits = INTEGER_BITS[selectorType?.toUpperCase() ?? ""];
+    return bits === undefined
+      ? exact
+      : this.wrapIntegerToType(exact, bits < 32 ? "DINT" : selectorType);
   }
 
   /**
@@ -15725,7 +15748,9 @@ export class CodeGenerator {
     code: string,
   ): string {
     // Braces refuse a C++ double for an integer; the wrapper converts as an assignment does
-    if (expr.realIntoInteger === true) {
+    if (expr.realStoredAs !== undefined) {
+      code = `strucpp::iec_real_store<${expr.realStoredAs}_t>(${code})`;
+    } else if (expr.realIntoInteger === true) {
       code = `static_cast<IEC_LREAL>(${code})`;
     }
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
@@ -22397,6 +22422,16 @@ export class CodeGenerator {
           expr.operator === "-"
         ) {
           fit = "LINT";
+        }
+        // A decimal constant past LINT beside a signed integer: a ULINT, compared by value
+        if (
+          COMPARISON_STD_FUNCTIONS.has(name) &&
+          SIGNED_INTEGER_NAMES.has(fit) &&
+          expr.kind === "LiteralExpression" &&
+          (exactIntegerLiteralValue(expr.rawValue) ?? 0n) >
+            INTEGER_RANGES["LINT"]![1]
+        ) {
+          fit = "ULINT";
         }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
         continue;

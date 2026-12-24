@@ -44,6 +44,8 @@ export interface TypedNode extends ASTNode {
   pointerTerm?: true;
   /** Set by the type checker on an untyped REAL constant in the list of an integer or bit string ARRAY. */
   realIntoInteger?: true;
+  /** Set by the type checker on a REAL stored in an alias or subrange of this integer type, which C++ holds without a wrapper. */
+  realStoredAs?: string;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
@@ -921,6 +923,8 @@ export interface CaseLabel extends ASTNode {
   startTest?: BinaryExpression;
   /** The selector compared with `end`, likewise. */
   endTest?: BinaryExpression;
+  /** Set by the type checker on a constant past every value of the selector: no `case` is built for it. */
+  neverMatches?: true;
 }
 
 /**
