@@ -45,6 +45,7 @@ const CASES: Array<[string, string, Partial<CompileOptions>?]> = [
     "i := FI(x, E#A);",
     "i := FI(1, 1);",
     "i := -x;",
+    "FOR i := 0 TO 9 BY x DO ; END_FOR;",
   ].map((body): [string, string, Partial<CompileOptions>] => [
     "enum_integer_ops",
     ENUMS + main(VARS, body),

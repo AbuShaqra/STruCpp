@@ -25834,7 +25834,11 @@ export class TypeChecker {
             bound.sourceSpan.startCol,
             bound.sourceSpan.file,
           );
-          if (controlType !== undefined && label !== "step") {
+          if (
+            controlType !== undefined &&
+            (label !== "step" ||
+              this.integerOrBitBase(controlType) !== undefined)
+          ) {
             this.hint(...this.enumStoreFeatures(controlType, boundType));
           }
         }
