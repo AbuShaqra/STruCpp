@@ -3,8 +3,9 @@
 /**
  * E2E: a library's declaration reached beside another one of its name.
  * INTERFACEs and globals that two libraries, or a library and the sources,
- * declare; a member named like a renamed declaration; and a library compiled
- * with a non-first library's declaration.
+ * declare; a member named like a renamed declaration; a bundled block beside a
+ * user library's; a library compiled with a non-first library's declaration;
+ * and TwinCAT's name of a standard block's input beside an enumeration's value.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -47,10 +48,16 @@ const library = (
   return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
 };
 
-const build = (source: string, libraries: StlibArchive[]) =>
+const build = (
+  source: string,
+  libraries: StlibArchive[],
+  bundledFirst = false,
+) =>
   compile(source, {
     features: ON,
-    libraries: [...libraries, ...BUNDLED],
+    libraries: bundledFirst
+      ? [...BUNDLED, ...libraries]
+      : [...libraries, ...BUNDLED],
   });
 
 const errorsOf = (source: string, libraries: StlibArchive[]): string[] =>
@@ -73,8 +80,9 @@ const run = (
   source: string,
   libraries: StlibArchive[],
   outputs: number,
+  bundledFirst = false,
 ): string => {
-  const r = build(source, libraries);
+  const r = build(source, libraries, bundledFirst);
   expect(r.errors.map((e) => e.message)).toEqual([]);
   const values = Array.from(
     { length: outputs },
@@ -300,6 +308,31 @@ END_PROGRAM
   });
 });
 
+describe.skipIf(!hasGpp)("a bundled block a user library replaces", () => {
+  const ctl = (): StlibArchive =>
+    library(
+      "CTL",
+      `FUNCTION_BLOCK CTU VAR_INPUT X : INT; END_VAR VAR_OUTPUT Y : INT; END_VAR Y := X + 1; END_FUNCTION_BLOCK
+FUNCTION UseIt : INT VAR c : CTU; END_VAR c(X := 4); UseIt := c.Y; END_FUNCTION
+`,
+    );
+  const SOURCE = `FUNCTION_BLOCK D EXTENDS iec_standard_fb.CTU
+VAR_OUTPUT z : INT; END_VAR
+RESET := FALSE; PV := 1; CU := TRUE; SUPER^(); z := CV + 40;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR c : iec_standard_fb.CTU; e : CTL.CTU; b : CTU; d : D; o1, o2, o3, o4, o5 : INT; END_VAR
+c(CU := TRUE, RESET := FALSE, PV := 3); o1 := c.CV;
+e(X := 1); o2 := e.Y; b(X := 2); o3 := b.Y; o4 := UseIt(); d(); o5 := d.z;
+END_PROGRAM
+`;
+
+  it("is reached through iec_standard_fb, in either load order", () => {
+    expect(run(SOURCE, [ctl()], 5)).toBe("1 2 3 5 41");
+    expect(run(SOURCE, [ctl()], 5, true)).toBe("1 2 3 5 41");
+  });
+});
+
 describe.skipIf(!hasGpp)("a library built on a non-first library", () => {
   const base = (
     k: number,
@@ -438,5 +471,73 @@ END_PROGRAM
         /^Library 'L3', which this program uses, needs '(?!\w+__C2)\w+' of library 'C2', which is not loaded: load 'C2' too$/,
       ),
     ]);
+  });
+});
+
+describe("TwinCAT's name of a counter's input beside an enumeration's value", () => {
+  const ENUM = "TYPE M : (RESET, RUN); END_TYPE\n";
+  const block = (vars: string, body: string, methods = ""): string =>
+    `${ENUM}FUNCTION Fb : INT
+VAR_INPUT x : BOOL; y : M; END_VAR
+Fb := SEL(x, 0, 1) + SEL(y = RUN, 0, 10);
+END_FUNCTION
+FUNCTION_BLOCK D EXTENDS CTU
+VAR_OUTPUT o : INT; END_VAR VAR ${vars} END_VAR
+${methods}
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d1 : D; o1, o2 : INT; END_VAR
+d1(CU := TRUE, PV := 5); o1 := d1.CV; o2 := d1.o;
+END_PROGRAM
+`;
+
+  it.skipIf(!hasGpp)(
+    "is the input where it is stored to or a BOOL is needed",
+    () => {
+      expect(
+        run(
+          block("", "RESET := TRUE; SUPER^(); IF RESET THEN o := 5; END_IF;"),
+          [],
+          2,
+        ),
+      ).toBe("0 5");
+      expect(
+        run(
+          block(
+            "b : BOOL; p : POINTER TO BOOL; c : CTU;",
+            `S(); b := RESET OR b; p := ADR(RESET); o := SEL(b AND p^, 0, 1);
+o := o + SEL(RESET = TRUE, 0, 10) + SEL(Mb(), 100, 0) + Fb(RESET, RESET) * 1000;
+c(CU := TRUE, RESET := RESET, PV := 1); o := o + c.CV * 10000;`,
+            `METHOD S RESET := TRUE; END_METHOD
+METHOD Mb : BOOL Mb := NOT RESET; END_METHOD`,
+          ),
+          [],
+          2,
+        ),
+      ).toBe("0 1111");
+    },
+  );
+
+  it.skipIf(!hasGpp)("stays the value where one can stand", () => {
+    expect(
+      run(
+        block(
+          "mm : M := RUN;",
+          `mm := RESET; IF mm = RESET THEN o := 1; END_IF;
+CASE mm OF RESET: o := o + 10; RUN: o := 0; END_CASE;`,
+        ),
+        [],
+        2,
+      ),
+    ).toBe("0 11");
+  });
+
+  it("is refused as a target outside such a block", () => {
+    expect(
+      errorsOf(
+        `${ENUM}PROGRAM Main VAR x : INT; END_VAR RESET := TRUE; END_PROGRAM\n`,
+        [],
+      ),
+    ).toContain("'RESET' is an enumeration value and cannot be assigned");
   });
 });

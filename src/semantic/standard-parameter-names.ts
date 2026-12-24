@@ -16,17 +16,23 @@
 import type {
   AccessStep,
   Argument,
+  AssignmentStatement,
+  BinaryExpression,
+  BinaryOperator,
   CallResultAccessExpression,
   CompilationUnit,
   Expression,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   FunctionDeclaration,
+  IfStatement,
   InterfaceDeclaration,
   MethodCallExpression,
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  RefAssignStatement,
+  RefExpression,
   StructInitializerExpression,
   TestFile,
   TypeDeclaration,
@@ -44,6 +50,7 @@ import type {
 } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { declaredBeside } from "../library/clash-renames.js";
 import {
   dereferenced,
   elementOf,
@@ -73,6 +80,11 @@ const BLOCK_NAMES = new Map<string, Names>([
     ],
   ),
 ]);
+
+/** The declared name of a standard block, also of one renamed beside another library's (clash-renames.ts). */
+function standardName(name: string): string {
+  return declaredBeside(name, STANDARD_BLOCKS).toUpperCase();
+}
 
 /** Standard function → TwinCAT's name → the IEC name. */
 const FUNCTION_NAMES = new Map<string, Names>([
@@ -108,6 +120,10 @@ interface Context {
   result?: { name: string; type: AccessType };
 }
 
+type LibraryMethodParameters = NonNullable<
+  LibraryFBEntry["methods"]
+>[number]["parameters"];
+
 /** What a PROGRAM, block or interface offers by name. */
 type Unit =
   | ProgramDeclaration
@@ -116,11 +132,18 @@ type Unit =
   | InterfaceDeclaration
   | LibraryInterfaceEntry;
 
-/** The members of a declaration: every name it takes, its values and its methods' results. */
+/** An input or in-out of a FUNCTION, METHOD or block. */
+interface Parameter {
+  name: string;
+  type: AccessType;
+}
+
+/** The members of a declaration: every name it takes, its values and its methods' results and parameters. */
 interface Members {
   names: ReadonlySet<string>;
   values: ReadonlyMap<string, AccessType>;
   methods: ReadonlyMap<string, AccessType | undefined>;
+  parameters: ReadonlyMap<string, readonly Parameter[]>;
 }
 
 /** Starts the pseudo type name of a global variable list (`GVL` in `GVL.c`). */
@@ -175,31 +198,57 @@ function libraryResult(fn: LibraryFunctionEntry): AccessType {
   };
 }
 
+/** The inputs and in-outs `blocks` declare, in order. */
+function declaredParameters(blocks: readonly VarBlock[]): Parameter[] {
+  return blocks
+    .filter((b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT")
+    .flatMap((b) => b.declarations)
+    .flatMap((d) => d.names.map((name) => ({ name, type: d.type })));
+}
+
+/** The inputs and in-outs of a library's FUNCTION or METHOD, in order. */
+function libraryParameters(
+  parameters: LibraryFunctionEntry["parameters"] | LibraryMethodParameters,
+): Parameter[] {
+  return parameters
+    .filter((p) => p.direction !== "output")
+    .map((p) => ({ name: p.name, type: libraryVarType(p) }));
+}
+
 function membersOf(unit: Unit): Members {
   const names = new Set<string>();
   const values = new Map<string, AccessType>();
   const methods = new Map<string, AccessType | undefined>();
+  const parameters = new Map<string, readonly Parameter[]>();
   const value = (name: string, type: AccessType): void => {
     const upper = name.toUpperCase();
     names.add(upper);
     if (!values.has(upper)) values.set(upper, type);
   };
-  const method = (name: string, result: AccessType | undefined): void => {
+  const method = (
+    name: string,
+    result: AccessType | undefined,
+    taken: readonly Parameter[],
+  ): void => {
     const upper = name.toUpperCase();
     names.add(upper);
-    if (!methods.has(upper)) methods.set(upper, result);
+    if (methods.has(upper)) return;
+    methods.set(upper, result);
+    parameters.set(upper, taken);
   };
   if ("kind" in unit) {
     if (unit.kind !== "InterfaceDeclaration") {
       const own = new Map<string, AccessType>();
       addDeclarations(own, unit.varBlocks);
       for (const [name, type] of own) value(name, type);
-      for (const a of unit.actions) method(a.name, undefined);
+      for (const a of unit.actions) method(a.name, undefined, []);
     }
     if (unit.kind !== "ProgramDeclaration") {
       for (const p of unit.properties) value(p.name, p.type);
     }
-    for (const m of unit.methods) method(m.name, m.returnType);
+    for (const m of unit.methods) {
+      method(m.name, m.returnType, declaredParameters(m.varBlocks));
+    }
   } else {
     if ("inputs" in unit) {
       for (const v of [
@@ -219,14 +268,31 @@ function membersOf(unit: Unit): Members {
       method(
         m.name,
         m.returnType === undefined ? undefined : libraryVarType(m.returnType),
+        libraryParameters(m.parameters),
       );
     }
   }
-  return { names, values, methods };
+  return { names, values, methods, parameters };
 }
 
 /** A type conversion, `TO_INT(x)` or `INT_TO_REAL(x)`. */
 const CONVERSION = /^(?:[A-Z][A-Z0-9]*_)?TO_[A-Z][A-Z0-9]*$/i;
+
+const LOGICAL: ReadonlySet<BinaryOperator> = new Set<BinaryOperator>([
+  "AND",
+  "AND_THEN",
+  "OR",
+  "OR_ELSE",
+  "XOR",
+]);
+const COMPARISONS: ReadonlySet<BinaryOperator> = new Set<BinaryOperator>([
+  "=",
+  "<>",
+  "<",
+  ">",
+  "<=",
+  ">=",
+]);
 
 /** Two plain variables or members of one name. */
 function sameVariable(a: Expression, b: Expression): boolean {
@@ -252,6 +318,20 @@ class StandardParameterNames {
   private readonly globals = new Map<string, AccessType>();
   /** Names a bare identifier may stand for besides variables. */
   private readonly otherNames = new Set<string>();
+  /** Those of `otherNames` that are values of an enumeration, and the rest. */
+  private readonly enumValues = new Set<string>();
+  private readonly noEnumValues = new Set<string>();
+  /**
+   * Bare names where an enumeration's value cannot stand (stored to, an
+   * address, a BOOL), so that a base's parameter is meant.
+   */
+  private readonly parameterUses = new WeakSet<VariableExpression>();
+  /** Expressions {@link expectBool} went through. */
+  private readonly expectedBool = new WeakSet<Expression>();
+  /** Whether a block has a base whose parameters have TwinCAT's names, by its upper-cased name. */
+  private readonly withStandardBase = new Map<string, boolean>();
+  /** The parameters of the libraries' FUNCTIONs. */
+  private readonly functionParameters = new Map<string, readonly Parameter[]>();
   /** Functions declared by the sources or by another library. */
   private readonly declaredFunctions = new Set<string>();
   /** The function results: the sources' first, then the libraries'. */
@@ -296,6 +376,7 @@ class StandardParameterNames {
       const upper = f.name.toUpperCase();
       this.declaredFunctions.add(upper);
       this.functionResults.set(upper, f.returnType);
+      this.functionParameters.set(upper, declaredParameters(f.varBlocks));
     }
     for (const n of [
       ...this.types.keys(),
@@ -324,6 +405,7 @@ class StandardParameterNames {
       ...this.lists.keys(),
     ]) {
       this.otherNames.add(n);
+      this.noEnumValues.add(n);
     }
     this.collectEnumMembers(ast, new Set());
     this.lookup = {
@@ -343,6 +425,7 @@ class StandardParameterNames {
       if (!this.libraryTypes.has(upper)) this.libraryTypes.set(upper, t);
       for (const m of t.members ?? []) {
         this.otherNames.add(m.name.toUpperCase());
+        this.enumValues.add(m.name.toUpperCase());
       }
     }
     for (const i of manifest.interfaces ?? []) {
@@ -353,11 +436,18 @@ class StandardParameterNames {
     for (const fb of manifest.functionBlocks) {
       const upper = fb.name.toUpperCase();
       this.otherNames.add(upper);
+      this.noEnumValues.add(upper);
       if (library !== STANDARD_BLOCKS) this.otherMeanings.add(upper);
     }
     for (const g of manifest.globals ?? []) {
       const upper = g.name.toUpperCase();
       if (!this.globals.has(upper)) this.globals.set(upper, libraryVarType(g));
+    }
+    for (const f of manifest.functions) {
+      const upper = f.name.toUpperCase();
+      if (!this.functionParameters.has(upper)) {
+        this.functionParameters.set(upper, libraryParameters(f.parameters));
+      }
     }
     if (library === STANDARD_FUNCTIONS) return;
     for (const f of manifest.functions) {
@@ -381,6 +471,7 @@ class StandardParameterNames {
       const { kind, name } = node as { kind?: unknown; name?: unknown };
       if (kind === "EnumMember" && typeof name === "string") {
         this.otherNames.add(name.toUpperCase());
+        this.enumValues.add(name.toUpperCase());
       }
       for (const child of Object.values(node)) stack.push(child);
     }
@@ -615,7 +706,7 @@ class StandardParameterNames {
     const derived: Members[] = [];
     return this.walkBlocks<{ name?: string }>(typeName, (members, standard) => {
       if (standard !== undefined) {
-        const to = BLOCK_NAMES.get(standard.name.toUpperCase())?.[upper];
+        const to = BLOCK_NAMES.get(standardName(standard.name))?.[upper];
         // A derived block's own member of the IEC name hides the parameter
         return to === undefined || derived.some((m) => m.names.has(to))
           ? {}
@@ -931,7 +1022,7 @@ class StandardParameterNames {
       !dotted &&
       ctx.block !== undefined &&
       expr.typedLiteral !== true &&
-      !this.otherNames.has(upper)
+      (!this.otherNames.has(upper) || this.parameterUses.has(expr))
     ) {
       // A base's parameter by its bare name, in a block derived from it
       const to = this.declaredName(ctx.block, expr.name);
@@ -1025,6 +1116,211 @@ class StandardParameterNames {
       fields.map((name) => ({ kind: "field" as const, name })),
       () => undefined,
     );
+  }
+
+  /** Whether a bare name in `ctx` may be a standard block's parameter: its block derives from one. */
+  private mayNameParameter(ctx: Context): boolean {
+    const block = ctx.block?.toUpperCase();
+    if (block === undefined) return false;
+    let found = this.withStandardBase.get(block);
+    if (found === undefined) {
+      found =
+        this.walkBlocks(block, (_members, standard) =>
+          standard !== undefined && BLOCK_NAMES.has(standardName(standard.name))
+            ? true
+            : undefined,
+        ) ?? false;
+      this.withStandardBase.set(block, found);
+    }
+    return found;
+  }
+
+  /** `expr` is stored to or its address is taken: no value of an enumeration. */
+  private expectVariable(expr: Expression, ctx: Context): void {
+    let e = expr;
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.kind === "VariableExpression" && this.mayNameParameter(ctx)) {
+      this.parameterUses.add(e);
+    }
+  }
+
+  /** `expr` stands where a BOOL is needed: its operands are no values of an enumeration. */
+  private expectBool(expr: Expression, ctx: Context): void {
+    if (!this.mayNameParameter(ctx)) return;
+    const stack = [expr];
+    while (stack.length > 0) {
+      const e = stack.pop()!;
+      if (this.expectedBool.has(e)) continue;
+      this.expectedBool.add(e);
+      if (e.kind === "ParenthesizedExpression") stack.push(e.expression);
+      else if (e.kind === "UnaryExpression" && e.operator === "NOT") {
+        stack.push(e.operand);
+      } else if (e.kind === "BinaryExpression" && LOGICAL.has(e.operator)) {
+        // `IF w AND x`: a condition may be a bit string
+        if (this.isBool(e.right, ctx) !== false) stack.push(e.left);
+        if (this.isBool(e.left, ctx) !== false) stack.push(e.right);
+      } else if (e.kind === "VariableExpression") {
+        const upper = e.name.toUpperCase();
+        if (this.enumValues.has(upper) && !this.noEnumValues.has(upper)) {
+          this.parameterUses.add(e);
+        }
+      }
+    }
+  }
+
+  /** Whether `expr` is a BOOL; undefined when not known. */
+  private isBool(
+    expr: Expression,
+    ctx: Context,
+    depth = 0,
+  ): boolean | undefined {
+    if (depth > 32) return undefined;
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.isBool(expr.expression, ctx, depth + 1);
+      case "LiteralExpression":
+        return expr.literalType === "BOOL";
+      case "UnaryExpression":
+        return expr.operator === "NOT"
+          ? this.isBool(expr.operand, ctx, depth + 1)
+          : false;
+      case "BinaryExpression":
+        if (LOGICAL.has(expr.operator)) {
+          return (
+            this.isBool(expr.right, ctx, depth + 1) ??
+            this.isBool(expr.left, ctx, depth + 1)
+          );
+        }
+        return COMPARISONS.has(expr.operator);
+      default: {
+        const type = this.typeOf(expr, ctx);
+        return type === undefined ? undefined : this.isBoolType(type);
+      }
+    }
+  }
+
+  private isBoolType(type: AccessType): boolean {
+    const value = this.value(type);
+    return (
+      value.referenceKind === "none" &&
+      value.arrayDimensions === undefined &&
+      value.name.toUpperCase() === "BOOL"
+    );
+  }
+
+  /** `a = b`, `a OR b`: an operand beside a BOOL is one too. */
+  private expectOperands(expr: BinaryExpression, ctx: Context): void {
+    if (
+      !this.mayNameParameter(ctx) ||
+      !(
+        LOGICAL.has(expr.operator) ||
+        expr.operator === "=" ||
+        expr.operator === "<>"
+      )
+    ) {
+      return;
+    }
+    if (this.isBool(expr.right, ctx) === true) this.expectBool(expr.left, ctx);
+    if (this.isBool(expr.left, ctx) === true) this.expectBool(expr.right, ctx);
+  }
+
+  /** The arguments of a call that a variable or a BOOL is needed for. */
+  private expectArguments(
+    args: readonly Argument[],
+    ctx: Context,
+    typeOfNamed: (name: string) => AccessType | undefined,
+    positional: readonly Parameter[] = [],
+  ): void {
+    if (!this.mayNameParameter(ctx)) return;
+    for (const [i, arg] of args.entries()) {
+      if (arg.isOutput) {
+        this.expectVariable(arg.value, ctx);
+        continue;
+      }
+      const type =
+        arg.name === undefined ? positional[i]?.type : typeOfNamed(arg.name);
+      if (type !== undefined && this.isBoolType(type)) {
+        this.expectBool(arg.value, ctx);
+      }
+    }
+  }
+
+  /** {@link expectArguments} for a FUNCTION's or METHOD's `parameters`. */
+  private expectParameters(
+    args: readonly Argument[],
+    ctx: Context,
+    parameters: readonly Parameter[] | undefined,
+  ): void {
+    const taken = parameters ?? [];
+    this.expectArguments(
+      args,
+      ctx,
+      (name) =>
+        taken.find((p) => p.name.toUpperCase() === name.toUpperCase())?.type,
+      taken,
+    );
+  }
+
+  /** The parameters of METHOD `name` of a PROGRAM, block or interface. */
+  private methodParameters(
+    owner: string,
+    name: string,
+  ): readonly Parameter[] | undefined {
+    const upper = name.toUpperCase();
+    return this.find(owner, (m) => m.parameters.get(upper));
+  }
+
+  /** What the arguments of `call` stand for, before they are visited. */
+  private expectCall(call: FunctionCallExpression, ctx: Context): void {
+    if (call.arguments.length === 0 || !this.mayNameParameter(ctx)) return;
+    const upper = call.functionName.toUpperCase();
+    const only = call.arguments.length === 1 ? call.arguments[0] : undefined;
+    if (call.instance === undefined && only !== undefined) {
+      const name =
+        only.value.kind === "VariableExpression"
+          ? only.value.name.toUpperCase()
+          : "";
+      // ADR of a FUNCTION is a callback's address
+      if (upper === "ADR" && !this.declaredFunctions.has(name)) {
+        this.expectVariable(only.value, ctx);
+      } else if (/^BOOL_TO_[A-Z]+$/.test(upper)) {
+        this.expectBool(only.value, ctx);
+      }
+    }
+    const callee =
+      call.instance !== undefined
+        ? this.typeOf(call.instance, ctx)
+        : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
+    if (callee !== undefined) {
+      const block = this.value(callee).name;
+      this.expectArguments(call.arguments, ctx, (name) =>
+        this.member(block, this.declaredName(block, name) ?? name),
+      );
+      return;
+    }
+    const dot = upper.lastIndexOf(".");
+    const owner =
+      dot < 0
+        ? (ctx.block ?? ctx.program)
+        : this.pathOwner(call.functionName.slice(0, dot), ctx, call);
+    this.expectParameters(
+      call.arguments,
+      ctx,
+      (owner !== undefined
+        ? this.methodParameters(owner, upper.slice(dot + 1))
+        : undefined) ??
+        (dot < 0 ? this.functionParameters.get(upper) : undefined),
+    );
+  }
+
+  /** The type name of the object `path` a METHOD is called on. */
+  private pathOwner(
+    path: string,
+    ctx: Context,
+    call: FunctionCallExpression,
+  ): string | undefined {
+    const owner = this.pathType(path, ctx, call.globalDot !== undefined);
+    return owner === undefined ? undefined : this.value(owner).name;
   }
 
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
@@ -1153,6 +1449,13 @@ class StandardParameterNames {
       case "VarDeclaration": {
         const decl = node as VarDeclaration;
         this.initializer(decl.type, decl.initialValue);
+        if (
+          decl.initialValue !== undefined &&
+          this.mayNameParameter(ctx) &&
+          this.isBoolType(decl.type)
+        ) {
+          this.expectBool(decl.initialValue, ctx);
+        }
         break;
       }
       case "TypeDeclaration": {
@@ -1163,7 +1466,34 @@ class StandardParameterNames {
         );
         break;
       }
+      case "AssignmentStatement": {
+        const { target, value } = node as AssignmentStatement;
+        this.expectVariable(target, ctx);
+        if (this.mayNameParameter(ctx) && this.isBool(target, ctx) === true) {
+          this.expectBool(value, ctx);
+        }
+        break;
+      }
+      case "RefAssignStatement": {
+        const { target, source } = node as RefAssignStatement;
+        this.expectVariable(target, ctx);
+        this.expectVariable(source, ctx);
+        break;
+      }
+      case "RefExpression":
+        this.expectVariable((node as RefExpression).operand, ctx);
+        break;
+      case "IfStatement":
+      case "ElsifClause":
+      case "WhileStatement":
+      case "RepeatStatement":
+        this.expectBool((node as IfStatement).condition, ctx);
+        break;
+      case "BinaryExpression":
+        this.expectOperands(node as BinaryExpression, ctx);
+        break;
       case "FunctionCallExpression":
+        this.expectCall(node as FunctionCallExpression, ctx);
         this.callArguments(node as FunctionCallExpression, ctx);
         break;
       case "MethodCallExpression":
@@ -1189,6 +1519,7 @@ class StandardParameterNames {
         }
         if ((cur as { kind?: unknown }).kind !== "BinaryExpression") break;
         this.seen.add(cur);
+        this.expectOperands(cur as BinaryExpression, inner);
         rights.push((cur as { right?: unknown }).right);
         cur = (cur as { left?: unknown }).left;
       }
@@ -1215,8 +1546,19 @@ class StandardParameterNames {
     // `a.b.ctu(…)`: the "method" is an instance
     const instance = this.member(value.name, call.methodName);
     if (instance !== undefined) {
+      const block = this.value(instance).name;
+      this.expectArguments(call.arguments, ctx, (name) =>
+        this.member(block, this.declaredName(block, name) ?? name),
+      );
       this.renameAll(instance, call.arguments, call.arguments);
-    } else if (call.arguments.some((a) => a.name !== undefined)) {
+      return;
+    }
+    this.expectParameters(
+      call.arguments,
+      ctx,
+      this.methodParameters(value.name, call.methodName),
+    );
+    if (call.arguments.some((a) => a.name !== undefined)) {
       this.reportDuplicates(call.arguments, call.methodName);
     }
   }
