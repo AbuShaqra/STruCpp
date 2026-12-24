@@ -6357,6 +6357,11 @@ export class CodeGenerator {
   // OOP Code Generation (Phase 5.2)
   // ===========================================================================
 
+  /** The name of this unit's interface whose own METHOD `method` is. */
+  private interfaceDeclaring(method: MethodDeclaration): string | undefined {
+    return this.ast?.interfaces.find((i) => i.methods.includes(method))?.name;
+  }
+
   /**
    * Generate header declaration for an interface.
    * Interfaces become abstract classes with pure virtual methods.
@@ -6382,7 +6387,7 @@ export class CodeGenerator {
       const returnType = method.returnType
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
-      const params = this.generateMethodParamList(method, undefined, true);
+      const params = this.generateMethodParamList(method, iface.name, true);
       if (method.sourceSpan) {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
@@ -6421,7 +6426,7 @@ export class CodeGenerator {
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
       this.emitHeader(
-        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, undefined, true)}) = 0;`,
+        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, this.interfaceDeclaring(method), true)}) = 0;`,
       );
     }
     for (const accessor of ["getter", "setter"] as const) {

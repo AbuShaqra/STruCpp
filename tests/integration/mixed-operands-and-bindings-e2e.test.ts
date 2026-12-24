@@ -201,3 +201,36 @@ r6 := (MAX(t, l) + t) = LTIME#3s; r7 := EQ(SEL(b, t, l), t);`;
     }
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "an INTERFACE METHOD's parameter named as a TYPE",
+  () => {
+    it("builds beside a later parameter of that TYPE", () => {
+      const method = (tail: string): string =>
+        `VAR_INPUT a : INT; q : A; END_VAR VAR_IN_OUT s : B; END_VAR VAR_OUTPUT e : INT; f : E; END_VAR ${tail}`;
+      const source = `TYPE A : INT; B : STRUCT x : INT := 3; END_STRUCT; E : (e1, e2) := e2; END_TYPE
+INTERFACE I1 METHOD M : INT ${method("END_METHOD")} END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I1
+METHOD PUBLIC M : INT ${method("M := a * 10 + q + s.x; e := 4; f := E#e1; END_METHOD")}
+END_FUNCTION_BLOCK
+${main("r1, r2 : INT; f1 : F; it : I1; s1 : B;", "it := f1; r1 := it.M(a := 1, q := 2, s := s1, e => r2);")}`;
+      for (const set of [{}, TWINCAT, IEC3]) {
+        expect(run(source, 2, set)).toBe("15 4");
+      }
+    });
+
+    it("builds where two bases declare the METHOD", () => {
+      const method =
+        "METHOD M : INT VAR_INPUT a : INT; q : A; END_VAR END_METHOD";
+      const source = `TYPE A : INT; END_TYPE
+INTERFACE I1 ${method} END_INTERFACE
+INTERFACE I2 ${method} END_INTERFACE
+INTERFACE I3 EXTENDS I1, I2 END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I3
+METHOD PUBLIC M : INT VAR_INPUT a : INT; q : A; END_VAR M := a * 10 + q; END_METHOD
+END_FUNCTION_BLOCK
+${main("r1 : INT; f1 : F; it : I3;", "it := f1; r1 := it.M(1, 2);")}`;
+      expect(run(source, 1)).toBe("12");
+    });
+  },
+);
