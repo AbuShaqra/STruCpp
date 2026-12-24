@@ -712,6 +712,15 @@ This file is the summary; that file is the detail.
   - 31E: the REPL shows and forces STRING, aliases, subranges and enumerations. PUBLIC, PRIVATE and PROTECTED stay no names: accepting them needs `contextual_keyword_names` to list them.
 - **26A merged (branch `wip/merge-clean`, not merged):** three features of the TwinCAT set only, off by default and under iec-3: `for_any_variable` (FOR over a member, element, `p^` or PROPERTY), `derived_pointer_inouts`,
   `no_positional_block_arguments` (`fb(4)` and `THIS^(4)` are errors, as in TwinCAT 4024.79 and 4026.29, Probe152; METHODs and FUNCTIONs take unnamed arguments there; IL `CAL f(3, TRUE)` is refused too, not measured: XAE loads no IL written as text). An archive holds an enumeration value past 2^53 as decimal digits: an older compiler misreads it.
+- **25A, 31B, 31D and 32A merged (branch `wip/merge-clean`, not merged):** what they left is package 38A.
+  - 25A: bindings of unlike kinds (a subrange given an ARRAY, an INTERFACE as a number) are refused in assignments, inputs, outputs and REF=; a variable over 2,000,000,000 bytes is an error (`variable-sizes.ts`).
+  - 31B: a CASE label the selector's computed type cannot hold never matches, with a warning; a range of a plain variable still wraps, on purpose. An alias or subrange of UINT counts as UINT in arithmetic, so `i := 9 - a` warns now.
+  - 31D: a REAL stored through an alias, a pointer or a list saturates as in a plain store; a default holds what its constant holds after its own store.
+  - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant goes by the constant's value (not measured in TwinCAT, Probe153).
+- **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
+  compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
+- **Two private projects built with TwinCAT 4024.79 (copies, 2026-12-24):** the errors our check gives for the PLC code of the one that builds there come from the declarations the toolkit passes, not from the compiler: a constant list of a
+  visualization library in plain view, a block without its FB_init, a FUNCTION without one of its inputs.
 - **Review r4 is read:** its regressions 1 to 3 are fixed in `fix/cloud-packages`; regression 4 and points 5 to 9 are package 32A. Open findings of 25B, 27B, 27C and 28A are package 33A.
 - **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
