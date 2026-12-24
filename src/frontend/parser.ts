@@ -4116,6 +4116,11 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Semicolon);
   });
 
+  /** The token the parser stands before. */
+  nextToken(): IToken {
+    return this.LA(1);
+  }
+
   /**
    * Lookahead helper to detect if next token is an ASSERT_* keyword
    */
@@ -4288,6 +4293,26 @@ function withFeatureNames(
   return errors;
 }
 
+/** Whether `e` is the overflow of the call stack in a parse of deep nesting. */
+export function nestedTooDeeply(e: unknown): boolean {
+  return e instanceof RangeError && /call stack/i.test(e.message);
+}
+
+/** The CST `rule` of `parser` gives, or the one error of a source nested too deeply, where the parse stopped. */
+function parseNested(
+  parser: STParser,
+  rule: () => CstNode,
+): { cst: CstNode | null; tooDeep?: unknown[] } {
+  try {
+    return { cst: rule() };
+  } catch (e) {
+    if (!nestedTooDeeply(e)) throw e;
+    const message =
+      "Nested too deeply to be compiled: split the expression or statement here into several";
+    return { cst: null, tooDeep: [{ message, token: parser.nextToken() }] };
+  }
+}
+
 /**
  * Parse ST source code into a CST.
  *
@@ -4324,14 +4349,16 @@ export function parse(
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
   parser.labelsAfterElse.clear();
   parser.refusals = [];
-  const cst = parser.compilationUnit();
+  const { cst, tooDeep } = parseNested(parser, () => parser.compilationUnit());
 
   return {
     cst,
     errors: [
       ...lexResult.errors,
-      ...withFeatureNames(parser, named, options),
-      ...parser.refusals,
+      ...(tooDeep ?? [
+        ...withFeatureNames(parser, named, options),
+        ...parser.refusals,
+      ]),
     ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
@@ -4373,7 +4400,7 @@ export function parseTestSource(
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
   testParser.labelsAfterElse.clear();
   testParser.refusals = [];
-  const cst = testParser.testFile();
+  const { cst, tooDeep } = parseNested(testParser, () => testParser.testFile());
   // What the parser reports from an unfinished statement on follows from it
   const unfinished =
     testParser.errors.length > 0 ? unfinishedTestStatement(words) : undefined;
@@ -4388,7 +4415,10 @@ export function parseTestSource(
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parserErrors, ...testParser.refusals],
+    errors: [
+      ...lexResult.errors,
+      ...(tooDeep ?? [...parserErrors, ...testParser.refusals]),
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
