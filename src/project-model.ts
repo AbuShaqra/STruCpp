@@ -1328,6 +1328,7 @@ export class ProjectModelBuilder {
       );
     }
     for (const repeated of task.repeatedProperties ?? []) {
+      if (repeated.name === "") continue;
       refuse(
         `gives ${repeated.name.toUpperCase()} more than once`,
         repeated.sourceSpan,
@@ -1335,6 +1336,8 @@ export class ProjectModelBuilder {
     }
     for (const [propName, expr] of task.properties) {
       const upperName = propName.toUpperCase();
+      // A name the parser could not read is refused already
+      if (upperName === "") continue;
       if (upperName === "INTERVAL") {
         const exact = constantOf(upperName, expr, "time", "TIME");
         if (exact === undefined) continue;
