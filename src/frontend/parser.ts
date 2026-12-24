@@ -1038,6 +1038,18 @@ export class STParser extends CstParser {
     // Semicolon is optional after END_STRUCT END_TYPE (CODESYS tolerance)
     this.OPTION3(() => {
       this.CONSUME(tokens.Semicolon);
+      // `X : INT;;`: one clear error, as after a variable
+      this.OPTION6(() => {
+        const previous = this.LA(0);
+        const extra = this.LA(1);
+        this.CONSUME2(tokens.Semicolon);
+        this.ACTION(() => {
+          this.recordExtraDeclarationSemicolon(extra, previous, "declaration");
+        });
+        this.MANY2(() => {
+          this.CONSUME3(tokens.Semicolon);
+        });
+      });
     });
   });
 
