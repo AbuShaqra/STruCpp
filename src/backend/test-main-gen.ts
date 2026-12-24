@@ -51,6 +51,11 @@ import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
 import { declaredPouNames } from "./pou-naming.js";
+import {
+  nameSpelling,
+  spellingsOf,
+  testFileSpellings,
+} from "../semantic/declared-spellings.js";
 import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
 import { lowerTestFileLibraryNamespaces } from "../semantic/library-namespaces.js";
@@ -312,10 +317,15 @@ function emitTestMain(
     );
     renamePouReferencesInTests(options.ast, testFiles);
   }
+  // A fault names a variable as the project, a library or a test file declares it
+  let spelling =
+    options.ast !== undefined ? spellingsOf(options.ast) : undefined;
+  for (const tf of testFiles) spelling = testFileSpellings(tf, spelling);
   const testCodegen = new TestCodeGenerator(
     options.pous,
     {
       fbInit: options.fbInit === true,
+      spellings: (upper) => nameSpelling(spelling, upper),
     },
     options.symbolTables,
   );

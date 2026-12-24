@@ -410,7 +410,7 @@ export function librarySpelling(archive: StlibArchive, upper: string): string {
 
 /**
  * `decl`'s name as the archive's ST sources spell it (manifests keep it
- * upper-cased), or the manifest's name when the archive has no sources.
+ * upper-cased), else as its manifest records it, else the manifest's name.
  */
 function declaredSpelling(archive: StlibArchive, decl: Decl): string {
   const n = literal(decl.name);
@@ -436,7 +436,7 @@ function declaredSpelling(archive: StlibArchive, decl: Decl): string {
       if (m?.[1] !== undefined) return m[1];
     }
   }
-  return decl.name;
+  return archive.manifest.spellings?.[decl.name.toUpperCase()] ?? decl.name;
 }
 
 /**

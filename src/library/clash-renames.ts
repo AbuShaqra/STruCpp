@@ -139,7 +139,7 @@ export function clashRenameRefusal(
 
 /**
  * `upper` as `archive`'s sources spell its declaration (a manifest keeps
- * names upper-cased), else as the manifest has it.
+ * names upper-cased) or its manifest records it, else as the manifest has it.
  */
 export function declaredSpelling(archive: StlibArchive, upper: string): string {
   const sources = (archive.sources ?? [])
@@ -162,9 +162,11 @@ export function declaredSpelling(archive: StlibArchive, upper: string): string {
   }
   const m = archive.manifest;
   return (
+    m.spellings?.[upper] ??
     [...m.functions, ...m.functionBlocks, ...m.types].find(
       (d) => d.name.toUpperCase() === upper,
-    )?.name ?? upper
+    )?.name ??
+    upper
   );
 }
 

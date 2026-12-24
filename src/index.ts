@@ -232,6 +232,7 @@ import {
 import type { ILexingResult, IToken } from "chevrotain";
 import {
   declaredSpellings,
+  nameSpelling,
   respellDiagnostics,
   spellingsOf,
 } from "./semantic/declared-spellings.js";
@@ -2475,6 +2476,11 @@ function runPipeline(
         libraryMembers,
         librarySources,
         libraryPous,
+        (mergedOptions.libraries ?? []).flatMap((a) =>
+          (a.sources ?? []).length === 0 && a.manifest.spellings !== undefined
+            ? [a.manifest.spellings]
+            : [],
+        ),
       );
     }
     if (groupMetadata !== undefined) {
@@ -4018,9 +4024,9 @@ function generateCode(
   }
 
   // Pass semantic symbol tables to codegen so it can use type info from semantic analysis
-  const spellings = spellingsOf(ast)?.spellings();
+  const spellings = spellingsOf(ast);
   const codegen = new CodeGenerator(pipeline.symbolTables, {
-    spellings: (upper) => spellings?.get(upper) ?? undefined,
+    spellings: (upper) => nameSpelling(spellings, upper),
     sourceComments: pipeline.mergedOptions.debug,
     lineDirectives: pipeline.mergedOptions.lineDirectives ?? false,
     headerFileName: pipeline.mergedOptions.headerFileName ?? "generated.hpp",

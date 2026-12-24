@@ -645,6 +645,8 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
   if (Array.isArray(obj.sourceFiles)) {
     result.sourceFiles = obj.sourceFiles as string[];
   }
+  const spellings = loadedSpellings(obj.spellings);
+  if (spellings !== undefined) result.spellings = spellings;
   if (obj.stringDefaultLength !== undefined) {
     const n = obj.stringDefaultLength;
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
@@ -665,6 +667,16 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
   }
 
   return result;
+}
+
+/** A manifest's `spellings`: its entries that respell their own name; undefined when it has none. */
+function loadedSpellings(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const entries = Object.entries(value).filter(
+    (e): e is [string, string] =>
+      typeof e[1] === "string" && e[1].toUpperCase() === e[0],
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** `fb`'s methods as declarations, parsed once, on first use. */
