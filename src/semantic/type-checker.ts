@@ -4996,6 +4996,16 @@ export class TypeChecker {
       ];
     if (target === undefined) return;
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    // `K(3)` of a constant or variable: the analyzer names what is called
+    let callsValue = false;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const called = scope.lookup(
+        (node as FunctionCallExpression).functionName,
+      )?.kind;
+      callsValue ||= called === "variable" || called === "constant";
+    });
+    if (callsValue) return;
     const errors = this.errors.length;
     const type = this.resolveExprType(value, scope);
     if (this.errors.length > errors) {

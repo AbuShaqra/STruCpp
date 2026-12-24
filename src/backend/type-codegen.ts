@@ -1229,7 +1229,16 @@ export class TypeCodeGenerator {
 
   /** A STRUCT field's default (or a value in it): literals, operators and calls as a body emits them. */
   private fieldValueToCpp(value: Expression): string {
+    // The field's own emission converts an integer into an address
+    let inner = value;
+    while (
+      inner.integerAddress !== true &&
+      inner.kind === "ParenthesizedExpression"
+    ) {
+      inner = inner.expression;
+    }
     return this.options.valueToCpp !== undefined &&
+      inner.integerAddress !== true &&
       (value.kind === "LiteralExpression" ||
         value.kind === "BinaryExpression" ||
         value.kind === "UnaryExpression" ||
