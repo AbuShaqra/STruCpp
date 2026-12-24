@@ -6,7 +6,7 @@
  * Parses IL body text into a sequence of ILInstruction objects.
  * IL is line-oriented: each line contains at most one instruction,
  * optionally preceded by a label. Only the parameter list of a call spans
- * several lines.
+ * several lines. Every operand and argument is checked to be one ST operand.
  */
 
 import type {
@@ -17,6 +17,7 @@ import type {
 } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
 import { closingParen, maskComments } from "./il-detector.js";
+import { operandError, type OperandUse } from "./il-operand.js";
 
 /** Parse error from IL parsing. */
 export interface ILParseError {
@@ -44,6 +45,13 @@ const DEFERRABLE: ReadonlySet<ILOperator> = new Set<ILOperator>([
   ...(["EQ", "NE", "GT", "GE", "LT", "LE"] as const),
 ]);
 
+/** The operators whose operand is read; the others write to theirs. */
+const READS: ReadonlySet<ILOperator> = new Set<ILOperator>([
+  ...DEFERRABLE,
+  "LD",
+  "LDN",
+]);
+
 const JUMPS: ReadonlySet<ILOperator> = new Set<ILOperator>([
   "JMP",
   "JMPC",
@@ -68,21 +76,25 @@ const OPERATOR_TOKEN = /^(ST\?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?=$|[\s(])/i;
 /** An instance: `f`, `s.f`, `fbs[i, 1]`, `p^`, `THIS^.f`. */
 const INSTANCE = /^[A-Za-z_]\w*(?:\s*\.\s*\w+|\s*\^|\s*\[.*\])*$/;
 
+/** The 1-based source line and column of an offset in an operand's text. */
+type PositionAt = (offset: number) => { line: number; column: number };
+
 /** A call's parenthesised text, which may go on over the following lines. */
 interface CallText {
   /** The text between the parentheses. */
   inner: string;
-  /** The source line of each offset of `inner`. */
-  lineAt: (offset: number) => number;
+  /** The source position of each offset of `inner`. */
+  at: PositionAt;
   /** The text after the closing parenthesis, on its line. */
   after: string;
   /** The index of the last line read. */
   last: number;
 }
 
-/** The text of the call whose `(` starts `rest`, on line `index`; undefined when never closed. */
+/** The text of the call whose `(` starts `rest`, at `column` of line `index`; undefined when never closed. */
 function readCall(
   rest: string,
+  column: number,
   lines: readonly string[],
   index: number,
   startLine: number,
@@ -94,8 +106,15 @@ function readCall(
     if (close >= 0) {
       return {
         inner: text.slice(1, close),
-        lineAt: (offset) =>
-          startLine + index + breaks.filter((b) => b <= offset + 1).length,
+        at: (offset) => {
+          const passed = breaks.filter((b) => b < offset + 1);
+          const from = passed[passed.length - 1];
+          return {
+            line: startLine + index + passed.length,
+            column:
+              from === undefined ? column + offset + 1 : offset + 1 - from,
+          };
+        },
         after: text.slice(close + 1).trim(),
         last,
       };
@@ -115,7 +134,7 @@ function readCall(
  */
 function parseArguments(
   text: string,
-  lineAt: (offset: number) => number,
+  at: PositionAt,
 ): ILCallParam[] | undefined {
   const params: ILCallParam[] = [];
   if (text.trim() === "") return params;
@@ -124,7 +143,7 @@ function parseArguments(
     const written = part.text.trim();
     if (written === "") {
       if (i === 0 || i < parts.length - 1) return undefined;
-      params.push({ value: "", isOutput: false, line: lineAt(part.start) });
+      params.push({ value: "", isOutput: false, ...at(part.start) });
       break;
     }
     const start = part.start + part.text.search(/\S/);
@@ -134,7 +153,8 @@ function parseArguments(
       value: written.slice(named?.[0].length ?? 0),
       isOutput: named?.[3] === "=>",
       ...(named?.[1] !== undefined ? { negated: true as const } : {}),
-      line: lineAt(start + (named?.[0].length ?? 0)),
+      ...at(start + (named?.[0].length ?? 0)),
+      start: start + (named?.[0].length ?? 0),
     });
   }
   return params;
@@ -177,10 +197,50 @@ export function parseILBody(
     const fullLine = lines[i]!;
     let line = fullLine.trim();
     if (line.length === 0) continue;
+    /** The column of `text`, the end part of the line. */
+    const columnOf = (text: string): number =>
+      Math.max(fullLine.trimEnd().length - text.length + 1, 1);
     /** An error at `text`, the end part of the line. */
     const errorAt = (message: string, text = line): void => {
-      const column = fullLine.trimEnd().length - text.length + 1;
-      errors.push({ message, line: sourceLine, column: Math.max(column, 1) });
+      errors.push({ message, line: sourceLine, column: columnOf(text) });
+    };
+    /** Whether `text` at column `from` is one operand of `operator`; else an error. */
+    const isOperand = (
+      text: string,
+      operator: string,
+      use: OperandUse,
+      from: number,
+    ): boolean => {
+      const error = operandError(text, operator, use);
+      if (error === undefined) return true;
+      errors.push({
+        message: error.message,
+        line: sourceLine,
+        column: from + error.offset,
+      });
+      return false;
+    };
+    /** Whether each of `params` is one operand; `at` places offsets of their list. */
+    const areOperands = (
+      params: readonly ILCallParam[],
+      operator: string,
+      at: PositionAt,
+    ): boolean => {
+      for (const p of params) {
+        if (p.value === "") continue;
+        const error = operandError(
+          p.value,
+          operator,
+          p.isOutput ? "target" : "value",
+        );
+        if (error === undefined) continue;
+        errors.push({
+          message: error.message,
+          ...at((p.start ?? 0) + error.offset),
+        });
+        return false;
+      }
+      return true;
     };
 
     // Check for closing paren line: ")"
@@ -220,7 +280,7 @@ export function parseILBody(
       if (token === "" || rest === "" || rest.startsWith("(")) {
         if (unbalanced(line) !== undefined) {
           errorAt("Unbalanced parentheses in an IL operand");
-        } else {
+        } else if (isOperand(line, written.operator, "value", columnOf(line))) {
           written.operand = line;
           written.operandLine = sourceLine;
         }
@@ -253,24 +313,32 @@ export function parseILBody(
       const open = instanceEnd(rest);
       const instance = rest.slice(0, open).trim();
       let params: ILCallParam[] | undefined = [];
+      let at: PositionAt = () => ({ line: sourceLine, column: 1 });
       if (open < rest.length) {
-        const call = readCall(rest.slice(open), lines, i, startLine);
+        const call = readCall(
+          rest.slice(open),
+          columnOf(rest) + open,
+          lines,
+          i,
+          startLine,
+        );
         if (call === undefined) {
           errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
           break;
         }
         i = call.last;
-        params =
-          call.after === ""
-            ? parseArguments(call.inner, call.lineAt)
-            : undefined;
+        at = call.at;
+        params = call.after === "" ? parseArguments(call.inner, at) : undefined;
       }
       if (instance === "") {
         errorAt(`${operator} needs a function block instance`);
       } else if (!INSTANCE.test(instance) || params === undefined) {
         errorAt(`Invalid ${operator} syntax: ${line}`);
-      } else {
+      } else if (
+        isOperand(instance, operator, "instance", columnOf(rest)) &&
+        areOperands(params, operator, at)
+      ) {
         instr.operand = instance;
         if (params.length > 0) instr.callParams = params;
       }
@@ -279,9 +347,13 @@ export function parseILBody(
 
     if (operator === "FUNC_CALL") {
       instr.functionName = token;
-      let lineAt = (_offset: number): number => sourceLine;
+      const from = columnOf(rest);
+      let at: PositionAt = (offset) => ({
+        line: sourceLine,
+        column: from + offset,
+      });
       if (rest.startsWith("(")) {
-        const call = readCall(rest, lines, i, startLine);
+        const call = readCall(rest, from, lines, i, startLine);
         if (call === undefined) {
           errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
@@ -290,12 +362,11 @@ export function parseILBody(
         if (call.after === "") {
           i = call.last;
           rest = call.inner.trim() === "" ? "" : call.inner;
-          lineAt = call.lineAt;
+          at = call.at;
           instr.formalCall = true;
         }
       }
-      const params =
-        rest === "" ? [] : (parseArguments(rest, lineAt) ?? undefined);
+      const params = rest === "" ? [] : parseArguments(rest, at);
       if (
         params === undefined ||
         unbalanced(rest) !== undefined ||
@@ -312,7 +383,7 @@ export function parseILBody(
         errorAt(
           `'${token}(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: '${token} value'`,
         );
-      } else {
+      } else if (areOperands(params, token, at)) {
         instr.callParams = params;
       }
       continue;
@@ -323,6 +394,8 @@ export function parseILBody(
       continue;
     }
 
+    /** What follows the operand on its line: the end of `ADD( b )`. */
+    let closed = 0;
     if (DEFERRABLE.has(operator) && rest.startsWith("(")) {
       const close = closingParen(rest, 0);
       if (close < 0) {
@@ -333,7 +406,9 @@ export function parseILBody(
           continue;
         }
       } else if (close === rest.length - 1) {
-        rest = rest.slice(1, close).trim();
+        const inner = rest.slice(1, close);
+        closed = 1 + inner.length - inner.trimEnd().length;
+        rest = inner.trim();
       }
     }
 
@@ -356,14 +431,14 @@ export function parseILBody(
       }
       continue;
     }
-    instr.operand = rest;
+    const column = fullLine.trimEnd().length - rest.length - closed + 1;
     if (JUMPS.has(operator)) {
-      jumps.push({
-        target: rest,
-        line: sourceLine,
-        column: fullLine.trimEnd().length - rest.length + 1,
-      });
+      instr.operand = rest;
+      jumps.push({ target: rest, line: sourceLine, column });
+      continue;
     }
+    const use = READS.has(operator) ? "value" : "target";
+    if (isOperand(rest, operator, use, column)) instr.operand = rest;
   }
 
   const declared = new Set(labels.map((l) => l.name.toUpperCase()));

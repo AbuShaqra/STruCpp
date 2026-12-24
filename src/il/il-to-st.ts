@@ -11,6 +11,7 @@
 
 import type { ILCallParam, ILElement, ILInstruction } from "./il-types.js";
 import { closingParen } from "./il-detector.js";
+import { isPlainLiteral } from "./il-operand.js";
 
 /** Map from IL binary operators to ST operator text. */
 const BINARY_OP_MAP: Record<string, string> = {
@@ -116,19 +117,39 @@ interface Accumulator {
   text: string;
   /** Reading it again gives the same value: made of literals, or a temporary. */
   stable: boolean;
-  /** The function calls in `text` that no statement has evaluated yet. */
-  calls?: readonly PendingCall[];
+  /** The parentheses and calls inside one another in `text`. */
+  depth: number;
+  /** The operations made in `text`. */
+  length: number;
+  /** `text` without its parentheses, when it is operations of one precedence. */
+  chain?: { text: string; precedence: string };
+  /** No statement has evaluated `text` yet; the instruction it comes from. */
+  pending?: { line: number; call: boolean };
 }
 
-/** A call that still has to run when its result is dropped. */
-interface PendingCall {
-  text: string;
-  line: number;
-}
+/** Beyond this depth or length an expression goes on from a temporary. */
+const MAX_DEPTH = 60;
+const MAX_LENGTH = 200;
+
+/** Operators that associate from the left with one another need no parentheses. */
+const PRECEDENCE: Record<string, string> = {
+  AND: "AND",
+  "AND NOT": "AND",
+  OR: "OR",
+  "OR NOT": "OR",
+  XOR: "XOR",
+  "XOR NOT": "XOR",
+  "+": "+",
+  "-": "+",
+  "*": "*",
+  "/": "*",
+  MOD: "*",
+};
 
 /** An `OP(` whose `)` is not reached yet. */
 interface Deferred {
   held: Accumulator | undefined;
+  /** The ST operator. */
   op: string;
   opening: ILInstruction;
 }
@@ -239,6 +260,11 @@ function isLiteral(operand: string): boolean {
   );
 }
 
+/** The accumulator held by the temporary `name`. */
+function temporary(name: string): Accumulator {
+  return { text: name, stable: true, depth: 0, length: 0 };
+}
+
 /** Converts the instructions of one basic block, all in one pass. */
 class BlockConverter {
   private accumulator: Accumulator | undefined;
@@ -254,7 +280,7 @@ class BlockConverter {
     /** The temporary that holds the accumulator where the block starts. */
     entry?: string,
   ) {
-    if (entry !== undefined) this.accumulator = { text: entry, stable: true };
+    if (entry !== undefined) this.accumulator = temporary(entry);
   }
 
   /** The accumulator after `elements`; `readLater` when what follows the block reads it. */
@@ -298,10 +324,21 @@ class BlockConverter {
 
   /** `held` in a temporary when reading its expression again could give another value. */
   settled(held: Accumulator): Accumulator {
-    if (held.stable) return held;
+    return held.stable ? held : this.kept(held);
+  }
+
+  /** `held` in a temporary. */
+  private kept(held: Accumulator): Accumulator {
     const name = this.names.next();
     this.lines.push(`${this.indent}${name} := ${held.text};`);
-    return { text: name, stable: true };
+    return temporary(name);
+  }
+
+  /** `held` in a temporary when one more operation makes it too deep or too long. */
+  private bounded(held: Accumulator): Accumulator {
+    if (held.depth < MAX_DEPTH && held.length < MAX_LENGTH) return held;
+    this.settleDeferred();
+    return this.kept(held);
   }
 
   /** Write statements: values still to be read are kept first. */
@@ -313,24 +350,24 @@ class BlockConverter {
     this.evaluated();
   }
 
-  /** A statement evaluated the accumulator, and the calls in it. */
+  /** A statement evaluated the accumulator. */
   private evaluated(): void {
-    if (this.accumulator?.calls === undefined) return;
-    const { text, stable } = this.accumulator;
-    this.accumulator = { text, stable };
+    delete this.accumulator?.pending;
   }
 
-  /** The accumulator is not read again: calls not evaluated yet become statements. */
+  /**
+   * The accumulator is not read again: a value no statement evaluated yet is
+   * written as one, so that its calls run and its operands are checked.
+   */
   private drop(): void {
-    const calls = this.accumulator?.calls ?? [];
-    if (calls.length === 0) return;
+    const held = this.accumulator;
+    if (held?.pending === undefined) return;
+    const { line, call } = held.pending;
     const at = this.lines.at;
-    this.lines.at = calls[0]!.line;
+    this.lines.at = line;
     this.settleDeferred();
-    for (const call of calls) {
-      this.lines.at = call.line;
-      this.lines.push(`${this.indent}${call.text};`);
-    }
+    if (call) this.lines.push(`${this.indent}${held.text};`);
+    else this.kept(held);
     this.lines.at = at;
     this.evaluated();
   }
@@ -354,21 +391,59 @@ class BlockConverter {
       this.error("Unexpected closing parenthesis", line);
       return;
     }
-    const inner = this.accumulator;
+    let inner = this.accumulator;
     if (inner === undefined) {
       this.error(
         `The parenthesis of ${opened.opening.operator} holds no value`,
         line,
       );
     }
-    this.accumulator =
-      inner === undefined || opened.held === undefined
-        ? opened.held
-        : {
-            text: `(${this.operandText(opened.held.text)} ${opened.op} (${inner.text}))`,
-            stable: opened.held.stable && inner.stable,
-            calls: [...(opened.held.calls ?? []), ...(inner.calls ?? [])],
-          };
+    if (inner === undefined || opened.held === undefined) {
+      this.accumulator = opened.held;
+      return;
+    }
+    if (inner.depth >= MAX_DEPTH) {
+      this.settleDeferred();
+      opened.held = this.settled(opened.held);
+      inner = this.kept(inner);
+    }
+    this.accumulator = this.operation(
+      opened.held,
+      opened.op,
+      opened.opening,
+      `(${inner.text})`,
+      { stable: inner.stable, depth: inner.depth + 1, length: inner.length },
+      line,
+    );
+  }
+
+  /** `left op right`, where `term` is the text of the operand on the right. */
+  private operation(
+    held: Accumulator,
+    op: string,
+    instr: ILInstruction,
+    term: string,
+    right: Pick<Accumulator, "stable" | "depth" | "length">,
+    line: number,
+  ): Accumulator {
+    const left = this.bounded(held);
+    const precedence = PRECEDENCE[op];
+    const chained =
+      precedence !== undefined && left.chain?.precedence === precedence
+        ? left.chain.text
+        : undefined;
+    const text = `${chained ?? this.operandText(left.text)} ${markOperator(op, instr)} ${term}`;
+    return {
+      text: `(${text})`,
+      stable: left.stable && right.stable,
+      depth: Math.max(
+        chained !== undefined ? left.depth : left.depth + 1,
+        right.depth + 1,
+      ),
+      length: left.length + right.length + 1,
+      ...(precedence !== undefined ? { chain: { text, precedence } } : {}),
+      pending: { line, call: false },
+    };
   }
 
   private convert(instr: ILInstruction, index: number): void {
@@ -394,6 +469,11 @@ class BlockConverter {
       this.accumulator = {
         text: op === "LD" ? named! : `${markOperator("NOT", instr)} ${term}`,
         stable: isLiteral(operand),
+        depth: 1,
+        length: 1,
+        ...(op === "LD" && isPlainLiteral(operand)
+          ? {}
+          : { pending: { line: sourceLine, call: false } }),
       };
       return;
     }
@@ -417,31 +497,43 @@ class BlockConverter {
     if (stOp !== undefined && instr.openParen === true) {
       this.deferred.push({
         held: this.accumulator,
-        op: markOperator(stOp, instr),
+        op: stOp,
         opening: instr,
       });
       this.accumulator =
         named === undefined || operand === undefined
           ? undefined
-          : { text: named, stable: isLiteral(operand) };
+          : {
+              text: named,
+              stable: isLiteral(operand),
+              depth: 1,
+              length: 1,
+              pending: { line: instr.operandLine ?? sourceLine, call: false },
+            };
       return;
     }
     if (value === undefined) return;
     if (op === "NOT") {
+      const held = this.bounded(this.accumulator!);
       this.accumulator = {
-        text: `${markOperator("NOT", instr)} (${value})`,
-        stable: this.accumulator!.stable,
-        calls: this.accumulator!.calls ?? [],
+        text: `${markOperator("NOT", instr)} (${held.text})`,
+        stable: held.stable,
+        depth: held.depth + 1,
+        length: held.length + 1,
+        pending: { line: sourceLine, call: false },
       };
       return;
     }
     if (operand === undefined) return;
     if (stOp !== undefined) {
-      this.accumulator = {
-        text: `(${this.operandText(value)} ${markOperator(stOp, instr)} ${term!})`,
-        stable: this.accumulator!.stable && isLiteral(operand),
-        calls: this.accumulator!.calls ?? [],
-      };
+      this.accumulator = this.operation(
+        this.accumulator!,
+        stOp,
+        instr,
+        term!,
+        { stable: isLiteral(operand), depth: 0, length: 0 },
+        sourceLine,
+      );
       return;
     }
 
@@ -483,17 +575,22 @@ class BlockConverter {
       return;
     }
     const args = instr.callParams.map(argumentText);
+    let [depth, length] = [1, 1];
     // The first instruction may be a function that takes no accumulator
     if (instr.formalCall === true) this.drop();
     else if (this.accumulator !== undefined) {
-      args.unshift(this.accumulator.text);
+      const held = this.bounded(this.accumulator);
+      args.unshift(held.text);
+      depth += held.depth;
+      length += held.length;
     }
-    // It holds the calls made before it
     const text = `${markOrigin(instr.functionName, instr.sourceLine)}(${args.join(", ")})`;
     this.accumulator = {
       text,
       stable: false,
-      calls: [{ text, line: instr.sourceLine }],
+      depth,
+      length,
+      pending: { line: instr.sourceLine, call: true },
     };
   }
 }
