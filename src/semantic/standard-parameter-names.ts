@@ -791,19 +791,21 @@ class StandardParameterNames {
     return this.callsAnything(first.value) ? LOST_CALL : first;
   }
 
-  /** What an error for the repeated argument `later` adds: the feature that accepts it, or why it does not. */
+  /** The note on the error for the repeated argument `later`: the feature that accepts it, or why it does not. */
   private repeatNote(
     args: Argument[],
     key: string,
     later: { sourceSpan: SourceSpan },
-  ): string {
+  ): { suggestion?: string } {
     const first = this.repeatedArgument(args, key, later);
-    if (typeof first === "string") {
-      return this.repeatWarnings === undefined ? "" : `: ${first}`;
-    }
-    return first === undefined || this.repeatWarnings !== undefined
-      ? ""
-      : acceptedWith([FEATURES.repeated_named_args]);
+    const off = this.repeatWarnings === undefined;
+    if (first === undefined || off === (typeof first === "string")) return {};
+    return {
+      suggestion:
+        typeof first === "string"
+          ? first
+          : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -842,17 +844,15 @@ class StandardParameterNames {
   private repeatedElementNote(
     parts: ReadonlyArray<{ name?: string; value?: Expression }>,
     key: string,
-  ): string {
+  ): { suggestion?: string } {
     const first = parts.find((e) => e.name?.toUpperCase() === key);
-    if (
+    const lost =
       !this.namesProperty(key) &&
-      (first?.value === undefined || this.callsAnything(first.value))
-    ) {
-      return this.repeatWarnings === undefined ? "" : `: ${LOST_CALL}`;
-    }
-    return this.repeatWarnings === undefined
-      ? acceptedWith([FEATURES.repeated_named_args])
-      : "";
+      (first?.value === undefined || this.callsAnything(first.value));
+    if (lost === (this.repeatWarnings === undefined)) return {};
+    return {
+      suggestion: lost ? LOST_CALL : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -917,14 +917,14 @@ class StandardParameterNames {
             `Parameter '${key}' of '${this.value(type).name}' is given more than once` +
             (before.toUpperCase() === written.toUpperCase()
               ? ""
-              : `: '${before}' and '${written}' are the same parameter`) +
-            (args
-              ? this.repeatNote(args, key, part)
-              : this.repeatedElementNote(parts, key)),
+              : `: '${before}' and '${written}' are the same parameter`),
           line: span.startLine,
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(args
+            ? this.repeatNote(args, key, part)
+            : this.repeatedElementNote(parts, key)),
         });
       }
       if (before === undefined) given.set(key, written);
@@ -948,13 +948,12 @@ class StandardParameterNames {
         }
         const span = part.sourceSpan;
         this.errors.push({
-          message:
-            `Parameter '${key}' of '${callee}' is given more than once` +
-            (part.isOutput === true ? this.repeatNote(parts, key, part) : ""),
+          message: `Parameter '${key}' of '${callee}' is given more than once`,
           line: span.startLine,
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(part.isOutput === true ? this.repeatNote(parts, key, part) : {}),
         });
         continue;
       }

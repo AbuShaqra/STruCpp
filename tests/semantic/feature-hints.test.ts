@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A refusal names the dialect feature that accepts the form, and with that feature the form is accepted.
+ * The note on a refusal names the dialect feature that accepts the form, and with that feature the form is accepted.
  */
 import { describe, expect, it } from "vitest";
 import { compile } from "../../src/index.js";
@@ -22,10 +22,10 @@ END_FUNCTION_BLOCK
 const main = (vars: string, body: string): string =>
   `PROGRAM Main VAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`;
 
-/** The features each error names, as written at its end. */
+/** The features the notes on the errors name. */
 const named = (source: string, options: Partial<CompileOptions>): string[] =>
   compile(source, options).errors.flatMap((e) => {
-    const m = / \(accepted with the features? ([\w ]+)\)\.?$/.exec(e.message);
+    const m = /^accepted with the features? ([\w ]+)$/.exec(e.suggestion ?? "");
     return m === null ? [] : [m[1]!];
   });
 
@@ -176,7 +176,7 @@ describe("the feature a refusal names", () => {
       compile(
         `FUNCTION G : INT VAR_INPUT a : INT; END_VAR G := a; END_FUNCTION\n${BLOCK}${main("f : FA; i : INT; j : INT;", body)}`,
         { features: [`+${FEATURES.repeated_named_args.id}`] },
-      ).errors.map((e) => e.message);
+      ).errors.map((e) => `${e.message}: ${e.suggestion}`);
     expect(messages("f(a := G(1), a := 2);")).toEqual([
       "Parameter 'a' of 'FA' is given more than once: the earlier value holds a call, which would not run",
     ]);

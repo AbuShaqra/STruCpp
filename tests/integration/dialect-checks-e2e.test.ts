@@ -450,8 +450,8 @@ ${main(
 CASE k OF E#B + 1: ; E#A: ; END_CASE;`,
 )}`;
     expect(errorsOf(source, DEFAULT)).toEqual([
-      "4:21 CASE label of type F does not match the selector of type E (accepted with the feature enum_conversions)",
-      "5:22 CASE label of type E does not match the selector of type INT (accepted with the feature enum_as_number)",
+      "4:21 CASE label of type F does not match the selector of type E",
+      "5:22 CASE label of type E does not match the selector of type INT",
     ]);
   });
 
@@ -504,9 +504,7 @@ ${main("x : E;", `FOR x := ${start} TO C DO ; END_FOR;`)}`;
         "4:1 FOR control variable 'x' must be an integer type, got E",
       );
     }
-    expect(errorsOf(loop("FA"), DEFAULT)[0]).toBe(
-      "4:10 Cannot assign F to E (accepted with the feature enum_conversions)",
-    );
+    expect(errorsOf(loop("FA"), DEFAULT)[0]).toBe("4:10 Cannot assign F to E");
   });
 
   it("asks for trailing_enum_commas in a test file too", () => {

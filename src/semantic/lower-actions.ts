@@ -238,16 +238,18 @@ function checkInheritance(
       }
       if (inherited !== undefined && inherited.m.fromAction) {
         const kind = method.fromAction === true ? "an ACTION" : "a METHOD";
-        const accepted =
-          !overrides && !returnsOrTakes(method) && !inherited.m.returnsOrTakes
-            ? [FEATURES.action_override]
-            : [];
-        errors.push(
-          error(
-            `ACTION ${inherited.m.name} of ${inherited.base.name} cannot be overridden by ${kind} of ${fb.name}${acceptedWith(accepted)}`,
-            method.sourceSpan,
-          ),
+        const refused = error(
+          `ACTION ${inherited.m.name} of ${inherited.base.name} cannot be overridden by ${kind} of ${fb.name}`,
+          method.sourceSpan,
         );
+        if (
+          !overrides &&
+          !returnsOrTakes(method) &&
+          !inherited.m.returnsOrTakes
+        ) {
+          refused.suggestion = acceptedWith(FEATURES.action_override);
+        }
+        errors.push(refused);
       } else if (method.fromAction === true && inherited) {
         errors.push(
           error(

@@ -3366,13 +3366,16 @@ export function resolveArrayBounds(
         ? `${unknown} in a constant expression needs the feature sizeof_bounds`
         : /^X/i.test(unknown) && !options.sizes.vendorOperators
           ? `XSIZEOF needs the feature ${FEATURES.vendor_operators.id}`
-          : `the size of ${unknown} is not known here${
-              !options.sizes.platformTypes &&
-              platformTypeTarget(/\((.*)\)/.exec(unknown)?.[1] ?? "") !==
-                undefined
-                ? acceptedWith([FEATURES.platform_types])
-                : ""
-            }`;
+          : `the size of ${unknown} is not known here`;
+  /** `the size of SIZEOF(PVOID) is not known here`, without the feature. */
+  const namesPlatformType = (message: string): boolean => {
+    const type = /the size of \w+\((\w+)\) is not known here$/.exec(message);
+    return (
+      type !== null &&
+      options.sizes?.platformTypes === false &&
+      platformTypeTarget(type[1]!) !== undefined
+    );
+  };
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
@@ -3384,6 +3387,9 @@ export function resolveArrayBounds(
     severity,
     ...(expr.sourceSpan.file !== undefined
       ? { file: expr.sourceSpan.file }
+      : {}),
+    ...(namesPlatformType(message)
+      ? { suggestion: acceptedWith(FEATURES.platform_types) }
       : {}),
   });
   // An enumeration whose members never settle names no value: a cycle
@@ -3442,22 +3448,19 @@ export function resolveArrayBounds(
       );
       return undefined;
     }
-    errors.push({
-      message: `The bounds of an ARRAY must be integer constants: ${
-        sizeofNote(result.unknown) ??
-        (result.shared === true
-          ? sharedNote(result.unknown)
-          : result.libraryMember === true
-            ? memberNote(result.unknown)
-            : noValue(result.unknown))
-      }`,
-      line: expr.sourceSpan.startLine,
-      column: expr.sourceSpan.startCol,
-      severity: "error",
-      ...(expr.sourceSpan.file !== undefined
-        ? { file: expr.sourceSpan.file }
-        : {}),
-    });
+    const reason =
+      sizeofNote(result.unknown) ??
+      (result.shared === true
+        ? sharedNote(result.unknown)
+        : result.libraryMember === true
+          ? memberNote(result.unknown)
+          : noValue(result.unknown));
+    errors.push(
+      diagnostic(
+        expr,
+        `The bounds of an ARRAY must be integer constants: ${reason}`,
+      ),
+    );
     return undefined;
   };
   const literal = (expr: Expression, value: number): Expression => ({

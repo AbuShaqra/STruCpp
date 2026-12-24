@@ -32,6 +32,8 @@ interface RawFrontendError {
   token?: Partial<IToken>;
   /** Recognition exception: the last token consumed before the failure. */
   previousToken?: Partial<IToken>;
+  /** Recognition exception: set by the parser where a dialect feature accepts the form. */
+  suggestion?: unknown;
   /** Recognition exception: rule stack at the failure point. */
   context?: { ruleStack?: unknown };
 }
@@ -99,10 +101,13 @@ export function toCompileErrors(
         ? (err.context.ruleStack as unknown[])
         : [];
       const rule = stack[stack.length - 1];
-      const suggestion = suggestionForParseError(
-        typeof rule === "string" ? rule : "",
-        err.token as IToken,
-      );
+      const suggestion =
+        typeof err.suggestion === "string"
+          ? err.suggestion
+          : suggestionForParseError(
+              typeof rule === "string" ? rule : "",
+              err.token as IToken,
+            );
       if (suggestion !== undefined) entry.suggestion = suggestion;
     }
     return entry;

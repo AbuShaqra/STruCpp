@@ -19,8 +19,8 @@ import {
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
 import { keywordsAsNames } from "./keyword-names.js";
-import { FEATURES } from "../dialect.js";
-import { acceptedWith, withHint } from "../semantic/feature-hints.js";
+import { FEATURES, type FeatureDef } from "../dialect.js";
+import { acceptedWith } from "../semantic/feature-hints.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
@@ -653,13 +653,14 @@ export class STParser extends CstParser {
     what: string,
   ): void {
     if (this.repeatedSemicolons) return;
+    const error = new MismatchedTokenException(
+      `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
+      extra,
+      previous,
+    );
     this.errors = [
       ...this.errors,
-      new MismatchedTokenException(
-        `Unexpected extra ';' after a ${what}; remove the duplicate ';'${acceptedWith([FEATURES.repeated_semicolons])}`,
-        extra,
-        previous,
-      ),
+      suggesting(error, FEATURES.repeated_semicolons),
     ];
   }
 
@@ -4153,6 +4154,14 @@ export interface ParseOptions {
   caseElseAnywhere?: boolean;
 }
 
+/** `error` with the feature that accepts the form, read by toCompileErrors. */
+function suggesting(
+  error: IRecognitionException,
+  feature: FeatureDef,
+): IRecognitionException {
+  return Object.assign(error, { suggestion: acceptedWith(feature) });
+}
+
 /**
  * The errors of `parser` over `input`, each at a form a feature would accept
  * with that feature named: a leading dot, or a label after ELSE in a CASE.
@@ -4175,9 +4184,7 @@ function withFeatureNames(
       : parser.labelsAfterElse.has(error.token)
         ? FEATURES.case_else_anywhere
         : undefined;
-    if (feature !== undefined) {
-      error.message = withHint(error.message, acceptedWith([feature]));
-    }
+    if (feature !== undefined) suggesting(error, feature);
   }
   return errors;
 }

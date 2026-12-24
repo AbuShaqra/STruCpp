@@ -159,7 +159,7 @@ import {
   type SpelledName,
 } from "./enum-name-clash.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
-import { acceptedWith, hintFeatures } from "./feature-hints.js";
+import { hintFeatures } from "./feature-hints.js";
 import {
   addressFit,
   addressMisuse,
@@ -11870,6 +11870,9 @@ export class TypeChecker {
       ? [FEATURES.string_byte_index]
       : this.enumStoreFeatures(to, from);
   }
+
+  /** The feature that accepts what a message given to another method refuses. */
+  private readonly messageFeatures = new Map<string, FeatureDef>();
 
   /** Name the features that accept the form the last error refuses; they are off under --strict. */
   private hint(...features: FeatureDef[]): void {
@@ -29288,11 +29291,14 @@ export class TypeChecker {
           ) {
             return undefined;
           }
-          const accepted =
-            target.chain.length === 1 && target.chain[0] === "reference_to"
-              ? [FEATURES.string_reference_lengths]
-              : [];
-          return `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable${acceptedWith(accepted)}`;
+          const message = `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable`;
+          if (target.chain.length === 1 && target.chain[0] === "reference_to") {
+            this.messageFeatures.set(
+              message,
+              FEATURES.string_reference_lengths,
+            );
+          }
+          return message;
         }
         if (
           target.chain[0] === "reference_to" &&
@@ -44365,6 +44371,10 @@ export class TypeChecker {
       severity: "error",
       ...(file ? { file } : {}),
     });
+    const feature = this.messageFeatures.get(message);
+    if (feature !== undefined) {
+      hintFeatures(this.errors, this.features, [feature]);
+    }
   }
 
   /**
