@@ -175,7 +175,7 @@ describe('a string literal is not code', () => {
     ['a comment closer', "'*)'"],
     ['a URL, whose // is not a comment', "'http://example.com'"],
     ['a semicolon', "'a;b'"],
-    ['an escaped quote', "'it''s'"],
+    ['an escaped quote', "'it$'s'"],
   ])('accepts a STRING holding %s', (_label, literal) => {
     const parsed = parse(wrap(`s : STRING := ${literal};`));
     expect(parsed.errors).toHaveLength(0);

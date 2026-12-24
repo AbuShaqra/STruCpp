@@ -82,7 +82,7 @@ END_PROGRAM
   it("counts a # inside a STRING literal as a character", () => {
     expect(
       warnings(`PROGRAM Main
-VAR a : STRING(3) := 'ab#cdef'; b : STRING(3) := '#abcde'; c : STRING(7) := 'a#''bcdef'; d : STRING(3) := 'a#b'; END_VAR
+VAR a : STRING(3) := 'ab#cdef'; b : STRING(3) := '#abcde'; c : STRING(7) := 'a#$'bcdef'; d : STRING(3) := 'a#b'; END_VAR
 END_PROGRAM
 `),
     ).toEqual([
