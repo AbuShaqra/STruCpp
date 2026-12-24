@@ -6859,6 +6859,21 @@ export class SemanticAnalyzer {
 
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {
+        const hidden = method.hiddenName?.toUpperCase();
+        const redeclared =
+          hidden === undefined
+            ? undefined
+            : [...parentMethods.values()].find(
+                (m) => m.hiddenName?.toUpperCase() === hidden,
+              );
+        if (redeclared !== undefined && redeclared.visibility !== "PRIVATE") {
+          this.validateOverrideSignature(
+            method,
+            redeclared,
+            fb.name,
+            fb.extends!,
+          );
+        }
         if (method.isAbstract && !fb.isAbstract) {
           this.addError(
             `Method '${method.name}' is ABSTRACT but FUNCTION_BLOCK '${fb.name}' is not ABSTRACT. ` +
@@ -6959,7 +6974,9 @@ export class SemanticAnalyzer {
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
         for (const m of fb.methods) {
-          if (m.fromAction !== true) fbMethodNames.add(m.name.toUpperCase());
+          if (m.fromAction !== true) {
+            fbMethodNames.add((m.hiddenName ?? m.name).toUpperCase());
+          }
         }
         // Include inherited methods, and those of a library base, which the
         // AST does not hold: the nearest of a name, when a call can reach it
@@ -6969,7 +6986,7 @@ export class SemanticAnalyzer {
           ...parentMethods.values(),
           ...(libraryInherited ?? []),
         ]) {
-          const upper = m.name.toUpperCase();
+          const upper = (m.hiddenName ?? m.name).toUpperCase();
           if (m.fromAction === true || inherited.has(upper)) continue;
           inherited.set(upper, m);
           if (m.visibility === "PUBLIC") fbMethodNames.add(upper);
@@ -7693,11 +7710,13 @@ export class SemanticAnalyzer {
     for (const iface of interfaces) {
       for (const required of iface.methods) {
         const upper = required.name.toUpperCase();
+        const named = (m: MethodDeclaration): boolean =>
+          m.fromAction !== true &&
+          (m.hiddenName ?? m.name).toUpperCase() === upper;
         const method =
-          fb.methods.find(
-            (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
-          ) ??
+          fb.methods.find(named) ??
           parentMethods.get(upper) ??
+          [...parentMethods.values()].find(named) ??
           libraryMethods.find((m) => m.name.toUpperCase() === upper);
         if (!method || method.fromAction === true) continue;
         const where = `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' does not match interface '${iface.name}'`;

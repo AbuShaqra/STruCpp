@@ -596,7 +596,7 @@ export const FEATURES = Object.freeze(
       constructs: ["PROPERTY named like an inherited METHOD"],
     },
     method_under_property: {
-      docs: "a `METHOD` or `ACTION` may have the name of a `PROPERTY` its block inherits, with a warning; the name stays the `PROPERTY` and the `METHOD` cannot be called, as in TwinCAT",
+      docs: "a `METHOD` or `ACTION` may have the name of a `PROPERTY` its block inherits, with a warning; the name stays the `PROPERTY` and only a call through an `INTERFACE` reaches the `METHOD`, as in TwinCAT",
       summary: "a METHOD or ACTION named like an inherited PROPERTY",
       constructs: ["METHOD or ACTION named like an inherited PROPERTY"],
     },

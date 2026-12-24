@@ -6323,7 +6323,9 @@ export class CodeGenerator {
     fb: CompilationUnit["functionBlocks"][number],
   ): void {
     const ast = this.ast;
-    if (!ast || !fb.implements || fb.isAbstract) return;
+    if (!ast) return;
+    const hides = fb.methods.some((m) => m.hiddenName !== undefined);
+    if (!hides && (!fb.implements || fb.isAbstract)) return;
     const ancestors = this.blockAncestors(fb);
     if (ancestors.length === 0) return;
     // Interfaces reached from IMPLEMENTS lists, with their EXTENDS bases
@@ -6347,12 +6349,30 @@ export class CodeGenerator {
         (a) => a.members.map((m) => m.member.wanted),
       ),
     );
-    for (const ifaceName of reach(fb.implements)) {
-      if (inherited.has(ifaceName)) continue;
+    for (const ifaceName of reach([...(fb.implements ?? []), ...inherited])) {
       const iface = declarationNamed(ast.interfaces, ifaceName);
       if (!iface) continue;
       for (const m of iface.methods) {
         const key = m.name.toUpperCase();
+        // A METHOD an inherited PROPERTY hides has a C++ name of its own
+        const hiddenIn = [
+          { ...fb, cppName: fb.name },
+          ...(inherited.has(ifaceName) ? [] : ancestors),
+        ]
+          .flatMap((a) => a.methods.map((method) => ({ a, method })))
+          .find(({ method }) => method.hiddenName?.toUpperCase() === key);
+        if (hiddenIn !== undefined && !done.has(key)) {
+          done.add(key);
+          const { a, method } = hiddenIn;
+          lines.push(
+            this.forwardingMethod(
+              m,
+              iface.name,
+              `${a.cppName}::${this.methodCppName(a.name, method.name)}`,
+            ),
+          );
+        }
+        if (inherited.has(ifaceName)) continue;
         if (done.has(key) || adapted.has(m)) continue;
         if (declarationNamed(fb.methods, key) !== undefined) continue;
         for (const a of ancestors) {
@@ -6373,6 +6393,7 @@ export class CodeGenerator {
           break;
         }
       }
+      if (inherited.has(ifaceName)) continue;
       for (const p of iface.properties) {
         const key = `.${p.name.toUpperCase()}`;
         if (adapted.has(p)) continue;

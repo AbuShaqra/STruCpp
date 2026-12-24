@@ -1711,9 +1711,12 @@ function buildLibraryManifest(
                   ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                     ? { inoutByReference: true as const }
                     : {}),
-                  // Not the methods that hold an accessor's body: they are not callable.
+                  // Not those that hold an accessor's body or an inherited PROPERTY hides: they are not callable.
                   methods: fb.methods
-                    .filter((m) => m.fromAccessor !== true)
+                    .filter(
+                      (m) =>
+                        m.fromAccessor !== true && m.hiddenName === undefined,
+                    )
                     .map((m) => ({
                       ...serializeMethod(
                         m,

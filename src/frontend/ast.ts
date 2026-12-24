@@ -365,6 +365,8 @@ export interface MethodDeclaration extends ASTNode {
   nameSpan?: SourceSpan;
   /** A library's METHOD: the C++ name its manifest records, when not `name`. */
   cppName?: string;
+  /** A METHOD an inherited PROPERTY hides: its declared name, by which an INTERFACE reaches it. */
+  hiddenName?: string;
 }
 
 /**

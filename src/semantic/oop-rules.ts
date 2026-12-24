@@ -74,7 +74,8 @@ export function interfaceAccessProblems(
     const names = new Set(iface.methods.map((m) => m.name.toUpperCase()));
     for (const member of ownMethods(fb)) {
       if (member.visibility === "PUBLIC") continue;
-      if (member.name === "" || !names.has(member.name.toUpperCase())) {
+      const name = member.hiddenName ?? member.name;
+      if (name === "" || !names.has(name.toUpperCase())) {
         continue;
       }
       problems.push(
