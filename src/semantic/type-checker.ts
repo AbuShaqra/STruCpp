@@ -1961,36 +1961,6 @@ export class TypeChecker {
     }
   }
 
-  /** The list or REAL constant a test statement stores, checked as in a POU. */
-  private checkTestStoredConstants(
-    stmt: AssignmentStatement,
-    scope: Scope,
-  ): void {
-    const { target, value } = stmt;
-    const declared = this.accessedDeclaredType(target, scope);
-    if (declared === undefined) return;
-    const name = target.kind === "VariableExpression" ? target.name : "";
-    if (this.refuseStoredList(declared, value, name, scope)) return;
-    const grade = (typeName: string, stored: Expression): void => {
-      const inner = unparenthesized(stored);
-      if (inner.kind === "ArrayLiteralExpression") {
-        for (const e of inner.elements) {
-          this.castRealElement(typeName, e);
-          grade(typeName, e);
-        }
-        return;
-      }
-      this.gradeRealConstant(typeName, stored);
-    };
-    let type = declared;
-    for (let depth = 0; depth < 32; depth++) {
-      const element = this.initializerElementType(type);
-      if (element === undefined) break;
-      type = element;
-    }
-    if ((type.referenceKind ?? "none") === "none") grade(type.name, value);
-  }
-
   /**
    * The address stores of a test file's VAR blocks and statements (see
    * checkAddressStore): initial values, assignments and call arguments.
@@ -2021,7 +1991,6 @@ export class TypeChecker {
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
           const stmt = node as AssignmentStatement;
-          this.checkTestStoredConstants(stmt, scope);
           const target = this.resolveExprType(stmt.target, scope);
           this.refuseMisalignedPointerStore(
             this.storeTargetDeclaredType(stmt.target, scope),
@@ -8345,6 +8314,9 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    if (this.refuseStructOperands(expr, [leftType, rightType], scope)) {
+      return undefined;
+    }
     if (
       COMPARISON_OPS.has(expr.operator) &&
       this.refuseAddressComparedWithValue(expr, leftType, rightType, scope)
@@ -13023,6 +12995,17 @@ export class TypeChecker {
       return undefined;
     }
 
+    const struct = this.structValueName(expr.operand, operandType, scope);
+    if (struct !== undefined) {
+      const { startLine, startCol, file } = expr.sourceSpan;
+      this.addError(
+        `Operator '${expr.operator}' does not apply to ${struct}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return undefined;
+    }
     const operandChar =
       this.charTypeOf(operandType) ??
       this.charTypeOf(this.accessedElementaryType(expr.operand, scope));
@@ -27210,6 +27193,47 @@ export class TypeChecker {
     return INTEGER_STORAGE[base] !== undefined;
   }
 
+  /**
+   * A STRUCT or UNION value has no order and no arithmetic (`s < t`, `s + 1`).
+   * `=` and `<>` have their own check (requireStructCompare). True when refused.
+   */
+  private refuseStructOperands(
+    expr: BinaryExpression,
+    types: ReadonlyArray<IECType | undefined>,
+    scope: Scope,
+  ): boolean {
+    const { operator } = expr;
+    if (operator === "=" || operator === "<>") return false;
+    for (const [i, operand] of [expr.left, expr.right].entries()) {
+      const struct = this.structValueName(operand, types[i], scope);
+      if (struct === undefined) continue;
+      const { startLine, startCol, file } = operand.sourceSpan;
+      this.addError(
+        COMPARISON_OPS.has(operator)
+          ? `${operator} cannot order two values of ${struct}; compare its members`
+          : `Operator '${operator}' does not apply to ${struct}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** The STRUCT or UNION `value` is a whole value of, not a pointer or reference to one. */
+  private structValueName(
+    value: Expression,
+    type: IECType | undefined,
+    scope: Scope,
+  ): string | undefined {
+    const inner = unparenthesized(value);
+    if (this.isReferenceItself(inner, scope)) return undefined;
+    if (this.isPointerResult(inner, scope)) return undefined;
+    const name = this.structOperandName(value, type, scope);
+    return name === undefined || /^__/.test(name) ? undefined : name;
+  }
+
   /** Comparisons refused as a STRUCT beside another value. */
   private oneStructCompared = new WeakSet<BinaryExpression>();
 
@@ -39669,6 +39693,82 @@ export class TypeChecker {
     return true;
   }
 
+  /** A STRUCT or FUNCTION_BLOCK instance given to a conversion (`TO_INT(s)`). True when refused. */
+  private refuseCompositeConversion(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): boolean {
+    const conversion = this.stdRegistry?.resolveConversion(nameUpper);
+    const generic =
+      nameUpper.startsWith("TO_") &&
+      this.elementaryTypes[canonicalElementaryName(nameUpper.slice(3))] !==
+        undefined;
+    const arg = stripEnEno([...expr.arguments])[0];
+    if (
+      (conversion === undefined && !generic) ||
+      arg === undefined ||
+      arg.isOutput ||
+      this.findUserFunction(expr.functionName) !== undefined
+    ) {
+      return false;
+    }
+    const kind = this.uncomparableOperand(arg.value, scope);
+    // An ARRAY: refuseArrayConversion
+    const got =
+      this.structValueName(arg.value, arg.value.resolvedType, scope) ??
+      (kind !== undefined && "fb" in kind ? kind.fb : undefined);
+    if (got === undefined) return false;
+    const { startLine, startCol, file } = arg.value.sourceSpan;
+    const expected = conversion?.fromType ?? "ANY_ELEMENTARY";
+    this.addError(
+      `Argument 'IN' of '${nameUpper}' expects ${expected}, got ${got}`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
+  }
+
+  /** A SEL or MUX of a STRUCT beside another STRUCT type or a single value. True when refused. */
+  private refuseStructSelection(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): boolean {
+    if (nameUpper !== "SEL" && nameUpper !== "MUX") return false;
+    if (!this.isStandardFunctionName(nameUpper)) return false;
+    const values = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(1)
+      .map((a) => a.value);
+    const structs = values.map((v) =>
+      this.structValueName(v, v.resolvedType, scope),
+    );
+    if (structs.every((name) => name === undefined)) return false;
+    const names = values.map((v, i) => {
+      const struct = structs[i];
+      if (struct !== undefined) return this.aliasTarget(struct).toUpperCase();
+      const kind = this.uncomparableOperand(v, scope);
+      if (kind !== undefined) return "array" in kind ? "an ARRAY" : kind.fb;
+      const type = v.resolvedType;
+      return type?.typeKind === "elementary" || type?.typeKind === "enum"
+        ? typeNameUtil(type)
+        : undefined;
+    });
+    const known = [...new Set(names.filter((n) => n !== undefined))];
+    if (known.length < 2) return false;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    this.addError(
+      `'${nameUpper}' mixes ${known.join(" and ")}; a selection takes one type`,
+      startLine,
+      startCol,
+      file,
+    );
+    this.refusedSelections.add(expr);
+    return true;
+  }
+
   /**
    * A list `[...]` given to a standard function, which has no ARRAY type to
    * build it as. A SEL or MUX takes one beside an ARRAY variable, whose shape
@@ -40341,6 +40441,8 @@ export class TypeChecker {
 
     const nameUpper = expr.functionName.toUpperCase();
     if (this.refuseListArguments(expr, nameUpper, scope)) return;
+    if (this.refuseCompositeConversion(expr, nameUpper, scope)) return;
+    if (this.refuseStructSelection(expr, nameUpper, scope)) return;
     const desc =
       this.stdRegistry.lookup(nameUpper) ??
       this.stdRegistry.resolveTypedTrunc(nameUpper);

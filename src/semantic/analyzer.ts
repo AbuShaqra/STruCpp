@@ -12909,9 +12909,6 @@ export class SemanticAnalyzer {
     this.errors.push(...bounds.errors);
     this.warnings.push(...bounds.warnings);
     checker.profileSelected = this.profileSelected();
-    if (sourceAst !== undefined) {
-      checker.listShapeCheck = this.listShapeCheck(sourceAst);
-    }
     const found = checker.checkTestAddressStores(
       varBlocks,
       stmts as readonly ASTNode[],
@@ -13186,6 +13183,8 @@ export class SemanticAnalyzer {
         (feature, construct) => this.featureMessage(feature, construct),
         this.iec3Rules,
       );
+      checker.profileSelected = this.profileSelected();
+      checker.listShapeCheck = this.listShapeCheck(ast);
       const found = checker.checkTestBody(varBlocks, body, scope, ast);
       this.errors.push(...found.errors);
       // The checks before this one report some of the same

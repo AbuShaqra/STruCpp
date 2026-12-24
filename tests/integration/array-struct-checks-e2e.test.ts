@@ -525,3 +525,65 @@ r[7] := F([1, 3]); g(t := [1, 4]); r[8] := g.q; a := SEL(TRUE, a, [1, 5]); r[9] 
     ).toBe("2 4 9 4 15 6 6 3 4 5");
   });
 });
+
+describe("STRUCT values in operators, selections and conversions", () => {
+  const main = (body: string): string => `TYPE S1 : STRUCT a : INT; END_STRUCT;
+  S2 : STRUCT a : INT; n : S1; END_STRUCT; U1 : STRUCT OVERLAP a : INT; w : WORD; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G END_FUNCTION_BLOCK
+FUNCTION F : S1 F.a := 7; END_FUNCTION
+PROGRAM Main
+VAR s, s0 : S1 := (a := 3); t : S2; u, v : U1; g : G; b : BOOL; i : INT; p : REF_TO S1; e : ARRAY[0..1] OF S1; r : ARRAY[0..4] OF DINT; END_VAR
+${body}
+END_PROGRAM
+`;
+
+  it("have no order and no arithmetic", () => {
+    expect(
+      refused(
+        main(
+          "b := s < s0; b := t.n >= e[0]; b := u > v; s := s + s0; s := -s;",
+        ),
+      ),
+    ).toEqual([
+      "< cannot order two values of S1; compare its members",
+      ">= cannot order two values of S1; compare its members",
+      "> cannot order two values of U1; compare its members",
+      "Operator '+' does not apply to S1",
+      "Operator '-' does not apply to S1",
+    ]);
+  });
+
+  it("are selected from one type only", () => {
+    expect(
+      refused(
+        main(
+          "s := SEL(b, s, t); s := MUX(1, s, t); s := SEL(b, s, 1); u := SEL(b, u, s);",
+        ),
+      ),
+    ).toEqual([
+      "'SEL' mixes S1 and S2; a selection takes one type",
+      "'MUX' mixes S1 and S2; a selection takes one type",
+      "'SEL' mixes S1 and INT; a selection takes one type",
+      "'SEL' mixes U1 and S1; a selection takes one type",
+    ]);
+  });
+
+  it("are not converted", () => {
+    expect(
+      refused(main("i := DINT_TO_INT(s); i := TO_INT(s); i := TO_INT(g);")),
+    ).toEqual([
+      "Argument 'IN' of 'DINT_TO_INT' expects DINT, got S1",
+      "Argument 'IN' of 'TO_INT' expects ANY_ELEMENTARY, got S1",
+      "Argument 'IN' of 'TO_INT' expects ANY_ELEMENTARY, got G",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("of one type are selected", () => {
+    expect(
+      run(
+        main(`e[1].a := 5; t.n.a := 6; s := SEL(TRUE, s, e[1]); r[0] := s.a; s := MUX(1, s, t.n); r[1] := s.a;
+s := SEL(TRUE, s, F()); r[2] := s.a; p := REF(s0); s := SEL(TRUE, s, p^); r[3] := s.a; r[4] := TO_INT(s.a);`),
+      ),
+    ).toBe("5 6 7 3 3");
+  });
+});
