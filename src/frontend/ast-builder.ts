@@ -8,7 +8,7 @@
  */
 
 import { writeOutFor } from "./for-target.js";
-import { holdsCall, walkAST } from "../ast-utils.js";
+import { walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
@@ -3076,7 +3076,11 @@ export class ASTBuilder {
     };
   }
 
-  /** Mark the calls two copies of one target start with, and their indices with calls, to be computed once. */
+  /**
+   * Mark the calls two copies of one target start with, and their indices, to
+   * be computed once. A name may be a PROPERTY: code generation leaves out
+   * the indices that run no code.
+   */
   private shareIndices(target: Expression, copy: Expression): void {
     if (
       target.kind === "CallResultAccessExpression" &&
@@ -3098,7 +3102,9 @@ export class ASTBuilder {
     const copies = indices(copy);
     for (const [i, index] of indices(target).entries()) {
       const other = copies[i];
-      if (other === undefined || !holdsCall(index)) continue;
+      if (other === undefined || index.kind === "LiteralExpression") {
+        continue;
+      }
       index.computedOnce = other.computedOnce = ++this.sharedIndexCount;
     }
   }

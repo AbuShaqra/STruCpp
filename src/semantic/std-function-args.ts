@@ -156,5 +156,10 @@ export function bindStdFunctionArguments(
     if (arg) ordered.push(arg);
   }
   ordered.push(...args.filter((a) => isEnEnoArgument(a)));
+  // EN and ENO go last without a change in the order the others run in
+  const bound = ordered.filter((a) => !isEnEnoArgument(a));
+  if (bound.some((a, i) => a !== user[i])) {
+    for (const arg of ordered) arg.writtenAt = args.indexOf(arg);
+  }
   return { ordered, issues, failed };
 }

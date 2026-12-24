@@ -17,6 +17,7 @@ import type {
   VariableExpression,
   WhileStatement,
 } from "./ast.js";
+import { groupedOperand } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
 
 /** What a FOR says about its loop, without the control variable. */
@@ -78,6 +79,11 @@ export function writeOutFor(
     value,
     rawValue: String(value),
   });
+  // Code generation writes only the parentheses the tree holds
+  const grouped = (e: Expression): Expression => {
+    const group = groupedOperand(e);
+    return group === e ? e : { ...group, made: "node" };
+  };
   const binary = (
     operator: BinaryOperator,
     left: Expression,
@@ -95,7 +101,8 @@ export function writeOutFor(
   const reaches = (
     operator: "<=" | ">=",
     limit: Expression,
-  ): BinaryExpression => binary(operator, copy(target), limit, end.sourceSpan);
+  ): BinaryExpression =>
+    binary(operator, copy(target), grouped(limit), end.sourceSpan);
 
   const { step } = header;
   const sign = writtenSign(step);
@@ -110,7 +117,7 @@ export function writeOutFor(
         {
           ...binary(
             "AND_THEN",
-            binary(">=", copy(step), integer(0, span), span),
+            binary(">=", grouped(copy(step)), integer(0, span), span),
             reaches("<=", end),
             span,
           ),
@@ -143,7 +150,7 @@ export function writeOutFor(
         value: binary(
           "+",
           copy(target),
-          step === undefined ? integer(1, at) : step,
+          step === undefined ? integer(1, at) : grouped(step),
           step?.sourceSpan ?? at,
         ),
       },
@@ -159,6 +166,7 @@ export function writeOutFor(
       made: "node",
       target,
       value: header.start,
+      forStart: true,
     },
     {
       kind: "WhileStatement",

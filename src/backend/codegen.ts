@@ -9716,6 +9716,25 @@ export class CodeGenerator {
     return runs;
   }
 
+  /**
+   * Whether computing `value` twice is as computing it once: it calls nothing
+   * and no step of an access in it is a PROPERTY.
+   */
+  private isRepeatable(value: ASTNode): boolean {
+    let repeatable = !holdsCall(value);
+    walkAST(value, (n) => {
+      if (
+        repeatable &&
+        n.kind === "VariableExpression" &&
+        this.propertyAccessEffects(n as VariableExpression) !== undefined
+      ) {
+        repeatable = false;
+      }
+      return repeatable;
+    });
+    return repeatable;
+  }
+
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
   private fbInitCallLines(
     decl: VarDeclaration,
@@ -12118,7 +12137,7 @@ export class CodeGenerator {
           !a.isOutput &&
           (a.inOutCopy === true || arg.value.unionMember === true),
       );
-    if (!inOut || holdsCall(arg.value)) return false;
+    if (!inOut || !this.isRepeatable(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
       "__$1",
@@ -12266,7 +12285,7 @@ export class CodeGenerator {
     tmp: string,
     shared: Map<string, string>,
   ): string | undefined {
-    if (type === undefined || holdsCall(value)) return undefined;
+    if (type === undefined || !this.isRepeatable(value)) return undefined;
     const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
     const earlier = shared.get(key);
     if (earlier === undefined) shared.set(key, tmp);
@@ -12765,20 +12784,9 @@ export class CodeGenerator {
     return `${baseCode} = ${bit(baseCode)};`;
   }
 
-  /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
+  /** An index of `expr` runs code: evaluating the access twice repeats it. */
   private indexCalls(expr: VariableExpression): boolean {
-    let calls = false;
-    for (const idx of accessIndices(expr)) {
-      walkAST(idx, (node) => {
-        if (
-          node.kind === "FunctionCallExpression" ||
-          node.kind === "MethodCallExpression"
-        ) {
-          calls = true;
-        }
-      });
-    }
-    return calls;
+    return accessIndices(expr).some((index) => !this.isRepeatable(index));
   }
 
   /** Write the queued copy-outs of the current statement. */
@@ -14676,10 +14684,21 @@ export class CodeGenerator {
       for (const arg of call.arguments) out.set(arg, !arg.isOutput);
       return out;
     }
-    const std = this.stdRegistry.lookup(upper);
-    if (!std || this.getFBInvocationType(upper, call.instance) !== undefined) {
+    if (this.getFBInvocationType(upper, call.instance) !== undefined) {
       return undefined;
     }
+    if (
+      call.durationOperator !== undefined ||
+      call.inputOrder !== undefined ||
+      RUNTIME_HELPERS.has(upper)
+    ) {
+      for (const arg of call.arguments) {
+        out.set(arg, !arg.isOutput && !isEnEnoArgument(arg));
+      }
+      return out;
+    }
+    const std = this.stdRegistry.lookup(upper);
+    if (!std) return undefined;
     let positional = 0;
     for (const arg of call.arguments) {
       const p =
@@ -14776,25 +14795,28 @@ export class CodeGenerator {
     if (passing === undefined) return generate();
     const isValue = (a: Argument): boolean =>
       passing.get(a) === true && !this.isConstantExpression(a.value);
-    const values = call.arguments.filter(isValue);
+    const args = [...call.arguments].sort(
+      (a, b) => (a.writtenAt ?? 0) - (b.writtenAt ?? 0),
+    );
+    const values = args.filter(isValue);
     // A bound variable named through an index or dereference reads state too
     let last = -1;
-    call.arguments.forEach((a, i) => {
+    args.forEach((a, i) => {
       if (isValue(a) || (passing.get(a) === false && this.readsToBind(a))) {
         last = i;
       }
     });
-    if (this.defaultsAfterArguments.has(call)) last = call.arguments.length;
+    if (this.defaultsAfterArguments.has(call)) last = args.length;
     // A copy-in of its own reads the variable: after every argument
     const wrapped = this.globalInOutCallWraps.has(call);
     const early = wrapped
       ? values
-      : values.filter((a) => call.arguments.indexOf(a) < last);
+      : values.filter((a) => args.indexOf(a) < last);
     // A variable bound through an index or dereference before a later
     // argument that may change what it names: bound first, in ST order
     const earlyBound = wrapped
       ? []
-      : call.arguments.filter(
+      : args.filter(
           (a, i) =>
             i < last &&
             passing.get(a) === false &&
@@ -14808,11 +14830,17 @@ export class CodeGenerator {
     }
     const n = this.tempVarCounter++;
     const types = this.boundParameters(call);
-    const decls = call.arguments.flatMap((a, i) => {
+    const copies = this.comparedCopies(call);
+    const keep = (a: Argument, name: string): void => {
+      this.argumentSnapshots.set(a.value, name);
+      const copy = copies.get(a.value);
+      if (copy !== undefined) this.argumentSnapshots.set(copy, name);
+    };
+    const decls = args.flatMap((a, i) => {
       const name = `__sqa${n}_${i}`;
       if (early.includes(a)) {
         const code = this.generateExpression(a.value);
-        this.argumentSnapshots.set(a.value, name);
+        keep(a, name);
         // An ARRAY result an ARRAY[*] input views: a writable copy it refers to
         if (this.isViewedResult(a)) return [`auto ${name} = ${code};`];
         const type = types?.get(a)?.type;
@@ -14828,7 +14856,7 @@ export class CodeGenerator {
       }
       if (earlyBound.includes(a)) {
         const code = this.generateExpression(a.value);
-        this.argumentSnapshots.set(a.value, name);
+        keep(a, name);
         return [`auto&& ${name} = ${code};`];
       }
       return [];
@@ -14845,9 +14873,36 @@ export class CodeGenerator {
     }
     for (const a of [...early, ...earlyBound]) {
       this.argumentSnapshots.delete(a.value);
+      const copy = copies.get(a.value);
+      if (copy !== undefined) this.argumentSnapshots.delete(copy);
     }
     if (decls.length === 0) return body;
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /** The operands of the comparison `EQ(p, q)` is built as, where they are copies of its arguments. */
+  private comparedCopies(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): Map<Expression, Expression> {
+    const copies = new Map<Expression, Expression>();
+    const built =
+      call.kind === "FunctionCallExpression"
+        ? call.comparisonOperator
+        : undefined;
+    if (built?.kind !== "BinaryExpression" || call.arguments.length !== 2) {
+      return copies;
+    }
+    [built.left, built.right].forEach((operand, i) => {
+      const { value } = call.arguments[i]!;
+      // An operator is grouped where it is an operand (groupedOperand)
+      const copy =
+        value.kind !== "ParenthesizedExpression" &&
+        operand.kind === "ParenthesizedExpression"
+          ? operand.expression
+          : operand;
+      if (copy !== value) copies.set(value, copy);
+    });
+    return copies;
   }
 
   /** Whether the receiver of METHOD call `call` depends on what an argument can write. */
@@ -16680,7 +16735,7 @@ export class CodeGenerator {
     const advance = (by: string): string => {
       if (enumBase !== undefined) {
         const next = this.enumCasts(
-          `${now} + ${by}`,
+          `${now} + ${stmt.step !== undefined && this.bindsLoosely(stmt.step) ? `(${by})` : by}`,
           enumBase,
           undefined,
           enumType,
@@ -17218,14 +17273,15 @@ export class CodeGenerator {
     }
   }
 
-  /** The indices `stmt` shares with another expression (TypedNode.computedOnce). */
+  /** The indices running code that `stmt` shares with another expression (TypedNode.computedOnce). */
   private computedOnceIn(stmt: Statement): Expression[] {
     if (stmt.kind !== "AssignmentStatement") return [];
     return [stmt.target, stmt.value].flatMap((e) => {
       const found: Expression[] = [];
       walkAST(e, (n) => {
-        if ((n as Expression).computedOnce !== undefined) {
-          found.push(n as Expression);
+        const node = n as Expression;
+        if (node.computedOnce !== undefined && !this.isRepeatable(node)) {
+          found.push(node);
         }
       });
       return found;
@@ -17351,7 +17407,7 @@ export class CodeGenerator {
     this.emit(`${indent}{`);
     // The value of a chain runs before the indices of its targets
     const value = chain[0]!.setReset === undefined && chain[0]!.value;
-    if (value !== false && holdsCall(value)) {
+    if (value !== false && !this.isRepeatable(value)) {
       take(value, `__asv_${this.tempVarCounter++}`);
     }
     for (const stmt of chain) {
@@ -22298,10 +22354,17 @@ export class CodeGenerator {
     ) {
       // A helper taking `{left, right}`: a braced list is evaluated in order
       const plain = this.binaryExpressionCpp(expr, left, right);
-      if (plain.includes(`({${left}, ${right}})`)) return plain;
+      if (expr.rightFirst !== true && plain.includes(`({${left}, ${right}})`)) {
+        return plain;
+      }
       const n = this.tempVarCounter++;
       const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
-      return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
+      const operands = [
+        `const auto __sql${n} = strucpp::iec_snapshot(${left});`,
+        `const auto __sqr${n} = strucpp::iec_snapshot(${right});`,
+      ];
+      if (expr.rightFirst === true) operands.reverse();
+      return `[&]{ ${operands.join(" ")} return ${body}; }()`;
     }
     return this.binaryExpressionCpp(expr, left, right);
   }
@@ -27016,7 +27079,7 @@ export class CodeGenerator {
       const args = genArgs();
       const value = args[output.index];
       // `M(q => a[F(k)])`: the target is computed once
-      if (value !== undefined && holdsCall(explicit.value)) {
+      if (value !== undefined && !this.isRepeatable(explicit.value)) {
         const target = `__output_${this.tempVarCounter++}`;
         args[output.index] = target;
         return `[&]() -> decltype(auto) { auto&& ${target} = ${value}; ${makeCall(args)}; return (${target}); }()`;

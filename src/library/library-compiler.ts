@@ -8,6 +8,7 @@
  */
 
 import { CODE_KEYS } from "../semantic/call-reads.js";
+import { edgeInputsOf } from "../semantic/lower-edge-inputs.js";
 import { typeSizeOptions } from "../semantic/type-sizes.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
@@ -1241,6 +1242,14 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
   return temps.length > 0 ? { temps } : {};
 }
 
+/** The inputs of `fb` declared R_EDGE or F_EDGE, when any. */
+function serializeEdgeInputs(
+  fb: FunctionBlockDeclaration,
+): Pick<LibraryFBEntry, "edgeInputs"> {
+  const edges = edgeInputsOf(fb);
+  return edges.size > 0 ? { edgeInputs: Object.fromEntries(edges) } : {};
+}
+
 /** What an interface result may refer to, when anything. */
 function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
   const names = type.resultRefersTo ?? [];
@@ -1697,6 +1706,7 @@ function buildLibraryManifest(
                   // too; without them a retained TON keeps Q and ET and loses the
                   // state that makes them mean anything.
                   properties: fb.properties.map(serializeProperty),
+                  ...serializeEdgeInputs(fb),
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
