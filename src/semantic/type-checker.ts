@@ -4570,13 +4570,27 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
-    // The other fields of a STRUCT, inherited ones too, hide globals in a field's default
+    // The other fields of a STRUCT, inherited ones too, hide global variables in
+    // a field's default, but no constant
+    const hides = (name: string): boolean => {
+      const sym = this.symbolTables.globalScope.lookup(name);
+      return !isConstantSymbol(sym) && sym?.kind !== "enumValue";
+    };
     for (const { definition } of ast.types) {
       if (definition.kind !== "StructDefinition") continue;
       const { fields } = definition;
       const scopeOf = (declarations: VarDeclaration[]): Scope =>
         this.configurationGlobalScope(
-          [{ declarations, isConstant: false, isRetain: false }],
+          [
+            {
+              declarations: declarations.flatMap((d) => {
+                const names = d.names.filter(hides);
+                return names.length > 0 ? [{ ...d, names }] : [];
+              }),
+              isConstant: false,
+              isRetain: false,
+            },
+          ],
           false,
         );
       let all: Scope | undefined;

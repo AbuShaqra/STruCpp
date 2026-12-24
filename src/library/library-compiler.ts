@@ -25,6 +25,7 @@ import type {
   LibraryTopLevelKind,
 } from "./library-ownership.js";
 import {
+  libraryDeclaredListOf,
   libraryDeclaredNameOf,
   libraryDeclaredNamesOf,
 } from "./library-shared-declarations.js";
@@ -2120,7 +2121,8 @@ function buildLibraryManifest(
                 ...(block.globalListName !== undefined &&
                 isGlobalListName(block.globalListName)
                   ? {
-                      list: block.globalListName,
+                      list:
+                        libraryDeclaredListOf(block) ?? block.globalListName,
                       ...(listVariable.toUpperCase() !==
                       originalName.toUpperCase()
                         ? { listVariable }
