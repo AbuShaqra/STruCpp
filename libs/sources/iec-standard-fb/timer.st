@@ -1,7 +1,9 @@
 (* IEC 61131-3 Standard Function Blocks: Timers *)
 (* Uses TIME() (LTIME() for the LTIME timers) for the current time. The
    elapsed time CURRENT_TIME - START_TIME stays right when TIME() wraps
-   after T#49d17h2m47s295ms. *)
+   after T#49d17h2m47s295ms. It wraps itself when a TIME preset is less than
+   a cycle below that maximum: an elapsed time below ET, that of the call
+   before, is past every preset. *)
 
 FUNCTION_BLOCK TON
   VAR_INPUT
@@ -30,7 +32,7 @@ FUNCTION_BLOCK TON
       Q := FALSE;
       STATE := 0;
     ELSIF (STATE = 1) THEN
-      IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+      IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
         STATE := 2;
         Q := TRUE;
         ET := PT;
@@ -69,7 +71,7 @@ FUNCTION_BLOCK TOF
       Q := TRUE;
       STATE := 0;
     ELSIF (STATE = 1) THEN
-      IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+      IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
         STATE := 2;
         Q := FALSE;
         ET := PT;
@@ -105,7 +107,7 @@ FUNCTION_BLOCK TP
     Q := TRUE;
     START_TIME := CURRENT_TIME;
   ELSIF (STATE = 1) THEN
-    IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+    IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
       STATE := 2;
       Q := FALSE;
       ET := PT;
@@ -268,7 +270,7 @@ FUNCTION_BLOCK TP_TIME
     Q := TRUE;
     START_TIME := CURRENT_TIME;
   ELSIF (STATE = 1) THEN
-    IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+    IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
       STATE := 2;
       Q := FALSE;
       ET := PT;
@@ -351,7 +353,7 @@ FUNCTION_BLOCK TON_TIME
       Q := FALSE;
       STATE := 0;
     ELSIF (STATE = 1) THEN
-      IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+      IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
         STATE := 2;
         Q := TRUE;
         ET := PT;
@@ -430,7 +432,7 @@ FUNCTION_BLOCK TOF_TIME
       Q := TRUE;
       STATE := 0;
     ELSIF (STATE = 1) THEN
-      IF ((CURRENT_TIME - START_TIME) >= PT) THEN
+      IF ((CURRENT_TIME - START_TIME) >= PT) OR ((CURRENT_TIME - START_TIME) < ET) THEN
         STATE := 2;
         Q := FALSE;
         ET := PT;
