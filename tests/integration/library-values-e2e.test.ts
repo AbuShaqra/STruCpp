@@ -423,8 +423,297 @@ END_PROGRAM
   },
 ];
 
+/** TYPE defaults in a scope with a name of the constant's. */
+const HIDDEN_CONSTANTS: Case[] = [
+  {
+    name: "a field of the constant's name",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE B : INT := K; S : STRUCT K : INT := 1; b : B; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "such a STRUCT in a library",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE B : INT := K; S : STRUCT K : INT := 1; b : B; END_STRUCT;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "a STRUCT alias's default beside the field",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE S1 : STRUCT a : INT; END_STRUCT; T : S1 := (a := K); S : STRUCT K : INT := 1; t : T; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.t.a;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "that alias in a library",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE S1 : STRUCT a : INT; END_STRUCT; T : S1 := (a := K); S : STRUCT K : INT := 1; t : T; END_STRUCT;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.t.a;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "an ARRAY type's default beside the field",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE A : ARRAY[0..1] OF INT := [K, 2]; S : STRUCT K : INT := 1; b : A; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b[0];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "a field of the base STRUCT",
+    sets: ["twincat"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE S0 : STRUCT K : INT := 1; END_STRUCT;
+END_TYPE
+TYPE B : INT := K; S EXTENDS S0 : STRUCT b : B; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "a field named as the enumeration value",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE E : (P1, P2, P3); B : E := P3; S : STRUCT P3 : INT := 1; b : B; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := TO_INT(s.b);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "2",
+  },
+  {
+    name: "a library's constant beside the program's variable",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+`,
+    },
+    program: `
+TYPE B : INT := K;
+END_TYPE
+PROGRAM Main
+VAR K : INT := 1; b : B; r : INT; END_VAR
+r := b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "a library's constant beside a field",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+`,
+    },
+    program: `
+TYPE B : INT := K; A : ARRAY[0..1] OF INT := [K, K + 1]; S : STRUCT K : INT := 1; b : B; a : A; c : ARRAY[0..1] OF B; d : ARRAY[0..2] OF B := [3]; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b*1000 + s.a[1]*100+s.c[1]*10+s.d[2];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6766",
+  },
+  {
+    name: "elements an initializer leaves out",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE B : INT := K; A : ARRAY[0..1] OF INT := [K, K + 1]; S : STRUCT K : INT := 1; b : B; a : A; c : ARRAY[0..1] OF B; d : ARRAY[0..2] OF B := [3]; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b*1000 + s.a[1]*100+s.c[1]*10+s.d[2];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6766",
+  },
+  {
+    name: "REAL, STRING, TIME and BOOL beside fields",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : REAL := 2.5; L : STRING := 'abc'; T1 : TIME := T#3ms; E1 : BOOL := TRUE; END_VAR
+TYPE B : REAL := K; C : STRING := L; D : TIME := T1; E : BOOL := E1; S : STRUCT K, L, T1, E1 : INT := 1; b : B; c : C; d : D; e : E; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := REAL_TO_INT(s.b*10.0)+LEN(s.c); IF s.d = T#3ms AND s.e THEN r := r + 100; END_IF
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "128",
+  },
+  {
+    name: "a nested STRUCT in a block",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE B : INT := K; I : STRUCT b : B; END_STRUCT; S : STRUCT K : INT := 1; i : I; j : ARRAY[0..1] OF I; END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK F
+VAR K : INT; s : S; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := s.i.b*10+s.j[1].b;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : F; r : INT; END_VAR
+f(); r := f.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "66",
+  },
+  {
+    name: "fields named as an enumeration and its value",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE E : (P1, P2, P3); B : E := P3; A : ARRAY[0..1] OF E := [P3, P2]; S : STRUCT P3, E : INT := 1; b : B; d : A; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := TO_INT(s.b)*10+TO_INT(s.d[0]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "22",
+  },
+  {
+    name: "a library's enumeration value",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2, P3);
+END_TYPE
+`,
+    },
+    program: `
+TYPE B : E := P3; A : ARRAY[0..1] OF E := [P3, P2]; S : STRUCT P3, E : INT := 1; b : B; d : A; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; P3 : INT; b : B; r : INT; END_VAR
+r := TO_INT(s.b)*100+TO_INT(s.d[0])*10+TO_INT(b);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "222",
+  },
+  {
+    name: "a global that is no constant",
+    sets: ["default", "twincat"],
+    libraries: {},
+    program: `
+VAR_GLOBAL K : INT := 6; END_VAR
+TYPE B : INT := K; S : STRUCT K : INT := 1; b : B; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "6",
+  },
+  {
+    name: "TYPEs of one library in a STRUCT of another",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : INT := 6; END_VAR
+TYPE B : INT := K; T : ARRAY[0..1] OF B;
+END_TYPE
+`,
+      LB: `
+TYPE S : STRUCT K : INT := 1; b : B; t : T; END_STRUCT;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR s : S; r : INT; END_VAR
+r := s.b*10+s.t[1];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "66",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
+  ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
 ];
 
 function optionsOf(set: DialectSet): {
