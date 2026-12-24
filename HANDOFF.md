@@ -444,6 +444,9 @@ This file is the summary; that file is the detail.
   head of a dotted call as a variable only. `itf.Clear().Done` was then emitted as a plain member, `TO_STRING(itf.Clear().Now())` without a type and `itf.Clear().AddString(cName)`
   with a copy back into the constant; all failed in g++. `callHeadType` in `type-checker.ts` now gives the head's type: variable, inherited member, own PROPERTY (also one
   named like a global, and after `THIS^.`). Test: `property-call-results-e2e` (6 receivers, 7 forms, declaring and derived block).
+  The arguments of such calls are checked now. A library's INTERFACE takes a literal, constant or expression for a VAR_IN_OUT through a copy, as a library's block did (`library_inout_arguments`, `interfaceMethodInputs`):
+  manuals leave out CONSTANT. TC Toolkit's Compile Project writes library declarations as plain sources with `VAR_IN_OUT` only, so `msg.args.Clear().AddString(K)` is an error there (2 in one private project; it failed in g++ before). To fix in the toolkit.
+- **Calls on a block's own PROPERTY, left (review, 2026-12-24; package 43A):** a PROPERTY named like a PROGRAM is taken as the PROGRAM; PRIVATE and PROTECTED are not checked on a bare head (`checkDottedFunctionCallAccess`, `analyzer.ts`); the own result `Val.Clear().Done` has no type; a PROPERTY without a GET is not refused. All fail in g++.
 - **Compiling with many libraries, renamed declarations (fixed, same branch):** `respellClashRenames` (`clash-renames.ts`) scanned all sources of a library for every renamed name, also
   without a message to show it in. It now reads them only for a name in a message, once per library. 41 stub packs: 12 s before, 4.5 s now (39b9762: 4.5 s), generated C++ byte-identical.
   Left: a run without libraries takes 1.3 s against 0.9 s at 39b9762, all in Chevrotain's `performSelfAnalysis` (`containsPath`): the grammar grew. A fixed cost once per process.
@@ -748,7 +751,6 @@ This file is the summary; that file is the detail.
   - 37B: a pointer is no longer typed as what it points to; `REFERENCE TO POINTER TO` works. `q - p` is an INT for every pointee.
   - 40A: a CASE range ends where the selector's type does, with a warning, in every set. 40C: TO_STRING, TO_WSTRING and TO_BOOL of an address warn; `strucpp_force_capture` returns 5 also while a global's lock is held.
 - **A default that completes a list (`addWrittenNodes`, `type-defaults.ts`, `wip/merge-clean`):** a TEST's own variable K was read in a TYPE's default K where an earlier pass had completed the list. Test: `cli-test-type-defaults`.
-- **Calls on a block's own PROPERTY, left (review, 2026-12-24; package 43A):** a PROPERTY named like a PROGRAM, PRIVATE and PROTECTED on a bare head, the own result `Val.Clear().Done`, a PROPERTY without a GET: accepted, and g++ fails.
 - **Hunts 20, 23 and 24 are read:** packages 40A, 40B, 41A, 41B, 42A and 42B. Hunts 25 (start-up time) and 26 (call results) are running.
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.

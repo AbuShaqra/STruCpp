@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const TWINCAT_PROFILE = {
@@ -157,5 +158,80 @@ int main() {
       messages(`${on}.Missing();`).map((m) => m.replaceAll(`'${on}'`, "'@'"));
     expect(named("itf")).toHaveLength(1);
     expect(messages("itf.Add('text');")).toEqual(messages("_x.Add('text');"));
+  });
+
+  /** A library made from a manual, which leaves out the CONSTANT of `Add`. */
+  const ARGS = `
+INTERFACE I_Args
+METHOD Clear : I_Args END_METHOD
+METHOD Add : I_Args VAR_IN_OUT value : STRING; END_VAR END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Args IMPLEMENTS I_Args
+VAR_OUTPUT log : STRING; END_VAR
+METHOD Clear : I_Args log := ''; Clear := THIS^; END_METHOD
+METHOD Add : I_Args VAR_IN_OUT value : STRING; END_VAR log := CONCAT(log, value); value := 'set'; Add := THIS^; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Msg
+VAR_OUTPUT a : FB_Args; END_VAR
+PROPERTY PUBLIC args : I_Args GET args := a; END_GET END_PROPERTY
+END_FUNCTION_BLOCK`;
+  const ON_LIBRARY: [string, string][] = [
+    ["i.Clear().Add(K); s := f.log;", "abc"],
+    ["own.Clear().Add(K).Add('x'); s := f.log;", "abcx"],
+    ["own.Clear(); own.Add(K); s := f.log;", "abc"],
+    ["m.args.Clear().Add(K).Add(K); s := m.a.log;", "abcabc"],
+    ["v := 'v'; m.args.Clear().Add(v); s := CONCAT(m.a.log, v);", "vset"],
+    ["s := K;", "abc"],
+  ];
+
+  it("takes a constant for the VAR_IN_OUT of a library's INTERFACE", () => {
+    const library = compileStlib([{ source: ARGS, fileName: "args.st" }], {
+      name: "ArgLib",
+      version: "1.0.0",
+      namespace: "arglib",
+      ...TWINCAT_PROFILE,
+    });
+    expect(library.errors).toEqual([]);
+    const build = (features: string[]): ReturnType<typeof compile> =>
+      compile(
+        `VAR_GLOBAL CONSTANT K : STRING := 'abc'; END_VAR
+FUNCTION_BLOCK FB_L
+VAR_OUTPUT out : ARRAY[0..${ON_LIBRARY.length - 1}] OF STRING; END_VAR
+VAR f : FB_Args; i : I_Args := f; m : FB_Msg; s, v : STRING; END_VAR
+PROPERTY own : I_Args GET own := f; END_GET END_PROPERTY
+${ON_LIBRARY.map(([code], n) => `${code} out[${n}] := s;`).join("\n")}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : FB_L; END_VAR h(); END_PROGRAM`,
+        {
+          features,
+          headerFileName: "generated.hpp",
+          libraries: [library.archive],
+        },
+      );
+    const { features } = TWINCAT_PROFILE;
+    const result = build(features);
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const output = compileAndRunStandalone({
+      tempDir: dir,
+      pchPath: pch,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "propcall_library",
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  static strucpp::Program_MAIN prog;
+  prog.run();
+  for (int i = 0; i < ${ON_LIBRARY.length}; i++) std::cout << prog.H.OUT[i].get().c_str() << "\\n";
+}
+`,
+    });
+    expect(output.trim().split(/\r?\n/)).toEqual(ON_LIBRARY.map(([, v]) => v));
+    const refused = build([...features, "-library_inout_arguments"]).errors.map(
+      (e) => e.message,
+    );
+    expect(refused).toContain(
+      "VAR_IN_OUT 'value' must be bound to a variable, not the constant 'K'",
+    );
   });
 });
