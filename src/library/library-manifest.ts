@@ -494,8 +494,9 @@ export interface LibraryTypeEntry {
   /** Outermost reference level of an alias of a POINTER TO / REF_TO ARRAY. */
   referenceKind?: ReferenceKind;
   /** The values of an enumeration in declaration order, each with its
-   *  explicit integer value when written; absent in older archives. */
-  members?: Array<{ name: string; value?: number }>;
+   *  explicit integer value when written, past 2^53 as its decimal digits;
+   *  absent in older archives. */
+  members?: Array<{ name: string; value?: number | string }>;
   /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
   qualifiedOnly?: true;
   /** An alias of BIT (`baseType` BOOL); absent in older archives. */

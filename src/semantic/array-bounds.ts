@@ -56,6 +56,7 @@ import { FEATURES, hasFeature } from "../dialect.js";
 import {
   arrayElementType,
   constantLookupOf,
+  recordedEnumNumbers,
 } from "../library/constant-lookup.js";
 import {
   accessSteps,
@@ -292,6 +293,19 @@ export function libraryConstantTable(
   return out;
 }
 
+/** The number of a library enumeration's value: a bigint when a double does not hold it. */
+type LibraryEnumValue = number | bigint;
+
+/** `value` as an evaluation gives it. */
+function recordedValue(value: LibraryEnumValue): {
+  value: number;
+  exact?: bigint;
+} {
+  return typeof value === "bigint"
+    ? { value: Number(value), exact: value }
+    : { value };
+}
+
 /**
  * The recorded values of library enumeration members by upper-case name, and
  * by `TYPE.MEMBER`, aliases of the type included. `null` means a name is
@@ -299,15 +313,15 @@ export function libraryConstantTable(
  */
 export function libraryEnumValueTable(
   archives: readonly StlibArchive[],
-): Map<string, number | null> {
-  const out = new Map<string, number | null>();
-  const add = (name: string, value: number | undefined): void => {
+): Map<string, LibraryEnumValue | null> {
+  const out = new Map<string, LibraryEnumValue | null>();
+  const add = (name: string, value: LibraryEnumValue): void => {
     const upper = name.toUpperCase();
     if (out.has(upper)) {
       if (out.get(upper) !== value) out.set(upper, null);
       return;
     }
-    out.set(upper, value ?? null);
+    out.set(upper, value);
   };
   /** Each enumeration's names: its own and those of its aliases. */
   const namesOf = new Map<string, string[]>();
@@ -332,22 +346,12 @@ export function libraryEnumValueTable(
       if (t.cppName !== undefined && t.cppName !== t.name) {
         names.push(t.cppName);
       }
-      let next = 0;
-      let known = true;
-      for (const member of t.members) {
-        let value: number | undefined;
-        if (member.value !== undefined) {
-          value = member.value;
-          known = true;
-        } else if (known) {
-          value = next;
-        } else {
-          known = false;
-        }
-        if (value !== undefined) {
-          next = value + 1;
-          known = true;
-        }
+      const numbers = recordedEnumNumbers(t.members);
+      for (const [i, member] of t.members.entries()) {
+        const exact = numbers[i]!;
+        const value = Number.isSafeInteger(Number(exact))
+          ? Number(exact)
+          : exact;
         if (t.qualifiedOnly !== true) add(member.name, value);
         for (const name of names) add(`${name}.${member.name}`, value);
       }
@@ -611,7 +615,7 @@ class BoundResolver {
   /** Member keys on a reference cycle (reported as the unsettled enumeration). */
   private readonly cyclicKeys = new Set<string>();
   /** Bare library enum member values; null when ambiguous or unknown. */
-  private readonly libraryEnum: ReadonlyMap<string, number | null>;
+  private readonly libraryEnum: ReadonlyMap<string, LibraryEnumValue | null>;
   /** The enumerations a library's constants are of. */
   private readonly libraryEnumerations: ReadonlySet<string>;
   /** The member names of the enumeration whose value is being evaluated. */
@@ -650,7 +654,7 @@ class BoundResolver {
       string,
       ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
     > = new Map(),
-    libraryEnum: ReadonlyMap<string, number | null> = new Map(),
+    libraryEnum: ReadonlyMap<string, LibraryEnumValue | null> = new Map(),
     private readonly namedGlobalLists = true,
     /** Feature sizeof_bounds: `SIZEOF(T)` is a constant. */
     sizes?: TypeSizeOptions,
@@ -1103,7 +1107,7 @@ class BoundResolver {
           ? undefined
           : value === null
             ? { known: false, library: true }
-            : { known: true, value, library: true };
+            : { known: true, value: Number(value), library: true };
       }
       const own = head === this.enumContextKey;
       if (this.enumKnown.has(key)) {
@@ -1155,8 +1159,8 @@ class BoundResolver {
     }
     if (!this.library.has(upper) && this.libraryEnum.has(upper)) {
       const value = this.libraryEnum.get(upper);
-      return typeof value === "number"
-        ? { known: true, value, library: true }
+      return value !== undefined && value !== null
+        ? { known: true, value: Number(value), library: true }
         : { known: false, library: true };
     }
     return undefined;
@@ -1467,7 +1471,9 @@ class BoundResolver {
       this.libraryEnum.has(upper)
     ) {
       const value = this.libraryEnum.get(upper);
-      return typeof value === "number" ? { value } : { unknown: upper };
+      return value !== undefined && value !== null
+        ? recordedValue(value)
+        : { unknown: upper };
     }
     const member = this.bareMembers.get(upper);
     if (typeof member === "number") {
@@ -1525,7 +1531,9 @@ class BoundResolver {
   }
 
   /** The value of `LA_E.V0`, a library's enumeration value; null when it records none, undefined for any other name. */
-  private libraryEnumMember(v: VariableExpression): number | null | undefined {
+  private libraryEnumMember(
+    v: VariableExpression,
+  ): LibraryEnumValue | null | undefined {
     const head = v.name.toUpperCase();
     if (
       v.fieldAccess.length !== 1 ||
@@ -3334,7 +3342,7 @@ class BoundResolver {
         if (libraryValue !== undefined) {
           return libraryValue === null
             ? { unknown: dotted }
-            : { value: libraryValue };
+            : recordedValue(libraryValue);
         }
         // `s.K`: a member of a variable is no constant
         if (expr.globalDot === undefined && this.namesVariable(head)) {
@@ -3671,7 +3679,7 @@ export interface BoundOptions {
     ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
   >;
   /** Upper-cased library enumeration member names → recorded values (null when unavailable). */
-  libraryEnumValues?: ReadonlyMap<string, number | null>;
+  libraryEnumValues?: ReadonlyMap<string, LibraryEnumValue | null>;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
   /** The loaded libraries, whose types constants and their elements may have. */
