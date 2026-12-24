@@ -287,18 +287,24 @@ END_PROGRAM`,
     ).toBe("1 1 2 2 2 22 2");
   });
 
-  it("is refused where two libraries have a list of the name", () => {
-    const own = `VAR_GLOBAL own : INT; END_VAR\n${LB}`;
-    for (const [, options] of WITH) {
-      const found = group(options, "other", "other", own).errors;
-      expect(found.length).toBeGreaterThan(0);
-      for (const e of found) {
-        expect(e.message).toMatch(
-          /^'LA\.\w+' names the '\w+' of library LA, which a declaration of the same name hides here$/,
-        );
-      }
-    }
-  });
+  it.skipIf(!hasGpp).each(WITH)(
+    "reaches it where two libraries have a list of the name in %s",
+    (_, options) => {
+      const own = `VAR_GLOBAL own : INT; END_VAR\n${LB}`;
+      const { archives, errors } = group(options, "other", "other", own);
+      expect(errors).toEqual([]);
+      expect(
+        run(
+          `PROGRAM Main VAR w : ARRAY[1..7] OF INT; f : FBB; END_VAR
+w[1] := Fb(); f(g := 9); w[2] := f.q; w[3] := f.M(); w[4] := Fc(); w[5] := g; w[6] := Fd(); w[7] := Fown();
+END_PROGRAM`,
+          7,
+          options,
+          archives,
+        ),
+      ).toBe("1 1 2 2 2 22 2");
+    },
+  );
 
   it("still needs library_namespaces", () => {
     expect(group({}, "LA").errors.map((e) => e.message)).toContain(
