@@ -399,7 +399,7 @@ export function separateFromDependencies(
   };
   const text = [...sources.values()]
     .join("\n")
-    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
+    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, " ")
     .toUpperCase();
   const written = new Set(
     [...text.matchAll(/([A-Z_]\w*)\s*\.\s*(?=([A-Z_]\w*))/g)].map(

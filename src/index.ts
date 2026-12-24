@@ -1911,8 +1911,9 @@ function refusedNameDeclarations(
     const text = sources.get(file);
     if (text === undefined) continue;
     const lineStart = [0];
-    for (let i = 0; i < text.length; i++) {
-      if (text[i] === "\n") lineStart.push(i + 1);
+    const lines = withLineFeeds(text);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] === "\n") lineStart.push(i + 1);
     }
     const refusedAt = errs.filter((e) => {
       const code =

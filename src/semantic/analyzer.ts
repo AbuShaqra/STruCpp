@@ -255,6 +255,7 @@ import {
   integerTypeRange,
 } from "../literal-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
+import { withLineFeeds } from "../il/il-detector.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
 import {
   exactTimeLiteralNanoseconds,
@@ -2302,12 +2303,13 @@ export class SemanticAnalyzer {
     member: string,
   ): void {
     const span = expr.sourceSpan;
-    const text =
+    const source =
       this.options.sources?.get(span.file ?? "") ??
       (this.testFileSource !== undefined &&
       (span.file ?? this.testFileSource.file) === this.testFileSource.file
         ? this.testFileSource.text
         : undefined);
+    const text = source === undefined ? undefined : withLineFeeds(source);
     let parts = [expr.name, member];
     if (text !== undefined && span.endLine === span.startLine) {
       let start = 0;
@@ -4125,7 +4127,7 @@ export class SemanticAnalyzer {
       if (!dropped) return;
       const span = literal.sourceSpan;
       const nul = open + 1 + body.length;
-      const before = raw.substring(0, nul);
+      const before = withLineFeeds(raw.substring(0, nul));
       const breaks = before.split("\n").length - 1;
       this.addWarning(
         `${wide ? "$0000" : "$00"} ends the ${wide ? "WSTRING" : "STRING"}; the rest of the literal is dropped`,
@@ -5312,7 +5314,7 @@ export class SemanticAnalyzer {
         const codePoint = raw.codePointAt(i)!;
         if (codePoint <= 0x7f || cp1252Byte(codePoint) !== undefined) continue;
         const span = literal.sourceSpan;
-        const before = raw.substring(0, i);
+        const before = withLineFeeds(raw.substring(0, i));
         const breaks = before.split("\n").length - 1;
         const line = span.startLine + breaks;
         const column =
