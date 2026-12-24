@@ -11710,13 +11710,15 @@ export class CodeGenerator {
         (ix) =>
           !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
       );
-    // With the ones before it, as written; one that runs code runs once
+    // A bit store names its element twice: an index that runs code runs once
+    const twice = this.lastFieldBitIndex(target) !== undefined;
+    // With the ones before it, as written
     const early = indices.slice(
       0,
       indices
         .map(
           (ix) =>
-            this.runsCode(ix) ||
+            (twice && this.runsCode(ix)) ||
             this.indexTakesOtherLock(ix, target.name.toUpperCase()),
         )
         .lastIndexOf(true) + 1,
