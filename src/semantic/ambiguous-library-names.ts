@@ -278,12 +278,36 @@ class UseCollector {
         }
         case "TypeReference": {
           const t = n as TypeReference;
+          // The bounds and lengths, which walkAST does not enter
+          for (const e of [
+            ...(t.unresolvedArray?.dimensions ?? []).flatMap((d) => [
+              d.start,
+              d.end,
+            ]),
+            t.lengthExpression,
+            t.elementLengthExpression,
+          ]) {
+            if (e !== undefined) this.walk(scope, e, locals);
+          }
+          for (const length of [t.maxLength, t.elementMaxLength]) {
+            if (typeof length !== "string") continue;
+            this.use(
+              scope,
+              length.replace(/^\./, ""),
+              t.sourceSpan,
+              locals,
+              true,
+            );
+          }
           if (t.libraryQualified !== undefined) break;
           for (const text of [t.name, t.elementTypeName]) {
             if (text === undefined) continue;
             const bare = text.replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "");
             if (bare.includes(".")) continue;
             this.use(scope, bare, t.sourceSpan, locals, true);
+          }
+          if (t.inlineDefinition !== undefined) {
+            this.walk(scope, t.inlineDefinition, locals);
           }
           // An array of arrays' element, before lowering hoists it to a TYPE
           if (t.elementArray !== undefined) {

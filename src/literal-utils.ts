@@ -422,3 +422,9 @@ export function decodeStringLiteral(image: string): string {
   }
   return out;
 }
+
+/** `value` as a number that is written as `value` is; undefined where its double is another. */
+export function exactNumber(value: bigint): number | undefined {
+  const number = Number(value);
+  return String(number) === value.toString() ? number : undefined;
+}

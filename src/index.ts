@@ -98,6 +98,7 @@ import {
 import {
   libraryConstantTable,
   libraryEnumValueTable,
+  recordOf,
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import {
@@ -2901,6 +2902,7 @@ function runPipeline(
           mergedOptions.globalConstants ?? {},
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
+            libraries: mergedOptions.libraries,
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
             namedGlobalLists: hasFeature(
               dialect.features,
@@ -2971,9 +2973,9 @@ function runPipeline(
                 ...(fb.temps ?? []),
               ].map((m) => m.name);
               const constants = new Map(
-                (fb.locals ?? [])
+                [...fb.inputs, ...(fb.locals ?? [])]
                   .filter((m) => m.readOnly === true)
-                  .map((m) => [m.name.toUpperCase(), m.value]),
+                  .map((m) => [m.name.toUpperCase(), recordOf(m)]),
               );
               return {
                 members,

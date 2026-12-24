@@ -670,7 +670,7 @@ END_PROGRAM
     expect(errorsOf(source)).toEqual([message]);
   });
 
-  it("the elements of a library's constant, whose values its archive does not record", () => {
+  it("the elements of a library's constant whose values an older archive does not record", () => {
     const { archive } = compileStlib(
       [
         {
@@ -681,6 +681,7 @@ END_PROGRAM
       ],
       { name: "LA", version: "1.0.0", namespace: "la" },
     );
+    for (const g of archive.manifest.globals ?? []) delete g.constantValue;
     expect(
       errorsOf(
         "PROGRAM Main VAR a : ARRAY[0..KA[1]] OF INT; END_VAR END_PROGRAM\n",

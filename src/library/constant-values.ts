@@ -177,7 +177,7 @@ export function constantPathType(
   return type;
 }
 
-function accessSteps(path: VariableExpression): readonly AccessStep[] {
+export function accessSteps(path: VariableExpression): readonly AccessStep[] {
   return (
     path.accessChain ??
     (path.subscripts.length > 0

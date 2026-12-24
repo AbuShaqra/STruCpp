@@ -124,6 +124,23 @@ export interface LibraryFunctionEntry {
 }
 
 /**
+ * The value of a constant of a library: a typed literal of an integer, a bit
+ * string or BOOL (`LINT#5`, `BOOL#TRUE`; an enumeration's is of its base
+ * type), or the parts of an ARRAY or STRUCT that have one.
+ */
+export type LibraryConstantValue =
+  | string
+  | {
+      bounds: Array<[number, number]>;
+      /** The elements in row order, null without a value; the last one stands for the rest. */
+      elements: Array<LibraryConstantValue | null>;
+    }
+  | {
+      /** By upper-case name; a member without a value is left out. */
+      members: Record<string, LibraryConstantValue>;
+    };
+
+/**
  * Variable type reference in a library manifest.
  * Stores enough metadata for the codegen to reconstruct the full C++ type,
  * including inline array dimensions and pointer/reference qualifiers.
@@ -168,11 +185,13 @@ export interface LibraryVarType {
   /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_INPUT CONSTANT` or `VAR_IN_OUT CONSTANT`: read-only. */
   readOnly?: true;
   /**
-   * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a
+   * An integer `VAR CONSTANT`'s or `VAR_INPUT CONSTANT`'s value, when its initial value folds to one (a
    * derived block's ARRAY bounds and STRING lengths may name it). Optional, no
    * format bump: absent in older archives and on any other variable.
    */
   value?: number;
+  /** Its value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
+  constantValue?: LibraryConstantValue;
   /** The declaring block was `VAR RETAIN`: retained in every instance, whether
    *  or not the instance itself was declared RETAIN. */
   retain?: true;
@@ -532,6 +551,8 @@ export interface LibraryGlobalEntry {
    * in older archives and for any other global.
    */
   value?: number;
+  /** The CONSTANT's value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
+  constantValue?: LibraryConstantValue;
   /**
    * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
    * runs its FB_init work (the library was compiled with the feature

@@ -37,6 +37,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import type {
+  LibraryConstantValue,
   LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
@@ -49,11 +50,16 @@ import {
   constantLookupOf,
 } from "../library/constant-lookup.js";
 import {
+  accessSteps,
   constantPathInitializer,
   type ConstantLookup,
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
-import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
+import {
+  exactIntegerValue,
+  exactNumber,
+  integerTypeRange,
+} from "../literal-utils.js";
 
 /**
  * A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name.
@@ -107,11 +113,12 @@ function shiftRotateCall<S>(
 }
 
 /**
- * A value, or the name that is no constant with a value (`shared`: a library constant
- * the bare name cannot pick, as several libraries declare it).
+ * A value, or the name that is no constant with a value (`shared`: a name several
+ * libraries declare, the first of them as no constant with a value).
  */
 type Evaluated =
-  | { value: number }
+  /** `exact`: the integer where its double is another. */
+  | { value: number; exact?: bigint }
   | {
       unknown: string;
       shared?: true;
@@ -119,18 +126,49 @@ type Evaluated =
       libraryMember?: true;
     };
 
-/** A name some library declares as a constant, by upper case. */
-export interface LibraryConstant {
-  /**
-   * The value recorded for the declaration the name reaches, that of the
-   * first library declaring it; undefined when that one is no constant.
-   */
-  value: number | undefined;
-  /** More than one library declares the name: a bare reference takes no value. */
+/** What an archive records of a constant's value: `value` a safe integer, else `constantValue`. */
+export interface RecordedConstant {
+  value?: number;
+  constantValue?: LibraryConstantValue;
+}
+
+/** The recorded value of a manifest entry. */
+export function recordOf(entry: RecordedConstant): RecordedConstant {
+  const { value, constantValue } = entry;
+  return {
+    ...(value !== undefined ? { value } : {}),
+    ...(constantValue !== undefined ? { constantValue } : {}),
+  };
+}
+
+/** The type and value of a recorded literal (`LINT#5`, `BOOL#TRUE`). */
+function recordedLiteral(
+  text: string,
+): { type: string; value: bigint } | undefined {
+  const [, type, digits] = /^(\w+)#(-?\d+|TRUE|FALSE)$/.exec(text) ?? [];
+  return type === undefined || digits === undefined
+    ? undefined
+    : {
+        type,
+        value:
+          digits === "TRUE" ? 1n : digits === "FALSE" ? 0n : BigInt(digits),
+      };
+}
+
+/** The most elements and members of a constant an archive records. */
+const RECORDED_PARTS = 65536;
+
+/**
+ * A name some library declares as a constant, by upper case, with the value
+ * recorded for the first library's declaration, which the name reaches; none
+ * when that one is no constant.
+ */
+export interface LibraryConstant extends RecordedConstant {
+  /** More than one library declares the name: a bare reference takes the first one's value. */
   shared: boolean;
   /** Some library records a value for a constant of this name. */
   recorded: boolean;
-  /** The declared type of a constant one library declares, an alias or subrange as its base type. */
+  /** The declared type of that declaration, an alias or subrange as its base type. */
   type?: string;
   /** That type is an enumeration. */
   enumeration?: true;
@@ -146,7 +184,7 @@ export function libraryConstantTable(
 ): Map<string, LibraryConstant> {
   const declaredBy = new Map<string, Set<string>>();
   /** The first declaration's recorded value, or null when it is no constant. */
-  const first = new Map<string, number | undefined | null>();
+  const first = new Map<string, RecordedConstant | null>();
   const constantNames = new Set<string>();
   const recorded = new Set<string>();
   const types = new Map<string, { name: string; archive: StlibArchive }>();
@@ -198,18 +236,20 @@ export function libraryConstantTable(
   };
   for (const archive of archives) {
     const m = archive.manifest;
-    const constants = new Map<string, number | undefined>();
+    const constants = new Map<string, RecordedConstant>();
     for (const g of m.globals ?? []) {
       if (g.constant !== true) continue;
       for (const written of [g.name, g.cppName]) {
         if (written === undefined) continue;
         const upper = written.toUpperCase();
-        if (!constants.has(upper)) constants.set(upper, g.value);
+        if (!constants.has(upper)) constants.set(upper, recordOf(g));
         constantNames.add(upper);
         if (!types.has(upper)) {
           types.set(upper, { name: g.type.toUpperCase(), archive });
         }
-        if (g.value !== undefined) recorded.add(upper);
+        if (g.value !== undefined || g.constantValue !== undefined) {
+          recorded.add(upper);
+        }
       }
     }
     // A FUNCTION of the name (iec-std-functions' NEG) gives way to the constant
@@ -221,7 +261,7 @@ export function libraryConstantTable(
         libraries.add(m.name);
         declaredBy.set(upper, libraries);
         if (!first.has(upper)) {
-          first.set(upper, constants.has(upper) ? constants.get(upper) : null);
+          first.set(upper, constants.get(upper) ?? null);
         }
       }
     }
@@ -229,10 +269,12 @@ export function libraryConstantTable(
   const out = new Map<string, LibraryConstant>();
   for (const name of constantNames) {
     out.set(name, {
-      value: first.get(name) ?? undefined,
+      ...first.get(name),
       shared: (declaredBy.get(name)?.size ?? 0) > 1,
       recorded: recorded.has(name),
-      ...(declaredBy.get(name)?.size === 1 ? standsFor(types.get(name)!) : {}),
+      ...((first.get(name) ?? null) !== null
+        ? standsFor(types.get(name)!)
+        : {}),
     });
   }
   return out;
@@ -313,9 +355,9 @@ type Declared = Map<string, VarDeclaration | typeof VARIABLE>;
 
 /**
  * The member names of one library FUNCTION_BLOCK, by upper case: a CONSTANT's
- * recorded value (null when the archive has none), VARIABLE for a variable.
+ * recorded value (empty when the archive has none), VARIABLE for a variable.
  */
-type LibraryMembers = ReadonlyMap<string, number | null | typeof VARIABLE>;
+type LibraryMembers = ReadonlyMap<string, RecordedConstant | typeof VARIABLE>;
 
 /** The names one declaration level adds: a POU's, a METHOD's or a library base's. */
 type ScopeLevel =
@@ -329,23 +371,36 @@ type ScopeLevel =
  */
 type Scope = readonly ScopeLevel[];
 
+/** A constant's declaration and the levels its initial value is read in. */
+interface ScopedDeclaration {
+  root: VarDeclaration;
+  levels: readonly LocalLevel[];
+}
+
+/** A path into a constant, without a list's name. */
+interface ScopedPath extends ScopedDeclaration {
+  path: VariableExpression;
+}
+
 /** A level's tables, as {@link BoundResolver} looks names up. */
 interface LocalLevel {
   constants: Constants;
   decls: Declared;
-  /** Names this level declares VAR_EXTERNAL CONSTANT: their declaration is a global's. */
-  externals?: ReadonlySet<string>;
+  /** The global declaration of each name this level declares VAR_EXTERNAL CONSTANT. */
+  externals?: ReadonlyMap<string, ScopedDeclaration>;
   /** Names this level declares a variable (VAR_EXTERNAL included). */
   variables?: ReadonlySet<string>;
-  /** The level of a library FUNCTION_BLOCK. */
-  library?: true;
+  /** The level of a library FUNCTION_BLOCK: its constants' recorded values. */
+  library?: ReadonlyMap<string, RecordedConstant>;
 }
 
-/** Integer values of the FUNCTION_BLOCK constants the last `resolveArrayBounds` of their unit folded. */
-const LOCAL_VALUES = new WeakMap<VarDeclaration, number>();
+/** Values of the FUNCTION_BLOCK constants the last `resolveArrayBounds` of their unit folded. */
+const LOCAL_VALUES = new WeakMap<VarDeclaration, RecordedConstant>();
 
-/** The integer value of a FUNCTION_BLOCK's `VAR CONSTANT`, when its initial value folds to one. */
-export function localConstantValue(decl: VarDeclaration): number | undefined {
+/** The value of a FUNCTION_BLOCK's constant for the manifest, when its initial value folds to one. */
+export function localConstantValue(
+  decl: VarDeclaration,
+): RecordedConstant | undefined {
   return LOCAL_VALUES.get(decl);
 }
 
@@ -360,26 +415,99 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
   );
 }
 
+/** The integer an archive records for a constant; undefined for any other value. */
+function recordedInteger(
+  entry: RecordedConstant,
+): { value: number; exact?: bigint } | undefined {
+  if (entry.value !== undefined) return { value: entry.value };
+  const literal =
+    typeof entry.constantValue === "string"
+      ? recordedLiteral(entry.constantValue)
+      : undefined;
+  return literal === undefined || literal.type === "BOOL"
+    ? undefined
+    : { value: Number(literal.value), exact: literal.value };
+}
+
 /** The type of a constant whose declaration is not known here. */
 const UNKNOWN_TYPE = "?";
 
 /** A result's value as an exact integer, when its double holds one (2^53 included). */
 function safe(result: Evaluated): bigint | undefined {
-  if (!("value" in result) || !Number.isInteger(result.value)) return undefined;
+  if (!("value" in result)) return undefined;
+  if (result.exact !== undefined) return result.exact;
+  if (!Number.isInteger(result.value)) return undefined;
   return BigInt(result.value);
 }
 
-/** The integer or bit-string type `typeName` comes to through `unit`'s aliases, upper-cased. */
-function baseTypeName(unit: CompilationUnit, typeName: string): string {
+/**
+ * The integer or bit-string type `typeName` comes to through the aliases and
+ * subranges of `unit` and of `libraries`, upper-cased.
+ */
+function baseTypeName(
+  unit: CompilationUnit,
+  typeName: string,
+  libraries: readonly StlibArchive[] = [],
+): string {
   let name = typeName.toUpperCase();
   for (let depth = 0; depth < 16; depth++) {
     const def = typeNamed(unit, name)?.definition;
-    if (def?.kind === "TypeReference") name = def.name.toUpperCase();
-    else if (def?.kind === "SubrangeDefinition") {
+    if (def === undefined) {
+      const of = libraryTypeEntry(name, libraries);
+      if (
+        of?.kind !== "alias" ||
+        of.baseType === undefined ||
+        of.arrayDimensions !== undefined ||
+        (of.referenceKind ?? "none") !== "none"
+      ) {
+        break;
+      }
+      name = of.baseType.toUpperCase();
+    } else if (def.kind === "TypeReference") name = def.name.toUpperCase();
+    else if (def.kind === "SubrangeDefinition") {
       name = def.baseType.name.toUpperCase();
     } else break;
   }
   return name;
+}
+
+/** The type `upper` names in the first of `libraries` declaring it. */
+function libraryTypeEntry(
+  upper: string,
+  libraries: readonly StlibArchive[],
+): LibraryTypeEntry | undefined {
+  for (const { manifest } of libraries) {
+    const found = manifest.types.find(
+      (t) => (t.cppName ?? t.name).toUpperCase() === upper,
+    );
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A recorded value as a literal of its type at `at`'s place. */
+function recordedExpression(
+  at: Expression,
+  { type, value }: { type: string; value: bigint },
+): Expression {
+  const literal = {
+    kind: "LiteralExpression",
+    sourceSpan: at.sourceSpan,
+  } as const;
+  return type === "BOOL"
+    ? {
+        ...literal,
+        literalType: "BOOL",
+        value: value === 1n,
+        rawValue: value === 1n ? "TRUE" : "FALSE",
+      }
+    : {
+        ...literal,
+        literalType: "INT",
+        value: Number(value),
+        rawValue: `${type}#${value}`,
+        typePrefix: type,
+      };
 }
 
 /** `value` as an integer literal at `at`'s place, its text exact (signed, as `literal` writes one). */
@@ -472,6 +600,8 @@ class BoundResolver {
     private readonly namedGlobalLists = true,
     /** Feature sizeof_bounds: `SIZEOF(T)` is a constant. */
     sizes?: TypeSizeOptions,
+    /** The libraries whose types the constants may have. */
+    private readonly libraries: readonly StlibArchive[] = [],
   ) {
     if (sizes !== undefined) {
       this.sizes = new TypeSizes(
@@ -945,7 +1075,7 @@ class BoundResolver {
     into: Constants,
     keep: ReadonlySet<string> = new Set(),
     decls: Declared = new Map(),
-    externals?: Set<string>,
+    externals?: Map<string, ScopedDeclaration>,
     variables?: Set<string>,
   ): void {
     for (const block of blocks) {
@@ -965,10 +1095,8 @@ class BoundResolver {
           this.variablesOf.set(into, declared);
           if (external && decl.initialValue === undefined) {
             into.set(upper, this.externalConstant(upper) ?? null);
-            const global = this.globalDecls.get(upper);
-            if (global !== undefined && global !== VARIABLE) {
-              externals?.add(upper);
-            }
+            const global = this.externalDeclaration(upper);
+            if (global !== undefined) externals?.set(upper, global);
           } else if (block.isConstant) {
             into.set(upper, decl.initialValue ?? null);
             decls.set(upper, decl);
@@ -983,30 +1111,51 @@ class BoundResolver {
   }
 
   /**
-   * The value of the global constant a `VAR_EXTERNAL CONSTANT` names: the
-   * file-level one, else the one a single CONFIGURATION declares.
+   * The global constant a `VAR_EXTERNAL CONSTANT` names: the file-level one,
+   * else the one a single CONFIGURATION declares.
    */
+  private externalDeclaration(upper: string): ScopedDeclaration | undefined {
+    const file = this.globalDecls.get(upper);
+    if (file !== undefined) {
+      return file === VARIABLE ? undefined : { root: file, levels: [] };
+    }
+    if (this.globals.has(upper)) return undefined;
+    const owners = this.configurationsOf(upper);
+    if (owners.length !== 1) return undefined;
+    const level = this.levelOf({ blocks: owners[0]!.varBlocks });
+    const root = level.decls.get(upper);
+    return root === undefined || root === VARIABLE
+      ? undefined
+      : { root, levels: [level] };
+  }
+
+  /** The CONFIGURATIONs that declare a constant `upper`. */
+  private configurationsOf(upper: string): CompilationUnit["configurations"] {
+    return this.ast.configurations.filter((c) =>
+      c.varBlocks.some(
+        (b) =>
+          b.isConstant &&
+          b.blockType !== "VAR_EXTERNAL" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ),
+    );
+  }
+
+  /** The value of the global constant a `VAR_EXTERNAL CONSTANT` names. */
   externalConstant(upper: string): number | undefined {
-    const entry = this.globals.get(upper);
     const outer = this.locals;
     this.locals = [];
     let result: Evaluated | undefined;
-    if (entry !== undefined) {
-      if (entry !== VARIABLE) result = this.constant(upper);
+    if (this.globals.has(upper)) {
+      if (this.globals.get(upper) !== VARIABLE) result = this.constant(upper);
     } else {
-      const owners = this.ast.configurations.filter((c) =>
-        c.varBlocks.some(
-          (b) =>
-            b.isConstant &&
-            b.declarations.some((d) =>
-              d.names.some((n) => n.toUpperCase() === upper),
-            ),
-        ),
-      );
-      if (owners.length === 1) {
-        this.enter([{ blocks: owners[0]!.varBlocks }]);
+      const found = this.externalDeclaration(upper);
+      if (found !== undefined) {
+        this.locals = found.levels;
         result = this.constant(upper);
-      } else if (owners.length === 0) {
+      } else if (this.configurationsOf(upper).length === 0) {
         result = this.libraryConstant(upper, false);
       }
     }
@@ -1016,32 +1165,40 @@ class BoundResolver {
 
   /** Use the names of `scope` until the next call. */
   enter(scope: Scope): void {
-    this.locals = scope.map((level) => {
-      if (level.members !== undefined) {
-        return {
-          constants: new Map(level.members),
-          decls: new Map(),
-          library: true,
-        };
+    this.locals = scope.map((level) => this.levelOf(level));
+  }
+
+  /** The tables of one declaration level. */
+  private levelOf(level: ScopeLevel): LocalLevel {
+    if (level.members !== undefined) {
+      const library = new Map<string, RecordedConstant>();
+      const constants: Constants = new Map();
+      for (const [name, member] of level.members) {
+        constants.set(
+          name,
+          member === VARIABLE ? VARIABLE : (member.value ?? null),
+        );
+        if (member !== VARIABLE) library.set(name, member);
       }
-      const externals = new Set<string>();
-      const variables = new Set<string>();
-      const local: LocalLevel = {
-        constants: new Map(),
-        decls: new Map(),
-        externals,
-        variables,
-      };
-      this.addConstants(
-        level.blocks,
-        local.constants,
-        new Set(),
-        local.decls,
-        externals,
-        variables,
-      );
-      return local;
-    });
+      return { constants, decls: new Map(), library };
+    }
+    const externals = new Map<string, ScopedDeclaration>();
+    const variables = new Set<string>();
+    const local: LocalLevel = {
+      constants: new Map(),
+      decls: new Map(),
+      externals,
+      variables,
+    };
+    this.addConstants(
+      level.blocks,
+      local.constants,
+      new Set(),
+      local.decls,
+      externals,
+      variables,
+    );
+    return local;
   }
 
   /** Whether `name` is declared in the levels `enter` set. */
@@ -1170,9 +1327,16 @@ class BoundResolver {
       let result: Evaluated;
       if (typeof entry === "number") result = { value: entry };
       else if (entry === null) {
-        return levels[levels.length - 1]?.library === true
-          ? { unknown: upper, libraryMember: true }
-          : { unknown: upper };
+        const library = levels[levels.length - 1]?.library?.get(upper);
+        if (library === undefined) return { unknown: upper };
+        return (
+          recordedInteger(library) ?? {
+            unknown: upper,
+            ...(library.constantValue === undefined
+              ? { libraryMember: true as const }
+              : {}),
+          }
+        );
       } else if (this.evaluating.has(entry)) {
         return { unknown: upper };
       } else {
@@ -1220,19 +1384,19 @@ class BoundResolver {
 
   /**
    * A library constant's recorded value. A bare name several libraries
-   * declare has none (`shared` when one of them records a value).
+   * declare is the first one's (`shared` when only another records a value).
    */
   private libraryConstant(upper: string, qualified: boolean): Evaluated {
     const entry = this.library.get(upper);
     if (entry === undefined) return { unknown: upper };
-    if (entry.shared && !qualified) {
-      return entry.recorded
+    const result = recordedInteger(entry);
+    if (result === undefined) {
+      return entry.shared && entry.recorded && !qualified
         ? { unknown: upper, shared: true }
         : { unknown: upper };
     }
-    if (entry.value === undefined) return { unknown: upper };
     this.usedLibrary = true;
-    return { value: entry.value };
+    return result;
   }
 
   /** Set when an evaluation took a library constant's value. */
@@ -1472,7 +1636,7 @@ class BoundResolver {
       decls: Declared;
       constants: Constants;
       levels: readonly LocalLevel[];
-      externals?: ReadonlySet<string>;
+      externals?: ReadonlyMap<string, ScopedDeclaration>;
     }> =
       scope !== "any"
         ? []
@@ -1501,13 +1665,15 @@ class BoundResolver {
         // A library base's constant or an external one: its recorded value
         const entry = constants.get(upper);
         if (entry === undefined || entry === VARIABLE) continue;
-        // A VAR_EXTERNAL CONSTANT names a file-level declaration, read globally
-        if (externals?.has(upper) === true) {
-          const global = this.globalDecls.get(upper);
-          if (global !== undefined && global !== VARIABLE) {
-            const value = this.exactDeclaration(global, [], depth);
-            if (value !== undefined) return value;
-          }
+        // A VAR_EXTERNAL CONSTANT names a global's declaration, read in its scope
+        const global = externals?.get(upper);
+        if (global !== undefined) {
+          const value = this.exactDeclaration(
+            global.root,
+            global.levels,
+            depth,
+          );
+          if (value !== undefined) return value;
         }
         break;
       }
@@ -1542,6 +1708,172 @@ class BoundResolver {
       return undefined;
     }
     return this.heldInType(decl.type.name, value);
+  }
+
+  /**
+   * What an archive records for constant `decl`, read in the entered levels:
+   * its integer value, else a literal or its parts' values.
+   */
+  record(decl: VarDeclaration): RecordedConstant | undefined {
+    const initial = decl.initialValue;
+    if (initial === undefined) return undefined;
+    const result = this.evaluate(initial);
+    // A typed literal is exact (`SINT#16#FF` is -1); the double path reads its digits
+    const exact = this.exact(initial);
+    const value =
+      exact !== undefined && Number.isSafeInteger(Number(exact))
+        ? Number(exact)
+        : "value" in result
+          ? result.value
+          : undefined;
+    if (value !== undefined && Number.isSafeInteger(value)) {
+      return holdsValue(this.ast, decl.type.name, value, this.libraries)
+        ? { value }
+        : undefined;
+    }
+    const constantValue = this.recordParts(decl);
+    return constantValue === undefined ? undefined : { constantValue };
+  }
+
+  /** The value of `decl` as a literal or, for an ARRAY or STRUCT, by its parts. */
+  private recordParts(decl: VarDeclaration): LibraryConstantValue | undefined {
+    const levels = this.locals;
+    const lookup = this.elementLookup();
+    let left = RECORDED_PARTS;
+    const partAt = (
+      type: TypeReference,
+      steps: readonly AccessStep[],
+    ): LibraryConstantValue | undefined => {
+      if ((type.referenceKind ?? "none") !== "none" || --left < 0) {
+        return undefined;
+      }
+      const array = lookup.array(type);
+      if (array !== undefined) {
+        const { bounds, element } = array;
+        const count = bounds.reduce(
+          (n, [low, high]) => n * (high - low + 1n),
+          1n,
+        );
+        if (count > BigInt(left)) {
+          left = -1;
+          return undefined;
+        }
+        const elements: Array<LibraryConstantValue | null> = [];
+        for (let i = 0n; i < count; i++) {
+          const indices: Expression[] = [];
+          let rest = i;
+          for (const [low, high] of [...bounds].reverse()) {
+            const size = high - low + 1n;
+            indices.unshift(
+              exactLiteral(decl.initialValue!, low + (rest % size)),
+            );
+            rest /= size;
+          }
+          elements.push(
+            partAt(element, [...steps, { kind: "subscript", indices }]) ?? null,
+          );
+        }
+        const last = JSON.stringify(elements.at(-1));
+        while (
+          elements.length > 1 &&
+          JSON.stringify(elements.at(-2)) === last
+        ) {
+          elements.pop();
+        }
+        return elements.length === 1 && elements[0] === null
+          ? undefined
+          : {
+              bounds: bounds.map(([low, high]) => [Number(low), Number(high)]),
+              elements,
+            };
+      }
+      const names = this.memberNames(type.name);
+      if (names === undefined)
+        return this.recordLeaf(decl, levels, type, steps);
+      const members: Record<string, LibraryConstantValue> = {};
+      for (const name of names) {
+        const member = lookup.member(type, name);
+        const value =
+          member && partAt(member.type, [...steps, { kind: "field", name }]);
+        if (value !== undefined) members[name.toUpperCase()] = value;
+      }
+      return Object.keys(members).length === 0 ? undefined : { members };
+    };
+    const value = partAt(decl.type, []);
+    return left < 0 ? undefined : value;
+  }
+
+  /** The typed literal of the part of `decl` at `steps`; undefined where its value or type is no integer or BOOL. */
+  private recordLeaf(
+    decl: VarDeclaration,
+    levels: readonly LocalLevel[],
+    type: TypeReference,
+    steps: readonly AccessStep[],
+  ): string | undefined {
+    const base = this.baseType(type.name);
+    const def = typeNamed(this.ast, base)?.definition;
+    const library =
+      def === undefined ? libraryTypeEntry(base, this.libraries) : undefined;
+    const number =
+      def?.kind === "EnumDefinition"
+        ? this.baseType(def.baseType?.name ?? "INT")
+        : library?.kind === "enum"
+          ? this.baseType(library.baseType ?? "INT")
+          : base;
+    const range = valueRange(number);
+    if (base !== "BOOL" && range === undefined) return undefined;
+    const read = (value: Expression): bigint | undefined =>
+      base === "BOOL" ? this.truth(value) : this.exact(value);
+    const path: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: decl.sourceSpan,
+      name: decl.names[0]!,
+      subscripts: steps.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      isDereference: false,
+      accessChain: [...steps],
+    };
+    const value =
+      steps.length === 0
+        ? read(decl.initialValue!)
+        : this.readPath(
+            { root: decl, levels, path },
+            read,
+            base === "BOOL" ? "BOOL" : "number",
+          );
+    if (value === undefined) return undefined;
+    if (range === undefined) return `BOOL#${value === 1n ? "TRUE" : "FALSE"}`;
+    return value < range.min || value > range.max
+      ? undefined
+      : `${number}#${value}`;
+  }
+
+  /** The members of STRUCT `name`, its bases' and those of an alias included; undefined for another type. */
+  private memberNames(name: string): string[] | undefined {
+    const names: string[] = [];
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      const type = typeNamed(this.ast, upper);
+      if (type === undefined) {
+        const of = libraryTypeEntry(upper, this.libraries);
+        if (of?.kind === "alias" && of.baseType !== undefined) {
+          upper = of.baseType.toUpperCase();
+          continue;
+        }
+        if (of?.kind !== "struct") break;
+        return [...names, ...(of.fields ?? []).map((f) => f.name)];
+      }
+      const def = type.definition;
+      if (def.kind === "TypeReference") upper = def.name.toUpperCase();
+      else if (def.kind === "StructDefinition" && def.isUnion !== true) {
+        names.push(...def.fields.flatMap((f) => f.names));
+        if (type.extends === undefined) return names;
+        upper = type.extends.name.toUpperCase();
+      } else return undefined;
+    }
+    return names.length === 0 ? undefined : names;
   }
 
   /** Set the POU whose methods may shadow a standard conversion name. */
@@ -1597,7 +1929,8 @@ class BoundResolver {
   private constantElement(expr: VariableExpression): Evaluated | undefined {
     return this.readElement(expr, (value, type) => {
       const result = this.evaluate(value);
-      return "value" in result && !holdsValue(this.ast, type, result.value)
+      return "value" in result &&
+        !holdsValue(this.ast, type, result.value, this.libraries)
         ? undefined
         : result;
     });
@@ -1610,7 +1943,7 @@ class BoundResolver {
   ): bigint | undefined {
     return this.readElement(expr, (initial, type) => {
       const value = this.exact(initial, depth + 1);
-      const range = valueRange(baseTypeName(this.ast, type));
+      const range = valueRange(this.baseType(type));
       return value !== undefined &&
         range !== undefined &&
         (value < range.min || value > range.max)
@@ -1627,17 +1960,87 @@ class BoundResolver {
   ): T | undefined {
     if (
       expr.isDereference ||
-      expr.libraryQualified !== undefined ||
       (expr.fieldAccess.length === 0 && expr.subscripts.length === 0)
     ) {
       return undefined;
     }
-    const found = this.constantRoot(expr);
-    if (found === undefined) return undefined;
-    const { root, levels, path } = found;
-    if (path.fieldAccess.length === 0 && path.subscripts.length === 0) {
+    const found =
+      expr.libraryQualified === undefined ? this.constantRoot(expr) : undefined;
+    if (found === undefined) {
+      const recorded = this.recordedLeaf(expr);
+      if (
+        recorded === undefined ||
+        (recorded.type === "BOOL") !== (of === "BOOL")
+      )
+        return undefined;
+      this.usedLibrary = true;
+      return read(recordedExpression(expr, recorded), recorded.type);
+    }
+    if (found.path.fieldAccess.length + found.path.subscripts.length === 0) {
       return undefined;
     }
+    return this.readPath(found, read, of);
+  }
+
+  /** The type and value an archive records where `expr` ends at, a constant of a library or a part of one. */
+  private recordedLeaf(
+    expr: VariableExpression,
+  ): { type: string; value: bigint } | undefined {
+    if (expr.isDereference) return undefined;
+    let at = this.recordedConstant(expr)?.constantValue;
+    for (const step of accessSteps(expr)) {
+      if (at === undefined || typeof at === "string") return undefined;
+      if (step.kind === "field" && "members" in at) {
+        at = at.members[step.name.toUpperCase()];
+      } else if (step.kind === "subscript" && "elements" in at) {
+        const { bounds, elements } = at;
+        if (step.indices.length !== bounds.length) return undefined;
+        let place = 0n;
+        for (const [i, index] of step.indices.entries()) {
+          const n = this.exact(index);
+          const [low, high] = bounds[i]!;
+          if (n === undefined || n < low || n > high) return undefined;
+          place = place * BigInt(high - low + 1) + n - BigInt(low);
+        }
+        const last = elements.length - 1;
+        at = elements[Math.min(Number(place), last)] ?? undefined;
+      } else return undefined;
+    }
+    return typeof at === "string" ? recordedLiteral(at) : undefined;
+  }
+
+  /** The library constant `expr` starts at, as `constant` finds a bare name. */
+  private recordedConstant(
+    expr: VariableExpression,
+  ): RecordedConstant | undefined {
+    const head = expr.name.toUpperCase();
+    if (expr.libraryQualified === undefined) {
+      if (expr.globalDot === undefined) {
+        const level = [...this.locals]
+          .reverse()
+          .find((l) => l.constants.has(head));
+        if (level !== undefined) return level.library?.get(head);
+        if (this.enumContext?.has(head) === true) return undefined;
+      }
+      if (
+        this.isOwnName(expr.name, expr.ownList) ||
+        (this.globals.has(head) && !this.hiddenInternalNames.has(head)) ||
+        this.globalListNames.has(head) ||
+        this.enumNames.has(head) ||
+        this.bareMembers.has(head)
+      ) {
+        return undefined;
+      }
+    }
+    return this.library.get(head);
+  }
+
+  /** What `read` gives for the value the path of a constant of the sources ends at. */
+  private readPath<T>(
+    { root, levels, path }: ScopedPath,
+    read: (value: Expression, type: string) => T | undefined,
+    of: "number" | "BOOL" = "number",
+  ): T | undefined {
     const at = constantPathInitializer(path, root, this.elementLookup());
     if (at === undefined) {
       const copied = copiedPath(path, root, (index) => {
@@ -1658,7 +2061,7 @@ class BoundResolver {
       }
     }
     if (this.evaluating.has(at.value)) return undefined;
-    const base = baseTypeName(this.ast, at.type.name);
+    const base = this.baseType(at.type.name);
     if (of === "BOOL" ? base !== "BOOL" : /^(BOOL|L?REAL)$/.test(base)) {
       return undefined;
     }
@@ -1675,13 +2078,7 @@ class BoundResolver {
   }
 
   /** The constant a path starts at, the levels its value is read in and the path without a list's name. */
-  private constantRoot(expr: VariableExpression):
-    | {
-        root: VarDeclaration;
-        levels: readonly LocalLevel[];
-        path: VariableExpression;
-      }
-    | undefined {
+  private constantRoot(expr: VariableExpression): ScopedPath | undefined {
     const head = expr.name.toUpperCase();
     const global = (
       name: string,
@@ -1700,9 +2097,8 @@ class BoundResolver {
       for (let i = this.locals.length - 1; i >= 0; i--) {
         const root = this.locals[i]!.decls.get(head);
         if (root === undefined) {
-          if (this.locals[i]!.externals?.has(head) === true) {
-            return global(head);
-          }
+          const external = this.locals[i]!.externals?.get(head);
+          if (external !== undefined) return { ...external, path: expr };
           if (this.locals[i]!.constants.has(head)) return undefined;
           continue;
         }
@@ -1736,18 +2132,28 @@ class BoundResolver {
     });
   }
 
+  private baseType(name: string): string {
+    return baseTypeName(this.ast, name, this.libraries);
+  }
+
   private elements: ConstantLookup | undefined;
 
   /** How the constants' types are read, with the bounds and indices this resolver folds. */
   private elementLookup(): ConstantLookup {
+    const lookup = constantLookupOf(
+      this.ast,
+      { dependencies: this.libraries },
+      (value) => value,
+    );
     this.elements ??= {
-      ...constantLookupOf(this.ast, { dependencies: [] }, (value) => value),
+      ...lookup,
       index: (index): bigint | undefined => this.exact(index),
       array: (type): ReturnType<ConstantLookup["array"]> => {
         const element = arrayElementType(type, this.ast);
         const bounds = this.boundsOf(type);
+        // An ARRAY type of a library has its bounds in the archive
         return element === undefined || bounds === undefined
-          ? undefined
+          ? lookup.array(type)
           : { bounds, element };
       },
     };
@@ -1934,14 +2340,14 @@ class BoundResolver {
             (expr.libraryQualified !== undefined ||
               !this.namesVariable(expr.name))
             ? (this.library.get(expr.name.toUpperCase())?.type ?? UNKNOWN_TYPE)
-            : UNKNOWN_TYPE;
+            : (this.recordedLeaf(expr)?.type ?? UNKNOWN_TYPE);
         }
         const { path, root } = found;
         const type =
           path.fieldAccess.length === 0 && path.subscripts.length === 0
             ? root.type
             : constantPathInitializer(path, root, this.elementLookup())?.type;
-        return type ? baseTypeName(this.ast, type.name) : UNKNOWN_TYPE;
+        return type ? this.baseType(type.name) : UNKNOWN_TYPE;
       }
       default:
         return undefined;
@@ -2050,14 +2456,22 @@ class BoundResolver {
             ? undefined
             : (BigInt.asUintN(64, word) >> BigInt(bit)) & 1n;
         }
-        const found = this.constantRoot(expr);
-        if (found === undefined) return undefined;
+        const found =
+          expr.libraryQualified === undefined
+            ? this.constantRoot(expr)
+            : undefined;
+        if (found === undefined) {
+          const recorded = this.recordedLeaf(expr);
+          if (recorded?.type !== "BOOL") return undefined;
+          this.usedLibrary = true;
+          return recorded.value;
+        }
         const { root, levels, path } = found;
         const value = root.initialValue;
         if (
           path.fieldAccess.length > 0 ||
           path.subscripts.length > 0 ||
-          baseTypeName(this.ast, root.type.name) !== "BOOL"
+          this.baseType(root.type.name) !== "BOOL"
         ) {
           return undefined;
         }
@@ -2256,7 +2670,7 @@ class BoundResolver {
   ): bigint | undefined {
     if (target !== undefined) {
       const value = this.rounded(expr, undefined, lreal);
-      const range = valueRange(baseTypeName(this.ast, target));
+      const range = valueRange(this.baseType(target));
       return value !== undefined &&
         range !== undefined &&
         value >= range.min &&
@@ -2320,7 +2734,7 @@ class BoundResolver {
 
   /** The integer `value` as a constant of `type` holds it: rounded by REAL and LREAL. */
   private heldInType(type: string, value: bigint): bigint {
-    const base = baseTypeName(this.ast, type);
+    const base = this.baseType(type);
     if (base === "REAL") return BigInt(Math.fround(Number(value)));
     return base === "LREAL" ? BigInt(Number(value)) : value;
   }
@@ -2341,7 +2755,7 @@ class BoundResolver {
   }
 
   private isLrealType(name: string): boolean {
-    return baseTypeName(this.ast, name) === "LREAL";
+    return this.baseType(name) === "LREAL";
   }
 
   /** The value of a REAL literal or of a constant that is or copies one, a sign before it included. */
@@ -2359,7 +2773,7 @@ class BoundResolver {
       if (
         found === undefined ||
         found.path.fieldAccess.length + found.path.subscripts.length > 0 ||
-        !/^L?REAL$/.test(baseTypeName(this.ast, found.root.type.name)) ||
+        !/^L?REAL$/.test(this.baseType(found.root.type.name)) ||
         initial === undefined ||
         this.evaluating.has(initial)
       ) {
@@ -2388,7 +2802,7 @@ class BoundResolver {
 
   /** `value` converted to integer type `target`, truncating to its width. */
   private convertExact(value: bigint, target: string): bigint | undefined {
-    const range = valueRange(baseTypeName(this.ast, target));
+    const range = valueRange(this.baseType(target));
     if (range === undefined) return undefined;
     const span = range.max - range.min + 1n;
     if (span <= 0n || (span & (span - 1n)) !== 0n) return undefined;
@@ -2750,18 +3164,19 @@ function holdsValue(
   unit: CompilationUnit,
   typeName: string,
   value: number,
+  libraries: readonly StlibArchive[],
 ): boolean {
-  const range = valueRange(baseTypeName(unit, typeName));
+  const range = valueRange(baseTypeName(unit, typeName, libraries));
   if (range === undefined) return true;
   const v = BigInt(value);
   return v >= range.min && v <= range.max;
 }
 
 /**
- * The integer value of each `VAR_GLOBAL CONSTANT` of `unit` whose initial
- * value folds to a safe integer (constants, enumeration values and
- * `supplied` included), by upper-case name. A value outside the constant's
- * integer type (it wraps) is left out.
+ * The value of each `VAR_GLOBAL CONSTANT` of `unit` whose initial value folds
+ * to one (constants, enumeration values and `supplied` included), by
+ * upper-case name. A value outside the constant's integer type (it wraps) is
+ * left out.
  */
 export function globalConstantValues(
   unit: CompilationUnit,
@@ -2769,7 +3184,7 @@ export function globalConstantValues(
   sizes?: TypeSizeOptions,
   /** The libraries whose constants the values may name. */
   libraries: readonly StlibArchive[] = [],
-): Map<string, number> {
+): Map<string, RecordedConstant> {
   const resolver = new BoundResolver(
     unit,
     supplied,
@@ -2778,23 +3193,14 @@ export function globalConstantValues(
     libraryEnumValueTable(libraries),
     undefined,
     sizes,
+    libraries,
   );
-  const out = new Map<string, number>();
+  const out = new Map<string, RecordedConstant>();
   for (const block of unit.globalVarBlocks) {
     if (!block.isConstant) continue;
     for (const decl of block.declarations) {
-      if (decl.initialValue === undefined) continue;
-      const result = resolver.evaluate(decl.initialValue);
-      // A typed literal is exact (`SINT#16#FF` is -1); the double path reads its digits
-      const exact = resolver.exact(decl.initialValue);
-      const value =
-        exact !== undefined && Number.isSafeInteger(Number(exact))
-          ? Number(exact)
-          : "value" in result
-            ? result.value
-            : undefined;
-      if (value === undefined || !Number.isSafeInteger(value)) continue;
-      if (!holdsValue(unit, decl.type.name, value)) continue;
+      const value = resolver.record(decl);
+      if (value === undefined) continue;
       for (const name of decl.names) out.set(name.toUpperCase(), value);
     }
   }
@@ -2816,6 +3222,8 @@ export interface BoundOptions {
   libraryEnumValues?: ReadonlyMap<string, number | null>;
   /** Whether list-qualified global-list access is enabled (named_global_lists). */
   namedGlobalLists?: boolean;
+  /** The loaded libraries, whose types constants and their elements may have. */
+  libraries?: readonly StlibArchive[] | undefined;
   /** Set with the feature sizeof_bounds. */
   sizes?: TypeSizeOptions | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
@@ -2834,8 +3242,8 @@ export interface BoundOptions {
   ) =>
     | {
         members: readonly string[];
-        /** Its `VAR CONSTANT`s by upper-case name, undefined when the archive records no value. */
-        constants?: ReadonlyMap<string, number | undefined>;
+        /** Its constants by upper-case name, empty when the archive records no value. */
+        constants?: ReadonlyMap<string, RecordedConstant>;
         extends?: string;
         library?: string;
       }
@@ -2870,11 +3278,9 @@ function inheritedScope(
     }
     const lib = libraryBase?.(upper, library, ownerBlock);
     if (lib === undefined) break;
-    const members = new Map<string, number | null | typeof VARIABLE>();
+    const members = new Map<string, RecordedConstant | typeof VARIABLE>();
     for (const m of lib.members) members.set(m.toUpperCase(), VARIABLE);
-    for (const [name, value] of lib.constants ?? []) {
-      members.set(name, value ?? null);
-    }
+    for (const [name, value] of lib.constants ?? []) members.set(name, value);
     levels.unshift({ members });
     library = lib.library;
     ownerBlock = upper;
@@ -2904,6 +3310,7 @@ export function resolveArrayBounds(
     options.libraryEnumValues,
     options.namedGlobalLists ?? true,
     options.sizes,
+    options.libraries,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -2970,17 +3377,23 @@ export function resolveArrayBounds(
   };
   const bound = (expr: Expression): number | undefined => {
     const result = evaluate(expr, "an ARRAY");
-    if ("value" in result) {
-      // A bound of constants is used exactly (a sum past 2^53 is not a double)
-      const exact = resolver.exact(expr);
-      if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-        return Number(exact);
-      }
-      return result.value;
-    }
+    // A bound of constants is used exactly (a sum past 2^53 is not a double)
     const exact = resolver.exact(expr);
-    if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-      return Number(exact);
+    const value =
+      exact !== undefined
+        ? exactNumber(exact)
+        : "value" in result && Number.isSafeInteger(result.value)
+          ? result.value
+          : undefined;
+    if (value !== undefined) return value;
+    if (exact !== undefined || "value" in result) {
+      errors.push(
+        diagnostic(
+          expr,
+          `The ARRAY bound ${exact ?? "here"} is not supported: past 2^53 (9007199254740992) not every bound can be held exactly`,
+        ),
+      );
+      return undefined;
     }
     errors.push({
       message: `The bounds of an ARRAY must be integer constants: ${
@@ -3212,7 +3625,9 @@ export function resolveArrayBounds(
   // `constexpr` bounds need. A name that is no constant is an error.
   const reported = new Set<Expression>();
   const subrange = (def: SubrangeDefinition): void => {
-    const range = valueRange(baseTypeName(unit, def.baseType.name));
+    const range = valueRange(
+      baseTypeName(unit, def.baseType.name, options.libraries),
+    );
     // A value past 2^53, exact; undefined when its base type does not hold it
     const exact = (expr: Expression): Expression | undefined => {
       const value = resolver.exact(expr);
@@ -3336,7 +3751,7 @@ export function resolveArrayBounds(
       const level = scope[i]!;
       const member = level.members?.get(upper);
       if (member !== undefined) {
-        return typeof member === "number" ? { value: member } : null;
+        return member === VARIABLE ? null : (recordedInteger(member) ?? null);
       }
       for (const block of level.blocks ?? []) {
         const decl = block.declarations.find((d) =>
@@ -3830,23 +4245,8 @@ export function resolveArrayBounds(
       if (!block.isConstant || block.blockType === "VAR_EXTERNAL") continue;
       for (const decl of block.declarations) {
         LOCAL_VALUES.delete(decl);
-        if (decl.initialValue === undefined) continue;
-        const result = resolver.evaluate(decl.initialValue);
-        // A typed literal is exact (`SINT#16#FF` is -1); the double path reads its digits
-        const exact = resolver.exact(decl.initialValue);
-        const value =
-          exact !== undefined && Number.isSafeInteger(Number(exact))
-            ? Number(exact)
-            : "value" in result
-              ? result.value
-              : undefined;
-        if (
-          value !== undefined &&
-          Number.isSafeInteger(value) &&
-          holdsValue(unit, decl.type.name, value)
-        ) {
-          LOCAL_VALUES.set(decl, value);
-        }
+        const value = resolver.record(decl);
+        if (value !== undefined) LOCAL_VALUES.set(decl, value);
       }
     }
     resolver.takeHidden();

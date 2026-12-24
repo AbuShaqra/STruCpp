@@ -295,9 +295,7 @@ END_PROGRAM
         libraries: [a, b],
         features: ["+library_namespaces"],
       }),
-    ).toEqual([
-      "The length of STRING(NN) must be an integer constant whose value is known here: 'NN' is declared by more than one library, so it carries no value here",
-    ]);
+    ).toEqual([]);
   });
 
   it("writes a subrange from LINT's minimum literal as a signed C++ constant", () => {

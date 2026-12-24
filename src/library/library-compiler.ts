@@ -31,6 +31,7 @@ import { compile } from "../index.js";
 import {
   globalConstantValues,
   localConstantValue,
+  type RecordedConstant,
 } from "../semantic/array-bounds.js";
 import { spellingsOf } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
@@ -1246,8 +1247,7 @@ function serializeLocal(
   if (cppName !== name) entry.cppName = cppName;
   if (block.isConstant) {
     entry.readOnly = true;
-    const value = localConstantValue(decl);
-    if (value !== undefined) entry.value = value;
+    Object.assign(entry, localConstantValue(decl));
   }
   if (block.isRetain) entry.retain = true;
   if (block.isStatic === true) entry.static = true;
@@ -1394,7 +1394,7 @@ interface LibraryManifestBuildInput {
   }>;
   globalConstants?: Record<string, number>;
   /** `globalConstantValues` of `ast`, when the caller has them. */
-  constantValues?: ReadonlyMap<string, number>;
+  constantValues?: ReadonlyMap<string, RecordedConstant>;
   /** The features the library is compiled under. */
   features: ReadonlySet<string>;
   nativeFunctionBlocks?: readonly LibraryFBEntry[];
@@ -1997,7 +1997,7 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
-                ...(value !== undefined ? { value } : {}),
+                ...value,
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
                   ? { fbInit: true as const }
                   : {}),
@@ -2051,7 +2051,7 @@ function buildFBEntry(
     varBlocks: Array<{
       blockType: string;
       isConstant?: boolean;
-      declarations: Array<{ names: string[]; type: TypeReference }>;
+      declarations: VarDeclaration[];
     }>;
   },
   ctx?: MemberManglingContext,
@@ -2070,6 +2070,9 @@ function buildFBEntry(
             if (cppName !== n) entry.cppName = cppName;
             if (blockType !== "VAR_OUTPUT" && b.isConstant === true) {
               entry.readOnly = true;
+              if (blockType === "VAR_INPUT") {
+                Object.assign(entry, localConstantValue(d));
+              }
             }
             return entry;
           }),
