@@ -1308,12 +1308,22 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
-  compileOptions.usedNames = options.test.flatMap((file) => {
+  // An unreadable or unparsable test file is reported where they are analysed
+  const testTexts = options.test.flatMap((file) => {
     try {
-      return wordsInText(readFileSync(resolve(file), "utf-8"));
+      return [{ file, text: readFileSync(resolve(file), "utf-8") }];
     } catch {
-      return []; // Reported where the test files are parsed
+      return [];
     }
+  });
+  compileOptions.usedNames = testTexts.flatMap(({ text }) => wordsInText(text));
+  compileOptions.testFiles = testTexts.flatMap(({ file, text }) => {
+    const { testFile, errors } = parseTestFile(
+      text,
+      file,
+      dialectCompileOptions(options),
+    );
+    return testFile !== undefined && errors.length === 0 ? [testFile] : [];
   });
 
   const result = compile(source, compileOptions);

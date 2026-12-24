@@ -3,7 +3,8 @@
 /**
  * Test files: a bare value an inline enumeration shares with a declared one
  * (of the sources or a library) is its target's, in assertions, mocks,
- * selections and PROPERTY stores, as in a POU.
+ * selections and PROPERTY stores, as in a POU. A test names a library's
+ * declaration past another of its name.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "child_process";
@@ -217,5 +218,85 @@ describe("a value two enumerations share, no target to settle it", () => {
     expect(errors.map((e) => e.message)).toEqual([
       "Ambiguous enum member 'Aa': it is a value of 'E' and of the inline enumeration of 'Main.k'; rename one of the values, or write E#AA.",
     ]);
+  });
+});
+
+const FIRST = `TYPE TT : (A0, A1); END_TYPE
+FUNCTION Foo : INT Foo := 1; END_FUNCTION
+FUNCTION_BLOCK FBX VAR_OUTPUT o : INT := 1; END_VAR END_FUNCTION_BLOCK
+`;
+const SECOND = `TYPE TT : (B0, B1, B2); END_TYPE
+FUNCTION Foo : INT Foo := 2; END_FUNCTION
+FUNCTION F_X : INT F_X := 7; END_FUNCTION
+FUNCTION_BLOCK FBX VAR_OUTPUT o : INT := 2; END_VAR END_FUNCTION_BLOCK
+`;
+
+describe("a library declaration beside another of its name", () => {
+  let folders: string[] = [];
+  beforeAll(() => {
+    folders = [
+      ...["-L", library("la", FIRST)],
+      ...["-L", library("lb", SECOND)],
+    ];
+  });
+
+  it.skipIf(!hasGpp)(
+    "is named by a test file alone, two libraries' own",
+    () => {
+      const output = runTests(
+        "PROGRAM Main END_PROGRAM",
+        `TEST 'a' VAR f : lb.FBX; t : lb.TT; END_VAR
+f(); ASSERT_EQ(f.o, 2); ASSERT_EQ(lb.Foo(), 2); ASSERT_EQ(la.Foo(), 1);
+t := lb.TT.B2; ASSERT_EQ(TO_INT(t), 2); END_TEST`,
+        ...folders,
+      );
+      expect(output).toContain("1 test, 1 passed, 0 failed");
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "is named by a test file alone, beside the sources' own",
+    () => {
+      const output = runTests(
+        `TYPE TT : (Own); END_TYPE
+FUNCTION_BLOCK FBX VAR_OUTPUT o : INT := 9; END_VAR END_FUNCTION_BLOCK
+FUNCTION F_X : INT F_X := 8; END_FUNCTION
+PROGRAM Main VAR f : FBX; END_VAR f(); END_PROGRAM`,
+        `SETUP VAR s : lb.FBX; w : FBX; a : ARRAY[0..1] OF la.FBX; p : POINTER TO lb.FBX; END_VAR
+s(); w(); a[1](); p := ADR(s); END_SETUP
+TEARDOWN ASSERT_EQ(lb.F_X(), 7); END_TEARDOWN
+TEST 'a' VAR t : lb.TT := lb.TT.B1; END_VAR
+ASSERT_EQ(s.o, 2); ASSERT_EQ(w.o, 9); ASSERT_EQ(a[1].o, 1); ASSERT_EQ(p^.o, 2);
+ASSERT_EQ(TO_INT(t), 1); ASSERT_EQ(lb.F_X(), 7); ASSERT_EQ(F_X(), 8); END_TEST
+TEST 'a mock' MOCK s; s(); MOCK_VERIFY_CALLED(s); END_TEST`,
+        ...folders,
+      );
+      expect(output).toContain("2 tests, 2 passed, 0 failed");
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "a test variable named like the namespace hides it",
+    () => {
+      const output = runTests(
+        "FUNCTION_BLOCK FQ METHOD PUBLIC Foo : INT Foo := 5; END_METHOD END_FUNCTION_BLOCK PROGRAM Main END_PROGRAM",
+        "TEST 'a' VAR lb : FQ; END_VAR ASSERT_EQ(lb.Foo(), 5); END_TEST",
+        ...folders,
+      );
+      expect(output).toContain("1 test, 1 passed, 0 failed");
+    },
+  );
+
+  it("is refused where its new name is taken or the library lacks it", () => {
+    const output = runTests(
+      "FUNCTION Foo__LB : INT Foo__LB := 1; END_FUNCTION PROGRAM Main END_PROGRAM",
+      "TEST 'a' ASSERT_EQ(lb.Foo(), 2); ASSERT_EQ(lb.Nope(), 2); END_TEST",
+      ...folders,
+    );
+    expect(output).toContain(
+      "'lb.Foo' names the 'Foo' of library lb, which needs a C++ name of its own beside library la's",
+    );
+    expect(output).toContain("Library lb (namespace 'lb') declares no 'NOPE'");
+    expect(output).not.toContain("C++ compilation failed");
   });
 });
