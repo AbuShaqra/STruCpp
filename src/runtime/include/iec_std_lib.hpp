@@ -1440,13 +1440,14 @@ template<size_t N> inline IEC_WCHAR TO_WCHAR(const IECWStringVar<N>& s) noexcept
 // the textual IEC literal (used by e.g. OSCAT's TIMER_EVENT_DECODE). Formats,
 // each with an optional `PREFIX#`:
 //   TIME : [T#]  (<num>(d|h|m|s|ms|us|ns))+        -> nanoseconds
-//   TOD  : [TOD#] HH:MM[:SS[.fff]]                 -> ns since midnight
-//   DATE : [D#] YYYY-MM-DD                         -> days since 1970-01-01
+//   TOD  : [TOD#] [-]HH:MM[:SS[.fff]]              -> ns since midnight
+//   DATE : [D#] [-]YYYY-MM-DD                      -> days since 1970-01-01
 //   DT   : [DT#] YYYY-MM-DD-HH:MM[:SS[.fff]]       -> ns since the Unix epoch
 // Lenient and exception-free (AVR-safe), with no undefined behaviour on any
 // input: text holding no number yields 0; other characters it does not expect
 // are skipped, and a value beyond the type's range wraps modulo 2^64.
-// Fractions are read digit by digit, exactly to the nanosecond.
+// Fractions are read digit by digit, exactly to the nanosecond. A single `_`
+// between two digits of a duration or a fraction is skipped, as in a literal.
 namespace iec_strparse {
 
 // Skip a leading `IDENT#` literal prefix (e.g. "T#", "TOD#") if present.
@@ -1464,10 +1465,9 @@ inline const char* skip_literal_prefix(const char* s) noexcept {
 /** The digits after a '.', exactly, as a count of `unit / 10^k` (digits past `unit`'s precision are dropped). */
 inline uint64_t read_fraction(const char*& s, uint64_t unit) noexcept {
     uint64_t value = 0;
-    while (*s >= '0' && *s <= '9') {
+    for (; is_digit(*s); next_digit(s)) {
         unit /= 10u;
         value += static_cast<uint64_t>(*s - '0') * unit;
-        ++s;
     }
     return value;
 }
@@ -1483,15 +1483,12 @@ inline int64_t parse_time_ns(const char* s) noexcept {
     // The magnitude, unsigned: the LTIME minimum's is 2^63
     uint64_t total = 0;
     while (*s) {
-        if (!(*s >= '0' && *s <= '9') && *s != '.') { ++s; continue; }
+        if (!is_digit(*s) && *s != '.') { ++s; continue; }
         uint64_t whole = 0;
-        while (*s >= '0' && *s <= '9') {
-            whole = whole * 10u + static_cast<uint64_t>(*s - '0');
-            ++s;
-        }
+        for (; is_digit(*s); next_digit(s)) whole = whole * 10u + static_cast<uint64_t>(*s - '0');
         const char* frac_start = nullptr;
         if (*s == '.') frac_start = ++s;
-        while (*s >= '0' && *s <= '9') ++s;  // the fraction, read once its unit is known
+        while (is_digit(*s)) next_digit(s);  // the fraction, read once its unit is known
         const char u0 = (*s >= 'A' && *s <= 'Z') ? static_cast<char>(*s + 32) : *s;
         const char u1 = *s == '\0' ? '\0'
             : (s[1] >= 'A' && s[1] <= 'Z') ? static_cast<char>(s[1] + 32) : s[1];
@@ -1516,63 +1513,71 @@ inline void read_int(const char*& s, long long& out) noexcept {
     if (end != s) s = end;
 }
 
-inline int64_t parse_tod_ns(const char* s) noexcept {
-    s = skip_literal_prefix(s);
+/** `[HH][:MM[:SS[.fff]]]` as nanoseconds, modulo 2^64. */
+inline uint64_t read_clock_ns(const char*& s) noexcept {
     long long hh = 0, mm = 0, ss = 0;
     read_int(s, hh);
     if (*s == ':') { ++s; read_int(s, mm); }
     if (*s == ':') { ++s; read_int(s, ss); }
     uint64_t frac_ns = 0;
     if (*s == '.') { ++s; frac_ns = read_fraction(s, 1000000000u); }
-    return static_cast<int64_t>(
-        static_cast<uint64_t>(hh) * 3600000000000u + static_cast<uint64_t>(mm) * 60000000000u +
-        static_cast<uint64_t>(ss) * 1000000000u + frac_ns);
+    return static_cast<uint64_t>(hh) * 3600000000000u + static_cast<uint64_t>(mm) * 60000000000u +
+           static_cast<uint64_t>(ss) * 1000000000u + frac_ns;
 }
 
-// Days from 1970-01-01 for a proleptic-Gregorian date (Hinnant's algorithm).
+inline int64_t parse_tod_ns(const char* s) noexcept {
+    s = skip_literal_prefix(s);
+    // A sign applies to the whole time: LTOD#-01:30:00 is 90 minutes before midnight
+    const bool negative = skip_sign(s);
+    const uint64_t ns = read_clock_ns(s);
+    return static_cast<int64_t>(negative ? 0u - ns : ns);
+}
+
+/** Days from 1970-01-01 for a proleptic-Gregorian date (Hinnant's algorithm), modulo 2^64. */
 inline int64_t days_from_civil(long long y, long long m, long long d) noexcept {
+    // Fields far out of range are clamped, so that no step overflows
+    const auto clamp = [](long long v, long long most) noexcept {
+        return v < -most ? -most : v > most ? most : v;
+    };
+    y = clamp(y, 4000000000000000000LL);
+    m = clamp(m, 1000000000LL);
+    d = clamp(d, 1000000000LL);
     y -= (m <= 2);
     const long long era = (y >= 0 ? y : y - 399) / 400;
     const long long yoe = y - era * 400;
     const long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
     const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + doe - 719468;
+    return static_cast<int64_t>(static_cast<uint64_t>(era) * 146097u + static_cast<uint64_t>(doe) - 719468u);
 }
 
-inline int64_t parse_date_days(const char* s) noexcept {
-    s = skip_literal_prefix(s);
+/** `[-]YYYY[-MM[-DD]]` as days since 1970-01-01, a sign being the year's; false when no number stands there. */
+inline bool read_date_days(const char*& s, int64_t& days) noexcept {
+    const bool negative = skip_sign(s);
+    if (!is_digit(*s)) return false;
     long long y = 0, mo = 0, d = 0;
     read_int(s, y);
     if (*s == '-') { ++s; read_int(s, mo); }
     if (*s == '-') { ++s; read_int(s, d); }
-    return days_from_civil(y, mo ? mo : 1, d ? d : 1);
+    days = days_from_civil(negative ? -y : y, mo ? mo : 1, d ? d : 1);
+    return true;
+}
+
+inline int64_t parse_date_days(const char* s) noexcept {
+    s = skip_literal_prefix(s);
+    int64_t days = 0;
+    read_date_days(s, days);
+    return days;
 }
 
 inline int64_t parse_dt_ns(const char* s) noexcept {
     s = skip_literal_prefix(s);
-    if (!(*s >= '0' && *s <= '9')) return 0;  // no date: 0, as for no number
-    long long y = 0, mo = 0, d = 0, hh = 0, mm = 0, ss = 0;
-    read_int(s, y);
-    if (*s == '-') { ++s; read_int(s, mo); }
-    if (*s == '-') { ++s; read_int(s, d); }
-    if (*s == '-') { ++s; read_int(s, hh); }
-    if (*s == ':') { ++s; read_int(s, mm); }
-    if (*s == ':') { ++s; read_int(s, ss); }
-    // A fraction of a second, to the nanosecond: DT#1969-12-31-23:59:59.5
-    uint64_t frac_ns = 0;
-    if (*s == '.') { ++s; frac_ns = read_fraction(s, 1000000000u); }
+    int64_t days = 0;
+    if (!read_date_days(s, days)) return 0;
+    uint64_t clock_ns = 0;
+    if (*s == '-') { ++s; clock_ns = read_clock_ns(s); }
     // Modulo 2^64: the LDT minimum's day count times ns-per-day overflows
     // int64 before the time of day brings it back in range
-    // Date fields far out of range are clamped, so the day count cannot overflow
-    const auto clamp = [](long long v) noexcept {
-        return v < -1000000000LL ? -1000000000LL : v > 1000000000LL ? 1000000000LL : v;
-    };
-    const uint64_t days = static_cast<uint64_t>(
-        days_from_civil(clamp(y), mo ? clamp(mo) : 1, d ? clamp(d) : 1));
-    return static_cast<int64_t>(
-        days * 86400000000000u + static_cast<uint64_t>(hh) * 3600000000000u +
-        static_cast<uint64_t>(mm) * 60000000000u + static_cast<uint64_t>(ss) * 1000000000u +
-        frac_ns);
+    return static_cast<int64_t>(static_cast<uint64_t>(days) * 86400000000000u + clock_ns);
 }
 
 } // namespace iec_strparse
@@ -1695,9 +1700,13 @@ inline void append_fraction(IECString<254>& out, int64_t ns) noexcept {
 
 /** Days since 1970-01-01 to year, month, day (proleptic Gregorian). */
 inline void civil_from_days(int64_t z, int64_t& y, int64_t& m, int64_t& d) noexcept {
-    z += 719468;
-    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
-    const int64_t doe = z - era * 146097;
+    // The 400-year period first, so that no day count overflows
+    int64_t era = z / 146097;
+    int64_t doe = z % 146097;
+    if (doe < 0) { doe += 146097; --era; }
+    doe += 719468;
+    era += doe / 146097;
+    doe %= 146097;
     const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     const int64_t mp = (5 * doy + 2) / 153;
@@ -1706,24 +1715,30 @@ inline void civil_from_days(int64_t z, int64_t& y, int64_t& m, int64_t& d) noexc
     y = yoe + era * 400 + (m <= 2 ? 1 : 0);
 }
 
+/** `YYYY-MM-DD`, with a sign in front of a year below 0. */
 inline void append_date(IECString<254>& out, int64_t days) noexcept {
     int64_t y, m, d;
     civil_from_days(days, y, m, d);
-    append_padded(out, y, 4);
+    if (y < 0) out.append('-');
+    append_padded(out, y < 0 ? -y : y, 4);
     out.append('-');
     append_padded(out, m, 2);
     out.append('-');
     append_padded(out, d, 2);
 }
 
+/** `HH:MM:SS.fff`, with a sign in front of a time below 0. */
 inline void append_clock(IECString<254>& out, int64_t ns_of_day) noexcept {
-    const int64_t s = ns_of_day / 1000000000LL;
+    // The magnitude, unsigned: the LTOD minimum's is 2^63
+    const uint64_t ns = ns_of_day < 0 ? 0u - static_cast<uint64_t>(ns_of_day) : static_cast<uint64_t>(ns_of_day);
+    const int64_t s = static_cast<int64_t>(ns / 1000000000u);
+    if (ns_of_day < 0) out.append('-');
     append_padded(out, s / 3600, 2);
     out.append(':');
     append_padded(out, (s / 60) % 60, 2);
     out.append(':');
     append_padded(out, s % 60, 2);
-    append_fraction(out, ns_of_day % 1000000000LL);
+    append_fraction(out, static_cast<int64_t>(ns % 1000000000u));
 }
 
 }  // namespace iec_literal_text
@@ -1896,8 +1911,7 @@ inline IEC_LDT TO_LDT(const char16_t* s) noexcept { return TO_LDT(WSTRING_TO_STR
 // WSTRING_TO_STRING (lossy narrow-to-ASCII; same caveat the standard
 // transcoding helpers document) and then reuse the STRING parsers
 // already defined in iec_string.hpp.  This keeps the parsing semantics
-// (strtoul / strtol / strtod) byte-identical between the STRING and
-// WSTRING surfaces, and the narrow conversion is correct for the
+// identical between the STRING and WSTRING surfaces, and the narrow conversion is correct for the
 // numeric ASCII / Latin-1 subset users actually write into STRING
 // literals.
 
