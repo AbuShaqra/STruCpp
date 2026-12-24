@@ -179,6 +179,39 @@ PROGRAM Main VAR d : D; r : INT; END_VAR d(); r := d.r; END_PROGRAM`;
   );
 });
 
+const POINTERS = `TYPE E : INT (Aa, Bb, Cc); END_TYPE
+FUNCTION F : INT VAR_INPUT x : POINTER TO E; END_VAR F := TO_INT(x^); END_FUNCTION
+PROGRAM Main
+VAR p, q : POINTER TO E; n : INT := 1; d : LINT; w : ARRAY[0..2] OF E := [Aa, Cc, Bb]; r : INT; END_VAR
+p := ADR(w[0]); q := ADR(w[2]);
+`;
+
+describe.skipIf(!hasGpp)("arithmetic on a POINTER TO an enumeration", () => {
+  const RUNS: Array<[string, string]> = [
+    ["p := p + 2; r := TO_INT(p^);", "2"],
+    ["p := 2 + p; r := TO_INT(p^);", "2"],
+    ["p := p + n * 2; r := TO_INT(p^);", "2"],
+    ["p := p + SIZEOF(E); r := TO_INT(p^);", "2"],
+    ["q := q - 2; r := TO_INT(q^);", "2"],
+    ["r := F(p + 2);", "2"],
+    ["d := q - p; r := LINT_TO_INT(d);", "4"],
+    ["IF p + 4 = q THEN r := 3; END_IF", "3"],
+  ];
+  it.each(RUNS)("%s", (body, value) => {
+    expect(run(`${POINTERS}${body}\nEND_PROGRAM`)).toBe(value);
+  });
+
+  it("also of a strict one, whose values still take none", () => {
+    const strict = `{attribute 'strict'}\n${POINTERS}`;
+    expect(
+      run(`${strict}p := p + 2; r := TO_INT(p^);\nEND_PROGRAM`, "twincat"),
+    ).toBe("2");
+    expect(errorsOf(`${strict}r := p^ + 2;\nEND_PROGRAM`, "twincat")).toContain(
+      "with {attribute 'strict'} an enumeration takes no arithmetic",
+    );
+  });
+});
+
 const RANGES = `TYPE S : INT(1..5); END_TYPE
 TYPE AS : S; END_TYPE
 TYPE ST : STRUCT s : S; q : INT; END_STRUCT END_TYPE

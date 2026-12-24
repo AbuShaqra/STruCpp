@@ -8324,6 +8324,8 @@ export class TypeChecker {
     // TwinCAT/CODESYS relax enumeration arithmetic and comparisons with
     // integers; under iec-3 and --strict the enumeration refuses them.
     let enumResult: IECType | undefined;
+    leftType = this.pointeeNumberType(expr.left, leftType, scope);
+    rightType = this.pointeeNumberType(expr.right, rightType, scope);
     const relaxedEnum = this.relaxedEnumBinary(expr, leftType, rightType);
     if (relaxedEnum !== undefined) {
       leftType = relaxedEnum.left;
@@ -11955,6 +11957,17 @@ export class TypeChecker {
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
     this.keepEnumArithmeticWide(value, "target");
     return true;
+  }
+
+  /** The type of operand `e`; for an address of an enumeration its base type: the address is no value of it. */
+  private pointeeNumberType(
+    e: Expression,
+    type: IECType,
+    scope: Scope,
+  ): IECType {
+    return type.typeKind === "enum" && this.isAddressValue(e, scope)
+      ? (this.enumBaseElementary(type) ?? this.elementaryTypes["INT"]!)
+      : type;
   }
 
   /**
