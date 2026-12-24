@@ -268,3 +268,39 @@ describe("a library block two tasks run in a threaded build", () => {
     expect(races(first, second)).toEqual([]);
   });
 });
+
+describe("the qualifiers of a file-level VAR_GLOBAL", () => {
+  const listWith = (qualifiers: string): string =>
+    `VAR_GLOBAL ${qualifiers} g : INT := 1; END_VAR\nPROGRAM Main END_PROGRAM\n`;
+  it.each([
+    ["NON_RETAIN PERSISTENT", "PERSISTENT and NON_RETAIN"],
+    ["RETAIN NON_RETAIN", "RETAIN and NON_RETAIN"],
+    ["CONSTANT RETAIN", "RETAIN and CONSTANT"],
+    ["CONSTANT NON_RETAIN", "CONSTANT and NON_RETAIN"],
+  ])("refuses %s", (qualifiers, both) => {
+    expect(errorsOf(listWith(qualifiers))).toEqual([
+      `Variable cannot be both ${both}`,
+    ]);
+  });
+  it.each([
+    "",
+    "CONSTANT",
+    "RETAIN",
+    "NON_RETAIN",
+    "PERSISTENT",
+    "RETAIN PERSISTENT",
+  ])("accepts '%s'", (qualifiers) => {
+    const result = compile(listWith(qualifiers));
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+  it("warns once of a constant without a value", () => {
+    expect(
+      warningsOf(
+        "VAR_GLOBAL CONSTANT k : INT; END_VAR\nPROGRAM Main END_PROGRAM\n",
+      ),
+    ).toEqual([
+      "CONSTANT variable 'k' has no initializer; it gets the default value of its type",
+    ]);
+  });
+});

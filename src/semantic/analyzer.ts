@@ -3613,20 +3613,8 @@ export class SemanticAnalyzer {
 
     // Register global variable declarations
     for (const block of ast.globalVarBlocks) {
+      this.validateVarModifiers(block, true);
       for (const decl of block.declarations) {
-        if (
-          block.isConstant &&
-          block.blockType !== "VAR_INPUT" &&
-          block.blockType !== "VAR_EXTERNAL" &&
-          decl.initialValue === undefined
-        ) {
-          this.addWarning(
-            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
-          );
-        }
         // An `AT` operand on a TOP-LEVEL global is checked here, per
         // declaration, because nothing downstream looks at it: codegen emits
         // these as plain `inline` storage and only CONFIGURATION VAR_GLOBALs
