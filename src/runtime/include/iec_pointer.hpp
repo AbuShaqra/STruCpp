@@ -1613,6 +1613,14 @@ template<typename I, typename U,
          typename std::enable_if<std::is_base_of<I, U>::value, int>::type = 0>
 inline bool operator!=(const IEC_REFERENCE_TO<U>& b, const IEC_ITF<I>& a) { return !(a == b.target()); }
 
+/** Two references to interface variables (as STRUCT members): what the variables refer to. */
+template<typename I, typename J>
+inline bool operator==(const IEC_REFERENCE_TO<IEC_ITF<I>>& a,
+                       const IEC_REFERENCE_TO<IEC_ITF<J>>& b) { return a.target() == b.target(); }
+template<typename I, typename J>
+inline bool operator!=(const IEC_REFERENCE_TO<IEC_ITF<I>>& a,
+                       const IEC_REFERENCE_TO<IEC_ITF<J>>& b) { return !(a == b); }
+
 template<typename I>
 inline bool operator==(std::nullptr_t, const IEC_ITF<I>& b) noexcept { return b.is_null(); }
 template<typename I>

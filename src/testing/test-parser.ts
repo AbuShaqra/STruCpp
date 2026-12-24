@@ -24,6 +24,7 @@ import {
 import type { TestFile } from "./test-model.js";
 import type { CompileError, CompileOptions, SourceSpan } from "../types.js";
 import { tokenizeTest } from "../frontend/lexer.js";
+import { markGlobalScopeDots } from "../frontend/global-scope-operator.js";
 import { literalUnderscoreErrors } from "../semantic/iec3-rules.js";
 import {
   DialectError,
@@ -119,7 +120,17 @@ export function parseTestFile(
   }
 
   // Parse with the test lexer/parser
-  const parseResult = parseTestSource(text);
+  const parseResult = parseTestSource(text, {
+    globalScopeOperator: hasFeature(
+      dialect.features,
+      FEATURES.global_scope_operator,
+    ),
+    repeatedSemicolons: hasFeature(
+      dialect.features,
+      FEATURES.repeated_semicolons,
+    ),
+    caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
+  });
 
   if (parseResult.errors.length > 0) {
     errors.push(
@@ -145,6 +156,9 @@ export function parseTestFile(
   // Build TestFile AST from CST
   try {
     const testFile = buildTestAST(parseResult.cst, fileName);
+    errors.push(
+      ...markGlobalScopeDots(testFile, parseResult.globalDots, fileName),
+    );
     errors.push(
       ...lowerTestInlineTypes(testFile, inlineElementRefusal(dialect.features)),
     );

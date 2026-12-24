@@ -3982,19 +3982,32 @@ export function parse(
  * {@link parse}, it keeps parsing after lexer errors.
  *
  * @param source - The test file source code to parse
+ * @param options - The dialect features that change what parses
  * @returns Parse result with CST, any errors, the skipped pragma tokens and
  *   the lexer's tokens
  */
-export function parseTestSource(source: string): {
+export function parseTestSource(
+  source: string,
+  options: ParseOptions = {},
+): {
   cst: CstNode | null;
   errors: unknown[];
   pragmas: IToken[];
   tokens: IToken[];
+  /** The leading dots taken out, as of {@link parse}. */
+  globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenizeTest(source);
+  const named = keywordsAsNames(lexResult.tokens);
+  const scoped =
+    options.globalScopeOperator === true
+      ? takeGlobalScopeDots(named)
+      : { tokens: named, dots: new Map<string, IToken>() };
 
   const testParser = getTestParser();
-  testParser.input = keywordsAsNames(lexResult.tokens);
+  testParser.input = scoped.tokens;
+  testParser.repeatedSemicolons = options.repeatedSemicolons === true;
+  testParser.caseElseAnywhere = options.caseElseAnywhere === true;
   const cst = testParser.testFile();
 
   return {
@@ -4002,5 +4015,6 @@ export function parseTestSource(source: string): {
     errors: [...lexResult.errors, ...testParser.errors],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
+    globalDots: scoped.dots,
   };
 }

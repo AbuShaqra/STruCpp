@@ -176,6 +176,26 @@ function namesInterface(
   }
 }
 
+/** Whether `type` is a REF_TO, by itself or through TYPE aliases. */
+function namesRefTo(
+  unit: CompilationUnit,
+  type: TypeReference,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
+): boolean {
+  let current = type;
+  for (let depth = 0; depth < 32; depth++) {
+    if (current.arrayDimensions !== undefined) return false;
+    const kind = current.referenceChain?.[0] ?? current.referenceKind ?? "none";
+    if (kind !== "none") return kind === "ref_to";
+    const upper = current.name.toUpperCase();
+    const next =
+      typeNamed(unit, upper)?.definition ?? libraryTypeDefinition?.(upper);
+    if (next?.kind !== "TypeReference") return false;
+    current = next;
+  }
+  return false;
+}
+
 /** A library FUNCTION_BLOCK as a GET body sees it through EXTENDS. */
 export interface LibraryBaseShape {
   /** Its variables and properties. */
@@ -428,6 +448,19 @@ function getterChangesInstance(
         if (target.kind === "VariableExpression") {
           const root = target.name.toUpperCase();
           if (root !== self && isInstance(root)) changes = true;
+        }
+        // A REF_TO result bound to a member holds its address, not a const one
+        if (
+          node.kind === "RefAssignStatement" &&
+          namesRefTo(unit, prop.type, libraryTypeDefinition)
+        ) {
+          const { source } = node as RefAssignStatement;
+          if (
+            source.kind === "VariableExpression" &&
+            isInstance(source.name.toUpperCase())
+          ) {
+            changes = true;
+          }
         }
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;

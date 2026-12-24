@@ -12,6 +12,7 @@ import type {
   FunctionCallExpression,
   VariableExpression,
 } from "./ast.js";
+import type { TestFile } from "../testing/test-model.js";
 import * as tokens from "./lexer.js";
 import type { CompileError, SourceSpan } from "../types.js";
 
@@ -228,7 +229,7 @@ function spanOf(token: IToken, file: string): SourceSpan {
  * for each dot before a name that is neither (`VAR .x : INT;`).
  */
 export function markGlobalScopeDots(
-  ast: CompilationUnit,
+  ast: CompilationUnit | TestFile,
   dots: ReadonlyMap<string, IToken>,
   file: string,
 ): CompileError[] {
