@@ -23901,7 +23901,7 @@ export class TypeChecker {
               }
             }
           }
-          // A date, time or string bound has no integer value (Table 72)
+          // A date, time, string or STRUCT bound has no integer value (Table 72)
           const refusedBound = new Set<Expression>();
           if (
             level === "none" &&
@@ -23918,16 +23918,19 @@ export class TypeChecker {
             ] as const) {
               if (bound === undefined || boundType === undefined) continue;
               const base = this.elementaryAliasBase(boundType);
+              const struct = this.structValueName(bound, boundType, scope);
               if (
-                base.typeKind !== "elementary" ||
-                !NO_INTEGER_VALUE.has(
-                  (base as ElementaryType).name.toUpperCase(),
-                )
+                struct === undefined &&
+                (base.typeKind !== "elementary" ||
+                  !NO_INTEGER_VALUE.has(
+                    (base as ElementaryType).name.toUpperCase(),
+                  ))
               ) {
                 continue;
               }
               // An LTIME, LTOD or LDT counts as its raw value by default
-              const baseName = (base as ElementaryType).name.toUpperCase();
+              const baseName =
+                struct ?? (base as ElementaryType).name.toUpperCase();
               if (RAW_COUNT_TEMPORAL.has(baseName)) {
                 if (!this.strict && !this.inOutErrors) continue;
                 refusedBound.add(bound);

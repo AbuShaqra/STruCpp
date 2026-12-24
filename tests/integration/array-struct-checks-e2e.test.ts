@@ -568,6 +568,14 @@ END_PROGRAM
     ]);
   });
 
+  it("are no bounds of a FOR loop", () => {
+    expect(
+      refused(main("FOR i := s TO t.n BY 1 DO r[0] := i; END_FOR")).map(
+        (m) => m.split(" of type ")[0],
+      ),
+    ).toEqual(["FOR start value", "FOR end value"]);
+  });
+
   it("are not converted", () => {
     expect(
       refused(main("i := DINT_TO_INT(s); i := TO_INT(s); i := TO_INT(g);")),
