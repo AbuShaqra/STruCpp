@@ -482,9 +482,8 @@ With `--feature +library_namespaces` the program names each library's declaratio
 (`lib_b.FB_USE(3)`), and it may need one library's declaration of the name: only that one is emitted. A program
 may also need both (`lib_a.FB_S` beside `lib_b.FB_S`, or through a library POU using its own): the first loaded
 library's keeps its name, which a bare `FB_S` still names, and each other library's is renamed in C++ (`FB_S__LIB_B`),
-along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs and
-TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's when
-renamed at load time. Archives that already record a distinct `cppName` for each declaration — including
+along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs, TYPEs,
+INTERFACEs and globals. Archives that already record a distinct `cppName` for each declaration — including
 every archive from `--compile-libs` with a shared declaration name — need no load-time rename and can
 qualify FUNCTIONs, FUNCTION_BLOCKs, TYPEs, INTERFACEs and globals past the first library's. A bare
 `FB_S` warns, once per POU (and per TEST of a `--test` file), in every mode, `--strict` included:

@@ -323,17 +323,15 @@ Every other library's declaration the program needs is renamed `F_X__NS` (NS its
 its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a subrange's `X_MIN`, `X_MAX`)
 and the references to it in the chunks of every library that depends on it, so each library's own calls reach
 its own declaration; a member of the name (`s.F_X` of another library's STRUCT) is kept. Diagnostics show it as
-`NS.F_X`. A program needing no such pair compiles as before. Not renamed, and refused as below when renamed at
-load time: a global or an INTERFACE two libraries declare, and one beside a standard function of its name.
+`NS.F_X`. A program needing no such pair compiles as before. Globals and INTERFACEs are renamed alike. Not renamed,
+and refused as below: a declaration beside a standard function of its name.
 The program's own declaration is told from a library's the same way: beside a `TYPE SH` of the sources (or a local
 variable of that name) `LA.SH` is LA's, and what LA's own FUNCTIONs and blocks use stays LA's. A library being compiled that
 declares `SH` itself and names `LA.SH` of a dependency emits its own as `SH__LIB` (`cppName` in the manifest).
-Otherwise a library being compiled renames nothing: its archive
-would record the new names, so there `NS.X` past the first library's is refused (`a library being compiled can use
-only the first library's declaration of a name two libraries declare`). Refused too when a library or the sources
-already declare the name `X__NS` it would take. Refused with an error of its own: a library with a
-member (a block's own or inherited variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
-like a renamed declaration, and a library needing two libraries' declarations of one name.
+A library being compiled may name `NS.X` past the first library's too: its archive then depends on `X__NS` and has
+`formatVersion` 5, which older compilers refuse. Refused when a library or the sources
+already declare the name `X__NS` it would take. Refused with an error of its own: a library's
+block that uses a declaration X of its library and has an inherited member named X in C++, and a library needing two libraries' declarations of one name.
 
 TYPEs and INTERFACEs that several libraries declare identically (`TYPE T_HR : DINT;`, a system structure each library
 carries a copy of) are one type. "Identically" means written alike, with every name in them reaching an identical
@@ -401,7 +399,7 @@ access), with the feature on or off. Refused (each an error):
 | `NS.F(1)`, the feature off                  | `Qualifying 'F' by the namespace of library L needs the feature library_namespaces`      |
 | `NS.X`, X not declared by the library       | `Library L (namespace 'NS') declares no 'X'`                                              |
 | `NS.F`, F a global, an INTERFACE or a standard function also declared by the sources | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here` |
-| `NS.F`, F a global, an INTERFACE or a standard function also declared by an earlier library | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
+| `NS.F`, F a standard function also declared by an earlier library | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
 | `NS.T(1)`, T a TYPE or FUNCTION_BLOCK of L  | `'NS.T' calls 'T' of library L, which is not a FUNCTION`                                  |
 
 The feature is off with no dialect flag and under `iec-3`.
