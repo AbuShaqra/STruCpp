@@ -6088,13 +6088,19 @@ export class SemanticAnalyzer {
         for (const m of fb.methods) {
           if (m.fromAction !== true) fbMethodNames.add(m.name.toUpperCase());
         }
-        // Include inherited methods
-        for (const [name, m] of parentMethods) {
-          if (m.fromAction !== true) fbMethodNames.add(name);
+        // Include inherited methods, and those of a library base, which the
+        // AST does not hold: the nearest of a name, when a call can reach it
+        const libraryInherited = this.libraryBaseMethods(fb, fbMap);
+        const inherited = new Map<string, MethodDeclaration>();
+        for (const m of [
+          ...parentMethods.values(),
+          ...(libraryInherited ?? []),
+        ]) {
+          const upper = m.name.toUpperCase();
+          if (m.fromAction === true || inherited.has(upper)) continue;
+          inherited.set(upper, m);
+          if (m.visibility === "PUBLIC") fbMethodNames.add(upper);
         }
-        // And those of a library base, which the AST does not hold
-        const libraryInherited = this.libraryBaseMethodNames(fb, fbMap);
-        for (const name of libraryInherited ?? []) fbMethodNames.add(name);
 
         for (const ifaceName of fb.implements) {
           // The interface's own methods and those of its EXTENDS bases
@@ -6125,8 +6131,9 @@ export class SemanticAnalyzer {
               !fbMethodNames.has(reqMethod) &&
               libraryInherited !== undefined
             ) {
+              const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'.`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -6746,18 +6753,10 @@ export class SemanticAnalyzer {
    * Returns a map of uppercase method name → nearest parent MethodDeclaration.
    */
   /**
-   * Upper-cased names of the methods `fb` inherits from library blocks in its
-   * EXTENDS chain; undefined when an archive does not list a library base's
-   * methods.
+   * The methods `fb` inherits from library blocks in its EXTENDS chain, the
+   * nearest block's first; undefined when an archive does not list a library
+   * base's methods.
    */
-  private libraryBaseMethodNames(
-    fb: FunctionBlockDeclaration,
-    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
-  ): string[] | undefined {
-    return this.libraryBaseMethods(fb, fbMap)?.map((m) => m.name.toUpperCase());
-  }
-
-  /** The methods of those library bases, the nearest block's first. */
   private libraryBaseMethods(
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
