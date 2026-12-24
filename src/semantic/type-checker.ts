@@ -3747,6 +3747,7 @@ export class TypeChecker {
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     let what: string | undefined;
+    let variableBit = false;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
     } else if (
@@ -3754,21 +3755,35 @@ export class TypeChecker {
     ) {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
-      if (sym?.kind === "constant" || sym?.kind === "variable") {
+      const selectsBit =
+        getBitAccessWidth(canonicalElementaryName(upper)) !== undefined;
+      const constant =
+        sym?.kind === "constant" ||
+        (sym?.kind === "variable" &&
+          this.namedConstant(
+            {
+              kind: "VariableExpression",
+              sourceSpan: expr.sourceSpan,
+              name,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+            },
+            scope,
+          ) !== undefined);
+      if (constant || (sym?.kind === "variable" && !selectsBit)) {
         const last =
           expr.kind === "VariableExpression"
             ? expr.fieldAccess[expr.fieldAccess.length - 1]
             : lastOfCallResult
               ? name
               : undefined;
-        if (
-          getBitAccessWidth(canonicalElementaryName(upper)) !== undefined &&
-          last?.toUpperCase() === memberUpper
-        ) {
+        if (selectsBit && last?.toUpperCase() === memberUpper) {
           expr.namedBitIndex = true;
         }
         return;
       }
+      if (sym?.kind === "variable") variableBit = true;
       what = `A value of type '${upper}'`;
     } else if (this.resolveNamedType(upper).typeKind === "enum") {
       this.refuseEnumVariableMember(upper, name, expr);
@@ -3797,7 +3812,9 @@ export class TypeChecker {
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
     this.addError(
-      `${what} has no member '${name}'`,
+      variableBit
+        ? `'${name}' is a variable; the number of a bit is a constant`
+        : `${what} has no member '${name}'`,
       span.startLine,
       span.startCol,
       span.file,
