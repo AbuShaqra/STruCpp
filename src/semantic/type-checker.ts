@@ -20746,7 +20746,7 @@ export class TypeChecker {
   /**
    * `THIS^.x`, `SUPER^.x` and a member or PROPERTY of the enclosing FB reached
    * by its bare name from a base: the declared type, set on the expression
-   * when it is an elementary number, bit string, BOOL or duration/date.
+   * when it is elementary and no STRING or WSTRING.
    */
   private selfMemberType(expr: VariableExpression): IECType | undefined {
     const fbName = this.currentFBName;
@@ -20786,7 +20786,9 @@ export class TypeChecker {
       !this.isLibraryStructType(aliasBaseName) &&
       !this.isEnumerationTypeName(aliasBaseName.toUpperCase())
     ) {
-      const elementary = this.nonTextElementary(type.name);
+      const elementary =
+        this.nonTextElementary(type.name) ??
+        this.elementaryTypes[this.charTypeOfName(type.name) ?? ""];
       if (elementary === undefined) return undefined;
       expr.resolvedType =
         resolved.typeKind === "elementary" ? resolved : elementary;

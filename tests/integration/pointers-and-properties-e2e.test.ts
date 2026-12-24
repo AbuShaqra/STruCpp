@@ -155,3 +155,39 @@ END_FUNCTION_BLOCK`,
     });
   },
 );
+
+describe("A CHAR or WCHAR reached through THIS", () => {
+  const BLOCKS = `FUNCTION_BLOCK F VAR w : WCHAR := "z"; c : CHAR := 'z'; h : CHAR := CHAR#'$80'; END_VAR
+PROPERTY PUBLIC P : REFERENCE TO WCHAR GET P REF= w; END_GET END_PROPERTY
+PROPERTY PUBLIC Q : REFERENCE TO CHAR GET Q REF= c; END_GET END_PROPERTY
+METHOD PUBLIC M : BOOL M := THIS.Q = 'z' AND THIS.h > 'a'; END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+  it.skipIf(!hasGpp)("takes a literal of one character", () => {
+    expect(
+      run(`${BLOCKS}FUNCTION_BLOCK G VAR f1 : F; END_VAR
+VAR_OUTPUT o : ARRAY[0..5] OF BOOL; END_VAR
+o[0] := "-" < THIS.f1.P; o[1] := THIS.f1.Q <> 'y'; o[2] := EQ(THIS.f1.Q, 'z');
+CASE THIS.f1.Q OF 'z': o[3] := TRUE; END_CASE
+THIS.f1.Q := 'y'; o[4] := MAX(THIS.f1.Q, 'x') = 'y'; o[5] := f1.M();
+END_FUNCTION_BLOCK
+PROGRAM Main VAR r : ARRAY[0..6] OF DINT; g1 : G; f1 : F; i : INT; END_VAR
+g1();
+FOR i := 0 TO 5 DO r[i] := BOOL_TO_DINT(g1.o[i]); END_FOR
+r[6] := BOOL_TO_DINT(f1.M());
+END_PROGRAM`),
+    ).toBe("1 1 1 1 1 0 1");
+  });
+
+  it("is refused beside another type as a variable is", () => {
+    const body = (operand: string): string[] =>
+      errorsOf(`FUNCTION_BLOCK F VAR w : WCHAR; i : INT; b : BOOL; END_VAR
+PROPERTY PUBLIC P : REFERENCE TO WCHAR GET P REF= w; END_GET END_PROPERTY
+METHOD PUBLIC M b := ${operand} = 'z'; i := ${operand}; i := ${operand} + 1; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f1 : F; END_VAR f1.M(); END_PROGRAM`);
+    expect(body("THIS.P")).toEqual(body("w"));
+    expect(body("THIS.P")).toHaveLength(3);
+  });
+});
