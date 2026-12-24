@@ -34,15 +34,18 @@ import type {
   ProgramDeclaration,
   ProgramInstance,
   PropertyDeclaration,
-  RefAssignStatement,
-  RefExpression,
+  Statement,
   TypeDeclaration,
   TypeReference,
   VarBlock,
   VarDeclaration,
-  VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import {
+  type ReferenceBody,
+  controlReferences,
+  plainName,
+} from "./for-control-references.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -423,25 +426,13 @@ function storesTo(stmt: AssignmentStatement, upperName: string): boolean {
   );
 }
 
-/** The name of a plain variable access (no member, index or dereference). */
-function plainName(e: ASTNode): string | undefined {
-  if (e.kind !== "VariableExpression") return undefined;
-  const v = e as VariableExpression;
-  return v.fieldAccess.length === 0 &&
-    v.subscripts.length === 0 &&
-    !v.isDereference &&
-    (v.accessChain === undefined || v.accessChain.length === 0)
-    ? v.name
-    : undefined;
-}
-
 /** A POU whose body holds a FOR loop: what its calls and references resolve against. */
-interface PouContext {
-  /** The POU's statements: where a reference to the control variable is taken. */
-  body: readonly ASTNode[];
+interface PouContext extends ReferenceBody {
   /** The variables in scope, own before owner's before global, by upper-cased name. */
   vars: Map<string, TypeReference>;
   unit: CompilationUnit;
+  /** What refers to each control variable, by upper-cased name. */
+  references: Map<string, ReturnType<typeof controlReferences>>;
 }
 
 /** Map each FOR loop of `unit` to the POU it is written in. */
@@ -453,11 +444,26 @@ function mapLoopPous(
     ...unit.globalVarBlocks,
     ...unit.configurations.flatMap((c) => c.varBlocks),
   ];
+  // `local`: the first of `blocks` is a FUNCTION's or METHOD's own
   const add = (
-    body: readonly ASTNode[],
+    body: readonly Statement[],
     blocks: ReadonlyArray<readonly VarBlock[]>,
+    local = false,
   ): void => {
     const vars = new Map<string, TypeReference>();
+    const transient = new Set<string>();
+    blocks.forEach((list, i) => {
+      for (const b of list) {
+        const kept =
+          b.blockType === "VAR_INST" ||
+          b.blockType === "VAR_EXTERNAL" ||
+          b.isStatic === true;
+        if (b.blockType !== "VAR_TEMP" && (!local || i > 0 || kept)) continue;
+        for (const n of b.declarations.flatMap((d) => d.names)) {
+          transient.add(n.toUpperCase());
+        }
+      }
+    });
     for (const list of [globals, ...[...blocks].reverse()]) {
       for (const b of list) {
         for (const d of b.declarations) {
@@ -465,7 +471,13 @@ function mapLoopPous(
         }
       }
     }
-    const ctx: PouContext = { body, vars, unit };
+    const ctx: PouContext = {
+      body,
+      vars,
+      transient,
+      unit,
+      references: new Map(),
+    };
     for (const stmt of body) {
       walkAST(stmt, (n) => {
         if (n.kind === "ForStatement") out.set(n as ForStatement, ctx);
@@ -474,52 +486,27 @@ function mapLoopPous(
   };
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
     add(pou.body, [pou.varBlocks]);
-    for (const m of pou.methods) add(m.body, [m.varBlocks, pou.varBlocks]);
+    for (const m of pou.methods) {
+      add(m.body, [m.varBlocks, pou.varBlocks], true);
+    }
     for (const a of pou.actions) add(a.body, [pou.varBlocks]);
   }
-  for (const f of unit.functions) add(f.body, [f.varBlocks]);
+  for (const f of unit.functions) add(f.body, [f.varBlocks], true);
 }
 
-/**
- * The plain variables of `pou` that are given a reference to `control`
- * (`r := REF(i)`, `p := ADR(i)`, `r REF= i`), by upper-cased name.
- */
-function aliasesOf(pou: PouContext, control: string): Set<string> {
-  const out = new Set<string>();
-  const isRefTo = (e: ASTNode): boolean => {
-    if (e.kind === "RefExpression") {
-      return plainName((e as RefExpression).operand)?.toUpperCase() === control;
-    }
-    if (e.kind !== "FunctionCallExpression") return false;
-    const call = e as FunctionCallExpression;
-    const fn = call.functionName.toUpperCase();
-    if ((fn !== "REF" && fn !== "ADR") || call.arguments.length !== 1) {
-      return false;
-    }
-    return plainName(call.arguments[0]!.value)?.toUpperCase() === control;
-  };
-  for (const stmt of pou.body) {
-    walkAST(stmt, (n) => {
-      if (n.kind === "AssignmentStatement") {
-        const a = n as AssignmentStatement;
-        const target = plainName(a.target);
-        if (target !== undefined && isRefTo(a.value)) {
-          out.add(target.toUpperCase());
-        }
-      } else if (n.kind === "RefAssignStatement") {
-        const a = n as RefAssignStatement;
-        const target = plainName(a.target);
-        if (
-          target !== undefined &&
-          plainName(a.source)?.toUpperCase() === control
-        ) {
-          out.add(target.toUpperCase());
-        }
-      }
-    });
+/** The variables of `pou` that may refer to `control` where `stmt` runs, by upper-cased name. */
+function aliasesAt(
+  pou: PouContext,
+  control: string,
+  stmt: AssignmentStatement,
+): ReadonlySet<string> {
+  let found = pou.references.get(control);
+  if (found === undefined) {
+    found = controlReferences(pou, control);
+    pou.references.set(control, found);
   }
-  out.delete(control);
-  return out;
+  // A statement no path reaches: any that ever does
+  return found.at.get(stmt) ?? found.all;
 }
 
 /**
@@ -749,8 +736,6 @@ export function iec3Warnings(
         const loop = node as ForStatement;
         const control = loop.controlVariable.toUpperCase();
         const pou = loopPou.get(loop);
-        const aliases =
-          pou === undefined ? new Set<string>() : aliasesOf(pou, control);
         // The AST holds names upper-cased: spell it as the FOR statement does
         const spelling =
           locate?.(loop.controlVariable, loop.sourceSpan).spelling ??
@@ -766,7 +751,10 @@ export function iec3Warnings(
               const a = inner as AssignmentStatement;
               if (storesTo(a, control)) {
                 changed(a.sourceSpan);
-              } else if (pou !== undefined && storesThrough(a, aliases, pou)) {
+              } else if (
+                pou !== undefined &&
+                storesThrough(a, aliasesAt(pou, control, a), pou)
+              ) {
                 changed(a.sourceSpan, " (here through a reference to it)");
               }
               return;
