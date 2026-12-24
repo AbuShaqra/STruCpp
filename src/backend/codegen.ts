@@ -91,6 +91,7 @@ import type {
   ProjectModel,
   ConfigurationDecl,
   ProgramDecl,
+  ProgramInstanceDecl,
   ProjectVarDeclaration,
 } from "../project-model.js";
 import type {
@@ -102,6 +103,7 @@ import type {
 import {
   collectFileScopeGlobals,
   getProjectNamespace,
+  instanceMemberName,
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -188,6 +190,7 @@ import {
   translateIECString,
 } from "./codegen-utils.js";
 import {
+  externalPointerName,
   mangledMemberName,
   memberFunctionNamesByFB,
   collisionScope,
@@ -5443,7 +5446,7 @@ export class CodeGenerator {
       this.emitHeader("    // External variables (pointers to shared globals)");
       for (const ext of fbExternals) {
         this.emitHeader(
-          `    GlobalVar<${ext.cppType}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${ext.cppType}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -6422,7 +6425,9 @@ export class CodeGenerator {
       }
     }
     if (hasExternals) {
-      members.push(...this.collectFBExternals(fb).map((e) => e.name));
+      members.push(
+        ...this.collectFBExternals(fb).map((e) => externalPointerName(e.name)),
+      );
     }
     members.push(...this.collectVarInstMembers(fb).map((m) => m.mangledName));
     if (
@@ -6859,6 +6864,40 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * The VAR_EXTERNALs a METHOD's body sees: its owner's, less the names the
+   * METHOD declares itself, and its own, each a local pointer to the GlobalVar.
+   * Returns what restores the owner's.
+   */
+  private enterMethodExternals(method: MethodDeclaration): () => void {
+    const { programExternals, compositeExternals } = this;
+    const restore = (): void => {
+      this.programExternals = programExternals;
+      this.compositeExternals = compositeExternals;
+    };
+    this.programExternals = new Set(programExternals);
+    this.compositeExternals = new Set(compositeExternals);
+    for (const name of method.varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names),
+    )) {
+      this.programExternals.delete(name.toUpperCase());
+      this.compositeExternals.delete(name.toUpperCase());
+    }
+    const own = this.collectFBExternals(method);
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
+    for (const { name, typeName, cppType } of own) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      if (!isElementaryType(typeName)) this.compositeExternals.add(upper);
+      this.emit(
+        `    GlobalVar<${cppType}>* const ${this.externalPointer(name)} = &${ns}::${globalCppName(name)};`,
+      );
+    }
+    return restore;
+  }
+
   private generateMethodImplementationBody(
     method: MethodDeclaration,
     className: string,
@@ -6912,6 +6951,7 @@ export class CodeGenerator {
       ),
     );
 
+    const restoreExternals = this.enterMethodExternals(method);
     const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
 
@@ -6919,6 +6959,7 @@ export class CodeGenerator {
     if (method.body.length > 0) {
       this.generateStatements(method.body);
     }
+    restoreExternals();
     if (outputs) this.emit("    }");
 
     // Return if method has return type
@@ -7460,7 +7501,9 @@ export class CodeGenerator {
         ? getProjectNamespace(this.projectModel)
         : "strucpp";
       for (const e of externalDecls) {
-        fbInits.push(`${e.name}(&${ns}::${globalCppName(e.name)})`);
+        fbInits.push(
+          `${externalPointerName(e.name)}(&${ns}::${globalCppName(e.name)})`,
+        );
       }
       // The members are declared after the variables: initial values reach the globals.
       this.externalPointerOf = new Map(
@@ -7786,7 +7829,7 @@ export class CodeGenerator {
             : "strucpp";
           for (const e of externalDecls) {
             this.emit(
-              `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
+              `    GlobalVar<${e.cppType}>* const ${externalPointerName(e.name)} = &${ns}::${globalCppName(e.name)};`,
             );
           }
         }
@@ -7924,8 +7967,11 @@ export class CodeGenerator {
     if (prog.varDeclarations.length > 0) {
       this.emitHeader("    // Local variables");
       for (const decl of prog.varDeclarations) {
+        // The runtime writes a located constant's storage: no const member
         const constQualifier =
-          decl.isConstant && decl.isInOut !== true ? "const " : "";
+          decl.isConstant && decl.isInOut !== true && decl.address === undefined
+            ? "const "
+            : "";
 
         // Use mapTypeRefToCpp so inline ARRAY types (where typeName looks
         // like __INLINE_ARRAY_<T> and the bounds live alongside on the
@@ -8022,7 +8068,7 @@ export class CodeGenerator {
         // the access sites (see compositeExternals), because correct locked
         // field / element / call codegen is a follow-up phase.
         this.emitHeader(
-          `    GlobalVar<${extTypes[i]!}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${extTypes[i]!}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -8048,13 +8094,13 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emitHeader(`    explicit ${className}(${params});`);
-    } else {
-      this.emitHeader(`    ${className}();`);
+      this.emitHeader("    // A variable of this PROGRAM type");
     }
+    this.emitHeader(`    ${className}();`);
     this.emitHeader("");
     this.emitHeader("    // Run program");
     this.emitHeader("    void run() override;");
@@ -8159,7 +8205,7 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emit(`Program_${prog.name}::Program_${prog.name}(${params})`);
@@ -8186,7 +8232,8 @@ export class CodeGenerator {
       // External globals: bind the pointer member to the canonical GlobalVar<V>
       // passed by the configuration. Identical in both builds.
       const extInits = prog.varExternal.map(
-        (ext) => `${ext.name}(${ext.name}_ref)`,
+        ({ name }) =>
+          `${externalPointerName(name)}(${externalPointerName(name)}_ref)`,
       );
       const combined = [...inits, ...extInits];
       if (combined.length > 0) {
@@ -8200,6 +8247,9 @@ export class CodeGenerator {
       this.emitProgramFbInit(prog, astProg);
 
       this.emit("}");
+      this.emit(
+        `Program_${prog.name}::Program_${prog.name}() : Program_${prog.name}(${this.externalGlobalAddresses(prog.varExternal)}) {}`,
+      );
     } else {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
@@ -9215,8 +9265,18 @@ export class CodeGenerator {
     if (!prog) return undefined;
     const externals = this.collectFBExternals(prog);
     if (externals.length === 0) return undefined;
+    return this.externalGlobalAddresses(externals);
+  }
+
+  /** Constructor arguments: the address of each global, qualified so that no class member hides it. */
+  private externalGlobalAddresses(
+    externals: readonly { name: string }[],
+  ): string {
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
     return externals
-      .map((e) => `&strucpp::${globalCppName(e.name)}`)
+      .map((ext) => `&${ns}::${globalCppName(ext.name)}`)
       .join(", ");
   }
 
@@ -9371,7 +9431,7 @@ export class CodeGenerator {
           ? "&"
           : "";
         this.emitHeader(
-          `    Program_${inst.programType}${ref} ${inst.instanceName};`,
+          `    Program_${inst.programType}${ref} ${instanceMemberName(inst)};`,
         );
       }
       this.emitHeader("");
@@ -9436,16 +9496,15 @@ export class CodeGenerator {
       );
       if (prog && this.reachedPrograms.has(prog.name.toUpperCase())) {
         inits.push(
-          `${inst.instanceName}(${this.sharedProgramInstance(prog.name)})`,
+          `${instanceMemberName(inst)}(${this.sharedProgramInstance(prog.name)})`,
         );
       } else if (prog && prog.varExternal.length > 0) {
         // Pass a pointer to each canonical GlobalVar<V> member.
-        const args = prog.varExternal
-          .map((ext) => `&${globalCppName(ext.name)}`)
-          .join(", ");
-        inits.push(`${inst.instanceName}(${args})`);
+        inits.push(
+          `${instanceMemberName(inst)}(${this.externalGlobalAddresses(prog.varExternal)})`,
+        );
       } else {
-        inits.push(`${inst.instanceName}()`);
+        inits.push(`${instanceMemberName(inst)}()`);
       }
     }
 
@@ -9472,7 +9531,7 @@ export class CodeGenerator {
         // Store program pointers for this task
         for (const inst of task.programInstances) {
           this.emit(
-            `    task_programs_storage[${programIndex}] = &${inst.instanceName};`,
+            `    task_programs_storage[${programIndex}] = &${instanceMemberName(inst)};`,
           );
           programIndex++;
         }
@@ -9490,7 +9549,7 @@ export class CodeGenerator {
       // Initialize resource
       const taskCount = resource.tasks.length;
       this.emit(
-        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", &tasks_storage[${resourceTaskStart}], ${taskCount});`,
+        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", ${taskCount > 0 ? `&tasks_storage[${resourceTaskStart}]` : "nullptr"}, ${taskCount});`,
       );
       resourceIndex++;
     }
@@ -9514,7 +9573,9 @@ export class CodeGenerator {
     this.emit(
       `ResourceInstance* Configuration_${config.name}::get_resources() {`,
     );
-    this.emit("    return resources_storage;");
+    this.emit(
+      `    return ${config.resources.length > 0 ? "resources_storage" : "nullptr"};`,
+    );
     this.emit("}");
     this.emit("");
 
@@ -11492,7 +11553,7 @@ export class CodeGenerator {
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
       const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
-      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${target.name}->with_lock([&](decltype(${target.name}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
     // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
     const once = this.indexCalls(baseVar);
@@ -15630,6 +15691,10 @@ export class CodeGenerator {
     expr: Expression,
     code: string,
   ): string {
+    // Braces refuse a C++ double for an integer; the wrapper converts as an assignment does
+    if (expr.realIntoInteger === true) {
+      code = `static_cast<IEC_LREAL>(${code})`;
+    }
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
@@ -17603,7 +17668,7 @@ export class CodeGenerator {
     value: string,
   ): string {
     if (!this.isLockedSharedReference(target.name.toUpperCase())) {
-      return `${target.name}->write(${value});`;
+      return `${this.externalPointer(target.name)}->write(${value});`;
     }
     const checked = this.refTarget(
       this.sharedReferenceBinding(target.name),
@@ -28222,6 +28287,12 @@ export class CodeGenerator {
   protected resolveVariableBaseName(name: string): string {
     const upper = name.toUpperCase();
     if (
+      this.programExternals.has(upper) &&
+      externalPointerName(name) !== name
+    ) {
+      return externalPointerName(name);
+    }
+    if (
       this.isGlobalHiddenByMemberFunction(upper) ||
       this.isGlobalHiddenByRenamedMember(upper) ||
       this.isExternalHiddenByInheritedMember(upper)
@@ -29118,12 +29189,8 @@ export class CodeGenerator {
    */
   private collectProgramInstances(
     config: ConfigurationDecl,
-  ): Array<{ instanceName: string; programType: string; taskName?: string }> {
-    const instances: Array<{
-      instanceName: string;
-      programType: string;
-      taskName?: string;
-    }> = [];
+  ): ProgramInstanceDecl[] {
+    const instances: ProgramInstanceDecl[] = [];
     for (const resource of config.resources) {
       for (const task of resource.tasks) {
         for (const inst of task.programInstances) {

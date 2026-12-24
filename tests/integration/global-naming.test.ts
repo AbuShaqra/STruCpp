@@ -50,6 +50,9 @@ describe.skipIf(!hasGpp)("global named like a runtime name — g++", () => {
         ...RUNTIME_CALLABLE_NAMES,
         ...new StdFunctionRegistry().getAll().map((f) => f.name.toUpperCase()),
         ...TYPED_TRUNC_NAMES,
+        // Aliases no runtime header calls
+        "IEC_STRING",
+        "IEC_WSTRING",
       ]),
     ].filter((n) => /^[A-Z_][A-Z0-9_]*$/.test(n));
     // Every header the generated header includes, then one global per line.

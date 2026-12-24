@@ -165,7 +165,27 @@ export interface ProgramInstanceDecl {
   instanceName: string;
   programType: string;
   taskName?: string;
+  /** Set when another RESOURCE of the CONFIGURATION has an instance of this name. */
+  qualified?: {
+    /** The name of its C++ member. */
+    member: string;
+    /** `RESOURCE.INSTANCE`, its path in the debug table. */
+    path: string;
+  };
 }
+
+/** The C++ member of the configuration class that holds a program instance. */
+export function instanceMemberName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.member ?? instance.instanceName;
+}
+
+/** The path of a program instance in the debug table. */
+export function instancePathName(instance: ProgramInstanceDecl): string {
+  return instance.qualified?.path ?? instance.instanceName;
+}
+
+/** The task of a RESOURCE that declares none; 65535 is the lowest PRIORITY. */
+const DEFAULT_TASK = { name: "DEFAULT", priority: 65535 } as const;
 
 /**
  * Task declaration in the project model.
@@ -667,6 +687,11 @@ export class ProjectModelBuilder {
   private fileScopeGlobals: Map<string, ProjectVarDeclaration> = new Map();
   /** Each FUNCTION's VAR_EXTERNAL references to CONFIGURATION globals (validated, not in the model). */
   private functionExternals: Map<string, VarExternalDeclaration[]> = new Map();
+  /** The VAR_EXTERNALs of each METHOD, with how messages name it. */
+  private methodExternals: Array<{
+    label: string;
+    externals: VarExternalDeclaration[];
+  }> = [];
   /** Globals of the loaded libraries, by upper-case name. */
   private libraryGlobals = new Map<
     string,
@@ -705,6 +730,7 @@ export class ProjectModelBuilder {
     this.programs = new Map();
     this.functions = new Map();
     this.functionExternals = new Map();
+    this.methodExternals = [];
     this.functionBlocks = new Map();
     this.configurations = [];
     this.fileScopeGlobals = collectFileScopeGlobals(ast);
@@ -788,12 +814,36 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(prog);
     this.programs.set(name, {
       name: prog.name,
       varDeclarations,
       varExternal,
       hasBody: prog.body.length > 0,
     });
+  }
+
+  /** Collect the VAR_EXTERNALs the methods of a PROGRAM or FUNCTION_BLOCK declare. */
+  private processMethodExternals(
+    pou: ProgramDeclaration | FunctionBlockDeclaration,
+  ): void {
+    for (const method of pou.methods) {
+      const label = `method '${pou.name}.${method.name}'`;
+      const externals: VarExternalDeclaration[] = [];
+      for (const block of method.varBlocks) {
+        if (block.blockType !== "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const varName of decl.names) {
+            this.addVarExternal(
+              externals,
+              this.convertVarExternal(varName, decl, block.isConstant === true),
+              label,
+            );
+          }
+        }
+      }
+      if (externals.length > 0) this.methodExternals.push({ label, externals });
+    }
   }
 
   /**
@@ -949,6 +999,7 @@ export class ProjectModelBuilder {
       }
     }
 
+    this.processMethodExternals(fb);
     this.functionBlocks.set(name, {
       name: fb.name,
       inputs,
@@ -963,6 +1014,28 @@ export class ProjectModelBuilder {
    * Process a configuration declaration.
    */
   private processConfiguration(config: ConfigurationDeclaration): void {
+    const { startLine, startCol, file } = config.sourceSpan;
+    const first = this.configurations[0];
+    if (
+      config.name !== "" &&
+      this.configurations.some(
+        (c) => c.name.toUpperCase() === config.name.toUpperCase(),
+      )
+    ) {
+      this.addError(
+        `Duplicate CONFIGURATION '${config.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else if (first !== undefined) {
+      this.addWarning(
+        `CONFIGURATION '${config.name}' is compiled, but its program instances are not in the debug table nor in the program --build makes: these take the first CONFIGURATION, '${first.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
     const globalVars: ProjectVarDeclaration[] = [];
     for (const { message, sourceSpan } of config.unsupported ?? []) {
       const { startLine, startCol, file } = sourceSpan;
@@ -987,6 +1060,7 @@ export class ProjectModelBuilder {
       resources.push(this.processResource(resource, config.name));
     }
     this.checkResourceGlobals(config);
+    this.qualifyInstances(resources);
 
     this.configurations.push({
       name: config.name,
@@ -1014,6 +1088,29 @@ export class ProjectModelBuilder {
         );
       }
       seen.add(key);
+    }
+  }
+
+  /** Give the program instances that share a name across RESOURCEs their own C++ members. */
+  private qualifyInstances(resources: readonly ResourceDecl[]): void {
+    const instances = resources.flatMap((resource) =>
+      resource.tasks.flatMap((task) =>
+        task.programInstances.map((instance) => ({ resource, instance })),
+      ),
+    );
+    const count = new Map<string, number>();
+    for (const { instance } of instances) {
+      const key = instance.instanceName.toUpperCase();
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+    const members = new Set(count.keys());
+    for (const { resource, instance } of instances) {
+      const name = instance.instanceName;
+      if ((count.get(name.toUpperCase()) ?? 0) < 2) continue;
+      let member = `${resource.name}__${name}`;
+      while (members.has(member.toUpperCase())) member += "_";
+      members.add(member.toUpperCase());
+      instance.qualified = { member, path: `${resource.name}.${name}` };
     }
   }
 
@@ -1104,7 +1201,10 @@ export class ProjectModelBuilder {
         visitType(def.name);
       }
     };
-    for (const block of program.varBlocks) {
+    for (const block of [
+      ...program.varBlocks,
+      ...program.methods.flatMap((m) => m.varBlocks),
+    ]) {
       if (block.blockType === "VAR_EXTERNAL") continue;
       for (const decl of block.declarations) {
         visitType(decl.type.elementTypeName ?? decl.type.name);
@@ -1193,7 +1293,21 @@ export class ProjectModelBuilder {
     for (const resource of config.resources) {
       for (const instance of resource.programInstances) {
         const prog = this.programs.get(instance.programType.toUpperCase());
-        for (const ext of prog?.varExternal ?? []) {
+        const progAst = declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
+        );
+        const externals = new Map<string, { name: string }>();
+        for (const name of [
+          ...(prog?.varExternal ?? []).map((ext) => ext.name),
+          ...(progAst?.methods ?? [])
+            .flatMap((m) => m.varBlocks)
+            .filter((b) => b.blockType === "VAR_EXTERNAL")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+        ]) {
+          externals.set(name.toUpperCase(), { name });
+        }
+        for (const ext of externals.values()) {
           const owner = declaredBy.get(ext.name.toUpperCase());
           if (
             owner === undefined ||
@@ -1209,10 +1323,6 @@ export class ProjectModelBuilder {
           );
         }
         // Through the function blocks the program holds and the FUNCTIONs called
-        const progAst = declarationNamed(
-          this.unit?.programs,
-          instance.programType.toUpperCase(),
-        );
         const reported = new Set<string>();
         for (const ext of progAst === undefined
           ? []
@@ -1261,7 +1371,19 @@ export class ProjectModelBuilder {
     }
 
     // Then, assign program instances to tasks
+    const instanceNames = new Set<string>();
     for (const instance of resource.programInstances) {
+      const key = instance.instanceName.toUpperCase();
+      if (key !== "" && instanceNames.has(key)) {
+        this.addError(
+          `Duplicate program instance '${instance.instanceName}' in RESOURCE '${resource.name}'`,
+          instance.sourceSpan.startLine,
+          instance.sourceSpan.startCol,
+          instance.sourceSpan.file,
+        );
+        continue;
+      }
+      instanceNames.add(key);
       const instanceDecl = this.processProgramInstance(instance, configName);
 
       // Validate program type exists (a name the parser could not read is refused already)
@@ -1291,11 +1413,13 @@ export class ProjectModelBuilder {
           );
         }
       } else {
-        // Program instance without task - add to first task or create warning
+        // Program instance without task: the first task runs it, or a default one
         const firstTask = tasks[0];
-        if (firstTask !== undefined) {
+        if (firstTask === undefined) {
+          tasks.push({ ...DEFAULT_TASK, programInstances: [instanceDecl] });
+        } else {
           firstTask.programInstances.push(instanceDecl);
-          if (instance.instanceName !== "") {
+          if (resource.tasks.length > 0 && instance.instanceName !== "") {
             this.addWarning(
               `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'; IEC 61131-3 runs it at the lowest priority instead, so name a task with WITH`,
               instance.sourceSpan.startLine,
@@ -1580,6 +1704,9 @@ export class ProjectModelBuilder {
         `function block '${fb.name}'`,
         globalVarMap,
       );
+    }
+    for (const { label, externals } of this.methodExternals) {
+      this.checkVarExternalReferences(externals, label, globalVarMap);
     }
     // A FUNCTION reaching a CONFIGURATION global through VAR_EXTERNAL (a vendor form) is built as a pointer to it too.
     for (const func of this.functions.values()) {

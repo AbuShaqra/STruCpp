@@ -29,7 +29,11 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
-import { getProjectNamespace } from "../project-model.js";
+import {
+  getProjectNamespace,
+  instanceMemberName,
+  instancePathName,
+} from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import type {
   FunctionBlockSymbol,
@@ -1672,8 +1676,8 @@ export function generateDebugTable(
   const globalArrayCount =
     tail().length > 0 ? arrays.length : arrays.length - 1;
 
-  // Walk configurations → resources → tasks → instances.
-  for (const config of projectModel.configurations) {
+  // Walk resources → tasks → instances of the configuration `configGlobal` is.
+  for (const config of projectModel.configurations.slice(0, 1)) {
     for (const resource of config.resources) {
       for (const task of resource.tasks) {
         for (const instance of task.programInstances) {
@@ -1683,13 +1687,13 @@ export function generateDebugTable(
           const prog = programByName.get(instance.programType.toUpperCase());
           if (!prog) continue;
 
-          const instName = instance.instanceName.toUpperCase();
+          const instName = instancePathName(instance).toUpperCase();
           const basePath = instName;
           // A reached program's instance is the shared header object; its
           // address stays a compile-time constant (the configuration holds a reference).
           const baseCpp = reached.has(prog.name.toUpperCase())
             ? `::${getProjectNamespace(projectModel)}::__program_${prog.name}`
-            : `${configGlobal}.${instance.instanceName}`;
+            : `${configGlobal}.${instanceMemberName(instance)}`;
 
           for (const block of prog.varBlocks) {
             // Exclude VAR_EXTERNAL (points to globals handled separately) and

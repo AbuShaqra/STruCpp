@@ -50,6 +50,20 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { RUNTIME_NON_FUNCTION_NAMES } from "./runtime-signatures.js";
+
+/**
+ * Whether the runtime declares a type of this upper-case name (`IEC_INT`): a
+ * variable of the name would hide it in its class or function.
+ */
+function hidesRuntimeType(upper: string): boolean {
+  return upper.startsWith("IEC_") && RUNTIME_NON_FUNCTION_NAMES.has(upper);
+}
+
+/** The C++ name of the pointer a VAR_EXTERNAL is (without a parameter's suffix). */
+export function externalPointerName(name: string): string {
+  return hidesRuntimeType(name.toUpperCase()) ? `${name}_` : name;
+}
 
 /**
  * Upper-cased names of every user-defined type in a compilation unit — function
@@ -376,7 +390,8 @@ export function collisionsIn(
  * inherits (a library's recorded C++ names), its METHODs and VAR_EXTERNALs; a
  * METHOD's or FUNCTION's own variables and parameters beside those (a
  * parameter is renamed in the signature only: calls bind it by position); a
- * STRUCT's fields. A library's names, METHODs and globals are never renamed here, and
+ * STRUCT's fields. A variable named like a runtime type is renamed in every
+ * scope. A library's names, METHODs and globals are never renamed here, and
  * two variables of one written name are a redeclaration, left alone. The
  * analyzer records the result on the unit; every emitter reads it for the
  * scope it emits ({@link collisionsIn}).
@@ -401,6 +416,14 @@ export function memberNameCollisions(
   const blocks = new Map(
     ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
   );
+  const rename = (scope: string, upper: string): void => {
+    let names = collisions.get(scope);
+    if (names === undefined) {
+      names = new Set();
+      collisions.set(scope, names);
+    }
+    names.add(upper);
+  };
   /** A name as written, its C++ name, the scope that may rename it (none: fixed), and the block declaring it as a METHOD. */
   type Entry = {
     written: string;
@@ -413,13 +436,15 @@ export function memberNameCollisions(
     name: string,
     typeName: string,
     functions: ReadonlySet<string> | undefined,
-  ): string =>
-    mangledMemberName(name, typeName, {
+  ): string => {
+    if (hidesRuntimeType(name.toUpperCase())) rename(scope, name.toUpperCase());
+    return mangledMemberName(name, typeName, {
       isUserDefinedType,
       shadowingNames,
       memberFunctions: functions,
       collisions: collisions.get(scope),
     }).toUpperCase();
+  };
   const declared = (
     scope: string,
     varBlocks: readonly VarBlock[],
@@ -465,14 +490,7 @@ export function memberNameCollisions(
         d.names.map((n) => {
           const upper = n.toUpperCase();
           const shadows = isUserDefinedType(n) && used(d).has(upper);
-          if (shadows) {
-            let names = collisions.get(scope);
-            if (names === undefined) {
-              names = new Set();
-              collisions.set(scope, names);
-            }
-            names.add(upper);
-          }
+          if (shadows || hidesRuntimeType(upper)) rename(scope, upper);
           const renamed =
             (isUserDefinedType(d.type.name) &&
               upper === d.type.name.toUpperCase()) ||
@@ -581,13 +599,8 @@ export function memberNameCollisions(
               ? o
               : undefined;
         if (plain?.scope === undefined) continue;
-        let names = collisions.get(plain.scope);
-        if (names === undefined) {
-          names = new Set();
-          collisions.set(plain.scope, names);
-        }
-        if (names.has(plain.written)) continue;
-        names.add(plain.written);
+        if (collisions.get(plain.scope)?.has(plain.written) === true) continue;
+        rename(plain.scope, plain.written);
         grew = true;
       }
     }
@@ -610,6 +623,14 @@ export function memberNameCollisions(
     }
     return grew;
   };
+  for (const { name, methods } of [...ast.functionBlocks, ...ast.interfaces]) {
+    const hiding = methods
+      .map((m) => m.name.toUpperCase())
+      .filter(hidesRuntimeType);
+    if (hiding.length > 0) {
+      renamedMethods?.set(name.toUpperCase(), new Set(hiding));
+    }
+  }
   for (let round = 0; round < 8; round++) {
     let grew = false;
     for (const fb of ast.functionBlocks) {

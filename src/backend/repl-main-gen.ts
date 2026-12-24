@@ -11,7 +11,7 @@
 import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
 import type { LineMapEntry } from "../types.js";
-import { getProjectNamespace } from "../project-model.js";
+import { getProjectNamespace, instanceMemberName } from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import {
   mangledMemberName,
@@ -394,10 +394,10 @@ function generateWithConfiguration(
           inst.programType.toUpperCase(),
         );
         programs.push({
-          displayName: inst.instanceName,
+          displayName: instanceMemberName(inst),
           programType: inst.programType,
-          instanceExpr: `${configInstanceVar}.${inst.instanceName}`,
-          varsDescName: `vars_${inst.instanceName}`,
+          instanceExpr: `${configInstanceVar}.${instanceMemberName(inst)}`,
+          varsDescName: `vars_${instanceMemberName(inst)}`,
           vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],
           intervalNs,
           task: task.name,

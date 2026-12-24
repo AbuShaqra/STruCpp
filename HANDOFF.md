@@ -530,6 +530,9 @@ This file is the summary; that file is the detail.
     interface kept past its instance and a derived block copied into a base's VAR_INPUT warn. Open: `gp REF= gx` with a global REF_TO fails in g++.
   - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`. Open: ARRAY[*] OF an interface fails in g++.
   - A library constant named like an enumeration value could be written and its address taken (since 1E); refused again as any constant.
+  - **7B configurations:** a duplicate CONFIGURATION or program instance is an error; a second CONFIGURATION warns that it is outside the debug table and `--build`;
+    a RESOURCE without a TASK builds (a default task runs it); instances of one name in two RESOURCEs get C++ members of their own; a program's constructor takes the
+    globals it reads. The worker's final report is missing: it stopped after its last commit, and the related suites were run here at the merge.
   - **6C object-oriented forms that reached g++:** `itf = fb` and `=` of two unrelated interfaces are errors now (#587 had accepted the first), as is an inherited PROTECTED
     METHOD for an interface (not measured in TwinCAT). The address of a PROPERTY's value has one check, `refusePropertyStorage`, which asks `refusePropertyAddress` first.
     Open: an interface input keeps a returned instance after the call (`h(it := FF()); h.R();` crashes: use after scope); a PRIVATE PROPERTY is taken for an

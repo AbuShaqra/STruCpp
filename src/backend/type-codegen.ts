@@ -1231,7 +1231,11 @@ export class TypeCodeGenerator {
    * Convert an AST expression to C++ code
    */
   private expressionToCpp(expr: Expression): string {
-    return this.enumCastsToCpp(expr, this.expressionToCppRaw(expr));
+    const code = this.enumCastsToCpp(expr, this.expressionToCppRaw(expr));
+    // Braces refuse a C++ double for an integer
+    return expr.realIntoInteger === true
+      ? `static_cast<IEC_LREAL>(${code})`
+      : code;
   }
 
   private expressionToCppRaw(expr: Expression): string {
