@@ -184,6 +184,7 @@ TYPE AD : LDATE; END_TYPE
 TYPE ADT : LDT; END_TYPE
 TYPE ATD : LTOD; END_TYPE
 TYPE S : STRUCT x : ALT := T#3ms; y : ALT; END_STRUCT END_TYPE
+TYPE SD : STRUCT x : D5; y : D5 := T#6ms; END_STRUCT END_TYPE
 FUNCTION F1 : ALT
 VAR_INPUT i : ALT := T#2ms; END_VAR
 VAR l : ALT := T#1ms; END_VAR
@@ -224,6 +225,13 @@ FUNCTION_BLOCK FBIO VAR_IN_OUT io : ALT; END_VAR io := io + T#1ms; END_FUNCTION_
       "a[1] := t; s1.y := t;",
       ["A[0]", "A[1]", "A[2]", "B[0]", "B[1]", "S1.X", "S1.Y", "S2.X"],
       "1 7 2 1 5 4 7 3",
+    ],
+    [
+      "as the TYPE's own default",
+      "c : D5; d : ARRAY[0..1] OF D5; e : D5 := T#8ms; s1 : SD; s2 : SD := (y := T#9ms);",
+      "",
+      ["C", "D[0]", "D[1]", "E", "S1.X", "S1.Y", "S2.X", "S2.Y"],
+      "5 5 5 8 5 6 5 9",
     ],
     [
       "as an argument",

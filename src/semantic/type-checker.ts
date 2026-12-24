@@ -6726,6 +6726,8 @@ export class TypeChecker {
   ): void {
     const span = value.sourceSpan;
     const original = { ...value } as Expression;
+    // The call gives the long form already
+    delete original.storedInLongForm;
     const node = value as unknown as Record<string, unknown>;
     for (const key of Object.keys(node)) delete node[key];
     const call: FunctionCallExpression = {
