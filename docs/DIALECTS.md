@@ -195,6 +195,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `duration_unit_fractions`     | a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one (default set)                                                                                                                                                                                                                                                                                                             |
 | `no_negated_outputs`          | no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does                                                                                                                                                                                                                                                                                        |
 | `plain_en_eno`                | an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran                                                                                                                                                                                                            |
+| `property_over_method`        | a `PROPERTY` may have the name of a `METHOD` its block inherits, which it hides, with a warning as in TwinCAT                                                                                                                                                                                                                                                                                                                              |
 
 ### Query operators
 
@@ -1503,6 +1504,11 @@ has no such call. The TwinCAT set has the feature; the default set and `iec-3` t
 ran, and a POU that declares `EN` or `ENO` itself keeps that meaning. In TwinCAT a declared `EN` or `ENO` is a parameter like
 any other: `k(EN := FALSE)` runs the body of `k`, and only the body sets `ENO`. The TwinCAT set has the feature. An `EN` or `ENO`
 the POU does not declare keeps the meaning of the standard in every set.
+
+With `property_over_method` a `PROPERTY` may have the name of a `METHOD` its block inherits, as TwinCAT accepts it with warning
+C0508. The name then is the `PROPERTY` for the block and those that extend it, so `d.Svc()` is refused; the base's own body still
+calls its `METHOD`, and `SUPER^.Svc()` reaches it. Without the feature the `PROPERTY` is an error. A `METHOD` named like an
+inherited `PROPERTY`, and both in one block, are errors in every set. The TwinCAT set has the feature.
 
 Under `strict_enumerations`, `{attribute 'strict'}` before a TYPE makes its enumeration strict, as TwinCAT does:
 

@@ -18890,6 +18890,10 @@ export class TypeChecker {
       if (declarationNamed(fb.actions, methodUpper) !== undefined) {
         return "action";
       }
+      // It hides a METHOD of a base (property_over_method)
+      if (declarationNamed(fb.properties, methodUpper) !== undefined) {
+        return "missing";
+      }
       return fb.extends === undefined
         ? "missing"
         : this.lookupChainMethod(fb.extends, methodName, depth + 1);

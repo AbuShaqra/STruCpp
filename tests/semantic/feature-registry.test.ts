@@ -115,6 +115,7 @@ const EXPECTED_FEATURE_IDS = [
   "duration_unit_fractions",
   "no_negated_outputs",
   "plain_en_eno",
+  "property_over_method",
 ];
 
 const DEFAULT_FEATURE_IDS = [
