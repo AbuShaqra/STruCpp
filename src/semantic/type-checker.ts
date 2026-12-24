@@ -267,7 +267,11 @@ import {
   typeUntypedNot,
   untypedNotTarget,
 } from "./untyped-not.js";
-import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import {
+  foldIntegerConstant,
+  foldStoredConstant,
+  subrangeBounds,
+} from "./subrange-values.js";
 import { fateOfStore } from "./store-fate.js";
 import {
   inputOrderKnown,
@@ -6323,7 +6327,9 @@ export class TypeChecker {
    * FUNCTION's value is graded by checkElementExpression.
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
-    const t = canonicalElementaryName(this.elementaryAliasName(targetName));
+    const t = canonicalElementaryName(
+      this.subrangeBase(this.elementaryAliasName(targetName)),
+    );
     if (this.elementaryTypes[t] === undefined) return;
     const strictOrIec = this.strict || this.inOutErrors;
     const constant = untypedIntegerConstant(value);
@@ -6422,6 +6428,9 @@ export class TypeChecker {
     );
   }
 
+  /** Numbers warned about by warnNumberIntoBool. */
+  private boolNumbersWarned = new WeakSet<Expression>();
+
   /** `b := 2`: an untyped number other than 0 and 1 stored in a BOOL. */
   private warnNumberIntoBool(targetName: string, value: Expression): void {
     const literal = unparenthesized(value);
@@ -6431,10 +6440,12 @@ export class TypeChecker {
       (literal.typePrefix ?? "") !== "" ||
       (literal.literalType !== "INT" && literal.literalType !== "REAL") ||
       literal.value === 0 ||
-      literal.value === 1
+      literal.value === 1 ||
+      this.boolNumbersWarned.has(literal)
     ) {
       return;
     }
+    this.boolNumbersWarned.add(literal);
     const { startLine, startCol, file } = value.sourceSpan;
     this.addWarning(
       `The number ${literal.rawValue} stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE`,
@@ -31479,7 +31490,7 @@ export class TypeChecker {
       (upper) => this.symbolTables.lookupType(upper)?.declaration,
     );
     if (range === undefined) return;
-    const v = foldIntegerConstant(value, scope, true);
+    const v = foldStoredConstant(value, scope);
     if (v === undefined || (v >= range.lo && v <= range.hi)) return;
     const stored =
       typeof target === "string"
@@ -31846,9 +31857,7 @@ export class TypeChecker {
           _isTypeInCategory(targetType, "ANY_NUM") ||
           _isTypeInCategory(targetType, "ANY_BIT")
         ) {
-          if (argument === undefined) {
-            this.warnNumberIntoBool((targetType as ElementaryType).name, value);
-          }
+          this.warnNumberIntoBool((targetType as ElementaryType).name, value);
           return;
         }
       }

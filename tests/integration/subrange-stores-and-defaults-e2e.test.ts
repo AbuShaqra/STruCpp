@@ -209,4 +209,144 @@ END_FUNCTION_BLOCK
       "Value 65535 outside -100..100 stored in P",
     );
   });
+
+  const errorsOf = (source: string, options: CompileOptions = {}): string[] =>
+    compile(source, options).errors.map((e) => e.message);
+  const warningsOf = (source: string): string[] => {
+    const result = compile(source);
+    expect(result.errors).toEqual([]);
+    return result.warnings.map((w) => w.message);
+  };
+  const CONSTANTS = `VAR_GLOBAL CONSTANT K : REAL := 400.7; KI : INT := 400.5; KL : LREAL := 2.5; END_VAR
+`;
+  const field = (type: string): string =>
+    `${TYPES}${CONSTANTS}TYPE T : STRUCT f : ${type}; END_STRUCT END_TYPE
+PROGRAM Main VAR v : T; END_VAR ; END_PROGRAM`;
+
+  it("refuses a REAL constant outside the subrange it is stored in", () => {
+    for (const [type, value] of [
+      ["S1 := 400.0", 400],
+      ["S1 := K", 400],
+      ["S1 := KI", 400],
+      ["S1 := -(K * 2.0)", -801],
+      ["ARRAY[0..1] OF S1 := [K]", 400],
+    ] as const) {
+      for (const options of [{}, { strict: true }, { dialect: "iec-3" }]) {
+        expect(errorsOf(field(type), options), type).toContain(
+          `The initial value ${value} of 'f' is outside its subrange -100..100`,
+        );
+      }
+    }
+    expect(
+      errorsOf(`${CONSTANTS}TYPE D : INT(-100..100) := 400.0; END_TYPE
+PROGRAM Main VAR v : D; END_VAR ; END_PROGRAM`),
+    ).toContain(
+      "The initial value 400 of 'D' is outside its subrange -100..100",
+    );
+    expect(
+      errorsOf(`${TYPES}${POUS}${CONSTANTS}PROGRAM Main VAR s : S1; r : INT; END_VAR
+s := K; r := FI(-400.5); r := FI(100.9); END_PROGRAM`),
+    ).toEqual([
+      "The value 400 is outside the subrange -100..100 of 's'",
+      "The value -400 is outside the subrange -100..100 of input 'x'",
+    ]);
+  });
+
+  it("cuts a REAL default inside its subrange and checks a computed one when the STRUCT is set up", () => {
+    const run = (type: string): string =>
+      runCases(
+        `${TYPES}${CONSTANTS}TYPE T : STRUCT f : ${type}; END_STRUCT END_TYPE
+`,
+        "v : T;",
+        ["r := v.f;"],
+      ).join();
+    expect(run("S1 := 100.9")).toBe("100");
+    expect(run("S1 := MIN(K, 7.9)")).toBe("7");
+    expect(run("S1 := MAX(K, 7.9)")).toBe(
+      "Value 400 outside -100..100 stored in T.F in T, line 3",
+    );
+  });
+
+  it("checks a default that names a library's REAL constant", () => {
+    const lib = compileStlib(
+      [{ source: TYPES + CONSTANTS, fileName: "l.st" }],
+      {
+        name: "LA",
+        version: "1.0.0",
+        namespace: "LA",
+      },
+    );
+    expect(lib.errors).toEqual([]);
+    expect(
+      runCases(
+        `TYPE T : STRUCT f : S1 := KL; g : S1 := K; END_STRUCT END_TYPE
+`,
+        "v : T;",
+        ["r := v.f;"],
+        { libraries: [lib.archive] },
+      ),
+    ).toEqual(["Value 400 outside -100..100 stored in T.G in T, line 1"]);
+  });
+
+  it("refuses a CONFIGURATION's global set to a constant outside its subrange", () => {
+    const config = (own: string, globals: string): string =>
+      `${TYPES}${CONSTANTS}TYPE T : STRUCT f : S1; END_STRUCT END_TYPE
+CONFIGURATION Conf ${own} VAR_GLOBAL ${globals} END_VAR
+RESOURCE R ON PLC TASK T1(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T1 : Main; END_RESOURCE
+END_CONFIGURATION
+PROGRAM Main VAR r : INT; END_VAR r := 1; END_PROGRAM`;
+    const said = (name: string): string =>
+      `The initial value 400 of '${name}' is outside its subrange -100..100`;
+    expect(
+      errorsOf(
+        config(
+          "",
+          "a : S1 := KI; b : ARRAY[0..1] OF S1 := [K]; c : T := (f := KI);",
+        ),
+      ),
+    ).toEqual([said("a"), said("b"), said("c.f")]);
+    expect(
+      errorsOf(
+        config("VAR_GLOBAL CONSTANT KO : INT := 400; END_VAR", "a : S1 := KO;"),
+      ),
+    ).toEqual([said("a")]);
+    expect(errorsOf(config("", "a : S1 := KL;"))).toEqual([]);
+  });
+
+  it("warns of a named REAL constant in a list or initializer of a subrange", () => {
+    const narrowed = "Implicit narrowing conversion from LREAL to INT";
+    const program = (vars: string): string =>
+      `${TYPES}${POUS}${CONSTANTS}TYPE T : STRUCT f : S1; END_STRUCT END_TYPE
+PROGRAM Main VAR ${vars} END_VAR ; END_PROGRAM`;
+    for (const vars of [
+      "a : ARRAY[0..1] OF S1 := [KL];",
+      "a : T := (f := KL);",
+      "a : FB := (x := KL);",
+    ]) {
+      expect(
+        warningsOf(program(vars)).filter((w) => w === narrowed),
+        vars,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("warns of a STRING cut in a call of an initial value and of a number passed to a BOOL", () => {
+    const cut =
+      "A STRING literal of 6 characters is longer than STRING(3): it is cut to 3";
+    const bool =
+      "The number 2 stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE";
+    const FUNCTIONS = `FUNCTION L : INT VAR_INPUT x : STRING[3]; END_VAR L := LEN(x); END_FUNCTION
+FUNCTION N : INT VAR_INPUT x : BOOL; END_VAR IF x THEN N := 1; END_IF; END_FUNCTION
+`;
+    expect(
+      warningsOf(
+        `${FUNCTIONS}PROGRAM Main VAR a : INT := L('abcdef'); END_VAR a := L('abc'); END_PROGRAM`,
+      ),
+    ).toEqual([cut]);
+    expect(
+      warningsOf(
+        `${FUNCTIONS}PROGRAM Main VAR a : INT := N(2); END_VAR a := N(1); a := N(x := 2); END_PROGRAM`,
+      ),
+    ).toEqual([bool, bool]);
+  });
 });

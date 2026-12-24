@@ -4705,8 +4705,19 @@ export class CodeGenerator {
       ),
       libraryEnumOfValue: (value): string | undefined =>
         this.enumMemberToType.get(value)?.typeName ?? undefined,
-      beforeStruct: (def): string[] =>
-        def.fields.flatMap((f) => this.defaultPrototype(f.initialValue) ?? []),
+      checkedValue: (value, code): string => {
+        const position = this.subrangePositions.get(value);
+        return position === undefined
+          ? code
+          : this.subrangePositionValue(value, position, code);
+      },
+      beforeStruct: (def, t): string[] => {
+        this.markFieldDefaults(def, t);
+        this.faultPou = t;
+        return def.fields.flatMap(
+          (f) => this.defaultPrototype(f.initialValue) ?? [],
+        );
+      },
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
       structMembers: (t, def): string[] => this.fbExitStructMembers(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
@@ -4741,6 +4752,7 @@ export class CodeGenerator {
             !lateStructNames.has(t.name.toUpperCase()) && t.systemType !== true,
         ),
       );
+      this.faultPou = undefined;
       if (typeCode.length > 0) {
         for (const line of typeCode.split(this.options.lineEnding)) {
           this.emitHeader(line);
@@ -4813,6 +4825,7 @@ export class CodeGenerator {
     for (const node of this.sortedHeaderClasses) {
       if (node.kind === "type") {
         const typeCode = typeCodeGen.emitTypeDeclarations([node.type], false);
+        this.faultPou = undefined;
         for (const line of typeCode.split(this.options.lineEnding)) {
           this.emitHeader(line);
         }
@@ -17242,6 +17255,23 @@ export class CodeGenerator {
         site,
       ) ?? code
     );
+  }
+
+  /** The defaults of a STRUCT's fields a fault names: checked where the STRUCT's C++ sets them. */
+  private markFieldDefaults(def: StructDefinition, struct: string): void {
+    for (const { initialValue, type, names } of def.fields) {
+      if (
+        initialValue === undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        continue;
+      }
+      this.markSubrangePositions(
+        initialValue,
+        type,
+        `${struct}.${names.join(", ")}`,
+      );
+    }
   }
 
   /** `code`, the value of `expr`, checked against the subrange of the place it initializes. */

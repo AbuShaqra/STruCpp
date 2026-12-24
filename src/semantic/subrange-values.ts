@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /** The bounds of a subrange TYPE and the integer constants stored into one. */
-import type { Expression, TypeDeclaration } from "../frontend/ast.js";
+import type {
+  Expression,
+  TypeDeclaration,
+  TypeReference,
+  VariableExpression,
+} from "../frontend/ast.js";
 import { exactIntegerValue } from "../literal-utils.js";
 import {
   commonIntegerType,
@@ -169,57 +174,17 @@ function foldTypedConstant(
       }
     }
     case "VariableExpression": {
-      if (
-        scope === undefined ||
-        e.isDereference ||
-        e.fieldAccess.length > 0 ||
-        e.subscripts.length > 0
-      ) {
-        return undefined;
-      }
-      let symbol = scope.lookup(e.name);
-      // A VAR_EXTERNAL CONSTANT stands for the global of its name
-      if (
-        symbol?.kind === "constant" &&
-        symbol.declaration?.initialValue === undefined
-      ) {
-        let root: Scope = scope;
-        while (root.parent !== undefined) root = root.parent;
-        symbol = root.lookupLocal(e.name);
-      }
-      const declaration =
-        symbol?.kind === "constant" || symbol?.kind === "variable"
-          ? symbol.declaration
-          : undefined;
-      const value = declaration?.initialValue;
-      // An archive's CONSTANT is a variable symbol with its recorded value
-      if (
-        value === undefined ||
-        (symbol?.kind !== "constant" && declaration?.libraryConstant !== true)
-      ) {
-        return undefined;
-      }
-      // A constant's value is read where the constant is declared
-      let declaring: Scope = scope;
-      while (
-        declaring.parent !== undefined &&
-        declaring.lookupLocal(e.name) !== symbol
-      ) {
-        declaring = declaring.parent;
-      }
+      const constant = constantNamed(e, scope);
+      if (constant === undefined || scope === undefined) return undefined;
+      const { value, declared } = constant;
       const written = foldTypedConstant(
         value,
-        declaring.lookupLocal(e.name) === symbol ? declaring : scope,
+        constant.scope,
         division,
         depth + 1,
       );
-      const declared = declaration?.type;
       if (written === undefined || declared === undefined) return written;
-      const type =
-        declared.arrayDimensions === undefined &&
-        (declared.referenceKind ?? "none") === "none"
-          ? integerTypeOf(declared.name, scope)
-          : "other";
+      const type = declaredIntegerType(declared, scope);
       return type === "other"
         ? { value: written.value, type }
         : { value: wrapTo(written.value, type), type };
@@ -227,4 +192,189 @@ function foldTypedConstant(
     default:
       return undefined;
   }
+}
+
+/** The constant the plain name `e` is: its written value, the scope that is read in and its declared type. */
+function constantNamed(
+  e: VariableExpression,
+  scope: Scope | undefined,
+):
+  | { value: Expression; scope: Scope; declared: TypeReference | undefined }
+  | undefined {
+  if (
+    scope === undefined ||
+    e.isDereference ||
+    e.fieldAccess.length > 0 ||
+    e.subscripts.length > 0
+  ) {
+    return undefined;
+  }
+  let symbol = scope.lookup(e.name);
+  // A VAR_EXTERNAL CONSTANT stands for the global of its name
+  if (
+    symbol?.kind === "constant" &&
+    symbol.declaration?.initialValue === undefined
+  ) {
+    let root: Scope = scope;
+    while (root.parent !== undefined) root = root.parent;
+    symbol = root.lookupLocal(e.name);
+  }
+  const declaration =
+    symbol?.kind === "constant" || symbol?.kind === "variable"
+      ? symbol.declaration
+      : undefined;
+  const value = declaration?.initialValue;
+  // An archive's CONSTANT is a variable symbol with its recorded value
+  if (
+    value === undefined ||
+    (symbol?.kind !== "constant" && declaration?.libraryConstant !== true)
+  ) {
+    return undefined;
+  }
+  // A constant's value is read where the constant is declared
+  let declaring: Scope = scope;
+  while (
+    declaring.parent !== undefined &&
+    declaring.lookupLocal(e.name) !== symbol
+  ) {
+    declaring = declaring.parent;
+  }
+  return {
+    value,
+    scope: declaring.lookupLocal(e.name) === symbol ? declaring : scope,
+    declared: declaration?.type,
+  };
+}
+
+/** The integer type a constant is declared with; "other" for an ARRAY, a reference or any other type. */
+function declaredIntegerType(
+  declared: TypeReference,
+  scope: Scope,
+): IntegerType | "other" {
+  return declared.arrayDimensions === undefined &&
+    (declared.referenceKind ?? "none") === "none"
+    ? integerTypeOf(declared.name, scope)
+    : "other";
+}
+
+/**
+ * The whole number a store of the constant expression `e` into an integer
+ * reads: an integer constant, or a REAL one cut toward zero. Undefined for
+ * any other expression, and where REAL and LREAL arithmetic would differ.
+ */
+export function foldStoredConstant(
+  e: Expression,
+  scope: Scope | undefined,
+): bigint | undefined {
+  const whole = foldIntegerConstant(e, scope, true);
+  if (whole !== undefined) return whole;
+  const value = foldReal(e, scope, 0);
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const cut = Math.trunc(value);
+  return isCalculated(e) && Math.trunc(Math.fround(value)) !== cut
+    ? undefined
+    : BigInt(cut);
+}
+
+/** Whether `e` holds an operator between two values. */
+function isCalculated(e: Expression): boolean {
+  if (e.kind === "ParenthesizedExpression") return isCalculated(e.expression);
+  if (e.kind === "UnaryExpression") return isCalculated(e.operand);
+  return e.kind === "BinaryExpression";
+}
+
+/** The value of a REAL constant expression: literals, constants as their declared type holds them, signs, + - * and /. */
+function foldReal(
+  e: Expression,
+  scope: Scope | undefined,
+  depth: number,
+): number | undefined {
+  if (depth > 32) return undefined;
+  const whole = foldIntegerConstant(e, scope, true);
+  if (whole !== undefined) return Number(whole);
+  switch (e.kind) {
+    case "LiteralExpression": {
+      if (e.literalType !== "REAL") return undefined;
+      const value = Number(e.value);
+      return canonicalElementaryName(e.typePrefix ?? "") === "REAL"
+        ? Math.fround(value)
+        : value;
+    }
+    case "ParenthesizedExpression":
+      return foldReal(e.expression, scope, depth + 1);
+    case "UnaryExpression": {
+      const v = foldReal(e.operand, scope, depth + 1);
+      if (v === undefined || e.operator === "NOT") return undefined;
+      return e.operator === "-" ? -v : v;
+    }
+    case "BinaryExpression": {
+      // Two integers: an integer calculation, which did not fold
+      const l = foldReal(e.left, scope, depth + 1);
+      const r = foldReal(e.right, scope, depth + 1);
+      if (
+        l === undefined ||
+        r === undefined ||
+        (foldIntegerConstant(e.left, scope, true) !== undefined &&
+          foldIntegerConstant(e.right, scope, true) !== undefined)
+      ) {
+        return undefined;
+      }
+      switch (e.operator) {
+        case "+":
+          return l + r;
+        case "-":
+          return l - r;
+        case "*":
+          return l * r;
+        case "/":
+          return r === 0 ? undefined : l / r;
+        default:
+          return undefined;
+      }
+    }
+    case "VariableExpression": {
+      const constant = constantNamed(e, scope);
+      if (constant?.declared === undefined || scope === undefined) {
+        return undefined;
+      }
+      const written = foldReal(constant.value, constant.scope, depth + 1);
+      if (written === undefined) return undefined;
+      const type = declaredIntegerType(constant.declared, scope);
+      if (type !== "other") {
+        // The REAL value of an integer constant: cut, and held at the limits
+        const low = type.signed ? -(2 ** (type.bits - 1)) : 0;
+        const high = 2 ** (type.signed ? type.bits - 1 : type.bits) - 1;
+        return Math.min(Math.max(Math.trunc(written), low), high);
+      }
+      const real = realTypeOf(constant.declared, scope);
+      if (real === undefined) return undefined;
+      return real === "REAL" ? Math.fround(written) : written;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** REAL or LREAL when a constant is declared of it, through aliases. */
+function realTypeOf(
+  declared: TypeReference,
+  scope: Scope,
+): "REAL" | "LREAL" | undefined {
+  let at = declared;
+  for (let i = 0; i < 32; i++) {
+    if (
+      at.arrayDimensions !== undefined ||
+      (at.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const name = canonicalElementaryName(at.name);
+    if (name === "REAL" || name === "LREAL") return name;
+    const symbol = scope.lookupTypeLike(at.name.toUpperCase());
+    const def =
+      symbol?.kind === "type" ? symbol.declaration?.definition : undefined;
+    if (def?.kind !== "TypeReference") return undefined;
+    at = def;
+  }
+  return undefined;
 }
