@@ -67,6 +67,26 @@ int main() {
     });
   }
 
+  describe("the length of __NEW", () => {
+    for (const [set, options] of SETS) {
+      it(`gives NULL for more elements than fit in memory (${set})`, () => {
+        const stdout = run(
+          `PROGRAM Main
+VAR p, q, o : POINTER TO DINT; b : POINTER TO BYTE; n : ULINT := 4611686018427387905; k : INT := -2; r1, r2, r3, r4 : BOOL; v : DINT; END_VAR
+p := __NEW(DINT, n); r1 := p = NULL;
+q := __NEW(DINT, k); r2 := q = NULL;
+b := __NEW(BYTE, k); r3 := b = NULL;
+o := __NEW(DINT, 4); r4 := o = NULL; o[3] := 6; v := o[3] + o[2];
+__DELETE(o);
+END_PROGRAM`,
+          ["r1", "r2", "r3", "r4", "v"],
+          options,
+        );
+        expect(stdout).toBe("1 1 1 0 6");
+      });
+    }
+  });
+
   describe("MEMCPY of a null address", () => {
     for (const [set, options] of SETS) {
       it(`copies nothing, as MEMMOVE does (${set})`, () => {
