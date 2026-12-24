@@ -3902,6 +3902,15 @@ export class TypeChecker {
       decl.initialValue = boundVariable(decl.initialValue);
       return;
     }
+    // `TYPE TX : S0 := 5`: refused at the TYPE, not at each variable of it
+    if (
+      this.isStructType(this.aliasTarget(decl.type.name)) &&
+      !this.isStructType(decl.type.name) &&
+      decl.initialValue.kind !== "StructInitializerExpression" &&
+      !this.writtenInDeclaration(decl, decl.initialValue)
+    ) {
+      return;
+    }
     const fieldKind = isField ? this.structReferenceFieldKind(decl) : "none";
     const fieldDefaultRefused =
       isField &&
@@ -17198,7 +17207,7 @@ export class TypeChecker {
           });
           const targetType =
             this.elementaryTypes[decl.type.name.toUpperCase()] ??
-            this.elementaryBehind(decl.type);
+            this.elementaryBehind(decl, value, scope);
           // NOT of an untyped constant takes the global's bit string type
           if (decl.type.arrayDimensions === undefined) {
             typeUntypedNot(value, this.aliasBase(decl.type.name).toUpperCase());
@@ -17221,7 +17230,6 @@ export class TypeChecker {
             !this.ltimeIntoAlias(decl, valueType)
           ) {
             this.ltimeStores.add(value);
-            const errors = this.errors.length;
             this.validateAssignment(
               targetType,
               valueType,
@@ -17235,7 +17243,6 @@ export class TypeChecker {
               },
               value,
             );
-            this.dropTypeDefaultErrors(decl, value, errors);
           }
           if (
             value.kind === "ArrayLiteralExpression" ||
@@ -21280,14 +21287,13 @@ export class TypeChecker {
         }
         const targetType =
           this.elementaryTypes[decl.type.name.toUpperCase()] ??
-          this.elementaryBehind(decl.type);
+          this.elementaryBehind(decl, decl.initialValue, scope);
         if (!targetType) continue; // Non-elementary types — handled elsewhere
         // A CHAR initial value refused already (checkCharInitialValue).
         if (this.reportedCharValues.has(decl.initialValue)) continue;
         const valueType = this.resolveExprType(decl.initialValue, scope);
         if (!valueType || this.ltimeIntoAlias(decl, valueType)) continue;
         this.ltimeStores.add(decl.initialValue);
-        const errors = this.errors.length;
         this.validateAssignment(
           targetType,
           valueType,
@@ -21303,7 +21309,6 @@ export class TypeChecker {
           },
           decl.initialValue,
         );
-        this.dropTypeDefaultErrors(decl, decl.initialValue, errors);
       }
     }
   }
@@ -21632,29 +21637,39 @@ export class TypeChecker {
     );
   }
 
-  /** Drop the errors past `count` when `value` is the default of `decl`'s TYPE, refused at the TYPE already. */
-  private dropTypeDefaultErrors(
+  /** Whether `value` is written in `decl`, and is not the default of its TYPE. */
+  private writtenInDeclaration(
     decl: VarDeclaration,
     value: Expression,
-    count: number,
-  ): void {
+  ): boolean {
     const { file, startLine, startCol } = value.sourceSpan;
     const at = decl.sourceSpan;
-    const inside =
+    return (
       file === at.file &&
       (startLine > at.startLine ||
         (startLine === at.startLine && startCol >= at.startCol)) &&
-      startLine <= at.endLine;
-    if (
-      !inside &&
-      this.elementaryTypes[decl.type.name.toUpperCase()] === undefined
-    ) {
-      this.errors.length = Math.min(this.errors.length, count);
-    }
+      startLine <= at.endLine
+    );
   }
 
-  /** The elementary type behind the alias or subrange `type`, which its initial value is checked against. */
-  private elementaryBehind(type: TypeReference): IECType | undefined {
+  /**
+   * The elementary type behind the alias or subrange `decl` is of, which its
+   * initial value is checked against. A TYPE's default is checked at the TYPE,
+   * but for an enumeration's value, whose number is taken here.
+   */
+  private elementaryBehind(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): IECType | undefined {
+    const { type } = decl;
+    if (
+      !this.writtenInDeclaration(decl, value) &&
+      (unparenthesized(value).kind !== "VariableExpression" ||
+        this.resolveExprType(value, scope)?.typeKind !== "enum")
+    ) {
+      return undefined;
+    }
     if (
       (type.referenceKind ?? "none") !== "none" ||
       type.arrayDimensions !== undefined ||

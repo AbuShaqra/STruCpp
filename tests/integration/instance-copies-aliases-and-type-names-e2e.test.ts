@@ -223,6 +223,13 @@ SA : STRUCT x : INT; END_STRUCT; SB : STRUCT x : INT; END_STRUCT; AA : SA; AB : 
     expect(
       errorsOf(`TYPE AI : INT := 'x'; END_TYPE\n${main("a : AI; b : AI;")}`),
     ).toEqual(["Cannot assign STRING to AI"]);
+    const struct = "TYPE S0 : STRUCT a : INT; END_STRUCT; TX : S0";
+    expect(
+      errorsOf(`${struct} := 5; END_TYPE\n${main("a : TX; b : TX;")}`),
+    ).toEqual(["Cannot assign INT to S0"]);
+    expect(errorsOf(`${struct}; END_TYPE\n${main("a : TX := 5;")}`)).toEqual([
+      "Cannot assign INT to TX",
+    ]);
   });
 });
 
