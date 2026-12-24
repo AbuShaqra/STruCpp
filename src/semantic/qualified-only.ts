@@ -20,7 +20,7 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
-import { blockCommentEnd } from "../frontend/block-comments.js";
+import { replaceStretches } from "../frontend/source-scanner.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
 
@@ -110,32 +110,9 @@ function attributePragmas(
  * declaration.
  */
 function stripTrivia(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    const commentEnd = blockCommentEnd(text, i);
-    if (commentEnd !== undefined) {
-      i = commentEnd < 0 ? text.length : commentEnd;
-      continue;
-    }
-    if (text.startsWith("//", i)) {
-      const end = text.indexOf("\n", i + 2);
-      i = end < 0 ? text.length : end + 1;
-      continue;
-    }
-    if (text.charAt(i) === "{") {
-      const end = text.indexOf("}", i + 1);
-      i = end < 0 ? text.length : end + 1;
-      continue;
-    }
-    if (/\s/.test(text.charAt(i))) {
-      i++;
-      continue;
-    }
-    out += text.charAt(i);
-    i++;
-  }
-  return out;
+  return replaceStretches(text, (kind) =>
+    kind === "literal" ? undefined : "",
+  ).replace(/\s+/g, "");
 }
 
 /** Absolute offset of a 1-based line and column in `source`. */

@@ -26,6 +26,7 @@ import type { TestFile } from "./test-model.js";
 import type { CompileError, CompileOptions, SourceSpan } from "../types.js";
 import { misplacedEdges } from "../semantic/lower-edge-inputs.js";
 import { tokenizeTest } from "../frontend/lexer.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { markGlobalScopeDots } from "../frontend/global-scope-operator.js";
 import { literalUnderscoreErrors } from "../semantic/iec3-rules.js";
 import {
@@ -141,7 +142,11 @@ export function parseTestFile(
         pragmaHint,
       ),
     );
-    respellDiagnostics(errors, undefined, new Map([[fileName, text]]));
+    respellDiagnostics(
+      errors,
+      undefined,
+      new Map([[fileName, loneCrAsLf(text)]]),
+    );
     return { errors };
   }
 
@@ -188,7 +193,7 @@ export function parseTestFile(
       lowerDefaultStringLength(testFile, defaultStringLength(dialect.features));
     }
     testFile.dialect = dialect;
-    testFile.source = text;
+    testFile.source = loneCrAsLf(text);
     // From the parser's tokens: declarations (STRING lengths, ARRAY bounds) included
     testFile.literalUnderscoreErrors = literalUnderscoreErrors(
       text,

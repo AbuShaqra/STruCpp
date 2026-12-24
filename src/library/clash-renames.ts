@@ -28,6 +28,7 @@
  * without such a clash compiles exactly as before.
  */
 
+import { replaceStretches } from "../frontend/source-scanner.js";
 import { UNION_HELPER_GUARD } from "../backend/union-codegen.js";
 import {
   libraryStNamespace,
@@ -172,9 +173,8 @@ export function clashRenameRefusal(
  */
 export function declaredSpelling(archive: StlibArchive, upper: string): string {
   const sources = (archive.sources ?? [])
-    .map((f) => f.source)
-    .join("\n")
-    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+    .map((f) => replaceStretches(f.source, () => " "))
+    .join("\n");
   const name = upper.replace(/[^A-Za-z0-9_]/g, "");
   const pou = new RegExp(
     `\\b(?:FUNCTION_BLOCK(?:\\s+(?:ABSTRACT|FINAL|PUBLIC|INTERNAL))*|FUNCTION|TYPE|INTERFACE)\\s+(${name})\\b`,

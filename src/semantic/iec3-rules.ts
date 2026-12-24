@@ -48,7 +48,7 @@ import {
   controlReferences,
   plainName,
 } from "./for-control-references.js";
-import { blockCommentEnd } from "../frontend/block-comments.js";
+import { stretchAt } from "../frontend/source-scanner.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -119,33 +119,10 @@ export type NameLocator = (
  */
 function nonCodeRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
-  let i = 0;
-  const until = (close: string, from: number): number => {
-    const at = text.indexOf(close, from);
-    return at < 0 ? text.length : at + close.length;
-  };
-  while (i < text.length) {
-    const two = text.slice(i, i + 2);
-    let end = -1;
-    const commentEnd = blockCommentEnd(text, i);
-    if (commentEnd !== undefined) {
-      end = commentEnd < 0 ? text.length : commentEnd;
-    } else if (two === "//") end = until("\n", i + 2);
-    else if (text[i] === "{") end = until("}", i + 1);
-    else if (text[i] === "'" || text[i] === '"') {
-      const q = text[i]!;
-      let j = i + 1;
-      while (j < text.length && text[j] !== q && text[j] !== "\n") {
-        j += text[j] === "$" ? 2 : 1;
-      }
-      end = Math.min(j + 1, text.length);
-    }
-    if (end < 0) {
-      i++;
-      continue;
-    }
-    ranges.push([i, end]);
-    i = end;
+  for (let i = 0; i < text.length; ) {
+    const found = stretchAt(text, i);
+    if (found !== undefined) ranges.push([i, found.end]);
+    i = found?.end ?? i + 1;
   }
   return ranges;
 }

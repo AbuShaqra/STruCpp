@@ -15480,7 +15480,7 @@ export class CodeGenerator {
     indent: string,
   ): void {
     // Split the code into lines and emit each with proper indentation
-    const lines = pragma.code.split(/\r?\n/);
+    const lines = pragma.code.split(/\r\n|\r|\n/);
     for (const line of lines) {
       // Emit the line with base indentation
       // The code is emitted AS-IS, but we add the base indent for consistency
