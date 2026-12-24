@@ -31319,6 +31319,8 @@ export class TypeChecker {
     value: VariableExpression,
   ): void {
     if (source.chain.length !== 0) return;
+    // An alias of a reference is itself a reference
+    if (this.aliasExpandedShape(source).chain.length !== 0) return;
     const alias = source.base.toUpperCase();
     if (this.aliasBase(alias) === alias) return;
     // An alias of a subrange is held as the subrange is: a reference to that subrange binds it

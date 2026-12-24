@@ -1350,15 +1350,7 @@ export class SemanticAnalyzer {
       const kind = globalScope.lookupLocal(name.toUpperCase())?.kind;
       return kind === "variable" || kind === "constant";
     };
-    const isOtherGlobal = (name: string): boolean => {
-      const upper = name.toUpperCase();
-      return (
-        globalScope.lookupLocal(upper) !== undefined ||
-        this.symbolTables.lookupFunction(upper) !== undefined ||
-        this.symbolTables.lookupType(upper) !== undefined ||
-        this.enumMemberMap.has(upper)
-      );
-    };
+    const isOtherGlobal = (name: string): boolean => this.namesGlobally(name);
     const listScope = (
       scope: Scope,
       ctx: UndeclaredVarContext,
@@ -12650,6 +12642,17 @@ export class SemanticAnalyzer {
     };
   }
 
+  /** Whether `name` is a POU, a type, an enumeration value or another global name. */
+  private namesGlobally(name: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      this.symbolTables.globalScope.lookupLocal(upper) !== undefined ||
+      this.symbolTables.lookupFunction(upper) !== undefined ||
+      this.symbolTables.lookupType(upper) !== undefined ||
+      this.enumMemberMap.has(upper)
+    );
+  }
+
   /**
    * Rewrite `LIST.var` in a test file's bodies and initial values to the
    * global it reaches, with the lists of its sources. A test variable that
@@ -12699,7 +12702,7 @@ export class SemanticAnalyzer {
         const kind = globalScope.lookupLocal(name.toUpperCase())?.kind;
         return kind === "variable" || kind === "constant";
       },
-      isOtherGlobal: (): boolean => false,
+      isOtherGlobal: (name): boolean => this.namesGlobally(name),
       defineAlias: (name, alias): boolean =>
         this.defineTestListAlias(testFile, name, alias),
     });
