@@ -16945,6 +16945,11 @@ export class TypeChecker {
     args: readonly Argument[],
   ): IECType | undefined {
     if (args.length !== 2 || args.some((a) => a.isOutput)) return undefined;
+    // A library's ATAN2 is the C++ overload an integer reaches
+    const library = this.symbolTables
+      .libraryFunctionsNamed("ATAN2")
+      .some((f) => f.libraryName !== STD_FUNCTIONS_LIBRARY);
+    if (library) return undefined;
     const integers = args.flatMap(({ value }) => {
       const type = value.resolvedType;
       const base = type === undefined ? undefined : this.integerBaseOf(type);
@@ -19035,6 +19040,8 @@ export class TypeChecker {
 
     const sourceShape = this.attemptSourceShape(source, scope);
     if (undeclared(source, sourceShape)) return;
+    // One error for a selection already refused
+    if (this.refusedSelections.has(source)) return;
     const from = this.attemptOperand(sourceShape);
     const toInterface = target.referenceKind === "none";
     if (from === undefined || (toInterface && from.referenceKind !== "none")) {
