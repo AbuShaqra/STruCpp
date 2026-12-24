@@ -8665,7 +8665,7 @@ export class SemanticAnalyzer {
   private checkStdFunctionArgs(
     expr: FunctionCallExpression,
     varTypeMap: ReadonlyMap<string, TypeReference>,
-    /** Check the argument counts only, and no missing input of a FUNCTION. */
+    /** Check the argument counts and missing inputs only. */
     countsOnly = false,
   ): void {
     const nameUpper = expr.functionName.toUpperCase();
@@ -8748,9 +8748,7 @@ export class SemanticAnalyzer {
       // user functions). Function-block invocations resolve to a variable,
       // not a function, so their optional inputs never reach this path.
       // Each misnamed argument (reported by the type checks) may be one missing input.
-      if (userFunctionSym !== undefined && countsOnly) {
-        this.refuseExtraArguments(expr, userFunctionSym, userArgs);
-      } else if (userFunctionSym !== undefined) {
+      if (userFunctionSym !== undefined) {
         this.checkRequiredFunctionInputs(
           expr,
           userFunctionSym,
