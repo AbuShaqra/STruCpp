@@ -4383,6 +4383,7 @@ export class TypeChecker {
     if (
       expr.namesType === true ||
       expr.enumType !== undefined ||
+      expr.enumValueOfTarget === true ||
       this.currentFBName === undefined ||
       expr.fieldAccess.length > 0 ||
       (expr.accessChain?.length ?? 0) > 0
@@ -19366,6 +19367,7 @@ export class TypeChecker {
       // A FUNCTION or a variable (an FB instance) of that name is called
       // instead, unless the enclosing block has a method of that name.
       // A method of the enclosing block hides a global of its name, not a local.
+      if (this.functionPastPrivate(methodName)) return;
       const own = this.ownMethod(methodName) !== undefined;
       const sym = scope.lookup(methodName);
       const global =
@@ -21110,6 +21112,7 @@ export class TypeChecker {
     if (name.includes(".")) return undefined;
     const upper = name.toUpperCase();
     if (this.currentFBName !== undefined) {
+      if (this.functionPastPrivate(name)) return undefined;
       const found = this.lookupChainMethod(this.currentFBName, name);
       if (typeof found === "object") return found;
       // A METHOD a library base declares
@@ -21118,6 +21121,13 @@ export class TypeChecker {
         : undefined;
     }
     return declarationNamed(this.currentProgram?.methods, upper);
+  }
+
+  /** Whether a bare call of `name` means a FUNCTION though a base of the block has a PRIVATE METHOD of the name. */
+  private functionPastPrivate(name: string): boolean {
+    if (this.currentFBName === undefined) return false;
+    const block = blockNamed(this.ast, this.currentFBName.toUpperCase());
+    return block?.functionsPastPrivate?.has(name.toUpperCase()) === true;
   }
 
   /**
@@ -23087,7 +23097,7 @@ export class TypeChecker {
           ...sym.inputs,
           ...sym.outputs,
           ...sym.inouts,
-          ...sym.locals,
+          ...sym.locals.filter((v) => v.access !== "PRIVATE"),
           ...(sym.temps ?? []),
         ].map((m) => m.declaration);
         return {
@@ -38060,6 +38070,7 @@ export class TypeChecker {
     const fb = this.currentFBName;
     if (fb === undefined) return false;
     if (
+      expr.enumValueOfTarget === true ||
       expr.isDereference ||
       expr.fieldAccess.length > 0 ||
       expr.subscripts.length > 0 ||
@@ -46489,6 +46500,7 @@ export class TypeChecker {
     const ownMethod =
       this.ownMethod(expr.functionName) !== undefined ||
       (this.currentFBName !== undefined &&
+        !this.functionPastPrivate(expr.functionName) &&
         this.libraryChainHasMethod(this.currentFBName, expr.functionName));
     if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
       this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));

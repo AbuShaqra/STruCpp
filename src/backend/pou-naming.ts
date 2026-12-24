@@ -794,6 +794,7 @@ export function renameRuntimeCollidingPous(
         for (const m of fb.methods) names.add(m.name.toUpperCase());
         base = fb.extends?.toUpperCase();
       }
+      for (const n of owner.functionsPastPrivate ?? []) names.delete(n);
     }
     return names;
   };

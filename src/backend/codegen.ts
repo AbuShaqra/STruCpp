@@ -18390,7 +18390,9 @@ export class CodeGenerator {
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
     const selfProperty =
-      expr.typedLiteral === true ? undefined : this.selfPropertyAccess(expr);
+      expr.typedLiteral === true || expr.enumValueOfTarget === true
+        ? undefined
+        : this.selfPropertyAccess(expr);
     if (selfProperty) return this.generateVariableExpression(selfProperty);
 
     const nameUpper = expr.name.toUpperCase();
@@ -25430,7 +25432,8 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     const hidden =
       this.currentScopeVarTypes.has(upper) ||
-      this.inheritedMemberTypeName(upper) !== undefined;
+      this.inheritedMemberTypeName(upper) !== undefined ||
+      this.functionPastPrivate(upper);
     if (!hidden) return call;
     if (this.getFBInvocationType(name, undefined) !== undefined) return call;
     if (this.ownMethodCalled(expr) !== undefined) return call;
@@ -26351,10 +26354,18 @@ export class CodeGenerator {
     if (this.getFBInvocationType(name, expr.instance) !== undefined) {
       return undefined;
     }
+    if (this.functionPastPrivate(name)) return undefined;
     return this.findMethodDeclaration(
       this.currentFBName ?? this.currentProgramName,
       name,
     );
+  }
+
+  /** Whether a bare call of `name` means a FUNCTION though a base of the block has a PRIVATE METHOD of the name. */
+  private functionPastPrivate(name: string): boolean {
+    if (this.currentFBName === undefined) return false;
+    const fb = blockNamed(this.ast, this.currentFBName.toUpperCase());
+    return fb?.functionsPastPrivate?.has(name.toUpperCase()) === true;
   }
 
   /** The type that owns the method of a dotted call `prefix.M(...)`:

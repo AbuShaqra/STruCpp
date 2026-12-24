@@ -401,7 +401,7 @@ export function enumNameClashes(
     );
     return vars;
   };
-  /** The members of the bases of FB `fb`, the nearest one's last so it wins. */
+  /** The members of the bases of FB `fb` it sees, no PRIVATE ones, the nearest one's last so it wins. */
   const inheritedOf = (fb: {
     name: string;
     extends?: string;
@@ -418,7 +418,9 @@ export function enumNameClashes(
       const own = blockNamed(ast, base);
       if (own !== undefined) {
         chain.push({
-          declarations: own.varBlocks.flatMap((b) => b.declarations),
+          declarations: own.varBlocks
+            .filter((b) => b.blockType !== "VAR" || b.access?.[0] !== "PRIVATE")
+            .flatMap((b) => b.declarations),
           library: false,
         });
         fromLibrary = undefined;

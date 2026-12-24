@@ -438,7 +438,12 @@ class PropertyCalls {
         const upper = steps.pop()!.toUpperCase();
         if (steps.length === 0) {
           return this.through(
-            (scope.owner !== undefined && expr.globalDot === undefined
+            (scope.owner !== undefined &&
+            expr.globalDot === undefined &&
+            blockNamed(
+              this.unit,
+              scope.owner.toUpperCase(),
+            )?.functionsPastPrivate?.has(upper) !== true
               ? this.methodResult(scope.owner, upper)
               : undefined) ?? this.functionResult(upper, expr.namespaceLibrary),
           );

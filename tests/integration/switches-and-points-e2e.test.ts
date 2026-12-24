@@ -306,3 +306,127 @@ END_PROGRAM`,
     );
   });
 });
+
+describe("a base's PRIVATE METHOD", () => {
+  it.skipIf(!hasGpp).each(SETS)(
+    "hides no FUNCTION in a derived block in %s",
+    (_, options) => {
+      // Bodies, declarations, METHOD, PROPERTY; user, standard and conversion FUNCTIONs
+      const source = `FUNCTION Fun : INT VAR_INPUT x : INT; END_VAR VAR_OUTPUT o : INT; END_VAR VAR_IN_OUT z : INT; END_VAR Fun := x + 3; o := 5; z := z + 1; END_FUNCTION
+FUNCTION FP VAR_IN_OUT z : INT; END_VAR z := 7; END_FUNCTION
+FUNCTION FR : REF_TO INT VAR_INPUT p : REF_TO INT; END_VAR FR := p; END_FUNCTION
+FUNCTION_BLOCK B VAR_OUTPUT z : INT; END_VAR
+METHOD PRIVATE Fun : BOOL Fun := TRUE; END_METHOD
+METHOD PRIVATE MAX : BOOL VAR_INPUT q : BOOL; END_VAR MAX := q; END_METHOD
+METHOD PRIVATE FP : STRING FP := 'a'; END_METHOD
+METHOD PRIVATE FR : STRING FR := 'a'; END_METHOD
+METHOD PRIVATE INT_TO_DINT : STRING INT_TO_DINT := 'a'; END_METHOD
+METHOD PRIVATE CONCAT : INT CONCAT := 2; END_METHOD
+IF Fun() AND MAX(TRUE) THEN z := 1; END_IF
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR_OUTPUT q : ARRAY[1..8] OF INT; END_VAR VAR a, b : INT; r : REF_TO INT; init : INT := MAX(3, 4); s : STRING; END_VAR
+METHOD M : INT VAR k : INT := MAX(8, 2); END_VAR M := MAX(k, 7); END_METHOD
+PROPERTY P : INT GET P := Fun(x := 1, z := b); END_GET END_PROPERTY
+q[1] := Fun(x := 1, o => a, z := b); q[2] := a; q[3] := MAX(1, 2); FP(b); q[4] := b; r := FR(REF(a)); q[5] := r^; q[6] := DINT_TO_INT(INT_TO_DINT(6)); s := CONCAT('ab', 'c'); q[7] := LEN(s); q[8] := init;
+END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..11] OF INT; d1 : D; i : INT; END_VAR d1(); FOR i := 1 TO 8 DO w[i] := d1.q[i]; END_FOR w[9] := d1.M(); w[10] := d1.P; END_PROGRAM`;
+      expect(run(source, 11, options)).toBe("4 5 2 7 5 6 3 4 8 4 0");
+    },
+  );
+
+  it.skipIf(!hasGpp)("hides none for a library's base and in IL", () => {
+    const lib = library(
+      "pl",
+      `FUNCTION LF : INT LF := 11; END_FUNCTION
+FUNCTION_BLOCK LB1 VAR z : INT; END_VAR METHOD PRIVATE Fun : INT Fun := 90; END_METHOD METHOD PRIVATE LF : INT LF := 80; END_METHOD z := Fun(); END_FUNCTION_BLOCK
+FUNCTION_BLOCK LD EXTENDS LB1 VAR_OUTPUT o : INT; END_VAR o := LF(); END_FUNCTION_BLOCK`,
+    );
+    expect(
+      run(
+        `FUNCTION Fun : INT Fun := 3; END_FUNCTION
+FUNCTION_BLOCK D EXTENDS LB1 VAR_OUTPUT q, q2 : INT; END_VAR q := Fun(); q2 := LF(); END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..3] OF INT; d1 : D; l : LD; END_VAR d1(); l(); w[1] := d1.q; w[2] := d1.q2; w[3] := l.o; END_PROGRAM`,
+        3,
+        {},
+        [lib],
+      ),
+    ).toBe("3 11 11");
+    expect(
+      run(
+        `FUNCTION Fun : INT VAR_INPUT x : INT; END_VAR Fun := x; END_FUNCTION
+FUNCTION_BLOCK B METHOD PRIVATE Fun : INT VAR_INPUT a, b : INT; END_VAR Fun := 90; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR_OUTPUT q : INT; END_VAR
+LD 5
+Fun
+ST q
+END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..1] OF INT; d1 : D; END_VAR d1(); w[1] := d1.q; END_PROGRAM`,
+        1,
+      ),
+    ).toBe("5");
+  });
+
+  it("is refused where no FUNCTION has the name, or through THIS", () => {
+    expect(
+      errorsOf(`FUNCTION_BLOCK B METHOD PRIVATE Only : INT Only := 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION Fun : INT Fun := 3; END_FUNCTION
+FUNCTION_BLOCK D EXTENDS B VAR q : INT; END_VAR q := Only(); END_FUNCTION_BLOCK
+PROGRAM Main VAR d1 : D; END_VAR d1(); END_PROGRAM`),
+    ).toEqual(["Cannot call PRIVATE method 'Only' of 'B' from outside 'B'."]);
+    const base = `FUNCTION Fun : INT VAR_INPUT x : INT; END_VAR Fun := x; END_FUNCTION
+FUNCTION_BLOCK B METHOD PRIVATE Fun : INT Fun := 90; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR q : INT; END_VAR `;
+    const main = ` END_FUNCTION_BLOCK
+PROGRAM Main VAR d1 : D; END_VAR d1(); END_PROGRAM`;
+    expect(errorsOf(`${base}q := THIS.Fun();${main}`)).toEqual([
+      "Cannot call PRIVATE method 'Fun' of 'B' from outside 'B'.",
+    ]);
+    expect(errorsOf(`${base}q := Fun(1, 2);${main}`)).toEqual([
+      "Too many arguments: 'Fun' has 1 parameter",
+    ]);
+  });
+});
+
+describe("a base's PRIVATE member named like a value of two enumerations", () => {
+  const PROPERTY = `TYPE Red_t : (Green, Red); Blue_t : (Blue, Green); One_t : (Uno); END_TYPE
+
+FUNCTION_BLOCK B PROPERTY PRIVATE Green : INT GET Green := 90; END_GET SET ; END_SET END_PROPERTY PROPERTY PRIVATE Uno : INT GET Uno := 90; END_GET END_PROPERTY VAR z : INT; END_VAR z := Green; END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR e, i2 : Blue_t := Green; r : Red_t; o : One_t; END_VAR VAR_OUTPUT q : ARRAY[1..5] OF INT; END_VAR
+METHOD PUBLIC M : Blue_t VAR k : Blue_t := Green; END_VAR M := k; END_METHOD
+e := Blue; e := Green; r := Green; o := Uno;
+IF r = Red_t#Green THEN q[3] := 1; END_IF
+IF i2 = Blue_t#Green THEN q[4] := 1; END_IF
+IF M() = Blue_t#Green THEN q[5] := 1; END_IF
+END_FUNCTION_BLOCK
+PROGRAM Main VAR w : ARRAY[1..5] OF INT; d1 : D; i : INT; END_VAR d1(); FOR i := 1 TO 5 DO w[i] := d1.q[i]; END_FOR END_PROGRAM`;
+  const VARIABLE = PROPERTY.replace(
+    /PROPERTY PRIVATE Green.*? END_PROPERTY/,
+    "VAR PRIVATE Green : INT; END_VAR",
+  );
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "leaves the value to its target in %s",
+    (_, options) => {
+      expect(run(PROPERTY, 5, options)).toBe("0 0 1 1 1");
+      expect(run(VARIABLE, 5, options)).toBe("0 0 1 1 1");
+      // Only the base's own body, line 3, still reads the variable
+      const lines = build(VARIABLE, options)
+        .warnings.filter((w) => w.message.includes("names both"))
+        .map((w) => w.line);
+      expect(lines).toEqual([3]);
+    },
+  );
+
+  it("is ambiguous where no target settles it", () => {
+    const source = `TYPE Red_t : (Green, Red); Blue_t : (Blue, Green); END_TYPE
+FUNCTION_BLOCK B PROPERTY PRIVATE Green : INT GET Green := 90; END_GET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B VAR i : INT; END_VAR i := Green; END_FUNCTION_BLOCK
+PROGRAM Main VAR d1 : D; END_VAR d1(); END_PROGRAM`;
+    expect(errorsOf(source)).toEqual([
+      "Ambiguous enum member 'Green' — qualify as 'Red_t' or 'Blue_t'",
+    ]);
+    expect(errorsOf(source.replace("i := Green", "i := THIS.Green"))).toEqual([
+      "Cannot access PRIVATE property 'Green' of 'B' from outside 'B'.",
+    ]);
+  });
+});

@@ -809,6 +809,14 @@ class StandardParameterNames {
     );
   }
 
+  /** Whether a bare call of `name` in `owner` is one of its METHODs. */
+  private hasOwnMethod(owner: string, name: string): boolean {
+    const past = this.blocks.get(owner.toUpperCase())?.functionsPastPrivate;
+    return (
+      past?.has(name.toUpperCase()) !== true && this.hasMethod(owner, name)
+    );
+  }
+
   /** The result of METHOD `name` of a PROGRAM, block or interface. */
   private methodType(owner: string, name: string): AccessType | undefined {
     const upper = name.toUpperCase();
@@ -1271,7 +1279,7 @@ class StandardParameterNames {
     const dot = upper.lastIndexOf(".");
     if (dot < 0) {
       const owner = ctx.block ?? ctx.program;
-      return owner !== undefined && this.hasMethod(owner, upper)
+      return owner !== undefined && this.hasOwnMethod(owner, upper)
         ? this.methodType(owner, upper)
         : this.functionResults.get(upper);
     }
@@ -1655,7 +1663,12 @@ class StandardParameterNames {
       dot < 0
         ? (ctx.block ?? ctx.program)
         : this.pathOwner(name.slice(0, dot), ctx, call);
-    if (owner !== undefined && this.hasMethod(owner, name.slice(dot + 1))) {
+    if (
+      owner !== undefined &&
+      (dot < 0
+        ? this.hasOwnMethod(owner, name)
+        : this.hasMethod(owner, name.slice(dot + 1)))
+    ) {
       const method = name.slice(dot + 1);
       return { slots: this.methodSlots(owner, method), method };
     }
@@ -1686,7 +1699,7 @@ class StandardParameterNames {
     if (
       names === undefined ||
       this.declaredFunctions.has(upper) ||
-      (owner !== undefined && this.hasMethod(owner, upper))
+      (owner !== undefined && this.hasOwnMethod(owner, upper))
     ) {
       this.reportDuplicates(call.arguments, call.functionName);
       return;

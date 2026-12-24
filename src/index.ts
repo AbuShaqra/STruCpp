@@ -157,6 +157,7 @@ import {
 } from "./semantic/unparsed-declarations.js";
 import { lowerPropertyCalls } from "./semantic/lower-property-calls.js";
 import {
+  markFunctionsPastPrivate,
   qualifyOwnPropertyNames,
   writeOutPropertyLoops,
 } from "./semantic/own-property-names.js";
@@ -3768,6 +3769,12 @@ function runPipeline(
           : () => library,
       );
     }
+    // Before any pass tells the calls of a block's own METHODs from others
+    markFunctionsPastPrivate(
+      ast,
+      (mergedOptions.libraries ?? []).map((l) => l.manifest),
+      libraryFbFor,
+    );
     const loweringErrors = [
       ...namespaceErrors,
       // Before the operators, which look up the variable an argument names
