@@ -288,6 +288,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   linkAlways?: true;
   /** Set by `{attribute 'enable_dynamic_creation'}`: `__NEW` may create it. */
   dynamicCreation?: true;
+  /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
+  libraryBaseMembers?: { methods: string[]; properties: string[] };
 }
 
 /**
