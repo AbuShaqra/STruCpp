@@ -7091,9 +7091,10 @@ export class CodeGenerator {
             );
           });
         }
-        // A FUNCTION is declared after the classes: a member function calls it
-        const calls =
-          decl.initialValue !== undefined && holdsCall(decl.initialValue);
+        // A FUNCTION or global is declared after the classes: a member function reads it
+        const computed =
+          decl.initialValue !== undefined &&
+          !this.isConstantExpression(decl.initialValue);
         result.push({
           mangledName,
           cppType,
@@ -7101,8 +7102,8 @@ export class CodeGenerator {
           init:
             value === undefined
               ? this.scalarTypeInit(decl.type)
-              : ` = ${calls ? `__init${mangledName}()` : value}`,
-          ...(calls && value !== undefined ? { computed: value } : {}),
+              : ` = ${computed ? `__init${mangledName}()` : value}`,
+          ...(computed && value !== undefined ? { computed: value } : {}),
         });
       }
       this.varInstMangledNames.clear();

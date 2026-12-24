@@ -365,4 +365,29 @@ END_FUNCTION_BLOCK
       ).toEqual(Array(4).fill(["-1", "1", "1", "-10"]).flat());
     },
   );
+
+  it("starts a VAR_INST at a member or PROPERTY of a global block", () => {
+    expect(
+      values(
+        `VAR_GLOBAL gc : C; ga : ARRAY[0..1] OF INT := [3, 4]; gi : INT := 9; END_VAR
+VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+TYPE S : STRUCT i, j : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK C VAR_OUTPUT n : INT := 5; END_VAR
+PROPERTY PUBLIC P : INT GET P := n * 2; END_GET END_PROPERTY END_FUNCTION_BLOCK
+FUNCTION_BLOCK B VAR m : INT := 8; END_VAR
+METHOD PUBLIC M : DINT
+VAR_INST a : INT := gc.n + 1; b : INT := gc.P; c : INT := ga[1]; d : ARRAY[0..1] OF INT := [gc.n, 7];
+e : S := (i := gc.n, j := K); f : POINTER TO INT := ADR(gi); g : INT := m + a; h : INT := K; END_VAR
+M := ((a * 100 + b) * 10 + c) * 10 + f^;
+M := M * 100 + d[0] * 10 + d[1];
+IF e.i <> 5 OR e.j <> 2 OR g <> 14 OR h <> 2 THEN M := -1; END_IF
+a := a + 1;
+END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; r, q : DINT; END_VAR r := b.M(); q := b.M() - r; END_PROGRAM
+`,
+        ["r", "q"],
+        "twincat",
+      ),
+    ).toBe("6104957 1000000");
+  });
 });
