@@ -124,6 +124,10 @@ export class STParser extends CstParser {
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
     this.CONSUME(tokens.Identifier);
+    // A `;` after the header (feature pou_header_semicolon, checked in the analyzer)
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     // VAR blocks, methods and actions interleaved (before body), as in a
     // FUNCTION_BLOCK; the analyzer refuses methods without the feature
     // program_methods. PROPERTY stays out of programs.
@@ -171,6 +175,9 @@ export class STParser extends CstParser {
       },
       { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
     ]);
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -218,6 +225,9 @@ export class STParser extends CstParser {
             });
           },
         });
+      });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
       });
       // VAR blocks, methods, properties, actions interleaved (before body)
       this.MANY(() => {
@@ -354,6 +364,9 @@ export class STParser extends CstParser {
           { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
         ]);
       });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
+      });
       // Optional VAR_INPUT blocks
       this.MANY(() => {
         this.SUBRULE(this.varBlock);
@@ -418,6 +431,9 @@ export class STParser extends CstParser {
         },
         { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ]);
+    });
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
     });
     // VAR blocks inside method
     this.MANY(() => {

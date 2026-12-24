@@ -3038,6 +3038,16 @@ function runPipeline(
               dialect.features,
               FEATURES.named_global_lists,
             ),
+            ...(hasFeature(dialect.features, FEATURES.enum_integer_ops)
+              ? {}
+              : {
+                  enumOperationRefusal: (construct: string): string =>
+                    featureRefusalMessage(
+                      FEATURES.enum_integer_ops,
+                      construct,
+                      profilesWithFeature(dialect, FEATURES.enum_integer_ops),
+                    ),
+                }),
             ...(hasFeature(dialect.features, FEATURES.string_length_expressions)
               ? {}
               : {
@@ -3143,6 +3153,14 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.repeated_named_args)
           ? warnings
           : undefined,
+        hasFeature(dialect.features, FEATURES.standard_parameter_names)
+          ? undefined
+          : (construct): string =>
+              featureRefusalMessage(
+                FEATURES.standard_parameter_names,
+                construct,
+                profilesWithFeature(dialect, FEATURES.standard_parameter_names),
+              ),
       ),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&
