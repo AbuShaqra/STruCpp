@@ -157,4 +157,103 @@ END_PROGRAM`,
     expect(out).toMatch(/MAIN\.K : LINT = 300\s/);
     expect(out).toContain("main.s = 'äö'");
   });
+
+  it("reads a number whole and refuses one its type does not hold", () => {
+    const bin = build(
+      "numbers",
+      `PROGRAM Main
+VAR b : BYTE; w : WORD; lw : LWORD; s : SINT; i : INT; d : DINT; l : LINT; us : USINT; ud : UDINT; ul : ULINT;
+  r : REAL; lr : LREAL; t : TIME; lt : LTIME; o : BOOL; END_VAR
+END_PROGRAM`,
+    );
+    const taken: Array<[string, string, string]> = [
+      ["b", "16#FF", "16#FF"],
+      ["b", "2#101", "16#05"],
+      ["b", "8#17", "16#0F"],
+      ["b", "010", "16#0A"],
+      ["b", "0x2A", "16#2A"],
+      ["w", "16#AB_CD", "16#ABCD"],
+      ["lw", "16#FFFFFFFFFFFFFFFF", "16#FFFFFFFFFFFFFFFF"],
+      ["s", "-128", "-128"],
+      ["i", "-32768", "-32768"],
+      ["i", "+32_767", "32767"],
+      ["i", "16#10", "16"],
+      ["d", "-2147483648", "-2147483648"],
+      ["l", "-9223372036854775808", "-9223372036854775808"],
+      ["l", "9223372036854775807", "9223372036854775807"],
+      ["ud", "4294967295", "4294967295"],
+      ["ul", "18446744073709551615", "18446744073709551615"],
+      ["r", "-1.5e3", "-1500"],
+      ["lr", "3", "3"],
+      ["t", "1500", "T#1s500ms"],
+      ["lt", "1500", "T#1us500ns"],
+      ["o", "TRUE", "TRUE"],
+    ];
+    const refused: Array<[string, string]> = [
+      ["b", "256"],
+      ["b", "-1"],
+      ["b", "16#"],
+      ["b", "2#102"],
+      ["b", "16#-1"],
+      ["w", "16#1_0000"],
+      ["w", "16#_1"],
+      ["w", "1_"],
+      ["lw", "16#1FFFFFFFFFFFFFFFF"],
+      ["s", "300"],
+      ["s", "-129"],
+      ["i", "70000"],
+      ["i", "40000"],
+      ["i", "12abc"],
+      ["i", "3.7"],
+      ["i", "-"],
+      ["d", "5000000000"],
+      ["l", "9223372036854775808"],
+      ["l", "-9223372036854775809"],
+      ["us", "256"],
+      ["us", "-1"],
+      ["ud", "4294967296"],
+      ["ul", "18446744073709551616"],
+      ["r", "1.5abc"],
+      ["r", "1e39"],
+      ["lr", "1e400"],
+      ["t", "4294967296"],
+      ["t", "-5"],
+      ["lt", "5ms"],
+      ["o", "2"],
+    ];
+    const out = run(
+      bin,
+      ...taken.map(([v, text]) => `set main.${v} ${text}`),
+      ...refused.map(([v, text]) => `set main.${v} ${text}`),
+      ...taken.flatMap(([v, text]) => [
+        `force main.${v} ${text}`,
+        `unforce main.${v}`,
+      ]),
+      ...refused.map(([v, text]) => `force main.${v} ${text}`),
+      "force main.i 7",
+      "set main.i 70001",
+      "set main.i 8",
+      "get main.i",
+    ).split("\n");
+    const count = (line: string): number =>
+      out.filter((l) => l.trim() === line).length;
+    for (const [v, text, value] of taken) {
+      expect([v, text, count(`main.${v} = ${value}`)]).toEqual([v, text, 1]);
+      expect([v, text, count(`main.${v} FORCED = ${value}`)]).toEqual([
+        v,
+        text,
+        1,
+      ]);
+    }
+    for (const [, text] of refused) {
+      expect([
+        text,
+        out.filter(
+          (l) => /^Invalid value for \w+: /.test(l) && l.endsWith(`: ${text}`),
+        ).length,
+      ]).toEqual([text, 2 * refused.filter((r) => r[1] === text).length]);
+    }
+    expect(count("Invalid value for INT: 70001")).toBe(1);
+    expect(out.join("\n")).toContain("main.i : INT = 7");
+  });
 });

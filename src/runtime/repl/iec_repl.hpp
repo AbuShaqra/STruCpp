@@ -24,7 +24,9 @@
 #include "iec_std_lib.hpp"
 #include "isocline.h"
 #include <string>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <exception>
 #include <cstdlib>
 #include <cstdio>
@@ -234,93 +236,145 @@ inline bool var_is_forced(VarTypeTag, void* ptr) {
     return force::is_forced(ptr);
 }
 
-inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
-    const VarTypeTag type = var.type;
-    void* const ptr = var.var_ptr;
-    // A forced variable keeps its forced value; the write is dropped, as a
-    // debugger soft write is.
-    if (force::is_forced(ptr)) return true;
-    try {
-        switch (type) {
-            case VarTypeTag::BOOL:
-                if (val == "TRUE" || val == "true" || val == "1") { static_cast<IECVar<BOOL_t>*>(ptr)->set(true); return true; }
-                if (val == "FALSE" || val == "false" || val == "0") { static_cast<IECVar<BOOL_t>*>(ptr)->set(false); return true; }
-                return false;
-            case VarTypeTag::SINT:  static_cast<IECVar<SINT_t>*>(ptr)->set(static_cast<SINT_t>(std::stoi(val))); return true;
-            case VarTypeTag::INT:   static_cast<IECVar<INT_t>*>(ptr)->set(static_cast<INT_t>(std::stoi(val))); return true;
-            case VarTypeTag::DINT:  static_cast<IECVar<DINT_t>*>(ptr)->set(static_cast<DINT_t>(std::stol(val))); return true;
-            case VarTypeTag::LINT:  static_cast<IECVar<LINT_t>*>(ptr)->set(static_cast<LINT_t>(std::stoll(val))); return true;
-            case VarTypeTag::USINT: static_cast<IECVar<USINT_t>*>(ptr)->set(static_cast<USINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::UINT:  static_cast<IECVar<UINT_t>*>(ptr)->set(static_cast<UINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::UDINT: static_cast<IECVar<UDINT_t>*>(ptr)->set(static_cast<UDINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::ULINT: static_cast<IECVar<ULINT_t>*>(ptr)->set(static_cast<ULINT_t>(std::stoull(val))); return true;
-            case VarTypeTag::REAL:  static_cast<IECVar<REAL_t>*>(ptr)->set(std::stof(val)); return true;
-            case VarTypeTag::LREAL: static_cast<IECVar<LREAL_t>*>(ptr)->set(std::stod(val)); return true;
-            case VarTypeTag::BYTE:  static_cast<IECVar<BYTE_t>*>(ptr)->set(static_cast<BYTE_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::WORD:  static_cast<IECVar<WORD_t>*>(ptr)->set(static_cast<WORD_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::DWORD: static_cast<IECVar<DWORD_t>*>(ptr)->set(static_cast<DWORD_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::LWORD: static_cast<IECVar<LWORD_t>*>(ptr)->set(static_cast<LWORD_t>(std::stoull(val, nullptr, 0))); return true;
-            case VarTypeTag::TIME:  static_cast<IECVar<TIME_t>*>(ptr)->set(TIME_t(static_cast<uint32_t>(std::stoll(val)))); return true;
-            case VarTypeTag::LTIME: static_cast<IECVar<LTIME_t>*>(ptr)->set(static_cast<LTIME_t>(std::stoll(val))); return true;
-            case VarTypeTag::STRING: {
-                std::string s = val;
-                // Strip surrounding quotes if present
-                if (s.size() >= 2 && s.front() == '\'' && s.back() == '\'') s = s.substr(1, s.size() - 2);
-                // Console input is UTF-8; the STRING stores Windows-1252 bytes.
-                std::string cp(s.size(), '\0');
-                size_t cp_len = 0;
-                if (!cp1252::from_utf8(reinterpret_cast<const uint8_t*>(s.data()), s.size(),
-                                       &cp[0], &cp_len)) {
-                    return false;
-                }
-                // Cut at the declared length, as an assignment is
-                const size_t len = std::min(cp_len, var.length);
-                char* const chars = static_cast<char*>(ptr);
-                std::memcpy(chars, cp.data(), len);
-                chars[len] = '\0';
-                return true;
-            }
-            default: return false;
+/**
+ * Reads a whole integer: decimal with an optional sign, or `2#`, `8#`, `16#`
+ * or `0x` digits; an underscore may stand between two digits. False when any
+ * other text is in it or the value does not fit T.
+ */
+template <typename T>
+inline bool parse_integer(const std::string& text, T& out) {
+    size_t i = 0;
+    bool negative = false;
+    unsigned base = 10;
+    const auto starts = [&](const char* prefix) { return text.compare(0, std::strlen(prefix), prefix) == 0; };
+    if (starts("16#")) { base = 16; i = 3; }
+    else if (starts("0x") || starts("0X")) { base = 16; i = 2; }
+    else if (starts("8#")) { base = 8; i = 2; }
+    else if (starts("2#")) { base = 2; i = 2; }
+    else if (starts("-") || starts("+")) { negative = text[0] == '-'; i = 1; }
+
+    const uint64_t limit = negative
+        ? uint64_t{0} - static_cast<uint64_t>(std::numeric_limits<T>::min())
+        : static_cast<uint64_t>(std::numeric_limits<T>::max());
+    uint64_t magnitude = 0;
+    bool after_digit = false;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '_' && after_digit) { after_digit = false; continue; }
+        unsigned digit = 16;
+        if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a') + 10;
+        else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A') + 10;
+        if (digit >= base) return false;
+        if (digit > limit || magnitude > (limit - digit) / base) return false;
+        magnitude = magnitude * base + digit;
+        after_digit = true;
+    }
+    if (!after_digit) return false;
+    out = static_cast<T>(negative ? uint64_t{0} - magnitude : magnitude);
+    return true;
+}
+
+inline float text_to_real(const char* text, char** end, float) { return std::strtof(text, end); }
+inline double text_to_real(const char* text, char** end, double) { return std::strtod(text, end); }
+
+/** Reads a whole real number; false when other text is in it or it is too large for T. */
+template <typename T>
+inline bool parse_real(const std::string& text, T& out) {
+    char* end = nullptr;
+    out = text_to_real(text.c_str(), &end, T{});
+    if (text.empty() || end != text.c_str() + text.size()) return false;
+    // `inf` itself is a value; a number past the range is not
+    return !std::isinf(out) || text.find_first_of("0123456789") == std::string::npos;
+}
+
+/**
+ * Reads `text` as a value of the elementary type `type` and hands it to
+ * `use`. False when it is not a value of that type (a STRING is not read here).
+ */
+template <typename Use>
+inline bool with_parsed_value(VarTypeTag type, const std::string& text, Use use) {
+    const auto integer = [&](auto value) { return parse_integer(text, value) && (use(value), true); };
+    const auto real = [&](auto value) { return parse_real(text, value) && (use(value), true); };
+    switch (type) {
+        case VarTypeTag::BOOL: {
+            const bool on = text == "TRUE" || text == "true" || text == "1";
+            if (!on && text != "FALSE" && text != "false" && text != "0") return false;
+            use(static_cast<BOOL_t>(on));
+            return true;
         }
-    } catch (...) { return false; }
+        case VarTypeTag::SINT:  return integer(SINT_t{});
+        case VarTypeTag::INT:   return integer(INT_t{});
+        case VarTypeTag::DINT:  return integer(DINT_t{});
+        case VarTypeTag::LINT:  return integer(LINT_t{});
+        case VarTypeTag::USINT: return integer(USINT_t{});
+        case VarTypeTag::UINT:  return integer(UINT_t{});
+        case VarTypeTag::UDINT: return integer(UDINT_t{});
+        case VarTypeTag::ULINT: return integer(ULINT_t{});
+        case VarTypeTag::BYTE:  return integer(BYTE_t{});
+        case VarTypeTag::WORD:  return integer(WORD_t{});
+        case VarTypeTag::DWORD: return integer(DWORD_t{});
+        case VarTypeTag::LWORD: return integer(LWORD_t{});
+        case VarTypeTag::LTIME: return integer(LTIME_t{});
+        case VarTypeTag::REAL:  return real(REAL_t{});
+        case VarTypeTag::LREAL: return real(LREAL_t{});
+        case VarTypeTag::TIME: {
+            uint32_t ms = 0;
+            if (!parse_integer(text, ms)) return false;
+            use(TIME_t(ms));
+            return true;
+        }
+        default: return false;
+    }
+}
+
+/** The bytes of a STRING typed in the REPL, its quotes taken off; false when Windows-1252 lacks a character. */
+inline bool parse_string(std::string text, std::string& out) {
+    if (text.size() >= 2 && text.front() == '\'' && text.back() == '\'') text = text.substr(1, text.size() - 2);
+    // Console input is UTF-8; the STRING stores Windows-1252 bytes.
+    out.assign(text.size(), '\0');
+    size_t length = 0;
+    if (!cp1252::from_utf8(reinterpret_cast<const uint8_t*>(text.data()), text.size(), &out[0], &length)) {
+        return false;
+    }
+    out.resize(length);
+    return true;
+}
+
+/**
+ * Write the value typed as `val`; false when it is no value of the variable's
+ * type. A forced variable keeps its forced value: the write is dropped, as a
+ * debugger soft write is.
+ */
+inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
+    const bool forced = force::is_forced(var.var_ptr);
+    if (var.type != VarTypeTag::STRING) {
+        return with_parsed_value(var.type, val, [&](auto value) {
+            if (!forced) static_cast<IECVar<decltype(value)>*>(var.var_ptr)->set(value);
+        });
+    }
+    std::string text;
+    if (!parse_string(val, text)) return false;
+    if (forced) return true;
+    // Cut at the declared length, as an assignment is
+    const size_t len = std::min(text.size(), var.length);
+    char* const chars = static_cast<char*>(var.var_ptr);
+    std::memcpy(chars, text.data(), len);
+    chars[len] = '\0';
+    return true;
 }
 
 /** Outcome of var_force_value(). */
 enum class ForceResult { Ok, InvalidValue, TableFull };
 
-/** Record `v` as the forced value of the variable at `ptr` (force table). */
-template <typename T>
-inline ForceResult force_as(void* ptr, T v) {
-    return force::set(ptr, &v, sizeof(T)) == force::Status::Ok ? ForceResult::Ok
-                                                               : ForceResult::TableFull;
-}
-
-inline ForceResult var_force_value(VarTypeTag type, void* ptr, const std::string& val) {
-    try {
-        switch (type) {
-            case VarTypeTag::BOOL:
-                if (val == "TRUE" || val == "true" || val == "1") return force_as<BOOL_t>(ptr, true);
-                if (val == "FALSE" || val == "false" || val == "0") return force_as<BOOL_t>(ptr, false);
-                return ForceResult::InvalidValue;
-            case VarTypeTag::SINT:  return force_as<SINT_t>(ptr, static_cast<SINT_t>(std::stoi(val)));
-            case VarTypeTag::INT:   return force_as<INT_t>(ptr, static_cast<INT_t>(std::stoi(val)));
-            case VarTypeTag::DINT:  return force_as<DINT_t>(ptr, static_cast<DINT_t>(std::stol(val)));
-            case VarTypeTag::LINT:  return force_as<LINT_t>(ptr, static_cast<LINT_t>(std::stoll(val)));
-            case VarTypeTag::USINT: return force_as<USINT_t>(ptr, static_cast<USINT_t>(std::stoul(val)));
-            case VarTypeTag::UINT:  return force_as<UINT_t>(ptr, static_cast<UINT_t>(std::stoul(val)));
-            case VarTypeTag::UDINT: return force_as<UDINT_t>(ptr, static_cast<UDINT_t>(std::stoul(val)));
-            case VarTypeTag::ULINT: return force_as<ULINT_t>(ptr, static_cast<ULINT_t>(std::stoull(val)));
-            case VarTypeTag::REAL:  return force_as<REAL_t>(ptr, std::stof(val));
-            case VarTypeTag::LREAL: return force_as<LREAL_t>(ptr, std::stod(val));
-            case VarTypeTag::BYTE:  return force_as<BYTE_t>(ptr, static_cast<BYTE_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::WORD:  return force_as<WORD_t>(ptr, static_cast<WORD_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::DWORD: return force_as<DWORD_t>(ptr, static_cast<DWORD_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::LWORD: return force_as<LWORD_t>(ptr, static_cast<LWORD_t>(std::stoull(val, nullptr, 0)));
-            case VarTypeTag::TIME:  return force_as<TIME_t>(ptr, TIME_t(static_cast<uint32_t>(std::stoll(val))));
-            case VarTypeTag::LTIME: return force_as<LTIME_t>(ptr, static_cast<LTIME_t>(std::stoll(val)));
-            default: return ForceResult::InvalidValue;
-        }
-    } catch (...) { return ForceResult::InvalidValue; }
+/** Record the value typed as `val` as the variable's forced value (force table). */
+inline ForceResult var_force_value(const VarDescriptor& var, const std::string& val) {
+    force::Status status = force::Status::Ok;
+    const bool valid = with_parsed_value(var.type, val, [&](auto value) {
+        status = force::set(var.var_ptr, &value, sizeof(value));
+    });
+    if (!valid) return ForceResult::InvalidValue;
+    return status == force::Status::Ok ? ForceResult::Ok : ForceResult::TableFull;
 }
 
 inline void var_unforce(VarTypeTag, void* ptr) {
@@ -455,7 +509,7 @@ inline std::string process_command(
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         const std::string refusal = write_refusal(*var, pn, vn);
         if (!refusal.empty()) return refusal;
-        const ForceResult forced = var_force_value(var->type, var->var_ptr, val);
+        const ForceResult forced = var_force_value(*var, val);
         if (forced == ForceResult::Ok) {
             return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(*var);
         }
