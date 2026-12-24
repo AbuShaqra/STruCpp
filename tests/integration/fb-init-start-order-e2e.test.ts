@@ -9,6 +9,8 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/types.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { fbInitLibrary } from "../support/library-fb-init.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const FEATURES = [
@@ -279,5 +281,176 @@ PROGRAM Main VAR q : INT := k; END_VAR q := 1; END_PROGRAM
       errors: [],
       warnings: [maybeStale("arr").replace("Inst.s", "s")],
     });
+  });
+});
+
+const LIBRARY = `FUNCTION_BLOCK FB_Q
+VAR_OUTPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+v := 7;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Count
+METHOD FB_init : BOOL
+total := total + 1;
+END_METHOD
+METHOD Four : INT
+Four := 4;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL lg : FB_Q; total : INT; counter : FB_Count; END_VAR
+FUNCTION Rd : INT Rd := lg.v; END_FUNCTION
+FUNCTION Rd2 : INT Rd2 := Rd(); END_FUNCTION
+FUNCTION NoRd : INT NoRd := counter.Four(); END_FUNCTION
+FUNCTION Local : INT VAR a : FB_Q; END_VAR Local := a.v; END_FUNCTION
+FUNCTION_BLOCK FB_R
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+M := lg.v;
+END_METHOD
+METHOD N : INT
+N := 1;
+END_METHOD
+PROPERTY P : INT
+GET
+P := lg.v;
+END_GET
+END_PROPERTY
+o := lg.v;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C
+VAR_OUTPUT o : INT := Rd(); END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_I
+VAR_OUTPUT o : INT; END_VAR
+METHOD FB_init : BOOL
+o := lg.v;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Y
+VAR m : FB_Q; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Plain
+VAR_OUTPUT v : INT; END_VAR
+END_FUNCTION_BLOCK
+TYPE ST_Q : STRUCT q : FB_Q; END_STRUCT END_TYPE
+`;
+const LIBRARY2 = `FUNCTION Rd3 : INT Rd3 := Rd(); END_FUNCTION
+FUNCTION_BLOCK FB_R2 EXTENDS FB_R
+END_FUNCTION_BLOCK
+`;
+
+describe("code reading a library's global instance before its FB_init", () => {
+  let libraries: StlibArchive[];
+  beforeAll(() => {
+    const first = fbInitLibrary("L1", LIBRARY);
+    libraries = [first, fbInitLibrary("L2", LIBRARY2, [first])];
+  });
+
+  const refused = (name: string): string =>
+    `The initial value of global '${name}' reads 'lg' before its FB_init runs (after the globals of the program are created); assign '${name}' in a program instead`;
+  const my = (vars: string, body: string): string =>
+    `FUNCTION My : INT VAR ${vars} END_VAR ${body} END_FUNCTION\n`;
+  const inst = (type: string): string => `VAR_GLOBAL inst : ${type}; END_VAR\n`;
+  const derived = (body: string): string =>
+    `FUNCTION_BLOCK FB_X EXTENDS FB_R\n${body}\nEND_FUNCTION_BLOCK\n${inst("FB_X")}`;
+
+  it.each([
+    ["a library FUNCTION", "", "Rd()"],
+    ["a library FUNCTION calling another", "", "Rd2()"],
+    ["a FUNCTION of a library using that one", "", "1 + Rd3()"],
+    ["a program FUNCTION naming it", my("", "My := lg.v;"), "My()"],
+    [
+      "a program FUNCTION with a VAR_EXTERNAL",
+      "FUNCTION My : INT VAR_EXTERNAL lg : FB_Q; END_VAR My := lg.v; END_FUNCTION\n",
+      "My()",
+    ],
+    ["a program FUNCTION calling one", my("", "My := Rd();"), "My()"],
+    ["a METHOD", inst("FB_R"), "inst.M()"],
+    ["a PROPERTY", inst("FB_R"), "inst.P"],
+    ["a METHOD of another library's base", inst("FB_R2"), "inst.M()"],
+    ["an inherited METHOD", derived(""), "inst.M()"],
+    [
+      "a METHOD calling an inherited one",
+      derived("METHOD Z : INT Z := M(); END_METHOD"),
+      "inst.Z()",
+    ],
+    ["a body", my("a : FB_R;", "a(); My := a.o;"), "My()"],
+    ["a member's initial value", my("a : FB_C;", "My := a.o;"), "My()"],
+    ["a local's FB_init", my("a : FB_I;", "My := a.o;"), "My()"],
+  ])("is refused in an initial value: %s", (_name, code, value) => {
+    expect(
+      diagnostics(`${code}VAR_GLOBAL g : INT := ${value}; END_VAR\n${MAIN}`, {
+        libraries,
+      }).errors,
+    ).toEqual([refused("g")]);
+  });
+
+  it("is refused where a member's initial value calls it", () => {
+    for (const [code, type] of [
+      ["", "FB_C"],
+      [
+        "FUNCTION_BLOCK FB_K VAR_OUTPUT o : INT := Rd(); END_VAR END_FUNCTION_BLOCK\n",
+        "FB_K",
+      ],
+    ]) {
+      expect(
+        diagnostics(`${code}${inst(type!)}${MAIN}`, { libraries }).errors,
+      ).toEqual([refused("inst")]);
+    }
+  });
+
+  it.skipIf(!hasGpp)("is accepted where nothing stale is read", () => {
+    expect(
+      valuesOf(
+        "library-reads",
+        `FUNCTION_BLOCK FB_H
+VAR_OUTPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+v := 7;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_A
+VAR_OUTPUT o : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT p : INT; END_VAR
+o := p;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_X EXTENDS FB_R
+METHOD M : INT
+M := 9;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION Own : INT Own := counter.Four(); END_FUNCTION
+VAR_GLOBAL
+  r1 : FB_R; x1 : FB_X; i1 : FB_I; a1 : FB_A(p := Rd());
+  g1 : INT := NoRd(); g2 : INT := Local(); g3 : INT := r1.N(); g4 : INT := x1.M(); g5 : INT := Own();
+  h1 : FB_H; late1 : INT := h1.v + Rd(); late2 : INT := late1 + Rd();
+END_VAR
+PROGRAM Main VAR q : INT := Rd(); END_VAR q := q; END_PROGRAM
+`,
+        ["G1", "G2", "G3", "G4", "G5", "I1.O", "A1.O", "LATE1", "LATE2", "m.Q"],
+        { libraries },
+      ),
+    ).toBe("4 7 1 9 4 7 7 14 21 7");
+  });
+
+  it("records what each code reads", () => {
+    const [first, second] = libraries.map((l) => l.manifest);
+    const read = (first!.functions ?? [])
+      .filter((f) => f.fbInitReads !== undefined)
+      .map((f) => [f.name.toUpperCase(), f.fbInitReads]);
+    expect(read).toEqual([
+      ["RD", ["LG"]],
+      ["RD2", ["LG"]],
+    ]);
+    const block = (m: typeof first, name: string) =>
+      m!.functionBlocks.find((f) => f.name.toUpperCase() === name);
+    const codeOfR = { "()": ["LG"], M: ["LG"], "GET P": ["LG"] };
+    expect(block(first, "FB_R")?.fbInitCodeReads).toEqual(codeOfR);
+    expect(block(second, "FB_R2")?.fbInitCodeReads).toEqual(codeOfR);
+    expect(block(first, "FB_C")?.fbInitReads).toEqual(["LG"]);
+    expect(block(first, "FB_PLAIN")).not.toHaveProperty("fbInitCodeReads");
   });
 });

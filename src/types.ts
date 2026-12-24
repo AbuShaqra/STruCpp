@@ -338,6 +338,13 @@ export interface CompileResult {
     { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
 
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the global
+   * instances with FB_init work that the code of each FUNCTION (key `()`) and
+   * FUNCTION_BLOCK (CODE_KEYS) reads, by upper-case name.
+   */
+  fbInitCodeReads?: Map<string, Record<string, string[]>>;
+
   /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
 

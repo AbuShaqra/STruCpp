@@ -803,6 +803,7 @@ export function registerLibrarySymbols(
       name: fn.name,
       kind: "function",
       libraryName: manifest.name,
+      ...(Array.isArray(fn.fbInitReads) ? { fbInitReads: fn.fbInitReads } : {}),
       declaration: {
         kind: "FunctionDeclaration",
         sourceSpan: createDefaultSourceSpan(),
@@ -1144,6 +1145,9 @@ export function registerLibrarySymbols(
         libraryMethods: lazyLibraryMethods(fb, manifest.stringDefaultLength),
         ...(fb.fbInit === true ? { fbInit: true as const } : {}),
         ...(fb.fbInitMembers === true ? { fbInitMembers: true as const } : {}),
+        ...(typeof fb.fbInitCodeReads === "object"
+          ? { fbInitCodeReads: fb.fbInitCodeReads }
+          : {}),
         ...(Array.isArray(fb.fbInitReads)
           ? { fbInitReads: [...fb.fbInitReads] }
           : {}),
@@ -1263,6 +1267,9 @@ export function registerLibrarySymbols(
       isGlobal: true,
       isRetain: false,
       ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
+      ...(g.fbInitUnread === true
+        ? { libraryFbInitUnread: true as const }
+        : {}),
     } as AnySymbol;
     try {
       defineLibraryDeclaration(symbolTables, manifest.name, g, globalSymbol);

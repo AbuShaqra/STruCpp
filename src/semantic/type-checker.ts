@@ -206,6 +206,7 @@ import {
   ownFbInit,
   storedInstance,
   symbolTableCreationBlock,
+  symbolTableCodeReads,
   symbolTableFbInitLookup,
 } from "./fb-init.js";
 import {
@@ -16965,6 +16966,7 @@ export class TypeChecker {
     const all = orderAllGlobals(
       ast,
       hasFeature(this.features, FEATURES.fb_init),
+      symbolTableCodeReads(this.symbolTables),
     );
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
@@ -17765,7 +17767,11 @@ export class TypeChecker {
     };
     const libraryBlock = symbolTableCreationBlock(this.symbolTables);
     const libraryType = symbolTableFbInitLookup(this.symbolTables).type;
-    for (const item of all.order) delete item.decl.fbInitBeforeGlobals;
+    for (const { decl, name } of all.order) {
+      delete decl.fbInitBeforeGlobals;
+      if (changes(name.toUpperCase()) === false) decl.fbInitUnread = true;
+      else delete decl.fbInitUnread;
+    }
     // The order the FB_init work needs before a later creation: creation
     // dependencies and what each FB_init's arguments and body need created.
     const edges = new Map<string, Set<string>>();
@@ -17896,6 +17902,7 @@ export class TypeChecker {
       }
       return false;
     };
+    const staged = new Set<string>();
     for (const check of checks) {
       if (check.message !== undefined || check.candidates.length === 0)
         continue;
@@ -17915,9 +17922,34 @@ export class TypeChecker {
       }
       if (check.message === undefined && accepted.length > 0) {
         check.item.decl.fbInitBeforeGlobals = accepted;
+        staged.add(upper);
       } else {
         for (const [from, to] of added) edges.get(from)?.delete(to);
       }
+    }
+    // Created after a segment's FB_init work, which the libraries' runs before
+    const afterLibraries = (upper: string, seen: Set<string>): boolean => {
+      if (staged.has(upper)) return true;
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      return (all.dependencies.get(upper) ?? []).some((d) =>
+        afterLibraries(d, seen),
+      );
+    };
+    for (const check of checks) {
+      if (check.message !== undefined) continue;
+      const { name } = check.item;
+      const upper = name.toUpperCase();
+      const read = all.libraryReads.get(upper)?.[0];
+      if (
+        read === undefined ||
+        all.programUsers.has(upper) ||
+        afterLibraries(upper, new Set())
+      ) {
+        continue;
+      }
+      const symbol = this.symbolTables.globalScope.lookup(read);
+      check.message = `The initial value of global '${name}' reads '${symbol?.name ?? read}' before its FB_init runs (after the globals of the program are created); assign '${name}' in a program instead`;
     }
     for (const check of checks) {
       const { span, message, unknown, stored } = check;

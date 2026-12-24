@@ -45,6 +45,7 @@ import {
   type SymbolTables,
 } from "./symbol-table.js";
 import { ELEMENTARY_TYPES, evalIntConst } from "./type-utils.js";
+import type { LibraryCodeReads } from "./call-reads.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -324,6 +325,32 @@ export function symbolTableCreationBlock(
     return type?.fbInitReads !== undefined
       ? { names, reads: type.fbInitReads }
       : undefined;
+  };
+}
+
+/** What library code reads of the libraries' global instances whose FB_init work changes what is read of them. */
+export function symbolTableCodeReads(
+  symbolTables: SymbolTables,
+): LibraryCodeReads {
+  const creation = symbolTableCreationBlock(symbolTables);
+  const recorded = (
+    block: string,
+  ): Readonly<Record<string, readonly string[]>> =>
+    symbolTables.lookupFunctionBlock(block)?.fbInitCodeReads ?? {};
+  return {
+    isGlobal: (upper) => {
+      const symbol = symbolTables.globalScope.lookup(upper);
+      return (
+        symbol?.kind === "variable" &&
+        symbol.libraryFbInit === true &&
+        symbol.libraryFbInitUnread !== true
+      );
+    },
+    ofFunction: (upper) =>
+      symbolTables.lookupFunction(upper)?.fbInitReads ?? [],
+    ofBlock: (block, key) => recorded(block)[key] ?? [],
+    blockKeys: (block) => Object.keys(recorded(block)),
+    ofCreation: (upper) => creation(upper)?.reads ?? [],
   };
 }
 

@@ -120,12 +120,22 @@ export function fbInitLibrary(
   source: string,
   dependencies: StlibArchive[] = [],
 ): StlibArchive {
+  return optionLibrary(name, source, ["+fb_init"], dependencies);
+}
+
+/** As {@link fbInitLibrary}, with `features`. */
+export function optionLibrary(
+  name: string,
+  source: string,
+  features: string[],
+  dependencies: StlibArchive[] = [],
+): StlibArchive {
   const r = compileStlib([{ source, fileName: `${name}.st` }], {
     name,
     version: "1.0.0",
     namespace: "strucpp",
     dependencies,
-    features: ["+fb_init"],
+    features,
   });
   if (r.errors.length > 0) {
     throw new Error(r.errors.map((e) => e.message).join("\n"));

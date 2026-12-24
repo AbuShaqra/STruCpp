@@ -117,9 +117,15 @@ import {
   creationFbInitReads,
   libraryGlobalsFbInitName,
   ownFbInit,
+  symbolTableCodeReads,
   symbolTableCreationBlock,
   symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
+import {
+  CODE_KEYS,
+  CallReadTracer,
+  type CallReads,
+} from "../semantic/call-reads.js";
 import {
   type AllGlobalsOrder,
   type GlobalItem,
@@ -945,6 +951,13 @@ export interface CodeGenResult {
     string,
     { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
+
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the global
+   * instances with FB_init work that the code of each FUNCTION (key `()`) and
+   * FUNCTION_BLOCK (CODE_KEYS) reads, by upper-case name.
+   */
+  fbInitCodeReads?: Map<string, Record<string, string[]>>;
 
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
@@ -4117,7 +4130,11 @@ export class CodeGenerator {
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
       ...(fbInitBlocks !== undefined
-        ? { fbInitBlocks, fbInitGlobals: new Set(this.fbInitGlobals) }
+        ? {
+            fbInitBlocks,
+            fbInitGlobals: new Set(this.fbInitGlobals),
+            fbInitCodeReads: this.collectFbInitCodeReads(ast, fbInitBlocks),
+          }
         : {}),
       ...(this.emittedLibraryGlobalsFbInitLibraries.length > 0
         ? {
@@ -8108,6 +8125,60 @@ export class CodeGenerator {
       block: (upper) => this.libraryFbInitBlocks.get(upper),
       type: (upper) => this.libraryTypeDefinitions.get(upper),
     });
+  }
+
+  /**
+   * See CodeGenResult.fbInitCodeReads. What creating a block reads through
+   * the code it calls is added to its `reads` in `blocks`.
+   */
+  private collectFbInitCodeReads(
+    ast: CompilationUnit,
+    blocks: NonNullable<CodeGenResult["fbInitBlocks"]>,
+  ): Map<string, Record<string, string[]>> {
+    const decls = new Map<string, VarDeclaration>();
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        for (const n of decl.names) decls.set(n.toUpperCase(), decl);
+      }
+    }
+    const tracer = new CallReadTracer(
+      ast,
+      new Map([...decls.keys()].map((n) => [n, n])),
+      decls,
+      true,
+      this._symbolTables && symbolTableCodeReads(this._symbolTables),
+    );
+    const names = (reads: CallReads): string[] =>
+      [
+        ...[...reads.globals].filter(
+          (g) =>
+            this.fbInitGlobals.has(g) && decls.get(g)?.fbInitUnread !== true,
+        ),
+        ...(reads.library ?? []),
+      ].sort();
+    const out = new Map<string, Record<string, string[]>>();
+    for (const f of ast.functions) {
+      const reads = names(tracer.functionReads(f));
+      if (reads.length > 0) {
+        out.set(f.name.toUpperCase(), { [CODE_KEYS.body]: reads });
+      }
+    }
+    for (const fb of ast.functionBlocks) {
+      const upper = fb.name.toUpperCase();
+      const record: Record<string, string[]> = {};
+      for (const [key, reads] of tracer.blockReads(fb)) {
+        const found = names(reads);
+        if (found.length > 0) record[key] = found;
+      }
+      if (Object.keys(record).length > 0) out.set(upper, record);
+      const created = names(tracer.creationReads(fb));
+      if (created.length > 0) {
+        const block = blocks.get(upper) ?? { method: false, members: false };
+        block.reads = [...new Set([...(block.reads ?? []), ...created])];
+        blocks.set(upper, block);
+      }
+    }
+    return out;
   }
 
   /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */

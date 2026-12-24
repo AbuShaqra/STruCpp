@@ -27,7 +27,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import { CallReadTracer } from "./call-reads.js";
+import { CallReadTracer, type LibraryCodeReads } from "./call-reads.js";
 import { programsReachedByName } from "./program-access.js";
 import {
   certainFbInitStores,
@@ -73,6 +73,8 @@ export interface GlobalOrder {
   reads: Map<string, string[]>;
   /** What creating each global reads (upper-case), without its FB_init arguments. */
   creationReads: Map<string, string[]>;
+  /** The library global instances with FB_init work that code each global's creation runs reads (upper-case). */
+  libraryReads: Map<string, string[]>;
   /** What each global's FB_init arguments read (upper-case), without address operands. */
   initArgumentReads: Map<string, string[]>;
   /** The globals each global's FB_init arguments name, address operands included (upper-case). */
@@ -219,6 +221,8 @@ export function orderAllGlobals(
   ast: CompilationUnit,
   /** Feature fb_init: a global reading what an FB_init stores is created after it (fbInitStoreReads). */
   fbInit = false,
+  /** What library code reads (GlobalOrder.libraryReads). */
+  library?: LibraryCodeReads,
 ): AllGlobalsOrder {
   const taken = new Set<string>();
   const configurationOf = new Map<string, ConfigurationDeclaration>();
@@ -247,6 +251,8 @@ export function orderAllGlobals(
       blocks,
       ast,
       fbInit ? new Set(configurationOf.keys()) : undefined,
+      undefined,
+      library,
     ),
     configurationOf,
   };
@@ -285,6 +291,7 @@ export function orderGlobalBlocks(
   configured?: ReadonlySet<string>,
   /** Enumeration type names → members, for `E.M` literals beside globals. */
   givenEnumMembers?: ReadonlyMap<string, ReadonlySet<string>>,
+  library?: LibraryCodeReads,
 ): GlobalOrder {
   const items: GlobalItem[] = [];
   // Every name a global is reached by (its own, its list aliases) → the global.
@@ -326,6 +333,7 @@ export function orderGlobalBlocks(
           owner,
           new Map(items.map((i) => [i.name.toUpperCase(), i.decl])),
           configured !== undefined,
+          library,
         );
   const enumMembers =
     givenEnumMembers ??
@@ -340,6 +348,7 @@ export function orderGlobalBlocks(
   const dependencies = new Map<string, string[]>();
   const readsOf = new Map<string, string[]>();
   const creationReads = new Map<string, string[]>();
+  const libraryReads = new Map<string, string[]>();
   const initArgumentReads = new Map<string, string[]>();
   const initArgumentGlobals = new Map<string, string[]>();
   const unresolved = new Map<string, { node: ASTNode; reason: string }>();
@@ -358,9 +367,9 @@ export function orderGlobalBlocks(
       // Code reading the global itself while creating it is a cycle
       const reads = tracer.globalReads(item.decl, self);
       readsOf.set(self, [...reads.globals]);
-      creationReads.set(self, [
-        ...tracer.globalReads(item.decl, self, "creation").globals,
-      ]);
+      const creation = tracer.globalReads(item.decl, self, "creation");
+      creationReads.set(self, [...creation.globals]);
+      libraryReads.set(self, [...(creation.library ?? [])]);
       initArgumentReads.set(self, [
         ...tracer.globalReads(item.decl, self, "arguments").globals,
       ]);
@@ -521,6 +530,7 @@ export function orderGlobalBlocks(
     unresolved,
     reads: readsOf,
     creationReads,
+    libraryReads,
     initArgumentReads,
     initArgumentGlobals,
     fbInitReads: new Map(

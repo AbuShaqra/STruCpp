@@ -469,6 +469,8 @@ export interface VarDeclaration extends ASTNode {
   fbInitArguments?: Argument[];
   /** The number of lists of `ARRAY[0..1] OF FB[(1), (2)]`; each argument has its `initElement`. */
   fbInitLists?: number;
+  /** A global whose FB_init work changes nothing that is read of it (set by the type checker). */
+  fbInitUnread?: true;
   /** Upper-case earlier globals whose FB_init runs before this declaration is created. */
   fbInitBeforeGlobals?: string[];
   /** Span of the `(` that opens {@link fbInitArguments}. */
