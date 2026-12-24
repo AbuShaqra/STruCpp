@@ -232,3 +232,58 @@ ${main("f : FA; r : INT;", "f(); r := f.o;")}`;
     60_000,
   );
 });
+
+describe("- and NOT of a typed constant", () => {
+  const CONSTANTS = `VAR_GLOBAL CONSTANT K : INT := 1; S : SINT := 1; U : UDINT := 5; L : DINT := -U; N : INT := NOT K; END_VAR
+TYPE E : DINT (A1 := NOT K, B1); F : LINT (A2 := -U, B2); G : INT (A3 := NOT K); H : LINT (A4 := NOT G#A3, B4 := -UDINT#7); END_TYPE
+`;
+  const source = `${CONSTANTS}${main(
+    "x : ARRAY[L..2] OF INT; y : ARRAY[N..2] OF INT; z : INT(NOT K..5); n1, n2, n3, n4, n5, n6, n7, n8 : LINT; b1, b2 : LINT;",
+    "n1 := E#A1; n2 := F#A2; n3 := G#A3; n4 := H#A4; n5 := H#B4; n6 := LOWER_BOUND(x, 1); n7 := LOWER_BOUND(y, 1); n8 := z; b1 := NOT K; b2 := -U;",
+  )}`;
+  const names = "b1 n1 b2 n2 n3 n4 n5 n6 n7 n8";
+
+  it.skipIf(!hasGpp)(
+    "folds as a statement computes, and wraps in the type it is stored in",
+    () => {
+      expect(run(source, names, TC3)).toBe(
+        "65534 65534 -5 -5 -2 1 -7 -5 -2 -2",
+      );
+      expect(run(source, names, DEFAULT)).toBe(
+        "-2 -2 4294967291 4294967291 -2 1 4294967289 -5 -2 -2",
+      );
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "gives NOT of a SINT 1 the bound, length and range 254 with unsigned_not",
+    () => {
+      const sizes = `${CONSTANTS}${main(
+        "x : ARRAY[0..NOT S] OF INT; t : STRING(NOT S); d : DINT(0..NOT S) := 200; r1, r2, r3 : LINT;",
+        "r1 := UPPER_BOUND(x, 1); r2 := SIZEOF(t); r3 := d;",
+      )}`;
+      expect(run(sizes, "r1 r2 r3", TC3)).toBe("254 255 200");
+    },
+    60_000,
+  );
+
+  it("takes -U of a UDINT as a bound with signed_negation only", () => {
+    const bounds = `${CONSTANTS}${main("x : ARRAY[-U..2] OF INT;", "")}`;
+    expect(errorsOf(bounds, TC3)).toEqual([]);
+    expect(errorsOf(bounds, DEFAULT)).toEqual([
+      "The upper bound 2 of an ARRAY dimension is below its lower bound 4294967291",
+    ]);
+  });
+
+  it("keeps - of an untyped or signed constant", () => {
+    const bounds = `PROGRAM Main
+VAR CONSTANT I : INT := 5; T : USINT := 3; END_VAR
+VAR a : ARRAY[-I..-T] OF INT; b : ARRAY[-7..-1] OF INT; END_VAR
+END_PROGRAM
+`;
+    for (const options of [DEFAULT, IEC3, TC3]) {
+      expect(errorsOf(bounds, options)).toEqual([]);
+    }
+  });
+});

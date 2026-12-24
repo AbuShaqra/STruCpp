@@ -44,6 +44,7 @@ import type {
   AdvanceTimeStatement,
   AnyArgument,
   ArrayLiteralExpression,
+  ParenthesizedExpression,
   AssertCall,
   MockFunctionStatement,
   TestStatement,
@@ -3919,17 +3920,31 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
-    // The fields of a STRUCT, inherited ones too, hide globals in its defaults
+    // The other fields of a STRUCT, inherited ones too, hide globals in a field's default
     for (const { definition } of ast.types) {
       if (definition.kind !== "StructDefinition") continue;
-      const fields = {
-        declarations: definition.fields,
-        isConstant: false,
-        isRetain: false,
-      };
-      inScope(this.configurationGlobalScope([fields], false), () =>
-        visit(definition, undefined),
-      );
+      const { fields } = definition;
+      const scopeOf = (declarations: VarDeclaration[]): Scope =>
+        this.configurationGlobalScope(
+          [{ declarations, isConstant: false, isRetain: false }],
+          false,
+        );
+      let all: Scope | undefined;
+      for (const field of fields) {
+        const value = field.initialValue;
+        if (value === undefined || value.kind === "LiteralExpression") continue;
+        const own = new Set(field.names.map((n) => n.toUpperCase()));
+        let namesOwn = false;
+        walkAST(value, (node) => {
+          namesOwn ||=
+            node.kind === "VariableExpression" &&
+            own.has((node as VariableExpression).name.toUpperCase());
+        });
+        const scope = namesOwn
+          ? scopeOf(fields.filter((f) => f !== field))
+          : (all ??= scopeOf(fields));
+        inScope(scope, () => visit(field, undefined));
+      }
     }
     visit(ast, undefined);
     for (const t of ast.types) {
@@ -4589,10 +4604,18 @@ export class TypeChecker {
           : {}),
       };
     }
-    return (
+    const element =
       (this.ast && resolveArrayElementAccessType(type.name, this.ast)) ??
-      this.libraryArrayElementType(type.name)
-    );
+      this.libraryArrayElementType(type.name);
+    // `ARRAY[*] OF POINTER TO INT`: its name holds the target only
+    const chain = type.elementReferenceChain;
+    return element !== undefined && chain !== undefined && chain.length > 0
+      ? {
+          name: element.name,
+          referenceKind: chain[0]!,
+          ...(chain.length > 1 ? { referenceChain: [...chain] } : {}),
+        }
+      : element;
   }
 
   /** How many dimensions the ARRAY `type` of `element` has, without its elements' own. */
@@ -9546,7 +9569,20 @@ export class TypeChecker {
           stack.pop();
           continue;
         }
-        if (this.untypedConstantKind(cur) === "INT") {
+        // A named constant folded into a STRUCT default keeps its declared type
+        if (
+          cur.kind === "ParenthesizedExpression" &&
+          cur.foldedConstant === true
+        ) {
+          this.untypedBitCache.set(cur, false);
+          result = false;
+          stack.pop();
+          continue;
+        }
+        if (
+          this.untypedConstantKind(cur) === "INT" &&
+          !this.holdsFoldedConstant(cur)
+        ) {
           this.untypedBitCache.set(cur, true);
           result = true;
           stack.pop();
@@ -9600,6 +9636,19 @@ export class TypeChecker {
       stack.pop();
     }
     return result;
+  }
+
+  /** Whether `expr`, in an initial value, has a named constant folded into a STRUCT default. */
+  private holdsFoldedConstant(expr: Expression): boolean {
+    if (this.initializerScope === undefined) return false;
+    let found = false;
+    walkAST(expr, (node) => {
+      found ||=
+        node.kind === "ParenthesizedExpression" &&
+        (node as ParenthesizedExpression).foldedConstant === true;
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /**
