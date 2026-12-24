@@ -36562,6 +36562,13 @@ export class TypeChecker {
     fbType: string | undefined,
   ): void {
     if (fbType === undefined) return;
+    // A call used as a value is refused as such
+    if (
+      call.kind === "FunctionCallExpression" &&
+      !this.statementCalls.has(call)
+    ) {
+      return;
+    }
     const name = this.aliasBase(fbType);
     let block = this.symbolTables.lookupFunctionBlock(name);
     const declared = block?.name ?? name;
