@@ -16,9 +16,10 @@
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
-import { leftChain, walkAST } from "../ast-utils.js";
+import { accessIndices, leftChain, walkAST } from "../ast-utils.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
+  AccessStep,
   ArrayLiteralExpression,
   ASTNode,
   CompilationUnit,
@@ -30,6 +31,7 @@ import type {
   RefExpression,
   ReferenceKind,
   TypeDeclaration,
+  TypeReference,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -55,7 +57,12 @@ import {
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
 import { ownFields } from "./struct-extends.js";
-import { ELEMENTARY_TYPES, resolveArrayShape, typeName } from "./type-utils.js";
+import {
+  ELEMENTARY_TYPES,
+  getBitAccessWidth,
+  resolveArrayShape,
+  typeName,
+} from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -159,6 +166,8 @@ class Folder {
   shadowed: ReadonlySet<string> = new Set();
   /** Whether a path with members or elements can be read on the field it starts with. */
   readsField: (expr: VariableExpression) => boolean = () => true;
+  /** The STRUCT being folded, whose fields the paths start at. */
+  struct: TypeReference | undefined;
   /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
@@ -440,7 +449,21 @@ class Folder {
           });
           return expr;
         }
-        const bit = this.bitOfConstant(expr, field);
+        const upper = expr.name.toUpperCase();
+        if (
+          this.struct !== undefined &&
+          this.hides(expr, upper) &&
+          (expr.fieldAccess.length > 0 || accessIndices(expr).length > 0)
+        ) {
+          if (
+            this.globals.constants.has(upper) ||
+            this.globals.libraryConstants.has(upper)
+          ) {
+            this.refuseHiddenConstant(expr, field);
+          }
+          return this.foldPath(expr, this.fieldType(expr.name), field);
+        }
+        const bit = this.bitOfConstant(this.withBitNumber(expr, field), field);
         if (bit !== undefined) return bit;
         if (
           expr.subscripts.length === 0 &&
@@ -495,11 +518,6 @@ class Folder {
             } else {
               return this.constantAccess(root, expr, field);
             }
-          } else if (
-            this.globals.constants.has(root) ||
-            this.globals.libraryConstants.has(root)
-          ) {
-            this.refuseHiddenConstant(expr, field);
           }
           return expr;
         }
@@ -623,6 +641,7 @@ class Folder {
     ) {
       return undefined;
     }
+    if (this.refuseBitPast(last, this.constantType(owner), expr)) return expr;
     const value =
       plain === undefined
         ? this.memberOfConstant(owner)
@@ -650,6 +669,199 @@ class Folder {
     };
   }
 
+  /** Report `message` where `at` stands. */
+  private refuseDefault(message: string, at: Expression): void {
+    const { startLine, startCol, file } = at.sourceSpan;
+    this.errors.push({
+      message,
+      line: startLine,
+      column: startCol,
+      severity: "error",
+      ...(file !== undefined ? { file } : {}),
+    });
+  }
+
+  /** The declared type of field `name` of the STRUCT, or of one it extends. */
+  private fieldType(name: string): TypeReference | undefined {
+    return this.unit === undefined || this.struct === undefined
+      ? undefined
+      : this.constantsOf(this.unit).member(this.struct, name)?.type;
+  }
+
+  /** The declared type of global constant `name`. */
+  private constantDeclared(name: string): TypeReference | undefined {
+    return this.unit === undefined
+      ? undefined
+      : this.constantsOf(this.unit).global(name)?.type;
+  }
+
+  /** The type of the constant, or part of one, that `expr` names. */
+  private constantType(expr: VariableExpression): TypeReference | undefined {
+    return this.unit === undefined
+      ? undefined
+      : constantPathType(this.withoutList(expr), this.constantsOf(this.unit));
+  }
+
+  /** The integer type a value of `type` has and its bits; undefined for a value without bits. */
+  private bitsOf(
+    type: TypeReference | undefined,
+  ): { type: string; bits: number } | undefined {
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const base = numberTypeOf(this.unit, type.name, this.libraries);
+    const name = base === undefined ? "BOOL" : typeName(base);
+    const bits = name === "BOOL" ? undefined : getBitAccessWidth(name);
+    return bits === undefined ? undefined : { type: name, bits };
+  }
+
+  /** Refuse bit `index` of a value of `type` that has fewer: true when refused. */
+  private refuseBitPast(
+    index: string,
+    type: TypeReference | undefined,
+    at: Expression,
+  ): boolean {
+    const held = /^\d+$/.test(index) ? this.bitsOf(type) : undefined;
+    if (held === undefined || BigInt(index) < BigInt(held.bits)) return false;
+    this.refuseDefault(
+      `Bit index ${index} is out of range for type ${held.type} (0..${held.bits - 1})`,
+      at,
+    );
+    return true;
+  }
+
+  /** The number of the bit that `name` of a value of `type` selects: that of an integer constant. */
+  private bitNumber(
+    name: string,
+    type: TypeReference | undefined,
+    at: VariableExpression,
+    field: string,
+  ): string | undefined {
+    const upper = name.toUpperCase();
+    const declared = this.globals.types.get(upper);
+    if (
+      this.bitsOf(type) === undefined ||
+      declared === undefined ||
+      (this.globals.fieldsFirst && this.shadowed.has(upper)) ||
+      this.bitsOf({ ...type!, name: declared }) === undefined
+    ) {
+      return undefined;
+    }
+    const value = this.constant(upper, at, field);
+    const index = value === undefined ? undefined : integerValue(value);
+    return index === undefined || index < 0n ? undefined : String(index);
+  }
+
+  /** `KV.KB` of two constants with the number of the bit KB. */
+  private withBitNumber(
+    expr: VariableExpression,
+    field: string,
+  ): VariableExpression {
+    const last = expr.fieldAccess[expr.fieldAccess.length - 1];
+    if (
+      last === undefined ||
+      /^\d+$/.test(last) ||
+      expr.accessChain?.some((s) => s.kind !== "field") === true ||
+      !this.globals.constants.has(this.withoutList(expr).name.toUpperCase())
+    ) {
+      return expr;
+    }
+    const owner = { ...expr, fieldAccess: expr.fieldAccess.slice(0, -1) };
+    delete owner.accessChain;
+    const bit = this.bitNumber(last, this.constantType(owner), expr, field);
+    if (bit === undefined) return expr;
+    return { ...owner, fieldAccess: [...owner.fieldAccess, bit] };
+  }
+
+  /**
+   * `n[K].KB` on a field of `type`: the constants in its indices and the one
+   * that selects its bit by their values. Refuses an index past the bounds.
+   */
+  private foldPath(
+    expr: VariableExpression,
+    type: TypeReference | undefined,
+    field: string,
+  ): VariableExpression {
+    if (this.unit === undefined || expr.isDereference) return expr;
+    const lookup = this.constantsOf(this.unit);
+    const written: readonly AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ];
+    let current = type;
+    let path = expr.name;
+    const steps = written.map((step, i): AccessStep => {
+      if ((current?.referenceKind ?? "none") !== "none") current = undefined;
+      if (step.kind === "field") {
+        const bit =
+          i === written.length - 1
+            ? this.bitNumber(step.name, current, expr, field)
+            : undefined;
+        this.refuseBitPast(bit ?? step.name, current, expr);
+        path += `.${step.name}`;
+        current = current && lookup.member(current, step.name)?.type;
+        return bit === undefined ? step : { ...step, name: bit };
+      }
+      if (step.kind === "dereference") {
+        current = undefined;
+        return step;
+      }
+      const indices = step.indices.map((index) => this.fold(index, field));
+      const shape = current && lookup.array(current);
+      current = undefined;
+      if (shape !== undefined && shape.bounds.length === indices.length) {
+        current = shape.element;
+        indices.forEach((index, at) => {
+          const value = this.literalIndex(index);
+          const [low, high] = shape.bounds[at]!;
+          if (value === undefined || (value >= low && value <= high)) return;
+          this.refuseDefault(
+            `The default of STRUCT field '${field}' reads '${path}' at index ${value}, outside ${low}..${high}`,
+            step.indices[at]!,
+          );
+        });
+      }
+      path += "[...]";
+      return { ...step, indices };
+    });
+    return {
+      ...expr,
+      fieldAccess: steps.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+      subscripts: expr.subscripts.map((index) => {
+        for (const [i, step] of written.entries()) {
+          const at =
+            step.kind === "subscript" ? step.indices.indexOf(index) : -1;
+          const folded = steps[i]!;
+          if (at >= 0 && folded.kind === "subscript")
+            return folded.indices[at]!;
+        }
+        return index;
+      }),
+      ...(expr.accessChain !== undefined ? { accessChain: steps } : {}),
+    };
+  }
+
+  /** The value of an index of literals; undefined where it names a variable or a function. */
+  private literalIndex(index: Expression): bigint | undefined {
+    let named = false;
+    walkAST(index, (node) => {
+      named ||=
+        node.kind === "VariableExpression" ||
+        node.kind === "FunctionCallExpression";
+    });
+    const value =
+      named || this.unit === undefined
+        ? undefined
+        : constantBound(index, this.unit);
+    return value === undefined ? undefined : BigInt(value);
+  }
+
   /** Refuse `CP[1]` where the field CP, which has no element, hides a constant CP. */
   private refuseHiddenConstant(expr: VariableExpression, field: string): void {
     if (this.readsField(expr)) return;
@@ -673,6 +885,10 @@ class Folder {
     if (!this.globals.constants.has(name)) return expr;
     const value = this.memberOfConstant(expr);
     if (value !== undefined) return value;
+    const refused = this.errors.length;
+    const constant = this.withoutList(expr);
+    this.foldPath(constant, this.constantDeclared(constant.name), field);
+    if (this.errors.length > refused) return expr;
     const path = [expr.name, ...expr.fieldAccess].join(".");
     this.errors.push({
       message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a constant through a member or element, which is not folded`,
@@ -1076,6 +1292,13 @@ export function foldStructFieldDefaults(
       currentName = undefined;
     }
     folder.shadowed = fields;
+    folder.struct = {
+      kind: "TypeReference",
+      sourceSpan: type.sourceSpan,
+      isReference: false,
+      referenceKind: "none",
+      name: type.name,
+    };
     folder.readsField = (expr): boolean => {
       const type = fieldTypes.get(expr.name.toUpperCase());
       const member =

@@ -69,6 +69,14 @@ const NUMBERS: ReadonlySet<string> = new Set([
   ...["BYTE", "WORD", "DWORD", "LWORD"],
 ]);
 
+/** The integer type with the values of each bit string. */
+const UNSIGNED_OF_BITS: Readonly<Record<string, string>> = {
+  BYTE: "USINT",
+  WORD: "UINT",
+  DWORD: "UDINT",
+  LWORD: "ULINT",
+};
+
 /** The literals other elementary types start with. */
 const DEFAULTS: Readonly<
   Record<string, Pick<LiteralExpression, "literalType" | "value" | "rawValue">>
@@ -493,23 +501,29 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
       own?.typeKind === "elementary" && "name" in own
         ? String(own.name).toUpperCase()
         : undefined;
-    const conversion = `${from}_TO_${base}`;
-    return from !== undefined &&
-      from !== base &&
-      FUNCTIONS.resolveConversion(conversion) !== undefined
-      ? {
-          kind: "FunctionCallExpression",
+    if (from === undefined || from === base) return grouped(e);
+    const call = (functionName: string, value: Expression): Expression => ({
+      kind: "FunctionCallExpression",
+      sourceSpan: e.sourceSpan,
+      functionName,
+      arguments: [
+        {
+          kind: "Argument",
           sourceSpan: e.sourceSpan,
-          functionName: conversion,
-          arguments: [
-            {
-              kind: "Argument",
-              sourceSpan: e.sourceSpan,
-              value: e,
-              isOutput: false,
-            },
-          ],
-        }
+          value,
+          isOutput: false,
+        },
+      ],
+    });
+    // A store cuts a REAL toward zero; the conversion of that name rounds
+    if (REALS.has(from) && !REALS.has(base)) {
+      const unsigned = UNSIGNED_OF_BITS[base];
+      const cut = call(`${from}_TRUNC_${unsigned ?? base}`, e);
+      return unsigned === undefined ? cut : call(`${unsigned}_TO_${base}`, cut);
+    }
+    const conversion = `${from}_TO_${base}`;
+    return FUNCTIONS.resolveConversion(conversion) !== undefined
+      ? call(conversion, e)
       : grouped(e);
   };
 

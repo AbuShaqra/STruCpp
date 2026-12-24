@@ -511,20 +511,20 @@ describe("a PROGRAM or block that holds itself", () => {
   it("is refused, in VAR_TEMP too", () => {
     for (const options of [DEFAULT, TC, IEC3]) {
       expect(errorsOf(main("z : Main;", ";"), options)).toEqual([
-        holds("PROGRAM", "Main", "MAIN.Z -> MAIN"),
+        holds("PROGRAM", "Main", "Main.z -> Main"),
       ]);
     }
     expect(
       errorsOf(
         "PROGRAM A VAR b1 : B; END_VAR END_PROGRAM\nPROGRAM B VAR a1 : A; END_VAR END_PROGRAM",
       ),
-    ).toEqual([holds("PROGRAM", "A", "A.B1 -> B.A1 -> A")]);
+    ).toEqual([holds("PROGRAM", "A", "A.b1 -> B.a1 -> A")]);
     expect(errorsOf("PROGRAM A VAR_TEMP t : A; END_VAR END_PROGRAM")).toEqual([
-      holds("PROGRAM", "A", "A.T -> A"),
+      holds("PROGRAM", "A", "A.t -> A"),
     ]);
     expect(
       errorsOf("FUNCTION_BLOCK A VAR_TEMP t : A; END_VAR END_FUNCTION_BLOCK"),
-    ).toEqual([holds("FUNCTION_BLOCK", "A", "A.T -> A")]);
+    ).toEqual([holds("FUNCTION_BLOCK", "A", "A.t -> A")]);
   });
 
   it("is accepted behind a reference", () => {

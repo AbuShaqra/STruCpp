@@ -363,7 +363,10 @@ END_PROGRAM`;
     "l := 0 TO u - 1",
   ])("warns of the end of FOR %s", (header) => {
     expect(told(loop(header), TWINCAT)).toEqual([LOOP]);
-    expect(told(loop(header), DEFAULT)).toEqual([]);
+    // Without unsigned_arithmetic a difference of UINTs is a DINT below 0
+    expect(told(loop(header), DEFAULT)).toEqual(
+      header.startsWith("kd") ? [LOOP] : [],
+    );
   });
 
   it.each([

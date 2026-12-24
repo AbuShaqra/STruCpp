@@ -5201,10 +5201,12 @@ export class TypeChecker {
         }
       });
     } else if (
-      value.resolvedType === undefined &&
-      (value.kind === "UnaryExpression" ||
-        value.kind === "BinaryExpression" ||
-        value.kind === "ParenthesizedExpression")
+      (value.resolvedType === undefined &&
+        (value.kind === "UnaryExpression" ||
+          value.kind === "BinaryExpression" ||
+          value.kind === "ParenthesizedExpression")) ||
+      // `n[eb]`: its indices are typed with it
+      (value.kind === "VariableExpression" && accessIndices(value).length > 0)
     ) {
       this.typingInitializer = true;
       this.resolveExprType(
@@ -6143,7 +6145,7 @@ export class TypeChecker {
         const own = this.valueLevels(e, scope);
         if (own !== undefined) this.initializerLevels.set(e, own);
         if (element) {
-          this.markRealElement(element, e);
+          this.markListConstant(element, e);
           this.classifyLists(element, e, scope);
         }
       }
@@ -6166,14 +6168,29 @@ export class TypeChecker {
     visit(value, form === "rows" ? rank - 1 : 0);
   }
 
-  /** Mark an untyped REAL constant given for a list's integer or bit string `element`. */
-  private markRealElement(element: AccessType, value: Expression): void {
+  /**
+   * Mark an untyped constant given for a list's number `element` that it does
+   * not hold as written: C++ lists refuse to narrow it.
+   */
+  private markListConstant(element: AccessType, value: Expression): void {
     if (element.referenceKind !== "none") return;
-    const base = this.subrangeBase(this.aliasBase(element.name));
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(element.name)),
+    );
     const kind = strictKind(base);
-    if (kind !== "int" && kind !== "bit") return;
-    if (this.untypedConstantKind(value) === "REAL") {
+    if (kind !== "int" && kind !== "bit" && kind !== "real") return;
+    if (kind !== "real" && this.untypedConstantKind(value) === "REAL") {
       value.realIntoInteger = true;
+      return;
+    }
+    const constant = untypedIntegerConstant(value)?.value;
+    if (constant === undefined) return;
+    const range =
+      kind === "real"
+        ? EXACT_INTEGERS[base]
+        : (integerTypeRange(base) ?? bitStringRange(base));
+    if (range !== undefined && (constant < range.min || constant > range.max)) {
+      value.narrowedTo = base;
     }
   }
 
@@ -6202,7 +6219,7 @@ export class TypeChecker {
       this.bindingShapeOf(element)?.kind === "array" ? element : type;
     for (const e of list.elements) {
       if (e.kind === "ArrayLiteralExpression") this.markRealElements(nested, e);
-      else this.markRealElement(element, e);
+      else this.markListConstant(element, e);
     }
   }
 
@@ -8980,6 +8997,14 @@ export class TypeChecker {
         if (!currentTypeName) {
           if (pointee !== undefined) continue;
           this.refuseElementaryPointeeMember(expr, index, symbol, scope);
+          // The indices are integers whatever they reach
+          for (const rest of expr.accessChain.slice(index)) {
+            if (rest.kind !== "subscript") continue;
+            for (const idx of rest.indices) {
+              this.resolveExprType(idx, scope);
+              this.refuseEnumIndex(idx, scope);
+            }
+          }
           break;
         }
 
@@ -20630,7 +20655,8 @@ export class TypeChecker {
               single ||
               this.isStructType(alias) ||
               this.isLibraryStructType(alias) ||
-              this.isUnionType(alias)
+              this.isUnionType(alias) ||
+              (!global && this.isEnumerationTypeName(alias.toUpperCase()))
                 ? this.accessTypeToIECType(decl.type)
                 : global
                   ? undefined
@@ -30419,15 +30445,12 @@ export class TypeChecker {
       return;
     }
     if (end === undefined) {
-      const differences = down ? [] : this.wrappingDifferences(stmt.end);
-      const bits = differences[0]?.bits;
       if (
-        bits !== undefined &&
-        (UNSIGNED_BITS[base] !== undefined ||
-          (base === "LINT" && bits === 32)) &&
+        !down &&
+        this.endWrapsBelowZero(stmt.end, base) &&
         !this.provenNotBelowZero(
           loop,
-          differences.map((d) => d.at),
+          this.wrappingDifferences(stmt.end).map((d) => d.at),
           scope,
         )
       ) {
@@ -30608,6 +30631,38 @@ export class TypeChecker {
       ),
     ];
     return bodies.some((b) => assignsName(b, name)) ? undefined : declared;
+  }
+
+  /**
+   * Whether the end value `e` of a loop up is a difference that below 0 is a
+   * large number beside a control variable of integer type `control`.
+   */
+  private endWrapsBelowZero(e: Expression, control: string): boolean {
+    const bits = this.wrapsBelowZero(e);
+    const controlBits = UNSIGNED_BITS[control];
+    if (hasFeature(this.features, FEATURES.unsigned_arithmetic)) {
+      return (
+        bits !== undefined &&
+        (controlBits !== undefined || (control === "LINT" && bits === 32))
+      );
+    }
+    // 32 bits compare by value with a signed variable, 64 bits as LINT; a
+    // narrower difference is a DINT, taken as unsigned beside 32 bits or more
+    if (bits === 32) return true;
+    if (bits === 64) {
+      return controlBits !== undefined || this.halvesDifference(e);
+    }
+    return bits === 16 && controlBits !== undefined && controlBits >= 32;
+  }
+
+  /** `(ul - 1) / 2`: below 0 the wrapped difference is divided unsigned, so it is large as a LINT too. */
+  private halvesDifference(e: Expression): boolean {
+    const inner = unparenthesized(e);
+    return (
+      inner.kind === "BinaryExpression" &&
+      inner.operator === "/" &&
+      this.wrapsBelowZero(inner.left) === 64
+    );
   }
 
   /** The value of a REAL literal, also signed or in parentheses. */
@@ -37533,7 +37588,11 @@ export class TypeChecker {
       this.elementaryTypes[canonicalElementaryName(input.type.name)] !==
         undefined
     ) {
-      return false;
+      const fit = addressFit(input.type.name, this.ast?.types ?? []);
+      return (
+        typeof fit === "object" &&
+        refuse(`: ${fit.narrow} cannot hold a 64-bit address`)
+      );
     }
     if (param === "pointer" && arg === "integer") {
       const width = elementaryName(argType);
@@ -49320,13 +49379,21 @@ export class TypeChecker {
   ): MixedSignPair | undefined {
     const pair = this.mixedSignPair(left, right);
     if (pair !== undefined) {
-      // `ul / K` of a constant K that is not negative: divided unsigned, by value
-      const known =
-        hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
-        unparenthesized(pair.at).kind !== "VariableExpression"
-          ? undefined
-          : this.constantOrdinal(pair.at);
-      return typeof known === "bigint" && known >= 0n ? undefined : pair;
+      // `ul / K`, `ul / (K * 2)` of constants that are not negative: divided unsigned, by value
+      const known = hasFeature(this.features, FEATURES.unsigned_arithmetic)
+        ? undefined
+        : unparenthesized(pair.at).kind === "VariableExpression"
+          ? this.constantOrdinal(pair.at)
+          : foldIntegerConstant(
+              pair.at,
+              this.initializerScope ??
+                this.lastResolvedScope ??
+                this.symbolTables.globalScope,
+              true,
+            );
+      return typeof known !== "object" && known !== undefined && known >= 0
+        ? undefined
+        : pair;
     }
     for (const [constant, other] of [
       [left, right],
@@ -49660,22 +49727,22 @@ export class TypeChecker {
   }
 
   /**
-   * The width a difference in `e` wraps in below 0 (`u - 1` of a UINT) with
-   * the feature unsigned_arithmetic; undefined for a constant, a signed
+   * The width a difference in `e` wraps in below 0 (`u - 1` of a UDINT); 16
+   * for one of narrower unsigned operands without the feature
+   * unsigned_arithmetic, computed as DINT. Undefined for a constant, a signed
    * difference or one of a MAX or LIMIT.
    */
-  private wrapsBelowZero(e: Expression): 32 | 64 | undefined {
+  private wrapsBelowZero(e: Expression): 16 | 32 | 64 | undefined {
     return this.wrappingDifferences(e)[0]?.bits;
   }
 
   /** The differences {@link wrapsBelowZero} finds in `e`, from the left. */
   private wrappingDifferences(
     e: Expression,
-  ): { at: BinaryExpression; bits: 32 | 64 }[] {
+  ): { at: BinaryExpression; bits: 16 | 32 | 64 }[] {
     const inner = unparenthesized(e);
     if (
       inner.kind !== "BinaryExpression" ||
-      !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
       inner.addressArithmetic === true ||
       inner.narrowUnsignedAs === "DINT" ||
       inner.divideAs !== undefined ||
@@ -49684,12 +49751,12 @@ export class TypeChecker {
       return [];
     }
     if (["+", "*", "/"].includes(inner.operator)) {
-      return [
-        ...this.wrappingDifferences(inner.left),
-        ...(inner.operator === "/"
+      const left = this.wrappingDifferences(inner.left);
+      return inner.operator === "/"
+        ? left[0]?.bits === 16
           ? []
-          : this.wrappingDifferences(inner.right)),
-      ];
+          : left
+        : [...left, ...this.wrappingDifferences(inner.right)];
     }
     if (inner.operator !== "-" || inner.resolvedType === undefined) return [];
     const left = unparenthesized(inner.left);
@@ -49702,7 +49769,44 @@ export class TypeChecker {
     if (isNarrowUnsigned(inner)) return [{ at: inner, bits: 32 }];
     const base = this.integerOrBitBase(inner.resolvedType);
     const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
-    return bits === 32 || bits === 64 ? [{ at: inner, bits }] : [];
+    if (hasFeature(this.features, FEATURES.unsigned_arithmetic)) {
+      return bits === 32 || bits === 64 ? [{ at: inner, bits }] : [];
+    }
+    const width =
+      bits === undefined ? undefined : this.widthOfDifference(inner);
+    return width === undefined ? [] : [{ at: inner, bits: width }];
+  }
+
+  /**
+   * The width of {@link wrapsBelowZero} without unsigned_arithmetic, from the
+   * operands: 32 bits beside a signed one are computed as LINT, which does not wrap.
+   */
+  private widthOfDifference(e: Expression): 16 | 32 | 64 | undefined {
+    let widest = 0;
+    let signed = false;
+    const visit = (operand: Expression): void => {
+      const inner = unparenthesized(operand);
+      if (
+        inner.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD"].includes(inner.operator)
+      ) {
+        visit(inner.left);
+        visit(inner.right);
+        return;
+      }
+      if (untypedIntegerConstant(inner) !== undefined) return;
+      const base =
+        inner.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(inner.resolvedType);
+      const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
+      if (bits === undefined) signed = true;
+      else widest = Math.max(widest, bits);
+    };
+    visit(e);
+    if (widest === 64) return 64;
+    if (widest === 32) return signed ? undefined : 32;
+    return widest > 0 ? 16 : undefined;
   }
 
   /** Offsets already reported by {@link warnUnsignedOffset}. */
@@ -49712,6 +49816,7 @@ export class TypeChecker {
   private warnUnsignedOffset(expr: BinaryExpression, scope: Scope): void {
     for (const side of [expr.left, expr.right]) {
       if (
+        !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
         this.isAddressOperand(side, scope) ||
         this.unsignedOffsetReported.has(side) ||
         this.wrapsBelowZero(side) !== 32
@@ -56352,6 +56457,14 @@ function temporalLiteralNanoseconds(
       return undefined;
   }
 }
+
+/** The integers a REAL type holds without rounding. */
+const EXACT_INTEGERS: Readonly<
+  Record<string, { min: bigint; max: bigint } | undefined>
+> = {
+  REAL: { min: -(1n << 24n), max: 1n << 24n },
+  LREAL: { min: -(1n << 53n), max: 1n << 53n },
+};
 
 function bitStringRange(
   name: string,

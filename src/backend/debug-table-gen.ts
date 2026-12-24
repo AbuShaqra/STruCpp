@@ -129,6 +129,12 @@ export const LEAF_FLAG_SIZED_STRING = 1 << 2;
 /** Mirrors LEAF_FLAG_STATIC in runtime/include/debug_table.hpp: a VAR_STAT, outside every program instance. */
 export const LEAF_FLAG_STATIC = 1 << 3;
 
+/** The runtime numbers the table's arrays in one byte (debug_array_count). */
+const MAX_ARRAYS = 255;
+
+/** The values an ARRAY lists for the debugger; a larger one is left out, as the table would take minutes to build. */
+const MAX_LISTED_VALUES = 250_000;
+
 /** How a reference kind reads in a "not debuggable" warning. */
 const REFERENCE_KIND_TEXT: Record<string, string> = {
   pointer_to: "a POINTER TO",
@@ -680,9 +686,33 @@ export function generateDebugTable(
 
   const tail = (): Entry[] => arrays[arrays.length - 1]!;
 
-  const ensureRoom = () => {
-    if (tail().length >= maxEntries) arrays.push([]);
+  /** The table has no number left for another array. */
+  let full = false;
+  const startArray = (): void => {
+    if (arrays.length < MAX_ARRAYS) arrays.push([]);
+    else full = true;
   };
+  /** Room for one more entry; else `path` is left out. */
+  /** With `leftOutOnly`: entries of elements that were not walked. */
+  let unwalked = 0;
+  const ensureRoom = (path: string, flags: number): boolean => {
+    if (!full && tail().length >= maxEntries) startArray();
+    if (entriesLeft() > 0) return true;
+    const kept = leafFlags;
+    leafFlags = flags;
+    skip({ path, reason: tableFullReason() });
+    leafFlags = kept;
+    return false;
+  };
+  const tableFullReason = (): string =>
+    `the debug table is full: it holds ${MAX_ARRAYS * maxEntries} values.${notKept()}`;
+  /** The entries the table still takes. */
+  const entriesLeft = (): number =>
+    full
+      ? 0
+      : (MAX_ARRAYS - arrays.length) * maxEntries +
+        (maxEntries - tail().length) -
+        unwalked;
 
   const addLeaf = (
     path: string,
@@ -699,7 +729,7 @@ export function generateDebugTable(
       return;
     }
     const size = IEC_NAME_TO_SIZE[iecName.toUpperCase()] ?? 0;
-    ensureRoom();
+    if (!ensureRoom(path, flags)) return;
     const bucket = tail();
     const arrIdx = arrays.length - 1;
     const elemIdx = bucket.length;
@@ -940,8 +970,13 @@ export function generateDebugTable(
       );
       return;
     }
-    if (opts.leftOutOnly === true) return;
-    for (let i = 0; i < size; i++) {
+    if (size > entriesLeft()) {
+      skip({ path, reason: tableFullReason() });
+      return;
+    }
+    const walked = opts.leftOutOnly === true ? 1 : size;
+    unwalked += size - walked;
+    for (let i = 0; i < walked; i++) {
       // The first byte stands for the layout of the whole UNION
       leafValues = i === 0 ? layoutText(typeRef) : undefined;
       addLeaf(
@@ -961,7 +996,7 @@ export function generateDebugTable(
     flags: number,
   ): void => {
     if (retainOnly && (flags & LEAF_FLAG_RETAIN) === 0) return;
-    ensureRoom();
+    if (!ensureRoom(path, flags)) return;
     const bucket = tail();
     const arrIdx = arrays.length - 1;
     const elemIdx = bucket.length;
@@ -1482,14 +1517,12 @@ export function generateDebugTable(
         skip({ path, reason: stringReason });
         return;
       }
-      walkArrayDims(
+      walkArrayElements(
         path,
         cppExpr,
         typeRef.arrayDimensions,
-        0,
         typeRef.elementTypeName,
         flags,
-        [],
         elementLength,
       );
       return;
@@ -1627,14 +1660,12 @@ export function generateDebugTable(
           skip({ path, reason: stringReason });
           return;
         }
-        walkArrayDims(
+        walkArrayElements(
           path,
           cppExpr,
           dims as Array<{ start: number; end: number }>,
-          0,
           def.elementType.name,
           flags,
-          [],
           elementLength,
         );
         return;
@@ -1790,30 +1821,40 @@ export function generateDebugTable(
   /**
    * Enumerate every element of an array, emitting one debug entry per element.
    *
-   * Indices are collected across all dimensions and only turned into C++ at the
-   * innermost level, because the accessor depends on the array's rank:
-   * `Array2D`/`Array3D` take every index in one `operator()` call, so emitting a
-   * subscript per dimension as we descend would produce `arr[i][j]` — which has
-   * no matching operator on those containers and fails to compile.
+   * All indices of an element are turned into C++ together, because the accessor
+   * depends on the array's rank: `Array2D`/`Array3D` take every index in one
+   * `operator()` call, and have no operator for `arr[i][j]`.
    * {@link formatArrayElementAccess} owns that rank rule. The IEC display path
    * stays `[i][j]`, which is what the debug UI shows.
    */
-  const walkArrayDims = (
+  const walkArrayElements = (
     path: string,
     cppExpr: string,
-    dims: Array<{ start: number; end: number }>,
-    dimIdx: number,
+    dims: ReadonlyArray<{ start: number; end: number }>,
     elementTypeName: string,
     flags: number,
-    indices: number[] = [],
     elementLength?: { maxLength?: number | string; defaultLength?: true },
   ): void => {
-    if (dimIdx >= dims.length) {
-      // Innermost element — visit as a TypeReference with the element type
+    const count = dims.reduce(
+      (n, { start, end }) => n * Math.max(end - start + 1, 0),
+      1,
+    );
+    const indices = dims.map((d) => d.start);
+    const before = {
+      arrays: arrays.length,
+      entries: tail().length,
+      leaves: leaves.length,
+      retained: retainVars.length,
+      skipped: skipped.length,
+      incomplete: incomplete.length,
+      unwalked,
+    };
+    for (let n = 0; n < count; n++) {
+      // Innermost element: visited as a TypeReference with the element type's
       // name (and a STRING element's length). Manufactured for recursion.
       visitTypeRef(
-        path,
-        formatArrayElementAccess(cppExpr, indices),
+        `${path}${indices.map((i) => `[${i}]`).join("")}`,
+        formatArrayElementAccess(cppExpr, [...indices]),
         {
           kind: "TypeReference",
           name: elementTypeName,
@@ -1828,22 +1869,43 @@ export function generateDebugTable(
         } as TypeReference,
         flags,
       );
-      return;
-    }
-    const { start, end } = dims[dimIdx]!;
-    // Two elements leave out what all do: collapseElementSkips writes `[*]`
-    const last = opts.leftOutOnly === true ? Math.min(end, start + 1) : end;
-    for (let i = start; i <= last; i++) {
-      walkArrayDims(
-        `${path}[${i}]`,
-        cppExpr,
-        dims,
-        dimIdx + 1,
-        elementTypeName,
-        flags,
-        [...indices, i],
-        elementLength,
-      );
+      const listed = leaves.length - before.leaves + unwalked - before.unwalked;
+      // Every element lists what the first does
+      if (n === 0 && listed > 0) {
+        const values = listed * count;
+        const retained = retainVars.length > before.retained;
+        const room = entriesLeft() + listed;
+        if (values > (retained ? room : Math.min(room, MAX_LISTED_VALUES))) {
+          arrays.length = before.arrays;
+          tail().length = before.entries;
+          leaves.length = before.leaves;
+          retainVars.length = before.retained;
+          skipped.length = before.skipped;
+          incomplete.length = before.incomplete;
+          unwalked = before.unwalked;
+          const kept = leafFlags;
+          leafFlags = retained ? flags | LEAF_FLAG_RETAIN : flags;
+          skip({
+            path,
+            reason:
+              retained || values <= MAX_LISTED_VALUES
+                ? `its ${values} values do not fit the debug table, which holds ${MAX_ARRAYS * maxEntries}.${notKept()}`
+                : `its ${values} values are more than the ${MAX_LISTED_VALUES} an ARRAY lists for the debugger.`,
+          });
+          leafFlags = kept;
+          return;
+        }
+      }
+      // Nothing listed: two elements left out are reported as `[*]`, for all
+      if (n === 1 && listed === 0) return;
+      if (n === 1 && opts.leftOutOnly === true) {
+        unwalked += (listed / 2) * (count - 2);
+        return;
+      }
+      for (let d = dims.length - 1; d >= 0; d--) {
+        if (++indices[d]! <= dims[d]!.end) break;
+        indices[d] = dims[d]!.start;
+      }
     }
   };
 
@@ -2087,7 +2149,7 @@ export function generateDebugTable(
       for (const task of resource.tasks) {
         for (const instance of task.programInstances) {
           // Program-instance boundary flush (unless current bucket is empty).
-          if (tail().length > 0) arrays.push([]);
+          if (tail().length > 0) startArray();
 
           const prog = programByName.get(instance.programType.toUpperCase());
           if (!prog) continue;

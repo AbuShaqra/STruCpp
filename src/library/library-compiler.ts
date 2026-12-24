@@ -191,8 +191,7 @@ function serializeInitialValue(
         takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
         (!isInputDefaultFunction(expr.functionName) &&
-          STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+          !STD_FUNCTIONS.isStandardFunction(expr.functionName))
       ) {
         return undefined;
       }
@@ -381,8 +380,7 @@ function foldLiteralValue(
         expr.instance !== undefined ||
         takesAddress(expr) ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
-        (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
-          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+        !STD_FUNCTIONS.isStandardFunction(expr.functionName)
       ) {
         return undefined;
       }
