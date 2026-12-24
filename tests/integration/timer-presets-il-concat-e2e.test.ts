@@ -6,6 +6,7 @@
  * call, and the date functions of Table 36 in defaults and with wrong parts.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,6 +15,7 @@ import { discoverStlibs } from "../../src/node/library-loader.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const LIBS_DIR = path.resolve(__dirname, "../../libs");
+const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
 const libraries = discoverStlibs(LIBS_DIR);
 
 const SETS = [
@@ -107,5 +109,197 @@ END_PROGRAM
         [0, 4294967100, 4294967300, 4294967400],
       ),
     ).toEqual(["0", "4294967100", "4294967200", "4294967200"]);
+  });
+});
+
+const NO_FIT = (timer: string): string =>
+  `The LTIME preset PT of a ${timer} does not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms); use an L${timer}, which takes an LTIME`;
+const MAY_NOT_FIT = (timer: string): string =>
+  `The LTIME preset PT of a ${timer} may not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms) and is cut to it; use an L${timer}, which takes an LTIME, or convert it with LTIME_TO_TIME`;
+
+describe.each(SETS)("an LTIME preset of a TIME timer (%s)", (_, options) => {
+  const TYPES = `TYPE D : TON; E : D; END_TYPE
+VAR_GLOBAL CONSTANT K : LTIME := LTIME#50d; J : LTIME := LTIME#50ms; END_VAR
+`;
+  const check = (declarations: string, body: string) => {
+    const r = compile(
+      `${TYPES}PROGRAM Main
+VAR ${declarations} l : LTIME; i : TIME; b : BOOL; END_VAR
+VAR_EXTERNAL CONSTANT K : LTIME; END_VAR
+${body}
+END_PROGRAM
+`,
+      { ...options, libraries },
+    );
+    return {
+      errors: r.errors.map((e) => e.message),
+      warnings: r.warnings
+        .map((w) => w.message)
+        .filter((w) => !w.startsWith("Instruction List")),
+    };
+  };
+
+  it.each([
+    ["a call", "t : TON;", "t(PT := LTIME#50d);", "TON"],
+    ["a positional argument", "t : TOF;", "t(TRUE, LTIME#50d);", "TOF"],
+    ["a part below 1 ms", "t : TP;", "t(PT := LTIME#1ms500us);", "TP"],
+    [
+      "one past the maximum",
+      "t : TP;",
+      "t(PT := LTIME#49d17h2m47s296ms);",
+      "TP",
+    ],
+    ["a negative value", "t : TON;", "t(PT := -LTIME#3s);", "TON"],
+    ["an expression", "t : TON;", "t(PT := LTIME#1d * 50);", "TON"],
+    ["a constant", "t : TON;", "t(PT := K);", "TON"],
+    ["an assignment", "t : TON;", "t.PT := LTIME#50d;", "TON"],
+    ["an alias", "t : E;", "t(PT := LTIME#50d);", "TON"],
+    ["an alias's member", "t : E;", "t.PT := LTIME#50d;", "TON"],
+    ["an initial value", "t : TON := (PT := LTIME#500us);", "t();", "TON"],
+    ["a constant as initial value", "t : TON := (PT := K);", "t();", "TON"],
+    [
+      "an element's initial value",
+      "t : ARRAY[0..1] OF E := [2((PT := K))];",
+      "t[0]();",
+      "TON",
+    ],
+    ["IL's PT", "t : TON;", "LD LTIME#50d\nPT t", "TON"],
+    ["IL's CAL", "t : TON;", "CAL t(IN := TRUE, PT := LTIME#50d)", "TON"],
+    ["IL's ST", "t : TON;", "LD LTIME#50d\nST t.PT", "TON"],
+  ])("refuses a constant that does not fit: %s", (_name, vars, body, timer) => {
+    expect(check(vars, body)).toEqual({
+      errors: [NO_FIT(timer)],
+      warnings: [],
+    });
+  });
+
+  it.each([
+    ["a call", "t : TON;", "t(PT := l);", "TON"],
+    ["an assignment", "t : TOF;", "t.PT := l + i;", "TOF"],
+    ["an alias", "t : D;", "t(PT := l);", "TON"],
+    ["an initial value", "t : TP := (PT := l);", "t();", "TP"],
+    ["a computed initial value", "t : TP := (PT := l * 2);", "t();", "TP"],
+    ["IL", "t : TON;", "LD l\nPT t", "TON"],
+  ])("warns of a value not known to fit: %s", (_name, vars, body, timer) => {
+    expect(check(vars, body)).toEqual({
+      errors: [],
+      warnings: [MAY_NOT_FIT(timer)],
+    });
+  });
+
+  it.each([
+    ["a constant", "t : TON;", "t(PT := LTIME#50ms); t.PT := J;"],
+    ["the maximum", "t : TON;", "t(PT := LTIME#49d17h2m47s295ms);"],
+    ["whole ms of parts", "t : TON;", "t(PT := LTIME#1500us * 2);"],
+    ["a TIME made long", "t : TON;", "t(PT := TIME_TO_LTIME(i));"],
+    ["a selection", "t : TON;", "t(PT := SEL(b, J, LTIME#1s));"],
+    ["a conversion", "t : TON;", "t(PT := LTIME_TO_TIME(l));"],
+    ["an alias", "t : E := (PT := J);", "t(PT := LTIME#50ms);"],
+    ["initial values", "t : TON := (PT := TIME_TO_LTIME(T#5s));", "t();"],
+    [
+      "the LTIME timers",
+      "t : LTON := (PT := K); u : TP_LTIME;",
+      "t(PT := l); u(PT := K);",
+    ],
+  ])("takes %s silently", (_name, vars, body) => {
+    expect(check(vars, body)).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("leaves a user's own TON alone", () => {
+    const r = compile(
+      `FUNCTION_BLOCK TON VAR_INPUT PT : LTIME; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR t : TON; END_VAR t(PT := LTIME#50d); END_PROGRAM
+`,
+      { ...options, libraries },
+    );
+    expect([r.errors, r.warnings]).toEqual([[], []]);
+  });
+});
+
+describe.skipIf(!hasGpp)("an LTIME preset, run", () => {
+  it("times an alias, initial values, defaults and IL", () => {
+    expect(
+      run(
+        `VAR_GLOBAL CONSTANT K : LTIME := LTIME#50ms; END_VAR
+TYPE
+  D : TON;
+  S : STRUCT t : TON := (PT := K); u : ARRAY[0..1] OF TON := [2((PT := K * 2))]; END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK IL
+VAR_OUTPUT q : BOOL; END_VAR
+VAR t : TON; END_VAR
+LD LTIME#50ms
+PT t
+CAL t(IN := TRUE)
+LD t.Q
+ST q
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  l : LTIME := LTIME#50ms; a : D; b : D := (PT := K); c : TON := (PT := l); s : S; f : IL;
+  qa, qb, qc, qs, qu, qf : BOOL;
+END_VAR
+a(IN := TRUE, PT := LTIME#50ms, Q => qa);
+b(IN := TRUE, Q => qb);
+c(IN := TRUE, Q => qc);
+s.t(IN := TRUE, Q => qs);
+s.u[1](IN := TRUE, Q => qu);
+f(q => qf);
+END_PROGRAM
+`,
+        ["QA", "QB", "QC", "QS", "QU", "QF"],
+        [0, 49, 50, 100],
+      ),
+    ).toEqual(["0 0 0 0 0 0", "0 0 0 0 0 0", "1 1 1 1 0 1", "1 1 1 1 1 1"]);
+  });
+});
+
+describe("an LTIME preset in a test file", () => {
+  const cli = (test: string, ...flags: string[]) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-preset-test-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "s.st"),
+        "FUNCTION_BLOCK F END_FUNCTION_BLOCK\n",
+      );
+      fs.writeFileSync(path.join(dir, "t.st"), test);
+      const r = spawnSync(
+        process.execPath,
+        [CLI_PATH, "s.st", "--test", "t.st", ...flags],
+        { cwd: dir, encoding: "utf-8" },
+      );
+      return { status: r.status, text: r.stdout + r.stderr };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("is refused where it does not fit", () => {
+    for (const [vars, body] of [
+      ["t : TON;", "t(IN := TRUE, PT := LTIME#50d);"],
+      ["t : TON;", "t.PT := LTIME#50d;"],
+      ["t : TON := (PT := LTIME#500us);", "t();"],
+    ]) {
+      const r = cli(`TEST 'a'\nVAR ${vars} END_VAR\n${body}\nEND_TEST\n`);
+      expect(r.status).toBe(1);
+      expect(r.text).toContain(`error: ${NO_FIT("TON")}`);
+    }
+  });
+
+  it.skipIf(!hasGpp)("times what fits, with a warning for a variable", () => {
+    const r = cli(`TEST 'a'
+VAR t, v : TON; u : TON := (PT := LTIME#5ms); l : LTIME := LTIME#5ms; END_VAR
+t(TRUE, LTIME#5ms); u(IN := TRUE); v(IN := TRUE, PT := l);
+ADVANCE_TIME(T#4ms);
+t(IN := TRUE); u(IN := TRUE); v(IN := TRUE);
+ASSERT_FALSE(t.Q); ASSERT_FALSE(u.Q); ASSERT_FALSE(v.Q);
+ADVANCE_TIME(T#1ms);
+t(IN := TRUE); u(IN := TRUE); v(IN := TRUE);
+ASSERT_TRUE(t.Q); ASSERT_TRUE(u.Q); ASSERT_TRUE(v.Q);
+END_TEST
+`);
+    expect(r.text).toContain("1 test, 1 passed, 0 failed");
+    expect(r.text.split(MAY_NOT_FIT("TON"))).toHaveLength(2);
+    expect(r.status).toBe(0);
   });
 });
