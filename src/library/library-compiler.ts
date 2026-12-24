@@ -59,6 +59,7 @@ import {
 } from "./constant-lookup.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
+import { nameDependencyTypes } from "./manifest-type-names.js";
 import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
@@ -2099,6 +2100,7 @@ function buildLibraryManifest(
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
   };
+  nameDependencyTypes(manifest, input.dependencies, ast);
   const spellings = manifestSpellings(
     input.sources
       .filter((s) => nativeLanguageFor(s.fileName) === null)

@@ -1242,11 +1242,327 @@ END_PROGRAM
   },
 ];
 
+/** Types named like a runtime name in the signatures of a second library. */
+const RENAMED_TYPES: Case[] = [
+  {
+    name: "an ARRAY in-out and a REF_TO input",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+VAR_INPUT c : REF_TO Max; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := b[1].k + c^.k;
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Max; g : G; b : ARRAY[0..1] OF Max; r : INT; END_VAR
+g(b := b, c := REF(x)); r := g.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "8",
+  },
+  {
+    name: "in-outs of an alias and a subrange",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Tan : INT := 4; Sub : INT(1..9); Len : INT(1..9) := 3;
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G
+VAR_IN_OUT a : Tan; b : Len; END_VAR
+a := a + b;
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_IN_OUT a : Tan; b : Len; END_VAR
+a := a + b; F := a;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Tan; y : Len; g : G; r : INT; END_VAR
+g(a := x, b := y); r := F(x, y);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "10",
+  },
+  {
+    name: "REFERENCE TO inputs, an ARRAY output and an ARRAY[*]",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+TYPE Len : (A1, A2);
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G
+VAR_INPUT c : REFERENCE TO Max; e : REFERENCE TO Len; END_VAR
+VAR_OUTPUT q : INT; o : ARRAY[0..1] OF Max; END_VAR
+q := c.k + TO_INT(e); o[1].k := 9;
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_IN_OUT b : ARRAY[*] OF Max; END_VAR
+F := b[1].k;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Max; y : Len := A2; g : G; b : ARRAY[0..1] OF Max; r : INT; END_VAR
+g(c := x, e := y, o => b); r := g.q*10 + F(b);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "59",
+  },
+  {
+    name: "parameters of a FUNCTION",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+TYPE Len : (A1, A2);
+END_TYPE
+`,
+      LB: `
+FUNCTION F : INT
+VAR_IN_OUT b : ARRAY[0..1] OF Max; e : Len; x : Max; END_VAR
+VAR_INPUT c : REF_TO Max; END_VAR
+VAR_OUTPUT o : ARRAY[0..1] OF Len; END_VAR
+F := b[1].k + x.k + c^.k; o[1] := A2; e := A2;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Max; b : ARRAY[0..1] OF Max; e : Len; o : ARRAY[0..1] OF Len; r : INT; END_VAR
+r := F(b := b, e := e, x := x, c := REF(x), o => o); r := r*100 + TO_INT(e)*10+TO_INT(o[1]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1211",
+  },
+  {
+    name: "METHODs, PROPERTYs, interfaces, members and globals",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+TYPE Len : (A1, A2);
+END_TYPE
+`,
+      LB: `
+INTERFACE It
+METHOD N : Max
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK G IMPLEMENTS It
+VAR_OUTPUT pp : POINTER TO Max; m : ARRAY[0..1] OF Max; END_VAR
+VAR PUBLIC z : Max; END_VAR
+METHOD N : Max
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+N.k := b[0].k + 1;
+END_METHOD
+METHOD M : INT
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+VAR_INPUT c : REF_TO Max; END_VAR
+M := b[1].k + c^.k;
+END_METHOD
+PROPERTY P : Max GET P.k := 3; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gg : ARRAY[0..1] OF Max; gr : Max; END_VAR
+TYPE W : STRUCT w : ARRAY[0..1] OF Max; r : REF_TO Max; END_STRUCT; Y : ARRAY[0..1] OF Max; Z : REF_TO Max; V : Max;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Max; g : G; b : ARRAY[0..1] OF Max; y : Y; zr : Z; v : V; w : W; it : It; r : INT; END_VAR
+r := g.M(b := b, c := REF(x)); b := gg; b := w.w; w.r := REF(x); zr := REF(x); x := v; x := g.P; r := r*100 + x.k*10; it := g; x := it.N(b); r := r + x.k; r := r + g.M(b := gg, c := zr);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "844",
+  },
+  {
+    name: "three libraries",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+VAR_INPUT c : REF_TO Max; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := b[1].k + c^.k;
+END_FUNCTION_BLOCK
+`,
+      LC: `
+FUNCTION H : INT
+VAR x : Max; g : G; b : ARRAY[0..1] OF Max; END_VAR
+g(b := b, c := REF(x)); H := g.q;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r : INT; END_VAR
+r := H();
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "8",
+  },
+  {
+    name: "beside a TYPE of the program",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G
+VAR_IN_OUT b : ARRAY[0..1] OF Max; END_VAR
+VAR_INPUT c : REF_TO Max; d : Max; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := b[1].k + c^.k + d.k;
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+TYPE Max : STRUCT z : BOOL; k : INT := 9; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR x : LA.Max; g : G; b : ARRAY[0..1] OF LA.Max; m : Max; r : INT; END_VAR
+g(b := b, c := REF(x), d := x); r := g.q*10 + m.k;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "129",
+  },
+  {
+    name: "beside a TYPE of a third library",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+`,
+      LB: `
+TYPE Max : STRUCT z : BOOL; k : INT := 7; END_STRUCT;
+END_TYPE
+`,
+      LC: `
+FUNCTION_BLOCK G
+VAR_INPUT d : LA.Max; e : LB.Max; f : REF_TO LB.Max; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := d.k*10 + e.k;
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : LA.Max; y : LB.Max; g : G; r : INT; END_VAR
+g(d := x, e := y); r := g.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "47",
+  },
+  {
+    name: "blocks and interfaces named like runtime names",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+INTERFACE Abs
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK Sub IMPLEMENTS Abs
+VAR_OUTPUT q : INT := 5; END_VAR
+METHOD M : INT M := 6;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE Lt : STRUCT f : Sub; END_STRUCT;
+END_TYPE
+`,
+      LB: `
+FUNCTION_BLOCK G EXTENDS Sub
+VAR_IN_OUT s : Sub; END_VAR
+VAR_INPUT i : Abs; p : REF_TO Sub; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR PUBLIC m : Sub; a : ARRAY[0..1] OF Sub; l : Lt; END_VAR
+o := s.q*100 + i.M()*10 + p^.q;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H IMPLEMENTS Abs
+METHOD M : INT M := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : Sub; g : G; h : H; i : Abs; r, t : INT; END_VAR
+g(s := x, i := x, p := REF(x)); i := h; r := g.o + i.M(); i := g; t := i.M()*100 + g.m.q*10 + g.a[1].q + g.l.f.q;
+END_PROGRAM
+`,
+    results: ["r", "t"],
+    expected: "568 660",
+  },
+  {
+    name: "a STRUCT extending one",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+TYPE Max : STRUCT k : INT := 4; END_STRUCT;
+END_TYPE
+TYPE Len : (A1, A2) := A2;
+END_TYPE
+`,
+      LB: `
+TYPE W EXTENDS Max : STRUCT a : ARRAY[0..1] OF Len; n : Len; b : REF_TO Len; END_STRUCT; X : Len; Y : Max := (k := 8);
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR w : W; x : X; y : Y; l : Len; z : Max; r : INT; END_VAR
+w.b := REF(l); z := y; l := w.n; l := x; r := w.k*100+z.k*10+TO_INT(w.a[1])+TO_INT(w.b^);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "482",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
   ["A library's FUNCTION named like a standard one", STANDARD_NAMES],
   ["A TYPE's default holding lists", LISTS],
+  ["A TYPE named like a runtime name in a second library", RENAMED_TYPES],
 ];
 
 function optionsOf(set: DialectSet): {
