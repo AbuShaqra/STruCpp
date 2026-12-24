@@ -26968,7 +26968,10 @@ export class TypeChecker {
         return;
       }
       const source = this.declaredReferenceShape(value, scope);
-      if (this.givesPropertyValue(value, source, scope)) {
+      if (
+        this.givesPropertyValue(value, source, scope) ||
+        this.givesPropertyMember(value, source, scope)
+      ) {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not the value a PROPERTY gives`,
         );
@@ -26994,21 +26997,73 @@ export class TypeChecker {
     }
     const root = value.name.toUpperCase();
     const own = this.currentFBName;
-    let given = shape;
-    if (own !== undefined && (bare || root === "THIS" || root === "SUPER")) {
-      const owner = root === "SUPER" ? this.fbExtends(own) : own;
-      const name = bare ? value.name : value.fieldAccess[0];
-      const type =
-        owner !== undefined && name !== undefined
-          ? this.fbPropertyType(owner, name)
-          : undefined;
-      if (type === undefined) return false;
-      given = referenceShapeOf(type) ?? { chain: [], base: type.name };
-    }
+    const given =
+      own !== undefined && (bare || root === "THIS" || root === "SUPER")
+        ? (this.ownPropertyShape(value) ?? shape)
+        : shape;
     return (
       given !== undefined &&
       this.aliasExpandedShape(given).chain[0] !== "reference_to"
     );
+  }
+
+  /** `p.S.x`: a member of the STRUCT a PROPERTY gives by value. */
+  private givesPropertyMember(
+    value: VariableExpression,
+    shape: ReferenceShape | undefined,
+    scope: Scope,
+  ): boolean {
+    const steps = value.accessChain ?? [];
+    if (steps.length === 0 || steps.some((s) => s.kind !== "field")) {
+      return false;
+    }
+    const owner: VariableExpression = {
+      ...value,
+      accessChain: steps.slice(0, -1),
+      fieldAccess: value.fieldAccess.slice(0, -1),
+    };
+    delete owner.resolvedType;
+    const given =
+      this.declaredReferenceShape(owner, scope) ?? this.ownPropertyShape(owner);
+    if (given === undefined) return false;
+    const base = this.aliasBase(given.base);
+    if (!this.isStructType(base) && !this.isLibraryStructType(base)) {
+      return false;
+    }
+    // A member that is itself a reference or pointer leads out of the value
+    const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
+    const member =
+      shape ?? (type === undefined ? undefined : referenceShapeOf(type));
+    if (
+      member !== undefined &&
+      this.aliasExpandedShape(member).chain.length > 0
+    ) {
+      return false;
+    }
+    return (
+      this.givesPropertyValue(owner, given, scope) ||
+      this.givesPropertyMember(owner, given, scope)
+    );
+  }
+
+  /** The type of the enclosing block's PROPERTY `value` names, bare or through THIS^ or SUPER^. */
+  private ownPropertyShape(
+    value: VariableExpression,
+  ): ReferenceShape | undefined {
+    const own = this.currentFBName;
+    if (own === undefined || value.fieldAccess.length > 1) return undefined;
+    const root = value.name.toUpperCase();
+    const through = root === "THIS" || root === "SUPER";
+    const name = through ? value.fieldAccess[0] : value.name;
+    if (name === undefined || through !== (value.fieldAccess.length === 1)) {
+      return undefined;
+    }
+    const owner = root === "SUPER" ? this.fbExtends(own) : own;
+    const type =
+      owner === undefined ? undefined : this.fbPropertyType(owner, name);
+    return type === undefined
+      ? undefined
+      : (referenceShapeOf(type) ?? { chain: [], base: type.name });
   }
 
   /** `f : FB := (Cfg := k)`: SET of a REFERENCE TO property gets a reference to `k`. */
@@ -27300,6 +27355,11 @@ export class TypeChecker {
     value: Expression,
   ): string | undefined {
     if (target.chain.length === 0) target = this.aliasExpandedShape(target);
+    // `REFERENCE TO PAR`, PAR a POINTER TO, refers to such a pointer
+    if (target.chain.join() === "reference_to") {
+      const expanded = this.aliasExpandedShape(target);
+      if (expanded.chain[1] === "pointer_to") target = expanded;
+    }
     // A TYPE alias of REFERENCE TO refers on, as the inline spelling does
     if (source.chain.length === 0) {
       const expanded = this.aliasExpandedShape(source);
@@ -27328,16 +27388,22 @@ export class TypeChecker {
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
     if (levelsOk) {
+      // A library's subrange is recorded as an alias of its base
+      const sameRange =
+        this.subrangeThroughAliases(target.base) ===
+        this.subrangeThroughAliases(source.base);
       if (
-        !this.isReferableType(target.base) ||
-        !this.isReferableType(source.base)
+        sameRange &&
+        (!this.isReferableType(target.base) ||
+          !this.isReferableType(source.base))
       ) {
         return undefined;
       }
       if (
-        canonicalElementaryName(this.aliasBase(target.base)) ===
+        sameRange &&
+        (canonicalElementaryName(this.aliasBase(target.base)) ===
           canonicalElementaryName(this.aliasBase(source.base)) ||
-        this.fbReferenceDerived(target.base, source.base)
+          this.fbReferenceDerived(target.base, source.base))
       ) {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
