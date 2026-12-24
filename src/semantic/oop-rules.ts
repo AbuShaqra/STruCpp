@@ -96,6 +96,113 @@ export function interfaceAccessProblems(
   return problems;
 }
 
+/** An ABSTRACT member has no body here, and a derived block can reach it to give one. */
+export function abstractMemberProblems(
+  fb: FunctionBlockDeclaration,
+): OopProblem[] {
+  const problems: OopProblem[] = [];
+  for (const member of [...ownMethods(fb), ...fb.properties]) {
+    if (member.isAbstract !== true) continue;
+    const what = `${kindOf(member)} '${member.name}' in '${fb.name}'`;
+    if (member.visibility === "PRIVATE") {
+      problems.push(
+        error(
+          `${what} cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.`,
+          member.sourceSpan,
+        ),
+      );
+    }
+    const body =
+      member.kind === "MethodDeclaration"
+        ? member.body
+        : [...(member.getter ?? []), ...(member.setter ?? [])];
+    if (body.length > 0) {
+      problems.push(
+        error(
+          `${what} is ABSTRACT and has statements: a derived block gives it its body.`,
+          member.sourceSpan,
+        ),
+      );
+    }
+  }
+  return problems;
+}
+
+/** A PROPERTY of a block has an accessor, as one of an INTERFACE. */
+export function accessorlessPropertyProblems(
+  fb: FunctionBlockDeclaration,
+): OopProblem[] {
+  return fb.properties
+    .filter(
+      (p) => p.name !== "" && p.getter === undefined && p.setter === undefined,
+    )
+    .map((p) =>
+      error(
+        `Property '${p.name}' in FUNCTION_BLOCK '${fb.name}' declares no accessor: declare GET and/or SET`,
+        p.sourceSpan,
+      ),
+    );
+}
+
+const PROTOTYPE_SECTIONS: readonly string[] = [
+  "VAR_INPUT",
+  "VAR_OUTPUT",
+  "VAR_IN_OUT",
+];
+
+/** A METHOD prototype has parameters only. */
+export function prototypeProblems(iface: InterfaceDeclaration): OopProblem[] {
+  return iface.methods.flatMap((method) =>
+    method.varBlocks
+      .filter(
+        (b) =>
+          b.declarations.length > 0 &&
+          !PROTOTYPE_SECTIONS.includes(b.blockType),
+      )
+      .map((b) =>
+        error(
+          `Method '${method.name}' in INTERFACE '${iface.name}' has a ${b.blockType} section: a prototype declares VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT only`,
+          b.sourceSpan,
+        ),
+      ),
+  );
+}
+
+/** An INTERFACE named again in one IMPLEMENTS or EXTENDS list adds nothing. */
+export function repeatedInterfaceProblems(
+  owner: FunctionBlockDeclaration | InterfaceDeclaration,
+  interfaces: ReadonlyMap<string, InterfaceDeclaration>,
+): OopProblem[] {
+  const [names, clause, what] =
+    owner.kind === "InterfaceDeclaration"
+      ? [
+          (owner as InterfaceDeclaration).extends,
+          "EXTENDS",
+          `INTERFACE '${owner.name}'`,
+        ]
+      : [
+          (owner as FunctionBlockDeclaration).implements,
+          "IMPLEMENTS",
+          `FUNCTION_BLOCK '${owner.name}'`,
+        ];
+  const seen = new Set<InterfaceDeclaration | string>();
+  const problems: OopProblem[] = [];
+  for (const name of names ?? []) {
+    const upper = name.toUpperCase();
+    const key = interfaces.get(upper) ?? upper;
+    if (seen.has(key)) {
+      problems.push(
+        warning(
+          `${what} names INTERFACE '${name}' twice in ${clause}; once is enough`,
+          owner.sourceSpan,
+        ),
+      );
+    }
+    seen.add(key);
+  }
+  return problems;
+}
+
 /** `SUPER()`; the vendor form `SUPER^()` is not held to the standard's rule. */
 function isBaseBodyCall(call: FunctionCallExpression): boolean {
   return call.functionName.toUpperCase() === "SUPER" && !call.bareCaret;

@@ -255,8 +255,12 @@ import {
   type DeclaredName,
 } from "./iec3-rules.js";
 import {
+  abstractMemberProblems,
+  accessorlessPropertyProblems,
   baseBodyCallProblems,
   interfaceAccessProblems,
+  prototypeProblems,
+  repeatedInterfaceProblems,
   type OopProblem,
 } from "./oop-rules.js";
 import {
@@ -5964,6 +5968,14 @@ export class SemanticAnalyzer {
       }
     }
 
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      this.reportOopProblems([
+        ...prototypeProblems(iface),
+        ...repeatedInterfaceProblems(iface, ifaceDecls),
+      ]);
+    }
+
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
       for (const method of prog.methods) {
@@ -6017,6 +6029,11 @@ export class SemanticAnalyzer {
       this.reportOopProblems([
         ...baseBodyCallProblems(fb),
         ...interfaceAccessProblems(fb, ifaceDecls),
+        ...abstractMemberProblems(fb),
+        ...(hasFeature(this.features, FEATURES.fb_property)
+          ? accessorlessPropertyProblems(fb)
+          : []),
+        ...repeatedInterfaceProblems(fb, ifaceDecls),
       ]);
 
       // ABSTRACT method in non-abstract FB is an error

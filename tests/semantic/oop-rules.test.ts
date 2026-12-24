@@ -279,3 +279,114 @@ ${main("y : FA;")}`;
   ]);
   expect(errorsOf(source("PUBLIC"), TC)).toEqual([]);
 });
+
+describe.each(ALL)("an ABSTRACT METHOD (%s)", (_name, options) => {
+  const source = (access: string, body: string): string => `
+FUNCTION_BLOCK ABSTRACT FA
+METHOD ${access} ABSTRACT M : INT
+VAR_INPUT a : INT; END_VAR
+${body}
+END_METHOD
+END_FUNCTION_BLOCK
+${main("p : REF_TO FA;")}`;
+
+  it("has no statements and is not PRIVATE", () => {
+    expect(errorsOf(source("PUBLIC", ""), options)).toEqual([]);
+    expect(errorsOf(source("PROTECTED", ""), options)).toEqual([]);
+    expect(errorsOf(source("PUBLIC", "M := 3;"), options)).toEqual([
+      "Method 'M' in 'FA' is ABSTRACT and has statements: a derived block gives it its body.",
+    ]);
+    expect(errorsOf(source("PRIVATE", ""), options)).toEqual([
+      "Method 'M' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.",
+    ]);
+  });
+});
+
+describe.each(VENDOR)("a PROPERTY of a block (%s)", (_name, options) => {
+  const source = (head: string, accessors: string): string => `
+FUNCTION_BLOCK ABSTRACT FA
+PROPERTY ${head} : INT
+${accessors}
+END_PROPERTY
+END_FUNCTION_BLOCK
+${main("p : REF_TO FA;")}`;
+
+  it("has no statements when ABSTRACT, and is not PRIVATE then", () => {
+    expect(errorsOf(source("ABSTRACT P", "GET\nEND_GET"), options)).toEqual([]);
+    expect(
+      errorsOf(source("ABSTRACT P", "GET\nP := 1;\nEND_GET"), options),
+    ).toEqual([
+      "Property 'P' in 'FA' is ABSTRACT and has statements: a derived block gives it its body.",
+    ]);
+    expect(
+      errorsOf(source("PRIVATE ABSTRACT P", "GET\nEND_GET"), options),
+    ).toEqual([
+      "Property 'P' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.",
+    ]);
+  });
+
+  it("has an accessor", () => {
+    expect(errorsOf(source("P", ""), options)).toEqual([
+      "Property 'P' in FUNCTION_BLOCK 'FA' declares no accessor: declare GET and/or SET",
+    ]);
+  });
+});
+
+describe.each(ALL)("an INTERFACE (%s)", (_name, options) => {
+  const itf = (vars: string): string => `
+INTERFACE I
+METHOD M : INT
+${vars}
+END_METHOD
+END_INTERFACE
+${main("q : I;")}`;
+
+  it.each(["VAR", "VAR_TEMP", "VAR_EXTERNAL"])(
+    "has no %s in a prototype",
+    (section) => {
+      expect(errorsOf(itf(`${section} a : INT; END_VAR`), options)).toContain(
+        `Method 'M' in INTERFACE 'I' has a ${section} section: a prototype declares VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT only`,
+      );
+    },
+  );
+
+  it("has parameters in a prototype", () => {
+    expect(
+      errorsOf(
+        itf(
+          "VAR_INPUT a : INT; END_VAR VAR_OUTPUT b : INT; END_VAR VAR_IN_OUT c : INT; END_VAR",
+        ),
+        options,
+      ),
+    ).toEqual([]);
+  });
+
+  it("named twice in a list is a warning", () => {
+    const source = (list: string): string => `
+INTERFACE I
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+INTERFACE K
+END_INTERFACE
+INTERFACE J EXTENDS ${list}
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS ${list}
+METHOD PUBLIC M : INT
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("y : FA;")}`;
+    const twice = (what: string): RegExp => new RegExp(`${what}.* twice in`);
+    const warnings = warningsOf(source("I, i"), options);
+    expect(warnings.filter((w) => twice("INTERFACE 'J'").test(w))).toHaveLength(
+      1,
+    );
+    expect(
+      warnings.filter((w) => twice("FUNCTION_BLOCK 'FA'").test(w)),
+    ).toHaveLength(1);
+    expect(
+      warningsOf(source("I, K"), options).filter((w) => /twice/.test(w)),
+    ).toEqual([]);
+  });
+});
