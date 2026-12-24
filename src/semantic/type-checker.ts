@@ -1428,6 +1428,34 @@ const STRICT_CONSTANT_OPS: ReadonlySet<string> = new Set([
   ...STRICT_ARITHMETIC_OPS,
   "**",
 ]);
+const least = (values: readonly bigint[]): bigint =>
+  values.reduce((a, b) => (b < a ? b : a));
+const greatest = (values: readonly bigint[]): bigint =>
+  values.reduce((a, b) => (b > a ? b : a));
+type ConstantCall = (values: readonly bigint[]) => bigint | undefined;
+/** A function of `count` inputs. */
+const fixedCall =
+  (count: number, evaluate: ConstantCall): ConstantCall =>
+  (values) =>
+    values.length === count ? evaluate(values) : undefined;
+/** A function of two inputs or more. */
+const openCall =
+  (evaluate: ConstantCall): ConstantCall =>
+  (values) =>
+    values.length >= 2 ? evaluate(values) : undefined;
+/** Standard functions whose value is known for untyped integer constants. */
+const CONSTANT_CALLS: ReadonlyMap<string, ConstantCall> = new Map([
+  ["ADD", openCall((v) => v.reduce((a, b) => a + b))],
+  ["MUL", openCall((v) => v.reduce((a, b) => a * b))],
+  ["SUB", fixedCall(2, ([a, b]) => a! - b!)],
+  ["DIV", fixedCall(2, ([a, b]) => (b === 0n ? undefined : a! / b!))],
+  ["MOD", fixedCall(2, ([a, b]) => (b === 0n ? undefined : a! % b!))],
+  ["MAX", openCall(greatest)],
+  ["MIN", openCall(least)],
+  ["LIMIT", fixedCall(3, ([mn, x, mx]) => least([greatest([mn!, x!]), mx!]))],
+  ["ABS", fixedCall(1, ([a]) => (a! < 0n ? -a! : a))],
+  ["MOVE", fixedCall(1, ([a]) => a)],
+]);
 /** The target validateAssignment reports an input argument against (it names no variable). */
 const ARGUMENT_TARGET: VariableExpression = {
   kind: "VariableExpression",
@@ -5773,6 +5801,7 @@ export class TypeChecker {
         return this.inferUnaryType(expr, scope);
       case "FunctionCallExpression": {
         const type = this.inferFunctionCallType(expr, scope);
+        this.markPastDintCall(expr);
         this.refuseValuelessMethodCall(expr, scope);
         return type;
       }
@@ -11584,6 +11613,8 @@ export class TypeChecker {
         } else if (e.kind === "BinaryExpression") {
           top.phase = 1;
           stack.push({ e: e.left, phase: 0 });
+        } else if (e.kind === "FunctionCallExpression") {
+          pop(this.constantCallValue(e));
         } else {
           pop(undefined);
         }
@@ -11629,6 +11660,14 @@ export class TypeChecker {
           case "**":
             pop(constantIntegerPower(l, r));
             break;
+          case "MOD":
+            // Typed operands may wrap before the MOD
+            pop(
+              r === 0n || this.untypedConstantKind(e) !== "INT"
+                ? undefined
+                : l % r,
+            );
+            break;
           default:
             pop(undefined);
         }
@@ -11645,6 +11684,54 @@ export class TypeChecker {
       }
     }
     return have ? result : undefined;
+  }
+
+  /**
+   * A numeric function of untyped integer constants, one of which or whose
+   * result lies outside DINT, is its exact value, as an operator there is.
+   */
+  private markPastDintCall(call: FunctionCallExpression): void {
+    const value = this.constantCallValue(call);
+    if (value === undefined) return;
+    const inputs = call.arguments.map((a) =>
+      untypedIntegerConstant(a.value, true),
+    );
+    if (inputs.includes(undefined)) return;
+    if (
+      BigInt.asIntN(32, value) !== value ||
+      inputs.some((c) => c?.pastDint === true)
+    ) {
+      call.constantValue = value.toString();
+    }
+  }
+
+  /**
+   * The value of a standard numeric function of untyped integer constants
+   * (`MAX(5, 6)`, `ADD(1, 2)`); undefined for any other call.
+   */
+  private constantCallValue(call: FunctionCallExpression): bigint | undefined {
+    const name = call.functionName.toUpperCase();
+    const evaluate = CONSTANT_CALLS.get(name);
+    if (
+      evaluate === undefined ||
+      call.instance !== undefined ||
+      this.untypedConstantKind(call) !== "INT"
+    ) {
+      return undefined;
+    }
+    const inputs = stripEnEno([...call.arguments]);
+    if (inputs.length !== call.arguments.length) return undefined;
+    const params = this.stdRegistry?.lookup(name)?.params ?? [];
+    const place = (arg: Argument, at: number): number => {
+      const named = params.findIndex((p) => p.name === arg.name?.toUpperCase());
+      return named < 0 ? at : named;
+    };
+    const ordered = inputs
+      .map((arg, at) => ({ at: place(arg, at), value: arg.value }))
+      .sort((a, b) => a.at - b.at)
+      .map((arg) => this.constantIntegerValue(arg.value));
+    const values = ordered.filter((v): v is bigint => v !== undefined);
+    return values.length === ordered.length ? evaluate(values) : undefined;
   }
 
   /** The declared or implicit base integer type name of an enumeration. */
@@ -27232,9 +27319,13 @@ export class TypeChecker {
 
       // `1 + 1`, `4294967295 + 1` into a UDINT: a non-negative untyped integer constant expression adapts as a literal does
       const shift = this.untypedConstantShift(value);
-      const constant =
-        untypedIntegerConstant(value) ??
-        (shift !== undefined ? { value: shift, pastDint: false } : undefined);
+      const known =
+        untypedIntegerConstant(value)?.value ??
+        shift ??
+        (this.untypedConstantKind(value) === "INT"
+          ? this.constantIntegerValue(value)
+          : undefined);
+      const constant = known === undefined ? undefined : { value: known };
       // `-1` into a UDINT or ULINT wraps (the warning says so); refused under iec-3 and --strict
       if (
         constant !== undefined &&

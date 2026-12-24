@@ -1164,6 +1164,8 @@ export interface FunctionCallExpression extends TypedNode {
   temporalWidenLeft?: string;
   /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
   constantShiftType?: string;
+  /** Set by the type checker: the exact value of a numeric function of untyped integer constants that leaves DINT (`ADD(2147483647, 1)`). */
+  constantValue?: string;
   /** Set by the type checker: the bit string an untyped constant ROL/ROR rotates in (its target's width). */
   rotateWidth?: string;
   /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */

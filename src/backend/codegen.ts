@@ -15819,6 +15819,10 @@ export class CodeGenerator {
         return parenthesizedCpp(expr, this.generateExpression(expr.expression));
       }
       case "FunctionCallExpression":
+        if (expr.constantValue !== undefined) {
+          const constant = this.pastDintConstant(expr);
+          if (constant !== undefined) return constant;
+        }
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
             this.generateFunctionCallExpression(expr),

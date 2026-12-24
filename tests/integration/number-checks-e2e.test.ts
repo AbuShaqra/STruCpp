@@ -232,3 +232,87 @@ FUNCTION_BLOCK FB VAR_INPUT x : TIME; END_VAR VAR_OUTPUT y : TIME; END_VAR
     ]);
   });
 });
+
+describe("untyped constants of MOD and of numeric functions", () => {
+  it("fit every type that holds their value", () => {
+    for (const value of [
+      "5 MOD 3",
+      "MAX(5, 6)",
+      "MIN(5, 6)",
+      "ABS(-5)",
+      "ADD(1, 2, 3)",
+      "SUB(IN2 := 1, IN1 := 4)",
+      "MUL(2, 3)",
+      "DIV(7, 2)",
+      "MOD(5, 3)",
+      "MOVE(5)",
+      "LIMIT(1, 9, 3)",
+      "MAX(MIN(5, 6), 6 MOD 4) + 1",
+    ]) {
+      for (const type of ["USINT", "UINT", "UDINT", "ULINT", "DWORD"]) {
+        cleanEverywhere(
+          program(`r : ${type}; c : ${type} := ${value};`, `r := ${value};`),
+        );
+      }
+      cleanEverywhere(
+        program(
+          "r : UDINT;",
+          `r := F(${value});`,
+          "FUNCTION F : UDINT VAR_INPUT x : UDINT; END_VAR F := x; END_FUNCTION",
+        ),
+      );
+    }
+  });
+
+  it("warn where they do not fit, and a negative one is refused under iec-3", () => {
+    expect(messages(program("r : USINT;", "r := MAX(300, 2);"))).toEqual({
+      errors: [],
+      warnings: [
+        "The constant expression is 300, outside USINT (0..255): it wraps",
+      ],
+    });
+    const negative = program("r : UDINT;", "r := SUB(1, 2);");
+    expect(messages(negative)).toEqual({
+      errors: [],
+      warnings: [
+        "The constant expression is -1, outside UDINT (0..4294967295): it wraps",
+      ],
+    });
+    expect(messages(negative, { dialect: "iec-3" }).errors).toEqual([
+      "Cannot assign INT to UDINT",
+    ]);
+  });
+
+  it("keep the type of a typed or named operand", () => {
+    for (const value of ["ADD(INT#1, 2)", "MAX(i, 5)", "INT#5 MOD 3"]) {
+      refusedEverywhere(
+        program("r : UDINT; i : INT;", `r := ${value};`),
+        /^Cannot assign INT to UDINT$/,
+      );
+    }
+  });
+
+  it.runIf(hasGpp)("are exact past DINT", () => {
+    const cases: Array<[string, string]> = [
+      ["18446744073709551615 MOD 10", "5"],
+      ["2 ** 64 - 1", "18446744073709551615"],
+      ["2 ** 70 / 2 ** 60", "1024"],
+      ["ADD(2147483647, 1)", "2147483648"],
+      ["ADD(4294967290, 1)", "4294967291"],
+      ["MAX(5, 9223372036854775808) - 1", "9223372036854775807"],
+      ["MUL(65536, 65536) MOD 7", "4"],
+      ["MAX(MUL(100000, 100000), 5)", "10000000000"],
+      ["LIMIT(0, 5000000000, 4000000000)", "4000000000"],
+      ["c", "10000000000"],
+    ];
+    expect(
+      values(
+        program(
+          `r : ARRAY[0..${cases.length - 1}] OF ULINT; c : ULINT := MUL(100000, 100000);`,
+          cases.map(([value], i) => `r[${i}] := ${value};`).join(" "),
+        ),
+        cases.length,
+      ),
+    ).toEqual(cases.map(([, value]) => value));
+  });
+});
