@@ -17447,9 +17447,9 @@ export class TypeChecker {
     value: Expression,
   ): void {
     if (type === undefined) return;
+    const { referenceKind, referenceChain } = this.expandAccessAlias(type);
     const pointer =
-      type.referenceKind === "pointer_to" &&
-      (type.referenceChain?.length ?? 1) === 1;
+      referenceKind === "pointer_to" && (referenceChain?.length ?? 1) === 1;
     const elementary =
       (type.referenceKind ?? "none") === "none" &&
       type.arrayDimensions === undefined &&
@@ -19695,6 +19695,9 @@ export class TypeChecker {
   ): void {
     for (const block of blocks) {
       for (const decl of block.declarations) {
+        if (decl.initialValue !== undefined && decl.refAssign !== true) {
+          this.thisAsAddress(decl.type, decl.initialValue);
+        }
         if (decl.fbInitArguments) {
           this.checkFbInitArguments(decl, argumentScope);
         }
@@ -21902,6 +21905,7 @@ export class TypeChecker {
         ({ method }) =>
           (argName !== undefined && fbInitInput(method, argName)) || [],
       );
+      for (const { type } of taken) this.thisAsAddress(type, arg.value);
       if (
         taken.length > 0 &&
         taken.every(
