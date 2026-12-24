@@ -39637,6 +39637,9 @@ export class TypeChecker {
     return type !== undefined && this.isIntegerType(type) ? type : undefined;
   }
 
+  /** The numbers beside an interface in a SEL or MUX, checked as stored in it. */
+  private valuesBesideInterface = new WeakSet<Expression>();
+
   private selectedInputsType(
     values: Argument[],
     scope: Scope,
@@ -39648,6 +39651,31 @@ export class TypeChecker {
       if (target !== undefined) return target;
     }
     const types = values.map((a) => a.value.resolvedType);
+    const selectedInterface = types
+      .map((t) => this.interfaceTypeOf(t))
+      .find((name) => name !== undefined);
+    if (selectedInterface !== undefined) {
+      for (const { value } of values) {
+        const type = value.resolvedType;
+        const inner = unparenthesized(value);
+        if (this.valuesBesideInterface.has(inner)) continue;
+        if (inner.kind === "LiteralExpression" && isUntypedZero(inner)) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceZero(selectedInterface, inner);
+        } else if (
+          type?.typeKind === "elementary" &&
+          !isNullLiteral(inner) &&
+          this.elementaryTypes[
+            canonicalElementaryName(
+              this.aliasBase((type as ElementaryType).name),
+            )
+          ] !== undefined
+        ) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceValue(selectedInterface, type, value);
+        }
+      }
+    }
     // Strings and characters keep their own rules (checkCharStdArguments)
     if (
       types.some(
