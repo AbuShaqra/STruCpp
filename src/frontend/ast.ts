@@ -1192,6 +1192,8 @@ export interface BinaryExpression extends TypedNode {
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
   realPower?: true;
+  /** Set on `a ** b` built from `EXPT(IN2 := b, IN1 := a)`: b runs before a. */
+  rightFirst?: true;
   /** Set on both operators of `(step >= 0 AND_THEN x <= end) OR_ELSE x >= end` in a FOR written out: the sign picks one comparison. */
   forDirection?: true;
 }
@@ -1384,6 +1386,8 @@ export interface Argument extends ASTNode {
    * no effect on the call (CompilationUnit.plainEnEno).
    */
   declaredEnEno?: "EN" | "ENO" | "PLAIN";
+  /** Its place in the call as written, where the parameter order is another (std-function-args.ts): the order arguments run in. */
+  writtenAt?: number;
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */

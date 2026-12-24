@@ -110,4 +110,93 @@ END_PROGRAM
 `;
     expect(values(source, ["n", "k"], "twincat")).toBe("2 2");
   });
+
+  /** Each expression stored in a DINT, with the counter `c` at 0 before it. */
+  const each = (
+    declarations: string,
+    expressions: readonly string[],
+    set: SetName,
+    variables = "",
+  ): string => {
+    const names = expressions.map((_, i) => `r${i}`);
+    return values(
+      `${declarations}PROGRAM Main
+VAR c : INT; ${names.join(", ")} : DINT; ${variables} END_VAR
+${expressions.map((e, i) => `c := 0; r${i} := ${e};`).join("\n")}
+END_PROGRAM
+`,
+      names,
+      set,
+    );
+  };
+  const COUNTERS = `FUNCTION N : INT VAR_IN_OUT c : INT; END_VAR c := c + 1; N := c; END_FUNCTION
+FUNCTION T : TIME VAR_IN_OUT c : INT; END_VAR c := c + 1; T := INT_TO_TIME(c * 1000); END_FUNCTION
+`;
+
+  it.each(["default", "twincat", "iec-3"] as const)(
+    "runs named arguments of a standard function as written: %s",
+    (set) => {
+      expect(
+        each(
+          COUNTERS,
+          [
+            "SUB(IN2 := N(c), IN1 := N(c))",
+            "SUB(IN1 := N(c), IN2 := N(c))",
+            "SUB(N(c), N(c))",
+            "SUB(IN2 := N(c), IN1 := c)",
+            "SUB(IN2 := c, IN1 := N(c))",
+            "DIV(IN2 := N(c), IN1 := N(c))",
+            "MOD(IN2 := N(c), IN1 := N(c))",
+            "EXPT(IN2 := N(c), IN1 := N(c))",
+            "EXPT(N(c), N(c))",
+            "LIMIT(MX := N(c), IN := N(c), MN := N(c))",
+            "SEL(IN1 := N(c), IN0 := N(c), G := c = 2)",
+            "MUX(IN1 := N(c), IN0 := N(c), K := N(c) - 2)",
+            "BOOL_TO_DINT(GT(IN2 := N(c), IN1 := N(c)))",
+            "TIME_TO_DINT(SUB(IN2 := T(c), IN1 := T(c)))",
+          ],
+          set,
+        ),
+      ).toBe("1 -1 -1 0 1 2 0 2 1 1 1 1 1 1000");
+    },
+  );
+
+  it("keeps the order written with EN", () => {
+    expect(
+      each(COUNTERS, ["SUB(EN := TRUE, IN2 := N(c), IN1 := N(c))"], "default"),
+    ).toBe("1");
+  });
+
+  it("runs the arguments of the typed time and date functions as written", () => {
+    expect(
+      each(
+        COUNTERS,
+        [
+          "TIME_TO_DINT(SUB_TIME(T(c), T(c)))",
+          "TIME_TO_DINT(SUB_TIME(IN2 := T(c), IN1 := T(c)))",
+          "TIME_TO_DINT(MUL_TIME(T(c), N(c) * c))",
+          "TIME_TO_DINT(DIV_TIME(T(c), N(c)))",
+          "DATE_TO_DAYS(DATE_FROM_YMD(1969 + N(c), N(c) - 1, N(c)))",
+          "DATE_TO_DAYS(DATE_FROM_YMD(DAY := N(c), MONTH := N(c) - 1, YEAR := 1967 + N(c)))",
+        ],
+        "default",
+      ),
+    ).toBe("-1000 1000 4000 500 2 0");
+  });
+
+  it("runs each operand of EQ of two addresses once", () => {
+    expect(
+      each(
+        `FUNCTION P : POINTER TO BYTE VAR_IN_OUT c : INT; a : ARRAY[0..9] OF BYTE; END_VAR
+c := c + 1; P := ADR(a[c]); END_FUNCTION
+`,
+        [
+          "BOOL_TO_DINT(EQ(P(c, a), P(c, a))) * 100 + c",
+          "BOOL_TO_DINT(LT(IN2 := P(c, a), IN1 := P(c, a))) * 100 + c",
+        ],
+        "twincat",
+        "a : ARRAY[0..9] OF BYTE;",
+      ),
+    ).toBe("2 2");
+  });
 });

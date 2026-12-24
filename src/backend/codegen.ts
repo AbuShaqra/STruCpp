@@ -14311,10 +14311,21 @@ export class CodeGenerator {
       for (const arg of call.arguments) out.set(arg, !arg.isOutput);
       return out;
     }
-    const std = this.stdRegistry.lookup(upper);
-    if (!std || this.getFBInvocationType(upper, call.instance) !== undefined) {
+    if (this.getFBInvocationType(upper, call.instance) !== undefined) {
       return undefined;
     }
+    if (
+      call.durationOperator !== undefined ||
+      call.inputOrder !== undefined ||
+      RUNTIME_HELPERS.has(upper)
+    ) {
+      for (const arg of call.arguments) {
+        out.set(arg, !arg.isOutput && !isEnEnoArgument(arg));
+      }
+      return out;
+    }
+    const std = this.stdRegistry.lookup(upper);
+    if (!std) return undefined;
     let positional = 0;
     for (const arg of call.arguments) {
       const p =
@@ -14411,25 +14422,28 @@ export class CodeGenerator {
     if (passing === undefined) return generate();
     const isValue = (a: Argument): boolean =>
       passing.get(a) === true && !this.isConstantExpression(a.value);
-    const values = call.arguments.filter(isValue);
+    const args = [...call.arguments].sort(
+      (a, b) => (a.writtenAt ?? 0) - (b.writtenAt ?? 0),
+    );
+    const values = args.filter(isValue);
     // A bound variable named through an index or dereference reads state too
     let last = -1;
-    call.arguments.forEach((a, i) => {
+    args.forEach((a, i) => {
       if (isValue(a) || (passing.get(a) === false && this.readsToBind(a))) {
         last = i;
       }
     });
-    if (this.defaultsAfterArguments.has(call)) last = call.arguments.length;
+    if (this.defaultsAfterArguments.has(call)) last = args.length;
     // A copy-in of its own reads the variable: after every argument
     const wrapped = this.globalInOutCallWraps.has(call);
     const early = wrapped
       ? values
-      : values.filter((a) => call.arguments.indexOf(a) < last);
+      : values.filter((a) => args.indexOf(a) < last);
     // A variable bound through an index or dereference before a later
     // argument that may change what it names: bound first, in ST order
     const earlyBound = wrapped
       ? []
-      : call.arguments.filter(
+      : args.filter(
           (a, i) =>
             i < last &&
             passing.get(a) === false &&
@@ -14443,11 +14457,17 @@ export class CodeGenerator {
     }
     const n = this.tempVarCounter++;
     const types = this.boundParameters(call);
-    const decls = call.arguments.flatMap((a, i) => {
+    const copies = this.comparedCopies(call);
+    const keep = (a: Argument, name: string): void => {
+      this.argumentSnapshots.set(a.value, name);
+      const copy = copies.get(a.value);
+      if (copy !== undefined) this.argumentSnapshots.set(copy, name);
+    };
+    const decls = args.flatMap((a, i) => {
       const name = `__sqa${n}_${i}`;
       if (early.includes(a)) {
         const code = this.generateExpression(a.value);
-        this.argumentSnapshots.set(a.value, name);
+        keep(a, name);
         // An ARRAY result an ARRAY[*] input views: a writable copy it refers to
         if (this.isViewedResult(a)) return [`auto ${name} = ${code};`];
         const type = types?.get(a)?.type;
@@ -14463,7 +14483,7 @@ export class CodeGenerator {
       }
       if (earlyBound.includes(a)) {
         const code = this.generateExpression(a.value);
-        this.argumentSnapshots.set(a.value, name);
+        keep(a, name);
         return [`auto&& ${name} = ${code};`];
       }
       return [];
@@ -14480,9 +14500,36 @@ export class CodeGenerator {
     }
     for (const a of [...early, ...earlyBound]) {
       this.argumentSnapshots.delete(a.value);
+      const copy = copies.get(a.value);
+      if (copy !== undefined) this.argumentSnapshots.delete(copy);
     }
     if (decls.length === 0) return body;
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /** The operands of the comparison `EQ(p, q)` is built as, where they are copies of its arguments. */
+  private comparedCopies(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): Map<Expression, Expression> {
+    const copies = new Map<Expression, Expression>();
+    const built =
+      call.kind === "FunctionCallExpression"
+        ? call.comparisonOperator
+        : undefined;
+    if (built?.kind !== "BinaryExpression" || call.arguments.length !== 2) {
+      return copies;
+    }
+    [built.left, built.right].forEach((operand, i) => {
+      const { value } = call.arguments[i]!;
+      // An operator is grouped where it is an operand (groupedOperand)
+      const copy =
+        value.kind !== "ParenthesizedExpression" &&
+        operand.kind === "ParenthesizedExpression"
+          ? operand.expression
+          : operand;
+      if (copy !== value) copies.set(value, copy);
+    });
+    return copies;
   }
 
   /** Whether the receiver of METHOD call `call` depends on what an argument can write. */
@@ -21817,10 +21864,17 @@ export class CodeGenerator {
     ) {
       // A helper taking `{left, right}`: a braced list is evaluated in order
       const plain = this.binaryExpressionCpp(expr, left, right);
-      if (plain.includes(`({${left}, ${right}})`)) return plain;
+      if (expr.rightFirst !== true && plain.includes(`({${left}, ${right}})`)) {
+        return plain;
+      }
       const n = this.tempVarCounter++;
       const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
-      return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
+      const operands = [
+        `const auto __sql${n} = strucpp::iec_snapshot(${left});`,
+        `const auto __sqr${n} = strucpp::iec_snapshot(${right});`,
+      ];
+      if (expr.rightFirst === true) operands.reverse();
+      return `[&]{ ${operands.join(" ")} return ${body}; }()`;
     }
     return this.binaryExpressionCpp(expr, left, right);
   }
