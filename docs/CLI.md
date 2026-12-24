@@ -290,13 +290,13 @@ Format is auto-detected. Extracts ST source from the binary/ZIP format, compiles
 
 ### Output
 
-| Flag                  | Description                                             |
-| --------------------- | ------------------------------------------------------- |
-| `-o, --output <path>` | Output file (compile) or directory (library/test modes) |
-| `--line-directives`   | Emit `#line` directives in C++ output                   |
-| `--source-comments`   | Include ST source as C++ comments                       |
-| `--no-line-mapping`   | Disable ST-to-C++ line mapping                          |
-| `-O <level>`          | Optimization level: 0, 1, or 2 (default: 0)             |
+| Flag                  | Description                                                                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `-o, --output <path>` | Output file (compile) or directory (library modes)                                                                      |
+| `--line-directives`   | Emit `#line` directives in C++ output                                                                                   |
+| `--source-comments`   | No effect; accepted for compatibility                                                                                   |
+| `--no-line-mapping`   | With `--build`: leave out the ST-to-C++ line map; the REPL's `code` command then shows the ST only                      |
+| `-O <level>`          | With `--build`: the `-O` level given to g++, 0, 1 or 2 (default: none given); the generated C++ is the same at each one |
 
 With `--line-directives`, each generated body is preceded by `#line N "<file>.st"` lines and followed by a
 `#line N "<output>.cpp"` (or `.hpp` in the header) that hands the rest of the file back to the generated file, so a
@@ -329,7 +329,7 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr size_t`). A name that is not an identifier is a usage error. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
 | `--pragma-define NAME[=VALUE]`      | Define a conditional-pragma name only (repeatable): whatever VALUE is, no global constant. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                                                                                                                                                                                    |
 | `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib` or `--compile-libs`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                              |
-| `-d, --debug`                       | Enable debug output                                                                                                                                                                                                                                                                                                                              |
+| `-d, --debug`                       | Mark empty bodies and the set-up of tasks by comments in the C++; the code is the same                                                                                                                                                                                                                                                           |
 | `--strict`                          | Reject code that strict IEC compilers (matiec) reject; below                                                                                                                                                                                                                                                                                     |
 
 `--strict` applies in every mode that compiles ST (compile, build, `--test`, `--compile-lib`,

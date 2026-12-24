@@ -324,3 +324,46 @@ describe("two values of one -D constant", () => {
     );
   });
 });
+
+describe("options that act on --build only", () => {
+  it("says so where they have no effect", async () => {
+    const p = project({ "s.st": PROGRAM });
+    const [plain, level, comments] = await Promise.all([
+      p.run("s.st", "-o", "a.cpp"),
+      p.run("s.st", "-o", "b.cpp", "-O", "2"),
+      p.run("s.st", "-o", "c.cpp", "--source-comments"),
+    ]);
+    expect(plain.err).toBe("");
+    expect(level.status).toBe(0);
+    expect(level.err).toContain("Note: -O has no effect on the generated C++");
+    expect(comments.status).toBe(0);
+    expect(comments.err).toContain("Note: --source-comments has no effect");
+  });
+
+  it.skipIf(!hasGpp)("gives g++ the -O level, before --cxx-flags", async () => {
+    const p = project({ "s.st": PROGRAM });
+    // A compiler that records how it is called
+    const gpp = join(p.dir, "gpp.sh");
+    writeFileSync(
+      gpp,
+      `#!/bin/sh\n[ "$1" = --version ] || echo "$@" >> "${p.dir}/args"\n`,
+      { mode: 0o755 },
+    );
+    const build = ["--build", "--gpp", gpp];
+    expect((await p.run("s.st", ...build)).status).toBe(0);
+    expect(p.read("args")).not.toContain(" -O");
+    const r = await p.run("s.st", ...build, "-O", "2", "--cxx-flags", "-O1");
+    expect(r.status, r.err).toBe(0);
+    expect(r.err).not.toContain("Note:");
+    expect(p.read("args")).toMatch(/ -O2 -O1 /);
+  });
+
+  it.skipIf(!hasGpp)("leaves the line map out", async () => {
+    const p = project({ "s.st": PROGRAM });
+    const gpp = ["--gpp", "true", "--cc", "true"];
+    await p.run("s.st", "--build", ...gpp);
+    const withMap = p.read("main.cpp");
+    await p.run("s.st", "--build", "--no-line-mapping", ...gpp);
+    expect(p.read("main.cpp").length).toBeLessThan(withMap.length);
+  });
+});

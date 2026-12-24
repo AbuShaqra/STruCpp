@@ -12,7 +12,7 @@
  *
  * Options:
  *   -o, --output <file>       Output file path or directory
- *   -d, --debug               Enable debug mode
+ *   -d, --debug               Mark empty bodies and the set-up of tasks by C++ comments
  *   --strict                  Reject code that strict IEC compilers (matiec) reject
  *   --dialect <id>            Compile under a dialect profile (built-in: iec-3)
  *   --dialect-file <path>     Load a dialect profile file (repeatable)
@@ -26,10 +26,10 @@
  *   --json                    With --check or --test: print one JSON report on stdout
  *   --list-tests              List the TEST cases of --test files (no g++, no run)
  *   --test-timeout <seconds>  Longest time the tests of --test may run together
- *   --no-line-mapping         Disable line mapping
+ *   --no-line-mapping         Leave out the ST-to-C++ line map of --build
  *   --line-directives         Include #line directives
- *   --source-comments         Include ST source as comments
- *   -O, --optimize <level>    Optimization level (0, 1, 2)
+ *   --source-comments         No effect, accepted for compatibility
+ *   -O, --optimize <level>    With --build: the -O level of g++ (0, 1, 2)
  *   --build                   Compile to executable binary with interactive REPL
  *   --gpp <path>              Custom g++ path (default: g++)
  *   --cc <path>               Custom C compiler path (default: cc)
@@ -538,7 +538,6 @@ function parseArgs(args: string[]): CLIOptions {
       [options.decompileLibSpecified, "--decompile-lib"],
       [options.importLibSpecified, "--import-lib"],
       [options.listTests, "--list-tests"],
-      [options.build, "--build"],
       [options.builtin, "--builtin"],
       [options.fileDefines.length > 0, "--file-define"],
       [options.globalLists.length > 0, "--global-list"],
@@ -748,7 +747,8 @@ Options:
   -o, --output <file>       C++ file to write (default: <input>.cpp); the header
                             and the --build binary take its name without the
                             extension
-  -d, --debug               Enable debug mode
+  -d, --debug               Mark empty bodies and the set-up of tasks by
+                            comments in the C++
   --strict                  Reject code that strict IEC compilers (matiec)
                             reject: implicit conversions, BOOL/bit-string
                             arithmetic, reserved names, duplicate CASE labels...
@@ -771,10 +771,11 @@ Options:
   --list-tests              List the TEST cases of --test files (no g++, no run)
   --test-timeout <seconds>  Longest time the tests of --test may run together
                             (default: ${DEFAULT_TEST_TIMEOUT}; 0: no limit)
-  --no-line-mapping         Disable line mapping
+  --no-line-mapping         Leave out the ST-to-C++ line map of --build
   --line-directives         Include #line directives in output
-  --source-comments         Include ST source as comments
-  -O, --optimize <level>    Optimization level (0, 1, 2)
+  --source-comments         No effect: accepted for compatibility
+  -O, --optimize <level>    With --build: the -O level given to g++ (0, 1, 2);
+                            the generated C++ is the same at each
   --build                   Compile to executable with interactive REPL
   --gpp <path>              Custom g++ path (default: g++)
   --cc <path>               Custom C compiler path (default: cc)
@@ -2302,6 +2303,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (options.optimizationLevel > 0 && !options.build) {
+    console.error(
+      "Note: -O has no effect on the generated C++; it is the level g++ gets with --build",
+    );
+  }
+  if (options.sourceComments) {
+    console.error("Note: --source-comments has no effect");
+  }
   checkDialect(options);
 
   // Decompile mode
@@ -2502,8 +2511,9 @@ async function main(): Promise<void> {
       stSource: source,
       cppCode: result.cppCode,
       headerCode: result.headerCode,
-      lineMap: result.lineMap,
-      headerLineMap: result.headerLineMap,
+      ...(options.lineMapping
+        ? { lineMap: result.lineMap, headerLineMap: result.headerLineMap }
+        : {}),
     });
     writeFileSync(mainCppPath, mainCppCode, "utf-8");
     console.log(`REPL main written to ${mainCppPath}`);
@@ -2566,6 +2576,9 @@ async function main(): Promise<void> {
       console.log(`Run it with: ${binaryPath}`);
     } catch (err: unknown) {
       const exitCode = (err as { status?: number }).status;
+      ...(options.optimizationLevel > 0
+        ? [`-O${options.optimizationLevel}`]
+        : []),
       console.error(
         `Error: g++ compilation failed (exit code ${exitCode ?? "unknown"}).`,
       );
