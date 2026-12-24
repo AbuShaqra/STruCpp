@@ -591,6 +591,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
+  /^(?:TYPE|PROGRAM|FUNCTION_BLOCK) '[^'\n]*' (?:holds (?:an instance of )?|refers to nothing but )itself \(([^()\n]*)\);/d,
   /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
   /; compare their addresses instead: (.+)$/d,
