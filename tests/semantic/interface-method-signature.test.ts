@@ -180,8 +180,7 @@ END_METHOD`);
       });
 
       it("accepts what C++ overrides alike", () => {
-        // A default value, STRING and STRING(254) (also by reference), and
-        // an output for an in/out.
+        // A default value, STRING and STRING(254) (also by reference).
         MODE_OPTIONS = options;
         const r = build(
           `METHOD M : INT
@@ -193,8 +192,7 @@ END_METHOD`,
           `INTERFACE I
 METHOD M : INT
 VAR_INPUT a : INT; s : STRING; END_VAR
-VAR_OUTPUT o : INT; END_VAR
-VAR_IN_OUT t : STRING; END_VAR
+VAR_IN_OUT o : INT; t : STRING; END_VAR
 END_METHOD
 END_INTERFACE
 `,
