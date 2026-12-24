@@ -316,3 +316,56 @@ describe("untyped constants of MOD and of numeric functions", () => {
     ).toEqual(cases.map(([, value]) => value));
   });
 });
+
+/** `literal` as a statement, an initial value, an ARRAY element, a STRUCT default and a TYPE default. */
+const places = (type: string, literal: string): string[] => [
+  program(`r : ${type};`, `r := ${literal};`),
+  program(`r : ${type} := ${literal};`),
+  program(`r : ARRAY[0..0] OF ${type} := [${literal}];`),
+  program(
+    "r : S;",
+    "",
+    `TYPE S : STRUCT f : ${type} := ${literal}; END_STRUCT END_TYPE`,
+  ),
+  program("r : A;", "", `TYPE A : ${type} := ${literal}; END_TYPE`),
+];
+
+describe("dates and times that do not exist", () => {
+  it("are refused", () => {
+    for (const [type, literal] of [
+      ["DATE", "D#2024-02-30"],
+      ["DATE", "D#2023-02-29"],
+      ["DATE", "D#2100-02-29"],
+      ["DATE", "D#2024-13-01"],
+      ["DATE", "D#2024-00-10"],
+      ["DATE", "D#2024-04-31"],
+      ["DATE", "D#2024-04-00"],
+      ["LDATE", "LDATE#2024-02-30"],
+      ["TOD", "TOD#01:99:00"],
+      ["TOD", "TOD#01:00:60"],
+      ["LTOD", "LTOD#99:00:00"],
+      ["LTOD", "LTOD#24:00:00"],
+      ["DT", "DT#2024-01-01-24:00:00"],
+      ["DT", "DT#2024-02-30-00:00:00"],
+      ["LDT", "LDT#2024-02-20-00:61:00"],
+    ] as const) {
+      for (const source of places(type, literal)) {
+        refusedEverywhere(source, /literal '.*' does not exist: /);
+      }
+    }
+  });
+
+  it("are told from those that do", () => {
+    for (const [type, literal] of [
+      ["DATE", "D#2024-2-29"],
+      ["DATE", "D#2000-02-29"],
+      ["LDATE", "LDATE#1900-12-31"],
+      ["TOD", "TOD#23:59:59.999"],
+      ["LTOD", "LTOD#23:59:59.999999999"],
+      ["DT", "DT#2024-12-31-23:59:59"],
+      ["LDT", "LDT#2024-02-29-00:00"],
+    ] as const) {
+      cleanEverywhere(program(`r : ${type};`, `r := ${literal};`));
+    }
+  });
+});

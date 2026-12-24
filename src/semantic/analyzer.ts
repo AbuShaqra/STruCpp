@@ -624,6 +624,46 @@ function temporal32LiteralRefusal(
   }
 }
 
+/** The days of a month (1 to 12) of the Gregorian calendar. */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/** Why a date or time of day literal names no moment (`D#2024-02-30`, `TOD#01:99:00`). */
+function missingMomentRefusal(literal: LiteralExpression): string | undefined {
+  const label = {
+    DATE: "DATE",
+    LDATE: "LDATE",
+    TIME_OF_DAY: "TOD",
+    LTIME_OF_DAY: "LTOD",
+    DATE_AND_TIME: "DT",
+    LDATE_AND_TIME: "LDT",
+  }[literal.literalType as string];
+  const fields = /#(?:(\d+)-(\d+)-(\d+))?-?(?:(\d+):(\d+)(?::(\d+))?)?/.exec(
+    literal.rawValue,
+  );
+  if (label === undefined || fields === null) return undefined;
+  const [year, month, day, hour, minute, second] = fields
+    .slice(1)
+    .map((f: string | undefined) => (f === undefined ? undefined : Number(f)));
+  const refuse = (why: string): string =>
+    `${label} literal '${literal.rawValue}' does not exist: ${why}`;
+  if (year !== undefined && month !== undefined && day !== undefined) {
+    if (month < 1 || month > 12) return refuse(`there is no month ${month}`);
+    const days = daysInMonth(year, month);
+    if (day < 1 || day > days) {
+      return refuse(`that month has the days 1 to ${days}`);
+    }
+  }
+  if ((hour ?? 0) > 23) return refuse("the hours are 0 to 23");
+  if ((minute ?? 0) > 59) return refuse("the minutes are 0 to 59");
+  if ((second ?? 0) > 59) return refuse("the seconds are 0 to 59");
+  return undefined;
+}
+
 /** Fraction digits each date and time literal type holds: TOD ms, DT s, LTOD and LDT ns. */
 const TEMPORAL_FRACTION_DIGITS: Readonly<
   Record<string, [string, number, string]>
@@ -4915,6 +4955,19 @@ export class SemanticAnalyzer {
     });
   }
 
+  /** The form and value of a duration, date or time of day literal. False when refused. */
+  private checkTemporalLiteral(literal: LiteralExpression): boolean {
+    const at = literal.sourceSpan;
+    const refusal =
+      temporal32LiteralRefusal(literal) ?? missingMomentRefusal(literal);
+    if (refusal !== undefined) {
+      this.addError(refusal, at.startLine, at.startCol, at.file);
+      return false;
+    }
+    this.reportDroppedFractionDigits(literal);
+    return true;
+  }
+
   /**
    * A TOD, DT, LTOD or LDT literal with digits below its resolution: an error
    * under iec-3 and --strict, a warning otherwise (the digits are dropped).
@@ -4949,13 +5002,7 @@ export class SemanticAnalyzer {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      const refusal = temporal32LiteralRefusal(literal);
-      if (refusal !== undefined) {
-        const at = literal.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
-        return;
-      }
-      this.reportDroppedFractionDigits(literal);
+      if (!this.checkTemporalLiteral(literal)) return;
       if (literal.literalType !== "LTIME") return;
       const ns = exactTimeLiteralNanoseconds(literal.rawValue);
       if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
@@ -12936,13 +12983,7 @@ export class SemanticAnalyzer {
     for (const root of testRoots) {
       walkAST(root, (node) => {
         if (node.kind !== "LiteralExpression") return;
-        const refusal = temporal32LiteralRefusal(node as LiteralExpression);
-        if (refusal === undefined) {
-          this.reportDroppedFractionDigits(node as LiteralExpression);
-          return;
-        }
-        const at = node.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
+        this.checkTemporalLiteral(node as LiteralExpression);
       });
     }
 
