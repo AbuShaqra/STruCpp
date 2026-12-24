@@ -198,13 +198,13 @@ describe("a STRUCT with two members of one name", () => {
   });
 
   it("is refused beside inherited members, one error for each", () => {
-    const base = "TYPE B : STRUCT x : INT; END_STRUCT; END_TYPE\n";
+    const base = "TYPE Base : STRUCT x : INT; END_STRUCT; END_TYPE\n";
     const derived =
-      "TYPE S EXTENDS B : STRUCT x : INT; b, b : INT; END_STRUCT; END_TYPE\n";
+      "TYPE S EXTENDS Base : STRUCT x : INT; b, b : INT; END_STRUCT; END_TYPE\n";
     const messages = (st: string, libraries: StlibArchive[]): string[] =>
       compile(st, { ...SETS.twincat3, libraries }).errors.map((e) => e.message);
     const expected = [
-      "Field 'x' of STRUCT 'S' is already inherited from 'B'",
+      "Field 'x' of STRUCT 'S' is already inherited from 'Base'",
       "Duplicate member 'b' in STRUCT 'S'",
     ];
     expect(messages(base + derived + main, [])).toEqual(expected);
