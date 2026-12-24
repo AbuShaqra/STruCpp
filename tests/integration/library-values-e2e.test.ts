@@ -1911,6 +1911,233 @@ END_PROGRAM
   },
 ];
 
+/** Variables named like an enumeration that is named like a runtime name. */
+const NAMED_AS_ENUMERATION: Case[] = [
+  {
+    name: "a block variable",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb);
+END_TYPE
+FUNCTION_BLOCK F
+VAR_OUTPUT q : INT := 4; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR Max : F; r : INT; END_VAR
+r := Max.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "4",
+  },
+  {
+    name: "beside a library's enumeration",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Max : (Za, Zb);
+END_TYPE
+`,
+    },
+    program: `
+FUNCTION_BLOCK F
+VAR_OUTPUT q : INT := 4; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR Max : F; r : INT; END_VAR
+r := Max.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "4",
+  },
+  {
+    name: "a STRUCT variable, input and member",
+    sets: ["default", "twincat"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb); S : STRUCT q : INT := 4; END_STRUCT;
+END_TYPE
+FUNCTION H : INT
+VAR_INPUT Max : S; END_VAR
+H := Max.q;
+END_FUNCTION
+FUNCTION_BLOCK F
+VAR Max : S; END_VAR
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+VAR_INPUT x : INT; END_VAR
+M := Max.q;
+END_METHOD
+Max.q := Max.q + 1; o := Max.q;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR Max : S; f : F; r : INT; END_VAR
+Max.q := 6; f(); r := H(Max)*100+f.o*10+f.M(1);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "655",
+  },
+  {
+    name: "in a library's body",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Max : (Za, Zb); S : STRUCT q : INT := 4; END_STRUCT;
+END_TYPE
+FUNCTION H : INT
+VAR Max : S; END_VAR
+H := Max.q;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r : INT; END_VAR
+r := H();
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "4",
+  },
+  {
+    name: "the enumeration itself",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb);
+END_TYPE
+PROGRAM Main
+VAR m : Max; r : INT; END_VAR
+m := Max#Zb; r := TO_INT(m);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1",
+  },
+  {
+    name: "an inherited variable",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb); S : STRUCT q : INT := 4; END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK B
+VAR Max : S; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR_OUTPUT o : INT; END_VAR
+o := Max.q; Max.q := 9; o := o + Max.q;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; r : INT; END_VAR
+d(); r := d.o;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "13",
+  },
+  {
+    name: "a member named as a value",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb); S : STRUCT Za : INT := 4; Zb : BOOL := TRUE; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR Max : S; r : INT; END_VAR
+Max.Za := Max.Za + 1; r := Max.Za; IF Max.Zb THEN r := r + 100; END_IF
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "105",
+  },
+  {
+    name: "a value written with a dot",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Len : (Ya, Yb);
+END_TYPE
+`,
+    },
+    program: `
+TYPE Max : (Za, Zb);
+END_TYPE
+PROGRAM Main
+VAR m : Max := Max.Zb; l : Len := Len.Yb; a : ARRAY[0..1] OF Max := [Max.Zb, Max.Za]; r : INT; END_VAR
+r := TO_INT(m)*100 + TO_INT(l)*10 + TO_INT(a[0]); IF m = Max.Zb THEN r := r + 1000; END_IF CASE m OF Max.Zb: r := r + 2000; END_CASE m := Max.Za; l := Len.Ya; r := r + TO_INT(Max.Zb) + TO_INT(m);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "3112",
+  },
+  {
+    name: "an ARRAY and nested members",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb); I : STRUCT q : INT := 4; END_STRUCT; S : STRUCT i : I; a : ARRAY[0..1] OF INT := [2(3)]; END_STRUCT;
+END_TYPE
+PROGRAM Main
+VAR Max : S; r : INT; END_VAR
+r := Max.i.q*10 + Max.a[1]; Max.a[0] := 5; r := r + Max.a[0]*100;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "543",
+  },
+  {
+    name: "a global of a STRUCT",
+    sets: ["default", "twincat"],
+    libraries: {},
+    program: `
+TYPE Max : (Za, Zb); S : STRUCT q : INT := 4; END_STRUCT;
+END_TYPE
+VAR_GLOBAL GG : S; END_VAR
+FUNCTION_BLOCK F
+VAR_IN_OUT Max : S; END_VAR
+Max.q := Max.q + 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : F; r : INT; END_VAR
+f(Max := GG); r := GG.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "5",
+  },
+  {
+    name: "a variable of a library's block and its base",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE Max : (Za, Zb); S : STRUCT q : INT := 4; END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK B
+VAR_OUTPUT Max : S; END_VAR
+Max.q := Max.q + 1;
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+FUNCTION_BLOCK D EXTENDS B
+VAR_OUTPUT o : INT; END_VAR
+o := Max.q * 2;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; d : D; r : INT; END_VAR
+b(); d(); r := d.o*10 + b.Max.q;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "85",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
@@ -1920,6 +2147,7 @@ const GROUPS: Array<[string, Case[]]> = [
   ["A result or input of a renamed enumeration's alias", RESULTS],
   ["A list of structures in a STRUCT field", FIELD_LISTS],
   ["A list of structures beside a variable of their name", NAMED_AS_STRUCT],
+  ["A variable named like a renamed enumeration", NAMED_AS_ENUMERATION],
 ];
 
 function optionsOf(set: DialectSet): {
