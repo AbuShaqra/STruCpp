@@ -302,6 +302,8 @@ export interface MethodDeclaration extends ASTNode {
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
   visibility: Visibility;
+  /** Written without an access specifier: PUBLIC, and PROTECTED under `--dialect iec-3`. */
+  defaultAccess?: true;
   /** Declared INTERNAL: PUBLIC where declared, PROTECTED to the programs that load the library. */
   internal?: true;
   isAbstract: boolean;

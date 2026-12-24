@@ -29,11 +29,11 @@ END_PROGRAM
 `;
 
 const METHOD_SOURCE = (narrowing: boolean): string => `FUNCTION_BLOCK FB
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_OUTPUT mo : WORD; mq : DINT; mu : USINT; END_VAR
 mo := 16#0102; mq := 300; mu := 9; M := 1;
 END_METHOD
-METHOD N : INT VAR b : UINT; r : INT; END_VAR r := THIS.M(mu => b); N := UINT_TO_INT(b); END_METHOD
+METHOD PUBLIC N : INT VAR b : UINT; r : INT; END_VAR r := THIS.M(mu => b); N := UINT_TO_INT(b); END_METHOD
 END_FUNCTION_BLOCK
 TYPE SW : STRUCT f : FB; END_STRUCT; END_TYPE
 PROGRAM Main
@@ -123,7 +123,11 @@ int main() {
       expect(errors).toEqual([
         "Cannot assign to CONSTANT variable 'K'",
         // A member FB's LTIME output into a TIME is converted: a warning by default
-        ...(label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"]),
+        ...(label === "no dialect"
+          ? []
+          : [
+              "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+            ]),
         "Cannot assign to CONSTANT variable 'K'",
         ...(strict
           ? [
@@ -168,12 +172,16 @@ int main() {
 
     it(`checks a method output against its variable (${label})`, () => {
       const r = compile(
-        "FUNCTION_BLOCK FB\nMETHOD M : INT VAR_OUTPUT ml : LTIME; END_VAR M := 0; END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; t : TIME; n : INT; END_VAR\nn := fb.M(ml => t);\nEND_PROGRAM\n",
+        "FUNCTION_BLOCK FB\nMETHOD PUBLIC M : INT VAR_OUTPUT ml : LTIME; END_VAR M := 0; END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; t : TIME; n : INT; END_VAR\nn := fb.M(ml => t);\nEND_PROGRAM\n",
         options,
       );
       // Converted through a copy: a warning by default
       expect(r.errors.map((e) => e.message)).toEqual(
-        label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"],
+        label === "no dialect"
+          ? []
+          : [
+              "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+            ],
       );
     });
   }

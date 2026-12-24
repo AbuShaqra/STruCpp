@@ -39,6 +39,7 @@ import {
 } from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
+import { unspecifiedAccess } from "./oop-rules.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
 import {
@@ -18246,7 +18247,7 @@ export class TypeChecker {
     error(
       method.visibility === "PRIVATE"
         ? `Cannot call PRIVATE method '${method.name}' of '${declaring.name}' from outside '${declaring.name}'.`
-        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
       span,
     );
   }
@@ -19822,9 +19823,11 @@ export class TypeChecker {
     target: Expression,
     scope: Scope,
     rebinding = false,
-    wholeProperty = false,
+    /** The VAR_IN_OUT `target` is the argument of: the whole value is refused too. */
+    inOut?: string,
   ): void {
     if (target.kind !== "VariableExpression") return;
+    const wholeProperty = inOut !== undefined;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
     if (this.refuseTypeAsTarget(target, scope)) return;
     const copyProperty = this.copiedPropertyValue(
@@ -19834,8 +19837,24 @@ export class TypeChecker {
       wholeProperty,
     );
     if (copyProperty === undefined) return;
+    const fields = target.fieldAccess;
+    const last =
+      target.accessChain?.at(-1)?.kind ??
+      (target.isDereference
+        ? "dereference"
+        : fields.length > 0
+          ? "field"
+          : target.subscripts.length > 0
+            ? "subscript"
+            : undefined);
+    const member =
+      last === "field"
+        ? fields.at(-1)?.toUpperCase() !== copyProperty.toUpperCase()
+        : last !== undefined;
     this.addError(
-      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
+      inOut !== undefined
+        ? `VAR_IN_OUT '${inOut}' must be bound to a variable, not ${member ? "a member of " : ""}the value of PROPERTY '${copyProperty}': its getter returns a copy`
+        : `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
       target.sourceSpan.startLine,
       target.sourceSpan.startCol,
       target.sourceSpan.file,
@@ -32477,7 +32496,7 @@ export class TypeChecker {
       return;
     }
     if (this.hidesGlobalAsOwnProperty(value)) {
-      this.refuseStoreIntoPropertyValue(value, scope, true, true);
+      this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
       return;
     }
     const constant = this.writeTargetInfo(value, scope);
@@ -32486,7 +32505,7 @@ export class TypeChecker {
       return;
     }
     const errorsBefore = this.errors.length;
-    this.refuseStoreIntoPropertyValue(value, scope, true, true);
+    this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
     if (this.errors.length > errorsBefore) return;
     const upper = value.name.toUpperCase();
     const sym =
@@ -42040,6 +42059,64 @@ export class TypeChecker {
     );
   }
 
+  /** A call of block `fbType` with more positional arguments than inputs and in-outs are left for. */
+  private refuseExtraFbArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    fbType: string | undefined,
+  ): void {
+    if (fbType === undefined) return;
+    // A call used as a value is refused as such
+    if (
+      call.kind === "FunctionCallExpression" &&
+      !this.statementCalls.has(call)
+    ) {
+      return;
+    }
+    const name = this.aliasBase(fbType);
+    let block = this.symbolTables.lookupFunctionBlock(name);
+    const declared = block?.name ?? name;
+    const names: string[] = [];
+    for (let depth = 0; ; depth++) {
+      // A block or base that is not known may have inputs
+      if (block === undefined || depth > 32) return;
+      const own =
+        block.libraryName !== undefined
+          ? [...block.inputs, ...block.inouts].map((v) => v.name)
+          : block.declaration.varBlocks
+              .filter(
+                (b) =>
+                  b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+              )
+              .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      for (const n of own) {
+        if (!names.includes(n.toUpperCase())) names.push(n.toUpperCase());
+      }
+      if (block.declaration?.extends === undefined) {
+        // An older archive does not record a base
+        if (
+          block.libraryName !== undefined &&
+          block.libraryMethodNames === undefined
+        ) {
+          return;
+        }
+        break;
+      }
+      block = this.symbolTables.lookupFunctionBlockBase(block);
+    }
+    const args = stripEnEno([...call.arguments]).filter((a) => !a.isOutput);
+    const claimed = claimedArgumentSlots(args, call.omittedArguments);
+    const taken = names.filter((n) => claimed.has(n)).length;
+    const positional = args.filter((a) => a.name === undefined);
+    const extra = positional[names.length - taken];
+    if (extra === undefined) return;
+    this.addError(
+      `FUNCTION_BLOCK '${declared}' takes ${names.length} argument${names.length === 1 ? "" : "s"}, got ${taken + positional.length}`,
+      extra.sourceSpan.startLine,
+      extra.sourceSpan.startCol,
+      extra.sourceSpan.file,
+    );
+  }
+
   /**
    * An FB call's `o => v` follows the rules of the assignment `v := o`, as a
    * FUNCTION's output does (checkOutputBindings): its refusals, its narrowing
@@ -42049,6 +42126,14 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
+    // A METHOD of the own block goes before a global instance of its name
+    const ownMethod =
+      this.ownMethod(expr.functionName) !== undefined ||
+      (this.currentFBName !== undefined &&
+        this.libraryChainHasMethod(this.currentFBName, expr.functionName));
+    if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
+      this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
+    }
     const hasOutput = expr.arguments.some((a) => a.isOutput);
     const allArgs = this.withOmittedArguments(
       expr.arguments,
@@ -42323,7 +42408,9 @@ export class TypeChecker {
       this.aliasBase(ownerType),
       expr.methodName,
     );
-    if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
+    if (fbType === undefined) return;
+    this.refuseExtraFbArguments(expr, fbType);
+    if (!this.isFunctionBlockName(fbType)) return;
     this.refuseArgumentDirections(
       this.blockArgumentDirections(fbType),
       expr.arguments,

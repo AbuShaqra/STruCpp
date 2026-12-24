@@ -13,14 +13,14 @@ const PROFILE = resolve(__dirname, "../../dialects/twincat3.json");
 
 const SOURCE = `FUNCTION_BLOCK FB_Relay
 VAR PUBLIC xCalls : INT; END_VAR
-METHOD On : BOOL
+METHOD PUBLIC On : BOOL
 xCalls := xCalls + 1;
 On := TRUE;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_Module
 VAR relay : FB_Relay; END_VAR
-METHOD RelayOn : BOOL
+METHOD PUBLIC RelayOn : BOOL
 RelayOn := relay.On();
 END_METHOD
 END_FUNCTION_BLOCK

@@ -276,7 +276,7 @@ END_METHOD
 END_FUNCTION_BLOCK
 ${main("d : FD;", "d();")}`;
     const message =
-      "Method 'M' in 'FD' is marked OVERRIDE but the method 'M' it inherits is PRIVATE: only the block declaring it can access it";
+      "Method 'M' of FUNCTION_BLOCK 'FD' cannot override the one of 'FA', which is PRIVATE to it";
     expect(errorsOf(privateMethod + derived)).toEqual([message]);
     expect(errorsOf(derived, { libraries: [library(privateMethod)] })).toEqual([
       message,
