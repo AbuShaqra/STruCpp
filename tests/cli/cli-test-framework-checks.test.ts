@@ -444,3 +444,76 @@ END_FUNCTION_BLOCK
     expect(r.err).toContain("s.st:2:3: error: Unclosed block comment");
   });
 });
+
+describe("the options and the exit code of a test run", () => {
+  const SOURCE = "FUNCTION Fn : INT Fn := 1; END_FUNCTION\n";
+  const PASS = "TEST 'a' ASSERT_EQ(Fn(), 1); END_TEST\n";
+  const run = (tests: string, ...args: string[]) =>
+    cli({ "s.st": SOURCE, "t.st": tests }, args);
+  const report = (r: Run): string[] =>
+    (
+      JSON.parse(r.out) as { diagnostics: Array<{ message: string }> }
+    ).diagnostics.map((d) => d.message);
+
+  it("refuse --test without a file, and write nothing", async () => {
+    const r = await run(PASS, "--test");
+    expect(r.status).toBe(2);
+    expect(r.err).toContain("--test needs a test file");
+    expect(existsSync(join(r.cwd, "s.cpp"))).toBe(false);
+  });
+
+  it.each(["", "SETUP VAR a : INT; END_VAR END_SETUP\n"])(
+    "fail where no file holds a TEST: %j",
+    async (tests) => {
+      const message = "Error: No test cases found in test files";
+      const [text, json, list] = await Promise.all([
+        run(tests, "--test", "t.st"),
+        run(tests, "--test", "t.st", "--json"),
+        run(tests, "--test", "t.st", "--list-tests"),
+      ]);
+      expect([text.status, json.status, list.status]).toEqual([1, 2, 2]);
+      expect(text.err).toContain(message);
+      expect(list.err).toContain(message);
+      expect(report(json)).toEqual([message]);
+    },
+  );
+
+  it.each([
+    ["--strictt", "error: unknown option '--strictt'"],
+    ["--dialect=iec-3", "an option's value is the next argument"],
+    ["-O2", "an option's value is the next argument"],
+  ])("refuse the unknown option %s", async (option, message) => {
+    const r = await run(PASS, "--test", "t.st", option);
+    expect(r.status).toBe(2);
+    expect(r.err).toContain(message);
+  });
+
+  it("give a JSON report where the compiler or the dialect is missing", async () => {
+    const [gpp, dialect] = await Promise.all([
+      run(PASS, "--test", "t.st", "--json", "--gpp", "no-such-gpp"),
+      run(PASS, "--test", "t.st", "--json", "--dialect", "nope"),
+    ]);
+    expect([gpp.status, dialect.status]).toEqual([2, 2]);
+    expect(report(gpp)).toEqual(["compiler 'no-such-gpp' not found"]);
+    expect(report(dialect)[0]).toContain("unknown dialect 'nope'");
+  });
+
+  it.skipIf(!hasGpp)(
+    "give the first error of g++ in the report",
+    async () => {
+      const r = await cli(
+        {
+          "s.st":
+            "FUNCTION Fn : INT VAR i : INT; END_VAR {external no_such_name(); } Fn := i; END_FUNCTION\n",
+          "t.st": PASS,
+        },
+        ["--test", "t.st", "--json"],
+      );
+      expect(r.status).toBe(2);
+      expect(report(r)[0]).toMatch(
+        /^C\+\+ compilation failed: \S+: error: .*no_such_name/,
+      );
+    },
+    120000,
+  );
+});

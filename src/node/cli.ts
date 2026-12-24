@@ -481,9 +481,20 @@ function parseArgs(args: string[]): CLIOptions {
       i--;
     } else if (arg !== undefined && !arg.startsWith("-")) {
       options.inputs.push(arg);
+    } else if (arg !== undefined) {
+      const hint = /^(-O\d|--?[a-zA-Z][\w-]*=)/.test(arg)
+        ? "; an option's value is the next argument"
+        : "";
+      console.error(`error: unknown option '${arg}'${hint}`);
+      process.exit(2);
     }
 
     i++;
+  }
+
+  if (options.testSpecified && options.test.length === 0) {
+    console.error("error: --test needs a test file");
+    process.exit(2);
   }
 
   if (options.compileLibs !== undefined) {
@@ -786,6 +797,9 @@ function checkDialect(options: CLIOptions): void {
     }
   } catch (e) {
     if (!(e instanceof DialectError)) throw e;
+    if (options.json && options.test.length > 0) {
+      failTestMode(options, `error: ${e.message}`);
+    }
     console.error(`error: ${e.message}`);
     process.exit(1);
   }
@@ -852,8 +866,13 @@ function hasWinget(): boolean {
 
 /**
  * Print platform-specific compiler installation instructions and exit.
+ * `report` first gives a test run's JSON report, which exits 2.
  */
-function printCompilerNotFound(compiler: string, flag: string): never {
+function printCompilerNotFound(
+  compiler: string,
+  flag: string,
+  report = false,
+): never {
   console.error(
     `\nError: ${compiler === "g++" || compiler === "clang++" ? "C++" : "C"} compiler '${compiler}' not found.\n`,
   );
@@ -886,7 +905,11 @@ function printCompilerNotFound(compiler: string, flag: string): never {
   }
 
   console.error(`\n  Or specify a custom compiler with --${flag} <path>`);
-  process.exit(1);
+  if (report) {
+    const message = `compiler '${compiler}' not found`;
+    printTestJson([], [{ severity: "error", message }], NO_TESTS);
+  }
+  process.exit(report ? 2 : 1);
 }
 
 /**
@@ -895,7 +918,11 @@ function printCompilerNotFound(compiler: string, flag: string): never {
  */
 function ensureCompilersAvailable(options: CLIOptions, needsCC: boolean): void {
   if (!isCompilerAvailable(options.gpp)) {
-    printCompilerNotFound(options.gpp, "gpp");
+    printCompilerNotFound(
+      options.gpp,
+      "gpp",
+      options.json && options.test.length > 0,
+    );
   }
   if (needsCC && !isCompilerAvailable(options.cc)) {
     printCompilerNotFound(options.cc, "cc");
@@ -1427,10 +1454,6 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     }
   }
 
-  if (testFiles.length === 0) {
-    failTestMode(options, "Error: No test cases found in test files");
-  }
-
   // The run's features reach the test files (checked already by checkDialect),
   // and the test main's SETUP instances run their FB_init under the same ones.
   const testDialect = resolveDialect(
@@ -1462,6 +1485,9 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     if (testErrors.length > 0) {
       failTestMode(options, "Error in test files:\n", testErrors, testSources);
     }
+  }
+  if (testFiles.every((tf) => tf.testCases.length === 0)) {
+    failTestMode(options, "Error: No test cases found in test files");
   }
 
   return {
@@ -1699,15 +1725,10 @@ function runTestMode(options: CLIOptions): void {
     );
     exitCode = outcome.exitCode;
     if (options.json) {
-      if (!outcome.built) {
+      if (outcome.buildFailure !== undefined) {
         printTestJson(
           [],
-          [
-            {
-              severity: "error",
-              message: "the test build or run failed; see stderr",
-            },
-          ],
+          [{ severity: "error", message: outcome.buildFailure }],
           NO_TESTS,
         );
         exitCode = 2;
@@ -1728,6 +1749,13 @@ function runTestMode(options: CLIOptions): void {
   process.exit(exitCode);
 }
 
+interface TestRunOutcome {
+  exitCode: number;
+  stdout: string;
+  /** Why no test ran; undefined once the runner was built. */
+  buildFailure?: string;
+}
+
 /**
  * Write the generated sources into `tempDir`, build the test runner with g++
  * and run it. Returns the process exit code; never calls `process.exit`, so the
@@ -1739,7 +1767,7 @@ function buildAndRunTests(
   cppCode: string,
   testMainCpp: string,
   options: CLIOptions,
-): { exitCode: number; stdout: string; built: boolean } {
+): TestRunOutcome {
   writeFileSync(join(tempDir, "generated.hpp"), headerCode, "utf-8");
   writeFileSync(join(tempDir, "generated.cpp"), cppCode, "utf-8");
   writeFileSync(join(tempDir, "test_main.cpp"), testMainCpp, "utf-8");
@@ -1751,7 +1779,11 @@ function buildAndRunTests(
       "Error: Could not locate runtime include directory.\n" +
         '  Use --cxx-flags "-I/path/to/runtime/include" to specify it.',
     );
-    return { exitCode: 1, stdout: "", built: false };
+    return {
+      exitCode: 1,
+      stdout: "",
+      buildFailure: "the runtime include directory was not found",
+    };
   }
 
   // 7. Compile with g++
@@ -1791,7 +1823,12 @@ function buildAndRunTests(
       : "";
     console.error("Error: C++ compilation failed:");
     if (stderr) console.error(stderr);
-    return { exitCode: 1, stdout: "", built: false };
+    const first = /^.*\berror: .*$/m.exec(stderr)?.[0] ?? "see stderr";
+    return {
+      exitCode: 1,
+      stdout: "",
+      buildFailure: `C++ compilation failed: ${first.replaceAll(join(tempDir, "/"), "")}`,
+    };
   }
 
   // 8. Execute test binary and collect results
@@ -1816,7 +1853,7 @@ function buildAndRunTests(
     exitCode = execErr.status ?? 1;
   }
 
-  return { exitCode, stdout, built: true };
+  return { exitCode, stdout };
 }
 
 /**
