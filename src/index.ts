@@ -1051,6 +1051,8 @@ function renameNeededClashes(
   renames: ClashRenames,
   /** A library is being compiled: its dependencies keep their declared names. */
   keepNames: boolean,
+  /** The libraries' global instances run their FB_init. */
+  fbInit: boolean,
 ): CompileError[] {
   // A rename can make a renamed chunk's dependencies needed: a few rounds
   for (let round = 0; round < 8; round++) {
@@ -1059,6 +1061,7 @@ function renameNeededClashes(
       archives,
       userDeclaredNames(ast, archives),
       blocked,
+      fbInit,
     );
     const more: ClashRenames = new Map();
     for (const clash of shake.clashes) {
@@ -3379,6 +3382,7 @@ function runPipeline(
         overridden.blocked,
         clashRenames,
         mergedOptions.cppNamesAsDeclared === true,
+        hasFeature(dialect.features, FEATURES.fb_init),
       ),
     );
   }

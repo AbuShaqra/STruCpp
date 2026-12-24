@@ -28,6 +28,7 @@ const buildLibrary = (
   name: string,
   source: string,
   dependencies: StlibArchive[] = [],
+  features: string[] = ON,
 ) =>
   compileStlib([{ source, fileName: `${name}.st` }], {
     name,
@@ -35,15 +36,16 @@ const buildLibrary = (
     namespace: "strucpp",
     stNamespace: name,
     dependencies: [...dependencies, ...BUNDLED],
-    features: ON,
+    features,
   });
 
 const library = (
   name: string,
   source: string,
   dependencies: StlibArchive[] = [],
+  features: string[] = ON,
 ): StlibArchive => {
-  const r = buildLibrary(name, source, dependencies);
+  const r = buildLibrary(name, source, dependencies, features);
   expect(r.errors).toEqual([]);
   return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
 };
@@ -52,9 +54,10 @@ const build = (
   source: string,
   libraries: StlibArchive[],
   bundledFirst = false,
+  features: string[] = ON,
 ) =>
   compile(source, {
-    features: ON,
+    features,
     libraries: bundledFirst
       ? [...BUNDLED, ...libraries]
       : [...libraries, ...BUNDLED],
@@ -81,8 +84,9 @@ const run = (
   libraries: StlibArchive[],
   outputs: number,
   bundledFirst = false,
+  features: string[] = ON,
 ): string => {
-  const r = build(source, libraries, bundledFirst);
+  const r = build(source, libraries, bundledFirst, features);
   expect(r.errors.map((e) => e.message)).toEqual([]);
   const values = Array.from(
     { length: outputs },
@@ -244,6 +248,54 @@ END_PROGRAM
         4,
       ),
     ).toBe("6 77 4 333");
+  });
+});
+
+describe.skipIf(!hasGpp)("global instances two libraries declare", () => {
+  const FB_INIT = [...ON, "+fb_init"];
+  const source = (k: number): string => `FUNCTION_BLOCK FI
+VAR v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; a : INT; END_VAR
+v := a * ${k};
+END_METHOD
+METHOD Get : INT Get := v; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FJ
+VAR w : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+w := gi.Get() + g;
+END_METHOD
+METHOD Get : INT Get := w; END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL g : INT := ${k}; gi : FI(a := 10); gj : FJ; END_VAR
+`;
+
+  it("run their own library's FB_init, also under a library built on the second", () => {
+    const a = library("GIA", source(1), [], FB_INIT);
+    const b = library("GIB", source(2), [], FB_INIT);
+    const user = library(
+      "GIU",
+      `FUNCTION_BLOCK LX
+VAR i : GIB.FJ; END_VAR
+METHOD Q : INT
+GIB.g := GIB.g + 1; Q := i.Get() * 10 + GIB.g + GIB.gi.Get() * 1000;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+      [a, b],
+      FB_INIT,
+    );
+    const program = `PROGRAM Main
+VAR l : GIB.FI(a := 7); q : LX; o1, o2, o3, o4, o5, o6 : INT; END_VAR
+o1 := GIA.gi.Get(); o2 := GIB.gi.Get(); o3 := GIA.gj.Get(); o4 := GIB.gj.Get();
+o5 := l.Get(); o6 := q.Q();
+END_PROGRAM
+`;
+    const expected = "10 20 11 22 14 20223";
+    expect(run(program, [a, b, user], 6, false, FB_INIT)).toBe(expected);
+    expect(run(program, [user, b, a], 6, false, FB_INIT)).toBe(expected);
   });
 });
 
