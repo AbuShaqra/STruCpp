@@ -51429,7 +51429,7 @@ export class TypeChecker {
     let current = unparenthesized(value);
     for (let depth = 0; depth < 32; depth++) {
       if (!this.isBareName(current)) break;
-      const symbol = scope.lookup((current as VariableExpression).name);
+      const symbol = scope.lookup(current.name);
       if (
         !isConstantSymbol(symbol) ||
         (symbol?.kind !== "constant" && symbol?.kind !== "variable") ||
