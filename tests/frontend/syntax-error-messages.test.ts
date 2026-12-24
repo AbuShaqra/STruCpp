@@ -172,6 +172,37 @@ describe("an access specifier for a name", () => {
     );
   });
 
+  const block = (body: string): string =>
+    `FUNCTION_BLOCK F ${body} END_FUNCTION_BLOCK`;
+
+  it.each([
+    "TYPE Public : INT; END_TYPE",
+    "TYPE a : INT; Public : STRUCT b : INT; END_STRUCT; END_TYPE",
+    "TYPE s : STRUCT Public : INT; END_STRUCT; END_TYPE",
+    "TYPE e : (Public, a); END_TYPE",
+    "TYPE e : (a, Public); END_TYPE",
+    "PROGRAM Main VAR Public : INT; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR a : INT; Public : INT; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR Public, a : INT; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR a, Public : INT; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR a : Public; END_VAR END_PROGRAM",
+    "PROGRAM Main VAR a : INT; END_VAR Public := 3; END_PROGRAM",
+    "PROGRAM Main VAR a : INT; END_VAR a := Public; END_PROGRAM",
+    "FUNCTION G : INT VAR_INPUT Public : INT; END_VAR END_FUNCTION",
+    "VAR_GLOBAL Public : INT; END_VAR",
+    "VAR_GLOBAL CONSTANT Public : INT := 3; END_VAR",
+    block("VAR PUBLIC Public : INT; END_VAR"),
+    block("METHOD m VAR_INPUT Public : INT; END_VAR END_METHOD"),
+    block("METHOD Public : INT END_METHOD"),
+    block("METHOD PUBLIC Public : INT END_METHOD"),
+    block("PROPERTY Public : INT GET END_GET END_PROPERTY"),
+    "INTERFACE i METHOD Public : INT END_METHOD END_INTERFACE",
+  ])("%s", (source) => {
+    expect(compile(source).errors[0]!.suggestion).toContain(
+      "`PUBLIC` is a keyword of IEC 61131-3 and cannot be a name; rename it.",
+    );
+  });
+
   it("nothing is said of a specifier in its place", () => {
     expect(
       reported(
