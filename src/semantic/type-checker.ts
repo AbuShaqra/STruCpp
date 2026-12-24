@@ -14635,6 +14635,7 @@ export class TypeChecker {
               callResult: true,
             },
         owner,
+        scope,
       );
       if (method) this.calledMethods.set(expr, method);
       const chainInputs =
@@ -15386,66 +15387,8 @@ export class TypeChecker {
       (a) => a.name === undefined && !a.isOutput,
     );
     if (found.fromAction === true) {
-      if (
-        !this.strict &&
-        hasFeature(this.features, FEATURES.action_arguments)
-      ) {
-        if (isProgram) {
-          this.checkProgramActionArguments(
-            owner,
-            expr.arguments,
-            expr.omittedArguments,
-            scope,
-          );
-        } else {
-          this.checkFbCallArgumentNames(
-            {
-              kind: "TypeReference",
-              sourceSpan: expr.sourceSpan,
-              name: owner,
-              isReference: false,
-              referenceKind: "none",
-            },
-            expr.arguments,
-            expr.omittedArguments,
-          );
-          this.checkFbOutputs(owner, expr.arguments, scope);
-        }
-        const inputNames = this.actionInputNames(owner);
-        if (inputNames !== undefined) {
-          const claimed = new Set(
-            allArgs
-              .filter((a) => a.name !== undefined && !a.isOutput)
-              .map((a) => a.name!.toUpperCase()),
-          );
-          const freeNames = inputNames.filter(
-            (name) => !claimed.has(name.toUpperCase()),
-          );
-          if (positional.length > freeNames.length) {
-            const extra = positional[freeNames.length]!;
-            this.addError(
-              `ACTION '${found.name}' of '${ownerName}' takes ${freeNames.length} argument${freeNames.length === 1 ? "" : "s"}, got ${positional.length}`,
-              extra.sourceSpan.startLine,
-              extra.sourceSpan.startCol,
-              extra.sourceSpan.file,
-            );
-          }
-          if (isProgram) {
-            const inouts = this.programInOutNames(owner);
-            positional.forEach((arg, i) => {
-              const target = freeNames[i];
-              if (target === undefined || !inouts.has(target.toUpperCase())) {
-                return;
-              }
-              this.addError(
-                `PROGRAM '${ownerName}' VAR_IN_OUT '${target}' cannot be bound by an ACTION call`,
-                arg.sourceSpan.startLine,
-                arg.sourceSpan.startCol,
-                arg.sourceSpan.file,
-              );
-            });
-          }
-        }
+      if (this.bindsActionArguments(found)) {
+        this.checkActionArguments(found, owner, ownerName, expr, scope);
         return;
       }
       if (positional.length > 0) {
@@ -15465,6 +15408,90 @@ export class TypeChecker {
         arg.sourceSpan.startCol,
         arg.sourceSpan.file,
       );
+    }
+  }
+
+  /** Whether a call of `method` binds its arguments to the owner block's inputs and outputs. */
+  private bindsActionArguments(method: MethodDeclaration): boolean {
+    return (
+      method.fromAction === true &&
+      !this.strict &&
+      hasFeature(this.features, FEATURES.action_arguments)
+    );
+  }
+
+  /** The arguments of `expr`, a call of the ACTION `found` of the block or PROGRAM `owner`. */
+  private checkActionArguments(
+    found: MethodDeclaration,
+    owner: string,
+    ownerName: string,
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    const isProgram =
+      declarationNamed(this.ast?.programs, owner.toUpperCase()) !== undefined;
+    const allArgs = this.withOmittedArguments(
+      expr.arguments,
+      expr.omittedArguments,
+    );
+    const positional = allArgs.filter(
+      (a) => a.name === undefined && !a.isOutput,
+    );
+    if (isProgram) {
+      this.checkProgramActionArguments(
+        owner,
+        expr.arguments,
+        expr.omittedArguments,
+        scope,
+      );
+    } else {
+      this.checkFbCallArgumentNames(
+        {
+          kind: "TypeReference",
+          sourceSpan: expr.sourceSpan,
+          name: owner,
+          isReference: false,
+          referenceKind: "none",
+        },
+        expr.arguments,
+        expr.omittedArguments,
+      );
+      this.checkFbOutputs(owner, expr.arguments, scope);
+    }
+    const inputNames = this.actionInputNames(owner);
+    if (inputNames !== undefined) {
+      const claimed = new Set(
+        allArgs
+          .filter((a) => a.name !== undefined && !a.isOutput)
+          .map((a) => a.name!.toUpperCase()),
+      );
+      const freeNames = inputNames.filter(
+        (name) => !claimed.has(name.toUpperCase()),
+      );
+      if (positional.length > freeNames.length) {
+        const extra = positional[freeNames.length]!;
+        this.addError(
+          `ACTION '${found.name}' of '${ownerName}' takes ${freeNames.length} argument${freeNames.length === 1 ? "" : "s"}, got ${positional.length}`,
+          extra.sourceSpan.startLine,
+          extra.sourceSpan.startCol,
+          extra.sourceSpan.file,
+        );
+      }
+      if (isProgram) {
+        const inouts = this.programInOutNames(owner);
+        positional.forEach((arg, i) => {
+          const target = freeNames[i];
+          if (target === undefined || !inouts.has(target.toUpperCase())) {
+            return;
+          }
+          this.addError(
+            `PROGRAM '${ownerName}' VAR_IN_OUT '${target}' cannot be bound by an ACTION call`,
+            arg.sourceSpan.startLine,
+            arg.sourceSpan.startCol,
+            arg.sourceSpan.file,
+          );
+        });
+      }
     }
   }
 
@@ -15756,6 +15783,7 @@ export class TypeChecker {
     expr: MethodCallExpression,
     object: { text: string; span: SourceSpan; callResult?: true },
     owner: AccessType | undefined,
+    scope: Scope,
   ): MethodDeclaration | undefined {
     if (!owner || !this.ast) return undefined;
     // `F().M()` with F : RQ and TYPE RQ : REFERENCE TO IQ
@@ -15886,7 +15914,11 @@ export class TypeChecker {
         error,
       );
       const recorded = this.libraryChainMethod(upper, expr.methodName);
-      if (recorded !== undefined) {
+      if (recorded !== undefined && this.bindsActionArguments(recorded)) {
+        if (report) {
+          this.checkActionArguments(recorded, upper, owner.name, expr, scope);
+        }
+      } else if (recorded !== undefined) {
         this.checkChainMethodArguments(expr, recorded, owner.name, error);
       } else if (report) {
         this.checkLibraryMethodCall(
@@ -15899,7 +15931,13 @@ export class TypeChecker {
     }
     if (found === "action") return undefined;
     this.checkChainMethodAccess(found, expr.sourceSpan, error);
-    this.checkChainMethodArguments(expr, found, owner.name, error);
+    if (this.bindsActionArguments(found)) {
+      if (report) {
+        this.checkActionArguments(found, upper, owner.name, expr, scope);
+      }
+    } else {
+      this.checkChainMethodArguments(expr, found, owner.name, error);
+    }
     return found;
   }
 

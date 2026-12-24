@@ -1298,6 +1298,15 @@ interface VarInstMember {
   computed?: string;
 }
 
+/** An ACTION a call statement names: the block it belongs to and how it is reached. */
+interface ActionReceiver {
+  ownerType: string;
+  actionName: string;
+  method: MethodDeclaration;
+  receiver: () => string;
+  call: (name: string, target: string) => string;
+}
+
 /**
  * C++ code generator for IEC 61131-3 programs.
  */
@@ -9636,10 +9645,7 @@ export class CodeGenerator {
         this.generateRefAssignStatement(stmt, indent);
         break;
       case "FunctionCallStatement": {
-        if (
-          stmt.call.kind === "FunctionCallExpression" &&
-          this.generateActionCallStatement(stmt.call, indent)
-        ) {
+        if (this.generateActionCallStatement(stmt.call, indent)) {
           break;
         }
         const memberInstanceCall =
@@ -20559,11 +20565,21 @@ export class CodeGenerator {
     );
   }
 
-  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
+  /** The object `expr` calls a METHOD of; through an INTERFACE, the instance it refers to. */
+  private methodCallReceiver(
+    expr: MethodCallExpression,
+    ownerType: string | undefined,
+  ): string {
     const read = this.generateExpression(expr.object);
     const obj = this.returnsReference(expr.object)
       ? this.refTarget(`(${read})`, this.callResultName(expr.object), expr)
       : this.referencePropertyTarget(expr.object, read);
+    return ownerType !== undefined && this.isInterfaceType(ownerType)
+      ? `itf_ref(${obj})`
+      : obj;
+  }
+
+  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodOwnerTypeName(
       this.methodCallOwnerType(expr.object),
@@ -20575,11 +20591,7 @@ export class CodeGenerator {
         ? this.resolveMethodName(ownerType, expr.methodName)
         : this.resolveMethodNameGlobal(expr.methodName),
     );
-    // Through an interface, the call goes to the instance it refers to.
-    const receiver =
-      ownerType !== undefined && this.isInterfaceType(ownerType)
-        ? `itf_ref(${obj})`
-        : obj;
+    const receiver = this.methodCallReceiver(expr, ownerType);
     const defaultCall = this.defaultCallContext(ownerType, receiver);
     const callReceiver = (): string => defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
@@ -20611,24 +20623,41 @@ export class CodeGenerator {
     );
   }
 
-  /**
-   * `fb.Action(x := 1, o => y)`: assign the block's inputs, run the action,
-   * then capture its outputs, as an FB call with the action body.
-   */
-  private generateActionCallStatement(
+  /** The ACTION `a.b.Act(...)`, `arr[i].Act(...)` or `F().Act(...)` calls, and its instance. */
+  private chainActionReceiver(
+    expr: MethodCallExpression,
+  ): ActionReceiver | undefined {
+    const ownerType = this.methodOwnerTypeName(
+      this.methodCallOwnerType(expr.object),
+    );
+    if (ownerType === undefined) return undefined;
+    const method = this.findMethodDeclaration(ownerType, expr.methodName);
+    if (method?.fromAction !== true) return undefined;
+    const hiddenOwner = this.hiddenMethodOwner(ownerType, expr.methodName);
+    return {
+      ownerType,
+      actionName: expr.methodName,
+      method,
+      receiver: () => this.methodCallReceiver(expr, ownerType),
+      call: (name, target) =>
+        hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}&>(${target}).${name}()`
+          : `${target}.${name}()`,
+    };
+  }
+
+  /** The ACTION `Act(...)`, `inst.Act(...)`, `THIS.Act(...)` or `SUPER.Act(...)` calls, and its instance. */
+  private actionReceiver(
     expr: FunctionCallExpression,
-    indent: string,
-  ): boolean {
-    if (expr.instance !== undefined || expr.arguments.length === 0) {
-      return false;
-    }
+  ): ActionReceiver | undefined {
+    if (expr.instance !== undefined) return undefined;
     const dotted = expr.functionName.includes(".");
     const dot = expr.functionName.indexOf(".");
     const prefix = dotted ? expr.functionName.slice(0, dot) : "";
     const actionName = dotted
       ? expr.functionName.slice(dot + 1)
       : expr.functionName;
-    if (actionName.includes(".")) return false;
+    if (actionName.includes(".")) return undefined;
     const prefixUpper = prefix.toUpperCase();
     const varType = dotted
       ? this.currentScopeVarTypes.get(prefixUpper)
@@ -20642,13 +20671,13 @@ export class CodeGenerator {
       prefixUpper === this.currentProgramName?.toUpperCase()
     ) {
       const owner = this.currentFBName ?? this.currentProgramName;
-      if (owner === undefined) return false;
+      if (owner === undefined) return undefined;
       ownerType = this.methodOwnerTypeName(owner) ?? owner;
       receiver = "(*this)";
       call = (name, target) => `${target}.${name}()`;
     } else if (prefixUpper === "SUPER" && this.currentFBExtends) {
       ownerType = this.methodOwnerTypeName(this.currentFBExtends);
-      if (ownerType === undefined) return false;
+      if (ownerType === undefined) return undefined;
       const declaring = this.methodDeclaringClass(
         this.currentFBExtends,
         actionName,
@@ -20658,7 +20687,7 @@ export class CodeGenerator {
     } else {
       const reachedProgram = this.reachedProgramNamed(prefix);
       ownerType = this.methodOwnerTypeName(this.dottedCallOwnerType(prefix));
-      if (ownerType === undefined) return false;
+      if (ownerType === undefined) return undefined;
       const instance = (): string =>
         this.generateExpression({
           kind: "VariableExpression",
@@ -20699,7 +20728,26 @@ export class CodeGenerator {
       call = (name, target) => `${target}.${name}()`;
     }
     const method = this.findMethodDeclaration(ownerType, actionName);
-    if (method?.fromAction !== true) return false;
+    if (method?.fromAction !== true) return undefined;
+    const instance = receiver;
+    return { ownerType, actionName, method, receiver: () => instance, call };
+  }
+
+  /**
+   * `fb.Action(x := 1, o => y)`: assign the block's inputs, run the action,
+   * then capture its outputs, as an FB call with the action body.
+   */
+  private generateActionCallStatement(
+    expr: FunctionCallExpression | MethodCallExpression,
+    indent: string,
+  ): boolean {
+    if (expr.arguments.length === 0) return false;
+    const called =
+      expr.kind === "MethodCallExpression"
+        ? this.chainActionReceiver(expr)
+        : this.actionReceiver(expr);
+    if (called === undefined) return false;
+    const { ownerType, actionName, method, receiver, call } = called;
     const resolved = this.methodCppName(
       ownerType,
       method.name,
@@ -20732,7 +20780,7 @@ export class CodeGenerator {
     const recv = `__act_${this.tempVarCounter++}`;
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
-    this.emit(`${inner}auto&& ${recv} = ${receiver};`);
+    this.emit(`${inner}auto&& ${recv} = ${receiver()};`);
     const unbinds: string[] = [];
     const copyOuts: Array<{ target: Expression; source: string }> = [];
     const held: Expression[] = [];

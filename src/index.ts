@@ -116,6 +116,12 @@ import {
   lowerInputDefaults,
 } from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import {
+  blankRanges,
+  unusedUnparsed,
+  type ParsedText,
+  type TextRange,
+} from "./semantic/unparsed-declarations.js";
 import { lowerPropertyCalls } from "./semantic/lower-property-calls.js";
 import { qualifyOwnPropertyNames } from "./semantic/own-property-names.js";
 import { nameDeclaredNulls } from "./semantic/null-names.js";
@@ -2065,7 +2071,10 @@ function runPipeline(
       mergedOptions.filePragmaDefines,
       iec3Rules,
     );
-    effectiveSource = prepared.text;
+    effectiveSource = blankRanges(
+      prepared.text,
+      unused?.skipped.get(mergedOptions.fileName ?? "main.st"),
+    );
     if (prepared.operandOrigins.length > 0) {
       ilOrigins.set(
         mergedOptions.fileName ?? "main.st",
@@ -2285,7 +2294,10 @@ function runPipeline(
           addlSource.pragmaDefines,
           iec3Rules,
         );
-        const effectiveAddlSource = prepared.text;
+        const effectiveAddlSource = blankRanges(
+          prepared.text,
+          unused?.skipped.get(addlSource.fileName),
+        );
         if (prepared.operandOrigins.length > 0) {
           ilOrigins.set(addlSource.fileName, prepared.operandOrigins);
         }
@@ -2411,15 +2423,25 @@ function runPipeline(
     }
 
     ast = mergeCompilationUnits(units);
-    if (
-      unused !== undefined &&
-      // A repaired tree may lack the use of a declaration
-      !recovered &&
+    const leavesUnusedOut =
       unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&
       (mergedOptions.usedNames !== undefined ||
-        (ast.programs.length > 0 && mergedOptions.isTestBuild !== true))
-    ) {
+        (ast.programs.length > 0 && mergedOptions.isTestBuild !== true));
+    if (unused !== undefined && recovered && leavesUnusedOut) {
+      unused.unparsed = new Map(
+        [...tokensByFile].map(([file, fileTokens]) => [
+          file,
+          {
+            text: sourcesByFile.get(file) ?? "",
+            tokens: fileTokens,
+            errors: parseErrorsByFile.get(file) ?? [],
+          },
+        ]),
+      );
+    }
+    // A repaired tree may lack the use of a declaration
+    if (unused !== undefined && !recovered && leavesUnusedOut) {
       unused.found = unusedDeclarations(ast, mergedOptions.usedNames ?? []);
       withoutDeclarations(
         ast,
@@ -3712,6 +3734,10 @@ interface UnusedPass {
   found: UnusedDeclaration[];
   /** By {@link UnusedDeclaration.text}. */
   leftOut: ReadonlySet<string>;
+  /** By file, the text with syntax errors that is left out. */
+  skipped: ReadonlyMap<string, readonly TextRange[]>;
+  /** The files of a parse with syntax errors, where some may be left out. */
+  unparsed?: ReadonlyMap<string, ParsedText>;
 }
 
 /**
@@ -3726,12 +3752,38 @@ function withoutUnused<
   run: (unused: UnusedPass) => R,
 ): { first: R; result: R } {
   const primaryFile = options.fileName ?? defaultOptions.fileName ?? "main.st";
-  const pass: UnusedPass = { found: [], leftOut: new Set() };
+  const pass: UnusedPass = {
+    found: [],
+    leftOut: new Set(),
+    skipped: new Map(),
+  };
   const first = run(pass);
   let result = first;
   const reported = new Map<string, CompileError>();
   const keyOf = (e: CompileError): string =>
     `${e.file}:${e.line}:${e.column}:${e.message}`;
+  const asWarning = (
+    error: CompileError,
+    declaration: string,
+  ): CompileError => ({
+    ...error,
+    severity: "warning",
+    message: `${error.message} (a warning: no PROGRAM uses ${declaration}, so it is not compiled)`,
+  });
+  // Syntax errors first: what a repaired tree reaches is not known
+  if (pass.unparsed !== undefined) {
+    const { skipped, errors } = unusedUnparsed(
+      pass.unparsed,
+      options.usedNames ?? [],
+    );
+    if (skipped.size > 0) {
+      for (const { error, declaration } of errors) {
+        reported.set(keyOf(error), asWarning(error, declaration));
+      }
+      pass.skipped = skipped;
+      result = run(pass);
+    }
+  }
   const leftOut = new Set<string>();
   // The errors of later stages show once those of earlier ones are gone
   while (result.errors.length > 0) {
@@ -3744,11 +3796,7 @@ function withoutUnused<
       const at = declarationAt(pass.found, error, primaryFile);
       if (at === undefined || leftOut.has(at.text)) continue;
       failing.add(at);
-      reported.set(keyOf(error), {
-        ...error,
-        severity: "warning",
-        message: `${error.message} (a warning: no PROGRAM uses ${at.text}, so it is not compiled)`,
-      });
+      reported.set(keyOf(error), asWarning(error, at.text));
     }
     if (failing.size === 0) break;
     for (const d of withDependents(
