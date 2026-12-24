@@ -291,3 +291,17 @@ TEST 'b' VAR c1 : INT; x : ARRAY[0..c1] OF INT; END_VAR END_TEST`,
     TIMEOUT,
   );
 });
+
+it("--strict refuses the reserved names a test file declares", async () => {
+  const files = [
+    `FUNCTION F : INT F := 1; END_FUNCTION`,
+    `SETUP VAR on : INT; END_VAR END_SETUP
+TEST 'a' VAR step : INT; e : (move, other); END_VAR END_TEST`,
+  ] as const;
+  const strict = await test(...files, "--strict", "--list-tests");
+  expect(strict.status).not.toBe(0);
+  expect(strict.text).toContain("t.st:1:11: error: ON is a reserved name");
+  expect(strict.text).toContain("t.st:2:14: error: STEP is a reserved name");
+  expect(strict.text).toContain("t.st:2:31: error: MOVE is a reserved name");
+  expect((await test(...files, "--list-tests")).status).toBe(0);
+}, 120_000);

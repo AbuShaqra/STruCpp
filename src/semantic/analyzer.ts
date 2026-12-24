@@ -3231,19 +3231,8 @@ export class SemanticAnalyzer {
    * FUNCTION named MOVE, which it accepts.
    */
   private validateReservedNames(ast: CompilationUnit): void {
-    const reserved = new Set(["ON", "STEP", "MOVE"]);
-    const check = (
-      name: string,
-      span: { startLine: number; startCol: number; file?: string },
-    ): void => {
-      if (!reserved.has(name.toUpperCase())) return;
-      this.addError(
-        `${name} is a reserved name`,
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
-    };
+    const check = (name: string, span: SourceSpan): void =>
+      this.refuseReservedName(name, span);
     const checkBlocks = (blocks: readonly VarBlock[]): void => {
       for (const block of blocks) {
         for (const decl of block.declarations) {
@@ -3294,6 +3283,17 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /** Refuse the declared `name` where it is one of {@link validateReservedNames}. */
+  private refuseReservedName(name: string, span: SourceSpan): void {
+    if (!["ON", "STEP", "MOVE"].includes(name.toUpperCase())) return;
+    this.addError(
+      `${name} is a reserved name`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /**
@@ -13832,6 +13832,11 @@ export class SemanticAnalyzer {
     }
     testDeclaredNames.push(...testInlineEnumerators(testFile));
     this.validateKeywordNameFeatureNames(testDeclaredNames);
+    if (this.options.strict === true) {
+      for (const { name, span } of testDeclaredNames) {
+        this.refuseReservedName(name, span);
+      }
+    }
     this.symbolTables = sourceSymbolTables;
     this.qualifiedOnlyInternalNames.clear();
     for (const block of sourceAst?.globalVarBlocks ?? []) {
