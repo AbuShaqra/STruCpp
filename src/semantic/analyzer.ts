@@ -1430,6 +1430,14 @@ export class SemanticAnalyzer {
         listScope(globalScope, {}),
       );
     }
+    // A TYPE no POU uses may still be used by a test file
+    for (const type of ast.types) {
+      if (type.defaultValue === undefined) continue;
+      type.defaultValue = resolver.rewriteDefault(
+        type.defaultValue,
+        listScope(globalScope, {}),
+      );
+    }
     // A configuration initial value must not name a qualified-only global
     // unqualified (its bare symbol was renamed away).
     const qualifiedOnlyNames = new Map<string, string>();
@@ -12658,8 +12666,11 @@ export class SemanticAnalyzer {
       }
     }
     const enabled = hasFeature(this.features, FEATURES.named_global_lists);
-    const resolver = new GlobalListResolver(lists, enabled, (d) =>
-      this.reportGlobalList(d),
+    const resolver = new GlobalListResolver(
+      lists,
+      enabled,
+      (d) => this.reportGlobalList(d),
+      hasFeature(this.features, FEATURES.global_scope_operator),
     );
     // A refused access is not reported again as undeclared.
     this.listRefused = resolver.refused;

@@ -844,6 +844,11 @@ export class GlobalListResolver {
     }
   }
 
+  /** Rewrite every qualified access in a TYPE's default, in place. */
+  rewriteDefault(value: Expression, scope: GlobalListScope): Expression {
+    return this.idle ? value : this.rewriteExpression(value, scope);
+  }
+
   /** Where the ambiguous `name` is declared. */
   private places(name: string, owners: readonly string[]): string {
     const type = this.lists.enumValues.get(name.toUpperCase());

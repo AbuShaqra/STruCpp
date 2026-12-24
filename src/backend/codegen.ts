@@ -10391,6 +10391,8 @@ export class CodeGenerator {
     for (const block of blocks) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
+        // A reference's target holds a value checked already
+        if (this.aliasReferenceKind(decl.type.name) !== undefined) continue;
         const element = this.subrangeName(this.arrayElementShape(decl.type));
         for (const name of decl.names) {
           const member = this.localCppName(name);
@@ -14095,14 +14097,17 @@ export class CodeGenerator {
         ? { name: this.currentFBName, referenceKind: "none" as const }
         : nameUpper === "SUPER" && this.currentFBExtends !== undefined
           ? { name: this.currentFBExtends, referenceKind: "none" as const }
-          : this.currentScopeVarTypeRefs.get(nameUpper);
+          : (this.currentScopeVarTypeRefs.get(nameUpper) ??
+            (nameUpper === this.currentFunctionName?.toUpperCase()
+              ? this.currentFunctionResult
+              : undefined));
     const reached = !hasAccess
       ? base
       : base === undefined
         ? undefined
         : resolveAccessType(base, target, this.accessLookup);
     const own = !hasAccess
-      ? this.scopeRefKind(nameUpper)
+      ? (this.scopeRefKind(nameUpper) ?? reached?.referenceKind)
       : reached?.referenceKind;
     // A TYPE alias of REF_TO / REFERENCE TO: the kind it names
     if ((own === undefined || own === "none") && reached !== undefined) {
@@ -21026,6 +21031,7 @@ export class CodeGenerator {
       if (!argType) continue;
       const paramType = paramTypes[i]!;
       if (paramType === "" || argType === paramType) continue;
+      if (this.aliasReferenceKind(paramType) !== undefined) continue;
       // Bare literals (no typePrefix) are untyped — always castable to param type
       if (
         this.isBareLiteral(expr) ||

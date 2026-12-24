@@ -94,6 +94,17 @@ describeIfCompilers('REPL Runner Integration Tests', () => {
     expect(output).toContain('COUNTER');
   });
 
+  it('should build a program whose variables are named like C macros', () => {
+    const st = `
+      PROGRAM Main
+        VAR SIGINT : INT := 1; SIZE_MAX : INT := 2; EINTR : INT := 3; INT_MAX : INT; END_VAR
+        INT_MAX := SIGINT + SIZE_MAX + EINTR;
+      END_PROGRAM
+    `;
+    const output = buildAndRun(st, 'run 1\nvars\nquit\n', 'macros');
+    expect(output).toContain('MAIN.INT_MAX : INT = 6');
+  });
+
   it('should execute cycles and show updated values', () => {
     const source = `
       PROGRAM Counter

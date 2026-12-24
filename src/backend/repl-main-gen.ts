@@ -125,10 +125,10 @@ export function generateReplMain(
   const lines: string[] = [];
   const ns = getProjectNamespace(projectModel);
 
-  // Includes
-  lines.push(`#include "${options.headerFileName}"`);
+  // The program's header last: it undefines the C macros its names take (SIGINT)
   lines.push('#include "iec_repl.hpp"');
   lines.push('#include "iec_cyclic.hpp"');
+  lines.push(`#include "${options.headerFileName}"`);
   lines.push("");
   lines.push(`using namespace ${ns};`);
   lines.push("using strucpp::VarTypeTag;");
