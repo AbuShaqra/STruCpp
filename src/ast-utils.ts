@@ -797,6 +797,20 @@ export function withoutParentheses(e: Expression): Expression {
   return inner;
 }
 
+/** `e` as an operand of an operator built for a call: an operation keeps the grouping it has as an argument. */
+export function groupedOperand(e: Expression): Expression {
+  return e.kind === "BinaryExpression"
+    ? {
+        kind: "ParenthesizedExpression",
+        expression: e,
+        sourceSpan: e.sourceSpan,
+        ...(e.resolvedType !== undefined
+          ? { resolvedType: e.resolvedType }
+          : {}),
+      }
+    : e;
+}
+
 /** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
 export function dividesMixedSigns(expr: Expression): boolean {
   switch (expr.kind) {
