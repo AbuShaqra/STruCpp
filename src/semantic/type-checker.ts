@@ -28981,6 +28981,62 @@ export class TypeChecker {
     });
   }
 
+  /**
+   * The untyped constants outside the integer type stored into that a
+   * standard MAX, MIN or LIMIT of `value` may return: MAX one above the type,
+   * MIN one below it, LIMIT its IN, an MN above or an MX below.
+   */
+  private limitingConstants(
+    targetType: IECType | undefined,
+    value: Expression,
+  ): Expression[] {
+    if (targetType?.typeKind !== "elementary") return [];
+    const name = this.aliasBase(
+      (targetType as ElementaryType).name,
+    ).toUpperCase();
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    if (range === undefined) return [];
+    const found: Expression[] = [];
+    const stack = [value];
+    while (stack.length > 0) {
+      const call = unparenthesized(stack.pop()!);
+      if (
+        call.kind !== "FunctionCallExpression" ||
+        call.instance !== undefined ||
+        this.ownMethod(call.functionName.toUpperCase()) ||
+        !this.isStandardFunctionName(call.functionName.toUpperCase())
+      ) {
+        continue;
+      }
+      const upper = call.functionName.toUpperCase();
+      if (upper === "SEL" || upper === "MUX") {
+        stack.push(...(this.realPowerOperands(call) ?? []));
+        continue;
+      }
+      if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") continue;
+      const args = stripEnEno(call.arguments).filter((a) => !a.isOutput);
+      // All constant: the call's own value is checked
+      if (this.constantIntegerValue(call) !== undefined) continue;
+      args.forEach((arg, i) => {
+        const v = this.constantIntegerValue(arg.value);
+        if (v === undefined) {
+          stack.push(arg.value);
+          return;
+        }
+        const role =
+          upper === "LIMIT"
+            ? (arg.name?.toUpperCase() ?? ["MN", "IN", "MX"][i])
+            : upper;
+        const above = role === "MAX" || role === "MN" || role === "IN";
+        const below = role === "MIN" || role === "MX" || role === "IN";
+        if ((above && v > range.max) || (below && v < range.min)) {
+          found.push(arg.value);
+        }
+      });
+    }
+    return found;
+  }
+
   /** `SEL(g, NULL, NULL)`, `MUX(k, NULL, NULL)`: NULL whichever input is taken. */
   private selectsOnlyNull(value: Expression): boolean {
     const inputs = this.selectedInputs(value);
@@ -30572,6 +30628,9 @@ export class TypeChecker {
     for (const input of this.selectedInputs(value)) {
       this.warnConstantOverflow(targetType, input);
       this.refuseNegativeIntoUnsigned(targetType, input);
+    }
+    for (const input of this.limitingConstants(targetType, value)) {
+      this.warnConstantOverflow(targetType, input);
     }
     if (
       targetType !== undefined &&
