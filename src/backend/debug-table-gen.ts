@@ -38,6 +38,7 @@ import { programsReachedByName } from "../semantic/program-access.js";
 import type {
   FunctionBlockSymbol,
   SymbolTables,
+  VariableSymbol,
 } from "../semantic/symbol-table.js";
 import { isElementaryType } from "../semantic/type-registry.js";
 import {
@@ -45,6 +46,10 @@ import {
   implicitEnumBaseName,
   MAX_TYPE_ALIAS_DEPTH,
 } from "../semantic/type-utils.js";
+import {
+  foldIntegerConstant,
+  subrangeBounds,
+} from "../semantic/subrange-values.js";
 import { formatArrayElementAccess } from "./codegen-utils.js";
 import {
   mangledMemberName,
@@ -118,6 +123,9 @@ export const LEAF_FLAG_RETAIN = 1 << 1;
 /** Mirrors LEAF_FLAG_SIZED_STRING in runtime/include/debug_table.hpp: a STRING(n) / WSTRING(n) leaf, n not 254. */
 export const LEAF_FLAG_SIZED_STRING = 1 << 2;
 
+/** Mirrors LEAF_FLAG_STATIC in runtime/include/debug_table.hpp: a VAR_STAT, outside every program instance. */
+export const LEAF_FLAG_STATIC = 1 << 3;
+
 /** How a reference kind reads in a "not debuggable" warning. */
 const REFERENCE_KIND_TEXT: Record<string, string> = {
   pointer_to: "a POINTER TO",
@@ -143,15 +151,24 @@ function arrayOfReferencesReason(kind: string): string {
  * back out, so it CLEARS the bit rather than merely failing to set it — and
  * that is exactly why the walk passes flags down as a parameter instead of
  * mutating shared state: a cleared bit must not leak into the next sibling.
+ *
+ * A constant is never retained: its value is the declaration's.
  */
 function applyBlockFlags(
   inherited: number,
-  block: { isConstant: boolean; isRetain: boolean; isNonRetain: boolean },
+  block: {
+    isConstant: boolean;
+    isRetain: boolean;
+    isNonRetain: boolean;
+    isStatic?: true | undefined;
+  },
 ): number {
   let flags = inherited;
   if (block.isConstant) flags |= LEAF_FLAG_READONLY;
   if (block.isRetain) flags |= LEAF_FLAG_RETAIN;
   if (block.isNonRetain) flags &= ~LEAF_FLAG_RETAIN;
+  if (block.isStatic === true) flags |= LEAF_FLAG_STATIC;
+  if (flags & LEAF_FLAG_READONLY) flags &= ~LEAF_FLAG_RETAIN;
   return flags;
 }
 
@@ -160,11 +177,12 @@ function applyBlockFlags(
  * Changing one without the other makes the editor's capacity gate disagree
  * with the firmware's own arithmetic.
  */
-const RETAIN_HEADER_SIZE = 14;
+const RETAIN_HEADER_SIZE = 16;
 
 /**
- * FNV-1a (32-bit) over the retain layout — the ordered `path|typeTag` of every
- * retained leaf.
+ * FNV-1a (32-bit) over the retain layout — the ordered `path|layout` of every
+ * retained leaf: its type tag, with a string's length, the bounds of a subrange
+ * and the values of an enumeration.
  *
  * Identity of the LAYOUT, deliberately not of the program: a body edit leaves
  * this unchanged and retained values survive, while adding, removing, retyping
@@ -176,11 +194,11 @@ const RETAIN_HEADER_SIZE = 14;
  * few lines on an AVR as well as here.
  */
 function retainLayoutHashOf(
-  vars: Array<{ path: string; tagName: TagName | "BIT" }>,
+  vars: Array<{ path: string; layout: string }>,
 ): string {
   let hash = 0x811c9dc5;
   for (const v of vars) {
-    for (const ch of `${v.path}|${v.tagName}`) {
+    for (const ch of `${v.path}|${v.layout}`) {
       hash ^= ch.codePointAt(0) ?? 0;
       // >>> 0 after the multiply: JS bitwise ops are on int32, and FNV needs the
       // product truncated to 32 unsigned bits at every step.
@@ -204,6 +222,7 @@ function flagsLiteral(flags: number): string {
   if (flags & LEAF_FLAG_READONLY) names.push("LEAF_FLAG_READONLY");
   if (flags & LEAF_FLAG_RETAIN) names.push("LEAF_FLAG_RETAIN");
   if (flags & LEAF_FLAG_SIZED_STRING) names.push("LEAF_FLAG_SIZED_STRING");
+  if (flags & LEAF_FLAG_STATIC) names.push("LEAF_FLAG_STATIC");
   const bit = flags >> LEAF_BIT_SHIFT;
   if (bit !== 0) names.push(`(${bit} << LEAF_BIT_SHIFT)`);
   return names.length > 0 ? names.join(" | ") : "0";
@@ -366,10 +385,11 @@ export interface DebugMapV2 {
     arrayIdx: number;
     elemIdx: number;
     path: string;
+    /** Bytes in the blob; for a string all it can hold, not the leaf's `size`. */
     size: number;
   }>;
   /**
-   * Total bytes the retain blob occupies: a 14-byte header plus one payload
+   * Total bytes the retain blob occupies: a 16-byte header plus one payload
    * slot per retained leaf. Matches `strucpp::retain::blob_size()`.
    *
    * Emitted so a build can be REFUSED when the target cannot hold it. Without
@@ -380,8 +400,8 @@ export interface DebugMapV2 {
   /**
    * Identity of the retain LAYOUT, not of the program.
    *
-   * FNV-1a over `path|typeTag` for each retained leaf in table order, so a body
-   * edit keeps retained values while adding, removing, retyping or reordering a
+   * FNV-1a over `path|layout` for each retained leaf in table order (its type,
+   * string length, subrange bounds, enumeration values), so a body edit keeps retained values while adding, removing, retyping or reordering a
    * retained variable invalidates them. Keying on the program MD5 instead would
    * discard retained state on every unrelated edit.
    */
@@ -464,6 +484,19 @@ interface Entry {
   capacity?: number;
 }
 
+/** One leaf of the retain blob. */
+interface RetainedLeaf {
+  arrayIdx: number;
+  elemIdx: number;
+  path: string;
+  /** Bytes the leaf takes in the blob. */
+  size: number;
+  /** What the layout hash covers beside the path. */
+  layout: string;
+  /** A STRING or WSTRING: packed from its own storage, `capacity` units of `unit` bytes. */
+  string?: { cppExpr: string; capacity: number; unit: number };
+}
+
 export function generateDebugTable(
   ast: CompilationUnit,
   projectModel: ProjectModel,
@@ -542,13 +575,7 @@ export function generateDebugTable(
   const arrays: Entry[][] = [[]];
   const leaves: DebugLeaf[] = [];
   /** Retained leaves in walk order — the order the blob packs them. */
-  const retainVars: Array<{
-    arrayIdx: number;
-    elemIdx: number;
-    path: string;
-    size: number;
-    tagName: TagName | "BIT";
-  }> = [];
+  const retainVars: RetainedLeaf[] = [];
   const skipped: Array<{ path: string; reason: string; decl?: string }> = [];
   /** The declaration (`TYPE.MEMBER`, a program's `PROG.VAR` or a global) being walked. */
   let currentDecl: string | undefined;
@@ -566,8 +593,13 @@ export function generateDebugTable(
   let silentSkips = false;
   /** The flags of the leaf being walked: a RETAIN one is warned about even in a silent walk. */
   let leafFlags = 0;
+  /** The bounds or values the type of the leaf being walked restricts it to, for the retain layout. */
+  let leafValues: string | undefined;
   /** Only RETAIN leaves are listed: inside a library block's own VAR, which the debugger does not show. */
   let retainOnly = false;
+  /** Said of a retained variable that holds an address. */
+  const notKept = (): string =>
+    (leafFlags & LEAF_FLAG_RETAIN) !== 0 ? " RETAIN does not keep it." : "";
   const skip = (item: { path: string; reason: string }): void => {
     if ((silentSkips || retainOnly) && (leafFlags & LEAF_FLAG_RETAIN) === 0) {
       return;
@@ -633,7 +665,19 @@ export function generateDebugTable(
       ...(capacity !== undefined ? { maxLength: capacity } : {}),
     });
     if (flags & LEAF_FLAG_RETAIN) {
-      retainVars.push({ arrayIdx: arrIdx, elemIdx, path, size, tagName });
+      const isString = tagName === "STRING" || tagName === "WSTRING";
+      const chars = capacity ?? DISPATCH_STRING_CAPACITY;
+      const unit = tagName === "WSTRING" ? 2 : 1;
+      retainVars.push({
+        arrayIdx: arrIdx,
+        elemIdx,
+        path,
+        size: isString ? chars * unit : size,
+        layout: isString
+          ? `${tagName}(${chars})`
+          : `${tagName}${leafValues ?? ""}`,
+        ...(isString ? { string: { cppExpr, capacity: chars, unit } } : {}),
+      });
     }
   };
 
@@ -742,6 +786,83 @@ export function generateDebugTable(
     }
   };
 
+  /** The bounds of a subrange or the values of an enumeration `name` is; undefined for another type. */
+  const restrictedValues = (name: string): string | undefined => {
+    const lookup = (upper: string): TypeDeclaration | undefined =>
+      symbolTables.lookupType(upper)?.declaration;
+    const range = subrangeBounds(name, lookup);
+    if (range !== undefined) return `(${range.lo}..${range.hi})`;
+    const def = lookup(name.toUpperCase())?.definition;
+    if (def?.kind !== "EnumDefinition") return undefined;
+    let next: bigint | undefined = 0n;
+    const values = def.members.map((m) => {
+      const value: bigint | undefined =
+        m.value === undefined
+          ? next
+          : foldIntegerConstant(m.value, undefined, true);
+      next = value === undefined ? undefined : value + 1n;
+      return `${m.name.toUpperCase()}=${value ?? "?"}`;
+    });
+    return `(${values.join(",")})`;
+  };
+
+  /** A type written out, its members included: what the bytes of a retained UNION mean. */
+  const layoutText = (typeRef: TypeReference, depth = 0): string => {
+    if (depth > 32) return typeRef.name;
+    const kind = typeRef.referenceKind ?? "none";
+    if (kind !== "none") return kind;
+    if (typeRef.arrayDimensions && typeRef.elementTypeName !== undefined) {
+      const dims = typeRef.arrayDimensions.map((d) => `${d.start}..${d.end}`);
+      const element = layoutText(
+        {
+          kind: "TypeReference",
+          sourceSpan: typeRef.sourceSpan,
+          name: typeRef.elementTypeName,
+          isReference: false,
+          referenceKind: typeRef.elementReferenceChain?.[0] ?? "none",
+          ...(typeRef.elementMaxLength !== undefined
+            ? { maxLength: typeRef.elementMaxLength }
+            : {}),
+        },
+        depth + 1,
+      );
+      return `[${dims.join(",")}]${element}`;
+    }
+    const name = typeRef.name.toUpperCase();
+    if (name === "STRING" || name === "WSTRING") {
+      return `${name}(${lengthValue(typeRef.maxLength ?? stringDefault) ?? "?"})`;
+    }
+    const def = symbolTables.lookupType(name)?.declaration?.definition;
+    if (def === undefined || IEC_NAME_TO_TAG[name] !== undefined) return name;
+    switch (def.kind) {
+      case "StructDefinition":
+        return `{${def.fields
+          .flatMap((f) =>
+            f.names.map(
+              (n) =>
+                `${n.toUpperCase()}:${f.type.bit ? "BIT" : layoutText(f.type, depth + 1)}`,
+            ),
+          )
+          .join(";")}}`;
+      case "ArrayDefinition": {
+        const dims = def.dimensions.map(
+          (d) => `${evalIntConst(d.start)}..${evalIntConst(d.end)}`,
+        );
+        return `[${dims.join(",")}]${layoutText(def.elementType, depth + 1)}`;
+      }
+      case "SubrangeDefinition":
+        return `${def.baseType.name.toUpperCase()}${restrictedValues(name) ?? ""}`;
+      case "EnumDefinition":
+        return `${def.baseType?.name.toUpperCase() ?? implicitEnumBaseName(def.members)}${restrictedValues(name) ?? ""}`;
+      case "TypeReference":
+        return def.name.toUpperCase() === name
+          ? name
+          : `${layoutText(def, depth + 1)}${restrictedValues(name) ?? ""}`;
+      default:
+        return name;
+    }
+  };
+
   /** A retained UNION is saved as the bytes of its storage. */
   const addUnionBytes = (
     path: string,
@@ -760,6 +881,8 @@ export function generateDebugTable(
       return;
     }
     for (let i = 0; i < size; i++) {
+      // The first byte stands for the layout of the whole UNION
+      leafValues = i === 0 ? layoutText(typeRef) : undefined;
       addLeaf(
         `${path}[${i}]`,
         `::strucpp::union_byte<${i}, ${size}>(${cppExpr})`,
@@ -806,7 +929,7 @@ export function generateDebugTable(
         elemIdx,
         path,
         size: 1,
-        tagName: "BIT",
+        layout: "BIT",
       });
     }
   };
@@ -996,6 +1119,16 @@ export function generateDebugTable(
           );
   };
 
+  /** The qualifiers of the section a library block's member is declared in. */
+  const libraryBlockOf = (
+    v: VariableSymbol,
+  ): Parameters<typeof applyBlockFlags>[1] => ({
+    isConstant: v.isReadOnly === true,
+    isRetain: v.isRetain,
+    isNonRetain: v.isNonRetain === true,
+    isStatic: v.isStatic,
+  });
+
   const visitFunctionBlock = (
     path: string,
     cppExpr: string,
@@ -1066,11 +1199,7 @@ export function generateDebugTable(
               `${path}.${seg}`,
               `${cppExpr}.${cpp}`,
               v.declaration.type,
-              applyBlockFlags(flags, {
-                isConstant: false,
-                isRetain: v.isRetain,
-                isNonRetain: v.isNonRetain === true,
-              }),
+              applyBlockFlags(flags, libraryBlockOf(v)),
             ),
           );
         }
@@ -1131,11 +1260,7 @@ export function generateDebugTable(
                 `${path}.${seg}`,
                 `${cppExpr}.${cpp}`,
                 v.declaration.type,
-                applyBlockFlags(flags, {
-                  isConstant: false,
-                  isRetain: v.isRetain,
-                  isNonRetain: v.isNonRetain === true,
-                }),
+                applyBlockFlags(flags, libraryBlockOf(v)),
               ),
             );
           }
@@ -1228,11 +1353,17 @@ export function generateDebugTable(
     flags: number,
   ): void => {
     const outerFlags = leafFlags;
+    const outerValues = leafValues;
     leafFlags = flags;
+    // An alias of a restricted type is walked as its base next
+    if ((flags & LEAF_FLAG_RETAIN) !== 0 && !typeRef.arrayDimensions) {
+      leafValues = restrictedValues(typeRef.name) ?? outerValues;
+    }
     try {
       visitTypeRefOf(path, cppExpr, typeRef, flags);
     } finally {
       leafFlags = outerFlags;
+      leafValues = outerValues;
     }
   };
 
@@ -1252,7 +1383,7 @@ export function generateDebugTable(
         path,
         reason:
           `${REFERENCE_KIND_TEXT[typeRef.referenceKind] ?? "reference"} holds an ` +
-          `address, which the debugger cannot show or write.`,
+          `address, which the debugger cannot show or write.${notKept()}`,
       });
       return;
     }
@@ -1263,7 +1394,10 @@ export function generateDebugTable(
         typeRef.elementReferenceChain?.[0] ??
         aliasReferenceKind(typeRef.elementTypeName);
       if (elementKind !== undefined) {
-        skip({ path, reason: arrayOfReferencesReason(elementKind) });
+        skip({
+          path,
+          reason: arrayOfReferencesReason(elementKind) + notKept(),
+        });
         return;
       }
       const elementLength = {
@@ -1345,7 +1479,7 @@ export function generateDebugTable(
         path,
         reason:
           `${REFERENCE_KIND_TEXT.interface} (${typeRef.name}) holds an ` +
-          `address, which the debugger cannot show or write.`,
+          `address, which the debugger cannot show or write.${notKept()}`,
       });
       return;
     }
@@ -1394,7 +1528,10 @@ export function generateDebugTable(
             ? ownKind
             : aliasReferenceKind(def.elementType.name);
         if (elementKind !== undefined) {
-          skip({ path, reason: arrayOfReferencesReason(elementKind) });
+          skip({
+            path,
+            reason: arrayOfReferencesReason(elementKind) + notKept(),
+          });
           return;
         }
         // TYPE MyArr: ARRAY[0..9] OF INT; END_TYPE
@@ -1922,7 +2059,7 @@ export function generateDebugTable(
             size,
           })),
           retainLayoutHash,
-          // 14 == strucpp::retain::HEADER_SIZE (iec_retain.hpp). Emitted so a
+          // RETAIN_HEADER_SIZE == strucpp::retain::HEADER_SIZE (iec_retain.hpp). Emitted so a
           // build can be refused when the target cannot hold the blob.
           retainBlobSize:
             RETAIN_HEADER_SIZE +
@@ -2015,7 +2152,7 @@ function renderCpp(
   globalArrays: boolean[],
   configGlobal: string,
   configName: string,
-  retainVars: Array<{ arrayIdx: number; elemIdx: number; path: string }>,
+  retainVars: readonly RetainedLeaf[],
   retainLayoutHash: string,
 ): string {
   const lines: string[] = [];
@@ -2188,10 +2325,25 @@ function renderCpp(
   }
   lines.push("};");
   lines.push("");
-  lines.push(`const uint16_t retain_var_count = ${retainVars.length};`);
+  lines.push(`const uint32_t retain_var_count = ${retainVars.length};`);
+  lines.push("");
+  // Strings are packed from their own storage: the debug transport cuts them.
+  lines.push("RetainString debug_retain_string(uint32_t i) noexcept {");
+  lines.push("    switch (i) {");
+  retainVars.forEach((v, i) => {
+    if (v.string === undefined) return;
+    const { cppExpr, capacity, unit } = v.string;
+    lines.push(
+      `        case ${i}: return RetainString{ (void*)&${cppExpr}, ${capacity}, ${unit} };  // ${v.path}`,
+    );
+  });
+  lines.push("        default: break;");
+  lines.push("    }");
+  lines.push("    return RetainString{ nullptr, 0, 0 };");
+  lines.push("}");
   lines.push("");
   lines.push(
-    "// Identity of the retain LAYOUT (ordered path|typeTag), not of the",
+    "// Identity of the retain LAYOUT (ordered path|type), not of the",
   );
   lines.push(
     "// program: a body edit keeps retained values, a declaration change",
