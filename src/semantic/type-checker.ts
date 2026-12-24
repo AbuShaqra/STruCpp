@@ -49252,14 +49252,19 @@ export class TypeChecker {
           : 254);
       return typeof length === "number" ? `${upper}(${length})` : undefined;
     }
-    const def = typeNamed(this.ast, upper)?.definition;
+    const own = typeNamed(this.ast, upper)?.definition;
+    // A library's subrange is recorded as an alias of its base
+    const range =
+      ranges && own?.kind !== "TypeReference"
+        ? subrangeKey(upper, this.symbolTables)
+        : undefined;
+    if (range !== undefined) return range;
+    const def = own ?? this.libraryAliasDefinition(upper);
     if (def?.kind === "TypeReference") {
       return accessLevels(def).length > 0
         ? undefined
         : this.selectionBaseKey(def, depth + 1, ranges);
     }
-    const range = ranges ? subrangeKey(upper, this.symbolTables) : undefined;
-    if (range !== undefined) return range;
     const elementary = canonicalElementaryName(
       this.subrangeBase(upper),
     ).toUpperCase();
