@@ -414,7 +414,7 @@ VAR_GLOBAL ${list} END_VAR`,
     ["s1 : S; p : REF_TO DINT := REF(s1.x);", MISMATCH],
     [
       "w : WORD; p : REF_TO BOOL := REF(w.1);",
-      "REF_TO 'p' cannot be bound to a bit of a variable: a bit has no address of its own",
+      "REF() cannot take a bit of a variable: a bit has no address of its own; copy it to a BOOL variable first",
     ],
   ])("is checked: %s", (list, message) => {
     for (const set of ["default", "iec-3", "twincat"] as const) {

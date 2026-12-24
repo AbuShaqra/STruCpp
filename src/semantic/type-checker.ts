@@ -19144,6 +19144,7 @@ export class TypeChecker {
           if (!value) continue;
           // `ADR(kc)` and `REF(kc)`, which the body checks do not reach here
           this.refuseConstantAddressesIn(value, scope);
+          this.checkGlobalRefOperand(decl, value, scope);
           let hasOperator = false;
           walkAST(value, (node) => {
             if (node.kind !== "FunctionCallExpression") return;
@@ -23942,16 +23943,16 @@ export class TypeChecker {
     );
   }
 
-  /**
-   * `p : REF_TO INT := Get()`, `:= REF(x)`: the initial value of a global
-   * REF_TO is a reference to its declared type, as a value assigned to it is;
-   * the operand exists and is no bit.
-   */
-  private validateGlobalReferenceValue(
+  /** `p : REF_TO T := REF(x)` or `ADR(x)` of a global: x exists. */
+  private checkGlobalRefOperand(
     decl: VarDeclaration,
     value: Expression,
     scope: Scope,
   ): void {
+    const shape = this.aliasExpandedShape(
+      referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+    );
+    if (shape.chain[0] !== "ref_to") return;
     const inner = unparenthesized(value);
     const operand =
       inner.kind === "RefExpression"
@@ -23959,32 +23960,36 @@ export class TypeChecker {
         : isAddressOf(inner)
           ? inner.arguments[0]?.value
           : undefined;
-    if (operand?.kind === "VariableExpression") {
-      // The analyzer does not resolve a CONFIGURATION global's initial value
-      if (
-        scope !== this.symbolTables.globalScope &&
-        scope.lookup(operand.name) === undefined &&
-        !this.isEnumValueName(operand.name)
-      ) {
-        const { startLine, startCol, file } = operand.sourceSpan;
-        this.addError(
-          `Undeclared variable '${operand.name}'`,
-          startLine,
-          startCol,
-          file,
-        );
-        return;
-      }
-    }
-    if (operand !== undefined && inner.resolvedType === undefined) {
-      this.resolveExprType(inner, scope);
-    }
+    if (operand === undefined) return;
+    // The analyzer does not resolve a CONFIGURATION global's initial value
     if (
-      operand?.kind === "VariableExpression" &&
-      this.refuseReferenceToBit(operand, `REF_TO '${decl.names[0] ?? ""}'`)
+      scope !== this.symbolTables.globalScope &&
+      operand.kind === "VariableExpression" &&
+      scope.lookup(operand.name) === undefined &&
+      !this.isEnumValueName(operand.name)
     ) {
+      const { startLine, startCol, file } = operand.sourceSpan;
+      this.addError(
+        `Undeclared variable '${operand.name}'`,
+        startLine,
+        startCol,
+        file,
+      );
       return;
     }
+    if (inner.resolvedType === undefined) this.resolveExprType(inner, scope);
+  }
+
+  /**
+   * `p : REF_TO INT := Get()`, `:= REF(x)`: the initial value of a global
+   * REF_TO is a reference to its declared type, as a value assigned to it is.
+   */
+  private validateGlobalReferenceValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const inner = unparenthesized(value);
     if (
       (inner.kind === "FunctionCallExpression" ||
         inner.kind === "MethodCallExpression") &&
