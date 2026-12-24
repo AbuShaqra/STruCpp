@@ -4258,12 +4258,14 @@ export class TypeChecker {
     this.typedElements.add(value);
     const outer = this.currentFBName;
     this.currentFBName = block;
+    this.typingInitializer = true;
     try {
       this.resolveExprType(
         value,
         this.initializerScope ?? this.symbolTables.globalScope,
       );
     } finally {
+      this.typingInitializer = false;
       this.currentFBName = outer;
     }
   }
