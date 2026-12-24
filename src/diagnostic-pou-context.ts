@@ -434,9 +434,12 @@ export function annotateErrorsWithPouContext(
             end: { line: span.endLine, column: span.endCol },
           }),
         ) ?? onLine[0];
-      // `a, b, c : INT;` is attributed to its first name, as the type
-      // checker's synthetic anchor is
-      const name = decl?.names[0];
+      // An error at none of the names of `a, b, c : INT;` is attributed to
+      // the first, as the type checker's synthetic anchor is
+      const named = decl?.nameSpans?.findIndex(
+        (span) => span.startLine === at.line && span.startCol === at.column,
+      );
+      const name = decl?.names[Math.max(0, named ?? 0)];
       if (name) err.variableName = name;
       continue;
     }

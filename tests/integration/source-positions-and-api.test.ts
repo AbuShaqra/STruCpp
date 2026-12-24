@@ -16,6 +16,7 @@ import {
   parse,
 } from "../../src/index.js";
 import type { NameReference } from "../../src/index.js";
+import { byCode } from "../../src/literal-utils.js";
 import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
 
 const F_SOURCE =
@@ -351,5 +352,95 @@ END_PROGRAM
       "NameReference",
     ]);
     expect(collectReferences(parsed, "i", "Main")).toHaveLength(4);
+  });
+});
+
+describe("messages", () => {
+  const program = `TYPE S : STRUCT
+ q : POINTER TO INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR a, myPtr : POINTER TO INT;
+ t : S;
+END_VAR
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL gp : POINTER TO INT; END_VAR
+RESOURCE R ON PLC
+TASK t1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM i1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+  it("places a variable that is not debuggable at its declaration", () => {
+    const r = compile(program, {
+      fileName: "m.st",
+      additionalSources: [
+        {
+          source:
+            "FUNCTION_BLOCK FB\nVAR\n r : REF_TO INT; END_VAR\nEND_FUNCTION_BLOCK\nPROGRAM P2 VAR f : FB; END_VAR END_PROGRAM\n",
+          fileName: "fb.st",
+        },
+      ],
+    });
+    expect(r.errors).toEqual([]);
+    const places = r.warnings
+      .filter((w) => w.message.includes("is not debuggable"))
+      .map(
+        (w) =>
+          `${w.file}:${w.line}:${w.column} ${w.message.split(" ")[0]} ${w.variableName ?? "-"}`,
+      );
+    expect(places.sort()).toEqual([
+      "m.st:2:2 I1.T.Q -",
+      "m.st:4:5 I1.A A",
+      "m.st:4:8 I1.MYPTR MYPTR",
+      "m.st:9:12 GP -",
+    ]);
+  });
+
+  it("places a member of a block at its declaration in the block's file", () => {
+    const r = compile(
+      "PROGRAM Main VAR f : FB; END_VAR END_PROGRAM\nCONFIGURATION C RESOURCE R ON PLC\nTASK t1(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM i1 WITH t1 : Main; END_RESOURCE END_CONFIGURATION\n",
+      {
+        fileName: "m.st",
+        additionalSources: [
+          {
+            source:
+              "FUNCTION_BLOCK FB\nVAR\n r : REF_TO INT; END_VAR\nEND_FUNCTION_BLOCK\n",
+            fileName: "fb.st",
+          },
+        ],
+      },
+    );
+    const found = r.warnings.find((w) =>
+      w.message.includes("is not debuggable"),
+    );
+    expect(found).toMatchObject({
+      file: "fb.st",
+      line: 3,
+      column: 2,
+      pouName: "FB",
+    });
+  });
+
+  it("spells a name nothing declares as it is written", () => {
+    const messages = (source: string) =>
+      compile(source).errors.map((e) => e.message);
+    const wrong = messages(
+      program.replace("WITH t1 : Main", "WITH uTask : NoProg"),
+    );
+    expect(wrong).toContain(
+      "Unknown program type 'NoProg' in program instance 'i1'",
+    );
+    expect(wrong).toContain("Unknown task 'uTask' in program instance 'i1'");
+    expect(
+      messages(
+        "FUNCTION F : INT\nVAR_INPUT k : INT; END_VAR\nF := k;\nEND_FUNCTION\nPROGRAM P VAR x : INT; END_VAR x := F(nOpe := 1); END_PROGRAM",
+      ),
+    ).toContain("Function 'F' has no parameter named 'nOpe'");
+  });
+
+  it("orders names by their codes", () => {
+    expect(["f1", "F1", "a", "B"].sort(byCode)).toEqual(["B", "F1", "a", "f1"]);
   });
 });

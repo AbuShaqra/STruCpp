@@ -66,6 +66,7 @@ import {
   readUInt16LE,
   readUInt32LE,
 } from "../../byte-utils.js";
+import { byCode } from "../../literal-utils.js";
 import type { ExtractedPOU, POUType } from "./types.js";
 
 /** String table magic bytes: 0xFA 0x53. */
@@ -980,7 +981,7 @@ export async function parseV3Library(data: Uint8Array): Promise<{
   }
 
   // Sort by name for deterministic output
-  pous.sort((a, b) => a.name.localeCompare(b.name));
+  pous.sort((a, b) => byCode(a.name, b.name));
 
   return { pous, guid, globalConstants, warnings };
 }

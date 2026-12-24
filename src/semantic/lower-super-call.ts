@@ -27,6 +27,7 @@ import type {
   Statement,
   VariableExpression,
 } from "../frontend/ast.js";
+import { byCode } from "../literal-utils.js";
 import type { CompileError } from "../types.js";
 
 /** The call interface of a library FB, names as declared. */
@@ -295,7 +296,7 @@ export function lowerSuperCallArguments(
   // Source order: an FB's body and METHODs are walked apart
   return errors.sort(
     (a, b) =>
-      (a.file ?? "").localeCompare(b.file ?? "") ||
+      byCode(a.file ?? "", b.file ?? "") ||
       a.line - b.line ||
       a.column - b.column,
   );

@@ -4633,23 +4633,38 @@ function compileOnce(
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
 
+    const warnLeftOut = (
+      items: ReturnType<typeof generateDebugTable>["skipped"],
+      what: string,
+    ): void => {
+      const found = items.map(
+        ({ path, reason, span }): CompileError => ({
+          message: withDeclaredNames(
+            `${path} ${what}: ${reason}`,
+            pouDisplayNames,
+          ),
+          line: span?.startLine ?? 0,
+          column: span?.startCol ?? 0,
+          severity: "warning",
+          ...(span?.file ? { file: span.file } : {}),
+        }),
+      );
+      annotateErrorsWithPouContext(
+        found,
+        ast,
+        givenSources(source, pipeline.mergedOptions),
+        primaryFile,
+      );
+      pipeline.warnings.push(...found);
+    };
+
     // A RETAIN the walk could not follow all the way down is a WARNING, not an
     // error. The program still builds and its visible surface is still
     // retained; refusing would strand anyone using a third-party .stlib they
     // have no way to rebuild. But the retain is partial, and a partial retain
     // nobody is told about is a fault discovered after a power cycle with
     // nothing in the build to point at — so it is said, every build.
-    for (const item of dbg.incomplete) {
-      pipeline.warnings.push({
-        message: withDeclaredNames(
-          `${item.path} is retained in part: ${item.reason}`,
-          pouDisplayNames,
-        ),
-        line: 0,
-        column: 0,
-        severity: "warning",
-      });
-    }
+    warnLeftOut(dbg.incomplete, "is retained in part");
 
     // A leaf the walk could not register is not debuggable: it is absent from
     // the debugger's watch list and from anything built on the debug table,
@@ -4658,17 +4673,7 @@ function compileOnce(
     // or which. Same reasoning as `incomplete` above: the program still builds,
     // but a drop nobody is told about is found later, at a debugger that shows
     // nothing, with no thread back to the cause.
-    for (const item of dbg.skipped) {
-      pipeline.warnings.push({
-        message: withDeclaredNames(
-          `${item.path} is not debuggable: ${item.reason}`,
-          pouDisplayNames,
-        ),
-        line: 0,
-        column: 0,
-        severity: "warning",
-      });
-    }
+    warnLeftOut(dbg.skipped, "is not debuggable");
   }
 
   return {
