@@ -73,6 +73,7 @@ import {
 import {
   accessIndices,
   dividesMixedSigns,
+  groupedOperand,
   isNarrowUnsigned,
   getChildren,
   isEnArgument,
@@ -24931,7 +24932,7 @@ export class CodeGenerator {
         const widened = expr.temporalWidenLeft;
         const left: Expression =
           widened === undefined
-            ? in1
+            ? groupedOperand(in1)
             : {
                 kind: "FunctionCallExpression",
                 functionName: widened,
@@ -24950,7 +24951,7 @@ export class CodeGenerator {
           kind: "BinaryExpression",
           operator: expr.durationOperator,
           left,
-          right,
+          right: groupedOperand(right),
           sourceSpan: expr.sourceSpan,
           ...(expr.resolvedType !== undefined
             ? { resolvedType: expr.resolvedType }
