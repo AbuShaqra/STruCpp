@@ -6013,6 +6013,7 @@ function setFileOnSpans(root: unknown, fileName: string): void {
     ) {
       (span as Record<string, unknown>).file = fileName;
     }
+    if (node instanceof Map) stack.push(...node.values());
     for (const [key, value] of Object.entries(obj)) {
       if (key === "sourceSpan") continue;
       if (Array.isArray(value)) {
