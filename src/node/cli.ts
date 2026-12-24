@@ -97,6 +97,7 @@ import {
   loadStlibFromFile,
 } from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
+import { compileOutputs, outputProblem } from "./output-paths.js";
 import { generateReplMain } from "../backend/repl-main-gen.js";
 import { parseTestFile } from "../testing/test-parser.js";
 import {
@@ -698,6 +699,17 @@ function withGlobalListName<T extends object>(
   };
 }
 
+/** End the run with a usage error when it would write over a file it reads. */
+function refuseOverwrite(
+  inputs: readonly string[],
+  outputs: readonly string[],
+): void {
+  const problem = outputProblem(inputs, outputs);
+  if (problem === undefined) return;
+  console.error(`error: ${problem}; nothing was written`);
+  process.exit(2);
+}
+
 /** Help column of option descriptions, and the width they wrap at. */
 const HELP_INDENT = 28;
 const HELP_WIDTH = 80;
@@ -732,7 +744,9 @@ Usage:
   strucpp --check [--json] <input.st> [input2.st ...] [options]
 
 Options:
-  -o, --output <file>       Output file path (default: <input>.cpp)
+  -o, --output <file>       C++ file to write (default: <input>.cpp); the header
+                            and the --build binary take its name without the
+                            extension
   -d, --debug               Enable debug mode
   --strict                  Reject code that strict IEC compilers (matiec)
                             reject: implicit conversions, BOOL/bit-string
@@ -1213,6 +1227,12 @@ function compileLibraryMode(options: CLIOptions): void {
     process.exit(1);
   }
 
+  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
+  refuseOverwrite(
+    [...filePaths.map(({ path }) => path), ...options.dialectFiles],
+    [stlibPath],
+  );
+
   console.log(
     `Compiling library "${options.libName}" from ${sources.length} source file(s)...`,
   );
@@ -1268,7 +1288,6 @@ function compileLibraryMode(options: CLIOptions): void {
 
   // Write single .stlib archive
   withBaseNames(result.archive);
-  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
   writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
   console.log(`Library archive written to ${stlibPath}`);
   console.log("Library compilation successful!");
@@ -1365,6 +1384,15 @@ function compileLibrariesMode(options: CLIOptions): void {
       console.error(`Error: ${message}`);
       process.exit(1);
     },
+  );
+  const manifestDir = dirname(resolve(options.compileLibs!));
+  refuseOverwrite(
+    [
+      options.compileLibs!,
+      ...sources.map((s) => resolve(manifestDir, s.fileName)),
+      ...options.dialectFiles,
+    ],
+    manifest.libraries.map((l) => resolve(outputDir, `${l.name}.stlib`)),
   );
   const result = compileLibraries(manifest, sources, compileOptions);
   const warnings = (result.warnings ?? []).map((w) =>
@@ -1911,9 +1939,13 @@ function decompileLibMode(options: CLIOptions): void {
   }
 
   const outputDir = options.output ? resolve(options.output) : process.cwd();
+  const paths = extractedPaths(archive.sources);
+  refuseOverwrite(
+    [options.decompileLib!],
+    paths.map((path) => join(outputDir, path)),
+  );
   mkdirSync(outputDir, { recursive: true });
 
-  const paths = extractedPaths(archive.sources);
   archive.sources.forEach((src, i) => {
     const outPath = join(outputDir, paths[i]!);
     mkdirSync(dirname(outPath), { recursive: true });
@@ -1954,9 +1986,12 @@ async function importLibMode(options: CLIOptions): Promise<void> {
     mkdirSync(outputDir, { recursive: true });
   }
 
+  const libPath = resolve(options.importLib!);
+  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
+  refuseOverwrite([libPath, ...options.dialectFiles], [stlibPath]);
+
   console.log(`Importing CODESYS library: ${options.importLib!}`);
 
-  const libPath = resolve(options.importLib!);
   let libBytes: Buffer;
   try {
     libBytes = readFileSync(libPath);
@@ -2046,7 +2081,6 @@ async function importLibMode(options: CLIOptions): Promise<void> {
     process.exit(1);
   }
 
-  const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
   writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
   console.log(`\nLibrary archive written to ${stlibPath}`);
   console.log("Import successful!");
@@ -2309,12 +2343,21 @@ async function main(): Promise<void> {
   const names = sourceNames(options.inputs);
   const primaryInput = options.inputs[0]!;
   const inputPath = resolve(primaryInput);
-  const outputPath = options.output
-    ? resolve(options.output)
-    : inputPath.replace(/\.(st|il)$/i, ".cpp");
+  if (options.output !== undefined && /\.hpp$/i.test(options.output)) {
+    console.error(
+      `error: -o names the C++ file, and '${options.output}' is a header's name: the header is written beside the C++ as .hpp`,
+    );
+    process.exit(2);
+  }
+  const outputs = compileOutputs(primaryInput, options.output, options.build);
+  const outputPath = outputs.cpp;
+  refuseOverwrite(
+    [...options.inputs, ...options.dialectFiles],
+    [outputPath, outputs.header, ...Object.values(outputs.build ?? {})],
+  );
 
-  // Derive header filename from output path for correct #include directive
-  const headerFileName = basename(outputPath).replace(/\.cpp$/i, ".hpp");
+  // The #include directive names the header
+  const headerFileName = basename(outputs.header);
 
   let source: string;
   try {
@@ -2401,9 +2444,8 @@ async function main(): Promise<void> {
     console.log(`Output written to ${outputPath}`);
 
     if (result.headerCode) {
-      const headerPath = outputPath.replace(/\.cpp$/i, ".hpp");
-      writeFileSync(headerPath, result.headerCode, "utf-8");
-      console.log(`Header written to ${headerPath}`);
+      writeFileSync(outputs.header, result.headerCode, "utf-8");
+      console.log(`Header written to ${outputs.header}`);
     }
   } catch {
     console.error(`Error: Cannot write output file: ${outputPath}`);
@@ -2413,7 +2455,7 @@ async function main(): Promise<void> {
   console.log("Compilation successful!");
 
   // --build: generate main.cpp and invoke g++
-  if (options.build) {
+  if (outputs.build !== undefined) {
     ensureCompilersAvailable(options, true);
 
     if (!result.ast || !result.projectModel) {
@@ -2422,7 +2464,11 @@ async function main(): Promise<void> {
     }
 
     const outputDir = dirname(outputPath);
-    const mainCppPath = resolve(outputDir, "main.cpp");
+    const {
+      main: mainCppPath,
+      object: isoclineObjPath,
+      binary: binaryPath,
+    } = outputs.build;
 
     // Resolve runtime include dir (auto-discovery + --cxx-flags fallback)
     const runtimeIncludeDir = findRuntimeIncludeDir(options.cxxFlags);
@@ -2455,11 +2501,6 @@ async function main(): Promise<void> {
     });
     writeFileSync(mainCppPath, mainCppCode, "utf-8");
     console.log(`REPL main written to ${mainCppPath}`);
-
-    // Derive binary output path (strip .cpp extension)
-    let binaryPath = outputPath.replace(/\.cpp$/i, "");
-    if (process.platform === "win32") binaryPath += ".exe";
-    const isoclineObjPath = resolve(outputDir, "isocline.o");
 
     // Step 1: Compile isocline.c as C (uses execFileSync to avoid shell injection)
     console.log("Compiling isocline...");
@@ -2497,8 +2538,13 @@ async function main(): Promise<void> {
       `-I${replDir}`,
       `-I${outputDir}`,
       ...splitCxxFlags(options.cxxFlags),
+      // The language is given: -o may have any extension
+      "-x",
+      "c++",
       mainCppPath,
       outputPath,
+      "-x",
+      "none",
       isoclineObjPath,
       "-o",
       binaryPath,
