@@ -118,6 +118,9 @@ const LIBRARY_MEMBERS = new WeakSet<FunctionBlockDeclaration>();
 /** Library blocks whose FB_init work their archive does not record, with what it leaves out. */
 const LIBRARY_UNRECORDED = new WeakMap<FunctionBlockDeclaration, string>();
 
+/** Those of {@link LIBRARY_UNRECORDED} whose archive does not list their methods and members at all. */
+const LIBRARY_UNLISTED = new WeakSet<FunctionBlockDeclaration>();
+
 /** The types of a library block's own VAR, VAR_INPUT and VAR_OUTPUT members, as its archive lists them. */
 const LIBRARY_MEMBER_TYPES = new WeakMap<
   FunctionBlockDeclaration,
@@ -267,6 +270,7 @@ export function symbolTableFbInitLookup(
         ),
       );
       LIBRARY_DECLARED_NAMES.set(block, symbol.declaration.name);
+      if (symbol.fbInitUnknown === true) LIBRARY_UNLISTED.add(block);
     }
     built.set(key, block);
     // A bare request found the first-loaded library's block: make it the
@@ -907,6 +911,225 @@ export function refuseNewArguments(
   });
 }
 
+/** Var blocks that hold no instance of their own. */
+const NO_INSTANCE_BLOCKS: ReadonlySet<string> = new Set([
+  "VAR_IN_OUT",
+  "VAR_EXTERNAL",
+]);
+
+/** The message of a library's FB_init (`what`) the program does not run. */
+const libraryInitOff = (what: string): string =>
+  `The FB_init of ${what} is not run unless the feature fb_init is on`;
+
+/**
+ * Feature off: warns of each library FUNCTION_BLOCK with FB_init work, at the
+ * first of `types` storing an instance of it.
+ */
+function warnLibraryInstances(
+  ast: CompilationUnit,
+  types: Iterable<TypeReference>,
+  library: LibraryFbInitLookup,
+  warning: FbInitReporter,
+): void {
+  const plan = new FbInitPlan(ast, library);
+  const reported = new Set<string>();
+  for (const type of types) {
+    const name = plan.storedInstance(type)?.name.toUpperCase();
+    // One of the unit's own is reported at its FB_init, member or base
+    if (
+      name === undefined ||
+      reported.has(name) ||
+      plan.fbs.has(name) ||
+      typeNamed(ast, name) !== undefined ||
+      !plan.libraryStartWork(name)
+    ) {
+      continue;
+    }
+    reported.add(name);
+    const block = plan.chainFbs.get(name);
+    warning(
+      libraryInitOff(
+        block === undefined
+          ? `the instances library STRUCT '${type.name}' holds`
+          : `library FUNCTION_BLOCK '${declaredLibraryName(block)}'`,
+      ),
+      type.sourceSpan,
+    );
+  }
+}
+
+/** The types of the instances the `__NEW` below `root` create. */
+function newObjectTypes(root: ASTNode): TypeReference[] {
+  const out: TypeReference[] = [];
+  walkAST(root, (node) => {
+    if (node.kind === "NewExpression") {
+      out.push((node as NewExpression).allocationType);
+    }
+  });
+  return out;
+}
+
+/**
+ * Feature off: warns of the library FB_init work the program leaves out: of
+ * each library FUNCTION_BLOCK it has an instance of or extends, and of each
+ * library global instance it names or calls library code reading it.
+ */
+export function warnLibraryFbInitOff(
+  ast: CompilationUnit,
+  symbolTables: SymbolTables,
+  warning: FbInitReporter,
+): void {
+  const library = symbolTableFbInitLookup(symbolTables);
+  const types: TypeReference[] = [];
+  for (const { block, localTo } of placedBlocks(ast)) {
+    if (NO_INSTANCE_BLOCKS.has(block.blockType)) continue;
+    // A by-value input is a copy
+    if (localTo !== undefined && block.blockType === "VAR_INPUT") continue;
+    types.push(...block.declarations.map((d) => d.type));
+  }
+  for (const t of ast.types) {
+    if (t.definition.kind !== "StructDefinition") continue;
+    types.push(...t.definition.fields.map((f) => f.type));
+  }
+  for (const fb of ast.functionBlocks) {
+    if (fb.extends === undefined) continue;
+    types.push({
+      kind: "TypeReference",
+      sourceSpan: fb.sourceSpan,
+      name: fb.extends,
+      isReference: false,
+      referenceKind: "none",
+    });
+  }
+  types.push(...newObjectTypes(ast));
+  warnLibraryInstances(ast, types, library, warning);
+  warnLibraryGlobals(ast, symbolTables, library, warning);
+}
+
+/** {@link warnLibraryFbInitOff} for the library global instances. */
+function warnLibraryGlobals(
+  ast: CompilationUnit,
+  symbolTables: SymbolTables,
+  library: LibraryFbInitLookup,
+  warning: FbInitReporter,
+): void {
+  const code = symbolTableCodeReads(symbolTables);
+  const plan = new FbInitPlan(ast, library);
+  const globals = symbolTables.globalScope;
+  const hasStartWork = (upper: string): boolean => {
+    const symbol = globals.lookup(upper);
+    if (symbol?.kind !== "variable" || !globals.definedByLibrary(upper)) {
+      return false;
+    }
+    const stored = plan.storedInstance(symbol.declaration.type);
+    return stored !== undefined && plan.libraryStartWork(stored.name);
+  };
+  const reported = new Set<string>();
+  const report = (upper: string, span: SourceSpan): void => {
+    if (reported.has(upper)) return;
+    reported.add(upper);
+    const name = globals.lookup(upper)?.name ?? upper;
+    warning(libraryInitOff(`library global '${name}'`), span);
+  };
+  const namesOf = (blocks: readonly VarBlock[]): string[] =>
+    blocks
+      .filter((b) => b.blockType !== "VAR_EXTERNAL")
+      .flatMap((b) =>
+        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+      );
+  const functions = declarationsByName(ast.functions);
+  const scan = (root: ASTNode, hidden: ReadonlySet<string>): void => {
+    walkAST(root, (node) => {
+      let upper: string | undefined;
+      if (node.kind === "VariableExpression") {
+        const v = node as VariableExpression;
+        if (v.typedLiteral === true || v.enumType !== undefined) return;
+        upper = v.name.toUpperCase();
+      } else if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        upper = call.functionName.split(".")[0]!.toUpperCase();
+        if (!hidden.has(upper) && !functions.has(upper)) {
+          for (const g of code.ofFunction(upper)) report(g, node.sourceSpan);
+        }
+      }
+      if (upper !== undefined && !hidden.has(upper) && hasStartWork(upper)) {
+        report(upper, node.sourceSpan);
+      }
+    });
+  };
+  const own = new Set([
+    ...namesOf(ast.globalVarBlocks),
+    ...namesOf(ast.configurations.flatMap((c) => c.varBlocks)),
+  ]);
+  for (const block of [
+    ...ast.globalVarBlocks,
+    ...ast.configurations.flatMap((c) => c.varBlocks),
+  ]) {
+    scan(block, own);
+  }
+  for (const f of ast.functions) {
+    scan(f, new Set([...own, f.name.toUpperCase(), ...namesOf(f.varBlocks)]));
+  }
+  const fbs = fbIndex(ast);
+  for (const pou of [...ast.programs, ...ast.functionBlocks]) {
+    const chain =
+      pou.kind === "FunctionBlockDeclaration" ? fbChain(fbs, pou.name) : [pou];
+    const members = [
+      ...own,
+      ...namesOf(chain.flatMap((p) => p.varBlocks)),
+      ...chain.flatMap((p) =>
+        "properties" in p ? p.properties.map((x) => x.name.toUpperCase()) : [],
+      ),
+    ];
+    for (const method of pou.methods) {
+      scan(
+        method,
+        new Set([
+          ...members,
+          method.name.toUpperCase(),
+          ...namesOf(method.varBlocks),
+        ]),
+      );
+    }
+    const rest = new Set(members);
+    for (const node of [...pou.varBlocks, ...pou.body]) scan(node, rest);
+    if (pou.kind !== "FunctionBlockDeclaration") continue;
+    for (const p of pou.properties) {
+      const locals = new Set([
+        ...members,
+        ...namesOf([
+          ...(p.getterVarBlocks ?? []),
+          ...(p.setterVarBlocks ?? []),
+        ]),
+      ]);
+      for (const node of [...(p.getter ?? []), ...(p.setter ?? [])]) {
+        scan(node, locals);
+      }
+    }
+  }
+}
+
+/** {@link warnLibraryFbInitOff} for the instances of a test file's VAR blocks and statements. */
+export function warnTestLibraryFbInitOff(
+  ast: CompilationUnit,
+  blocks: readonly VarBlock[],
+  statements: readonly ASTNode[],
+  symbolTables: SymbolTables,
+  warning: FbInitReporter,
+): void {
+  warnLibraryInstances(
+    ast,
+    [
+      ...blocks
+        .filter((b) => !NO_INSTANCE_BLOCKS.has(b.blockType))
+        .flatMap((b) => b.declarations.map((d) => d.type)),
+      ...statements.flatMap(newObjectTypes),
+    ],
+    symbolTableFbInitLookup(symbolTables),
+    warning,
+  );
+}
+
 /**
  * {@link validateFbInitArguments} for the VAR blocks and statements of a test
  * file's SETUP, TEARDOWN and TESTs, against the sources' unit `ast`.
@@ -1251,6 +1474,30 @@ export class FbInitPlan {
       }
     }
     return this.unrecordedField(name, seen);
+  }
+
+  /**
+   * Whether an instance of library FB or STRUCT `name` has FB_init work,
+   * recorded or not; an archive too old to list the members says nothing.
+   */
+  libraryStartWork(name: string, seen = new Set<string>()): boolean {
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    const holds = (ref: TypeReference): boolean => {
+      const stored = this.storedInstance(ref);
+      return stored !== undefined && this.libraryStartWork(stored.name, seen);
+    };
+    return (
+      fbChain(this.chainFbs, upper).some(
+        (fb) =>
+          ownFbInit(fb) !== undefined ||
+          LIBRARY_MEMBERS.has(fb) ||
+          (LIBRARY_UNRECORDED.has(fb) && !LIBRARY_UNLISTED.has(fb)) ||
+          (LIBRARY_MEMBER_TYPES.get(fb) ?? []).some(holds),
+      ) ||
+      (this.structDefinition(upper)?.fields ?? []).some((f) => holds(f.type))
+    );
   }
 
   /** The declarations of `fb` (not its bases) that are instance members. */

@@ -10,7 +10,7 @@ import * as path from "path";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/types.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { fbInitLibrary } from "../support/library-fb-init.js";
+import { fbInitLibrary, optionLibrary } from "../support/library-fb-init.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const FEATURES = [
@@ -452,5 +452,84 @@ PROGRAM Main VAR q : INT := Rd(); END_VAR q := q; END_PROGRAM
     expect(block(second, "FB_R2")?.fbInitCodeReads).toEqual(codeOfR);
     expect(block(first, "FB_C")?.fbInitReads).toEqual(["LG"]);
     expect(block(first, "FB_PLAIN")).not.toHaveProperty("fbInitCodeReads");
+  });
+});
+
+describe("a library's FB_init with the feature fb_init off", () => {
+  const off = { features: [...FEATURES, "-fb_init"] };
+  const message = (what: string): string =>
+    `The FB_init of ${what} is not run unless the feature fb_init is on`;
+  const block = (name: string): string =>
+    message(`library FUNCTION_BLOCK '${name}'`);
+  const main = (vars: string, body = ""): string =>
+    `PROGRAM Main VAR ${vars} x : INT; END_VAR ${body} x := x; END_PROGRAM\n`;
+
+  describe.each([
+    ["built with it", ["+fb_init"]],
+    ["built without it", ["-fb_init"]],
+  ])("%s", (_name, features) => {
+    let libraries: StlibArchive[];
+    beforeAll(() => {
+      libraries = [optionLibrary("L1", LIBRARY, features)];
+    });
+
+    it.each([
+      ["an instance, once", main("a : FB_Q; b : FB_Q;"), block("FB_Q")],
+      ["one holding another", main("a : FB_Y;"), block("FB_Y")],
+      ["an ARRAY", main("a : ARRAY[0..1] OF FB_Q;"), block("FB_Q")],
+      [
+        "a library STRUCT",
+        main("a : ST_Q;"),
+        message("the instances library STRUCT 'ST_Q' holds"),
+      ],
+      [
+        "__NEW",
+        main("p : POINTER TO FB_Q;", "p := __NEW(FB_Q);"),
+        block("FB_Q"),
+      ],
+      [
+        "a base",
+        `FUNCTION_BLOCK FB_X EXTENDS FB_Q END_FUNCTION_BLOCK\n${main("a : FB_X;")}`,
+        block("FB_Q"),
+      ],
+      [
+        "a FUNCTION's local",
+        `FUNCTION F : INT VAR a : FB_Q; END_VAR F := a.v; END_FUNCTION\n${main("")}`,
+        block("FB_Q"),
+      ],
+      [
+        "a library global",
+        main("", "x := lg.v;"),
+        message("library global 'lg'"),
+      ],
+    ])("warns of %s", (_what, source, expected) => {
+      expect(diagnostics(source, { ...off, libraries })).toEqual({
+        errors: [],
+        warnings: [expected],
+      });
+    });
+
+    it.each([
+      ["a block without FB_init", main("a : FB_Plain;")],
+      ["a pointer", main("p : POINTER TO FB_Q;")],
+      ["a variable hiding the global", main("lg : INT;", "x := lg;")],
+      ["another library global", main("", "x := total;")],
+      ["a library it does not use", main("")],
+    ])("says nothing of %s", (_what, source) => {
+      expect(diagnostics(source, { ...off, libraries })).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    });
+  });
+
+  it("warns of a library FUNCTION reading its global instance", () => {
+    const libraries = [fbInitLibrary("L1", LIBRARY)];
+    expect(
+      diagnostics(main("", "x := Rd();"), { ...off, libraries }).warnings,
+    ).toEqual([message("library global 'lg'")]);
+    expect(diagnostics(main("a : FB_Q;", "x := Rd();"), { libraries })).toEqual(
+      { errors: [], warnings: [] },
+    );
   });
 });
