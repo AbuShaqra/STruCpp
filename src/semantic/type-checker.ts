@@ -37735,27 +37735,34 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (this.programCallDeclaration(expr, scope) !== undefined) return;
-    const blockType = this.calledFbType(expr, scope);
-    if (blockType !== undefined) {
-      this.refuseInstanceCallValue(expr, scope);
-      this.checkArgumentList(
-        expr,
-        "FUNCTION_BLOCK",
-        blockType,
-        this.fbPositionalParameters(blockType),
-      );
-      return;
-    }
     const name = expr.functionName;
+    // Before a variable of its name, which its block may have too
     const method =
-      this.ownMethod(name) ??
-      (name.includes(".") ? this.dottedMethodAnywhere(name, scope) : undefined);
+      expr.instance !== undefined
+        ? undefined
+        : (this.ownMethod(name) ??
+          (name.includes(".")
+            ? this.dottedMethodAnywhere(name, scope)
+            : undefined));
     if (method !== undefined) {
       this.checkArgumentList(
         expr,
         method.fromAction === true ? "ACTION" : "METHOD",
         method.name,
         this.callParameters(expr, scope),
+      );
+      return;
+    }
+    const blockType = this.calledFbType(expr, scope);
+    if (blockType !== undefined) {
+      const block = this.aliasBase(blockType);
+      if (this.symbolTables.lookupFunctionBlock(block) === undefined) return;
+      this.refuseInstanceCallValue(expr, scope);
+      this.checkArgumentList(
+        expr,
+        "FUNCTION_BLOCK",
+        blockType,
+        this.fbPositionalParameters(blockType),
       );
       return;
     }
@@ -37859,7 +37866,10 @@ export class TypeChecker {
       expr.arguments.filter((a) => !isEnEnoArgument(a)),
       expr.omittedArguments,
     );
-    if (mixed) this.checkMixedArguments(name, args, params, bound);
+    // checkActionArguments counts an ACTION's
+    if (mixed && kind !== "ACTION") {
+      this.checkMixedArguments(name, args, params, bound);
+    }
     const given = new Set([...bound.values()].map((p) => p.name.toUpperCase()));
     for (const a of args) if (a.name) given.add(a.name.toUpperCase());
     const missing = params
@@ -37954,7 +37964,8 @@ export class TypeChecker {
           startCol,
           file,
         );
-      } else {
+      } else if (!this.inOutErrors) {
+        // Ed. 3 gives an input that a formal list leaves out its initial value
         this.addWarning(
           `'${name}' is called without its input${several ? "s" : ""} ${list}, which ${several ? "have" : "has"} the default value of the type`,
           startLine,
@@ -43587,11 +43598,16 @@ export class TypeChecker {
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
     if (en === undefined) return;
-    const errors = this.errors.length;
+    const reported = this.errors.length + this.warnings.length;
     this.checkArgumentValue("BOOL", en.value, scope);
     // A number is assignable to BOOL, but EN is a condition
     const type = en.value.resolvedType;
-    if (this.errors.length > errors || type?.typeKind !== "elementary") return;
+    if (
+      this.errors.length + this.warnings.length > reported ||
+      type?.typeKind !== "elementary"
+    ) {
+      return;
+    }
     const base = this.elementaryAliasBase(type);
     if (!this.isIntegerType(base)) return;
     const { startLine, startCol, file } = en.value.sourceSpan;

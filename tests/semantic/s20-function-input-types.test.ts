@@ -75,7 +75,10 @@ const run = (
   );
   return {
     errors: r.errors.map((e) => e.message),
-    warnings: r.warnings.map((w) => w.message),
+    // The calls of M name the one input under test
+    warnings: r.warnings
+      .map((w) => w.message)
+      .filter((w) => !w.startsWith("'M' is called without its inputs")),
   };
 };
 

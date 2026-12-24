@@ -316,12 +316,16 @@ describe("inputs a call leaves out", () => {
   it.each(METHODS)("warns about a named list without one: %s", (method) => {
     const source =
       CALLEES + program(CALLEE_VARIABLES, `x := ${method}(a := 1);`);
-    for (const [, options] of SETS) {
+    for (const [, options] of LENIENT) {
       expect(errorsOf(source, options)).toEqual([]);
       expect(warningsOf(source, options)).toEqual([
         "'Mi' is called without its input 'b', which has the default value of the type",
       ]);
     }
+    // Ed. 3 lets a formal list leave out an input
+    const standard = { dialect: "iec-3" };
+    expect(errorsOf(source, standard)).toEqual([]);
+    expect(warningsOf(source, standard)).toEqual([]);
   });
 
   it("takes a METHOD's input with an initial value as given", () => {
@@ -515,7 +519,7 @@ describe("EN and ENO of a call", () => {
   const en = "'EN' is an input: give it with ':=', not '=>'";
   it.each([
     ["k(EN := 5);", condition],
-    ["s.f(EN := x);", expect.stringContaining("BOOL")],
+    ["s.f(EN := 5);", condition],
     ["e[0](EN := 5);", condition],
     ["x := k.Mi(EN := 5, a := 1, b := 2);", condition],
     ["x := e[0].Mi(EN := 5, a := 1, b := 2);", condition],
@@ -589,6 +593,15 @@ describe("EN and ENO of a call", () => {
 });
 
 describe("a call of a block instance", () => {
+  it("is no call of a METHOD named as a variable of its block", () => {
+    const source = `FUNCTION_BLOCK K
+VAR_OUTPUT q : INT; END_VAR
+METHOD PUBLIC q : INT VAR_INPUT n : INT; END_VAR q := n; END_METHOD
+END_FUNCTION_BLOCK
+${program("k : K; x : INT;", "x := k.q(1); x := k.q(n := 1);")}`;
+    expect(errorsOf(source)).toEqual([]);
+  });
+
   it.each(["x := s.f(a := 1);", "IF s.f() THEN ; END_IF", "x := k(a := 1);"])(
     "has no value: %s",
     (body) => {
