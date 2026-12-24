@@ -4317,6 +4317,8 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (
+      expr.namesType === true ||
+      expr.enumType !== undefined ||
       this.currentFBName === undefined ||
       expr.fieldAccess.length > 0 ||
       (expr.accessChain?.length ?? 0) > 0

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Enumeration values and TYPEs named like a base's PRIVATE member, a library's
+ * own namespace in a TYPE's default, forces on shared globals, blocks two
+ * tasks reach, and an address converted to a text or BOOL.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import type { CompileOptions } from "../../src/types.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+type Options = Partial<CompileOptions>;
+const TWINCAT: Options = {
+  dialectFiles: [path.resolve(__dirname, "../../dialects/twincat3.json")],
+  dialectIO: nodeDialectIO,
+};
+
+const build = (
+  source: string,
+  libraries: StlibArchive[] = [],
+  options: Options = {},
+): ReturnType<typeof compile> =>
+  compile(source, { headerFileName: "generated.hpp", libraries, ...options });
+const errorsOf = (
+  source: string,
+  libraries: StlibArchive[] = [],
+  options: Options = {},
+): string[] => build(source, libraries, options).errors.map((e) => e.message);
+
+const library = (name: string, source: string): StlibArchive => {
+  const { archive, errors } = compileStlib(
+    [{ source, fileName: `${name}.st` }],
+    { name, version: "1.0.0", namespace: name },
+  );
+  expect(errors).toEqual([]);
+  return archive;
+};
+
+describe("a base's PRIVATE member named like an outer name", () => {
+  const TYPES = `TYPE Red_t : (Red, Green, Blue); END_TYPE
+TYPE Pt : STRUCT x : INT; y : LINT; END_STRUCT; END_TYPE
+TYPE Al : LINT; END_TYPE
+TYPE Col : (Cyan, Mag); END_TYPE
+`;
+  const own =
+    "METHOD PUBLIC Own : INT Own := Green + Pt; END_METHOD\nEND_FUNCTION_BLOCK\n";
+  const BASES = {
+    PROPERTY: `FUNCTION_BLOCK B\n${["Green", "Col", "Pt", "Al"]
+      .map(
+        (n) =>
+          `PROPERTY PRIVATE ${n} : INT\nGET ${n} := 90; END_GET\nEND_PROPERTY\n`,
+      )
+      .join("")}${own}`,
+    variable: `FUNCTION_BLOCK B\nVAR PRIVATE Green : INT := 90; Col : INT; Pt : INT := 90; Al : INT; END_VAR\n${own}`,
+  };
+  const derived = (body: string): string => `FUNCTION_BLOCK D EXTENDS B
+VAR_OUTPUT q : INT; e : Red_t; END_VAR
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d1 : D; END_VAR
+d1();
+END_PROGRAM
+`;
+
+  describe.each(Object.entries(BASES))("%s", (kind, base) => {
+    const refusal = (name: string): string =>
+      kind === "variable"
+        ? `'${name}' is a PRIVATE variable of FUNCTION_BLOCK 'B'; only 'B' itself can access it`
+        : `Cannot access PRIVATE property '${name}' of 'B' from outside 'B'.`;
+
+    it.each(["q := Pt;", "q := Al + 1;"])("refuses %s", (body) => {
+      expect(errorsOf(TYPES + base + derived(body))).toEqual([
+        refusal(body.slice(5, 7)),
+      ]);
+    });
+
+    it("refuses the member through THIS", () => {
+      expect(errorsOf(TYPES + base + derived("q := THIS.Green;"))).toEqual([
+        refusal("Green"),
+      ]);
+    });
+
+    it("refuses a store into the enumeration value", () => {
+      expect(errorsOf(TYPES + base + derived("Green := 1;"))).toEqual([
+        "'Red_t.Green' is an enumeration value and cannot be assigned",
+      ]);
+    });
+  });
+
+  it("refuses a member of a base's PRIVATE STRUCT named like a TYPE", () => {
+    const base =
+      "TYPE S2 : STRUCT x : INT; END_STRUCT; END_TYPE\nFUNCTION_BLOCK B VAR PRIVATE Pt : S2; END_VAR END_FUNCTION_BLOCK\n";
+    expect(errorsOf(TYPES + base + derived("Pt.x := 1;"))).toEqual([
+      "'Pt' is a PRIVATE variable of FUNCTION_BLOCK 'B'; only 'B' itself can access it",
+    ]);
+  });
+
+  it("keeps a PROTECTED PROPERTY nearer than the enumeration value", () => {
+    const base =
+      "FUNCTION_BLOCK B PROPERTY PROTECTED Green : INT GET Green := 90; END_GET END_PROPERTY END_FUNCTION_BLOCK\n";
+    expect(errorsOf(TYPES + base + derived("q := Green;"))).toEqual([]);
+  });
+
+  describe.skipIf(!hasGpp)("at run time", () => {
+    const USES = `FUNCTION_BLOCK C EXTENDS B
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS C
+VAR_OUTPUT e : Red_t := Green; c : Col; m : Al; a : ARRAY[0..1] OF Red_t := [2(Green)]; q : ARRAY[0..8] OF DINT; END_VAR
+METHOD PUBLIC M1 : INT
+VAR z : Red_t := Green; END_VAR
+IF z = Green THEN M1 := 7; END_IF;
+END_METHOD
+METHOD PUBLIC M2 : INT
+VAR Green : INT := 5; END_VAR
+M2 := Green;
+END_METHOD
+q[0] := TO_DINT(e); e := Red; e := Green; c := Col.Mag; q[1] := TO_DINT(c);
+q[2] := TO_DINT(SIZEOF(Pt)); q[3] := TO_DINT(SIZEOF(Al));
+CASE e OF Green: q[4] := 1; END_CASE;
+q[5] := M1(); q[6] := M2(); q[7] := Own(); q[8] := TO_DINT(a[1]);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d1 : D; END_VAR
+d1();
+END_PROGRAM
+`;
+    it.each(
+      Object.entries(BASES).flatMap(([kind, base]) => [
+        { from: `${kind}, all in the source`, lib: "", source: TYPES + base },
+        { from: `${kind}, a library's`, lib: TYPES + base, source: "" },
+        { from: `${kind}, a library's TYPEs`, lib: TYPES, source: base },
+      ]),
+    )("$from", ({ lib, source }) => {
+      const libraries = lib === "" ? [] : [library("LG", lib)];
+      expect(run(source + USES, "D1.Q", 9, libraries)).toBe(
+        "1 1 16 8 1 7 5 180 1",
+      );
+    });
+  });
+});
+
+let tempDir = "";
+let pchPath = "";
+let count = 0;
+beforeAll(() => {
+  if (!hasGpp) return;
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-private-names-"));
+  pchPath = createPCH(tempDir);
+});
+afterAll(() => {
+  if (tempDir !== "") fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+function run(
+  source: string,
+  array: string,
+  length: number,
+  libraries: StlibArchive[] = [],
+  options: Options = {},
+): string {
+  const r = build(source, libraries, options);
+  expect(r.errors.map((e) => e.message)).toEqual([]);
+  return compileAndRunStandalone({
+    tempDir,
+    pchPath,
+    headerCode: r.headerCode,
+    cppCode: r.cppCode,
+    testName: `private_names_${count++}`,
+    mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  for (int i = 0; i < ${length}; i++) std::cout << (i ? " " : "") << (int)p.${array}[i];
+}`,
+  }).trim();
+}

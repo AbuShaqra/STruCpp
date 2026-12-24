@@ -288,7 +288,7 @@ function sourceSpelling(
 }
 
 /** Turn the bare value `V` into the typed literal `type#V`. */
-function nameEnumValue(expr: VariableExpression, type: string): void {
+export function nameEnumValue(expr: VariableExpression, type: string): void {
   const member = expr.name;
   expr.name = type;
   expr.fieldAccess = [member];

@@ -1934,6 +1934,8 @@ export function sizeOfTypeCpp(
   cppType: string,
   classKey: "struct" | "class" | undefined,
 ): string {
+  // Qualified already where a member has the type's name
+  cppType = cppType.replace(/^::strucpp::/, "");
   const itf = /^IEC_ITF<(\w+)>$/.exec(cppType);
   const spelt =
     itf !== null
