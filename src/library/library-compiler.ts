@@ -855,7 +855,9 @@ function enumAliasDefault(
       // An enumeration of a library this one uses, or an alias of one there
       const entry = dependencies
         .flatMap((d) => d.manifest.types)
-        .find((x) => x.name.toUpperCase() === upper);
+        .find((x) =>
+          [x.name, x.cppName].some((n) => n?.toUpperCase() === upper),
+        );
       if (entry?.kind === "enum") enumType = entry.name;
       else if (entry?.kind === "alias" && entry.baseType !== undefined)
         current = entry.baseType.toUpperCase();
@@ -1570,12 +1572,11 @@ function buildLibraryManifest(
     ),
     dependencies: input.dependencies,
   };
-  const constantLookup = constantLookupOf(
-    ast,
-    input,
-    (value) => withoutNamespace(value, stNamespace, ast),
-    true,
-  );
+  const ownPath = (value: Expression): Expression =>
+    withoutNamespace(value, stNamespace, ast);
+  const constantLookup = constantLookupOf(ast, input, ownPath, true);
+  // Leaves another library's constant by its name, where its value has no text
+  const ownLookup = constantLookupOf(ast, input, ownPath);
   const listVariableNames = plainListVariableNames(ast);
   const manifest: LibraryManifest = {
     name: input.identity.name,
@@ -1785,11 +1786,16 @@ function buildLibraryManifest(
             (t.defaultValue && writtenInitializer(t.defaultValue));
           const defaultValue =
             asWritten &&
-            withConstantValues(
+            (withConstantValues(
               asWritten,
               namedType(t.name, t.sourceSpan),
               constantLookup,
-            );
+            ) ??
+              withConstantValues(
+                asWritten,
+                namedType(t.name, t.sourceSpan),
+                ownLookup,
+              ));
           if (t.definition.kind === "SubrangeDefinition") {
             // Its base, so a consumer resolves the subrange to an elementary type
             entry.baseType = t.definition.baseType.name;

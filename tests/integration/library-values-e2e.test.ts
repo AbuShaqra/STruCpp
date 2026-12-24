@@ -421,6 +421,94 @@ END_PROGRAM
     results: ["r"],
     expected: "666",
   },
+  {
+    name: "a STRING cut to its length, a WSTRING and an LTIME",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : STRING(3) := 'abcdef'; W : WSTRING := "xy"; T1 : LTIME := LTIME#5ms; END_VAR
+`,
+      LB: `
+TYPE B : STRING := K; C : WSTRING := W; D : LTIME := T1;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR b : B; c : C; d : D; K, W : INT; r : INT; END_VAR
+r := LEN(b)*10+LEN(c); IF d = LTIME#5ms THEN r := r + 100; END_IF
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "132",
+  },
+  {
+    name: "constants computed by standard functions",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+VAR_GLOBAL CONSTANT K : REAL := SQRT(16.0) + 1.0; N : INT := MAX(3, 4) * 2; END_VAR
+`,
+      LB: `
+TYPE B : REAL := K; C : INT := N; A : ARRAY[0..1] OF REAL := [K, 1.0];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR b : B; c : C; a : A; K, N : INT; r : INT; END_VAR
+r := REAL_TO_INT(b)*100+c*10+REAL_TO_INT(a[0]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "585",
+  },
+  {
+    name: "constants of an enumeration named like a runtime name",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE Len : (Ya, Yb, Yc);
+END_TYPE
+VAR_GLOBAL CONSTANT K : Len := Yc; KA : ARRAY[0..1] OF Len := [Yb, Yc]; END_VAR
+`,
+      LB: `
+TYPE B : Len := K; C : Len := KA[0]; D : ARRAY[0..1] OF Len := KA;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR K, KA, Yb : INT; b : B; c : C; d : D; r : INT; END_VAR
+r := TO_INT(b)*100+TO_INT(c)*10+TO_INT(d[1]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "212",
+  },
+  {
+    name: "constants of a subrange",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE R : INT(2..9) := 4;
+END_TYPE
+VAR_GLOBAL CONSTANT K : R := 7; KD : R; END_VAR
+`,
+      LB: `
+TYPE B : INT := K; C : R := K;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR K, KD : INT; b : B; c : C; r : INT; END_VAR
+r := b*10+c;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "77",
+  },
 ];
 
 /** TYPE defaults in a scope with a name of the constant's. */
@@ -1078,6 +1166,50 @@ END_PROGRAM
 `,
     results: ["r", "s"],
     expected: "55 77",
+  },
+  {
+    name: "inputs of another type, as in one program",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Max : REAL
+VAR_INPUT a, b : REAL; END_VAR
+Max := 77.0;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR i, j, r : INT := 2; END_VAR
+r := MAX(i, j);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "77",
+  },
+  {
+    name: "calls in each other's arguments",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Concat : STRING
+VAR_INPUT a, b : STRING; END_VAR
+Concat := 'zz';
+END_FUNCTION
+FUNCTION Len : INT
+VAR_INPUT s : STRING; END_VAR
+Len := 9;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR s : STRING(10) := 'abc'; w : WSTRING := "ab"; r : INT; END_VAR
+r := Len(Concat(s, 'x')); IF Concat('a', s) = 'zz' THEN r := r + 100; END_IF
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "109",
   },
 ];
 
