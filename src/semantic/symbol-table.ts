@@ -163,6 +163,20 @@ export interface FunctionSymbol extends BaseSymbol {
 /**
  * Function block symbol
  */
+/** The variable `upper` a library block itself declares; its declaration has no variable blocks. */
+export function ownLibraryVariable(
+  block: FunctionBlockSymbol,
+  upper: string,
+): VariableSymbol | undefined {
+  return [
+    ...block.inputs,
+    ...block.outputs,
+    ...block.inouts,
+    ...block.locals,
+    ...(block.temps ?? []),
+  ].find((v) => v.name.toUpperCase() === upper);
+}
+
 export interface FunctionBlockSymbol extends BaseSymbol {
   kind: "functionBlock";
   declaration: FunctionBlockDeclaration;
@@ -4445,11 +4459,12 @@ export class SymbolTables {
       if (property !== undefined) return { property, owner: current };
       if (
         membersHide &&
-        current.declaration.varBlocks.some((b) =>
-          b.declarations.some((d) =>
-            d.names.some((n) => n.toUpperCase() === upper),
-          ),
-        )
+        (ownLibraryVariable(current, upper) !== undefined ||
+          current.declaration.varBlocks.some((b) =>
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+          ))
       ) {
         return undefined;
       }

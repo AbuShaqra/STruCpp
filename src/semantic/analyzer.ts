@@ -133,7 +133,12 @@ import {
   type LibraryGlobalEntry,
   type StlibArchive,
 } from "../library/library-manifest.js";
-import { DuplicateSymbolError, Scope, SymbolTables } from "./symbol-table.js";
+import {
+  DuplicateSymbolError,
+  ownLibraryVariable,
+  Scope,
+  SymbolTables,
+} from "./symbol-table.js";
 import type {
   FunctionBlockSymbol,
   FunctionSymbol,
@@ -13117,7 +13122,7 @@ export class SemanticAnalyzer {
           d.names.some((n) => n.toUpperCase() === upper),
         ),
       );
-      const libMember = sym.locals.find((v) => v.name.toUpperCase() === upper);
+      const libMember = ownLibraryVariable(sym, upper);
       const declared = block !== undefined || libMember !== undefined;
       if (declared) {
         const priv =

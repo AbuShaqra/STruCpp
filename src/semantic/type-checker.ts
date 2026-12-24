@@ -128,7 +128,7 @@ import type {
   ProgramSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
-import { Scope as SymbolScope } from "./symbol-table.js";
+import { ownLibraryVariable, Scope as SymbolScope } from "./symbol-table.js";
 import {
   constantWriteTarget,
   isConstantSymbol,
@@ -3978,6 +3978,8 @@ export class TypeChecker {
         return;
       }
       if (librarySymbol !== undefined) {
+        // Its own variable hides a PROPERTY of its base
+        if (ownLibraryVariable(librarySymbol, upper) !== undefined) return;
         librarySymbol =
           this.symbolTables.lookupFunctionBlockBase(librarySymbol);
         continue;

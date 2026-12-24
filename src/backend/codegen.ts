@@ -90,6 +90,7 @@ import {
   holdsCall,
   withoutParentheses,
 } from "../ast-utils.js";
+import { ownLibraryVariable } from "../semantic/symbol-table.js";
 import { boolLiteral } from "../semantic/declared-en-eno.js";
 import {
   inputDefaultValue,
@@ -5931,9 +5932,7 @@ export class CodeGenerator {
     // A call through a base's reference runs the derived block's body
     this.emitHeader(`    ${fb.isFinal ? "" : "virtual "}void operator()();`);
     if (this.fbChainHasTemps(fb)) {
-      this.emitHeader(
-        "    // The body without the VAR_TEMP reset (SUPER^() runs it)",
-      );
+      this.emitHeader("    // The body without the VAR_TEMP reset");
       this.emitHeader("    void __body();");
     }
 
@@ -8372,7 +8371,7 @@ export class CodeGenerator {
     const withTemps = this.fbChainHasTemps(fb);
     if (withTemps) {
       // VAR_TEMP, inherited ones included, starts from its initial value at
-      // each call; SUPER^() runs the base's __body() and keeps them.
+      // each call; SUPER^() is a call of the base and sets its own back again.
       this.emit(`void ${fb.name}::operator()() {`);
       this.enterScope(fb.varBlocks);
       this.emitTempResets(this.fbChainVarBlocks(fb));
@@ -8565,9 +8564,21 @@ export class CodeGenerator {
    */
   private emitTempResets(blocks: readonly VarBlock[]): void {
     // In source order, but after what the initial value names
+    // A base's one that a nearer block hides is set back by the base's own call
+    const nearest = new Map<string, VarDeclaration>();
+    for (const b of blocks) {
+      for (const d of b.declarations) {
+        for (const n of d.names) nearest.set(n.toUpperCase(), d);
+      }
+    }
     const temps = blocks
       .filter((b) => b.blockType === "VAR_TEMP")
-      .flatMap((b) => b.declarations);
+      .flatMap((b) => b.declarations)
+      .map((d) => {
+        const names = d.names.filter((n) => nearest.get(n.toUpperCase()) === d);
+        return names.length === d.names.length ? d : { ...d, names };
+      })
+      .filter((d) => d.names.length > 0);
     const namedIn = this.declarationsNamedIn(temps);
     const ordered = new Set<VarDeclaration>();
     const visited = new Set<VarDeclaration>();
@@ -19275,10 +19286,12 @@ export class CodeGenerator {
         (expr.typedLiteral === true ||
           this.resolveMemberType(
             this.currentScopeVarTypes.get(nameUpper) ??
+              this.inheritedMemberTypeName(nameUpper) ??
               this.globalDeclType(nameUpper)?.name,
             expr.fieldAccess[0]!,
           ) === undefined)) ||
         (!this.currentScopeVarTypes.has(nameUpper) &&
+          this.inheritedMemberTypeName(nameUpper) === undefined &&
           // `COLOR.a` of a global STRUCT COLOR beside the enumeration
           this.globalDeclType(nameUpper) === undefined &&
           !this.isCurrentFunctionResult(nameUpper)))
@@ -26140,12 +26153,8 @@ export class CodeGenerator {
       const args = expr.arguments.map((arg) =>
         this.generateExpression(arg.value),
       );
-      const base = blockNamed(this.ast, this.currentFBExtends?.toUpperCase());
-      const entry =
-        base !== undefined && this.fbChainHasTemps(base)
-          ? "__body"
-          : "operator()";
-      return `${this.currentFBExtends}::${entry}(${args.join(", ")})`;
+      // Sets the base's VAR_TEMP back, as each call of a body does
+      return `${this.currentFBExtends}::operator()(${args.join(", ")})`;
     }
 
     // A method of the enclosing block wins, as the C++ member does.
@@ -28549,6 +28558,14 @@ export class CodeGenerator {
       const fb: CompilationUnit["functionBlocks"][number] | undefined =
         blockNamed(this.ast, owner);
       if (!fb && this.libraryFBExtends.has(owner)) {
+        // Its own variable hides a PROPERTY of its base
+        const block = this._symbolTables?.lookupFunctionBlock(owner);
+        if (
+          block !== undefined &&
+          ownLibraryVariable(block, field) !== undefined
+        ) {
+          return undefined;
+        }
         current = this.resolvedTypeName(
           this.libraryFBExtends.get(owner),
         )?.toUpperCase();
