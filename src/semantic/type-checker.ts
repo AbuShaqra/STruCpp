@@ -17616,6 +17616,7 @@ export class TypeChecker {
 
     this.checkMixedSignSelection(expr);
     this.markUnsignedAbs(expr);
+    this.markCutArgument(expr);
     this.checkMixedSignCompareCall(expr);
     this.checkLintConstantCall(expr);
 
@@ -46974,6 +46975,22 @@ export class TypeChecker {
     const type = `${signed ? "" : "U"}${bits > 32 ? "LINT" : "DINT"}` as const;
     for (const e of args) e.selectAs = type;
     return type;
+  }
+
+  /** Mark a conversion of the standard whose computed argument is cut to its own type whatever the target. */
+  private markCutArgument(expr: FunctionCallExpression): void {
+    delete expr.cutsArgument;
+    const upper = expr.functionName.toUpperCase();
+    if (
+      hasFeature(this.features, FEATURES.unsigned_arithmetic) &&
+      !expr.instance &&
+      this.findUserFunction(upper) === undefined &&
+      !this.ownMethod(upper) &&
+      (this.stdRegistry?.resolveConversion(upper) !== undefined ||
+        this.stdRegistry?.lookup(upper)?.isConversion === true)
+    ) {
+      expr.cutsArgument = true;
+    }
   }
 
   /** Mark ABS of a computed unsigned integer, which TwinCAT leaves as it is. */

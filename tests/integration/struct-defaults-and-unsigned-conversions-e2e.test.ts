@@ -264,3 +264,39 @@ END_PROGRAM`;
     }
   });
 });
+
+describe("a conversion of an unsigned difference", () => {
+  const VARS =
+    "u : UINT := 100; v : UINT := 300; a : USINT := 1; b : USINT := 3; w : WORD := 1; x : WORD := 2;";
+  const reals = `PROGRAM Main VAR ${VARS} r1 : REAL; r2, r3, r4, r5 : LREAL; r6 : LINT; END_VAR
+r1 := UINT_TO_REAL(u - v); r2 := UINT_TO_LREAL(u - v); r3 := USINT_TO_LREAL(a - b);
+r4 := WORD_TO_LREAL(w - x); r5 := TO_LREAL(u - v); r6 := UINT_TO_LINT(u - v);
+END_PROGRAM`;
+  const texts = `PROGRAM Main VAR ${VARS} r1, r2, r3, r4, r5 : DINT; END_VAR
+r1 := STRING_TO_DINT(UINT_TO_STRING(u - v)); r2 := STRING_TO_DINT(USINT_TO_STRING(a - b));
+r3 := STRING_TO_DINT(WORD_TO_STRING(w - x)); r4 := STRING_TO_DINT(TO_STRING(u - v));
+r5 := STRING_TO_DINT(WSTRING_TO_STRING(UINT_TO_WSTRING(u - v)));
+END_PROGRAM`;
+
+  it.skipIf(!hasGpp)("has the bits of its own type in the TwinCAT set", () => {
+    expect(run(reals, 6, TWINCAT)).toBe("65336 65336 254 65535 65336 65336");
+    expect(run(texts, 5, TWINCAT)).toBe("65336 254 65535 65336 65336");
+  });
+
+  it.skipIf(!hasGpp)("goes by value to REAL and STRING elsewhere", () => {
+    expect(run(reals, 6, DEFAULT)).toBe("-200 -200 -2 -1 -200 65336");
+    expect(run(texts, 5, DEFAULT)).toBe("-200 -2 -1 -200 -200");
+  });
+
+  it.skipIf(!hasGpp)("leaves signed and plain arguments as they are", () => {
+    expect(
+      run(
+        `PROGRAM Main VAR i : INT := 5; u : UINT := 65535; ud : UDINT := 70000; r1, r2, r3 : LREAL; END_VAR
+r1 := INT_TO_LREAL(i - 7); r2 := UINT_TO_LREAL(u); r3 := UDINT_TO_LREAL(ud + 1);
+END_PROGRAM`,
+        3,
+        TWINCAT,
+      ),
+    ).toBe("-2 65535 70001");
+  });
+});
