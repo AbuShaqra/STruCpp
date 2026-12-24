@@ -257,7 +257,6 @@ END_FUNCTION_BLOCK
     "r := 1 + b.M(EN := FALSE, a := 2);",
     "r := F2(a := F(EN := FALSE, a := 2));",
     "IF F(EN := TRUE, a := 2) = 2 THEN r := 1; END_IF;",
-    "r := 1 + F(TRUE, 2);",
   ])("refuses %s", (body) => {
     for (const options of [{}, IEC3, STRICT]) {
       expect(messages(main(body), options).errors).toEqual([REFUSED]);
@@ -269,6 +268,18 @@ END_FUNCTION_BLOCK
     const other = main("r := 1 + F2(EN := FALSE, a := 2);");
     expect(messages(declared, TWINCAT).errors).toEqual([]);
     expect(messages(other, TWINCAT).errors).toEqual([REFUSED]);
+  });
+
+  it("takes a declared ENO, and a declared EN by place, there", () => {
+    const body =
+      "r := 1 + b.M(TRUE, 2); IF G(a := 2, ENO => ok) = 2 THEN r := 1; END_IF;";
+    const g = `FUNCTION G : INT
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+G := a;
+END_FUNCTION
+`;
+    expect(messages(g + main(body)).errors).toEqual([]);
   });
 
   it("takes both as a statement and as a whole right-hand side", () => {
