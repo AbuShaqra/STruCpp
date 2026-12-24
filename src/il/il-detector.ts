@@ -9,6 +9,7 @@
 
 import type { POURegion } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 
 /** Diagnostic emitted by extractPOURegions when a POU is malformed. */
 export interface POURegionError {
@@ -23,7 +24,7 @@ export interface ExtractPOURegionsResult {
 }
 
 /**
- * Replace every comment ((* ... *) and // ... to end of line) and every
+ * Replace every comment (block comments and // ... to end of line) and every
  * string literal ('...' and "...") in the source with same-length spaces.
  * This preserves byte offsets and line numbers so subsequent regex scans
  * report correct positions while no longer false-matching POU keywords
@@ -31,15 +32,23 @@ export interface ExtractPOURegionsResult {
  * preserved so line counters stay accurate.
  */
 export function maskCommentsAndStrings(source: string): string {
+  return mask(source, true);
+}
+
+/** Replace every block comment with same-length spaces; strings and line comments stay. */
+export function maskBlockComments(source: string): string {
+  return mask(source, false);
+}
+
+function mask(source: string, everything: boolean): string {
   const out: string[] = new Array<string>(source.length);
   let i = 0;
   while (i < source.length) {
     const c = source[i]!;
     const c2 = source[i + 1];
-    // Multi-line (* ... *) comment.
-    if (c === "(" && c2 === "*") {
-      const end = source.indexOf("*)", i + 2);
-      const stop = end < 0 ? source.length : end + 2;
+    const commentEnd = blockCommentEnd(source, i);
+    if (commentEnd !== undefined) {
+      const stop = commentEnd < 0 ? source.length : commentEnd;
       for (let k = i; k < stop; k++) out[k] = source[k] === "\n" ? "\n" : " ";
       i = stop;
       continue;
@@ -49,30 +58,22 @@ export function maskCommentsAndStrings(source: string): string {
     if (c === "/" && c2 === "/") {
       const nl = source.indexOf("\n", i);
       const stop = nl < 0 ? source.length : nl;
-      for (let k = i; k < stop; k++) out[k] = " ";
+      for (let k = i; k < stop; k++) out[k] = everything ? " " : source[k]!;
       i = stop;
       continue;
     }
     // String literal (single quotes — IEC) or double quotes — accept both.
     if (c === "'" || c === '"') {
       const quote = c;
-      out[i] = " ";
-      i++;
+      const start = i++;
       while (i < source.length) {
         const ch = source[i]!;
-        if (ch === "\\" && i + 1 < source.length) {
-          out[i] = " ";
-          out[i + 1] = " ";
-          i += 2;
-          continue;
-        }
-        if (ch === quote) {
-          out[i] = " ";
-          i++;
-          break;
-        }
-        out[i] = ch === "\n" ? "\n" : " ";
-        i++;
+        // `$` escapes the character after it
+        i += ch === "$" && i + 1 < source.length ? 2 : 1;
+        if (ch === quote) break;
+      }
+      for (let k = start; k < i; k++) {
+        out[k] = everything && source[k] !== "\n" ? " " : source[k]!;
       }
       continue;
     }
@@ -239,6 +240,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
   // or string literals can't trigger false positives. Offsets are preserved
   // because masking replaces ranges with same-length whitespace.
   const masked = maskCommentsAndStrings(source);
+  const uncommented = maskBlockComments(source);
   const upperMasked = masked.toUpperCase();
 
   const lineAt = lineCounter(source);
@@ -298,7 +300,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
       if (nlMatch) bodyStart += nlMatch[0].length;
 
       const headerText = source.substring(pouStart, pouStart + bodyStart);
-      const bodyText = source.substring(pouStart + bodyStart, closeStart);
+      const bodyText = uncommented.substring(pouStart + bodyStart, closeStart);
       const closingText = source.substring(closeStart, closeEnd);
       const bodyStartLine = lineAt(pouStart + bodyStart);
 

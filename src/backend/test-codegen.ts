@@ -12,6 +12,7 @@
 
 import type {
   Statement,
+  EnumType,
   Expression,
   FunctionCallExpression,
   CompilationUnit,
@@ -20,21 +21,65 @@ import type {
   VarBlock,
   VarDeclaration,
   AssertCall,
+  MockStatement,
   BinaryExpression,
+  VariableExpression,
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
 import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
-import type { CodeGenOptions } from "./codegen.js";
+import type { CodeGenOptions, LateInitialValues } from "./codegen.js";
 import {
   buildEnumMemberMap,
+  canonicalElementaryName,
+  typeName as iecTypeName,
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
+import { walkAST } from "../ast-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { collectFileScopeGlobals } from "../project-model.js";
+
+/** The 64-bit temporal types, integers in C++. */
+const LONG_TEMPORALS = ["LTIME", "LDATE", "LTOD", "LDT"] as const;
+
+/** The upper-cased names an initial value starts an access or a call with. */
+function namesIn(value: Expression | undefined): Set<string> {
+  const names = new Set<string>();
+  if (value === undefined) return names;
+  walkAST(value, (node) => {
+    if (node.kind === "VariableExpression") {
+      names.add((node as VariableExpression).name.toUpperCase());
+    } else if (node.kind === "FunctionCallExpression") {
+      const { functionName } = node as FunctionCallExpression;
+      names.add(functionName.split(".")[0]!.toUpperCase());
+    }
+  });
+  return names;
+}
+
+/** The access to member `names` of what `instance` names. */
+function withMembers(
+  instance: VariableExpression,
+  names: readonly string[],
+): VariableExpression {
+  const steps = names.map((name) => ({ kind: "field" as const, name }));
+  return {
+    kind: "VariableExpression",
+    sourceSpan: instance.sourceSpan,
+    name: instance.name,
+    subscripts: instance.subscripts,
+    isDereference: instance.isDereference,
+    fieldAccess: [...instance.fieldAccess, ...names],
+    accessChain: [
+      ...(instance.accessChain ??
+        instance.fieldAccess.map((name) => ({ kind: "field" as const, name }))),
+      ...steps,
+    ],
+  };
+}
 
 export class TestCodeGenerator extends CodeGenerator {
   /** Library FBs (upper case) whose chunk cannot take the mock hooks, by library name. */
@@ -166,7 +211,7 @@ export class TestCodeGenerator extends CodeGenerator {
    * resolve is left alone.
    */
   checkMockTarget(
-    path: string[],
+    instance: VariableExpression,
     site: {
       what: string;
       written: string;
@@ -175,7 +220,10 @@ export class TestCodeGenerator extends CodeGenerator {
       file?: string;
     },
   ): void {
-    const typeName = this.memberPathType(path);
+    const typeName =
+      instance.resolvedType !== undefined
+        ? iecTypeName(instance.resolvedType)
+        : this.memberPathType([instance.name, ...instance.fieldAccess]);
     if (typeName === undefined) return;
     const library = this.unhookableLibraryFBs.get(typeName.toUpperCase());
     if (library === undefined) return;
@@ -189,12 +237,20 @@ export class TestCodeGenerator extends CodeGenerator {
     });
   }
 
+  /** The declared type of the file-level VAR_GLOBAL `upper`. */
+  private globalTypeName(upper: string): string | undefined {
+    return this.ast?.globalVarBlocks
+      ?.flatMap((b) => b.declarations)
+      .find((d) => d.names.some((n) => n.toUpperCase() === upper))?.type.name;
+  }
+
   /** The type at the end of a test's instance path, or undefined. */
   private memberPathType(path: string[]): string | undefined {
     const root = path[0];
     if (root === undefined) return undefined;
     let currentType =
       this.currentScopeVarTypes.get(root.toUpperCase()) ??
+      this.globalTypeName(root.toUpperCase()) ??
       (this.knownProgramTypes.has(root.toUpperCase()) ? root : undefined);
     for (let i = 1; i < path.length && currentType !== undefined; i++) {
       currentType = this.resolveMemberType(currentType, path[i]!);
@@ -229,17 +285,12 @@ export class TestCodeGenerator extends CodeGenerator {
   emitMockedResult(
     value: Expression,
     cppType: string,
-    fn: Pick<FunctionDeclaration, "name" | "returnType">,
+    fn: { name: string; returnType: TypeReference },
   ): string {
-    const code = this.emitInitializer(
-      value,
-      cppType,
-      fn.returnType.name,
-      fn.name,
-    );
-    return (
-      this.subrangeChecked(fn.returnType, code, value, fn.name, value) ?? code
-    );
+    return this.emitInitializer(value, cppType, fn.returnType.name, {
+      names: [fn.name],
+      type: fn.returnType,
+    });
   }
 
   /**
@@ -365,7 +416,7 @@ export class TestCodeGenerator extends CodeGenerator {
     params: string[];
   } {
     return {
-      returnType: this.mapTypeRefToCpp(func.returnType),
+      returnType: this.functionReturnType(func),
       params: this.generateFunctionParams(func),
     };
   }
@@ -423,6 +474,11 @@ export class TestCodeGenerator extends CodeGenerator {
     this.localMangledNames = this.mangleLocalNames(own);
   }
 
+  /** What starts a variable declared without an initial value: a raw C++ value type has none. */
+  uninitializedStart(type: TypeReference): string {
+    return this.scalarTypeInit(type);
+  }
+
   /** The C++ name a SETUP member is declared under. */
   setupDeclarationName(name: string): string {
     return this.setupMangledNames.get(name.toUpperCase()) ?? name;
@@ -464,39 +520,33 @@ export class TestCodeGenerator extends CodeGenerator {
     return map;
   }
 
-  /**
-   * Resolve a dot-separated member access path, applying name mangling
-   * where a member name collides with its type name in a class context.
-   * E.g., ["CTRL", "SENSOR"] → "CTRL.SENSOR_" when SENSOR is type Sensor in Controller.
-   */
-  resolveMemberPath(path: string[], prefix: string): string {
-    if (path.length === 0) return prefix;
-    const parts: string[] = [];
-    // First element is the root variable
-    const rootName = path[0]!;
-    const cppRoot = prefix.startsWith("s.")
-      ? this.setupDeclarationName(rootName)
-      : this.localDeclarationName(rootName);
-    parts.push(prefix + cppRoot);
-    let currentType = this.currentScopeVarTypes.get(rootName.toUpperCase());
+  /** The statements of `MOCK instance`, reached as any other access to the instance. */
+  emitMock(instance: VariableExpression, indent: string): string[] {
+    // The buffer holds the statements around a nested one
+    const before = this.output.length;
+    this.emitStatement(
+      {
+        kind: "AssignmentStatement",
+        sourceSpan: instance.sourceSpan,
+        target: withMembers(instance, ["__mocked_"]),
+        value: {
+          kind: "LiteralExpression",
+          sourceSpan: instance.sourceSpan,
+          literalType: "BOOL",
+          value: true,
+          rawValue: "TRUE",
+        },
+      },
+      indent,
+    );
+    return this.output.splice(before);
+  }
 
-    for (let i = 1; i < path.length; i++) {
-      const field = path[i]!;
-      if (currentType && this.ast) {
-        const memberType = this.resolveMemberType(currentType, field);
-        // One rule, shared with the class definition and the debug table —
-        // see member-mangling.ts.
-        parts.push(
-          this.needsFieldMangling(field, memberType, currentType)
-            ? `${field}_`
-            : field,
-        );
-        currentType = memberType;
-      } else {
-        parts.push(field);
-      }
-    }
-    return parts.join(".");
+  /** How often the mocked `instance` was called, as a C++ expression. */
+  emitMockCallCount(instance: VariableExpression): string {
+    return this.emitExpression(
+      withMembers(instance, ["__mock_state_", "call_count"]),
+    );
   }
 
   /** Generate a C++ expression string from an AST Expression. */
@@ -526,6 +576,53 @@ export class TestCodeGenerator extends CodeGenerator {
     return { statements, values };
   }
 
+  /** `value`, the C++ of `operand` compared with `other`, as a failed assertion shows it. */
+  shownOperand(
+    operand: Expression,
+    value: string,
+    other: Expression | undefined,
+  ): string {
+    const beside = other?.resolvedType;
+    // A library enumeration's bare value has no type of its own
+    const type =
+      operand.resolvedType?.typeKind !== "enum" &&
+      beside?.typeKind === "enum" &&
+      operand.kind === "VariableExpression" &&
+      operand.fieldAccess.length === 0 &&
+      (beside as EnumType).values.some(
+        (v) => v.toUpperCase() === operand.name.toUpperCase(),
+      ) &&
+      !this.currentScopeVarTypes.has(operand.name.toUpperCase())
+        ? beside
+        : operand.resolvedType;
+    if (type?.typeKind === "enum") {
+      const { name, values } = type as EnumType;
+      const names = values.map((member) => {
+        const enumerator = this.emitExpression({
+          kind: "VariableExpression",
+          sourceSpan: operand.sourceSpan,
+          name,
+          subscripts: [],
+          fieldAccess: [member],
+          isDereference: false,
+        });
+        const spelled =
+          this.options.spellings?.(member.toUpperCase()) ?? member;
+        return `if (e == strucpp::enum_number(${enumerator})) return "${spelled}";`;
+      });
+      return `strucpp::ShownEnum{strucpp::enum_number(${value}), [](int64_t e) -> const char* { ${names.join(" ")} return nullptr; }}`;
+    }
+    if (type?.typeKind !== "elementary") return value;
+    const long = LONG_TEMPORALS.find(
+      (name) =>
+        name ===
+        canonicalElementaryName(this.comparedAliasBase(iecTypeName(type))),
+    );
+    return long === undefined
+      ? value
+      : `strucpp::shown_temporal<strucpp::LongTemporal::${long}>(${value})`;
+  }
+
   /** The comparison of an assertion, on the values its operands gave, as the operator computes it. */
   emitAssertedComparison(
     comparison: BinaryExpression,
@@ -539,6 +636,57 @@ export class TestCodeGenerator extends CodeGenerator {
         (this.structOperandName(comparison.left) ??
           this.structOperandName(comparison.right)) !== undefined,
     };
+  }
+
+  /**
+   * The variables of SETUP or a TEST whose initial value reads one declared
+   * later, or itself. `locals`: C++ locals, which not even an address can name
+   * before their declaration; those that only take addresses come first.
+   */
+  lateValuesOf(
+    blocks: readonly VarBlock[],
+    locals: boolean,
+  ): LateInitialValues {
+    const reading = this.lateInitialValues(blocks, undefined);
+    if (!locals) return reading;
+    const variables = blocks
+      .flatMap((b) => b.declarations)
+      .flatMap((d) =>
+        d.names.map((n) => ({
+          name: n.toUpperCase(),
+          named: namesIn(d.initialValue),
+        })),
+      );
+    const undeclared = new Set(variables.map((v) => v.name));
+    const naming: LateInitialValues = new Map();
+    for (const { name, named } of variables) {
+      if (!reading.has(name) && [...named].some((n) => undeclared.has(n))) {
+        naming.set(name, { readsItself: named.has(name) });
+      } else {
+        undeclared.delete(name);
+      }
+    }
+    return new Map([...naming, ...reading]);
+  }
+
+  /**
+   * Note `value` as stored late in the variable declared as `cppName`; returns
+   * what follows its name in the declaration, the value it has until then.
+   */
+  declareLate(
+    late: LateInitialValues,
+    name: string,
+    cppName: string,
+    value: string,
+    type: TypeReference,
+  ): string {
+    const first = this.noteLateValue(late, name, cppName, value, type);
+    return first === undefined ? "{}" : ` = ${first}`;
+  }
+
+  /** The stores of the noted late values, in the order they read each other. */
+  lateStores(late: LateInitialValues): string[] {
+    return this.lateValueStores(late);
   }
 
   /** Initial values whose PROPERTYs are set after the instance's FB_init. */
@@ -555,20 +703,25 @@ export class TestCodeGenerator extends CodeGenerator {
     expr: Expression,
     cppType: string,
     stTypeName: string | undefined,
-    /** What the value is stored in, for a fault's message. */
-    owner?: string,
+    /** The variable declared, for a subrange fault. */
+    declared?: Pick<VarDeclaration, "names" | "type">,
   ): string {
     const saved = this.outputTempFrame;
     const temps: string[] = [];
     this.outputTempFrame = temps;
-    this.initialValueTarget = owner;
     try {
-      const value = this.generateInitializer(expr, cppType, stTypeName);
+      const value = this.generateInitializer(
+        expr,
+        cppType,
+        stTypeName,
+        undefined,
+        declared?.names.join(", "),
+        declared?.type,
+      );
       return temps.length === 0
         ? value
         : `[&]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
     } finally {
-      this.initialValueTarget = undefined;
       this.outputTempFrame = saved;
     }
   }
@@ -587,11 +740,11 @@ export class TestCodeGenerator extends CodeGenerator {
     this.generateStatements([stmt], indent);
   }
 
-  /** Emit a nested ASSERT_* through `emitter` (undefined: drop it, as in a POU). */
-  setAssertEmitter(
-    emitter: ((stmt: AssertCall, indent: string) => string[]) | undefined,
+  /** Emit a nested assertion or mock statement through `emitter`. */
+  setTestStatementEmitter(
+    emitter: (stmt: AssertCall | MockStatement, indent: string) => string[],
   ): void {
-    this.assertEmitter = emitter;
+    this.testStatementEmitter = emitter;
   }
 
   /** Make a RETURN in the statements emitted next return `value` (undefined: as in a POU). */

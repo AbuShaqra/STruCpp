@@ -35,21 +35,23 @@ END_METHOD
 METHOD PUBLIC CallInternal : INT
 CallInternal := TaskM();
 END_METHOD
-METHOD OVERRIDE : INT
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB2
+METHOD PUBLIC OVERRIDE : INT
 OVERRIDE := 5;
 END_METHOD
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 Ref := 6;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR fb : FB; Task : INT; Ref : INT; OVERRIDE : INT; p : REF_TO INT; w : INT; END_VAR
+VAR fb : FB; fb2 : FB2; Task : INT; Ref : INT; OVERRIDE : INT; p : REF_TO INT; w : INT; END_VAR
 Task := 1; Ref := 2; OVERRIDE := 3;
 fb.Task := 4; fb.Ref := 5; fb.OVERRIDE := 6;
 w := fb.Task + fb.Ref + fb.OVERRIDE;
 w := fb.CallInternal();
-w := fb.OVERRIDE();
-w := fb.Ref();
+w := fb2.OVERRIDE();
+w := fb2.Ref();
 p := REF(w);
 w := Ref + OVERRIDE + Task;
 END_PROGRAM
@@ -61,7 +63,7 @@ describe("S21 item 160: keyword names and METHOD INTERNAL", () => {
     const r = compile(SOURCE, { headerFileName: "generated.hpp" });
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain("TASKM();");
-    expect(r.cppCode).toContain("FB_.REF()");
+    expect(r.cppCode).toContain("FB2_.REF()");
     expect(r.cppCode).toContain("P = strucpp::REF(W)");
     expect(r.headerCode).toContain("IEC_INT get_TASK()");
     expect(r.headerCode).toContain("IEC_INT get_REF()");
@@ -117,7 +119,7 @@ VAR x : INT; END_VAR
 METHOD INTERNAL
 x := 1;
 END_METHOD
-METHOD OVERRIDE
+METHOD PUBLIC OVERRIDE
 x := 2;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -136,12 +138,12 @@ END_PROGRAM`;
 
   it("keeps the OVERRIDE method modifier", () => {
     const source = `FUNCTION_BLOCK Base
-METHOD Foo : INT
+METHOD PUBLIC Foo : INT
 Foo := 1;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE Foo : INT
+METHOD PUBLIC OVERRIDE Foo : INT
 Foo := 2;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -212,12 +214,12 @@ END_FUNCTION_BLOCK`;
 
   it("accepts an empty-statement body after INTERNAL or OVERRIDE", () => {
     const source = `FUNCTION_BLOCK Base
-METHOD Foo
+METHOD PUBLIC Foo
 ;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE Foo
+METHOD PUBLIC OVERRIDE Foo
 ;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -259,7 +261,7 @@ END_PROGRAM`;
   it("calls an own METHOD named Ref in expressions", () => {
     const source = `FUNCTION_BLOCK F
 VAR n : INT; END_VAR
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a : INT; END_VAR
 Ref := a + n;
 END_METHOD
@@ -296,7 +298,7 @@ END_PROGRAM`;
 F := 1;
 END_FUNCTION
 FUNCTION_BLOCK FB
-METHOD M : INT
+METHOD PUBLIC M : INT
 M := 1;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -346,7 +348,7 @@ END_PROGRAM`,
         {
           source: `FUNCTION_BLOCK Base
 VAR n : INT := 2; END_VAR
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a : INT; END_VAR
 Ref := a + n;
 END_METHOD
@@ -436,10 +438,10 @@ END_PROGRAM`,
     const methods = compile(
       `FUNCTION_BLOCK FB
 VAR x : INT; END_VAR
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 Ref := 1;
 END_METHOD
-METHOD Ref2 : INT
+METHOD PUBLIC Ref2 : INT
 VAR_INPUT a, b : INT; END_VAR
 Ref2 := a + b;
 END_METHOD
@@ -457,7 +459,7 @@ END_PROGRAM`,
     expect(methods.errors.map((e) => e.message)).toEqual([]);
     const twoMethods = compile(
       `FUNCTION_BLOCK FB
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a, b : INT; END_VAR
 Ref := a + b;
 END_METHOD
@@ -909,7 +911,7 @@ END_PROGRAM`,
 
   it("accepts CONTINUE as the first statement of methods named OVERRIDE and INTERNAL", () => {
     const source = `FUNCTION_BLOCK FB
-METHOD OVERRIDE
+METHOD PUBLIC OVERRIDE
 CONTINUE;
 END_METHOD
 METHOD INTERNAL
@@ -1129,7 +1131,7 @@ PROGRAM Main VAR f : FB; w : INT; END_VAR w := f.P; END_PROGRAM`,
         [
           {
             source: `FUNCTION_BLOCK Base
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 ${params}
 Ref := 1;
 END_METHOD
@@ -1170,13 +1172,13 @@ END_PROGRAM`,
   it("uses the nearest declaring METHOD Ref when overriding a base Ref method", () => {
     const base = compile(
       `FUNCTION_BLOCK Base
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a : INT; END_VAR
 Ref := a;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a, b : INT; END_VAR
 Ref := a + b;
 END_METHOD
@@ -1197,7 +1199,7 @@ PROGRAM Main VAR d : Derived; w : INT; END_VAR w := d.Use(); END_PROGRAM`,
       [
         {
           source: `FUNCTION_BLOCK Base
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a : INT; END_VAR
 Ref := a;
 END_METHOD
@@ -1210,7 +1212,7 @@ END_FUNCTION_BLOCK`,
     expect(lib.success).toBe(true);
     const library = compile(
       `FUNCTION_BLOCK Derived EXTENDS Base
-METHOD Ref : INT
+METHOD PUBLIC Ref : INT
 VAR_INPUT a, b : INT; END_VAR
 Ref := a + b;
 END_METHOD

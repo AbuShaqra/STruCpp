@@ -158,7 +158,7 @@ describe("structure initializers — PROGRAM variables", () => {
     );
   });
 
-  it("nests through decltype of the member being assigned", () => {
+  it("initializes a nested structure in place, on the member as built", () => {
     const result = compileST(`
       TYPE
         Inner : STRUCT a : INT; END_STRUCT;
@@ -175,7 +175,7 @@ describe("structure initializers — PROGRAM variables", () => {
     expectOk(result);
     expect(initList(result.cppCode)).toContain(
       "O(strucpp::iec_struct_init<OUTER>([](auto& v0) { " +
-        "v0.I = strucpp::iec_struct_init<decltype(v0.I)>([](auto& v1) { v1.A = 5; }); " +
+        "[](auto& v1) { v1.A = 5; }(v0.I); " +
         "v0.B = 7; }))",
     );
   });
@@ -193,10 +193,10 @@ describe("structure initializers — PROGRAM variables", () => {
     expectOk(result);
     const inits = initList(result.cppCode);
     expect(inits).toContain(
-      "strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 1.0; v0.Y = 2.0; })",
+      "strucpp::iec_struct_init<::strucpp::POINT>([](auto& v0) { v0.X = 1.0; v0.Y = 2.0; })",
     );
     expect(inits).toContain(
-      "strucpp::iec_struct_init<POINT>([](auto& v0) { v0.X = 3.0; v0.Y = 4.0; })",
+      "strucpp::iec_struct_init<::strucpp::POINT>([](auto& v0) { v0.X = 3.0; v0.Y = 4.0; })",
     );
   });
 

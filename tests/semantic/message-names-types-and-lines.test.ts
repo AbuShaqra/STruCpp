@@ -84,10 +84,10 @@ ${body}END_PROGRAM
       "4:6 Operator '*' does not apply to INT and D",
     ]);
     expect(il("LD b\nANDN s\nST b\n")).toEqual([
-      "4:6 Operator 'AND' does not apply to STRING",
+      "4:6 Operator 'NOT' does not apply to STRING",
     ]);
     expect(il("LD a\nADD 1\nST a\nLDN s\nST b\n")).toEqual([
-      "6:5 Cannot assign STRING to BOOL",
+      "6:5 Operator 'NOT' does not apply to STRING",
     ]);
   });
 

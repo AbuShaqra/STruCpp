@@ -52,7 +52,7 @@ describe("interface method signatures", () => {
 
       it("refuses an extra output or in/out", () => {
         expect(
-          errors(`METHOD M : INT
+          errors(`METHOD PUBLIC M : INT
 VAR_INPUT a : INT; END_VAR
 VAR_OUTPUT o : INT; END_VAR
 M := a; o := 1;
@@ -62,7 +62,7 @@ END_METHOD`),
 
       it("refuses another parameter type or STRING length", () => {
         expect(
-          errors(`METHOD M : INT
+          errors(`METHOD PUBLIC M : INT
 VAR_INPUT a : DINT; END_VAR
 M := 1;
 END_METHOD`),
@@ -74,7 +74,7 @@ END_METHOD`),
       it("refuses another STRING length of an in/out or output", () => {
         expect(
           errors(
-            `METHOD M : INT
+            `METHOD PUBLIC M : INT
 VAR_IN_OUT t : STRING(20); END_VAR
 M := 1;
 END_METHOD`,
@@ -93,7 +93,7 @@ END_INTERFACE
 
       it("refuses an input turned into an output", () => {
         expect(
-          errors(`METHOD M : INT
+          errors(`METHOD PUBLIC M : INT
 VAR_OUTPUT a : INT; END_VAR
 a := 1; M := 2;
 END_METHOD`),
@@ -107,7 +107,7 @@ END_METHOD`),
       it("refuses another or a missing return type", () => {
         expect(
           errors(
-            `METHOD M : DINT
+            `METHOD PUBLIC M : DINT
 VAR_INPUT a : INT; END_VAR
 M := a;
 END_METHOD`,
@@ -116,7 +116,7 @@ END_METHOD`,
         ).toEqual([`${WHERE}: it returns DINT, the interface INT`]);
         expect(
           errors(
-            `METHOD M
+            `METHOD PUBLIC M
 VAR_INPUT a : INT; END_VAR
 END_METHOD`,
             "f.M(2);",
@@ -136,7 +136,7 @@ END_INTERFACE
         MODE_OPTIONS = options;
         expect(
           build(
-            `METHOD M : INT
+            `METHOD PUBLIC M : INT
 VAR_INPUT a : DINT; END_VAR
 M := 1;
 END_METHOD`,
@@ -148,7 +148,7 @@ END_METHOD`,
         ]);
         const inherited = compile(
           `${IFACE}FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : DINT; END_VAR
 M := 1;
 END_METHOD
@@ -169,7 +169,7 @@ END_PROGRAM
 
       it("warns on a parameter named otherwise", () => {
         MODE_OPTIONS = options;
-        const r = build(`METHOD M : INT
+        const r = build(`METHOD PUBLIC M : INT
 VAR_INPUT b : INT; END_VAR
 M := b;
 END_METHOD`);
@@ -183,7 +183,7 @@ END_METHOD`);
         // A default value, STRING and STRING(254) (also by reference).
         MODE_OPTIONS = options;
         const r = build(
-          `METHOD M : INT
+          `METHOD PUBLIC M : INT
 VAR_INPUT a : INT := 5; s : STRING(254); END_VAR
 VAR_IN_OUT o : INT; t : STRING(254); END_VAR
 M := a;

@@ -129,7 +129,7 @@ VAR_INPUT in__x : INT; END_VAR
 F_ := in__x;
 END_FUNCTION
 FUNCTION_BLOCK Fb__A
-METHOD M_ : INT
+METHOD PUBLIC M_ : INT
 M_ := 1;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -144,7 +144,7 @@ END_PROGRAM
         `1:10: ${trailing("F_")}`,
         `2:11: ${doubled("in__x")}`,
         `5:16: ${doubled("Fb__A")}`,
-        `6:8: ${trailing("M_")}`,
+        `6:15: ${trailing("M_")}`,
         `10:11: ${trailing("I_")}`,
         `12:9: ${trailing("P_")}`,
       ],
@@ -269,7 +269,7 @@ END_FUNCTION_BLOCK
     it("a program method local that shadows a program member", () => {
       const src = `PROGRAM PRG_A
 VAR x : INT; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR x : INT; END_VAR
 x := 1; M := x + PRG_A.x;
 END_METHOD
@@ -486,14 +486,14 @@ END_PROGRAM
 
   it("does not warn where TRUNC names a METHOD of the FB or of its base", () => {
     const src = `FUNCTION_BLOCK FB_B
-METHOD TRUNC : DINT
+METHOD PUBLIC TRUNC : DINT
 VAR_INPUT v : LREAL; END_VAR
 TRUNC := 1;
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_T EXTENDS FB_B
 VAR d : DINT; END_VAR
-METHOD M : DINT
+METHOD PUBLIC M : DINT
 M := TRUNC(2.5);
 END_METHOD
 d := TRUNC(1.5);
@@ -883,7 +883,7 @@ END_PROGRAM
       [
         {
           source: `FUNCTION_BLOCK LibBase
-METHOD TRUNC : DINT
+METHOD PUBLIC TRUNC : DINT
 VAR_INPUT v : LREAL; END_VAR
 TRUNC := 1;
 END_METHOD

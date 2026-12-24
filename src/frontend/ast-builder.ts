@@ -7,7 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
-import { holdsCall } from "../ast-utils.js";
+import { holdsCall, walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
@@ -270,6 +270,27 @@ function getFirstNode(
 }
 
 /**
+ * The `;` between a POU's or METHOD's header and its declarations. With no
+ * declaration after it, it is the body's empty statement (Ed. 3 Table 72),
+ * which a METHOD prototype cannot have.
+ */
+function headerSemicolonOf(
+  children: CstChildren,
+  prototype = false,
+): { headerSemicolon?: SourceSpan } {
+  const token = getFirstToken(children.Semicolon);
+  const declares =
+    prototype ||
+    children.varBlock !== undefined ||
+    children.methodVarBlock !== undefined ||
+    children.methodDeclaration !== undefined ||
+    children.propertyDeclaration !== undefined;
+  return token !== undefined && declares
+    ? { headerSemicolon: tokenToSourceSpan(token) }
+    : {};
+}
+
+/**
  * Get all CST nodes from a children array.
  */
 function getAllNodes(items: (CstNode | IToken)[] | undefined): CstNode[] {
@@ -498,6 +519,21 @@ function referenceChainOf(children: CstChildren): ReferenceKind[] {
     .map(([, kind]) => kind);
 }
 
+/** `UDINT#1 - 2`: calculated in a type of its own, which array-bounds.ts checks. */
+function calculatesTypedLiteral(expr: Expression | undefined): boolean {
+  let calculated = false;
+  let typed = false;
+  if (expr !== undefined) {
+    walkAST(expr, (node) => {
+      calculated ||= node.kind === "BinaryExpression";
+      typed ||=
+        node.kind === "LiteralExpression" &&
+        (node as LiteralExpression).typePrefix !== undefined;
+    });
+  }
+  return calculated && typed;
+}
+
 /** The dataType node of an ARRAY's element, without the bounds of a subrange; see buildInlineSubrange. */
 function elementDataType(arrayChildren: CstChildren): CstNode | undefined {
   const element = getFirstNode(arrayChildren.dataTypeOrSubrange);
@@ -622,6 +658,7 @@ export class ASTBuilder {
       kind: "ProgramDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       varBlocks,
       methods,
       actions: getAllNodes(children.actionDeclaration).map((a) =>
@@ -670,20 +707,11 @@ export class ASTBuilder {
     // Get return type from the dataType subrule, or an inline ARRAY
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     const arrayTypeNode = getFirstNode(children.arrayType);
-    let returnType: TypeReference;
+    let returnType: TypeReference | undefined;
     if (arrayTypeNode) {
       returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
-    } else {
-      // Fallback to VOID if no return type specified
-      returnType = {
-        kind: "TypeReference",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
-        isReference: false,
-        referenceKind: "none",
-      };
     }
 
     const varBlocks: VarBlock[] = [];
@@ -706,7 +734,8 @@ export class ASTBuilder {
       kind: "FunctionDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
-      returnType,
+      ...headerSemicolonOf(children),
+      ...(returnType !== undefined ? { returnType } : {}),
       varBlocks,
       body,
     };
@@ -779,6 +808,7 @@ export class ASTBuilder {
       kind: "FunctionBlockDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       isAbstract,
       isFinal,
       varBlocks,
@@ -866,6 +896,7 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children, true),
       visibility: "PUBLIC",
       isAbstract: true,
       isFinal: false,
@@ -892,6 +923,8 @@ export class ASTBuilder {
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
     const internal = getFirstNode(children.internalVisibility) !== undefined;
+    const defaultAccess =
+      visibility === "PUBLIC" && !internal && children.PUBLIC === undefined;
 
     // Modifiers
     const isAbstract = !!children.ABSTRACT;
@@ -929,8 +962,10 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       visibility,
       ...(internal ? { internal: true as const } : {}),
+      ...(defaultAccess ? { defaultAccess: true as const } : {}),
       isAbstract,
       isFinal,
       isOverride,
@@ -976,6 +1011,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
     };
   }
@@ -1546,11 +1588,16 @@ export class ASTBuilder {
       if (exprNodes.length >= 2) {
         const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
         const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-        if (startVal !== undefined && endVal !== undefined) {
-          arrayDimensions.push({ start: startVal, end: endVal });
-        }
         const start = this.buildExpression(exprNodes[0]!);
         const end = this.buildExpression(exprNodes[1]!);
+        if (
+          startVal !== undefined &&
+          endVal !== undefined &&
+          !calculatesTypedLiteral(start) &&
+          !calculatesTypedLiteral(end)
+        ) {
+          arrayDimensions.push({ start: startVal, end: endVal });
+        }
         if (start && end) written.push({ start, end });
       }
     }
@@ -1834,6 +1881,8 @@ export class ASTBuilder {
 
     // Parse task properties (INTERVAL, PRIORITY, etc.)
     const properties = new Map<string, Expression>();
+    const repeated: Array<{ name: string; sourceSpan: SourceSpan }> = [];
+    const given = new Set<string>();
     const propIdentifiers = getAllTokens(children.Identifier);
     const expressions = getAllNodes(children.expression);
 
@@ -1848,7 +1897,11 @@ export class ASTBuilder {
       if (propToken && exprNode) {
         const propName = propToken.image;
         const expr = this.buildExpression(exprNode);
-        if (expr) {
+        if (expr === undefined) continue;
+        if (given.has(propName.toUpperCase())) {
+          repeated.push({ name: propName, sourceSpan: expr.sourceSpan });
+        } else {
+          given.add(propName.toUpperCase());
           properties.set(propName, expr);
         }
       }
@@ -1859,6 +1912,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       properties,
+      ...(repeated.length > 0 ? { repeatedProperties: repeated } : {}),
     };
   }
 
@@ -1936,6 +1990,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
       ...(access.length > 0 ? { access } : {}),
     };
@@ -2125,6 +2186,11 @@ export class ASTBuilder {
       type.referenceKind === "reference_to",
     );
 
+    const edgeToken = getFirstToken(
+      (getFirstNode(children.edgeQualifier)?.children as CstChildren)
+        ?.Identifier,
+    );
+
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
     let addressKind: "direct" | "alias" | undefined;
@@ -2209,6 +2275,17 @@ export class ASTBuilder {
       type,
       ...(initialValue !== undefined ? { initialValue } : {}),
       ...(refAssign ? { refAssign: true as const } : {}),
+      ...(edgeToken !== undefined
+        ? {
+            edge: {
+              kind:
+                edgeToken.image.toUpperCase() === "R_EDGE"
+                  ? ("R_EDGE" as const)
+                  : ("F_EDGE" as const),
+              span: tokenToSourceSpan(edgeToken),
+            },
+          }
+        : {}),
       ...(address !== undefined ? { address } : {}),
       ...(addressKind !== undefined ? { addressKind } : {}),
       ...(addressSpan !== undefined ? { addressSpan } : {}),
@@ -2396,11 +2473,16 @@ export class ASTBuilder {
         if (exprNodes.length >= 2) {
           const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
           const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-          if (startVal !== undefined && endVal !== undefined) {
-            arrayDimensions.push({ start: startVal, end: endVal });
-          }
           const start = this.buildExpression(exprNodes[0]!);
           const end = this.buildExpression(exprNodes[1]!);
+          if (
+            startVal !== undefined &&
+            endVal !== undefined &&
+            !calculatesTypedLiteral(start) &&
+            !calculatesTypedLiteral(end)
+          ) {
+            arrayDimensions.push({ start: startVal, end: endVal });
+          }
           if (start && end) written.push({ start, end });
         }
       }
@@ -2513,7 +2595,11 @@ export class ASTBuilder {
           : nodeToSourceSpan(labeled);
         const first = Array.isArray(built) ? built[0] : built;
         if (first !== undefined) {
-          first.statementLabels = [...(first.statementLabels ?? []), labelSpan];
+          const name = labelNode ? getIdentifierOrKeywordImage(labelNode) : "";
+          first.statementLabels = [
+            ...(first.statementLabels ?? []),
+            { ...labelSpan, name },
+          ];
         } else {
           this.orphanStatementLabels.push(labelSpan);
         }
@@ -2658,6 +2744,14 @@ export class ASTBuilder {
     if (children.assertCall) {
       return this.buildAssertCall(getFirstNode(children.assertCall)!);
     }
+    if (children.mockStatement) {
+      return this.buildMockStatement(getFirstNode(children.mockStatement)!);
+    }
+    if (children.mockVerifyStatement) {
+      return this.buildMockVerifyStatement(
+        getFirstNode(children.mockVerifyStatement)!,
+      );
+    }
     if (children.advanceTimeStatement) {
       return this.buildAdvanceTimeStatement(
         getFirstNode(children.advanceTimeStatement)!,
@@ -2769,6 +2863,7 @@ export class ASTBuilder {
         sourceSpan: nodeToSourceSpan(node),
         target,
         value: read,
+        chained: true,
       });
       stored = target;
     }
@@ -2985,7 +3080,7 @@ export class ASTBuilder {
   /**
    * Build a ForStatement from a CST node.
    */
-  buildForStatement(node: CstNode): ForStatement | Statement[] {
+  buildForStatement(node: CstNode): Statement | Statement[] {
     const children = node.children as CstChildren;
     const identifiers = getAllTokens(children.Identifier);
     const controlVariable = identifiers[0]?.image ?? "i";
@@ -3015,6 +3110,22 @@ export class ASTBuilder {
     const writtenStatements = stmtListNode
       ? getAllNodes((stmtListNode.children as CstChildren).statement).length
       : 0;
+
+    // A refused control variable (the parse error says so): a loop, for the checks of its body
+    if (children.memberSteps !== undefined || children.THIS !== undefined) {
+      return {
+        kind: "WhileStatement",
+        sourceSpan: nodeToSourceSpan(node),
+        condition: {
+          kind: "LiteralExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          literalType: "BOOL",
+          value: true,
+          rawValue: "TRUE",
+        },
+        body,
+      };
+    }
 
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
     const forStmt: ForStatement = {
@@ -4915,6 +5026,9 @@ export class ASTBuilder {
       value,
       ...(name !== undefined ? { name } : {}),
       ...(exprNode === undefined ? { omitted: true as const } : {}),
+      ...(isOutput && children.NOT !== undefined
+        ? { negated: true as const }
+        : {}),
     };
   }
 
@@ -5597,12 +5711,22 @@ export class ASTBuilder {
     };
   }
 
-  /**
-   * Extract a qualified identifier path (Identifier.Identifier...) from a qualifiedIdentifier CST node.
-   */
-  private buildQualifiedIdentifier(cst: CstNode): string[] {
-    const children = cst.children as CstChildren;
-    return getAllTokens(children.Identifier).map((t) => t.image);
+  /** The instance a mock statement names, and its path (`[]` for a subscript, `^` for a dereference). */
+  private buildMockedInstance(children: CstChildren): {
+    instance: import("./ast.js").VariableExpression;
+    instancePath: string[];
+  } {
+    const instance = this.buildVariableExpression(
+      getFirstNode(children.variable)!,
+    );
+    const steps = (instance.accessChain ?? []).map((step) =>
+      step.kind === "field"
+        ? step.name
+        : step.kind === "subscript"
+          ? "[]"
+          : "^",
+    );
+    return { instance, instancePath: [instance.name, ...steps] };
   }
 
   /**
@@ -5632,11 +5756,9 @@ export class ASTBuilder {
     }
 
     // MOCK instance.path ;
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockFBStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5653,28 +5775,22 @@ export class ASTBuilder {
 
     // MOCK_VERIFY_CALL_COUNT(instance.path, count)
     if (children.MOCK_VERIFY_CALL_COUNT) {
-      const qidNode = getFirstNode(children.qualifiedIdentifier);
-      const instancePath = qidNode
-        ? this.buildQualifiedIdentifier(qidNode)
-        : [];
       const exprNode = getFirstNode(children.expression);
       const expectedCount = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))
         : this.createDummyLiteral(cst);
       return {
         kind: "MockVerifyCallCountStatement",
-        instancePath,
+        ...this.buildMockedInstance(children),
         expectedCount,
         sourceSpan: nodeToSourceSpan(cst),
       };
     }
 
     // MOCK_VERIFY_CALLED(instance.path)
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockVerifyCalledStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }

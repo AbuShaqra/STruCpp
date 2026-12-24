@@ -27,6 +27,10 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
+import {
+  takenFromVariables,
+  withoutInheritedMembers,
+} from "../frontend/type-defaults.js";
 import type { CompileError } from "../types.js";
 import type {
   LibraryTypeEntry,
@@ -124,6 +128,16 @@ function globalName(
   return undefined;
 }
 
+/** A constant's value with its structures marked whole: they take no default of the place they are folded into. */
+function wholeStructures(value: Expression): Expression {
+  if (value.kind === "StructInitializerExpression") {
+    return { ...value, whole: true };
+  }
+  return value.kind === "ArrayLiteralExpression"
+    ? { ...value, elements: value.elements.map(wholeStructures) }
+    : value;
+}
+
 class Folder {
   private readonly evaluating = new Set<string>();
   /** The fields of the STRUCT being folded: a bare name naming one is no global. */
@@ -132,6 +146,8 @@ class Folder {
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
   keepLists = false;
+  /** Read the values of the libraries' constants too, where a name hides them. */
+  libraryValues = false;
   private lookup: ConstantLookup | undefined;
   private readonly sizes: TypeSizes | undefined;
 
@@ -182,6 +198,7 @@ class Folder {
       { dependencies: this.libraries },
       (value) =>
         value.kind === "VariableExpression" ? this.withoutList(value) : value,
+      this.libraryValues,
     );
     return this.lookup;
   }
@@ -246,7 +263,7 @@ class Folder {
       value.kind === "StructInitializerExpression" ||
       value.kind === "ArrayLiteralExpression"
     ) {
-      return { ...value, sourceSpan: at.sourceSpan };
+      return { ...wholeStructures(value), sourceSpan: at.sourceSpan };
     }
     const type =
       typeName !== undefined
@@ -339,6 +356,14 @@ class Folder {
     switch (expr.kind) {
       case "VariableExpression": {
         if (this.refuseDottedField(expr)) return expr;
+        if (
+          this.libraryValues &&
+          expr.globalDot === undefined &&
+          !expr.isDereference &&
+          this.globals.libraryConstants.has(expr.name.toUpperCase())
+        ) {
+          return this.memberOfConstant(expr) ?? expr;
+        }
         if (
           expr.globalDot === undefined &&
           this.own.has(expr.name.toUpperCase()) &&
@@ -461,10 +486,14 @@ class Folder {
       case "FunctionCallExpression": {
         const size = this.sizeOfConstant(expr);
         if (size !== undefined) return size;
-        // A FUNCTION call is no constant expression (its body runs at run time)
-        if (this.globals.functions.has(expr.functionName.toUpperCase())) {
+        // A FUNCTION call is no constant expression (its body runs at run time), nor is `gfb.M()`
+        const method = expr.functionName.includes(".");
+        if (
+          method ||
+          this.globals.functions.has(expr.functionName.toUpperCase())
+        ) {
           this.errors.push({
-            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a FUNCTION call`,
+            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a ${method ? "METHOD" : "FUNCTION"} call`,
             line: expr.sourceSpan.startLine,
             column: expr.sourceSpan.startCol,
             severity: "error",
@@ -490,6 +519,24 @@ class Folder {
           })),
         };
       }
+      case "CallResultAccessExpression": {
+        const call = this.foldNames(expr.call, field);
+        return call.kind === "FunctionCallExpression" ||
+          call.kind === "MethodCallExpression"
+          ? { ...expr, call }
+          : expr;
+      }
+      case "MethodCallExpression":
+        this.errors.push({
+          message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.methodName}' is a METHOD call`,
+          line: expr.sourceSpan.startLine,
+          column: expr.sourceSpan.startCol,
+          severity: "error",
+          ...(expr.sourceSpan.file !== undefined
+            ? { file: expr.sourceSpan.file }
+            : {}),
+        });
+        return expr;
       case "ArrayLiteralExpression":
         return {
           ...expr,
@@ -887,6 +934,8 @@ export function foldStructFieldDefaults(
     );
   const folder = folderFor(errors);
   const typeDefaults = new Set(unit.types.flatMap((t) => t.defaultValue ?? []));
+  // First, as a field without a value of its own shares its TYPE's
+  foldHiddenTypeDefaults(unit, libraries, globals, folderFor);
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     // A default may name another field of the STRUCT (own or inherited,
@@ -935,9 +984,17 @@ export function foldStructFieldDefaults(
         field.defaultNeedsGlobals = true;
         continue;
       }
+      const own = withoutInheritedMembers(written);
+      const ownRefused: CompileError[] = [];
+      if (own !== written) {
+        const check = folderFor(ownRefused);
+        check.own = folder.own;
+        check.fold(own, name);
+      }
       if (
         type.definition.isUnion !== true &&
-        isTypeDefault(written, typeDefaults)
+        ownRefused.length === 0 &&
+        (own !== written || isTypeDefault(written, typeDefaults))
       ) {
         const refused: CompileError[] = [];
         folderFor(refused).fold(written, name);
@@ -946,7 +1003,11 @@ export function foldStructFieldDefaults(
           continue;
         }
       }
-      field.initialValue = folder.fold(written, name);
+      // An error in the members written, not in those taken from a TYPE
+      field.initialValue = folder.fold(
+        ownRefused.length > 0 ? own : written,
+        name,
+      );
       let folded: Expression = field.initialValue;
       while (folded.kind === "ParenthesizedExpression") {
         folded = folded.expression;
@@ -980,7 +1041,6 @@ export function foldStructFieldDefaults(
       }
     }
   }
-  foldHiddenTypeDefaults(unit, libraries, globals, folderFor);
   return errors;
 }
 
@@ -1154,9 +1214,46 @@ function pouNames(
   return names;
 }
 
+/** The upper-case names of the fields the STRUCTs of `unit` have, a library base's included. */
+function structFieldNames(
+  unit: CompilationUnit,
+  libraries: readonly StlibArchive[],
+): string[] {
+  const names = unit.types.flatMap((t) =>
+    t.definition.kind === "StructDefinition"
+      ? t.definition.fields.flatMap((f) => f.names)
+      : [],
+  );
+  if (unit.types.some((t) => t.extends && !typeNamed(unit, t.extends.name))) {
+    names.push(
+      ...libraries.flatMap((l) =>
+        l.manifest.types.flatMap((t) => (t.fields ?? []).map((f) => f.name)),
+      ),
+    );
+  }
+  return names.map((n) => n.toUpperCase());
+}
+
+/** `value` becomes `folded`; an initializer that took over one of its members (type-defaults) shares the member. */
+function replaceInPlace(value: Expression, folded: Expression): void {
+  if (folded === value) return;
+  if (
+    value.kind === "StructInitializerExpression" &&
+    folded.kind === "StructInitializerExpression" &&
+    value.elements.length === folded.elements.length
+  ) {
+    value.elements.forEach((el, i) =>
+      replaceInPlace(el.value, folded.elements[i]!.value),
+    );
+    return;
+  }
+  for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
+  Object.assign(value, folded);
+}
+
 /**
- * A TYPE's default names the globals, but its copies stand in POUs whose own
- * names may hide them: fold such a default, in place, as the copies share the
+ * A TYPE's default names the globals, but its copies stand in POUs and STRUCTs
+ * whose own names may hide them: fold such a default, in place, as the copies share the
  * expression. A global that stays in it is named as `.K` names it.
  */
 function foldHiddenTypeDefaults(
@@ -1165,9 +1262,14 @@ function foldHiddenTypeDefaults(
   globals: Globals,
   folderFor: (errors: CompileError[]) => Folder,
 ): void {
-  const written = unit.types.flatMap((t) => t.defaultValue ?? []);
+  const written = unit.types.flatMap((t) =>
+    t.defaultValue === undefined
+      ? []
+      : [t.defaultValue, ...takenFromVariables(t.defaultValue)],
+  );
   if (written.length === 0) return;
   const hidden = pouNames(unit, libraries);
+  for (const name of structFieldNames(unit, libraries)) hidden.add(name);
   /** The global variable `node` reads or calls through, where a POU's name hides it. */
   const hiddenGlobal = (
     node: ASTNode,
@@ -1191,11 +1293,8 @@ function foldHiddenTypeDefaults(
     // What the folder refuses it leaves as written
     const folder = folderFor([]);
     folder.keepLists = true;
-    const folded = folder.fold(value, "");
-    if (folded !== value) {
-      for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
-      Object.assign(value, folded);
-    }
+    folder.libraryValues = true;
+    replaceInPlace(value, folder.fold(value, ""));
     walkAST(value, (node) => {
       const named = hiddenGlobal(node);
       if (named === undefined || named.globalDot !== undefined) return;
@@ -1207,10 +1306,10 @@ function foldHiddenTypeDefaults(
       if (
         globals.constants.has(upper) ||
         globals.variables.has(upper) ||
+        globals.libraryConstants.has(upper) ||
         globals.lists.has(upper)
       ) {
         named.globalDot = named.sourceSpan;
-        named.impliedDot = true;
       }
     });
   }

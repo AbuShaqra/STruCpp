@@ -31,6 +31,17 @@ export interface GlobalAccess {
   path: string[];
 }
 
+/** A store of an FB_init. */
+export interface FbInitStore extends GlobalAccess {
+  /**
+   * The path with each non-constant index as its text, where that means the
+   * same in every FB_init (globals and FUNCTIONs only); undefined elsewhere.
+   */
+  spelled?: string[];
+  /** No statement before it, in its FB_init or a base's, reads the global or calls anything. */
+  first?: true;
+}
+
 /** Calls whose argument is not read as a value. */
 const NOT_READ = new Set(["ADR", "REF", "SIZEOF", "XSIZEOF", "__ISVALIDREF"]);
 
@@ -207,12 +218,30 @@ export function certainFbInitStores(
   pous: CompilationUnit,
   decl: VarDeclaration,
   owner: ReadonlyMap<string, string>,
-): GlobalAccess[] {
-  const out: GlobalAccess[] = [];
-  for (const { body, externals } of fbInitBodies(pous, decl, owner)) {
-    out.push(...topLevelStores(body, externals, owner));
-  }
-  return out;
+): FbInitStore[] {
+  // The bases' FB_init run first
+  const before: ReadBefore = { globals: new Set(), calls: false };
+  const found = fbInitBodies(pous, decl, owner)
+    .reverse()
+    .map((init) => topLevelStores(init, owner, before));
+  return found.reverse().flat();
+}
+
+/** What the statements before a store may have read. */
+interface ReadBefore {
+  globals: Set<string>;
+  calls: boolean;
+}
+
+/**
+ * An FB_init body, the global names it can store into, the METHOD names a bare
+ * call in it reaches and its instance's members.
+ */
+interface FbInitBody {
+  body: readonly Statement[];
+  externals: Set<string>;
+  methods: Set<string>;
+  members: Set<string>;
 }
 
 /** The stores the FB_init of the global instance `global` certainly makes into its own members. */
@@ -232,13 +261,6 @@ export function certainOwnStores(
     }
   }
   return out;
-}
-
-/** An FB_init body, the global names it can store into and its instance's members. */
-interface FbInitBody {
-  body: readonly Statement[];
-  externals: Set<string>;
-  members: Set<string>;
 }
 
 /** The blocks whose variables an instance keeps. */
@@ -289,7 +311,10 @@ function fbInitBodies(
     for (const d of init.varBlocks.flatMap((b) => b.declarations)) {
       for (const n of d.names) members.delete(n.toUpperCase());
     }
-    out.push({ body: init.body, externals, members });
+    const methods = new Set(
+      chain.flatMap((c) => c.methods.map((m) => m.name.toUpperCase())),
+    );
+    out.push({ body: init.body, externals, methods, members });
   });
   return out;
 }
@@ -318,19 +343,145 @@ function globalNames(
   return external;
 }
 
-/** The stores into a global at the top of `body`, up to the first statement holding a RETURN. */
+/**
+ * The stores into a global at the top of an FB_init's body, up to the first
+ * statement holding a RETURN. Adds what its statements read to `before`.
+ */
 function topLevelStores(
-  body: readonly Statement[],
-  externals: ReadonlySet<string>,
+  { body, externals, methods }: FbInitBody,
   owner: ReadonlyMap<string, string>,
-): GlobalAccess[] {
-  const out: GlobalAccess[] = [];
-  for (const target of topLevelTargets(body)) {
+  before: ReadBefore,
+): FbInitStore[] {
+  const out: FbInitStore[] = [];
+  const read = (node: Statement | Expression): void =>
+    walkAST(node, (n) => {
+      if (
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
+      ) {
+        before.calls = true;
+      } else if (n.kind === "VariableExpression") {
+        const g = owner.get((n as VariableExpression).name.toUpperCase());
+        if (g !== undefined) before.globals.add(g);
+      }
+    });
+  for (const statement of body) {
+    let returns = false;
+    walkAST(statement, (n) => {
+      if (n.kind === "ReturnStatement") returns = true;
+    });
+    if (returns) break;
+    const target =
+      statement.kind === "AssignmentStatement" ? statement.target : undefined;
+    if (
+      statement.kind !== "AssignmentStatement" ||
+      target?.kind !== "VariableExpression"
+    ) {
+      read(statement);
+      continue;
+    }
+    read(statement.value);
     const upper = target.name.toUpperCase();
-    if (!externals.has(upper)) continue;
-    const global = owner.get(upper);
-    const path = accessPath(target);
-    if (global !== undefined && path !== undefined) out.push({ global, path });
+    const global = externals.has(upper) ? owner.get(upper) : undefined;
+    const path = global === undefined ? undefined : accessPath(target);
+    if (global !== undefined && path !== undefined) {
+      const spelled = spelledPath(target, path, { externals, methods }, owner);
+      out.push({
+        global,
+        path,
+        ...(spelled !== undefined ? { spelled } : {}),
+        ...(!before.calls && !before.globals.has(global)
+          ? { first: true as const }
+          : {}),
+      });
+    }
+    // The target's indices are read; the element it stores into is not
+    for (const ix of accessIndices(target)) read(ix);
+  }
+  return out;
+}
+
+/** The indices of `v`, in order. */
+function accessIndices(v: VariableExpression): Expression[] {
+  if (v.accessChain === undefined) return v.subscripts;
+  return v.accessChain.flatMap((s) =>
+    s.kind === "subscript" ? s.indices : [],
+  );
+}
+
+/** `path`, the access path of `v`, with the text of each non-constant index (see FbInitStore.spelled). */
+function spelledPath(
+  v: VariableExpression,
+  path: readonly string[],
+  names: Pick<FbInitBody, "externals" | "methods">,
+  owner: ReadonlyMap<string, string>,
+): string[] | undefined {
+  const text = (e: Expression): string | undefined => {
+    const all = (parts: Array<string | undefined>): string | undefined =>
+      parts.includes(undefined) ? undefined : parts.join(",");
+    switch (e.kind) {
+      case "ParenthesizedExpression":
+        return text(e.expression);
+      case "LiteralExpression":
+        return e.rawValue.toUpperCase();
+      case "UnaryExpression": {
+        const operand = text(e.operand);
+        return operand === undefined ? undefined : `${e.operator}(${operand})`;
+      }
+      case "BinaryExpression": {
+        const operands = all([text(e.left), text(e.right)]);
+        return operands === undefined
+          ? undefined
+          : `${e.operator}(${operands})`;
+      }
+      case "VariableExpression": {
+        const upper = e.name.toUpperCase();
+        const global = names.externals.has(upper)
+          ? owner.get(upper)
+          : undefined;
+        const steps = global === undefined ? undefined : accessPath(e);
+        const spelled =
+          steps === undefined ? undefined : spelledPath(e, steps, names, owner);
+        return spelled === undefined
+          ? undefined
+          : [global, ...spelled].join("");
+      }
+      case "FunctionCallExpression": {
+        const upper = e.functionName.toUpperCase();
+        if (
+          e.instance !== undefined ||
+          upper.includes(".") ||
+          names.methods.has(upper)
+        ) {
+          return undefined;
+        }
+        const args = all(
+          e.arguments.map((a) => {
+            const value = a.isOutput ? undefined : text(a.value);
+            return value === undefined
+              ? undefined
+              : `${(a.name ?? "").toUpperCase()}:${value}`;
+          }),
+        );
+        return args === undefined ? undefined : `${upper}(${args})`;
+      }
+      default:
+        return undefined;
+    }
+  };
+  const indices = accessIndices(v);
+  let at = 0;
+  const out: string[] = [];
+  for (const step of path) {
+    if (step.startsWith(".")) {
+      out.push(step);
+      continue;
+    }
+    const ix = indices[at++];
+    const spelled =
+      step !== "*" ? step : ix === undefined ? undefined : text(ix);
+    if (spelled === undefined) return undefined;
+    out.push(step === "*" ? `[${spelled}]` : step);
   }
   return out;
 }

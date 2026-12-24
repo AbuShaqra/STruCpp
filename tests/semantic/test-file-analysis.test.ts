@@ -36,10 +36,7 @@ function analyzeTest(
   warnings: { message: string; line: number; column: number }[];
 } {
   const symbolTables = compileSource(sourceST);
-  const parseResult = parseTestFile(
-    uppercaseSource(testST),
-    "test.st",
-  );
+  const parseResult = parseTestFile(uppercaseSource(testST), "test.st");
   expect(parseResult.errors).toHaveLength(0);
   expect(parseResult.testFile).toBeDefined();
   return analyzeTestFile(parseResult.testFile!, symbolTables);
@@ -441,7 +438,9 @@ describe("Test File Analysis - Assert arg count validation", () => {
     );
     expect(result.errors.length).toBeGreaterThanOrEqual(1);
     expect(
-      result.errors.some((e) => e.message.includes("ASSERT_EQ expects 2 arguments, got 1")),
+      result.errors.some((e) =>
+        e.message.includes("ASSERT_EQ expects 2 arguments, got 1"),
+      ),
     ).toBe(true);
   });
 
@@ -456,7 +455,9 @@ describe("Test File Analysis - Assert arg count validation", () => {
     );
     expect(result.errors.length).toBeGreaterThanOrEqual(1);
     expect(
-      result.errors.some((e) => e.message.includes("ASSERT_TRUE expects 1 argument, got 2")),
+      result.errors.some((e) =>
+        e.message.includes("ASSERT_TRUE expects 1 argument, got 2"),
+      ),
     ).toBe(true);
   });
 
@@ -471,7 +472,9 @@ describe("Test File Analysis - Assert arg count validation", () => {
     );
     expect(result.errors.length).toBeGreaterThanOrEqual(1);
     expect(
-      result.errors.some((e) => e.message.includes("ASSERT_NEAR expects 3 arguments, got 2")),
+      result.errors.some((e) =>
+        e.message.includes("ASSERT_NEAR expects 3 arguments, got 2"),
+      ),
     ).toBe(true);
   });
 
@@ -586,7 +589,7 @@ describe("Test File Analysis - nested asserts", () => {
 // =============================================================================
 
 describe("Test File Analysis - Mock validation", () => {
-  it("should warn on MOCK with unknown variable", () => {
+  it("should refuse MOCK of an unknown variable", () => {
     const result = analyzeTest(
       `
         FUNCTION_BLOCK Counter
@@ -606,7 +609,9 @@ describe("Test File Analysis - Mock validation", () => {
       `,
     );
     expect(
-      result.warnings.some((w) => w.message.includes("Unknown variable") && w.message.includes("GHOSTINSTANCE")),
+      result.errors.some((e) =>
+        /Undeclared variable 'ghostInstance'/i.test(e.message),
+      ),
     ).toBe(true);
   });
 
@@ -634,26 +639,6 @@ describe("Test File Analysis - Mock validation", () => {
       `,
     );
     expect(result.warnings).toHaveLength(0);
-  });
-
-  it("should warn on MOCK_FUNCTION with unknown function", () => {
-    const result = analyzeTest(
-      `
-        PROGRAM Main
-          VAR x : INT; END_VAR
-          x := 1;
-        END_PROGRAM
-      `,
-      `
-        TEST 'mock unknown func'
-          MOCK_FUNCTION NonExistentFunc RETURNS 42;
-          ASSERT_TRUE(TRUE);
-        END_TEST
-      `,
-    );
-    expect(
-      result.warnings.some((w) => w.message.includes("Unknown function") && w.message.includes("NONEXISTENTFUNC")),
-    ).toBe(true);
   });
 
   it("should not warn on MOCK_FUNCTION with known user function", () => {

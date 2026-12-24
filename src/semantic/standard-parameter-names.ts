@@ -10,7 +10,8 @@
  *
  * Only for the blocks of the standard library and the standard functions: a
  * block or function of the same name declared elsewhere keeps its own names,
- * and so does a member a derived block declares itself.
+ * and so does a member a derived block declares itself. Without the feature
+ * standard_parameter_names each such name is refused where it stands.
  */
 
 import type {
@@ -51,8 +52,12 @@ import type {
 import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { FEATURES } from "../dialect.js";
+import { acceptedWith } from "./feature-hints.js";
+import { lowerDeclaredEnEno } from "./declared-en-eno.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
+  ELEMENTARY_TYPES,
   dereferenced,
   elementOf,
   resolveArrayElementAccessType,
@@ -117,6 +122,9 @@ export type LibraryBlockLookup = (
   fromBlock?: string,
 ) => (LibraryFBEntry & { library: string }) | undefined;
 
+/** The message that refuses `construct`, with the feature standard_parameter_names off. */
+export type ParameterNameRefusal = (construct: string) => string;
+
 /** What a name means where an expression stands. */
 interface Context {
   locals: ReadonlyMap<string, AccessType>;
@@ -146,8 +154,19 @@ interface Parameter {
   type: AccessType;
 }
 
+/** A parameter of a FUNCTION or METHOD: its name, and whether it is an output or a BOOL input. */
+interface Slot {
+  name: string;
+  output: boolean;
+  boolInput: boolean;
+}
+
 /** The members of a declaration: every name it takes, its values and its methods' results and parameters. */
 interface Members {
+  /** Each METHOD's parameters in order, outputs included. */
+  slots: ReadonlyMap<string, readonly Slot[]>;
+  /** A PROGRAM's or block's own inputs and outputs. */
+  ownSlots: readonly Slot[];
   names: ReadonlySet<string>;
   values: ReadonlyMap<string, AccessType>;
   methods: ReadonlyMap<string, AccessType | undefined>;
@@ -187,7 +206,8 @@ function addDeclarations(
   }
 }
 
-function libraryResult(fn: LibraryFunctionEntry): AccessType {
+function libraryResult(fn: LibraryFunctionEntry): AccessType | undefined {
+  if (fn.returnType === undefined) return undefined;
   return {
     name: fn.returnType,
     referenceKind: fn.returnReferenceKind ?? "none",
@@ -223,7 +243,43 @@ function libraryParameters(
     .map((p) => ({ name: p.name, type: libraryVarType(p) }));
 }
 
+function isPlainBool(type: AccessType): boolean {
+  return (
+    type.name.toUpperCase() === "BOOL" &&
+    (type.referenceKind ?? "none") === "none" &&
+    type.arrayDimensions === undefined
+  );
+}
+
+function declaredSlots(blocks: readonly VarBlock[]): Slot[] {
+  return blocks
+    .filter((b) =>
+      ["VAR_INPUT", "VAR_IN_OUT", "VAR_OUTPUT"].includes(b.blockType),
+    )
+    .flatMap((b) =>
+      b.declarations.flatMap((d) =>
+        d.names.map((name) => ({
+          name: name.toUpperCase(),
+          output: b.blockType === "VAR_OUTPUT",
+          boolInput: b.blockType === "VAR_INPUT" && isPlainBool(d.type),
+        })),
+      ),
+    );
+}
+
+function librarySlots(
+  parameters: LibraryFunctionEntry["parameters"] | LibraryMethodParameters,
+): Slot[] {
+  return parameters.map((p) => ({
+    name: p.name.toUpperCase(),
+    output: p.direction === "output",
+    boolInput: p.direction === "input" && isPlainBool(libraryVarType(p)),
+  }));
+}
+
 function membersOf(unit: Unit): Members {
+  const slots = new Map<string, readonly Slot[]>();
+  const ownSlots: Slot[] = [];
   const names = new Set<string>();
   const values = new Map<string, AccessType>();
   const methods = new Map<string, AccessType | undefined>();
@@ -237,10 +293,12 @@ function membersOf(unit: Unit): Members {
     name: string,
     result: AccessType | undefined,
     taken: readonly Parameter[],
+    all: readonly Slot[] = [],
   ): void => {
     const upper = name.toUpperCase();
     names.add(upper);
     if (methods.has(upper)) return;
+    slots.set(upper, all);
     methods.set(upper, result);
     parameters.set(upper, taken);
   };
@@ -250,12 +308,18 @@ function membersOf(unit: Unit): Members {
       addDeclarations(own, unit.varBlocks);
       for (const [name, type] of own) value(name, type);
       for (const a of unit.actions) method(a.name, undefined, []);
+      ownSlots.push(...declaredSlots(unit.varBlocks));
     }
     if (unit.kind !== "ProgramDeclaration") {
       for (const p of unit.properties) value(p.name, p.type);
     }
     for (const m of unit.methods) {
-      method(m.name, m.returnType, declaredParameters(m.varBlocks));
+      method(
+        m.name,
+        m.returnType,
+        declaredParameters(m.varBlocks),
+        declaredSlots(m.varBlocks),
+      );
     }
   } else {
     if ("inputs" in unit) {
@@ -268,6 +332,13 @@ function membersOf(unit: Unit): Members {
       ]) {
         value(v.name, libraryVarType(v));
       }
+      const own = (name: string, output: boolean, boolInput = false): void => {
+        ownSlots.push({ name: name.toUpperCase(), output, boolInput });
+      };
+      for (const v of unit.inputs) {
+        own(v.name, false, isPlainBool(libraryVarType(v)));
+      }
+      for (const v of unit.outputs) own(v.name, true);
     }
     for (const p of unit.properties ?? []) {
       value(p.name, libraryVarType(p.type));
@@ -277,10 +348,11 @@ function membersOf(unit: Unit): Members {
         m.name,
         m.returnType === undefined ? undefined : libraryVarType(m.returnType),
         libraryParameters(m.parameters),
+        librarySlots(m.parameters),
       );
     }
   }
-  return { names, values, methods, parameters };
+  return { names, values, methods, parameters, slots, ownSlots };
 }
 
 /** A type conversion, `TO_INT(x)` or `INT_TO_REAL(x)`. */
@@ -315,6 +387,9 @@ function sameVariable(a: Expression, b: Expression): boolean {
   return path(a) !== undefined && path(a) === path(b);
 }
 
+/** Why repeated_named_args does not leave out an earlier value. */
+const LOST_CALL = "the earlier value holds a call, which would not run";
+
 class StandardParameterNames {
   private readonly errors: CompileError[] = [];
   private readonly seen = new Set<object>();
@@ -340,10 +415,12 @@ class StandardParameterNames {
   private readonly withStandardBase = new Map<string, boolean>();
   /** The parameters of the libraries' FUNCTIONs. */
   private readonly functionParameters = new Map<string, readonly Parameter[]>();
+  /** The parameters of every FUNCTION in order, outputs included. */
+  private readonly functionSlots = new Map<string, readonly Slot[]>();
   /** Functions declared by the sources or by another library. */
   private readonly declaredFunctions = new Set<string>();
   /** The function results: the sources' first, then the libraries'. */
-  private readonly functionResults = new Map<string, AccessType>();
+  private readonly functionResults = new Map<string, AccessType | undefined>();
   private readonly interfaces = new Map<
     string,
     InterfaceDeclaration | LibraryInterfaceEntry
@@ -367,6 +444,8 @@ class StandardParameterNames {
     constantNames: readonly string[],
     /** Where a repeated parameter is a warning (feature repeated_named_args); otherwise it is an error. */
     private readonly repeatWarnings?: CompileError[],
+    /** Refuses TwinCAT's names where the feature is off; the sources' and then each test file's. */
+    private refusal?: ParameterNameRefusal,
   ) {
     for (const t of ast.types) this.types.set(t.name.toUpperCase(), t);
     for (const p of ast.programs) {
@@ -385,6 +464,7 @@ class StandardParameterNames {
       this.declaredFunctions.add(upper);
       this.functionResults.set(upper, f.returnType);
       this.functionParameters.set(upper, declaredParameters(f.varBlocks));
+      this.functionSlots.set(upper, declaredSlots(f.varBlocks));
     }
     for (const n of [
       ...this.types.keys(),
@@ -455,6 +535,7 @@ class StandardParameterNames {
       const upper = f.name.toUpperCase();
       if (!this.functionParameters.has(upper)) {
         this.functionParameters.set(upper, libraryParameters(f.parameters));
+        this.functionSlots.set(upper, librarySlots(f.parameters));
       }
     }
     if (library === STANDARD_FUNCTIONS) return;
@@ -725,6 +806,23 @@ class StandardParameterNames {
     })?.name;
   }
 
+  /** Refuse `written`, TwinCAT's name of parameter `to`, where the feature is off. */
+  private refuseName(
+    written: string,
+    to: string,
+    owner: string,
+    span: SourceSpan,
+  ): void {
+    if (this.refusal === undefined) return;
+    this.errors.push({
+      message: `${this.refusal(`Parameter name '${written.toUpperCase()}' of '${owner.toUpperCase()}'`)}; write ${to}`,
+      line: span.startLine,
+      column: span.startCol,
+      severity: "error",
+      ...(span.file !== undefined ? { file: span.file } : {}),
+    });
+  }
+
   /** `declaredName` on a value that is a block instance. */
   private renamed(
     type: AccessType | undefined,
@@ -749,16 +847,8 @@ class StandardParameterNames {
     callee: string,
   ): boolean {
     if (this.repeatWarnings === undefined) return false;
-    const last = args.find((a) => a === later);
-    const first = args.find(
-      (a) =>
-        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
-    );
-    if (first === undefined || last === undefined) return false;
-    if ((first.isOutput === true) !== (last.isOutput === true)) return false;
-    if (last.isOutput === true) {
-      if (!sameVariable(first.value, last.value)) return false;
-    } else if (this.callsAnything(first.value)) return false;
+    const first = this.repeatedArgument(args, key, later);
+    if (first === undefined || typeof first === "string") return false;
     first.overridden = true;
     const span = later.sourceSpan;
     this.repeatWarnings.push({
@@ -769,6 +859,46 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** The argument `later` repeats, or why it cannot be left out; undefined where there is none. */
+  private repeatedArgument(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): Argument | string | undefined {
+    const last = args.find((a) => a === later);
+    const first = args.find(
+      (a) =>
+        a !== last && a.overridden !== true && a.name?.toUpperCase() === key,
+    );
+    if (first === undefined || last === undefined) return undefined;
+    if ((first.isOutput === true) !== (last.isOutput === true)) {
+      return undefined;
+    }
+    if (last.isOutput === true) {
+      return sameVariable(first.value, last.value)
+        ? first
+        : "both captures would have to name one plain variable";
+    }
+    return this.callsAnything(first.value) ? LOST_CALL : first;
+  }
+
+  /** The note on the error for the repeated argument `later`: the feature that accepts it, or why it does not. */
+  private repeatNote(
+    args: Argument[],
+    key: string,
+    later: { sourceSpan: SourceSpan },
+  ): { suggestion?: string } {
+    const first = this.repeatedArgument(args, key, later);
+    const off = this.repeatWarnings === undefined;
+    if (first === undefined || off === (typeof first === "string")) return {};
+    return {
+      suggestion:
+        typeof first === "string"
+          ? first
+          : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -801,6 +931,21 @@ class StandardParameterNames {
       ...(span.file !== undefined ? { file: span.file } : {}),
     });
     return true;
+  }
+
+  /** As {@link repeatNote}, for an element of a structure initializer. */
+  private repeatedElementNote(
+    parts: ReadonlyArray<{ name?: string; value?: Expression }>,
+    key: string,
+  ): { suggestion?: string } {
+    const first = parts.find((e) => e.name?.toUpperCase() === key);
+    const lost =
+      !this.namesProperty(key) &&
+      (first?.value === undefined || this.callsAnything(first.value));
+    if (lost === (this.repeatWarnings === undefined)) return {};
+    return {
+      suggestion: lost ? LOST_CALL : acceptedWith(FEATURES.repeated_named_args),
+    };
   }
 
   /**
@@ -850,7 +995,10 @@ class StandardParameterNames {
       if (part.name === undefined) continue;
       const written = part.name;
       const to = this.renamed(type, written);
-      if (to !== undefined) part.name = to;
+      if (to !== undefined) {
+        this.refuseName(written, to, this.value(type).name, part.sourceSpan);
+        part.name = to;
+      }
       const key = part.name.toUpperCase();
       const before = given.get(key);
       if (
@@ -870,6 +1018,9 @@ class StandardParameterNames {
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(args
+            ? this.repeatNote(args, key, part)
+            : this.repeatedElementNote(parts, key)),
         });
       }
       if (before === undefined) given.set(key, written);
@@ -882,7 +1033,6 @@ class StandardParameterNames {
     for (const part of [...parts]) {
       if (part.name === undefined) continue;
       const key = part.name.toUpperCase();
-      if (key === "EN" || key === "ENO") continue;
       if (given.has(key)) {
         // TwinCAT counts the inputs of a FUNCTION or METHOD call (C0040)
         if (
@@ -898,6 +1048,7 @@ class StandardParameterNames {
           column: span.startCol,
           severity: "error",
           ...(span.file !== undefined ? { file: span.file } : {}),
+          ...(part.isOutput === true ? this.repeatNote(parts, key, part) : {}),
         });
         continue;
       }
@@ -956,6 +1107,8 @@ class StandardParameterNames {
     base: AccessType | undefined,
     steps: readonly AccessStep[],
     renamedField: (index: number, name: string) => void,
+    /** Where the steps stand in the source. */
+    span?: SourceSpan,
   ): AccessType | undefined {
     let current = base;
     let fields = 0;
@@ -993,6 +1146,9 @@ class StandardParameterNames {
       }
       const to = this.renamed(value, step.name);
       if (to !== undefined) {
+        if (span !== undefined) {
+          this.refuseName(step.name, to, value.name, span);
+        }
         step.name = to;
         renamedField(fields, to);
       }
@@ -1035,6 +1191,7 @@ class StandardParameterNames {
       // A base's parameter by its bare name, in a block derived from it
       const to = this.declaredName(ctx.block, expr.name);
       if (to !== undefined) {
+        this.refuseName(expr.name, to, ctx.block, expr.sourceSpan);
         expr.writtenName = expr.name;
         base = this.member(ctx.block, to);
         if (
@@ -1063,9 +1220,14 @@ class StandardParameterNames {
     ) {
       steps = steps.slice(1);
     }
-    return this.follow(base, steps, (i, name) => {
-      if (i < expr.fieldAccess.length) expr.fieldAccess[i] = name;
-    });
+    return this.follow(
+      base,
+      steps,
+      (i, name) => {
+        if (i < expr.fieldAccess.length) expr.fieldAccess[i] = name;
+      },
+      expr.sourceSpan,
+    );
   }
 
   private callResult(
@@ -1109,6 +1271,7 @@ class StandardParameterNames {
       this.typeOf(expr.call, ctx),
       expr.accessChain,
       () => undefined,
+      expr.sourceSpan,
     );
   }
 
@@ -1331,13 +1494,76 @@ class StandardParameterNames {
     return owner === undefined ? undefined : this.value(owner).name;
   }
 
+  /** Mark the arguments of a FUNCTION's or METHOD's call that bind an EN or ENO it declares. */
+  private markCall(args: readonly Argument[], slots: readonly Slot[]): void {
+    if (!slots.some((s) => s.name === "EN" || s.name === "ENO")) return;
+    const plain = this.ast.plainEnEno === true;
+    const named = new Set(args.map((a) => a.name?.toUpperCase()));
+    const free = slots.filter((s) => !named.has(s.name));
+    let place = 0;
+    for (const arg of args) {
+      const name = arg.name?.toUpperCase();
+      const slot =
+        name === undefined ? free[place++] : slots.find((s) => s.name === name);
+      if (slot === undefined) continue;
+      if (slot.name === "EN" && slot.boolInput && !arg.isOutput) {
+        arg.declaredEnEno = plain ? "PLAIN" : "EN";
+      } else if (
+        slot.name === "ENO" &&
+        slot.output &&
+        (name === undefined || arg.isOutput)
+      ) {
+        arg.declaredEnEno = plain ? "PLAIN" : "ENO";
+      }
+    }
+  }
+
+  /** Mark the named EN and ENO of a call of an instance of `type` that declares them. */
+  private markInstanceCall(args: readonly Argument[], type: AccessType): void {
+    if (!args.some((a) => /^ENO?$/i.test(a.name ?? ""))) return;
+    const slots: Slot[] = [];
+    this.find(this.value(type).name, (m) => {
+      slots.push(...m.ownSlots);
+      return undefined;
+    });
+    this.markCall(
+      args.filter((a) => a.name !== undefined),
+      slots,
+    );
+  }
+
+  /** The parameters of METHOD `name` of `owner`, outputs included. */
+  private methodSlots(owner: string, name: string): readonly Slot[] {
+    const upper = name.toUpperCase();
+    return this.find(owner, (m) => m.slots.get(upper)) ?? [];
+  }
+
+  /** The parameters of the FUNCTION or METHOD `call` names, outputs included. */
+  private calledSlots(
+    call: FunctionCallExpression,
+    ctx: Context,
+  ): readonly Slot[] {
+    const name = call.functionName;
+    const dot = name.lastIndexOf(".");
+    const owner =
+      dot < 0
+        ? (ctx.block ?? ctx.program)
+        : this.pathOwner(name.slice(0, dot), ctx, call);
+    if (owner !== undefined && this.hasMethod(owner, name.slice(dot + 1))) {
+      return this.methodSlots(owner, name.slice(dot + 1));
+    }
+    return dot < 0 ? (this.functionSlots.get(name.toUpperCase()) ?? []) : [];
+  }
+
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
+    this.markArguments(call, ctx);
     if (!call.arguments.some((a) => a.name !== undefined)) return;
     const callee =
       call.instance !== undefined
         ? this.typeOf(call.instance, ctx)
         : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
-    if (callee !== undefined) {
+    // A variable that is no instance (`f := F(...)`) hides no FUNCTION
+    if (callee !== undefined && !this.holdsData(callee)) {
       this.renameAll(callee, call.arguments, call.arguments);
       return;
     }
@@ -1359,12 +1585,39 @@ class StandardParameterNames {
     for (const arg of call.arguments) this.functionArgument(upper, names, arg);
   }
 
+  private markArguments(call: FunctionCallExpression, ctx: Context): void {
+    if (call.arguments.length === 0) return;
+    const instance =
+      call.instance !== undefined
+        ? this.typeOf(call.instance, ctx)
+        : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
+    if (instance !== undefined && !this.holdsData(instance)) {
+      this.markInstanceCall(call.arguments, instance);
+    } else if (call.instance === undefined) {
+      this.markCall(call.arguments, this.calledSlots(call, ctx));
+    }
+  }
+
+  /** Whether `type` is elementary, an ARRAY, a STRUCT or an enumeration: nothing a call can name. */
+  private holdsData(type: AccessType): boolean {
+    const value = this.value(type);
+    const upper = value.name.toUpperCase();
+    return (
+      value.arrayDimensions !== undefined ||
+      ELEMENTARY_TYPES[upper] !== undefined ||
+      this.types.has(upper) ||
+      this.libraryTypes.has(upper)
+    );
+  }
+
   private functionArgument(fn: string, names: Names, arg: Argument): void {
     if (arg.name === undefined) return;
     const upper = arg.name.toUpperCase();
     const extra = fn === "CONCAT" ? EXTRA_CONCAT_INPUT.exec(upper) : null;
     const to = names[upper] ?? (extra ? `IN${extra[1]!}` : undefined);
-    if (to !== undefined) arg.name = to;
+    if (to === undefined) return;
+    this.refuseName(arg.name, to, fn, arg.sourceSpan);
+    arg.name = to;
   }
 
   /** An initial value of `type`: the members its structure initializers name. */
@@ -1431,7 +1684,9 @@ class StandardParameterNames {
         const fn = node as FunctionDeclaration;
         inner = {
           ...this.scope(fn.varBlocks, undefined),
-          result: { name: fn.name, type: fn.returnType },
+          ...(fn.returnType !== undefined
+            ? { result: { name: fn.name, type: fn.returnType } }
+            : {}),
         };
         break;
       }
@@ -1558,9 +1813,14 @@ class StandardParameterNames {
       this.expectArguments(call.arguments, ctx, (name) =>
         this.member(block, this.declaredName(block, name) ?? name),
       );
+      this.markInstanceCall(call.arguments, instance);
       this.renameAll(instance, call.arguments, call.arguments);
       return;
     }
+    this.markCall(
+      call.arguments,
+      this.methodSlots(value.name, call.methodName),
+    );
     this.expectParameters(
       call.arguments,
       ctx,
@@ -1603,7 +1863,11 @@ class StandardParameterNames {
     return this.takeErrors();
   }
 
-  lowerTestFile(file: TestFile): CompileError[] {
+  lowerTestFile(
+    file: TestFile,
+    refusal: ParameterNameRefusal | undefined,
+  ): CompileError[] {
+    this.refusal = refusal;
     // Passes after this one may have added declarations
     this.members = new Map();
     const shared = this.scope(file.setup?.varBlocks ?? [], undefined);
@@ -1629,6 +1893,7 @@ export function lowerStandardParameterNames(
   libraryBlock: LibraryBlockLookup,
   constantNames: readonly string[] = [],
   repeatWarnings?: CompileError[],
+  refusal?: ParameterNameRefusal,
 ): CompileError[] {
   const pass = new StandardParameterNames(
     ast,
@@ -1636,9 +1901,12 @@ export function lowerStandardParameterNames(
     libraryBlock,
     constantNames,
     repeatWarnings,
+    refusal,
   );
   passes.set(ast, pass);
-  return pass.lowerSources();
+  const errors = pass.lowerSources();
+  lowerDeclaredEnEno(ast);
+  return errors;
 }
 
 /** Take out the arguments and structure elements a later one of the same name overrides, once they are checked. */
@@ -1661,6 +1929,7 @@ export function dropOverriddenArguments(ast: CompilationUnit): void {
 export function lowerTestFileParameterNames(
   testFile: TestFile,
   ast: CompilationUnit | undefined,
+  refusal?: ParameterNameRefusal,
 ): CompileError[] {
-  return (ast && passes.get(ast)?.lowerTestFile(testFile)) ?? [];
+  return (ast && passes.get(ast)?.lowerTestFile(testFile, refusal)) ?? [];
 }

@@ -56,6 +56,12 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "default_var_external_access",
   "qualified_only_attribute",
   "var_in_out_constant",
+  "chained_assignments",
+  "persistent_variables",
+  "address_words",
+  "standard_parameter_names",
+  "pou_header_semicolon",
+  "duration_unit_fractions",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */

@@ -1281,14 +1281,13 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
       expect(result.cppCode).toContain("path\\\\to\\\\file");
     });
 
-    it("should convert ST doubled single quotes to single quote in C++", () => {
+    it("should convert ST $' to a single quote in C++", () => {
       const result = compileAndCheck(`
         PROGRAM Main
           VAR s : STRING; END_VAR
-          s := 'it''s';
+          s := 'it$'s';
         END_PROGRAM
       `);
-      // In C++ output: "it's" (the doubled '' becomes a single ')
       expect(result.cppCode).toContain('"it\'s"');
     });
   });

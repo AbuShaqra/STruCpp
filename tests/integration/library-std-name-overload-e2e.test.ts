@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * E2E: OSCAT's ROUND(IN, N) is called for two arguments, positional or named,
- * and the standard ROUND for one; both build and run under g++.
+ * and the standard ROUND for one; both build and run under g++. OSCAT's TRIM,
+ * which removes every blank, is called for a STRING of any length.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -16,12 +17,14 @@ const LIBS_DIR = path.resolve(__dirname, "../../libs");
 const libsAvailable = fs.existsSync(path.join(LIBS_DIR, "oscat-basic.stlib"));
 
 const SOURCE = `PROGRAM Main
-VAR x : REAL := 3.14159; a : REAL; b : REAL; c : REAL; d : REAL; e : REAL; END_VAR
+VAR x : REAL := 3.14159; a : REAL; b : REAL; c : REAL; d : REAL; e : REAL;
+  s : STRING(10) := ' a b '; t : STRING; END_VAR
 a := ROUND(x, 2);
 b := ROUND(N := 3, IN := x);
 c := ROUND(x);
 d := ROUND(2.5);
 e := ROUND(IN := x, N := 2);
+t := TRIM(s);
 END_PROGRAM
 `;
 
@@ -60,12 +63,12 @@ int main() {
     static strucpp::Program_MAIN p;
     p.run();
     std::cout << p.A.get() << " " << p.B.get() << " " << p.C.get() << " "
-              << p.D.get() << " " << p.E.get() << std::endl;
+              << p.D.get() << " " << p.E.get() << " " << p.T.get().c_str() << std::endl;
     return 0;
 }
 `,
         });
-        expect(stdout).toBe("3.14 3.142 3 3 3.14");
+        expect(stdout).toBe("3.14 3.142 3 3 3.14 ab");
       });
     }
   },

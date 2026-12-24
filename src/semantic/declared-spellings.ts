@@ -21,6 +21,7 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import { allTokens, tokenize } from "../frontend/lexer.js";
 import { respellWordCounters } from "../library/word-counters.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
@@ -381,12 +382,21 @@ export function declaredSpellings(
   return context;
 }
 
+/** The values of the inline enumerations a test file declares. */
+export function testInlineEnumerators(testFile: TestFile): DeclaredName[] {
+  return (testFile.inlineTypes ?? []).flatMap(({ definition }) =>
+    definition.kind === "EnumDefinition"
+      ? definition.members.map((m) => ({ name: m.name, span: m.sourceSpan }))
+      : [],
+  );
+}
+
 /** The spellings of the names a test file declares, over those of `base`. */
 export function testFileSpellings(
   testFile: TestFile,
   base: SpellingContext | undefined,
 ): SpellingContext {
-  const names: DeclaredName[] = [];
+  const names: DeclaredName[] = [...testInlineEnumerators(testFile)];
   varBlockNames(testFile.setup?.varBlocks ?? [], names);
   for (const tc of testFile.testCases) varBlockNames(tc.varBlocks, names);
   const source = testFile.source;
@@ -426,7 +436,7 @@ const QUOTED_NAME =
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
   /^Cannot assign to CONSTANT variable '([^']+)'/,
-  /^Cannot call the CONSTANT function block instance '([^']+)'/,
+  /^Cannot call the CONSTANT (?:function block|program) instance '([^']+)'/,
   /^REF= cannot rebind '([^']+)': the reference is part of a constant/,
   / the constant '([^']+)'/,
   /^CONSTANT variable '([^']+)' has no initializer/,
@@ -511,6 +521,7 @@ export function withDeclaredSpelling(
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
   /depend on each other \(([^()]*)\)$/d,
   /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
@@ -596,7 +607,9 @@ const NAMED_AT_POSITION = [
   / has no member '/,
   /^Undefined type '/,
   /^Undeclared function '/,
+  /^The label '/,
   /' is a REFERENCE TO: assigning /,
+  /^MOCK_FUNCTION replaces a FUNCTION /,
 ];
 
 /** Messages reported at a METHOD's name whose first quoted name is that METHOD. */
@@ -725,20 +738,9 @@ function maskCommentsAndStrings(text: string): string {
       i = end;
       continue;
     }
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      let end = i + 2;
-      while (end < text.length && depth > 0) {
-        if (text.startsWith("(*", end)) {
-          depth++;
-          end += 2;
-        } else if (text.startsWith("*)", end)) {
-          depth--;
-          end += 2;
-        } else {
-          end++;
-        }
-      }
+    const commentEnd = blockCommentEnd(text, i);
+    if (commentEnd !== undefined) {
+      const end = commentEnd < 0 ? text.length : commentEnd;
       blank(i, end);
       i = end;
       continue;

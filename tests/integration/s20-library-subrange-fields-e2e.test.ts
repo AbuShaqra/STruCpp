@@ -87,7 +87,7 @@ const library = (old = false): StlibArchive => {
 };
 
 describe("S20 item 80: stores into library subrange ARRAY fields and expression bounds", () => {
-  it("checks each store, and no in-range literal against decimal bounds", () => {
+  it("checks each store, and no in-range literal", () => {
     const result = compile(PROGRAM, {
       headerFileName: "generated.hpp",
       libraries: [library()],
@@ -102,11 +102,9 @@ describe("S20 item 80: stores into library subrange ARRAY fields and expression 
     expect(result.cppCode).toContain(
       'C = strucpp::iec_subrange_store(V, ::strucpp::LSRX_MIN, ::strucpp::LSRX_MAX, "C",',
     );
-    // In range of LSRT's decimal bounds: unchecked; LSRX's are expressions: checked
+    // In range of LSRT's literal and LSRX's expression bounds: unchecked
     expect(result.cppCode).toContain("    L = 100;");
-    expect(result.cppCode).toContain(
-      'C = strucpp::iec_subrange_store(2, ::strucpp::LSRX_MIN, ::strucpp::LSRX_MAX, "C",',
-    );
+    expect(result.cppCode).toContain("    C = 2;");
     expect(result.cppCode).toContain(
       'L = strucpp::iec_subrange_store(V, ::strucpp::LSRT_MIN, ::strucpp::LSRT_MAX, "L",',
     );

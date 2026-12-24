@@ -229,3 +229,103 @@ export const RUNTIME_CALLABLE_NAMES: ReadonlySet<string> = new Set([
   "WHY",
   "WSTRING",
 ]);
+
+/**
+ * The names above that build in no call from ST: helpers no generated code
+ * includes or that take C++ values only, macros, template parameters and words
+ * of comments. A bare call of one is a call of an undeclared function.
+ */
+const RUNTIME_UNCALLABLE_NAMES: ReadonlySet<string> = new Set([
+  "AVR",
+  "BYTES",
+  "C",
+  "CHAR_FROM_INT",
+  "CHAR_TO_INT",
+  "CHAR_TO_WCHAR",
+  "CLEAN",
+  "CONVERT",
+  "DREF",
+  "EQ_CHAR",
+  "EQ_STRING",
+  "EQ_WCHAR",
+  "EQ_WSTRING",
+  "F",
+  "GE_CHAR",
+  "GE_STRING",
+  "GE_WCHAR",
+  "GE_WSTRING",
+  "GT_CHAR",
+  "GT_STRING",
+  "GT_WCHAR",
+  "GT_WSTRING",
+  "IEC_ARRAY_1D",
+  "IEC_ARRAY_2D",
+  "IEC_ARRAY_3D",
+  "IEC_INOUT",
+  "IEC_ITF",
+  "IEC_REFERENCE_TO",
+  "IEC_REF_TO",
+  "IS_ALNUM",
+  "IS_ALPHA",
+  "IS_DIGIT",
+  "IS_LOWER",
+  "IS_SPACE",
+  "IS_UPPER",
+  "IS_WALNUM",
+  "IS_WALPHA",
+  "IS_WDIGIT",
+  "IS_WLOWER",
+  "IS_WSPACE",
+  "IS_WUPPER",
+  "IS_XDIGIT",
+  "KB",
+  "LAYOUT",
+  "LE_CHAR",
+  "LE_STRING",
+  "LE_WCHAR",
+  "LE_WSTRING",
+  "LT_CHAR",
+  "LT_STRING",
+  "LT_WCHAR",
+  "LT_WSTRING",
+  "NE_CHAR",
+  "NE_STRING",
+  "NE_WCHAR",
+  "NE_WSTRING",
+  "R",
+  "RAMPZ",
+  "REFUSED_BY_SWITCH",
+  "STRUCPP_DEBUG_FLASH",
+  "STRUCPP_THREADED",
+  "STRUCPP_TYPED_TRUNC",
+  "T",
+  "THREADED",
+  "TO_LOWER",
+  "TO_UPPER",
+  "TO_WLOWER",
+  "TO_WUPPER",
+  "W",
+  "WCHAR_FROM_INT",
+  "WCHAR_TO_CHAR",
+  "WCHAR_TO_INT",
+  "WHY",
+]);
+
+/** Whether a bare call of the upper-case `name`, declared nowhere in ST, runs a runtime helper. */
+export function isRuntimeCallable(name: string): boolean {
+  return (
+    RUNTIME_CALLABLE_NAMES.has(name) && !RUNTIME_UNCALLABLE_NAMES.has(name)
+  );
+}
+
+/** The runtime's text helpers of one input: its kind, and the STRING type of the result. */
+export const RUNTIME_TEXT_HELPERS: ReadonlyMap<
+  string,
+  { input: "STRING" | "ANY_INT"; result?: "STRING" }
+> = new Map([
+  ["TRIM", { input: "STRING", result: "STRING" }],
+  ["UPPERCASE", { input: "STRING", result: "STRING" }],
+  ["LOWERCASE", { input: "STRING", result: "STRING" }],
+  ["CODE", { input: "STRING" }],
+  ["CHR", { input: "ANY_INT", result: "STRING" }],
+]);

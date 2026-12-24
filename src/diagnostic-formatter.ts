@@ -82,13 +82,18 @@ export function buildSourceMap(
   return map;
 }
 
+/** The last source split into lines: the diagnostics of a file follow each other. */
+let lastSplit: { source: string; lines: string[] } | undefined;
+
 /** Look up the Nth (1-indexed) line of `source`, or undefined if out of range. */
 function getSourceLine(source: string, line: number): string | undefined {
   if (line < 1) return undefined;
   // Note: split() preserves trailing empty strings, so line counting is stable
   // even when files end without a final newline.
-  const lines = source.split(/\r\n|\r|\n/);
-  return lines[line - 1];
+  if (lastSplit?.source !== source) {
+    lastSplit = { source, lines: source.split(/\r\n|\r|\n/) };
+  }
+  return lastSplit.lines[line - 1];
 }
 
 /**

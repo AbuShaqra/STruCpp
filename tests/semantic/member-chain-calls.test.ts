@@ -23,14 +23,14 @@ const MODES: { name: string; options: Options }[] = [
 
 const TYPES = `FUNCTION_BLOCK FB_Leaf
 VAR n : INT; END_VAR
-METHOD Add : INT
+METHOD PUBLIC Add : INT
 VAR_INPUT k : INT; END_VAR
 VAR_OUTPUT doubled : INT; END_VAR
   n := n + k;
   doubled := n * 2;
   Add := n;
 END_METHOD
-METHOD Reset
+METHOD PUBLIC Reset
   n := 0;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -177,7 +177,7 @@ VAR PUBLIC mid : FB_Mid; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_User EXTENDS FB_Base
 VAR x : INT; END_VAR
-METHOD Run : INT
+METHOD PUBLIC Run : INT
   x := THIS.mid.leaf.Add(1);
   THIS.mid.h.fb.Reset();
   Run := SUPER.mid.leaf.Add(k := 2);

@@ -274,7 +274,7 @@ END_FUNCTION
     const fb = (name: string) => `FUNCTION_BLOCK ${name}
 METHOD FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
-${name} := TRUE;
+FB_init := TRUE;
 END_METHOD
 END_FUNCTION_BLOCK
 `;
@@ -313,10 +313,10 @@ END_FUNCTION_BLOCK
     expect(initB?.deps).toContainEqual({ library: "LibB", name: "GB" });
     expect(initB?.deps.some((d) => d.library === "LibA")).toBe(false);
     expect(a.manifest.globals).toEqual([
-      { name: "GA", type: "FB_A", fbInit: true, fbInitUnread: true },
+      { name: "GA", type: "FB_A", list: "a", fbInit: true, fbInitUnread: true },
     ]);
     expect(b.manifest.globals).toEqual([
-      { name: "GB", type: "FB_B", fbInit: true, fbInitUnread: true },
+      { name: "GB", type: "FB_B", list: "b", fbInit: true, fbInitUnread: true },
     ]);
     const allChunkNames = result.archives.flatMap(chunkNames);
     expect(
@@ -723,7 +723,7 @@ END_FUNCTION_BLOCK
           `FUNCTION_BLOCK FB_A
 METHOD FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInitCopyCode : BOOL; END_VAR
-FB_A := TRUE;
+FB_init := TRUE;
 END_METHOD
 END_FUNCTION_BLOCK
 VAR_GLOBAL GA : FB_A; END_VAR

@@ -262,7 +262,7 @@ VAR_OUTPUT o : LTIME; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FBH
 VAR_OUTPUT inst : FBO; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_OUTPUT o : LTIME; END_VAR
 M := 1;
 END_METHOD
@@ -293,7 +293,7 @@ END_PROGRAM
     const fbInit = `VAR_GLOBAL CONSTANT KL : LTIME := LTIME#5s; END_VAR
 FUNCTION_BLOCK FBI
 VAR_OUTPUT t : TIME; END_VAR
-METHOD FB_init : BOOL
+METHOD PUBLIC FB_init : BOOL
 VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; lt : TIME; END_VAR
 t := lt;
 END_METHOD
@@ -492,6 +492,8 @@ END_PROGRAM
     expect(diags(src)).toEqual({
       errors: [],
       warnings: [
+        "5:31: Implicit narrowing conversion from REAL to INT",
+        "6:19: Implicit narrowing conversion from REAL to INT",
         "7:31: Implicit narrowing conversion from DINT to INT",
         "9:32: The constant expression is 300, outside BYTE (0..255): it wraps",
         "8:15: Implicit narrowing conversion from DINT to INT",

@@ -13,7 +13,11 @@ import type {
   BinaryExpression,
   CallResultAccessExpression,
   EnumDefinition,
+  FunctionBlockDeclaration,
   FunctionCallExpression,
+  FunctionDeclaration,
+  MethodDeclaration,
+  ProgramDeclaration,
   PropertyDeclaration,
   VarBlock,
   VarDeclaration,
@@ -55,6 +59,21 @@ function omittedArgMatches(
   }));
 }
 
+/** The variable blocks `node` is or, for a PROPERTY, its accessors declare. */
+function variableBlocks(node: ASTNode): VarBlock[] {
+  if (node.kind === "VarBlock") return [node as VarBlock];
+  if (node.kind !== "PropertyDeclaration") return [];
+  const prop = node as PropertyDeclaration;
+  return [...(prop.getterVarBlocks ?? []), ...(prop.setterVarBlocks ?? [])];
+}
+
+const HEADERS: ReadonlyMap<string, string> = new Map([
+  ["ProgramDeclaration", "PROGRAM"],
+  ["FunctionDeclaration", "FUNCTION"],
+  ["FunctionBlockDeclaration", "FUNCTION_BLOCK"],
+  ["MethodDeclaration", "METHOD"],
+]);
+
 export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.var_inst,
@@ -82,19 +101,56 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.var_stat,
     match: (node) => {
-      const blocks =
-        node.kind === "VarBlock"
-          ? [node as VarBlock]
-          : node.kind === "PropertyDeclaration"
-            ? [
-                ...((node as PropertyDeclaration).getterVarBlocks ?? []),
-                ...((node as PropertyDeclaration).setterVarBlocks ?? []),
-              ]
-            : [];
-      const found = blocks.filter((b) => b.isStatic === true);
+      const found = variableBlocks(node).filter((b) => b.isStatic === true);
       return found.length === 0
         ? undefined
         : found.map((b) => ({ construct: "VAR_STAT", span: b.sourceSpan }));
+    },
+  },
+  {
+    feature: FEATURES.persistent_variables,
+    match: (node) => {
+      const found = variableBlocks(node).flatMap((b) =>
+        b.persistentSpan !== undefined
+          ? [
+              {
+                construct: "PERSISTENT",
+                span: b.persistentSpan,
+                hint: "; IEC 61131-3 has RETAIN",
+              },
+            ]
+          : [],
+      );
+      return found.length === 0 ? undefined : found;
+    },
+  },
+  {
+    feature: FEATURES.chained_assignments,
+    match: (node) =>
+      node.kind === "AssignmentStatement" &&
+      (node as AssignmentStatement).chained === true
+        ? {
+            construct: "Chained assignment",
+            span: node.sourceSpan,
+            hint: "; write one assignment for each target",
+          }
+        : undefined,
+  },
+  {
+    feature: FEATURES.pou_header_semicolon,
+    match: (node) => {
+      const header = HEADERS.get(node.kind);
+      if (header === undefined) return undefined;
+      const span = (
+        node as
+          | ProgramDeclaration
+          | FunctionDeclaration
+          | FunctionBlockDeclaration
+          | MethodDeclaration
+      ).headerSemicolon;
+      return span === undefined
+        ? undefined
+        : { construct: `';' after the header of a ${header}`, span };
     },
   },
   {
@@ -159,6 +215,7 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.trailing_call_commas,
     match: (node) => {
+      if (node.kind === "EnumDefinition") return undefined;
       const marked = node as MarkerNode;
       const span = marked.trailingComma ?? marked.initTrailingComma;
       return span === undefined

@@ -237,8 +237,7 @@ k := F_Any(x);`,
     ]);
   });
 
-  it("keeps its own error for a name of no known type no other error names", () => {
-    // A program or a TYPE is no variable; nothing else refuses it here
+  it("refuses the name of a PROGRAM or a TYPE as a value", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
 PROGRAM Main
@@ -246,18 +245,13 @@ VAR k : DINT; END_VAR
 k := F_Any(Main);
 k := F_Any(S2);
 END_PROGRAM`);
-    expect(r.errors).toEqual(
-      [
-        ["30:12", "Main"],
-        ["31:12", "S2"],
-      ].map(
-        ([at, name]) =>
-          `${at} Argument 'v' of 'F_Any': the type of '${name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
-      ),
-    );
+    expect(r.errors).toEqual([
+      "30:12 'Main' names a PROGRAM, not a value",
+      "31:12 'S2' names a type, not a value",
+    ]);
   });
 
-  it("keeps its own error when an unrelated error elsewhere names the same name", () => {
+  it("refuses the name of a TYPE beside an unrelated error that names it", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
 PROGRAM Main
@@ -265,9 +259,7 @@ VAR k : DINT; s : S2; END_VAR
 k := s.S2;
 k := F_Any(S2);
 END_PROGRAM`);
-    expect(r.errors).toContainEqual(
-      "31:12 Argument 'v' of 'F_Any': the type of 'S2' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given",
-    );
+    expect(r.errors).toContainEqual("31:12 'S2' names a type, not a value");
     expect(r.errors.filter((e) => e.startsWith("30:"))).not.toEqual([]);
     expect(r.errors.find((e) => e.startsWith("30:"))).toContain("'S2'");
   });
@@ -287,16 +279,16 @@ END_PROGRAM
 VAR r : DINT; f : FB_M; END_VAR
 r := F_Any(f.M);
 END_PROGRAM`;
-    const notKnown =
-      "Argument 'v' of 'F_Any': the type of 'f' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given";
+    const uncalled =
+      "'M' is a METHOD of 'FB_M', not a variable: call it with 'M(...)'";
     const one = messages(fbm + main).errors;
-    expect(one).toContain(`38:12 ${notKnown}`);
+    expect(one).toContain(`38:12 ${uncalled}`);
     expect(one).toContain("8:6 Undeclared variable 'F'");
     expect(one).toContain("7:18 Undefined type 'f' in PROGRAM 'Other'");
     const two = compile(main, {
       additionalSources: [{ source: fbm, fileName: "other.st" }],
     }).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
-    expect(two).toContain(`29:12 ${notKnown}`);
+    expect(two).toContain(`29:12 ${uncalled}`);
     expect(two).toContain("8:6 Undeclared variable 'F'");
   });
 

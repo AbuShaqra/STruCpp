@@ -545,7 +545,10 @@ END_PROGRAM
       "An array index on a call result needs an ARRAY, not STRING; assign the result to a variable first",
     ],
     ["i := FS(p)^.pi[1, 2];", "A POINTER TO takes one index, not 2"],
-    ["i := p^.pi[1, 2];", "A POINTER TO takes one index, not 2"],
+    [
+      "i := p^.pi[1, 2];",
+      "Cannot index 'p^.pi': a POINTER TO takes one index, not 2",
+    ],
     ["i := FS(p)^.pi[1].x;", "A value of type 'INT' has no member 'x'"],
     [
       "i := FS(p)^.pi[1]^;",

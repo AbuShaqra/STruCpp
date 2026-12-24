@@ -25,7 +25,7 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
-import { walkAST } from "../ast-utils.js";
+import { isEnEnoArgument, walkAST } from "../ast-utils.js";
 
 export interface SharedReferenceLibraryField {
   type: string;
@@ -728,7 +728,9 @@ function resolveExprType(
     const upper = name.toUpperCase();
     const fn = declarationNamed(ast.functions, upper);
     if (fn !== undefined) {
-      return resolveTypeRef(ast, fn.returnType, new Set(), library);
+      return fn.returnType === undefined
+        ? undefined
+        : resolveTypeRef(ast, fn.returnType, new Set(), library);
     }
     const owner = scopes.get(scopeKey)?.owner;
     if (owner?.fbName !== undefined) {
@@ -1043,7 +1045,7 @@ function bindArguments(
   for (const arg of args) {
     if (arg.name !== undefined) {
       const upper = arg.name.toUpperCase();
-      if (upper !== "EN" && upper !== "ENO") named.add(upper);
+      if (!isEnEnoArgument(arg)) named.add(upper);
     }
   }
   const free = info.inputs.filter((i) => !named.has(i.name));
@@ -1055,7 +1057,7 @@ function bindArguments(
   for (const arg of args) {
     if (arg.isOutput) continue;
     const argName = arg.name?.toUpperCase();
-    if (argName === "EN" || argName === "ENO") continue;
+    if (isEnEnoArgument(arg)) continue;
     const input =
       argName !== undefined
         ? info.inputs.find((i) => i.name === argName)

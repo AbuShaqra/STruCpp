@@ -965,7 +965,7 @@ export function applySharedDeclarationNames(
       }
       case "FunctionDeclaration": {
         const fn = node as FunctionDeclaration;
-        visit(fn.returnType, ctx, shadow);
+        if (fn.returnType !== undefined) visit(fn.returnType, ctx, shadow);
         for (const block of fn.varBlocks) visit(block, ctx, shadow);
         for (const stmt of fn.body) visit(stmt, ctx, shadow);
         return;

@@ -17,7 +17,12 @@ import {
   declarationNamed,
 } from "../frontend/declaration-index.js";
 import { internalToOtherLibrary } from "./group-internal.js";
-import { convertibleInSignature } from "./differing-signatures.js";
+import {
+  convertibleInSignature,
+  matchedParameters,
+  signatureParams,
+  type SignatureParam,
+} from "./differing-signatures.js";
 import {
   checkStaticVariables,
   namesOfBlocks,
@@ -45,6 +50,10 @@ import type {
   ElementaryType,
   EnumDefinition,
   EnumType,
+  CaseStatement,
+  ForStatement,
+  IfStatement,
+  UnaryExpression,
   Expression,
   FunctionBlockDeclaration,
   FunctionDeclaration,
@@ -54,7 +63,7 @@ import type {
   LiteralExpression,
   MethodCallExpression,
   MethodDeclaration,
-  MockFunctionStatement,
+  MockFBStatement,
   NewExpression,
   PropertyDeclaration,
   TypeDeclaration,
@@ -71,6 +80,7 @@ import type {
   Visibility,
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
+import type { EnumNameClash } from "./enum-name-clash.js";
 import {
   describeInlineType,
   displayInlineTypes,
@@ -85,6 +95,12 @@ import {
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { refuseCircularExtends } from "./circular-extends.js";
+import {
+  refuseClauseKinds,
+  refuseRepeatedMembers,
+  refuseSuperWithoutBase,
+  type ClauseKind,
+} from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
   declaredPouNames,
@@ -93,8 +109,9 @@ import {
 import {
   completePartialInitializers,
   completeTestInitializer,
+  shareTypeShapes,
 } from "../frontend/type-defaults.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { isRuntimeCallable } from "./runtime-functions.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import {
   ANY_ARGUMENT_CALL,
@@ -106,13 +123,19 @@ import { lowerTestPropertyCalls } from "./lower-property-calls.js";
 import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
+import { mockTargetProblem } from "./mock-targets.js";
 import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
-import type {
-  LibraryFBEntry,
-  StlibArchive,
+import {
+  STD_FUNCTIONS_LIBRARY,
+  type LibraryFBEntry,
+  type StlibArchive,
 } from "../library/library-manifest.js";
 import { DuplicateSymbolError, Scope, SymbolTables } from "./symbol-table.js";
-import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
+import type {
+  FunctionBlockSymbol,
+  FunctionSymbol,
+  VariableSymbol,
+} from "./symbol-table.js";
 import {
   constantReboundAt,
   constantWriteTarget,
@@ -174,6 +197,7 @@ import {
 import {
   DEFAULT_FEATURES,
   FEATURES,
+  DEFAULT_PROFILE,
   IEC_PROFILE,
   featureRefusalMessage,
   hasFeature,
@@ -218,6 +242,7 @@ import {
   stripEnEno,
   walkAST,
 } from "../ast-utils.js";
+import { hintFeatures } from "./feature-hints.js";
 import {
   charLiteralUnits,
   stringBodyBeforeNul,
@@ -258,6 +283,7 @@ import {
 } from "./located-addresses.js";
 import {
   respellDiagnostics,
+  testInlineEnumerators,
   spellingsOf,
   testFileSpellings,
 } from "./declared-spellings.js";
@@ -272,6 +298,21 @@ import {
   varBlockNames,
   type DeclaredName,
 } from "./iec3-rules.js";
+import {
+  abstractMemberProblems,
+  accessorlessPropertyProblems,
+  baseBodyCallProblems,
+  inheritedMemberClashes,
+  inheritedVariableClashes,
+  interfaceAccessProblems,
+  memberKindClashes,
+  missingOverrideProblems,
+  overrideAccessProblems,
+  prototypeProblems,
+  repeatedInterfaceProblems,
+  unspecifiedAccess,
+  type OopProblem,
+} from "./oop-rules.js";
 import {
   POU_OPERATORS,
   lowerTestPouOperators,
@@ -529,6 +570,8 @@ interface UndeclaredVarContext {
   programName?: string;
   methodName?: string;
   propertyName?: string;
+  /** The body's POU, when it has no result: its own name is no variable there. */
+  valueless?: "FUNCTION" | "METHOD" | "ACTION";
   /** Test bodies only (the type checker never sees them): report a CONTINUE outside a loop. */
   checkContinue?: boolean;
   /** Loops enclosing the statements being walked. */
@@ -627,6 +670,101 @@ function temporal32LiteralRefusal(
   }
 }
 
+/** The days of a month (1 to 12) of the Gregorian calendar. */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+/** Why a date or time of day literal names no moment (`D#2024-02-30`, `TOD#01:99:00`). */
+function missingMomentRefusal(literal: LiteralExpression): string | undefined {
+  const label = {
+    DATE: "DATE",
+    LDATE: "LDATE",
+    TIME_OF_DAY: "TOD",
+    LTIME_OF_DAY: "LTOD",
+    DATE_AND_TIME: "DT",
+    LDATE_AND_TIME: "LDT",
+  }[literal.literalType as string];
+  const fields = /#(?:(\d+)-(\d+)-(\d+))?-?(?:(\d+):(\d+)(?::(\d+))?)?/.exec(
+    literal.rawValue,
+  );
+  if (label === undefined || fields === null) return undefined;
+  const [year, month, day, hour, minute, second] = fields
+    .slice(1)
+    .map((f: string | undefined) => (f === undefined ? undefined : Number(f)));
+  const refuse = (why: string): string =>
+    `${label} literal '${literal.rawValue}' does not exist: ${why}`;
+  if (year !== undefined && month !== undefined && day !== undefined) {
+    if (month < 1 || month > 12) return refuse(`there is no month ${month}`);
+    const days = daysInMonth(year, month);
+    if (day < 1 || day > days) {
+      return refuse(`that month has the days 1 to ${days}`);
+    }
+  }
+  if ((hour ?? 0) > 23) return refuse("the hours are 0 to 23");
+  if ((minute ?? 0) > 59) return refuse("the minutes are 0 to 59");
+  if ((second ?? 0) > 59) return refuse("the seconds are 0 to 59");
+  return undefined;
+}
+
+/** The units of a duration, from the largest, with how many of each make one of the next larger. */
+const DURATION_UNITS: ReadonlyArray<readonly [string, number]> = [
+  ["d", Infinity],
+  ["h", 24],
+  ["m", 60],
+  ["s", 60],
+  ["ms", 1000],
+  ["us", 1000],
+  ["ns", 1000],
+];
+
+/** The parts of a TIME or LTIME literal: each number with the place of its unit in DURATION_UNITS. */
+function durationParts(
+  literal: LiteralExpression,
+): Array<{ whole: number; fraction: boolean; unit: number }> {
+  if (literal.literalType !== "TIME" && literal.literalType !== "LTIME") {
+    return [];
+  }
+  const parts = literal.rawValue
+    .replace(/_/g, "")
+    .matchAll(/(\d+)(\.\d+)?(ms|us|ns|d|h|m|s)/gi);
+  return [...parts].map((m) => ({
+    whole: Number(m[1]),
+    fraction: m[2] !== undefined,
+    unit: DURATION_UNITS.findIndex(([u]) => u === m[3]!.toLowerCase()),
+  }));
+}
+
+/** Why the units of a duration literal are not Ed. 3's Duration: falling, each once, a fraction in the last. */
+function durationUnitsRefusal(
+  literal: LiteralExpression,
+  features: ReadonlySet<string>,
+): string | undefined {
+  const parts = durationParts(literal);
+  const start = `Duration literal '${literal.rawValue}'`;
+  if (parts.some((p, i) => i > 0 && p.unit <= parts[i - 1]!.unit)) {
+    return `${start}: its units come in the order d, h, m, s, ms, us, ns, each once`;
+  }
+  return !hasFeature(features, FEATURES.duration_unit_fractions) &&
+    parts.slice(0, -1).some((p) => p.fraction)
+    ? `${start}: a fraction before the last unit needs the feature duration_unit_fractions`
+    : undefined;
+}
+
+/** What is wrong with a duration literal whose unit after the first overflows (`T#1h90m`). */
+function durationOverflow(literal: LiteralExpression): string | undefined {
+  const parts = durationParts(literal);
+  for (const { whole, unit } of parts.slice(1)) {
+    const [name, limit] = DURATION_UNITS[unit]!;
+    if (whole < limit) continue;
+    return `Duration literal '${literal.rawValue}': ${whole}${name} is 1${DURATION_UNITS[unit - 1]![0]} or more; only the first unit may overflow`;
+  }
+  return undefined;
+}
+
 /** Fraction digits each date and time literal type holds: TOD ms, DT s, LTOD and LDT ns. */
 const TEMPORAL_FRACTION_DIGITS: Readonly<
   Record<string, [string, number, string]>
@@ -636,6 +774,17 @@ const TEMPORAL_FRACTION_DIGITS: Readonly<
   LTIME_OF_DAY: ["LTOD", 9, "a nanosecond"],
   LDATE_AND_TIME: ["LDT", 9, "a nanosecond"],
 };
+
+/** `diagnostics` without a message repeated at one place (`[100(-1)]`: each copy of the value has its own). */
+function oncePerPlace(diagnostics: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return diagnostics.filter((d) => {
+    const key = `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 /**
  * The start of the diagnostic for a TOD, DT, LTOD or LDT literal with a
@@ -650,6 +799,39 @@ function droppedFractionDigits(literal: LiteralExpression): string | undefined {
     return undefined;
   }
   return `${unit[0]} literal '${literal.rawValue}' has digits below ${unit[2]}, the ${unit[0]} resolution`;
+}
+
+/** Where a METHOD differs from the one it stands for. */
+interface SignatureMismatch {
+  detail: string;
+  /** The parameters compared alike before it. */
+  parameter: number;
+  /** The feature differing_signatures accepts it. */
+  acceptedDiffering?: boolean;
+  /** Only a VAR_OUTPUT for a VAR_IN_OUT, or the reverse. */
+  sectionOnly?: true;
+}
+
+/** The declaration block a library's variable or parameter `symbol` stands in. */
+function symbolVarBlock(symbol: VariableSymbol): VarBlock[] {
+  if (symbol.declaration?.type === undefined) return [];
+  return [
+    {
+      kind: "VarBlock",
+      sourceSpan: symbol.declaration.sourceSpan,
+      blockType: symbol.isInput
+        ? "VAR_INPUT"
+        : symbol.isInOut
+          ? "VAR_IN_OUT"
+          : symbol.isOutput
+            ? "VAR_OUTPUT"
+            : "VAR",
+      isConstant: false,
+      isRetain: false,
+      isNonRetain: false,
+      declarations: [symbol.declaration],
+    },
+  ];
 }
 
 export class SemanticAnalyzer {
@@ -679,6 +861,9 @@ export class SemanticAnalyzer {
   /** Global-list diagnostics whose text is final (see displayGlobalListNames). */
   private verbatimDiagnostics = new WeakSet<CompileError>();
 
+  /** Spans of the INTERFACEs a library declares: its forms need no feature of the program. */
+  private librarySpans = new WeakSet<object>();
+
   /** Track all located variables for duplicate detection */
   private locatedVars: LocatedVarInfo[] = [];
   /** `PRG_A.x` uses that reach a program from another POU with program_methods on. */
@@ -686,6 +871,12 @@ export class SemanticAnalyzer {
 
   /** Language features enabled for this analysis (the dialect's, or the default set). */
   readonly features: ReadonlySet<string>;
+
+  /** A dialect profile other than the default set is selected. */
+  private profileSelected(): boolean {
+    const id = (this.options.dialect ?? this.testFileDialect)?.id ?? null;
+    return id !== null && id !== DEFAULT_PROFILE.id;
+  }
 
   /** Default `VAR` members of source blocks are externally accessible. */
   private defaultVarExternalAccess(): boolean {
@@ -717,6 +908,7 @@ export class SemanticAnalyzer {
       (feature, construct) => this.featureMessage(feature, construct),
       this.options.dialect?.id === IEC_PROFILE.id,
     );
+    this.typeChecker.profileSelected = this.profileSelected();
   }
 
   /**
@@ -748,9 +940,15 @@ export class SemanticAnalyzer {
         (feature, construct) => this.featureMessage(feature, construct),
         this.options.dialect?.id === IEC_PROFILE.id,
       );
+      this.typeChecker.profileSelected = this.profileSelected();
     }
 
     rewriteAmbiguousRefCalls(ast, existingSymbolTables);
+    if (this.iec3Rules) {
+      for (const method of ast.functionBlocks.flatMap((fb) => fb.methods)) {
+        if (method.defaultAccess === true) method.visibility = "PROTECTED";
+      }
+    }
 
     // Each pass runs after the errors of the ones before it, so a file's
     // errors are reported together. A pass that throws is reported, and the
@@ -828,7 +1026,18 @@ export class SemanticAnalyzer {
    * first (they may rename globals). Each refusal here is located.
    */
   private checkDeclarations(ast: CompilationUnit): void {
-    this.validateKeywordNameFeatureNames(unitDeclaredNames(ast));
+    for (const itf of ast.interfaces) {
+      if (itf.library === undefined) continue;
+      walkAST(itf, (node) => {
+        this.librarySpans.add(node.sourceSpan);
+      });
+    }
+    this.validateKeywordNameFeatureNames(
+      unitDeclaredNames({
+        ...ast,
+        interfaces: ast.interfaces.filter((i) => i.library === undefined),
+      }),
+    );
     // A refused EXTENDS is located; the STRUCT is still flattened, so its
     // members resolve. Flattening precedes the symbol tables.
     this.validateStructExtendsFeature(ast);
@@ -838,6 +1047,7 @@ export class SemanticAnalyzer {
     refuseCircularExtends(ast, (message, span) =>
       this.addError(message, span.startLine, span.startCol, span.file),
     );
+    this.validateStructMembers(ast);
     this.validateUnions(ast);
     this.applyFbInitFeature(ast);
 
@@ -875,7 +1085,10 @@ export class SemanticAnalyzer {
     this.validatePostfixEnumBases(ast);
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateNoGlobalPrograms(ast);
+    this.refuseNestedProgramArrays(ast.types, ast);
     this.validateDeclaredEno(ast);
+    this.warnMisplacedEnEno(ast);
+    this.warnStatementLabels(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
     this.validateMethodCppNames(ast);
@@ -926,6 +1139,7 @@ export class SemanticAnalyzer {
         : undefined;
     this.typeChecker.forAlterationSites.clear();
     this.typeChecker.useUnit(ast);
+    this.typeChecker.listShapeCheck = this.listShapeCheck(ast);
     // Each TYPE default once: every declaration, result and padding shares it
     for (const t of ast.types) {
       if (t.defaultValue !== undefined) {
@@ -938,10 +1152,16 @@ export class SemanticAnalyzer {
       this.typeChecker.initializedMemberType(owner, member),
     );
     shareInheritedDefaults(ast);
+    this.typeChecker.storedLists.length = 0;
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
-    this.warnings.push(...typeResult.warnings);
+    this.warnings.push(...oncePerPlace(typeResult.warnings));
+    this.validateSubrangeInitialValues(
+      ast,
+      undefined,
+      this.typeChecker.storedLists,
+    );
   }
 
   /**
@@ -984,7 +1204,13 @@ export class SemanticAnalyzer {
   /** Two passes may find the same error (`ADR(3)`): it is reported once. */
   private dropRepeatedErrors(): void {
     const seen = new Set<string>();
+    const place = (e: CompileError): string =>
+      `${e.file ?? ""}:${e.line}:${e.column}`;
+    const told = new Set(
+      this.errors.filter((e) => !this.typeNameErrors.has(e)).map(place),
+    );
     this.errors = this.errors.filter((e) => {
+      if (this.typeNameErrors.has(e) && told.has(place(e))) return false;
       const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -1163,6 +1389,7 @@ export class SemanticAnalyzer {
         sym = this.symbolTables.lookupFunctionBlockBase(sym);
       }
       if (inherited.size === 0) continue;
+      this.reportOopProblems(inheritedVariableClashes(fb, inherited));
       for (const vb of fb.varBlocks) {
         if (vb.blockType === "VAR_EXTERNAL") continue;
         for (const decl of vb.declarations) {
@@ -1193,6 +1420,73 @@ export class SemanticAnalyzer {
           });
         }
       }
+    }
+  }
+
+  /** A statement label written twice in one body, or named as a variable there. */
+  private warnStatementLabels(ast: CompilationUnit): void {
+    if (!hasFeature(this.features, FEATURES.statement_labels)) return;
+    this.forEachPouBody(ast, (body, scope) => {
+      const seen = new Set<string>();
+      for (const root of body) {
+        walkAST(root, (node) => {
+          for (const label of node.statementLabels ?? []) {
+            const upper = label.name.toUpperCase();
+            const twice = seen.has(upper);
+            seen.add(upper);
+            const kind = scope.lookup(upper)?.kind;
+            if (!twice && kind !== "variable" && kind !== "constant") continue;
+            this.addWarning(
+              twice
+                ? `The label '${label.name}' is declared more than once in this body`
+                : `The label '${label.name}' has the name of a variable`,
+              label.startLine,
+              label.startCol,
+              label.file,
+            );
+          }
+        });
+      }
+    });
+  }
+
+  /**
+   * A local or VAR_OUTPUT named EN, or a VAR_INPUT or VAR_IN_OUT named ENO:
+   * `EN :=` and `ENO =>` of a call reach the implicit EN and ENO, not these.
+   */
+  private warnMisplacedEnEno(ast: CompilationUnit): void {
+    const check = (varBlocks: readonly VarBlock[]): void => {
+      for (const { blockType, declarations } of varBlocks) {
+        const misplaced =
+          blockType === "VAR_INPUT"
+            ? ["ENO"]
+            : blockType === "VAR_IN_OUT"
+              ? ["EN", "ENO"]
+              : blockType === "VAR_EXTERNAL"
+                ? []
+                : ["EN"];
+        for (const { names, sourceSpan: at } of declarations) {
+          for (const name of names) {
+            const upper = name.toUpperCase();
+            if (!misplaced.includes(upper)) continue;
+            this.addWarning(
+              `'${name}' declared in ${blockType} is not the ${upper} of a call, which is ${upper === "EN" ? "VAR_INPUT EN" : "VAR_OUTPUT ENO"} : BOOL: '${upper} ${upper === "EN" ? ":=" : "=>"}' does not reach it`,
+              at.startLine,
+              at.startCol,
+              at.file,
+            );
+          }
+        }
+      }
+    };
+    for (const pou of [...ast.functions, ...ast.programs]) check(pou.varBlocks);
+    for (const fb of ast.functionBlocks) check(fb.varBlocks);
+    for (const { methods } of [
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.programs,
+    ]) {
+      for (const method of methods) check(method.varBlocks);
     }
   }
 
@@ -1791,12 +2085,22 @@ export class SemanticAnalyzer {
 
   /** Show `LIST.NAME` in place of the internal name of a list-qualified global. */
   private displayGlobalListNames(diags: CompileError[]): void {
-    if (this.globalListDisplayNames.size === 0) return;
+    if (diags.length === 0) return;
+    const names = new Map<string, string>();
+    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
+      if (sym.kind === "variable" && sym.libraryListName !== undefined) {
+        names.set(sym.name.toUpperCase(), sym.libraryListName);
+      }
+    }
+    for (const [name, shown] of this.globalListDisplayNames) {
+      names.set(name, shown);
+    }
+    if (names.size === 0) return;
     for (const d of diags) {
       if (this.verbatimDiagnostics.has(d)) continue;
       d.message = d.message.replace(
         /\w+/g,
-        (m) => this.globalListDisplayNames.get(m.toUpperCase()) ?? m,
+        (m) => names.get(m.toUpperCase()) ?? m,
       );
     }
   }
@@ -1995,6 +2299,19 @@ export class SemanticAnalyzer {
 
   /** The syntax feature refusals of one node, driven by the registered checks. */
   private requireNodeFeatures(node: ASTNode): void {
+    if (
+      node.kind === "Argument" &&
+      (node as Argument).negated === true &&
+      hasFeature(this.features, FEATURES.no_negated_outputs)
+    ) {
+      const { name = "", sourceSpan: at } = node as Argument;
+      this.addError(
+        `NOT before the output '${name}' is refused by the feature no_negated_outputs; take the output and complement the variable`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+    }
     for (const check of SYNTAX_FEATURE_CHECKS) {
       const match = check.match(node);
       if (match === undefined) continue;
@@ -2067,6 +2384,34 @@ export class SemanticAnalyzer {
         "EXTENDS on a STRUCT",
         typeDecl.extendsKeywordSpan ?? typeDecl.sourceSpan,
       );
+    }
+  }
+
+  /** A STRUCT declares each member once (a UNION: validateUnionTypes; an inherited one: flattenStructTypes). */
+  private validateStructMembers(ast: CompilationUnit): void {
+    for (const { name: struct, definition } of ast.types) {
+      if (
+        definition.kind !== "StructDefinition" ||
+        isUnionDefinition(definition)
+      ) {
+        continue;
+      }
+      const names = new Set<string>();
+      for (const field of ownFields(definition)) {
+        for (const name of field.names) {
+          const upper = name.toUpperCase();
+          if (names.has(upper)) {
+            const span = field.sourceSpan;
+            this.addError(
+              `Duplicate member '${name}' in STRUCT '${struct}'`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+          }
+          names.add(upper);
+        }
+      }
     }
   }
 
@@ -2210,6 +2555,7 @@ export class SemanticAnalyzer {
    */
   private validateInterfaceProperties(ast: CompilationUnit): void {
     for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
       for (const prop of iface.properties) {
         this.requireFeature(
           FEATURES.property,
@@ -2260,7 +2606,11 @@ export class SemanticAnalyzer {
       visited.add(upper);
       const iface = ifaceDecls.get(upper);
       if (!iface) return;
-      for (const p of iface.properties) {
+      // The program's own are refused without the feature
+      const known =
+        iface.library !== undefined ||
+        hasFeature(this.features, FEATURES.property);
+      for (const p of known ? iface.properties : []) {
         const key = p.name.toUpperCase();
         if (!props.has(key)) props.set(key, p);
       }
@@ -2279,7 +2629,21 @@ export class SemanticAnalyzer {
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
+    // A library's ABSTRACT base may leave a PROPERTY of its interfaces to
+    // this block; one of the sources is checked itself
+    const implemented = new Map(
+      (fb.implements ?? []).map((name) => [name.toUpperCase(), name]),
+    );
+    for (const base of this.baseBlocks(fb, fbMap)) {
+      if (!base.isAbstract) break;
+      if (fbMap.has(base.name.toUpperCase())) continue;
+      for (const name of base.implements ?? []) {
+        const upper = name.toUpperCase();
+        if (!implemented.has(upper)) implemented.set(upper, name);
+      }
+    }
+    if (implemented.size === 0) return;
+    const refusedAccess = new Set<string>();
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2314,16 +2678,34 @@ export class SemanticAnalyzer {
       // An older archive does not list its blocks' properties
       if (base.libraryMethodNames === undefined) unrecorded = true;
     }
-    for (const ifaceName of fb.implements) {
+    for (const ifaceName of implemented.values()) {
       const required = this.collectInterfaceProperties(ifaceName, ifaceDecls);
       for (const [key, req] of required) {
         // An unnamed property prototype is refused by the parser already.
         if (req.name === "") continue;
         const property = provided.get(key);
+        if (
+          property !== undefined &&
+          (property.visibility === "PRIVATE" ||
+            property.visibility === "PROTECTED")
+        ) {
+          if (refusedAccess.has(key)) continue;
+          refusedAccess.add(key);
+          const at = fb.properties.includes(property)
+            ? property.sourceSpan
+            : fb.sourceSpan;
+          this.addError(
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but its property '${property.name}' is ${property.visibility}, an interface's is PUBLIC`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+          continue;
+        }
         if (!property) {
           if (unrecorded) continue;
           this.addError(
-            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'.`,
+            `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide property '${req.name}'${fb.isAbstract ? "; declare it ABSTRACT or give it a body" : "."}`,
             fb.sourceSpan.startLine,
             fb.sourceSpan.startCol,
             fb.sourceSpan.file,
@@ -2343,6 +2725,9 @@ export class SemanticAnalyzer {
             span.startCol,
             span.file,
           );
+          if (this.convertible(property.type, req.type)) {
+            this.hint(FEATURES.differing_signatures);
+          }
           continue;
         }
         const accessors: [string, boolean, boolean][] = [
@@ -2429,6 +2814,28 @@ export class SemanticAnalyzer {
           );
         }
       }
+    }
+  }
+
+  /** The inner array of an ARRAY OF ARRAY, a type of its own in C++, cannot hold a PROGRAM. */
+  private refuseNestedProgramArrays(
+    types: readonly TypeDeclaration[],
+    ast: CompilationUnit,
+  ): void {
+    const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
+    for (const { name, definition, sourceSpan } of types) {
+      if (!name.startsWith("__INLINE")) continue;
+      if (definition.kind !== "ArrayDefinition") continue;
+      const held = typeNamesHeldByValue(definition.elementType).find((n) =>
+        programs.has(n.toUpperCase()),
+      );
+      if (held === undefined) continue;
+      this.addError(
+        `An ARRAY OF ARRAY cannot hold the PROGRAM '${held}'; declare one ARRAY of it, with several dimensions if needed`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
     }
   }
 
@@ -3001,15 +3408,17 @@ export class SemanticAnalyzer {
 
     // Register function declarations
     for (const funcDecl of ast.functions) {
+      this.refuseVariableNamedAsFunction(funcDecl);
       try {
-        const returnType = this.resolveVarType(
-          funcDecl.returnType.name.toUpperCase(),
-        );
+        const returnType =
+          funcDecl.returnType === undefined
+            ? undefined
+            : this.resolveVarType(funcDecl.returnType.name.toUpperCase());
         this.symbolTables.globalScope.defineOrReplace({
           name: funcDecl.name,
           kind: "function",
           declaration: funcDecl,
-          returnType,
+          ...(returnType !== undefined ? { returnType } : {}),
           parameters: [],
         });
 
@@ -3321,6 +3730,9 @@ export class SemanticAnalyzer {
                 ...(block.blockType === "VAR_INPUT"
                   ? { isInput: true as const }
                   : {}),
+                ...(block.blockType === "VAR_EXTERNAL"
+                  ? { isExternal: true as const }
+                  : {}),
               });
             } else {
               scope.define({
@@ -3518,11 +3930,9 @@ export class SemanticAnalyzer {
     // EN/ENO only on a call written as a statement or a whole right-hand side
     this.validateEnEnoPlacement([ast]);
 
-    // Validate array initializer shape/size and subscript counts
-    this.validateArrayShapes(ast);
-
     // Validate that structure initializers only appear where IEC allows them
     this.validateStructInitializerPlacement([ast]);
+    this.validateArrayLiteralPlacement([ast]);
 
     // Validate that an enumeration type's default is one of its values
     this.validateEnumTypeDefaults(ast);
@@ -3620,7 +4030,7 @@ export class SemanticAnalyzer {
     this.validateStringLiteralLengths(ast);
     this.validateIntegerLiteralRange([ast]);
     this.validateStringLiteralCharset(ast);
-    this.validateLtimeLiteralRange(ast);
+    this.validateLtimeLiteralRange([ast]);
     this.validateRealLiteralRange([ast]);
   }
 
@@ -3659,12 +4069,90 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * The library FUNCTION_BLOCKs as declarations, found by upper-cased name,
+   * each with what it inherits: `incomplete` where an archive does not list
+   * every member, `unordered` where the place of an input is not known.
+   */
+  private libraryBlockDeclarations(): {
+    find: (upper: string) => FunctionBlockDeclaration | undefined;
+    incomplete: ReadonlySet<FunctionBlockDeclaration>;
+    unordered: ReadonlySet<FunctionBlockDeclaration>;
+  } {
+    const found = new Map<string, FunctionBlockDeclaration | undefined>();
+    const incomplete = new Set<FunctionBlockDeclaration>();
+    const unordered = new Set<FunctionBlockDeclaration>();
+    const build = (upper: string): FunctionBlockDeclaration | undefined => {
+      const own = this.symbolTables.lookupFunctionBlock(upper);
+      if (
+        own?.libraryName === undefined ||
+        own.stringLengthsRecorded !== true
+      ) {
+        return undefined;
+      }
+      const chain: FunctionBlockSymbol[] = [];
+      let complete = true;
+      let next: FunctionBlockSymbol | undefined = own;
+      while (next !== undefined && !chain.includes(next)) {
+        chain.push(next);
+        const base = this.symbolTables.lookupFunctionBlockBase(next);
+        if (
+          next.localsRecorded !== true ||
+          next.libraryMethodNames === undefined ||
+          (next.declaration.extends !== undefined && base === undefined)
+        ) {
+          complete = false;
+        }
+        next = base;
+      }
+      const block: FunctionBlockDeclaration = {
+        ...own.declaration,
+        varBlocks: [...chain]
+          .reverse()
+          .flatMap((b) =>
+            [...b.inputs, ...b.inouts, ...b.outputs, ...b.locals].flatMap(
+              symbolVarBlock,
+            ),
+          ),
+        methods: chain.flatMap((b) => b.libraryMethods?.() ?? []),
+        properties: chain.flatMap((b) => b.declaration.properties),
+      };
+      delete block.extends;
+      if (!complete) incomplete.add(block);
+      if (
+        chain.length > 1 ||
+        (own.inputs.length > 0 && own.inouts.length > 0)
+      ) {
+        unordered.add(block);
+      }
+      return block;
+    };
+    return {
+      find: (upper): FunctionBlockDeclaration | undefined => {
+        if (!found.has(upper)) found.set(upper, build(upper));
+        return found.get(upper);
+      },
+      incomplete,
+      unordered,
+    };
+  }
+
+  /**
    * A STRING or WSTRING literal longer than the variable, input or field it is
    * stored in is cut to that length at run time: warn, in every mode.
    */
   private validateStringLiteralLengths(ast: CompilationUnit): void {
-    const typeDef = (name: string): TypeDeclaration["definition"] | undefined =>
-      typeNamed(ast, name.toUpperCase())?.definition;
+    const typeDef = (
+      name: string,
+    ): TypeDeclaration["definition"] | undefined => {
+      const upper = name.toUpperCase();
+      const own = typeNamed(ast, upper);
+      if (own !== undefined) return own.definition;
+      const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      // A library type its archive does not describe names itself
+      return def?.kind === "TypeReference" && def.name.toUpperCase() === upper
+        ? undefined
+        : def;
+    };
     // STRING / WSTRING and its length, through aliases of STRING(n)
     const capacity = (
       type: TypeReference | undefined,
@@ -3685,7 +4173,10 @@ export class SemanticAnalyzer {
       return undefined;
     };
     // The element type of an ARRAY type reference, inline or a TYPE
-    const elementOf = (type: TypeReference): TypeReference | undefined => {
+    const elementOf = (
+      type: TypeReference,
+      depth = 0,
+    ): TypeReference | undefined => {
       if (type.arrayDimensions !== undefined) {
         return type.elementTypeName !== undefined &&
           type.elementReferenceChain === undefined
@@ -3703,10 +4194,14 @@ export class SemanticAnalyzer {
       }
       const def = typeDef(type.name);
       if (def?.kind === "ArrayDefinition") return def.elementType;
-      return def?.kind === "TypeReference" ? elementOf(def) : undefined;
+      return def?.kind === "TypeReference" && depth < 32
+        ? elementOf(def, depth + 1)
+        : undefined;
     };
+    const libraryBlocks = this.libraryBlockDeclarations();
     const findFb = (name: string): FunctionBlockDeclaration | undefined =>
-      blockNamed(ast, name.toUpperCase());
+      blockNamed(ast, name.toUpperCase()) ??
+      libraryBlocks.find(name.toUpperCase());
     /**
      * The variable blocks `fb` inherits through EXTENDS, root ancestor first;
      * undefined when an ancestor is not in this unit or the chain loops.
@@ -3718,8 +4213,14 @@ export class SemanticAnalyzer {
       let parentName = fb.extends;
       while (parentName !== undefined) {
         const parent = findFb(parentName);
-        if (parent === undefined || parent === fb || chain.includes(parent))
+        if (
+          parent === undefined ||
+          parent === fb ||
+          chain.includes(parent) ||
+          libraryBlocks.incomplete.has(parent)
+        ) {
           return undefined;
+        }
         chain.unshift(parent);
         parentName = parent.extends;
       }
@@ -3735,7 +4236,10 @@ export class SemanticAnalyzer {
         : [...inherited, ...fb.varBlocks].flatMap((b) => b.declarations);
     };
     // A STRUCT's fields, or a FUNCTION_BLOCK's variables (an instance initialiser)
-    const fieldsOf = (type: TypeReference): VarDeclaration[] | undefined => {
+    const fieldsOf = (
+      type: TypeReference,
+      depth = 0,
+    ): VarDeclaration[] | undefined => {
       if (
         type.arrayDimensions === undefined &&
         (type.referenceKind ?? "none") === "none"
@@ -3745,8 +4249,10 @@ export class SemanticAnalyzer {
       }
       const def = typeDef(type.name);
       if (def?.kind === "StructDefinition") return def.fields;
-      return def?.kind === "TypeReference" && def.arrayDimensions === undefined
-        ? fieldsOf(def)
+      return def?.kind === "TypeReference" &&
+        def.arrayDimensions === undefined &&
+        depth < 32
+        ? fieldsOf(def, depth + 1)
         : undefined;
     };
     const memberType = (
@@ -3966,7 +4472,9 @@ export class SemanticAnalyzer {
       if (fb === undefined || inherited === undefined) return undefined;
       const inputs = inputsOf([...inherited, ...fb.varBlocks]);
       // Positional order across an EXTENDS chain is not checked
-      if (inherited.length > 0) inputs.positional = false;
+      if (inherited.length > 0 || libraryBlocks.unordered.has(fb)) {
+        inputs.positional = false;
+      }
       return inputs;
     };
     /** METHOD `name` of `fb` or of a FUNCTION_BLOCK it extends in the unit. */
@@ -4027,7 +4535,12 @@ export class SemanticAnalyzer {
       const method = ownMethod?.(upper);
       if (method !== undefined) return inputsOf(method.varBlocks);
       const fn = declarationNamed(ast.functions, upper);
-      return fn === undefined ? undefined : inputsOf(fn.varBlocks);
+      if (fn !== undefined) return inputsOf(fn.varBlocks);
+      const library = this.symbolTables.lookupFunction(upper);
+      return library?.stringLengthsRecorded === true &&
+        library.libraryName !== STD_FUNCTIONS_LIBRARY
+        ? inputsOf(library.parameters.flatMap(symbolVarBlock))
+        : undefined;
     };
     /**
      * Check `own`'s initial values and `body`, with `outer` (inherited and
@@ -4173,72 +4686,6 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * Validate array accesses: a subscript must supply one index per dimension
-   * (initializers are validateInitializerShapes').
-   *
-   * Every check is skipped rather than guessed at when the shape isn't statically
-   * known (variable-length `ARRAY[*]`, non-constant bounds, a type that doesn't
-   * resolve), so this can only ever add diagnostics for definite mistakes.
-   */
-  private validateArrayShapes(ast: CompilationUnit): void {
-    const checkPou = this.subscriptCountCheck(ast);
-    for (const prog of ast.programs) {
-      checkPou(prog.varBlocks, [prog.body]);
-      for (const method of prog.methods) {
-        checkPou([...prog.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
-    for (const func of ast.functions) checkPou(func.varBlocks, [func.body]);
-    for (const fb of ast.functionBlocks) {
-      checkPou(fb.varBlocks, [fb.body]);
-      for (const method of fb.methods) {
-        // A method sees its own locals plus the FB's members.
-        checkPou([...fb.varBlocks, ...method.varBlocks], [method.body]);
-      }
-    }
-  }
-
-  /** Checks the subscript counts in the bodies of a POU declaring `blocks`. */
-  private subscriptCountCheck(
-    ast: CompilationUnit,
-  ): (blocks: readonly VarBlock[], bodies: Statement[][]) => void {
-    // Globals are visible to every POU, and are the fallback when a name isn't
-    // one of the POU's own variables.
-    const globals = new Map<string, TypeReference>();
-    const addDecls = (
-      blocks: readonly VarBlock[],
-      into: NameScope<TypeReference>,
-    ): void => {
-      for (const block of blocks) {
-        for (const decl of block.declarations) {
-          for (const name of decl.names)
-            into.set(name.toUpperCase(), decl.type);
-        }
-      }
-    };
-    addDecls(ast.globalVarBlocks, globals);
-    for (const config of ast.configurations)
-      addDecls(config.varBlocks, globals);
-    // Library globals, for the subscript counts (their types are TypeReferences)
-    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
-      if (sym.kind !== "variable") continue;
-      const declared = sym.declaration as VarDeclaration | undefined;
-      if (
-        declared?.type !== undefined &&
-        !globals.has(sym.name.toUpperCase())
-      ) {
-        globals.set(sym.name.toUpperCase(), declared.type);
-      }
-    }
-
-    return (blocks, bodies) => {
-      const scope = nestedScope(globals);
-      addDecls(blocks, scope);
-      for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
-    };
-  }
-
   /** Check every declaration's initializer against its array shape, everywhere a declaration can appear. */
   private validateInitializerShapes(ast: CompilationUnit): void {
     const visit = (root: ASTNode): void =>
@@ -4280,6 +4727,17 @@ export class SemanticAnalyzer {
       decl.names.join(", "),
       ast,
     );
+  }
+
+  /** checkValueShape for the type checker's stored lists; true when it reported an error. */
+  private listShapeCheck(
+    ast: CompilationUnit,
+  ): (type: AccessType, list: Expression, name: string) => boolean {
+    return (type, list, name) => {
+      const before = this.errors.length;
+      this.checkValueShape(type, list, name, ast);
+      return this.errors.length > before;
+    };
   }
 
   /** The array lists of `value`, given for a `type`, also inside its structure initializers. */
@@ -4388,37 +4846,6 @@ export class SemanticAnalyzer {
     return undefined;
   }
 
-  /** Member `field` of a library STRUCT or FUNCTION_BLOCK type, by its declared type. */
-  private libraryFieldType(
-    typeName: string,
-    field: string,
-  ): string | undefined {
-    const upper = field.toUpperCase();
-    const definition =
-      this.symbolTables.lookupType(typeName)?.declaration?.definition;
-    if (definition?.kind === "StructDefinition") {
-      const declared = definition.fields.find((f) =>
-        f.names.some((n) => n.toUpperCase() === upper),
-      );
-      return declared?.type.name;
-    }
-    let fb = this.symbolTables.lookupFunctionBlock(typeName);
-    const seen = new Set<FunctionBlockSymbol>();
-    while (fb !== undefined && !seen.has(fb)) {
-      seen.add(fb);
-      const member = [
-        ...fb.inputs,
-        ...fb.outputs,
-        ...fb.inouts,
-        ...fb.locals,
-        ...(fb.temps ?? []),
-      ].find((m) => m.name.toUpperCase() === upper);
-      if (member !== undefined) return member.declaration?.type?.name;
-      fb = this.symbolTables.lookupFunctionBlockBase(fb);
-    }
-    return undefined;
-  }
-
   /**
    * Recursively check an array literal against the dimensions it initialises.
    *
@@ -4436,13 +4863,22 @@ export class SemanticAnalyzer {
     const span = literal.sourceSpan;
     const where = depth === 0 ? "" : ` at nesting level ${depth + 1}`;
     const elementArray = this.elementArrayShape(shape, ast);
+    // `[k, [1, 2]]`: a value that is an element array stands beside lists of one
+    const elementLevels =
+      elementArray === undefined ? 0 : this.arrayListLevels(elementArray, ast);
+    const isElementArray = (e: Expression): boolean =>
+      elementLevels > 0 &&
+      this.typeChecker.initializerLevels.get(e) === elementLevels;
     // `[[1, 2], [3, 4], ...]` for `ARRAY[0..1, 0..1] OF <array>`: its elements in storage order
     if (
       depth === 0 &&
       elementArray !== undefined &&
       shape.dims.length > 1 &&
       literal.listForm === "flat" &&
-      literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
+      literal.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+      literal.elements.every(
+        (e) => e.kind === "ArrayLiteralExpression" || isElementArray(e),
+      )
     ) {
       const total = arrayTotalSize(shape.dims);
       return this.checkArrayLiteralShape(
@@ -4460,7 +4896,14 @@ export class SemanticAnalyzer {
       (e) => e.kind === "ArrayLiteralExpression",
     ).length;
 
-    if (nestedCount > 0 && nestedCount !== literal.elements.length) {
+    if (
+      nestedCount > 0 &&
+      literal.elements.some(
+        (e) =>
+          e.kind !== "ArrayLiteralExpression" &&
+          !(shape.dims.length === 1 && isElementArray(e)),
+      )
+    ) {
       this.addError(
         `Initializer for '${declName}' mixes nested and flat values${where}. ` +
           `Either give every element its own list, or write the whole array flat.`,
@@ -4487,10 +4930,7 @@ export class SemanticAnalyzer {
         );
         return true;
       }
-      const expected =
-        elementArray === undefined
-          ? 0
-          : this.arrayListLevels(elementArray, ast);
+      const expected = elementLevels;
       const other =
         shape.elementIsReference === true
           ? undefined
@@ -4570,8 +5010,9 @@ export class SemanticAnalyzer {
 
     for (const element of literal.elements) {
       if (
+        element.kind === "ArrayLiteralExpression" &&
         this.checkArrayLiteralShape(
-          element as ArrayLiteralExpression,
+          element,
           innerShape,
           declName,
           ast,
@@ -4582,98 +5023,6 @@ export class SemanticAnalyzer {
       }
     }
     return false;
-  }
-
-  /**
-   * Walk statements and check that every array subscript supplies one index per
-   * dimension. `arr[i, j]` on a 1-dimensional array and `arr[i]` on a
-   * 2-dimensional one are both static mistakes that used to reach g++ as
-   * "no matching member function for call to 'at'".
-   */
-  private checkSubscriptCounts(
-    statements: Statement[],
-    scope: NameScope<TypeReference>,
-    ast: CompilationUnit,
-  ): void {
-    const seen = new Set<Expression>();
-    for (const stmt of statements) {
-      walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
-        const expr = node as VariableExpression;
-        if (seen.has(expr)) return;
-        seen.add(expr);
-        this.checkVariableSubscripts(expr, scope, ast);
-      });
-    }
-  }
-
-  /**
-   * Check one variable reference's subscripts, walking its access chain so that
-   * `a[0][1]` (two single-index steps into an array of arrays) is not confused
-   * with `a[0, 1]` (one two-index step into a 2D array).
-   */
-  private checkVariableSubscripts(
-    expr: VariableExpression,
-    scope: NameScope<TypeReference>,
-    ast: CompilationUnit,
-  ): void {
-    const declared = scope.get(expr.name.toUpperCase());
-    if (!declared) return;
-
-    // Only the ordered chain distinguishes the two spellings above; without it
-    // the flat `subscripts` list is ambiguous, so there is nothing safe to check.
-    const chain = expr.accessChain;
-    if (!chain || chain.length === 0) return;
-
-    let currentTypeName: string | undefined = declared.name;
-    let currentShape =
-      resolveArrayShape(declared, ast) ?? this.libraryArrayShape(declared.name);
-
-    for (const step of chain) {
-      if (step.kind === "subscript") {
-        if (!currentShape) return; // not a known array — nothing to check
-        if (step.indices.length !== currentShape.dims.length) {
-          this.addError(
-            `'${expr.name}' has ${currentShape.dims.length} dimension` +
-              `${currentShape.dims.length === 1 ? "" : "s"} but is indexed with ` +
-              `${step.indices.length} ` +
-              `${step.indices.length === 1 ? "index" : "indices"}.`,
-            expr.sourceSpan.startLine,
-            expr.sourceSpan.startCol,
-            expr.sourceSpan.file,
-          );
-          return;
-        }
-        currentTypeName = currentShape.elementTypeName;
-        currentShape = currentTypeName
-          ? (resolveArrayShapeByName(currentTypeName, ast) ??
-            this.libraryArrayShape(currentTypeName))
-          : undefined;
-      } else if (step.kind === "field") {
-        if (!currentTypeName) return;
-        const fieldDecl = resolveFieldDeclaration(
-          currentTypeName,
-          step.name,
-          ast,
-        );
-        if (fieldDecl !== undefined) {
-          currentTypeName = fieldDecl.type.name;
-          currentShape =
-            resolveArrayShape(fieldDecl.type, ast) ??
-            this.libraryArrayShape(fieldDecl.type.name);
-        } else {
-          const fieldType = this.libraryFieldType(currentTypeName, step.name);
-          if (!fieldType) return;
-          currentTypeName = fieldType;
-          currentShape =
-            resolveArrayShapeByName(fieldType, ast) ??
-            this.libraryArrayShape(fieldType);
-        }
-      } else {
-        // Dereference — pointer semantics are out of scope for this check.
-        return;
-      }
-    }
   }
 
   /**
@@ -4713,6 +5062,57 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * A list `[...]` is stored in an ARRAY or passed to one; as an operand or a
+   * condition it has no type. Comparisons and indices have their own message.
+   */
+  private validateArrayLiteralPlacement(roots: readonly ASTNode[]): void {
+    const refuse = (...values: Array<Expression | undefined>): void => {
+      for (const value of values) {
+        let inner = value;
+        while (inner?.kind === "ParenthesizedExpression") {
+          inner = inner.expression;
+        }
+        if (inner?.kind !== "ArrayLiteralExpression") continue;
+        const span = inner.sourceSpan;
+        this.addError(
+          "An array literal '[...]' has no value of its own: store it in an array variable first",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    };
+    walkRoots(roots, (node) => {
+      switch (node.kind) {
+        case "BinaryExpression": {
+          const { operator, left, right } = node as BinaryExpression;
+          if (!["=", "<>", "<", ">", "<=", ">="].includes(operator)) {
+            refuse(left, right);
+          }
+          break;
+        }
+        case "UnaryExpression":
+          refuse((node as UnaryExpression).operand);
+          break;
+        case "IfStatement":
+        case "ElsifClause":
+        case "WhileStatement":
+        case "RepeatStatement":
+          refuse((node as IfStatement).condition);
+          break;
+        case "CaseStatement":
+          refuse((node as CaseStatement).selector);
+          break;
+        case "ForStatement": {
+          const { start, end, step } = node as ForStatement;
+          refuse(start, end, step);
+          break;
+        }
+      }
+    });
+  }
+
+  /**
    * Reject a structure initializer written anywhere but a declaration's initial
    * value.
    *
@@ -4736,10 +5136,22 @@ export class SemanticAnalyzer {
     // Identity set rather than a node-kind test: only the initializer's own root
     // is legal, and pruning there covers everything beneath it.
     const declarationInitializers = new Set<Expression>();
+    const initArguments = new Map<Expression, string>();
     walkRoots(roots, (node) => {
       if (node.kind === "VarDeclaration") {
         const decl = node as VarDeclaration;
         if (decl.initialValue) declarationInitializers.add(decl.initialValue);
+        for (const arg of decl.fbInitArguments ?? []) {
+          const what =
+            arg.name === undefined
+              ? "An FB_init argument"
+              : `FB_init argument '${arg.name}'`;
+          walkAST(arg.value, (inner) => {
+            if (inner.kind === "StructInitializerExpression") {
+              initArguments.set(inner as Expression, what);
+            }
+          });
+        }
       } else if (node.kind === "TypeDeclaration") {
         const type = node as TypeDeclaration;
         if (type.defaultValue) declarationInitializers.add(type.defaultValue);
@@ -4750,10 +5162,14 @@ export class SemanticAnalyzer {
       if (declarationInitializers.has(node as Expression)) return false;
       if (node.kind !== "StructInitializerExpression") return;
       const span = node.sourceSpan;
+      const argument = initArguments.get(node as Expression);
       this.addError(
-        "A structure initializer '(NAME := value, ...)' is only valid as a " +
-          "variable's initial value in a declaration, not inside a statement. " +
-          "Assign the elements individually instead.",
+        argument !== undefined
+          ? `${argument} cannot be a structure initializer '(NAME := value, ...)': ` +
+              "pass a variable or constant of the STRUCT that has the values."
+          : "A structure initializer '(NAME := value, ...)' is only valid as a " +
+              "variable's initial value in a declaration, not inside a statement. " +
+              "Assign the elements individually instead.",
         span.startLine,
         span.startCol,
         span.file,
@@ -4906,17 +5322,32 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an untyped real literal no LREAL can hold (`1E400`): its value would
-   * be infinite, which the C++ compiler refuses.
+   * Reject a real literal its type cannot hold (`REAL#1E39`), or no LREAL when
+   * untyped (`1E400`): its value would be infinite.
    */
   private validateRealLiteralRange(roots: readonly ASTNode[]): void {
     walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      if (literal.literalType !== "REAL" || (literal.typePrefix ?? "") !== "") {
+      const prefix = (literal.typePrefix ?? "").toUpperCase();
+      if (prefix === "REAL" || prefix === "LREAL") {
+        const text = literal.rawValue
+          .slice(literal.rawValue.indexOf("#") + 1)
+          .replace(/_/g, "");
+        const value = Number(text);
+        const stored = prefix === "REAL" ? Math.fround(value) : value;
+        if (Math.abs(stored) !== Infinity) return;
+        const at = literal.sourceSpan;
+        this.addError(
+          `Typed literal '${literal.rawValue}' is outside the range of ${prefix}`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
         return;
       }
+      if (literal.literalType !== "REAL" || prefix !== "") return;
       if (Number.isFinite(Number(literal.value))) return;
       const span = literal.sourceSpan;
       this.addError(
@@ -4926,6 +5357,28 @@ export class SemanticAnalyzer {
         span.file,
       );
     });
+  }
+
+  /** The form and value of a duration, date or time of day literal. False when refused. */
+  private checkTemporalLiteral(literal: LiteralExpression): boolean {
+    const at = literal.sourceSpan;
+    const refusal =
+      temporal32LiteralRefusal(literal) ??
+      missingMomentRefusal(literal) ??
+      durationUnitsRefusal(literal, this.features);
+    if (refusal !== undefined) {
+      this.addError(refusal, at.startLine, at.startCol, at.file);
+      return false;
+    }
+    this.reportDroppedFractionDigits(literal);
+    const overflow = durationOverflow(literal);
+    if (overflow === undefined) return true;
+    if (this.iec3Rules || this.options.strict === true) {
+      this.addError(overflow, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(overflow, at.startLine, at.startCol, at.file);
+    }
+    return true;
   }
 
   /**
@@ -4954,21 +5407,28 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an LTIME literal outside the signed 64-bit nanosecond range LTIME
-   * holds (about 106751 days either way).
+   * Reject an LTIME or LDT literal outside the signed 64-bit nanosecond range
+   * they hold (about 106751 days either way).
    */
-  private validateLtimeLiteralRange(ast: CompilationUnit): void {
-    walkAST(ast, (node) => {
+  private validateLtimeLiteralRange(roots: readonly ASTNode[]): void {
+    walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      const refusal = temporal32LiteralRefusal(literal);
-      if (refusal !== undefined) {
-        const at = literal.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
+      if (!this.checkTemporalLiteral(literal)) return;
+      if (literal.literalType === "LDATE_AND_TIME") {
+        const ns = parseDtLiteralToNs(String(literal.value));
+        if (ns < -(2n ** 63n) || ns >= 2n ** 63n) {
+          const at = literal.sourceSpan;
+          this.addError(
+            `LDT literal '${literal.rawValue}' is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807)`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
         return;
       }
-      this.reportDroppedFractionDigits(literal);
       if (literal.literalType !== "LTIME") return;
       const ns = exactTimeLiteralNanoseconds(literal.rawValue);
       if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
@@ -4986,7 +5446,8 @@ export class SemanticAnalyzer {
    * Reject a typed integer literal whose value its prefix type cannot hold
    * (`SINT#200`, `USINT#-1`, `BYTE#256`). A based payload (`2#`, `8#`, `16#`)
    * on a signed type is a bit pattern: it is accepted when it fits the type's
-   * width (`INT#16#FFFF`).
+   * width (`INT#16#FFFF`). A REAL payload (`INT#5.7`) is no integer, and a
+   * BOOL is 0, 1, FALSE or TRUE.
    */
   private validateTypedLiteralRange(literal: LiteralExpression): void {
     const raw = literal.rawValue;
@@ -4998,6 +5459,25 @@ export class SemanticAnalyzer {
         ? { min: 0n, max: (1n << BigInt(BIT_STRING_BITS[prefix])) - 1n }
         : undefined);
     const exact = exactIntegerLiteralValue(payload);
+    const isBool = prefix === "BOOL";
+    const refusal =
+      exact === undefined &&
+      (range !== undefined || isBool) &&
+      /^[+-]?[0-9_]+[.eE]/.test(payload)
+        ? `takes ${isBool ? "0, 1, FALSE or TRUE" : "an integer"}, not the REAL ${payload}`
+        : isBool && exact !== undefined && exact !== 0n && exact !== 1n
+          ? `is no BOOL: it takes 0, 1, FALSE or TRUE`
+          : undefined;
+    if (refusal !== undefined) {
+      const { startLine, startCol, file } = literal.sourceSpan;
+      this.addError(
+        `Typed literal '${raw}' ${refusal}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     if (range === undefined || exact === undefined) return;
     if (exact >= range.min && exact <= range.max) return;
     const bitPattern =
@@ -5046,7 +5526,7 @@ export class SemanticAnalyzer {
   private constantAst: CompilationUnit | undefined;
 
   /**
-   * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
+   * A call of a FUNCTION_BLOCK or PROGRAM instance declared CONSTANT (`kfb(i := 4)`,
    * `kfb.M()`, `kfbs[1]()`): the call writes its inputs, outputs and state.
    */
   private refuseConstantInstanceCalls(
@@ -5058,7 +5538,7 @@ export class SemanticAnalyzer {
     // path as written when that instance is, or lies in, a constant
     const constantCalled = (
       targets: readonly Expression[],
-    ): string | undefined => {
+    ): { path: string; program?: true } | undefined => {
       for (const target of targets) {
         const instance = fbInstanceAt(
           target,
@@ -5069,7 +5549,7 @@ export class SemanticAnalyzer {
           this.constantAst,
         );
         if (instance !== undefined) {
-          return instance.constant ? instance.path : undefined;
+          return instance.constant ? instance : undefined;
         }
       }
       return undefined;
@@ -5103,7 +5583,7 @@ export class SemanticAnalyzer {
     });
     for (const stmt of stmts) {
       walkAST(stmt, (node) => {
-        let found: string | undefined;
+        let found: { path: string; program?: true } | undefined;
         if (node.kind === "MethodCallExpression") {
           // `s.fa[1].kc()`, `rr^.kc()`: a member instance called; else
           // `kfbs[1].M()`, `gs[0].kc.M()`: a method of the object's instance
@@ -5132,7 +5612,7 @@ export class SemanticAnalyzer {
         if (found === undefined) return;
         const span = node.sourceSpan;
         this.addError(
-          `Cannot call the CONSTANT function block instance '${found}': a call changes its inputs, outputs and state`,
+          `Cannot call the CONSTANT ${found.program === true ? "program" : "function block"} instance '${found.path}': a call changes its inputs, outputs and state`,
           span.startLine,
           span.startCol,
           span.file,
@@ -5893,7 +6373,9 @@ export class SemanticAnalyzer {
     /** Appended to the message, e.g. `; write E#M`. */
     hint = "",
   ): void {
-    if (hasFeature(this.features, feature)) return;
+    if (hasFeature(this.features, feature) || this.librarySpans.has(span)) {
+      return;
+    }
     // One refusal per position (a repeated array-literal element is one).
     const message = this.featureMessage(feature, construct) + hint;
     if (
@@ -5908,6 +6390,12 @@ export class SemanticAnalyzer {
       return;
     }
     this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** `__XWORD`, also what XWORD and PVOID are lowered to with platform_types. */
+  private requireAddressWord(span: SourceSpan): void {
+    if (hasFeature(this.features, FEATURES.platform_types)) return;
+    this.requireFeature(FEATURES.address_words, "__XWORD", span);
   }
 
   /** `<construct> needs the feature <id>`, plus the loaded profiles that have it. */
@@ -6000,6 +6488,25 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** `FUNCTION F : INT VAR f : ...`: the result is the variable of that name. */
+  private refuseVariableNamedAsFunction(
+    func: CompilationUnit["functions"][0],
+  ): void {
+    for (const decl of func.varBlocks.flatMap((block) => block.declarations)) {
+      const name = decl.names.find(
+        (n) => n.toUpperCase() === func.name.toUpperCase(),
+      );
+      if (name === undefined) continue;
+      const { startLine, startCol, file } = decl.sourceSpan;
+      this.addError(
+        `Variable '${name}' has the name of its FUNCTION '${func.name}', which names the result; rename the variable`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+  }
+
   /**
    * Validate OOP modifier contradictions on function blocks and methods.
    */
@@ -6026,9 +6533,24 @@ export class SemanticAnalyzer {
     }
 
     this.validateRedeclaredPrototypes(ast, ifaceDecls);
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      this.reportOopProblems([
+        ...prototypeProblems(iface),
+        ...repeatedInterfaceProblems(iface, ifaceDecls),
+      ]);
+    }
+
+    const refuse = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      refuseRepeatedMembers(iface, "INTERFACE", refuse);
+    }
 
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
+      refuseRepeatedMembers(prog, "PROGRAM", refuse);
       for (const method of prog.methods) {
         const modifier = method.isAbstract
           ? "ABSTRACT"
@@ -6046,6 +6568,9 @@ export class SemanticAnalyzer {
     }
 
     for (const fb of ast.functionBlocks) {
+      refuseRepeatedMembers(fb, "FUNCTION_BLOCK", refuse);
+      refuseSuperWithoutBase(fb, refuse);
+
       // ABSTRACT + FINAL on same FB is contradictory
       if (fb.isAbstract && fb.isFinal) {
         this.addError(
@@ -6077,6 +6602,24 @@ export class SemanticAnalyzer {
 
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
+      const bases = this.baseBlocks(fb, fbMap);
+      this.reportOopProblems([
+        ...baseBodyCallProblems(fb),
+        ...interfaceAccessProblems(fb, ifaceDecls),
+        ...abstractMemberProblems(fb),
+        ...(hasFeature(this.features, FEATURES.fb_property)
+          ? accessorlessPropertyProblems(fb)
+          : []),
+        ...repeatedInterfaceProblems(fb, ifaceDecls),
+        ...memberKindClashes(
+          fb,
+          bases,
+          hasFeature(this.features, FEATURES.property_over_method),
+        ),
+        ...inheritedMemberClashes(fb, bases),
+        ...(this.iec3Rules ? missingOverrideProblems(fb, bases) : []),
+        ...overrideAccessProblems(fb, bases, this.iec3Rules),
+      ]);
 
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {
@@ -6094,6 +6637,15 @@ export class SemanticAnalyzer {
         if (method.isAbstract && method.isFinal) {
           this.addError(
             `Method '${method.name}' in '${fb.name}' cannot be both ABSTRACT and FINAL.`,
+            method.sourceSpan.startLine,
+            method.sourceSpan.startCol,
+            method.sourceSpan.file,
+          );
+        }
+
+        if (method.isAbstract && method.visibility === "PRIVATE") {
+          this.addError(
+            `Method '${method.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
             method.sourceSpan.startLine,
             method.sourceSpan.startCol,
             method.sourceSpan.file,
@@ -6141,14 +6693,8 @@ export class SemanticAnalyzer {
                 method.sourceSpan.startCol,
                 method.sourceSpan.file,
               );
-            } else if (parentMethod.visibility === "PRIVATE") {
-              this.addError(
-                `Method '${method.name}' in '${fb.name}' is marked OVERRIDE but the method '${parentMethod.name}' it inherits is PRIVATE: only the block declaring it can access it`,
-                method.sourceSpan.startLine,
-                method.sourceSpan.startCol,
-                method.sourceSpan.file,
-              );
-            } else {
+              // A base's PRIVATE METHOD: refused by overrideAccessProblems
+            } else if (parentMethod.visibility !== "PRIVATE") {
               // Cannot override a FINAL method
               if (parentMethod.isFinal) {
                 this.addError(
@@ -6170,9 +6716,10 @@ export class SemanticAnalyzer {
         }
       }
 
-      // IMPLEMENTS contract validation: check all interface methods are provided
-      if (fb.implements && !fb.isAbstract) {
-        this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      // IMPLEMENTS contract validation: check all interface methods are
+      // provided; an ABSTRACT block at least declares each one ABSTRACT
+      if (fb.implements) {
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
         for (const m of fb.methods) {
@@ -6209,6 +6756,7 @@ export class SemanticAnalyzer {
           this.validateInterfaceMethodSignatures(
             fb,
             parentMethods,
+            libraryInherited ?? [],
             [...seenIfaces].flatMap((n) => {
               const decl = ifaceDecls.get(n);
               return decl ? [decl] : [];
@@ -6223,7 +6771,7 @@ export class SemanticAnalyzer {
             ) {
               const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? (fb.isAbstract ? "; declare it ABSTRACT or give it a body" : ".") : `: the one it inherits is ${hidden.visibility}${unspecifiedAccess(hidden)}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -6232,6 +6780,14 @@ export class SemanticAnalyzer {
           }
         }
       }
+    }
+  }
+
+  private reportOopProblems(problems: readonly OopProblem[]): void {
+    for (const { message, span, severity } of problems) {
+      const at = [span.startLine, span.startCol, span.file] as const;
+      if (severity === "error") this.addError(message, ...at);
+      else this.addWarning(message, ...at);
     }
   }
 
@@ -6292,6 +6848,11 @@ export class SemanticAnalyzer {
           `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and FINAL.`,
         );
       }
+      if (prop.isAbstract === true && prop.visibility === "PRIVATE") {
+        refuse(
+          `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
+        );
+      }
       const upper = prop.name.toUpperCase();
       const inherited = this.baseBlocks(fb, fbMap)
         .flatMap((base) => base.properties)
@@ -6299,6 +6860,18 @@ export class SemanticAnalyzer {
       if (inherited?.isFinal === true) {
         refuse(
           `Cannot override FINAL property '${prop.name}' from '${fb.extends}'.`,
+        );
+      }
+      // An archive that lists no methods may have this PROPERTY
+      if (
+        prop.isOverride === true &&
+        inherited === undefined &&
+        this.libraryBaseMethods(fb, fbMap) !== undefined
+      ) {
+        refuse(
+          fb.extends === undefined
+            ? `Property '${prop.name}' in '${fb.name}' is marked OVERRIDE but '${fb.name}' does not extend any function block.`
+            : `Property '${prop.name}' in '${fb.name}' is marked OVERRIDE but no property '${prop.name}' exists in parent '${fb.extends}'.`,
         );
       }
     }
@@ -6359,7 +6932,11 @@ export class SemanticAnalyzer {
               `FUNCTION_BLOCK '${fb.name}' provides ${what} without its ${get && !own.get ? "GET" : "SET"} accessor`,
               at,
             );
-          } else if (!this.sameMemberSignature(own.member, member)) {
+          } else if (
+            // An OVERRIDE METHOD is compared with the one it overrides
+            !(own.kind === "method" && own.member.isOverride === true) &&
+            !this.sameMemberSignature(own.member, member)
+          ) {
             refuse(
               `${kind === "method" ? "Method" : "Property"} '${own.member.name}' of FUNCTION_BLOCK '${fb.name}' has another ${kind === "method" ? "signature" : "type"} than ${what}`,
               at,
@@ -6422,6 +6999,7 @@ export class SemanticAnalyzer {
     const check = (
       name: string | undefined,
       span: SourceSpan,
+      caret: boolean,
       accessor: "getter" | "setter" = "getter",
     ): void => {
       const upper = name?.toUpperCase();
@@ -6438,7 +7016,7 @@ export class SemanticAnalyzer {
         }
         if (member.isAbstract === true) {
           this.addError(
-            `SUPER^.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
+            `SUPER${caret ? "^" : ""}.${member.name} has nothing to run: '${member.name}' is ABSTRACT in '${base.name}'`,
             span.startLine,
             span.startCol,
             span.file,
@@ -6461,7 +7039,7 @@ export class SemanticAnalyzer {
         const call = node as FunctionCallExpression;
         const [self, name, ...rest] = call.functionName.split(".");
         if (self?.toUpperCase() === "SUPER" && rest.length === 0) {
-          check(name, call.sourceSpan);
+          check(name, call.sourceSpan, call.bareCaret === true);
         }
       } else if (node.kind === "MethodCallExpression") {
         const call = node as MethodCallExpression;
@@ -6471,7 +7049,7 @@ export class SemanticAnalyzer {
           object.name.toUpperCase() === "SUPER" &&
           object.fieldAccess.length === 0
         ) {
-          check(call.methodName, call.sourceSpan);
+          check(call.methodName, call.sourceSpan, object.bareCaret === true);
         }
       } else if (node.kind === "VariableExpression") {
         const read = node as VariableExpression;
@@ -6479,6 +7057,7 @@ export class SemanticAnalyzer {
           check(
             read.fieldAccess[0],
             read.sourceSpan,
+            read.bareCaret === true,
             stored.has(read) ? "setter" : "getter",
           );
         }
@@ -6486,12 +7065,29 @@ export class SemanticAnalyzer {
     });
   }
 
+  /** Name the feature that accepts the form the last error refuses. */
+  private hint(feature: FeatureDef): void {
+    hintFeatures(this.errors, this.features, [feature]);
+  }
+
   /** Feature differing_signatures: `a` may stand where the INTERFACE declares `b`. */
   private mayDiffer(a: TypeReference, b: TypeReference): boolean {
     return (
       hasFeature(this.features, FEATURES.differing_signatures) &&
-      convertibleInSignature(this.throughAliases(a), this.throughAliases(b))
+      this.convertible(a, b)
     );
+  }
+
+  private convertible(a: TypeReference, b: TypeReference): boolean {
+    return convertibleInSignature(
+      this.throughAliases(a),
+      this.throughAliases(b),
+    );
+  }
+
+  /** Whether `a` and `b` are one type once their aliases are followed. */
+  private sameThroughAliases(a: TypeReference, b: TypeReference): boolean {
+    return sameCppType(this.aliasedTypeKey(a), this.aliasedTypeKey(b));
   }
 
   /**
@@ -6527,6 +7123,7 @@ export class SemanticAnalyzer {
         );
       } else {
         this.addError(what, startLine, startCol, file);
+        this.hint(FEATURES.differing_signatures);
       }
     };
     const libraryMethods = this.libraryBaseMethods(fb, fbMap) ?? [];
@@ -6550,18 +7147,19 @@ export class SemanticAnalyzer {
         libraryMethods.find((m) => m.name.toUpperCase() === upper);
       if (base === undefined || base.fromAction === true) continue;
       // Other parameters make another C++ method
-      const inputs = (m: MethodDeclaration): string[] =>
-        signatureParams(m).map((q) => key(q.type));
-      const own = inputs(method);
-      const theirs = inputs(base);
+      const own = signatureParams(method);
+      const theirs = signatureParams(base);
       if (
         own.length !== theirs.length ||
-        !own.every((k, i) => sameCppType(k, theirs[i]!))
+        own.some((p, i) => !this.sameParameter(p, theirs[i]!))
       ) {
         // Each block of a chain has its own FB_init
         if (upper === "FB_INIT") continue;
+        const sameCpp =
+          own.length === theirs.length &&
+          own.every((p, i) => this.sameCppParameter(p, theirs[i]!));
         this.addWarning(
-          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares: a call through the base block runs the base's`,
+          `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' has other parameters than the one it redeclares${sameCpp ? "" : ": a call through the base block runs the base's"}`,
           method.sourceSpan.startLine,
           method.sourceSpan.startCol,
           method.sourceSpan.file,
@@ -6594,6 +7192,10 @@ export class SemanticAnalyzer {
     if (!hasFeature(this.features, FEATURES.differing_signatures)) {
       return this.libraryTypeKey(type);
     }
+    return this.aliasedTypeKey(type);
+  }
+
+  private aliasedTypeKey(type: TypeReference): string {
     const end = this.throughAliases(type);
     return this.libraryTypeKey(
       aliasedDeclaration(end, this.symbolTables) ?? end,
@@ -6670,14 +7272,15 @@ export class SemanticAnalyzer {
 
   /**
    * Where `method` differs from `required`, declared by `other`, in its C++
-   * signature: what to say, and the parameters compared alike before it.
+   * signature: what to say, and the parameters compared alike before it. An
+   * `inherited` METHOD's inputs may differ, and it may have more parameters.
    */
   private signatureMismatch(
     method: MethodDeclaration,
     required: MethodDeclaration,
     other: string,
-    inputsMayDiffer = false,
-  ): { detail: string; parameter: number; sectionOnly?: true } | undefined {
+    inherited = false,
+  ): SignatureMismatch | undefined {
     const key = (m: MethodDeclaration): string =>
       m.returnType ? this.signatureKey(m.returnType) : "";
     const result = (m: MethodDeclaration): string =>
@@ -6686,22 +7289,30 @@ export class SemanticAnalyzer {
       return {
         detail: `it returns ${result(method)}, ${other} ${result(required)}`,
         parameter: 0,
+        acceptedDiffering:
+          method.returnType !== undefined &&
+          required.returnType !== undefined &&
+          this.sameThroughAliases(method.returnType, required.returnType),
       };
     }
     const own = signatureParams(method);
     const want = signatureParams(required);
-    if (own.length !== want.length) {
+    const matched =
+      own.length === want.length ||
+      (inherited && hasFeature(this.features, FEATURES.differing_signatures))
+        ? matchedParameters(own, want)
+        : undefined;
+    if (matched === undefined) {
       return {
         detail: `it has ${own.length} parameter(s), ${other} ${want.length}`,
         parameter: 0,
       };
     }
     // A VAR_OUTPUT for a VAR_IN_OUT: one C++ signature, reported after any other
-    let section:
-      | { detail: string; parameter: number; sectionOnly: true }
-      | undefined;
+    let section: SignatureMismatch | undefined;
     for (const [i, a] of own.entries()) {
-      const b = want[i]!;
+      const b = matched[i];
+      if (b === undefined) continue;
       const byRef = a.blockType !== "VAR_INPUT";
       if (a.blockType !== b.blockType) {
         const detail = `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`;
@@ -6715,11 +7326,15 @@ export class SemanticAnalyzer {
           this.parameterKey(a.blockType, a.type),
           this.parameterKey(b.blockType, b.type),
         ) &&
-        (byRef || !inputsMayDiffer || !this.mayDiffer(a.type, b.type))
+        (byRef || !inherited || !this.mayDiffer(a.type, b.type))
       ) {
         return {
           detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
           parameter: i,
+          acceptedDiffering:
+            (a.blockType !== "VAR_IN_OUT" &&
+              this.sameThroughAliases(a.type, b.type)) ||
+            (!byRef && inherited && this.convertible(a.type, b.type)),
         };
       }
     }
@@ -6832,6 +7447,8 @@ export class SemanticAnalyzer {
   private validateInterfaceMethodSignatures(
     fb: FunctionBlockDeclaration,
     parentMethods: ReadonlyMap<string, MethodDeclaration>,
+    /** Those of its library bases, which come after the parents. */
+    libraryMethods: readonly MethodDeclaration[],
     interfaces: readonly InterfaceDeclaration[],
   ): void {
     for (const iface of interfaces) {
@@ -6840,25 +7457,45 @@ export class SemanticAnalyzer {
         const method =
           fb.methods.find(
             (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
-          ) ?? parentMethods.get(upper);
+          ) ??
+          parentMethods.get(upper) ??
+          libraryMethods.find((m) => m.name.toUpperCase() === upper);
         if (!method || method.fromAction === true) continue;
         const where = `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' does not match interface '${iface.name}'`;
-        const span = method.sourceSpan;
         const own = signatureParams(method);
         const want = signatureParams(required);
+        const inherited = !fb.methods.includes(method);
+        // A library's METHOD has no place in the sources
+        const span =
+          inherited && !parentMethods.has(upper)
+            ? fb.sourceSpan
+            : method.sourceSpan;
+        // A block's own METHOD must match; TwinCAT takes more of an inherited one
         const mismatch = this.signatureMismatch(
           method,
           required,
           "the interface",
-          // TwinCAT compares the inputs of the block's own METHOD only
-          !fb.methods.includes(method),
+          inherited,
         );
         if (mismatch !== undefined) {
           this.reportSignatureMismatch(mismatch, where, span);
+          if (mismatch.acceptedDiffering === true) {
+            this.hint(FEATURES.differing_signatures);
+          }
         }
+        const matched = matchedParameters(own, want) ?? [];
         for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
-          const b = want[i]!;
+          const b = matched[i];
+          if (b === undefined) {
+            this.addWarning(
+              `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is not in interface '${iface.name}': a call through the interface ${a.blockType === "VAR_INPUT" ? "passes its initial value" : "drops its value"}`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+            continue;
+          }
           if (a.name.toUpperCase() !== b.name.toUpperCase()) {
             this.addWarning(
               `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is named '${b.name}' in interface '${iface.name}': a call with named arguments through the FB differs from one through the interface`,
@@ -6950,76 +7587,51 @@ export class SemanticAnalyzer {
     fbName: string,
     parentFBName: string,
   ): void {
-    // Extract VAR_INPUT parameters from both methods
-    const childParams = this.extractMethodParams(method);
-    const parentParams = this.extractMethodParams(parentMethod);
-
-    // Compare parameter count and types
-    const childSig = childParams.map((p) => p.type).join(", ") || "void";
-    const parentSig = parentParams.map((p) => p.type).join(", ") || "void";
-
-    let mismatch = false;
-    if (childParams.length !== parentParams.length) {
-      mismatch = true;
-    } else {
-      for (let i = 0; i < childParams.length; i++) {
-        if (!sameCppType(childParams[i]!.key, parentParams[i]!.key)) {
-          mismatch = true;
-          break;
-        }
-      }
-    }
-
-    // Compare return types by the C++ type they spell: an inline ARRAY's
-    // bounds and element shape are in the type, not in its synthetic name
-    const childReturn = method.returnType
-      ? this.signatureKey(method.returnType)
-      : "";
-    const parentReturn = parentMethod.returnType
-      ? this.signatureKey(parentMethod.returnType)
-      : "";
-    if (!sameCppType(childReturn, parentReturn)) {
-      mismatch = true;
-    }
-
-    if (mismatch) {
-      const childRetStr =
-        method.returnType === undefined ? "void" : typeText(method.returnType);
-      const parentRetStr =
-        parentMethod.returnType === undefined
-          ? "void"
-          : typeText(parentMethod.returnType);
+    const own = signatureParams(method);
+    const base = signatureParams(parentMethod);
+    const span = method.sourceSpan;
+    const type = (m: MethodDeclaration): string =>
+      m.returnType === undefined ? "" : this.signatureKey(m.returnType);
+    if (
+      own.length !== base.length ||
+      own.some((p, i) => !this.sameParameter(p, base[i]!)) ||
+      !sameCppType(type(method), type(parentMethod))
+    ) {
       this.addError(
         `Method '${method.name}' in '${fbName}' has different signature than parent method in '${parentFBName}'. ` +
-          `Expected: (${parentSig}) : ${parentRetStr}, got: (${childSig}) : ${childRetStr}.`,
-        method.sourceSpan.startLine,
-        method.sourceSpan.startCol,
-        method.sourceSpan.file,
+          `Expected: ${signatureText(parentMethod)}, got: ${signatureText(method)}.`,
+        span.startLine,
+        span.startCol,
+        span.file,
       );
+      return;
     }
+    own.forEach((p, i) => {
+      const { name } = base[i]!;
+      if (p.name.toUpperCase() === name.toUpperCase()) return;
+      this.addError(
+        `Parameter ${i + 1} '${p.name}' of method '${method.name}' in '${fbName}' is named '${name}' in the method of '${parentFBName}' it overrides`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    });
   }
 
-  /**
-   * Extract VAR_INPUT parameter names and types from a method declaration.
-   */
-  private extractMethodParams(
-    method: MethodDeclaration,
-  ): Array<{ name: string; type: string; key: string }> {
-    const params: Array<{ name: string; type: string; key: string }> = [];
-    for (const block of method.varBlocks) {
-      if (block.blockType === "VAR_INPUT") {
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            params.push({
-              name,
-              type: typeText(decl.type),
-              key: this.signatureKey(decl.type),
-            });
-          }
-        }
-      }
-    }
-    return params;
+  /** Two METHOD parameters of one kind and one type. */
+  private sameParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return a.blockType === b.blockType && this.sameCppParameter(a, b);
+  }
+
+  /** Two METHOD parameters of one C++ type: an output is a reference, as an in-out. */
+  private sameCppParameter(a: SignatureParam, b: SignatureParam): boolean {
+    return (
+      (a.blockType === "VAR_INPUT") === (b.blockType === "VAR_INPUT") &&
+      sameCppType(
+        this.parameterKey(a.blockType, a.type),
+        this.parameterKey(b.blockType, b.type),
+      )
+    );
   }
 
   /** The ABSTRACT blocks of the sources and the loaded libraries, by upper-case name. */
@@ -7160,6 +7772,18 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** `VAR PUBLIC` where no FUNCTION_BLOCK declares the section. */
+  private refuseVarAccessSpecifier(block: VarBlock): void {
+    const access = block.access?.[0];
+    if (access === undefined) return;
+    this.addError(
+      `${access} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
+      block.sourceSpan.startLine,
+      block.sourceSpan.startCol,
+      block.sourceSpan.file,
+    );
+  }
+
   /**
    * A variable access specifier (PUBLIC, PRIVATE, PROTECTED, INTERNAL) is
    * allowed on a FUNCTION_BLOCK's own VAR section only, once (Ed. 3 6.6.5.10:
@@ -7175,15 +7799,9 @@ export class SemanticAnalyzer {
       if (node.kind !== "VarBlock") return;
       const block = node as VarBlock;
       const access = block.access ?? [];
-      if (access.length === 0) return;
       const at = block.sourceSpan;
       if (!allowed.has(block)) {
-        this.addError(
-          `${access[0]!} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
-          at.startLine,
-          at.startCol,
-          at.file,
-        );
+        this.refuseVarAccessSpecifier(block);
       } else if (access.length > 1) {
         this.addError(
           `A VAR section takes one access specifier, not ${access.join(" and ")}`,
@@ -7333,37 +7951,35 @@ export class SemanticAnalyzer {
       }
     }
     // Interface properties (own and inherited) as seen through a variable
-    if (hasFeature(this.features, FEATURES.property)) {
-      const ifaceDecls = new Map<string, InterfaceDeclaration>();
-      for (const iface of ast.interfaces) {
-        for (const name of [iface.name, ...(iface.aliases ?? [])]) {
-          ifaceDecls.set(name.toUpperCase(), iface);
-        }
+    const ifaceDecls = new Map<string, InterfaceDeclaration>();
+    for (const iface of ast.interfaces) {
+      for (const name of [iface.name, ...(iface.aliases ?? [])]) {
+        ifaceDecls.set(name.toUpperCase(), iface);
       }
-      for (const iface of ast.interfaces) {
-        const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
-        const setBy = (name: string, key: string, seen: Set<string>): boolean =>
-          !seen.has(name) &&
-          seen.add(name) !== undefined &&
-          (ifaceDecls
-            .get(name)
-            ?.properties.some(
-              (p) => p.name.toUpperCase() === key && p.setter !== undefined,
-            ) === true ||
-            (ifaceDecls.get(name)?.extends ?? []).some((e) =>
-              setBy(e.toUpperCase(), key, seen),
-            ));
-        for (const [key, prop] of props) {
-          const referenceTarget = referencePropertyTarget(prop.type);
-          propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
-            hasSetter:
-              prop.setter !== undefined ||
-              setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
-            referenceProperty: referenceTarget !== undefined,
-            ...(referenceTarget !== undefined ? { referenceTarget } : {}),
-            interfaceName: iface.name,
-          });
-        }
+    }
+    for (const iface of ast.interfaces) {
+      const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
+      const setBy = (name: string, key: string, seen: Set<string>): boolean =>
+        !seen.has(name) &&
+        seen.add(name) !== undefined &&
+        (ifaceDecls
+          .get(name)
+          ?.properties.some(
+            (p) => p.name.toUpperCase() === key && p.setter !== undefined,
+          ) === true ||
+          (ifaceDecls.get(name)?.extends ?? []).some((e) =>
+            setBy(e.toUpperCase(), key, seen),
+          ));
+      for (const [key, prop] of props) {
+        const referenceTarget = referencePropertyTarget(prop.type);
+        propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
+          hasSetter:
+            prop.setter !== undefined ||
+            setBy(iface.name.toUpperCase(), key.toUpperCase(), new Set()),
+          referenceProperty: referenceTarget !== undefined,
+          ...(referenceTarget !== undefined ? { referenceTarget } : {}),
+          interfaceName: iface.name,
+        });
       }
     }
     if (propertyInfo.size === 0) return;
@@ -7408,6 +8024,10 @@ export class SemanticAnalyzer {
       checkStatementsInScope(fb.body, varTypeMap, ownerName, superName);
       for (const method of fb.methods) {
         const methodVarMap = new Map(varTypeMap);
+        // The result, by the METHOD's name, before a PROPERTY of that name
+        if (method.returnType !== undefined) {
+          methodVarMap.set(method.name.toUpperCase(), method.returnType);
+        }
         // Add method-local vars
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
@@ -7508,6 +8128,7 @@ export class SemanticAnalyzer {
                       stmt.sourceSpan.startCol,
                       stmt.sourceSpan.file,
                     );
+                    this.hint(FEATURES.reference_property_writes);
                     break;
                   }
                   if (info.referenceTarget === undefined) break;
@@ -8007,6 +8628,8 @@ export class SemanticAnalyzer {
         const indices = callResultIndices(expr);
         for (let i = indices.length - 1; i >= 0; i--) stack.push(indices[i]!);
         stack.push(expr.call);
+      } else if (expr.kind === "ArrayLiteralExpression") {
+        stack.push(...[...new Set(expr.elements)].reverse());
       }
     }
   }
@@ -8065,7 +8688,7 @@ export class SemanticAnalyzer {
   private checkStdFunctionArgs(
     expr: FunctionCallExpression,
     varTypeMap: ReadonlyMap<string, TypeReference>,
-    /** Check the argument count of a standard function only. */
+    /** Check the argument counts only, and no missing input of a FUNCTION. */
     countsOnly = false,
   ): void {
     const nameUpper = expr.functionName.toUpperCase();
@@ -8148,7 +8771,9 @@ export class SemanticAnalyzer {
       // user functions). Function-block invocations resolve to a variable,
       // not a function, so their optional inputs never reach this path.
       // Each misnamed argument (reported by the type checks) may be one missing input.
-      if (userFunctionSym !== undefined && !countsOnly) {
+      if (userFunctionSym !== undefined && countsOnly) {
+        this.refuseExtraArguments(expr, userFunctionSym, userArgs);
+      } else if (userFunctionSym !== undefined) {
         this.checkRequiredFunctionInputs(
           expr,
           userFunctionSym,
@@ -8185,7 +8810,10 @@ export class SemanticAnalyzer {
     // boolean and ENO to bind to a boolean l-value; bail early with a clear
     // message rather than letting the C++ compiler explode downstream.
     for (const arg of expr.arguments) {
-      if (isEnArgument(arg)) {
+      if (
+        isEnArgument(arg) ||
+        (arg.declaredEnEno === "EN" && arg.name !== undefined)
+      ) {
         const t = arg.value.resolvedType;
         if (t) {
           const isBool =
@@ -8268,6 +8896,29 @@ export class SemanticAnalyzer {
     return names;
   }
 
+  /** A positional argument more than `sym` has parameters. True when reported. */
+  private refuseExtraArguments(
+    expr: FunctionCallExpression,
+    sym: FunctionSymbol,
+    userArgs: Argument[],
+  ): boolean {
+    const free = this.functionParameterNames(sym);
+    if (free === undefined) return false;
+    const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
+    const extra = userArgs.filter((a) => a.name === undefined && !a.isOutput)[
+      free.filter((name) => !claimed.has(name)).length
+    ];
+    if (extra === undefined) return false;
+    const at = extra.sourceSpan ?? extra.value.sourceSpan;
+    this.addError(
+      `Too many arguments: '${expr.functionName.toUpperCase()}' has ${free.length} parameter${free.length === 1 ? "" : "s"}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
+    return true;
+  }
+
   /**
    * Option A: every input without an initial value is mandatory. Resolve the
    * call's named/positional arguments to parameter slots (mirroring the
@@ -8282,23 +8933,7 @@ export class SemanticAnalyzer {
     misnamed = 0,
   ): void {
     const inputParams = this.functionInputParams(sym);
-    const free = this.functionParameterNames(sym);
-    if (free !== undefined) {
-      const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
-      const extra = userArgs.filter((a) => a.name === undefined && !a.isOutput)[
-        free.filter((name) => !claimed.has(name)).length
-      ];
-      if (extra !== undefined) {
-        const at = extra.sourceSpan ?? extra.value.sourceSpan;
-        this.addError(
-          `Too many arguments: '${expr.functionName.toUpperCase()}' has ${free.length} parameter${free.length === 1 ? "" : "s"}`,
-          at.startLine,
-          at.startCol,
-          at.file,
-        );
-        return;
-      }
-    }
+    if (this.refuseExtraArguments(expr, sym, userArgs)) return;
     const required = inputParams.filter((p) => !p.optional);
     if (required.length === 0) return;
 
@@ -8307,7 +8942,7 @@ export class SemanticAnalyzer {
     const satisfied = new Set<string>();
     const positional: Argument[] = [];
     for (const arg of userArgs) {
-      if (arg.isOutput) continue; // `=> var` outputs don't fill inputs
+      // `a => x` of an input is refused as such
       if (arg.name !== undefined) satisfied.add(arg.name.toUpperCase());
       else positional.push(arg);
     }
@@ -8532,9 +9167,42 @@ export class SemanticAnalyzer {
       return ancestors;
     };
 
+    // A value several declarations share is reported once
+    const checkedValues = new Set<Expression>();
+    const checkInitialValues = (
+      blocks: readonly VarBlock[],
+      varTypeMap: Map<string, TypeReference>,
+      callerFB: string | null,
+    ): void => {
+      for (const decl of blocks.flatMap((b) => b.declarations)) {
+        const values = [
+          decl.initialValue,
+          ...(decl.fbInitArguments ?? []).map((a) => a.value),
+        ];
+        for (const value of values) {
+          if (value === undefined || checkedValues.has(value)) continue;
+          checkedValues.add(value);
+          this.walkExpressionForAccessViolations(
+            value,
+            varTypeMap,
+            methodVisibility,
+            callerFB,
+            getAncestors,
+          );
+        }
+      }
+    };
+    for (const blocks of [
+      ast.globalVarBlocks,
+      ...ast.configurations.map((c) => c.varBlocks),
+    ]) {
+      checkInitialValues(blocks, this.buildVarTypeMap(blocks), null);
+    }
+
     // Check method calls in programs (caller context: not in any FB)
     for (const prog of ast.programs) {
       const varTypeMap = this.buildVarTypeMap(prog.varBlocks);
+      checkInitialValues(prog.varBlocks, varTypeMap, null);
       this.walkStatementsForAccessViolations(
         prog.body,
         varTypeMap,
@@ -8547,6 +9215,7 @@ export class SemanticAnalyzer {
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
         }
+        checkInitialValues(method.varBlocks, methodVarMap, null);
         this.walkStatementsForAccessViolations(
           method.body,
           methodVarMap,
@@ -8560,6 +9229,7 @@ export class SemanticAnalyzer {
     // Check method calls in functions
     for (const func of ast.functions) {
       const varTypeMap = this.buildVarTypeMap(func.varBlocks);
+      checkInitialValues(func.varBlocks, varTypeMap, null);
       this.walkStatementsForAccessViolations(
         func.body,
         varTypeMap,
@@ -8572,6 +9242,7 @@ export class SemanticAnalyzer {
     // Check method calls in FBs and their methods
     for (const fb of ast.functionBlocks) {
       const varTypeMap = this.buildVarTypeMap(fb.varBlocks);
+      checkInitialValues(fb.varBlocks, varTypeMap, fb.name.toUpperCase());
       this.walkStatementsForAccessViolations(
         fb.body,
         varTypeMap,
@@ -8584,6 +9255,11 @@ export class SemanticAnalyzer {
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
         }
+        checkInitialValues(
+          method.varBlocks,
+          methodVarMap,
+          fb.name.toUpperCase(),
+        );
         this.walkStatementsForAccessViolations(
           method.body,
           methodVarMap,
@@ -8643,6 +9319,10 @@ export class SemanticAnalyzer {
         walk(stmt.duration);
       } else if (stmt.kind === "AssertCall") {
         for (const arg of stmt.args) walk(arg);
+      } else if (stmt.kind === "MockFunctionStatement") {
+        walk(stmt.returnValue);
+      } else if (stmt.kind === "MockVerifyCallCountStatement") {
+        walk(stmt.expectedCount);
       } else if (stmt.kind === "CaseStatement") {
         for (const element of stmt.cases) {
           for (const label of element.labels) {
@@ -8887,7 +9567,7 @@ export class SemanticAnalyzer {
         const ancestors = callerFB ? getAncestors(callerFB) : new Set<string>();
         if (!ancestors.has(owner)) {
           this.addError(
-            `Cannot call PROTECTED method '${methodName}' of '${owner}' from '${callerFB ?? "PROGRAM"}'.`,
+            `Cannot call PROTECTED method '${methodName}' of '${owner}' from '${callerFB ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
             sourceSpan.startLine,
             sourceSpan.startCol,
             sourceSpan.file,
@@ -9102,6 +9782,39 @@ export class SemanticAnalyzer {
     return this.symbolTables.globalScope.lookupTypeLike(upper) !== undefined;
   }
 
+  /** What `name` in an EXTENDS or IMPLEMENTS clause is; undefined when unknown. */
+  private clauseKind(
+    name: string,
+    ast: CompilationUnit,
+  ): ClauseKind | undefined {
+    const upper = name.toUpperCase();
+    if (blockNamed(ast, upper) !== undefined) return "FUNCTION_BLOCK";
+    if (
+      isQueryInterfaceBase(name) ||
+      ast.interfaces.some((i) =>
+        [i.name, ...(i.aliases ?? [])].some((n) => n.toUpperCase() === upper),
+      )
+    ) {
+      return "INTERFACE";
+    }
+    const type = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const definition =
+      type?.definition ??
+      (this.symbolTables.lookupFunctionBlock(name) === undefined
+        ? this.symbolTables.lookupType(name)?.declaration?.definition
+        : undefined);
+    if (definition !== undefined) {
+      return definition.kind === "StructDefinition" ? "STRUCT" : "TYPE";
+    }
+    if (this.symbolTables.lookupFunctionBlock(name) !== undefined) {
+      return "FUNCTION_BLOCK";
+    }
+    if (declarationNamed(ast.programs, upper) !== undefined) return "PROGRAM";
+    return ELEMENTARY_TYPES[upper] !== undefined
+      ? "elementary type"
+      : undefined;
+  }
+
   /**
    * REFERENCE TO is an alias with no storage of its own, so it cannot be
    * stacked with other levels; it can itself name a pointer
@@ -9187,11 +9900,31 @@ export class SemanticAnalyzer {
       }
       return false;
     };
+    const element =
+      typeRef.arrayDimensions !== undefined &&
+      typeRef.elementTypeName !== undefined &&
+      (typeRef.elementReferenceChain?.length ?? 0) === 0 &&
+      // An ARRAY[*] written in place as the element has its own message
+      !isInlineElementType(typeRef.elementTypeName) &&
+      vlaAlias(typeRef.elementTypeName)
+        ? typeRef.elementTypeName
+        : undefined;
+    const levelText = {
+      none: "",
+      pointer_to: "POINTER TO",
+      ref_to: "REF_TO",
+      reference_to: "REFERENCE TO",
+    } as const;
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
       message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member, a PROPERTY or a result, not as an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
+    } else if (
+      element !== undefined &&
+      (typeRef.referenceKind ?? "none") !== "none"
+    ) {
+      message = `${levelText[typeRef.referenceKind]} an ARRAY of '${element}', a variable-length ARRAY[*]${where}: an element needs fixed bounds`;
     } else if (typeRef.referenceKind === "reference_to") {
       if (
         typeRef.name.toUpperCase().startsWith("__VLA_") ||
@@ -9374,13 +10107,17 @@ export class SemanticAnalyzer {
     this.requireReferenceFeatures(typeRef);
 
     // Skip empty or VOID type names
-    if (!typeRef.name || typeRef.name.toUpperCase() === "VOID") return;
+    if (!typeRef.name) return;
 
     // For inline arrays, validate the element type instead
     const nameToCheck = typeRef.elementTypeName ?? typeRef.name;
     // A name the parser could not read (`ARRAY[0..2] OF ;`) is refused already.
     if (nameToCheck === "") return;
 
+    if (nameToCheck.toUpperCase() === "__XWORD") {
+      this.requireAddressWord(typeRef.sourceSpan);
+      return;
+    }
     // A platform type is lowered where its feature is on.
     if (
       !this.isKnownType(nameToCheck) &&
@@ -9407,6 +10144,17 @@ export class SemanticAnalyzer {
         typeRef.sourceSpan.startCol,
         typeRef.sourceSpan.file,
       );
+    }
+  }
+
+  /** The types `__NEW` creates under `roots`. */
+  private validateCreatedTypes(roots: readonly ASTNode[]): void {
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind !== "NewExpression") return;
+        const { allocationType } = node as NewExpression;
+        this.validateSingleTypeReference(allocationType, "__NEW");
+      });
     }
   }
 
@@ -9446,10 +10194,12 @@ export class SemanticAnalyzer {
     // Functions — var blocks + return type
     for (const func of ast.functions) {
       validateVarBlocks(func.varBlocks, `FUNCTION '${func.name}'`);
-      this.validateSingleTypeReference(
-        func.returnType,
-        `FUNCTION '${func.name}' return type`,
-      );
+      if (func.returnType) {
+        this.validateSingleTypeReference(
+          func.returnType,
+          `FUNCTION '${func.name}' return type`,
+        );
+      }
     }
 
     // Function blocks — var blocks, methods, properties, EXTENDS, IMPLEMENTS
@@ -9505,6 +10255,19 @@ export class SemanticAnalyzer {
       }
     }
 
+    const refuseClause = (message: string, span: SourceSpan): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    for (const decl of [
+      ...ast.functionBlocks,
+      ...ast.interfaces.filter((i) => i.library === undefined),
+    ]) {
+      refuseClauseKinds(
+        decl,
+        (name) => this.clauseKind(name, ast),
+        refuseClause,
+      );
+    }
+
     // Interfaces — methods (return type + parameters), EXTENDS
     for (const iface of ast.interfaces) {
       if (iface.extends) {
@@ -9512,7 +10275,8 @@ export class SemanticAnalyzer {
           if (
             baseName !== "" &&
             isQueryInterfaceBase(baseName) &&
-            (hasFeature(this.features, FEATURES.query_interface) ||
+            (iface.library !== undefined ||
+              hasFeature(this.features, FEATURES.query_interface) ||
               hasFeature(this.features, FEATURES.query_pointer))
           ) {
             continue;
@@ -9565,6 +10329,8 @@ export class SemanticAnalyzer {
         this.requireInitialValueFeatures(decl);
       }
     }
+
+    this.validateCreatedTypes([ast]);
 
     // The globals of a CONFIGURATION and of its RESOURCEs
     for (const config of ast.configurations) {
@@ -9750,16 +10516,13 @@ export class SemanticAnalyzer {
     return true;
   }
 
-  /**
-   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
-   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
-   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
-   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
-   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
-   * global, which is refused.
-   */
-  private refuseVariableLengthStorage(ast: CompilationUnit): void {
-    const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+  /** The TYPEs of `ast` and of its libraries, by upper-case name. */
+  private typesWithLibraries(
+    ast: CompilationUnit | undefined,
+  ): Map<string, TypeDeclaration> {
+    const types = new Map(
+      (ast?.types ?? []).map((t) => [t.name.toUpperCase(), t]),
+    );
     // A library ARRAY[*] TYPE (`TYPE T : ARRAY[*] OF INT`) is a variable-length
     // type a consumer's declarations must refuse too
     for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
@@ -9769,6 +10532,19 @@ export class SemanticAnalyzer {
       const declaration = sym.declaration as TypeDeclaration | undefined;
       if (declaration !== undefined) types.set(upper, declaration);
     }
+    return types;
+  }
+
+  /**
+   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
+   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
+   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
+   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
+   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
+   * global, which is refused.
+   */
+  private refuseVariableLengthStorage(ast: CompilationUnit): void {
+    const types = this.typesWithLibraries(ast);
     const isVariableLength = (type: TypeReference): boolean =>
       this.isVariableLengthType(type, types);
     const refuse = (decl: VarDeclaration, where: string): void => {
@@ -9841,6 +10617,7 @@ export class SemanticAnalyzer {
     }
     for (const func of ast.functions) {
       blocks(func.varBlocks, parameters, `FUNCTION ${func.name.toUpperCase()}`);
+      if (func.returnType === undefined) continue;
       // A result is storage of its own: fixed bounds (inline or an ARRAY type)
       const resultElement = this.arrayElementVla(func.returnType, types);
       if (resultElement !== undefined) {
@@ -9863,7 +10640,7 @@ export class SemanticAnalyzer {
         func.returnType.arrayDimensions !== undefined &&
         !this.resultElementVlaRefused(func.returnType, types)
       ) {
-        this.checkInlineArrayResult(func);
+        this.checkInlineArrayResult(func, func.returnType);
       }
     }
     for (const owner of [...ast.interfaces, ...ast.functionBlocks]) {
@@ -9948,11 +10725,14 @@ export class SemanticAnalyzer {
    * --dialect iec-3 and --strict; accepted in every mode with the feature
    * inline_array_result.
    */
-  private checkInlineArrayResult(func: FunctionDeclaration): void {
+  private checkInlineArrayResult(
+    func: FunctionDeclaration,
+    returnType: TypeReference,
+  ): void {
     this.checkInlineArrayResultOf(
       "FUNCTION",
       func.name,
-      func.returnType,
+      returnType,
       func.sourceSpan,
     );
   }
@@ -10101,7 +10881,7 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** An enumeration's values are stored in an integer or bit-string type. */
+  /** An enumeration's values are stored in an integer, bit-string or character type. */
   private checkEnumBase(def: EnumDefinition): void {
     if (
       def.baseType === undefined ||
@@ -10109,9 +10889,11 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
+    const { name } = this.throughAliases(def.baseType);
+    if (/^W?CHAR$/i.test(name)) return;
     const at = def.baseType.sourceSpan;
     this.addError(
-      `An enumeration needs an integer type for its values, not ${def.baseType.name}`,
+      `An enumeration needs an integer, bit string or character type for its values, not ${def.baseType.name}`,
       at.startLine,
       at.startCol,
       at.file,
@@ -10213,6 +10995,8 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
     /** A test file's nodes, whose names are not looked up here; the unit without them. */
     testNodes?: readonly ASTNode[],
+    /** Lists statements and arguments store, checked instead of the initial values. */
+    stored?: TypeChecker["storedLists"],
   ): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
     const typeOf = (upper: string): TypeDeclaration | undefined =>
@@ -10237,14 +11021,14 @@ export class SemanticAnalyzer {
       if (range.hi < range.lo && v === range.lo) return;
       reported.add(value);
       this.addError(
-        `The initial value ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
+        `The ${stored === undefined ? "initial value" : "value"} ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
     };
     /** The element type of an ARRAY, inline or a TYPE through aliases. */
-    const elementOf = (type: TypeReference): TypeReference | undefined => {
+    const elementOf = (type: AccessType): AccessType | undefined => {
       let at = type;
       for (let i = 0; i < 32; i++) {
         if ((at.referenceKind ?? "none") !== "none") return undefined;
@@ -10252,7 +11036,7 @@ export class SemanticAnalyzer {
           return at.elementTypeName === undefined ||
             at.elementReferenceChain !== undefined
             ? undefined
-            : plain(at.elementTypeName, type);
+            : { name: at.elementTypeName, referenceKind: "none" };
         }
         const def = typeOf(at.name.toUpperCase())?.definition;
         if (def?.kind === "ArrayDefinition") return def.elementType;
@@ -10261,13 +11045,6 @@ export class SemanticAnalyzer {
       }
       return undefined;
     };
-    const plain = (name: string, at: ASTNode): TypeReference => ({
-      kind: "TypeReference",
-      sourceSpan: at.sourceSpan,
-      name,
-      isReference: false,
-      referenceKind: "none",
-    });
     /** The declared type of `field` of a STRUCT or FUNCTION_BLOCK, of the sources or a library. */
     const fieldOf = (
       owner: string,
@@ -10300,7 +11077,7 @@ export class SemanticAnalyzer {
     // Into STRUCT initialisers and ARRAY literals, nested ones included
     const checkValue = (
       written: Expression,
-      type: TypeReference,
+      type: AccessType,
       owner: string,
     ): void => {
       let value = written;
@@ -10343,6 +11120,13 @@ export class SemanticAnalyzer {
       });
     };
     const global = this.symbolTables.globalScope;
+    if (stored !== undefined) {
+      for (const { list, type, name, scope: at } of stored) {
+        scope = at;
+        checkValue(list, type, name);
+      }
+      return;
+    }
     if (testNodes !== undefined) {
       for (const node of testNodes) visit(node, undefined);
       return;
@@ -10350,7 +11134,11 @@ export class SemanticAnalyzer {
     scope = global;
     for (const type of ast.types) {
       if (type.defaultValue !== undefined) {
-        checkValue(type.defaultValue, plain(type.name, type), type.name);
+        checkValue(
+          type.defaultValue,
+          { name: type.name, referenceKind: "none" },
+          type.name,
+        );
       }
     }
     // Each POU's declarations with its scope, whose constants the values name
@@ -10649,10 +11437,25 @@ export class SemanticAnalyzer {
           return [];
       }
     };
+    /** Those an alias or ARRAY type is spelled with, behind a reference too; a STRUCT is named alone. */
+    const spelledWith = (
+      name: string,
+    ): Array<{ type: string; via: string }> => {
+      const def = types.get(name)?.definition;
+      if (def?.kind !== "TypeReference" && def?.kind !== "ArrayDefinition") {
+        return [];
+      }
+      const type = def.kind === "ArrayDefinition" ? def.elementType : def;
+      return [
+        { type: (type.elementTypeName ?? type.name).toUpperCase(), via: "" },
+      ];
+    };
     const reported = new Set<string>();
-    const done = new Set<string>();
-    for (const start of [...types.keys(), ...blocks.keys()]) {
-      if (done.has(start)) continue;
+    const report = (
+      edges: (name: string) => Array<{ type: string; via: string }>,
+      message: (name: string, steps: string) => string,
+    ): void => {
+      const done = new Set<string>();
       // Depth-first: a type met again on the current path closes a cycle
       const path: Array<{ type: string; via: string }> = [];
       const onPath = new Set<string>();
@@ -10679,12 +11482,9 @@ export class SemanticAnalyzer {
                 `${c.via === "" ? " -> " : c.via === " EXTENDS" ? " EXTENDS " : c.via + " -> "}${declared(c.type)!.name}`,
             )
             .join("");
-          const top = declared(cycle[0]!.type)!;
-          const holder = top.name;
+          const holder = declared(cycle[0]!.type)!.name;
           this.addError(
-            blocks.has(cycle[0]!.type)
-              ? `${top.kind === "ProgramDeclaration" ? "PROGRAM" : "FUNCTION_BLOCK"} '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
-              : `TYPE '${holder}' holds itself (${holder}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            message(holder, steps),
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
             first.sourceSpan.file,
@@ -10694,13 +11494,23 @@ export class SemanticAnalyzer {
         if (done.has(name) || declared(name) === undefined) return;
         onPath.add(name);
         path.push({ type: name, via });
-        for (const next of holds(name)) visit(next.type, next.via);
+        for (const next of edges(name)) visit(next.type, next.via);
         path.pop();
         onPath.delete(name);
         done.add(name);
       };
-      visit(start, "");
-    }
+      for (const start of [...types.keys(), ...blocks.keys()]) visit(start, "");
+    };
+    report(holds, (name, steps) =>
+      blocks.has(name.toUpperCase())
+        ? `${blocks.get(name.toUpperCase())!.kind === "ProgramDeclaration" ? "PROGRAM" : "FUNCTION_BLOCK"} '${name}' holds an instance of itself (${name}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+        : `TYPE '${name}' holds itself (${name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+    );
+    report(
+      spelledWith,
+      (name, steps) =>
+        `TYPE '${name}' refers to nothing but itself (${name}${steps}); only a member of a STRUCT, UNION or FUNCTION_BLOCK may refer back to the type it is in`,
+    );
   }
 
   /**
@@ -10888,6 +11698,7 @@ export class SemanticAnalyzer {
     } else if (!this.namesAType(upper)) {
       return false;
     }
+    if (upper === "__XWORD") this.requireAddressWord(arg.sourceSpan);
     arg.namesType = true;
     return true;
   }
@@ -11335,6 +12146,12 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
     visit: (body: Statement[], scope: Scope, ctx: UndeclaredVarContext) => void,
   ): void {
+    const valueless = (
+      method: MethodDeclaration,
+    ): Pick<UndeclaredVarContext, "valueless"> =>
+      method.returnType !== undefined
+        ? {}
+        : { valueless: method.fromAction === true ? "ACTION" : "METHOD" };
     // Programs
     for (const prog of ast.programs) {
       const scope = this.symbolTables.getProgramScope(prog.name);
@@ -11348,6 +12165,7 @@ export class SemanticAnalyzer {
           visit(method.body, methodScope ?? scope, {
             programName: prog.name,
             methodName: method.name,
+            ...valueless(method),
           });
         }
       }
@@ -11359,6 +12177,7 @@ export class SemanticAnalyzer {
       if (scope) {
         visit(func.body, scope, {
           functionName: func.name,
+          ...(func.returnType === undefined ? { valueless: "FUNCTION" } : {}),
         });
       }
     }
@@ -11378,6 +12197,7 @@ export class SemanticAnalyzer {
           visit(method.body, methodScope ?? scope, {
             fbName: fb.name,
             methodName: method.name,
+            ...valueless(method),
           });
         }
         for (const prop of fb.properties) {
@@ -11423,6 +12243,7 @@ export class SemanticAnalyzer {
           }
           break;
         case "AssignmentStatement":
+          this.storedTargets.add(stmt.target);
           this.checkExpressionForUndeclaredVars(stmt.target, scope, ctx);
           this.settleEnumMember(
             stmt.value,
@@ -11447,6 +12268,29 @@ export class SemanticAnalyzer {
         case "AdvanceTimeStatement":
           this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
           break;
+        case "MockFunctionStatement":
+          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
+          break;
+        case "MockVerifyCallCountStatement":
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALL_COUNT",
+            stmt.instance,
+            scope,
+            ctx,
+          );
+          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
+          break;
+        case "MockFBStatement":
+          this.validateMockedInstance("MOCK", stmt.instance, scope, ctx);
+          break;
+        case "MockVerifyCalledStatement":
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALLED",
+            stmt.instance,
+            scope,
+            ctx,
+          );
+          break;
         case "ForStatement":
           if (!this.listRefused.has(stmt)) {
             this.checkNameDeclared(
@@ -11460,6 +12304,13 @@ export class SemanticAnalyzer {
               scope,
               ctx,
               stmt.sourceSpan,
+            );
+            this.refuseTypeName(
+              stmt.controlVariable,
+              scope,
+              ctx,
+              stmt.sourceSpan,
+              true,
             );
           }
           this.checkExpressionForUndeclaredVars(stmt.start, scope, ctx);
@@ -11531,6 +12382,21 @@ export class SemanticAnalyzer {
         ) {
           this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
           this.refuseFunctionName(expr.name, scope, ctx, expr.sourceSpan);
+          if (
+            expr.namesType !== true &&
+            expr.typedLiteral !== true &&
+            !this.addressedOperands.has(expr) &&
+            expr.fieldAccess.length === 0 &&
+            expr.accessChain?.some((step) => step.kind === "field") !== true
+          ) {
+            this.refuseTypeName(
+              expr.name,
+              scope,
+              ctx,
+              expr.sourceSpan,
+              this.storedTargets.has(expr),
+            );
+          }
         }
         // Reject member access on a type-level symbol (FB / program / type).
         // Resolves the bug where `RED_YELLOW_GREEN.GREENTIME := …` is
@@ -11607,6 +12473,10 @@ export class SemanticAnalyzer {
             continue;
           }
           this.checkOutputTarget(arg);
+          if (arg.isOutput) this.storedTargets.add(arg.value);
+          if (expr.functionName.toUpperCase() === "ADR") {
+            this.markAddressed(arg.value);
+          }
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -11625,9 +12495,16 @@ export class SemanticAnalyzer {
         ) {
           break;
         }
-        this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
+        // `PRG_A.M()`: a PROGRAM is its one instance
+        if (
+          expr.object.kind !== "VariableExpression" ||
+          scope.lookup(expr.object.name)?.kind !== "program"
+        ) {
+          this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
+        }
         for (const arg of expr.arguments) {
           this.checkOutputTarget(arg);
+          if (arg.isOutput) this.storedTargets.add(arg.value);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -11657,6 +12534,7 @@ export class SemanticAnalyzer {
         this.checkExpressionForUndeclaredVars(expr.expression, scope, ctx);
         break;
       case "RefExpression":
+        this.markAddressed(expr.operand);
         this.checkExpressionForUndeclaredVars(expr.operand, scope, ctx);
         break;
       case "DrefExpression":
@@ -12221,6 +13099,21 @@ export class SemanticAnalyzer {
     return false;
   }
 
+  /** Whether `upper` is a PROPERTY of the block or its bases that no METHOD nearer to it hides. */
+  private isOwnProperty(upper: string, ctx: UndeclaredVarContext): boolean {
+    const seen = new Set<string>();
+    let fbName = ctx.fbName;
+    while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
+      seen.add(fbName.toUpperCase());
+      const fb = this.symbolTables.lookupFunctionBlock(fbName)?.declaration;
+      if (fb === undefined) return false;
+      if (declarationNamed(fb.properties, upper) !== undefined) return true;
+      if (declarationNamed(fb.methods, upper) !== undefined) return false;
+      fbName = fb.extends;
+    }
+    return false;
+  }
+
   /**
    * `PRG_A.X()` inside PRG_A: X must be a method or action of PRG_A. A member
    * X is lowered to `X()` with program_methods and refused without it, as
@@ -12290,7 +13183,7 @@ export class SemanticAnalyzer {
       this.symbolTables.lookupFunction(upper) !== undefined ||
       // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
       declarationNamed(this.undeclaredUnit?.functions, upper) !== undefined ||
-      RUNTIME_CALLABLE_NAMES.has(upper) ||
+      isRuntimeCallable(upper) ||
       TABLE35_FUNCTIONS.has(upper)
     );
   }
@@ -12408,8 +13301,15 @@ export class SemanticAnalyzer {
           return;
         }
       } else if (hit.kind === "type" || hit.kind === "functionBlock") {
+        // A block of the sources hides a runtime function of its name
+        const hidesRuntime =
+          hit.kind === "functionBlock" &&
+          hit.libraryName === undefined &&
+          isRuntimeCallable(upper) &&
+          !this.stdRegistry.isStandardFunction(upper) &&
+          declarationNamed(this.undeclaredUnit?.functions, upper) === undefined;
         if (
-          !this.namesFunction(upper) &&
+          (hidesRuntime || !this.namesFunction(upper)) &&
           !this.isContextName(upper, ctx) &&
           !this.isOwnMethod(upper, ctx)
         ) {
@@ -12442,11 +13342,15 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    if (this.isOwnProperty(upper, ctx) && !this.namesFunction(upper)) {
+      this.refuseCallee(call, "a PROPERTY");
+      return;
+    }
     if (this.isContextName(upper, ctx)) return;
     if (this.isOwnMethod(upper, ctx)) return;
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
-    if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (isRuntimeCallable(upper)) return;
     if (upper === ANY_ARGUMENT_CALL) return;
     if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)
@@ -12536,6 +13440,79 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** Whether `upper` can only name the POU being walked, which has no result. */
+  private namesValuelessPou(
+    upper: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): boolean {
+    if (ctx.valueless === undefined) return false;
+    const { functionName, methodName, ...outer } = ctx;
+    if (upper !== (methodName ?? functionName)?.toUpperCase()) return false;
+    const hit = scope.lookup(upper);
+    return (
+      (hit === undefined || hit.kind === "function") &&
+      !this.enumMemberMap.has(upper) &&
+      !this.isContextName(upper, outer)
+    );
+  }
+
+  /** What refuseTypeName reported; any other error at its place says more. */
+  private readonly typeNameErrors = new WeakSet<CompileError>();
+
+  /** Operands of ADR, REF and MOCK, whose own check refuses the name of a type. */
+  private addressedOperands = new WeakSet<Expression>();
+
+  private markAddressed(operand: Expression): void {
+    let inner = operand;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    this.addressedOperands.add(inner);
+  }
+
+  /** Expressions a statement or a call stores into, for the wording of refuseTypeName. */
+  private storedTargets = new WeakSet<Expression>();
+
+  /** `Kb := 1;`, `x := TO_INT(Al);`: the name of a type or PROGRAM is no variable. */
+  private refuseTypeName(
+    name: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+    span: { startLine: number; startCol: number; file?: string },
+    stored: boolean,
+  ): void {
+    const upper = name.toUpperCase();
+    const hit = scope.lookup(upper);
+    if (
+      this.hasExternalCode ||
+      hit === undefined ||
+      (hit.kind !== "type" &&
+        hit.kind !== "functionBlock" &&
+        hit.kind !== "program") ||
+      // An accessor's own scope holds its PROPERTY's result
+      this.symbolTables.globalScope.lookup(upper) !== hit ||
+      this.enumMemberMap.has(upper) ||
+      this.declaresGlobal(upper) ||
+      this.isContextName(upper, ctx) ||
+      this.mayInheritLibraryMember(upper, ctx) ||
+      this.isOwnMethod(upper, ctx)
+    ) {
+      return;
+    }
+    const kind =
+      hit.kind === "type"
+        ? "type"
+        : hit.kind === "program"
+          ? "PROGRAM"
+          : "function block";
+    this.addError(
+      `'${name}' names a ${kind}, not a ${stored ? "variable" : "value"}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    this.typeNameErrors.add(this.errors[this.errors.length - 1]!);
+  }
+
   /**
    * Check whether a name is declared in the current scope chain or context.
    */
@@ -12546,6 +13523,15 @@ export class SemanticAnalyzer {
     sourceSpan: { startLine: number; startCol: number; file?: string },
   ): void {
     const upper = name.toUpperCase();
+    if (this.namesValuelessPou(upper, scope, ctx)) {
+      this.addError(
+        `${ctx.valueless} '${name}' has no result: its name is no variable in its body`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+      return;
+    }
     if (this.qualifiedOnlyInternalNames.has(upper)) {
       const hit = scope.lookup(upper);
       const globalLocal = this.symbolTables.globalScope.lookupLocal(upper);
@@ -12663,15 +13649,7 @@ export class SemanticAnalyzer {
     for (const tc of testFile.testCases) {
       varBlockNames(tc.varBlocks, testDeclaredNames);
     }
-    for (const typeDecl of testFile.inlineTypes ?? []) {
-      if (typeDecl.definition.kind !== "EnumDefinition") continue;
-      for (const member of typeDecl.definition.members) {
-        testDeclaredNames.push({
-          name: member.name,
-          span: member.sourceSpan,
-        });
-      }
-    }
+    testDeclaredNames.push(...testInlineEnumerators(testFile));
     this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
     this.qualifiedOnlyInternalNames.clear();
@@ -12728,6 +13706,11 @@ export class SemanticAnalyzer {
         wordCounters: hasFeature(this.features, FEATURES.word_counters),
         featureMessage: (construct) =>
           this.featureMessage(FEATURES.library_namespaces, construct),
+        globalLists: {
+          enabled: hasFeature(this.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            this.featureMessage(FEATURES.named_global_lists, construct),
+        },
         lowerWhenDisabled: true,
         compiled: sourceSymbolTables.clashRenames,
       },
@@ -12740,6 +13723,10 @@ export class SemanticAnalyzer {
     const parameterNameErrors = lowerTestFileParameterNames(
       testFile,
       sourceAst,
+      hasFeature(this.features, FEATURES.standard_parameter_names)
+        ? undefined
+        : (construct): string =>
+            this.featureMessage(FEATURES.standard_parameter_names, construct),
     );
     // The program's declarations have their C++ names by now
     if (sourceAst !== undefined) {
@@ -12815,9 +13802,7 @@ export class SemanticAnalyzer {
     );
 
     // Validate type references in SETUP and TEST var blocks
-    const sourceTypes = new Map(
-      (sourceAst?.types ?? []).map((t) => [t.name.toUpperCase(), t] as const),
-    );
+    const sourceTypes = this.typesWithLibraries(sourceAst);
     if (testFile.setup) {
       this.validateTestVarBlocks(
         testFile.setup.varBlocks,
@@ -12833,10 +13818,30 @@ export class SemanticAnalyzer {
       );
     }
     this.validateTestExternals(testFile, sourceAst, typeScope);
+    const { setup, teardown, testCases } = testFile;
+    this.validateCreatedTypes([
+      ...[setup, ...testCases].flatMap((part) => part?.varBlocks ?? []),
+      ...([setup, teardown, ...testCases].flatMap(
+        (part) => part?.body ?? [],
+      ) as ASTNode[]),
+    ]);
     this.validateTestFbInitArguments(testFile, sourceAst);
     if (sourceAst !== undefined) {
       this.refuseTestAbstractInstances(testFile, sourceAst);
     }
+
+    if (sourceAst !== undefined) {
+      this.refuseNestedProgramArrays(testFile.inlineTypes ?? [], sourceAst);
+    }
+    this.mockTargetAst =
+      sourceAst === undefined || testFile.inlineTypes === undefined
+        ? sourceAst
+        : {
+            ...sourceAst,
+            types: [...sourceAst.types, ...testFile.inlineTypes],
+          };
+    this.refusedMocks.clear();
+    this.testSourceLines = testFile.source?.split(/\r\n|\r|\n/);
 
     // Build SETUP scope (parented to the test file's own types)
     const setupScope = this.buildTestScope(
@@ -12869,7 +13874,7 @@ export class SemanticAnalyzer {
     }
 
     if (sourceAst !== undefined) {
-      this.settleTestInitialNames(testFile, sourceAst);
+      this.settleTestNames(testFile, sourceAst);
     }
 
     this.constantAst = sourceAst;
@@ -12884,7 +13889,7 @@ export class SemanticAnalyzer {
       );
       this.walkTestStatementsForUndeclaredVars(testFile.setup.body, setupScope);
       this.validateStatementsForConstantAssignment(
-        testFile.setup.body as Statement[],
+        testFile.setup.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.setup.body, setupScope);
@@ -12899,7 +13904,7 @@ export class SemanticAnalyzer {
         setupScope,
       );
       this.validateStatementsForConstantAssignment(
-        testFile.teardown.body as Statement[],
+        testFile.teardown.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.teardown.body, setupScope);
@@ -12918,7 +13923,7 @@ export class SemanticAnalyzer {
     // EN/ENO in SETUP, TEARDOWN and TEST bodies as in the sources
     this.validateEnEnoPlacement(testRoots);
     // The dialect's refusals of `__NEW`, `__DELETE` and the caret forms
-    for (const root of testRoots) {
+    for (const root of [...testRoots, ...(testFile.inlineTypes ?? [])]) {
       walkAST(root, (node) => this.requireNodeFeatures(node));
     }
     // Under iec-3 itself: Ed. 3 identifier spelling and deprecation warnings
@@ -12990,13 +13995,7 @@ export class SemanticAnalyzer {
     for (const root of testRoots) {
       walkAST(root, (node) => {
         if (node.kind !== "LiteralExpression") return;
-        const refusal = temporal32LiteralRefusal(node as LiteralExpression);
-        if (refusal === undefined) {
-          this.reportDroppedFractionDigits(node as LiteralExpression);
-          return;
-        }
-        const at = node.sourceSpan;
-        this.addError(refusal, at.startLine, at.startCol, at.file);
+        this.checkTemporalLiteral(node as LiteralExpression);
       });
     }
 
@@ -13026,10 +14025,7 @@ export class SemanticAnalyzer {
       this.checkTestInitialValueNames(tc.varBlocks, testScope, sourceAst);
       this.walkTestStatementsForUndeclaredVars(tc.body, testScope);
       // A CONSTANT global, of a list or a CONFIGURATION, is not written
-      this.validateStatementsForConstantAssignment(
-        tc.body as Statement[],
-        testScope,
-      );
+      this.validateStatementsForConstantAssignment(tc.body, testScope);
       this.refuseConstantInstanceCalls(tc.body, testScope);
       this.refuseTestConstantExternals(tc.varBlocks, sourceAst);
       this.checkTestMemberAccess(
@@ -13118,7 +14114,11 @@ export class SemanticAnalyzer {
     const errors = [
       ...systemNameErrors,
       ...parameterNameErrors,
-      ...this.errors.filter((e) => !refused.has(at(e))),
+      ...this.errors.filter(
+        (e) =>
+          !refused.has(at(e)) &&
+          (this.refusedMocks.get(at(e)) ?? e.message) === e.message,
+      ),
     ].filter((e) => {
       const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
       if (seen.has(key)) return false;
@@ -13140,6 +14140,11 @@ export class SemanticAnalyzer {
     let referenced = false;
     for (let depth = 0; depth < 32; depth++) {
       const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      // A subrange has the bits of its base
+      if (def?.kind === "SubrangeDefinition") {
+        upper = def.baseType.name.toUpperCase();
+        continue;
+      }
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }
@@ -13234,7 +14239,7 @@ export class SemanticAnalyzer {
     ): void => {
       const s = listScope(scope);
       resolver.rewriteDeclarations(blocks, s);
-      resolver.rewriteStatements(body as Statement[], s);
+      resolver.rewriteStatements(body, s);
     };
     if (testFile.setup) {
       rewrite(testFile.setup.varBlocks, testFile.setup.body, setupScope);
@@ -13373,6 +14378,7 @@ export class SemanticAnalyzer {
     );
     this.errors.push(...bounds.errors);
     this.warnings.push(...bounds.warnings);
+    checker.profileSelected = this.profileSelected();
     const found = checker.checkTestAddressStores(
       varBlocks,
       stmts as readonly ASTNode[],
@@ -13524,7 +14530,6 @@ export class SemanticAnalyzer {
       },
       ...testFile.testCases.map((tc) => ({ own: tc.varBlocks, body: tc.body })),
     ];
-    const checkSubscripts = this.subscriptCountCheck(ast);
     this.typeChecker.useUnit(ast);
     this.callOwner = {};
     for (const { own, body } of bodies) {
@@ -13535,7 +14540,6 @@ export class SemanticAnalyzer {
         this.buildVarTypeMap(visible),
         ast,
       );
-      checkSubscripts(visible, [statements]);
       for (const block of own) {
         for (const decl of block.declarations) {
           this.checkDeclarationInitializer(decl, ast);
@@ -13548,7 +14552,9 @@ export class SemanticAnalyzer {
     ]);
     this.validateConstantZeroDivisors(nodes);
     this.validateStructInitializerPlacement(nodes);
+    this.validateArrayLiteralPlacement(nodes);
     this.validateIntegerLiteralRange(nodes);
+    this.validateLtimeLiteralRange(nodes);
     this.validateRealLiteralRange(nodes);
     this.validateSubrangeInitialValues(ast, nodes);
     validateUnionInitializers(
@@ -13588,8 +14594,11 @@ export class SemanticAnalyzer {
     this.warnings = [...warnings, ...found[1]!];
   }
 
-  /** Initial values of SETUP and TEST blocks naming a variable and an enumerator. */
-  private settleTestInitialNames(
+  /** CASE labels of a test file naming a variable and an enumerator, to settle with their selector. */
+  private testCaseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map();
+
+  /** Names in SETUP, TEARDOWN and TEST blocks that are a variable's and an enumerator's. */
+  private settleTestNames(
     testFile: TestFile,
     sourceAst: CompilationUnit,
   ): void {
@@ -13598,12 +14607,13 @@ export class SemanticAnalyzer {
       name: string,
       blocks: VarBlock[],
       visible: VarBlock[],
+      body: Statement[],
     ): ProgramDeclaration => ({
       kind: "ProgramDeclaration",
       sourceSpan: (blocks[0] ?? sourceAst).sourceSpan,
       name,
       varBlocks: visible,
-      body: [],
+      body,
       methods: [],
       actions: [],
     });
@@ -13615,16 +14625,26 @@ export class SemanticAnalyzer {
       (feature, construct) => this.featureMessage(feature, construct),
       this.iec3Rules,
     );
-    const found = checker.settleTestInitialNames({
+    checker.profileSelected = this.profileSelected();
+    const found = checker.settleTestNames({
       ...sourceAst,
       types: [...sourceAst.types, ...(testFile.inlineTypes ?? [])],
       programs: [
-        program("__SETUP", setup, setup),
+        program("__SETUP", setup, setup, [
+          ...(testFile.setup?.body ?? []),
+          ...(testFile.teardown?.body ?? []),
+        ]),
         ...testFile.testCases.map((tc, i) =>
-          program(`__TEST${i}`, tc.varBlocks, [...setup, ...tc.varBlocks]),
+          program(
+            `__TEST${i}`,
+            tc.varBlocks,
+            [...setup, ...tc.varBlocks],
+            tc.body,
+          ),
         ),
       ],
     });
+    this.testCaseLabels = found.caseLabels;
     // SETUP's declarations are read again beside each TEST's
     const seen = new Set<string>();
     const fresh = (d: CompileError): boolean => {
@@ -13653,6 +14673,9 @@ export class SemanticAnalyzer {
             types: [...sourceAst.types, ...testFile.inlineTypes!],
           }
         : sourceAst;
+    if (ast !== sourceAst) {
+      shareTypeShapes(sourceAst, ast, testFile.inlineTypes ?? []);
+    }
     const check = (
       varBlocks: VarBlock[],
       body: readonly TestStatement[],
@@ -13666,8 +14689,17 @@ export class SemanticAnalyzer {
         (feature, construct) => this.featureMessage(feature, construct),
         this.iec3Rules,
       );
-      const found = checker.checkTestBody(varBlocks, body, scope, ast);
+      checker.profileSelected = this.profileSelected();
+      checker.listShapeCheck = this.listShapeCheck(ast);
+      const found = checker.checkTestBody(
+        varBlocks,
+        body,
+        scope,
+        ast,
+        this.testCaseLabels,
+      );
       this.errors.push(...found.errors);
+      this.validateSubrangeInitialValues(ast, undefined, checker.storedLists);
       // The checks before this one report some of the same
       const at = (d: CompileError): string =>
         `${d.line}:${d.column}:${d.message}`;
@@ -13753,11 +14785,28 @@ export class SemanticAnalyzer {
     inherited: readonly TestStatement[] = [],
   ): void {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
-    const mocked = [...inherited, ...stmts].flatMap((stmt) =>
-      stmt.kind === "MockFBStatement"
-        ? [stmt.instancePath.map((p) => p.toUpperCase())]
-        : [],
-    );
+    const mocked: string[][] = [];
+    // What a mock statement names is no access to a member
+    const named = new Set<ASTNode>();
+    walkRoots([...inherited, ...stmts], (node) => {
+      if (
+        node.kind !== "MockFBStatement" &&
+        node.kind !== "MockVerifyCalledStatement" &&
+        node.kind !== "MockVerifyCallCountStatement"
+      ) {
+        return;
+      }
+      const { instance } = node as MockFBStatement;
+      named.add(instance);
+      if (node.kind !== "MockFBStatement") return;
+      const path = [instance.name.toUpperCase()];
+      for (const step of instance.accessChain ?? []) {
+        // A dereferenced step is no name of its own on the path
+        if (step.kind === "field") path.push(step.name.toUpperCase());
+        else if (step.kind === "subscript") path.push("[]");
+      }
+      mocked.push(path);
+    });
     const onMockPath = (path: string[]): boolean =>
       mocked.some(
         (m) =>
@@ -13773,11 +14822,8 @@ export class SemanticAnalyzer {
           return [stmt.returnValue];
         case "MockVerifyCallCountStatement":
           return [stmt.expectedCount];
-        case "MockFBStatement":
-        case "MockVerifyCalledStatement":
-          return [];
         default:
-          return [stmt as ASTNode];
+          return [stmt];
       }
     });
     const writes = new Set<Expression>();
@@ -13846,12 +14892,47 @@ export class SemanticAnalyzer {
       }
       return shapeFromName(t.name, refCount(t), depth);
     };
+    /** The shape of a STRUCT's or block's member `name`. */
+    const memberShape = (
+      owner: string,
+      name: string,
+    ): TestTypeShape | undefined => {
+      const def = typeNamed(sourceAst, owner.toUpperCase())?.definition;
+      if (def?.kind === "StructDefinition") {
+        return shapeFromTypeRef(
+          def.fields.find((decl) =>
+            decl.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+          )?.type,
+        );
+      }
+      const fb = this.symbolTables.lookupFunctionBlock(owner);
+      return shapeFromTypeRef(
+        fb && testMemberOf(this.symbolTables, fb.name, name)?.typeRef,
+      );
+    };
+    /** Whether `rest`, from a member of `shape` on, goes behind an address (`^`, `p[1]`). */
+    const leavesThroughAddress = (
+      shape: TestTypeShape | undefined,
+      rest: readonly AccessStep[],
+    ): boolean => {
+      let current = shape;
+      for (const step of rest) {
+        if (step.kind === "dereference") return true;
+        if (step.kind === "subscript") {
+          if ((current?.refs ?? 0) > 0) return true;
+          current = current?.element;
+        } else {
+          current = current && memberShape(current.name, step.name);
+        }
+      }
+      return false;
+    };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
+        if (node.kind !== "VariableExpression" || named.has(node)) return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
-        const steps =
+        const steps: readonly AccessStep[] =
           expr.accessChain ??
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
         const rootShape: TestTypeShape | undefined =
@@ -13880,7 +14961,6 @@ export class SemanticAnalyzer {
           }
           if (refs > 0) return;
           if (step.kind === "subscript") {
-            // An element is no instance a MOCK names
             if (sourceAst === undefined) return;
             let next = shape.element;
             if (next === undefined) {
@@ -13952,7 +15032,13 @@ export class SemanticAnalyzer {
           const found = testMemberOf(this.symbolTables, fb.name, step.name);
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
-          const write = writes.has(expr);
+          // A store behind an address the member holds only reads the member
+          const write =
+            writes.has(expr) &&
+            !leavesThroughAddress(
+              shapeFromTypeRef(found.typeRef),
+              steps.slice(steps.indexOf(step) + 1),
+            );
           const vendorLenient =
             this.options.strict !== true &&
             hasFeature(this.features, FEATURES.fb_input_read);
@@ -14219,7 +15305,6 @@ export class SemanticAnalyzer {
     );
     const check = (block: VarBlock, where: string): void => {
       if (block.blockType !== "VAR_EXTERNAL") return;
-      this.refuseExternalInitialValues(block);
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const symbol = globals.lookup(name);
@@ -14354,22 +15439,22 @@ export class SemanticAnalyzer {
     types: ReadonlyMap<string, TypeDeclaration> = new Map(),
   ): void {
     for (const block of varBlocks) {
-      if (block.isConstant) {
-        if (block.blockType === "VAR_OUTPUT") {
-          this.addError(
-            "VAR_OUTPUT cannot be CONSTANT",
-            block.sourceSpan.startLine,
-            block.sourceSpan.startCol,
-            block.sourceSpan.file,
-          );
-        } else if (block.blockType === "VAR_IN_OUT") {
-          this.requireFeature(
-            FEATURES.var_in_out_constant,
-            "VAR_IN_OUT CONSTANT",
-            block.sourceSpan,
-          );
-        }
+      if (!TEST_VAR_BLOCKS.has(block.blockType)) {
+        const { startLine, startCol, file } = block.sourceSpan;
+        this.addError(
+          `${block.blockType} is not allowed in ${context}: ${
+            block.blockType === "VAR_GLOBAL"
+              ? "a test names a global of the sources directly"
+              : "it has no caller; declare the variables in VAR"
+          }`,
+          startLine,
+          startCol,
+          file,
+        );
+        continue;
       }
+      this.validateVarModifiers(block, true);
+      this.refuseVarAccessSpecifier(block);
       for (const decl of block.declarations) {
         if (decl.address !== undefined && !isWildcardAddress(decl.address)) {
           this.addError(
@@ -14380,21 +15465,19 @@ export class SemanticAnalyzer {
           );
         }
         this.refuseElementVla(decl, types);
-        this.validateSingleTypeReference(decl.type, context);
         if (
-          block.isConstant &&
-          block.blockType !== "VAR_INPUT" &&
-          block.blockType !== "VAR_IN_OUT" &&
           block.blockType !== "VAR_EXTERNAL" &&
-          decl.initialValue === undefined
+          this.isVariableLengthType(decl.type, types)
         ) {
-          this.addWarning(
-            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
+          const at = decl.type.sourceSpan ?? decl.sourceSpan;
+          this.addError(
+            `'${decl.names.join(", ")}' is a variable-length ARRAY[*] in ${context}: it needs fixed bounds there`,
+            at.startLine,
+            at.startCol,
+            at.file,
           );
         }
+        this.validateSingleTypeReference(decl.type, context);
       }
     }
   }
@@ -14466,55 +15549,19 @@ export class SemanticAnalyzer {
       : this.resolveVarType(name);
   }
 
-  /**
-   * Walk test statements checking for undeclared variable usage.
-   * Handles test-specific statement kinds (AssertCall, AdvanceTime, Mock*).
-   */
+  /** The sources of the test file being checked, with the types it declares itself. */
+  private mockTargetAst: CompilationUnit | undefined;
+  /** The refusal at each place the test file being checked mocks what is no instance. */
+  private readonly refusedMocks = new Map<string, string>();
+  /** The text of the test file being checked, by line. */
+  private testSourceLines: readonly string[] | undefined;
+
+  /** Walk test statements checking for undeclared variable usage. */
   private walkTestStatementsForUndeclaredVars(
     stmts: TestStatement[],
     scope: Scope,
   ): void {
-    const ctx: UndeclaredVarContext = { checkContinue: true };
-    for (const stmt of stmts) {
-      switch (stmt.kind) {
-        case "AssertCall":
-          this.checkAssertCall(stmt, scope, ctx);
-          break;
-        case "AdvanceTimeStatement":
-          this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
-          break;
-        case "MockFunctionStatement":
-          this.validateMockFunction(stmt);
-          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
-          break;
-        case "MockVerifyCallCountStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
-          break;
-        case "MockFBStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          break;
-        case "MockVerifyCalledStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          break;
-        default:
-          // Regular Statement — delegate to existing walker
-          this.walkStatementsForUndeclaredVars([stmt as Statement], scope, ctx);
-          break;
-      }
-    }
+    this.walkStatementsForUndeclaredVars(stmts, scope, { checkContinue: true });
   }
 
   /**
@@ -14566,40 +15613,52 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * Validate MOCK_FUNCTION target exists in global scope or std function registry.
-   */
-  private validateMockFunction(stmt: MockFunctionStatement): void {
-    const name = stmt.functionName.toUpperCase();
-    const inGlobal = this.symbolTables.globalScope.lookup(name);
-    const inStd = this.stdRegistry.isStandardFunction(name);
-    if (!inGlobal && !inStd) {
-      this.addWarning(
-        `Unknown function '${stmt.functionName}' in MOCK_FUNCTION statement`,
-        stmt.sourceSpan.startLine,
-        stmt.sourceSpan.startCol,
+  /** What a MOCK or MOCK_VERIFY_* names is an instance of a FUNCTION_BLOCK. */
+  private validateMockedInstance(
+    statement: string,
+    instance: VariableExpression,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): void {
+    const before = this.errors.length;
+    if (this.mockTargetAst !== undefined) this.markAddressed(instance);
+    this.checkExpressionForUndeclaredVars(instance, scope, ctx);
+    if (this.errors.length > before || this.mockTargetAst === undefined) return;
+    const tables = this.symbolTables;
+    const span = instance.sourceSpan;
+    const problem = mockTargetProblem(
+      statement,
+      instance,
+      this.writtenText(span),
+      {
+        scope,
+        tables,
+        ast: this.mockTargetAst,
+        blockMember: (block, name) => {
+          const member = testMemberOf(tables, block, name);
+          return member?.typeRef === undefined
+            ? undefined
+            : { type: member.typeRef, external: member.kind === "external" };
+        },
+      },
+    );
+    if (problem !== undefined) {
+      this.addError(problem, span.startLine, span.startCol, span.file);
+      const refused = this.errors[this.errors.length - 1]!;
+      this.refusedMocks.set(
+        `${refused.file}:${refused.line}:${refused.column}`,
+        refused.message,
       );
     }
   }
 
-  /**
-   * Validate that the first segment of a MOCK/MOCK_VERIFY instance path is a declared variable.
-   */
-  private validateMockInstancePath(
-    instancePath: string[],
-    span: SourceSpan,
-    scope: Scope,
-  ): void {
-    if (instancePath.length === 0) return;
-    const rootName = instancePath[0]!.toUpperCase();
-    const found = scope.lookup(rootName);
-    if (!found) {
-      this.addWarning(
-        `Unknown variable '${instancePath[0]}' in MOCK statement`,
-        span.startLine,
-        span.startCol,
-      );
-    }
+  /** The text at `span` of the test file, as written; undefined over more than one line. */
+  private writtenText(span: SourceSpan): string | undefined {
+    if (span.startLine !== span.endLine) return undefined;
+    return this.testSourceLines?.[span.startLine - 1]?.slice(
+      span.startCol - 1,
+      span.endCol,
+    );
   }
 
   /**
@@ -14622,6 +15681,13 @@ export class SemanticAnalyzer {
   }
 }
 
+/** The variable sections a SETUP or TEST holds. */
+const TEST_VAR_BLOCKS: ReadonlySet<string> = new Set([
+  "VAR",
+  "VAR_TEMP",
+  "VAR_EXTERNAL",
+]);
+
 /** The sections whose variables a call gives. */
 const PARAMETER_BLOCKS: ReadonlySet<string> = new Set([
   "VAR_INPUT",
@@ -14638,7 +15704,7 @@ function walkRoots(
 }
 
 /** The values a statement of a test file only takes. */
-function testStatementValues(stmt: Statement | TestStatement): Expression[] {
+function testStatementValues(stmt: Statement): Expression[] {
   switch (stmt.kind) {
     case "AssertCall":
       return stmt.args;
@@ -15052,27 +16118,14 @@ function indexExpressions(expr: VariableExpression): Expression[] {
     : expr.subscripts;
 }
 
-/** The parameters of a method the C++ signature carries, in order. */
-function signatureParams(
-  method: MethodDeclaration,
-): Array<{ name: string; type: TypeReference; blockType: string }> {
-  const out: Array<{ name: string; type: TypeReference; blockType: string }> =
-    [];
-  for (const block of method.varBlocks) {
-    if (
-      block.blockType !== "VAR_INPUT" &&
-      block.blockType !== "VAR_OUTPUT" &&
-      block.blockType !== "VAR_IN_OUT"
-    ) {
-      continue;
-    }
-    for (const decl of block.declarations) {
-      for (const name of decl.names) {
-        out.push({ name, type: decl.type, blockType: block.blockType });
-      }
-    }
-  }
-  return out;
+/** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */
+function signatureText(method: MethodDeclaration): string {
+  const params = signatureParams(method).map(({ type, blockType }) =>
+    blockType === "VAR_INPUT"
+      ? typeText(type)
+      : `${blockType} ${typeText(type)}`,
+  );
+  return `(${params.join(", ") || "void"}) : ${method.returnType === undefined ? "void" : typeText(method.returnType)}`;
 }
 
 /**

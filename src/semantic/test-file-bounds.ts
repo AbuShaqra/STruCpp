@@ -25,9 +25,10 @@ import {
   libraryConstantTable,
   libraryEnumValueTable,
   resolveArrayBounds,
+  signRules,
 } from "./array-bounds.js";
 import { FEATURES } from "../dialect/features.js";
-import { hasFeature } from "../dialect/gates.js";
+import { featureRefusalMessage, hasFeature } from "../dialect/gates.js";
 import { defaultStringLength } from "./string-default-length.js";
 import { typeSizeOptions } from "./type-sizes.js";
 import {
@@ -216,6 +217,13 @@ export function resolveTestFileArrayBounds(
       ),
       libraryEnumValues: libraryEnumValueTable(libraries),
       ...(options.features === undefined ||
+      hasFeature(options.features, FEATURES.enum_integer_ops)
+        ? {}
+        : {
+            enumOperationRefusal: (construct: string): string =>
+              featureRefusalMessage(FEATURES.enum_integer_ops, construct),
+          }),
+      ...(options.features === undefined ||
       hasFeature(options.features, FEATURES.string_length_expressions)
         ? {}
         : {
@@ -234,6 +242,9 @@ export function resolveTestFileArrayBounds(
               libraries,
               defaultStringLength(options.features),
             ),
+      ...(options.features === undefined
+        ? {}
+        : { signs: signRules(options.features, options.strict === true) }),
     },
   );
   testFile.boundsResolved = true;
