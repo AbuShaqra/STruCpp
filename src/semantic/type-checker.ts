@@ -1180,6 +1180,12 @@ type OutputParams = Array<{
   fromLibrary?: boolean;
 }>;
 
+/** The upper-cased names of a callee's parameters: VAR_INPUT and VAR_IN_OUT, and VAR_OUTPUT. */
+interface ArgumentDirections {
+  inputs: ReadonlySet<string>;
+  outputs: ReadonlySet<string>;
+}
+
 /** A METHOD's or FUNCTION's VAR_INPUT, VAR_IN_OUT and VAR_OUTPUT, in order. */
 type MethodParams = Array<{
   name: string;
@@ -1825,10 +1831,8 @@ export class TypeChecker {
       this.methodCallArgumentsOf(owner, expr.methodName) ??
       this.callMethodParametersOf(owner, expr.methodName);
     if (params !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(
-          params.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-        ),
+      this.refuseArgumentDirections(
+        this.argumentDirections(params),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -15953,7 +15957,13 @@ export class TypeChecker {
         }
       }
     }
-    this.refuseNamedOutputInputs(outputNames, allArgs);
+    this.refuseArgumentDirections(
+      {
+        outputs: outputNames,
+        inputs: new Set([...names].filter((n) => !outputNames.has(n))),
+      },
+      allArgs,
+    );
     for (const arg of allArgs) {
       if (arg.name === undefined) continue;
       const upper = arg.name.toUpperCase();
@@ -22543,8 +22553,8 @@ export class TypeChecker {
         ? this.methodParameters(library.method)
         : undefined);
     if (params === undefined) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -28983,6 +28993,10 @@ export class TypeChecker {
       }
       this.validateInOutArgument(input, arg, scope);
     });
+    for (const arg of userArgs) {
+      // `z => x` is refused as such
+      if (arg.isOutput) bound.add(arg.name?.toUpperCase() ?? "");
+    }
     for (const input of inputs) {
       if (!input.inOut || bound.has(input.name.toUpperCase())) continue;
       this.inOutDiagnostic(
@@ -31239,10 +31253,8 @@ export class TypeChecker {
       if (params === undefined) {
         const dotted = this.dottedCallParameters(expr.functionName, scope);
         if (dotted !== undefined) {
-          this.refuseNamedOutputInputs(
-            new Set(
-              dotted.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-            ),
+          this.refuseArgumentDirections(
+            this.argumentDirections(dotted),
             expr.arguments,
             expr.omittedArguments,
           );
@@ -31342,23 +31354,50 @@ export class TypeChecker {
       );
   }
 
+  /** The upper-cased names of `params` by direction, an in/out being an input. */
+  private argumentDirections(
+    params: ReadonlyArray<{ name: string; output: boolean }>,
+  ): ArgumentDirections {
+    const named = (output: boolean): Set<string> =>
+      new Set(
+        params
+          .filter((p) => p.output === output)
+          .map((p) => p.name.toUpperCase()),
+      );
+    return { inputs: named(false), outputs: named(true) };
+  }
+
+  /** argumentDirections of the function block or PROGRAM `typeName`. */
+  private blockArgumentDirections(typeName: string): ArgumentDirections {
+    const outputs = new Set(
+      this.fbOutputsOf(typeName).map((o) => o.name.toUpperCase()),
+    );
+    const names = this.fbParameterNames(this.aliasBase(typeName)) ?? [];
+    return {
+      outputs,
+      inputs: new Set([...names].filter((n) => !outputs.has(n))),
+    };
+  }
+
   /**
-   * A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are
-   * captured with `=>`. An omitted `Q :=` / `Q := ,` is an unconnected output.
+   * A named argument of the wrong direction: `o := v` to a VAR_OUTPUT, which
+   * `=>` captures, or `i => v` of a VAR_INPUT or VAR_IN_OUT, which `:=` gives.
+   * An omitted `Q :=` / `Q := ,` is an unconnected output.
    */
-  private refuseNamedOutputInputs(
-    outputs: ReadonlySet<string>,
+  private refuseArgumentDirections(
+    { inputs, outputs }: ArgumentDirections,
     args: readonly Argument[],
     omitted?: readonly Argument[],
   ): void {
     for (const arg of [...args, ...(omitted ?? [])]) {
-      if (arg.name === undefined || arg.isOutput || arg.omitted === true) {
-        continue;
-      }
+      if (arg.name === undefined || arg.omitted === true) continue;
       const upper = arg.name.toUpperCase();
-      if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
+      if (upper === "EN" || upper === "ENO") continue;
+      if (arg.isOutput ? !inputs.has(upper) : !outputs.has(upper)) continue;
       this.addStrictErrorAt(
-        `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
+        arg.isOutput
+          ? `'${arg.name}' is no VAR_OUTPUT: give it with ':=', not '=>'`
+          : `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
         arg.sourceSpan,
       );
     }
@@ -31371,12 +31410,13 @@ export class TypeChecker {
     scope: Scope,
     omitted?: readonly Argument[],
   ): void {
-    if (params === undefined || !params.some((p) => p.output)) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    if (params === undefined) return;
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       args,
       omitted,
     );
+    if (!params.some((p) => p.output)) return;
     const expr = { arguments: args };
     const claimed = claimedArgumentSlots(expr.arguments, omitted);
     const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
@@ -37300,8 +37340,8 @@ export class TypeChecker {
       call,
       this.programCallReceiver(call),
     );
-    this.refuseNamedOutputInputs(
-      this.programOutputNames(program),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(program.name),
       args,
       call.omittedArguments,
     );
@@ -37590,16 +37630,16 @@ export class TypeChecker {
     }
     const fbType = this.calledFbType(expr, scope);
     if (fbType !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(fbType),
         expr.arguments,
         expr.omittedArguments,
       );
     }
     const program = this.calledProgramType(expr, scope);
     if (program !== undefined) {
-      this.refuseNamedOutputInputs(
-        this.programOutputNames(program),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(program.name),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -37653,18 +37693,6 @@ export class TypeChecker {
       span.file,
     );
     return true;
-  }
-
-  /** The VAR_OUTPUT names of a PROGRAM declaration. */
-  private programOutputNames(program: ProgramDeclaration): Set<string> {
-    const names = new Set<string>();
-    for (const block of program.varBlocks) {
-      if (block.blockType !== "VAR_OUTPUT") continue;
-      for (const decl of block.declarations) {
-        for (const name of decl.names) names.add(name.toUpperCase());
-      }
-    }
-    return names;
   }
 
   /** The PROGRAM a call invokes: a variable, member, array element or reference of its type. */
@@ -37864,8 +37892,8 @@ export class TypeChecker {
       expr.methodName,
     );
     if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(fbType),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -41907,8 +41935,8 @@ export class TypeChecker {
       return;
     }
     const allArgs = this.withOmittedArguments(args, omitted);
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(type.name).map((o) => o.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(type.name),
       allArgs,
     );
     const known = this.fbParameterNames(type.name);

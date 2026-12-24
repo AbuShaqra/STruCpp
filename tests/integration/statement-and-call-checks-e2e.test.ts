@@ -10,6 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import { analyze, compile, compileStlib } from "../../src/index.js";
 import type { CompileOptions } from "../../src/index.js";
+import { loadStlibFromFile } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import {
   compileAndRunStandalone,
@@ -139,6 +140,92 @@ END_FUNCTION_BLOCK
       "FUNCTION 'Empty' returns no value: call it as a statement",
       "FUNCTION 'Empty' returns no value: call it as a statement",
     ]);
+  });
+});
+
+const CALLEES = `INTERFACE Itf METHOD Mi : INT VAR_INPUT a, b : INT; END_VAR END_METHOD END_INTERFACE
+FUNCTION Fi : INT VAR_INPUT a, b : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+Fi := a * 10 + b; o := a;
+END_FUNCTION
+FUNCTION Fio : INT VAR_IN_OUT z : INT; END_VAR Fio := z; END_FUNCTION
+FUNCTION_BLOCK Kb IMPLEMENTS Itf
+VAR_INPUT a, b : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC Mi : INT VAR_INPUT a, b : INT; END_VAR Mi := a * 10 + b; END_METHOD
+METHOD PUBLIC Mio : INT VAR_IN_OUT z : INT; END_VAR Mio := z; END_METHOD
+METHOD PUBLIC Own : INT VAR t : INT; END_VAR Own := Mi(a := t, b := t); END_METHOD
+o := a * 10 + b;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Kio VAR_IN_OUT z : INT; END_VAR z := z + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK Kd EXTENDS Kb END_FUNCTION_BLOCK
+TYPE St : STRUCT f : Kb; END_STRUCT END_TYPE
+`;
+const CALLEE_VARIABLES =
+  "x : INT; k : Kb; kz : Kio; d : Kd; s : St; e : ARRAY[0..1] OF Kb; i : Itf;";
+
+describe("'=>' to an input or in/out", () => {
+  const direction = (name: string): string =>
+    `'${name}' is no VAR_OUTPUT: give it with ':=', not '=>'`;
+  const REFUSED: Array<[string, string]> = [
+    ["x := Fi(a => x, b := 1);", "a"],
+    ["x := Fio(z => x);", "z"],
+    ["k(a => x);", "a"],
+    ["kz(z => x);", "z"],
+    ["d(a => x);", "a"],
+    ["s.f(a => x);", "a"],
+    ["e[1](a => x);", "a"],
+    ["x := k.Mi(a => x, b := 1);", "a"],
+    ["x := k.Mio(z => x);", "z"],
+    ["x := d.Mi(a => x, b := 1);", "a"],
+    ["x := s.f.Mi(a => x, b := 1);", "a"],
+    ["x := e[1].Mi(a => x, b := 1);", "a"],
+    ["x := i.Mi(a => x, b := 1);", "a"],
+  ];
+  const STANDARD: Array<[string, string]> = [
+    ["x := ABS(IN => x);", "IN"],
+    ["x := MAX(IN1 => x, IN2 := x);", "IN1"],
+    ["x := DINT_TO_INT(IN => r[0]);", "IN"],
+  ];
+
+  it.each([...REFUSED, ...STANDARD])("is refused: %s", (body, name) => {
+    for (const [, options] of SETS) {
+      expect(
+        errorsOf(CALLEES + program(CALLEE_VARIABLES, body), options),
+      ).toEqual([direction(name)]);
+    }
+  });
+
+  it.each(REFUSED)("is refused on a library's: %s", (body, name) => {
+    expect(
+      errorsOf(program(CALLEE_VARIABLES, body), {
+        libraries: [library(CALLEES)],
+      }).map((m) => m.toLowerCase()),
+    ).toEqual([direction(name).toLowerCase()]);
+  });
+
+  it("is refused on a standard block", () => {
+    expect(
+      errorsOf(program("t : TON; tt : TIME;", "t(PT => tt);"), {
+        libraries: [
+          loadStlibFromFile(
+            path.resolve(__dirname, "../../libs/iec-standard-fb.stlib"),
+          ),
+        ],
+      }),
+    ).toEqual([direction("PT")]);
+  });
+
+  it("is refused in a test file", () => {
+    for (const body of ["k(a => x);", "x := k.Mi(a => x, b := 1);"]) {
+      expect(() =>
+        runE2ETestPipeline({
+          sourceST: CALLEES + program("", ";"),
+          testST: `TEST 't'\nVAR x : INT; k : Kb; END_VAR\n${body}\nEND_TEST`,
+          isTestBuild: true,
+          passSourceAst: true,
+        }),
+      ).toThrow("is no VAR_OUTPUT: give it with ':=', not '=>'");
+    }
   });
 });
 

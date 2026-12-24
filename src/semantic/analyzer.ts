@@ -8107,7 +8107,7 @@ export class SemanticAnalyzer {
     const satisfied = new Set<string>();
     const positional: Argument[] = [];
     for (const arg of userArgs) {
-      if (arg.isOutput) continue; // `=> var` outputs don't fill inputs
+      // `a => x` of an input is refused as such
       if (arg.name !== undefined) satisfied.add(arg.name.toUpperCase());
       else positional.push(arg);
     }
