@@ -197,6 +197,37 @@ FUNCTION_BLOCK FO VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : DINT := 3; END_VAR M
   });
 });
 
+describe("an ARRAY element of a list given for an ARRAY[*] input", () => {
+  const listed = (list: string) =>
+    `TYPE AR : ARRAY[0..1] OF INT; A3 : ARRAY[0..2] OF INT; AD : ARRAY[0..1] OF DINT; ST : STRUCT q : INT; END_STRUCT; END_TYPE
+FUNCTION FR : INT VAR_INPUT a : ARRAY[*] OF AR; END_VAR FR := a[1][1]; END_FUNCTION
+PROGRAM Main VAR a : AR; a3 : A3; ad : AD; s : ST; p : REF_TO AR := REF(a); i : INT; r : INT; END_VAR r := FR(${list}); END_PROGRAM`;
+
+  it("takes only an ARRAY of its type", () => {
+    for (const [value, message] of [
+      ["i", "Cannot assign a single value to an array"],
+      ["5", "Cannot assign a single value to an array"],
+      ["s", "Cannot assign a structure to an array"],
+      [
+        "p",
+        "Cannot assign REF_TO AR to AR: write '^' after the pointer to take what it points to",
+      ],
+      [
+        "a3",
+        "Cannot store ARRAY[0..2] OF INT in input 'a' of type ARRAY[0..1] OF INT; the bounds differ",
+      ],
+    ] as const) {
+      expect(check(listed(`[a, ${value}]`)).messages, value).toEqual([message]);
+    }
+    expect(check(listed("[a, ad]"))).toMatchObject({
+      messages: [],
+      warned: [
+        "Implicit narrowing conversion of each element: ARRAY[0..1] OF DINT stored in input 'a' of type ARRAY[0..1] OF INT",
+      ],
+    });
+  });
+});
+
 describe.skipIf(!hasGpp)("stored values (g++)", () => {
   let tempDir: string;
   let pchPath: string;
@@ -363,5 +394,22 @@ c : AI := s.r; d : AI := r; e : INT := s.r; a : INT; b : INT; END_VAR a := v[0];
         ["a", "b", "c", "d", "e"],
       ),
     ).toEqual(Array<string>(5).fill("32767"));
+  });
+
+  it("passes ARRAYs in a list to an ARRAY[*] OF ARRAY input", () => {
+    expect(
+      run(
+        `TYPE AR : ARRAY[0..1] OF INT; ST : STRUCT z : AR := [5, 6]; END_STRUCT; END_TYPE
+FUNCTION FR : INT VAR_INPUT a : ARRAY[*] OF AR; END_VAR FR := a[0][1] * 10 + a[1][1]; END_FUNCTION
+FUNCTION FL : INT VAR_INPUT a : ARRAY[*] OF ARRAY[0..1] OF INT; END_VAR FL := a[0][1] * 10 + a[1][1]; END_FUNCTION
+FUNCTION FC : AR FC[1] := 9; END_FUNCTION
+FUNCTION_BLOCK BL METHOD PUBLIC M : INT VAR_INPUT a : ARRAY[*] OF AR; END_VAR M := a[0][1] * 10 + a[1][1]; END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR a1 : AR := [1, 2]; a2 : AR := [3, 4]; s : ST; p : REF_TO AR := REF(a2); n : BL; l : ARRAY[0..1] OF INT := [7, 8];
+a : INT; b : INT; c : INT; d : INT; e : INT; END_VAR
+a := FR([a1, a2]); b := FL([a1, a2]); c := n.M([a1, s.z]); d := FR([FC(), p^]); e := FR([l, [1, 3]]);
+END_PROGRAM`,
+        ["a", "b", "c", "d", "e"],
+      ),
+    ).toEqual(["24", "24", "26", "94", "83"]);
   });
 });

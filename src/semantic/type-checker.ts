@@ -34226,6 +34226,21 @@ export class TypeChecker {
       const validateElement = (e: Expression): void => {
         const targetType = this.accessTypeToIECType(element);
         const valueType = this.resolveExprType(e, scope);
+        if (elementShape?.kind === "array") {
+          // A whole ARRAY is one element
+          if (
+            !this.refusePointerForShape(
+              { chain: [], base: element.name },
+              e,
+              scope,
+            ) &&
+            !this.refuseUnfitComposite(element, e, true) &&
+            !this.checkArrayValue(input.name, element, e, scope)
+          ) {
+            this.refuseNoArray(e, valueType);
+          }
+          return;
+        }
         if (targetType === undefined) return;
         const target: VariableExpression = {
           kind: "VariableExpression",
@@ -34270,6 +34285,31 @@ export class TypeChecker {
       if (lst.fillRest !== undefined) validateElement(lst.fillRest);
     };
     validate(input.type, list);
+  }
+
+  /** A variable or result of `type` given for an ARRAY element of a list: an error unless it is an ARRAY. */
+  private refuseNoArray(value: Expression, type: IECType | undefined): void {
+    if (type === undefined) return;
+    const name = typeNameUtil(this.referencedObjectType(type));
+    const target = this.aliasTarget(name);
+    const structure =
+      this.isKnownCompositeType(target) || this.isStructType(target);
+    if (
+      !structure &&
+      type.typeKind !== "enum" &&
+      this.bindingShapeOf({ name, referenceKind: "none" })?.kind !== "scalar"
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = value.sourceSpan;
+    this.addError(
+      structure
+        ? "Cannot assign a structure to an array"
+        : "Cannot assign a single value to an array",
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**
