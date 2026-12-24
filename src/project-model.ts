@@ -565,6 +565,20 @@ export interface ProjectModelResult {
 // Time Literal Parsing
 // =============================================================================
 
+/** Milliseconds from 1970-01-01 to a date and time; Date.UTC reads the years 0 to 99 as 1900 to 1999. */
+function utcMilliseconds(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.setUTCHours(hour, minute, second);
+}
+
 /**
  * Parse a TIME literal string to nanoseconds.
  * Supports formats like T#20ms, T#1s, T#100us, TIME#1h2m3s, etc.
@@ -589,7 +603,7 @@ export function parseDateLiteralToDays(literal: string): bigint {
   const m = stripped.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (!m) return 0n;
   const MS_PER_DAY = 86_400_000n;
-  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const ms = utcMilliseconds(Number(m[1]), Number(m[2]), Number(m[3]));
   return BigInt(ms) / MS_PER_DAY;
 }
 
@@ -645,9 +659,9 @@ export function parseDtLiteralToNs(literal: string): bigint {
   const mm = m[5] ?? "0";
   const ss = m[6] ?? "0";
   const frac = m[7] ?? "";
-  const ms = Date.UTC(
+  const ms = utcMilliseconds(
     Number(y),
-    Number(mo) - 1,
+    Number(mo),
     Number(d),
     Number(hh),
     Number(mm),

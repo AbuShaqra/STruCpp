@@ -3606,7 +3606,7 @@ export class SemanticAnalyzer {
     this.validateStringLiteralLengths(ast);
     this.validateIntegerLiteralRange([ast]);
     this.validateStringLiteralCharset(ast);
-    this.validateLtimeLiteralRange(ast);
+    this.validateLtimeLiteralRange([ast]);
     this.validateRealLiteralRange([ast]);
   }
 
@@ -4941,11 +4941,11 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an LTIME literal outside the signed 64-bit nanosecond range LTIME
-   * holds (about 106751 days either way).
+   * Reject an LTIME or LDT literal outside the signed 64-bit nanosecond range
+   * they hold (about 106751 days either way).
    */
-  private validateLtimeLiteralRange(ast: CompilationUnit): void {
-    walkAST(ast, (node) => {
+  private validateLtimeLiteralRange(roots: readonly ASTNode[]): void {
+    walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
@@ -4956,6 +4956,19 @@ export class SemanticAnalyzer {
         return;
       }
       this.reportDroppedFractionDigits(literal);
+      if (literal.literalType === "LDATE_AND_TIME") {
+        const ns = parseDtLiteralToNs(String(literal.value));
+        if (ns < -(2n ** 63n) || ns >= 2n ** 63n) {
+          const at = literal.sourceSpan;
+          this.addError(
+            `LDT literal '${literal.rawValue}' is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807)`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+        return;
+      }
       if (literal.literalType !== "LTIME") return;
       const ns = exactTimeLiteralNanoseconds(literal.rawValue);
       if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
@@ -4973,7 +4986,8 @@ export class SemanticAnalyzer {
    * Reject a typed integer literal whose value its prefix type cannot hold
    * (`SINT#200`, `USINT#-1`, `BYTE#256`). A based payload (`2#`, `8#`, `16#`)
    * on a signed type is a bit pattern: it is accepted when it fits the type's
-   * width (`INT#16#FFFF`).
+   * width (`INT#16#FFFF`). A REAL payload (`INT#5.7`) is no integer, and a
+   * BOOL is 0, 1, FALSE or TRUE.
    */
   private validateTypedLiteralRange(literal: LiteralExpression): void {
     const raw = literal.rawValue;
@@ -4985,6 +4999,25 @@ export class SemanticAnalyzer {
         ? { min: 0n, max: (1n << BigInt(BIT_STRING_BITS[prefix])) - 1n }
         : undefined);
     const exact = exactIntegerLiteralValue(payload);
+    const isBool = prefix === "BOOL";
+    const refusal =
+      exact === undefined &&
+      (range !== undefined || isBool) &&
+      /^[+-]?[0-9_]+[.eE]/.test(payload)
+        ? `takes ${isBool ? "0, 1, FALSE or TRUE" : "an integer"}, not the REAL ${payload}`
+        : isBool && exact !== undefined && exact !== 0n && exact !== 1n
+          ? `is no BOOL: it takes 0, 1, FALSE or TRUE`
+          : undefined;
+    if (refusal !== undefined) {
+      const { startLine, startCol, file } = literal.sourceSpan;
+      this.addError(
+        `Typed literal '${raw}' ${refusal}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     if (range === undefined || exact === undefined) return;
     if (exact >= range.min && exact <= range.max) return;
     const bitPattern =
@@ -13471,6 +13504,7 @@ export class SemanticAnalyzer {
     this.validateConstantZeroDivisors(nodes);
     this.validateStructInitializerPlacement(nodes);
     this.validateIntegerLiteralRange(nodes);
+    this.validateLtimeLiteralRange(nodes);
     this.validateRealLiteralRange(nodes);
     this.validateSubrangeInitialValues(ast, nodes);
     validateUnionInitializers(

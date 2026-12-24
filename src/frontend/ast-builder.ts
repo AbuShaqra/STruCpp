@@ -7,7 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
-import { holdsCall } from "../ast-utils.js";
+import { holdsCall, walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
@@ -496,6 +496,21 @@ function referenceChainOf(children: CstChildren): ReferenceKind[] {
   ]
     .sort((a, b) => a[0] - b[0])
     .map(([, kind]) => kind);
+}
+
+/** `UDINT#1 - 2`: calculated in a type of its own, which array-bounds.ts checks. */
+function calculatesTypedLiteral(expr: Expression | undefined): boolean {
+  let calculated = false;
+  let typed = false;
+  if (expr !== undefined) {
+    walkAST(expr, (node) => {
+      calculated ||= node.kind === "BinaryExpression";
+      typed ||=
+        node.kind === "LiteralExpression" &&
+        (node as LiteralExpression).typePrefix !== undefined;
+    });
+  }
+  return calculated && typed;
 }
 
 /** The dataType node of an ARRAY's element, without the bounds of a subrange; see buildInlineSubrange. */
@@ -1546,11 +1561,16 @@ export class ASTBuilder {
       if (exprNodes.length >= 2) {
         const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
         const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-        if (startVal !== undefined && endVal !== undefined) {
-          arrayDimensions.push({ start: startVal, end: endVal });
-        }
         const start = this.buildExpression(exprNodes[0]!);
         const end = this.buildExpression(exprNodes[1]!);
+        if (
+          startVal !== undefined &&
+          endVal !== undefined &&
+          !calculatesTypedLiteral(start) &&
+          !calculatesTypedLiteral(end)
+        ) {
+          arrayDimensions.push({ start: startVal, end: endVal });
+        }
         if (start && end) written.push({ start, end });
       }
     }
@@ -2396,11 +2416,16 @@ export class ASTBuilder {
         if (exprNodes.length >= 2) {
           const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
           const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-          if (startVal !== undefined && endVal !== undefined) {
-            arrayDimensions.push({ start: startVal, end: endVal });
-          }
           const start = this.buildExpression(exprNodes[0]!);
           const end = this.buildExpression(exprNodes[1]!);
+          if (
+            startVal !== undefined &&
+            endVal !== undefined &&
+            !calculatesTypedLiteral(start) &&
+            !calculatesTypedLiteral(end)
+          ) {
+            arrayDimensions.push({ start: startVal, end: endVal });
+          }
           if (start && end) written.push({ start, end });
         }
       }

@@ -5136,6 +5136,7 @@ export class TypeChecker {
       this.addStrictError(strictConversionMessage(v, t), value);
       return;
     }
+    this.warnNumberIntoBool(t, value);
     // An untyped literal adapts to any number or bit string, as in an assignment
     if (
       !isNarrowingConversion(t, v) ||
@@ -5158,6 +5159,28 @@ export class TypeChecker {
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
+    );
+  }
+
+  /** `b := 2`: an untyped number other than 0 and 1 stored in a BOOL. */
+  private warnNumberIntoBool(targetName: string, value: Expression): void {
+    const literal = unparenthesized(value);
+    if (
+      targetName.toUpperCase() !== "BOOL" ||
+      literal.kind !== "LiteralExpression" ||
+      (literal.typePrefix ?? "") !== "" ||
+      (literal.literalType !== "INT" && literal.literalType !== "REAL") ||
+      literal.value === 0 ||
+      literal.value === 1
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = value.sourceSpan;
+    this.addWarning(
+      `The number ${literal.rawValue} stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE`,
+      startLine,
+      startCol,
+      file,
     );
   }
 
@@ -27319,6 +27342,9 @@ export class TypeChecker {
           _isTypeInCategory(targetType, "ANY_NUM") ||
           _isTypeInCategory(targetType, "ANY_BIT")
         ) {
+          if (argument === undefined) {
+            this.warnNumberIntoBool((targetType as ElementaryType).name, value);
+          }
           return;
         }
       }

@@ -312,6 +312,20 @@ END_PROGRAM
     ]);
   }, 180_000);
 
+  it("counts the years 0 to 99 as written", () => {
+    const literals = ["0000-01-01", "0024-06-01", "0099-01-01", "1969-12-31"];
+    const days = (d: string): string =>
+      String(Date.parse(`${d}T00:00:00Z`) / 86_400_000);
+    expect(
+      run(
+        `PROGRAM Main VAR ${literals.map((d, i) => `r${i} : LDATE := LDATE#${d};`).join(" ")} END_VAR
+END_PROGRAM
+`,
+        literals.map((_, i) => `r${i}`),
+      ),
+    ).toEqual(literals.map(days));
+  }, 120_000);
+
   it("wraps a FOR variable at its type's maximum", () => {
     const source = `PROGRAM Main VAR i : DINT; l : LINT; r0 : DINT; r1 : DINT; r2 : DINT; r3 : LINT; END_VAR
 FOR i := 2147483646 TO 2147483647 DO r0 := r0 + 1; r2 := i; IF r0 >= 3 THEN EXIT; END_IF; END_FOR;
@@ -397,6 +411,105 @@ describe("checks of numbers in initial values", () => {
           });
         }
       }
+    }
+  });
+
+  it.each([
+    [
+      "LDT",
+      "LDT#2262-04-11-23:47:16.854775808",
+      "LDT literal 'LDT#2262-04-11-23:47:16.854775808' is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807)",
+    ],
+    [
+      "LDT",
+      "LDT#0024-01-01-00:00:00",
+      "LDT literal 'LDT#0024-01-01-00:00:00' is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807)",
+    ],
+    [
+      "INT",
+      "INT#1.0E10",
+      "Typed literal 'INT#1.0E10' takes an integer, not the REAL 1.0E10",
+    ],
+    [
+      "BYTE",
+      "BYTE#1.5",
+      "Typed literal 'BYTE#1.5' takes an integer, not the REAL 1.5",
+    ],
+    [
+      "BOOL",
+      "BOOL#2",
+      "Typed literal 'BOOL#2' is no BOOL: it takes 0, 1, FALSE or TRUE",
+    ],
+    [
+      "BOOL",
+      "BOOL#0.5",
+      "Typed literal 'BOOL#0.5' takes 0, 1, FALSE or TRUE, not the REAL 0.5",
+    ],
+  ])("refuses the %s literal %s everywhere", (type, value, message) => {
+    const statement = `PROGRAM Main VAR r : ${type}; END_VAR r := ${value}; END_PROGRAM`;
+    for (const source of [statement, ...inPlaces(type, value)]) {
+      for (const options of [{}, { dialect: "iec-3" }, { features: TWINCAT }]) {
+        expect({ source, errors: check(source, options).messages }).toEqual({
+          source,
+          errors: [message],
+        });
+      }
+    }
+  });
+
+  it("takes the literals at the ends of their types", () => {
+    for (const [type, value] of [
+      ["LDT", "LDT#2262-04-11-23:47:16.854775807"],
+      ["LDT", "LDT#1677-09-21-00:12:43.145224192"],
+      ["BOOL", "BOOL#1"],
+      ["BOOL", "BOOL#TRUE"],
+      ["BOOL", "BOOL#16#1"],
+      ["REAL", "REAL#5"],
+      ["WORD", "WORD#16#1E3"],
+    ] as const) {
+      for (const source of inPlaces(type, value)) {
+        const r = check(source);
+        expect({ source, e: r.messages, w: r.warned }).toEqual({
+          source,
+          e: [],
+          w: [],
+        });
+      }
+    }
+  });
+
+  it("warns about a number other than 0 and 1 stored in a BOOL", () => {
+    const warning = (n: string): string =>
+      `The number ${n} stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE`;
+    const statement = (n: string): string =>
+      `PROGRAM Main VAR r : BOOL; END_VAR r := ${n}; END_PROGRAM`;
+    for (const n of ["2", "1.5"]) {
+      expect(check(statement(n)).warned).toEqual([warning(n)]);
+      for (const source of inPlaces("BOOL", n)) {
+        expect({ source, w: check(source).warned }).toEqual({
+          source,
+          w: [warning(n)],
+        });
+      }
+    }
+    expect(check(statement("1")).warned).toEqual([]);
+  });
+
+  it("warns about an ARRAY bound past the type of its constants", () => {
+    const warning = (value: string, type: string): string =>
+      `The ARRAY bound computes ${value}, outside ${type}, the type of its constants: a statement wraps it, a bound does not`;
+    const bound = (lower: string): string[] =>
+      check(
+        `VAR_GLOBAL CONSTANT K : DINT := 2147483647; M : DINT := -2147483648; END_VAR
+PROGRAM Main VAR a : ARRAY[${lower}..9999999999] OF BOOL; END_VAR END_PROGRAM`,
+      ).warned.filter((w) => w.includes("ARRAY bound"));
+    expect(bound("UDINT#1 - UDINT#2")).toEqual([warning("-1", "UDINT")]);
+    expect(bound("DINT#2147483647 + 1")).toEqual([
+      warning("2147483648", "DINT"),
+    ]);
+    expect(bound("K + K")).toEqual([warning("4294967294", "DINT")]);
+    for (const fine of ["UDINT#5 - 3", "INT#32767 + 1", "2147483647 + 1"]) {
+      expect(bound(fine)).toEqual([]);
     }
   });
 });
