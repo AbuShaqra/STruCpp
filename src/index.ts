@@ -2901,6 +2901,18 @@ function runPipeline(
                       FEATURES.string_length_expressions,
                     ),
                   ),
+                  ...(iec3Rules
+                    ? {
+                        stringLengthNameRefusal: featureRefusalMessage(
+                          FEATURES.string_length_expressions,
+                          "a STRING length written as the name of a constant",
+                          profilesWithFeature(
+                            dialect,
+                            FEATURES.string_length_expressions,
+                          ),
+                        ),
+                      }
+                    : {}),
                 }),
             sizes: typeSizeOptions(
               dialect.features,

@@ -219,6 +219,11 @@ export function resolveTestFileArrayBounds(
         ? {}
         : {
             stringLengthRefusal: `a STRING length written as an expression needs the feature ${FEATURES.string_length_expressions.id}`,
+            ...(options.iec3 === true
+              ? {
+                  stringLengthNameRefusal: `a STRING length written as the name of a constant needs the feature ${FEATURES.string_length_expressions.id}`,
+                }
+              : {}),
           }),
       sizes:
         options.features === undefined

@@ -6,6 +6,7 @@
  * named by a constant under iec-3.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -210,5 +211,96 @@ END_FUNCTION_BLOCK
     const source = `${LINKED}FUNCTION_BLOCK B\nVAR n : INT := 3; END_VAR\nEND_FUNCTION_BLOCK\n${block}${main("5")}`;
     expect(run("linkalways", source, unused)).toBe("5");
     expect(compile(source, unused).headerCode).toContain("class B");
+  });
+});
+
+describe("a STRING length named by a constant under iec-3", () => {
+  const REFUSED =
+    "a STRING length written as the name of a constant needs the feature string_length_expressions";
+  const K = "VAR_GLOBAL CONSTANT K : INT := 5; END_VAR\n";
+  const iec3 = { dialect: "iec-3" };
+  const pou = (kind: string, end: string, block: string): string =>
+    `${K}${kind}\n${block} s : STRING(K); END_VAR\n${end}\n${main("1")}`;
+
+  it.each([
+    ["a PROGRAM", `${K}PROGRAM P\nVAR s : STRING(K); END_VAR\nEND_PROGRAM\n`],
+    ["brackets", `${K}PROGRAM P\nVAR s : STRING[K]; END_VAR\nEND_PROGRAM\n`],
+    ["a WSTRING", `${K}PROGRAM P\nVAR s : WSTRING(K); END_VAR\nEND_PROGRAM\n`],
+    [
+      "a local constant",
+      `PROGRAM P\nVAR CONSTANT K : INT := 5; END_VAR\nVAR s : STRING(K); END_VAR\nEND_PROGRAM\n`,
+    ],
+    [
+      "an ARRAY element",
+      `${K}PROGRAM P\nVAR s : ARRAY[0..K] OF STRING(K); END_VAR\nEND_PROGRAM\n`,
+    ],
+    ["a global", `${K}VAR_GLOBAL s : STRING(K); END_VAR\n${main("1")}`],
+    ["a TYPE", `${K}TYPE T : STRING(K); END_TYPE\n${main("1")}`],
+    [
+      "a STRUCT field",
+      `${K}TYPE T : STRUCT s : STRING(K); END_STRUCT END_TYPE\n${main("1")}`,
+    ],
+    [
+      "a FUNCTION's input",
+      pou("FUNCTION F : INT", "F := 1;\nEND_FUNCTION", "VAR_INPUT"),
+    ],
+    [
+      "a FUNCTION's result",
+      `${K}FUNCTION F : STRING(K)\nF := 'a';\nEND_FUNCTION\n${main("1")}`,
+    ],
+    [
+      "a FUNCTION_BLOCK's output",
+      pou("FUNCTION_BLOCK F", "END_FUNCTION_BLOCK", "VAR_OUTPUT"),
+    ],
+    [
+      "a METHOD's local",
+      pou(
+        "FUNCTION_BLOCK F\nMETHOD PUBLIC M : INT",
+        "M := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK",
+        "VAR",
+      ),
+    ],
+  ])("is refused in %s", (_what, source) => {
+    expect(check(source, iec3).errors).toEqual([REFUSED]);
+    // Without the dialect, and where the feature is on, the name is taken
+    expect(check(source).errors).toEqual([]);
+    expect(
+      check(source, { ...iec3, features: ["+string_length_expressions"] })
+        .errors,
+    ).toEqual([]);
+  });
+
+  it("is refused for a caller-supplied constant", () => {
+    const source = "PROGRAM P\nVAR s : STRING(LD); END_VAR\nEND_PROGRAM\n";
+    expect(
+      check(source, { ...iec3, globalConstants: { LD: 3 } }).errors,
+    ).toEqual([REFUSED]);
+  });
+
+  it.skipIf(!hasGpp)("is refused in a test file", () => {
+    const st = path.join(tempDir, "len.st");
+    const test = path.join(tempDir, "len_test.st");
+    fs.writeFileSync(st, K + main("1"));
+    fs.writeFileSync(
+      test,
+      "TEST 'a'\nVAR s : STRING(K); END_VAR\nASSERT_EQ(1, 1);\nEND_TEST\n",
+    );
+    const cli = path.resolve(__dirname, "../../dist/node/cli.js");
+    const r = spawnSync(
+      process.execPath,
+      [cli, st, "--dialect", "iec-3", "--test", test],
+      { encoding: "utf-8" },
+    );
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain(REFUSED);
+  });
+
+  it("leaves numbers and constant ARRAY bounds alone", () => {
+    expect(
+      check(
+        `${K}PROGRAM P\nVAR s : STRING[5]; a : ARRAY[0..K] OF STRING[3]; END_VAR\nEND_PROGRAM\n`,
+        iec3,
+      ).errors,
+    ).toEqual([]);
   });
 });
