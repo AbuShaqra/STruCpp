@@ -373,6 +373,8 @@ interface CallEffects {
   bound: Set<string>;
   reads: boolean;
   writes: boolean;
+  /** It binds a variable reached through `^`, a REFERENCE TO or an in-out: any variable may be meant. */
+  aliased?: true;
 }
 
 /**
@@ -10416,6 +10418,7 @@ export class CodeGenerator {
       case "AssignmentStatement":
         if (
           !this.setsProperty(stmt) &&
+          this.enGuardedCall(stmt) === undefined &&
           this.targetReadsCopiedRoot(stmt.target, hoisted)
         ) {
           // A bit or element target naming a by-copy argument: its indices,
@@ -10755,7 +10758,21 @@ export class CodeGenerator {
         enoVar,
         (bi) => {
           this.flushDeferredCopyIns(bi);
+          const value = stripped.value;
+          const outputsFirst =
+            this.pendingGlobalCopyOuts.length > 0 &&
+            stripped.attemptType === undefined;
+          if (outputsFirst) {
+            // The result is stored after the outputs, one of which may be the target
+            const name = `__asv_${this.tempVarCounter++}`;
+            this.emit(
+              `${bi}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(value)});`,
+            );
+            this.flushGlobalCopyOuts(bi);
+            this.argumentSnapshots.set(value, name);
+          }
           this.generateAssignmentStatement(stripped, bi);
+          if (outputsFirst) this.argumentSnapshots.delete(value);
           this.flushGlobalCopyOuts(bi);
         },
         null,
@@ -12574,7 +12591,7 @@ export class CodeGenerator {
       this.defaultsAfterArguments.add(call);
       ordered.push(call);
     }
-    if (![...effects.values()].some((e) => e.writes || e.bound.size > 0)) {
+    if (![...effects.values()].some((e) => this.changesVariables(e))) {
       return { wrapped, ordered };
     }
     const chain = (n: ASTNode): ASTNode[] => {
@@ -12619,6 +12636,7 @@ export class CodeGenerator {
       x,
       place: places.get(x)!,
       reads: effects.get(x)?.reads === true,
+      aliased: x.kind === "VariableExpression" && this.mayBeAliased(x),
       name: x.kind === "VariableExpression" ? x.name.toUpperCase() : undefined,
     }));
     const target =
@@ -12629,7 +12647,7 @@ export class CodeGenerator {
       this.indicesReadByBoundArguments(stmt).length > 0;
     for (const w of calls) {
       const e = effects.get(w)!;
-      if (!e.writes && e.bound.size === 0) continue;
+      if (!this.changesVariables(e)) continue;
       // The innermost node each one shares with w
       const wPlace = places.get(w)!;
       const shared = new Int32Array(nodes.length).fill(-1);
@@ -12639,9 +12657,11 @@ export class CodeGenerator {
           shared[p] = shared[parentPlaces[p]!]!;
         }
       }
-      for (const { x, place, reads, name } of readers) {
+      for (const { x, place, reads, aliased, name } of readers) {
         const hit =
-          reads || (name !== undefined && (e.writes || e.bound.has(name)));
+          reads ||
+          (name !== undefined &&
+            (e.writes || e.aliased === true || aliased || e.bound.has(name)));
         if (!hit) continue;
         const met = shared[place]!;
         // Around w, or inside it: evaluated before w's call
@@ -12882,15 +12902,14 @@ export class CodeGenerator {
   }
 
   /**
-   * The root names `call` binds through its arguments by reference or copy:
-   * in-outs, outputs and REFERENCE TO inputs.
+   * The arguments `call` binds by reference or copy: in-outs, outputs and
+   * REFERENCE TO inputs.
    */
-  private argumentBoundRoots(
+  private boundArguments(
     call: FunctionCallExpression | MethodCallExpression,
-  ): Set<string> {
-    const bound = new Set<string>();
+  ): Expression[] {
     const params = this.boundParameters(call);
-    for (const arg of call.arguments) {
+    return call.arguments.flatMap((arg) => {
       const p = params?.get(arg);
       const byRef =
         arg.isOutput ||
@@ -12899,11 +12918,8 @@ export class CodeGenerator {
         p?.blockType === "VAR_IN_OUT" ||
         (p?.blockType === "VAR_INPUT" &&
           p.type.referenceKind === "reference_to");
-      if (byRef && arg.value.kind === "VariableExpression") {
-        bound.add(arg.value.name.toUpperCase());
-      }
-    }
-    return bound;
+      return byRef ? [arg.value] : [];
+    });
   }
 
   /**
@@ -12915,9 +12931,19 @@ export class CodeGenerator {
   private callEffects(
     call: FunctionCallExpression | MethodCallExpression,
   ): CallEffects {
-    const bound = this.argumentBoundRoots(call);
+    const values = this.boundArguments(call);
+    const bound = new Set(
+      values.flatMap((v) =>
+        v.kind === "VariableExpression" ? [v.name.toUpperCase()] : [],
+      ),
+    );
+    const aliased = values.some((v) => this.mayBeAliased(v))
+      ? { aliased: true as const }
+      : {};
     const method = this.calledMethod(call);
-    if (method === undefined) return { bound, ...this.calleeEffects(call) };
+    if (method === undefined) {
+      return { bound, ...this.calleeEffects(call), ...aliased };
+    }
     const effects = this.methodEffects(method);
     // A METHOD writing its instance: the object, or every member of this POU
     if (effects.instance) {
@@ -12934,7 +12960,49 @@ export class CodeGenerator {
         bound.add(method.object.toUpperCase());
       }
     }
-    return { bound, reads: effects.reads, writes: effects.writes };
+    return {
+      bound,
+      reads: effects.reads,
+      writes: effects.writes,
+      ...aliased,
+    };
+  }
+
+  /** Whether a call with these effects may change a variable. */
+  private changesVariables(e: CallEffects): boolean {
+    return e.writes || e.aliased === true || e.bound.size > 0;
+  }
+
+  /** Whether `value` may be a variable of another name: reached through `^`, a REFERENCE TO or an in-out. */
+  private mayBeAliased(value: Expression): boolean {
+    if (value.kind === "CallResultAccessExpression") return true;
+    if (value.kind !== "VariableExpression") return false;
+    const root = value.name.toUpperCase();
+    if (
+      value.isDereference ||
+      this.scopeInOutNames.has(root) ||
+      this.scopeInOutRefs.has(root) ||
+      this.scopeRefKind(root) === "reference_to"
+    ) {
+      return true;
+    }
+    let type: string | undefined =
+      root === "THIS" || root === "SUPER"
+        ? this.currentFBName
+        : this.currentScopeVarTypes.get(root);
+    for (const step of this.accessSteps(value)) {
+      if (step.kind === "dereference") return true;
+      if (type === undefined || !this.ast) continue;
+      if (step.kind === "field") {
+        if (this.memberReferenceKind(type, step.name) === "reference_to") {
+          return true;
+        }
+        type = this.resolveMemberType(type, step.name);
+      } else {
+        type = resolveArrayElementTypeUtil(type, this.ast);
+      }
+    }
+    return false;
   }
 
   /**
@@ -13031,6 +13099,9 @@ export class CodeGenerator {
         h.kind === "VariableExpression" ? [h.name.toUpperCase()] : [],
       ),
     );
+    const aliased = hoisted.some((h) => this.mayBeAliased(h));
+    const meets = (v: VariableExpression): boolean =>
+      aliased || copied.has(v.name.toUpperCase()) || this.mayBeAliased(v);
     const steps = this.accessSteps(target);
     const bit = this.lastFieldBitIndex(target) !== undefined;
     const indexReads = steps.some(
@@ -13041,7 +13112,7 @@ export class CodeGenerator {
           walkAST(ix, (n) => {
             if (
               n.kind === "VariableExpression" &&
-              copied.has((n as VariableExpression).name.toUpperCase())
+              meets(n as VariableExpression)
             ) {
               reads = true;
             }
@@ -13049,7 +13120,7 @@ export class CodeGenerator {
           return reads;
         }),
     );
-    return (bit && copied.has(target.name.toUpperCase())) || indexReads;
+    return (bit && meets(target)) || indexReads;
   }
 
   /**
@@ -13073,19 +13144,23 @@ export class CodeGenerator {
     );
     if (indices.length === 0) return [];
     const argumentBound = new Set<string>();
+    let aliased = false;
     walkAST(stmt.value, (n) => {
       if (
         n.kind === "FunctionCallExpression" ||
         n.kind === "MethodCallExpression"
       ) {
-        for (const root of this.argumentBoundRoots(
+        for (const value of this.boundArguments(
           n as FunctionCallExpression | MethodCallExpression,
         )) {
-          argumentBound.add(root);
+          if (value.kind === "VariableExpression") {
+            argumentBound.add(value.name.toUpperCase());
+          }
+          aliased ||= this.mayBeAliased(value);
         }
       }
     });
-    if (indices.some((ix) => this.indexMayChange(ix, argumentBound, false))) {
+    if (indices.some((ix) => this.indexMayChange(ix, argumentBound, aliased))) {
       return indices;
     }
     const { bound, writes } = this.valueEffects(stmt.value);
@@ -13167,7 +13242,7 @@ export class CodeGenerator {
           n as FunctionCallExpression | MethodCallExpression,
         );
         for (const root of e.bound) bound.add(root);
-        if (e.writes) writes = true;
+        if (e.writes || e.aliased === true) writes = true;
       } else if (n.kind === "VariableExpression") {
         if (
           this.propertyAccessEffects(n as VariableExpression)?.writes === true
@@ -13188,7 +13263,12 @@ export class CodeGenerator {
     let reads = false;
     walkAST(ix, (n) => {
       if (n.kind === "VariableExpression") {
-        if (writes || bound.has((n as VariableExpression).name.toUpperCase())) {
+        const read = n as VariableExpression;
+        if (
+          writes ||
+          bound.has(read.name.toUpperCase()) ||
+          (bound.size > 0 && this.mayBeAliased(read))
+        ) {
           reads = true;
         }
       } else if (
