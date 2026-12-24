@@ -17196,6 +17196,7 @@ export class TypeChecker {
           if (!value) continue;
           // `ADR(kc)` and `REF(kc)`, which the body checks do not reach here
           this.refuseConstantAddressesIn(value, scope);
+          this.checkGlobalRefToValue(decl, value, scope);
           let hasOperator = false;
           walkAST(value, (node) => {
             if (node.kind !== "FunctionCallExpression") return;
@@ -21717,9 +21718,12 @@ export class TypeChecker {
   private checkGlobalRefToValue(
     decl: VarDeclaration,
     value: Expression,
-    shape: ReferenceShape,
     scope: Scope,
   ): void {
+    const shape = this.aliasExpandedShape(
+      referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+    );
+    if (shape.chain[0] !== "ref_to") return;
     const operand =
       value.kind === "RefExpression"
         ? value.operand
@@ -21833,9 +21837,6 @@ export class TypeChecker {
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
           );
-        }
-        if (shape.chain[0] === "ref_to" && decl.initialValue !== undefined) {
-          this.checkGlobalRefToValue(decl, decl.initialValue, shape, scope);
         }
         if (
           shape.chain[0] === "pointer_to" &&
@@ -24993,7 +24994,35 @@ export class TypeChecker {
         if (controlType !== undefined) {
           this.setForComparison(stmt, controlType, scope);
         }
-        for (const [label, bound, boundType] of enumControl ? [] : bounds) {
+        // An enumeration that cannot step is refused at the control variable alone
+        const controlKind =
+          controlSym?.kind === "variable" || controlSym?.kind === "constant"
+            ? ((controlSym.declaration as VarDeclaration | undefined)?.type
+                .referenceKind ?? "none")
+            : undefined;
+        const refusedEnumControl =
+          !enumControl &&
+          controlType?.typeKind === "enum" &&
+          (controlKind === undefined ||
+            controlKind === "none" ||
+            controlKind === "reference_to");
+        // The checks below see a variable, and a REFERENCE TO without BY
+        if (
+          refusedEnumControl &&
+          (controlKind === undefined ||
+            (controlKind === "reference_to" && stmt.step !== undefined))
+        ) {
+          this.addError(
+            `FOR control variable '${stmt.controlVariable}' must be an integer type, got ${typeNameUtil(controlType)}`,
+            stmt.sourceSpan.startLine,
+            stmt.sourceSpan.startCol,
+            stmt.sourceSpan.file,
+          );
+        }
+        for (const [label, bound, boundType] of enumControl ||
+        refusedEnumControl
+          ? []
+          : bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
           if (relaxEnumBound) {
             const base =

@@ -541,3 +541,42 @@ PROGRAM PB VAR s1 : S; END_VAR END_PROGRAM`,
     ).toBe("");
   });
 });
+
+describe("a FOR over an enumeration", () => {
+  const E = "TYPE E : (Aa, Bb, Cc); END_TYPE";
+  const loop = (name: string): string =>
+    `FOR ${name} := Aa TO Cc DO r := r + 1; END_FOR;`;
+  const message = (name: string): string =>
+    `FOR control variable '${name}' must be an integer type, got E`;
+  it("is refused once, at the control variable", () => {
+    for (const set of ["default", "iec-3"] as const) {
+      expect(errorsOf(program("e1 : E;", loop("e1"), E), set)).toBe(
+        message("e1"),
+      );
+      expect(
+        errorsOf(
+          program(
+            "",
+            "",
+            `${E}
+FUNCTION F : E VAR r : INT; END_VAR ${loop("F")} END_FUNCTION`,
+          ),
+          set,
+        ),
+      ).toBe(message("F"));
+    }
+    expect(
+      errorsOf(
+        program(
+          "e0 : E; e1 : REFERENCE TO E;",
+          `e1 REF= e0; ${loop("e1").replace(" DO", " BY Bb DO")}`,
+          E,
+        ),
+      ),
+    ).toBe(message("e1"));
+  });
+
+  it.skipIf(!hasGpp)("steps in the TwinCAT set", () => {
+    expect(run(program("e1 : E;", loop("e1"), E), "twincat")).toBe("3");
+  });
+});
