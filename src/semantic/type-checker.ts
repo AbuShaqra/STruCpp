@@ -44670,6 +44670,14 @@ export class TypeChecker {
     const sameWidth = hasFeature(this.features, FEATURES.same_width_comparison);
     const pair = this.mixedSignPair(expr.left, expr.right, sameWidth);
     if (pair === undefined) return;
+    // `w = p`: an address has no sign, whatever it points to
+    const scope = this.lastResolvedScope ?? this.symbolTables.globalScope;
+    if (
+      this.isPointerValued(expr.left, scope) ||
+      this.isPointerValued(expr.right, scope)
+    ) {
+      return;
+    }
     const wide = UNSIGNED_BITS[pair.unsigned]! < 64;
     if (sameWidth) {
       expr.compareAs = sameWidthType(pair);
