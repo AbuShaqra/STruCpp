@@ -41863,6 +41863,7 @@ export class TypeChecker {
         target === "elementary" ||
         (target === "fb" && !this.fbUnrelated(operand.fb, targetName))
       ) {
+        if (target === "fb") this.warnBaseCopy(input, operand.fb, value);
         return false;
       }
       source = operand.fb.toUpperCase();
@@ -41877,6 +41878,27 @@ export class TypeChecker {
       value.sourceSpan.file,
     );
     return true;
+  }
+
+  /** `F(d)` with a derived instance for a VAR_INPUT of its base: the input is a copy of the base part. */
+  private warnBaseCopy(
+    input: CallInput,
+    given: string,
+    value: Expression,
+  ): void {
+    const source = this.symbolTables.lookupFunctionBlock(given);
+    const target = this.symbolTables.lookupFunctionBlock(
+      this.aliasTarget(input.type.name),
+    );
+    if (source === undefined || target === undefined || source === target) {
+      return;
+    }
+    this.addWarning(
+      `Input '${input.name}' is a copy of the ${target.name} part of this ${source.name}: a METHOD or PROPERTY of ${source.name} is not reached through it; take it as VAR_IN_OUT or REFERENCE TO ${target.name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
   }
 
   /**
