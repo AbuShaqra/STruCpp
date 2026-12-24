@@ -80,6 +80,7 @@ import {
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
 import { dependenciesOf } from "./own-library-references.js";
+import { usesOf } from "./used-declarations.js";
 import { recordedCppRenames } from "./clash-renames.js";
 import {
   mangledMemberName,
@@ -2759,12 +2760,18 @@ export function compileLibrary(
     };
   }
 
+  const uses = usesOf(
+    { formatVersion: 1, manifest: builtManifest, chunks, dependencies: [] },
+    usedLibraries,
+    emitted.constantReads?.get(options.name.toUpperCase()),
+  );
   return {
     success: true,
     manifest: builtManifest,
     headerCode: cleanHeader,
     cppCode: cleanCpp,
     chunks,
+    ...(uses.length > 0 ? { uses } : {}),
     errors: [],
     warnings,
   };
@@ -2972,6 +2979,7 @@ export function compileStlib(
       version: d.manifest.version,
     })),
   };
+  if (libResult.uses !== undefined) archive.uses = libResult.uses;
   // `noSource` is closed-source distribution: drop the ST, whose symbols are
   // already compiled into `chunks` and usable without it.
   //
@@ -3344,6 +3352,14 @@ export function compileLibraries(
         archive.dependencies.push(version);
       }
     }
+  }
+  for (const archive of archives) {
+    const uses = usesOf(
+      archive,
+      [...archives, ...usedLibraries],
+      emittedResult.constantReads?.get(archive.manifest.name.toUpperCase()),
+    );
+    if (uses.length > 0) archive.uses = uses;
   }
   if (
     manifestErrors.length > 0 ||

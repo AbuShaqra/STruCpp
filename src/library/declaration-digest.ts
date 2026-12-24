@@ -195,6 +195,19 @@ function canonical(
   );
 }
 
+/** Whether `name` is one the compiler made: a TYPE written in place, an input default's FUNCTION. */
+export function isMadeName(name: string): boolean {
+  return /^__(?!INLINE_ARRAY_|VLA_)/i.test(name);
+}
+
+/** The TYPE of `archive` the compiler named `upper`. */
+function madeType(
+  archive: StlibArchive,
+  upper: string,
+): LibraryTypeEntry | undefined {
+  return archive.manifest.types.find((t) => t.name.toUpperCase() === upper);
+}
+
 /** The parts of a declaration a use of it was compiled with, so that later additions beside them are none of its. */
 export interface DigestedParts {
   /** The first inputs and outputs of a block, by number. */
@@ -242,10 +255,21 @@ export function declarationText(
   const spell = (text: string): string =>
     withDeclaredNames(text, names).replace(
       /"(?:\\.|[^"\\])*"|'(?:\$.|[^'$])*'|[A-Za-z_]\w*/g,
-      (token) => (/^["']/.test(token) ? token : token.toUpperCase()),
+      (token) => {
+        if (/^["']/.test(token)) return token;
+        const upper = token.toUpperCase();
+        const written = isMadeName(upper) && madeType(archive, upper);
+        // A TYPE written in place: its name is made of where it is, too
+        return written && written !== declared.entry
+          ? `(${declarationText(archive, { kind: "type", entry: written }, values)})`
+          : upper;
+      },
     );
   const text = (value: unknown): string =>
-    JSON.stringify(canonical(value, values, spell));
+    JSON.stringify(canonical(value, values, spell)).replace(
+      isMadeName(declared.entry.name) ? /"name":"__\w*"/ : /$^/,
+      "",
+    );
   /** The entries named in `parts`, `-` for one no longer there. */
   const kept = (
     list: ReadonlyArray<{ name: string }> | undefined,

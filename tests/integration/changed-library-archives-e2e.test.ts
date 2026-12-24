@@ -444,4 +444,233 @@ FUNCTION_BLOCK Xb IMPLEMENTS I METHOD PUBLIC A : INT A := 8; END_METHOD METHOD P
     expect(run(right, [LA, LB])).toBe(8);
     expect(run(right, [LB, LA])).toBe(8);
   });
+
+  describe("a dependency changed after its dependent was compiled", () => {
+    const changed = (name: string, how = "declares it differently now") =>
+      `Library 'LB' was compiled with '${name}' of library 'LA', which ${how}: recompile 'LB'`;
+    const constant = (n: number): string =>
+      `VAR_GLOBAL CONSTANT K : INT := ${n}; END_VAR\n`;
+    const f = (inputs: string): string =>
+      `FUNCTION F : INT VAR_INPUT ${inputs} : INT; END_VAR F := a - b; END_FUNCTION\n`;
+    const c = (inputs: string): string =>
+      `FUNCTION_BLOCK C METHOD PUBLIC F : INT VAR_INPUT ${inputs} : INT; END_VAR F := a - b; END_METHOD END_FUNCTION_BLOCK\n`;
+    const g = (body: string, vars = ""): string =>
+      `FUNCTION G : INT VAR ${vars} END_VAR ${body} END_FUNCTION\n`;
+    const main = program("r := G();");
+    /** LB, alone with the `before` of LA and from a group with it. */
+    const builds = (before: string, lb: string): StlibArchive[] => [
+      library("LB", lb, [library("LA", before)]),
+      group({ LA: before, LB: lb })[1]!,
+    ];
+
+    it.each<[string, string, string, string, string]>([
+      [
+        "argument order",
+        "F",
+        f("a, b"),
+        f("b, a"),
+        g("G := F(a := 10, b := 3);"),
+      ],
+      [
+        "a METHOD's argument order",
+        "C",
+        c("a, b"),
+        c("b, a"),
+        g("G := x.F(a := 10, b := 3);", "x : C;"),
+      ],
+      [
+        "a constant bounding an ARRAY",
+        "K",
+        constant(3),
+        constant(7),
+        g("x[K] := K; G := x[K];", "x : ARRAY[0..K] OF INT;"),
+      ],
+      [
+        "a constant as a TYPE's default",
+        "K",
+        constant(3),
+        constant(7),
+        `TYPE B : INT := K; END_TYPE\n${g("G := b;", "b : B;")}`,
+      ],
+      [
+        "an input's default",
+        "F",
+        "FUNCTION F : INT VAR_INPUT a : INT := 4; END_VAR F := a; END_FUNCTION\n",
+        "FUNCTION F : INT VAR_INPUT a : INT := 9; END_VAR F := a; END_FUNCTION\n",
+        g("G := F();"),
+      ],
+      [
+        "a result type",
+        "F",
+        "FUNCTION F : INT END_FUNCTION\n",
+        "FUNCTION F : LREAL END_FUNCTION\n",
+        g("G := LREAL_TO_INT(F() * 2.0);"),
+      ],
+      [
+        "a TYPE's default",
+        "A",
+        "TYPE A : INT := 4; END_TYPE\n",
+        "TYPE A : INT := 9; END_TYPE\n",
+        `TYPE S : STRUCT c : A; END_STRUCT; END_TYPE\n${g("G := s.c;", "s : S;")}`,
+      ],
+      [
+        "the bounds of an ARRAY",
+        "A",
+        "TYPE A : ARRAY[0..2] OF INT; END_TYPE\n",
+        "TYPE A : ARRAY[0..5] OF INT; END_TYPE\n",
+        g("G := UPPER_BOUND(x, 1);", "x : A;"),
+      ],
+      [
+        "a subrange",
+        "R",
+        "TYPE R : INT (0..10) := 5; END_TYPE\n",
+        "TYPE R : INT (0..100) := 50; END_TYPE\n",
+        `TYPE W : STRUCT lim : R; END_STRUCT; END_TYPE\n${g("G := w.lim;", "w : W;")}`,
+      ],
+      [
+        "an enumeration's value in a bound",
+        "E",
+        "TYPE E : (P1, P2); END_TYPE\n",
+        "TYPE E : (P1, PX, P2); END_TYPE\n",
+        g("G := UPPER_BOUND(x, 1);", "x : ARRAY[0..E#P2] OF INT;"),
+      ],
+      [
+        "a METHOD more in an INTERFACE",
+        "I",
+        "INTERFACE I METHOD M : INT END_METHOD END_INTERFACE\n",
+        "INTERFACE I METHOD M : INT END_METHOD METHOD N : INT END_METHOD END_INTERFACE\n",
+        `FUNCTION_BLOCK X IMPLEMENTS I METHOD PUBLIC M : INT M := 3; END_METHOD END_FUNCTION_BLOCK\n${g("G := x.M();", "x : X;")}`,
+      ],
+    ])("is an error: %s", (_, name, before, now, lb) => {
+      for (const LB of builds(before, lb)) {
+        expect(messages(main, [library("LA", before), LB])).toEqual([]);
+        expect(messages(main, [library("LA", now), LB])).toEqual([
+          changed(name),
+        ]);
+        const older = { ...LB };
+        delete older.uses;
+        const accepted = messages(main, [library("LA", now), older]);
+        expect(accepted).not.toContain(changed(name));
+      }
+    });
+
+    it("is an error where a declaration is gone", () => {
+      const other = "FUNCTION Z : INT END_FUNCTION\n";
+      const before = `FUNCTION F : INT END_FUNCTION\n${other}`;
+      for (const LB of builds(before, g("G := F();"))) {
+        expect(messages(main, [library("LA", other), LB])).toEqual([
+          changed("F", "no longer declares it"),
+        ]);
+      }
+    });
+
+    it.each<[string, string, string, string, number]>([
+      [
+        "another body",
+        "FUNCTION F : INT F := 2; END_FUNCTION\n",
+        "(* *)\nFUNCTION F : INT VAR z : LREAL; END_VAR F := 3; END_FUNCTION\n",
+        g("G := F();"),
+        3,
+      ],
+      [
+        "a constant read when it runs",
+        constant(3),
+        constant(7),
+        g("G := K;"),
+        7,
+      ],
+      [
+        "an enumeration's value more",
+        "TYPE E : (P1, P2) := P2; END_TYPE\n",
+        "TYPE E : (P1, PX, P2) := P2; END_TYPE\n",
+        g("G := SEL(e = E#P2, 0, 1);", "e : E;"),
+        1,
+      ],
+      [
+        "a STRUCT's field more",
+        "TYPE S : STRUCT a : INT := 3; END_STRUCT; END_TYPE\n",
+        "TYPE S : STRUCT z : INT; a : INT := 4; END_STRUCT; END_TYPE\n",
+        g("t := s; G := t.a;", "s, t : S;"),
+        4,
+      ],
+      [
+        "a longer STRING",
+        "TYPE T : STRING(3); END_TYPE\n",
+        "TYPE T : STRING(10); END_TYPE\n",
+        g("s := 'abcdef'; G := LEN(s);", "s : T;"),
+        6,
+      ],
+      [
+        "inputs, outputs and a METHOD more",
+        "FUNCTION_BLOCK C VAR_INPUT a : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := a; END_FUNCTION_BLOCK\n",
+        `FUNCTION_BLOCK C VAR_INPUT a : INT; b : INT := 5; END_VAR VAR_OUTPUT q, o : INT; END_VAR
+METHOD PUBLIC M : INT END_METHOD
+q := a + b; END_FUNCTION_BLOCK\n`,
+        g("x(a := 1); G := x.q;", "x : C;"),
+        6,
+      ],
+      [
+        "a declaration not used",
+        "FUNCTION F : INT F := 2; END_FUNCTION\nFUNCTION Z : INT END_FUNCTION\n",
+        "FUNCTION F : INT F := 2; END_FUNCTION\nFUNCTION Z : LREAL END_FUNCTION\n",
+        g("G := F();"),
+        2,
+      ],
+    ])("is none with %s", (_, before, now, lb, value) => {
+      for (const LB of builds(before, lb)) {
+        expect(run(main, [library("LA", now), LB])).toBe(value);
+      }
+    });
+
+    it("counts for a library whose constant only a bound reads", () => {
+      const lb = "VAR_GLOBAL CONSTANT N : INT := K + 1; END_VAR\n";
+      const LA = library("LA", constant(7));
+      for (const LB of builds(constant(3), lb)) {
+        const reader = program(
+          "r := UPPER_BOUND(a, 1);",
+          "a : ARRAY[0..N] OF INT;",
+        );
+        expect(messages(reader, [LA, LB])).toEqual([changed("K")]);
+        expect(run(program("r := K;"), [LA, LB])).toBe(7);
+      }
+    });
+
+    it("is a warning to a library compiled with both", () => {
+      const lb = g("G := UPPER_BOUND(x, 1);", "x : ARRAY[0..K] OF INT;");
+      const LA = library("LA", constant(7));
+      const [LB] = builds(constant(3), lb);
+      const LC = compileStlib(
+        [
+          {
+            fileName: "LC.st",
+            source: "FUNCTION H : INT H := G(); END_FUNCTION\n",
+          },
+        ],
+        {
+          name: "LC",
+          version: "1.0.0",
+          namespace: "lc",
+          dependencies: [LA, LB!],
+          features: NAMESPACES,
+        },
+      );
+      expect(LC.errors).toEqual([]);
+      expect(LC.warnings?.map((w) => w.message)).toEqual([changed("K")]);
+    });
+
+    it("compares what the source says, not what the build made of it", () => {
+      const lists = [...NAMESPACES, "+array_of_arrays"];
+      const la = `TYPE E : (P1, P2) := P2; H : DINT := 3; AA : ARRAY[0..1] OF ARRAY[0..2] OF E;
+S : STRUCT e : E; h : H; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT s : S; l : ARRAY[0..1] OF INT := [3, 4]; END_VAR F := l[1]; END_FUNCTION\n`;
+      const lb = `TYPE H : INT; E : LREAL; END_TYPE
+FUNCTION G : INT VAR s : LA.S; a : AA; END_VAR a[1][2] := s.e; G := F(s := s) + LA.F(s := s); END_FUNCTION\n`;
+      const [ofGroup, LB] = group({ LA: la, LB: lb }, lists);
+      const alone = library("LA", la, [], lists);
+      expect(LB!.uses?.map((u) => u.name)).toEqual(["AA", "E", "F", "H", "S"]);
+      expect(messages(main, [alone, LB!], lists)).toEqual([]);
+      const again = library("LB", lb, [ofGroup!], lists);
+      expect(again.uses).toEqual(LB!.uses);
+    });
+  });
 });

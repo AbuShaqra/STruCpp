@@ -12,6 +12,7 @@ import {
   withDeclaredNames,
   type ManifestDeclaration,
 } from "./declaration-digest.js";
+import { changedUses } from "./used-declarations.js";
 import type {
   LibraryFBEntry,
   LibraryInterfaceEntry,
@@ -34,7 +35,21 @@ export function dedupeStlibArchives(
     seen.add(name);
     result.push(archive);
   }
-  return withReexportsResolved(result);
+  return withStaleUses(withReexportsResolved(result));
+}
+
+/** `archives`, each with what another declares otherwise than it was compiled with (`staleUses`). */
+function withStaleUses(archives: StlibArchive[]): StlibArchive[] {
+  if (archives.every((a) => a.uses === undefined)) return archives;
+  const byName = new Map(archives.map((a) => [a.manifest.name, a]));
+  return archives.map((archive) => {
+    const changed = changedUses(archive, byName);
+    if (changed.length > 0) return { ...archive, staleUses: changed };
+    if (archive.staleUses === undefined) return archive;
+    const rest = { ...archive };
+    delete rest.staleUses;
+    return rest;
+  });
 }
 
 /** The declaration `d` of a manifest's `types` or `interfaces`. */
