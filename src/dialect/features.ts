@@ -595,6 +595,11 @@ export const FEATURES = Object.freeze(
       summary: "a PROPERTY named like an inherited METHOD",
       constructs: ["PROPERTY named like an inherited METHOD"],
     },
+    method_under_property: {
+      docs: "a `METHOD` or `ACTION` may have the name of a `PROPERTY` its block inherits, with a warning; the name stays the `PROPERTY` and the `METHOD` cannot be called, as in TwinCAT",
+      summary: "a METHOD or ACTION named like an inherited PROPERTY",
+      constructs: ["METHOD or ACTION named like an inherited PROPERTY"],
+    },
     no_new_user_type_arrays: {
       docs: "no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT or UNION `T`, of the sources or a library, an alias of one included, as in TwinCAT; an elementary type, an enumeration and an `ARRAY` TYPE are taken. Without the feature `n` objects are created",
       summary: "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION",
