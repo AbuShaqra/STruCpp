@@ -13937,8 +13937,11 @@ export class CodeGenerator {
       memberBinding ??
       (stmt.unbinds === true
         ? ""
-        : this.refWrapper(
-            this.addressedOperand(stmt.source, "REF=", stmt, serialized),
+        : this.boundAsTarget(
+            stmt.source,
+            this.refWrapper(
+              this.addressedOperand(stmt.source, "REF=", stmt, serialized),
+            ),
           ));
     // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
     // itself under its lock, not the copy read() returns.
@@ -16820,6 +16823,37 @@ export class CodeGenerator {
 
   /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
   private aliasVarBound(
+    operand: Expression | undefined,
+    bound: string,
+  ): string {
+    return this.boundAsTarget(operand, this.wrappedVarBound(operand, bound));
+  }
+
+  /** `bound` as a variable of the enumeration or integer a REFERENCE TO names (`boundAs`). */
+  private boundAsTarget(
+    operand: Expression | undefined,
+    bound: string,
+  ): string {
+    if (
+      operand?.kind !== "VariableExpression" ||
+      operand.boundAs === undefined ||
+      bound.startsWith("strucpp::iec_bound_as<")
+    ) {
+      return bound;
+    }
+    const target = /^IEC_REFERENCE_TO<(.*)>$/.exec(
+      this.mapTypeRefToCpp({
+        name: operand.boundAs,
+        referenceKind: "reference_to",
+      }),
+    )?.[1];
+    return target === undefined
+      ? bound
+      : `strucpp::iec_bound_as<${target}>(${bound})`;
+  }
+
+  /** `bound` with the variable wrapper a raw-held value lacks. */
+  private wrappedVarBound(
     operand: Expression | undefined,
     bound: string,
   ): string {
@@ -27735,11 +27769,9 @@ export class CodeGenerator {
       const shared = this.sharedRootOf(value.operand);
       const sharedBinding =
         shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<");
-      const operand = this.addressedOperand(
+      const operand = this.boundAsTarget(
         value.operand,
-        "REF",
-        value,
-        sharedBinding,
+        this.addressedOperand(value.operand, "REF", value, sharedBinding),
       );
       // Into a shared global: the reference keeps that global's lock
       return sharedBinding
@@ -27757,9 +27789,9 @@ export class CodeGenerator {
     if (
       value.kind === "VariableExpression" &&
       this.isReferenceToAliasName(stTypeName) &&
-      this.heldAsElementaryAlias(value)
+      (this.heldAsElementaryAlias(value) || value.boundAs !== undefined)
     ) {
-      return this.referenceBindTarget(value);
+      return this.boundAsTarget(value, this.referenceBindTarget(value));
     }
     // `[1, 2]` for an ARRAY of a type with a default: typed by the array's elements
     const referenceArrayValue =

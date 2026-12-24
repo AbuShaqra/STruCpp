@@ -20379,8 +20379,17 @@ export class TypeChecker {
       }
       return;
     }
-    const targetShape = referenceShapeOf(decl.type);
     const sourceShape = this.declaredReferenceShape(source, scope);
+    const alias = this.aliasExpandedShape({ chain: [], base: decl.type.name });
+    // `x : REA REF= e`, REA an alias of REFERENCE TO an enumeration
+    const throughAlias =
+      (decl.type.referenceKind ?? "none") === "none" &&
+      alias.chain.join() === "reference_to" &&
+      sourceShape !== undefined &&
+      [alias.base, this.aliasExpandedShape(sourceShape).base].some((name) =>
+        this.isEnumerationTypeName(this.aliasBase(name)),
+      );
+    const targetShape = throughAlias ? alias : referenceShapeOf(decl.type);
     if (
       targetShape === undefined ||
       (targetShape.chain.length !== 1 &&
@@ -27409,6 +27418,19 @@ export class TypeChecker {
     }
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
+    if (value.kind === "VariableExpression") {
+      delete value.boundAs;
+      if (
+        levelsOk &&
+        want.length === 0 &&
+        target.chain[0] === "reference_to" &&
+        this.sharesEnumBase(target.base, source.base)
+      ) {
+        value.boundAs = this.aliasBase(target.base);
+        delete value.aliasReferenceBinding;
+        return undefined;
+      }
+    }
     if (levelsOk) {
       // A library's subrange is recorded as an alias of its base
       const sameRange =
@@ -27450,6 +27472,38 @@ export class TypeChecker {
       }
     }
     return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(source.base) : ""}${this.selfPointerHint(value, "THIS^")}`;
+  }
+
+  /**
+   * Whether a and b are different types of one integer base type, at least
+   * one of them an enumeration (feature enum_conversions).
+   */
+  private sharesEnumBase(a: string, b: string): boolean {
+    if (!hasFeature(this.features, FEATURES.enum_conversions)) return false;
+    if (
+      this.subrangeThroughAliases(a) !== undefined ||
+      this.subrangeThroughAliases(b) !== undefined
+    ) {
+      return false;
+    }
+    const [first, second] = [a, b].map((name) => {
+      const type = this.aliasBase(name).toUpperCase();
+      const isEnum = this.isEnumerationTypeName(type);
+      const base = isEnum
+        ? this.enumBaseElementary({ typeKind: "enum", name: type } as EnumType)
+            ?.name
+        : canonicalElementaryName(type);
+      return { type, isEnum, base };
+    }) as [
+      { type: string; isEnum: boolean; base: string | undefined },
+      { type: string; isEnum: boolean; base: string | undefined },
+    ];
+    return (
+      first.type !== second.type &&
+      (first.isEnum || second.isEnum) &&
+      first.base !== undefined &&
+      first.base === second.base
+    );
   }
 
   /**
@@ -31533,9 +31587,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     return (
       this.isLibraryStructType(upper) ||
-      // With conversions one enumeration's variable may stand for another's
-      (!hasFeature(this.features, FEATURES.enum_conversions) &&
-        this.isEnumerationTypeName(upper)) ||
+      this.isEnumerationTypeName(upper) ||
       typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined
