@@ -2113,6 +2113,19 @@ export class SemanticAnalyzer {
 
   /** The syntax feature refusals of one node, driven by the registered checks. */
   private requireNodeFeatures(node: ASTNode): void {
+    if (
+      node.kind === "Argument" &&
+      (node as Argument).negated === true &&
+      hasFeature(this.features, FEATURES.no_negated_outputs)
+    ) {
+      const { name = "", sourceSpan: at } = node as Argument;
+      this.addError(
+        `NOT before the output '${name}' is refused by the feature no_negated_outputs; take the output and complement the variable`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+    }
     for (const check of SYNTAX_FEATURE_CHECKS) {
       const match = check.match(node);
       if (match === undefined) continue;

@@ -558,7 +558,7 @@ This file is the summary; that file is the detail.
   - **10B arrays and STRUCTs:** list literals, indices, defaults and operands of a wrong kind are refused by name (`refuseUnfitIndex`, `refuseStoredList`); an ARRAY[*] is
     copied with a length check. Open: a parameter of a TYPE of an ARRAY[*] fails in g++ (package 2A has it), element lists written flat in 4 dimensions are refused.
   - **11B function checks:** conversions without a meaning, BOOL beside a number in MAX, a REAL selector and a third input of NE are errors; `**` chains go from the left;
-    `NOT q => x` is taken. Open: `NOT q => x` needs a switch, off in the TwinCAT set (`Argument.negated`).
+    `NOT q => x` is taken, and refused in the TwinCAT set by `no_negated_outputs` (measured: "',' or ')' expected").
   - **16C vendor forms:** new switches `chained_assignments`, `persistent_variables`, `address_words` (REF_LINK, `__XWORD`), `standard_parameter_names` and
     `pou_header_semicolon`, on in the default and TwinCAT sets, off under `iec-3`; MEMCPY joins `memory_builtins`, enumeration arithmetic in a constant
     `enum_integer_ops`. A `;` after a header with no declaration behind it is an empty statement and stays accepted under `iec-3` (Ed. 3 allows it). Open:

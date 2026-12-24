@@ -193,6 +193,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `standard_parameter_names`    | TwinCAT's names for the parameters of the standard counters, bistables and string functions, beside the standard's: `ctu(RESET := x)` for `R`, `ctd(LOAD := x)` for `LD`, `sr(SET1 := x)` for `S1`, `LEN(STR := s)` for `IN`, `LEFT(STR := s, SIZE := 2)` (default set)                                                                                                                                                                    |
 | `pou_header_semicolon`        | a `;` between the header of a FUNCTION, FUNCTION_BLOCK, PROGRAM or METHOD and its declarations, `FUNCTION F : INT; VAR ...` (default set)                                                                                                                                                                                                                                                                                                  |
 | `duration_unit_fractions`     | a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one (default set)                                                                                                                                                                                                                                                                                                             |
+| `no_negated_outputs`          | no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does                                                                                                                                                                                                                                                                                        |
 
 ### Query operators
 
@@ -1493,6 +1494,9 @@ before analysis. Their exact results are **this compiler's rules**:
   feature off or for `INDEXOF`, as for any undeclared call: the inline code may declare the name.
 
 ## Strict enumerations
+
+`no_negated_outputs` refuses a form of IEC 61131-3: `f(NOT q => x)` stores the complement of the output `q` in `x`, and TwinCAT
+has no such call. The TwinCAT set has the feature; the default set and `iec-3` take the call.
 
 Under `strict_enumerations`, `{attribute 'strict'}` before a TYPE makes its enumeration strict, as TwinCAT does:
 

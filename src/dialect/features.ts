@@ -568,6 +568,11 @@ export const FEATURES = Object.freeze(
       summary: "a fraction on any unit of a duration literal, T#1.5h30m",
       constructs: ["Fraction before the last unit of a duration"],
     },
+    no_negated_outputs: {
+      docs: "no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does",
+      summary: "no NOT before the name of an output in a call",
+      constructs: ["NOT before an output's name"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

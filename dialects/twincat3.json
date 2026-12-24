@@ -95,7 +95,8 @@
     "address_words",
     "standard_parameter_names",
     "pou_header_semicolon",
-    "duration_unit_fractions"
+    "duration_unit_fractions",
+    "no_negated_outputs"
   ],
   "semantics": {}
 }
