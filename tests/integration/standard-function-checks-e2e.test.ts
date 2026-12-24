@@ -56,7 +56,7 @@ ${prints}
 }`,
     testName: `functions${runs++}`,
   });
-  return output.trim().split("\n");
+  return output.trim().split(/\r?\n/);
 }
 
 const expected = (rows: readonly Row[]): string[] => rows.map((r) => r[2]);

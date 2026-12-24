@@ -97,7 +97,7 @@ const values = (
     cppCode: result.cppCode,
     mainCode: `#include <iostream>\nint main() { strucpp::Program_MAIN p; p.run(); ${prints} }`,
     testName: `number_checks_${runs++}`,
-  }).split("\n");
+  }).split(/\r?\n/);
 };
 
 describe("bit operators on a REAL", () => {
