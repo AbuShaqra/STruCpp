@@ -51,13 +51,18 @@ ASSERT_EQ(l1, 9);
 ASSERT_EQ(l2.w[1], 9);
 END_TEST
 TEST 'written beside defaults'
-VAR K : INT := 3; t1 : ARRAY[0..1] OF TI := [K]; t2 : INT := K; t3 : ARRAY[0..1] OF T := [(a := K)]; END_VAR
+VAR K : INT := 3; t1 : ARRAY[0..1] OF TI := [K]; t2 : INT := K; t3 : ARRAY[0..1] OF T := [(a := K)];
+  t4 : ARRAY[0..1, 0..1] OF TI := [[K], [K]]; t5 : ARRAY[0..2] OF LT := [2(K)]; END_VAR
 ASSERT_EQ(t1[0], 3);
 ASSERT_EQ(t1[1], 15);
 ASSERT_EQ(t2, 3);
 ASSERT_EQ(t3[0].a, 3);
 ASSERT_EQ(t3[0].b, 8);
 ASSERT_EQ(t3[1].a, 7);
+ASSERT_EQ(t4[1, 0], 3);
+ASSERT_EQ(t4[1, 1], 15);
+ASSERT_EQ(t5[1], 3);
+ASSERT_EQ(t5[2], 9);
 END_TEST
 TEST 'not hidden'
 VAR t1 : TI; t2 : TA; END_VAR
