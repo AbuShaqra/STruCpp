@@ -53723,12 +53723,16 @@ export class TypeChecker {
     if (left === undefined || right === undefined || left === right) {
       return undefined;
     }
+    const placeOf = (value: Expression): number =>
+      expr.arguments.find((a) => a.value === value)?.writtenAt ?? 0;
+    const rightFirst = placeOf(right) < placeOf(left);
     const power: BinaryExpression = {
       kind: "BinaryExpression",
       operator: "**",
       left,
       right,
       sourceSpan: expr.sourceSpan,
+      ...(rightFirst ? { rightFirst: true as const } : {}),
     };
     const node = expr as unknown as Record<string, unknown>;
     for (const key of Object.keys(node)) delete node[key];
