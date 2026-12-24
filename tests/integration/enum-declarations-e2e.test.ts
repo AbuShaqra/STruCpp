@@ -571,3 +571,122 @@ END_PROGRAM
     },
   );
 });
+
+describe("a located variable of a declared type", () => {
+  const TYPES = `TYPE E : INT (Aa, Bb, Cc); S : INT(0..9); A1 : INT; D : (Da, Db := 70000);
+R : REAL; B : BOOL; Y : BYTE (Y0, Y1); AW : ARRAY[0..1] OF E; END_TYPE
+`;
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "is bound to its raw value (%s)",
+    (_name, options) => {
+      const libraries = [
+        library("TYPE LE : INT (LA0, LA1); LS : INT(1..5); END_TYPE", options),
+      ];
+      expect(
+        run(
+          `${TYPES}PROGRAM Main
+VAR e AT %QW1 : E; s AT %QW2 : S; a AT %QW3 : A1; i AT %QW4 : INT(1..4); p AT %QW5 : (P1, Q1);
+l AT %QW6 : LE; ls AT %QW7 : LS; w AT %QW10 : ARRAY[0..1] OF E; n AT %QW12 : AW;
+d AT %MD1 : D; f AT %MD2 : R; b AT %MX20.1 : B; y AT %MB30 : Y; res : INT; END_VAR
+res := TO_INT(e) * 100 + s;
+e := Cc; s := 3; a := 4; i := 2; p := Q1; l := LA1; w[1] := Bb; n[0] := Cc;
+d := Db; b := TRUE; y := Y1;
+END_PROGRAM
+`,
+          [
+            "*static_cast<int16_t*>(locatedVars[0].pointer)",
+            "*static_cast<int16_t*>(locatedVars[1].pointer)",
+            "*static_cast<int16_t*>(locatedVars[2].pointer)",
+            "*static_cast<int16_t*>(locatedVars[3].pointer)",
+            "*static_cast<int16_t*>(locatedVars[4].pointer)",
+            "*static_cast<int16_t*>(locatedVars[5].pointer)",
+            "*static_cast<int16_t*>(locatedVars[6].pointer)",
+            "*static_cast<int16_t*>(locatedVars[8].pointer)",
+            "*static_cast<int16_t*>(locatedVars[9].pointer)",
+            "*static_cast<int32_t*>(locatedVars[11].pointer)",
+            "*static_cast<bool*>(locatedVars[13].pointer)",
+            "(int)*static_cast<uint8_t*>(locatedVars[14].pointer)",
+            "(*static_cast<int16_t*>(locatedVars[0].pointer) = 1, *static_cast<int16_t*>(locatedVars[1].pointer) = 7, prog.run(), prog.RES.get())",
+          ],
+          { ...options, libraries },
+        ),
+      ).toBe("2 3 4 2 1 1 1 1 2 70000 1 1 107");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "is one of a CONFIGURATION too, threaded or not",
+    () => {
+      const result = compile(
+        `${TYPES}CONFIGURATION Cfg
+VAR_GLOBAL ge AT %QW1 : E := Cc; gs AT %QW2 : S := 3; gw AT %QW3 : ARRAY[0..1] OF E := [Bb, Cc]; gi AT %QW5 : (P1, Q1) := Q1; END_VAR
+RESOURCE Res ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p WITH T1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM Main VAR_EXTERNAL ge : E; gs : S; END_VAR gs := 4; END_PROGRAM
+`,
+        { headerFileName: "generated.hpp" },
+      );
+      expect(result.errors).toEqual([]);
+      for (const extraFlags of [[], ["-DSTRUCPP_THREADED", "-pthread"]]) {
+        expect(
+          compileAndRunStandalone({
+            tempDir: dir,
+            // The flag changes the runtime headers, so a precompiled one does not fit
+            pchPath: extraFlags.length === 0 ? pchPath : "generated.hpp",
+            headerCode: result.headerCode,
+            cppCode: result.cppCode,
+            testName: `enumdecl_${runs++}`,
+            extraFlags,
+            mainCode: `#include <iostream>
+int main() {
+  static strucpp::Configuration_CFG config;
+  for (uint32_t i = 0; i < strucpp::locatedVarsCount; i++)
+    std::cout << *static_cast<int16_t*>(strucpp::locatedVars[i].pointer) << " ";
+}`,
+          }),
+        ).toBe("2 3 1 2 1");
+      }
+    },
+    180_000,
+  );
+
+  it.each([
+    [
+      "e AT %QW1 : D",
+      "Type 'D' (DINT) is not compatible with address size 'W' in '%QW1'. Expected one of: WORD, INT, UINT",
+    ],
+    [
+      "e AT %QB1 : S",
+      "Type 'S' (INT) is not compatible with address size 'B' in '%QB1'. Expected one of: BYTE, USINT, SINT",
+    ],
+    [
+      "e AT %QB1 : INT(1..4)",
+      "Type 'INT(1..4)' is not compatible with address size 'B' in '%QB1'. Expected one of: BYTE, USINT, SINT",
+    ],
+    [
+      "e AT %QW1 : ST",
+      "Type 'ST' is not compatible with address size 'W' in '%QW1'. Expected one of: WORD, INT, UINT",
+    ],
+    [
+      "e AT %QW1 : ARRAY[0..1] OF REF_TO INT",
+      "Located variable 'e' at %QW1 cannot be placed: a pointer or reference is no value of the process image.",
+    ],
+    [
+      "e AT %QW1 : REF_TO INT",
+      "Located variable 'e' at %QW1 cannot be placed: a pointer or reference is no value of the process image.",
+    ],
+  ])("refuses %s", (declaration, message) => {
+    expect(
+      errorsInEverySet(
+        `TYPE D : DINT (Da); S : INT(0..9); ST : STRUCT a : INT; END_STRUCT END_TYPE
+PROGRAM Main VAR ${declaration}; END_VAR END_PROGRAM
+`,
+      ),
+    ).toEqual([message]);
+  });
+});

@@ -179,6 +179,7 @@ import {
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
+import { writtenTypeName } from "../frontend/inline-type-text.js";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
 import { SYNTAX_FEATURE_CHECKS } from "./syntax-feature-checks.js";
 import {
@@ -196,6 +197,7 @@ import {
   resolveArrayShapeByName,
   type AccessType,
   evalIntConst,
+  implicitEnumBaseName,
   arrayDimSize,
   arrayTotalSize,
   type ArrayShape,
@@ -417,6 +419,10 @@ function resolveLocatedShape(
   type: TypeReference,
   ast: CompilationUnit,
 ): LocatedShape {
+  const pointer = {
+    reason: "a pointer or reference is no value of the process image",
+  };
+  if ((type.referenceKind ?? "none") !== "none") return pointer;
   // A variable-length array carries no bounds anywhere — the AST builder
   // records only its rank, in the synthetic `__VLA_<rank>_<T>` name — so
   // `resolveArrayShape` cannot see it and it would otherwise fall through to
@@ -450,6 +456,8 @@ function resolveLocatedShape(
       reason: `its length is not known at compile time. A located array needs constant bounds, because each element is bound to a fixed address before the program runs`,
     };
   }
+
+  if (shape.elementIsReference === true) return pointer;
 
   const slotCount = arrayDimSize(dim);
   if (slotCount === undefined || slotCount <= 0) {
@@ -5590,14 +5598,22 @@ export class SemanticAnalyzer {
       }
 
       const compatibleTypes = getCompatibleTypes(locVar.parsed.size);
-      if (!compatibleTypes.includes(shape.elementTypeName.toUpperCase())) {
+      const stored = this.storedType(shape.elementTypeName);
+      if (!compatibleTypes.includes(stored.toUpperCase())) {
+        const written = writtenTypeName(
+          shape.elementTypeName,
+          (name) => this.symbolTables.lookupType(name)?.declaration,
+        );
+        const shown =
+          stored.toUpperCase() === shape.elementTypeName.toUpperCase() ||
+          written !== shape.elementTypeName
+            ? `'${written}'`
+            : `'${written}' (${stored.toUpperCase()})`;
         // For an array the mismatch is in the ELEMENT type, so say so —
         // "Type 'ARRAY [0..66] OF STRING'" would point at the wrong half of
         // the declaration.
         const subject =
-          shape.slotCount > 1
-            ? `Array element type '${shape.elementTypeName}'`
-            : `Type '${shape.elementTypeName}'`;
+          shape.slotCount > 1 ? `Array element type ${shown}` : `Type ${shown}`;
         this.addError(
           `${subject} is not compatible with address size '${locVar.parsed.size}' in '${locVar.address}'. Expected one of: ${compatibleTypes.join(", ")}`,
           decl.sourceSpan.startLine,
@@ -9868,6 +9884,30 @@ export class SemanticAnalyzer {
     return low === undefined || high === undefined
       ? undefined
       : { range: [low, high], subrange: true };
+  }
+
+  /** The type a value of `name` is stored as: an alias's, a subrange's or an enumeration's base; `name` for any other. */
+  private storedType(name: string): string {
+    let current = name;
+    for (let depth = 0; depth < 32; depth++) {
+      const def =
+        this.symbolTables.lookupType(current)?.declaration?.definition;
+      const next =
+        def?.kind === "EnumDefinition"
+          ? (def.baseType?.name ?? implicitEnumBaseName(def.members))
+          : def?.kind === "SubrangeDefinition"
+            ? def.baseType.name
+            : def?.kind === "TypeReference" &&
+                (def.referenceKind ?? "none") === "none" &&
+                def.arrayDimensions === undefined
+              ? def.name
+              : undefined;
+      if (next === undefined || next.toUpperCase() === current.toUpperCase()) {
+        return depth === 0 ? name : canonicalElementaryName(current);
+      }
+      current = next;
+    }
+    return name;
   }
 
   /** A subrange is of an integer or bit-string type, or of a subrange, that holds its bounds. */
