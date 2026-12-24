@@ -4309,6 +4309,7 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+    this.uncalledReported.set(expr, this.errors[this.errors.length - 1]!);
     return true;
   }
 
@@ -23759,6 +23760,9 @@ export class TypeChecker {
   /** Operands of ADR and REF without an address, reported once. */
   private readonly noAddressReported = new WeakSet<Expression>();
 
+  /** What refuseUncalledMethod reported at an expression. */
+  private readonly uncalledReported = new WeakMap<Expression, CompileError>();
+
   /**
    * `ADR(w.3)`, `REF(INT)`, `ADR(f.M)`: a bit, a type, a PROGRAM, a METHOD or an
    * ACTION is no variable and has no address `what` can take. A FUNCTION has
@@ -23792,6 +23796,12 @@ export class TypeChecker {
         : undefined;
     if (reason === undefined) return false;
     this.noAddressReported.add(e);
+    // An address needs no call: this says more than the report of the bare name
+    const bare = this.uncalledReported.get(e);
+    if (bare !== undefined) {
+      bare.message = `${what} ${reason}`;
+      return true;
+    }
     this.addError(
       `${what} ${reason}`,
       e.sourceSpan.startLine,
