@@ -110,6 +110,7 @@ import { lowerTestPropertyCalls } from "./lower-property-calls.js";
 import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
+import { mockTargetProblem } from "./mock-targets.js";
 import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
 import type {
   LibraryFBEntry,
@@ -889,6 +890,7 @@ export class SemanticAnalyzer {
     this.validatePostfixEnumBases(ast);
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateNoGlobalPrograms(ast);
+    this.refuseNestedProgramArrays(ast.types, ast);
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
@@ -2468,6 +2470,28 @@ export class SemanticAnalyzer {
           );
         }
       }
+    }
+  }
+
+  /** The inner array of an ARRAY OF ARRAY, a type of its own in C++, cannot hold a PROGRAM. */
+  private refuseNestedProgramArrays(
+    types: readonly TypeDeclaration[],
+    ast: CompilationUnit,
+  ): void {
+    const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
+    for (const { name, definition, sourceSpan } of types) {
+      if (!name.startsWith("__INLINE")) continue;
+      if (definition.kind !== "ArrayDefinition") continue;
+      const held = typeNamesHeldByValue(definition.elementType).find((n) =>
+        programs.has(n.toUpperCase()),
+      );
+      if (held === undefined) continue;
+      this.addError(
+        `An ARRAY OF ARRAY cannot hold the PROGRAM '${held}'; declare one ARRAY of it, with several dimensions if needed`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
     }
   }
 
@@ -12736,6 +12760,18 @@ export class SemanticAnalyzer {
       this.refuseTestAbstractInstances(testFile, sourceAst);
     }
 
+    if (sourceAst !== undefined) {
+      this.refuseNestedProgramArrays(testFile.inlineTypes ?? [], sourceAst);
+    }
+    this.mockTargetAst =
+      sourceAst === undefined || testFile.inlineTypes === undefined
+        ? sourceAst
+        : {
+            ...sourceAst,
+            types: [...sourceAst.types, ...testFile.inlineTypes],
+          };
+    this.testSourceLines = testFile.source?.split(/\r\n|\r|\n/);
+
     // Build SETUP scope (parented to the test file's own types)
     const setupScope = this.buildTestScope(
       testFile.setup?.varBlocks ?? [],
@@ -13656,7 +13692,11 @@ export class SemanticAnalyzer {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
     const mocked = [...inherited, ...stmts].flatMap((stmt) =>
       stmt.kind === "MockFBStatement"
-        ? [stmt.instancePath.map((p) => p.toUpperCase())]
+        ? [
+            [stmt.instance.name, ...stmt.instance.fieldAccess].map((p) =>
+              p.toUpperCase(),
+            ),
+          ]
         : [],
     );
     const onMockPath = (path: string[]): boolean =>
@@ -14367,6 +14407,11 @@ export class SemanticAnalyzer {
       : this.resolveVarType(name);
   }
 
+  /** The sources of the test file being checked, with the types it declares itself. */
+  private mockTargetAst: CompilationUnit | undefined;
+  /** The text of the test file being checked, by line. */
+  private testSourceLines: readonly string[] | undefined;
+
   /**
    * Walk test statements checking for undeclared variable usage.
    * Handles test-specific statement kinds (AssertCall, AdvanceTime, Mock*).
@@ -14389,25 +14434,23 @@ export class SemanticAnalyzer {
           this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
           break;
         case "MockVerifyCallCountStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALL_COUNT",
+            stmt.instance,
             scope,
+            ctx,
           );
           this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
           break;
         case "MockFBStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
+          this.validateMockedInstance("MOCK", stmt.instance, scope, ctx);
           break;
         case "MockVerifyCalledStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALLED",
+            stmt.instance,
             scope,
+            ctx,
           );
           break;
         default:
@@ -14483,24 +14526,47 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * Validate that the first segment of a MOCK/MOCK_VERIFY instance path is a declared variable.
-   */
-  private validateMockInstancePath(
-    instancePath: string[],
-    span: SourceSpan,
+  /** What a MOCK or MOCK_VERIFY_* names is an instance of a FUNCTION_BLOCK. */
+  private validateMockedInstance(
+    statement: string,
+    instance: VariableExpression,
     scope: Scope,
+    ctx: UndeclaredVarContext,
   ): void {
-    if (instancePath.length === 0) return;
-    const rootName = instancePath[0]!.toUpperCase();
-    const found = scope.lookup(rootName);
-    if (!found) {
-      this.addWarning(
-        `Unknown variable '${instancePath[0]}' in MOCK statement`,
-        span.startLine,
-        span.startCol,
-      );
+    const before = this.errors.length;
+    this.checkExpressionForUndeclaredVars(instance, scope, ctx);
+    if (this.errors.length > before || this.mockTargetAst === undefined) return;
+    const tables = this.symbolTables;
+    const span = instance.sourceSpan;
+    const problem = mockTargetProblem(
+      statement,
+      instance,
+      this.writtenNames(span) ?? [instance.name, ...instance.fieldAccess],
+      {
+        scope,
+        tables,
+        ast: this.mockTargetAst,
+        blockMember: (block, name) => {
+          const member = testMemberOf(tables, block, name);
+          return member?.typeRef === undefined
+            ? undefined
+            : { type: member.typeRef, external: member.kind === "external" };
+        },
+      },
+    );
+    if (problem !== undefined) {
+      this.addError(problem, span.startLine, span.startCol, span.file);
     }
+  }
+
+  /** The names of the dotted path at `span` of the test file, as written. */
+  private writtenNames(span: SourceSpan): string[] | undefined {
+    if (span.startLine !== span.endLine) return undefined;
+    const line = this.testSourceLines?.[span.startLine - 1];
+    const path = line?.slice(span.startCol - 1, span.endCol);
+    return path !== undefined && /^\s*\w+(\s*\.\s*\w+)*\s*$/.test(path)
+      ? path.split(".").map((name) => name.trim())
+      : undefined;
   }
 
   /**

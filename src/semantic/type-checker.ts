@@ -1652,6 +1652,9 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
   LINT: 64,
 };
 
+/** The most nanoseconds an LTIME holds. */
+const MAX_LTIME = 9223372036854775807n;
+
 /** What pointerOperandInfo tells of an operand. */
 interface PointerOperandInfo {
   pointerish: boolean;
@@ -2356,6 +2359,7 @@ export class TypeChecker {
       this.declaredEnumType(duration, scope);
     // Only this check's refusal: the operand's other rules are checked elsewhere.
     this.errors.length = before;
+    this.refuseAdvanceTimeRange(duration);
     if (type === undefined) return;
     if (type.typeKind === "elementary") {
       if (isGenericGroupType(type)) return;
@@ -2388,6 +2392,26 @@ export class TypeChecker {
       duration.sourceSpan.startLine,
       duration.sourceSpan.startCol,
       duration.sourceSpan.file,
+    );
+  }
+
+  /** A constant ADVANCE_TIME takes the clock forward, by what an LTIME holds. */
+  private refuseAdvanceTimeRange(duration: Expression): void {
+    const inner = unparenthesized(duration);
+    const count = this.constantIntegerValue(inner);
+    const negative =
+      count !== undefined
+        ? count < 0n
+        : inner.kind === "LiteralExpression" && /^\w+#-/.test(inner.rawValue);
+    if (!negative && (count === undefined || count <= MAX_LTIME)) return;
+    const { startLine, startCol, file } = duration.sourceSpan;
+    this.addError(
+      negative
+        ? "ADVANCE_TIME takes no negative duration: the clock only goes forward"
+        : `ADVANCE_TIME takes at most ${MAX_LTIME} ns, the range of an LTIME`,
+      startLine,
+      startCol,
+      file,
     );
   }
 
@@ -3815,6 +3839,7 @@ export class TypeChecker {
     const upper = this.aliasBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
+    if (this.refuseMethodVariable(upper, name, expr)) return;
     let what: string | undefined;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
@@ -3918,6 +3943,32 @@ export class TypeChecker {
     );
   }
 
+  /** `b.M.q`: the variables of METHOD or ACTION M exist only while it runs. True when refused. */
+  private refuseMethodVariable(
+    owner: string,
+    name: string,
+    expr: VariableExpression | CallResultAccessExpression,
+  ): boolean {
+    if (expr.kind !== "VariableExpression") return false;
+    const upper = name.toUpperCase();
+    const at = expr.fieldAccess.findIndex((f) => f.toUpperCase() === upper);
+    const next = expr.fieldAccess[at + 1];
+    if (at < 0 || next === undefined) return false;
+    const method = this.lookupChainMethod(owner, name);
+    if (method === undefined || method === "missing") return false;
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${upper}`;
+    if (this.unknownMemberReported.has(key)) return true;
+    this.unknownMemberReported.add(key);
+    this.addError(
+      `'${name}' is a METHOD or ACTION of '${owner}', whose variables cannot be accessed from outside ('${name}.${next}')`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
   /** Run `run` with the constants of `scope` readable in initial values. */
   private withInitializerScope(
     scope: Scope | undefined,
@@ -3929,6 +3980,31 @@ export class TypeChecker {
     } finally {
       this.initializerScope = undefined;
     }
+  }
+
+  /** `[K(7)]`, `(a := K(7))`: a variable or constant is no FUNCTION, and its name no repetition count. */
+  private refuseCalledElements(value: Expression): void {
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const visit = (e: Expression): void => {
+      switch (e.kind) {
+        case "ArrayLiteralExpression":
+          for (const element of e.elements) {
+            if (element.kind === "FunctionCallExpression") {
+              this.listedCalls.add(element);
+            }
+            visit(element);
+          }
+          if (e.fillRest !== undefined) visit(e.fillRest);
+          break;
+        case "StructInitializerExpression":
+          for (const element of e.elements) visit(element.value);
+          break;
+        case "FunctionCallExpression":
+          this.refuseUncallable(e, scope);
+          break;
+      }
+    };
+    visit(value);
   }
 
   /** The elements of one declaration's initial value; `isField`: a STRUCT field's default. */
@@ -3954,6 +4030,7 @@ export class TypeChecker {
       decl.initialValue = boundVariable(decl.initialValue);
       return;
     }
+    if (!isField) this.refuseCalledElements(decl.initialValue);
     const fieldKind = isField ? this.structReferenceFieldKind(decl) : "none";
     const fieldDefaultRefused =
       isField &&
@@ -6340,7 +6417,10 @@ export class TypeChecker {
     listed = false,
   ): void {
     if (value.kind === "ArrayLiteralExpression") {
-      for (const e of value.elements) this.resolveListedCalls(e, scope, true);
+      for (const e of value.elements) {
+        if (e.kind === "FunctionCallExpression") this.listedCalls.add(e);
+        this.resolveListedCalls(e, scope, true);
+      }
       if (value.fillRest !== undefined) {
         this.resolveListedCalls(value.fillRest, scope, true);
       }

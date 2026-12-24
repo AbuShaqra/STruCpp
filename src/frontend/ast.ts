@@ -1664,6 +1664,8 @@ export interface AssertCall extends ASTNode {
 export interface MockFBStatement extends ASTNode {
   kind: "MockFBStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   sourceSpan: SourceSpan;
 }
 
@@ -1683,6 +1685,8 @@ export interface MockFunctionStatement extends ASTNode {
 export interface MockVerifyCalledStatement extends ASTNode {
   kind: "MockVerifyCalledStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   sourceSpan: SourceSpan;
 }
 
@@ -1692,6 +1696,8 @@ export interface MockVerifyCalledStatement extends ASTNode {
 export interface MockVerifyCallCountStatement extends ASTNode {
   kind: "MockVerifyCallCountStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   expectedCount: Expression;
   sourceSpan: SourceSpan;
 }

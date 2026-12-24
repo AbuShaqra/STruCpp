@@ -5649,6 +5649,34 @@ export class ASTBuilder {
     return getAllTokens(children.Identifier).map((t) => t.image);
   }
 
+  /** The instance a mock statement names, as its path and as an access. */
+  private buildMockedInstance(cst: CstNode): {
+    instancePath: string[];
+    instance: import("./ast.js").VariableExpression;
+  } {
+    const instancePath = this.buildQualifiedIdentifier(cst);
+    const [name = "", ...fieldAccess] = instancePath;
+    return {
+      instancePath,
+      instance: {
+        kind: "VariableExpression",
+        sourceSpan: nodeToSourceSpan(cst),
+        name,
+        subscripts: [],
+        fieldAccess,
+        isDereference: false,
+        ...(fieldAccess.length > 0
+          ? {
+              accessChain: fieldAccess.map((field) => ({
+                kind: "field" as const,
+                name: field,
+              })),
+            }
+          : {}),
+      },
+    };
+  }
+
   /**
    * Build a MockFBStatement or MockFunctionStatement from a mockStatement CST node.
    */
@@ -5677,10 +5705,9 @@ export class ASTBuilder {
 
     // MOCK instance.path ;
     const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockFBStatement",
-      instancePath,
+      ...this.buildMockedInstance(qidNode ?? cst),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5698,16 +5725,13 @@ export class ASTBuilder {
     // MOCK_VERIFY_CALL_COUNT(instance.path, count)
     if (children.MOCK_VERIFY_CALL_COUNT) {
       const qidNode = getFirstNode(children.qualifiedIdentifier);
-      const instancePath = qidNode
-        ? this.buildQualifiedIdentifier(qidNode)
-        : [];
       const exprNode = getFirstNode(children.expression);
       const expectedCount = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))
         : this.createDummyLiteral(cst);
       return {
         kind: "MockVerifyCallCountStatement",
-        instancePath,
+        ...this.buildMockedInstance(qidNode ?? cst),
         expectedCount,
         sourceSpan: nodeToSourceSpan(cst),
       };
@@ -5715,10 +5739,9 @@ export class ASTBuilder {
 
     // MOCK_VERIFY_CALLED(instance.path)
     const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockVerifyCalledStatement",
-      instancePath,
+      ...this.buildMockedInstance(qidNode ?? cst),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }

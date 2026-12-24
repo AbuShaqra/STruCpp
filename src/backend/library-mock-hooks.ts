@@ -19,13 +19,18 @@
 
 import type { LibraryChunk } from "../library/library-manifest.js";
 
+/** The mock state of a function block, taken back when the next test starts (iec_mock.hpp). */
+export const MOCK_STATE_MEMBERS = [
+  "    strucpp::MockFlag __mocked_;",
+  "    struct { strucpp::MockCount call_count; } __mock_state_;",
+] as const;
+
 /** The members a test build adds to a function block class (as for project FBs). */
 const MOCK_MEMBERS = [
   "",
   "public:",
   "    // Test mock infrastructure",
-  "    bool __mocked_ = false;",
-  "    struct { int call_count = 0; } __mock_state_;",
+  ...MOCK_STATE_MEMBERS,
 ];
 
 /** The guard a test build puts first in a function block's body. */

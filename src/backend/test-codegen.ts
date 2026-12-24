@@ -21,20 +21,54 @@ import type {
   VarDeclaration,
   AssertCall,
   BinaryExpression,
+  VariableExpression,
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
 import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
-import type { CodeGenOptions } from "./codegen.js";
+import type { CodeGenOptions, LateInitialValues } from "./codegen.js";
 import {
   buildEnumMemberMap,
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
+import { walkAST } from "../ast-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { collectFileScopeGlobals } from "../project-model.js";
+
+/** The upper-cased names an initial value starts an access or a call with. */
+function namesIn(value: Expression | undefined): Set<string> {
+  const names = new Set<string>();
+  if (value === undefined) return names;
+  walkAST(value, (node) => {
+    if (node.kind === "VariableExpression") {
+      names.add((node as VariableExpression).name.toUpperCase());
+    } else if (node.kind === "FunctionCallExpression") {
+      const { functionName } = node as FunctionCallExpression;
+      names.add(functionName.split(".")[0]!.toUpperCase());
+    }
+  });
+  return names;
+}
+
+/** The access to member `names` of what `instance` names. */
+function withMembers(
+  instance: VariableExpression,
+  names: readonly string[],
+): VariableExpression {
+  const steps = names.map((name) => ({ kind: "field" as const, name }));
+  return {
+    kind: "VariableExpression",
+    sourceSpan: instance.sourceSpan,
+    name: instance.name,
+    subscripts: instance.subscripts,
+    isDereference: instance.isDereference,
+    fieldAccess: [...instance.fieldAccess, ...names],
+    accessChain: [...(instance.accessChain ?? []), ...steps],
+  };
+}
 
 export class TestCodeGenerator extends CodeGenerator {
   /** Library FBs (upper case) whose chunk cannot take the mock hooks, by library name. */
@@ -189,12 +223,20 @@ export class TestCodeGenerator extends CodeGenerator {
     });
   }
 
+  /** The declared type of the file-level VAR_GLOBAL `upper`. */
+  private globalTypeName(upper: string): string | undefined {
+    return this.ast?.globalVarBlocks
+      ?.flatMap((b) => b.declarations)
+      .find((d) => d.names.some((n) => n.toUpperCase() === upper))?.type.name;
+  }
+
   /** The type at the end of a test's instance path, or undefined. */
   private memberPathType(path: string[]): string | undefined {
     const root = path[0];
     if (root === undefined) return undefined;
     let currentType =
       this.currentScopeVarTypes.get(root.toUpperCase()) ??
+      this.globalTypeName(root.toUpperCase()) ??
       (this.knownProgramTypes.has(root.toUpperCase()) ? root : undefined);
     for (let i = 1; i < path.length && currentType !== undefined; i++) {
       currentType = this.resolveMemberType(currentType, path[i]!);
@@ -464,39 +506,34 @@ export class TestCodeGenerator extends CodeGenerator {
     return map;
   }
 
-  /**
-   * Resolve a dot-separated member access path, applying name mangling
-   * where a member name collides with its type name in a class context.
-   * E.g., ["CTRL", "SENSOR"] → "CTRL.SENSOR_" when SENSOR is type Sensor in Controller.
-   */
-  resolveMemberPath(path: string[], prefix: string): string {
-    if (path.length === 0) return prefix;
-    const parts: string[] = [];
-    // First element is the root variable
-    const rootName = path[0]!;
-    const cppRoot = prefix.startsWith("s.")
-      ? this.setupDeclarationName(rootName)
-      : this.localDeclarationName(rootName);
-    parts.push(prefix + cppRoot);
-    let currentType = this.currentScopeVarTypes.get(rootName.toUpperCase());
+  /** The statements of `MOCK instance`, reached as any other access to the instance. */
+  emitMock(instance: VariableExpression, indent: string): string[] {
+    this.clearOutput();
+    this.emitStatement(
+      {
+        kind: "AssignmentStatement",
+        sourceSpan: instance.sourceSpan,
+        target: withMembers(instance, ["__mocked_"]),
+        value: {
+          kind: "LiteralExpression",
+          sourceSpan: instance.sourceSpan,
+          literalType: "BOOL",
+          value: true,
+          rawValue: "TRUE",
+        },
+      },
+      indent,
+    );
+    const lines = [...this.getOutput()];
+    this.clearOutput();
+    return lines;
+  }
 
-    for (let i = 1; i < path.length; i++) {
-      const field = path[i]!;
-      if (currentType && this.ast) {
-        const memberType = this.resolveMemberType(currentType, field);
-        // One rule, shared with the class definition and the debug table —
-        // see member-mangling.ts.
-        parts.push(
-          this.needsFieldMangling(field, memberType, currentType)
-            ? `${field}_`
-            : field,
-        );
-        currentType = memberType;
-      } else {
-        parts.push(field);
-      }
-    }
-    return parts.join(".");
+  /** How often the mocked `instance` was called, as a C++ expression. */
+  emitMockCallCount(instance: VariableExpression): string {
+    return this.emitExpression(
+      withMembers(instance, ["__mock_state_", "call_count"]),
+    );
   }
 
   /** Generate a C++ expression string from an AST Expression. */
@@ -539,6 +576,57 @@ export class TestCodeGenerator extends CodeGenerator {
         (this.structOperandName(comparison.left) ??
           this.structOperandName(comparison.right)) !== undefined,
     };
+  }
+
+  /**
+   * The variables of SETUP or a TEST whose initial value reads one declared
+   * later, or itself. `locals`: C++ locals, which not even an address can name
+   * before their declaration; those that only take addresses come first.
+   */
+  lateValuesOf(
+    blocks: readonly VarBlock[],
+    locals: boolean,
+  ): LateInitialValues {
+    const reading = this.lateInitialValues(blocks, undefined);
+    if (!locals) return reading;
+    const variables = blocks
+      .flatMap((b) => b.declarations)
+      .flatMap((d) =>
+        d.names.map((n) => ({
+          name: n.toUpperCase(),
+          named: namesIn(d.initialValue),
+        })),
+      );
+    const undeclared = new Set(variables.map((v) => v.name));
+    const naming: LateInitialValues = new Map();
+    for (const { name, named } of variables) {
+      if (!reading.has(name) && [...named].some((n) => undeclared.has(n))) {
+        naming.set(name, { readsItself: named.has(name) });
+      } else {
+        undeclared.delete(name);
+      }
+    }
+    return new Map([...naming, ...reading]);
+  }
+
+  /**
+   * Note `value` as stored late in the variable declared as `cppName`; returns
+   * what follows its name in the declaration, the value it has until then.
+   */
+  declareLate(
+    late: LateInitialValues,
+    name: string,
+    cppName: string,
+    value: string,
+    type: TypeReference,
+  ): string {
+    const first = this.noteLateValue(late, name, cppName, value, type);
+    return first === undefined ? "{}" : ` = ${first}`;
+  }
+
+  /** The stores of the noted late values, in the order they read each other. */
+  lateStores(late: LateInitialValues): string[] {
+    return this.lateValueStores(late);
   }
 
   /** Initial values whose PROPERTYs are set after the instance's FB_init. */

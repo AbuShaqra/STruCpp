@@ -56,6 +56,7 @@ import type {
   StructInitializerExpression,
   StructElementInitializer,
   AssertCall,
+  MockFBStatement,
   MockFunctionStatement,
   MockVerifyCallCountStatement,
   AdvanceTimeStatement,
@@ -744,7 +745,13 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "MockVerifyCallCountStatement": {
       const mvcc = node as MockVerifyCallCountStatement;
-      children.push(mvcc.expectedCount);
+      children.push(mvcc.instance, mvcc.expectedCount);
+      break;
+    }
+
+    case "MockFBStatement":
+    case "MockVerifyCalledStatement": {
+      children.push((node as MockFBStatement).instance);
       break;
     }
 
@@ -755,8 +762,7 @@ export function getChildren(node: ASTNode): ASTNode[] {
     }
 
     // Leaf nodes: ExitStatement, ContinueStatement, ReturnStatement, ProgramInstance,
-    // TypeReference, LiteralExpression, ExternalCodePragma,
-    // MockFBStatement, MockVerifyCalledStatement
+    // TypeReference, LiteralExpression, ExternalCodePragma
   }
 
   return children;

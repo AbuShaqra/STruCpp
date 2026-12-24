@@ -563,6 +563,10 @@ This file is the summary; that file is the detail.
     `pou_header_semicolon`, on in the default and TwinCAT sets, off under `iec-3`; MEMCPY joins `memory_builtins`, enumeration arithmetic in a constant
     `enum_integer_ops`. A `;` after a header with no declaration behind it is an empty statement and stays accepted under `iec-3` (Ed. 3 allows it). Open:
     `INTERFACE I;` is a syntax error; `iec-standard-fb` does not compile with `--dialect iec-3` (its `CTU__WORD` names).
+  - **15A test framework, values:** SETUP and TEST variables are initialized in dependency order, integers in ASSERTs compare exactly, mocks take members of a
+    PROGRAM and list-qualified globals and an unknown mock target is an error, `--test-timeout <seconds>` names the test that hung. Open: a TYPE holding a PROGRAM
+    fails in g++ (two tests accept such a STRUCT: decide between refusing and reordering); a call through a NULL interface reports line 0; `--test-timeout` is not in
+    `docs/CLI.md`. The runtime headers must stay C++14 (`tests/integration/runtime-signatures.test.ts` checks it): 1C's `if constexpr` in `iec_struct.hpp` broke that, fixed here.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that
