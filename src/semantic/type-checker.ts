@@ -1042,6 +1042,24 @@ const REAL_OF_INTEGER = new Set([
   "TRUNC",
 ]);
 
+/** The integers and bit strings by width and sign of their values. */
+const INTEGER_VALUE_BITS: Readonly<
+  Record<string, { bits: number; signed: boolean } | undefined>
+> = {
+  SINT: { bits: 8, signed: true },
+  INT: { bits: 16, signed: true },
+  DINT: { bits: 32, signed: true },
+  LINT: { bits: 64, signed: true },
+  USINT: { bits: 8, signed: false },
+  UINT: { bits: 16, signed: false },
+  UDINT: { bits: 32, signed: false },
+  ULINT: { bits: 64, signed: false },
+  BYTE: { bits: 8, signed: false },
+  WORD: { bits: 16, signed: false },
+  DWORD: { bits: 32, signed: false },
+  LWORD: { bits: 64, signed: false },
+};
+
 /** An index of a StoredPath: its value where constant, else the plain variable it is, if any. */
 interface StoredIndex {
   value?: bigint;
@@ -14515,8 +14533,11 @@ export class TypeChecker {
         ? typeNameUtil(leftType).toUpperCase() !==
           typeNameUtil(rightType).toUpperCase()
         : other.typeKind === "elementary" &&
-          this.elementaryTypes[(other as ElementaryType).name.toUpperCase()] !==
-            undefined;
+          this.elementaryTypes[
+            canonicalElementaryName(
+              this.ordinalBase((other as ElementaryType).name),
+            )
+          ] !== undefined;
     if (differs) {
       fail(
         `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; an enumeration compares only with a value of its own enumeration`,
@@ -44287,7 +44308,12 @@ export class TypeChecker {
     if (candidates.every((t) => typeNameUtil(t).toUpperCase() === name)) {
       return first;
     }
-    return this.longTemporalOf(candidates) ?? this.realBesideInteger(values);
+    return (
+      this.commonInterface(candidates) ??
+      this.longTemporalOf(candidates) ??
+      this.realBesideInteger(values) ??
+      this.widestInteger(values)
+    );
   }
 
   /** The type of MAX or MIN where an argument after the first one widens it. */
@@ -44298,8 +44324,45 @@ export class TypeChecker {
     if (nameUpper !== "MAX" && nameUpper !== "MIN") return undefined;
     const types = args.map((a) => a.value.resolvedType);
     return types.every((t): t is IECType => t !== undefined)
-      ? (this.longTemporalOf(types) ?? this.realBesideInteger(args))
+      ? (this.longTemporalOf(types) ??
+          this.realBesideInteger(args) ??
+          this.widestInteger(args))
       : undefined;
+  }
+
+  /**
+   * The type C++ selects integers and bit strings of several types in: the
+   * one holding the others, DINT where none does but all are narrower;
+   * undefined for one type, an address or any other mix.
+   */
+  private widestInteger(args: readonly Argument[]): IECType | undefined {
+    const values = args
+      .map((a) => a.value)
+      .filter((v) => this.untypedConstantKind(v) === undefined);
+    if (
+      values.some(
+        (v) => v.integerAddress === true || v.addressInto !== undefined,
+      )
+    ) {
+      return undefined;
+    }
+    const types = values.map((v) => this.integerOrBitBase(v.resolvedType!));
+    const names = [
+      ...new Set(types.filter((t): t is string => t !== undefined)),
+    ];
+    if (names.length < 2 || types.includes(undefined)) return undefined;
+    const holds = (wide: string, name: string): boolean => {
+      const [w, n] = [INTEGER_VALUE_BITS[wide], INTEGER_VALUE_BITS[name]];
+      if (w === undefined || n === undefined) return false;
+      return w.signed
+        ? n.signed
+          ? w.bits >= n.bits
+          : w.bits > n.bits
+        : !n.signed && w.bits >= n.bits;
+    };
+    const holder = names.find((n) => names.every((m) => holds(n, m)));
+    const narrow = names.every((n) => holds("DINT", n));
+    return this.elementaryTypes[holder ?? (narrow ? "DINT" : "")];
   }
 
   /** REAL or LREAL where numbers of real and of integer types are selected from; undefined for any other mix. */
@@ -45674,7 +45737,10 @@ export class TypeChecker {
       k !== undefined && "fb" in k ? k.fb.toUpperCase() : undefined,
     );
     const first = blocks.find((b) => b !== undefined);
-    if (first === undefined || blocks.every((b) => b === first)) return false;
+    if (first === undefined) {
+      return this.refuseInterfaceSelection(expr, nameUpper, values, scope);
+    }
+    if (blocks.every((b) => b === first)) return false;
     const signatures = values.map((v, i) => {
       const k = kinds[i];
       if (k !== undefined && "fb" in k) return k.fb;
@@ -45684,6 +45750,59 @@ export class TypeChecker {
     });
     this.addError(
       `'${nameUpper}' mixes ${[...new Set(signatures)].join(" and ")}; a selection of an instance takes instances of its FUNCTION_BLOCK only`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    this.refusedSelections.add(expr);
+    return true;
+  }
+
+  /** The interface among `types` that every other one is or extends; undefined when there is none. */
+  private commonInterface(types: readonly IECType[]): IECType | undefined {
+    return types.find((t) => {
+      const base = this.interfaceTypeOf(t);
+      return (
+        base !== undefined &&
+        types.every((o) => {
+          const itf = this.interfaceTypeOf(o);
+          return itf !== undefined && this.interfaceExtends(itf, base);
+        })
+      );
+    });
+  }
+
+  /**
+   * SEL and MUX of an interface: beside NULL, 0 and interfaces of which one is
+   * a base of all the others (`expr.selectedInterface`). True when refused.
+   */
+  private refuseInterfaceSelection(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    values: readonly Expression[],
+    scope: Scope,
+  ): boolean {
+    delete expr.selectedInterface;
+    const typed = values.filter(
+      (v) => !isNullLiteral(unparenthesized(v)) && !isUntypedZero(v),
+    );
+    const types = typed.map((v) => v.resolvedType);
+    if (
+      !types.some((t) => this.interfaceTypeOf(t) !== undefined) ||
+      !types.every((t): t is IECType => t !== undefined) ||
+      typed.some((v) => this.isPointerValued(v, scope))
+    ) {
+      return false;
+    }
+    const names = [...new Set(types.map((t) => typeNameUtil(t)))];
+    if (names.length < 2) return false;
+    const common = this.commonInterface(types);
+    if (common !== undefined) {
+      expr.selectedInterface = this.interfaceTypeOf(common)!;
+      return false;
+    }
+    this.addError(
+      `'${nameUpper}' mixes ${names.join(" and ")}; a selection takes one type`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,

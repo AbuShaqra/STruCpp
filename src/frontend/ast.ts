@@ -1214,6 +1214,8 @@ export interface FunctionCallExpression extends TypedNode {
   rotateWidth?: string;
   /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
   viewedResult?: true;
+  /** Set by the type checker: the interface a SEL or MUX of several interfaces selects, the base of the others. */
+  selectedInterface?: string;
   /** The argument of an ANY / ANY_<type> input, wrapped by any-inputs.ts or the type checker: its one argument is the value. */
   anyArgument?: AnyArgument;
 }

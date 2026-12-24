@@ -23354,6 +23354,24 @@ export class CodeGenerator {
     }
   }
 
+  /** Interfaces of several types selected from: each as the one that is the base of all. */
+  private selectAsInterface(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const name = expr.selectedInterface;
+    if (name === undefined) return;
+    const selector = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || /^(G|K)$/i.test(a.name)),
+    );
+    expr.arguments.forEach((a, i) => {
+      if (i === selector || isEnEnoArgument(a)) return;
+      args[i] = `static_cast<${this.typeInBody({ name })}>(${args[i]})`;
+    });
+  }
+
   /** A MUX selector that may exceed INT, clamped in its own type: out of range takes the last input. */
   private clampMuxSelector(args: string[], expr: FunctionCallExpression): void {
     const index = expr.arguments.findIndex(
@@ -24714,6 +24732,7 @@ export class CodeGenerator {
         }
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           this.widenTemporalInputs(args, expr);
+          this.selectAsInterface(args, expr);
         }
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
