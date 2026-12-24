@@ -16,7 +16,10 @@ import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const LIBS_DIR = path.resolve(__dirname, "../../libs");
 const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
-const libraries = discoverStlibs(LIBS_DIR);
+/** The standard library alone: OSCAT has a DAY_OF_WEEK of its own. */
+const libraries = discoverStlibs(LIBS_DIR).filter(
+  (l) => l.manifest.name === "iec-standard-fb",
+);
 
 const SETS = [
   ["default", {}],
@@ -66,6 +69,26 @@ int main() {
     .trim()
     .split("\n");
 }
+
+/** The CLI run on the test file `test`. */
+const runTestFile = (test: string) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-preset-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "s.st"),
+      "FUNCTION_BLOCK F END_FUNCTION_BLOCK\n",
+    );
+    fs.writeFileSync(path.join(dir, "t.st"), test);
+    const r = spawnSync(
+      process.execPath,
+      [CLI_PATH, "s.st", "--test", "t.st"],
+      { cwd: dir, encoding: "utf-8" },
+    );
+    return { status: r.status, text: r.stdout + r.stderr };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
 
 describe.skipIf(!hasGpp)("a TIME preset near the maximum", () => {
   const kinds = ["TON", "TOF", "TP", "TON_TIME", "TOF_TIME", "TP_TIME"];
@@ -255,39 +278,22 @@ END_PROGRAM
 });
 
 describe("an LTIME preset in a test file", () => {
-  const cli = (test: string, ...flags: string[]) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-preset-test-"));
-    try {
-      fs.writeFileSync(
-        path.join(dir, "s.st"),
-        "FUNCTION_BLOCK F END_FUNCTION_BLOCK\n",
-      );
-      fs.writeFileSync(path.join(dir, "t.st"), test);
-      const r = spawnSync(
-        process.execPath,
-        [CLI_PATH, "s.st", "--test", "t.st", ...flags],
-        { cwd: dir, encoding: "utf-8" },
-      );
-      return { status: r.status, text: r.stdout + r.stderr };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  };
-
   it("is refused where it does not fit", () => {
     for (const [vars, body] of [
       ["t : TON;", "t(IN := TRUE, PT := LTIME#50d);"],
       ["t : TON;", "t.PT := LTIME#50d;"],
       ["t : TON := (PT := LTIME#500us);", "t();"],
     ]) {
-      const r = cli(`TEST 'a'\nVAR ${vars} END_VAR\n${body}\nEND_TEST\n`);
+      const r = runTestFile(
+        `TEST 'a'\nVAR ${vars} END_VAR\n${body}\nEND_TEST\n`,
+      );
       expect(r.status).toBe(1);
       expect(r.text).toContain(`error: ${NO_FIT("TON")}`);
     }
   });
 
   it.skipIf(!hasGpp)("times what fits, with a warning for a variable", () => {
-    const r = cli(`TEST 'a'
+    const r = runTestFile(`TEST 'a'
 VAR t, v : TON; u : TON := (PT := LTIME#5ms); l : LTIME := LTIME#5ms; END_VAR
 t(TRUE, LTIME#5ms); u(IN := TRUE); v(IN := TRUE, PT := l);
 ADVANCE_TIME(T#4ms);
@@ -516,5 +522,94 @@ END_PROGRAM
       "Expected `;`, found `IF`.",
     ]);
     expect(errorsOf("Seven()")).toEqual(["Expected `;`, found `END_PROGRAM`."]);
+  });
+});
+
+describe("Table 36 functions in a STRUCT field's default", () => {
+  const errorsOf = (source: string, options = {}): string[] =>
+    compile(source, { ...options, libraries }).errors.map((e) => e.message);
+
+  it.each(SETS)("are taken (%s)", (_, options) => {
+    expect(
+      errorsOf(
+        `TYPE S : STRUCT x : DATE := CONCAT_DATE(2024, 2, 29); y : INT := DAY_OF_WEEK(D#2024-02-29); END_STRUCT; END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM
+`,
+        options,
+      ),
+    ).toEqual([]);
+  });
+
+  it("are no constant where a FUNCTION of the name or a variable is", () => {
+    const refused = (declared: string, value: string): string[] =>
+      errorsOf(`${declared}
+TYPE S : STRUCT x : DATE := ${value}; END_STRUCT; END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM
+`);
+    expect(
+      refused(
+        "FUNCTION CONCAT_DATE : DATE VAR_INPUT a, b, c : INT; END_VAR END_FUNCTION",
+        "CONCAT_DATE(2024, 2, 29)",
+      ),
+    ).toEqual([
+      "The default of STRUCT field 'S.x' must be a constant expression: 'CONCAT_DATE' is a FUNCTION call",
+    ]);
+    expect(
+      refused("FUNCTION Year : INT END_FUNCTION", "CONCAT_DATE(Year(), 2, 29)"),
+    ).toEqual([
+      "The default of STRUCT field 'S.x' must be a constant expression: 'Year' is a FUNCTION call",
+    ]);
+    expect(
+      refused("VAR_GLOBAL g : INT; END_VAR", "CONCAT_DATE(g, 2, 29)"),
+    ).toEqual([
+      "The default of STRUCT field 'S.x' must be a constant expression: 'g' is a global variable, not a constant",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("give the field its value", () => {
+    const seconds = (text: string): number => Date.parse(text) / 1000;
+    expect(
+      run(
+        `VAR_GLOBAL CONSTANT K : INT := 2024; END_VAR
+TYPE
+  P : STRUCT d : DATE; END_STRUCT;
+  S : STRUCT
+    x : DATE := CONCAT_DATE(K, MONTH := 2, DAY := 29);
+    t : TOD := CONCAT_TOD(1, 2, 3, 4);
+    a : ARRAY[0..1] OF DATE := [2(CONCAT_DATE(K, 3, 1))];
+    p : P := (d := CONCAT_DATE(K, 1, 1));
+    l : LINT := DATE_TO_LINT(CONCAT_DATE(1970, 1, 2)) + 1;
+    e : DATE := CONCAT_DATE(y, 2, 29);
+    y : INT := 2020;
+  END_STRUCT;
+  U : STRUCT s : S; v : S := (x := CONCAT_DATE(2000, 1, 1)); END_STRUCT;
+END_TYPE
+FUNCTION_BLOCK F
+VAR_OUTPUT o : LINT; END_VAR
+VAR s : S; END_VAR
+o := DATE_TO_LINT(s.x);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR u : U; f : F; x, t, a, p, l, e, v, o : LINT; END_VAR
+x := DATE_TO_LINT(u.s.x); t := TOD_TO_LINT(u.s.t); a := DATE_TO_LINT(u.s.a[1]);
+p := DATE_TO_LINT(u.s.p.d); l := u.s.l; e := DATE_TO_LINT(u.s.e);
+v := DATE_TO_LINT(u.v.x);
+f(o => o);
+END_PROGRAM
+`,
+        ["X", "T", "A", "P", "L", "E", "V", "O"],
+      ),
+    ).toEqual([
+      [
+        seconds("2024-02-29"),
+        3723004,
+        seconds("2024-03-01"),
+        seconds("2024-01-01"),
+        86401,
+        seconds("2020-02-29"),
+        seconds("2000-01-01"),
+        seconds("2024-02-29"),
+      ].join(" "),
+    ]);
   });
 });
