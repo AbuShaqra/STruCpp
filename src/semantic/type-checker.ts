@@ -19210,7 +19210,9 @@ export class TypeChecker {
         (base !== owner.name.toUpperCase() &&
           blockNamed(this.ast, base) !== undefined) ||
         this.interfaceNamed(base) !== undefined ||
-        this.symbolTables.lookupFunctionBlock(base) !== undefined
+        this.symbolTables.lookupFunctionBlock(base) !== undefined ||
+        (base !== owner.name.toUpperCase() &&
+          this.lookupMember(base, expr.methodName) !== undefined)
       ) {
         owner = { ...owner, name: base };
       }
