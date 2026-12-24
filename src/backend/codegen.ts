@@ -1514,7 +1514,7 @@ export class CodeGenerator {
   private stdRegistry: StdFunctionRegistry;
 
   /** Warnings collected during code generation */
-  private codegenWarnings: Array<{
+  protected codegenWarnings: Array<{
     message: string;
     line?: number;
     column?: number;
@@ -10541,7 +10541,7 @@ export class CodeGenerator {
    * its range when that is a subrange: undefined for any other type. An
    * integer literal inside the range needs no check.
    */
-  private subrangeChecked(
+  protected subrangeChecked(
     type: TypeShape | undefined,
     value: string,
     valueExpr: Expression | undefined,

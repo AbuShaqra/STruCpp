@@ -21541,6 +21541,18 @@ export class TypeChecker {
       }
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
       const name = arg.name.toUpperCase();
+      const checked = this.errors.length;
+      // `r := REF(g)` binds `g`, as in a REFERENCE TO's initial value
+      const binds = unparenthesized(arg.value).kind === "RefExpression";
+      for (const { type } of binds ? [] : taken) {
+        if (this.errors.length > checked) break;
+        this.validateReferenceToArguments(
+          [{ name, type, inOut: false }],
+          [arg],
+          scope,
+        );
+      }
+      if (this.errors.length > checked) continue;
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
@@ -26873,10 +26885,47 @@ export class TypeChecker {
         return;
       }
       const source = this.declaredReferenceShape(value, scope);
+      if (this.givesPropertyValue(value, source, scope)) {
+        fail(
+          `REFERENCE TO input '${input.name}' needs a variable to refer to, not the value a PROPERTY gives`,
+        );
+        return;
+      }
       if (!source) return;
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);
     });
+  }
+
+  /** Whether `value` reads a PROPERTY that gives a value, not a REFERENCE TO. */
+  private givesPropertyValue(
+    value: VariableExpression,
+    shape: ReferenceShape | undefined,
+    scope: Scope,
+  ): boolean {
+    if (!this.namesProperty(value, scope, true)) return false;
+    const bare = value.fieldAccess.length === 0 && !value.isDereference;
+    // In its own accessors the name is the result or the value to set
+    if (bare && value.name.toUpperCase() === this.currentPropertyName) {
+      return false;
+    }
+    const root = value.name.toUpperCase();
+    const own = this.currentFBName;
+    let given = shape;
+    if (own !== undefined && (bare || root === "THIS" || root === "SUPER")) {
+      const owner = root === "SUPER" ? this.fbExtends(own) : own;
+      const name = bare ? value.name : value.fieldAccess[0];
+      const type =
+        owner !== undefined && name !== undefined
+          ? this.fbPropertyType(owner, name)
+          : undefined;
+      if (type === undefined) return false;
+      given = referenceShapeOf(type) ?? { chain: [], base: type.name };
+    }
+    return (
+      given !== undefined &&
+      this.aliasExpandedShape(given).chain[0] !== "reference_to"
+    );
   }
 
   /** `f : FB := (Cfg := k)`: SET of a REFERENCE TO property gets a reference to `k`. */

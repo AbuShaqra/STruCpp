@@ -200,6 +200,28 @@ export class TestCodeGenerator extends CodeGenerator {
     return [...this.codegenErrors];
   }
 
+  /** The warnings code generation has given so far, as compile() gives a program's. */
+  collectedWarnings(): ReadonlyArray<{
+    message: string;
+    line?: number;
+    column?: number;
+    file?: string;
+  }> {
+    return [...this.codegenWarnings];
+  }
+
+  /** The value a mocked FUNCTION returns, checked as its own store of its result. */
+  emitMockedResult(
+    value: Expression,
+    cppType: string,
+    fn: Pick<FunctionDeclaration, "name" | "returnType">,
+  ): string {
+    const code = this.emitInitializer(value, cppType, fn.returnType.name);
+    return (
+      this.subrangeChecked(fn.returnType, code, value, fn.name, value) ?? code
+    );
+  }
+
   /**
    * Populate known type sets from the AST.
    * Mirrors what CodeGenerator.generate() does at startup so that
