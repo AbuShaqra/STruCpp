@@ -1706,10 +1706,11 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     obj.formatVersion !== 1 &&
     obj.formatVersion !== 2 &&
     obj.formatVersion !== 3 &&
-    obj.formatVersion !== 4
+    obj.formatVersion !== 4 &&
+    obj.formatVersion !== 5
   ) {
     throw new LibraryManifestError(
-      "Invalid stlib archive: 'formatVersion' must be 1, 2, 3 or 4",
+      "Invalid stlib archive: 'formatVersion' must be 1, 2, 3, 4 or 5",
     );
   }
   const formatVersion = obj.formatVersion;

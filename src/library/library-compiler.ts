@@ -79,6 +79,7 @@ import {
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
 import { dedupeStlibArchives } from "./library-base.js";
+import { recordedCppRenames } from "./clash-renames.js";
 import {
   mangledMemberName,
   collisionsIn,
@@ -634,7 +635,10 @@ function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
 /** The format of an archive: an older compiler refuses what it would misread (see StlibArchive). */
 function archiveFormatVersion(
   manifest: LibraryManifest,
+  chunks: LibraryChunk[],
+  dependencies: readonly StlibArchive[],
 ): StlibArchive["formatVersion"] {
+  if (recordedCppRenames([{ chunks }], dependencies).size > 0) return 5;
   if (manifest.types.some((t) => t.fields?.some((f) => f.bit === true))) {
     return 4;
   }
@@ -2532,6 +2536,8 @@ export function compileLibrary(
       warnings,
     };
   }
+  // As the compile named them: `X__NS` is a dependency's declaration
+  const usedLibraries = [...(emitted.usedLibraries ?? dependencies)];
   // Slice emitted code into per-symbol chunks via the boundary markers.
   const { chunks, cleanHeader, cleanCpp } = buildChunks(
     emitted.headerCode,
@@ -2539,7 +2545,7 @@ export function compileLibrary(
     "\n",
     emitted.ast,
     options.name,
-    dependencies,
+    usedLibraries,
     emitted.fbInitGlobals,
   );
 
@@ -2557,7 +2563,7 @@ export function compileLibrary(
     renamed,
     result,
     chunks,
-    dependencies,
+    dependencies: usedLibraries,
     sources,
     features: dialect.features,
     ...(options.globalConstants !== undefined
@@ -2570,7 +2576,7 @@ export function compileLibrary(
     builtManifest,
     chunks,
     emitted.libraryReexports ?? [],
-    dependencies,
+    usedLibraries,
   );
 
   // Guard AFTER both lists are assembled: the ST symbols and the native ones
@@ -2784,7 +2790,11 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    formatVersion: archiveFormatVersion(manifest),
+    formatVersion: archiveFormatVersion(
+      manifest,
+      libResult.chunks ?? [],
+      dedupeStlibArchives(options.dependencies ?? []),
+    ),
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: dedupeStlibArchives(options.dependencies ?? []).map((d) => ({
@@ -2975,6 +2985,7 @@ export function compileLibraries(
   const emittedAst = emitted.compileResult.ast;
   const emittedResult = emitted.compileResult;
   const ownership = emitted.ownership;
+  const usedLibraries = [...(emittedResult.usedLibraries ?? dependencies)];
   const sourceByKey = new Map(
     sources.map((source) => [
       `${source.library.toUpperCase()}\u0000${source.fileName}`,
@@ -3011,7 +3022,7 @@ export function compileLibraries(
     emittedAst,
     group.libraries.map((library) => library.name),
     ownership,
-    dependencies,
+    usedLibraries,
     fbInitByLibrary,
   );
   if (groupChunks.errors.length > 0) {
@@ -3050,10 +3061,10 @@ export function compileLibraries(
     options.globalConstants ?? {},
     typeSizeOptions(
       dialect.features,
-      dependencies,
+      usedLibraries,
       defaultStringLength(dialect.features),
     ),
-    dependencies,
+    usedLibraries,
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];
@@ -3072,7 +3083,7 @@ export function compileLibraries(
       renamed,
       result: initial.compileResult,
       chunks,
-      dependencies,
+      dependencies: usedLibraries,
       sources: librarySources,
       constantValues,
       features: dialect.features,
@@ -3102,7 +3113,11 @@ export function compileLibraries(
       dependencyErrors,
     );
     const archive: StlibArchive = {
-      formatVersion: archiveFormatVersion(builtWithHeaders),
+      formatVersion: archiveFormatVersion(
+        builtWithHeaders,
+        chunks,
+        dependencies,
+      ),
       manifest: builtWithHeaders,
       chunks,
       dependencies: archiveDependencies,

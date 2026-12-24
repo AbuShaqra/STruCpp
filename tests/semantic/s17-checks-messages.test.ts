@@ -346,7 +346,7 @@ END_PROGRAM
     ).toEqual({
       errors: [],
       warnings: [
-        "'kn' is ambiguous: the libraries 'lka' and 'lkb' declare it, and the bare name takes the declaration of 'lka', the first loaded. Write LKA.KN to name it explicitly",
+        "'kn' is ambiguous: the libraries 'lka' and 'lkb' declare it, and the bare name takes the declaration of 'lka', the first loaded. Write LKA.KN or LKB.KN to choose one",
       ],
     });
   });
@@ -364,7 +364,7 @@ VAR N : INT := 7; a : ARRAY[0..LC.N] OF INT; END_VAR
 END_PROGRAM
 `;
     expect(diagnostics(source, {}, [stripped]).errors).toEqual([
-      "'LC.N' names the 'N' of library lc, which a declaration of the same name hides here",
+      "The bounds of an ARRAY must be integer constants: 'LC.N' is a library constant, which carries no value here",
     ]);
     expect(diagnostics(source, { features: [] }, [stripped]).errors).toEqual([
       "Qualifying 'N' by the namespace of library lc needs the feature library_namespaces",

@@ -423,13 +423,13 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1, 2, 3 or 4");
+      ).toThrow("'formatVersion' must be 1, 2, 3, 4 or 5");
     });
 
     it("should reject invalid formatVersion", () => {
       expect(() =>
         loadStlibArchive({
-          formatVersion: 5,
+          formatVersion: 6,
           manifest: {
             name: "lib",
             version: "1.0.0",
@@ -443,7 +443,7 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1, 2, 3 or 4");
+      ).toThrow("'formatVersion' must be 1, 2, 3, 4 or 5");
     });
 
     it("should reject missing manifest", () => {

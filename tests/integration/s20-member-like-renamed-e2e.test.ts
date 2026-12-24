@@ -5,7 +5,7 @@
  * block FB_Q_d has an input named G_S. A program calling the bare G_S (the
  * first library's) and extending FB_Q_d builds and runs: the block's input
  * is no use of its library's G_S, so nothing is renamed. Needing both
- * libraries' G_S beside that member is still refused. A call by a scalar
+ * libraries' G_S leaves that member as it is. A call by a scalar
  * member's name and a read by a METHOD's name stay uses of the library's
  * FUNCTION and global (review of item 100).
  */
@@ -82,7 +82,7 @@ describe("S20 item 100: a library block member named like another library's FUNC
     expect(r.cppCode + r.headerCode).not.toMatch(/G_S__LQD/);
   });
 
-  it("needing both libraries' FUNCTION beside that member is still refused", () => {
+  it("keeps that member when both libraries' FUNCTION are needed", () => {
     const r = compile(
       `PROGRAM Main
 VAR u : LQD.FB_Q_LQD; x : INT; END_VAR
@@ -91,9 +91,9 @@ END_PROGRAM
 `,
       { features: ON, libraries: LIBS() },
     );
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "Library 'LQD' has a member named 'G_S', like the 'G_S' of library 'LQD' that is renamed beside another library's: not supported",
-    ]);
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toMatch(/G_S\(1\), G_S__LQD\(2\)/);
+    expect(r.headerCode).toMatch(/IEC_INT G_S;/);
   });
 });
 

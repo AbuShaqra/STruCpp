@@ -45,6 +45,7 @@ import {
   clashRenameRefusal,
   clashRenameTakenBy,
   clashRenamedName,
+  sharesCppName,
   type ClashRenames,
 } from "../library/clash-renames.js";
 
@@ -100,6 +101,8 @@ interface NamespaceInfo {
   functions: Set<string>;
   /** Upper-cased global names of an archive. */
   globals?: ReadonlySet<string>;
+  /** Upper-cased names of an archive's types, blocks and INTERFACEs. */
+  types?: ReadonlySet<string>;
   /** Upper-cased names the archive emits under a `cppName`. */
   cppNamed: Set<string>;
   /** Upper-cased declared type/interface/FB name -> emitted C++ name (`cppName`). */
@@ -154,8 +157,7 @@ export interface LibraryNamespaceOptions {
   /**
    * Filled with each library declaration a qualified name reaches past the
    * one its bare name resolves to: it is lowered to its renamed name
-   * (see clash-renames.ts). Without it (a library being compiled: its
-   * archive must not record renamed names), such a name is refused.
+   * (see clash-renames.ts). Without it such a name is refused.
    */
   clashRenames?: ClashRenames;
   /** The program is compiled already, with these renames: a name takes only one of them, or one its archives hold. */
@@ -365,6 +367,14 @@ export function lowerLibraryNamespaces(
     if (from === undefined) return info;
     return [...namespaces.values()].find((n) => n.library === from) ?? info;
   };
+  /** The bundled libraries whose declarations a user library's replace. */
+  const overridable = new Set(
+    archives
+      .filter(
+        ({ manifest: m }) => m.isBuiltin && m.name !== STD_FUNCTIONS_LIBRARY,
+      )
+      .map((a) => a.manifest.name),
+  );
   /** Each upper-cased name → the library whose declaration is used (the first). */
   const owner = new Map<string, string>();
   /** The same, among the libraries other than the standard functions'. */
@@ -402,6 +412,11 @@ export function lowerLibraryNamespaces(
       info.functions.add(d.name.toUpperCase());
     }
     info.globals = new Set((m.globals ?? []).map((g) => g.name.toUpperCase()));
+    info.types = new Set(
+      [...m.types, ...m.functionBlocks, ...(m.interfaces ?? [])].map((d) =>
+        d.name.toUpperCase(),
+      ),
+    );
     const recordCppName = (
       d: { name: string; cppName?: string },
       kind: "type" | "value" | "function",
@@ -423,8 +438,15 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       info.names.add(upper);
-      if (!owner.has(upper)) owner.set(upper, m.name);
-      if (!libraryOwner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
+      const before = owner.get(upper);
+      // A user library's declaration replaces a bundled one (override-library.ts)
+      const replaces =
+        before !== undefined && !m.isBuiltin && overridable.has(before);
+      if (before === undefined || replaces) owner.set(upper, m.name);
+      if (
+        (!libraryOwner.has(upper) || replaces) &&
+        m.name !== STD_FUNCTIONS_LIBRARY
+      ) {
         libraryOwner.set(upper, m.name);
       }
     }
@@ -830,8 +852,11 @@ export function lowerLibraryNamespaces(
     const recordedEmitted =
       expected === "type"
         ? (info.emittedTypeNames.get(upper) ??
-          info.emittedValueNames.get(upper) ??
-          info.emittedFunctionNames.get(upper))
+          // The C++ name of a global beside the type is not the type's
+          (info.types?.has(upper) === true
+            ? undefined
+            : (info.emittedValueNames.get(upper) ??
+              info.emittedFunctionNames.get(upper))))
         : expected === "call"
           ? (info.emittedFunctionNames.get(upper) ??
             info.emittedValueNames.get(upper) ??
@@ -840,10 +865,14 @@ export function lowerLibraryNamespaces(
             info.emittedFunctionNames.get(upper) ??
             info.emittedTypeNames.get(upper));
     const owning = archives.find((a) => a.manifest.name === info.library);
-    // Its C++ name is an earlier library's too (`MID__L`): renamed beside it
+    const firstOwner = owner.get(upper);
+    // Its C++ name is an earlier library's too (`MID__L`, `SQRT_`): renamed beside it
     if (
       recordedEmitted !== undefined &&
       owning !== undefined &&
+      (sharesCppName(archives, owning, upper) ||
+        (firstOwner !== info.library &&
+          firstOwner !== STD_FUNCTIONS_LIBRARY)) &&
       options.clashRenames !== undefined &&
       clashRenameRefusal(owning, upper, archives) === undefined &&
       clashRenameTakenBy(archives, upper, info.library) === undefined
@@ -870,14 +899,6 @@ export function lowerLibraryNamespaces(
         used !== STD_FUNCTIONS_LIBRARY &&
         archive !== undefined &&
         clashRenameRefusal(archive, upper, archives) === undefined;
-      if (renamable && options.clashRenames === undefined) {
-        report(
-          `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}': ` +
-            `a library being compiled can use only the first library's declaration of a name two libraries declare`,
-          span,
-        );
-        return undefined;
-      }
       // Its new name taken: refused here, so analysis never binds it to the other declaration
       const takenBy = renamable
         ? (clashRenameTakenBy(archives, upper, info.library) ??
@@ -923,6 +944,7 @@ export function lowerLibraryNamespaces(
         ...(manifest?.types ?? []),
         ...(manifest?.functionBlocks ?? []),
         ...(manifest?.functions ?? []),
+        ...(manifest?.interfaces ?? []),
         ...(manifest?.globals ?? []),
       ].some((d) => (d.cppName ?? d.name).toUpperCase() === renamed)
     ) {

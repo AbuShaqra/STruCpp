@@ -82,19 +82,19 @@ describe("library constants: namespaces, shadowing and held values", () => {
     `PROGRAM Main\nVAR ${vars} END_VAR\n${body}\nEND_PROGRAM`;
   const ns = { features: ["+library_namespaces"] };
 
-  it("two libraries declaring a name: the qualifier and the bare name both take the first", () => {
+  it("two libraries declaring a name: the qualifier names each, the bare name the first", () => {
     const two = [lib("la", LA), lib("lb", LB)];
     expect(run(program("a : ARRAY[0..LA.N] OF INT;"), two, ns).errors).toEqual(
       [],
     );
-    expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual([
-      "'lb.N' names the 'N' of library lb, but library la also declares 'N' and its one is used; a name two libraries declare cannot be qualified",
-    ]);
+    expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual(
+      [],
+    );
     for (const vars of ["a : ARRAY[0..N] OF INT;", "s : INT(0..N);"]) {
       expect(run(program(vars), two, ns)).toEqual({
         errors: [],
         warnings: [
-          "'N' is ambiguous: the libraries 'la' and 'lb' declare it, and the bare name takes the declaration of 'la', the first loaded. Write la.N to name it explicitly",
+          "'N' is ambiguous: the libraries 'la' and 'lb' declare it, and the bare name takes the declaration of 'la', the first loaded. Write la.N or lb.N to choose one",
         ],
       });
     }
@@ -227,16 +227,14 @@ END_FUNCTION_BLOCK`,
     ]);
   });
 
-  it("NS.N in a bound hidden by a variable is named once, as in an expression", () => {
+  it("NS.N in a bound is the library's beside a variable of the name", () => {
     expect(
       run(
         program("N : INT := 7; a : ARRAY[0..LC.N] OF INT;"),
         [lib("lc", LC)],
         ns,
       ).errors,
-    ).toEqual([
-      "'lc.N' names the 'N' of library lc, which a declaration of the same name hides here",
-    ]);
+    ).toEqual([]);
   });
 
   it("a CASE label naming a variable that hides a library constant is no constant", () => {

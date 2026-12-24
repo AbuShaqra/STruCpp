@@ -74,8 +74,6 @@ export type AmbiguousLibraryNames = ReadonlyMap<string, AmbiguousName>;
 export interface AmbiguousNameOptions {
   /** The feature library_namespaces is on. */
   namespaces: boolean;
-  /** A library is being compiled: `NS.X` past the first library's is refused there. */
-  libraryCompile?: boolean;
   /** Sibling libraries of a multi-library group compile: their qualifiers are known. */
   siblings?: readonly SiblingLibraryNamespace[];
 }
@@ -139,8 +137,7 @@ export function ambiguousLibraryNames(
           options.namespaces &&
           (first ||
             archiveHasCppName(archive, upper) ||
-            (options.libraryCompile !== true &&
-              clashRenameRefusal(archive, upper, effective) === undefined)),
+            clashRenameRefusal(archive, upper, effective) === undefined),
       });
       byName.set(upper, list);
     }

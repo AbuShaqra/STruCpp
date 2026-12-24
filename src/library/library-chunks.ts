@@ -587,7 +587,11 @@ function blockMemberScope(
     seen.add(base);
     let entry: LibraryManifest["functionBlocks"][number] | undefined;
     for (const dep of dependencies) {
-      entry = declarationNamed(dep.manifest.functionBlocks, base);
+      const { functionBlocks } = dep.manifest;
+      const cppName = base;
+      entry =
+        declarationNamed(functionBlocks, base) ??
+        functionBlocks.find((f) => f.cppName?.toUpperCase() === cppName);
       if (entry !== undefined) break;
     }
     if (entry === undefined) break;
@@ -676,7 +680,9 @@ function chunkDepIndex(
   const blocks = new Set([
     ...ast.functionBlocks.map((f) => f.name.toUpperCase()),
     ...dependencies.flatMap((d) =>
-      d.manifest.functionBlocks.map((f) => f.name.toUpperCase()),
+      d.manifest.functionBlocks.flatMap((f) =>
+        [f.name, f.cppName ?? f.name].map((n) => n.toUpperCase()),
+      ),
     ),
   ]);
   const isBlock = (upper: string): boolean => blocks.has(upper);
@@ -715,7 +721,9 @@ function chunkDepIndex(
       const members = new Set(
         (t.members ?? []).map((m) => m.name.toUpperCase()),
       );
-      if (!enumMembersOf.has(typeUpper)) enumMembersOf.set(typeUpper, members);
+      for (const name of [typeUpper, t.cppName?.toUpperCase() ?? typeUpper]) {
+        if (!enumMembersOf.has(name)) enumMembersOf.set(name, members);
+      }
       if (t.qualifiedOnly === true) continue;
       for (const upper of members) {
         if (!ownDeclared.has(upper) && !enumOwnerOf.has(upper)) {
