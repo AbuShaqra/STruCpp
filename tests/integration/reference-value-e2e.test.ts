@@ -327,6 +327,27 @@ END_FUNCTION_BLOCK
 ${program("g : G;", "r[0] := DINT_TO_INT(g.M());")}`,
     expected: "7777 0 0 0 0 0 0 0",
   },
+  {
+    name: "an output of a nested call is stored before the outer call or block runs",
+    sets: ALL,
+    source: `VAR_GLOBAL gg : INT; END_VAR
+FUNCTION F : INT VAR_OUTPUT o : INT; END_VAR o := 5; F := 7; END_FUNCTION
+FUNCTION H : INT VAR_INPUT x : INT; END_VAR H := x * 10 + gg; END_FUNCTION
+FUNCTION_BLOCK K VAR_INPUT x : INT; y : INT; END_VAR VAR_OUTPUT z : INT; END_VAR
+z := x * 100 + y * 10 + gg;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B
+METHOD PUBLIC M : INT VAR_INPUT x : INT; END_VAR M := x * 10 + gg; END_METHOD
+END_FUNCTION_BLOCK
+${program(
+  "p : REF_TO INT := REF(gg); k : K; b : B;",
+  `gg := 1; r[0] := H(F(o => p^));
+gg := 1; k(x := F(o => p^)); r[1] := k.z;
+gg := 1; k(x := F(o => p^), y := gg); r[2] := k.z;
+gg := 1; r[3] := b.M(F(o => p^));`,
+)}`,
+    expected: "75 705 755 75 0 0 0 0",
+  },
 ];
 
 describe.skipIf(!hasGpp)("values reached through references", () => {

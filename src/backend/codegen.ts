@@ -12681,6 +12681,15 @@ export class CodeGenerator {
           mark(lca as Expression, this.sequencedCalls);
           ok = true;
         } else if (
+          lca?.kind === "FunctionCallExpression" &&
+          this.getFBInvocationType(
+            (lca as FunctionCallExpression).functionName,
+            (lca as FunctionCallExpression).instance,
+          ) !== undefined
+        ) {
+          // A block's arguments are stored one by one, in order
+          ok = true;
+        } else if (
           lca === stmt &&
           x === target &&
           x.kind === "VariableExpression" &&
@@ -12714,12 +12723,22 @@ export class CodeGenerator {
           p.right === n
         );
       });
+    // An argument of another call, which runs with this one's outputs stored
+    const nested = (call: Expression): boolean =>
+      chain(call)
+        .slice(1)
+        .some(
+          (n) =>
+            n.kind === "FunctionCallExpression" ||
+            n.kind === "MethodCallExpression",
+        );
     for (const { call, args } of copyCalls) {
       // A call with EN/ENO is emitted from a copy of its node: copied around the statement
       const callArgs = (call as FunctionCallExpression | MethodCallExpression)
         .arguments;
       if (this.hasEnEno(callArgs)) continue;
-      if (verdict.get(call) !== true && !guarded(call)) continue;
+      const inPlace = verdict.get(call) ?? nested(call);
+      if (inPlace !== true && !guarded(call)) continue;
       this.globalInOutCallWraps.set(call, args);
       wrapped.push(call);
     }
