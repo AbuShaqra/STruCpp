@@ -126,7 +126,7 @@ export function accessPath(v: VariableExpression): string[] | undefined {
 }
 
 /** `[n]` for an integer literal index (signed), `*` for anything else. */
-function constantIndex(ix: Expression): string {
+export function constantIndex(ix: Expression): string {
   let sign = 1n;
   let e = ix;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
