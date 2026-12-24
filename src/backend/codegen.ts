@@ -6585,6 +6585,10 @@ export class CodeGenerator {
         } else if (method.isOverride) {
           prefix = "";
           suffix = " override";
+        } else if (method.visibility === "PRIVATE") {
+          // A derived block's METHOD of the name is another one
+          prefix = "";
+          suffix = "";
         } else {
           // No C++ `final` for FINAL, which the analyzer checks: a derived
           // block forwards an INTERFACE's method to it (emitInheritedInterfaceOverrides)
@@ -6677,14 +6681,17 @@ export class CodeGenerator {
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
       const pure = prop.isAbstract === true ? " = 0" : "";
+      // A derived block's PROPERTY named as a PRIVATE one is another one
+      const virtual =
+        prop.visibility === "PRIVATE" && pure === "" ? "" : "virtual ";
       if (prop.getter) {
         this.emitHeader(
-          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
+          `    ${virtual}${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
         );
       }
       if (prop.setter) {
         this.emitHeader(
-          `    virtual void set_${prop.name}(${type} ${prop.name})${pure};`,
+          `    ${virtual}void set_${prop.name}(${type} ${prop.name})${pure};`,
         );
       }
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);

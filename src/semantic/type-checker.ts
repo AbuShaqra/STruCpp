@@ -3510,10 +3510,14 @@ export class TypeChecker {
     let block = this.symbolTables.lookupFunctionBlock(typeName);
     // Unknown block: nothing to say
     if (block === undefined) return true;
+    let named = false;
     while (block !== undefined && !seen.has(block)) {
       seen.add(block);
       const prop = declarationNamed(block.declaration.properties, upper);
+      // A base's PRIVATE property is another one than the block's own
+      if (named && prop?.visibility === "PRIVATE") return false;
       if (prop?.[accessor] !== undefined) return true;
+      named ||= prop !== undefined;
       block = this.symbolTables.lookupFunctionBlockBase(block);
     }
     return false;

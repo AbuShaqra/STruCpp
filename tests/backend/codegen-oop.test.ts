@@ -580,7 +580,7 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
       const header = result.headerCode;
       // Public method should follow a public: section
       const publicIdx = header.indexOf("virtual void PUBMETHOD()");
-      const privateIdx = header.indexOf("virtual void PRIVMETHOD()");
+      const privateIdx = header.indexOf("    void PRIVMETHOD()");
       expect(publicIdx).toBeGreaterThan(-1);
       expect(privateIdx).toBeGreaterThan(-1);
 
