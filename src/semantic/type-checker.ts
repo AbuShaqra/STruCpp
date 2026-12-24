@@ -2499,6 +2499,11 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnOutlivingStores(
+            method.varBlocks,
+            method.body,
+            methodScope ?? scope,
+          );
           this.currentReturn = undefined;
         }
         this.currentProgram = undefined;
@@ -2514,6 +2519,7 @@ export class TypeChecker {
         this.currentReturn = { name: func.name, type: func.returnType };
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
+        this.warnOutlivingStores(func.varBlocks, func.body, scope);
         this.currentReturn = undefined;
       }
     }
@@ -2554,6 +2560,11 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnOutlivingStores(
+            method.varBlocks,
+            method.body,
+            methodScope ?? scope,
+          );
           this.currentReturn = undefined;
         }
 
@@ -17197,6 +17208,118 @@ export class TypeChecker {
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
     this.warnUnboundInstanceReferenceReads(ast);
+  }
+
+  /**
+   * An interface or a reference that outlives the call (the result, an output
+   * or in/out, a member, a global) stored with a variable of the FUNCTION or
+   * METHOD, which ends with the call: a use after it reaches nothing.
+   */
+  private warnOutlivingStores(
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    scope: Scope,
+  ): void {
+    const locals = new Map<string, VarDeclaration>();
+    const parameters = new Set<string>();
+    for (const block of varBlocks) {
+      const ends =
+        block.isStatic !== true &&
+        ["VAR", "VAR_TEMP", "VAR_INPUT"].includes(block.blockType);
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          if (ends) locals.set(name.toUpperCase(), decl);
+          else parameters.add(name.toUpperCase());
+        }
+      }
+    }
+    if (locals.size === 0) return;
+    const isLocal = (name: string): boolean =>
+      locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
+    const check = (target: Expression, written: Expression): void => {
+      const source =
+        this.referencedOperand(written) ?? unparenthesized(written);
+      if (
+        target.kind !== "VariableExpression" ||
+        source.kind !== "VariableExpression" ||
+        isLocal(target.name) ||
+        !isLocal(source.name) ||
+        !this.liesInVariable(source, scope)
+      ) {
+        return;
+      }
+      const span = source.sourceSpan;
+      const path = [source.name, ...source.fieldAccess].join(".");
+      const holder = [target.name, ...target.fieldAccess].join(".");
+      this.addWarning(
+        `'${holder}' outlives this call but now refers to '${path}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    };
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (node.kind === "RefAssignStatement") {
+          const { target, source } = node as RefAssignStatement;
+          check(target, source);
+        } else if (node.kind === "AssignmentStatement") {
+          const { target, value } = node as AssignmentStatement;
+          const reference = value.kind === "RefExpression";
+          const instance =
+            !reference &&
+            this.uncomparableOperand(value, scope) !== undefined &&
+            this.holdsInterface(target, scope);
+          if (reference || instance) check(target, value);
+        }
+      });
+    }
+  }
+
+  /** Whether `target` is an interface variable, a result of one included. */
+  private holdsInterface(target: Expression, scope: Scope): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const type =
+      this.accessedDeclaredType(target, scope) ??
+      (this.hasMemberAccess(target)
+        ? undefined
+        : this.resultVariableType(target.name));
+    return type !== undefined && this.isInterfaceDeclType(type);
+  }
+
+  /** Whether `source` is stored in the variable it starts with: no reference, pointer, interface or PROPERTY on the way. */
+  private liesInVariable(source: VariableExpression, scope: Scope): boolean {
+    const steps = source.accessChain ?? [];
+    if (
+      source.isDereference ||
+      steps.some((step) => step.kind === "dereference")
+    ) {
+      return false;
+    }
+    let fields = source.fieldAccess.length;
+    for (let end = steps.length; end >= 0; end--) {
+      const part: VariableExpression = {
+        ...source,
+        accessChain: steps.slice(0, end),
+        fieldAccess: source.fieldAccess.slice(0, fields),
+      };
+      delete part.resolvedType;
+      if (steps[end - 1]?.kind === "field") fields--;
+      const shape = this.declaredReferenceShape(part, scope);
+      const expanded =
+        shape === undefined ? undefined : this.aliasExpandedShape(shape);
+      if (
+        expanded?.chain[0] === "reference_to" ||
+        (end < steps.length &&
+          expanded !== undefined &&
+          (expanded.chain.length > 0 ||
+            this.interfaceNameOf(expanded.base) !== undefined)) ||
+        this.namesProperty(part, scope, true)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
