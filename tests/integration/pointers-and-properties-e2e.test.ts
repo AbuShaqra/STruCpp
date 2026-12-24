@@ -191,3 +191,27 @@ PROGRAM Main VAR f1 : F; END_VAR f1.M(); END_PROGRAM`);
     expect(body("THIS.P")).toHaveLength(3);
   });
 });
+
+describe.skipIf(!hasGpp)("A GET that binds a member of an alias type", () => {
+  it.each([
+    ["UINT", "3", "4"],
+    ["CHAR", "'3'", "'4'"],
+    ["TIME", "T#3s", "T#4s"],
+    ["LDT", "LDT#2024-01-03-0:0:0", "LDT#2024-01-04-0:0:0"],
+  ])("refers to the member of an alias of %s", (type, one, two) => {
+    const block = `TYPE A : ${type}; S : STRUCT f : A; END_STRUCT; END_TYPE
+FUNCTION_BLOCK F VAR_OUTPUT s : A; t : S; u : ARRAY[0..1] OF A; END_VAR
+PROPERTY PUBLIC P : REFERENCE TO ${type} GET P REF= s; END_GET END_PROPERTY
+PROPERTY PUBLIC Q : REFERENCE TO A GET Q REF= t.f; END_GET END_PROPERTY
+PROPERTY PUBLIC V : REFERENCE TO A GET V REF= THIS.u[1]; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+    const main = `PROGRAM Main VAR r : ARRAY[0..2] OF DINT; f1 : F; END_VAR
+f1.P := ${one}; f1.Q := ${two}; f1.V := ${one};
+r[0] := BOOL_TO_DINT(f1.s = ${one}); r[1] := BOOL_TO_DINT(f1.t.f = ${two});
+r[2] := BOOL_TO_DINT(f1.u[1] = ${one});
+END_PROGRAM`;
+    expect(run(block + main)).toBe("1 1 1");
+    expect(run(main, {}, block)).toBe("1 1 1");
+  });
+});
