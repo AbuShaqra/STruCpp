@@ -25454,23 +25454,14 @@ export class TypeChecker {
     }
   }
 
-  /** isOwnResultMember of a FUNCTION. */
+  /** `F.x`, `F[1]`, `F^` in the body of FUNCTION F: a part of its result. */
   private isOwnFunctionResultMember(target: Expression): boolean {
-    return (
-      this.isOwnResultMember(target) &&
-      target.kind === "VariableExpression" &&
-      this.lastResolvedScope?.lookup(target.name)?.kind === "function"
-    );
-  }
-
-  /** `F.x`, `F[1]`, `F^` in the body of FUNCTION or METHOD F: a part of its result. */
-  private isOwnResultMember(target: Expression): boolean {
     return (
       target.kind === "VariableExpression" &&
       target.globalDot === undefined &&
-      this.currentReturn !== undefined &&
-      target.name.toUpperCase() === this.currentReturn.name.toUpperCase() &&
-      this.hasMemberAccess(target)
+      target.name.toUpperCase() === this.currentReturn?.name.toUpperCase() &&
+      this.hasMemberAccess(target) &&
+      this.lastResolvedScope?.lookup(target.name)?.kind === "function"
     );
   }
 
@@ -31207,8 +31198,7 @@ export class TypeChecker {
     if (this.errors.length === errorsBefore || targetType === undefined) return;
     if (
       valueType === undefined ||
-      (this.resultTargetType(target) === undefined &&
-        !this.isOwnResultMember(target))
+      this.resultTargetType(target) === undefined
     ) {
       return;
     }
