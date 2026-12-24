@@ -438,7 +438,18 @@ This file is the summary; that file is the detail.
   A library's variable
   named as its enumeration's value reads as the value when written bare in the program.
 - **`b R= n > 30` reset on `NOT n > 30` (hunt 20, fixed, `fix/reset-condition`, not merged):** `buildSetReset` in `ast-builder.ts` put NOT before the condition without a ParenthesizedExpression, and code generation writes only the
-  parentheses the tree holds. A condition with an operator gave a wrong value or failed in g++. Test: `reset-condition-e2e`. Trap: a tree built in code needs its ParenthesizedExpression nodes.
+  parentheses the tree holds. A condition with an operator gave a wrong value or failed in g++. The same for calls built as operators:
+  `MUL(y, x + 1.0)` of mixed types, `SUB(r, l - l2)`, `MUL_TIME(t + t2, 3)` (`groupedOperand` in `ast-utils.ts`). Tests: `reset-condition-e2e`, `computed-number-values-e2e`. Trap: a tree built in code needs its ParenthesizedExpression nodes.
+- **A METHOD called on the block's own PROPERTY (fixed, `fix/property-call-results`, not merged):** `itf.Clear()` had no type in the type checker, which looked up the
+  head of a dotted call as a variable only. `itf.Clear().Done` was then emitted as a plain member, `TO_STRING(itf.Clear().Now())` without a type and `itf.Clear().AddString(cName)`
+  with a copy back into the constant; all failed in g++. `callHeadType` in `type-checker.ts` now gives the head's type: variable, inherited member, own PROPERTY (also one
+  named like a global, and after `THIS^.`). Test: `property-call-results-e2e` (6 receivers, 7 forms, declaring and derived block).
+- **Compiling with many libraries, renamed declarations (fixed, same branch):** `respellClashRenames` (`clash-renames.ts`) scanned all sources of a library for every renamed name, also
+  without a message to show it in. It now reads them only for a name in a message, once per library. 41 stub packs: 12 s before, 4.5 s now (39b9762: 4.5 s), generated C++ byte-identical.
+  Left: a run without libraries takes 1.3 s against 0.9 s at 39b9762, all in Chevrotain's `performSelfAnalysis` (`containsPath`): the grammar grew. A fixed cost once per process.
+- **Enumeration values past the base type (measured 2026-12-24, Probe157, TwinCAT 4026.29; open):** TwinCAT accepts them without a message and stores the low bits: `INT` 16#FFFF and 65535 are -1,
+  40000 without a base is -25536, `SINT` 16#FF is -1, `DINT` 16#FFFFFFFF is -1, `UINT` -1 is 65535 (warning C0195). A value that needs more bits (`INT` 16#10000) is error C0032.
+  We refuse them all (`checkEnum`, `array-bounds.ts`), and without a base take a DINT where needed. Planned: a TwinCAT-only switch.
 - **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`):** elements and members of constants, SEL, MUX,
   shifts and `TO_INT(4.0)` are folded in bounds, lengths and enumeration values (`readElement`, `standardCall`, `shifted`, `array-bounds.ts`; a shift needs its operand's type, `writtenType`: refused for a sum of USINT or UINT, which the run time holds in 32 bits, and beside a number the type does not hold; NOT of a bit string keeps its width; `TRUNC(3.9)` folds; a REAL outside the conversion's type is refused, the run time clamps it;
   the path is read by `constantPathInitializer`, `constant-values.ts`), in every dialect: Ed. 3 takes any constant expression, and TwinCAT takes them all as bounds

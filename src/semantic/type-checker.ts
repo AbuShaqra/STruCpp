@@ -18762,10 +18762,7 @@ export class TypeChecker {
     if (objType.typeKind === "elementary") {
       objTypeName = (objType as ElementaryType).name;
     } else if (expr.object.kind === "VariableExpression") {
-      const sym = scope.lookup(expr.object.name);
-      if (sym?.kind === "variable") {
-        objTypeName = sym.declaration?.type?.name;
-      }
+      objTypeName = this.callHeadType(expr.object.name, scope)?.name;
     }
 
     if (!objTypeName) return undefined;
@@ -18865,16 +18862,13 @@ export class TypeChecker {
         this.libraryMethodOf(owner, parts[1]!)?.method
       );
     }
-    const sym = scope.lookup(parts[0]!);
-    if (sym?.kind !== "variable") return undefined;
     const typeName = this.blockThroughAliases(
-      (sym.declaration as VarDeclaration | undefined)?.type.name,
+      this.callHeadType(parts[0]!, scope)?.name,
     );
+    if (typeName === undefined) return undefined;
     return (
       this.libraryMethod(typeName, parts[1]!) ??
-      (typeName === undefined
-        ? undefined
-        : this.libraryMethodOf(typeName, parts[1]!)?.method)
+      this.libraryMethodOf(typeName, parts[1]!)?.method
     );
   }
 
@@ -18957,14 +18951,15 @@ export class TypeChecker {
     } else {
       const sym = scope.lookup(object.name);
       base =
-        sym?.kind === "variable" || sym?.kind === "constant"
+        sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
-          : undefined;
+          : this.callHeadType(object.name, scope);
       base ??= this.ownResultType(object.name, scope);
     }
     if (!base) return undefined;
     return this.referredType(
-      resolveAccessType(base, object, this.accessLookup),
+      resolveAccessType(base, object, this.accessLookup) ??
+        resolveAccessType(base, object, this.memberOrPropertyLookup),
     );
   }
 
@@ -19060,11 +19055,10 @@ export class TypeChecker {
       // A member the enclosing FB inherits is checked as its own
       type =
         this.ownResultType(prefix, scope) ??
-        (sym === undefined
-          ? this.inheritedMemberType(prefix)
-          : sym.kind === "variable" || sym.kind === "constant"
-            ? (sym.declaration as VarDeclaration | undefined)?.type
-            : undefined);
+        this.callHeadType(prefix, scope) ??
+        (sym?.kind === "constant"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined);
     }
     if (!type) return;
     const span = expr.sourceSpan;
@@ -19283,8 +19277,8 @@ export class TypeChecker {
         const sym = scope.lookup(parts[0]!);
         if (sym?.kind === "program") {
           owner = sym.name;
-        } else if (sym?.kind === "variable") {
-          const type = (sym.declaration as VarDeclaration | undefined)?.type;
+        } else {
+          const type = this.callHeadType(parts[0]!, scope);
           if (
             type !== undefined &&
             type.arrayDimensions === undefined &&
@@ -19862,6 +19856,11 @@ export class TypeChecker {
 
     const found = this.lookupChainMethod(upper, expr.methodName);
     if (found === "missing") {
+      // A PROPERTY of a block type: its call is refused by lower-property-calls
+      const property = this.fbPropertyType(owner.name, expr.methodName);
+      if (property !== undefined && this.callTargetKind(property) === "fb") {
+        return undefined;
+      }
       error(
         `${isFb ? "Function block" : "Interface"} '${owner.name}' has no method '${expr.methodName}'`,
         expr.methodNameSpan ?? expr.sourceSpan,
@@ -46099,13 +46098,9 @@ export class TypeChecker {
     scope: Scope,
   ): CallInput[] | undefined {
     const parts = expr.functionName.split(".");
-    const sym =
-      parts.length === 2 && expr.instance === undefined
-        ? scope.lookup(parts[0]!)
-        : undefined;
     const typeName =
-      sym?.kind === "variable"
-        ? (sym.declaration as VarDeclaration | undefined)?.type.name
+      parts.length === 2 && expr.instance === undefined
+        ? this.callHeadType(parts[0]!, scope)?.name
         : undefined;
     return (
       this.callInputs(expr, scope) ??
@@ -47158,13 +47153,9 @@ export class TypeChecker {
     scope: Scope,
   ): CallInput[] | undefined {
     const parts = expr.functionName.split(".");
-    const sym =
-      parts.length === 2 && expr.instance === undefined
-        ? scope.lookup(parts[0]!)
-        : undefined;
     const typeName =
-      sym?.kind === "variable"
-        ? (sym.declaration as VarDeclaration | undefined)?.type.name
+      parts.length === 2 && expr.instance === undefined
+        ? this.callHeadType(parts[0]!, scope)?.name
         : undefined;
     const library =
       this.libraryShapedFunctionInputs(expr, scope) ??
@@ -47223,9 +47214,7 @@ export class TypeChecker {
   ): MethodParams | undefined {
     const parts = expr.functionName.split(".");
     if (parts.length !== 2 || expr.instance !== undefined) return undefined;
-    const sym = scope.lookup(parts[0]!);
-    if (sym?.kind !== "variable") return undefined;
-    const type = (sym.declaration as VarDeclaration | undefined)?.type;
+    const type = this.callHeadType(parts[0]!, scope);
     if (type === undefined || (type.referenceKind ?? "none") !== "none") {
       return undefined;
     }
@@ -55016,6 +55005,32 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * The declared type of `head` in `head.M(...)`: a variable's, an inherited
+   * member's or the value type of a PROPERTY of the enclosing block, which
+   * hides a global of its name.
+   */
+  private callHeadType(head: string, scope: Scope): TypeReference | undefined {
+    const sym = scope.lookup(head);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    if (
+      sym !== undefined &&
+      sym !== this.symbolTables.globalScope.lookup(head)
+    ) {
+      return declared;
+    }
+    return (
+      this.inheritedMemberType(head) ??
+      (this.currentFBName !== undefined
+        ? this.fbPropertyType(this.currentFBName, head)
+        : undefined) ??
+      declared
+    );
+  }
+
   /** The type `owner` names in `owner.member(...)`: THIS, SUPER or a variable's type. */
   private callOwnerType(owner: string, scope: Scope): string | undefined {
     const upper = owner.toUpperCase().replace(/\^$/, "");
@@ -55023,9 +55038,7 @@ export class TypeChecker {
     if (upper === "SUPER") {
       return blockNamed(this.ast, this.currentFBName?.toUpperCase())?.extends;
     }
-    const sym = scope.lookup(owner);
-    if (sym?.kind !== "variable") return this.inheritedMemberType(owner)?.name;
-    return (sym.declaration as VarDeclaration | undefined)?.type.name;
+    return this.callHeadType(owner, scope)?.name;
   }
 
   /** The inputs of method `methodName` of an INTERFACE or one it extends. */
@@ -55087,8 +55100,10 @@ export class TypeChecker {
     ) {
       return this.methodInputsOf(sym.name, parts[1]!);
     }
-    if (sym?.kind !== "variable") return undefined;
-    return this.methodInputsOf(sym.declaration?.type?.name, parts[1]!);
+    return this.methodInputsOf(
+      this.callHeadType(parts[0]!, scope)?.name,
+      parts[1]!,
+    );
   }
 
   /**
@@ -55124,8 +55139,8 @@ export class TypeChecker {
     ) {
       return this.methodInputsOf(sym.name, method);
     }
-    if (sym?.kind !== "variable") return undefined;
-    const typeName = sym.declaration?.type?.name;
+    const typeName = this.callHeadType(parts[0]!, scope)?.name;
+    if (typeName === undefined) return undefined;
     return (
       this.methodInputsOf(typeName, method) ??
       (typeName !== undefined
@@ -55248,9 +55263,7 @@ export class TypeChecker {
     ) {
       return this.methodCallArgumentsOf(sym.name, method);
     }
-    if (sym?.kind !== "variable") return undefined;
-    const typeName = (sym.declaration as VarDeclaration | undefined)?.type
-      ?.name;
+    const typeName = this.callHeadType(parts[0]!, scope)?.name;
     return typeName === undefined
       ? undefined
       : this.methodCallArgumentsOf(typeName, method);
@@ -55385,11 +55398,7 @@ export class TypeChecker {
       owner =
         sym?.kind === "program"
           ? sym.name
-          : sym?.kind === "variable"
-            ? this.blockThroughAliases(
-                (sym.declaration as VarDeclaration | undefined)?.type.name,
-              )
-            : undefined;
+          : this.blockThroughAliases(this.callHeadType(parts[0]!, scope)?.name);
     }
     const method = parts[1]!.toUpperCase();
     const pending = owner !== undefined ? [owner.toUpperCase()] : [];
