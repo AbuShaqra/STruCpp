@@ -235,6 +235,8 @@ export interface FunctionDeclaration extends ASTNode {
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
   body: Statement[];
+  /** Set by `{attribute 'linkalways'}`: compiled though no PROGRAM uses it. */
+  linkAlways?: true;
 }
 
 /**
@@ -255,6 +257,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   /** ACTION blocks written inside the FUNCTION_BLOCK, after its body. */
   actions: ActionDeclaration[];
   body: Statement[];
+  /** Set by `{attribute 'linkalways'}`: compiled though no PROGRAM uses it. */
+  linkAlways?: true;
 }
 
 /**
@@ -396,6 +400,8 @@ export interface VarBlock extends ASTNode {
   globalListName?: string;
   /** Set by `{attribute 'qualified_only'}`: its variables are reached only qualified by the list name. */
   qualifiedOnly?: true;
+  /** Set by `{attribute 'linkalways'}`: its list is compiled though no PROGRAM uses it. */
+  linkAlways?: true;
   /** The enumeration with a bare value of this block's variables' name, which made the block qualified-only. */
   enumWithName?: string;
   /**

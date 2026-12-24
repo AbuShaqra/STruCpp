@@ -135,3 +135,80 @@ ${main("f")}`,
     ).toBe("421");
   });
 });
+
+describe("{attribute 'linkalways'} on what no PROGRAM uses", () => {
+  const LINKED = "{attribute 'linkalways'}\n";
+  const PRAGMA = "Pragma ignored: {attribute 'linkalways'}";
+  const UNDECLARED = "Undeclared variable 'nope'";
+  const BAD = "VAR i : INT; END_VAR\ni := nope;\n";
+  const unused = { features: ["+unused_declarations"] };
+  const block = `FUNCTION_BLOCK A\n${BAD}END_FUNCTION_BLOCK\n`;
+
+  it.each([
+    ["a FUNCTION_BLOCK", LINKED + block],
+    ["a FUNCTION", `${LINKED}FUNCTION F : INT\n${BAD}END_FUNCTION\n`],
+    [
+      "a METHOD of a block",
+      `${LINKED}FUNCTION_BLOCK A
+METHOD M : INT
+${BAD}END_METHOD
+END_FUNCTION_BLOCK
+`,
+    ],
+    ["a global list", `${LINKED}VAR_GLOBAL g : INT := nope; END_VAR\n`],
+    [
+      "a second block of a global list",
+      `VAR_GLOBAL g : INT := nope; END_VAR\n${LINKED}VAR_GLOBAL h : INT; END_VAR\n`,
+    ],
+    [
+      "a block a linked one uses",
+      `${LINKED}FUNCTION_BLOCK B\nVAR a1 : A; END_VAR\na1();\nEND_FUNCTION_BLOCK\n${block}`,
+    ],
+    [
+      "a block a linked list uses",
+      `${LINKED}VAR_GLOBAL a1 : A; END_VAR\n${block}`,
+    ],
+    [
+      "a block behind a comment and another attribute",
+      `${LINKED}(* why *)\n{attribute 'hide'}\n${block}`,
+    ],
+  ])("keeps the errors of %s", (_what, source) => {
+    const r = check(source + main("1"), unused);
+    expect(r.errors).toEqual([UNDECLARED]);
+    expect(r.warnings).not.toContain(PRAGMA);
+  });
+
+  it("keeps the errors of an additional source", () => {
+    const r = check(main("1"), {
+      ...unused,
+      additionalSources: [{ fileName: "A.st", source: LINKED + block }],
+    });
+    expect(r.errors).toEqual([UNDECLARED]);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("does not reach the next declaration", () => {
+    const linked = `${LINKED}FUNCTION_BLOCK B\nEND_FUNCTION_BLOCK\n`;
+    const r = check(linked + block + main("1"), unused);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([
+      `${UNDECLARED} (a warning: no PROGRAM uses FUNCTION_BLOCK 'A', so it is not compiled)`,
+    ]);
+  });
+
+  it("stays ignored with a warning where it says nothing", () => {
+    expect(
+      check(`${LINKED}TYPE T : INT; END_TYPE\n${main("1")}`, unused).warnings,
+    ).toContain(PRAGMA);
+    expect(check(LINKED + block + main("1"))).toEqual({
+      errors: [UNDECLARED],
+      warnings: [PRAGMA],
+    });
+  });
+
+  it.skipIf(!hasGpp)("builds beside a block that is left out", () => {
+    const source = `${LINKED}FUNCTION_BLOCK B\nVAR n : INT := 3; END_VAR\nEND_FUNCTION_BLOCK\n${block}${main("5")}`;
+    expect(run("linkalways", source, unused)).toBe("5");
+    expect(compile(source, unused).headerCode).toContain("class B");
+  });
+});

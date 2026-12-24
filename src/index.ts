@@ -100,6 +100,8 @@ import {
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import {
+  linkAlwaysPragmas,
+  markLinkAlways,
   markQualifiedOnly,
   markStrictEnums,
   qualifiedOnlyPragmas,
@@ -2021,6 +2023,11 @@ function runPipeline(
     FEATURES.strict_enumerations,
   );
 
+  const unusedDeclarationsEnabled = hasFeature(
+    dialect.features,
+    FEATURES.unused_declarations,
+  );
+
   /** The rules of the built-in iec-3 profile itself (not of one extending it). */
   const iec3Rules = dialect.id === IEC_PROFILE.id;
   const prep = sourcePrepFor(dialect, mergedOptions.pragmaDefines);
@@ -2122,9 +2129,22 @@ function runPipeline(
     if (!strictEnumsEnabled) return;
     const pragmas = strictEnumPragmas(parsed.pragmas, source, fileName);
     const applied = markStrictEnums(unit, pragmas, source, parsed.tokens);
-    dropAppliedQualifiedOnlyWarnings(pragmas, applied, warnedAs);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
   };
-  const dropAppliedQualifiedOnlyWarnings = (
+  /** Mark what a file's `linkalways` attributes keep compiled. */
+  const applyLinkAlways = (
+    unit: CompilationUnit,
+    parsed: typeof parseResult,
+    source: string,
+    fileName: string,
+    warnedAs: string | undefined,
+  ): void => {
+    if (!unusedDeclarationsEnabled) return;
+    const pragmas = linkAlwaysPragmas(parsed.pragmas, source, fileName);
+    const applied = markLinkAlways(unit, pragmas, source);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
+  };
+  const dropAppliedPragmaWarnings = (
     pragmas: ReturnType<typeof qualifiedOnlyPragmas>,
     applied: ReadonlySet<number>,
     file: string | undefined,
@@ -2206,13 +2226,20 @@ function runPipeline(
         effectiveSource,
         parseResult.tokens,
       );
-      dropAppliedQualifiedOnlyWarnings(
+      dropAppliedPragmaWarnings(
         qualifiedPragmas,
         applied,
         mergedOptions.fileName,
       );
     }
     applyStrictEnums(
+      primaryAst,
+      parseResult,
+      effectiveSource,
+      primaryFileName,
+      mergedOptions.fileName,
+    );
+    applyLinkAlways(
       primaryAst,
       parseResult,
       effectiveSource,
@@ -2315,13 +2342,20 @@ function runPipeline(
                 effectiveAddlSource,
                 addlParseResult.tokens,
               );
-              dropAppliedQualifiedOnlyWarnings(
+              dropAppliedPragmaWarnings(
                 qualifiedPragmas,
                 applied,
                 addlSource.fileName,
               );
             }
             applyStrictEnums(
+              addlAst,
+              addlParseResult,
+              effectiveAddlSource,
+              addlSource.fileName,
+              addlSource.fileName,
+            );
+            applyLinkAlways(
               addlAst,
               addlParseResult,
               effectiveAddlSource,
@@ -2366,7 +2400,7 @@ function runPipeline(
       unused !== undefined &&
       // A repaired tree may lack the use of a declaration
       !recovered &&
-      hasFeature(dialect.features, FEATURES.unused_declarations) &&
+      unusedDeclarationsEnabled &&
       mergedOptions.emitChunkMarkers !== true &&
       (mergedOptions.usedNames !== undefined ||
         (ast.programs.length > 0 && mergedOptions.isTestBuild !== true))

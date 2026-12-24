@@ -83,6 +83,8 @@ export function wordsInText(text: string): string[] {
 
 interface Candidate extends UnusedDeclaration {
   nodes: readonly ASTNode[];
+  /** Carries `{attribute 'linkalways'}`: used without being named. */
+  linkAlways: boolean;
 }
 
 function candidates(ast: CompilationUnit): Candidate[] {
@@ -99,6 +101,9 @@ function candidates(ast: CompilationUnit): Candidate[] {
         [...names, ...globalEnumValues(nodes)].map((n) => n.toUpperCase()),
       ),
       nodes,
+      linkAlways: nodes.some(
+        (n) => (n as { linkAlways?: true }).linkAlways === true,
+      ),
       spans: nodes.map((n) => n.sourceSpan),
       words: wordsOf(nodes),
     });
@@ -134,8 +139,9 @@ function candidates(ast: CompilationUnit): Candidate[] {
 
 /**
  * The declarations of `ast` that neither its PROGRAMs, its CONFIGURATIONs, its
- * unnamed global variables nor `roots` name, directly or through others. Any
- * mention counts, so a declaration sharing a local's name counts as used.
+ * unnamed global variables, its `linkalways` declarations nor `roots` name,
+ * directly or through others. Any mention counts, so a declaration sharing a
+ * local's name counts as used.
  */
 export function unusedDeclarations(
   ast: CompilationUnit,
@@ -162,7 +168,8 @@ export function unusedDeclarations(
       ),
     ]),
   ];
-  const used = new Set<Candidate>();
+  const used = new Set(all.filter((c) => c.linkAlways));
+  for (const c of used) pending.push(...c.words);
   while (pending.length > 0) {
     for (const c of byName.get(pending.pop()!) ?? []) {
       if (used.has(c)) continue;
