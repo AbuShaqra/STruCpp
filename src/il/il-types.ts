@@ -137,7 +137,7 @@ export interface ILInstruction {
   moreLabels?: string[];
   /** Optional operand (variable name, literal, label name for jumps) */
   operand?: string | undefined;
-  /** The line of the operand, when it is not the operator's: `AND(` and the operand below it. */
+  /** The line of the operand, when it is not the operator's: below `AND(`, or behind a comment. */
   operandLine?: number;
   /** The arguments of a CAL or of a function. */
   callParams?: ILCallParam[];
@@ -174,6 +174,8 @@ export interface POURegion {
   closingText: string;
   /** Start line of the body in the original source (1-based) */
   bodyStartLine: number;
+  /** The lines of the body, from 0, whose line end lies in a comment. */
+  continuedLines: ReadonlySet<number>;
   /** Whether this body was detected as IL */
   isIL: boolean;
 }

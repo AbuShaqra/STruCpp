@@ -16,7 +16,7 @@ import type {
   ILOperator,
 } from "./il-types.js";
 import { IL_OPERATORS } from "./il-types.js";
-import { closingParen, maskComments } from "./il-detector.js";
+import { closingParen, commentLineEnds, maskComments } from "./il-detector.js";
 import { operandError, type OperandUse } from "./il-operand.js";
 
 /** Parse error from IL parsing. */
@@ -98,39 +98,66 @@ interface CallText {
   last: number;
 }
 
-/** The text of the call whose `(` starts `rest`, at `column` of line `index`; undefined when never closed. */
-function readCall(
-  rest: string,
-  column: number,
-  lines: readonly string[],
-  index: number,
-  startLine: number,
-): CallText | undefined {
-  let text = rest;
-  const breaks: number[] = [];
-  for (let last = index; ; ) {
-    const close = closingParen(text, 0);
-    if (close >= 0) {
-      return {
-        inner: text.slice(1, close),
-        at: (offset) => {
-          const passed = breaks.filter((b) => b < offset + 1);
-          const from = passed[passed.length - 1];
-          return {
-            line: startLine + index + passed.length,
-            column:
-              from === undefined ? column + offset + 1 : offset + 1 - from,
-          };
-        },
-        after: text.slice(close + 1).trim(),
-        last,
-      };
+/** The lines of a body, some of them continued by a comment over their end. */
+class BodyLines {
+  constructor(
+    readonly lines: readonly string[],
+    private readonly startLine: number,
+    private readonly continued: ReadonlySet<number>,
+  ) {}
+
+  /** Line `first` with those it goes on with, each line end a space. */
+  joined(first: number): { text: string; last: number; at: PositionAt } {
+    const { text, last } = this.toCommentFree(this.lines[first]!, first);
+    return { text, last, at: this.from(first, 0) };
+  }
+
+  /** The text of the call whose `(` is at `column` (from 0) of line `first`; undefined when never closed. */
+  call(first: number, column: number): CallText | undefined {
+    let text = this.lines[first]!.slice(column);
+    for (let last = first; ; ) {
+      const close = closingParen(text, 0);
+      if (close >= 0) {
+        const at = this.from(first, column);
+        const rest = this.toCommentFree(text.slice(close + 1), last);
+        return {
+          inner: text.slice(1, close),
+          at: (offset) => at(offset + 1),
+          after: rest.text.trim(),
+          last: rest.last,
+        };
+      }
+      last++;
+      if (last >= this.lines.length) return undefined;
+      // The generated ST is laid out line by line: a call takes one
+      text += ` ${this.lines[last]!}`;
     }
-    last++;
-    if (last >= lines.length) return undefined;
-    breaks.push(text.length);
-    // The generated ST is laid out line by line: a call takes one
-    text += ` ${lines[last]!.replace(/\r/g, " ")}`;
+  }
+
+  /** `text`, the end of line `index`, with the lines a comment continues it on. */
+  private toCommentFree(
+    text: string,
+    index: number,
+  ): { text: string; last: number } {
+    let last = index;
+    while (this.continued.has(last) && last + 1 < this.lines.length) {
+      last++;
+      text += ` ${this.lines[last]!}`;
+    }
+    return { text, last };
+  }
+
+  /** The position of each offset of the text that starts at `column` (from 0) of line `first`. */
+  private from(first: number, column: number): PositionAt {
+    return (offset) => {
+      let line = first;
+      let rest = column + offset;
+      while (line + 1 < this.lines.length && rest > this.lines[line]!.length) {
+        rest -= this.lines[line]!.length + 1;
+        line++;
+      }
+      return { line: this.startLine + line, column: rest + 1 };
+    };
   }
 }
 
@@ -177,6 +204,15 @@ function parseArguments(
   return params;
 }
 
+/** The lines of `text`, from 0, whose line end lies in a comment. */
+function commentLines(text: string): Set<number> {
+  return new Set(
+    commentLineEnds(text).map(
+      (end) => text.slice(0, end).split("\n").length - 1,
+    ),
+  );
+}
+
 /** Whether a `(` of `text` is not closed in it (`open`) or a `)` closes none (`close`). */
 function unbalanced(text: string): "open" | "close" | undefined {
   const at = text.search(/\S/);
@@ -191,14 +227,20 @@ function unbalanced(text: string): "open" | "close" | undefined {
  *
  * @param bodyText - The raw IL body (between END_VAR and END_*)
  * @param startLine - The 1-based line number where the body starts in the original source
+ * @param continuedLines - The lines, from 0, that a comment of the source continues on the next one
  */
 export function parseILBody(
   bodyText: string,
   startLine: number = 1,
+  continuedLines?: ReadonlySet<number>,
 ): ILParseResult {
   const instructions: ILElement[] = [];
   const errors: ILParseError[] = [];
-  const lines = maskComments(bodyText).split("\n");
+  const body = new BodyLines(
+    maskComments(bodyText).replace(/\r/g, " ").split("\n"),
+    startLine,
+    continuedLines ?? commentLines(bodyText),
+  );
   const labels: ILParseResult["labels"] = [];
   const jumps: Array<{ target: string; line: number; column: number }> = [];
   let hasControlFlow = false;
@@ -215,28 +257,30 @@ export function parseILBody(
     errors.push(...(groups.pop()?.misplaced ?? []));
   };
   /** `what` at a place no jump may lead to or from: between `OP(` and its `)`. */
-  const refuseInGroup = (what: string, line: number, column: number): void => {
+  const refuseInGroup = (
+    what: string,
+    place: { line: number; column: number },
+  ): void => {
     const group = groups[groups.length - 1];
     group?.misplaced.push({
       message: `${what} cannot stand between '${group.opening}(' and its ')'`,
-      line,
-      column,
+      ...place,
     });
   };
 
-  for (let i = 0; i < lines.length; i++) {
-    const sourceLine = startLine + i;
-    const fullLine = lines[i]!;
+  for (let i = 0; i < body.lines.length; i++) {
+    const { text: fullLine, last, at: placeOf } = body.joined(i);
+    i = last;
     let line = fullLine.trim();
     if (line.length === 0) continue;
-    /** The column of `text`, the end part of the line. */
-    const columnOf = (text: string): number =>
-      Math.max(fullLine.trimEnd().length - text.length + 1, 1);
+    /** The offset in the line of `text`, its end part. */
+    const offsetOf = (text: string): number =>
+      Math.max(fullLine.trimEnd().length - text.length, 0);
     /** An error at `text`, the end part of the line. */
     const errorAt = (message: string, text = line): void => {
-      errors.push({ message, line: sourceLine, column: columnOf(text) });
+      errors.push({ message, ...placeOf(offsetOf(text)) });
     };
-    /** Whether `text` at column `from` is one operand of `operator`; else an error. */
+    /** Whether `text` at offset `from` is one operand of `operator`; else an error. */
     const isOperand = (
       text: string,
       operator: string,
@@ -247,8 +291,7 @@ export function parseILBody(
       if (error === undefined) return true;
       errors.push({
         message: error.message,
-        line: sourceLine,
-        column: from + error.offset,
+        ...placeOf(from + error.offset),
       });
       return false;
     };
@@ -277,7 +320,7 @@ export function parseILBody(
 
     // Check for closing paren line: ")"
     if (line === ")") {
-      closeGroup(sourceLine);
+      closeGroup(placeOf(offsetOf(line)).line);
       opened = undefined;
       continue;
     }
@@ -289,17 +332,15 @@ export function parseILBody(
       if (labels.some((l) => l.name.toUpperCase() === name.toUpperCase())) {
         errorAt(`Label '${name}' is already declared in this body`);
       }
-      labels.push({
-        name,
-        line: sourceLine,
-        column: fullLine.search(/\S/) + 1,
-      });
-      refuseInGroup(`Label '${name}'`, sourceLine, fullLine.search(/\S/) + 1);
+      const place = placeOf(offsetOf(line));
+      labels.push({ name, ...place });
+      refuseInGroup(`Label '${name}'`, place);
       pending.push(name);
       hasControlFlow = true;
       line = line.substring(labelMatch[0].length);
       if (line.length === 0) continue;
     }
+    const { line: sourceLine } = placeOf(offsetOf(line));
 
     const tokenMatch = OPERATOR_TOKEN.exec(line);
     const token = tokenMatch?.[1] ?? "";
@@ -319,7 +360,7 @@ export function parseILBody(
             line,
             written.written ?? written.operator,
             "value",
-            columnOf(line),
+            offsetOf(line),
           )
         ) {
           written.operand = line;
@@ -350,12 +391,17 @@ export function parseILBody(
     }
     if (JUMPS.has(operator) || RETURNS.has(operator)) {
       hasControlFlow = true;
-      refuseInGroup(operator, sourceLine, columnOf(line));
+      refuseInGroup(operator, placeOf(offsetOf(line)));
     }
     // Kept also after an error, so that the labels stay where they are
     instructions.push(instr);
 
     let rest = line.substring(token.length).trim();
+    /** The call whose `(` starts `text`, the end part of the line. */
+    const callAt = (text: string): CallText | undefined => {
+      const { line, column } = placeOf(offsetOf(text));
+      return body.call(line - startLine, column - 1);
+    };
 
     if (CALLS.has(operator)) {
       const open = instanceEnd(rest);
@@ -363,13 +409,7 @@ export function parseILBody(
       let params: ILCallParam[] | undefined = [];
       let at: PositionAt = () => ({ line: sourceLine, column: 1 });
       if (open < rest.length) {
-        const call = readCall(
-          rest.slice(open),
-          columnOf(rest) + open,
-          lines,
-          i,
-          startLine,
-        );
+        const call = callAt(rest.slice(open));
         if (call === undefined) {
           errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
@@ -384,10 +424,12 @@ export function parseILBody(
       } else if (!INSTANCE.test(instance) || params === undefined) {
         errorAt(`Invalid ${operator} syntax: ${line}`);
       } else if (
-        isOperand(instance, operator, "instance", columnOf(rest)) &&
+        isOperand(instance, operator, "instance", offsetOf(rest)) &&
         areOperands(params, operator, at)
       ) {
         instr.operand = instance;
+        const { line: at } = placeOf(offsetOf(rest));
+        if (at !== sourceLine) instr.operandLine = at;
         if (params.length > 0) instr.callParams = params;
       }
       continue;
@@ -395,13 +437,10 @@ export function parseILBody(
 
     if (operator === "FUNC_CALL") {
       instr.functionName = token;
-      const from = columnOf(rest);
-      let at: PositionAt = (offset) => ({
-        line: sourceLine,
-        column: from + offset,
-      });
+      const from = offsetOf(rest);
+      let at: PositionAt = (offset) => placeOf(from + offset);
       if (rest.startsWith("(")) {
-        const call = readCall(rest, from, lines, i, startLine);
+        const call = callAt(rest);
         if (call === undefined) {
           errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
@@ -480,14 +519,16 @@ export function parseILBody(
       }
       continue;
     }
-    const column = fullLine.trimEnd().length - rest.length - closed + 1;
+    const from = offsetOf(rest) - closed;
+    const place = placeOf(from);
+    if (place.line !== sourceLine) instr.operandLine = place.line;
     if (JUMPS.has(operator)) {
       instr.operand = rest;
-      jumps.push({ target: rest, line: sourceLine, column });
+      jumps.push({ target: rest, ...place });
       continue;
     }
     const use = READS.has(operator) ? "value" : "target";
-    if (isOperand(rest, named, use, column)) instr.operand = rest;
+    if (isOperand(rest, named, use, from)) instr.operand = rest;
   }
 
   const declared = new Set(labels.map((l) => l.name.toUpperCase()));

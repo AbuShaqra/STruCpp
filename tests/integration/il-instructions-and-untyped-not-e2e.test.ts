@@ -273,6 +273,42 @@ const PARENTHESIS_CASES: Case[] = (
   want: { r },
 }));
 
+/** Comments over a line end inside an instruction. */
+const COMMENT_CASES: Case[] = (
+  [
+    ["before an operand", "LD a\nADD (* x\ny *) 4\nST r", 7],
+    ["over three lines", "LD a\nADD (* x\n\n y *) b\nST r", 5],
+    ["with CR LF", "LD a\r\nADD (* x\r\ny *) 4\r\nST r\r", 7],
+    [
+      "before and after an instruction",
+      "(* m\n n *) LD a\nADD b (* t\n u *)\nST r",
+      5,
+    ],
+    ["in an index", "LD t[ (* x\ny *) 2]\nST (* z\n z *) r", 7],
+    [
+      "in a call",
+      "CAL (* q\n q *) h(v := (* x\n y *) a,\n w := b (* m\n n *))\nLD h.o\nST r",
+      32,
+    ],
+    [
+      "at labels and jumps",
+      "JMP (* x\n x *) L\nL: (* k\n k *) LD a\nADD b\nST r",
+      5,
+    ],
+    [
+      "at parentheses",
+      "LD a\nMUL( (* x\n x *) b\nADD (* c\n c *) 1\n) (* e\n e *)\nST r",
+      9,
+    ],
+    ["in a function", "LD a\nLIMIT (* x\n x *) a, (* c\n c *) 10\nST r", 3],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `a comment over lines ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; h : Two; t : ARRAY[0..3] OF INT := [5, 6, 7, 8];",
+  body,
+  want: { r },
+}));
+
 const CASES: Case[] = [
   ...NOT_CASES,
   ...LITERAL_CASES,
@@ -280,9 +316,13 @@ const CASES: Case[] = [
   ...ACTION_CASES,
   ...SIGN_CASES,
   ...PARENTHESIS_CASES,
+  ...COMMENT_CASES,
 ];
 
-const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
+const DECLARATIONS = `FUNCTION_BLOCK Two VAR_INPUT v : INT; w : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+o := v * 10 + w;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
 IF CLK THEN q := q + 1; END_IF; z := 100;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Ba VAR_INPUT x : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
@@ -413,6 +453,17 @@ describe("refused", () => {
 
   it.each([
     ["LD a\n&N\nST r", "2:1 &N needs an operand"],
+    ["LD a\nOR (* x\ny *) zz\nST r", "3:6 Undeclared variable 'zz'"],
+    [
+      "LD a\nOR (* x\ny *) b c\nST r",
+      "3:8 Unexpected 'c' in the operand of OR: an IL instruction has one operand and a line of its own",
+    ],
+    [
+      "LD a (* x\ny *) ADD b\nST r",
+      "2:6 Unexpected 'ADD' in the operand of LD: an IL instruction has one operand and a line of its own",
+    ],
+    ["LD TRUE\nJMPC (* x\ny *) Nix", "3:6 Undefined label 'Nix'"],
+    ["CAL (* x\ny *) ff(v := a)", "2:6 Undeclared function 'ff'"],
     [
       "LD a\nOR( b\nL: AND c\n)\nST r",
       "3:1 Label 'L' cannot stand between 'OR(' and its ')'",

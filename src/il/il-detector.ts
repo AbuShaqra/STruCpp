@@ -49,6 +49,13 @@ export function pragmasOf(source: string): PragmaRange[] {
   return pragmas;
 }
 
+/** The offsets of the line ends of `source` that lie in a comment or pragma. */
+export function commentLineEnds(source: string): number[] {
+  const lineEnds: number[] = [];
+  mask(source, false, [], lineEnds);
+  return lineEnds;
+}
+
 /** The length of the token `type`, which has a matcher of its own, at `offset`; 0 for none. */
 function matchLength(type: TokenType, text: string, offset: number): number {
   const match = type.PATTERN as CustomPatternMatcherFunc;
@@ -59,12 +66,16 @@ function mask(
   source: string,
   strings: boolean,
   pragmas: PragmaRange[] = [],
+  blankedLineEnds: number[] = [],
 ): string {
   const text = loneCrAsLf(source);
   const out: string[] = new Array<string>(text.length);
   let i = 0;
   const blankTo = (stop: number): void => {
-    for (; i < stop; i++) out[i] = text[i] === "\n" ? "\n" : " ";
+    for (; i < stop; i++) {
+      if (text[i] === "\n") blankedLineEnds.push(i);
+      out[i] = text[i] === "\n" ? "\n" : " ";
+    }
   };
   while (i < text.length) {
     const c = text[i]!;
@@ -425,6 +436,8 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
   const upperMasked = masked.toUpperCase();
 
   const lineAt = lineCounter(masked);
+  /** The lines, from 1, that a comment continues on the next one. */
+  const continued = commentLineEnds(source).map(lineAt);
   // Find every POU opener and pair it with the next END_* of the same kind,
   // anywhere later in the source. This works even when POUs appear out of
   // order or interleaved.
@@ -466,6 +479,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
       const bodyText = uncommented.substring(pouStart + bodyStart, bodyEnd);
       const closingText = source.substring(bodyEnd, closeEnd);
       const bodyStartLine = lineAt(pouStart + bodyStart);
+      const bodyEndLine = lineAt(bodyEnd);
 
       regions.push({
         startOffset: pouStart,
@@ -474,6 +488,11 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
         bodyText,
         closingText,
         bodyStartLine,
+        continuedLines: new Set(
+          continued
+            .filter((l) => l >= bodyStartLine && l < bodyEndLine)
+            .map((l) => l - bodyStartLine),
+        ),
         isIL: isILBody(bodyText),
       });
 

@@ -90,7 +90,11 @@ function writtenOperator(instr: ILInstruction): string {
  */
 function markOperator(op: string, instr: ILInstruction): string {
   const target = instr.operand ?? writtenOperator(instr);
-  return `${ORIGIN_START}${instr.sourceLine}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
+  const line =
+    instr.operand === undefined
+      ? instr.sourceLine
+      : (instr.operandLine ?? instr.sourceLine);
+  return `${ORIGIN_START}${line}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
 }
 
 /** `text` without the marks of {@link markOrigin} and {@link markOperator}. */
@@ -877,5 +881,5 @@ function argumentText(p: ILCallParam): string {
 /** Generate ST for a CAL instruction. */
 function generateCAL(instr: ILInstruction): string {
   const args = (instr.callParams ?? []).map(argumentText).join(", ");
-  return `${markOrigin(instr.operand ?? "", instr.sourceLine)}(${args});`;
+  return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args});`;
 }
