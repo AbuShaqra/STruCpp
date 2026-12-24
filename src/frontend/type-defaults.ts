@@ -33,6 +33,7 @@ import type {
   FunctionDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  TypeDeclaration,
   TypeReference,
   VarBlock,
   VarDeclaration,
@@ -50,6 +51,37 @@ const typeDefaults = new WeakSet<VarDeclaration>();
 /** Whether the initial value of `decl` is its type's, not one written with it. */
 export function hasTypeDefault(decl: VarDeclaration): boolean {
   return typeDefaults.has(decl);
+}
+
+/** Enter the defaults, aliases, ARRAYs and subranges of `types` into `shapes`. */
+function addTypeShapes(
+  types: readonly TypeDeclaration[],
+  shapes: TypeShapes,
+): void {
+  for (const td of types) {
+    const key = td.name.toUpperCase();
+    if (td.defaultValue) shapes.defaults.set(key, td.defaultValue);
+    const def = td.definition;
+    // A POINTER TO / REFERENCE TO alias holds an address: not its target's default
+    if (
+      def.kind === "TypeReference" &&
+      (def.referenceKind === undefined || def.referenceKind === "none")
+    ) {
+      shapes.aliasTargets.set(key, def.name.toUpperCase());
+    } else if (
+      def.kind === "ArrayDefinition" &&
+      def.elementType.referenceKind === "none" &&
+      def.dimensions.every((d) => !d.isVariableLength)
+    ) {
+      shapes.arrays.set(key, {
+        dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
+        element: def.elementType.name.toUpperCase(),
+      });
+    } else if (def.kind === "SubrangeDefinition") {
+      const low = subrangeLowExpression(def.lowerBound);
+      if (low !== undefined) shapes.subrangeLows.set(key, low);
+    }
+  }
 }
 
 /**
@@ -94,30 +126,8 @@ export function applyTypeDefaults(
     shapes.subrangeLows.delete(key);
   }
 
-  for (const td of unit.types) {
-    const key = td.name.toUpperCase();
-    if (td.defaultValue) defaults.set(key, td.defaultValue);
-    const def = td.definition;
-    // A POINTER TO / REFERENCE TO alias holds an address: not its target's default
-    if (
-      def.kind === "TypeReference" &&
-      (def.referenceKind === undefined || def.referenceKind === "none")
-    ) {
-      aliasTargets.set(key, def.name.toUpperCase());
-    } else if (
-      def.kind === "ArrayDefinition" &&
-      def.elementType.referenceKind === "none" &&
-      def.dimensions.every((d) => !d.isVariableLength)
-    ) {
-      shapes.arrays.set(key, {
-        dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
-        element: def.elementType.name.toUpperCase(),
-      });
-    } else if (def.kind === "SubrangeDefinition") {
-      const low = subrangeLowExpression(def.lowerBound);
-      if (low !== undefined) shapes.subrangeLows.set(key, low);
-    }
-  }
+  addTypeShapes(unit.types, shapes);
+  unitShapes.set(unit, shapes);
   if (
     defaults.size === 0 &&
     shapes.subrangeLows.size === 0 &&
@@ -147,7 +157,6 @@ export function applyTypeDefaults(
 
   const partial: Array<() => void> = [];
   partialInitializers.set(unit, partial);
-  unitShapes.set(unit, shapes);
   // A named ARRAY type's own default, shared by everything that starts from it
   for (const [name, value] of defaults) {
     const shape = namedArrayShape(name, shapes);
@@ -494,8 +503,8 @@ export function applyTestTypeDefaults(
   /** Whether a library declares the global `upper`. */
   libraryGlobal: (upper: string) => boolean = () => false,
 ): void {
-  const shapes = unitShapes.get(unit);
-  if (shapes === undefined) return;
+  const unitTypes = unitShapes.get(unit);
+  if (unitTypes === undefined) return;
   const cppByName = new Map<string, string>();
   for (const [cpp, declared] of declaredNames) {
     if (!cppByName.has(declared)) cppByName.set(declared, cpp);
@@ -509,12 +518,12 @@ export function applyTestTypeDefaults(
       const v = map.get(declared);
       if (v !== undefined && !map.has(cpp)) map.set(cpp, v);
     };
-    alias(shapes.defaults);
-    alias(shapes.aliasTargets);
-    alias(shapes.subrangeLows);
-    const array = shapes.arrays.get(declared);
-    if (array !== undefined && !shapes.arrays.has(cpp)) {
-      shapes.arrays.set(cpp, {
+    alias(unitTypes.defaults);
+    alias(unitTypes.aliasTargets);
+    alias(unitTypes.subrangeLows);
+    const array = unitTypes.arrays.get(declared);
+    if (array !== undefined && !unitTypes.arrays.has(cpp)) {
+      unitTypes.arrays.set(cpp, {
         dims: array.dims,
         element: cppOf(array.element),
       });
@@ -566,7 +575,21 @@ export function applyTestTypeDefaults(
       }),
     ];
   });
+  // Each file's inline enumerations and subranges, beside the unit's types
+  const shapesOf = new Map(
+    files.map((file) => {
+      const shapes: TypeShapes = {
+        defaults: new Map(unitTypes.defaults),
+        aliasTargets: new Map(unitTypes.aliasTargets),
+        arrays: new Map(unitTypes.arrays),
+        subrangeLows: new Map(unitTypes.subrangeLows),
+      };
+      addTypeShapes(file.inlineTypes ?? [], shapes);
+      return [file, shapes];
+    }),
+  );
   for (const { file, block, hidden } of blocks) {
+    const shapes = shapesOf.get(file)!;
     const hides = [...hidden].some((n) => isGlobal(n) || enumOf.has(n));
     for (const decl of block.declarations) {
       if ((decl.type.referenceKind ?? "none") !== "none") continue;
