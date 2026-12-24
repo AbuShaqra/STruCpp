@@ -27382,6 +27382,10 @@ export class TypeChecker {
       const expanded = this.aliasExpandedShape(target);
       if (expanded.chain[1] === "pointer_to") target = expanded;
     }
+    if (source.chain.join() === "reference_to") {
+      const expanded = this.aliasExpandedShape(source);
+      if (expanded.chain[1] === "pointer_to") source = expanded;
+    }
     // A TYPE alias of REFERENCE TO refers on, as the inline spelling does
     if (source.chain.length === 0) {
       const expanded = this.aliasExpandedShape(source);
@@ -31456,6 +31460,14 @@ export class TypeChecker {
       this.aliasBase(target.base) === base &&
       (this.isAliasCompositeBase(base) ||
         this.interfaceNamed(base) !== undefined)
+    ) {
+      return;
+    }
+    // So is a block's; a reference to a base block binds a derived one
+    if (
+      target.chain.join() === "reference_to" &&
+      this.isFbTypeName(base) &&
+      this.fbReferenceDerived(this.aliasBase(target.base), base)
     ) {
       return;
     }
