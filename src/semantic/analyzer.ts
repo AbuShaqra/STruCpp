@@ -194,6 +194,7 @@ import {
   warnLibraryFbInitOff,
   warnTestLibraryFbInitOff,
 } from "./fb-init.js";
+import { checkFbExitSignatures, FB_EXIT } from "./fb-exit.js";
 import {
   DEFAULT_FEATURES,
   FEATURES,
@@ -1090,18 +1091,26 @@ export class SemanticAnalyzer {
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
     this.validateMethodCppNames(ast);
-    // FB_exit is a vendor finalizer; no instance is ever torn down here, in any mode
+    // FB_exit is a vendor finalizer: only __DELETE runs it, with the feature fb_exit
+    const exits = hasFeature(this.features, FEATURES.fb_exit);
     for (const fb of ast.functionBlocks) {
       for (const m of fb.methods) {
-        if (m.name.toUpperCase() !== "FB_EXIT") continue;
+        if (m.fromAction === true || m.name.toUpperCase() !== FB_EXIT) continue;
         const at = m.nameSpan ?? m.sourceSpan;
         this.addWarning(
-          `FB_exit of '${fb.name}' is never called: an instance is not torn down`,
+          exits
+            ? `FB_exit of '${fb.name}' runs only when __DELETE frees an instance: no other instance is torn down`
+            : `FB_exit of '${fb.name}' is never called: an instance is not torn down`,
           at.startLine,
           at.startCol,
           at.file,
         );
       }
+    }
+    if (exits) {
+      checkFbExitSignatures(ast, (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+      );
     }
     validateEmptyInitParentheses(
       ast,
@@ -7147,8 +7156,11 @@ export class SemanticAnalyzer {
         own.length !== theirs.length ||
         own.some((p, i) => !this.sameParameter(p, theirs[i]!))
       ) {
-        // Each block of a chain has its own FB_init
+        // Each block of a chain has its own FB_init and FB_exit
         if (upper === "FB_INIT") continue;
+        if (upper === FB_EXIT && hasFeature(this.features, FEATURES.fb_exit)) {
+          continue;
+        }
         const sameCpp =
           own.length === theirs.length &&
           own.every((p, i) => this.sameCppParameter(p, theirs[i]!));

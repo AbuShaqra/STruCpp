@@ -205,6 +205,10 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   fbInitUnknown?: true;
   /** A library FB: the global instances with FB_init work creating an instance reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
+  /** A library FB whose C++ class has `__fb_exit_all` (manifest `fbExit`). */
+  fbExit?: true;
+  /** A library FB whose archive lists a METHOD named FB_exit, recorded or not. */
+  fbExitMethod?: true;
   /** A library FB's own METHODs as declarations without bodies, parsed on first call from archives that list them. */
   libraryMethods?: () => MethodDeclaration[] | undefined;
   /** A library FB whose archive records every written STRING length. */

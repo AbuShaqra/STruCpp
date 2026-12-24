@@ -241,6 +241,7 @@ import {
   symbolTableCodeReads,
   symbolTableFbInitLookup,
 } from "./fb-init.js";
+import { FbExitPlan } from "./fb-exit.js";
 import {
   exactIntegerLiteralValue,
   integerTypeRange,
@@ -7115,6 +7116,8 @@ export class TypeChecker {
         }
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
         this.checkDynamicCreation(expr);
+        this.refuseNewUserTypeArray(expr);
+        this.checkCreatedExit(expr);
         const allocated = referenceShapeOf(expr.allocationType);
         const plain = (allocated?.chain.length ?? 0) === 0;
         const itf = plain
@@ -14241,6 +14244,64 @@ export class TypeChecker {
     this.dynamicCreationReported.add(expr);
     this.addError(
       `__NEW of ${found.what} '${found.name}' needs {attribute 'enable_dynamic_creation'} before its declaration`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  /** The FUNCTION_BLOCK, STRUCT or UNION `upper` names, through aliases. */
+  private userTypeBehind(
+    upper: string,
+  ): { name: string; what: string } | undefined {
+    const seen = new Set<string>();
+    let name = upper;
+    while (!seen.has(name)) {
+      seen.add(name);
+      const fb =
+        declarationNamed(this.ast?.functionBlocks, name) ??
+        this.symbolTables.lookupFunctionBlock(name)?.declaration;
+      if (fb !== undefined) return { name: fb.name, what: "FUNCTION_BLOCK" };
+      // Elementary types are registered without a declaration
+      const declared: Partial<TypeDeclaration> | undefined =
+        typeNamed(this.ast, name) ??
+        this.symbolTables.lookupType(name)?.declaration;
+      const def = declared?.definition;
+      const shown = declared?.name ?? name;
+      if (def?.kind === "StructDefinition") {
+        return { name: shown, what: def.isUnion === true ? "UNION" : "STRUCT" };
+      }
+      if (
+        def?.kind !== "TypeReference" ||
+        def.referenceKind !== "none" ||
+        def.elementTypeName !== undefined
+      ) {
+        return undefined;
+      }
+      name = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  private readonly newArrayReported = new WeakSet<NewExpression>();
+
+  /** `__NEW(T, n)` of a block or STRUCT under no_new_user_type_arrays; an ARRAY TYPE of them is taken. */
+  private refuseNewUserTypeArray(expr: NewExpression): void {
+    const type = expr.allocationType;
+    if (
+      expr.arraySize === undefined ||
+      this.newArrayReported.has(expr) ||
+      !hasFeature(this.features, FEATURES.no_new_user_type_arrays) ||
+      type.referenceKind !== "none" ||
+      type.elementTypeName !== undefined
+    ) {
+      return;
+    }
+    const found = this.userTypeBehind(type.name.toUpperCase());
+    if (found === undefined) return;
+    this.newArrayReported.add(expr);
+    this.addError(
+      `__NEW(${type.name}, n) creates an array of ${found.what} '${found.name}', which the feature no_new_user_type_arrays refuses: create each object with a __NEW of its own`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
@@ -27897,7 +27958,10 @@ export class TypeChecker {
       type.referenceChain ??
       ((type.referenceKind ?? "none") === "none" ? [] : [type.referenceKind]);
     const chain = levels[0] === "reference_to" ? levels.slice(1) : levels;
-    if (chain[0] === "pointer_to") return;
+    if (chain[0] === "pointer_to") {
+      this.checkDeletedExit(type, operand.sourceSpan);
+      return;
+    }
     if (type.arrayDimensions !== undefined) {
       refuse("an ARRAY");
       return;
@@ -27913,10 +27977,111 @@ export class TypeChecker {
       if (
         (target.referenceChain?.[0] ?? target.referenceKind) === "pointer_to"
       ) {
+        this.checkDeletedExit(target, operand.sourceSpan);
         return;
       }
     }
     refuse(describeReferenceShape(shape));
+  }
+
+  /** The types whose FB_exit work {@link checkExitWork} reported. */
+  private readonly exitWorkReported = new Set<string>();
+
+  /** FB_exit work of the object a pointer of type `pointer` leads to that `__DELETE` does not run. */
+  private checkDeletedExit(pointer: AccessType, at: SourceSpan): void {
+    const levels = (
+      pointer.referenceChain ??
+      (pointer.referenceKind === undefined || pointer.referenceKind === "none"
+        ? []
+        : [pointer.referenceKind])
+    ).filter((kind, i) => i > 0 || kind !== "reference_to");
+    if (levels.length !== 1 || levels[0] !== "pointer_to") return;
+    if (
+      (pointer.elementReferenceChain ?? []).length > 0 ||
+      (pointer.elementTypeName ?? pointer.name) === ""
+    ) {
+      return;
+    }
+    this.checkExitWork(
+      (pointer.elementTypeName ?? pointer.name).toUpperCase(),
+      at,
+    );
+  }
+
+  /** FB_exit work a library does not record, or that the feature fb_exit would run. */
+  private checkExitWork(typeName: string, at: SourceSpan): void {
+    if (this.ast === undefined || this.exitWorkReported.has(typeName)) return;
+    const plan = this.exitPlan();
+    const stored = plan.types.storedInstance({
+      kind: "TypeReference",
+      sourceSpan: at,
+      name: typeName,
+      isReference: false,
+      referenceKind: "none",
+    });
+    if (stored === undefined) return;
+    let message: string | undefined;
+    if (hasFeature(this.features, FEATURES.fb_exit)) {
+      const why = plan.unrecordedWork(stored.name);
+      if (why !== undefined) {
+        message = `__DELETE of '${stored.name}' leaves out an FB_exit: ${why}; rebuild the library with this compiler and the feature fb_exit`;
+      }
+    } else {
+      const block = plan.libraryWork(stored.name);
+      if (block !== undefined) {
+        message = `FB_exit of library ${block} is not run by __DELETE unless the feature fb_exit is on`;
+      }
+    }
+    if (message === undefined) return;
+    this.exitWorkReported.add(typeName);
+    this.addWarning(message, at.startLine, at.startCol, at.file);
+  }
+
+  /** What `__DELETE` leaves out of the object `expr` creates, which a POINTER TO a base may free. */
+  private checkCreatedExit(expr: NewExpression): void {
+    const type = expr.allocationType;
+    if (
+      type.referenceKind === "none" &&
+      (type.elementReferenceChain ?? []).length === 0 &&
+      hasFeature(this.features, FEATURES.fb_exit)
+    ) {
+      this.checkExitWork(
+        (type.elementTypeName ?? type.name).toUpperCase(),
+        expr.sourceSpan,
+      );
+    }
+    this.warnNewArrayExit(expr);
+  }
+
+  /** `__DELETE` of what `__NEW(T, n)` created frees `n` objects by a pointer to the first. */
+  private warnNewArrayExit(expr: NewExpression): void {
+    const type = expr.allocationType;
+    if (
+      expr.arraySize === undefined ||
+      this.ast === undefined ||
+      this.newArrayReported.has(expr) ||
+      !hasFeature(this.features, FEATURES.fb_exit) ||
+      !this.exitPlan().holdsWork(type)
+    ) {
+      return;
+    }
+    this.newArrayReported.add(expr);
+    this.addWarning(
+      `__DELETE of what __NEW(${type.name}, n) creates runs the FB_exit of the first object only: the pointer does not tell how many there are`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  private exitPlanOfUnit: FbExitPlan | undefined;
+
+  private exitPlan(): FbExitPlan {
+    const types = this.libraryFbInitPlan();
+    if (this.exitPlanOfUnit?.types !== types) {
+      this.exitPlanOfUnit = new FbExitPlan(types);
+    }
+    return this.exitPlanOfUnit;
   }
 
   /**

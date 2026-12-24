@@ -92,6 +92,57 @@ void iec_delete(IEC_Ptr<T>& ptr) {
     }
 }
 
+namespace detail {
+
+template<typename T>
+auto exit_object(T& x, int) -> decltype(x.__fb_exit_all(), void());
+/** An ARRAY of the runtime: it has a rank and iterates over its elements. */
+template<typename T>
+auto exit_object(T& x, long) -> decltype(T::rank, *x.begin(), x.end(), void());
+template<typename T>
+void exit_object(T&, ...) {}
+
+template<typename T>
+auto exit_object(T& x, int) -> decltype(x.__fb_exit_all(), void()) {
+    x.__fb_exit_all();
+}
+
+template<typename T>
+auto exit_object(T& x, long) -> decltype(T::rank, *x.begin(), x.end(), void()) {
+    for (auto& element : x) exit_object(element, 0);
+}
+
+}  // namespace detail
+
+/** Runs the FB_exit work of `x`: of each element of an ARRAY; a type without any does nothing. */
+template<typename T>
+void iec_exit(T& x) {
+    detail::exit_object(x, 0);
+}
+
+/** As iec_delete, after the FB_exit work of the object (feature fb_exit). */
+template<typename T>
+void iec_delete_exit(T*& ptr) {
+    T* object = ptr;
+    if (object) {
+        iec_exit(*object);
+        object->~T();
+        std::free(object);
+        ptr = nullptr;
+    }
+}
+
+template<typename T>
+void iec_delete_exit(IEC_Ptr<T>& ptr) {
+    T* object = ptr.get();
+    if (object) {
+        iec_exit(*object);
+        object->~T();
+        std::free(object);
+        ptr = nullptr;
+    }
+}
+
 /**
  * Deallocate an array of objects. Sets pointer to nullptr after freeing.
  * Note: For simplicity, this uses the same iec_delete since we don't

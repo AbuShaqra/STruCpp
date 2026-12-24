@@ -381,6 +381,12 @@ export interface LibraryFBEntry {
    * body and `__NEW` for its start-up FB_init work (upper-case keys).
    */
   fbInitCodeReads?: Record<string, string[]>;
+  /**
+   * Its C++ class defines or inherits `__fb_exit_all`, which runs the FB_exit
+   * of an instance `__DELETE` frees (the library was compiled with the feature
+   * fb_exit). Optional, like {@link fbInit}.
+   */
+  fbExit?: true;
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -444,6 +450,8 @@ export interface LibraryTypeEntry {
    * `__fb_init_struct` runs. Absent in older archives.
    */
   fbInit?: boolean;
+  /** As {@link LibraryFBEntry.fbExit}, for a STRUCT that holds such instances. */
+  fbExit?: true;
   /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
   fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or

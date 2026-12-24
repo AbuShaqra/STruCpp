@@ -2056,6 +2056,8 @@ interface PipelineResult {
   mergedOptions: CompileOptions;
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
+  /** True when the resolved dialect has the feature fb_exit. */
+  fbExit?: boolean;
   /** The feature string_byte_index is on (set once analysis ran). */
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
@@ -3826,6 +3828,7 @@ function runPipeline(
     allArchives,
     mergedOptions,
     fbInit,
+    fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
     blankedByFile,
@@ -4403,6 +4406,9 @@ function compileOnce(
     ...(codeResult.fbInitGlobals !== undefined
       ? { fbInitGlobals: codeResult.fbInitGlobals }
       : {}),
+    ...(codeResult.fbExitTypes !== undefined
+      ? { fbExitTypes: codeResult.fbExitTypes }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,
@@ -4544,6 +4550,7 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.fbExit === true ? { fbExit: true } : {}),
     ...(pipeline.stringByteIndex ? { stringByteIndex: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }

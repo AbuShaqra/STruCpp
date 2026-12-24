@@ -614,6 +614,8 @@ export interface StructDefinition extends ASTNode {
   isUnion?: true;
   /** A library's: see `fbInit` of the manifest's type entry. */
   libraryFbInit?: boolean;
+  /** A library's: see `fbExit` of the manifest's type entry. */
+  libraryFbExit?: true;
   /** Set on Ed. 3 `STRUCT OVERLAP`, a UNION in every dialect. */
   overlap?: true;
 }

@@ -583,6 +583,16 @@ export const FEATURES = Object.freeze(
       summary: "a PROPERTY named like an inherited METHOD",
       constructs: ["PROPERTY named like an inherited METHOD"],
     },
+    no_new_user_type_arrays: {
+      docs: "no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT or UNION `T`, of the sources or a library, an alias of one included, as in TwinCAT; an elementary type, an enumeration and an `ARRAY` TYPE are taken. Without the feature `n` objects are created",
+      summary: "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION",
+      constructs: ["__NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION"],
+    },
+    fb_exit: {
+      docs: "a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called",
+      summary: "FB_exit of a FUNCTION_BLOCK runs when __DELETE frees it",
+      constructs: ["FB_exit"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

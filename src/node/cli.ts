@@ -1329,6 +1329,7 @@ interface PreparedTestRun {
   pous: import("../backend/test-main-gen.js").POUInfo[];
   /** Feature fb_init: a SETUP instance's FB_init runs in setup(). */
   fbInit: boolean;
+  fbExit: boolean;
 }
 
 /**
@@ -1526,6 +1527,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     testSources,
     pous,
     fbInit: hasFeature(testDialect.features, FEATURES.fb_init),
+    fbExit: hasFeature(testDialect.features, FEATURES.fb_exit),
   };
 }
 
@@ -1651,7 +1653,7 @@ function runListTestsMode(options: CLIOptions): void {
  */
 function runTestMode(options: CLIOptions): void {
   ensureCompilersAvailable(options, false);
-  const { result, testFiles, testSources, pous, fbInit } =
+  const { result, testFiles, testSources, pous, fbInit, fbExit } =
     prepareTestRun(options);
 
   // 4. Generate test_main.cpp
@@ -1661,6 +1663,7 @@ function runTestMode(options: CLIOptions): void {
       pous,
       isTestBuild: true,
       fbInit,
+      fbExit,
       onWarning: (w): void => printDiagnostics([w], testSources, "warn"),
     };
   if (result.ast) {

@@ -129,6 +129,7 @@ import {
   initArgumentLists,
   placedBlocks,
   libraryFbInitBlock,
+  setLibraryExit,
   creationFbInitReads,
   libraryGlobalsFbInitName,
   ownFbInit,
@@ -305,6 +306,7 @@ import {
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
+import { FB_EXIT_ALL, FbExitPlan, ownFbExit } from "../semantic/fb-exit.js";
 import {
   type OwnBody,
   valuesAfterTheirReads,
@@ -724,6 +726,9 @@ export interface CodeGenOptions {
   /** The feature fb_init is on: run FB_init at start-up (see fb-init.ts). */
   fbInit?: boolean;
 
+  /** The feature fb_exit is on: `__DELETE` runs FB_exit (see fb-exit.ts). */
+  fbExit?: boolean;
+
   /** The feature string_byte_index is on: `s[i]` is a BYTE or WORD, from 0. */
   stringByteIndex?: boolean;
 
@@ -1053,6 +1058,9 @@ export interface CodeGenResult {
 
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
+
+  /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
+  fbExitTypes?: Set<string>;
 
   /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
   libraryGlobalsFbInitLibraries?: string[];
@@ -1864,6 +1872,8 @@ export class CodeGenerator {
 
   /** FB_init start-up work of this unit (feature fb_init), or undefined when off. */
   protected fbInitPlan: FbInitPlan | undefined;
+  /** The blocks and STRUCTs with FB_exit work; undefined with the feature off. */
+  protected fbExitPlan: FbExitPlan | undefined;
   /** {@link fbInitPlan} with what each library archive leaves out (from the symbol tables), for the checks. */
   private fbInitCheckPlan: FbInitPlan | undefined;
 
@@ -3760,17 +3770,16 @@ export class CodeGenerator {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
         }
         if (!this.libraryFbInitBlocks.has(fb.name.toUpperCase())) {
-          this.libraryFbInitBlocks.set(
-            fb.name.toUpperCase(),
-            libraryFbInitBlock(
-              fb.name,
-              fb.extends,
-              fb.fbInit === true
-                ? upperCasedInputs(declarationNamed(methods, FB_INIT))
-                : undefined,
-              fb.fbInitMembers === true,
-            ),
+          const block = libraryFbInitBlock(
+            fb.name,
+            fb.extends,
+            fb.fbInit === true
+              ? upperCasedInputs(declarationNamed(methods, FB_INIT))
+              : undefined,
+            fb.fbInitMembers === true,
           );
+          setLibraryExit(block, fb.fbExit === true, false);
+          this.libraryFbInitBlocks.set(fb.name.toUpperCase(), block);
         }
         // Properties read and written through `get_X()` / `set_X(v)`.
         for (const prop of fb.properties ?? []) {
@@ -4099,6 +4108,10 @@ export class CodeGenerator {
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
+    this.fbExitPlan =
+      this.options.fbExit === true
+        ? new FbExitPlan(this.fbInitPlan ?? this.newFbInitPlan(ast))
+        : undefined;
     this.lateProperties = new WeakSet();
     this.markLateProperties(ast);
     this.fbInitCheckPlan = undefined;
@@ -4329,8 +4342,18 @@ export class CodeGenerator {
       this.options.emitChunkMarkers === true
         ? this.collectFbInitBlocks(ast)
         : undefined;
+    const exits = this.fbExitPlan;
+    const fbExitTypes =
+      this.options.emitChunkMarkers === true && exits !== undefined
+        ? new Set(
+            [...ast.functionBlocks, ...ast.types]
+              .map((d) => d.name.toUpperCase())
+              .filter((upper) => exits.needs(upper)),
+          )
+        : undefined;
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
+      ...(fbExitTypes !== undefined ? { fbExitTypes } : {}),
       ...(fbInitBlocks !== undefined
         ? {
             fbInitBlocks,
@@ -4584,6 +4607,7 @@ export class CodeGenerator {
       beforeStruct: (def): string[] =>
         def.fields.flatMap((f) => this.defaultPrototype(f.initialValue) ?? []),
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
+      structMembers: (t, def): string[] => this.fbExitStructMembers(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
       libraryStruct: (t, library): LibraryStruct | undefined =>
         this.libraryStructOf(t, library),
@@ -5665,6 +5689,12 @@ export class CodeGenerator {
       this.emitHeader(
         `    void __fb_init_members(${this.fbInitMembersParams(fb)});`,
       );
+    }
+
+    if (this.fbExitPlan?.definesExit(fb) === true) {
+      this.emitHeader("");
+      this.emitHeader("    // FB_exit when __DELETE frees the instance");
+      this.emitHeader(`    virtual void ${FB_EXIT_ALL}();`);
     }
 
     // Virtual destructor (needed for classes with virtual methods)
@@ -7949,6 +7979,7 @@ export class CodeGenerator {
       this.emit("}");
       this.emit("");
     }
+    this.emitFbExit(fb);
 
     this.currentFBName = undefined;
     this.currentFBExtends = undefined;
@@ -7958,6 +7989,58 @@ export class CodeGenerator {
     this.programExternals = new Set();
     this.compositeExternals = new Set();
     this.currentReferenceScope = savedReferenceScope;
+  }
+
+  /** `__fb_exit_all` of `fb`: its own FB_exit, those of the instances it holds, then its base's work. */
+  private emitFbExit(fb: CompilationUnit["functionBlocks"][0]): void {
+    const plan = this.fbExitPlan;
+    if (plan?.definesExit(fb) !== true) return;
+    this.emit(`void ${fb.name}::${FB_EXIT_ALL}() {`);
+    const own = ownFbExit(fb);
+    if (own !== undefined && own.isAbstract !== true) {
+      const takesFlag = own.varBlocks.some((b) => b.blockType === "VAR_INPUT");
+      this.emit(
+        `    this->${fb.name}::${this.methodCppName(fb.name, own.name)}(${takesFlag ? "false" : ""});`,
+      );
+    }
+    for (const decl of plan.heldMembers(fb)) {
+      for (const name of decl.names) {
+        this.emit(
+          `    ::strucpp::iec_exit(this->${this.mangleMemberIfNeeded(name, decl.type.name)});`,
+        );
+      }
+    }
+    for (const { method, decl } of plan.heldMethodVariables(fb)) {
+      for (const name of decl.names) {
+        this.emit(
+          `    ::strucpp::iec_exit(this->${varInstMemberName(method.name, name)});`,
+        );
+      }
+    }
+    if (fb.extends !== undefined && plan.needs(fb.extends)) {
+      const base = plan.types.chainFbs.get(fb.extends.toUpperCase());
+      this.emit(`    ${base?.name ?? fb.extends}::${FB_EXIT_ALL}();`);
+    }
+    this.emit("}");
+    this.emit("");
+  }
+
+  /** `__fb_exit_all` of STRUCT `name`: the FB_exit work of its fields, in their order. */
+  private fbExitStructMembers(name: string, def: StructDefinition): string[] {
+    const plan = this.fbExitPlan;
+    if (plan?.needs(name) !== true) return [];
+    return [
+      `void ${FB_EXIT_ALL}() {`,
+      ...def.fields
+        .filter((f) => plan.holdsWork(f.type))
+        .flatMap((f) =>
+          f.names.map(
+            (n) =>
+              `    ::strucpp::iec_exit(this->${this.structFieldCppName(f, n, name)});`,
+          ),
+        ),
+      "}",
+    ];
   }
 
   /** The FB_init of the VAR_INST instances of `methods`, stored in the object being constructed. */
@@ -10343,6 +10426,8 @@ export class CodeGenerator {
         this.generateExternalCodePragma(stmt, indent);
         break;
       case "DeleteStatement": {
+        const free =
+          this.fbExitPlan === undefined ? "iec_delete" : "iec_delete_exit";
         let pointer = stmt.pointer;
         while (pointer.kind === "ParenthesizedExpression") {
           pointer = pointer.expression;
@@ -10378,7 +10463,7 @@ export class CodeGenerator {
                     pointer,
                     pointer.name.toUpperCase(),
                   );
-            const call = `${ptr}->with_lock([&](auto* __glk){ strucpp::iec_delete(${lv}); });`;
+            const call = `${ptr}->with_lock([&](auto* __glk){ strucpp::${free}(${lv}); });`;
             this.emit(
               reads.length === 0
                 ? `${indent}${call}`
@@ -10389,7 +10474,7 @@ export class CodeGenerator {
           }
         } else {
           this.emit(
-            `${indent}strucpp::iec_delete(${this.generateExpression(pointer)});`,
+            `${indent}strucpp::${free}(${this.generateExpression(pointer)});`,
           );
         }
         break;
@@ -13787,6 +13872,12 @@ export class CodeGenerator {
               : undefined;
           if (setter?.reads === true) result.reads = true;
           if (setter?.writes === true) result.writes = true;
+        } else if (n.kind === "DeleteStatement") {
+          // An FB_exit of any block may run
+          if (this.fbExitPlan !== undefined) {
+            result.reads = true;
+            result.writes = true;
+          }
         } else if (
           n.kind === "FunctionCallExpression" ||
           n.kind === "MethodCallExpression"
