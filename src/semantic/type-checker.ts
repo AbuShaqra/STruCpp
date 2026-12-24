@@ -3385,12 +3385,21 @@ export class TypeChecker {
       (owner.access === "PRIVATE"
         ? context.toUpperCase() === ownerUpper
         : this.fbLineage(context).has(ownerUpper));
-    if (inside) return true;
+    if (inside && owner.kind !== "external") return true;
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return false;
     this.unknownMemberReported.add(key);
     const fb = `FUNCTION_BLOCK '${owner.name}'`;
+    if (inside) {
+      this.addError(
+        `'${member}' is a VAR_EXTERNAL of ${fb}: a global, not a member of an instance; write '${member}' alone`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return false;
+    }
     const message = {
       internal:
         owner.access === "PRIVATE"

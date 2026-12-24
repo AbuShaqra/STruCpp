@@ -5170,6 +5170,22 @@ export class CodeGenerator {
     return externals;
   }
 
+  /** The VAR_EXTERNAL blocks of the source bases of block `fbName`, the furthest base's first. */
+  private inheritedExternalBlocks(fbName: string | undefined): VarBlock[] {
+    const blocks: VarBlock[] = [];
+    const seen = new Set<string>();
+    let base = blockNamed(this.ast, fbName?.toUpperCase())?.extends;
+    while (base !== undefined && !seen.has(base.toUpperCase())) {
+      seen.add(base.toUpperCase());
+      const fb = blockNamed(this.ast, base.toUpperCase());
+      blocks.unshift(
+        ...(fb?.varBlocks ?? []).filter((b) => b.blockType === "VAR_EXTERNAL"),
+      );
+      base = fb?.extends;
+    }
+    return blocks;
+  }
+
   /** Upper-case names of the registered archives' VAR_GLOBALs. */
   private libraryGlobalNames = new Set<string>();
   /** The declared type of each of those globals, by upper-case name. */
@@ -6749,6 +6765,9 @@ export class CodeGenerator {
         method.name,
       ),
     );
+    const { programExternals, compositeExternals } = this;
+    this.programExternals = this.withoutStackLocals(programExternals);
+    this.compositeExternals = this.withoutStackLocals(compositeExternals);
 
     const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
@@ -6767,6 +6786,8 @@ export class CodeGenerator {
 
     // Clean up
     this.exitScope();
+    this.programExternals = programExternals;
+    this.compositeExternals = compositeExternals;
     this.varInstMangledNames.clear();
 
     this.emitLineDirective(method.sourceSpan.endLine);
@@ -6774,6 +6795,11 @@ export class CodeGenerator {
     this.emitLineReset();
     this.emit("");
     this.recordLineMapping(method.sourceSpan.startLine, implLine);
+  }
+
+  /** `externals` without those a parameter or local of the current METHOD hides. */
+  private withoutStackLocals(externals: ReadonlySet<string>): Set<string> {
+    return new Set([...externals].filter((n) => !this.stackLocals.has(n)));
   }
 
   /**
@@ -7276,11 +7302,16 @@ export class CodeGenerator {
     // to go through the GlobalVar pointer (g->read()/write()/with_lock), exactly
     // like a PROGRAM. Set for the whole implementation, cleared at the end.
     const externalDecls = this.collectFBExternals(fb);
-    this.programExternals = new Set(
-      externalDecls.map((e) => e.name.toUpperCase()),
-    );
+    // An inherited VAR_EXTERNAL is the base's pointer member
+    const reached = [
+      ...externalDecls,
+      ...this.collectFBExternals({
+        varBlocks: this.inheritedExternalBlocks(fb.name),
+      }),
+    ];
+    this.programExternals = new Set(reached.map((e) => e.name.toUpperCase()));
     this.compositeExternals = new Set(
-      externalDecls
+      reached
         .filter((e) => !isElementaryType(e.typeName))
         .map((e) => e.name.toUpperCase()),
     );
@@ -25076,6 +25107,10 @@ export class CodeGenerator {
     /** The collision scope of `stackBlocks` (collisionScope, member-mangling.ts). */
     stackScope?: string,
   ): void {
+    varBlocks = [
+      ...this.inheritedExternalBlocks(this.currentFBName),
+      ...varBlocks,
+    ];
     const memberCollisions = collisionsIn(
       this.ast,
       this.currentFBName ?? this.currentProgramName,
@@ -25166,6 +25201,8 @@ export class CodeGenerator {
               name.toUpperCase(),
               decl.type.referenceKind,
             );
+          } else {
+            this.currentScopeVarRefKinds.delete(name.toUpperCase());
           }
           // The shared rule: a name colliding with a user type or a member
           // function of the class (see member-mangling.ts).
