@@ -96,14 +96,14 @@ describe("TwinCAT type rules in the checker", () => {
     ]);
   });
 
-  it("warns of an integer an enumeration's base type cannot hold", () => {
-    const narrowing = (from: string, to: string): string[] => [
-      `Implicit narrowing conversion from ${from} to ${to}`,
+  it("refuses an integer an enumeration's base type cannot hold", () => {
+    const narrower = (from: string, to: string, base: string): string[] => [
+      `Cannot assign ${from} to ${to}: its base type ${base} is narrower; convert the value first, for example with TO_${base}`,
     ];
-    expect(check("e1 := di;").warnings).toEqual(narrowing("DINT", "E1 (INT)"));
-    expect(check("e3 := l;").warnings).toEqual(narrowing("LWORD", "E3 (DINT)"));
-    expect(check("e1 := 70000;").warnings).toEqual([
-      "The constant expression is 70000, outside INT (-32768..32767): it wraps",
+    expect(check("e1 := di;").errors).toEqual(narrower("DINT", "E1", "INT"));
+    expect(check("e3 := l;").errors).toEqual(narrower("LWORD", "E3", "DINT"));
+    expect(check("e1 := 70000;").errors).toEqual([
+      "Cannot store 70000 in E1: its base type INT does not hold it",
     ]);
     for (const body of ["e1 := i;", "e1 := w;", "e3 := di;", "e1 := 2;"]) {
       expect(check(body), body).toEqual({ errors: [], warnings: [] });

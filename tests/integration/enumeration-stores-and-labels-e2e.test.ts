@@ -142,6 +142,144 @@ END_PROGRAM
   );
 });
 
+describe("an integer of more bits than an enumeration's base type", () => {
+  const program = (
+    body: string,
+    vars = "",
+  ): string => `TYPE EN : INT (A0, A1, A5 := 5); END_TYPE
+TYPE EB : USINT (B0, B1); END_TYPE
+TYPE S : STRUCT e : EN; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR_INPUT e : EN; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT e : EN; END_VAR
+F := TO_INT(e);
+END_FUNCTION
+VAR_GLOBAL CONSTANT KD : DINT := 5; END_VAR
+PROGRAM Main
+VAR e : EN; b : EB; i : INT; w : WORD; d : DINT; lw : LWORD; f1 : FB; s1 : S; a : ARRAY[0..1] OF EN; ${vars} END_VAR
+${body}
+END_PROGRAM
+`;
+  const NARROW = /Implicit narrowing conversion from \w+ to E[NB] \(U?S?INT\)/;
+
+  it.each([
+    "e := DINT#5;",
+    "e := (DINT#5);",
+    "e := d;",
+    "e := d + 1;",
+    "e := lw;",
+    "b := i;",
+    "b := INT#1;",
+    "f1(e := DINT#5);",
+    "f1.e := d;",
+    "s1.e := DINT#5;",
+    "a[0] := DINT#5;",
+    "i := F(DINT#5);",
+  ])("refuses %s in the TwinCAT set, warns by default", (body) => {
+    const twincat = check(program(body), TWINCAT);
+    expect(twincat.errors).toHaveLength(1);
+    expect(twincat.errors[0]).toMatch(
+      /^Cannot assign (DINT|INT|LWORD) to E[NB]: its base type U?S?INT is narrower/,
+    );
+    const standard = check(program(body), DEFAULT);
+    expect(standard.errors).toEqual([]);
+    expect(standard.warnings).toHaveLength(1);
+    expect(standard.warnings[0]).toMatch(NARROW);
+    expect(check(program(body), IEC3).errors).toHaveLength(1);
+  });
+
+  it("refuses initial values as assignments", () => {
+    const vars =
+      "x : EN := DINT#1; y : S := (e := DINT#1); z : ARRAY[0..1] OF EN := [DINT#1, 0];";
+    expect(check(program("", vars), TWINCAT).errors).toHaveLength(3);
+    expect(check(program("", vars), DEFAULT).errors).toEqual([]);
+  });
+
+  it("refuses an untyped constant the base type does not hold", () => {
+    expect(check(program("e := 70000;"), TWINCAT).errors).toEqual([
+      "Cannot store 70000 in EN: its base type INT does not hold it",
+    ]);
+    expect(check(program("e := 70000;"), DEFAULT)).toEqual({
+      errors: [],
+      warnings: [
+        "The constant expression is 70000, outside INT (-32768..32767): it wraps",
+      ],
+    });
+  });
+
+  it("takes integers as wide as the base type and constants that fit", () => {
+    const body =
+      "e := 5; e := i; e := INT#5; e := w; e := KD; e := e + 1; e := i + 1; e := TO_INT(d); e := 16#FFFF; b := 1;";
+    for (const options of [DEFAULT, TWINCAT]) {
+      expect(check(program(body), options)).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    }
+  });
+});
+
+describe("an enumeration stored in a narrower integer", () => {
+  const program = (
+    body: string,
+    vars = "",
+  ): string => `TYPE EN : INT (A0, A1, A300 := 300); END_TYPE
+TYPE S : STRUCT b : BYTE; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR_INPUT b : BYTE; END_VAR
+VAR_OUTPUT q : EN; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT b : BYTE; END_VAR
+F := b;
+END_FUNCTION
+PROGRAM Main
+VAR e : EN; by1 : BYTE; si : SINT; w : WORD; i : INT; d : DINT; f1 : FB; s1 : S; ${vars} END_VAR
+${body}
+END_PROGRAM
+`;
+
+  it.each([
+    "by1 := e;",
+    "si := e;",
+    "by1 := A300;",
+    "f1(b := e);",
+    "f1.b := e;",
+    "f1(q => by1);",
+    "s1.b := e;",
+    "i := F(e);",
+  ])("refuses %s in the TwinCAT set, warns by default", (body) => {
+    const twincat = check(program(body), TWINCAT);
+    expect(twincat.errors).toHaveLength(1);
+    expect(twincat.errors[0]).toMatch(
+      /^Cannot assign EN to (BYTE|SINT): its base type INT is wider/,
+    );
+    const standard = check(program(body), DEFAULT);
+    expect(standard.errors).toEqual([]);
+    expect(standard.warnings).toHaveLength(1);
+    expect(standard.warnings[0]).toMatch(
+      /^Implicit narrowing conversion from EN \(INT\) to (BYTE|SINT)$/,
+    );
+    expect(check(program(body), IEC3).errors).toHaveLength(1);
+  });
+
+  it("warns of arithmetic, takes a value that fits and wider types", () => {
+    const sum = check(program("by1 := e + 1;"), TWINCAT);
+    expect(sum.errors).toEqual([]);
+    expect(sum.warnings).toHaveLength(1);
+    for (const options of [DEFAULT, TWINCAT]) {
+      expect(
+        check(
+          program("by1 := A1; w := e; i := e; d := e; by1 := TO_BYTE(e);"),
+          options,
+        ),
+      ).toEqual({ errors: [], warnings: [] });
+    }
+  });
+});
+
 describe("arithmetic with the values of a strict enumeration", () => {
   const program = (vars: string, body: string): string => `{attribute 'strict'}
 TYPE ES : (S0, S1, S5 := 5); END_TYPE

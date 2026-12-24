@@ -11900,7 +11900,16 @@ export class TypeChecker {
 
   private readonly enumNarrowWarned = new WeakSet<Expression>();
 
-  /** An integer stored in an enumeration: the warnings its store into the base type gives. */
+  /** Whether TwinCAT's width rules between enumerations and integers are errors. */
+  private refusesWiderEnumStores(): boolean {
+    return !this.strict && hasFeature(this.features, FEATURES.enum_conversions);
+  }
+
+  /**
+   * An integer stored in an enumeration: the warnings its store into the base
+   * type gives. One with more bits than the base type is an error with
+   * enum_conversions, whatever a typed literal's value.
+   */
   private warnIntegerIntoEnum(
     target: IECType,
     valueType: IECType,
@@ -11916,20 +11925,122 @@ export class TypeChecker {
       return;
     }
     this.enumNarrowWarned.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    const constant = this.constantIntegerValue(value);
+    const untyped = this.untypedConstantKind(value) === "INT";
+    if (
+      untyped &&
+      constant !== undefined &&
+      this.refusesWiderEnumStores() &&
+      !this.baseHoldsLiteral(base, value, constant)
+    ) {
+      this.addError(
+        `Cannot store ${constant} in ${typeNameUtil(target)}: its base type ${base.name} does not hold it`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     this.warnConstantOverflow(base, value);
+    const wider =
+      (this.elementaryTypes[from]?.sizeBits ?? 0) > (base.sizeBits ?? 64);
     if (
       this.wrapWarned.has(value) ||
-      !isNarrowingConversion(base.name, from) ||
-      this.constantIntegerValue(value) !== undefined ||
+      !(wider || isNarrowingConversion(base.name, from)) ||
+      (constant !== undefined && (untyped || !wider)) ||
       this.valueFitsNarrowTarget(value, base.name)
     ) {
       return;
     }
+    if (wider && this.refusesWiderEnumStores()) {
+      this.addError(
+        `Cannot assign ${from} to ${typeNameUtil(target)}: its base type ${base.name} is narrower; convert the value first, for example with TO_${base.name}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     this.addWarning(
       `Implicit narrowing conversion from ${from} to ${typeNameUtil(target)} (${base.name})`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /** Whether `base` holds the untyped constant, a based literal (`16#FFFF`) by its bits. */
+  private baseHoldsLiteral(
+    base: ElementaryType,
+    value: Expression,
+    constant: bigint,
+  ): boolean {
+    const range = integerTypeRange(base.name) ?? bitStringRange(base.name);
+    if (range === undefined) return true;
+    if (constant >= range.min && constant <= range.max) return true;
+    const inner = unparenthesized(value);
+    return (
+      inner.kind === "LiteralExpression" &&
+      inner.rawValue.includes("#") &&
+      constant >> BigInt(base.sizeBits ?? 64) === 0n
+    );
+  }
+
+  /**
+   * An enumeration stored in an integer or bit string of fewer bits than its
+   * base type: an error with enum_conversions, else a warning. A value of it
+   * that fits is a constant and taken; arithmetic on it is an integer, whose
+   * narrowing warns.
+   */
+  private checkEnumIntoNarrower(
+    targetType: IECType,
+    valueType: IECType,
+    value: Expression,
+  ): void {
+    const base = this.enumBaseElementary(valueType);
+    const to = this.integerOrBitBase(targetType);
+    const bits = to === undefined ? undefined : this.elementaryTypes[to];
+    if (
+      base === undefined ||
+      to === undefined ||
+      bits === undefined ||
+      (base.sizeBits ?? 0) <= (bits.sizeBits ?? 64) ||
+      this.enumNarrowWarned.has(value)
+    ) {
+      return;
+    }
+    const constant = this.constantOrdinal(value);
+    const range = integerTypeRange(to) ?? bitStringRange(to);
+    if (
+      typeof constant === "number" &&
+      range !== undefined &&
+      constant >= Number(range.min) &&
+      constant <= Number(range.max)
+    ) {
+      return;
+    }
+    this.enumNarrowWarned.add(value);
+    const from = typeNameUtil(valueType);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (
+      this.refusesWiderEnumStores() &&
+      constant !== null &&
+      this.enumArithmeticResult(value) === undefined
+    ) {
+      this.addError(
+        `Cannot assign ${from} to ${typeNameUtil(targetType)}: its base type ${base.name} is wider; convert it first, for example with TO_${to}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
+    this.addWarning(
+      `Implicit narrowing conversion from ${from} (${base.name}) to ${typeNameUtil(targetType)}`,
+      startLine,
+      startCol,
+      file,
     );
   }
 
@@ -11984,6 +12095,7 @@ export class TypeChecker {
           )
         : undefined);
     if (targetBase === undefined) return false;
+    this.checkEnumIntoNarrower(targetType, valueType, value);
     value.enumBaseCast = targetBase;
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
     this.keepEnumArithmeticWide(value, "target");
@@ -25806,6 +25918,7 @@ export class TypeChecker {
         this.enumArithmeticResult(value) !== undefined &&
         (this.isIntegerType(targetType) || this.isBitStringTarget(targetType))
       ) {
+        this.checkEnumIntoNarrower(targetType, valueType, value);
         value.enumBaseCast = canonicalElementaryName(
           this.elementaryAliasName(typeNameUtil(targetType)),
         );
