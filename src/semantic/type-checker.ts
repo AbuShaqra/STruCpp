@@ -31944,6 +31944,33 @@ export class TypeChecker {
     });
   }
 
+  /** The base of the subrange `value` when that is wider than `target` and its bounds do not fit there. */
+  private cutSubrangeBase(
+    target: IECType,
+    value: IECType,
+  ): IECType | undefined {
+    if (target.typeKind !== "elementary" || value.typeKind !== "elementary") {
+      return undefined;
+    }
+    const name = (value as ElementaryType).name;
+    if (this.elementaryTypes[this.elementaryAliasName(name)] !== undefined) {
+      return undefined;
+    }
+    const into = this.subrangeAsBase((target as ElementaryType).name) ?? "";
+    const base = this.subrangeAsBase(name) ?? "";
+    const fits = integerTypeRange(into) ?? bitStringRange(into);
+    const bounds = subrangeBounds(
+      name,
+      (upper) => this.symbolTables.lookupType(upper)?.declaration,
+    );
+    return bounds !== undefined &&
+      fits !== undefined &&
+      (bounds.lo < fits.min || bounds.hi > fits.max) &&
+      isNarrowingConversion(into, base)
+      ? this.elementaryTypes[base]
+      : undefined;
+  }
+
   /** `value` passed to `input`: a constant outside its subrange is refused, a value C++ would cut is marked. */
   private checkSubrangeArgument(
     input: CallInput,
@@ -32329,8 +32356,11 @@ export class TypeChecker {
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
+    // `i := s`, s : DINT(0..100000): values past an INT are cut, as a DINT's are
+    valueType = this.cutSubrangeBase(targetType, valueType) ?? valueType;
     // A subrange takes values of its base: a duration, date or string into
-    // one is checked as into that base (C++ has no conversion), a REAL warned about
+    // one is checked as into that base (C++ has no conversion), a REAL or a
+    // wider integer warned about
     if (
       targetType.typeKind === "elementary" &&
       this.elementaryTypes[
@@ -32339,7 +32369,11 @@ export class TypeChecker {
       valueType.typeKind === "elementary" &&
       (_isTypeInCategory(valueType, "ANY_DATE") ||
         _isTypeInCategory(valueType, "ANY_STRING") ||
-        this.isRealTarget(valueType))
+        this.isRealTarget(valueType) ||
+        isNarrowingConversion(
+          this.subrangeAsBase((targetType as ElementaryType).name) ?? "",
+          this.elementaryAliasName((valueType as ElementaryType).name),
+        ))
     ) {
       const base =
         this.elementaryTypes[
@@ -54700,14 +54734,17 @@ export class TypeChecker {
       this.aliasBase((valueType as ElementaryType).name),
     );
     if (this.isUserTypeOfEd3Name(valueBase)) return;
-    if (this.elementaryTypes[valueBase] === undefined) return;
+    const passed =
+      this.elementaryTypes[valueBase] ??
+      this.cutSubrangeBase(target, valueType);
+    if (passed === undefined) return;
     // An untyped constant adapts as in the assignment; into a BOOL input it
     // gets no narrowing warning.
     const untypedConstant = this.untypedConstantKind(value) !== undefined;
     const strictMode = this.strict || this.inOutErrors;
     this.validateAssignment(
       target,
-      this.elementaryTypes[valueBase],
+      passed,
       { ...ARGUMENT_TARGET, sourceSpan: value.sourceSpan },
       value,
       {

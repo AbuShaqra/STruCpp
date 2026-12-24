@@ -354,4 +354,133 @@ END_PROGRAM`,
     );
     expect(out).toBe("4294967294");
   });
+
+  /** Subranges, a block with PROPERTIEs and one with REFERENCE TO outputs. */
+  const SUBRANGES = `
+TYPE S1 : INT(-100..100); S2 : UINT(0..50); SL : LINT(0..50); A1 : S1; SB : DINT(0..100000); SM : DINT(0..50); END_TYPE
+TYPE ST : STRUCT s : S1; END_STRUCT; END_TYPE
+VAR_GLOBAL gd : DINT := 8; gi : INT := 9; gw : WORD := 7; gs : S1 := 6; gr : REAL := 5.0; END_VAR
+FUNCTION_BLOCK C
+VAR_EXTERNAL gd : DINT; gi : INT; gw : WORD; gs : S1; gr : REAL; END_VAR
+VAR_OUTPUT o : REFERENCE TO DINT; oi : REFERENCE TO INT; ow : REFERENCE TO WORD; os : REFERENCE TO S1; orr : REFERENCE TO REAL; d : DINT; END_VAR
+o REF= gd; oi REF= gi; ow REF= gw; os REF= gs; orr REF= gr;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B
+VAR v : S1; v2 : S2; vl : SL; w : INT; END_VAR
+PROPERTY P : S1 GET P := v; END_GET SET v := P; END_SET END_PROPERTY
+PROPERTY P2 : S2 GET P2 := v2; END_GET SET v2 := P2; END_SET END_PROPERTY
+PROPERTY PL : SL GET PL := vl; END_GET SET vl := PL; END_SET END_PROPERTY
+PROPERTY PA : A1 GET PA := v; END_GET SET v := PA; END_SET END_PROPERTY
+PROPERTY PI : INT GET PI := w; END_GET SET w := PI; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT x : INT; END_VAR F := x; END_FUNCTION
+`;
+
+  it.each([DEFAULT, TC])(
+    "a REFERENCE TO output is captured into a PROPERTY of a subrange, %s set",
+    (_, opts) => {
+      const main = (statements: string): string => `${SUBRANGES}
+PROGRAM Main
+VAR c1 : C; b1 : B; s : S1; ab : ARRAY[0..1] OF B; r : LINT; END_VAR
+${statements}
+END_PROGRAM`;
+      const captures: Array<[string, string]> = [
+        ["o", "b1.P"],
+        ["oi", "b1.P"],
+        ["os", "b1.P"],
+        ["o", "b1.P2"],
+        ["o", "b1.PL"],
+        ["o", "b1.PA"],
+        ["o", "s"],
+        ["o", "ab[1].P"],
+        ["ow", "b1.P2"],
+        ["orr", "b1.P"],
+      ];
+      const out = run(
+        main(
+          captures
+            .map(([o, into]) => `c1(${o} => ${into}); r := r * 10 + ${into};`)
+            .join("\n"),
+        ),
+        opts,
+      );
+      expect(out).toBe("8968888875");
+      const fault = run.bind(null, main("gd := 800; c1(o => b1.P);"), opts);
+      expect(fault).toThrow(/Value 800 outside -100\.\.100 stored in/);
+    },
+  );
+
+  const DECLARED = `VAR c1 : C; b1 : B; ab : ARRAY[0..1] OF B; i, r : INT; s : S1; a : A1; t : ST; e : ARRAY[0..1] OF S1; u2 : S2; sb : SB; sm : SM; d : DINT; u : UINT; si : SINT; END_VAR`;
+  const messages = (statement: string, opts: Options): string[] => {
+    const result = compile(
+      `${SUBRANGES}
+PROGRAM Main
+${DECLARED}
+${statement}
+END_PROGRAM`,
+      opts,
+    );
+    return [...result.errors, ...result.warnings].map((m) => m.message);
+  };
+
+  it.each([DEFAULT, TC])(
+    "a wider integer stored in a subrange warns as one stored in its base, %s set",
+    (_, opts) => {
+      const warning = messages("i := d;", opts);
+      expect(warning).toEqual([
+        "Implicit narrowing conversion from DINT to INT",
+      ]);
+      for (const store of [
+        "s := d;",
+        "a := d;",
+        "t.s := d;",
+        "e[1] := d;",
+        "s := d + 1;",
+        "b1.P := d;",
+        "ab[1].P := d;",
+        "b1.PA := d;",
+        "c1(d => s);",
+        "c1(d => b1.P);",
+      ]) {
+        expect([store, messages(store, opts)]).toEqual([store, warning]);
+      }
+      expect(messages("s := u;", opts)).toEqual([
+        "Implicit narrowing conversion from UINT to INT",
+      ]);
+      expect(messages("s := d;", { ...opts, strict: true })).toEqual(
+        messages("i := d;", { ...opts, strict: true }),
+      );
+    },
+  );
+
+  it.each([DEFAULT, TC])(
+    "a subrange past the target's values warns, one inside does not, %s set",
+    (_, opts) => {
+      for (const store of [
+        "i := sb;",
+        "s := sb;",
+        "b1.PI := sb;",
+        "i := F(sb);",
+      ]) {
+        expect([store, messages(store, opts)]).toEqual([
+          store,
+          ["Implicit narrowing conversion from DINT to INT"],
+        ]);
+      }
+      for (const store of [
+        "i := sm;",
+        "s := sm;",
+        "i := F(sm);",
+        "d := sb;",
+        "s := i;",
+        "s := si;",
+        "s := 5;",
+        "s := s + 1;",
+        "u2 := u2 + 1;",
+        "s := DINT_TO_INT(d);",
+      ]) {
+        expect([store, messages(store, opts)]).toEqual([store, []]);
+      }
+    },
+  );
 });
