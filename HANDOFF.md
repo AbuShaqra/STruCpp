@@ -532,7 +532,7 @@ This file is the summary; that file is the detail.
     `src/library/word-counters.ts`); INT without it, as in IEC.
   - **4A enumerations and labels:** in the TwinCAT set a DINT, or a constant the base type does not hold, into an enumeration, an enumeration into a
     narrower integer, arithmetic of a `strict` enumeration in an initial value (only a warning in a body) and a subrange with crossed bounds are errors; a
-    CASE label outside the selector's type warns. Open: `CASE s OF INT#40..INT#300` of a SINT wraps and takes the branch (now with a warning).
+    CASE label outside the selector's type warns.
   - **7C configurations:** `%QW2 := %IW6;` and `VAR AT %IW6 : INT;` work (`lower-direct-addresses.ts`), two TASKs or RESOURCEs of one name, initial values of
     VAR_EXTERNAL, bad addresses and unsupported forms are refused by name. Open: a located CONSTANT fails in g++ and its address is not checked.
   - **6A object orientation:** PRIVATE members are no longer virtual, the value of a PROPERTY is no target of REF=, REF or ADR, a setter checks its subrange, an
@@ -727,7 +727,7 @@ This file is the summary; that file is the detail.
   `no_positional_block_arguments` (`fb(4)` and `THIS^(4)` are errors, as in TwinCAT 4024.79 and 4026.29, Probe152; METHODs and FUNCTIONs take unnamed arguments there; IL `CAL f(3, TRUE)` is refused too, not measured: XAE loads no IL written as text). An archive holds an enumeration value past 2^53 as decimal digits: an older compiler misreads it.
 - **25A, 31B, 31D and 32A merged (branch `wip/merge-clean`, not merged):** what they left is package 38A.
   - 25A: bindings of unlike kinds (a subrange given an ARRAY, an INTERFACE as a number) are refused in assignments, inputs, outputs and REF=; a variable over 2,000,000,000 bytes is an error (`variable-sizes.ts`).
-  - 31B: a CASE label the selector's computed type cannot hold never matches, with a warning; a range of a plain variable still wraps (item 358; TwinCAT refuses such a label or bound, C0032, Probe153). An alias or subrange of UINT counts as UINT in arithmetic, so `i := 9 - a` warns now.
+  - 31B: a CASE label the selector's computed type cannot hold never matches, with a warning; TwinCAT refuses such a label or bound (C0032, Probe153). An alias or subrange of UINT counts as UINT in arithmetic, so `i := 9 - a` warns now.
   - 31D: a REAL stored through an alias, a pointer or a list saturates as in a plain store; a default holds what its constant holds after its own store.
   - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant that is not negative goes by value,
     in the TwinCAT set as LINT with a warning (TwinCAT 4026.29, Probe153: `ul / kt`, `ul MOD kt`, `ul / (kt * 2)`; only the literal `ul / 10` stays unsigned).
@@ -737,8 +737,19 @@ This file is the summary; that file is the detail.
   - 29D: switches `bit_conversions_by_value` (REAL_TO_DWORD and the like convert the value; without it they copy the bits, Table 24) and `no_first_falling_edge` (F_TRIG starts with M TRUE), both in the default and the TwinCAT set.
     A library keeps the form it was compiled with. The names in the default of an unused TYPE are checked; impossible dates in CONCAT_DATE and the like warn (`calendar-parts.ts`).
   - 33A: `TO_TIME(p)` of a pointer and RETAIN with CONSTANT in a FUNCTION_BLOCK are errors; MAX(r, lr) of a REAL and an LREAL is an LREAL, with a warning for a REAL target. A captured force holds its variable until its instance takes it over.
-- **Two inline enumerations of a POU with a common value name (TwinCAT 4026.29, Probe154):** TwinCAT takes the number of the enumeration declared last, also for a variable of the other; we take the variable's own. Item 359: a warning.
-- **Hunt 20 is read up to finding 9:** packages 40A and 40B. Hunts 23 (trees the compiler builds) and 24 (IL) are running.
+- **Two inline enumerations of a POU with a common value name (TwinCAT 4026.29, Probe154):** TwinCAT takes the number of the enumeration declared last, also for a variable of the other; we take the variable's own, with a warning
+  in the TwinCAT set (40A, `warnLaterEnumValues`, gated by `enum_as_number`; only the assignment, the CASE and the comparison were measured).
+- **31A, 31C, 35A, 36A, 37A, 37B, 40A and 40C merged (branch `wip/merge-clean`, not merged):** what they left is packages 41C, 42C and 43A.
+  - 31A: arithmetic of narrow unsigned operands that may go below 0 is typed as signed (`signedAs`), a 32-bit integer with a wider constant as LINT. Open, to decide: `lr := ul - l` of a ULINT and a LINT into an LREAL is wrong below 0.
+  - 31C: a constant outside a subrange is an error for REAL constants, arguments and VAR_IN_OUT CONSTANT too; narrowing into a subrange input warns.
+  - 35A: the default of a STRUCT field is typed as a statement (`fieldDefaultScope`), so `y : INT := d` of a DINT field warns; STRING_TO_BOOL reads the whole text (`TRUE` or `1`). Item 308 (LTIME preset of a TIME timer) needs a switch: 42C.
+  - 36A: a node the compiler makes is marked `made`, and queries skip it. `STRING(N)` with N both an enumeration value and a build constant is refused.
+  - 37A: a REFERENCE TO given to a VAR_IN_OUT is bound, not copied, where the types are the same; the result of a call is stored after its outputs.
+  - 37B: a pointer is no longer typed as what it points to; `REFERENCE TO POINTER TO` works. `q - p` is an INT for every pointee.
+  - 40A: a CASE range ends where the selector's type does, with a warning, in every set. 40C: TO_STRING, TO_WSTRING and TO_BOOL of an address warn; `strucpp_force_capture` returns 5 also while a global's lock is held.
+- **A default that completes a list (`addWrittenNodes`, `type-defaults.ts`, `wip/merge-clean`):** a TEST's own variable K was read in a TYPE's default K where an earlier pass had completed the list. Test: `cli-test-type-defaults`.
+- **Calls on a block's own PROPERTY, left (review, 2026-12-24; package 43A):** a PROPERTY named like a PROGRAM, PRIVATE and PROTECTED on a bare head, the own result `Val.Clear().Done`, a PROPERTY without a GET: accepted, and g++ fails.
+- **Hunts 20, 23 and 24 are read:** packages 40A, 40B, 41A, 41B, 42A and 42B. Hunts 25 (start-up time) and 26 (call results) are running.
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
 - **Two private projects built with TwinCAT 4024.79 (copies, 2026-12-24):** the errors our check gives for the PLC code of the one that builds there come from the declarations the toolkit passes, not from the compiler: a constant list of a
