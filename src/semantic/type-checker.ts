@@ -12416,11 +12416,11 @@ export class TypeChecker {
     const duration = (k: string | undefined): boolean =>
       k === "TIME" || k === "LTIME";
     let message: string | undefined;
-    if (op === "**") {
-      message = `Operator '**' does not apply to ${is32(l) ? l! : r!}`;
-    } else if ((l === "BOOL" && rt) || (r === "BOOL" && lt)) {
+    if ((l === "BOOL" && rt) || (r === "BOOL" && lt)) {
       // Same text in either order as refuseTable35Operands gives
       message = `Operator '${op}' does not apply to ${l} and ${r}; a BOOL has no arithmetic with a date or time`;
+    } else if (op === "**") {
+      message = `Operator '**' does not apply to ${is32(l) ? l! : r!}`;
     } else if (op === "*") {
       if (lt && rt) {
         message = `Operator '*' does not apply to ${l} and ${r}; multiply a duration by a number`;

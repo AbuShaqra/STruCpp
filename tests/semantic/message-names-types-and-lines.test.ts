@@ -109,3 +109,22 @@ ${body}END_PROGRAM
     ).toEqual([]);
   });
 });
+
+describe("operator and assignment wording", () => {
+  it("names both operands of ** with a BOOL and a TIME, as the other operators", () => {
+    const of = (expr: string): string[] =>
+      messagesOf(`PROGRAM I
+VAR b : BOOL; t : TIME; r : REAL; END_VAR
+t := ${expr};
+END_PROGRAM`);
+    for (const [expr, types] of [
+      ["b ** t", "BOOL and TIME"],
+      ["t ** b", "TIME and BOOL"],
+    ]) {
+      expect(of(expr!)).toEqual([
+        `Operator '**' does not apply to ${types}; a BOOL has no arithmetic with a date or time`,
+      ]);
+    }
+    expect(of("r ** t")).toEqual(["Operator '**' does not apply to TIME"]);
+  });
+});
