@@ -447,3 +447,74 @@ END_PROGRAM
     },
   );
 });
+
+describe("IL: a body that starts with a function call", () => {
+  const FUNCTIONS = `FUNCTION Seven : INT
+Seven := 7;
+END_FUNCTION
+FUNCTION Add2 : INT
+VAR_INPUT a : INT := 5; b : INT; END_VAR
+Add2 := a + b;
+END_FUNCTION
+`;
+
+  it.skipIf(!hasGpp)("is IL", () => {
+    const bodies = [
+      ["LIMIT(MN := 1, IN := 5, MX := 3)\nST o", 3],
+      [
+        "(* c *)\nLIMIT(\n  MN := 1, // ; )\n  IN := 5,\n  MX := 3\n)\n\nST o",
+        3,
+      ],
+      [
+        "start: LIMIT(MN := 1, IN := 5, MX := 3)\nST o\nLD FALSE\nJMPC start",
+        3,
+      ],
+      ["LEN(IN := 'a);')\nADD 1\nST o", 4],
+      ["Seven()\nST o", 7],
+      ["Seven()\nAdd2(b := 2)\nST o", 7],
+      ["Seven()\nAdd2 2\nST o", 9],
+      ["SPLIT_DATE(IN := D#2024-02-29, DAY => d)\nLD d\nST o", 29],
+    ] as const;
+    const blocks = bodies.map(
+      ([body], i) =>
+        `FUNCTION_BLOCK B${i}\nVAR_OUTPUT o : INT; END_VAR\nVAR d : USINT; END_VAR\n${body}\nEND_FUNCTION_BLOCK\n`,
+    );
+    const source = `${FUNCTIONS}${blocks.join("")}FUNCTION Largest : INT
+VAR_INPUT i : INT; END_VAR
+MAX(IN1 := i, IN2 := 4)
+ST Largest
+END_FUNCTION
+PROGRAM Main
+VAR ${bodies.map((_, i) => `b${i} : B${i}; r${i} : INT;`).join(" ")} f : INT; END_VAR
+${bodies.map((_, i) => `b${i}(o => r${i});`).join("\n")}
+f := Largest(9);
+END_PROGRAM
+`;
+    expect(run(source, [...bodies.map((_, i) => `R${i}`), "F"])).toEqual([
+      [...bodies.map(([, value]) => value), 9].join(" "),
+    ]);
+  });
+
+  it("stays ST where a `;` ends the call or its line starts a statement", () => {
+    const errorsOf = (body: string): string[] =>
+      compile(
+        `${FUNCTIONS}PROGRAM Main\nVAR r : INT; b, s : BOOL; END_VAR\n${body}\nEND_PROGRAM\n`,
+        { libraries },
+      ).errors.map((e) => e.message);
+    for (const body of [
+      "Seven();\nr := 1;",
+      "Seven()\n;\nr := 1;",
+      "IF (b)\nAND (s)\nTHEN r := 1; END_IF;",
+      "WHILE (b)\nAND (s)\nDO r := 1; END_WHILE;",
+    ]) {
+      expect(errorsOf(body)).toEqual([]);
+    }
+    expect(errorsOf("Seven()\nr := 1;")).toEqual([
+      "Expected `;`, found identifier `r`.",
+    ]);
+    expect(errorsOf("Seven()\nIF b THEN\nr := 1;\nEND_IF;")).toEqual([
+      "Expected `;`, found `IF`.",
+    ]);
+    expect(errorsOf("Seven()")).toEqual(["Expected `;`, found `END_PROGRAM`."]);
+  });
+});
