@@ -79,6 +79,46 @@ VAR p : REF_TO INT; r : INT; END_VAR
 IF p > NULL THEN r := 1; END_IF;
 END_PROGRAM`,
   },
+  {
+    name: "refuses a store to an address output and to parts of an output",
+    options: [DEFAULT, TWINCAT],
+    errors: [
+      "7: 'p' is a VAR_OUTPUT of FUNCTION_BLOCK 'FB'; from outside it can be read, not written",
+      "8: 'U' is a VAR_OUTPUT of FUNCTION_BLOCK 'FB'; from outside it can be read, not written",
+      "9: 'U' is a VAR_OUTPUT of FUNCTION_BLOCK 'FB'; from outside it can be read, not written",
+      "10: 'w' is a VAR_OUTPUT of FUNCTION_BLOCK 'FB'; from outside it can be read, not written",
+      "11: 'ps' is a VAR_OUTPUT of FUNCTION_BLOCK 'FB'; from outside it can be read, not written",
+    ],
+    source: `TYPE U : STRUCT p : POINTER TO INT; a : ARRAY[0..1] OF INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB
+VAR_OUTPUT p : POINTER TO INT; u : U; w : WORD; ps : ARRAY[0..1] OF POINTER TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FB; x : INT; q : POINTER TO FB; END_VAR
+a.p := ADR(x);
+a.u.p := ADR(x);
+a.u.a[1] := 3;
+a.w.3 := TRUE;
+a.ps[1] := ADR(x);
+END_PROGRAM`,
+  },
+  {
+    name: "refuses a store to an output of the block an output points to",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: [
+      "9: 'o' is a VAR_OUTPUT of FUNCTION_BLOCK 'N'; from outside it can be read, not written",
+    ],
+    source: `FUNCTION_BLOCK N VAR_OUTPUT o : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR n : N; END_VAR
+VAR_OUTPUT p : REF_TO N; END_VAR
+p := REF(n);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FB; r : INT; END_VAR
+a(); a.p^.o := 4;
+END_PROGRAM`,
+  },
 ];
 
 describe("pointer and reference refusals", () => {

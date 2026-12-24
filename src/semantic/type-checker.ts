@@ -3342,6 +3342,8 @@ export class TypeChecker {
     context: string | undefined = this.currentFBName,
     initializer = false,
     throughPointer = false,
+    /** The step of `expr`'s access chain that names `member`. */
+    step?: { index: number; scope: Scope },
   ): boolean {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return true;
@@ -3393,7 +3395,16 @@ export class TypeChecker {
       return true;
     }
     // An instance initializer writes; an access path writes when it is the target.
-    const write = initializer || this.writeTargets.has(expr as Expression);
+    // A store behind an address the member holds only reads the member.
+    const write =
+      initializer ||
+      (this.writeTargets.has(expr as Expression) &&
+        (step === undefined ||
+          !this.leavesThroughAddress(
+            expr as VariableExpression | CallResultAccessExpression,
+            step.index,
+            step.scope,
+          )));
     if (
       (owner.kind === "input" &&
         (write ||
@@ -3454,6 +3465,29 @@ export class TypeChecker {
       return true;
     }
     this.addError(message, span.startLine, span.startCol, span.file);
+    return false;
+  }
+
+  /** Whether `expr` goes on behind an address after step `index`: `a.p^`, `a.p[1]`, `a.ps[0]^.v`. */
+  private leavesThroughAddress(
+    expr: VariableExpression | CallResultAccessExpression,
+    index: number,
+    scope: Scope,
+  ): boolean {
+    const chain = expr.accessChain ?? [];
+    for (let i = index + 1; i < chain.length; i++) {
+      const step = chain[i]!;
+      if (step.kind === "dereference") return true;
+      if (
+        step.kind === "subscript" &&
+        this.isPointerToValue(
+          { ...expr, accessChain: chain.slice(0, i) } as typeof expr,
+          scope,
+        )
+      ) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -3624,7 +3658,7 @@ export class TypeChecker {
   }
 
   /** `THIS.x` / `SUPER.x` in a block: x may be a base's PRIVATE variable. */
-  private refuseSelfMember(expr: VariableExpression): void {
+  private refuseSelfMember(expr: VariableExpression, scope: Scope): void {
     const self = expr.name.toUpperCase();
     if (
       (self !== "THIS" && self !== "SUPER") ||
@@ -3648,7 +3682,15 @@ export class TypeChecker {
           type;
         continue;
       }
-      this.refuseInternalMember(type, step.name, expr);
+      this.refuseInternalMember(
+        type,
+        step.name,
+        expr,
+        this.currentFBName,
+        false,
+        false,
+        { index, scope },
+      );
       this.refuseMissingAccessor(
         this.aliasBase(type),
         step.name,
@@ -6864,7 +6906,7 @@ export class TypeChecker {
     }
     let selfAccess = false;
     if (symbol === undefined) {
-      this.refuseSelfMember(expr);
+      this.refuseSelfMember(expr, scope);
       const selfSymbol = this.selfAccessSymbol(expr);
       if (selfSymbol === undefined) {
         // Don't report error here — Pass 3 undeclared-variable check handles this
@@ -6991,6 +7033,7 @@ export class TypeChecker {
             this.currentFBName,
             false,
             true,
+            { index, scope },
           );
         }
         pointee = undefined;
@@ -7043,7 +7086,15 @@ export class TypeChecker {
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
               : undefined;
           if (!propertyChain) {
-            this.refuseInternalMember(currentTypeName, step.name, expr);
+            this.refuseInternalMember(
+              currentTypeName,
+              step.name,
+              expr,
+              this.currentFBName,
+              false,
+              false,
+              { index, scope },
+            );
           }
           this.refuseMissingAccessor(
             this.aliasBase(currentTypeName),
@@ -7761,7 +7812,15 @@ export class TypeChecker {
         currentTypeName,
         step.name,
       );
-      this.refuseInternalMember(currentTypeName, step.name, expr);
+      this.refuseInternalMember(
+        currentTypeName,
+        step.name,
+        expr,
+        this.currentFBName,
+        false,
+        false,
+        { index: expr.accessChain.indexOf(step), scope },
+      );
       this.refuseMissingAccessor(
         this.aliasBase(currentTypeName),
         step.name,

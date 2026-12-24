@@ -11,7 +11,12 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/index.js";
-import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+import {
+  hasGpp,
+  createPCH,
+  compileAndRunStandalone,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const DEFAULT: CompileOptions = {};
 const IEC3: CompileOptions = { dialect: "iec-3" };
@@ -264,6 +269,106 @@ IF AND(r = 0, TRUE) AND AND(b, r = 0) AND AND(r = 0, TRUE, r < 5)
 END_PROGRAM
 `,
   },
+  {
+    name: "stores behind a REF_TO output",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "6",
+    source: `
+FUNCTION_BLOCK FB
+VAR x : INT := 5; END_VAR
+VAR_OUTPUT p : REF_TO INT; END_VAR
+p := REF(x);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FB; r : INT; END_VAR
+a(); a.p^ := 6; r := a.p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores behind address outputs of every form",
+    options: [DEFAULT, TWINCAT],
+    result: "22",
+    source: `
+TYPE T : STRUCT v : INT; w : ARRAY[0..1] OF INT; END_STRUCT; U : STRUCT p : POINTER TO INT; END_STRUCT; LP : POINTER TO INT; END_TYPE
+FUNCTION_BLOCK Inner
+VAR_INPUT i : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR t : T; x : ARRAY[0..2] OF INT; n : Inner; END_VAR
+VAR_OUTPUT p : POINTER TO INT; rt : REF_TO T; pn : POINTER TO Inner; ps : ARRAY[0..1] OF POINTER TO INT; u : U; l : LP; END_VAR
+p := ADR(x[0]); rt := REF(t); pn := ADR(n); ps[1] := ADR(x[2]); u.p := ADR(x[0]); l := ADR(x[0]);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FB; b : ARRAY[0..1] OF FB; pa : POINTER TO FB; r : INT; w : INT; END_VAR
+a(); b[1]();
+a.p^ := 1; a.p[1] := 2; a.ps[1]^ := 3; a.rt^.v := 4; a.rt^.w[1] := 5; a.pn^.i := 6;
+r := a.p^ + a.p[1] + a.p[2] + a.rt^.v + a.rt^.w[1];
+a.u.p^ := 7; IF a.p^ <> 7 THEN r := 0; END_IF;
+a.u.p[1] := 8; IF a.p[1] <> 8 THEN r := 0; END_IF;
+a.ps[1][0] := 9; IF a.p[2] <> 9 THEN r := 0; END_IF;
+a.l[1] := 10; a.l^ := 11; IF a.p[1] <> 10 OR a.p^ <> 11 THEN r := 0; END_IF;
+b[1].p^ := 1; pa := ADR(a); pa^.p^ := 7; r := r + a.p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores behind an output of a member block",
+    options: [TWINCAT],
+    result: "9",
+    source: `
+FUNCTION_BLOCK FB
+VAR x : INT := 5; END_VAR
+VAR_OUTPUT p : POINTER TO INT; END_VAR
+p := ADR(x);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK O
+VAR_OUTPUT f : FB; o : INT; END_VAR
+VAR g : FB; END_VAR
+f(); g(); g.p^ := 4; THIS^.g.p^ := 5; o := g.p^;
+END_FUNCTION_BLOCK
+FUNCTION G : INT VAR_OUTPUT q : INT; END_VAR q := 4; G := 0; END_FUNCTION
+PROGRAM Main
+VAR a : O; r : INT; END_VAR
+a(); a.f.p^ := 9; r := a.f.p^; G(q => a.f.p^); IF a.f.p^ <> 4 OR a.o <> 5 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores behind an output of a returned block",
+    options: [TWINCAT],
+    result: "6",
+    source: `
+FUNCTION_BLOCK FB
+VAR x : INT := 5; END_VAR
+VAR_OUTPUT p : REF_TO INT; END_VAR
+METHOD PUBLIC Me : REFERENCE TO FB Me REF= THIS^; END_METHOD
+p := REF(x);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FB; r : INT; END_VAR
+a(); a.Me().p^ := 6; r := a.p^;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores behind an output of a global block",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "6",
+    source: `
+FUNCTION_BLOCK FB
+VAR x : INT := 5; END_VAR
+VAR_OUTPUT p : REF_TO INT; END_VAR
+p := REF(x);
+END_FUNCTION_BLOCK
+VAR_GLOBAL g : FB; END_VAR
+FUNCTION_BLOCK H METHOD PUBLIC M g(); g.p^ := 6; END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR h : H; r : INT; END_VAR
+h.M(); r := g.p^;
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {
@@ -301,5 +406,40 @@ int main() {
       });
       expect(stdout).toBe(result);
     }
+  });
+
+  it("stores behind an output's address and binds alias pointer targets in a test file", () => {
+    const { stdout, exitCode } = runE2ETestPipeline({
+      sourceST: `
+TYPE LP : POINTER TO INT; U : STRUCT p : LP; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB
+VAR x : ARRAY[0..1] OF INT; END_VAR
+VAR_OUTPUT p : POINTER TO INT; u : U; ps : ARRAY[0..1] OF POINTER TO INT; END_VAR
+p := ADR(x);
+u.p := p;
+ps[1] := p;
+END_FUNCTION_BLOCK
+`,
+      testST: `
+TEST 'outputs'
+VAR b : FB; f : REFERENCE TO INT; END_VAR
+b();
+b.p^ := 7;
+ASSERT_EQ(b.p[0], 7);
+b.p[1] := 8;
+b.u.p[1] := 9;
+ASSERT_EQ(b.p[1], 9);
+b.ps[1][1] := 4;
+b.ps[1]^ := 5;
+ASSERT_EQ(b.p^ + b.p[1], 9);
+f REF= b.u.p^;
+f := 3;
+ASSERT_EQ(b.p^, 3);
+END_TEST
+`,
+      passSourceAst: true,
+    });
+    expect(stdout).toContain("1 passed, 0 failed");
+    expect(exitCode).toBe(0);
   });
 });

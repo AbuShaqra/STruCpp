@@ -13588,12 +13588,47 @@ export class SemanticAnalyzer {
       }
       return shapeFromName(t.name, refCount(t), depth);
     };
+    /** The shape of a STRUCT's or block's member `name`. */
+    const memberShape = (
+      owner: string,
+      name: string,
+    ): TestTypeShape | undefined => {
+      const def = typeNamed(sourceAst, owner.toUpperCase())?.definition;
+      if (def?.kind === "StructDefinition") {
+        return shapeFromTypeRef(
+          def.fields.find((decl) =>
+            decl.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+          )?.type,
+        );
+      }
+      const fb = this.symbolTables.lookupFunctionBlock(owner);
+      return shapeFromTypeRef(
+        fb && testMemberOf(this.symbolTables, fb.name, name)?.typeRef,
+      );
+    };
+    /** Whether `rest`, from a member of `shape` on, goes behind an address (`^`, `p[1]`). */
+    const leavesThroughAddress = (
+      shape: TestTypeShape | undefined,
+      rest: readonly AccessStep[],
+    ): boolean => {
+      let current = shape;
+      for (const step of rest) {
+        if (step.kind === "dereference") return true;
+        if (step.kind === "subscript") {
+          if ((current?.refs ?? 0) > 0) return true;
+          current = current?.element;
+        } else {
+          current = current && memberShape(current.name, step.name);
+        }
+      }
+      return false;
+    };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
         if (node.kind !== "VariableExpression") return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
-        const steps =
+        const steps: readonly AccessStep[] =
           expr.accessChain ??
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
         const rootShape: TestTypeShape | undefined =
@@ -13694,7 +13729,13 @@ export class SemanticAnalyzer {
           const found = testMemberOf(this.symbolTables, fb.name, step.name);
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
-          const write = writes.has(expr);
+          // A store behind an address the member holds only reads the member
+          const write =
+            writes.has(expr) &&
+            !leavesThroughAddress(
+              shapeFromTypeRef(found.typeRef),
+              steps.slice(steps.indexOf(step) + 1),
+            );
           const vendorLenient =
             this.options.strict !== true &&
             hasFeature(this.features, FEATURES.fb_input_read);
