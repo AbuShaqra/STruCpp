@@ -163,6 +163,7 @@ import {
 } from "./type-codegen.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
   temporalLiteralCpp,
   NS_PER_DAY,
   formatArrayType,
@@ -20482,10 +20483,10 @@ export class CodeGenerator {
         if (computed !== undefined) {
           return `strucpp::iec_neg<${computed}_t>(${operand})`;
         }
-        return `-${operand}`;
+        return signedCpp("-", operand);
       }
       case "+":
-        return `+${operand}`;
+        return signedCpp("+", operand);
     }
   }
 
@@ -21899,6 +21900,15 @@ export class CodeGenerator {
           fit = "LINT";
         }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
+        continue;
+      }
+      // A long date or time literal is a raw int64, which no template takes
+      if (
+        Object.values(LONG_TEMPORAL_OF).includes(
+          canonicalElementaryName(litType),
+        )
+      ) {
+        args[i] = `static_cast<${this.iecValueType(litType)}>(${args[i]})`;
         continue;
       }
       if (litType === dominant) continue;

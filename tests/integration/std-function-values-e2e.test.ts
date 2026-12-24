@@ -227,3 +227,44 @@ describe.skipIf(!hasGpp)("typed time functions — values", () => {
     }
   });
 });
+
+const LITERAL_PROGRAM = `
+VAR_GLOBAL CONSTANT C : LTIME := -LTIME#-5s; END_VAR
+PROGRAM Main
+VAR r : ARRAY[1..12] OF LINT; l : LTIME; i : INT := -1; END_VAR
+r[1] := LTIME_TO_LINT(MAX(LTIME#1s, LTIME#2s));
+r[2] := LTIME_TO_LINT(MIN(LTIME#1s, LTIME#2s, LTIME#-3s));
+r[3] := LTIME_TO_LINT(LIMIT(LTIME#1s, LTIME#5s, LTIME#3s));
+IF GT(LTIME#2s, LTIME#1s) THEN r[4] := 1; END_IF;
+r[5] := LDATE_TO_LINT(MAX(LDATE#1970-01-02, LDATE#1970-01-03));
+r[6] := LTOD_TO_LINT(MIN(LTOD#00:00:01, LTOD#00:00:02));
+r[7] := LDT_TO_LINT(MAX(LDT#1970-01-01-00:00:01, LDT#1969-01-01-00:00:00));
+l := -LTIME#-5s;
+r[8] := LTIME_TO_LINT(l + -LTIME#-5s);
+r[9] := LTIME_TO_LINT(-(-LTIME#-5s));
+r[10] := LTIME_TO_LINT(C);
+r[11] := LTIME_TO_LINT(LTIME#-9223372036854775808ns / i);
+r[12] := LTIME_TO_LINT(-LTIME#-9223372036854775807ns);
+END_PROGRAM
+`;
+
+describe.skipIf(!hasGpp)("long date and time literals", () => {
+  for (const [name, options] of SETS) {
+    it(`compares and negates them (${name})`, () => {
+      expect(run(LITERAL_PROGRAM, 12, options)).toEqual([
+        "2000000000",
+        "-3000000000",
+        "3000000000",
+        "1",
+        "172800000000000",
+        "1000000000",
+        "1000000000",
+        "10000000000",
+        "-5000000000",
+        "5000000000",
+        "-9223372036854775808",
+        "9223372036854775807",
+      ]);
+    });
+  }
+});

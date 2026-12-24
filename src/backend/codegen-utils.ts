@@ -523,6 +523,18 @@ export function temporal32Cpp(
   return `${type}(${wrapped}u)`;
 }
 
+/** A signed 64-bit constant; its minimum has no literal of its own in C++. */
+function int64Cpp(value: bigint): string {
+  return value === -9223372036854775808n
+    ? "(-9223372036854775807LL - 1)"
+    : `${value}LL`;
+}
+
+/** A unary `-` or `+` before `operand`, which may start with the same sign (`-LTIME#-5s`). */
+export function signedCpp(sign: "-" | "+", operand: string): string {
+  return operand.startsWith(sign) ? `${sign}(${operand})` : `${sign}${operand}`;
+}
+
 /**
  * The C++ of a date or time literal: the 32-bit TIME, DATE, TOD and DT in
  * their types (ms, s, ms, s), the long forms as int64 (ns; days for LDATE).
@@ -536,22 +548,22 @@ export function temporalLiteralCpp(
     case "TIME":
       return temporal32Cpp("TIME_t", parseTimeLiteral(value).exact / 1000000n);
     case "LTIME":
-      return `${parseTimeLiteral(value).exact}LL`;
+      return int64Cpp(parseTimeLiteral(value).exact);
     case "DATE":
       return temporal32Cpp("DATE_t", parseDateLiteralToDays(value) * 86400n);
     case "LDATE":
-      return `${parseDateLiteralToDays(value)}LL`;
+      return int64Cpp(parseDateLiteralToDays(value));
     case "TIME_OF_DAY":
       return temporal32Cpp("TOD_t", parseTodLiteralToNs(value) / 1000000n);
     case "LTIME_OF_DAY":
-      return `${parseTodLiteralToNs(value)}LL`;
+      return int64Cpp(parseTodLiteralToNs(value));
     case "DATE_AND_TIME":
       return temporal32Cpp(
         "DT_t",
         floorDivBig(parseDtLiteralToNs(value), 1000000000n),
       );
     case "LDATE_AND_TIME":
-      return `${parseDtLiteralToNs(value)}LL`;
+      return int64Cpp(parseDtLiteralToNs(value));
     default:
       return undefined;
   }

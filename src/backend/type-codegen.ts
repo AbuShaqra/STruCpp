@@ -32,6 +32,7 @@ import {
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
   temporalLiteralCpp,
   formatArrayType,
   formatIntegerLiteral,
@@ -1654,12 +1655,6 @@ export class TypeCodeGenerator {
       return this.notToCpp(expr.operand, operand, expr.unsignedNot);
     }
 
-    const opMap: Record<string, string> = {
-      NOT: "!",
-      "-": "-",
-      "+": "+",
-    };
-
     const computed =
       expr.operator === "-"
         ? (expr.signedNegation ?? this.computeType(expr.operand))
@@ -1667,8 +1662,7 @@ export class TypeCodeGenerator {
     if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
       return `strucpp::iec_neg<${computed}_t>(${operand})`;
     }
-    const cppOp = opMap[expr.operator] ?? expr.operator;
-    return `${cppOp}${operand}`;
+    return signedCpp(expr.operator, operand);
   }
 
   /** `-9223372036854775808` as a C++ constant expression: its magnitude needs unsigned. */
