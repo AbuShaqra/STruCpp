@@ -8,6 +8,7 @@
  */
 
 import type {
+  LibraryGlobalEntry,
   LibraryManifest,
   LibraryTypeEntry,
   LibraryFunctionEntry,
@@ -135,6 +136,29 @@ function applyStringDefaultLength(
 ): void {
   if (stringDefaultLength === undefined) return;
   lowerDefaultStringLength(ref, stringDefaultLength);
+}
+
+/** The declared type of a library's global as its manifest records it. */
+export function libraryGlobalType(
+  g: LibraryGlobalEntry,
+  stringDefaultLength: number | undefined,
+): TypeReference {
+  // A pointer or reference global's levels (archives that record them)
+  const referenceKind = g.referenceKind ?? "none";
+  const type: TypeReference = {
+    kind: "TypeReference",
+    sourceSpan: createDefaultSourceSpan(),
+    name: g.type,
+    isReference: referenceKind !== "none",
+    referenceKind,
+    ...(g.referenceChain !== undefined && g.referenceChain.length > 1
+      ? { referenceChain: [...g.referenceChain] }
+      : {}),
+    ...returnArrayShape(g),
+  };
+  applyStringLengths(type, g);
+  applyStringDefaultLength(type, stringDefaultLength);
+  return type;
 }
 
 /** The bounds and element of an inline ARRAY result or global a manifest records; none when malformed. */
@@ -1164,6 +1188,13 @@ export function registerLibrarySymbols(
           makeVarSymbol(l, "local", manifest.stringDefaultLength),
         ),
         ...(fb.locals !== undefined ? { localsRecorded: true } : {}),
+        ...(fb.methodVariables !== undefined
+          ? {
+              methodVariables: fb.methodVariables.map((v) =>
+                makeVarSymbol(v, "local", manifest.stringDefaultLength),
+              ),
+            }
+          : {}),
         ...(fb.temps !== undefined
           ? {
               temps: fb.temps.map((t) =>
@@ -1240,21 +1271,7 @@ export function registerLibrarySymbols(
   // are skipped, first-wins), a program importing several libraries can see all
   // of their globals together at the same place — globals are additive.
   for (const g of manifest.globals ?? []) {
-    // A pointer or reference global's levels (archives that record them)
-    const referenceKind = g.referenceKind ?? "none";
-    const globalType: TypeReference = {
-      kind: "TypeReference",
-      sourceSpan: createDefaultSourceSpan(),
-      name: g.type,
-      isReference: referenceKind !== "none",
-      referenceKind,
-      ...(g.referenceChain !== undefined && g.referenceChain.length > 1
-        ? { referenceChain: [...g.referenceChain] }
-        : {}),
-      ...returnArrayShape(g),
-    };
-    applyStringLengths(globalType, g);
-    applyStringDefaultLength(globalType, manifest.stringDefaultLength);
+    const globalType = libraryGlobalType(g, manifest.stringDefaultLength);
     const fallbackType: ElementaryType = {
       typeKind: "elementary",
       name: g.type,

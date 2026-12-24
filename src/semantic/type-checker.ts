@@ -155,6 +155,7 @@ import {
   orderConfigurationGlobals,
   orderGlobals,
 } from "./global-order.js";
+import { enumMemberSets, isEnumLiteralReference } from "./fb-init-stores.js";
 import { staleFbInitReads } from "./fb-init-order.js";
 import {
   enumNameClashes,
@@ -187,6 +188,7 @@ import {
   type FeatureDef,
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
+import { keepState } from "./state-journal.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import {
   libraryOverloadFor,
@@ -629,6 +631,14 @@ const MEASURING_FUNCTIONS = new Set([
   "LOWER_BOUND",
   "SIZEOF",
   "XSIZEOF",
+]);
+
+/** Functions whose argument is measured or addressed, not read. */
+const UNREAD_ARGUMENT_FUNCTIONS = new Set([
+  ...MEASURING_FUNCTIONS,
+  "ADR",
+  "REF",
+  "__ISVALIDREF",
 ]);
 
 /** A bare variable name (no index, member or dereference), upper-cased. */
@@ -3671,12 +3681,21 @@ export class TypeChecker {
       (owner.access === "PRIVATE"
         ? context.toUpperCase() === ownerUpper
         : this.fbLineage(context).has(ownerUpper));
-    if (inside) return true;
+    if (inside && owner.kind !== "external") return true;
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return false;
     this.unknownMemberReported.add(key);
     const fb = `FUNCTION_BLOCK '${owner.name}'`;
+    if (inside) {
+      this.addError(
+        `'${member}' is a VAR_EXTERNAL of ${fb}: a global, not a member of an instance; write '${member}' alone`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return false;
+    }
     const message = {
       internal:
         owner.access === "PRIVATE"
@@ -18916,6 +18935,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.fb_init)) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
+    this.refuseGlobalSelfReads(ast, all, later);
     if (this.strict || this.inOutErrors) {
       const topLevel = orderGlobals(ast);
       for (const [ordered, outer] of [
@@ -19055,6 +19075,53 @@ export class TypeChecker {
       }
     }
     return true;
+  }
+
+  /**
+   * A global whose initial value reads it by name: its storage is not set yet.
+   * Its address, size and bounds are known, and a read through code is a cycle.
+   */
+  private refuseGlobalSelfReads(
+    ast: CompilationUnit,
+    { order, cycles }: GlobalOrder,
+    errors: Array<{ message: string; span: SourceSpan }>,
+  ): void {
+    const enumMembers = enumMemberSets(ast);
+    for (const { decl, name } of order) {
+      const self = name.toUpperCase();
+      if (
+        decl.initialValue === undefined ||
+        cycles.some((c) => c.length === 1 && c[0] === self)
+      ) {
+        continue;
+      }
+      let at: SourceSpan | undefined;
+      walkAST(decl.initialValue, (node) => {
+        if (at !== undefined) return false;
+        if (node.kind === "FunctionCallExpression") {
+          const callee = (node as FunctionCallExpression).functionName;
+          return UNREAD_ARGUMENT_FUNCTIONS.has(callee.toUpperCase()) &&
+            this.findUserFunction(callee) === undefined
+            ? false
+            : undefined;
+        }
+        if (node.kind !== "VariableExpression") return undefined;
+        const v = node as VariableExpression;
+        if (
+          v.name.toUpperCase() === self &&
+          !isEnumLiteralReference(v, enumMembers)
+        ) {
+          at = v.sourceSpan;
+        }
+        return undefined;
+      });
+      if (at !== undefined) {
+        errors.push({
+          message: `The initial value of global '${name}' reads '${name}' itself, which has no value yet`,
+          span: at,
+        });
+      }
+    }
   }
 
   /**
@@ -25356,35 +25423,21 @@ export class TypeChecker {
     copies: Map<object, object>,
     scope: Scope,
   ): CompileError[] {
-    const fields = this as unknown as Record<string, unknown>;
-    const saved = Object.keys(fields).map((key) => {
-      const value = fields[key];
-      const copy =
-        value instanceof Set
-          ? new Set(value)
-          : value instanceof Map
-            ? new Map(value)
-            : Array.isArray(value)
-              ? [...(value as unknown[])]
-              : undefined;
-      return { key, value, copy };
-    });
-    const withCopies = (set: ReadonlySet<Expression>): Set<Expression> => {
-      const out = new Set(set);
+    const restore = keepState(this);
+    const addCopies = (set: Set<Expression>): void => {
       for (const [from, to] of copies) {
-        if (set.has(from as Expression)) out.add(to as Expression);
+        if (set.has(from as Expression)) set.add(to as Expression);
       }
-      return out;
     };
     // Reported once per position: the real check's reports must not hide the re-check's
     this.unknownMemberReported = new Set();
     this.misalignedReported = new Set();
     this.addressStoresReported = new Set();
     this.strictReported = new Set();
-    this.writeTargets = withCopies(this.writeTargets);
-    this.referenceSources = withCopies(this.referenceSources);
-    this.typeDefaults = withCopies(this.typeDefaults);
-    this.scalarTypeDefaults = withCopies(this.scalarTypeDefaults);
+    addCopies(this.writeTargets);
+    addCopies(this.referenceSources);
+    addCopies(this.typeDefaults);
+    addCopies(this.scalarTypeDefaults);
     const start = this.errors.length;
     this.untypedDereferences = true;
     let found: CompileError[] = [];
@@ -25394,20 +25447,7 @@ export class TypeChecker {
         .slice(start)
         .filter((e) => !this.settledStatementErrors.has(e));
     } finally {
-      this.untypedDereferences = false;
-      for (const { key, value, copy: contents } of saved) {
-        fields[key] = value;
-        if (value instanceof Set && contents instanceof Set) {
-          value.clear();
-          for (const v of contents) value.add(v);
-        } else if (value instanceof Map && contents instanceof Map) {
-          value.clear();
-          for (const [k, v] of contents) value.set(k, v);
-        } else if (Array.isArray(value) && Array.isArray(contents)) {
-          value.length = 0;
-          value.push(...contents);
-        }
-      }
+      restore();
     }
     return found;
   }
@@ -25976,6 +26016,7 @@ export class TypeChecker {
           : undefined;
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
+        this.refusePropertyAsControl(stmt, controlSym);
         if (controlSym?.kind !== "variable") {
           const control: VariableExpression = {
             kind: "VariableExpression",
@@ -26887,6 +26928,31 @@ export class TypeChecker {
         }
       });
     }
+  }
+
+  /** A PROPERTY of the enclosing block as a FOR control variable: it has no storage to count in. */
+  private refusePropertyAsControl(
+    stmt: ForStatement,
+    symbol: ReturnType<Scope["lookup"]>,
+  ): void {
+    const name = stmt.controlVariable;
+    if (
+      this.currentFBName === undefined ||
+      name.toUpperCase() === this.currentPropertyName ||
+      (symbol !== undefined &&
+        symbol !== this.symbolTables.globalScope.lookup(name)) ||
+      this.resultVariableType(name) !== undefined ||
+      this.fbPropertyDeclaration(this.currentFBName, name) === undefined
+    ) {
+      return;
+    }
+    const at = this.nameLocator?.(name, stmt.sourceSpan);
+    this.addError(
+      `FOR control variable '${at?.spelling ?? name}' is a PROPERTY, not a variable; count in a variable and assign it to the PROPERTY in the loop`,
+      stmt.sourceSpan.startLine,
+      stmt.sourceSpan.startCol,
+      stmt.sourceSpan.file,
+    );
   }
 
   /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */
@@ -44777,9 +44843,9 @@ export class TypeChecker {
   /** CHAR initial values already refused (a declaration is visited more than once). */
   private reportedCharValues = new Set<Expression>();
   /** The default values declared on types (`TYPE T : ... := value`). */
-  private typeDefaults: ReadonlySet<Expression> = new Set();
+  private typeDefaults = new Set<Expression>();
   /** The defaults of TYPEs that are a plain type reference, checked by their own TYPE's check. */
-  private scalarTypeDefaults: ReadonlySet<Expression> = new Set();
+  private scalarTypeDefaults = new Set<Expression>();
   /** The property whose GET or SET body is being checked, upper-cased. */
   private currentPropertyName: string | undefined;
   /** The declared type of that property. */

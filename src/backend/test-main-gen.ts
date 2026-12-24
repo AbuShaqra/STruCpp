@@ -43,6 +43,7 @@ import type {
   Expression,
   TypeDeclaration,
   VariableExpression,
+  ForStatement,
   FunctionCallExpression,
   BinaryExpression,
 } from "../frontend/ast.js";
@@ -635,6 +636,8 @@ function addRootNames(names: Set<string>, value: unknown): Set<string> {
     } else if (node.kind === "FunctionCallExpression") {
       const call = node as FunctionCallExpression;
       names.add(call.functionName.split(".")[0]!.toUpperCase());
+    } else if (node.kind === "ForStatement") {
+      names.add((node as ForStatement).controlVariable.toUpperCase());
     }
     for (const [key, child] of Object.entries(value)) {
       if (key !== "sourceSpan") visit(child);

@@ -811,6 +811,8 @@ export interface TaskDeclaration extends ASTNode {
   kind: "TaskDeclaration";
   name: string;
   properties: Map<string, Expression>;
+  /** Properties given again, which is an error; `properties` keeps the first. */
+  repeatedProperties?: Array<{ name: string; sourceSpan: SourceSpan }>;
 }
 
 /**

@@ -1867,6 +1867,8 @@ export class ASTBuilder {
 
     // Parse task properties (INTERVAL, PRIORITY, etc.)
     const properties = new Map<string, Expression>();
+    const repeated: Array<{ name: string; sourceSpan: SourceSpan }> = [];
+    const given = new Set<string>();
     const propIdentifiers = getAllTokens(children.Identifier);
     const expressions = getAllNodes(children.expression);
 
@@ -1881,7 +1883,11 @@ export class ASTBuilder {
       if (propToken && exprNode) {
         const propName = propToken.image;
         const expr = this.buildExpression(exprNode);
-        if (expr) {
+        if (expr === undefined) continue;
+        if (given.has(propName.toUpperCase())) {
+          repeated.push({ name: propName, sourceSpan: expr.sourceSpan });
+        } else {
+          given.add(propName.toUpperCase());
           properties.set(propName, expr);
         }
       }
@@ -1892,6 +1898,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       properties,
+      ...(repeated.length > 0 ? { repeatedProperties: repeated } : {}),
     };
   }
 
