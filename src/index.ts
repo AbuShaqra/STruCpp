@@ -3163,7 +3163,12 @@ function runPipeline(
       };
     }
 
-    ast = mergeCompilationUnits(units);
+    ast = mergeCompilationUnits(
+      units,
+      mergedOptions.libraryGroup !== undefined
+        ? groupOwnerOf(mergedOptions.libraryGroup)
+        : undefined,
+    );
     recordSourceTokens(ast, tokensByFile);
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&
