@@ -794,13 +794,13 @@ function chunkDepIndex(
   };
 }
 
-/** The name a global is declared by, where `.gx` past a local was given its list's: `LA__GX`. */
+/** The name a global is declared by, where `.gx` or `LA.gx` past a local was given its list's: `LA__GX`. */
 function listedGlobalName(
   upper: string,
-  use: Pick<VariableExpression, "globalDot" | "globalList">,
+  use: Pick<VariableExpression, "globalList">,
 ): string {
   const prefix = `${use.globalList?.toUpperCase()}__`;
-  return use.globalDot !== undefined && upper.startsWith(prefix)
+  return use.globalList !== undefined && upper.startsWith(prefix)
     ? upper.slice(prefix.length)
     : upper;
 }

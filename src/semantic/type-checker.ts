@@ -5518,11 +5518,39 @@ export class TypeChecker {
       }
       case "ArrayLiteralExpression": {
         // Array literals don't have an inherent type — they get their type from the assignment target
+        this.resolveListedCalls(expr, scope);
         return undefined;
       }
       default:
         return undefined;
     }
+  }
+
+  /**
+   * Type the elements of a list that reach through a call's result
+   * (`[f().m, 1]`): their code depends on what the call returns.
+   */
+  private resolveListedCalls(value: Expression, scope: Scope): void {
+    if (value.kind === "ArrayLiteralExpression") {
+      for (const e of value.elements) this.resolveListedCalls(e, scope);
+      if (value.fillRest !== undefined) {
+        this.resolveListedCalls(value.fillRest, scope);
+      }
+      return;
+    }
+    if (value.kind === "StructInitializerExpression") {
+      for (const e of value.elements) this.resolveListedCalls(e.value, scope);
+      return;
+    }
+    if (value.resolvedType !== undefined) return;
+    let throughCall = false;
+    walkAST(value, (node) => {
+      throughCall ||=
+        node.kind === "CallResultAccessExpression" ||
+        node.kind === "MethodCallExpression";
+      return throughCall ? false : undefined;
+    });
+    if (throughCall) this.resolveExprType(value, scope);
   }
 
   /**
@@ -19111,6 +19139,7 @@ export class TypeChecker {
         ) {
           this.refuseConstantAddressesIn(decl.initialValue, scope);
         }
+        this.resolveListedCalls(decl.initialValue, scope);
         if (
           this.refuseInterfaceAddress(decl.type, decl.initialValue, scope) ||
           this.refuseInterfaceAddressNested(decl.type, decl.initialValue, scope)
