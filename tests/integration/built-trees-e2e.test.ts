@@ -199,4 +199,58 @@ c := c + 1; P := ADR(a[c]); END_FUNCTION
       ),
     ).toBe("2 2");
   });
+
+  it.each(["default", "twincat"] as const)(
+    "runs the GET of an index once where the element is used twice: %s",
+    (set) => {
+      const source = `FUNCTION_BLOCK C VAR g : INT := -1; END_VAR
+PROPERTY P : INT GET g := g + 1; P := g; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK F VAR v : WORD; END_VAR
+PROPERTY PW : WORD GET PW := v; END_GET SET v := PW; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION Two : INT VAR_IN_OUT x, y : DINT; END_VAR x := 1; y := 2; END_FUNCTION
+FUNCTION_BLOCK TwoFb VAR_IN_OUT x, y : DINT; END_VAR x := 1; y := 2; END_FUNCTION_BLOCK
+FUNCTION_BLOCK Own VAR g : INT := -1; a : ARRAY[0..5] OF BOOL := [TRUE, FALSE]; END_VAR
+VAR_OUTPUT q : BOOL; END_VAR
+PROPERTY P : INT GET g := g + 1; P := g; END_GET END_PROPERTY
+a[P] R= TRUE; q := a[0]; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR c1, c2, c3, c4, c5, c6, c7, c8 : C; own1 : Own; two2 : TwoFb;
+rs, st : ARRAY[0..5] OF BOOL := [TRUE, FALSE]; ch, io, iofb : ARRAY[0..5] OF INT := [5, 6];
+w, ws : ARRAY[0..5] OF WORD := [0, 16]; fbs : ARRAY[0..5] OF F;
+x, r1, r2, r3, r4, r5, r6, r7, r8, r9 : DINT; END_VAR
+rs[c1.P] R= TRUE; r1 := BOOL_TO_DINT(rs[0]);
+st[c2.P + 2] S= TRUE; r2 := BOOL_TO_DINT(st[2]) * 10 + BOOL_TO_DINT(st[3]);
+x := ch[c3.P] := 1; r3 := ch[0] * 10 + x;
+w[c4.P].3 := TRUE; r4 := w[0] * 100 + w[1];
+ws[c5.P].3 S= TRUE; r5 := ws[0] * 100 + ws[1];
+fbs[1].PW := 16; fbs[c6.P].PW.3 := TRUE; r6 := fbs[0].PW * 100 + fbs[1].PW;
+x := Two(x := io[c7.P], y := io[c7.P]); r7 := io[0] * 10 + io[1];
+two2(x := iofb[c8.P], y := iofb[c8.P]); r8 := iofb[0] * 10 + iofb[1];
+own1(); r9 := BOOL_TO_DINT(own1.q);
+END_PROGRAM
+`;
+      expect(
+        values(
+          source,
+          ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"],
+          set,
+        ),
+      ).toBe("0 10 11 816 816 816 12 12 0");
+    },
+  );
+
+  it("computes the target of an output once where its index is a PROPERTY", () => {
+    const source = `FUNCTION_BLOCK C VAR g : INT := -1; END_VAR
+PROPERTY P : INT GET g := g + 1; P := g; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK F METHOD PUBLIC M VAR_OUTPUT q : INT; END_VAR q := 7; END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f1 : F; c1 : C; a : ARRAY[0..5] OF INT; z, r : INT; END_VAR
+z := f1.M(q => a[c1.P]); r := a[0];
+END_PROGRAM
+`;
+    expect(values(source, ["z", "r"], "twincat")).toBe("7 7");
+  });
 });

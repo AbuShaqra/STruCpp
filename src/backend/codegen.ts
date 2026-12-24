@@ -9466,6 +9466,25 @@ export class CodeGenerator {
     return runs;
   }
 
+  /**
+   * Whether computing `value` twice is as computing it once: it calls nothing
+   * and no step of an access in it is a PROPERTY.
+   */
+  private isRepeatable(value: ASTNode): boolean {
+    let repeatable = !holdsCall(value);
+    walkAST(value, (n) => {
+      if (
+        repeatable &&
+        n.kind === "VariableExpression" &&
+        this.propertyAccessEffects(n as VariableExpression) !== undefined
+      ) {
+        repeatable = false;
+      }
+      return repeatable;
+    });
+    return repeatable;
+  }
+
   /** The FB_init calls on `target`, an instance of block `fbName` declared by `decl`. */
   private fbInitCallLines(
     decl: VarDeclaration,
@@ -11838,7 +11857,7 @@ export class CodeGenerator {
           !a.isOutput &&
           (a.inOutCopy === true || arg.value.unionMember === true),
       );
-    if (!inOut || holdsCall(arg.value)) return false;
+    if (!inOut || !this.isRepeatable(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
       "__$1",
@@ -11986,7 +12005,7 @@ export class CodeGenerator {
     tmp: string,
     shared: Map<string, string>,
   ): string | undefined {
-    if (type === undefined || holdsCall(value)) return undefined;
+    if (type === undefined || !this.isRepeatable(value)) return undefined;
     const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
     const earlier = shared.get(key);
     if (earlier === undefined) shared.set(key, tmp);
@@ -12482,20 +12501,9 @@ export class CodeGenerator {
     return `${baseCode} = ${bit(baseCode)};`;
   }
 
-  /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
+  /** An index of `expr` runs code: evaluating the access twice repeats it. */
   private indexCalls(expr: VariableExpression): boolean {
-    let calls = false;
-    for (const idx of accessIndices(expr)) {
-      walkAST(idx, (node) => {
-        if (
-          node.kind === "FunctionCallExpression" ||
-          node.kind === "MethodCallExpression"
-        ) {
-          calls = true;
-        }
-      });
-    }
-    return calls;
+    return accessIndices(expr).some((index) => !this.isRepeatable(index));
   }
 
   /** Write the queued copy-outs of the current statement. */
@@ -16894,14 +16902,15 @@ export class CodeGenerator {
     }
   }
 
-  /** The indices `stmt` shares with another expression (TypedNode.computedOnce). */
+  /** The indices running code that `stmt` shares with another expression (TypedNode.computedOnce). */
   private computedOnceIn(stmt: Statement): Expression[] {
     if (stmt.kind !== "AssignmentStatement") return [];
     return [stmt.target, stmt.value].flatMap((e) => {
       const found: Expression[] = [];
       walkAST(e, (n) => {
-        if ((n as Expression).computedOnce !== undefined) {
-          found.push(n as Expression);
+        const node = n as Expression;
+        if (node.computedOnce !== undefined && !this.isRepeatable(node)) {
+          found.push(node);
         }
       });
       return found;
@@ -17027,7 +17036,7 @@ export class CodeGenerator {
     this.emit(`${indent}{`);
     // The value of a chain runs before the indices of its targets
     const value = chain[0]!.setReset === undefined && chain[0]!.value;
-    if (value !== false && holdsCall(value)) {
+    if (value !== false && !this.isRepeatable(value)) {
       take(value, `__asv_${this.tempVarCounter++}`);
     }
     for (const stmt of chain) {
@@ -26542,7 +26551,7 @@ export class CodeGenerator {
       const args = genArgs();
       const value = args[output.index];
       // `M(q => a[F(k)])`: the target is computed once
-      if (value !== undefined && holdsCall(explicit.value)) {
+      if (value !== undefined && !this.isRepeatable(explicit.value)) {
         const target = `__output_${this.tempVarCounter++}`;
         args[output.index] = target;
         return `[&]() -> decltype(auto) { auto&& ${target} = ${value}; ${makeCall(args)}; return (${target}); }()`;
