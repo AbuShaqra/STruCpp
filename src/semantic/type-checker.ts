@@ -14020,6 +14020,9 @@ export class TypeChecker {
    */
   private wrapWarned = new WeakSet<Expression>();
 
+  /** The `target + step` a FOR written out stores: like BY of a plain variable, any integer steps it. */
+  private readonly forSteps = new WeakSet<Expression>();
+
   /** `16#FFFF` into an INT: a based literal whose bit pattern fits the target's width. */
   private basedLiteralFitsWidth(
     value: Expression,
@@ -14909,16 +14912,21 @@ export class TypeChecker {
     return true;
   }
 
-  /** The control variable of a FOR written out: an integer, or what a plain variable may be besides. */
-  private checkForTarget(stmt: WhileStatement, scope: Scope): void {
+  /**
+   * The control variable of a FOR written out: an integer, or what a plain
+   * variable may be besides. False when it is refused here.
+   */
+  private checkForTarget(stmt: WhileStatement, scope: Scope): boolean {
     const { target, start, end, step, withoutBody } = stmt.forLoop!;
     if (this.strict && withoutBody === true) {
       this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
     }
     // Refused by the parser already
-    if (!hasFeature(this.features, FEATURES.for_any_variable)) return;
+    if (!hasFeature(this.features, FEATURES.for_any_variable)) return true;
     const type = this.resolveExprType(target, scope);
-    if (type === undefined || this.isPointerValued(target, scope)) return;
+    if (type === undefined || this.isPointerValued(target, scope)) {
+      return true;
+    }
     const base =
       this.elementaryTypes[
         this.subrangeAsBase(typeNameUtil(type))?.toUpperCase() ?? ""
@@ -14939,7 +14947,7 @@ export class TypeChecker {
         target.sourceSpan.startCol,
         target.sourceSpan.file,
       );
-      return;
+      return false;
     }
     this.warnEndlessFor(
       { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
@@ -14947,6 +14955,7 @@ export class TypeChecker {
       type,
       scope,
     );
+    return true;
   }
 
   /** The bounds of a FOR over an enumeration's numbers. */
@@ -15376,6 +15385,7 @@ export class TypeChecker {
       (this.elementaryTypes[from]?.sizeBits ?? 0) > (base.sizeBits ?? 64);
     if (
       this.wrapWarned.has(value) ||
+      this.forSteps.has(value) ||
       !(wider || isNarrowingConversion(base.name, from)) ||
       (constant !== undefined && (untyped || !wider)) ||
       this.valueFitsNarrowTarget(value, base.name)
@@ -29336,7 +29346,28 @@ export class TypeChecker {
 
       case "WhileStatement": {
         this.checkStrictTerminator(stmt);
-        if (stmt.forLoop !== undefined) this.checkForTarget(stmt, scope);
+        if (stmt.forLoop !== undefined) {
+          if (!this.checkForTarget(stmt, scope)) {
+            // The test and the step would repeat the error of the target
+            const { end, step } = stmt.forLoop;
+            this.resolveExprType(end, scope);
+            if (step !== undefined) this.resolveExprType(step, scope);
+            this.checkLoopBody(
+              stmt.body.filter(
+                (s) => s.kind !== "IfStatement" || s.forAdvance !== true,
+              ),
+              scope,
+            );
+            break;
+          }
+          const step = stmt.body.at(-1);
+          if (step?.kind === "IfStatement" && step.forAdvance === true) {
+            const store = step.thenStatements[0];
+            if (store?.kind === "AssignmentStatement") {
+              this.forSteps.add(store.value);
+            }
+          }
+        }
         const condType = this.resolveExprType(stmt.condition, scope);
         this.validateCondition(condType, stmt.condition);
         this.checkLoopBody(stmt.body, scope);
@@ -32301,6 +32332,13 @@ export class TypeChecker {
     }
 
     if (this.relaxedEnumConversion(targetType, valueType, value)) return;
+    if (
+      this.forSteps.has(value) &&
+      this.integerOrBitBase(targetType) !== undefined &&
+      this.integerOrBitBase(valueType) !== undefined
+    ) {
+      return;
+    }
 
     const structCopy = this.structBaseCopy(
       typeNameUtil(targetType),
@@ -52696,6 +52734,7 @@ export class TypeChecker {
     leftType: IECType,
     rightType: IECType,
   ): void {
+    if (this.forSteps.has(expr)) return;
     for (const [operand, type] of [
       [expr.left, leftType],
       [expr.right, rightType],
@@ -53774,6 +53813,21 @@ export class TypeChecker {
       : "unknown";
   }
 
+  /** The scope of the global a VAR_EXTERNAL `name` stands for: the file's, or that of the one CONFIGURATION declaring it. */
+  private scopeOfGlobal(name: string): Scope {
+    const { globalScope } = this.symbolTables;
+    const owners = (this.ast?.configurations ?? []).filter((c) =>
+      c.varBlocks.some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+        ),
+      ),
+    );
+    return globalScope.lookup(name) === undefined && owners.length === 1
+      ? this.configurationGlobalScope(owners[0]!.varBlocks)
+      : globalScope;
+  }
+
   /**
    * The value of a constant duration: a TIME or LTIME literal or constant,
    * their sums and differences, and one times or divided by an integer
@@ -53840,12 +53894,10 @@ export class TypeChecker {
         const external =
           (symbol?.kind === "variable" || symbol?.kind === "constant") &&
           symbol.isExternal === true;
-        const decl = this.durationConstantDeclaration(
-          e,
-          external ? this.symbolTables.globalScope : scope,
-        );
+        const from = external ? this.scopeOfGlobal(e.name) : scope;
+        const decl = this.durationConstantDeclaration(e, from);
         if (decl?.initialValue === undefined) return undefined;
-        const v = this.constantDuration(decl.initialValue, scope, depth + 1);
+        const v = this.constantDuration(decl.initialValue, from, depth + 1);
         // A TIME constant holds its LTIME initial value cut
         const long =
           canonicalElementaryName(this.aliasBase(decl.type.name)) === "LTIME";

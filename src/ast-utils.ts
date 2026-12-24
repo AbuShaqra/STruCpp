@@ -192,6 +192,15 @@ const HOLDS_NAMES_AS_TEXT: ReadonlySet<string> = new Set([
   "InterfaceDeclaration",
 ]);
 
+/** Whether `node` can hold a name at a position as text only. */
+function holdsNamesAsText(node: ASTNode): boolean {
+  return (
+    HOLDS_NAMES_AS_TEXT.has(node.kind) ||
+    // A FOR written out
+    (node as WhileStatement).forLoop !== undefined
+  );
+}
+
 /** Whether the ACTIONs of `pou` became METHODs, as `compile()` and `analyze()` make them. */
 function actionsAreMethods(
   pou: ProgramDeclaration | FunctionBlockDeclaration,
@@ -249,8 +258,17 @@ function nodesAtPosition(
     node: ASTNode;
     from: Way | undefined;
   }
+  // The parts of a node the compiler made, and no copies of source text.
+  const written = (parent: ASTNode): ASTNode[] =>
+    queryChildren(parent).flatMap((node) =>
+      node?.made === "copy"
+        ? []
+        : node?.made === "node"
+          ? written(node)
+          : [node],
+    );
   const childrenAt = (parent: ASTNode, from: Way | undefined): Way[] =>
-    queryChildren(parent)
+    written(parent)
       .filter(
         // A part the parser could not recover (`IF := 1;`) is missing.
         (node) =>
@@ -310,7 +328,7 @@ export function findNodeAtPosition(
   const best =
     nodesAtPosition(ast, file, line, column).at(-1) ??
     (containsPosition(ast, file, line, column) ? ast : undefined);
-  if (best !== undefined && !HOLDS_NAMES_AS_TEXT.has(best.kind)) return best;
+  if (best !== undefined && !holdsNamesAsText(best)) return best;
   const name = textNameAt(ast, file, line, column);
   return name !== undefined ? nodeOfName(name) : best;
 }
@@ -330,7 +348,7 @@ export function findInnermostExpression(
   const best = nodes.filter(isExpression).at(-1);
   if (best !== undefined) return best as Expression;
   const deepest = nodes.at(-1);
-  if (deepest !== undefined && !HOLDS_NAMES_AS_TEXT.has(deepest.kind)) {
+  if (deepest !== undefined && !holdsNamesAsText(deepest)) {
     return undefined;
   }
   const name = textNameAt(ast, file, line, column);
@@ -435,6 +453,8 @@ const FOREIGN_ROLES: ReadonlySet<NameRole> = new Set(["member", "argument"]);
  * arguments of anything but `THIS^` and `SUPER^` are left out, as they name
  * no symbol of the scope.
  *
+ * Each place in the source is given once.
+ *
  * Uses a scope stack to correctly handle nested scopes (methods inside FBs).
  * When code appears in a FB body after method declarations, the scope is the
  * FB — not the last-visited method.
@@ -445,6 +465,18 @@ export function collectReferences(
   scope?: string,
 ): ASTNode[] {
   const refs: ASTNode[] = [];
+  /** Place of a reference → its index: passes repeat an initial value, a PROPERTY's result or an instance. */
+  const places = new Map<string, number>();
+  const add = (node: ASTNode): void => {
+    const { file, startLine, startCol } = node.sourceSpan;
+    const place = `${startLine}:${startCol}:${file}`;
+    const at = startLine > 0 ? places.get(place) : undefined;
+    if (at === undefined) {
+      places.set(place, refs.push(node) - 1);
+    } else if (node.kind === "PropertyDeclaration") {
+      refs[at] = node;
+    }
+  };
   const upperName = symbolName.toUpperCase();
   const upperScope = scope?.toUpperCase();
   /** Every POU, METHOD and ACTION, an inner one behind its outer one. */
@@ -464,10 +496,11 @@ export function collectReferences(
       nodeScope = nameOf(node);
     }
     // A matching POU may be nested inside one that does not match
-    if (inScope(nodeScope) && namesSymbol(node, upperName)) refs.push(node);
+    if (inScope(nodeScope) && namesSymbol(node, upperName)) add(node);
     for (const child of queryChildren(node)) {
       // A part the parser could not recover (`IF := 1;`) is missing.
-      if (child !== undefined && child !== null) visit(child, nodeScope);
+      if (child === undefined || child === null) continue;
+      if (child.made !== "copy") visit(child, nodeScope);
     }
   }
 

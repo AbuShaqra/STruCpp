@@ -90,6 +90,7 @@ import {
 } from "./semantic/standard-parameter-names.js";
 import type {
   CompilationUnit,
+  EnumMember,
   EnumType,
   TestFile,
   CallResultAccessExpression,
@@ -2363,6 +2364,58 @@ interface PipelineResult {
   libraryReexports?: readonly LibraryReexport[];
 }
 
+/** The values of the sources' own enumerations that a bare name means, by upper-case name. */
+function ownEnumValues(ast: CompilationUnit): Map<string, OwnEnumValue> {
+  const values = new Map<string, OwnEnumValue>();
+  for (const t of ast.types) {
+    if (t.definition.kind !== "EnumDefinition") continue;
+    // An inline enumeration's values are names of its own POU only
+    if (t.qualifiedOnly === true || t.inline?.owner !== undefined) continue;
+    for (const member of t.definition.members) {
+      const upper = member.name.toUpperCase();
+      if (!values.has(upper)) values.set(upper, { type: t.name, member });
+    }
+  }
+  return values;
+}
+
+interface OwnEnumValue {
+  type: string;
+  member: EnumMember;
+}
+
+/** The constants of `given` whose names `hiding` does not take. */
+function withoutNames(
+  given: Readonly<Record<string, number>>,
+  hiding: ReadonlyMap<string, unknown>,
+): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(given).filter(([name]) => !hiding.has(name.toUpperCase())),
+  );
+}
+
+/** A warning at each enumeration value that hides a constant given for the build (`-D`). */
+function hiddenConstantWarnings(
+  given: Readonly<Record<string, number>>,
+  values: ReadonlyMap<string, OwnEnumValue>,
+): CompileError[] {
+  return Object.keys(given).flatMap((name) => {
+    const value = values.get(name.toUpperCase());
+    if (value === undefined) return [];
+    const { type, member } = value;
+    const { startLine, startCol, file } = member.sourceSpan;
+    return [
+      {
+        message: `'${member.name}' is a value of ${type} and a constant given for this build (-D); the sources mean ${type}#${member.name} by it: rename one of them`,
+        line: startLine,
+        column: startCol,
+        severity: "warning" as const,
+        ...(file !== undefined ? { file } : {}),
+      },
+    ];
+  });
+}
+
 /** `diagnostics`' errors; each warning among them goes to `warnings`. */
 function withoutWarnings(
   diagnostics: CompileError[],
@@ -2512,6 +2565,8 @@ function runPipeline(
 
   // Phase 0: conditional pragmas, then IL→ST transpilation
   let effectiveSource = source;
+  /** The values of the sources' enumerations: a constant of the build or a library gives way to one. */
+  let enumValues: ReadonlyMap<string, OwnEnumValue> = new Map();
   /** File name → its IL operands in the generated ST. */
   const ilOrigins: OperandOrigins = new Map();
   /** File name → its IL bodies, with its text as written: the parsed one differs. */
@@ -3537,6 +3592,17 @@ function runPipeline(
     if (hasFeature(dialect.features, FEATURES.plain_en_eno)) {
       ast.plainEnEno = true;
     }
+    enumValues = ownEnumValues(ast);
+    const constantsByName = withoutNames(
+      mergedOptions.globalConstants ?? {},
+      enumValues,
+    );
+    warnings.push(
+      ...hiddenConstantWarnings(
+        mergedOptions.globalConstants ?? {},
+        enumValues,
+      ),
+    );
     const loweringErrors = [
       ...namespaceErrors,
       // Before the operators, which look up the variable an argument names
@@ -3591,7 +3657,7 @@ function runPipeline(
       ...withoutWarnings(
         resolveArrayBounds(
           ast,
-          mergedOptions.globalConstants ?? {},
+          constantsByName,
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
             libraries: mergedOptions.libraries,
@@ -3642,9 +3708,9 @@ function runPipeline(
             signs: signRules(dialect.features, mergedOptions.strict === true),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
-                Object.keys(a.globalConstants ?? {}).map((k) =>
-                  k.toUpperCase(),
-                ),
+                Object.keys(
+                  withoutNames(a.globalConstants ?? {}, enumValues),
+                ).map((k) => k.toUpperCase()),
               ),
             ),
             libraryEnumValues: libraryEnumValueTable(
@@ -3695,7 +3761,7 @@ function runPipeline(
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(
         ast,
-        mergedOptions.globalConstants ?? {},
+        constantsByName,
         mergedOptions.libraries ?? [],
         hasFeature(dialect.features, FEATURES.named_global_lists),
         typeLayoutOptions(
@@ -3971,7 +4037,7 @@ function runPipeline(
       withLibraryOverrides(withYieldedFunctions(mergedOptions.libraries ?? []))
         .archives,
       parseErrorsByFile.size > 0,
-      mergedOptions.globalConstants,
+      withoutNames(mergedOptions.globalConstants, enumValues),
       stringDefaultLength,
     );
     projectModel = projectModelResult.model;
@@ -4075,8 +4141,8 @@ function runPipeline(
     // Register global constants in symbol tables
     if (Object.keys(constants).length > 0) {
       tables ??= new SymbolTables();
-      tables.globalConstants = constants;
-      for (const [name, value] of Object.entries(constants)) {
+      tables.globalConstants = withoutNames(constants, enumValues);
+      for (const [name, value] of Object.entries(tables.globalConstants)) {
         // A library's declaration of the name wins
         if (tables.globalScope.lookupLocal(name) !== undefined) continue;
         tables.globalScope.define({
