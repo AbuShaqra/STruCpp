@@ -54,6 +54,7 @@ import {
   constantPathInitializer,
   type ConstantLookup,
 } from "../library/constant-values.js";
+import { FEATURES } from "../dialect.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
   exactIntegerValue,
@@ -580,6 +581,7 @@ class BoundResolver {
   /** The POU whose declarations are being resolved (for its own METHOD names). */
   private owner: string | undefined;
   private readonly sizes: TypeSizes | undefined;
+  private readonly vendorOperators: boolean;
   /** The variables of each scope table, for `SIZEOF(v)`. */
   private readonly variablesOf = new WeakMap<
     Constants,
@@ -603,6 +605,7 @@ class BoundResolver {
     /** The libraries whose types the constants may have. */
     private readonly libraries: readonly StlibArchive[] = [],
   ) {
+    this.vendorOperators = sizes?.vendorOperators === true;
     if (sizes !== undefined) {
       this.sizes = new TypeSizes(
         ast,
@@ -2509,6 +2512,9 @@ class BoundResolver {
   private sizeofType(expr: FunctionCallExpression): number | undefined {
     const name = this.sizeofOperand(expr);
     if (name === undefined || this.sizes === undefined) return undefined;
+    if (!this.vendorOperators && /^X/i.test(expr.functionName)) {
+      return undefined;
+    }
     const upper = name.toUpperCase();
     const level = [...this.locals]
       .reverse()
@@ -3356,7 +3362,9 @@ export function resolveArrayBounds(
       ? undefined
       : options.sizes === undefined
         ? `${unknown} in a constant expression needs the feature sizeof_bounds`
-        : `the size of ${unknown} is not known here`;
+        : /^X/i.test(unknown) && !options.sizes.vendorOperators
+          ? `XSIZEOF needs the feature ${FEATURES.vendor_operators.id}`
+          : `the size of ${unknown} is not known here`;
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
