@@ -412,3 +412,156 @@ PROPERTY rw : REFERENCE TO FB_N SET _n := rw; END_SET END_PROPERTY`,
     ).toEqual([]);
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "a GET that stores an instance in an INTERFACE",
+  () => {
+    let dir = "";
+    let pch = "";
+    beforeAll(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-propitf-"));
+      pch = createPCH(dir);
+    });
+    afterAll(() => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    const TYPES = `INTERFACE I_N
+METHOD Add : I_N VAR_INPUT n : INT; END_VAR END_METHOD
+METHOD Num : INT END_METHOD
+END_INTERFACE
+TYPE T_A : ARRAY[1..2] OF I_N; END_TYPE
+TYPE T_S : STRUCT itf : I_N; n : INT; END_STRUCT END_TYPE
+TYPE T_AS : ARRAY[1..2] OF T_S; END_TYPE
+FUNCTION_BLOCK FB_N IMPLEMENTS I_N
+VAR v : INT; END_VAR
+METHOD PUBLIC Add : I_N VAR_INPUT n : INT; END_VAR v := v + n; Add := THIS^; END_METHOD
+METHOD PUBLIC Num : INT Num := v; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION CallIt : INT VAR_INPUT itf : I_N; END_VAR CallIt := itf.Add(1).Num(); END_FUNCTION
+`;
+    const library = compileStlib([{ source: TYPES, fileName: "types.st" }], {
+      name: "types-lib",
+      version: "1.0.0",
+      namespace: "typeslib",
+    });
+
+    /** PROPERTYs, statements and the INT they leave in `i`; `_n` counts from 0. */
+    const GETTERS: [string, string, string, number][] = [
+      [
+        "an ARRAY",
+        "PROPERTY p : ARRAY[1..2] OF I_N GET p[1] := _n; p[2] := _n; END_GET END_PROPERTY",
+        "p[1].Add(3); i := p[2].Add(4).Num();",
+        7,
+      ],
+      [
+        "an ARRAY, on THIS",
+        "PROPERTY p : ARRAY[1..2] OF I_N GET p[1] := _n; END_GET END_PROPERTY",
+        "THIS^.p[1].Add(3); i := THIS^.p[1].Num();",
+        3,
+      ],
+      [
+        "an ARRAY with constant bounds",
+        "PROPERTY p : ARRAY[1..cN] OF I_N GET p[cN] := _n; END_GET END_PROPERTY",
+        "i := p[cN].Add(3).Num();",
+        3,
+      ],
+      [
+        "an ARRAY of ARRAYs",
+        "PROPERTY p : ARRAY[1..2] OF ARRAY[0..1] OF I_N GET p[2][1] := _n; END_GET END_PROPERTY",
+        "i := p[2][1].Add(3).Num();",
+        3,
+      ],
+      [
+        "an ARRAY literal",
+        "PROPERTY p : ARRAY[1..2] OF I_N GET p := [_n, _n]; END_GET END_PROPERTY",
+        "p[1].Add(3); i := p[2].Num();",
+        3,
+      ],
+      [
+        "an ARRAY TYPE",
+        "PROPERTY p : T_A GET p[1] := _n; END_GET END_PROPERTY",
+        "i := p[1].Add(3).Num();",
+        3,
+      ],
+      [
+        "a STRUCT",
+        "PROPERTY p : T_S GET p.itf := _n; p.n := 5; END_GET END_PROPERTY",
+        "p.itf.Add(3); i := p.itf.Num() + p.n;",
+        8,
+      ],
+      [
+        "an ARRAY of STRUCTs",
+        "PROPERTY p : T_AS GET p[2].itf := _n; END_GET END_PROPERTY",
+        "i := p[2].itf.Add(3).Num();",
+        3,
+      ],
+      [
+        "a global",
+        "PROPERTY p : INT GET gItf := _n; p := 1; END_GET END_PROPERTY",
+        "i := p; gItf.Add(3); i := i + _n.Num();",
+        4,
+      ],
+      [
+        "an element of a global",
+        "PROPERTY p : INT GET gArr[2] := _n; p := 1; END_GET END_PROPERTY",
+        "i := p; gArr[2].Add(3); i := i + _n.Num();",
+        4,
+      ],
+      [
+        "the input of a FUNCTION",
+        "PROPERTY p : INT GET p := CallIt(_n) + CallIt(itf := _n); END_GET END_PROPERTY",
+        "i := p;",
+        3,
+      ],
+    ];
+
+    it.each([
+      ["the sources", false],
+      ["a library", true],
+    ])("builds with the types of %s", (_from, fromLibrary) => {
+      expect(library.success).toBe(true);
+      const source = `${fromLibrary ? "" : TYPES}
+VAR_GLOBAL CONSTANT cN : INT := 3; END_VAR
+VAR_GLOBAL gItf : I_N; gArr : ARRAY[1..2] OF I_N; END_VAR
+${GETTERS.map(
+  ([, property, code], n) => `FUNCTION_BLOCK FB_${n}
+VAR _n : FB_N; END_VAR
+VAR_OUTPUT i : INT; END_VAR
+${property}
+${code}
+END_FUNCTION_BLOCK`,
+).join("\n")}
+PROGRAM Main
+VAR out : ARRAY[0..${GETTERS.length - 1}] OF INT; ${GETTERS.map((_, n) => `f${n} : FB_${n};`).join(" ")} END_VAR
+${GETTERS.map((_, n) => `f${n}(i => out[${n}]);`).join("\n")}
+END_PROGRAM
+`;
+      const result = compile(source, {
+        ...TWINCAT_PROFILE,
+        headerFileName: "generated.hpp",
+        ...(fromLibrary ? { libraries: [library.archive!] } : {}),
+      });
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+      const output = compileAndRunStandalone({
+        tempDir: dir,
+        pchPath: pch,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: `propitf_${fromLibrary ? "lib" : "src"}`,
+        mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  static strucpp::Program_MAIN prog;
+  prog.run();
+  for (int i = 0; i < ${GETTERS.length}; i++) std::cout << prog.OUT[i].get() << "\\n";
+}
+`,
+      });
+      const lines = output.split(/\r?\n/);
+      expect(GETTERS.map(([name], n) => `${name}: ${lines[n]}`)).toEqual(
+        GETTERS.map(([name, , , value]) => `${name}: ${value}`),
+      );
+    });
+  },
+);
