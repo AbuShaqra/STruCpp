@@ -181,6 +181,7 @@ import {
   type SpelledName,
 } from "./enum-name-clash.js";
 import {
+  accessIndices,
   dividesMixedSigns,
   isNarrowUnsigned,
   isEnEnoArgument,
@@ -1437,14 +1438,6 @@ const BOUND_CALLS: ReadonlySet<string> = new Set([
   "LOWER_BOUND",
   "UPPER_BOUND",
 ]);
-
-/** The index expressions of a variable access (`a[i].b[j]`: i and j). */
-function accessIndices(expr: VariableExpression): Expression[] {
-  if (expr.accessChain === undefined) return expr.subscripts;
-  return expr.accessChain.flatMap((s) =>
-    s.kind === "subscript" ? s.indices : [],
-  );
-}
 
 /** A call's parameters in declaration order, outputs marked; a library METHOD's flagged. */
 type OutputParams = Array<{
@@ -3406,6 +3399,11 @@ export class TypeChecker {
       if (cached !== undefined) expr.resolvedType = cached;
       return cached;
     }
+    const typed = this.typedOperands?.get(expr);
+    if (typed !== undefined) {
+      expr.resolvedType = typed;
+      return typed;
+    }
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
     const type = inferred && (this.referencedType(inferred) ?? inferred);
@@ -3413,6 +3411,37 @@ export class TypeChecker {
       expr.resolvedType = type;
     }
     return type;
+  }
+
+  /** Operands typed as a call's arguments, while the operator that stands for the call is typed. */
+  private typedOperands: Map<Expression, IECType> | undefined;
+
+  /**
+   * The type of `operator`, built on `operands`, the typed arguments of a call.
+   * An argument that is itself a call or an operation is not typed again: that
+   * would double the work at every level of `ADD(1, ADD(1, ...))`.
+   */
+  private typeOfOperator(
+    operator: Expression,
+    operands: readonly Expression[],
+    scope: Scope,
+  ): IECType | undefined {
+    const saved = this.typedOperands;
+    this.typedOperands = new Map();
+    for (const operand of operands) {
+      if (
+        operand.resolvedType !== undefined &&
+        operand.kind !== "LiteralExpression" &&
+        operand.kind !== "VariableExpression"
+      ) {
+        this.typedOperands.set(operand, operand.resolvedType);
+      }
+    }
+    try {
+      return this.resolveExprType(operator, scope);
+    } finally {
+      this.typedOperands = saved;
+    }
   }
 
   /** Left-spine results already typed while folding a long binary chain. */
@@ -15317,18 +15346,17 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const binary = args
-      .map((a) => a.value)
-      .reduce(
-        (left, right): Expression => ({
-          kind: "BinaryExpression",
-          operator,
-          left,
-          right,
-          sourceSpan: expr.sourceSpan,
-        }),
-      ) as BinaryExpression;
-    const type = this.resolveExprType(binary, scope);
+    const operands = args.map((a) => a.value);
+    const binary = operands.reduce(
+      (left, right): Expression => ({
+        kind: "BinaryExpression",
+        operator,
+        left,
+        right,
+        sourceSpan: expr.sourceSpan,
+      }),
+    ) as BinaryExpression;
+    const type = this.typeOfOperator(binary, operands, scope);
     if (type === undefined) return undefined;
     expr.comparisonOperator = binary;
     expr.resolvedType = type;
@@ -46727,7 +46755,18 @@ export class TypeChecker {
     if (first === undefined) return;
     const unsigned = first.n;
     const bits = UNSIGNED_BITS[unsigned]!;
-    for (const [i, e] of args.entries()) {
+    // Of one width, the C++ would compare in the first operand's type: a signed one before a bit string
+    const signedFirst =
+      comparedAs === undefined && BIT_STRING_NAMES.has(unsigned)
+        ? args
+            .slice(0, first.i)
+            .find((e) => !constant(e) && SIGNED_BITS[nameOf(e) ?? ""] === bits)
+        : undefined;
+    if (signedFirst !== undefined) {
+      this.selectByValue(expr, args, unsigned, signedFirst);
+      return;
+    }
+    for (const e of args) {
       if (constant(e)) {
         if (!negative(e)) continue;
         if (
@@ -46739,15 +46778,6 @@ export class TypeChecker {
         const n = nameOf(e);
         if (n === undefined || SIGNED_BITS[n] === undefined) continue;
         if (SIGNED_BITS[n] > bits || harmless(e)) continue;
-        // Of one width, the first operand's type is the one compared in: a signed one before a bit string
-        if (
-          comparedAs === undefined &&
-          SIGNED_BITS[n] === bits &&
-          BIT_STRING_NAMES.has(unsigned) &&
-          i < first.i
-        ) {
-          continue;
-        }
       }
       const signedName = constant(e) ? "a negative constant" : nameOf(e)!;
       const message =
@@ -46766,6 +46796,52 @@ export class TypeChecker {
       }
       return;
     }
+  }
+
+  /**
+   * `MAX(i, w)` of a signed operand before a bit string of its width: compared
+   * by value, in a signed type that holds both. No type holds a LINT and an
+   * LWORD: a warning, for they are compared as LINT.
+   */
+  private selectByValue(
+    expr: FunctionCallExpression,
+    args: Expression[],
+    bitString: string,
+    signed: Expression,
+  ): void {
+    let bits = 32;
+    for (const e of args) {
+      if (this.untypedInteger(e)) {
+        const value = this.constantIntegerValue(e) ?? 0n;
+        if (value < -(2n ** 31n) || value >= 2n ** 31n) bits = 64;
+        if (value >= 2n ** 63n) return;
+        continue;
+      }
+      const base =
+        e.resolvedType !== undefined && !dividesMixedSigns(e)
+          ? this.integerOrBitBase(e.resolvedType)
+          : undefined;
+      const inner = unparenthesized(e);
+      if (
+        base === undefined ||
+        (inner.kind === "BinaryExpression" &&
+          inner.xwordNumberBalance !== undefined)
+      ) {
+        return;
+      }
+      const unsignedBits = UNSIGNED_BITS[base];
+      if (unsignedBits !== undefined && unsignedBits >= 64) {
+        this.addWarning(
+          `${expr.functionName.toUpperCase()} compares ${bitString} and ${this.elementaryBase(signed)} as signed: a ${bitString} of 2^63 or more counts as negative; convert one of them`,
+          signed.sourceSpan.startLine,
+          signed.sourceSpan.startCol,
+          signed.sourceSpan.file,
+        );
+        return;
+      }
+      if ((unsignedBits ?? 0) >= 32 || (SIGNED_BITS[base] ?? 0) > 32) bits = 64;
+    }
+    for (const e of args) e.selectAs = bits > 32 ? "LINT" : "DINT";
   }
 
   /**
@@ -48686,17 +48762,57 @@ export class TypeChecker {
       .filter((a) => !a.isOutput)
       .slice(1)
       .map((a) => unparenthesized(a.value));
-    if (!values.some(isArray)) return false;
+    const accessOf = (v: Expression): AccessType | undefined => {
+      switch (v.kind) {
+        case "FunctionCallExpression":
+        case "MethodCallExpression":
+          return (
+            this.selectionResultAccessType(v, scope) ??
+            this.declaredCallResult(v, scope)
+          );
+        case "CallResultAccessExpression":
+          return this.callResultAccessType(
+            v,
+            v.accessChain,
+            scope,
+            this.memberOrPropertyLookup,
+          );
+        default:
+          return this.accessedDeclaredType(v, scope);
+      }
+    };
+    const isScalarName = (name: string): boolean =>
+      this.elementaryTypes[canonicalElementaryName(this.aliasBase(name))] !==
+      undefined;
     // An ARRAY's bounds and element (name, reference levels, STRING length),
-    // a named one of unknown shape "array", a scalar's "scalar"
+    // one of unknown shape "array", a scalar's "scalar", undefined for the rest
     const shape = (v: Expression): string | undefined => {
       if (v.kind === "LiteralExpression") return "scalar";
-      if (v.kind !== "VariableExpression" || v.isDereference) return undefined;
-      const access = this.accessedType(v, scope);
-      if (access === undefined || (access.referenceKind ?? "none") !== "none") {
-        return undefined;
+      // `SEL(g, a, b)`, `MOVE(a)`: what it selects from
+      if (
+        v.kind === "FunctionCallExpression" &&
+        ["SEL", "MUX", "MOVE"].includes(v.functionName.toUpperCase()) &&
+        this.isStandardFunctionCall(v, scope)
+      ) {
+        const inputs = stripEnEno([...v.arguments]).filter((a) => !a.isOutput);
+        const from = v.functionName.toUpperCase() === "MOVE" ? 0 : 1;
+        const inner = inputs
+          .slice(from)
+          .map((a) => shape(unparenthesized(a.value)));
+        return inner.every((s) => s === inner[0])
+          ? inner[0]
+          : inner.find((s) => s !== undefined && s !== "scalar");
       }
-      if (isArray(v)) {
+      const access = accessOf(v);
+      const holdsArray =
+        access !== undefined &&
+        accessLevels(access).every((level) => level === "reference_to") &&
+        (access.arrayDimensions !== undefined ||
+          this.isArrayTypeName(this.aliasBase(access.name)));
+      if (holdsArray || isArray(v)) {
+        if (access === undefined || accessLevels(access).length > 0) {
+          return "array";
+        }
         if (access.arrayDimensions === undefined) {
           return this.namedArrayShape(access.name) ?? "array";
         }
@@ -48706,21 +48822,34 @@ export class TypeChecker {
           access.elementMaxLength,
         );
         return element === undefined
-          ? undefined
+          ? "array"
           : JSON.stringify([access.arrayDimensions, element]);
       }
-      return access.arrayDimensions === undefined &&
-        this.elementaryTypes[
-          canonicalElementaryName(this.aliasBase(access.name))
-        ] !== undefined
+      if (access !== undefined) {
+        return accessLevels(access).length === 0 &&
+          access.arrayDimensions === undefined &&
+          isScalarName(access.name)
+          ? "scalar"
+          : undefined;
+      }
+      // An operation, a conversion or another standard function's result
+      const type = v.resolvedType;
+      return type?.typeKind === "enum" ||
+        (type?.typeKind === "elementary" &&
+          isScalarName((type as ElementaryType).name))
         ? "scalar"
         : undefined;
     };
     const shapes = values.map(shape);
-    if (shapes.some((s) => s === undefined)) return false;
+    if (!shapes.some((s) => s !== undefined && s !== "scalar")) return false;
     const scalar = shapes.includes("scalar");
     // Two ARRAYs are judged only by inline bounds both declare
-    if (!scalar && (shapes.includes("array") || new Set(shapes).size === 1)) {
+    if (
+      !scalar &&
+      (shapes.includes(undefined) ||
+        shapes.includes("array") ||
+        new Set(shapes).size === 1)
+    ) {
       return false;
     }
     this.addError(
@@ -50967,9 +51096,8 @@ export class TypeChecker {
       return;
     }
     // A pointer's type may be named by its target: an address converts
-    const what = this.compositeOperand(
-      arg.value.resolvedType ?? this.resolveExprType(arg.value, scope),
-    );
+    const argType = arg.value.resolvedType;
+    const what = this.compositeOperand(argType);
     if (what !== undefined && !this.yieldsAddress(arg.value, scope)) {
       if (this.refusedConversions.has(expr)) return;
       this.refusedConversions.add(expr);
@@ -50981,7 +51109,7 @@ export class TypeChecker {
       );
       return;
     }
-    if (!this.isArrayValue(arg.value, scope)) return;
+    if (!this.isArrayValue(arg.value, scope, argType)) return;
     this.addError(
       `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
       arg.value.sourceSpan.startLine,
@@ -50991,8 +51119,11 @@ export class TypeChecker {
   }
 
   /** `value` is a whole ARRAY: by its declaration (through `p^`, fields) or its resolved type. */
-  private isArrayValue(value: Expression, scope: Scope): boolean {
-    const type = this.resolveExprType(value, scope);
+  private isArrayValue(
+    value: Expression,
+    scope: Scope,
+    type: IECType | undefined,
+  ): boolean {
     if (type?.typeKind === "array") return true;
     let name =
       type?.typeKind === "elementary"
@@ -51231,7 +51362,7 @@ export class TypeChecker {
     for (const node of chain) this.mixedSignDivisionReported.add(node);
     const errors = this.errors.length;
     const warnings = this.warnings.length;
-    const type = this.resolveExprType(binary, scope);
+    const type = this.typeOfOperator(binary, operands, scope);
     // The operands were checked as arguments already
     this.warnings.length = warnings;
     if (this.errors.length > errors || type === undefined) {
@@ -51337,7 +51468,7 @@ export class TypeChecker {
     };
     const errors = this.errors.length;
     const warnings = this.warnings.length;
-    const type = this.resolveExprType(negation, scope);
+    const type = this.typeOfOperator(negation, [operand.value], scope);
     this.warnings.length = warnings;
     if (this.errors.length > errors || type === undefined) {
       this.errors.length = errors;
@@ -52971,9 +53102,11 @@ function ownParts(stmt: Statement): Statement {
 /** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
 function containsDereference(root: unknown): boolean {
   const stack: unknown[] = [root];
+  const seen = new Set<object>();
   while (stack.length > 0) {
     const node = stack.pop();
-    if (typeof node !== "object" || node === null) continue;
+    if (typeof node !== "object" || node === null || seen.has(node)) continue;
+    seen.add(node);
     if (Array.isArray(node)) {
       for (const value of node) stack.push(value);
       continue;

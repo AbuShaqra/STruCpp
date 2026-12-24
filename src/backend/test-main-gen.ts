@@ -644,12 +644,14 @@ function rootNamesInTests(testFiles: readonly TestFile[]): Set<string> {
 
 /** Add to `names` the upper-cased names `value`'s nodes start a variable access or a qualified call with. */
 function addRootNames(names: Set<string>, value: unknown): Set<string> {
+  const seen = new Set<object>();
   const visit = (value: unknown): void => {
+    if (value === null || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
     if (Array.isArray(value)) {
       for (const item of value) visit(item);
       return;
     }
-    if (value === null || typeof value !== "object") return;
     const node = value as { kind?: unknown };
     if (node.kind === "VariableExpression") {
       names.add((node as VariableExpression).name.toUpperCase());

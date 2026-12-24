@@ -71,6 +71,7 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import {
+  accessIndices,
   dividesMixedSigns,
   isNarrowUnsigned,
   getChildren,
@@ -12392,14 +12393,8 @@ export class CodeGenerator {
 
   /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
   private indexCalls(expr: VariableExpression): boolean {
-    const indices = [
-      ...expr.subscripts,
-      ...(expr.accessChain ?? []).flatMap((st) =>
-        st.kind === "subscript" ? st.indices : [],
-      ),
-    ];
     let calls = false;
-    for (const idx of indices) {
+    for (const idx of accessIndices(expr)) {
       walkAST(idx, (node) => {
         if (
           node.kind === "FunctionCallExpression" ||
@@ -24096,6 +24091,16 @@ export class CodeGenerator {
         })
       ) {
         dominant = long;
+      }
+      // Beside a REAL constant a signed and an unsigned integer are compared as REAL
+      if (
+        (name === "MAX" || name === "MIN" || name === "LIMIT") &&
+        varTypes.some((t) => mixesSign(t, dominant))
+      ) {
+        dominant =
+          literalIndices
+            .map((i) => argTypes[i]!)
+            .find((t) => getTypeCategory(t) === "REAL") ?? dominant;
       }
       // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
       for (const i of mixedOverloads ? [] : literalIndices) {

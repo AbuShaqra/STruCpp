@@ -12,6 +12,7 @@ import {
   CstNode,
   EOF,
   MismatchedTokenException,
+  NoViableAltException,
   type IRecognitionException,
   type IToken,
   type TokenType,
@@ -23,9 +24,14 @@ import {
   testWordsAsNames,
   unfinishedTestStatement,
 } from "./keyword-names.js";
+import { misspelledKeyword } from "./misspelled-keywords.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
-import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
+import {
+  resolveErrorMessageProvider,
+  shouldUseVerboseErrors,
+  stParserErrorMessageProvider,
+} from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
 const CONTEXTUAL_KEYWORDS: ReadonlySet<TokenType> = new Set(
@@ -40,6 +46,13 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
   ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
+
+/** The error hooks of Chevrotain's parser that its type declarations leave out. */
+interface ErrorHooks {
+  raiseNoAltException(occurrence: number, description?: string): never;
+  getCurrRuleFullName(): string;
+  SAVE_ERROR(error: IRecognitionException): IRecognitionException;
+}
 
 /**
  * STruC++ Parser for IEC 61131-3 Structured Text.
@@ -68,6 +81,36 @@ export class STParser extends CstParser {
     });
 
     this.performSelfAnalysis();
+  }
+
+  /**
+   * Chevrotain's hook for a failed OR. Its own version lists every token path
+   * of the rule for the message, which costs far more than the parse; the
+   * provider here names the rule and the token only.
+   */
+  protected raiseNoAltException(
+    occurrence: number,
+    customUserDescription: string | undefined,
+  ): never {
+    const hooks = this as unknown as ErrorHooks;
+    if (shouldUseVerboseErrors()) {
+      const inherited = CstParser.prototype as unknown as ErrorHooks;
+      return inherited.raiseNoAltException.call(
+        this,
+        occurrence,
+        customUserDescription,
+      );
+    }
+    const actual = this.LA(1);
+    const previous = this.LA(0);
+    const message = stParserErrorMessageProvider.buildNoViableAltMessage({
+      expectedPathsPerAlt: [],
+      actual: [actual],
+      previous,
+      customUserDescription: customUserDescription ?? "",
+      ruleName: hooks.getCurrRuleFullName(),
+    });
+    throw hooks.SAVE_ERROR(new NoViableAltException(message, actual, previous));
   }
 
   // ==========================================================================
@@ -4374,9 +4417,27 @@ function suggesting(
   return Object.assign(error, { suggestion: acceptedWith(feature) });
 }
 
+/** Name the keyword meant by `ENDIF`, `END IF` or `ELSEIF` at `error` or just before it. */
+function suggestKeyword(
+  error: IRecognitionException & { previousToken?: IToken },
+  input: IToken[],
+): void {
+  const next =
+    error.token.image.toUpperCase() === "END"
+      ? input[input.indexOf(error.token) + 1]
+      : undefined;
+  const suggestion =
+    misspelledKeyword(error.token, next) ??
+    misspelledKeyword(error.previousToken);
+  if (suggestion !== undefined && !("suggestion" in error)) {
+    Object.assign(error, { suggestion });
+  }
+}
+
 /**
  * The errors of `parser` over `input`, each at a form a feature would accept
- * with that feature named: a leading dot, or a label after ELSE in a CASE.
+ * with that feature named (a leading dot, a label after ELSE in a CASE), or at
+ * a misspelled keyword with the keyword named.
  */
 function withFeatureNames(
   parser: STParser,
@@ -4397,6 +4458,7 @@ function withFeatureNames(
         ? FEATURES.case_else_anywhere
         : undefined;
     if (feature !== undefined) suggesting(error, feature);
+    else suggestKeyword(error, input);
   }
   return errors;
 }

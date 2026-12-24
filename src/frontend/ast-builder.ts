@@ -4453,16 +4453,15 @@ export class ASTBuilder {
       fieldAccess.push(intToken.image);
     }
 
-    // Extract subscript expressions from array access: arr[i], arr[i,j], etc.
-    const subscripts: Expression[] = [];
-    for (const exprNode of getAllNodes(children.expression)) {
-      const expr = this.buildExpression(exprNode);
-      if (expr) subscripts.push(expr);
-    }
+    // The indices of arr[i], arr[i,j]: `subscripts` and the access chain hold the same nodes.
+    const indices = getAllNodes(children.expression).map((exprNode) =>
+      this.buildExpression(exprNode),
+    );
+    const subscripts = indices.filter((expr) => expr !== undefined);
 
     // Build ordered access chain by sorting markers by source position.
     // This preserves the interleaving of field accesses, subscripts, and dereferences.
-    const accessChain = this.buildAccessChain(children, firstField);
+    const accessChain = this.buildAccessChain(children, firstField, indices);
 
     const varExpr: VariableExpression = {
       kind: "VariableExpression",
@@ -4486,6 +4485,7 @@ export class ASTBuilder {
   private buildAccessChain(
     children: CstChildren,
     firstField = 1,
+    built?: ReadonlyArray<Expression | undefined>,
   ): AccessStep[] {
     type Marker =
       | { kind: "field"; offset: number; name: string }
@@ -4552,7 +4552,10 @@ export class ASTBuilder {
         const exprOffset = getNodeStartOffset(exprNodes[exprIdx]!);
         if (exprOffset > rbOffset) break;
         if (exprOffset > lb.startOffset) {
-          const expr = this.buildExpression(exprNodes[exprIdx]!);
+          const expr =
+            built !== undefined
+              ? built[exprIdx]
+              : this.buildExpression(exprNodes[exprIdx]!);
           if (expr) indices.push(expr);
         }
         exprIdx++;
@@ -5986,11 +5989,11 @@ export function buildTestAST(
  */
 function setFileOnSpans(root: unknown, fileName: string): void {
   const stack: unknown[] = [root];
+  const seen = new Set<object>();
   while (stack.length > 0) {
     const node = stack.pop();
-    if (node === null || node === undefined || typeof node !== "object") {
-      continue;
-    }
+    if (node === null || typeof node !== "object" || seen.has(node)) continue;
+    seen.add(node);
     const obj = node as Record<string, unknown>;
     if (
       typeof obj.startLine === "number" &&

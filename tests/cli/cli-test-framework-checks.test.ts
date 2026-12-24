@@ -125,7 +125,7 @@ describe("words of the test syntax in an unfinished test file", () => {
     ["TEST 'a' VAR b1 : INT; END_VAR b1 b1; END_TEST", "identifier `b1`"],
     [
       "TEST 'a' VAR x : INT; END_VAR x := 1\nEND_TEST",
-      "Expected `Semicolon`, found `END_TEST`",
+      "Expected `;`, found `END_TEST`",
     ],
     [
       "SETUP VAR x : INT; END_VAR x :=\nEND_SETUP",

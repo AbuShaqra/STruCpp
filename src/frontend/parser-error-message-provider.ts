@@ -16,7 +16,7 @@
  * The {@link RULE_DESCRIPTIONS} table grows organically.  When a user
  * reports a confusing message, add a friendly description for the rule
  * name that surfaced.  Anything unmapped falls back to
- * `parsing rule \`<ruleName>\`` — degraded but never broken.
+ * `parsing the source`.
  */
 
 import type {
@@ -114,7 +114,26 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   subrangeBounds: "parsing a subrange",
   typedEnumOrSubrangeOrAlias: "parsing a type declaration",
 
+  // Actions, THIS and SUPER, initial values, access paths
+  actionDeclaration: "parsing an ACTION",
+  topLevelActionDeclaration: "parsing an ACTION",
+  fbInitArgumentLists: "parsing the initial values of a function block",
+  configVarBlock: "parsing a VAR_CONFIG block",
+  accessVarBlock: "parsing a VAR_ACCESS block",
+  programElements: "parsing the elements of a program instance",
+  thisStatement: "parsing a statement that starts with THIS",
+  superCallStatement: "parsing a statement that starts with SUPER",
+  memberChainCallStatement: "parsing a method call",
+  memberChainCall: "parsing a method call",
+  memberSteps: "parsing a member or index",
+  unaryExpression: "parsing an expression",
+  xorExpression: "parsing an expression",
+  thisAccess: "parsing an access through THIS",
+  superAccess: "parsing an access through SUPER",
+
   // Misc
+  testCase: "parsing a TEST",
+  testStatement: "parsing a statement",
   assertCall: "parsing an ASSERT_* call",
   externalCodePragma: "parsing an external-code pragma",
   setupBlock: "parsing a __setup block",
@@ -127,14 +146,14 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
 
 /**
  * Render a token in a way that's useful to a human reader.  Keywords
- * and punctuation are reported by their token type name (e.g.
- * `END_FUNCTION_BLOCK`, `Semicolon`); identifiers and literals
+ * and punctuation are reported as written (e.g.
+ * `END_FUNCTION_BLOCK`, `;`); identifiers and literals
  * surface their actual image (`sdfasdfa`, `42`).  Falls back to the
  * token type name when the image is missing.
  */
 function formatToken(token: IToken | undefined): string {
-  if (!token) return "end of input";
-  const typeName = token.tokenType?.name ?? "<unknown>";
+  const typeName = token?.tokenType?.name ?? "EOF";
+  if (!token || typeName === "EOF") return "the end of the source";
   const image = token.image;
   // Keyword tokens have image === typeName-ish — favor the image when
   // it differs (covers user-typed identifiers and literals) and the
@@ -157,8 +176,58 @@ function formatToken(token: IToken | undefined): string {
   return `\`${image || typeName}\``;
 }
 
+/** The refusal of a token that stands where no declaration is open. */
+function leftOverText(token: IToken): string {
+  const opener = /^END_(\w+)$/.exec(token.tokenType.name)?.[1];
+  return opener !== undefined
+    ? `Unexpected ${formatToken(token)}: no ${opener} is open.`
+    : `Unexpected ${formatToken(token)} outside a declaration.`;
+}
+
 function describeRule(ruleName: string): string {
-  return RULE_DESCRIPTIONS[ruleName] ?? `parsing rule \`${ruleName}\``;
+  return RULE_DESCRIPTIONS[ruleName] ?? "parsing the source";
+}
+
+/** How the tokens that are no keyword are written in the source. */
+const WRITTEN: Readonly<Record<string, string>> = {
+  RefAssign: "`REF=`",
+  Assign: "`:=`",
+  AssignAttempt: "`?=`",
+  OutputAssign: "`=>`",
+  Colon: "`:`",
+  Semicolon: "`;`",
+  Comma: "`,`",
+  Dot: "`.`",
+  DoubleDot: "`..`",
+  LParen: "`(`",
+  RParen: "`)`",
+  LBracket: "`[`",
+  RBracket: "`]`",
+  Equal: "`=`",
+  NotEqual: "`<>`",
+  LessEqual: "`<=`",
+  GreaterEqual: "`>=`",
+  Less: "`<`",
+  Greater: "`>`",
+  Plus: "`+`",
+  Minus: "`-`",
+  Star: "`*`",
+  Slash: "`/`",
+  Power: "`**`",
+  Caret: "`^`",
+  Ampersand: "`&`",
+  Identifier: "a name",
+  IntegerLiteral: "an integer",
+  RealLiteral: "a real number",
+  StringLiteral: "a string literal",
+  WideStringLiteral: "a string literal",
+  DirectAddress: "a direct address",
+  EOF: "the end of the source",
+};
+
+/** What the parser expected, as the source writes it. */
+function expectedText(type: TokenType): string {
+  return WRITTEN[type.name] ?? `\`${type.name}\``;
 }
 
 /**
@@ -176,7 +245,8 @@ export const stParserErrorMessageProvider: IParserErrorMessageProvider = {
    * is already concise — just rewrap it to match the house style.
    */
   buildMismatchTokenMessage({ expected, actual }) {
-    return `Expected \`${expected.name}\`, found ${formatToken(actual)}.`;
+    if (expected.name === "EOF") return leftOverText(actual);
+    return `Expected ${expectedText(expected)}, found ${formatToken(actual)}.`;
   },
 
   /**
@@ -184,11 +254,8 @@ export const stParserErrorMessageProvider: IParserErrorMessageProvider = {
    * Usually means an unbalanced END_* keyword or an extra semicolon
    * after the last block.
    */
-  buildNotAllInputParsedMessage({ firstRedundant, ruleName }) {
-    return (
-      `Unexpected extra input after ${describeRule(ruleName)}: ` +
-      `${formatToken(firstRedundant)}.`
-    );
+  buildNotAllInputParsedMessage({ firstRedundant }) {
+    return leftOverText(firstRedundant);
   },
 
   /**
@@ -238,10 +305,23 @@ export const stParserErrorMessageProvider: IParserErrorMessageProvider = {
 export function suggestionForParseError(
   ruleName: string,
   actual: IToken | undefined,
+  previous?: Partial<IToken>,
 ): string | undefined {
   if (!actual) return undefined;
   const tokenName = actual.tokenType?.name;
-  if (ruleName === "statement" && tokenName === "Identifier") {
+  const before = previous?.tokenType?.name;
+  if (tokenName === "Equal" && before === "Equal") {
+    return "Equality is written `=`, not `==`.";
+  }
+  if (tokenName === "Ampersand" && before === "Ampersand") {
+    return "The logical AND is written `AND` or `&`, not `&&`.";
+  }
+  // After a colon the name is the type of a declaration
+  if (
+    ruleName === "statement" &&
+    tokenName === "Identifier" &&
+    before !== "Colon"
+  ) {
     return (
       "Statements start with an assignment (`:=`), a function call, " +
       "or a block keyword (IF / CASE / FOR / WHILE / REPEAT / " +

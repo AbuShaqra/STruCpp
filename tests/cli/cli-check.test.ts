@@ -102,7 +102,7 @@ describe("--check --json", () => {
     const { status, report } = runJson(["lexer.st"]);
     expect(status).toBe(1);
     const lex = report.diagnostics.find((d) =>
-      d.message.includes("unexpected character"),
+      d.message.includes("Unexpected character"),
     );
     expect(lex).toMatchObject({ file: "lexer.st", line: 5, column: 8 });
   });

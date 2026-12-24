@@ -196,12 +196,12 @@ describe("names in messages: parse errors on one long line", () => {
     );
   });
 
-  it("echoes the token before the position as written", () => {
+  it("echoes the token at the position as written", () => {
     const r = compile(
       `PROGRAM Main VAR x : INT; Aa : INT; Bb : INT; END_VAR x := Aa Bb; END_PROGRAM`,
     );
     expect(r.errors.map((e) => e.message)).toContain(
-      "Unexpected identifier `Bb` after identifier `Aa` while parsing a statement.",
+      "Expected `;`, found identifier `Bb`.",
     );
   });
 });

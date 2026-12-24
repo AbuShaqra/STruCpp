@@ -238,6 +238,7 @@ import {
   isTypeInCategory,
 } from "./type-utils.js";
 import {
+  accessIndices,
   isEnArgument,
   isEnEnoArgument,
   isEnoArgument,
@@ -1296,6 +1297,7 @@ export class SemanticAnalyzer {
       classCppName,
       ast.methodNameCollisions,
     );
+    const isUserDefinedType = this.userDefinedTypeTest(ast);
     for (const conflict of renaming.conflicts()) {
       const ownerUpper = conflict.owner.name.toUpperCase();
       const methodUpper = conflict.method.toUpperCase();
@@ -1308,12 +1310,17 @@ export class SemanticAnalyzer {
               true,
         );
       const own = declarationNamed(decl?.methods, methodUpper);
-      if (decl === undefined || own === undefined) continue;
-      const at = own.nameSpan ?? own.sourceSpan;
+      if (decl === undefined) continue;
+      const hidesType =
+        conflict.memberCollision === true && isUserDefinedType(methodUpper);
+      if (own === undefined && !hidesType) continue;
+      const at = own?.nameSpan ?? own?.sourceSpan ?? decl.sourceSpan;
       this.addError(
-        conflict.memberCollision === true
-          ? `METHOD '${conflict.method}' of '${decl.name}' has the C++ name a renamed member of '${decl.name}' takes, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name; rename the member or the METHOD`
-          : `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
+        hidesType
+          ? `METHOD '${conflict.method}' of library '${conflict.libraryOwner}' hides the type of its name, which '${decl.name}' uses, in C++; rename the type, or use it outside '${decl.name}'`
+          : conflict.memberCollision === true
+            ? `METHOD '${conflict.method}' of '${decl.name}' has the C++ name a renamed member of '${decl.name}' takes, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name; rename the member or the METHOD`
+            : `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
         at.startLine,
         at.startCol,
         at.file,
@@ -1321,13 +1328,12 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * The member names written as another member's renamed C++ name, which
-   * every emitter renames in turn (memberNameCollisions, member-mangling.ts).
-   */
-  private recordMemberNameCollisions(ast: CompilationUnit): void {
+  /** Whether a name is a TYPE, block, interface or PROGRAM of `ast` or a library. */
+  private userDefinedTypeTest(
+    ast: CompilationUnit,
+  ): (typeName: string) => boolean {
     const userTypes = userDefinedTypeNames(ast);
-    const isUserDefinedType = (typeName: string): boolean => {
+    return (typeName) => {
       const upper = typeName.toUpperCase();
       if (isElementaryType(upper)) return false;
       return (
@@ -1336,6 +1342,14 @@ export class SemanticAnalyzer {
         this.symbolTables.lookupFunctionBlock(upper) !== undefined
       );
     };
+  }
+
+  /**
+   * The member names written as another member's renamed C++ name, which
+   * every emitter renames in turn (memberNameCollisions, member-mangling.ts).
+   */
+  private recordMemberNameCollisions(ast: CompilationUnit): void {
+    const isUserDefinedType = this.userDefinedTypeTest(ast);
     const renamedMethods = new Map<string, Set<string>>();
     const collisions = memberNameCollisions(
       ast,
@@ -2079,8 +2093,6 @@ export class SemanticAnalyzer {
         ) {
           delete v.ownList;
         }
-        // The walk reaches the access chain's copies of the indices only
-        if (v.accessChain) v.subscripts.forEach(settleQualified);
       });
     };
     const blocks = new FbInitPlan(
@@ -8756,7 +8768,7 @@ export class SemanticAnalyzer {
     varTypeMap: ReadonlyMap<string, TypeReference>,
   ): void {
     if (hasFeature(this.features, FEATURES.pointer_to)) return;
-    for (const index of indexExpressions(expr)) {
+    for (const index of accessIndices(expr)) {
       walkAST(index, (node) => {
         if (node.kind !== "FunctionCallExpression") return;
         const call = node as FunctionCallExpression;
@@ -10214,7 +10226,7 @@ export class SemanticAnalyzer {
         for (const el of expr.elements) this.requireAdrFeatureIn(el.value);
         break;
       case "VariableExpression":
-        for (const index of indexExpressions(expr)) {
+        for (const index of accessIndices(expr)) {
           this.requireAdrFeatureIn(index);
         }
         break;
@@ -16249,15 +16261,6 @@ function callResultIndices(expr: CallResultAccessExpression): Expression[] {
   return expr.accessChain.flatMap((step) =>
     step.kind === "subscript" ? step.indices : [],
   );
-}
-
-/** The index expressions of a variable access, each once (`a[i].b[j]`: i, j). */
-function indexExpressions(expr: VariableExpression): Expression[] {
-  return expr.accessChain
-    ? expr.accessChain.flatMap((step) =>
-        step.kind === "subscript" ? step.indices : [],
-      )
-    : expr.subscripts;
 }
 
 /** `(INT, VAR_IN_OUT REAL) : BOOL`: a METHOD's parameters, inputs without their kind, and result. */

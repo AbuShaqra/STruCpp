@@ -230,18 +230,20 @@ function lowerCall(
 export function rewriteStatementLists(
   node: unknown,
   rewrite: (stmt: Statement) => Statement[] | undefined,
+  seen = new Set<object>(),
 ): void {
-  if (node === null || typeof node !== "object") return;
+  if (node === null || typeof node !== "object" || seen.has(node)) return;
+  seen.add(node);
   if (Array.isArray(node)) {
-    for (const item of node) rewriteStatementLists(item, rewrite);
+    for (const item of node) rewriteStatementLists(item, rewrite, seen);
     return;
   }
   for (const value of Object.values(node as Record<string, unknown>)) {
     if (!Array.isArray(value)) {
-      rewriteStatementLists(value, rewrite);
+      rewriteStatementLists(value, rewrite, seen);
       continue;
     }
-    for (const item of value) rewriteStatementLists(item, rewrite);
+    for (const item of value) rewriteStatementLists(item, rewrite, seen);
     // Lowered in source order (so are the errors), spliced from the end
     const statements = value as Statement[];
     const lowered = statements.map((item) =>

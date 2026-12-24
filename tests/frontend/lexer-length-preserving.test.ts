@@ -244,9 +244,7 @@ describe("names: one rule for refused characters (recheck 3)", () => {
     // Without the refused character AND and c join into the name ANDC.
     expect(body("x := b ANDäc;")).toEqual([
       msg("3:11", "ä"),
-      "3:8: Expected `Semicolon`, found identifier `ANDC`.",
-      "3:8: Unexpected identifier `ANDC` after identifier `b` while parsing a statement.",
-      "3:8: Expected `END_PROGRAM`, found identifier `ANDC`.",
+      "3:8: Expected `;`, found identifier `ANDC`.",
     ]);
   });
 
@@ -331,11 +329,12 @@ describe("two-pass positions (recheck 5)", () => {
     expect(errs).toContain("4:6: Undeclared variable 'Q2'");
   });
 
-  it("quotes the source offset in a second-pass lexer error (#2)", () => {
+  it("places a second-pass lexer error in the source (#2)", () => {
     const src =
       "PROGRAM P\nVAR x : INT; y : INT; b : BOOL; s : STRING; END_VAR\nx := xä; y := 1 ? 2;\nEND_PROGRAM\n";
     const err = analyze(src).errors.find((e) => e.message.includes("?"));
-    expect(err?.message).toContain(`at offset: ${src.indexOf("?")},`);
+    expect(err?.message).toContain("Unexpected character '?'");
+    expect([err?.line, err?.column]).toEqual([3, 17]);
   });
 
   it("ends a refusal after the whole character (#3)", () => {

@@ -23,9 +23,9 @@
  * library declares cannot be renamed: {@link MethodRenaming.conflicts} reports
  * a block that would need it.
  *
- * A METHOD whose written name a renamed member of its class takes (see
- * member-mangling.ts, `memberNameCollisions`) is renamed the same way, with
- * its slot.
+ * A METHOD whose written name a renamed member of its class takes, or that is
+ * named like a user type its class uses (see member-mangling.ts,
+ * `memberNameCollisions`), is renamed the same way, with its slot.
  *
  * Only the C++ name changes: diagnostics, debugger paths, fault messages and
  * manifests keep the name as written.
@@ -49,6 +49,8 @@ import {
 export interface MethodOwner {
   /** The ST name. */
   name: string;
+  /** A PROGRAM: its METHODs and ACTIONs, which nothing overrides. */
+  program?: true;
   /** Declared by a library: its methods' C++ names are fixed. */
   library: boolean;
   /** Its own METHODs, with the C++ name a library recorded where it differs. */
@@ -81,7 +83,7 @@ export interface MethodNameConflict {
   method: string;
   /** The library declaring it. */
   libraryOwner: string;
-  /** Renamed because a renamed member takes its name, not for its block's name. */
+  /** Renamed because a renamed member takes its name or it hides a type, not for its block's name. */
   memberCollision?: true;
 }
 
@@ -119,6 +121,8 @@ export class MethodRenaming {
     for (const owner of locals) this.local.set(bare(owner.name), owner);
     for (const owner of locals) {
       const upper = bare(owner.name);
+      // A PROGRAM's class is Program_NAME
+      if (owner.program === true) continue;
       if (classCppName(owner.name).toUpperCase() !== upper) continue;
       if (
         declarationNamed(owner.methods, upper) === undefined &&
@@ -313,18 +317,20 @@ export class MethodRenaming {
         out.push({ owner, method: own.name, libraryOwner: libraryRoot.name });
       }
     }
-    // A METHOD a renamed member's name takes, in a slot a library declares
+    // A METHOD a renamed member's name takes, or that hides a type its block uses,
+    // in a slot a library declares under that C++ name
     for (const { owner: ownerUpper, method } of this.forcedPairs) {
       const owner = this.local.get(ownerUpper);
-      const own = declarationNamed(owner?.methods, method);
-      if (owner === undefined || own === undefined) continue;
+      if (owner === undefined) continue;
+      const [nearest] = this.declarers(owner, method);
       const library = this.declarers(owner, method).find(
         (d) => d.owner.library,
       );
-      if (library === undefined) continue;
+      if (nearest === undefined || library === undefined) continue;
+      if ((library.cppName ?? library.name).toUpperCase() !== method) continue;
       out.push({
         owner,
-        method: own.name,
+        method: nearest.name,
         libraryOwner: library.owner.name,
         memberCollision: true,
       });
@@ -351,6 +357,16 @@ export function astMethodOwners(ast: CompilationUnit): {
       ...(fb.implements ?? []),
     ],
   }));
+  for (const program of ast.programs) {
+    if (program.methods.length === 0) continue;
+    locals.push({
+      name: program.name,
+      program: true,
+      library: false,
+      methods: program.methods,
+      bases: [],
+    });
+  }
   const libraryInterfaces = new Map<string, MethodOwner>();
   for (const itf of ast.interfaces) {
     const owner: MethodOwner = {

@@ -40,6 +40,7 @@
 
 import { isElementaryType } from "../semantic/type-registry.js";
 import type {
+  ASTNode,
   CompilationUnit,
   FunctionCallExpression,
   InterfaceDeclaration,
@@ -413,6 +414,81 @@ export function collisionsIn(
 }
 
 /**
+ * Adds to `renamedMethods` each METHOD, declared or inherited, whose class uses
+ * the user type of its name: the member function would hide the type there.
+ */
+function renameMethodsHidingTypes(
+  ast: CompilationUnit,
+  isUserDefinedType: (typeName: string) => boolean,
+  libraryBlock: (
+    upper: string,
+    fromLibrary?: string,
+  ) => LibraryMemberNames | undefined,
+  renamedMethods: Map<string, Set<string>>,
+): void {
+  type Owner = {
+    name: string;
+    methods: ReadonlyArray<{ name: string }>;
+    extends?: string | readonly string[] | undefined;
+    implements?: readonly string[] | undefined;
+  };
+  const owners: Array<Owner & ASTNode> = [
+    ...ast.functionBlocks,
+    ...ast.interfaces,
+    ...ast.programs,
+  ];
+  const named = new Map<string, Owner>();
+  for (const o of owners) named.set(o.name.toUpperCase(), o);
+  /** The METHOD names `owner` has, its bases' and interfaces' included. */
+  const methodsOf = (owner: Owner): Set<string> => {
+    const out = new Set<string>();
+    const seen = new Set<string>();
+    const pending: Array<{ name: string; library?: string | undefined }> = [
+      { name: owner.name },
+    ];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      const upper = at.name.slice(at.name.lastIndexOf(".") + 1).toUpperCase();
+      const key = `${at.library ?? ""}|${upper}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const own = at.library === undefined ? named.get(upper) : undefined;
+      if (own !== undefined) {
+        for (const m of own.methods) out.add(m.name.toUpperCase());
+        for (const name of [own.extends ?? [], own.implements ?? []].flat()) {
+          pending.push({ name });
+        }
+        continue;
+      }
+      const block = libraryBlock(upper, at.library);
+      for (const m of block?.methods ?? []) out.add(m.name.toUpperCase());
+      if (block?.extends !== undefined) {
+        pending.push({ name: block.extends, library: block.baseLibrary });
+      }
+    }
+    return out;
+  };
+  for (const owner of owners) {
+    const hiding = [...methodsOf(owner)].filter(isUserDefinedType);
+    if (hiding.length === 0) continue;
+    const used = new Set<string>();
+    walkAST(owner, (node) => {
+      if (node.kind !== "TypeReference") return;
+      const type = node as TypeReference;
+      used.add(type.name.toUpperCase());
+      if (type.elementTypeName !== undefined) {
+        used.add(type.elementTypeName.toUpperCase());
+      }
+    });
+    const upper = owner.name.toUpperCase();
+    for (const method of hiding) {
+      if (!used.has(method)) continue;
+      const methods = renamedMethods.get(upper) ?? new Set<string>();
+      renamedMethods.set(upper, methods.add(method));
+    }
+  }
+}
+
+/**
  * Per scope, the upper-cased variables written exactly as the C++ name another
  * variable or METHOD there gets by renaming (`start_` beside an input `start`
  * emitted `START_` because of a METHOD `start`): C++ would declare one name
@@ -662,6 +738,14 @@ export function memberNameCollisions(
     if (hiding.length > 0) {
       renamedMethods?.set(name.toUpperCase(), new Set(hiding));
     }
+  }
+  if (renamedMethods !== undefined) {
+    renameMethodsHidingTypes(
+      ast,
+      isUserDefinedType,
+      libraryBlock,
+      renamedMethods,
+    );
   }
   for (let round = 0; round < 8; round++) {
     let grew = false;
