@@ -1191,6 +1191,8 @@ export interface FunctionCallExpression extends TypedNode {
   temporalWidenLeft?: string;
   /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
   constantShiftType?: string;
+  /** Set by the type checker: the exact value of a numeric function of untyped integer constants that leaves DINT (`ADD(2147483647, 1)`). */
+  constantValue?: string;
   /** Set by the type checker: the bit string an untyped constant ROL/ROR rotates in (its target's width). */
   rotateWidth?: string;
   /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
@@ -1666,6 +1668,8 @@ export interface AssertCall extends ASTNode {
 export interface MockFBStatement extends ASTNode {
   kind: "MockFBStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   sourceSpan: SourceSpan;
 }
 
@@ -1685,6 +1689,8 @@ export interface MockFunctionStatement extends ASTNode {
 export interface MockVerifyCalledStatement extends ASTNode {
   kind: "MockVerifyCalledStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   sourceSpan: SourceSpan;
 }
 
@@ -1694,6 +1700,8 @@ export interface MockVerifyCalledStatement extends ASTNode {
 export interface MockVerifyCallCountStatement extends ASTNode {
   kind: "MockVerifyCallCountStatement";
   instancePath: string[];
+  /** The instance as an access, which later passes check, lower and emit. */
+  instance: VariableExpression;
   expectedCount: Expression;
   sourceSpan: SourceSpan;
 }

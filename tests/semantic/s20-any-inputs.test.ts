@@ -287,16 +287,16 @@ END_PROGRAM
 VAR r : DINT; f : FB_M; END_VAR
 r := F_Any(f.M);
 END_PROGRAM`;
-    const notKnown =
-      "Argument 'v' of 'F_Any': the type of 'f' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given";
+    const uncalled =
+      "'M' is a METHOD of 'FB_M', not a variable: call it with 'M(...)'";
     const one = messages(fbm + main).errors;
-    expect(one).toContain(`38:12 ${notKnown}`);
+    expect(one).toContain(`38:12 ${uncalled}`);
     expect(one).toContain("8:6 Undeclared variable 'F'");
     expect(one).toContain("7:18 Undefined type 'f' in PROGRAM 'Other'");
     const two = compile(main, {
       additionalSources: [{ source: fbm, fileName: "other.st" }],
     }).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
-    expect(two).toContain(`29:12 ${notKnown}`);
+    expect(two).toContain(`29:12 ${uncalled}`);
     expect(two).toContain("8:6 Undeclared variable 'F'");
   });
 

@@ -133,7 +133,7 @@ Get := E#A;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR fb : FB; a : ARRAY[0..0] OF INT := [fb.Get(1) AND 2]; END_VAR
+VAR fb : FB; a : ARRAY[0..0] OF INT := [fb.Get() AND 2]; END_VAR
 END_PROGRAM`,
       `TYPE E : INT (A := 1, B := 2); END_TYPE
 FUNCTION_BLOCK FB

@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <utility>
 
 namespace strucpp {
@@ -85,13 +86,11 @@ inline auto iec_array_at(A& a, size_t i, size_t j, size_t k) -> decltype((void)A
 }
 
 /** The same of four dimensions or more: nested one-dimensional arrays, one index each. */
+template <typename A>
+inline auto& iec_nested_at(A& a, size_t i) { return a.data()[i]; }
 template <typename A, typename... Rest>
-inline auto& iec_nested_at(A& a, size_t i, Rest... rest) {
-    if constexpr (sizeof...(Rest) == 0) {
-        return a.data()[i];
-    } else {
-        return iec_nested_at(a.data()[i], rest...);
-    }
+inline auto& iec_nested_at(A& a, size_t i, size_t j, Rest... rest) {
+    return iec_nested_at(a.data()[i], j, rest...);
 }
 template <typename A, typename... Rest>
 inline auto& iec_array_at(A& a, size_t i, size_t j, size_t k, size_t l, Rest... rest) {
@@ -105,21 +104,23 @@ inline void iec_each_from(A& a, size_t from, Setter&& setter) {
 }
 
 /** `setter` on the elements of `Rank` nested arrays, in storage order, numbered `from` up to `to`. */
-template <int Rank, typename A, typename Setter>
-inline void iec_each_nested(A& a, size_t from, size_t to, Setter&& setter, size_t& at) {
+template <typename A, typename Setter>
+inline void iec_each_nested_in(A& a, size_t from, size_t to, Setter& setter, size_t& at, std::integral_constant<int, 1>) {
     for (auto& element : a) {
-        if constexpr (Rank > 1) {
-            iec_each_nested<Rank - 1>(element, from, to, setter, at);
-        } else {
-            if (at >= from && at < to) setter(element);
-            ++at;
-        }
+        if (at >= from && at < to) setter(element);
+        ++at;
+    }
+}
+template <typename A, typename Setter, int Rank>
+inline void iec_each_nested_in(A& a, size_t from, size_t to, Setter& setter, size_t& at, std::integral_constant<int, Rank>) {
+    for (auto& element : a) {
+        iec_each_nested_in(element, from, to, setter, at, std::integral_constant<int, Rank - 1>());
     }
 }
 template <int Rank, typename A, typename Setter>
 inline void iec_each_nested(A& a, size_t from, size_t to, Setter&& setter) {
     size_t at = 0;
-    iec_each_nested<Rank>(a, from, to, setter, at);
+    iec_each_nested_in(a, from, to, setter, at, std::integral_constant<int, Rank>());
 }
 
 /**
