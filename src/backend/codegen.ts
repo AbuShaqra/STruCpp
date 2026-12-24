@@ -78,6 +78,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  signedComputeType,
   getChildren,
   isEnArgument,
   isEnEnoArgument,
@@ -2694,6 +2695,42 @@ export class CodeGenerator {
     return value;
   }
 
+  /** `type` of `e`, or the wider integer type a `**` in it is computed in. */
+  private powerWidened(
+    e: Expression,
+    type: string | undefined,
+  ): string | undefined {
+    const power = this.widenedPowerType(e);
+    return power !== undefined &&
+      (INTEGER_BITS[power] ?? 0) > (INTEGER_BITS[type ?? ""] ?? 64)
+      ? power
+      : type;
+  }
+
+  /** The wider of two results of {@link widenedPowerType}. */
+  private widerPowerType(
+    l: string | undefined,
+    r: string | undefined,
+  ): string | undefined {
+    if (l === "real" || r === "real") return "real";
+    if (l === undefined) return r;
+    if (r === undefined) return l;
+    return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
+  }
+
+  /** The arguments a standard selection, MOVE or ABS gives back in their own C++ type. */
+  private passedOperands(e: FunctionCallExpression): readonly Expression[] {
+    const name = e.functionName.toUpperCase();
+    if (name !== "MOVE" && name !== "ABS") {
+      return this.selectionOperands(e) ?? [];
+    }
+    return e.instance !== undefined ||
+      e.libraryFunction !== undefined ||
+      declarationNamed(this.ast?.functions, name) !== undefined
+      ? []
+      : stripEnEno(e.arguments).map((a) => a.value);
+  }
+
   private powerTypeCache = new WeakMap<Expression, string | null>();
 
   private widenedPowerTypeUncached(expr: Expression): string | undefined {
@@ -2716,15 +2753,18 @@ export class CodeGenerator {
         if (expr.divideAs !== undefined) return expr.divideAs;
         const l = this.widenedPowerType(expr.left);
         const r = this.widenedPowerType(expr.right);
-        if (l === "real" || r === "real") return "real";
-        if (l === undefined) return r;
-        if (r === undefined) return l;
-        return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
+        return this.widerPowerType(l, r);
       }
       case "FunctionCallExpression":
-        return expr.comparisonOperator !== undefined && dividesMixedSigns(expr)
-          ? "LINT"
-          : undefined;
+        if (expr.comparisonOperator !== undefined) {
+          return dividesMixedSigns(expr) ? "LINT" : undefined;
+        }
+        // `MAX(5000000000, d)` gives the widest of its operands
+        return this.passedOperands(expr)
+          .map((e) =>
+            this.isPastDintLiteral(e) ? "LINT" : this.widenedPowerType(e),
+          )
+          .reduce((l, r) => this.widerPowerType(l, r), undefined);
       default:
         return undefined;
     }
@@ -15870,6 +15910,7 @@ export class CodeGenerator {
     const base = this.elementaryAliasBase(this.baseTypeName(selector));
     const bits = INTEGER_BITS[base ?? ""];
     if (bits === undefined || e.kind === "VariableExpression") return base;
+    if (dividesMixedSigns(e)) return "LINT";
     if (isNarrowUnsigned(e)) return "DINT";
     if (e.kind === "BinaryExpression" && e.divideAs !== undefined) {
       return e.divideAs;
@@ -24246,6 +24287,19 @@ export class CodeGenerator {
     if (!fits) args[index] = `strucpp::iec_mux_selector(${args[index]})`;
   }
 
+  /** The inputs of SEL or MUX, cast to the signed type the checker gave them. */
+  private castSelectedInputs(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    expr.arguments.forEach(({ value }, i) => {
+      if (value.selectAs !== undefined && args[i] !== undefined) {
+        args[i] =
+          `static_cast<${this.iecValueType(value.selectAs)}>(static_cast<${value.selectAs}_t>(${args[i]}))`;
+      }
+    });
+  }
+
   /**
    * MUX inputs of integer types of different widths, each passed at the
    * widest: the runtime takes the first two inputs' type for the result.
@@ -24254,6 +24308,7 @@ export class CodeGenerator {
     const all = expr.arguments;
     if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
     if (all.some((a) => a.value.integerAddress === true)) return;
+    if (all.some((a) => a.value.selectAs !== undefined)) return;
     // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
     const types = all.slice(1).map((a) => {
       const t = (
@@ -24261,7 +24316,7 @@ export class CodeGenerator {
       )?.toUpperCase();
       return t !== undefined && this.isBareLiteral(a.value)
         ? this.literalHoldingType(a.value, t)
-        : t;
+        : this.powerWidened(a.value, t);
     });
     if (
       types.length < 2 ||
@@ -24338,6 +24393,10 @@ export class CodeGenerator {
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
       if (dividesMixedSigns(a.value)) return "LINT";
+      if (COMPARISON_STD_FUNCTIONS.has(name)) {
+        const signed = signedComputeType(a.value);
+        if (signed !== undefined) return signed;
+      }
       const t = this.inferExprType(a.value);
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
@@ -25719,6 +25778,9 @@ export class CodeGenerator {
           }
         }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
+        if (nameUpper === "SEL" || nameUpper === "MUX") {
+          this.castSelectedInputs(args, expr);
+        }
         if (nameUpper === "MUX") {
           this.clampMuxSelector(args, expr);
           this.widenMuxInputs(args, expr);

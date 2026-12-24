@@ -90,7 +90,9 @@ ${program("s : S; l : LINT;", "l := 2147483647 * 4;")}`,
           expect(result.errors).toEqual([]);
           expect(result.warnings.map((e) => e.message)).toEqual([
             expect.stringMatching(
-              new RegExp(`^The constant expression is -\\d+, outside ${type} .*: it wraps$`),
+              new RegExp(
+                `^The constant expression is -\\d+, outside ${type} .*: it wraps$`,
+              ),
             ),
           ]);
         } else {
@@ -106,7 +108,9 @@ ${program("s : S; l : LINT;", "l := 2147483647 * 4;")}`,
     const { cpp } = compileOk(
       program("dz : DINT; m : LINT;", "m := 2147483647 + 1 + dz;"),
     );
-    expect(cpp).toContain("strucpp::iec_add<LINT_t>({2147483648, DZ})");
+    expect(cpp).toContain(
+      "strucpp::iec_add<LINT_t>({static_cast<LINT_t>(2147483648), static_cast<LINT_t>(DZ)})",
+    );
   });
 
   it("folds an untyped power by a non-negative constant exponent", () => {
@@ -172,7 +176,9 @@ describe("integer ** stored as an integer", () => {
     const { cpp } = compileOk(
       program("i : DINT := 2; d : DINT;", "d := i ** -1;"),
     );
-    expect(cpp).toContain("strucpp::iec_expt<DINT_t>(I, -1, strucpp::iec_site{");
+    expect(cpp).toContain(
+      "strucpp::iec_expt<DINT_t>(I, -1, strucpp::iec_site{",
+    );
     expect(cpp).not.toContain("std::pow");
   });
 });
