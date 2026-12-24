@@ -215,12 +215,41 @@ export function certainFbInitStores(
   return out;
 }
 
-/** The FB_init bodies of a single instance `decl`'s EXTENDS chain, each with the global names it can store into. */
+/** The stores the FB_init of the global instance `global` certainly makes into its own members. */
+export function certainOwnStores(
+  pous: CompilationUnit,
+  decl: VarDeclaration,
+  global: string,
+): GlobalAccess[] {
+  const out: GlobalAccess[] = [];
+  for (const { body, members } of fbInitBodies(pous, decl, new Map())) {
+    for (const target of topLevelTargets(body)) {
+      const upper = target.name.toUpperCase();
+      const path = accessPath(target);
+      if (path !== undefined && members.has(upper)) {
+        out.push({ global, path: [`.${upper}`, ...path] });
+      }
+    }
+  }
+  return out;
+}
+
+/** An FB_init body, the global names it can store into and its instance's members. */
+interface FbInitBody {
+  body: readonly Statement[];
+  externals: Set<string>;
+  members: Set<string>;
+}
+
+/** The blocks whose variables an instance keeps. */
+const MEMBER_BLOCKS = new Set(["VAR", "VAR_INPUT", "VAR_OUTPUT"]);
+
+/** The FB_init bodies of a single instance `decl`'s EXTENDS chain. */
 function fbInitBodies(
   pous: CompilationUnit,
   decl: VarDeclaration,
   owner: ReadonlyMap<string, string>,
-): Array<{ body: readonly Statement[]; externals: Set<string> }> {
+): FbInitBody[] {
   if (
     decl.type.arrayDimensions !== undefined ||
     (decl.type.referenceKind ?? "none") !== "none"
@@ -239,7 +268,7 @@ function fbInitBodies(
   ) {
     chain.push(fb);
   }
-  const out: Array<{ body: readonly Statement[]; externals: Set<string> }> = [];
+  const out: FbInitBody[] = [];
   chain.forEach((fb, i) => {
     const init = declarationNamed(fb.methods, "FB_INIT");
     if (init === undefined) return;
@@ -250,7 +279,17 @@ function fbInitBodies(
       visible.flatMap((c) => c.properties.map((m) => m.name)),
       owner,
     );
-    out.push({ body: init.body, externals });
+    const members = new Set(
+      visible
+        .flatMap((c) => c.varBlocks)
+        .filter((b) => MEMBER_BLOCKS.has(b.blockType) && b.isStatic !== true)
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
+    for (const d of init.varBlocks.flatMap((b) => b.declarations)) {
+      for (const n of d.names) members.delete(n.toUpperCase());
+    }
+    out.push({ body: init.body, externals, members });
   });
   return out;
 }
@@ -286,6 +325,19 @@ function topLevelStores(
   owner: ReadonlyMap<string, string>,
 ): GlobalAccess[] {
   const out: GlobalAccess[] = [];
+  for (const target of topLevelTargets(body)) {
+    const upper = target.name.toUpperCase();
+    if (!externals.has(upper)) continue;
+    const global = owner.get(upper);
+    const path = accessPath(target);
+    if (global !== undefined && path !== undefined) out.push({ global, path });
+  }
+  return out;
+}
+
+/** The variables assigned at the top of `body`, up to the first statement holding a RETURN. */
+function topLevelTargets(body: readonly Statement[]): VariableExpression[] {
+  const out: VariableExpression[] = [];
   for (const statement of body) {
     let returns = false;
     walkAST(statement, (n) => {
@@ -293,13 +345,9 @@ function topLevelStores(
     });
     if (returns) break;
     if (statement.kind !== "AssignmentStatement") continue;
-    const target = statement.target;
-    if (target.kind !== "VariableExpression") continue;
-    const upper = target.name.toUpperCase();
-    if (!externals.has(upper)) continue;
-    const global = owner.get(upper);
-    const path = accessPath(target);
-    if (global !== undefined && path !== undefined) out.push({ global, path });
+    if (statement.target.kind === "VariableExpression") {
+      out.push(statement.target);
+    }
   }
   return out;
 }

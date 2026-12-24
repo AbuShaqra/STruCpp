@@ -757,3 +757,41 @@ TYPE S : STRUCT q : INT; END_STRUCT END_TYPE`,
     expect(run(source)).toBe("1");
   });
 });
+
+describe("an FB_init that reads a later instance's own member", () => {
+  const INIT =
+    "METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR";
+  const source = (globals: string, init = "v := 9;"): string => `
+FUNCTION_BLOCK G0 VAR v : INT := 1; u : INT; END_VAR ${INIT} ${init} END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK G EXTENDS G0 END_FUNCTION_BLOCK
+FUNCTION_BLOCK K VAR w : INT; END_VAR ${INIT} w := gg.v; END_METHOD
+METHOD PUBLIC Get : INT Get := w; END_METHOD END_FUNCTION_BLOCK
+VAR_GLOBAL ${globals} END_VAR
+${program("", "r := kk.Get();")}`;
+  const WARNING =
+    "The FB_init of 'kk' reads 'gg.v' before the FB_init of 'gg', declared after it, sets it: it reads the initial value; declare 'gg' first";
+
+  it("is warned about", () => {
+    for (const block of ["G0", "G"]) {
+      const text = source(`kk : K; gg : ${block};`);
+      expect(errorsOf(text, "twincat")).toBe("");
+      expect(warningsOf(text, "twincat")).toBe(WARNING);
+    }
+  });
+
+  it("is not warned about in order, or where that member is not set", () => {
+    expect(warningsOf(source("gg : G; kk : K;"), "twincat")).toBe("");
+    for (const init of [
+      "u := 9;",
+      "IF bInitRetains THEN v := 9; END_IF;",
+      "VAR v : INT; END_VAR v := 9;",
+    ]) {
+      expect(warningsOf(source("kk : K; gg : G;", init), "twincat")).toBe("");
+    }
+  });
+
+  it.skipIf(!hasGpp)("reads what the message says", () => {
+    expect(run(source("kk : K; gg : G;"), "twincat")).toBe("1");
+    expect(run(source("gg : G; kk : K;"), "twincat")).toBe("9");
+  });
+});
