@@ -46,7 +46,8 @@ import type { LibraryGroupSourceFile } from "./library-group.js";
 import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
-import { withConstantValues } from "./constant-values.js";
+import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { isElementaryType } from "../semantic/type-registry.js";
 import {
   globalDeclaration,
   memberDeclaration,
@@ -889,12 +890,15 @@ function enumArrayDefault(
   element: string,
   value: Expression,
   ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
 ): string | undefined {
   if (value.kind !== "ArrayLiteralExpression") {
-    return enumAliasDefault(element, value, ast);
+    return enumAliasDefault(element, value, ast, dependencies);
   }
   if (value.fill === true || value.fillRest !== undefined) return undefined;
-  const parts = value.elements.map((e) => enumArrayDefault(element, e, ast));
+  const parts = value.elements.map((e) =>
+    enumArrayDefault(element, e, ast, dependencies),
+  );
   return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
 }
 
@@ -950,6 +954,7 @@ interface DefaultContext {
   stNamespace: string;
   /** The dependencies' enumerations not declared here too, by upper-case name. */
   enumerations: ReadonlyMap<string, string>;
+  dependencies: readonly StlibArchive[];
 }
 
 /** `value` without the library's own ST namespace `own` in front (`LA.KP`), unless a global has that name. */
@@ -992,7 +997,9 @@ function structuredDefaultText(
   if (value.kind === "StructInitializerExpression") {
     const parts = value.elements.map((e) => {
       const member =
-        type === undefined ? undefined : memberDeclaration(type, e.name, ast);
+        type === undefined
+          ? undefined
+          : memberDeclaration(type, e.name, ast, own.dependencies);
       // Its value would name an object of the program, or none
       if (member !== undefined && isReferenceTo(member.type, ast)) {
         return undefined;
@@ -1060,7 +1067,7 @@ function structuredDefaultText(
   const enumText =
     global || type === undefined
       ? undefined
-      : enumAliasDefault(type.name, value, ast);
+      : enumAliasDefault(type.name, value, ast, own.dependencies);
   const text = enumText ?? serializeInitialValue(effective, constant);
   // An LTIME given to a TIME is converted, as the library's own variables are
   return text !== undefined &&
@@ -1069,6 +1076,31 @@ function structuredDefaultText(
     isLtimeDefault(effective, ast)
     ? `LTIME_TO_TIME(${text})`
     : text;
+}
+
+/**
+ * The initial value of constant `decl` as ST text that names no other
+ * constant; undefined for a reference and for a value without such a text.
+ */
+function constantInitialValue(
+  decl: VarDeclaration,
+  ast: CompilationUnit,
+  lookup: ConstantLookup,
+  own: DefaultContext,
+): string | undefined {
+  if (
+    decl.initialValue === undefined ||
+    (decl.type.referenceKind ?? "none") !== "none"
+  ) {
+    return undefined;
+  }
+  const value = withConstantValues(
+    writtenInitializer(decl.initialValue),
+    decl.type,
+    lookup,
+  );
+  if (value === undefined) return undefined;
+  return structuredDefaultText(decl.type, value, ast, own);
 }
 
 /** The STRING length and reference kind of a FUNCTION result, for the manifest. */
@@ -1540,9 +1572,13 @@ function buildLibraryManifest(
         )
         .map((d) => [d.name.toUpperCase(), d.name]),
     ),
+    dependencies: input.dependencies,
   };
-  const constantLookup = constantLookupOf(ast, input, (value) =>
-    withoutNamespace(value, stNamespace, ast),
+  const constantLookup = constantLookupOf(
+    ast,
+    input,
+    (value) => withoutNamespace(value, stNamespace, ast),
+    true,
   );
   const listVariableNames = plainListVariableNames(ast);
   const manifest: LibraryManifest = {
@@ -1838,8 +1874,12 @@ function buildLibraryManifest(
                 effective.kind === "ArrayLiteralExpression"
               ) {
                 text =
-                  enumArrayDefault(elementType, effective, ast) ??
-                  serializeInitialValue(effective, constant);
+                  enumArrayDefault(
+                    elementType,
+                    effective,
+                    ast,
+                    input.dependencies,
+                  ) ?? serializeInitialValue(effective, constant);
               } else {
                 text = serializeInitialValue(effective, constant);
               }
@@ -1994,6 +2034,9 @@ function buildLibraryManifest(
           );
           const shape = serializeVarType("", decl.type);
           const declaredNames = libraryDeclaredNamesOf(decl) ?? decl.names;
+          const initialValue = block.isConstant
+            ? constantInitialValue(decl, ast, constantLookup, defaultContext)
+            : undefined;
           return decl.names.map((name, index) => {
             const value = block.isConstant
               ? constantValues.get(name.toUpperCase())
@@ -2037,6 +2080,12 @@ function buildLibraryManifest(
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
                 ...value,
+                ...(initialValue !== undefined &&
+                (!isElementaryType(decl.type.name) ||
+                  (value?.value === undefined &&
+                    typeof value?.constantValue !== "string"))
+                  ? { initialValue }
+                  : {}),
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
                   ? {
                       fbInit: true as const,
