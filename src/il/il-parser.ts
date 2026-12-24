@@ -127,6 +127,22 @@ interface CallText {
   last: number;
 }
 
+/** A line that begins with an operator, so with an instruction. */
+const OPERATOR_AHEAD = new RegExp(
+  `^\\s*(?:${[...IL_OPERATORS].filter((op) => /^\w+$/.test(op)).join("|")})(?![\\w.^\\[])(?!\\s*:)`,
+  "i",
+);
+
+/** Whether `text`, an instruction or its end, asks for nothing more: no operand, argument or closing bracket. */
+function isFinished(text: string): boolean {
+  const written = text.trim().replace(/^\w+\s*:(?!=)\s*/, "");
+  if (/[,[&=]$/.test(written)) return false;
+  const open = (written.match(/\[/g) ?? []).length;
+  if (open > (written.match(/\]/g) ?? []).length) return false;
+  const word = written.toUpperCase();
+  return !IL_OPERATORS.has(word) || /^RET(?:C|CN)?$/.test(word);
+}
+
 /** The lines of a body, some of them continued by a comment over their end. */
 class BodyLines {
   constructor(
@@ -190,6 +206,7 @@ class BodyLines {
   ): { text: string; last: number } {
     let last = index;
     while (this.continued.has(last) && last + 1 < this.lines.length) {
+      if (isFinished(text) && OPERATOR_AHEAD.test(this.lines[last + 1]!)) break;
       last++;
       text += ` ${this.lines[last]!}`;
     }

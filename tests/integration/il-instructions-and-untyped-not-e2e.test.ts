@@ -300,6 +300,16 @@ const COMMENT_CASES: Case[] = (
       "LD a\nMUL( (* x\n x *) b\nADD (* c\n c *) 1\n) (* e\n e *)\nST r",
       9,
     ],
+    [
+      "before the next instruction",
+      "LD a (* x\n x *) ADD b\nMUL( (* m\n m *) b (* y\n y *) ADD 1 (* n\n n *)\n) (* z\n z *) SUB 1 (* k\n\n k *) ST r",
+      14,
+    ],
+    [
+      "after a call",
+      "CAL h(v := a, w := b) (* x\n x *) LD h.o (* y\n y *) ST r",
+      32,
+    ],
     ["in a function", "LD a\nLIMIT (* x\n x *) a, (* c\n c *) 10\nST r", 3],
   ] as Array<[string, string, number]>
 ).map(([name, body, r]) => ({
@@ -527,10 +537,6 @@ describe("refused", () => {
     [
       "LD a\nOR (* x\ny *) b c\nST r",
       "3:8 Unexpected 'c' in the operand of OR: an IL instruction has one operand and a line of its own",
-    ],
-    [
-      "LD a (* x\ny *) ADD b\nST r",
-      "2:6 Unexpected 'ADD' in the operand of LD: an IL instruction has one operand and a line of its own",
     ],
     ["LD TRUE\nJMPC (* x\ny *) Nix", "3:6 Undefined label 'Nix'"],
     ["CAL (* x\ny *) ff(v := a)", "2:6 Undeclared function 'ff'"],
