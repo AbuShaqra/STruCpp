@@ -443,6 +443,9 @@ This file is the summary; that file is the detail.
   head of a dotted call as a variable only. `itf.Clear().Done` was then emitted as a plain member, `TO_STRING(itf.Clear().Now())` without a type and `itf.Clear().AddString(cName)`
   with a copy back into the constant; all failed in g++. `callHeadType` in `type-checker.ts` now gives the head's type: variable, inherited member, own PROPERTY (also one
   named like a global, and after `THIS^.`). Test: `property-call-results-e2e` (6 receivers, 7 forms, declaring and derived block).
+  The arguments of such calls are checked now. A library's INTERFACE takes a literal, constant or expression for a VAR_IN_OUT through a copy, as a library's block did (`library_inout_arguments`, `interfaceMethodInputs`):
+  manuals leave out CONSTANT. TC Toolkit's Compile Project writes library declarations as plain sources with `VAR_IN_OUT` only, so `msg.args.Clear().AddString(K)` is an error there (2 in one private project; it failed in g++ before). To fix in the toolkit.
+- **Calls on a block's own PROPERTY, left (review, 2026-12-24):** a PROPERTY named like a PROGRAM is taken as the PROGRAM; PRIVATE and PROTECTED are not checked on a bare head (`checkDottedFunctionCallAccess`, `analyzer.ts`); the own result `Val.Clear().Done` has no type; a PROPERTY without a GET is not refused. All fail in g++.
 - **Compiling with many libraries, renamed declarations (fixed, same branch):** `respellClashRenames` (`clash-renames.ts`) scanned all sources of a library for every renamed name, also
   without a message to show it in. It now reads them only for a name in a message, once per library. 41 stub packs: 12 s before, 4.5 s now (39b9762: 4.5 s), generated C++ byte-identical.
   Left: a run without libraries takes 1.3 s against 0.9 s at 39b9762, all in Chevrotain's `performSelfAnalysis` (`containsPath`): the grammar grew. A fixed cost once per process.

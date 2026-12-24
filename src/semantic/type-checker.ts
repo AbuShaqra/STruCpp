@@ -52384,7 +52384,7 @@ export class TypeChecker {
       const inputs = callInputsOfBlocks(method.varBlocks);
       return this.interfaceFromLibrary(typeName)
         ? inputs.map((input) =>
-            input.readOnly === true && input.library !== true
+            input.inOut && input.library !== true
               ? { ...input, library: true as const }
               : input,
           )
@@ -52619,7 +52619,7 @@ export class TypeChecker {
       const params = actionParams(local);
       if (this.interfaceFromLibrary(upper)) {
         return params?.map((param) =>
-          param.input?.readOnly === true && param.input.library !== true
+          param.input?.inOut === true && param.input.library !== true
             ? { ...param, input: { ...param.input, library: true as const } }
             : param,
         );
