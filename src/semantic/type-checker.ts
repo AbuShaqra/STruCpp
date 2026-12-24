@@ -20281,7 +20281,11 @@ export class TypeChecker {
       return;
     }
     delete source.aliasReferenceBinding;
-    const array = this.arrayReferenceBinding(decl.type, source, scope);
+    // An alias's initial value is checked as a value
+    const array =
+      decl.type.referenceKind === "reference_to"
+        ? this.arrayReferenceBinding(decl.type, source, scope)
+        : undefined;
     if (array !== undefined) {
       if (array !== "ok") {
         const span = source.sourceSpan;
@@ -27080,6 +27084,13 @@ export class TypeChecker {
       target.referenceKind !== "reference_to" ||
       (target.referenceChain?.length ?? 1) !== 1 ||
       !this.ast
+    ) {
+      return undefined;
+    }
+    // `REFERENCE TO PAR`, PAR a POINTER TO an ARRAY, refers to a pointer
+    if (
+      target.arrayDimensions === undefined &&
+      this.referenceAliasTarget(target.name) !== undefined
     ) {
       return undefined;
     }
