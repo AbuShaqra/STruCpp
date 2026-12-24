@@ -201,4 +201,35 @@ END_FUNCTION`,
       ),
     ).toEqual(expected(rows));
   }, 60000);
+
+  it("folds the function forms of the operators in constants and CASE labels", () => {
+    const rows: Row[] = [
+      ["DINT", "UPPER_BOUND(m, 1)", "3"],
+      ["DINT", "UPPER_BOUND(n, 1)", "7"],
+      ["DINT", "UPPER_BOUND(o, 1)", "15"],
+      ["DINT", "UPPER_BOUND(q, 1)", "5"],
+      ["DINT", "UPPER_BOUND(z, 1)", "0"],
+      ["DINT", "LOWER_BOUND(low, 1)", "-3"],
+      ["INT", "Pick(3)", "1"],
+      ["INT", "Pick(5)", "2"],
+      ["INT", "Pick(9)", "2"],
+      ["INT", "Pick(4)", "3"],
+      ["INT", "Pick(20)", "4"],
+    ];
+    expect(
+      values(
+        `m : ARRAY[0..MOD(7, 4)] OF INT; n : ARRAY[0..OR(MOVE(4), XOR(1, 2), 1)] OF INT; o : ARRAY[0..NOT(BYTE#16#F0)] OF INT;
+         q : ARRAY[0..SEL(AND(TRUE, 3 > 2), 1, 5)] OF INT; z : ARRAY[0..MOD(7, 0)] OF INT; low : ARRAY[MOD(-7, 4)..0] OF INT;`,
+        rows,
+        `FUNCTION Pick : INT VAR_INPUT i : INT; END_VAR
+CASE i OF
+  MOD(7, 4): Pick := 1;
+  AND(7, 5), OR(8, 1): Pick := MOD(6, 4);
+  6 AND MOD(12, 8): Pick := 3;
+ELSE Pick := 4;
+END_CASE
+END_FUNCTION`,
+      ),
+    ).toEqual(expected(rows));
+  }, 60000);
 });

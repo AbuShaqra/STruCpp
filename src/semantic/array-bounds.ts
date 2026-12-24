@@ -2385,6 +2385,14 @@ class BoundResolver {
           ? BigInt(expr.value)
           : undefined;
       case "FunctionCallExpression": {
+        const name = expr.functionName.toUpperCase();
+        if (BITWISE.has(name) && expr.instance === undefined) {
+          const bits = expr.arguments.map((a) => this.truth(a.value));
+          const known = bits.filter((b): b is bigint => b !== undefined);
+          return known.length === bits.length && known.length > 1
+            ? INTEGER_FUNCTIONS.get(name)!.fold(known)
+            : undefined;
+        }
         // `NOT (a > b)`
         const not =
           expr.functionName.toUpperCase() === "NOT" &&
@@ -2564,16 +2572,23 @@ class BoundResolver {
             fold: (v: readonly bigint[]): bigint | undefined =>
               this.shifted(name, arg(0), v[0]!, v[1]!),
           }
-        : name === "SEL"
+        : name === "NOT"
           ? {
-              min: 3,
-              max: 3,
-              fold: (v: readonly bigint[]): bigint | undefined => {
-                const second = this.truth(arg(0));
-                return second === undefined ? undefined : v[Number(second)];
-              },
+              min: 1,
+              max: 1,
+              fold: (v: readonly bigint[]): bigint | undefined =>
+                this.inverted(arg(0), v[0]!),
             }
-          : undefined);
+          : name === "SEL"
+            ? {
+                min: 3,
+                max: 3,
+                fold: (v: readonly bigint[]): bigint | undefined => {
+                  const second = this.truth(arg(0));
+                  return second === undefined ? undefined : v[Number(second)];
+                },
+              }
+            : undefined);
     if (
       standard === undefined ||
       expr.instance !== undefined ||
@@ -3071,6 +3086,12 @@ const INTEGER_FUNCTIONS: ReadonlyMap<
   ["ADD", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a + b) }],
   ["MUL", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a * b) }],
   ["SUB", { min: 2, max: 2, fold: (v) => v[0]! - v[1]! }],
+  // Table 29 note e: MOD by 0 is 0
+  ["MOD", { min: 2, max: 2, fold: (v) => (v[1]! === 0n ? 0n : v[0]! % v[1]!) }],
+  ["AND", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a & b) }],
+  ["OR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a | b) }],
+  ["XOR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a ^ b) }],
+  ["MOVE", { min: 1, max: 1, fold: (v) => v[0]! }],
   [
     "MUX",
     {

@@ -1983,6 +1983,11 @@ export class STParser extends CstParser {
    * long label lists.
    */
   private isCaseLabelStart(): boolean {
+    // `MOD(7, 4)`: the operator's name as a function call
+    const callAt = (i: number): boolean =>
+      [tokens.MOD, tokens.AND, tokens.OR, tokens.XOR].includes(
+        this.LA(i).tokenType,
+      ) && this.LA(i + 1).tokenType === tokens.LParen;
     const la1Type = this.LA(1).tokenType;
     // Case labels must start with a value expression: integer literal,
     // identifier, contextual keyword, typed literal (INT#-7) or typed enum
@@ -1997,6 +2002,7 @@ export class STParser extends CstParser {
       la1Type !== tokens.WideStringLiteral &&
       la1Type !== tokens.TypedStringLiteral &&
       la1Type !== tokens.LParen &&
+      !callAt(1) &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;
@@ -2036,6 +2042,10 @@ export class STParser extends CstParser {
         continue;
       } else if (OPERATOR_KEYWORDS.has(t)) {
         if (needValue) {
+          if (callAt(i)) {
+            previousPrefix = undefined;
+            continue;
+          }
           if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
             needValue = false;
             previousPrefix = undefined;
