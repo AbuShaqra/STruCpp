@@ -15,6 +15,7 @@ import {
   clashRenameRefusal,
   declaredSpelling,
   renameClashingDeclarations,
+  respellClashRenames,
 } from "../../src/library/clash-renames.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
@@ -437,6 +438,53 @@ describe("what a rename leaves alone (review of item 92)", () => {
       ...ON,
     });
     expect(messages(r).join("\n")).toMatch(/RB\.Fb_Mixed/);
+  });
+});
+
+describe("the sources read to show a renamed declaration", () => {
+  /** `LA` counting the reads of a source's text. */
+  const counted = (): { archive: StlibArchive; reads: () => number } => {
+    let reads = 0;
+    const sources = (LA.sources ?? []).map((file) => ({
+      ...file,
+      get source(): string {
+        reads++;
+        return file.source;
+      },
+    }));
+    return { archive: { ...LA, sources }, reads: () => reads };
+  };
+  const renames = new Map([["LA", new Set(["FB_X", "F_X", "G_X", "E_X"])]]);
+  const shown = (archive: StlibArchive, texts: string[]): string[] => {
+    const diagnostics = texts.map((message) => ({
+      message,
+      line: 1,
+      column: 1,
+      severity: "error" as const,
+    }));
+    respellClashRenames(diagnostics, renames, [archive]);
+    return diagnostics.map((d) => d.message);
+  };
+
+  it("are left alone without a message that holds a renamed name", () => {
+    const { archive, reads } = counted();
+    expect(shown(archive, [])).toEqual([]);
+    expect(shown(archive, ["Undeclared variable 'y'"])).toEqual([
+      "Undeclared variable 'y'",
+    ]);
+    expect(reads()).toBe(0);
+  });
+
+  it("are read once for every message and name", () => {
+    const { archive, reads } = counted();
+    const names = ["FB_X", "F_X", "G_X", "FB_X"];
+    expect(
+      shown(
+        archive,
+        names.map((name) => `'${clashRenamedName(name, "LA")}' is wrong`),
+      ),
+    ).toEqual(names.map((name) => `'LA.${name}' is wrong`));
+    expect(reads()).toBe(archive.sources?.length);
   });
 });
 
