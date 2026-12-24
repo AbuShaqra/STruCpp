@@ -15,10 +15,12 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import {
+  charLiteralUnits,
   exactIntegerValue,
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { canonicalElementaryName } from "../semantic/type-utils.js";
 import { stringLiteralLength } from "../backend/codegen-utils.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import {
@@ -106,15 +108,200 @@ function integerOf(e: Expression): bigint | undefined {
   }
 }
 
-/** STRING literal `e` cut to `length` characters; undefined for one with other than plain ASCII. */
+/** STRING or WSTRING literal `e` cut to `length` characters; undefined where one is unknown. */
 function cutLiteral(
   e: LiteralExpression,
   length: number,
 ): LiteralExpression | undefined {
-  const text = /^(['"])([ -#%-~]*)\1$/.exec(e.rawValue);
-  if (text === null) return undefined;
-  const value = text[2]!.slice(0, length);
-  return { ...e, value, rawValue: `${text[1]}${value}${text[1]}` };
+  const quote = e.rawValue[e.rawValue.length - 1] ?? "'";
+  const quoted = e.rawValue.slice(e.rawValue.indexOf(quote));
+  const { wide, units } = charLiteralUnits(`${e.literalType}#${quoted}`);
+  const end = units.indexOf(0);
+  const held = end < 0 ? units : units.slice(0, end);
+  if (held.includes(-1)) return undefined;
+  if (held.length <= length) return e;
+  const value = held
+    .slice(0, length)
+    .map((unit) => {
+      const ch = String.fromCharCode(unit);
+      return /[ -~]/.test(ch) && !/[$'"]/.test(ch)
+        ? ch
+        : `$${unit
+            .toString(16)
+            .toUpperCase()
+            .padStart(wide ? 4 : 2, "0")}`;
+    })
+    .join("");
+  return { ...e, value, rawValue: `${quote}${value}${quote}` };
+}
+
+/** The number of a constant expression of literals; undefined for any other. */
+function realOf(e: Expression): number | undefined {
+  if (e.kind === "ParenthesizedExpression") return realOf(e.expression);
+  if (e.kind === "UnaryExpression") {
+    const n = realOf(e.operand);
+    if (n === undefined || e.operator === "NOT") return undefined;
+    return e.operator === "-" ? -n : n;
+  }
+  if (e.kind === "LiteralExpression") {
+    if (e.literalType === "INT") {
+      const n = exactIntegerValue(e);
+      return n === undefined ? undefined : Number(n);
+    }
+    const n = e.literalType === "REAL" ? Number(e.value) : NaN;
+    if (!Number.isFinite(n)) return undefined;
+    return e.typePrefix?.toUpperCase() === "REAL" ? Math.fround(n) : n;
+  }
+  if (e.kind !== "BinaryExpression") return undefined;
+  const whole = integerOf(e);
+  if (whole !== undefined) return Number(whole);
+  const left = realOf(e.left);
+  const right = realOf(e.right);
+  if (left === undefined || right === undefined) return undefined;
+  switch (e.operator) {
+    case "+":
+      return left + right;
+    case "-":
+      return left - right;
+    case "*":
+      return left * right;
+    case "/":
+      return right === 0 ? undefined : left / right;
+    default:
+      return undefined;
+  }
+}
+
+/** The long form of each 32-bit time type. */
+const LONG_FORM: Readonly<Record<string, string>> = {
+  TIME: "LTIME",
+  DATE: "LDATE",
+  TOD: "LTOD",
+  DT: "LDT",
+};
+
+/** The time type of a constant expression, as its literals and folded constants show it. */
+function temporalOf(e: Expression): string | undefined {
+  if (e.resolvedType?.typeKind === "elementary" && "name" in e.resolvedType) {
+    return canonicalElementaryName(String(e.resolvedType.name).toUpperCase());
+  }
+  switch (e.kind) {
+    case "LiteralExpression":
+      return canonicalElementaryName(e.literalType);
+    case "ParenthesizedExpression":
+      return temporalOf(e.expression);
+    case "UnaryExpression":
+      return temporalOf(e.operand);
+    case "BinaryExpression": {
+      const sides = [temporalOf(e.left), temporalOf(e.right)];
+      // A date less a date is a duration
+      if (e.operator === "-" && sides[0] === sides[1] && sides[0] !== "TIME") {
+        return undefined;
+      }
+      return (
+        sides.find((t) => t === "LTIME") ??
+        sides.find((t) => t !== undefined && LONG_FORM[t] !== undefined)
+      );
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Constant expression `value` as a constant of elementary type `base` holds it:
+ * a REAL in an integer truncated and saturated, an integer past the range
+ * wrapped, a string cut to `length`, a TIME in an LTIME converted; as it is
+ * where it fits. Undefined where a string cannot be cut.
+ */
+export function heldConstant(
+  value: Expression,
+  base: string,
+  length?: number,
+): Expression | undefined {
+  if (value.kind === "LiteralExpression") {
+    if (
+      length !== undefined &&
+      (value.literalType === "STRING" || value.literalType === "WSTRING")
+    ) {
+      return (stringLiteralLength(value) ?? 0) > length
+        ? cutLiteral(value, length)
+        : value;
+    }
+  } else if (value.kind === "ParenthesizedExpression" && length !== undefined) {
+    const expression = heldConstant(value.expression, base, length);
+    return expression === undefined || expression === value.expression
+      ? expression && value
+      : { ...value, expression };
+  }
+  const type = canonicalElementaryName(base);
+  const short = Object.keys(LONG_FORM).find((s) => LONG_FORM[s] === type);
+  if (short !== undefined) {
+    return temporalOf(value) === short
+      ? {
+          kind: "FunctionCallExpression",
+          sourceSpan: value.sourceSpan,
+          functionName: `${short}_TO_${type}`,
+          arguments: [
+            {
+              kind: "Argument",
+              sourceSpan: value.sourceSpan,
+              value,
+              isOutput: false,
+            },
+          ],
+        }
+      : value;
+  }
+  const signed = {
+    BYTE: "USINT",
+    WORD: "UINT",
+    DWORD: "UDINT",
+    LWORD: "ULINT",
+  };
+  const range = integerTypeRange(signed[type as keyof typeof signed] ?? type);
+  if (range === undefined) return value;
+  let held = integerOf(value);
+  if (held !== undefined) {
+    if (held >= range.min && held <= range.max) return value;
+    const size = range.max - range.min + 1n;
+    held = ((((held - range.min) % size) + size) % size) + range.min;
+  } else {
+    const real = realOf(value);
+    if (real === undefined) return value;
+    held = BigInt(Math.trunc(real));
+    if (held < range.min) held = range.min;
+    if (held > range.max) held = range.max;
+  }
+  return integerLiteral(value, held);
+}
+
+const integerLiteral = (e: Expression, n: bigint): LiteralExpression => ({
+  kind: "LiteralExpression",
+  sourceSpan: e.sourceSpan,
+  literalType: "INT",
+  value: Number(n),
+  rawValue: String(n),
+});
+
+/** Bit `path` ends at (`K.3`, `K[0].3`), as the path of its owner and the number; undefined for another path. */
+function bitAccess(
+  path: VariableExpression,
+): { owner: VariableExpression; bit: bigint } | undefined {
+  const steps = accessSteps(path);
+  const last = steps[steps.length - 1];
+  if (last?.kind !== "field" || !/^\d+$/.test(last.name)) return undefined;
+  const { accessChain, ...rest } = path;
+  return {
+    owner: {
+      ...rest,
+      fieldAccess: path.fieldAccess.slice(0, -1),
+      ...(accessChain !== undefined
+        ? { accessChain: accessChain.slice(0, -1) }
+        : {}),
+    },
+    bit: BigInt(last.name),
+  };
 }
 
 /** The item of a list of one per index at `place`; undefined past its end. */
@@ -146,6 +333,21 @@ export function constantPathValue(
 ): { value: Expression; type: TypeReference } | undefined {
   const { visit, constantAt } = constantReader(lookup);
   const root = lookup.global(path.name);
+  if (root !== undefined && bitAccess(path) !== undefined) {
+    const bit = visit(path, undefined, false);
+    return (
+      bit && {
+        value: bit,
+        type: {
+          kind: "TypeReference",
+          sourceSpan: path.sourceSpan,
+          name: "BOOL",
+          isReference: false,
+          referenceKind: "none",
+        },
+      }
+    );
+  }
   const at = root === undefined ? undefined : constantAt(path, root);
   const value = at === undefined ? undefined : visit(path, undefined, false);
   return at === undefined || value === undefined
@@ -218,13 +420,7 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
   // Whether an enumeration's value is read as its number here
   let numeric = false;
 
-  const integer = (e: Expression, n: bigint): LiteralExpression => ({
-    kind: "LiteralExpression",
-    sourceSpan: e.sourceSpan,
-    literalType: "INT",
-    value: Number(n),
-    rawValue: String(n),
-  });
+  const integer = integerLiteral;
 
   const grouped = (e: Expression): Expression =>
     e.kind === "LiteralExpression" || e.kind === "ParenthesizedExpression"
@@ -492,23 +688,37 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
             operand,
           );
         }
+        const bit = bitAccess(path);
+        if (bit !== undefined) {
+          const outer = numeric;
+          const owner = visit(bit.owner, undefined, false);
+          numeric = outer;
+          const bits = owner && integerOf(owner);
+          if (bits === undefined) return undefined;
+          const set = ((BigInt.asUintN(64, bits) >> bit.bit) & 1n) === 1n;
+          return {
+            kind: "LiteralExpression",
+            sourceSpan: e.sourceSpan,
+            literalType: "BOOL",
+            value: set,
+            rawValue: set ? "TRUE" : "FALSE",
+          };
+        }
         const at = constantAt(path, root);
         if (at === undefined || active.has(root)) return undefined;
-        const length = lookup.stringLength(at.type);
-        if (
-          length !== undefined &&
-          at.value.kind === "LiteralExpression" &&
-          (stringLiteralLength(at.value) ?? 0) > length
-        ) {
-          return cutLiteral(at.value, length);
-        }
         active.add(root);
         const outer = numeric;
-        const read = visit(at.value, at.type, false);
+        const written = visit(at.value, at.type, false);
         numeric = outer;
         active.delete(root);
-        if (read === undefined) return undefined;
         const own = lookup.elementary(at.type.name);
+        const read =
+          written !== undefined &&
+          at.type.arrayDimensions === undefined &&
+          (at.type.referenceKind ?? "none") === "none"
+            ? heldConstant(written, own, lookup.stringLength(at.type))
+            : written;
+        if (read === undefined) return undefined;
         const number = enumNumber(read, own, operand);
         if (number !== read) return number;
         const same =

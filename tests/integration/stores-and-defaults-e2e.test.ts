@@ -291,3 +291,87 @@ END_PROGRAM`,
     30_000,
   );
 });
+
+const CONSTANTS = `VAR_GLOBAL CONSTANT
+  KS : STRING[3] := 'abcdef'; KQ : STRING[3] := 'ä$'b$$c'; KSA : ARRAY[0..1] OF STRING[3] := ['abcdef', 'ghijk'];
+  KT : LTIME := T#5ms; KTO : LTOD := TOD#00:00:01; KDT : LDT := DT#1970-01-02-00:00:00; KD : LDATE := D#1970-01-02;
+  KTA : ARRAY[0..1] OF LTIME := [T#5ms]; KTX : LTIME := T#5ms + T#1ms;
+  KI : INT := 2.7; KN : INT := -2.7; KL : INT := 40000.5; KH : INT := 16#FFFF; KX : INT := 2.7 + 1;
+  KIA : ARRAY[0..1] OF INT := [2.7, 1]; KHA : ARRAY[0..1] OF INT := [16#FFFF]; KM : ME; KW : WORD := 16#FFFE; KWA : ARRAY[0..1] OF WORD := [16#FFFE];
+END_VAR
+TYPE ME : STRUCT s : STRING[3] := 'abcdef'; t : LTIME := T#5ms; i : INT := 2.7; w : WORD := 16#FFFE; END_STRUCT;
+  AL : LTIME; ATO : LTOD; ALD : LDT; ADA : LDATE; END_TYPE
+`;
+
+describe.skipIf(!hasGpp)("a default holds what its constant holds", () => {
+  it.each(WHERE)(
+    "a STRING or time constant in a STRUCT of the %s",
+    (where) => {
+      expect(
+        run(
+          `${CONSTANTS}TYPE DS : STRING := KS; DT1 : LTIME := KT;
+  S : STRUCT a : STRING := KS; b : ARRAY[0..1] OF STRING := [KS, KS]; c : DS; d : STRING := KSA[1];
+    e : STRING := KM.s; f : INT := LEN(KS); g : STRING := CONCAT(KS, 'z'); q : STRING := KQ; END_STRUCT;
+  T : STRUCT a : AL := KT; b : ARRAY[0..1] OF AL := [KT, KT]; c : DT1; d : AL := KTA[0]; e : AL := KM.t;
+    f : AL := KTX; g : ATO := KTO; h : ALD := KDT; i : ADA := KD; END_STRUCT;
+END_TYPE`,
+          `PROGRAM Main
+VAR s : S; t : T; a, b, c, d, e, g : STRING; f : INT; q : BOOL; t1, t2, t3, t4, t5, t6 : LINT; e1, e2, e3 : BOOL; END_VAR
+a := s.a; b := s.b[1]; c := s.c; d := s.d; e := s.e; f := s.f; g := s.g; q := s.q = 'ä$'b';
+t1 := LTIME_TO_LINT(t.a); t2 := LTIME_TO_LINT(t.b[1]); t3 := LTIME_TO_LINT(t.c); t4 := LTIME_TO_LINT(t.d);
+t5 := LTIME_TO_LINT(t.e); t6 := LTIME_TO_LINT(t.f);
+e1 := t.g = LTOD#00:00:01; e2 := t.h = LDT#1970-01-02-00:00:00; e3 := t.i = LDATE#1970-01-02;
+END_PROGRAM`,
+          "s:A s:B s:C s:D s:E F s:G Q T1 T2 T3 T4 T5 T6 E1 E2 E3".split(" "),
+          where,
+        ),
+      ).toBe(
+        "abc abc abc ghi abc 3 abcz 1 5000000 5000000 5000000 5000000 5000000 6000000 1 1 1",
+      );
+    },
+    30_000,
+  );
+
+  it.each(WHERE)(
+    "a number, its element, member or bit in a TYPE of the %s",
+    (where) => {
+      expect(
+        run(
+          `${CONSTANTS}TYPE Y1 : LREAL := KI; Y2 : LREAL := KIA[0]; Y3 : LREAL := KM.i; Y4 : DINT := KL; Y5 : DINT := KH;
+  Y6 : DINT := KHA[0]; Y7 : LREAL := KI + 1; Y8 : LREAL := KN; Y9 : LREAL := KX; DS : STRING := KSA[0];
+  A : ARRAY[0..1] OF LREAL := [KI, KI]; R0 : STRUCT f : LREAL; END_STRUCT; R : R0 := (f := KI);
+  F : STRUCT f : LREAL := KI; b : BOOL := KW.1; c : BOOL := KWA[0].1; END_STRUCT;
+  Z1 : BOOL := KW.1; Z2 : BOOL := KWA[0].1; Z3 : BOOL := KM.w.1; Z4 : BOOL := NOT KW.0; Z5 : BOOL := KW.0;
+  Z6 : ARRAY[0..1] OF BOOL := [KW.0, KW.1]; END_TYPE`,
+          `PROGRAM Main
+VAR d1 : Y1; d2 : Y2; d3 : Y3; d4 : Y4; d5 : Y5; d6 : Y6; d7 : Y7; d8 : Y8; d9 : Y9; ds : DS; a : A; r : R; f : F;
+  b1 : Z1; b2 : Z2; b3 : Z3; b4 : Z4; b5 : Z5; b6 : Z6;
+  v1, v2, v3, v7, v8, v9, va, vr, vf : LREAL; s : STRING; x1, x2, x3 : BOOL; END_VAR
+v1 := d1 * 10; v2 := d2 * 10; v3 := d3 * 10; v7 := d7 * 10; v8 := d8 * 10; v9 := d9 * 10;
+va := a[1] * 10; vr := r.f * 10; vf := f.f * 10; s := ds; x1 := b6[1]; x2 := f.b; x3 := f.c;
+END_PROGRAM`,
+          "V1 V2 V3 V7 V8 V9 VA VR VF D4 D5 D6 s:S B1 B2 B3 B4 B5 X1 X2 X3".split(
+            " ",
+          ),
+          where,
+        ),
+      ).toBe("20 20 20 30 -20 30 20 20 20 32767 -1 -1 abc 1 1 1 1 0 1 1 1");
+    },
+    30_000,
+  );
+
+  it("a constant of a library's alias", () => {
+    expect(
+      run(
+        "TYPE AI : INT; A3 : STRING[3]; AL : LTIME; END_TYPE",
+        `VAR_GLOBAL CONSTANT K1 : AI := 40000.5; K2 : A3 := 'abcdef'; K3 : AL := T#5ms; END_VAR
+TYPE S : STRUCT a : DINT := K1; b : STRING := K2; c : AL := K3; END_STRUCT; END_TYPE
+PROGRAM Main VAR s : S; a : DINT; b : STRING; c : LINT; END_VAR
+a := s.a; b := s.b; c := LTIME_TO_LINT(s.c);
+END_PROGRAM`,
+        ["A", "s:B", "C"],
+        "library",
+      ),
+    ).toBe("32767 abc 5000000");
+  }, 30_000);
+});

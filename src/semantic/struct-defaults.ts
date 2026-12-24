@@ -48,11 +48,12 @@ import {
   type ConstantLookup,
   constantPathType,
   constantPathValue,
+  heldConstant,
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
 import { ownFields } from "./struct-extends.js";
-import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
+import { ELEMENTARY_TYPES, resolveArrayShape, typeName } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -682,6 +683,25 @@ class Folder {
       : this.memberOfConstant({ ...at, name, fieldAccess: [] });
   }
 
+  /** `value`, given to constant `name`, as its declared type holds it. */
+  private heldBy(name: string, value: Expression): Expression {
+    if (this.unit === undefined) return value;
+    const lookup = this.constantsOf(this.unit);
+    const type = lookup.global(name)?.type;
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return value;
+    }
+    const base = numberTypeOf(this.unit, type.name, this.libraries);
+    return base === undefined
+      ? value
+      : (heldConstant(value, typeName(base), lookup.stringLength(type)) ??
+          value);
+  }
+
   /** The folded value of global `name`; undefined when it is no constant. */
   private constant(
     name: string,
@@ -693,7 +713,7 @@ class Folder {
       if (entry === null) return this.unsetConstant(name, at);
       if (this.evaluating.has(name)) return undefined;
       this.evaluating.add(name);
-      const folded = this.fold(entry, field);
+      const folded = this.heldBy(name, this.fold(entry, field));
       this.evaluating.delete(name);
       return this.typedConstant(folded, this.globals.types.get(name), at);
     }
