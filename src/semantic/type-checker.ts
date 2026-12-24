@@ -35134,8 +35134,8 @@ export class TypeChecker {
         : declaredType;
     if (!accessed) return;
     const argType = this.writtenReferenceTo(accessed);
-    // A REFERENCE TO is judged by the enumeration it refers to
-    const enumArgType: AccessType =
+    // A plain in-out given a REFERENCE TO binds, and is judged by, what it refers to
+    const boundType: AccessType =
       argType.referenceKind === "reference_to" &&
       argType.referenceChain === undefined &&
       (input.type.referenceKind ?? "none") === "none"
@@ -35155,13 +35155,13 @@ export class TypeChecker {
     ) {
       return;
     }
-    const enumMismatch = this.differentEnumAssignment(input.type, enumArgType);
+    const enumMismatch = this.differentEnumAssignment(input.type, boundType);
     if (enumMismatch !== undefined) {
-      const base = this.sameBaseEnums(input.type, enumArgType);
+      const base = this.sameBaseEnums(input.type, boundType);
       if (base !== undefined) {
         value.inOutEnum = { base, ...enumMismatch };
         if (
-          this.sharesInOutStorage(input.type, enumArgType) &&
+          this.sharesInOutStorage(input.type, boundType) &&
           this.bindsAliasValue(
             value,
             variable?.isExternal === true,
@@ -35275,39 +35275,48 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
-    const mismatch =
+    const differs =
       this.inOutTypeMismatch(
         input.type,
-        argType,
+        boundType,
         input.fromLibrary === true,
         // A member or a library global may be a library's unrecorded STRING(n).
         this.hasMemberAccess(value) ||
           this.symbolTables.globalScope.definedByLibrary(value.name),
       ) ?? this.pointerInOutCopy(input.type, argType);
-    if (mismatch === undefined) {
+    if (differs === undefined) {
       this.markInOutPointee(value, argType);
+      if (boundType !== argType && this.isValueAlias(input.type.name)) {
+        // The in-out is the alias's plain value, the reference holds its variable
+        arg.inOutCopy = true;
+        arg.inOutAliasBase = true;
+      }
       return;
     }
+    const mismatch = {
+      param: differs.param,
+      arg: this.inOutTypeText(argType).toUpperCase(),
+    };
     // STRING and STRING of two default lengths (80 and 254): copied, unremarked
-    if (defaultStringsOnly(input.type, argType)) {
+    if (defaultStringsOnly(input.type, boundType)) {
       arg.inOutCopy = true;
       return;
     }
     if (
-      this.isAliasOfItsArgument(input.type, argType) &&
+      this.isAliasOfItsArgument(input.type, boundType) &&
       this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
     ) {
       // A TYPE alias in-out given a variable of its base type: one C++ value type
       this.inOutDiagnostic(
         `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
-        `${mismatch.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
+        `${differs.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
         value,
       );
       arg.inOutCopy = true;
       arg.inOutAliasBase = true;
       return;
     }
-    if (this.hasNoCopy(input.type, enumArgType)) {
+    if (this.hasNoCopy(input.type, boundType)) {
       this.addError(
         `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
         value.sourceSpan.startLine,
@@ -35317,11 +35326,11 @@ export class TypeChecker {
       return;
     }
     // An integer variable bound to an enumeration in/out, or the reverse
-    const mixed = this.integerEnumBase(input.type, enumArgType);
+    const mixed = this.integerEnumBase(input.type, boundType);
     if (mixed !== undefined) {
       value.inOutEnum = mixed;
       if (
-        this.sharesInOutStorage(input.type, enumArgType) &&
+        this.sharesInOutStorage(input.type, boundType) &&
         this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
       ) {
         arg.inOutSameStorage = true;
@@ -35335,6 +35344,14 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /** Whether `name` is a TYPE alias of an elementary type or string, whose variables C++ holds as plain values. */
+  private isValueAlias(name: string): boolean {
+    const base = this.aliasBase(name).toUpperCase();
+    return (
+      base !== name.toUpperCase() && this.elementaryTypes[base] !== undefined
+    );
   }
 
   /**

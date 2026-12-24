@@ -153,6 +153,80 @@ c := 0; c.4 := B(EN := e1, o => q); r[6] := c;`,
 )}`,
     expected: "7 7 7 12 77 21 21 0",
   },
+  {
+    name: "a REFERENCE TO given to a VAR_IN_OUT: the in-out is its target",
+    sets: REFERENCES,
+    source: `VAR_GLOBAL g : INT := 4; END_VAR
+FUNCTION F : INT VAR_IN_OUT p : INT; END_VAR
+g := 10; F := p; p := p + 1;
+END_FUNCTION
+FUNCTION_BLOCK K VAR_IN_OUT p : INT; END_VAR VAR_OUTPUT m : REF_TO INT; END_VAR
+m := REF(p);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G VAR z : INT; rz : REFERENCE TO INT; END_VAR
+METHOD PUBLIC M VAR_IN_OUT p : INT; END_VAR z := 7; p := p + 1; END_METHOD
+METHOD PUBLIC N : INT rz REF= z; M(p := THIS.rz); N := z; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FR : INT VAR_INPUT q : REFERENCE TO INT; END_VAR VAR k : K; END_VAR
+k(p := q); k.m^ := 9; FR := q;
+END_FUNCTION
+${program(
+  "rf : REFERENCE TO INT REF= g; x : INT := 4; rx : REFERENCE TO INT REF= x; f1 : K; g1 : G;",
+  `r[0] := F(p := rf); r[1] := g;
+f1(p := rx); f1.m^ := 50; r[2] := x;
+r[3] := g1.N(); r[4] := FR(x); r[5] := x;`,
+)}`,
+    expected: "10 11 50 8 9 9 0 0",
+    warnings: [],
+  },
+  {
+    name: "a REFERENCE TO an alias, a subrange, an enumeration or a STRING as an in-out",
+    sets: REFERENCES,
+    source: `TYPE A : INT; END_TYPE
+TYPE SU : INT(0..10); END_TYPE
+TYPE E : (E0, E1, E2); END_TYPE
+TYPE T8 : STRING(8); END_TYPE
+VAR_GLOBAL ga : A; gs : SU; ge : E; gt : STRING; g8 : T8; END_VAR
+FUNCTION FA : INT VAR_IN_OUT p : A; END_VAR ga := 5; p := p + 1; END_FUNCTION
+FUNCTION FS : INT VAR_IN_OUT p : SU; END_VAR gs := 5; p := p + 1; END_FUNCTION
+FUNCTION FE : INT VAR_IN_OUT p : E; END_VAR ge := E2; FE := BOOL_TO_INT(p = E2); END_FUNCTION
+FUNCTION FT : INT VAR_IN_OUT p : STRING; END_VAR gt := 'abcd'; FT := LEN(p); END_FUNCTION
+FUNCTION F8 : INT VAR_IN_OUT p : T8; END_VAR g8 := 'abc'; F8 := LEN(p); END_FUNCTION
+${program(
+  "ra : REFERENCE TO A REF= ga; rs : REFERENCE TO SU REF= gs; e : REFERENCE TO E REF= ge; rt : REFERENCE TO STRING REF= gt; t8 : REFERENCE TO T8 REF= g8;",
+  `FA(p := ra); r[0] := ga; FS(p := rs); r[1] := gs; r[2] := FE(p := e);
+r[3] := FT(p := rt); r[4] := F8(p := t8);`,
+)}`,
+    expected: "6 6 1 4 3 0 0 0",
+    warnings: [],
+  },
+  {
+    name: "a REFERENCE TO inside a shared STRUCT as an in-out",
+    sets: REFERENCES,
+    source: `TYPE A : INT; END_TYPE
+TYPE V : STRUCT v : INT; END_STRUCT; END_TYPE
+TYPE SR : STRUCT rf : REFERENCE TO INT; ra : REFERENCE TO A; rv : REFERENCE TO V; END_STRUCT; END_TYPE
+CONFIGURATION C
+VAR_GLOBAL gs : SR; ga : A; gi : INT; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM I WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+FUNCTION FA : INT VAR_IN_OUT p : A; END_VAR VAR_EXTERNAL ga : A; END_VAR ga := 5; p := p + 1; END_FUNCTION
+FUNCTION FI : INT VAR_IN_OUT p : INT; END_VAR VAR_EXTERNAL gi : INT; END_VAR gi := 5; p := p + 1; END_FUNCTION
+FUNCTION FV : INT VAR_IN_OUT p : V; END_VAR p.v := p.v + 1; END_FUNCTION
+FUNCTION_BLOCK K VAR_IN_OUT p : INT; END_VAR VAR_EXTERNAL gi : INT; END_VAR gi := 7; p := p + 1; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL gs : SR; ga : A; gi : INT; END_VAR
+VAR r : ARRAY[0..7] OF INT; k : K; q : REFERENCE TO INT; v : V; END_VAR
+gs.ra REF= ga; gs.rf REF= gi; q REF= gi; gs.rv REF= v;
+FA(p := gs.ra); r[0] := ga; FI(p := gs.rf); r[1] := gi;
+k(p := gs.rf); r[2] := gi; FI(p := q); r[3] := gi; FV(p := gs.rv); r[4] := v.v;
+END_PROGRAM
+`,
+    expected: "6 6 8 6 1 0 0 0",
+  },
 ];
 
 describe.skipIf(!hasGpp)("values reached through references", () => {
@@ -202,4 +276,34 @@ int main() {
     },
     60_000,
   );
+});
+
+describe("a REFERENCE TO given to a VAR_IN_OUT", () => {
+  const F = `FUNCTION F : INT VAR_IN_OUT p : INT; END_VAR p := 1; END_FUNCTION
+`;
+  const messages = (vars: string, strict: boolean): string[][] => {
+    const result = compile(F + program(vars, "r[0] := F(p := q);"), { strict });
+    return [result.errors, result.warnings].map((list) =>
+      list.map((m) => m.message),
+    );
+  };
+
+  it("is no other type under --strict", () => {
+    expect(messages("x : INT; q : REFERENCE TO INT REF= x;", true)[0]).toEqual(
+      [],
+    );
+  });
+
+  it("still names a target of another type", () => {
+    expect(
+      messages("x : DINT; q : REFERENCE TO DINT REF= x;", false)[1],
+    ).toEqual([
+      "VAR_IN_OUT 'p' of type INT is bound to a variable of type REFERENCE TO DINT; it is passed by copy-in / copy-out, not by reference",
+    ]);
+    expect(
+      messages("x : STRING; q : REFERENCE TO STRING REF= x;", false)[0],
+    ).toEqual([
+      "VAR_IN_OUT 'p' of type INT cannot be bound to a variable of type REFERENCE TO STRING",
+    ]);
+  });
 });

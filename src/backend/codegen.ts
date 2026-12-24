@@ -18129,7 +18129,7 @@ export class CodeGenerator {
       return this.refTarget(
         this.programExternals.has(nameUpper)
           ? this.sharedReferenceBinding(expr.name)
-          : this.resolveVariableBaseName(expr.name),
+          : this.variableRoot(expr.name),
         expr.name,
         expr,
       );
@@ -18421,44 +18421,7 @@ export class CodeGenerator {
       return result;
     }
 
-    // In function/method bodies, references to the function/method name redirect to the result variable
-    let result: string;
-    if (
-      this.currentFunctionName &&
-      nameUpper === this.currentFunctionName.toUpperCase()
-    ) {
-      result = `${this.currentFunctionName}_result`;
-    } else {
-      // Check for VAR_INST name mangling
-      const mangledName = this.varInstMangledNames.get(nameUpper);
-      if (mangledName) {
-        result = mangledName;
-      } else {
-        // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
-        const memberMangled = this.memberMangledNames.get(nameUpper);
-        if (
-          memberMangled !== undefined &&
-          !this.isExternalHiddenByOwnMember(nameUpper)
-        ) {
-          result = memberMangled;
-        } else {
-          result = this.resolveVariableBaseName(expr.name);
-        }
-      }
-    }
-
-    // A CONFIGURATION global named by another one's initial value: its storage.
-    if (this.configGlobalInitNames.has(nameUpper)) {
-      result = `${globalCppName(expr.name)}.value`;
-    }
-
-    // A by-reference VAR_IN_OUT of the enclosing block: the caller's variable.
-    if (
-      this.scopeInOutRefs.has(nameUpper) &&
-      !this.isCurrentFunctionResult(nameUpper)
-    ) {
-      result = `(*${result})`;
-    }
+    let result = this.variableRoot(expr.name);
 
     // A member of several enums, settled by its target's type.
     if (expr.enumType !== undefined) {
@@ -18552,6 +18515,50 @@ export class CodeGenerator {
       );
     }
     return rendered;
+  }
+
+  /** The C++ of the variable `name` itself, as the body being generated reaches it. */
+  private variableRoot(name: string): string {
+    const nameUpper = name.toUpperCase();
+    // In function/method bodies, references to the function/method name redirect to the result variable
+    let result: string;
+    if (
+      this.currentFunctionName &&
+      nameUpper === this.currentFunctionName.toUpperCase()
+    ) {
+      result = `${this.currentFunctionName}_result`;
+    } else {
+      // Check for VAR_INST name mangling
+      const mangledName = this.varInstMangledNames.get(nameUpper);
+      if (mangledName) {
+        result = mangledName;
+      } else {
+        // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
+        const memberMangled = this.memberMangledNames.get(nameUpper);
+        if (
+          memberMangled !== undefined &&
+          !this.isExternalHiddenByOwnMember(nameUpper)
+        ) {
+          result = memberMangled;
+        } else {
+          result = this.resolveVariableBaseName(name);
+        }
+      }
+    }
+
+    // A CONFIGURATION global named by another one's initial value: its storage.
+    if (this.configGlobalInitNames.has(nameUpper)) {
+      result = `${globalCppName(name)}.value`;
+    }
+
+    // A by-reference VAR_IN_OUT of the enclosing block: the caller's variable.
+    if (
+      this.scopeInOutRefs.has(nameUpper) &&
+      !this.isCurrentFunctionResult(nameUpper)
+    ) {
+      result = `(*${result})`;
+    }
+    return result;
   }
 
   /** `code` reads the block's own PROPERTY `expr` names bare, a REFERENCE TO. */
@@ -29606,7 +29613,8 @@ export class CodeGenerator {
     return (
       value.unionMember !== true &&
       value.inOutInterfaceHold === undefined &&
-      !this.compositeExternals.has(value.name.toUpperCase()) &&
+      (!this.compositeExternals.has(value.name.toUpperCase()) ||
+        this.accessEndsInReference(value)) &&
       !this.indexesExternalString(value) &&
       this.lastFieldBitIndex(value) === undefined
     );
@@ -29646,11 +29654,18 @@ export class CodeGenerator {
       }
       const viaPointer =
         this.indexesExternalScalar(value) && !this.indexesExternalString(value);
-      return this.renderAccessTail(
+      const bound = this.renderAccessTail(
         viaPointer ? this.sharedReferenceBinding(value.name) : storage,
         value,
         upper,
       );
+      return this.accessEndsInReference(value)
+        ? this.refTarget(
+            bound,
+            [value.name, ...value.fieldAccess].join("."),
+            value,
+          )
+        : bound;
     }
     if (
       this.scopeRefKind(upper) === "reference_to" &&
@@ -29659,11 +29674,7 @@ export class CodeGenerator {
       (value.accessChain?.length ?? 0) === 0 &&
       !value.isDereference
     ) {
-      return this.refTarget(
-        this.resolveVariableBaseName(value.name),
-        value.name,
-        value,
-      );
+      return this.refTarget(this.variableRoot(value.name), value.name, value);
     }
     const saved = this.inOutBindExprs.delete(value);
     const rendered = this.generateLvalue(value);
