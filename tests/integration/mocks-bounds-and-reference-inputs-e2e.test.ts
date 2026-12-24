@@ -284,6 +284,19 @@ END_TEST
     expect(output).toContain("1 test, 1 passed, 0 failed");
   });
 
+  it("a test variable named like the enumeration leaves its value bare", () => {
+    const output = runTests(
+      "TYPE Mode : (Off, On); END_TYPE VAR_GLOBAL gm : Mode; END_VAR",
+      `TEST 'a'
+VAR x : (Zz, On) := Zz; mode : INT; END_VAR
+gm := On;
+ASSERT_EQ(TO_INT(gm), 1);
+END_TEST
+`,
+    );
+    expect(output).toContain("1 test, 1 passed, 0 failed");
+  });
+
   it("a value of an inline and a declared enumeration is its target's", () => {
     const output = runTests(
       "TYPE E1 : (Aa, Bb, Cc); E2 : (Bb, Dd); SE : STRUCT e : E1; END_STRUCT END_TYPE FUNCTION FE : INT VAR_INPUT e : E1; END_VAR FE := TO_INT(e); END_FUNCTION",
