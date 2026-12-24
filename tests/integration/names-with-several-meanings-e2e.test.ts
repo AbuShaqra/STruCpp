@@ -250,4 +250,46 @@ describe.skipIf(!hasGpp)("run", () => {
     );
     expect(run("", "", "r[0] := G();", [base, user])).toBe("9 0 0 0");
   });
+
+  describe.each(["sources", "library"])(
+    "a PROPERTY named like an enumeration of the %s",
+    (from) => {
+      const type = "TYPE E : (m0, m1); END_TYPE";
+      const before = from === "library" ? "" : type;
+      const libraries = (): StlibArchive[] =>
+        from === "library" ? [library("LE", type)] : [];
+
+      it("leaves E.m1 and E#m1 the enumeration's value", () => {
+        expect(
+          run(
+            `${before} FUNCTION_BLOCK FB VAR q : E; END_VAR
+           PROPERTY E : E GET E := q; IF E = E.m0 THEN E := E#m0; END_IF END_GET
+             SET q := E; IF E = E.m1 THEN q := E.m1; END_IF END_SET END_PROPERTY
+           METHOD M : DINT VAR l : E := E.m1; END_VAR
+             IF E = E.m1 THEN M := 10; END_IF
+             CASE q OF E.m1: M := M + 100; END_CASE
+             M := M + TO_DINT(l) + TO_DINT(E#m1); END_METHOD
+           END_FUNCTION_BLOCK
+           FUNCTION_BLOCK FD EXTENDS FB METHOD MD : DINT MD := TO_DINT(E.m1); END_METHOD END_FUNCTION_BLOCK`,
+            "f : FD;",
+            "r[0] := TO_DINT(f.E); f.E := E.m1; r[1] := TO_DINT(f.E); r[2] := f.M(); r[3] := f.MD();",
+            libraries(),
+          ),
+        ).toBe("0 1 112 1");
+      });
+
+      it("reads the property's own member of the value's name", () => {
+        expect(
+          run(
+            `${before} TYPE ST : STRUCT m1 : INT := 7; END_STRUCT END_TYPE
+           FUNCTION_BLOCK FB VAR s : ST; END_VAR VAR_OUTPUT o : DINT; END_VAR
+           PROPERTY E : ST GET E := s; END_GET END_PROPERTY o := E.m1; END_FUNCTION_BLOCK`,
+            "f : FB;",
+            "f(); r[0] := f.o; r[1] := TO_DINT(E.m1);",
+            libraries(),
+          ),
+        ).toBe("7 1 0 0");
+      });
+    },
+  );
 });

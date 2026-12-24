@@ -6685,6 +6685,17 @@ export class TypeChecker {
     );
   }
 
+  /** Whether the block being checked has a PROPERTY `name` whose type has a member `member`. */
+  private ownPropertyHasMember(name: string, member: string): boolean {
+    if (this.currentFBName === undefined) return false;
+    const type = this.fbPropertyType(this.currentFBName, name);
+    return (
+      type !== undefined &&
+      type.arrayDimensions === undefined &&
+      this.lookupMember(this.aliasBase(type.name), member) !== undefined
+    );
+  }
+
   private inferVariableType(
     expr: VariableExpression,
     scope: Scope,
@@ -6704,6 +6715,14 @@ export class TypeChecker {
       }
     }
     let symbol = scope.lookup(expr.name);
+    // `E.m1` of a PROPERTY E whose type has m1 is no value of the enumeration E
+    const propertyMember =
+      symbol?.kind === "type" &&
+      expr.typedLiteral !== true &&
+      expr.globalDot === undefined &&
+      expr.fieldAccess[0] !== undefined &&
+      this.ownPropertyHasMember(expr.name, expr.fieldAccess[0]);
+    if (propertyMember) symbol = undefined;
     // A PROPERTY of the enclosing block under its bare name
     if (
       this.currentFBName !== undefined &&
@@ -6764,6 +6783,7 @@ export class TypeChecker {
       if (
         type?.typeKind === "enum" &&
         (type as EnumType).values.some((v) => v.toUpperCase() === member) &&
+        !propertyMember &&
         (symbol === undefined ||
           symbol.kind === "type" ||
           (symbol.kind === "variable" &&
