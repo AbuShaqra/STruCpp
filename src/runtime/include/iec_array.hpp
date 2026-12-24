@@ -834,6 +834,10 @@ public:
         return data_[index - lower_];
     }
 
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return upper_ - lower_ + 1; }
+
     // The viewed elements in storage order.
     using element_type = T;
     const T* begin() const noexcept { return data_; }
@@ -932,6 +936,10 @@ public:
         return data_[(i - lower1_) * dim2_ + (j - lower2_)];
     }
 
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return (upper1_ - lower1_ + 1) * dim2_; }
+
     // The viewed elements in storage order.
     using element_type = T;
     const T* begin() const noexcept { return data_; }
@@ -1020,6 +1028,10 @@ public:
         check(i, j, k);
         return data_[offset(i, j, k)];
     }
+
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return (upper1_ - lower1_ + 1) * dim2_ * dim3_; }
 
     // The viewed elements in storage order.
     using element_type = T;

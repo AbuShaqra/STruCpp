@@ -147,6 +147,9 @@ describe("an interface or reference that outlives its instance", () => {
   const outlives = (holder: string, name: string): string =>
     `'${holder}' outlives this call but now refers to '${name}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`;
 
+  const keeps = (holder: string): string =>
+    `${holder} keeps the address of X, which exists during this call only: read after it, it reaches freed memory`;
+
   it("warns for a result, an output, an in/out, a global and a reference", () => {
     const source = `${INTERFACES}VAR_GLOBAL gi : I; gs : ST; gr : REFERENCE TO FX; gp : REF_TO FX; END_VAR
 FUNCTION F1 : I
@@ -167,9 +170,9 @@ ${main("r : INT;", "r := F2();")}`;
         outlives("z", "s.f"),
         outlives("gi", "a"),
         outlives("gs.i", "x"),
-        outlives("gr", "x"),
-        outlives("gp", "x"),
-        outlives("F2", "x"),
+        keeps("GR"),
+        keeps("GP"),
+        keeps("F2"),
       ]),
     );
   });
