@@ -110,7 +110,8 @@
     "derived_pointer_inouts",
     "no_positional_block_arguments",
     "bit_conversions_by_value",
-    "no_first_falling_edge"
+    "no_first_falling_edge",
+    "enum_bit_patterns"
   ],
   "semantics": {}
 }

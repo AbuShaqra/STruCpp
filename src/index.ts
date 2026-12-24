@@ -3788,6 +3788,10 @@ function runPipeline(
                       }
                     : {}),
                 }),
+            enumBitPatterns: hasFeature(
+              dialect.features,
+              FEATURES.enum_bit_patterns,
+            ),
             sizes: typeSizeOptions(
               dialect.features,
               mergedOptions.libraries ?? [],

@@ -128,6 +128,7 @@ const EXPECTED_FEATURE_IDS = [
   "for_any_variable",
   "derived_pointer_inouts",
   "no_positional_block_arguments",
+  "enum_bit_patterns",
 ];
 
 const DEFAULT_FEATURE_IDS = [

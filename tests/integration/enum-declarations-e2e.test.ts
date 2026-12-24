@@ -112,12 +112,12 @@ describe("the values of an enumeration", () => {
       "The value 256 of 'B' in enumeration 'E' is outside USINT",
     ],
     [
-      "SINT (A := 200)",
-      "The value 200 of 'A' in enumeration 'E' is outside SINT",
+      "SINT (A := 300)",
+      "The value 300 of 'A' in enumeration 'E' is outside SINT",
     ],
     [
-      "UINT (A := -1)",
-      "The value -1 of 'A' in enumeration 'E' is outside UINT",
+      "UINT (A := -40000)",
+      "The value -40000 of 'A' in enumeration 'E' is outside UINT",
     ],
     [
       "INT (A := DINT#70000)",

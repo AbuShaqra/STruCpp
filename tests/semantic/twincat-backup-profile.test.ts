@@ -42,6 +42,7 @@ const EXPECTED_FEATURES = [
   "empty_init_parens",
   "end_semicolon_optional",
   "enum_as_number",
+  "enum_bit_patterns",
   "enum_conversions",
   "enum_dot_qualify",
   "enum_integer_ops",

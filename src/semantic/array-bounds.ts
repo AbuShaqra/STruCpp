@@ -451,6 +451,20 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
   );
 }
 
+/**
+ * What a `type` holds of `value` past its range: its low bits, or undefined
+ * where `value` is in the range or needs more bits than the type has.
+ */
+function storedBitPattern(type: string, value: bigint): bigint | undefined {
+  const range = valueRange(type);
+  if (range === undefined || (value >= range.min && value <= range.max)) {
+    return undefined;
+  }
+  const count = range.max - range.min + 1n;
+  if (value >= count || value < -(count / 2n)) return undefined;
+  return value > range.max ? value - count : value + count;
+}
+
 /** The text of `expr` as a character literal (`CHAR#'a'`) when it is a string or character literal. */
 function characterLiteral(expr: Expression): string | undefined {
   let literal = expr;
@@ -662,6 +676,8 @@ class BoundResolver {
     /** The libraries whose types the constants may have. */
     private readonly libraries: readonly StlibArchive[] = [],
     private readonly signs: SignRules = {},
+    /** Feature enum_bit_patterns: a value past the base type is its low bits. */
+    private readonly enumBitPatterns = false,
   ) {
     this.vendorOperators = sizes?.vendorOperators === true;
     if (sizes !== undefined) {
@@ -791,6 +807,7 @@ class BoundResolver {
         let exactNext: bigint | undefined = 0n;
         let fallbackNext = 0;
         let prevKnown = true;
+        const base = this.enumBase(entry.def);
         for (const member of entry.def.members) {
           const upper = member.name.toUpperCase();
           const key = `${entry.key}.${upper}`;
@@ -805,8 +822,11 @@ class BoundResolver {
             fallback = fallbackNext;
           } else {
             // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
-            exact = this.exact(member.value);
-            const explicit = this.evaluate(member.value);
+            exact = this.stored(base, this.exact(member.value));
+            const explicit = this.storedResult(
+              base,
+              this.evaluate(member.value),
+            );
             if (exact !== undefined) {
               value = Number(exact);
               known = true;
@@ -816,8 +836,11 @@ class BoundResolver {
             }
             // Convergence check follows fallback values through constants.
             this.allowFallbackEnums = true;
-            const fallbackExact = this.exact(member.value);
-            const fallbackExplicit = this.evaluate(member.value);
+            const fallbackExact = this.stored(base, this.exact(member.value));
+            const fallbackExplicit = this.storedResult(
+              base,
+              this.evaluate(member.value),
+            );
             this.allowFallbackEnums = false;
             if (
               fallbackExact !== undefined &&
@@ -931,6 +954,45 @@ class BoundResolver {
     ) {
       this.enumUnsettled = unsettled;
     }
+  }
+
+  /** The elementary base type written for `def` whose bit patterns are values (enum_bit_patterns). */
+  private enumBase(def: EnumDefinition): string | undefined {
+    if (!this.enumBitPatterns || def.baseType === undefined) return undefined;
+    const base = canonicalElementaryName(
+      baseTypeName(this.ast, def.baseType.name, this.libraries),
+    );
+    return base === "CHAR" || base === "WCHAR" ? undefined : base;
+  }
+
+  /** `value` as `base` stores it. */
+  private stored<T extends bigint | undefined>(
+    base: string | undefined,
+    value: T,
+  ): T | bigint {
+    if (base === undefined || value === undefined) return value;
+    return storedBitPattern(base, value) ?? value;
+  }
+
+  /** {@link stored} of a value read as a double. */
+  private storedResult<T extends object>(
+    base: string | undefined,
+    result: T,
+  ): T | { value: number } {
+    if (
+      base === undefined ||
+      !("value" in result) ||
+      !Number.isSafeInteger(result.value)
+    ) {
+      return result;
+    }
+    return { value: Number(this.stored(base, BigInt(result.value as number))) };
+  }
+
+  /** The low bits `def`'s base type keeps of a member's `value` past its range. */
+  enumBitPattern(def: EnumDefinition, value: bigint): bigint | undefined {
+    const base = this.enumBase(def);
+    return base === undefined ? undefined : storedBitPattern(base, value);
   }
 
   /** Record a cycle among enum member values as the unsettled enumeration. */
@@ -3806,6 +3868,8 @@ export interface BoundOptions {
   enumOperationRefusal?: ((construct: string) => string) | undefined;
   /** How `-` and NOT of a typed integer constant are computed. */
   signs?: SignRules | undefined;
+  /** An enumeration value past its base type is stored by its low bits (enum_bit_patterns). */
+  enumBitPatterns?: boolean | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
   stringLengthRefusal?: string | undefined;
   /** The message for `STRING(K)` where a length is a number only (iec-3). */
@@ -3892,6 +3956,7 @@ export function resolveArrayBounds(
     options.sizes,
     options.libraries,
     options.signs,
+    options.enumBitPatterns === true,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -4742,12 +4807,19 @@ export function resolveArrayBounds(
     const reportedBefore = errors.length;
     resolver.setEnumContext(def);
     let previousResolved: bigint | undefined = undefined;
-    const report = (at: Expression | EnumMember, message: string): void => {
+    const report = (
+      at: Expression | EnumMember,
+      message: string,
+      suggestion?: string,
+    ): void => {
       const span = at.sourceSpan;
       const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
       if (reportedEnumValue.has(key)) return;
       reportedEnumValue.add(key);
-      errors.push(diagnostic(at, message));
+      errors.push({
+        ...diagnostic(at, message),
+        ...(suggestion !== undefined ? { suggestion } : {}),
+      });
     };
     const names = new Set<string>();
     for (const member of def.members) {
@@ -4782,12 +4854,30 @@ export function resolveArrayBounds(
       report(
         member.value ?? member,
         `The value ${value} of '${member.name}' in ${where} is outside ${base}`,
+        member.value !== undefined &&
+          def.baseType !== undefined &&
+          !characters &&
+          options.enumBitPatterns !== true &&
+          storedBitPattern(stored, value) !== undefined
+          ? acceptedWith(FEATURES.enum_bit_patterns)
+          : undefined,
       );
+    };
+    /** The value the base type stores for the `written` one. */
+    const storedValue = (member: EnumMember, written: bigint): bigint => {
+      const bits = resolver.enumBitPattern(def, written);
+      if (bits === undefined) return written;
+      if (written < 0n) {
+        const message = `The value ${written} of '${member.name}' in ${where} is negative: ${base} stores ${bits}`;
+        errors.push(diagnostic(member.value ?? member, message, "warning"));
+      }
+      return bits;
     };
     const fold = (
       member: EnumDefinition["members"][number],
-      value: bigint,
+      written: bigint,
     ): void => {
+      const value = storedValue(member, written);
       checkValue(member, value);
       member.value = exactLiteral(member.value!, value);
       resolver.recordEnumMember(def, member.name, value);
@@ -5028,14 +5118,23 @@ export function resolveArrayBounds(
         );
         continue;
       }
-      checkValue(
-        member,
+      const written =
         exactIntegerValue(member.value) ??
-          untypedIntegerConstant(member.value)?.value,
-      );
+        untypedIntegerConstant(member.value)?.value;
+      if (
+        written !== undefined &&
+        resolver.enumBitPattern(def, written) !== undefined
+      ) {
+        fold(member, written);
+        continue;
+      }
+      checkValue(member, written);
     }
     resolver.setEnumContext(undefined);
-    if (def.baseType === undefined && errors.length > reportedBefore) {
+    if (
+      def.baseType === undefined &&
+      errors.slice(reportedBefore).some((e) => e.severity !== "warning")
+    ) {
       def.unknownBase = true;
     }
   };
