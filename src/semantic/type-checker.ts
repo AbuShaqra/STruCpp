@@ -8720,7 +8720,7 @@ export class TypeChecker {
       ) {
         this.checkStrictArithmetic(expr, l, r);
       }
-      this.checkBoolOperand(expr, l, r);
+      this.checkBoolOperand(expr, l, r, scope);
       return undefined;
     }
 
@@ -8759,7 +8759,7 @@ export class TypeChecker {
     ) {
       this.checkStrictArithmetic(expr, leftType, rightType);
     }
-    this.checkBoolOperand(expr, leftType, rightType);
+    this.checkBoolOperand(expr, leftType, rightType, scope);
     if (expr.operator === "**")
       this.checkPowerOperands(expr, leftType, rightType);
     // TwinCAT/CODESYS relax enumeration arithmetic and comparisons with
@@ -43472,6 +43472,7 @@ export class TypeChecker {
     expr: BinaryExpression,
     leftType: IECType | undefined,
     rightType: IECType | undefined,
+    scope: Scope,
   ): void {
     const compares = COMPARISON_OPS.has(expr.operator);
     if (
@@ -43522,6 +43523,10 @@ export class TypeChecker {
     }
     // A bit string takes a BOOL (Figure 12)
     if (compares && BIT_STRING_BITS[number] !== undefined) return;
+    // `p = b`: an address beside a BOOL has its own message
+    if ([expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))) {
+      return;
+    }
     this.reportBoolBesideNumber(
       bool,
       compares

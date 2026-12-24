@@ -341,6 +341,13 @@ END_PROGRAM
     }
   });
 
+  it("leaves a pointer beside a BOOL to its own message", () => {
+    const src = program("r := p = b;");
+    expect(warningsOf(src)).toEqual([
+      "5: A pointer or an address cannot be compared with BOOL; it compares only with another address or an integer",
+    ]);
+  });
+
   it("takes a BOOL beside a BOOL, an untyped 0 or 1, or a bit", () => {
     const src = program(
       "r := b = c; r := b > p^; r := b = 1; r := 0 <> b; r := (i > 0) = b;\nr := w.0 = b; r := (w AND 1) = 1; r := b = (i < 3) AND c; w := w OR 1;",
