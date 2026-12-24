@@ -437,7 +437,8 @@ This file is the summary; that file is the detail.
   A library's variable
   named as its enumeration's value reads as the value when written bare in the program.
 - **`b R= n > 30` reset on `NOT n > 30` (hunt 20, fixed, `fix/reset-condition`, not merged):** `buildSetReset` in `ast-builder.ts` put NOT before the condition without a ParenthesizedExpression, and code generation writes only the
-  parentheses the tree holds. A condition with an operator gave a wrong value or failed in g++. Test: `reset-condition-e2e`. Trap: a tree built in code needs its ParenthesizedExpression nodes.
+  parentheses the tree holds. A condition with an operator gave a wrong value or failed in g++. The same for calls built as operators:
+  `MUL(y, x + 1.0)` of mixed types, `SUB(r, l - l2)`, `MUL_TIME(t + t2, 3)` (`groupedOperand` in `ast-utils.ts`). Tests: `reset-condition-e2e`, `computed-number-values-e2e`. Trap: a tree built in code needs its ParenthesizedExpression nodes.
 - **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`):** elements and members of constants, SEL, MUX,
   shifts and `TO_INT(4.0)` are folded in bounds, lengths and enumeration values (`readElement`, `standardCall`, `shifted`, `array-bounds.ts`; a shift needs its operand's type, `writtenType`: refused for a sum of USINT or UINT, which the run time holds in 32 bits, and beside a number the type does not hold; NOT of a bit string keeps its width; `TRUNC(3.9)` folds; a REAL outside the conversion's type is refused, the run time clamps it;
   the path is read by `constantPathInitializer`, `constant-values.ts`), in every dialect: Ed. 3 takes any constant expression, and TwinCAT takes them all as bounds
