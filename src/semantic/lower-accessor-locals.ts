@@ -144,24 +144,45 @@ function lowerOne(
   return name;
 }
 
-/** Whether `type` is an INTERFACE of the unit or a library, by name or through plain aliases. */
-function namesInterface(
+/**
+ * Whether a value of `type` holds an INTERFACE of the unit or a library: it is
+ * one, or an ARRAY, STRUCT or block of the sources with one in it, through
+ * aliases. A pointer or reference holds none.
+ */
+function holdsInterface(
   unit: CompilationUnit,
   type: TypeReference,
   libraryInterface: (upper: string) => boolean,
   libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
 ): boolean {
   const seen = new Set<string>();
-  let current = type;
-  for (;;) {
-    const upper = current.name.toUpperCase();
-    if (
-      (current.referenceKind ?? "none") !== "none" ||
-      current.arrayDimensions !== undefined ||
-      seen.has(upper)
-    ) {
-      return false;
+  const pending: string[] = [];
+  const addType = (t: TypeReference): void => {
+    if ((t.referenceKind ?? "none") !== "none") return;
+    if (t.elementArray !== undefined) {
+      addDefinition(t.elementArray.definition);
+    } else if (t.elementTypeName === undefined) {
+      pending.push(t.name.toUpperCase());
+    } else if ((t.elementReferenceChain?.length ?? 0) === 0) {
+      pending.push(t.elementTypeName.toUpperCase());
     }
+  };
+  const addDefinition = (definition: TypeDefinition | undefined): void => {
+    if (definition?.kind === "TypeReference") {
+      addType(definition);
+    } else if (definition?.kind === "ArrayDefinition") {
+      if (definition.elementArray !== undefined) {
+        addDefinition(definition.elementArray.definition);
+      } else {
+        addType(definition.elementType);
+      }
+    } else if (definition?.kind === "StructDefinition") {
+      for (const field of definition.fields) addType(field.type);
+    }
+  };
+  addType(type);
+  for (let upper = pending.pop(); upper !== undefined; upper = pending.pop()) {
+    if (seen.has(upper)) continue;
     seen.add(upper);
     const own = unit.interfaces.some(
       (i) =>
@@ -169,12 +190,14 @@ function namesInterface(
         i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
     );
     if (own) return true;
-    const alias = typeNamed(unit, upper)?.definition;
-    if (alias === undefined && libraryInterface(upper)) return true;
-    const next = alias ?? libraryTypeDefinition?.(upper);
-    if (next?.kind !== "TypeReference") return false;
-    current = next;
+    const definition = typeNamed(unit, upper)?.definition;
+    if (definition === undefined && libraryInterface(upper)) return true;
+    addDefinition(definition ?? libraryTypeDefinition?.(upper));
+    for (const block of blockNamed(unit, upper)?.varBlocks ?? []) {
+      for (const d of block.declarations) addType(d.type);
+    }
   }
+  return false;
 }
 
 /** Whether `type` is a REF_TO, by itself or through TYPE aliases. */
@@ -285,13 +308,15 @@ const STD = new StdFunctionRegistry();
 
 /**
  * Whether `call` binds a member of the instance to an output capture or to a
- * VAR_IN_OUT of a FUNCTION of `unit` (named, or positional in declaration
- * order), or passes one to a callee whose parameters are not known here.
+ * VAR_IN_OUT or INTERFACE input of a FUNCTION of `unit` (named, or positional
+ * in declaration order), or passes one to a callee whose parameters are not
+ * known here.
  */
 function bindsMember(
   unit: CompilationUnit,
   call: FunctionCallExpression,
   isInstance: (root: string) => boolean,
+  libraryInterface: (upper: string) => boolean,
   libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
 ): boolean {
   const member = (a: Argument): boolean =>
@@ -343,7 +368,15 @@ function bindsMember(
       for (const n of decl.names) {
         params.push({
           name: n.toUpperCase(),
-          inOut: block.blockType === "VAR_IN_OUT" || referenceTo(decl.type),
+          inOut:
+            block.blockType === "VAR_IN_OUT" ||
+            referenceTo(decl.type) ||
+            holdsInterface(
+              unit,
+              decl.type,
+              libraryInterface,
+              libraryTypeDefinition,
+            ),
         });
       }
     }
@@ -418,8 +451,8 @@ function instanceNames(
 
 /**
  * Whether a GET body writes a member of its FB (a base's included), calls a
- * method of it, invokes a member, or returns an interface: what a const C++
- * getter cannot do.
+ * method of it, invokes a member, stores one in a global, or returns an
+ * interface: what a const C++ getter cannot do.
  */
 function getterChangesInstance(
   unit: CompilationUnit,
@@ -428,9 +461,9 @@ function getterChangesInstance(
   libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
   libraryInterface: (upper: string) => boolean = () => false,
 ): boolean {
-  // An interface result refers to an instance: bound in a const getter, the
-  // instance would be const (`PJ := inner`).
-  if (namesInterface(unit, prop.type, libraryInterface, libraryTypeDefinition))
+  // An interface in the result refers to an instance: bound in a const getter,
+  // the instance would be const (`PJ := inner`, `PJ[1] := inner`).
+  if (holdsInterface(unit, prop.type, libraryInterface, libraryTypeDefinition))
     return true;
   const self = prop.name.toUpperCase();
   const rootOf = (name: string): string => name.split(".")[0]!.toUpperCase();
@@ -449,6 +482,15 @@ function getterChangesInstance(
         if (target.kind === "VariableExpression") {
           const root = target.name.toUpperCase();
           if (root !== self && isInstance(root)) changes = true;
+          // A global INTERFACE takes the address of a member's instance
+          const { value } = node as Partial<AssignmentStatement>;
+          if (
+            root !== self &&
+            value?.kind === "VariableExpression" &&
+            isInstance(value.name.toUpperCase())
+          ) {
+            changes = true;
+          }
         }
         // A REF_TO result bound to a member holds its address, not a const one
         if (
@@ -473,7 +515,13 @@ function getterChangesInstance(
           call.instance !== undefined ||
           isInstance(root) ||
           (!call.functionName.includes(".") && methods.has(root)) ||
-          bindsMember(unit, call, isInstance, libraryTypeDefinition)
+          bindsMember(
+            unit,
+            call,
+            isInstance,
+            libraryInterface,
+            libraryTypeDefinition,
+          )
         ) {
           changes = true;
         }

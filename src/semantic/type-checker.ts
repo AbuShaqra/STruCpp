@@ -125,6 +125,7 @@ import type {
   SymbolTables,
   Scope,
   ConstantSymbol,
+  ProgramSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
@@ -19205,8 +19206,8 @@ export class TypeChecker {
       base =
         sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
-          : this.callHeadType(object.name, scope);
-      base ??= this.ownResultType(object.name, scope);
+          : undefined;
+      base ??= this.callHeadType(object.name, scope);
     }
     if (!base) return undefined;
     return this.referredType(
@@ -19224,7 +19225,12 @@ export class TypeChecker {
     const [first, ...rest] = object.accessChain ?? [];
     const name = first?.kind === "field" ? first.name : undefined;
     const named = scope.lookup(object.name)?.kind;
-    if (name === undefined || named === "variable" || named === "constant") {
+    if (
+      name === undefined ||
+      named === "variable" ||
+      named === "constant" ||
+      this.ownResultType(object.name, scope) !== undefined
+    ) {
       return undefined;
     }
     const program = declarationNamed(this.ast?.programs, root);
@@ -19289,6 +19295,8 @@ export class TypeChecker {
     const [prefix, methodName] = parts as [string, string];
     const prefixUpper = prefix.toUpperCase();
     let type: VarDeclaration["type"] | undefined;
+    // The analyzer checks the access on THIS, SUPER and a variable of the POU or a global
+    let checksAccess = false;
     if (prefixUpper === "THIS" || prefixUpper === "SUPER") {
       const owner =
         prefixUpper === "THIS"
@@ -19306,14 +19314,19 @@ export class TypeChecker {
       const sym = scope.lookup(prefix);
       // A member the enclosing FB inherits is checked as its own
       type =
-        this.ownResultType(prefix, scope) ??
         this.callHeadType(prefix, scope) ??
         (sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined);
+      checksAccess =
+        (sym?.kind !== "variable" && sym?.kind !== "constant") ||
+        (sym.declaration as VarDeclaration | undefined)?.type !== type ||
+        this.inheritedMemberType(prefix) === type;
     }
     if (!type) return;
     const span = expr.sourceSpan;
+    if (checksAccess) this.checkHeadMethodAccess(type, methodName, span);
+    this.refuseHeadWithoutGet(type, prefix, expr, scope);
     const notInstance = (): void =>
       this.addError(
         `Cannot call method '${methodName}' on '${prefix}': it is not a function block instance`,
@@ -19380,6 +19393,55 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /** `P.M()` reads the PROPERTY `P` of the enclosing block: it needs a GET. */
+  private refuseHeadWithoutGet(
+    type: TypeReference,
+    head: string,
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const block = this.currentFBName;
+    if (
+      block === undefined ||
+      this.ownResultType(head, scope) !== undefined ||
+      this.fbPropertyType(block, head) !== type ||
+      this.hasAccessor(block, head, "getter")
+    ) {
+      return;
+    }
+    const name = this.fbPropertyDeclaration(block, head)?.name ?? head;
+    this.reportMissingAccessor(block, name, expr, "GET");
+  }
+
+  /**
+   * `P.M()`, `P` a PROPERTY, an inherited member or the result under its own
+   * name: a PRIVATE or PROTECTED `M` is refused as on a variable.
+   */
+  private checkHeadMethodAccess(
+    type: AccessType,
+    methodName: string,
+    span: SourceSpan,
+  ): void {
+    const referred = this.referredType(type);
+    if (
+      referred === undefined ||
+      type.arrayDimensions !== undefined ||
+      referred.arrayDimensions !== undefined ||
+      (referred.referenceKind ?? "none") !== "none"
+    ) {
+      return;
+    }
+    const error = (message: string, at: SourceSpan): void =>
+      this.addError(message, at.startLine, at.startCol, at.file);
+    const owner = this.aliasBase(referred.name);
+    const found = this.lookupChainMethod(owner, methodName);
+    if (found === undefined) {
+      this.checkLibraryChainMethodAccess(owner, methodName, span, error);
+    } else if (typeof found !== "string") {
+      this.checkChainMethodAccess(found, span, error);
+    }
   }
 
   /**
@@ -19526,9 +19588,9 @@ export class TypeChecker {
             ? undefined
             : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
       } else {
-        const sym = scope.lookup(parts[0]!);
-        if (sym?.kind === "program") {
-          owner = sym.name;
+        const program = this.callHeadProgram(parts[0]!, scope);
+        if (program !== undefined) {
+          owner = program.name;
         } else {
           const type = this.callHeadType(parts[0]!, scope);
           if (
@@ -55689,11 +55751,13 @@ export class TypeChecker {
   }
 
   /**
-   * The declared type of `head` in `head.M(...)`: a variable's, an inherited
-   * member's or the value type of a PROPERTY of the enclosing block, which
-   * hides a global of its name.
+   * The declared type of `head` in `head.M(...)`: a variable's, that of the
+   * result under its own name, an inherited member's or the value type of a
+   * PROPERTY of the enclosing block, which hides a global of its name.
    */
   private callHeadType(head: string, scope: Scope): TypeReference | undefined {
+    const result = this.ownResultType(head, scope);
+    if (result !== undefined) return result;
     const sym = scope.lookup(head);
     const declared =
       sym?.kind === "variable"
@@ -55712,6 +55776,18 @@ export class TypeChecker {
         : undefined) ??
       declared
     );
+  }
+
+  /** The PROGRAM `head` names in `head.M(...)`; the result under its own name hides one. */
+  private callHeadProgram(
+    head: string,
+    scope: Scope,
+  ): ProgramSymbol | undefined {
+    const sym = scope.lookup(head);
+    return sym?.kind === "program" &&
+      this.ownResultType(head, scope) === undefined
+      ? sym
+      : undefined;
   }
 
   /** The type `owner` names in `owner.member(...)`: THIS, SUPER or a variable's type. */
@@ -55776,12 +55852,12 @@ export class TypeChecker {
     ) {
       return this.methodInputsOf(this.currentFBName, parts[1]!);
     }
-    const sym = scope.lookup(parts[0]!);
+    const program = this.callHeadProgram(parts[0]!, scope);
     if (
-      sym?.kind === "program" &&
+      program !== undefined &&
       hasFeature(this.features, FEATURES.program_methods)
     ) {
-      return this.methodInputsOf(sym.name, parts[1]!);
+      return this.methodInputsOf(program.name, parts[1]!);
     }
     return this.methodInputsOf(
       this.callHeadType(parts[0]!, scope)?.name,
@@ -55815,12 +55891,12 @@ export class TypeChecker {
         this.libraryMethodInputs(owner, method)
       );
     }
-    const sym = scope.lookup(parts[0]!);
+    const program = this.callHeadProgram(parts[0]!, scope);
     if (
-      sym?.kind === "program" &&
+      program !== undefined &&
       hasFeature(this.features, FEATURES.program_methods)
     ) {
-      return this.methodInputsOf(sym.name, method);
+      return this.methodInputsOf(program.name, method);
     }
     const typeName = this.callHeadType(parts[0]!, scope)?.name;
     if (typeName === undefined) return undefined;
@@ -55939,12 +56015,12 @@ export class TypeChecker {
         : this.methodCallArgumentsOf(owner, method);
     }
     if (head === "THIS" || head === "SUPER") return undefined;
-    const sym = scope.lookup(parts[0]!);
+    const program = this.callHeadProgram(parts[0]!, scope);
     if (
-      sym?.kind === "program" &&
+      program !== undefined &&
       hasFeature(this.features, FEATURES.program_methods)
     ) {
-      return this.methodCallArgumentsOf(sym.name, method);
+      return this.methodCallArgumentsOf(program.name, method);
     }
     const typeName = this.callHeadType(parts[0]!, scope)?.name;
     return typeName === undefined
@@ -56077,11 +56153,9 @@ export class TypeChecker {
     } else if (head === "SUPER" && current !== undefined) {
       owner = blockNamed(this.ast, current)?.extends;
     } else {
-      const sym = scope.lookup(parts[0]!);
       owner =
-        sym?.kind === "program"
-          ? sym.name
-          : this.blockThroughAliases(this.callHeadType(parts[0]!, scope)?.name);
+        this.callHeadProgram(parts[0]!, scope)?.name ??
+        this.blockThroughAliases(this.callHeadType(parts[0]!, scope)?.name);
     }
     const method = parts[1]!.toUpperCase();
     const pending = owner !== undefined ? [owner.toUpperCase()] : [];
