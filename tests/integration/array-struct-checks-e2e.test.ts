@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: ARRAY and STRUCT forms that passed the check and failed in g++: they
+ * run with the right values, or the compiler refuses them.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+import { compile } from "../../src/index.js";
+import type { CompileOptions } from "../../src/index.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const TWINCAT = fileURLToPath(
+  new URL("../../dialects/twincat3.json", import.meta.url),
+);
+const SETS: Record<string, Partial<CompileOptions>> = {
+  default: {},
+  "iec-3": { dialect: "iec-3" },
+  twincat3: { dialectFiles: [TWINCAT], dialectIO: nodeDialectIO },
+};
+
+const errorsOf = (st: string, set = "default"): string[] =>
+  compile(st, SETS[set]).errors.map((e) => e.message);
+
+/** The errors of `st` in every set, which must agree. */
+const refused = (st: string): string[] => {
+  const [first, ...rest] = Object.keys(SETS).map((set) => errorsOf(st, set));
+  for (const other of rest) expect(other).toEqual(first);
+  return first!;
+};
+
+let dir = "";
+let pch = "";
+let count = 0;
+beforeAll(() => {
+  if (!hasGpp) return;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-array-checks-"));
+  pch = createPCH(dir);
+});
+afterAll(() => {
+  if (dir !== "") fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** The values PROGRAM Main leaves in its ARRAY `r`, or the fault that ended it. */
+const run = (st: string, options: Partial<CompileOptions> = {}): string => {
+  const result = compile(st, { headerFileName: "generated.hpp", ...options });
+  expect(result.errors.map((e) => e.message)).toEqual([]);
+  return compileAndRunStandalone({
+    tempDir: dir,
+    pchPath: pch,
+    headerCode: result.headerCode,
+    cppCode: result.cppCode,
+    testName: `t${count++}`,
+    mainCode: `#include <iostream>
+int main() {
+  static strucpp::Program_MAIN p;
+  try { p.run(); } catch (const std::exception& e) { std::cout << "fault: " << e.what(); return 0; }
+  for (auto& v : p.R) std::cout << static_cast<long long>(v.get()) << " ";
+}
+`,
+  });
+};
+
+describe.skipIf(!hasGpp)("a row holding one structure", () => {
+  it("fills the first element of its row", () => {
+    expect(
+      run(`FUNCTION_BLOCK G VAR_INPUT x : INT := 9; END_VAR VAR_OUTPUT q : INT; END_VAR q := x; END_FUNCTION_BLOCK
+TYPE S : STRUCT x : INT := 9; END_STRUCT;
+  T : ARRAY[0..1,0..0] OF S := [[(x := 1)], [(x := 5)]];
+  W : STRUCT f : ARRAY[0..1,0..0] OF S := [[(x := 2)], [(x := 6)]]; END_STRUCT;
+END_TYPE
+VAR_GLOBAL g : ARRAY[0..1,0..0] OF S := [[(x := 3)], [(x := 7)]]; END_VAR
+FUNCTION F : INT VAR a : ARRAY[0..1,0..0] OF S := [[(x := 4)], [(x := 8)]]; END_VAR F := a[1,0].x; END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1,0..1] OF S := [[(x := 1)], [(x := 5)]]; b : ARRAY[0..1,0..1] OF S := [2([(x := 3)])];
+  s : S := (x := 11); c : ARRAY[0..1,0..0] OF S := [[s], [s]]; fb : ARRAY[0..1,0..1] OF G := [[(x := 1)], [(x := 12)]];
+  t : T; w : W; r : ARRAY[0..10] OF DINT;
+END_VAR
+VAR_EXTERNAL g : ARRAY[0..1,0..0] OF S; END_VAR
+r[0] := a[0,0].x; r[1] := a[0,1].x; r[2] := a[1,0].x; r[3] := a[1,1].x; r[4] := b[1,0].x;
+r[5] := t[1,0].x; r[6] := w.f[1,0].x; r[7] := g[1,0].x; r[8] := F(); r[9] := c[1,0].x;
+fb[1,0](); r[10] := fb[1,0].q;
+END_PROGRAM
+`),
+    ).toBe("1 9 5 9 3 5 6 7 8 11 12");
+  });
+
+  it("a flat list of structures still fills the array row by row", () => {
+    expect(
+      run(`TYPE S : STRUCT x : INT := 9; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..1,0..1] OF S := [(x := 1), (x := 5), (x := 6)]; b : ARRAY[0..1,0..1] OF S := [(x := 3)];
+  c : ARRAY[0..1,0..1] OF REAL := [1, 2.5]; r : ARRAY[0..4] OF DINT;
+END_VAR
+r[0] := a[0,1].x; r[1] := a[1,0].x; r[2] := b[0,0].x; r[3] := b[0,1].x; r[4] := REAL_TO_DINT(c[0,1] * 2);
+END_PROGRAM
+`),
+    ).toBe("5 6 3 9 5");
+  });
+});

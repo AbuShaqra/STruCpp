@@ -380,8 +380,10 @@ public:
     }
 
     // Element-typed initializer lists: mixed literal kinds in rows or a flat list
-    // (`[[1, 2.5], [3, 4]]` into REAL) convert each value to T.
-    IEC_ARRAY_2D(std::initializer_list<T> init) noexcept : data_{} {
+    // (`[[1, 2.5], [3, 4]]` into REAL) convert each value to T. The flat one is
+    // a template, so `{{S}, {S}}` of a STRUCT S, which fits both, takes the rows.
+    template<typename L = T>
+    IEC_ARRAY_2D(std::initializer_list<typename iec_nondeduced<L>::type> init) noexcept : data_{} {
         detail::iec_array_init(data_, total_size, init);
     }
     IEC_ARRAY_2D(std::initializer_list<std::initializer_list<T>> init) noexcept : data_{} {
