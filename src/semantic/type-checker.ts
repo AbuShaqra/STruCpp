@@ -27131,6 +27131,7 @@ export class TypeChecker {
         if (stmt.readsTarget === true) {
           this.refusePropertyInChain(stmt.value, scope);
         }
+        this.lastStoreTarget = stmt.target;
         this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
@@ -28839,6 +28840,16 @@ export class TypeChecker {
    * a PROPERTY is what its GET gives, not the value assigned.
    */
   private refusePropertyInChain(target: Expression, scope: Scope): void {
+    if (target.kind === "CallResultAccessExpression") {
+      // The store before this one is into the same target, its access resolved
+      const stored = this.lastStoreTarget;
+      const property =
+        stored?.kind === "CallResultAccessExpression"
+          ? stored.reboundProperty
+          : undefined;
+      if (property !== undefined) this.reportPropertyInChain(property, target);
+      return;
+    }
     if (
       target.kind !== "VariableExpression" ||
       (this.isBareName(target) &&
@@ -28847,9 +28858,19 @@ export class TypeChecker {
     ) {
       return;
     }
+    this.reportPropertyInChain(
+      target.fieldAccess.at(-1) ?? target.name,
+      target,
+    );
+  }
+
+  /** The target of the last assignment checked. */
+  private lastStoreTarget: Expression | undefined;
+
+  private reportPropertyInChain(name: string, target: Expression): void {
     const { startLine, startCol, file } = target.sourceSpan;
     this.addError(
-      `PROPERTY '${target.fieldAccess.at(-1) ?? target.name}' can only be the first target of a chained assignment; write an assignment of its own for it`,
+      `PROPERTY '${name}' can only be the first target of a chained assignment; write an assignment of its own for it`,
       startLine,
       startCol,
       file,

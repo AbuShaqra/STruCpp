@@ -237,3 +237,78 @@ describe("a call of the own body through THIS", () => {
     }
   });
 });
+
+describe("a chained assignment through THIS, SUPER and call results", () => {
+  const BLOCKS = `FUNCTION_BLOCK A VAR PUBLIC s : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A VAR PUBLIC a, x, n : INT; ar : ARRAY[0..2] OF INT; END_VAR
+PROPERTY PUBLIC P : INT GET P := a * 10; END_GET SET a := P; END_SET END_PROPERTY
+METHOD PUBLIC Me : REFERENCE TO B n := n + 1; Me REF= THIS^; END_METHOD
+METHOD PUBLIC Ix : INT n := n + 10; Ix := 1; END_METHOD
+METHOD PUBLIC Ra : REFERENCE TO INT n := n + 100; Ra REF= a; END_METHOD
+METHOD PUBLIC Pt : POINTER TO B n := n + 1000; Pt := THIS; END_METHOD
+METHOD PUBLIC T1 x := THIS^.a := 4; END_METHOD
+METHOD PUBLIC T2 THIS^.x := SUPER^.s := THIS^.a := x + 1; END_METHOD
+METHOD PUBLIC T3 SUPER^.s := x := 9; END_METHOD
+METHOD PUBLIC T4 THIS.P := x := 3; END_METHOD
+END_FUNCTION_BLOCK
+`;
+  const main = (body: string): string =>
+    `${BLOCKS}PROGRAM Main VAR R : ARRAY[0..5] OF DINT; b : B; x, y : INT; END_VAR
+${body} END_PROGRAM`;
+
+  it.skipIf(!hasGpp)(
+    "stores the value in every target",
+    () => {
+      expect(
+        values(
+          main(`b.T1(); R[0] := b.a * 10 + b.x; b.T2(); R[1] := b.a * 100 + b.x * 10 + b.s;
+b.T3(); R[2] := b.s * 10 + b.x; b.T4(); R[3] := b.a * 10 + b.x;`),
+          TWINCAT,
+        ),
+      ).toEqual([44, 555, 99, 33, 0, 0]);
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "runs each call once",
+    () => {
+      expect(
+        values(
+          main(`x := b.Me().a := 4; R[0] := x * 1000 + b.a * 100 + b.n; b.n := 0;
+b.Me().P := x := 5; R[1] := x * 1000 + b.a * 100 + b.n; b.n := 0;
+x := b.Me().ar[b.Ix()] := y := 7; R[2] := x * 100 + b.ar[1] * 10 + y; R[3] := b.n; b.n := 0;
+x := b.Ra() := 8; R[4] := x * 1000 + b.n + b.a; b.n := 0;
+x := b.Pt()^.a := y := 6; R[5] := x * 100 + b.a * 10 + y + b.n;`),
+          TWINCAT,
+        ),
+      ).toEqual([4401, 5501, 777, 11, 8108, 1666]);
+    },
+    60_000,
+  );
+
+  it("is refused for a PROPERTY past the first target", () => {
+    const later =
+      "PROPERTY 'P' can only be the first target of a chained assignment; write an assignment of its own for it";
+    for (const body of ["x := b.Me().P := 4;", "x := b.Pt()^.P := y := 4;"]) {
+      expect(messages(main(body), TWINCAT)).toEqual([later]);
+    }
+    expect(
+      messages(
+        BLOCKS.replace("x := THIS^.a := 4;", "x := THIS^.P := 4;"),
+        TWINCAT,
+      ),
+    ).toEqual([later]);
+  });
+
+  it("needs the feature chained_assignments", () => {
+    const block = (body: string): string =>
+      `FUNCTION_BLOCK B VAR a, x : INT; END_VAR METHOD PUBLIC M ${body} END_METHOD END_FUNCTION_BLOCK`;
+    for (const body of ["x := THIS.a := 4;", "THIS.a := x := 4;"]) {
+      expect(messages(block(body))).toEqual([]);
+      expect(messages(block(body), IEC3)).toEqual([
+        "Chained assignment needs the feature chained_assignments; write one assignment for each target",
+      ]);
+    }
+  });
+});
