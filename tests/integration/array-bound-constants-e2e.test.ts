@@ -169,6 +169,79 @@ describe("a library base's VAR_INPUT CONSTANT in a derived block's bound", () =>
   });
 });
 
+const VALUES = `TYPE EN : (V0, V1 := 6); END_TYPE
+TYPE S0 : STRUCT z : INT := 8; END_STRUCT END_TYPE
+TYPE S : STRUCT
+  m : INT; k : INT := 4; e : EN := V1; x : LREAL := 2.5; b : BOOL := TRUE;
+  v : ARRAY[1..3] OF BYTE := [1, 2, 3]; n : S0;
+END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT
+  K53 : LINT := 9007199254740993; KU : ULINT := 18446744073709551615;
+  KB : BOOL := TRUE; KF : BOOL := NOT KB; KBA : ARRAY[0..1] OF BOOL := [TRUE, FALSE];
+  KA : ARRAY[0..2] OF INT := [3, 5, 7]; KC : ARRAY[0..2] OF INT := KA;
+  KM : ARRAY[1..2, 0..2] OF INT := [1, 2, 3, 4, 5, 6];
+  KN : ARRAY[0..1] OF ARRAY[0..1] OF INT := [[1, 2], [3, 4]];
+  KS : S := (m := 3); KZ : ARRAY[0..3] OF S := [(m := 1), (m := 2, k := 9)];
+  KR : ARRAY[0..1] OF LREAL := [1.0, 2.0];
+  KBIG : ARRAY[0..1] OF LINT := [9007199254740993, 1];
+END_VAR
+FUNCTION_BLOCK BC
+VAR CONSTANT la : ARRAY[0..1] OF INT := [4, KA[2]]; lb : BOOL := TRUE; lk : LINT := K53; END_VAR
+END_FUNCTION_BLOCK
+`;
+
+describe("the constants a library's archive records", () => {
+  const lib = library("LA", VALUES);
+  const errorsOf = (
+    dim: string,
+    before = "",
+    options: Partial<CompileOptions> = {},
+  ): string[] => messages(build(program([dim], before), [lib], options));
+
+  it("records only what a plain integer value cannot hold", () => {
+    const entries = new Map(lib.manifest.globals!.map((g) => [g.name, g]));
+    expect(entries.get("K53")).toMatchObject({
+      constantValue: "LINT#9007199254740993",
+    });
+    expect(entries.get("KB")!.constantValue).toBe("BOOL#TRUE");
+    // The last element stands for those after it
+    expect(entries.get("KZ")!.constantValue).toMatchObject({
+      bounds: [[0, 3]],
+      elements: [
+        { members: { M: "INT#1", K: "INT#4", E: "INT#6", B: "BOOL#TRUE" } },
+        { members: { M: "INT#2", K: "INT#9" } },
+        { members: { M: "INT#0", K: "INT#4" } },
+      ],
+    });
+    expect(entries.get("KR")!.constantValue).toBeUndefined();
+  });
+
+  it.each([
+    ["0..KA[3]", "'KA' is not a constant"],
+    ["0..KS.x", "'KS.x' is not a constant"],
+    ["0..KR[0]", "'KR' is a library constant, which carries no value here"],
+    ["0..KM[1]", "'KM' is not a constant"],
+  ])("refuses %s", (dim, note) => {
+    expect(errorsOf(dim)).toEqual([
+      `The bounds of an ARRAY must be integer constants: ${note}`,
+    ]);
+  });
+
+  it("a variable of the program hides the library's constant", () => {
+    expect(errorsOf("0..KA[1]", "VAR_GLOBAL KA : INT; END_VAR")).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'KA' is not a constant",
+    ]);
+  });
+
+  it("keeps the element's type for --dialect iec-3", () => {
+    expect(
+      errorsOf("0..KA[1] AND 3", "", { dialect: "iec-3", features: [] }),
+    ).toEqual([
+      "AND takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not INT; convert it with INT_TO_WORD or the like",
+    ]);
+  });
+});
+
 describe.skipIf(!hasGpp)("constants in ARRAY bounds (g++)", () => {
   let tempDir = "";
   let pchPath = "";
@@ -210,6 +283,62 @@ int main() {
     );
     expect(run(own, "input_constant_own", 2)).toEqual([2, 4]);
     expect(run(lib, "input_constant_library", 2)).toEqual([2, 4]);
+  });
+
+  it("takes a library's ARRAY, STRUCT, BOOL and 64-bit constants", () => {
+    const dims: Array<[string, number]> = [
+      ["K53 - 9007199254740992..2", 2],
+      ["KU - 18446744073709551614..3", 3],
+      ["KBIG[0] - 9007199254740992..2", 2],
+      ["0..LA.KA[1]", 5],
+      ["0..KC[2] + KM[2, 1] + KN[1][0]", 15],
+      ["0..KS.m + LA.KS.k + KS.e + KS.v[3] + KS.n.z", 24],
+      ["0..KZ[1].k + KZ[3].k", 13],
+      ["0..SEL(KB, 1, 2)", 2],
+      ["0..SEL(LA.KF, 1, 2) + SEL(KBA[1], 1, 2) + SEL(KS.b, 1, 2)", 4],
+    ];
+    const r = build(program(dims.map(([d]) => d)), [library("LA", VALUES)]);
+    const low = bounds(r).map((b) => Number(b.split(",")[0]));
+    expect(low).toEqual([1, 1, 1, 0, 0, 0, 0, 0, 0]);
+    expect(run(r, "library_values", dims.length)).toEqual(
+      dims.map(([, high]) => high),
+    );
+  });
+
+  it("takes them through a further library, a base block and an enumeration", () => {
+    const first = library("LA", VALUES);
+    const second = library(
+      "LB",
+      `VAR_GLOBAL CONSTANT
+  QA : ARRAY[0..KA[0]] OF INT := [KA[1], 8]; QS : S := (m := 11);
+  QB : BOOL := KB; Q53 : LINT := KBIG[0];
+END_VAR
+`,
+      [first],
+    );
+    const r = build(
+      `TYPE E : (e0 := KA[1], e1 := LA.KS.m, e2 := SEL(KB, 10, 20)); END_TYPE
+TYPE SR : INT(0..KA[2]); END_TYPE
+FUNCTION_BLOCK D EXTENDS BC
+VAR a : ARRAY[0..la[1]] OF INT; b : ARRAY[lk - 9007199254740992..SEL(lb, 1, 2)] OF INT; END_VAR
+VAR_OUTPUT o, p : DINT; END_VAR
+o := UPPER_BOUND(a, 1); p := LOWER_BOUND(b, 1);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  a0 : ARRAY[0..QA[0]] OF INT; a1 : ARRAY[0..QS.m] OF INT;
+  a2 : ARRAY[Q53 - 9007199254740992..SEL(QB, 1, 2)] OF INT;
+  d : D; x : SR := 7; s : STRING(KA[1]) := 'abcdefgh'; e : E := E#e2;
+  r : ARRAY[0..9] OF DINT;
+END_VAR
+d(); r[0] := UPPER_BOUND(a0, 1); r[1] := UPPER_BOUND(a1, 1);
+r[2] := LOWER_BOUND(a2, 1); r[3] := UPPER_BOUND(a2, 1);
+r[4] := d.o; r[5] := d.p; r[6] := x; r[7] := LEN(s); r[8] := e;
+END_PROGRAM
+`,
+      [first, second],
+    );
+    expect(run(r, "library_chain", 9)).toEqual([5, 11, 1, 2, 7, 1, 7, 5, 20]);
   });
 
   it("takes elements and members of a library's types", () => {

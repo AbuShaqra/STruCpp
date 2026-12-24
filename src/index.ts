@@ -97,6 +97,7 @@ import {
 import {
   libraryConstantTable,
   libraryEnumValueTable,
+  recordOf,
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import {
@@ -2912,7 +2913,7 @@ function runPipeline(
               const constants = new Map(
                 [...fb.inputs, ...(fb.locals ?? [])]
                   .filter((m) => m.readOnly === true)
-                  .map((m) => [m.name.toUpperCase(), m.value]),
+                  .map((m) => [m.name.toUpperCase(), recordOf(m)]),
               );
               return {
                 members,
