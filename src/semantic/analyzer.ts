@@ -963,7 +963,9 @@ export class SemanticAnalyzer {
     }
     this.typeChecker.classifyInitializers(ast);
     this.validateInitializerShapes(ast);
-    completePartialInitializers(ast);
+    completePartialInitializers(ast, (owner, member) =>
+      this.typeChecker.initializedMemberType(owner, member),
+    );
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);

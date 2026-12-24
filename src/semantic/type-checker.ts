@@ -2922,7 +2922,10 @@ export class TypeChecker {
     fieldName: string,
   ): TypeReference | undefined {
     const fu = fieldName.toUpperCase();
-    const first = this.symbolTables.lookupFunctionBlock(typeName);
+    // The members a block declared here has from its library base too
+    const first = this.symbolTables.lookupFunctionBlock(
+      (this.ast && undeclaredFbAncestor(typeName, this.ast)) ?? typeName,
+    );
     if (first === undefined || first.libraryName === undefined) {
       return undefined;
     }

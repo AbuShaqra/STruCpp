@@ -35,6 +35,7 @@ import type {
   FunctionDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  ReferenceKind,
   TypeReference,
   VarBlock,
   VarDeclaration,
@@ -223,7 +224,15 @@ const partialInitializers = new WeakMap<CompilationUnit, Array<() => void>>();
  * type's default. Runs once the shapes are checked, which see the lists as
  * written, and before the type checks, which see every value.
  */
-export function completePartialInitializers(unit: CompilationUnit): void {
+export function completePartialInitializers(
+  unit: CompilationUnit,
+  /** The declared type of a library STRUCT's or block's member. */
+  libraryMember?: LibraryMember,
+): void {
+  const known = unitShapes.get(unit);
+  if (known !== undefined && libraryMember !== undefined) {
+    known.libraryMember = libraryMember;
+  }
   for (const complete of partialInitializers.get(unit) ?? []) complete();
   partialInitializers.delete(unit);
   const shapes = unitShapes.get(unit);
@@ -247,8 +256,12 @@ function completeStructInitializers(
   });
 }
 
+/** The declared type of member `member` of the library type `owner`; undefined for any other. */
+type LibraryMember = (owner: string, member: string) => ValueType | undefined;
+
 /** The type a value of `type` has, as the completion needs it. */
 interface ValueType {
+  referenceKind?: ReferenceKind;
   name: string;
   elementTypeName?: string;
   elementReferenceChain?: readonly unknown[];
@@ -404,19 +417,22 @@ function completeStructInitializer(
   unitName: UnitName = (n) => n,
 ): void {
   const fields = memberFieldsOf(unit, unitName(typeName));
-  if (fields === undefined) return;
   for (const el of init.elements) {
-    const field = fields.find((f) =>
-      f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
-    );
-    if (field === undefined) continue;
     const value = el.value;
     if (
-      value.kind === "ArrayLiteralExpression" ||
-      value.kind === "StructInitializerExpression"
+      value.kind !== "ArrayLiteralExpression" &&
+      value.kind !== "StructInitializerExpression"
     ) {
-      completeValueInitializer(value, field.type, unit, shapes, unitName);
+      continue;
     }
+    const type =
+      fields?.find((f) =>
+        f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
+      )?.type ?? shapes.libraryMember?.(typeName, el.name);
+    if (type === undefined || (type.referenceKind ?? "none") !== "none") {
+      continue;
+    }
+    completeValueInitializer(value, type, unit, shapes, unitName);
   }
 }
 
@@ -751,6 +767,7 @@ interface TypeShapes {
   arrays: Map<string, ArrayShape>;
   /** Lower bound of each subrange TYPE with an integer-literal bound. */
   subrangeLows: Map<string, Expression>;
+  libraryMember?: LibraryMember;
 }
 
 export interface ArrayShape {
