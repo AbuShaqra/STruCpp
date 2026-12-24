@@ -12278,6 +12278,7 @@ export class SemanticAnalyzer {
       resolvedLibraries,
       {
         enabled: hasFeature(this.features, FEATURES.library_namespaces),
+        wordCounters: hasFeature(this.features, FEATURES.word_counters),
         featureMessage: (construct) =>
           this.featureMessage(FEATURES.library_namespaces, construct),
         lowerWhenDisabled: true,

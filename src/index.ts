@@ -2820,6 +2820,7 @@ function runPipeline(
         // A library compile renames nothing: its archive would record the renamed names
         ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
+        wordCounters: hasFeature(dialect.features, FEATURES.word_counters),
         warn: (message, span) =>
           warnings.push({
             message,

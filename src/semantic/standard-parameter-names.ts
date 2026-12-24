@@ -42,6 +42,7 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import {
@@ -59,7 +60,14 @@ const STANDARD_FUNCTIONS = "IEC-STD-FUNCTIONS";
 
 type Names = Readonly<Record<string, string>>;
 
-const COUNTER_TYPES = ["", "_DINT", "_LINT", "_UDINT", "_ULINT"];
+const COUNTER_TYPES = [
+  "",
+  "_DINT",
+  "_LINT",
+  "_UDINT",
+  "_ULINT",
+  WORD_COUNTER_SUFFIX,
+];
 
 /** Standard block → TwinCAT's name → the declared name. */
 const BLOCK_NAMES = new Map<string, Names>([

@@ -106,6 +106,7 @@ const EXPECTED_FEATURE_IDS = [
   "strict_enumerations",
   "var_in_out_constant",
   "dynamic_creation_attribute",
+  "word_counters",
 ];
 
 const DEFAULT_FEATURE_IDS = [

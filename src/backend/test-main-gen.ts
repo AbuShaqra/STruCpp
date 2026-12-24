@@ -263,6 +263,7 @@ function emitTestMain(
           options.libraryArchives ?? [],
           {
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
+            wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
             lowerWhenDisabled: true,
             featureMessage: (construct) =>
               featureRefusalMessage(

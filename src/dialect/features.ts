@@ -529,6 +529,11 @@ export const FEATURES = Object.freeze(
         "__NEW of a FUNCTION_BLOCK, STRUCT or UNION needs {attribute 'enable_dynamic_creation'} on it",
       constructs: ["{attribute 'enable_dynamic_creation'}"],
     },
+    word_counters: {
+      docs: "`CTU`, `CTD` and `CTUD` of the bundled library, bare or as `iec_standard_fb.CTU`, count in WORD: `PV` and `CV` go to 65535; without the feature they are INT, as in IEC 61131-3. A CTU of the sources or of another library stays as declared, and a library keeps the counters it was compiled with",
+      summary: "CTU, CTD and CTUD with WORD values",
+      constructs: ["PV and CV of CTU, CTD and CTUD"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

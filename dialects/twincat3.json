@@ -88,7 +88,8 @@
     "enum_as_number",
     "var_stat",
     "strict_enumerations",
-    "dynamic_creation_attribute"
+    "dynamic_creation_attribute",
+    "word_counters"
   ],
   "semantics": {}
 }
