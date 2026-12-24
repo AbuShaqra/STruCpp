@@ -34,7 +34,17 @@ FUNCTION_BLOCK B1 EXTENDS B0 END_FUNCTION_BLOCK
 TYPE RB0 : REFERENCE TO B0; AL1 : B1; END_TYPE
 FUNCTION GF : INT VAR_INPUT x : RB0; END_VAR GF := x.o; x.o := 8; END_FUNCTION
 FUNCTION_BLOCK FH VAR_INPUT s : RST; END_VAR END_FUNCTION_BLOCK
+TYPE PAR : POINTER TO AR; RAI : REFERENCE TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION TI : INT VAR_INPUT x : REFERENCE TO INT; END_VAR TI := x; x := x + 1; END_FUNCTION
+FUNCTION GT : INT VAR_INPUT x : RST; END_VAR GT := x.a; END_FUNCTION
+FUNCTION GS : INT VAR_INPUT x : RSR; END_VAR GS := x; END_FUNCTION
+FUNCTION_BLOCK FP VAR n : ST; k : INT := 6; END_VAR
+PROPERTY PUBLIC S : ST GET S := n; END_GET END_PROPERTY
+PROPERTY PUBLIC PP : POINTER TO INT GET PP := ADR(k); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
 `;
+const PROPERTY =
+  "REFERENCE TO input 'x' needs a variable to refer to, not the value a PROPERTY gives";
 
 const library = (): StlibArchive => {
   const { archive, errors } = compileStlib(
@@ -66,6 +76,26 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
     ]);
   });
 
+  it("an INT for a reference to a subrange, a member of a PROPERTY's value", () => {
+    expect(errorsOf("i : INT;", "r := GS(i);")).toEqual([
+      "REFERENCE TO SR cannot refer to an INT variable",
+    ]);
+    expect(errorsOf("f : FP;", "r := TI(f.S.a);")).toEqual([PROPERTY]);
+    expect(errorsOf("i : INT; z : RSR;", "z REF= i;")).toEqual([
+      "REFERENCE TO SR cannot refer to an INT variable",
+    ]);
+    expect(errorsOf("h : H;", "r := GT(h);")).toEqual([
+      "REFERENCE TO ST cannot refer to a H variable",
+    ]);
+    for (const value of ["S.a", "THIS^.S.a", "SUPER^.S.a"]) {
+      expect(
+        build(
+          `FUNCTION_BLOCK FD EXTENDS FP METHOD PUBLIC M : INT M := TI(${value}); END_METHOD END_FUNCTION_BLOCK PROGRAM Main VAR r : INT; f : FD; END_VAR r := f.M(); END_PROGRAM`,
+        ).errors.map((e) => e.message),
+      ).toEqual([PROPERTY]);
+    }
+  });
+
   it.each([
     [
       "s : ST := [5];",
@@ -76,6 +106,7 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       "(name := value, ...) takes no further parentheses",
     ],
     ["s : ST := EN.Bb;", "Cannot assign EN to ST"],
+    ["s : ST := Bb;", "Cannot assign EN to ST"],
     ["a : AR := -1;", "Cannot assign a single value to an array"],
     ["a : AR := 1 + 2;", "Cannot assign a single value to an array"],
     ["s : ST; a : AR := s;", "Cannot assign a structure to an array"],
@@ -131,6 +162,16 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
           "h.s REF= e; h.i REF= j; r[0] := h.s.a; r[1] := h.i; h.s.a := 8; f(s := e); r[2] := f.s.a; h.i := 9; r[3] := j;",
         ),
       ).toBe("5 7 8 9");
+    });
+
+    it("what a pointer points to, pointers and arrays behind an alias", () => {
+      expect(
+        run(
+          "pointers",
+          "i : INT := 4; p : POINTER TO INT := ADR(i); f : FP; a : AR := [1, 2]; q : POINTER TO AR := ADR(a); x : REFERENCE TO PAR; y : RAI REF= a;",
+          "r[0] := TI(p^) * 10 + i; r[1] := TI(f.PP^) + TI(f.PP^); x REF= q; r[2] := x^[1]; r[3] := y[0];",
+        ),
+      ).toBe("45 13 2 1");
     });
 
     it("an alias of a derived block for a reference to its base", () => {
