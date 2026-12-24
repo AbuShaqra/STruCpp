@@ -5,7 +5,7 @@
  * whatever it was compiled together with: C++ names, positions and
  * documentation are left out, names are as declared and in upper case.
  */
-import { declaredBeside } from "./clash-renames.js";
+import { clashRenamedName, declaredBeside } from "./clash-renames.js";
 import type {
   LibraryFBEntry,
   LibraryFunctionEntry,
@@ -32,7 +32,10 @@ export function declaredNamesOf(archive: StlibArchive): DeclaredNames {
   };
   for (const chunk of archive.chunks ?? []) {
     for (const { library, name } of chunk.deps) {
-      add(name, declaredBeside(name, library));
+      const declared = declaredBeside(name, library);
+      add(name, declared);
+      // As a manifest names it where it is emitted under its own name
+      add(clashRenamedName(declared, library), declared);
     }
   }
   const m = archive.manifest;
