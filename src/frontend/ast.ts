@@ -53,6 +53,11 @@ export interface TypedNode extends ASTNode {
   realStoredAs?: string;
   /** Set by the type checker on a TIME, DATE, TOD or DT stored in an alias of its long form, which C++ holds without a wrapper. */
   storedInLongForm?: true;
+  /** Set by the type checker on an argument C++ would cut to the base of the parameter's subrange: checked where it is passed. */
+  passedToSubrange?: {
+    type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
+    name: string;
+  };
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */

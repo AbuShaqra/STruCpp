@@ -81,6 +81,29 @@ export function integerTypeRange(
   return { min: -half, max: half - 1n };
 }
 
+/** The integer type of a bit string's range; any other name as it is. */
+const BIT_STRING_AS_INTEGER: Readonly<Partial<Record<string, string>>> = {
+  BYTE: "USINT",
+  WORD: "UINT",
+  DWORD: "UDINT",
+  LWORD: "ULINT",
+};
+
+/** Whether every value of elementary type `from` is one of the integer or bit string type `to` (canonical names). */
+export function everyValueFits(from: string, to: string): boolean {
+  if (from === "BOOL") return true;
+  const range = (name: string): { min: bigint; max: bigint } | undefined =>
+    integerTypeRange(BIT_STRING_AS_INTEGER[name] ?? name);
+  const source = range(from);
+  const target = range(to);
+  return (
+    source !== undefined &&
+    target !== undefined &&
+    source.min >= target.min &&
+    source.max <= target.max
+  );
+}
+
 /**
  * The characters of a typed character literal (`CHAR#'A'`, `WCHAR#"$20AC"`),
  * after its `$` escapes: Windows-1252 bytes for CHAR (-1 for a character that

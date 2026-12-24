@@ -267,6 +267,7 @@ import {
 import { FbExitPlan } from "./fb-exit.js";
 import {
   exactIntegerLiteralValue,
+  everyValueFits,
   integerTypeRange,
   untypedIntegerConstant,
   type UntypedIntegerCache,
@@ -276,7 +277,11 @@ import {
   typeUntypedNot,
   untypedNotTarget,
 } from "./untyped-not.js";
-import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import {
+  foldIntegerConstant,
+  foldStoredConstant,
+  subrangeBounds,
+} from "./subrange-values.js";
 import { fateOfStore } from "./store-fate.js";
 import {
   inputOrderKnown,
@@ -5006,6 +5011,14 @@ export class TypeChecker {
           true,
         );
       }
+      if (
+        t.defaultValue &&
+        t.definition.kind === "SubrangeDefinition" &&
+        !this.elementExpressions.has(t.defaultValue)
+      ) {
+        this.typeInitializerCalls(t.defaultValue);
+        this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
+      }
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
@@ -5782,13 +5795,14 @@ export class TypeChecker {
     const timer = this.stdTimerName(owner);
     if (timer === undefined) return false;
     const scope = this.initializerScope ?? this.symbolTables.globalScope;
-    if (this.storedElementaryName(el.value, scope) !== "LTIME") return false;
+    if (this.initialValueElementaryName(el.value, scope) !== "LTIME")
+      return false;
     this.checkLtimePreset(timer, el.value, scope);
     return true;
   }
 
   /** The elementary type of an initial value, which may not be typed yet. */
-  private storedElementaryName(
+  private initialValueElementaryName(
     value: Expression,
     scope: Scope,
   ): string | undefined {
@@ -6544,7 +6558,7 @@ export class TypeChecker {
    * FUNCTION's value is graded by checkElementExpression.
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
-    const t = canonicalElementaryName(this.elementaryAliasName(targetName));
+    const t = this.storedElementaryName(targetName);
     if (this.elementaryTypes[t] === undefined) return;
     const strictOrIec = this.strict || this.inOutErrors;
     const constant = untypedIntegerConstant(value);
@@ -6643,6 +6657,9 @@ export class TypeChecker {
     );
   }
 
+  /** Numbers warned about by warnNumberIntoBool. */
+  private boolNumbersWarned = new WeakSet<Expression>();
+
   /** `b := 2`: an untyped number other than 0 and 1 stored in a BOOL. */
   private warnNumberIntoBool(targetName: string, value: Expression): void {
     const literal = unparenthesized(value);
@@ -6652,10 +6669,12 @@ export class TypeChecker {
       (literal.typePrefix ?? "") !== "" ||
       (literal.literalType !== "INT" && literal.literalType !== "REAL") ||
       literal.value === 0 ||
-      literal.value === 1
+      literal.value === 1 ||
+      this.boolNumbersWarned.has(literal)
     ) {
       return;
     }
+    this.boolNumbersWarned.add(literal);
     const { startLine, startCol, file } = value.sourceSpan;
     this.addWarning(
       `The number ${literal.rawValue} stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE`,
@@ -6734,9 +6753,7 @@ export class TypeChecker {
       if (short === "DT" || short === "LDT") return "dt";
       return "number";
     };
-    const target = canonicalElementaryName(
-      this.elementaryAliasName(targetName),
-    );
+    const target = this.storedElementaryName(targetName);
     const targetKind = kindOf(target);
     if (targetKind === undefined || this.reportedCharValues.has(value)) return;
     // Typed without resolving the expression (that would retype it for
@@ -6782,7 +6799,7 @@ export class TypeChecker {
       }
     }
     if (valueName === undefined) return;
-    const source = canonicalElementaryName(this.elementaryAliasName(valueName));
+    const source = this.storedElementaryName(valueName);
     const valueType = this.elementaryTypes[source];
     const valueKind = kindOf(source);
     if (valueType === undefined || valueKind === undefined) return;
@@ -27405,6 +27422,12 @@ export class TypeChecker {
         ) {
           continue;
         }
+        this.checkSubrangeArgument(
+          { name, type: input.type, inOut: false },
+          arg.value,
+          scope,
+        );
+        if (this.errors.length > before) continue;
         const target =
           this.elementaryTypes[input.type.name.toUpperCase()] ??
           this.symbolTables.lookupType(input.type.name)?.resolvedType;
@@ -31906,17 +31929,74 @@ export class TypeChecker {
       if (arg.isOutput || this.outsideSubrangeReported.has(arg.value)) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
-      const errors = this.errors.length;
-      this.refuseOutsideSubrange(
-        input.type,
-        ` of input '${input.name}'`,
-        arg.value,
-        scope,
-      );
-      if (this.errors.length > errors) {
-        this.outsideSubrangeReported.add(arg.value);
-      }
+      this.checkSubrangeArgument(input, arg.value, scope);
     });
+  }
+
+  /** `value` passed to `input`: a constant outside its subrange is refused, a value C++ would cut is marked. */
+  private checkSubrangeArgument(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (this.outsideSubrangeReported.has(value)) return;
+    const errors = this.errors.length;
+    this.refuseOutsideSubrange(
+      input.type,
+      ` of ${input.inOut ? "VAR_IN_OUT" : "input"} '${input.name}'`,
+      value,
+      scope,
+    );
+    if (this.errors.length > errors) {
+      this.outsideSubrangeReported.add(value);
+      return;
+    }
+    if (this.cutIntoSubrange(input, value, scope)) {
+      value.passedToSubrange = { type: input.type, name: input.name };
+    }
+  }
+
+  /**
+   * Whether C++ may cut `value` to the base type of the subrange `type` when
+   * it is passed, ahead of the callee's own check: a type with values the base
+   * has not, or the values of a list. A VAR_IN_OUT CONSTANT has no such check.
+   */
+  private cutIntoSubrange(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const { type } = input;
+    if ((type.referenceKind ?? "none") !== "none") return false;
+    const inner = unparenthesized(value);
+    if (
+      inner.kind === "ArrayLiteralExpression" ||
+      inner.kind === "StructInitializerExpression"
+    ) {
+      return true;
+    }
+    if (type.arrayDimensions !== undefined) return false;
+    const subrange = this.subrangeThroughAliases(type.name);
+    if (
+      subrange === undefined ||
+      foldIntegerConstant(value, scope, true) !== undefined
+    ) {
+      return false;
+    }
+    if (input.inOut) return true;
+    const valueType = value.resolvedType;
+    if (valueType === undefined) return true;
+    if (valueType.typeKind !== "elementary") return false;
+    const from = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((valueType as ElementaryType).name)),
+    );
+    return (
+      strictKind(from) !== undefined &&
+      !everyValueFits(
+        from,
+        canonicalElementaryName(this.subrangeBase(subrange)),
+      )
+    );
   }
 
   /**
@@ -31943,7 +32023,7 @@ export class TypeChecker {
       (upper) => this.symbolTables.lookupType(upper)?.declaration,
     );
     if (range === undefined) return;
-    const v = foldIntegerConstant(value, scope, true);
+    const v = foldStoredConstant(value, scope);
     if (v === undefined || (v >= range.lo && v <= range.hi)) return;
     const stored =
       typeof target === "string"
@@ -32367,9 +32447,7 @@ export class TypeChecker {
           _isTypeInCategory(targetType, "ANY_NUM") ||
           _isTypeInCategory(targetType, "ANY_BIT")
         ) {
-          if (argument === undefined) {
-            this.warnNumberIntoBool((targetType as ElementaryType).name, value);
-          }
+          this.warnNumberIntoBool((targetType as ElementaryType).name, value);
           return;
         }
       }
@@ -36332,6 +36410,7 @@ export class TypeChecker {
       this.validateReadOnlyArrayLiteral(input, literal, scope);
     }
     const valueType = value.resolvedType ?? this.resolveExprType(value, scope);
+    this.checkSubrangeArgument(input, value, scope);
     const targetType = this.resolveNamedType(input.type.name);
     if (
       valueType !== undefined &&
@@ -39176,6 +39255,10 @@ export class TypeChecker {
       }`;
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
+      // Checked before C++ cuts each element to the base of a subrange
+      if (input !== undefined) {
+        value.passedToSubrange = { type: targetType, name: input };
+      }
       const message = `Implicit narrowing conversion of each element: ${describe(actual)} stored in ${into}`;
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
@@ -40566,6 +40649,18 @@ export class TypeChecker {
   private elementaryAliasName(name: string): string {
     const base = canonicalElementaryName(this.aliasBase(name));
     return this.elementaryTypes[base] !== undefined ? base : name.toUpperCase();
+  }
+
+  /** The canonical elementary type an alias or subrange named `name` holds; `name` for any other type. */
+  private storedElementaryName(name: string): string {
+    const elementary = this.elementaryAliasName(name);
+    const base = this.subrangeBase(this.aliasBase(name));
+    const kind = strictKind(base);
+    // A subrange of another type is refused itself
+    return this.elementaryTypes[elementary] === undefined &&
+      (kind === "int" || kind === "bit")
+      ? base
+      : elementary;
   }
 
   /** A library type's alias definition, when it records its base; undefined otherwise. */
@@ -54087,7 +54182,7 @@ export class TypeChecker {
     if (name === "TIME_TO_LTIME" || name === "TO_LTIME") {
       const from = args[0]?.value;
       return from !== undefined &&
-        this.storedElementaryName(from, scope) === "TIME"
+        this.initialValueElementaryName(from, scope) === "TIME"
         ? "yes"
         : "unknown";
     }
@@ -54456,6 +54551,8 @@ export class TypeChecker {
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
     if (en === undefined) return;
+    // Refused below, not warned about
+    this.boolNumbersWarned.add(unparenthesized(en.value));
     const reported = this.errors.length + this.warnings.length;
     this.checkArgumentValue("BOOL", en.value, scope);
     // A number is assignable to BOOL, but EN is a condition
@@ -54489,7 +54586,9 @@ export class TypeChecker {
   ): void {
     if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
     this.markUnwrappedStore(typeName, value.resolvedType, value, true);
-    const base = canonicalElementaryName(this.aliasBase(typeName));
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(typeName)),
+    );
     const target = this.elementaryTypes[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
     // CHAR and WCHAR inputs have their own check (adaptCharArguments).
