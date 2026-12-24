@@ -128,6 +128,7 @@ export function applyTypeDefaults(
     });
   }
   const shapes = typeShapesOf(unit, library);
+  unitShapes.set(unit, shapes);
   const { defaults, aliasTargets } = shapes;
   if (
     defaults.size === 0 &&

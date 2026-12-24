@@ -709,8 +709,9 @@ export function literalTemporalType(expr: Expression): string | undefined {
     : undefined;
 }
 
-/** The integer and bit string types (BOOL aside) a folded constant is cast to. */
+/** The number and bit string types a folded constant is cast to. */
 const FOLDED_CAST_TYPES: ReadonlySet<string> = new Set([
+  "BOOL",
   "REAL",
   "LREAL",
   "BYTE",

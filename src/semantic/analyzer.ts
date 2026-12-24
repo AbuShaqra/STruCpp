@@ -1202,7 +1202,13 @@ export class SemanticAnalyzer {
   /** Two passes may find the same error (`ADR(3)`): it is reported once. */
   private dropRepeatedErrors(): void {
     const seen = new Set<string>();
+    const place = (e: CompileError): string =>
+      `${e.file ?? ""}:${e.line}:${e.column}`;
+    const told = new Set(
+      this.errors.filter((e) => !this.typeNameErrors.has(e)).map(place),
+    );
     this.errors = this.errors.filter((e) => {
+      if (this.typeNameErrors.has(e) && told.has(place(e))) return false;
       const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -4018,7 +4024,7 @@ export class SemanticAnalyzer {
     this.validateStringLiteralLengths(ast);
     this.validateIntegerLiteralRange([ast]);
     this.validateStringLiteralCharset(ast);
-    this.validateLtimeLiteralRange(ast);
+    this.validateLtimeLiteralRange([ast]);
     this.validateRealLiteralRange([ast]);
   }
 
@@ -5395,15 +5401,28 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an LTIME literal outside the signed 64-bit nanosecond range LTIME
-   * holds (about 106751 days either way).
+   * Reject an LTIME or LDT literal outside the signed 64-bit nanosecond range
+   * they hold (about 106751 days either way).
    */
-  private validateLtimeLiteralRange(ast: CompilationUnit): void {
-    walkAST(ast, (node) => {
+  private validateLtimeLiteralRange(roots: readonly ASTNode[]): void {
+    walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
       if (!this.checkTemporalLiteral(literal)) return;
+      if (literal.literalType === "LDATE_AND_TIME") {
+        const ns = parseDtLiteralToNs(String(literal.value));
+        if (ns < -(2n ** 63n) || ns >= 2n ** 63n) {
+          const at = literal.sourceSpan;
+          this.addError(
+            `LDT literal '${literal.rawValue}' is outside the LDT range (LDT#1677-09-21-00:12:43.145224192 to LDT#2262-04-11-23:47:16.854775807)`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+        return;
+      }
       if (literal.literalType !== "LTIME") return;
       const ns = exactTimeLiteralNanoseconds(literal.rawValue);
       if (ns >= -(2n ** 63n) && ns < 2n ** 63n) return;
@@ -5421,7 +5440,8 @@ export class SemanticAnalyzer {
    * Reject a typed integer literal whose value its prefix type cannot hold
    * (`SINT#200`, `USINT#-1`, `BYTE#256`). A based payload (`2#`, `8#`, `16#`)
    * on a signed type is a bit pattern: it is accepted when it fits the type's
-   * width (`INT#16#FFFF`).
+   * width (`INT#16#FFFF`). A REAL payload (`INT#5.7`) is no integer, and a
+   * BOOL is 0, 1, FALSE or TRUE.
    */
   private validateTypedLiteralRange(literal: LiteralExpression): void {
     const raw = literal.rawValue;
@@ -5433,6 +5453,25 @@ export class SemanticAnalyzer {
         ? { min: 0n, max: (1n << BigInt(BIT_STRING_BITS[prefix])) - 1n }
         : undefined);
     const exact = exactIntegerLiteralValue(payload);
+    const isBool = prefix === "BOOL";
+    const refusal =
+      exact === undefined &&
+      (range !== undefined || isBool) &&
+      /^[+-]?[0-9_]+[.eE]/.test(payload)
+        ? `takes ${isBool ? "0, 1, FALSE or TRUE" : "an integer"}, not the REAL ${payload}`
+        : isBool && exact !== undefined && exact !== 0n && exact !== 1n
+          ? `is no BOOL: it takes 0, 1, FALSE or TRUE`
+          : undefined;
+    if (refusal !== undefined) {
+      const { startLine, startCol, file } = literal.sourceSpan;
+      this.addError(
+        `Typed literal '${raw}' ${refusal}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     if (range === undefined || exact === undefined) return;
     if (exact >= range.min && exact <= range.max) return;
     const bitPattern =
@@ -12300,6 +12339,7 @@ export class SemanticAnalyzer {
           if (
             expr.namesType !== true &&
             expr.typedLiteral !== true &&
+            !this.addressedOperands.has(expr) &&
             expr.fieldAccess.length === 0 &&
             expr.accessChain?.some((step) => step.kind === "field") !== true
           ) {
@@ -12388,6 +12428,9 @@ export class SemanticAnalyzer {
           }
           this.checkOutputTarget(arg);
           if (arg.isOutput) this.storedTargets.add(arg.value);
+          if (expr.functionName.toUpperCase() === "ADR") {
+            this.markAddressed(arg.value);
+          }
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -12445,6 +12488,7 @@ export class SemanticAnalyzer {
         this.checkExpressionForUndeclaredVars(expr.expression, scope, ctx);
         break;
       case "RefExpression":
+        this.markAddressed(expr.operand);
         this.checkExpressionForUndeclaredVars(expr.operand, scope, ctx);
         break;
       case "DrefExpression":
@@ -13348,6 +13392,18 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** What refuseTypeName reported; any other error at its place says more. */
+  private readonly typeNameErrors = new WeakSet<CompileError>();
+
+  /** Operands of ADR, REF and MOCK, whose own check refuses the name of a type. */
+  private addressedOperands = new WeakSet<Expression>();
+
+  private markAddressed(operand: Expression): void {
+    let inner = operand;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    this.addressedOperands.add(inner);
+  }
+
   /** Expressions a statement or a call stores into, for the wording of refuseTypeName. */
   private storedTargets = new WeakSet<Expression>();
 
@@ -13389,6 +13445,7 @@ export class SemanticAnalyzer {
       span.startCol,
       span.file,
     );
+    this.typeNameErrors.add(this.errors[this.errors.length - 1]!);
   }
 
   /**
@@ -14432,6 +14489,7 @@ export class SemanticAnalyzer {
     this.validateStructInitializerPlacement(nodes);
     this.validateArrayLiteralPlacement(nodes);
     this.validateIntegerLiteralRange(nodes);
+    this.validateLtimeLiteralRange(nodes);
     this.validateRealLiteralRange(nodes);
     this.validateSubrangeInitialValues(ast, nodes);
     validateUnionInitializers(
@@ -15498,6 +15556,7 @@ export class SemanticAnalyzer {
     ctx: UndeclaredVarContext,
   ): void {
     const before = this.errors.length;
+    if (this.mockTargetAst !== undefined) this.markAddressed(instance);
     this.checkExpressionForUndeclaredVars(instance, scope, ctx);
     if (this.errors.length > before || this.mockTargetAst === undefined) return;
     const tables = this.symbolTables;

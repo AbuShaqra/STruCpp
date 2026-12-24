@@ -2471,6 +2471,34 @@ class BoundResolver {
     }
   }
 
+  /**
+   * The first `+`, `-` or `*` in `expr` whose exact value is outside the DINT,
+   * LINT, UDINT or ULINT a statement computes it in, where it would wrap.
+   */
+  overflow(expr: Expression): { value: bigint; type: string } | undefined {
+    let found: { value: bigint; type: string } | undefined;
+    walkAST(expr, (node) => {
+      if (found !== undefined) return false;
+      if (node.kind !== "BinaryExpression") return undefined;
+      const operation = node as BinaryExpression;
+      if (!["+", "-", "*"].includes(operation.operator)) return undefined;
+      const type = this.writtenType(operation);
+      const range = /^U?[DL]INT$/.test(type ?? "")
+        ? integerTypeRange(type!)
+        : undefined;
+      const value = range && this.exact(operation);
+      if (
+        range !== undefined &&
+        value !== undefined &&
+        (value < range.min || value > range.max)
+      ) {
+        found = { value, type: type! };
+      }
+      return undefined;
+    });
+    return found;
+  }
+
   /** The type of `expr` where it is known to be no integer or bit string (`1.5`, `TRUE`, a REAL constant); else undefined. */
   nonIntegerType(expr: Expression): string | undefined {
     switch (expr.kind) {
@@ -3788,6 +3816,7 @@ export function resolveArrayBounds(
     }
     return result;
   };
+  const warnedBounds = new WeakSet<Expression>();
   const bound = (expr: Expression): number | undefined => {
     const result = evaluate(expr, "an ARRAY");
     // A bound of constants is used exactly (a sum past 2^53 is not a double)
@@ -3798,7 +3827,20 @@ export function resolveArrayBounds(
         : "value" in result && Number.isSafeInteger(result.value)
           ? result.value
           : undefined;
-    if (value !== undefined) return value;
+    if (value !== undefined) {
+      const past = warnedBounds.has(expr) ? undefined : resolver.overflow(expr);
+      if (past !== undefined) {
+        warnedBounds.add(expr);
+        errors.push(
+          diagnostic(
+            expr,
+            `The ARRAY bound computes ${past.value}, outside ${past.type}, the type of its constants: a statement wraps it, a bound does not`,
+            "warning",
+          ),
+        );
+      }
+      return value;
+    }
     if (exact !== undefined || "value" in result) {
       errors.push(
         diagnostic(

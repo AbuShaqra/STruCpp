@@ -133,6 +133,7 @@ x := 1 + Fx(a := 3); r[7] := x;
 x := 1 + Fx(EN := z > 0, a := 3, ENO => b); r[8] := x; r[9] := BOOL_TO_DINT(b);`,
     ),
     expected: "9 0 0 9 5 11 1 4 1 0",
+    vendor: true, // Positional arguments beside `o =>`: refused under iec-3
   },
   {
     name: "the EN a METHOD declares, through an INTERFACE and bare",
@@ -178,6 +179,7 @@ s.k(FALSE, 1); l[1].EN := FALSE; l[1](i := 1); r[8] := s.k.o + l[1].o;
 d(); r[9] := d.o;`,
     ),
     expected: "0 11 9 0 0 0 0 100 0 1",
+    vendor: true, // Positional arguments beside `o =>`: refused under iec-3
   },
   {
     name: "the receiver of a METHOD call before its arguments, an element",
@@ -338,9 +340,9 @@ Kb := 2;
 END_FUNCTION_BLOCK
 ${main("k : Kb;", "k(); Kb();")}`),
     ).toEqual([
+      "'Kb' names a function block, not a variable",
+      "'Kb' names a function block, not a variable",
       "Cannot call 'Kb': it is a FUNCTION_BLOCK type, not a function or function block instance",
-      "'Kb' names a function block, not a variable",
-      "'Kb' names a function block, not a variable",
     ]);
     expect(
       errorsOf(main("x : INT;", "Al := 1; x := TO_INT(Motor);"), {
