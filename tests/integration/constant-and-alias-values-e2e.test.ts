@@ -113,6 +113,90 @@ END_PROGRAM`;
   });
 });
 
+describe("a FUNCTION called without a required input", () => {
+  const F1 =
+    "FUNCTION F1 : INT VAR_INPUT a : INT; b : INT := 2; END_VAR F1 := a; END_FUNCTION\n";
+  const MISSING = "'F1' is missing required input: A";
+  const initials: Record<string, (value: string) => string> = {
+    ...Object.fromEntries(
+      ["initial", "global"].map((place) => [
+        place,
+        (value: string) => program(places("INT", value)[place]!),
+      ]),
+    ),
+    expression: (v) =>
+      `PROGRAM Main VAR x : INT := 1 + ABS(${v}); END_VAR ; END_PROGRAM`,
+    element: (v) =>
+      `PROGRAM Main VAR x : ARRAY[0..1] OF INT := [${v}, 1]; END_VAR ; END_PROGRAM`,
+    "block input": (v) =>
+      `FUNCTION_BLOCK G VAR_INPUT a : INT; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR x : G := (a := ${v}); END_VAR ; END_PROGRAM`,
+    "input default": (v) =>
+      `FUNCTION H : INT VAR_INPUT x : INT := ${v}; END_VAR H := x; END_FUNCTION`,
+    "METHOD variable": (v) =>
+      `FUNCTION_BLOCK G METHOD PUBLIC Q VAR x : INT := ${v}; END_VAR ; END_METHOD END_FUNCTION_BLOCK`,
+    "TYPE default": (v) =>
+      `TYPE AL : INT := ${v}; END_TYPE PROGRAM Main VAR x : AL; END_VAR ; END_PROGRAM`,
+  };
+
+  it("is an error in every initial value, as in a body", () => {
+    for (const [place, source] of Object.entries(initials)) {
+      for (const options of [{}, IEC3, STRICT]) {
+        for (const call of ["F1()", "F1(b := 1)"]) {
+          expect(check(F1 + source(call), options).messages, place).toContain(
+            MISSING,
+          );
+        }
+      }
+      expect(check(F1 + source("F1(3)")).messages, place).toEqual([]);
+      expect(check(F1 + source("F1(a := 3)")).messages, place).toEqual([]);
+    }
+  });
+
+  it("names a wrong argument only once", () => {
+    expect(check(F1 + initials.initial!("F1(zz := 1)")).messages).toEqual([
+      "Function 'F1' has no parameter named 'ZZ'",
+    ]);
+  });
+
+  it("is none where a METHOD of the block has the name", () => {
+    expect(
+      check(
+        `${F1}FUNCTION_BLOCK B VAR x : INT := F1(); END_VAR METHOD PUBLIC F1 : INT F1 := 4; END_METHOD END_FUNCTION_BLOCK`,
+      ).messages,
+    ).toEqual([]);
+  });
+});
+
+describe("an element of an initial value that reads a member", () => {
+  const TYPES = `TYPE S : STRUCT i : INT; d : DINT := 3; r : REAL := 40000.5; END_STRUCT; AI : INT; END_TYPE
+FUNCTION_BLOCK FO VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : DINT := 3; END_VAR METHOD PUBLIC M : DINT M := 5; END_METHOD END_FUNCTION_BLOCK
+`;
+  const main = (vars: string) =>
+    `${TYPES}PROGRAM Main VAR f : FO; s : S; ad : ARRAY[0..1] OF DINT; q : DINT; pd : REF_TO DINT := REF(q); ${vars} END_VAR ; END_PROGRAM`;
+  const NARROW = "Implicit narrowing conversion from DINT to INT";
+
+  it("is graded as the same initial value of a variable", () => {
+    for (const read of ["f.o", "(f.o)", "s.d", "ad[0]", "pd^", "f.M()"]) {
+      for (const vars of [
+        `x : INT := ${read};`,
+        `x : ARRAY[0..1] OF INT := [${read}, 1];`,
+        `x : ARRAY[0..1] OF INT := [2(${read})];`,
+        `x : ARRAY[0..0] OF AI := [${read}];`,
+        `x : S := (i := ${read});`,
+        `x : FO := (a := ${read});`,
+      ]) {
+        const { messages, warned } = check(main(vars));
+        expect(messages, vars).toEqual([]);
+        expect(warned, vars).toEqual([NARROW]);
+        expect(check(main(vars), STRICT).messages, vars).toHaveLength(1);
+      }
+      expect(
+        check(main(`x : ARRAY[0..0] OF DINT := [${read}];`)).warned,
+      ).toEqual([]);
+    }
+  });
+});
+
 describe.skipIf(!hasGpp)("stored values (g++)", () => {
   let tempDir: string;
   let pchPath: string;
@@ -268,5 +352,16 @@ a := MIN(u, ${K}); b := MAX(u, ${K}); c := MIN(i, ${K}); END_PROGRAM`,
         ["a", "b", "c"],
       ),
     ).toEqual(["5", K, `-${K}`]);
+  });
+
+  it("truncates and saturates a REAL in an initial value of an integer, an alias and an element", () => {
+    expect(
+      run(
+        `TYPE S : STRUCT r : REAL := 40000.5; END_STRUCT; AI : INT; END_TYPE
+PROGRAM Main VAR s : S; r : REAL := 40000.5; v : ARRAY[0..0] OF INT := [s.r]; w : ARRAY[0..0] OF AI := [r];
+c : AI := s.r; d : AI := r; e : INT := s.r; a : INT; b : INT; END_VAR a := v[0]; b := w[0]; END_PROGRAM`,
+        ["a", "b", "c", "d", "e"],
+      ),
+    ).toEqual(Array<string>(5).fill("32767"));
   });
 });

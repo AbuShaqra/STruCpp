@@ -5972,7 +5972,8 @@ export class TypeChecker {
       strictKind(canonicalElementaryName(this.elementaryAliasName(type))) ===
       "real"
     ) {
-      value.narrowedTo = target;
+      if (kind === "bool") value.narrowedTo = target;
+      else value.realStoredAs = target;
     }
   }
 
@@ -6099,8 +6100,8 @@ export class TypeChecker {
    * An array or structure initializer element of a number kind, graded as a
    * scalar initial value is: the implicit narrowing warning (`[DINT#5]` into
    * INT), the --strict conversion errors (`[2.7]` into INT) and, under iec-3
-   * and --strict, a negative constant into UDINT or ULINT. The element's type
-   * is read from a literal or a bare named value only (it is not retyped).
+   * and --strict, a negative constant into UDINT or ULINT. An operator's or
+   * FUNCTION's value is graded by checkElementExpression.
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
     const t = canonicalElementaryName(this.elementaryAliasName(targetName));
@@ -6135,6 +6136,17 @@ export class TypeChecker {
         named.type?.typeKind === "elementary"
       ) {
         vName = (named.type as ElementaryType).name;
+      }
+    } else if (
+      (bare.kind === "VariableExpression" ||
+        bare.kind === "MethodCallExpression" ||
+        bare.kind === "CallResultAccessExpression") &&
+      bare.resolvedType !== undefined
+    ) {
+      // A member, element, dereference or METHOD's result, typed before
+      const read = this.referencedObjectType(bare.resolvedType);
+      if (read.typeKind === "elementary") {
+        vName = (read as ElementaryType).name;
       }
     }
     // A named constant folded into a STRUCT default keeps its declared type
@@ -23373,6 +23385,14 @@ export class TypeChecker {
         const valueType = this.resolveExprType(decl.initialValue, scope);
         if (!valueType || this.ltimeIntoAlias(decl, valueType)) continue;
         this.ltimeStores.add(decl.initialValue);
+        if ((outerKind ?? "none") === "none") {
+          this.markUnwrappedStore(
+            decl.type.name,
+            valueType,
+            decl.initialValue,
+            false,
+          );
+        }
         this.validateAssignment(
           targetType,
           valueType,
