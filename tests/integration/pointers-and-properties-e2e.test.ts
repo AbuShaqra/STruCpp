@@ -215,3 +215,33 @@ END_PROGRAM`;
     expect(run(main, {}, block)).toBe("1 1 1");
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "A short time or date stored through a REFERENCE TO the long form",
+  () => {
+    const block = `TYPE A : LTIME; ST : STRUCT r : REFERENCE TO LTIME; v : LTIME; END_STRUCT; END_TYPE
+FUNCTION_BLOCK F
+VAR_OUTPUT q : LTIME; a : LDATE; b : LTOD; c : LDT; q2 : LTIME; q3 : LTIME; q4 : A; s : ST; END_VAR
+VAR m : REFERENCE TO LTIME; ma : REFERENCE TO LDATE; mb : REFERENCE TO LTOD; mc : REFERENCE TO LDT;
+m4 : REFERENCE TO A; t : TIME := T#6s; END_VAR
+METHOD PUBLIC M VAR k : REFERENCE TO LTIME; END_VAR k REF= q2; k := t; k := k + t; END_METHOD
+PROPERTY PUBLIC P : REFERENCE TO LTIME GET P REF= q3; END_GET END_PROPERTY
+m REF= q; m := T#5s; ma REF= a; ma := D#1970-01-03; mb REF= b; mb := TOD#0:0:3;
+mc REF= c; mc := DT#1970-01-01-0:0:4; m4 REF= q4; m4 := t; s.r REF= s.v; s.r := t;
+M(); P := T#7s;
+END_FUNCTION_BLOCK
+`;
+    const main = `PROGRAM Main VAR r : ARRAY[0..7] OF DINT; f1 : F; END_VAR
+f1();
+r[0] := BOOL_TO_DINT(f1.q = LTIME#5s); r[1] := BOOL_TO_DINT(f1.a = LDATE#1970-01-03);
+r[2] := BOOL_TO_DINT(f1.b = LTOD#0:0:3); r[3] := BOOL_TO_DINT(f1.c = LDT#1970-01-01-0:0:4);
+r[4] := BOOL_TO_DINT(f1.q2 = LTIME#12s); r[5] := BOOL_TO_DINT(f1.q3 = LTIME#7s);
+r[6] := BOOL_TO_DINT(f1.q4 = LTIME#6s); r[7] := BOOL_TO_DINT(f1.s.v = LTIME#6s);
+END_PROGRAM`;
+
+    it("is converted in a source and in a library block", () => {
+      expect(run(block + main)).toBe("1 1 1 1 1 1 1 1");
+      expect(run(main, {}, block)).toBe("1 1 1 1 1 1 1 1");
+    });
+  },
+);
