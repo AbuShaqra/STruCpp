@@ -65,6 +65,8 @@ export interface SpellingContext {
   isLibraryMember: (pou: string, member: string) => boolean;
   /** A library declares a FUNCTION, FUNCTION_BLOCK, TYPE or INTERFACE of this name. */
   isLibraryPou?: (upper: string) => boolean;
+  /** The spelling of the TYPE or POU of this name in the unit, whatever else has the name. */
+  typeSpelling?: (upper: string) => string | undefined;
   /** A user STRUCT field or FUNCTION_BLOCK member has this name. */
   isUserMember?: (upper: string) => boolean;
   /** Whether a variable names a user type, a library type, or neither. */
@@ -414,7 +416,19 @@ export function declaredSpellings(
     addSpellings(names, sources, out);
     return out;
   });
+  const typeNames: DeclaredName[] = [
+    ...unit.types,
+    ...unit.functionBlocks,
+    ...unit.interfaces,
+    ...unit.programs,
+  ].map(({ name, sourceSpan }) => ({ name, span: sourceSpan }));
+  const typeSpellings = once(() => {
+    const out = new Map<string, string | null>();
+    addSpellings(typeNames, sources, out, (upper) => libraryPous.has(upper));
+    return out;
+  });
   const context: SpellingContext = {
+    typeSpelling: (upper) => typeSpellings().get(upper) ?? undefined,
     spellings: once(() => {
       const out = new Map<string, string | null>();
       addSpellings(names, sources, out, isLibraryName);
@@ -476,6 +490,9 @@ export function testFileSpellings(
     isLibraryMember: base?.isLibraryMember ?? isStandardParameter,
     ...(base?.isLibraryPou !== undefined
       ? { isLibraryPou: base.isLibraryPou }
+      : {}),
+    ...(base?.typeSpelling !== undefined
+      ? { typeSpelling: base.typeSpelling }
       : {}),
     ...(base?.isUserMember !== undefined
       ? { isUserMember: base.isUserMember }
@@ -726,6 +743,17 @@ function withGroups(
 
 /** Stands for a name in a message while its other names are respelled. */
 const HELD_NAME = "\u0001";
+
+/** Stands for the name of a TYPE or POU, spelled as declared. */
+const HELD_TYPE = "\u0002";
+
+/** A quoted name called a type or POU by the word before it. */
+const NAMED_TYPE =
+  /(?<=\b(?:enumeration|STRUCT|UNION|FUNCTION_BLOCK|[Ff]unction block|INTERFACE|[Ii]nterface|PROGRAM|TYPE|type) ')[A-Z_][A-Z0-9_]*(?=')/g;
+
+/** Messages whose unquoted names are variables, not types. */
+const BARE_VARIABLES =
+  /; compare their addresses instead: |; pass its address: |^'[^'\n]*' is missing required input/;
 
 function firstMatch(
   patterns: readonly RegExp[],
@@ -1038,7 +1066,17 @@ export function respellDiagnostics(
   const lines = sources !== undefined ? new SourceLines(sources) : undefined;
   /** The undeclared names of each message, held out of it as {@link HELD_NAME}. */
   const held = new Map<CompileError, string[]>();
+  const heldTypes = new Map<CompileError, string[]>();
   for (const d of diagnostics) {
+    // `STRUCT 'S'` beside a variable `s` is the type, not what the line writes
+    const types: string[] = [];
+    d.message = d.message.replace(NAMED_TYPE, (upper) => {
+      const spelled = context?.typeSpelling?.(upper);
+      if (spelled === undefined) return upper;
+      types.push(spelled);
+      return HELD_TYPE;
+    });
+    if (types.length > 0) heldTypes.set(d, types);
     const file = d.file ?? defaultFile;
     if (lines !== undefined && file !== undefined) {
       const match = firstMatch(UNDECLARED_NAMES, d.message);
@@ -1142,7 +1180,13 @@ export function respellDiagnostics(
             const member = memberOf(pou, upper);
             if (member !== undefined) return member;
           }
-          return MISSING_INPUTS.test(d.message) ? undefined : declaredOf(upper);
+          if (MISSING_INPUTS.test(d.message)) return undefined;
+          return (
+            declaredOf(upper) ??
+            (BARE_VARIABLES.test(d.message)
+              ? undefined
+              : context.typeSpelling?.(upper))
+          );
         },
       });
     }
@@ -1158,7 +1202,7 @@ export function respellDiagnostics(
           if (ELEMENTARY_TYPES[type] !== undefined) return whole;
           return context.isLibraryPou?.(type) === true
             ? `${type}#${context.libraryMemberSpelling?.(type, value) ?? value}`
-            : `${declaredOf(type) ?? type}#${declaredOf(value) ?? value}`;
+            : `${context.typeSpelling?.(type) ?? declaredOf(type) ?? type}#${declaredOf(value) ?? value}`;
         },
       );
     }
@@ -1271,5 +1315,8 @@ export function respellDiagnostics(
   }
   for (const [d, names] of held) {
     d.message = d.message.replaceAll(HELD_NAME, () => names.shift() ?? "");
+  }
+  for (const [d, names] of heldTypes) {
+    d.message = d.message.replaceAll(HELD_TYPE, () => names.shift() ?? "");
   }
 }
