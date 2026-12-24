@@ -1037,6 +1037,7 @@ const REAL_OF_INTEGER = new Set([
   "ASIN",
   "ACOS",
   "ATAN",
+  "ATAN2",
   "ROUND",
   "TRUNC",
 ]);
@@ -9821,6 +9822,10 @@ export class TypeChecker {
             this.untypedWithBitString(expr, leftType, rightType) ??
             this.untypedWithInteger(expr, leftType, rightType) ??
             getCommonType(leftType, rightType) ??
+            getCommonType(
+              this.numberBaseOf(leftType),
+              this.numberBaseOf(rightType),
+            ) ??
             leftType);
     } else {
       type = leftType;
@@ -16665,7 +16670,9 @@ export class TypeChecker {
           return undefined;
         }
         const userArgs = stripEnEno(expr.arguments);
-        const signedResult = this.signedSelectionType(userArgs);
+        const signedResult =
+          this.signedSelectionType(userArgs) ??
+          this.widerResult(nameUpper, userArgs);
         const firstArgType =
           signedResult ?? operandForResult(nameUpper, userArgs)?.resolvedType;
         const mappedName =
@@ -16790,6 +16797,7 @@ export class TypeChecker {
           if (userArgs.length > 0) {
             const firstArgType =
               this.signedSelectionType(userArgs) ??
+              this.widerResult(nameUpper, userArgs) ??
               operandForResult(nameUpper, userArgs)?.resolvedType;
             if (firstArgType) {
               const result =
@@ -16822,6 +16830,11 @@ export class TypeChecker {
     return undefined;
   }
 
+  /** The elementary type under `type`, through TYPE aliases and subranges; `type` for any other. */
+  private numberBaseOf(type: IECType): IECType {
+    return this.integerBaseOf(type) ?? this.elementaryAliasBase(type);
+  }
+
   /** The integer type `type` is, through TYPE aliases and subranges; undefined for any other. */
   private integerBaseOf(type: IECType): IECType | undefined {
     const base = this.elementaryAliasBase(type);
@@ -16851,6 +16864,7 @@ export class TypeChecker {
       return undefined;
     }
     const args = stripEnEno(expr.arguments);
+    if (nameUpper === "ATAN2") return this.realAtan2OfInteger(expr, args);
     const arg = args[0];
     if (args.length !== 1 || arg === undefined || arg.isOutput) {
       return undefined;
@@ -16859,17 +16873,7 @@ export class TypeChecker {
     if (type === undefined) return undefined;
     const base = this.integerBaseOf(type);
     if (base === undefined) return undefined;
-    if (
-      (this.strict || this.inOutErrors) &&
-      !this.isUntypedNumericLiteral(arg.value)
-    ) {
-      const name = typeNameUtil(base);
-      this.addError(
-        `${nameUpper} takes ANY_REAL (IEC 61131-3 Table 29), not the integer ${typeNameUtil(type).startsWith("__INLINE_SUBRANGE") ? `subrange of ${name}` : typeNameUtil(type)}: convert it with ${name}_TO_LREAL or ${name}_TO_REAL`,
-        arg.value.sourceSpan.startLine,
-        arg.value.sourceSpan.startCol,
-        arg.value.sourceSpan.file,
-      );
+    if (this.refuseIntegerAsReal(nameUpper, arg.value, type, base)) {
       return undefined;
     }
     expr.integerAsLreal = true;
@@ -16879,6 +16883,56 @@ export class TypeChecker {
       ];
     }
     return ELEMENTARY_TYPES["LREAL"];
+  }
+
+  /** ATAN2 given an integer: both arguments as LREAL. An untyped literal beside a REAL adapts to it. */
+  private realAtan2OfInteger(
+    expr: FunctionCallExpression,
+    args: readonly Argument[],
+  ): IECType | undefined {
+    if (args.length !== 2 || args.some((a) => a.isOutput)) return undefined;
+    const integers = args.flatMap(({ value }) => {
+      const type = value.resolvedType;
+      const base = type === undefined ? undefined : this.integerBaseOf(type);
+      return type === undefined || base === undefined
+        ? []
+        : [{ value, type, base }];
+    });
+    if (
+      integers.length < 2 &&
+      integers.every((i) => this.isUntypedNumericLiteral(i.value))
+    ) {
+      return undefined;
+    }
+    const refused = integers.filter((i) =>
+      this.refuseIntegerAsReal("ATAN2", i.value, i.type, i.base),
+    );
+    if (refused.length > 0) return undefined;
+    expr.integerAsLreal = true;
+    return ELEMENTARY_TYPES["LREAL"];
+  }
+
+  /** Under iec-3 and --strict, a typed integer is no ANY_REAL argument. True when refused. */
+  private refuseIntegerAsReal(
+    nameUpper: string,
+    value: Expression,
+    type: IECType,
+    base: IECType,
+  ): boolean {
+    if (
+      !(this.strict || this.inOutErrors) ||
+      this.isUntypedNumericLiteral(value)
+    ) {
+      return false;
+    }
+    const name = typeNameUtil(base);
+    this.addError(
+      `${nameUpper} takes ANY_REAL (IEC 61131-3 Table 29), not the integer ${typeNameUtil(type).startsWith("__INLINE_SUBRANGE") ? `subrange of ${name}` : typeNameUtil(type)}: convert it with ${name}_TO_LREAL or ${name}_TO_REAL`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /**
@@ -44177,9 +44231,48 @@ export class TypeChecker {
     if (candidates.every((t) => typeNameUtil(t).toUpperCase() === name)) {
       return first;
     }
-    // A date or time beside its long form: the long one (Ed. 3 implicit conversion)
+    return this.longTemporalOf(candidates) ?? this.realBesideInteger(values);
+  }
+
+  /** The type of MAX or MIN where an argument after the first one widens it. */
+  private widerResult(
+    nameUpper: string,
+    args: readonly Argument[],
+  ): IECType | undefined {
+    if (nameUpper !== "MAX" && nameUpper !== "MIN") return undefined;
+    const types = args.map((a) => a.value.resolvedType);
+    return types.every((t): t is IECType => t !== undefined)
+      ? (this.longTemporalOf(types) ?? this.realBesideInteger(args))
+      : undefined;
+  }
+
+  /** REAL or LREAL where numbers of real and of integer types are selected from; undefined for any other mix. */
+  private realBesideInteger(args: readonly Argument[]): IECType | undefined {
+    const inputs = args.map((a) => ({
+      type: this.numberBaseOf(a.value.resolvedType!),
+      constant: this.untypedConstantKind(a.value) !== undefined,
+    }));
+    const isReal = (t: IECType): boolean => _isTypeInCategory(t, "ANY_REAL");
+    if (
+      !inputs.some((i) => isReal(i.type)) ||
+      !inputs.some((i) => this.integerBaseOf(i.type) !== undefined) ||
+      !inputs.every(
+        (i) => isReal(i.type) || this.integerBaseOf(i.type) !== undefined,
+      )
+    ) {
+      return undefined;
+    }
+    const reals = inputs.filter((i) => isReal(i.type));
+    const typed = reals.filter((i) => !i.constant);
+    return (typed.length > 0 ? typed : reals)
+      .map((i) => i.type)
+      .reduce((a, b) => getCommonType(a, b) ?? a);
+  }
+
+  /** A date or time beside its long form, through aliases: the long one (Ed. 3 implicit conversion). */
+  private longTemporalOf(types: readonly IECType[]): IECType | undefined {
     const names = new Set(
-      candidates.map((t) =>
+      types.map((t) =>
         canonicalElementaryName(
           typeNameUtil(this.elementaryAliasBase(t)).toUpperCase(),
         ),

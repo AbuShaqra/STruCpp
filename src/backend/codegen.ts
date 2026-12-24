@@ -1351,6 +1351,12 @@ function isLongTemporal(name: string | undefined): boolean {
   return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
 }
 
+/** Whether an upper-case type name is an elementary date or time type, in any spelling. */
+function isTemporalName(name: string): boolean {
+  const canonical = canonicalElementaryName(name);
+  return LONG_TEMPORAL_OF[canonical] !== undefined || isLongTemporal(canonical);
+}
+
 /** The short spelling of a date or time type name. */
 const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
   TIME_OF_DAY: "TOD",
@@ -21226,10 +21232,8 @@ export class CodeGenerator {
     }
 
     // LTIME `*` or `/` a REAL: computed in double, wrapped, `/` 0 a fault (as TIME)
-    const isReal = (e: Expression): boolean => {
-      const t = this.inferExprType(e);
-      return t === "REAL" || t === "LREAL";
-    };
+    const isReal = (e: Expression): boolean =>
+      /^L?REAL$/.test(this.baseTypeName(e) ?? "");
     if (expr.operator === "/" && lk === "LTIME" && isReal(expr.right)) {
       return `iec_ltime_div_real(${left}, ${right}, ${this.faultSite(expr)})`;
     }
@@ -21395,8 +21399,14 @@ export class CodeGenerator {
     const selected = this.selectionOperands(e);
     if (selected !== undefined) {
       const kinds = selected.map((a) => this.temporalBase(a));
-      return kinds.length > 0 && kinds.every((k) => k === kinds[0])
-        ? kinds[0]
+      // A short type beside its long form selects the long one
+      const long = kinds.find((k) => isLongTemporal(k)) ?? kinds[0];
+      return kinds.length > 0 &&
+        kinds.every(
+          (k) =>
+            k === long || (k !== undefined && LONG_TEMPORAL_OF[k] === long),
+        )
+        ? long
         : undefined;
     }
     const literal = literalTemporalType(e);
@@ -23455,7 +23465,8 @@ export class CodeGenerator {
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
       const base = this.elementaryAliasBase(t.toUpperCase());
-      return base !== undefined && getTypeCategory(base) !== undefined
+      return base !== undefined &&
+        (getTypeCategory(base) !== undefined || isTemporalName(base))
         ? base
         : t;
     });
@@ -23483,7 +23494,6 @@ export class CodeGenerator {
         if (
           type !== undefined &&
           declared !== undefined &&
-          INTEGER_RANGES[type] !== undefined &&
           a.value.addressInto === undefined &&
           a.value.selectAs === undefined &&
           (INTEGER_RANGES[type] !== undefined
@@ -23621,6 +23631,21 @@ export class CodeGenerator {
           expr.rawValue === "ULINT#0")
       ) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+      }
+    }
+
+    // `ATAN2(1.0, 2)`: a REAL literal is a C++ double beside the one cast to REAL
+    if (
+      varTypes.length === 0 &&
+      !mixedOverloads &&
+      name !== "EXPT" &&
+      getTypeCategory(dominant) === "REAL" &&
+      literalIndices.some((i) => argTypes[i] !== dominant)
+    ) {
+      for (const i of literalIndices) {
+        if (argTypes[i] === dominant) {
+          args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+        }
       }
     }
 
@@ -24697,8 +24722,11 @@ export class CodeGenerator {
         }
         // An integer given to an ANY_REAL function is passed as an LREAL
         if (expr.integerAsLreal === true) {
-          const i = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
-          if (i >= 0) args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+          expr.arguments.forEach((a, i) => {
+            if (!isEnEnoArgument(a)) {
+              args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+            }
+          });
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the
