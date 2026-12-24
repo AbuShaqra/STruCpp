@@ -80,6 +80,7 @@ import {
 } from "../frontend/lower-inline-array-elements.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
+import { refuseCircularExtends } from "./circular-extends.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
   declaredPouNames,
@@ -867,6 +868,9 @@ export class SemanticAnalyzer {
     this.validateConfigurationGlobalNames(ast);
     this.validateTypeColonFeature(ast);
     this.flattenStructTypes(ast);
+    refuseCircularExtends(ast, (message, span) =>
+      this.addError(message, span.startLine, span.startCol, span.file),
+    );
     this.validateUnions(ast);
     this.applyFbInitFeature(ast);
 
@@ -10668,7 +10672,15 @@ export class SemanticAnalyzer {
     const upper = expr.name.toUpperCase();
     const entry = this.enumMemberMap.get(upper);
     const hit = scope.lookup(upper);
-    if (hit && hit.kind !== "enumValue") return;
+    if (
+      hit &&
+      hit.kind !== "enumValue" &&
+      // The value hides a FUNCTION of its name, but not in its own body
+      (hit.kind !== "function" ||
+        scope === this.symbolTables.getFunctionScope(upper))
+    ) {
+      return;
+    }
     // A library enumeration's value the sources' own enumeration hides
     // (`c : LColor := Red` beside a user `Red`): the target's type names it
     const library = this.libraryEnumOf(typeName, upper);
@@ -12086,7 +12098,14 @@ export class SemanticAnalyzer {
     //    enumValue match short-circuit here would swallow the
     //    "Ambiguous enum member" diagnostic.
     const scopeHit = scope.lookup(upper);
-    if (scopeHit && scopeHit.kind !== "enumValue") return;
+    if (
+      scopeHit &&
+      scopeHit.kind !== "enumValue" &&
+      // A FUNCTION's bare name beside a value of the name is the value
+      !(scopeHit.kind === "function" && this.enumMemberMap.has(upper))
+    ) {
+      return;
+    }
 
     // 1b-4. Inherited FB members, return variables, THIS / SUPER
     if (this.isContextName(upper, ctx)) {
@@ -12847,6 +12866,10 @@ export class SemanticAnalyzer {
           }
         }
         if (decl.initialValue === undefined) continue;
+        // Without the feature refuseTestAddressOperator reports the ADR
+        if (hasFeature(this.features, FEATURES.pointer_to)) {
+          this.requireAdrFeatureIn(decl.initialValue);
+        }
         if (sourceAst !== undefined) {
           this.checkInitialValueNames(
             decl.initialValue,

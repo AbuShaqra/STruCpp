@@ -4,8 +4,14 @@
  * Phase 2 multi-library group compile: shared parse/analysis, explicit
  * ownership, sibling namespace lowering and group diagnostics.
  */
+import { readFileSync } from "fs";
 import { describe, it, expect } from "vitest";
-import { compile, compileLibraryGroup, compileStlib } from "../../src/index.js";
+import {
+  compile,
+  compileLibraries,
+  compileLibraryGroup,
+  compileStlib,
+} from "../../src/index.js";
 import type {
   LibraryGroupCompileResult,
   LibraryGroupManifest,
@@ -13,6 +19,14 @@ import type {
 import type { LibraryGroupSourceFile } from "../../src/library/library-group.js";
 
 const FEATURES = { features: ["+library_namespaces"] };
+const TWINCAT = (
+  JSON.parse(
+    readFileSync(
+      new URL("../../dialects/twincat3.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
 function manifest(
   libraries: Array<{ name: string; files: string[]; stNamespace?: string }>,
@@ -896,5 +910,69 @@ END_FUNCTION
     expect(warning?.file).toBe("c.st");
     expect(warning?.line).toBe(3);
     expect(warning?.library).toBe("LibC");
+  });
+
+  it("looks up a block two libraries declare after the renaming", () => {
+    const LIBRARIES = [
+      { name: "LibA", files: ["a.st"] },
+      { name: "LibB", files: ["b.st"] },
+    ];
+    const a = `FUNCTION_BLOCK FB_6
+VAR w : INT; END_VAR
+METHOD add : INT
+VAR_INPUT q : INT; END_VAR
+add := q;
+END_METHOD
+w := THIS^.add(q := 1);
+w := add(q := 1);
+END_FUNCTION_BLOCK
+`;
+    const b =
+      "FUNCTION_BLOCK FB_6\nVAR y : INT; END_VAR\ny := 1;\nEND_FUNCTION_BLOCK\n";
+    const result = compileLibraryGroup(
+      manifest(LIBRARIES),
+      sources([
+        ["LibA", "a.st", a],
+        ["LibB", "b.st", b],
+      ]),
+      { features: TWINCAT },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.success).toBe(true);
+  });
+
+  it("records a METHOD's effects by the block of its own library", () => {
+    const a = `FUNCTION_BLOCK Base
+VAR w : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_6 EXTENDS Base
+METHOD M : INT
+w := 1;
+M := w;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+    const b =
+      "FUNCTION_BLOCK FB_6\nVAR y : INT; END_VAR\ny := 1;\nEND_FUNCTION_BLOCK\n";
+    const effects = (entries: Array<[string, string, string]>): unknown[] => {
+      const result = compileLibraries(
+        manifest(entries.map(([name, file]) => ({ name, files: [file] }))),
+        sources(entries),
+        { features: TWINCAT },
+      );
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+      const text = JSON.stringify(result.archives);
+      return [
+        ...text.matchAll(/"name":"M","returnType".*?"effects":(\{[^}]*\})/g),
+      ].map((m) => m[1]);
+    };
+    const alone = effects([["LibA", "a.st", a]]);
+    expect(alone).toEqual(['{"instance":true}']);
+    expect(
+      effects([
+        ["LibA", "a.st", a],
+        ["LibB", "b.st", b],
+      ]),
+    ).toEqual(alone);
   });
 });

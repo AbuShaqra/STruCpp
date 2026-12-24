@@ -298,6 +298,14 @@ function emitTestMain(
       options.ast,
       testFiles,
       declaredPouNames(options.ast),
+      (upper) => {
+        const globals = options.symbolTables?.globalScope;
+        const kind = globals?.lookupLocal(upper)?.kind;
+        return (
+          (kind === "variable" || kind === "constant") &&
+          globals?.definedByLibrary(upper) === true
+        );
+      },
     );
     renamePouReferencesInTests(options.ast, testFiles);
   }
@@ -339,12 +347,15 @@ function emitTestMain(
   // List-qualified names of globals a test variable hides (`GVL.x` beside x)
   const aliases = new Map<string, string>();
   for (const tf of testFiles) {
-    for (const a of tf.globalListAliases ?? []) aliases.set(a.alias, a.name);
+    for (const a of tf.globalListAliases ?? []) {
+      const name = globalCppName(a.name);
+      aliases.set(a.alias, a.configuration === true ? `${name}.value` : name);
+    }
   }
   if (aliases.size > 0) {
     lines.push("namespace strucpp {");
-    for (const [alias, name] of aliases) {
-      lines.push(`inline auto& ${alias} = ${globalCppName(name)};`);
+    for (const [alias, target] of aliases) {
+      lines.push(`inline auto& ${alias} = ${target};`);
     }
     lines.push("} // namespace strucpp");
     lines.push("");

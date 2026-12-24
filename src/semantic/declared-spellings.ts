@@ -447,7 +447,7 @@ export function withDeclaredSpelling(
 const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
   /depend on each other \(([^()]*)\)$/d,
-  /^Circular EXTENDS in STRUCT '[^'\n]*': (.+)$/d,
+  /^Circular EXTENDS in (?:STRUCT|FUNCTION_BLOCK|INTERFACE) '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
   /; compare their addresses instead: (.+)$/d,
   /^Cannot compare (.+?) with (.+?): the targets are unrelated types$/d,

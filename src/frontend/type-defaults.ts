@@ -36,6 +36,7 @@ import type {
   TypeReference,
   VarBlock,
   VarDeclaration,
+  VariableExpression,
 } from "./ast.js";
 import { walkAST } from "../ast-utils.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
@@ -471,6 +472,8 @@ export function applyTestTypeDefaults(
   files: readonly TestFile[],
   /** Upper-cased C++ name → declared name, for a unit whose declarations were renamed. */
   declaredNames: ReadonlyMap<string, string> = new Map<string, string>(),
+  /** Whether a library declares the global `upper`. */
+  libraryGlobal: (upper: string) => boolean = () => false,
 ): void {
   const shapes = unitShapes.get(unit);
   if (shapes === undefined) return;
@@ -519,13 +522,33 @@ export function applyTestTypeDefaults(
         : {}),
     };
   };
-  const blocks = files.flatMap((file) => [
-    ...(file.setup?.varBlocks ?? []),
-    ...file.testCases.flatMap((test) => test.varBlocks),
-  ]);
-  for (const block of blocks) {
+  const own = globalNames(unit);
+  const inConfiguration = declaredNamesOf(
+    unit.configurations.flatMap((c) => c.varBlocks),
+  );
+  const isGlobal = (upper: string): boolean =>
+    own.has(upper) || libraryGlobal(upper);
+  const blocks = files.flatMap((file) => {
+    const setup = file.setup?.varBlocks ?? [];
+    const shared = declaredNamesOf(setup);
+    return [
+      ...setup.map((block) => ({ file, block, hidden: shared })),
+      ...file.testCases.flatMap((test) => {
+        const hidden = new Set([...shared, ...declaredNamesOf(test.varBlocks)]);
+        return test.varBlocks.map((block) => ({ file, block, hidden }));
+      }),
+    ];
+  });
+  for (const { file, block, hidden } of blocks) {
+    const hides = [...hidden].some(isGlobal);
     for (const decl of block.declarations) {
       if ((decl.type.referenceKind ?? "none") !== "none") continue;
+      const written = new Set<object>();
+      if (hides && decl.initialValue !== undefined) {
+        walkAST(decl.initialValue, (node) => {
+          written.add(node);
+        });
+      }
       if (decl.initialValue === undefined) {
         const def = resolveDefault(
           decl.type.name,
@@ -573,9 +596,77 @@ export function applyTestTypeDefaults(
           shapes,
           (name) => cppOf(name.toUpperCase()),
         );
+        if (hides) {
+          decl.initialValue = pastTestNames(
+            decl.initialValue,
+            written,
+            (upper) => {
+              if (!hidden.has(upper) || !isGlobal(upper)) return undefined;
+              const alias = `TEST_GLOBAL__${upper}`;
+              const aliases = (file.globalListAliases ??= []);
+              if (!aliases.some((a) => a.alias === alias)) {
+                aliases.push({
+                  name: upper,
+                  alias,
+                  ...(inConfiguration.has(upper)
+                    ? { configuration: true as const }
+                    : {}),
+                });
+              }
+              return alias;
+            },
+          );
+        }
       }
     }
   }
+}
+
+function declaredNamesOf(blocks: readonly VarBlock[]): Set<string> {
+  return new Set(
+    blocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
+  );
+}
+
+/** The upper-case names of the globals of `unit`, those of its CONFIGURATIONs too. */
+function globalNames(unit: CompilationUnit): Set<string> {
+  return declaredNamesOf([
+    ...unit.globalVarBlocks,
+    ...unit.configurations.flatMap((c) => c.varBlocks),
+  ]);
+}
+
+/**
+ * `value` with each variable a TYPE's default names, not one of `written`,
+ * called what `aliasOf` gives. The default is shared: what changes is copied.
+ */
+function pastTestNames<T>(
+  value: T,
+  written: ReadonlySet<object>,
+  aliasOf: (upper: string) => string | undefined,
+): T {
+  if (typeof value !== "object" || value === null) return value;
+  if (Array.isArray(value)) {
+    const items = value.map((v: unknown) => pastTestNames(v, written, aliasOf));
+    return items.some((v, i) => v !== value[i]) ? (items as T) : value;
+  }
+  const node = value as Partial<VariableExpression>;
+  if (node.kind === undefined) return value;
+  const own = written.has(value);
+  const changes: Record<string, unknown> = {};
+  if (!own && node.kind === "VariableExpression" && node.name !== undefined) {
+    const alias = aliasOf(node.name.toUpperCase());
+    if (alias !== undefined) changes.name = alias;
+  }
+  for (const [key, part] of Object.entries(value)) {
+    if (key === "sourceSpan" || key === "resolvedType") continue;
+    const next: unknown = pastTestNames(part, written, aliasOf);
+    if (next !== part) changes[key] = next;
+  }
+  if (Object.keys(changes).length === 0) return value;
+  return own ? Object.assign(value, changes) : { ...value, ...changes };
 }
 
 /** The rows of each list completePartial flattened. */

@@ -166,6 +166,7 @@ import {
   iecBaseToCppLiteral,
   isComparison,
   isBoolLogic,
+  isBoolValued,
   WRAPPING_ARITHMETIC,
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
@@ -4964,9 +4965,18 @@ export class CodeGenerator {
       }
     }
     try {
-      return this.withInitializerTemps(cppType, () =>
-        this.generateInitializer(value, cppType, decl.type.name, decl.type),
-      );
+      return this.withInitializerTemps(cppType, () => {
+        const code = this.generateInitializer(
+          value,
+          cppType,
+          decl.type.name,
+          decl.type,
+        );
+        // `x : INT := F();`, F returning a REFERENCE TO: the value it refers to
+        return (decl.type.referenceKind ?? "none") === "none"
+          ? this.readThroughCall(value, code)
+          : code;
+      });
     } finally {
       this.currentScopeVarRefKinds = savedRefKinds;
       this.currentScopeVarTypeRefs = savedTypeRefs;
@@ -15339,8 +15349,7 @@ export class CodeGenerator {
     return this.returnsReference(inner)
       ? this.refTarget(`(${code})`, this.callResultName(inner), inner)
       : inner.kind === "VariableExpression" &&
-          /^this->(\w+::)*get_\w+\(\)$/.test(code) &&
-          this.ownPropertyIsReference(inner.name)
+          this.isOwnReferencePropertyRead(inner, code)
         ? this.refTarget(code, inner.name, inner)
         : this.referencePropertyTarget(inner, code);
   }
@@ -16296,7 +16305,13 @@ export class CodeGenerator {
               i === 0
                 ? `${result}get_${propName}()`
                 : this.propertyRead(result, currentType, propName);
-            if (isLast) return result;
+            if (
+              isLast &&
+              (this.keepReferenceWrapper ||
+                !this.isReferenceProperty(currentType, propName))
+            ) {
+              return result;
+            }
             // A member of what a REFERENCE TO property refers to
             if (this.isReferenceProperty(currentType, propName)) {
               result = this.refTarget(result, propName, expr);
@@ -16352,7 +16367,13 @@ export class CodeGenerator {
               i === 0
                 ? `${result}get_${propName}()`
                 : this.propertyRead(result, currentType, propName);
-            if (isLast) return result;
+            if (
+              isLast &&
+              (this.keepReferenceWrapper ||
+                !this.isReferenceProperty(currentType, propName))
+            ) {
+              return result;
+            }
             // A member of what a REFERENCE TO property refers to
             if (this.isReferenceProperty(currentType, propName)) {
               result = this.refTarget(result, propName, expr);
@@ -16491,7 +16512,9 @@ export class CodeGenerator {
       result = this.refTarget(result, expr.name, expr);
     } else if (
       !this.keepReferenceWrapper &&
-      (this.isPlainReference(expr) || this.isPlainGlobalReference(expr))
+      (this.isPlainReference(expr) ||
+        this.isPlainGlobalReference(expr) ||
+        this.isOwnReferencePropertyRead(expr, result))
     ) {
       // A REFERENCE TO read or written: its target, an unbound one a fault
       return this.refTarget(result, expr.name, expr);
@@ -16514,6 +16537,18 @@ export class CodeGenerator {
       );
     }
     return rendered;
+  }
+
+  /** `code` reads the block's own PROPERTY `expr` names bare, a REFERENCE TO. */
+  private isOwnReferencePropertyRead(
+    expr: VariableExpression,
+    code: string,
+  ): boolean {
+    return (
+      /^this->(\w+::)*get_\w+\(\)$/.test(code) &&
+      this.isBareVariableExpression(expr) &&
+      this.ownPropertyIsReference(expr.name)
+    );
   }
 
   /**
@@ -20017,14 +20052,15 @@ export class CodeGenerator {
   }
 
   /**
-   * A NOT operand the type checker did not type (a test body) and that is
-   * no untyped constant: its C++ type decides (strucpp::iec_not).
+   * A NOT operand the type checker did not type (a test body, a default) and
+   * that is no untyped constant: its C++ type decides (strucpp::iec_not).
    */
   private uncheckedNotOperand(operand: Expression): boolean {
     return (
-      this.isTestMainCodegen() &&
       operand.resolvedType === undefined &&
-      !isUntypedIntegerConstant(operand)
+      !isUntypedIntegerConstant(operand) &&
+      (this.isTestMainCodegen() ||
+        !isBoolValued(operand, (e) => this.baseTypeName(e)))
     );
   }
 
