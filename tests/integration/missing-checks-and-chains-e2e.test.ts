@@ -148,3 +148,58 @@ describe("a list with more values than the ARRAY holds", () => {
     ]);
   });
 });
+
+describe("a VAR_IN_OUT for a VAR_IN_OUT CONSTANT", () => {
+  const block = (own: string): string => `INTERFACE I1
+METHOD M : INT
+VAR_IN_OUT CONSTANT a : INT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I1
+METHOD M : INT
+${own} a : INT; END_VAR
+M := a;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("f : F; k : INT;", "f.M(a := k);")}`;
+  const derived = (own: string): string => `FUNCTION_BLOCK B
+METHOD M : INT
+VAR_IN_OUT CONSTANT a : INT; END_VAR
+M := a;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+METHOD OVERRIDE M : INT
+${own} a : INT; END_VAR
+M := a;
+END_METHOD
+END_FUNCTION_BLOCK
+${main("f : D; k : INT;", "f.M(a := k);")}`;
+  const text = (method: string, other: string): string =>
+    `Parameter 'a' of method 'M' of FUNCTION_BLOCK '${method}' is VAR_IN_OUT, but VAR_IN_OUT CONSTANT in ${other}: the method may store into a variable a caller passes to be read only; declare it VAR_IN_OUT CONSTANT`;
+
+  it.each(VENDOR)("warns, for an INTERFACE and an override (%s)", (set) => {
+    expect(warningsOf(block("VAR_IN_OUT"), set)).toEqual([
+      text("F", "interface 'I1'"),
+    ]);
+    expect(warningsOf(derived("VAR_IN_OUT"), set)).toEqual([
+      text("D", "the method of 'B' it overrides"),
+    ]);
+  });
+
+  it("is an error under --strict", () => {
+    expect(errorsOf(block("VAR_IN_OUT"), "strict")).toContain(
+      text("F", "interface 'I1'"),
+    );
+  });
+
+  it("says nothing for the same section, or a CONSTANT for a VAR_IN_OUT", () => {
+    expect(warningsOf(block("VAR_IN_OUT CONSTANT"))).toEqual([]);
+    expect(warningsOf(derived("VAR_IN_OUT CONSTANT"))).toEqual([]);
+    const narrower = block("VAR_IN_OUT CONSTANT").replace(
+      "VAR_IN_OUT CONSTANT a",
+      "VAR_IN_OUT a",
+    );
+    expect(warningsOf(narrower)).toEqual([]);
+  });
+});

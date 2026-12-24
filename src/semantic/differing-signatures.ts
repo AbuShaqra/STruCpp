@@ -43,11 +43,13 @@ export interface SignatureParam {
   type: TypeReference;
   blockType: "VAR_INPUT" | "VAR_OUTPUT" | "VAR_IN_OUT";
   decl: VarDeclaration;
+  /** A VAR_IN_OUT CONSTANT: the METHOD only reads it. */
+  readOnly?: true;
 }
 
 /** The parameters of a method the C++ signature carries, in order. */
 export function signatureParams(method: MethodDeclaration): SignatureParam[] {
-  return method.varBlocks.flatMap(({ blockType, declarations }) =>
+  return method.varBlocks.flatMap(({ blockType, declarations, isConstant }) =>
     blockType === "VAR_INPUT" ||
     blockType === "VAR_OUTPUT" ||
     blockType === "VAR_IN_OUT"
@@ -57,6 +59,9 @@ export function signatureParams(method: MethodDeclaration): SignatureParam[] {
             type: decl.type,
             blockType,
             decl,
+            ...(blockType === "VAR_IN_OUT" && isConstant === true
+              ? { readOnly: true as const }
+              : {}),
           })),
         )
       : [],
