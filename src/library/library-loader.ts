@@ -1191,6 +1191,9 @@ export function registerLibrarySymbols(
         inouts: fb.inouts.map((io) =>
           makeVarSymbol(io, "inout", manifest.stringDefaultLength),
         ),
+        ...(fb.inoutPositions !== undefined
+          ? { inoutPositions: fb.inoutPositions }
+          : {}),
         // Present from archives that export them; an older archive leaves
         // this empty and a RETAINed instance of its blocks covers the visible
         // surface only, with a warning naming the block.

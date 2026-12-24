@@ -305,6 +305,11 @@ export interface LibraryFBEntry {
   /** In-out variables */
   inouts: LibraryVarType[];
   /**
+   * The place of each in-out among the inputs and in-outs together, in
+   * declaration order (positional arguments). Written when a block has both.
+   */
+  inoutPositions?: number[];
+  /**
    * Set by a compiler whose function-block VAR_IN_OUT members are bound by
    * reference at each call (`IEC_INOUT<T>`). Absent on an archive built
    * before that (by-value members): a consumer then copies the argument in

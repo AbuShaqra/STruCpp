@@ -10,6 +10,7 @@ import type { VarBlock, VarBlockType } from "../frontend/ast.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { LibraryDeclarations } from "../frontend/lower-inline-types.js";
 import type { Scope, VariableSymbol } from "./symbol-table.js";
+import { orderedInputs } from "../library/block-parameter-order.js";
 
 /** One VAR block per variable, so a call's inputs keep their order. */
 function blocksOf(
@@ -67,8 +68,9 @@ export function libraryDeclarationsIn(globals: Scope): LibraryDeclarations {
           ...sym.declaration,
           name,
           varBlocks: [
-            ...blocksOf(sym.inputs, "VAR_INPUT"),
-            ...blocksOf(sym.inouts, "VAR_IN_OUT"),
+            ...orderedInputs(sym).flatMap(({ member, inOut }) =>
+              blocksOf([member], inOut ? "VAR_IN_OUT" : "VAR_INPUT"),
+            ),
             ...blocksOf(sym.outputs, "VAR_OUTPUT"),
           ],
           methods: sym.libraryMethods?.() ?? [],

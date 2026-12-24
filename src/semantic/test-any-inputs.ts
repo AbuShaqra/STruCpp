@@ -31,6 +31,7 @@ import type {
   Scope,
   SymbolTables,
 } from "./symbol-table.js";
+import { orderedInputs } from "../library/block-parameter-order.js";
 import { isEnEnoArgument, walkAST } from "../ast-utils.js";
 
 /** One input of a callee (or a member): its name and its generic ANY. */
@@ -237,7 +238,7 @@ export function testAnyInputErrors(
       const own = parametersOf(block.declaration.varBlocks, false);
       return own.length > 0
         ? own
-        : [...block.inputs, ...block.inouts].flatMap((v) =>
+        : orderedInputs(block).flatMap(({ member: v }) =>
             v.declaration !== undefined
               ? [inputOf(v.name, v.declaration.type)]
               : [],

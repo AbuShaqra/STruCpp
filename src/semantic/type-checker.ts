@@ -253,6 +253,10 @@ import {
   untypedNotTarget,
 } from "./untyped-not.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import {
+  inputOrderKnown,
+  orderedInputs,
+} from "../library/block-parameter-order.js";
 
 // Re-export from type-utils for backward compatibility
 export { ELEMENTARY_TYPES, TYPE_CATEGORIES } from "./type-utils.js";
@@ -42919,36 +42923,30 @@ export class TypeChecker {
         bases.unshift(fb);
       }
       for (const base of bases) {
-        for (const [members, inOut] of [
-          [base.inputs, false],
-          [base.inouts, true],
-        ] as const) {
-          for (const member of members) {
-            const type = (member.declaration as VarDeclaration | undefined)
-              ?.type;
-            if (type === undefined) continue;
-            params.push({
+        for (const { member, inOut } of orderedInputs(base)) {
+          const type = (member.declaration as VarDeclaration | undefined)?.type;
+          if (type === undefined) continue;
+          params.push({
+            name: member.name,
+            position: position++,
+            output: false,
+            ...(!inOut && member.initialValue === undefined
+              ? { required: true as const }
+              : {}),
+            input: {
               name: member.name,
-              position: position++,
-              output: false,
-              ...(!inOut && member.initialValue === undefined
-                ? { required: true as const }
+              type,
+              inOut,
+              ...(inOut && isInOutConstantSymbol(member)
+                ? { readOnly: true as const }
                 : {}),
-              input: {
-                name: member.name,
-                type,
-                inOut,
-                ...(inOut && isInOutConstantSymbol(member)
-                  ? { readOnly: true as const }
-                  : {}),
-                position: position - 1,
-                fromLibrary:
-                  base.stringLengthsRecorded !== true &&
-                  base.inOutLengthsRecovered !== true,
-                library: true,
-              },
-            });
-          }
+              position: position - 1,
+              fromLibrary:
+                base.stringLengthsRecorded !== true &&
+                base.inOutLengthsRecovered !== true,
+              library: true,
+            },
+          });
         }
       }
     };
@@ -43398,7 +43396,7 @@ export class TypeChecker {
       if (block === undefined || depth > 32) return;
       const own =
         block.libraryName !== undefined
-          ? [...block.inputs, ...block.inouts].map((v) => v.name)
+          ? orderedInputs(block).map(({ member }) => member.name)
           : block.declaration.varBlocks
               .filter(
                 (b) =>
@@ -43449,6 +43447,7 @@ export class TypeChecker {
     if (fbType === undefined || args.every((a) => a.name !== undefined)) return;
     if (this.passedOverChecked.has(call)) return;
     this.passedOverChecked.add(call);
+    this.warnUnknownInputOrder(call, args, fbType);
     const chain: FunctionBlockDeclaration[] = [];
     let current = blockNamed(this.ast, this.aliasBase(fbType).toUpperCase());
     while (current !== undefined && !chain.includes(current)) {
@@ -43482,6 +43481,37 @@ export class TypeChecker {
       );
       return;
     }
+  }
+
+  /** Positional arguments of a library block whose archive does not record its parameter order. */
+  private warnUnknownInputOrder(
+    call: FunctionCallExpression | MethodCallExpression,
+    args: readonly Argument[],
+    fbType: string,
+  ): void {
+    let name = this.aliasBase(fbType);
+    for (let depth = 0; depth < 32; depth++) {
+      const base = blockNamed(this.ast, name.toUpperCase())?.extends;
+      if (base === undefined) break;
+      name = base;
+    }
+    const first = this.symbolTables.lookupFunctionBlock(name);
+    if (first?.libraryName === undefined) return;
+    const block = this.symbolTables
+      .libraryFunctionBlockChain(first)
+      .find((fb) => fb.libraryName !== undefined && !inputOrderKnown(fb));
+    if (block === undefined) return;
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const free = (members: readonly VariableSymbol[]): boolean =>
+      members.some((m) => !claimed.has(m.name.toUpperCase()));
+    if (!free(block.inputs) || !free(block.inouts)) return;
+    const { sourceSpan } = args.find((a) => a.name === undefined)!;
+    this.addWarning(
+      `The archive of library '${block.libraryName}' does not record the order of the VAR_INPUT and VAR_IN_OUT of '${block.name}': the positional arguments are given to its VAR_INPUT first. Name the arguments, or rebuild the library`,
+      sourceSpan.startLine,
+      sourceSpan.startCol,
+      sourceSpan.file,
+    );
   }
 
   /** Calls warnPassedOverOutput has looked at. */
@@ -44149,10 +44179,7 @@ export class TypeChecker {
     }
     if (blocks.length === 0) return undefined;
     return blocks.flatMap((libraryFb) =>
-      [
-        ...libraryFb.inputs.map((m) => ({ m, inOut: false })),
-        ...libraryFb.inouts.map((m) => ({ m, inOut: true })),
-      ].map(({ m, inOut }) => ({
+      orderedInputs(libraryFb).map(({ member: m, inOut }) => ({
         name: m.name,
         type: m.declaration.type,
         inOut,

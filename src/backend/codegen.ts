@@ -315,6 +315,7 @@ import {
   valuesAfterTheirReads,
   valuesStoredLate,
 } from "./initial-value-order.js";
+import { orderedInputs } from "../library/block-parameter-order.js";
 
 // =============================================================================
 // Located Variable Support
@@ -1799,7 +1800,8 @@ export class CodeGenerator {
   /** `LIBRARY:FB` (upper case): a library block's own inputs, in-outs and field shapes, shadowed names included. */
   private libraryFbInputsByLibrary = new Map<string, string[]>();
   private libraryFbInoutsByLibrary = new Map<string, Set<string>>();
-  private libraryFbInoutsOrderByLibrary = new Map<string, string[]>();
+  /** The same block's inputs and in-outs together, in declaration order. */
+  private libraryFbParametersByLibrary = new Map<string, string[]>();
   private libraryFbFieldTypesByLibrary = new Map<string, string>();
   private libraryFbFieldRefsByLibrary = new Map<string, LibraryFieldShape>();
   private libraryLegacyInOutsByLibrary = new Set<string>();
@@ -3396,6 +3398,7 @@ export class CodeGenerator {
       name: string;
       inputNames: string[];
       inoutNames: string[];
+      parameterNames: string[];
       inoutByReference: boolean;
       fields: Array<LibraryField>;
     }>,
@@ -3423,8 +3426,10 @@ export class CodeGenerator {
           this.fbInoutParams.set(fbUpper, new Set(inoutNames));
         }
         this.libraryFbInoutsByLibrary.set(key, new Set(inoutNames));
-        this.libraryFbInoutsOrderByLibrary.set(key, inoutNames);
       }
+      const parameters = fb.parameterNames.map((n) => n.toUpperCase());
+      this.libraryFbParametersByLibrary.set(key, parameters);
+      if (first) this.libraryFbPositional.set(fbUpper, parameters);
       for (const f of fb.fields) {
         const field = f.name.toUpperCase();
         const fieldKey = `${fbUpper}.${field}`;
@@ -3829,6 +3834,7 @@ export class CodeGenerator {
             name: fb.name,
             inputNames: fb.inputs.map((i) => i.name),
             inoutNames: fb.inouts.map((i) => i.name),
+            parameterNames: orderedInputs(fb).map(({ member }) => member.name),
             inoutByReference: fb.inoutByReference === true,
             fields: [
               ...fb.inputs.map(mapVar),
@@ -3879,6 +3885,7 @@ export class CodeGenerator {
       if (symbol !== undefined && symbol.libraryName !== undefined) {
         this.inheritLibraryBaseMembers(fb, symbol);
       } else {
+        this.libraryFbPositional.delete(fb);
         this.inheritLibraryInOutsFlat(fb);
       }
     }
@@ -3898,17 +3905,14 @@ export class CodeGenerator {
     const inputs = [...(this.fbInputParams.get(fb) ?? [])];
     const chain = symbolTables.libraryFunctionBlockChain(symbol);
     // Positional order as the checker's libraryFbInputs takes it: bases
-    // farthest first, each block's inputs then its in-outs, then the block's.
+    // farthest first, each block's parameters as declared, then the block's.
     const positional: string[] = [];
     for (const base of [...chain].reverse()) {
       if (base.libraryName === undefined) continue;
       const key = `${base.libraryName.toUpperCase()}:${(
         base.cppName ?? base.name
       ).toUpperCase()}`;
-      positional.push(
-        ...(this.libraryFbInputsByLibrary.get(key) ?? []),
-        ...(this.libraryFbInoutsOrderByLibrary.get(key) ?? []),
-      );
+      positional.push(...(this.libraryFbParametersByLibrary.get(key) ?? []));
     }
     if (positional.length > 0) {
       this.libraryFbPositional.set(fb.toUpperCase(), positional);

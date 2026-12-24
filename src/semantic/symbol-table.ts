@@ -161,6 +161,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   inputs: VariableSymbol[];
   outputs: VariableSymbol[];
   inouts: VariableSymbol[];
+  /** The place of each in-out among a library block's inputs and in-outs together. */
+  inoutPositions?: readonly number[];
   locals: VariableSymbol[];
   /**
    * Name of the library this function block came from, set only by
