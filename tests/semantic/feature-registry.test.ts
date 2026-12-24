@@ -122,6 +122,7 @@ const EXPECTED_FEATURE_IDS = [
   "fb_exit",
   "multiline_strings",
   "bit_conversions_by_value",
+  "no_first_falling_edge",
   "empty_constructs",
 ];
 
@@ -148,6 +149,7 @@ const DEFAULT_FEATURE_IDS = [
   "library_inout_arguments",
   "memory_builtins",
   "multiline_strings",
+  "no_first_falling_edge",
   "omitted_named_args",
   "permissive_for",
   "persistent_variables",

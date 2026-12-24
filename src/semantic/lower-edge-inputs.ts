@@ -188,7 +188,10 @@ function readEdges(
 }
 
 /** The members and the statements before the body that `decl` stands for. */
-function evaluateEdge(decl: VarDeclaration): {
+function evaluateEdge(
+  decl: VarDeclaration,
+  firstFallingEdge: boolean,
+): {
   members: VarDeclaration[];
   statements: Statement[];
 } {
@@ -248,9 +251,11 @@ function evaluateEdge(decl: VarDeclaration): {
     const last = LAST_PREFIX + upper;
     const now = (): Expression =>
       falling ? not(variable(name)) : variable(name);
-    // As F_TRIG: an input that is FALSE in the first call did not fall
+    // As F_TRIG (no_first_falling_edge): an input that is FALSE in the first call did not fall
     members.push(member(EDGE_PREFIX + upper));
-    members.push(member(last, falling ? start : undefined));
+    members.push(
+      member(last, falling && !firstFallingEdge ? start : undefined),
+    );
     statements.push(
       assign(EDGE_PREFIX + upper, {
         kind: "BinaryExpression",
@@ -265,10 +270,15 @@ function evaluateEdge(decl: VarDeclaration): {
   return { members, statements };
 }
 
-/** Lower the edge inputs of `unit`, once its actions are methods. Returns the refusals. */
+/**
+ * Lower the edge inputs of `unit`, once its actions are methods. Returns the
+ * refusals. With `firstFallingEdge` an F_EDGE input that is FALSE in the first
+ * call fell, as IEC 61131-3 has it.
+ */
 export function lowerEdgeInputs(
   unit: CompilationUnit,
   libraryBlock: LibraryBlockLookup,
+  firstFallingEdge = false,
 ): CompileError[] {
   const owners = [...unit.functionBlocks, ...unit.programs];
   const errors = misplacedEdges([unit], new Set(owners.flatMap(inputsOf)));
@@ -307,7 +317,7 @@ export function lowerEdgeInputs(
       }
     }
     if (own.length === 0) continue;
-    const lowered = own.map(evaluateEdge);
+    const lowered = own.map((d) => evaluateEdge(d, firstFallingEdge));
     owner.varBlocks.push({
       kind: "VarBlock",
       sourceSpan: owner.varBlocks[0]!.sourceSpan,

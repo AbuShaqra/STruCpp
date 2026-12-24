@@ -620,6 +620,11 @@ export const FEATURES = Object.freeze(
         "LWORD_TO_LREAL",
       ],
     },
+    no_first_falling_edge: {
+      docs: "`F_TRIG` and an `F_EDGE` input see no falling edge in the first call: `F_TRIG` starts with `M` TRUE, as in TwinCAT; without the feature `M` starts at FALSE, as in IEC 61131-3, so a first call with `CLK` FALSE sets `Q` ([below](#no_first_falling_edge))",
+      summary: "F_TRIG and F_EDGE see no edge in the first call",
+      constructs: ["F_TRIG", "F_EDGE"],
+    },
     empty_constructs: {
       docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
       summary: "a CASE without a label and a STRUCT without a field",

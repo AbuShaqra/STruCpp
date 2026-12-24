@@ -23,7 +23,7 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { blanked, replaceStretches } from "../frontend/source-scanner.js";
 import { allTokens, tokenize } from "../frontend/lexer.js";
-import { respellWordCounters } from "../library/word-counters.js";
+import { respellBundledForms } from "../library/bundled-forms.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
 import type { CompileError } from "../types.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
@@ -952,7 +952,7 @@ export function respellDiagnostics(
 ): void {
   // An array of arrays' element as written, not its hoisted TYPE's name
   displayInlineElementTypes(diagnostics);
-  respellWordCounters(diagnostics);
+  respellBundledForms(diagnostics);
   displayDirectAddresses(diagnostics);
   const lines = sources !== undefined ? new SourceLines(sources) : undefined;
   for (const d of diagnostics) {

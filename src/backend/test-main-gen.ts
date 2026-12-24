@@ -72,6 +72,7 @@ import {
   profilesWithFeature,
 } from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { bundledForms } from "../library/bundled-forms.js";
 import { markTestFileBitConversions } from "../semantic/bit-conversions.js";
 import type { CompileError } from "../types.js";
 
@@ -276,7 +277,7 @@ function emitTestMain(
           options.libraryArchives ?? [],
           {
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
-            wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
+            bundledForms: bundledForms(dialect?.features),
             lowerWhenDisabled: true,
             globalLists: {
               enabled: hasFeature(

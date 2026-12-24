@@ -220,6 +220,7 @@ import {
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
 import { namedBitConstant, walkAST } from "./ast-utils.js";
+import { bundledForms } from "./library/bundled-forms.js";
 import { markBitConversions } from "./semantic/bit-conversions.js";
 import {
   buildLibraryTypeDefinition,
@@ -3254,7 +3255,7 @@ function runPipeline(
         clashRenames,
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
-        wordCounters: hasFeature(dialect.features, FEATURES.word_counters),
+        bundledForms: bundledForms(dialect.features),
         warn: (message, span) =>
           warnings.push({
             message,
@@ -3597,7 +3598,11 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
-      ...lowerEdgeInputs(ast, libraryFbFor),
+      ...lowerEdgeInputs(
+        ast,
+        libraryFbFor,
+        !hasFeature(dialect.features, FEATURES.no_first_falling_edge),
+      ),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,

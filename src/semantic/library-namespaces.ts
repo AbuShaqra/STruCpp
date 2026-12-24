@@ -38,7 +38,10 @@ import {
 } from "../library/library-manifest.js";
 import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
-import { wordCounterNames } from "../library/word-counters.js";
+import {
+  bundledFormNames,
+  type BundledForms,
+} from "../library/bundled-forms.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { isElementaryType } from "./type-registry.js";
@@ -170,8 +173,8 @@ export interface SiblingLibraryNamespace {
 export interface LibraryNamespaceOptions {
   /** The feature library_namespaces is on. */
   enabled: boolean;
-  /** The feature word_counters is on: the bundled CTU, CTD and CTUD are those with WORD values. */
-  wordCounters?: boolean;
+  /** The forms of its blocks the bundled library's names mean. */
+  bundledForms?: BundledForms;
   /** Receives what is odd but usable. */
   warn?: (message: string, span: SourceSpan) => void;
   /** The message for a qualified name written without the feature. */
@@ -685,13 +688,10 @@ export function lowerLibraryNamespaces(
     if (!groupMode) return taken;
     return new Set([...declaredForSpan(span), ...nonFunctionNames]);
   };
-  const wordNames =
-    options.wordCounters === true
-      ? wordCounterNames(archives)
-      : new Map<string, string>();
-  /** What the bundled library's `name` is lowered to: a counter's form with WORD values. */
+  const formNames = bundledFormNames(archives, options.bundledForms ?? {});
+  /** What the bundled library's `name` is lowered to: a counter's form with WORD values, say. */
   const bundledName = (name: string): string =>
-    wordNames.get(name.toUpperCase()) ?? name;
+    formNames.get(name.toUpperCase()) ?? name;
   // A bare name is the sources' or another library's first
   const blockNames = new Set(
     [
@@ -702,8 +702,8 @@ export function lowerLibraryNamespaces(
       ...ast.types,
     ].map((d) => d.name.toUpperCase()),
   );
-  const bareWordNames = new Map(
-    [...wordNames].filter(
+  const bareFormNames = new Map(
+    [...formNames].filter(
       ([upper]) =>
         !blockNames.has(upper) &&
         ![...namespaces.values()].some(
@@ -1036,16 +1036,16 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     // Under a name of its own, no declaration called CTU hides it
-    const wordName =
+    const formName =
       info.library === YIELDING_FUNCTIONS_LIBRARY
-        ? wordNames.get(upper)
+        ? formNames.get(upper)
         : undefined;
-    if (wordName !== undefined) {
-      renamedDeclarations.set(wordName, {
+    if (formName !== undefined) {
+      renamedDeclarations.set(formName, {
         library: info.library,
-        upper: wordName,
+        upper: formName,
       });
-      return wordName;
+      return formName;
     }
     if (
       standsForStandard(info, upper) &&
@@ -1347,8 +1347,8 @@ export function lowerLibraryNamespaces(
    */
   const bareLibraryType = (name: string, typeSpan?: SourceSpan): string => {
     const upper = name.toUpperCase();
-    const wordName = bareWordNames.get(upper);
-    if (wordName !== undefined) return wordName;
+    const formName = bareFormNames.get(upper);
+    if (formName !== undefined) return formName;
     if (typeSpan !== undefined && sourceValues.has(upper)) {
       return typeBesideValue(upper, name, typeSpan) ?? name;
     }
@@ -1691,7 +1691,7 @@ export function lowerLibraryNamespaces(
               !locals.has(named) ||
               namesValuePastLocal(v)) &&
             // A global `ctu` is not the block
-            !(bareWordNames.has(named) && declared.has(named))
+            !(bareFormNames.has(named) && declared.has(named))
           ) {
             v.name = bareLibraryType(
               v.name,

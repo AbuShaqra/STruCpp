@@ -64,6 +64,7 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "duration_unit_fractions",
   "multiline_strings",
   "bit_conversions_by_value",
+  "no_first_falling_edge",
   "empty_constructs",
 ] as const satisfies readonly FeatureId[];
 

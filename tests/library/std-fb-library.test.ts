@@ -55,7 +55,7 @@ describe("Standard FB Library", () => {
 
       expect(result.success).toBe(true);
       expect(result.errors).toHaveLength(0);
-      expect(result.manifest.functionBlocks).toHaveLength(2);
+      expect(result.manifest.functionBlocks).toHaveLength(3);
       const fbNames = result.manifest.functionBlocks.map((fb) => fb.name);
       expect(fbNames).toContain("R_TRIG");
       expect(fbNames).toContain("F_TRIG");
@@ -97,7 +97,7 @@ describe("Standard FB Library", () => {
       expect(result.errors).toHaveLength(0);
       // 3 base (CTU, CTD, CTUD) + 4 * 3 variants (DINT, LINT, UDINT, ULINT) = 15,
       // and the 3 with WORD values (feature word_counters) = 18
-      // Plus the 2 edge detection FBs from the first source = 20 total
+      // Plus the 3 edge detection FBs from the first source = 21 total
       const counterFBs = result.manifest.functionBlocks.filter(
         (fb) =>
           fb.name.startsWith("CTU") ||
@@ -158,8 +158,8 @@ describe("Standard FB Library", () => {
 
       expect(result.success).toBe(true);
       expect(result.errors).toHaveLength(0);
-      // 2 edge + 2 bistable + 1 sema + 18 counters + 12 timers = 35
-      expect(result.manifest.functionBlocks).toHaveLength(35);
+      // 3 edge + 2 bistable + 1 sema + 18 counters + 12 timers = 36
+      expect(result.manifest.functionBlocks).toHaveLength(36);
       expect(result.manifest.name).toBe("iec-standard-fb");
 
       // Verify all expected FBs are present
@@ -398,12 +398,12 @@ describe("Standard FB Library", () => {
       expect(stlibArchive.manifest.isBuiltin).toBe(true);
     });
 
-    it("should contain all 35 standard FBs", () => {
+    it("should contain all 36 standard FBs", () => {
       // 35 = 2 bistables (SR/RS) + 1 SEMA + 2 edge detectors (R_TRIG/F_TRIG)
       // + 18 counter variants (CTU/CTD/CTUD × 6 value types) + 3 timers
       // (TP/TON/TOF), their LTIME variants (LTP/LTON/LTOF) and the Table 46
       // typed names (TP_TIME/TON_TIME/TOF_TIME, TP_LTIME/TON_LTIME/TOF_LTIME).
-      expect(stlibArchive.manifest.functionBlocks).toHaveLength(35);
+      expect(stlibArchive.manifest.functionBlocks).toHaveLength(36);
     });
 
     it("populates per-block documentation from library.json", () => {

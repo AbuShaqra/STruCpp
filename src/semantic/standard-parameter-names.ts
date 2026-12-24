@@ -49,7 +49,7 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "../library/library-manifest.js";
-import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
+import { WORD_COUNTER_SUFFIX } from "../library/bundled-forms.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { FEATURES } from "../dialect.js";

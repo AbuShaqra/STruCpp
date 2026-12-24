@@ -208,6 +208,7 @@ import {
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
+import { bundledForms } from "../library/bundled-forms.js";
 import { markTestFileBitConversions } from "./bit-conversions.js";
 import { writtenTypeName } from "../frontend/inline-type-text.js";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
@@ -13888,7 +13889,7 @@ export class SemanticAnalyzer {
       resolvedLibraries,
       {
         enabled: hasFeature(this.features, FEATURES.library_namespaces),
-        wordCounters: hasFeature(this.features, FEATURES.word_counters),
+        bundledForms: bundledForms(this.features),
         featureMessage: (construct) =>
           this.featureMessage(FEATURES.library_namespaces, construct),
         globalLists: {
