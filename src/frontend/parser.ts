@@ -12,6 +12,7 @@ import {
   CstNode,
   EOF,
   MismatchedTokenException,
+  NoViableAltException,
   type IRecognitionException,
   type IToken,
   type TokenType,
@@ -25,7 +26,11 @@ import {
 } from "./keyword-names.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
-import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
+import {
+  resolveErrorMessageProvider,
+  shouldUseVerboseErrors,
+  stParserErrorMessageProvider,
+} from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
 const CONTEXTUAL_KEYWORDS: ReadonlySet<TokenType> = new Set(
@@ -40,6 +45,13 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
   ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
+
+/** The error hooks of Chevrotain's parser that its type declarations leave out. */
+interface ErrorHooks {
+  raiseNoAltException(occurrence: number, description?: string): never;
+  getCurrRuleFullName(): string;
+  SAVE_ERROR(error: IRecognitionException): IRecognitionException;
+}
 
 /**
  * STruC++ Parser for IEC 61131-3 Structured Text.
@@ -68,6 +80,36 @@ export class STParser extends CstParser {
     });
 
     this.performSelfAnalysis();
+  }
+
+  /**
+   * Chevrotain's hook for a failed OR. Its own version lists every token path
+   * of the rule for the message, which costs far more than the parse; the
+   * provider here names the rule and the token only.
+   */
+  protected raiseNoAltException(
+    occurrence: number,
+    customUserDescription: string | undefined,
+  ): never {
+    const hooks = this as unknown as ErrorHooks;
+    if (shouldUseVerboseErrors()) {
+      const inherited = CstParser.prototype as unknown as ErrorHooks;
+      return inherited.raiseNoAltException.call(
+        this,
+        occurrence,
+        customUserDescription,
+      );
+    }
+    const actual = this.LA(1);
+    const previous = this.LA(0);
+    const message = stParserErrorMessageProvider.buildNoViableAltMessage({
+      expectedPathsPerAlt: [],
+      actual: [actual],
+      previous,
+      customUserDescription: customUserDescription ?? "",
+      ruleName: hooks.getCurrRuleFullName(),
+    });
+    throw hooks.SAVE_ERROR(new NoViableAltException(message, actual, previous));
   }
 
   // ==========================================================================
