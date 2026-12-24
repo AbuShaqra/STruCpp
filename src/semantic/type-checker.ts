@@ -3504,6 +3504,22 @@ export class TypeChecker {
       );
       return true;
     }
+    // `F.q := 1` into the block FUNCTION F returns compiled before too
+    if (
+      !this.strict &&
+      !this.inOutErrors &&
+      owner.kind !== "inout" &&
+      owner.kind !== "external" &&
+      this.isOwnFunctionResultMember(expr as Expression)
+    ) {
+      this.addWarning(
+        `${message} (here in the FUNCTION's own result, which reaches it as it is)`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return true;
+    }
     this.addError(message, span.startLine, span.startCol, span.file);
     return false;
   }
@@ -10621,7 +10637,11 @@ export class TypeChecker {
     scope: Scope,
   ): TypeReference | undefined {
     const symbol = scope.lookup(e.name);
-    return symbol?.kind === "variable" ? symbol.declaration?.type : undefined;
+    return symbol?.kind === "variable"
+      ? (symbol.declaration?.type ?? this.ownResultType(e))
+      : symbol?.kind === "function"
+        ? this.ownResultType(e)
+        : undefined;
   }
 
   /** A + / - chain's address terms: count, signed net, first address, and net sign of other __XWORD terms. */
@@ -22756,10 +22776,20 @@ export class TypeChecker {
     const sym = scope.lookup(target.name);
     const declared =
       sym?.kind === "variable"
-        ? (sym.declaration as VarDeclaration | undefined)?.type
-        : undefined;
+        ? ((sym.declaration as VarDeclaration | undefined)?.type ??
+          this.ownResultType(target))
+        : sym?.kind === "function"
+          ? this.ownResultType(target)
+          : undefined;
     if (declared === undefined) return undefined;
     return resolveAccessType(declared, target, lookup);
+  }
+
+  /** The type of the result `F` that `F.x`, `F[1]` or `F^` in the body of F starts from. */
+  private ownResultType(expr: VariableExpression): TypeReference | undefined {
+    return expr.globalDot === undefined && this.hasMemberAccess(expr)
+      ? this.resultVariableType(expr.name)
+      : undefined;
   }
 
   /**
@@ -22925,6 +22955,15 @@ export class TypeChecker {
       }
       if (!refused) this.warnings.push(e);
     }
+  }
+
+  /** isOwnResultMember of a FUNCTION. */
+  private isOwnFunctionResultMember(target: Expression): boolean {
+    return (
+      this.isOwnResultMember(target) &&
+      target.kind === "VariableExpression" &&
+      this.lastResolvedScope?.lookup(target.name)?.kind === "function"
+    );
   }
 
   /** `F.x`, `F[1]`, `F^` in the body of FUNCTION or METHOD F: a part of its result. */
@@ -37757,23 +37796,35 @@ export class TypeChecker {
       if (result !== undefined) return referenceShapeOf(result);
     }
     const sym = scope.lookup(expr.name);
-    if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
+    const ownResult =
+      sym?.kind === "function" ||
+      (sym?.kind === "variable" && sym.declaration === undefined)
+        ? this.ownResultType(expr)
+        : undefined;
+    if (
+      ownResult === undefined &&
+      (!sym || (sym.kind !== "variable" && sym.kind !== "constant"))
+    ) {
       return undefined;
     }
     // A member (`s.r`) is shaped by its own declaration.
     // Some symbols (a method's return variable) carry no declaration.
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return undefined;
+    const declaredType =
+      ownResult ??
+      (sym?.kind === "variable" || sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined);
+    if (!declaredType) return undefined;
     const type = this.hasMemberAccess(expr)
-      ? resolveAccessType(declared.type, expr, this.memberOrPropertyLookup)
-      : declared.type;
+      ? resolveAccessType(declaredType, expr, this.memberOrPropertyLookup)
+      : declaredType;
     const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;
     // one reached through any other path may not carry it.
     if (
       shape &&
       this.hasSubscript(expr) &&
-      !this.isDirectElementOfDeclaredArray(expr, declared.type)
+      !this.isDirectElementOfDeclaredArray(expr, declaredType)
     ) {
       shape.lengthUnknown = true;
     }

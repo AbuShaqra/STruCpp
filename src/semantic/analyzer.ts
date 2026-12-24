@@ -6677,7 +6677,7 @@ export class SemanticAnalyzer {
     required: MethodDeclaration,
     other: string,
     inputsMayDiffer = false,
-  ): { detail: string; parameter: number } | undefined {
+  ): { detail: string; parameter: number; sectionOnly?: true } | undefined {
     const key = (m: MethodDeclaration): string =>
       m.returnType ? this.signatureKey(m.returnType) : "";
     const result = (m: MethodDeclaration): string =>
@@ -6696,14 +6696,19 @@ export class SemanticAnalyzer {
         parameter: 0,
       };
     }
+    // A VAR_OUTPUT for a VAR_IN_OUT: one C++ signature, reported after any other
+    let section:
+      | { detail: string; parameter: number; sectionOnly: true }
+      | undefined;
     for (const [i, a] of own.entries()) {
       const b = want[i]!;
       const byRef = a.blockType !== "VAR_INPUT";
       if (a.blockType !== b.blockType) {
-        return {
-          detail: `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`,
-          parameter: i,
-        };
+        const detail = `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`;
+        if (byRef !== (b.blockType !== "VAR_INPUT")) {
+          return { detail, parameter: i };
+        }
+        section ??= { detail, parameter: own.length, sectionOnly: true };
       }
       if (
         !sameCppType(
@@ -6718,7 +6723,7 @@ export class SemanticAnalyzer {
         };
       }
     }
-    return undefined;
+    return section;
   }
 
   /**
@@ -6748,7 +6753,10 @@ export class SemanticAnalyzer {
       const check = <T extends MethodDeclaration | PropertyDeclaration>(
         what: string,
         members: (i: InterfaceDeclaration) => readonly T[],
-        differs: (a: T, b: T) => string | undefined,
+        differs: (
+          a: T,
+          b: T,
+        ) => { detail: string; sectionOnly?: true } | undefined,
       ): void => {
         const nearest = new Map<
           string,
@@ -6768,15 +6776,12 @@ export class SemanticAnalyzer {
             ) {
               continue;
             }
-            const detail = differs(first.member, member);
-            if (detail === undefined) continue;
-            const span =
-              first.of === iface ? first.member.sourceSpan : iface.sourceSpan;
-            this.addError(
-              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}': ${detail}`,
-              span.startLine,
-              span.startCol,
-              span.file,
+            const mismatch = differs(first.member, member);
+            if (mismatch === undefined) continue;
+            this.reportSignatureMismatch(
+              mismatch,
+              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}'`,
+              first.of === iface ? first.member.sourceSpan : iface.sourceSpan,
             );
           }
         }
@@ -6784,7 +6789,7 @@ export class SemanticAnalyzer {
       check(
         "Method",
         (i) => i.methods.filter((m) => m.name !== ""),
-        (a, b) => this.signatureMismatch(a, b, "the other")?.detail,
+        (a, b) => this.signatureMismatch(a, b, "the other"),
       );
       check(
         "Property",
@@ -6792,8 +6797,29 @@ export class SemanticAnalyzer {
         (a, b) =>
           sameCppType(this.signatureKey(a.type), this.signatureKey(b.type))
             ? undefined
-            : `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+            : {
+                detail: `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+              },
       );
+    }
+  }
+
+  /** An error; of a VAR_OUTPUT for a VAR_IN_OUT alone, which runs, a warning but under iec-3 and --strict. */
+  private reportSignatureMismatch(
+    mismatch: { detail: string; sectionOnly?: true },
+    where: string,
+    span: ASTNode["sourceSpan"],
+  ): void {
+    const { startLine, startCol, file } = span;
+    const message = `${where}: ${mismatch.detail}`;
+    if (
+      mismatch.sectionOnly === true &&
+      !this.iec3Rules &&
+      this.options.strict !== true
+    ) {
+      this.addWarning(message, startLine, startCol, file);
+    } else {
+      this.addError(message, startLine, startCol, file);
     }
   }
 
@@ -6818,13 +6844,6 @@ export class SemanticAnalyzer {
         if (!method || method.fromAction === true) continue;
         const where = `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' does not match interface '${iface.name}'`;
         const span = method.sourceSpan;
-        const fail = (detail: string): void =>
-          this.addError(
-            `${where}: ${detail}`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
         const own = signatureParams(method);
         const want = signatureParams(required);
         const mismatch = this.signatureMismatch(
@@ -6834,7 +6853,9 @@ export class SemanticAnalyzer {
           // TwinCAT compares the inputs of the block's own METHOD only
           !fb.methods.includes(method),
         );
-        if (mismatch !== undefined) fail(mismatch.detail);
+        if (mismatch !== undefined) {
+          this.reportSignatureMismatch(mismatch, where, span);
+        }
         for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
           const b = want[i]!;

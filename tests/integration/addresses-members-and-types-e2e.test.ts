@@ -265,6 +265,62 @@ FUNCTION F : S ${body} END_FUNCTION`,
     expect(errorsOf(own("F.x := 5;"))).toBe("");
   });
 
+  it("warns of a store into an output of the block a FUNCTION returns", () => {
+    const source = program(
+      "w1 : W;",
+      "w1 := F(); r := w1.q;",
+      `FUNCTION_BLOCK W VAR_OUTPUT q : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION F : W F.q := 40; END_FUNCTION`,
+    );
+    const text =
+      "'q' is a VAR_OUTPUT of FUNCTION_BLOCK 'W'; from outside it can be read, not written";
+    expect(warningsOf(source)).toBe(
+      `${text} (here in the FUNCTION's own result, which reaches it as it is)`,
+    );
+    expect(errorsOf(source, "iec-3")).toBe(text);
+    if (hasGpp) expect(run(source)).toBe("40");
+  });
+
+  it.skipIf(!hasGpp)("stores addresses in a POU's own result", () => {
+    const before = `TYPE S : STRUCT p : POINTER TO REAL; q : REF_TO INT; z : ARRAY[0..1] OF POINTER TO INT; i : IT; END_STRUCT END_TYPE
+INTERFACE IT METHOD M : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK FI IMPLEMENTS IT METHOD PUBLIC M : INT M := 7; END_METHOD END_FUNCTION_BLOCK
+VAR_GLOBAL x : REAL := 2.0; n : INT := 5; f1 : FI; END_VAR`;
+    const body = `F.p := ADR(x); F.p := F.p; F.q := REF(n); F.z[0] := ADR(n); F.z[1] := F.z[0];
+F.i := f1; F.p^ := 3.0; F.q^ := 6;`;
+    const read =
+      "r := REAL_TO_INT(s1.p^) + s1.q^ * 10 + s1.z[1]^ * 100 + s1.i.M() * 1000;";
+    expect(
+      run(
+        program(
+          "s1 : S;",
+          `s1 := F(); ${read}`,
+          `${before}\nFUNCTION F : S ${body} END_FUNCTION`,
+        ),
+      ),
+    ).toBe("7663");
+    const block = (member: string): string =>
+      `${before}\nFUNCTION_BLOCK B ${member} END_FUNCTION_BLOCK`;
+    expect(
+      run(
+        program(
+          "s1 : S; b1 : B;",
+          `s1 := b1.F(); ${read}`,
+          block(`METHOD PUBLIC F : S ${body} END_METHOD`),
+        ),
+      ),
+    ).toBe("7663");
+    expect(
+      run(
+        program(
+          "s1 : S; b1 : B;",
+          `s1 := b1.F; ${read}`,
+          block(`PROPERTY PUBLIC F : S GET ${body} END_GET END_PROPERTY`),
+        ),
+      ),
+    ).toBe("7663");
+  });
+
   it.skipIf(!hasGpp)("selects a bit by a constant behind a pointer", () => {
     const source = `${program(
       "a : WORD := 6; p : POINTER TO WORD;",
@@ -431,7 +487,7 @@ describe("a METHOD for an INTERFACE's, by the section of its parameters", () => 
   it.each([
     ["VAR_OUTPUT", "VAR_IN_OUT"],
     ["VAR_IN_OUT", "VAR_OUTPUT"],
-  ])("is refused with %s for %s", (own, required) => {
+  ])("warns, and is an error under iec-3, with %s for %s", (own, required) => {
     const direct = program(
       "f1 : F;",
       "",
@@ -443,20 +499,21 @@ describe("a METHOD for an INTERFACE's, by the section of its parameters", () => 
       `${itf(required)} FUNCTION_BLOCK B ${block(own)} END_FUNCTION_BLOCK
 FUNCTION_BLOCK F EXTENDS B IMPLEMENTS I END_FUNCTION_BLOCK`,
     );
-    for (const set of ["default", "iec-3", "twincat"] as const) {
-      expect(errorsOf(direct, set)).toBe(text(own, required));
-      expect(errorsOf(inherited, set)).toBe(text(own, required));
+    for (const source of [direct, inherited]) {
+      expect(errorsOf(source)).toBe("");
+      expect(warningsOf(source)).toBe(text(own, required));
+      expect(errorsOf(source, "iec-3")).toBe(text(own, required));
     }
   });
 
-  it("is refused for a library's INTERFACE and between two INTERFACEs", () => {
-    const lib = library("ItfLib", itf("VAR_IN_OUT"), "default");
+  it("is told for a library's INTERFACE and between two INTERFACEs", () => {
+    const lib = library("ItfLib", itf("VAR_IN_OUT"), "iec-3");
     const source = program(
       "",
       "",
       `FUNCTION_BLOCK F IMPLEMENTS I ${block("VAR_OUTPUT")} END_FUNCTION_BLOCK`,
     );
-    expect(errorsOf(source, "default", [lib])).toBe(
+    expect(errorsOf(source, "iec-3", [lib])).toBe(
       text("VAR_OUTPUT", "VAR_IN_OUT"),
     );
     expect(
@@ -466,6 +523,7 @@ FUNCTION_BLOCK F EXTENDS B IMPLEMENTS I END_FUNCTION_BLOCK`,
           "",
           `${itf("VAR_IN_OUT")} ${itf("VAR_OUTPUT", "J", " EXTENDS I")}`,
         ),
+        "iec-3",
       ),
     ).toBe(
       "Method 'M' of INTERFACE 'J' does not match the one of its base 'I': parameter 1 'a' is VAR_OUTPUT, the other's 'a' is VAR_IN_OUT",
