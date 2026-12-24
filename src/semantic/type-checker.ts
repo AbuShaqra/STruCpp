@@ -853,6 +853,21 @@ const SHORT_TEMPORAL_KIND: Readonly<Record<string, string>> = {
   LDT: "DT",
 };
 
+/**
+ * Conversions from one kind of value to another whose result means nothing:
+ * neither Tables 22 to 27 nor the vendor conversions define one. A duration
+ * converts to and from a date as the time since 1970-01-01.
+ */
+const MEANINGLESS_CONVERSIONS: ReadonlyMap<string, readonly string[]> = new Map(
+  [
+    ["DATE", ["TOD"]],
+    ["TOD", ["DATE", "DT"]],
+    ["BOOL", ["TIME", "DATE", "TOD", "DT"]],
+    ["CHAR", ["TIME", "DATE", "TOD", "DT"]],
+    ["WCHAR", ["TIME", "DATE", "TOD", "DT"]],
+  ],
+);
+
 /** The number types a date or time meets in arithmetic (ANY_NUM and ANY_BIT but BOOL). */
 const TABLE35_NUMBERS: ReadonlySet<string> = new Set([
   "SINT",
@@ -2611,6 +2626,7 @@ export class TypeChecker {
         if (node.kind === "FunctionCallExpression") {
           this.checkInitialBoundCall(node as FunctionCallExpression, scope);
           this.refuseRealModCall(node as FunctionCallExpression, scope);
+          this.checkInitialStandardCall(node as FunctionCallExpression, scope);
           return;
         }
         if (node.kind !== "BinaryExpression") return;
@@ -2711,6 +2727,45 @@ export class TypeChecker {
           this.typeDefaultNotCalls(field.initialValue, global);
         }
       }
+    }
+  }
+
+  /**
+   * The argument types of a standard function call in an initial value that no
+   * typing reached (a STRUCT or TYPE default, an element of an initializer).
+   * On a copy: the call itself stays untyped.
+   */
+  private checkInitialStandardCall(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (
+      call.resolvedType !== undefined ||
+      this.boundStdFunctionCalls.has(call) ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return;
+    }
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    const copy = structuredClone(call);
+    this.bindStdFunctionCallArguments(copy, scope);
+    for (const arg of copy.arguments) this.resolveExprType(arg.value, scope);
+    this.errors.length = errors;
+    this.warnings.length = warnings;
+    if (this.checkTemporalFunction(copy, scope)) return;
+    this.validateFunctionCallArgs(copy, scope);
+    this.checkMeaninglessConversion(copy, scope);
+    // A TYPE's default is visited again in each variable that takes it
+    const once = (list: CompileError[], before: number): CompileError[] => {
+      const key = (e: CompileError): string =>
+        `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
+      const seen = new Set(list.slice(0, before).map(key));
+      return list.filter((e, i) => i < before || !seen.has(key(e)));
+    };
+    if (this.errors.length > errors) this.errors = once(this.errors, errors);
+    if (this.warnings.length > warnings) {
+      this.warnings = once(this.warnings, warnings);
     }
   }
 
@@ -14341,6 +14396,7 @@ export class TypeChecker {
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
       this.refuseArrayConversion(expr, scope);
+      this.checkMeaninglessConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
 
@@ -41581,6 +41637,56 @@ export class TypeChecker {
     }
     const message = `${upper} of an address keeps only part of it: ${narrow} cannot hold a 64-bit address; convert to __XWORD, LWORD or ULINT to keep it`;
     const span = arg.value.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
+  /**
+   * A conversion between kinds of value that has no meaning. A date or time
+   * into a character is an error; one of MEANINGLESS_CONVERSIONS is a
+   * warning, an error under iec-3 and --strict.
+   */
+  private checkMeaninglessConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(upper);
+    const target = typed?.toType ?? /^TO_(\w+)$/.exec(upper)?.[1];
+    const arg = stripEnEno(expr.arguments)[0];
+    if (target === undefined || arg === undefined) return;
+    if (!this.isStandardFunctionCall(expr, scope)) return;
+    const value = arg.value.resolvedType;
+    const source =
+      typed?.fromType ??
+      (value?.typeKind === "elementary"
+        ? this.subrangeBase(this.aliasBase((value as ElementaryType).name))
+        : undefined);
+    if (source === undefined) return;
+    const from = canonicalElementaryName(source).toUpperCase();
+    const to = canonicalElementaryName(target).toUpperCase();
+    const fromKind = SHORT_TEMPORAL_KIND[from] ?? from;
+    const toKind = SHORT_TEMPORAL_KIND[to] ?? to;
+    const span = expr.sourceSpan;
+    if (
+      SHORT_TEMPORAL_KIND[from] !== undefined &&
+      (to === "CHAR" || to === "WCHAR")
+    ) {
+      this.addError(
+        `'${upper}': IEC 61131-3 defines no conversion of ${from} to ${to}; convert it to a STRING with ${from}_TO_STRING`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+    if (MEANINGLESS_CONVERSIONS.get(fromKind)?.includes(toKind) !== true) {
+      return;
+    }
+    const message = `'${upper}' has no meaning: IEC 61131-3 defines no conversion of ${from} to ${to}`;
     if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {

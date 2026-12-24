@@ -22132,6 +22132,17 @@ export class CodeGenerator {
           if (bits2 > bits1) dominant = varTypes[i]!;
         }
       }
+      // So does a long date or time literal beside a short value (`MAX(t, LTIME#3s)`)
+      const long = LONG_TEMPORAL_OF[SHORT_TEMPORAL[dominant] ?? dominant];
+      if (
+        long !== undefined &&
+        literalIndices.some((i) => {
+          const t = argTypes[i];
+          return t !== undefined && (SHORT_TEMPORAL[t] ?? t) === long;
+        })
+      ) {
+        dominant = long;
+      }
       // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
       for (const i of mixedOverloads ? [] : literalIndices) {
         const t = argTypes[i];

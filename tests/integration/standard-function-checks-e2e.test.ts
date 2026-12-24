@@ -11,6 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile, type CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import {
   compileAndRunStandalone,
   createPCH,
@@ -140,6 +141,63 @@ END_TEST`,
         `s : Sr := 5; u : Ur := 9; ali : Ar := 6; elements : ARRAY[0..1] OF Sr := [3, 4]; i : INT := 4; re : REAL := 1.5; d : DINT := 100000;`,
         rows,
         "TYPE Sr : INT(0..100); Ur : UDINT(0..100); Ar : Sr; END_TYPE",
+      ),
+    ).toEqual(expected(rows));
+  }, 60000);
+
+  it("compares and selects among TOD and DT values", () => {
+    const rows: Row[] = [
+      ["BOOL", "GT(b, a)", "1"],
+      ["BOOL", "LE(b, a)", "0"],
+      ["BOOL", "LT(a, b, TOD#02:00:00)", "1"],
+      ["BOOL", "EQ(b, TOD#01:00:00)", "1"],
+      ["BOOL", "NE(x, y)", "1"],
+      ["TOD", "MAX(a, b)", "3600000"],
+      ["TOD", "MIN(ali, b, tl)", "3600000"],
+      ["TOD", "LIMIT(a, ali, b)", "3600000"],
+      ["LTOD", "MAX(b, LTOD#03:00:00)", "10800000000000"],
+      ["DT", "MAX(x, y)", "1609459200"],
+      ["DT", "LIMIT(x, DT#2019-01-01-00:00:00, y)", "1577836800"],
+    ];
+    expect(
+      values(
+        `a : TOD; b : TOD := TOD#01:00:00; ali : Clock := TOD#06:00:00; tl : TIME_OF_DAY := TOD#07:00:00;
+         x : DT := DT#2020-01-01-00:00:00; y : DATE_AND_TIME := DT#2021-01-01-00:00:00;`,
+        rows,
+        "TYPE Clock : TOD; END_TYPE",
+      ),
+    ).toEqual(expected(rows));
+  }, 60000);
+
+  it("evaluates a chained power from the left", () => {
+    const rows: Row[] = [
+      ["REAL", "a ** 3.0 ** 2.0", "64"],
+      ["REAL", "a ** (3.0 ** 2.0)", "512"],
+      ["DINT", "i ** 2 ** 2 ** 2", "256"],
+      ["REAL", "3.0 * a ** 2.0 ** -1.0 + 1.0", "1.75"],
+      ["DINT", "fixed", "64"],
+      ["REAL", "field.x", "64"],
+      ["REAL", "Lp(2.0)", "80"],
+    ];
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION Lp : REAL
+VAR_INPUT x : REAL; y : REAL := 2.0 ** 3.0 ** 2.0; END_VAR
+Lp := x ** 2.0 ** 2.0 + y;
+END_FUNCTION`,
+          fileName: "lp.st",
+        },
+      ],
+      { name: "powers", version: "1.0.0", namespace: "Powers" },
+    );
+    expect(lib.success).toBe(true);
+    expect(
+      values(
+        "a : REAL := 2.0; i : INT := 2; fixed : DINT := 2 ** 3 ** 2; field : Fields;",
+        rows,
+        "TYPE Fields : STRUCT x : REAL := 2.0 ** 3.0 ** 2.0; END_STRUCT; END_TYPE",
+        { libraries: [lib.archive] },
       ),
     ).toEqual(expected(rows));
   }, 60000);

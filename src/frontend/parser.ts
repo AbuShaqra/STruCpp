@@ -3124,11 +3124,11 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Power expression
+   * Power expression: `a ** b ** c` is `(a ** b) ** c` (Ed. 3, Power_Expr)
    */
   public powerExpression = this.RULE("powerExpression", () => {
     this.SUBRULE(this.unaryExpression);
-    this.OPTION(() => {
+    this.MANY(() => {
       this.CONSUME(tokens.Power);
       this.SUBRULE2(this.unaryExpression);
     });
