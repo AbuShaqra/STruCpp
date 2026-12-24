@@ -1555,6 +1555,14 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 // Strict mode helpers
 // =============================================================================
 
+/** The inputs of each memory builtin that take an address. */
+const MEMORY_ADDRESS_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  MEMCPY: ["DEST", "SRC"],
+  MEMSET: ["DESTADDR"],
+  MEMMOVE: ["DESTADDR", "SRCADDR"],
+  MEMCMP: ["PBUF1", "PBUF2"],
+};
+
 /** A bare `THIS`: no member, subscript or dereference. */
 function isBareThis(e: Expression): e is VariableExpression {
   return (
@@ -7023,6 +7031,21 @@ export class TypeChecker {
     return { fn, bound };
   }
 
+  /** `MEMCPY(p, THIS, n)`: a bare THIS as an address input is the own instance's address. */
+  private thisAsMemoryAddress(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.currentFBName === undefined) return;
+    const builtin = this.memoryBuiltinBindings(expr, scope);
+    for (const param of MEMORY_ADDRESS_PARAMS[builtin?.fn ?? ""] ?? []) {
+      const value = builtin?.bound.get(param)?.value;
+      if (value !== undefined) {
+        this.thisOperandAsAddress(unparenthesized(value));
+      }
+    }
+  }
+
   /** One refusal per call of a vendor's standard function whose feature is off. */
   private refuseVendorCall(
     expr: FunctionCallExpression,
@@ -7055,15 +7078,7 @@ export class TypeChecker {
       return;
     }
     const { fn, bound } = builtin;
-    const addressParams =
-      fn === "MEMCPY"
-        ? ["DEST", "SRC"]
-        : fn === "MEMSET"
-          ? ["DESTADDR"]
-          : fn === "MEMMOVE"
-            ? ["DESTADDR", "SRCADDR"]
-            : ["PBUF1", "PBUF2"];
-    for (const param of addressParams) {
+    for (const param of MEMORY_ADDRESS_PARAMS[fn] ?? []) {
       const arg = bound.get(param);
       if (arg === undefined) continue;
       const value = arg.value;
@@ -7249,7 +7264,13 @@ export class TypeChecker {
       arg.functionName.toUpperCase() === "ADR" &&
       arg.arguments.length === 1
     ) {
-      target = this.accessedType(arg.arguments[0]!.value, scope);
+      const operand = unparenthesized(arg.arguments[0]!.value);
+      target =
+        operand.kind === "VariableExpression" &&
+        isOwnInstance(operand) &&
+        this.currentFBName !== undefined
+          ? { name: this.currentFBName, referenceKind: "none" }
+          : this.accessedType(operand, scope);
       if ((target?.referenceKind ?? "none") !== "none") return undefined;
     } else {
       const t = this.accessedType(arg, scope);
@@ -9404,9 +9425,18 @@ export class TypeChecker {
         }
       }
     }
-    if (COMPARISON_OPS.has(expr.operator) && this.currentFBName !== undefined) {
+    if (
+      (COMPARISON_OPS.has(expr.operator) ||
+        expr.operator === "+" ||
+        expr.operator === "-") &&
+      this.currentFBName !== undefined
+    ) {
       this.thisOperandAsAddress(unparenthesized(expr.left));
       this.thisOperandAsAddress(unparenthesized(expr.right));
+    }
+    if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
+      this.refuseOwnInstanceOperand(expr.left);
+      this.refuseOwnInstanceOperand(expr.right);
     }
     if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
       this.settleNullOperand(expr.left);
@@ -16321,6 +16351,7 @@ export class TypeChecker {
         this.thisOperandAsAddress(unparenthesized(arg.value));
       }
     }
+    this.thisAsMemoryAddress(expr, scope);
     this.markReadOnlyConstantAddressArguments(expr, scope);
     // Resolve argument expressions
     for (const arg of expr.arguments) {
@@ -20321,6 +20352,28 @@ export class TypeChecker {
       ],
     };
     Object.assign(node, call);
+  }
+
+  /** `THIS + 1` without pointer_to: THIS is the instance, which no arithmetic takes. */
+  private refuseOwnInstanceOperand(operand: Expression): void {
+    const bare = unparenthesized(operand);
+    if (
+      hasFeature(this.features, FEATURES.pointer_to) ||
+      this.currentFBName === undefined ||
+      !isBareThis(bare)
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = bare.sourceSpan;
+    this.addError(
+      featureRefusalMessage(
+        FEATURES.pointer_to,
+        `THIS is the instance of FUNCTION_BLOCK '${this.currentFBName}', which arithmetic cannot take; its address`,
+      ),
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**
@@ -45967,6 +46020,11 @@ export class TypeChecker {
       return this.pointerCallResult(inner, scope);
     }
     if (inner.kind !== "VariableExpression") return undefined;
+    if (inner.name.toUpperCase() === "THIS") {
+      return this.currentFBName !== undefined && isOwnInstance(inner)
+        ? { name: this.currentFBName, referenceKind: "none" }
+        : this.accessedDeclaredType(inner, scope);
+    }
     const symbol = scope.lookup(inner.name);
     if (symbol?.kind !== "variable") return undefined;
     const declared = (symbol.declaration as VarDeclaration | undefined)?.type;
