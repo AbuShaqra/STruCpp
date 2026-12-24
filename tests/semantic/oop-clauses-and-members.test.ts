@@ -282,6 +282,44 @@ describe("the INTERFACE METHODs of an ABSTRACT block", () => {
     expect(libraryErrors(abstract(""))).toEqual([message]);
   });
 
+  it("leaves a PROPERTY to the derived block, which has to provide it", () => {
+    const open = `INTERFACE K
+PROPERTY P : INT
+GET END_GET
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK ABSTRACT FA IMPLEMENTS K
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK ABSTRACT FM EXTENDS FA
+END_FUNCTION_BLOCK
+`;
+    const derived = (member: string): string =>
+      `FUNCTION_BLOCK FB EXTENDS FM\n${member}END_FUNCTION_BLOCK\n${program("x : FB; k : K;", "k := x; r := k.P;")}`;
+    const missing = [
+      "FUNCTION_BLOCK 'FB' implements 'K' but does not provide property 'P'.",
+    ];
+    const given =
+      "PROPERTY PUBLIC P : INT\nGET\nP := 1;\nEND_GET\nEND_PROPERTY\n";
+    expect(errorsOf(open + derived(""), IN_TWINCAT)).toEqual(missing);
+    expect(errorsOf(open + derived(given), IN_TWINCAT)).toEqual([]);
+    const built = compileStlib([{ fileName: "lib.st", source: open }], {
+      name: "OOPLIB",
+      version: "1.0.0",
+      namespace: "OOPLIB",
+      features: TWINCAT,
+    });
+    expect(built.errors).toEqual([]);
+    const libraries = [
+      loadStlibArchive(
+        JSON.parse(JSON.stringify(built.archive)) as StlibArchive,
+      ),
+    ];
+    expect(errorsOf(derived(""), { ...IN_TWINCAT, libraries })).toEqual(
+      missing,
+    );
+    expect(errorsOf(derived(given), { ...IN_TWINCAT, libraries })).toEqual([]);
+  });
+
   it("takes an ABSTRACT METHOD and asks the derived block for it", () => {
     const declared = abstract("METHOD PUBLIC ABSTRACT M : INT\nEND_METHOD\n");
     expect(

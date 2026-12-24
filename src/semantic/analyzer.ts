@@ -2279,7 +2279,19 @@ export class SemanticAnalyzer {
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
+    if (!hasFeature(this.features, FEATURES.property)) return;
+    // An ABSTRACT base may leave a PROPERTY of its interfaces to this block
+    const implemented = new Map(
+      (fb.implements ?? []).map((name) => [name.toUpperCase(), name]),
+    );
+    for (const base of this.baseBlocks(fb, fbMap)) {
+      if (!base.isAbstract) break;
+      for (const name of base.implements ?? []) {
+        const upper = name.toUpperCase();
+        if (!implemented.has(upper)) implemented.set(upper, name);
+      }
+    }
+    if (implemented.size === 0) return;
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -2314,7 +2326,7 @@ export class SemanticAnalyzer {
       // An older archive does not list its blocks' properties
       if (base.libraryMethodNames === undefined) unrecorded = true;
     }
-    for (const ifaceName of fb.implements) {
+    for (const ifaceName of implemented.values()) {
       const required = this.collectInterfaceProperties(ifaceName, ifaceDecls);
       for (const [key, req] of required) {
         // An unnamed property prototype is refused by the parser already.
@@ -6177,10 +6189,12 @@ export class SemanticAnalyzer {
         }
       }
 
+      if (!fb.isAbstract) {
+        this.validateImplementedProperties(fb, fbMap, ifaceDecls);
+      }
       // IMPLEMENTS contract validation: check all interface methods are
       // provided; an ABSTRACT block at least declares each one ABSTRACT
       if (fb.implements) {
-        this.validateImplementedProperties(fb, fbMap, ifaceDecls);
         // A lowered ACTION (fromAction) never implements an interface method.
         const fbMethodNames = new Set<string>();
         for (const m of fb.methods) {
