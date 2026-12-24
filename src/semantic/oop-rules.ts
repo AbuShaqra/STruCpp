@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Rules for the members of a FUNCTION_BLOCK and an INTERFACE that need the
+ * declarations only (IEC 61131-3 Ed. 3, 6.6.5 to 6.6.7).
+ */
+
+import type {
+  CaseStatement,
+  ForStatement,
+  FunctionBlockDeclaration,
+  FunctionCallExpression,
+  FunctionCallStatement,
+  IfStatement,
+  RepeatStatement,
+  Statement,
+  WhileStatement,
+} from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
+import type { SourceSpan } from "../types.js";
+
+/** A finding of these rules, located. */
+export interface OopProblem {
+  message: string;
+  span: SourceSpan;
+  severity: "error" | "warning";
+}
+
+const error = (message: string, span: SourceSpan): OopProblem => ({
+  message,
+  span,
+  severity: "error",
+});
+
+/** `SUPER()`; the vendor form `SUPER^()` is not held to the standard's rule. */
+function isBaseBodyCall(call: FunctionCallExpression): boolean {
+  return call.functionName.toUpperCase() === "SUPER" && !call.bareCaret;
+}
+
+/**
+ * `SUPER()` runs the base's body from the block's own body only, once and not
+ * in a loop. Calls on branches that exclude each other count as one.
+ */
+export function baseBodyCallProblems(
+  fb: FunctionBlockDeclaration,
+): OopProblem[] {
+  if (fb.extends === undefined) return [];
+  const problems: OopProblem[] = [];
+  const members: Array<[string, Statement[]]> = [
+    ...fb.methods.map((m): [string, Statement[]] => [
+      m.fromAction === true
+        ? `ACTION '${m.name}'`
+        : m.fromAccessor === true
+          ? `PROPERTY '${m.name.replace(/^__[GS]ET_/, "").slice(fb.name.length + 1)}'`
+          : `METHOD '${m.name}'`,
+      m.body,
+    ]),
+    ...fb.actions.map((a): [string, Statement[]] => [
+      `ACTION '${a.name}'`,
+      a.body,
+    ]),
+    ...fb.properties.map((p): [string, Statement[]] => [
+      `PROPERTY '${p.name}'`,
+      [...(p.getter ?? []), ...(p.setter ?? [])],
+    ]),
+  ];
+  for (const [where, body] of members) {
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        if (!isBaseBodyCall(node as FunctionCallExpression)) return;
+        problems.push(
+          error(
+            `SUPER() is allowed in the body of FUNCTION_BLOCK '${fb.name}' only, not in its ${where}`,
+            node.sourceSpan,
+          ),
+        );
+      });
+    }
+  }
+
+  // The most calls a path has made before a statement; undefined: none goes on
+  type Calls = number | undefined;
+  const most = (paths: readonly Calls[]): Calls => {
+    const open = paths.filter((p): p is number => p !== undefined);
+    return open.length === 0 ? undefined : Math.max(...open);
+  };
+  const run = (stmts: readonly Statement[], before: Calls): Calls => {
+    let calls = before;
+    for (const stmt of stmts) {
+      if (calls === undefined) return undefined;
+      calls = step(stmt, calls);
+    }
+    return calls;
+  };
+  const step = (stmt: Statement, calls: number): Calls => {
+    switch (stmt.kind) {
+      case "FunctionCallStatement": {
+        const { call } = stmt as FunctionCallStatement;
+        if (call.kind !== "FunctionCallExpression" || !isBaseBodyCall(call)) {
+          return calls;
+        }
+        if (calls > 0) {
+          problems.push(
+            error(
+              `SUPER() is called twice in the body of FUNCTION_BLOCK '${fb.name}'; the base's body runs once in a call`,
+              call.sourceSpan,
+            ),
+          );
+        }
+        return calls + 1;
+      }
+      case "IfStatement": {
+        const s = stmt as IfStatement;
+        return most([
+          run(s.thenStatements, calls),
+          ...s.elsifClauses.map((c) => run(c.statements, calls)),
+          run(s.elseStatements, calls),
+        ]);
+      }
+      case "CaseStatement": {
+        const s = stmt as CaseStatement;
+        return most([
+          ...s.cases.map((c) => run(c.statements, calls)),
+          run(s.elseStatements, calls),
+        ]);
+      }
+      case "ForStatement":
+      case "WhileStatement":
+      case "RepeatStatement": {
+        const { body } = stmt as
+          | ForStatement
+          | WhileStatement
+          | RepeatStatement;
+        for (const inner of body) {
+          walkAST(inner, (node) => {
+            if (
+              node.kind === "FunctionCallExpression" &&
+              isBaseBodyCall(node as FunctionCallExpression)
+            ) {
+              problems.push(
+                error(
+                  `SUPER() is not allowed in a loop: the base's body runs once in a call of FUNCTION_BLOCK '${fb.name}'`,
+                  node.sourceSpan,
+                ),
+              );
+            }
+          });
+        }
+        return calls;
+      }
+      case "ReturnStatement":
+        return undefined;
+      default:
+        return calls;
+    }
+  };
+  run(fb.body, 0);
+  return problems;
+}

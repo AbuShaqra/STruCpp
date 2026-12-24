@@ -254,6 +254,7 @@ import {
   varBlockNames,
   type DeclaredName,
 } from "./iec3-rules.js";
+import { baseBodyCallProblems, type OopProblem } from "./oop-rules.js";
 import {
   POU_OPERATORS,
   lowerTestPouOperators,
@@ -5993,6 +5994,7 @@ export class SemanticAnalyzer {
 
       this.checkPropertyModifiers(fb, fbMap);
       this.checkAbstractMembersProvided(fb, fbMap);
+      this.reportOopProblems(baseBodyCallProblems(fb));
 
       // ABSTRACT method in non-abstract FB is an error
       for (const method of fb.methods) {
@@ -6134,6 +6136,14 @@ export class SemanticAnalyzer {
           }
         }
       }
+    }
+  }
+
+  private reportOopProblems(problems: readonly OopProblem[]): void {
+    for (const { message, span, severity } of problems) {
+      const at = [span.startLine, span.startCol, span.file] as const;
+      if (severity === "error") this.addError(message, ...at);
+      else this.addWarning(message, ...at);
     }
   }
 
