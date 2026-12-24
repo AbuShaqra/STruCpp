@@ -2964,6 +2964,16 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## How work is done here
 
+**Cloud workers: check them at every session start** (user, 2026-12-24). Several cloud sessions fix, hunt and review in
+parallel, each on its own `claude/*` branch. The branch `cloud-work` holds their list (`WORKERS.tsv`), their jobs and
+rules (`WORK.md`) and the check:
+`git fetch -q origin cloud-work && git show origin/cloud-work:check-workers.sh | bash`
+QUIET (no push for 25 minutes) or MISSING (no branch): read the run's log (`RemoteTrigger`, `get_run_log`) and start the
+job again. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
+`{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 12 minutes)
+ends with its session: create it again. Keep as many workers busy as is useful until Saturday morning, 2026-12-26. Nothing
+private may go into a job. A worker never merges: its branch is reviewed, tested as a whole and merged from here.
+
 - **No test run without a memory limit (user, 2026-12-13).** vitest puts itself under one before its workers start, here
   and in `vscode-extension/` (`scripts/memory-cap.mjs`, the first globalSetup): half of the host's memory for one run,
   65 % for all runs together; only a root user on a systemd host gets it, CI does not. Never remove or bypass it (`CI=1`,
