@@ -29,6 +29,7 @@
  * absent, and the caller falls back to its own constants.
  */
 
+import { globalConstantProblem } from "../global-constants.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import type { StlibArchive } from "./library-manifest.js";
 
@@ -158,12 +159,11 @@ function validateGlobalConstants(
   }
   const out: Record<string, number> = {};
   for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof v !== "number" || !Number.isFinite(v)) {
-      throw new Error(
-        `${path}: globalConstants["${key}"] must be a finite number`,
-      );
+    const problem = globalConstantProblem(key, v);
+    if (problem !== undefined) {
+      throw new Error(`${path}: globalConstants: ${problem}`);
     }
-    out[key] = v;
+    out[key] = v as number;
   }
   return out;
 }

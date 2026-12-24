@@ -7,6 +7,7 @@
  * for cross-library function resolution.
  */
 
+import { globalConstantProblem } from "../global-constants.js";
 import type {
   LibraryGlobalEntry,
   LibraryManifest,
@@ -1849,12 +1850,13 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     for (const [key, val] of Object.entries(
       obj.globalConstants as Record<string, unknown>,
     )) {
-      if (typeof val !== "number") {
+      const problem = globalConstantProblem(key, val);
+      if (problem !== undefined) {
         throw new LibraryManifestError(
-          `Invalid stlib archive: globalConstants["${key}"] must be a number, got ${typeof val}`,
+          `Invalid stlib archive: globalConstants: ${problem}`,
         );
       }
-      gc[key] = val;
+      gc[key] = val as number;
     }
     archive.globalConstants = gc;
   }

@@ -234,3 +234,241 @@ describe("VAR_EXTERNAL of a library's global", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("a constant given beside the sources", () => {
+  const main = (declared: string, body: string): string =>
+    `PROGRAM Main VAR ${declared} END_VAR ${body} END_PROGRAM`;
+  const VALUES = main(
+    "i : INT := -10; r, h : LREAL; b : BOOL; n, a, d, m, l, u, s1, c, f : DINT; big : LINT; s : STRING;",
+    `r := K * 1.5; b := K < 0; s := TO_STRING(K); s1 := LEN(s); n := -K; a := ABS(K); d := DIV(K, 2);
+m := MAX(i, K); l := LIMIT(i, 0, K); u := ADD(K, 2, K); h := K / 2.0; big := K; f := 0;
+CASE a OF -K: c := 1; K: c := 2; END_CASE; FOR i := K TO 3 DO f := f + 1; END_FOR;`,
+  );
+  const NAMES = "R B S1 N A D M L U H BIG C F".split(" ");
+
+  it.skipIf(!hasGpp).each([-2, -5, 3, 0, -2147483648, 2147483646])(
+    "%d has the values of a VAR_GLOBAL CONSTANT",
+    (value) => {
+      const declared = `VAR_GLOBAL CONSTANT K : DINT := ${value}; END_VAR\n${VALUES}`;
+      for (const options of [{}, TWINCAT]) {
+        const given = { ...options, globalConstants: { K: value } };
+        expect(messages(VALUES, given)).toEqual(messages(declared, options));
+        // INT holds no loop of 2^31 steps
+        if (Math.abs(value) > 100) continue;
+        expect(run(VALUES, NAMES, given)).toBe(run(declared, NAMES, options));
+      }
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "reads by any spelling, past DINT, and beside hiding names",
+    () => {
+      const source = `FUNCTION_BLOCK FB VAR_INPUT k : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC MAX_LEN : INT MAX_LEN := 1; END_METHOD
+o := k + MAX_ITEMS; END_FUNCTION_BLOCK
+${main("i, j, m : INT; l : LINT; f : FB; lo : INT;", "i := K; f(k := K); j := f.o; l := -Wide; m := OUTER2;")}`;
+      expect(
+        run(source, ["I", "J", "L", "M"], {
+          globalConstants: {
+            k: 3,
+            Max_Items: 40,
+            WIDE: 9007199254740991,
+            Outer2: 6,
+          },
+        }),
+      ).toBe("3 43 -9007199254740991 6");
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "is no clash with a C++ keyword, macro or runtime name",
+    () => {
+      const names = ["class", "default", "errno", "INT_MAX", "MAX", "TAG_INT"];
+      const source = main(
+        "a, b, c, d, e, f : DINT;",
+        "a := class; b := default; c := errno; d := INT_MAX; e := MAX; f := MAX(1, TAG_INT);",
+      );
+      const globalConstants = Object.fromEntries(
+        names.map((n, i) => [n, i + 1]),
+      );
+      expect(run(source, [..."ABCDEF"], { globalConstants })).toBe(
+        "1 2 3 4 5 6",
+      );
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "is an enumeration value, a bound, a length and a default",
+    () => {
+      const source = `TYPE E : (A := K, B); S : INT(-K..K); T : STRUCT x : INT := K; END_STRUCT; END_TYPE
+VAR_GLOBAL g : INT := -K; END_VAR
+${main(
+  "ev : E := E#B; i, j, u, n : DINT; sv : S := K; t1 : T; ar : ARRAY[0..K] OF INT := [-K, K]; st : STRING(K);",
+  "i := ev; j := t1.x + sv + g; u := UPPER_BOUND(ar, 1) + ar[0] + ar[1]; st := 'abcdef'; n := LEN(st);",
+)}`;
+      const options = { globalConstants: { K: 3 } };
+      expect(messages(source, options).errors).toEqual([]);
+      expect(run(source, ["I", "J", "U", "N"], options)).toBe("4 3 3 3");
+    },
+  );
+
+  it("is no array, block or variable", () => {
+    const options = { globalConstants: { K: 3 } };
+    const errors = (body: string): string[] =>
+      messages(main("x : LINT;", body), options).errors;
+    expect(errors("x := K[1];")).toEqual([
+      "Cannot index 'K': a value of type 'DINT' is not an ARRAY",
+    ]);
+    expect(errors("x := K();")).toHaveLength(1);
+    expect(errors("K();")).toHaveLength(1);
+    expect(errors("K := 4;")).toHaveLength(1);
+  });
+
+  it("is a STRING length of at least 1", () => {
+    for (const K of [0, -2]) {
+      expect(
+        messages(main("s : STRING(K);", ""), { globalConstants: { K } }).errors,
+      ).toEqual([`The length of STRING(K) must be at least 1, not ${K}`]);
+    }
+  });
+
+  it.skipIf(!hasGpp)("keeps the spelling inline C++ uses", () => {
+    const source = main("i : INT;", "{external I = maxItems + 1; }");
+    const options = { globalConstants: { maxItems: 5 } };
+    expect(run(source, ["I"], options)).toBe("6");
+  });
+
+  it.each([
+    [{ "a b": 1 }, `"a b" is not an identifier`],
+    [{ "1x": 3 }, `"1x" is not an identifier`],
+    [{ A: Number.NaN }, "the value of 'A' must be an integer, got NaN"],
+    [{ A: 1.5 }, "the value of 'A' must be an integer, got 1.5"],
+    [{ A: 2 ** 53 }, "past 9007199254740991"],
+    [{ A: 1, a: 2 }, "'a' is given twice, as 1 and 2"],
+  ])("%o is refused", (globalConstants, message) => {
+    expect(() => compile(main("", ""), { globalConstants })).toThrow(message);
+  });
+
+  it("the caller's object is not written", () => {
+    const LIB = "FUNCTION L1 : INT L1 := LEN_C; END_FUNCTION";
+    const five = library(LIB, { globalConstants: { LEN_C: 5 } });
+    const nine = library(LIB, { globalConstants: { LEN_C: 9 } });
+    const source = main("i : INT;", "i := LEN_C;");
+    const globalConstants = Object.freeze({});
+    const value = (libraries: StlibArchive[]): string | undefined =>
+      /LEN_C = (\d+)/.exec(
+        compile(source, { globalConstants, libraries }).headerCode,
+      )?.[1];
+    expect(value([five])).toBe("5");
+    expect(value([nine])).toBe("9");
+    expect(messages(source, { globalConstants }).errors).toEqual([
+      "Undeclared variable 'LEN_C'",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "a library's is signed too, and the caller's wins by any case",
+    () => {
+      const libraries = [
+        library("FUNCTION L1 : LREAL L1 := KL * 1.5; END_FUNCTION", {
+          globalConstants: { KL: -3 },
+        }),
+      ];
+      const source = main("r : LREAL; i : DINT;", "r := L1(); i := -KL;");
+      expect(run(source, ["R", "I"], { libraries })).toBe("-4.5 3");
+      expect(
+        run(source, ["R", "I"], { libraries, globalConstants: { kl: 4 } }),
+      ).toBe("6 -4");
+    },
+  );
+});
+
+describe("SEL and MUX of pointers with a library's alias", () => {
+  const TYPES = `TYPE TD : DWORD; T2 : TD; TI : INT; TS : STRING(20); SR : INT(1..5); END_TYPE`;
+
+  it.skipIf(!hasGpp)("take the alias as its base", () => {
+    const source = `PROGRAM Main
+VAR x : DWORD := 1; a : TD := 2; b : T2 := 3; p, o1, o2 : POINTER TO DWORD; r1, r2, r3, r4 : DWORD;
+  s : STRING(20) := 'a'; t : TS := 'bcd'; ps, os : POINTER TO STRING(20);
+  i : INT := 1; q : SR := 4; pi, oi : POINTER TO INT; END_VAR
+p := ADR(x); ps := ADR(s); pi := ADR(i);
+o1 := SEL(FALSE, ADR(a), p); o2 := MUX(1, p, ADR(b)); os := SEL(TRUE, ps, ADR(t)); oi := SEL(FALSE, ADR(q), pi);
+r1 := o1^; r2 := o2^; r3 := LEN(os^); r4 := oi^;
+END_PROGRAM`;
+    expect(
+      run(source, ["R1", "R2", "R3", "R4"], { libraries: [library(TYPES)] }),
+    ).toBe("2 3 3 4");
+  });
+
+  it("another base is refused", () => {
+    expect(
+      messages(
+        `PROGRAM Main VAR x : DWORD; a : TI; p, o : POINTER TO DWORD; END_VAR
+p := ADR(x); o := SEL(FALSE, ADR(a), p); END_PROGRAM`,
+        { libraries: [library(TYPES)] },
+      ).errors,
+    ).toEqual([
+      "'SEL' mixes POINTER TO INT and POINTER TO DWORD; a selection takes one type",
+    ]);
+  });
+});
+
+describe("a global named like a constant of the debug runtime", () => {
+  const NAMES =
+    "LEAF_FLAG_RETAIN LEAF_FLAG_READONLY LEAF_BIT_SHIFT DEBUG_ARRAY_GLOBAL DEBUG_ARRAY_PROGRAM TAG_INT TAG_BOOL TAG__COUNT OTHER".split(
+      " ",
+    );
+  const DECLARED = `VAR_GLOBAL RETAIN ${NAMES.map((n, i) => `${n} : INT := ${i + 20};`).join(" ")} END_VAR`;
+  const program = (external: string): string =>
+    `PROGRAM Main ${external} VAR x : INT; END_VAR x := LEAF_FLAG_RETAIN; END_PROGRAM`;
+  const configuration = (globals: string): string =>
+    `CONFIGURATION C ${globals} RESOURCE R ON P TASK t(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM p1 WITH t : Main; END_RESOURCE END_CONFIGURATION`;
+  const FILE_LEVEL = `${DECLARED} ${program("")} ${configuration("")}`;
+  const CONFIGURED = `${program("VAR_EXTERNAL LEAF_FLAG_RETAIN : INT; END_VAR")} ${configuration(DECLARED)}`;
+
+  it.skipIf(!hasGpp).each([
+    ["file-level", FILE_LEVEL, false],
+    ["file-level, threaded", FILE_LEVEL, true],
+    ["of a CONFIGURATION", CONFIGURED, false],
+    ["of a CONFIGURATION, threaded", CONFIGURED, true],
+  ])(
+    "%s: is read and written at its own address",
+    (_name, source, threaded) => {
+      const r = compile(source, { headerFileName: "generated.hpp" });
+      expect(r.errors).toEqual([]);
+      const leaves = r.debugMap!.leaves.slice(0, NAMES.length);
+      expect(leaves.map((l) => l.path)).toEqual(NAMES);
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath,
+          headerCode: r.headerCode,
+          cppCode: r.cppCode,
+          testName: `outside${count++}`,
+          ...(threaded
+            ? { extraFlags: ["-DSTRUCPP_THREADED", "-pthread"] }
+            : {}),
+          mainCode: `${r.debugTableCpp!.replace('#include "generated.hpp"', "")}
+#include "debug_dispatch.hpp"
+#include <iostream>
+strucpp::Configuration_C g_config;
+int main() {
+  using namespace strucpp;
+  int bad = 0;
+  for (uint16_t e = 0; e < ${NAMES.length}; ++e) {
+    uint8_t buf[2] = {0, 0};
+    debug::handle_read(0, e, buf);
+    if (buf[0] != 20 + e) ++bad;
+    const uint8_t next[2] = {static_cast<uint8_t>(60 + e), 0};
+    debug::handle_write(0, e, next, 2);
+    debug::handle_read(0, e, buf);
+    if (buf[0] != 60 + e) ++bad;
+  }
+  std::cout << "bad " << bad;
+}`,
+        }),
+      ).toBe("bad 0");
+    },
+    60_000,
+  );
+});

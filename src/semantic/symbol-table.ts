@@ -129,6 +129,8 @@ export interface ConstantSymbol extends BaseSymbol {
   /** A `VAR_EXTERNAL CONSTANT`: the global constant it names has the value. */
   isExternal?: true;
   value?: unknown;
+  /** A global constant given beside the sources (`-D`, `globalConstants`, a library's). */
+  supplied?: true;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;
 }

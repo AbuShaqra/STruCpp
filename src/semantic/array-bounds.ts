@@ -1316,6 +1316,14 @@ class BoundResolver {
     return this.suppliedNames.has(name.toUpperCase());
   }
 
+  /** The value of the caller-supplied constant `name`. */
+  suppliedValue(name: string): number | undefined {
+    const value = this.globals.get(name.toUpperCase());
+    return this.namesSupplied(name) && typeof value === "number"
+      ? value
+      : undefined;
+  }
+
   /** Whether a library declares a constant `name`, and whether several do. */
   libraryConstantKind(name: string): "none" | "single" | "shared" {
     const entry = this.library.get(name.toUpperCase());
@@ -4108,6 +4116,16 @@ export function resolveArrayBounds(
         );
         return REFUSED_LENGTH;
       }
+      const given = resolver.suppliedValue(name);
+      if (given !== undefined && given < 1) {
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) must be at least 1, not ${given}`,
+          ),
+        );
+        return REFUSED_LENGTH;
+      }
       return name;
     };
     const written = (expr: Expression): number => {
@@ -4687,8 +4705,10 @@ export function resolveArrayBounds(
       let ownName = false;
       walkAST(member.value, (node) => {
         if (node.kind === "VariableExpression") {
+          const v = node as VariableExpression;
           ownName ||=
-            resolver.ownValue(node as VariableExpression) !== undefined;
+            resolver.ownValue(v) !== undefined ||
+            (v.fieldAccess.length === 0 && resolver.namesSupplied(v.name));
         }
       });
       if (
