@@ -444,7 +444,7 @@ END_PROGRAM
       expect(of("x := 5")).toEqual([only("x")]);
       expect(of("y := 5")).toEqual([only("y")]);
       expect(of("y := 0")).toEqual([only("y")]);
-    expect(of("x := d + 1")).toEqual([only("x")]);
+      expect(of("x := d + 1")).toEqual([only("x")]);
       for (const value of ["x := d", "y := d"]) {
         expect(of(value)).toEqual([
           "REFERENCE TO INT cannot refer to a DINT variable",
