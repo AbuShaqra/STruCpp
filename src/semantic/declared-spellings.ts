@@ -576,6 +576,10 @@ export function withDeclaredSpelling(
   );
 }
 
+/** The inputs a call leaves out: only a library POU's or standard function's are spelled here. */
+const MISSING_INPUTS =
+  /^'[^'\n]*' is missing required inputs?: ([^;\n]+)(?:; this compiler does not fill \{[^}\n]*\} inputs \(([^)\n]*)\))?/d;
+
 /**
  * Messages that name types or declarations unquoted: each group is a part
  * whose words are names (the assigned and target types; a cycle's path).
@@ -590,7 +594,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /; compare their addresses instead: (.+)$/d,
   /^Cannot compare (.+?) with (.+?): the targets are unrelated types$/d,
   /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
-  /^'[^'\n]*' is missing required inputs?: (.+)$/d,
+  MISSING_INPUTS,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
 
@@ -1080,7 +1084,7 @@ export function respellDiagnostics(
             const member = memberOf(pou, upper);
             if (member !== undefined) return member;
           }
-          return declaredOf(upper);
+          return MISSING_INPUTS.test(d.message) ? undefined : declaredOf(upper);
         },
       });
     }
