@@ -1889,7 +1889,7 @@ TEST variables their type default and completes their lists. Its review found th
     10840 tests. Tests `tests/library/s20-chunk-deps-locals.test.ts`,
     `tests/integration/s20-member-like-renamed-e2e.test.ts`. **Left:** needing both libraries' `G_S` beside LQD's
     member `G_S` is still refused (the C++ rename is by token); `getChildren` (ast-utils.ts) visits no
-    `actions` of an FB or PROGRAM and no property getter/setter VAR blocks (pre-existing); archives built by an
+    `actions` of an FB or PROGRAM (a library ACTION's dependencies are pulled in all the same); archives built by an
     earlier compiler keep the extra dependencies until rebuilt.
   - **Item 101 merged (#450, `d4550428`):** a library block's base is resolved in the library its archive records:
     `libraryBaseLibraries` (the FB chunk dependency, else a BFS of the recorded dependencies; declared and C++
@@ -1903,19 +1903,19 @@ TEST variables their type default and completes their lists. Its review found th
     763 files, 10,861 passed, 1 skipped, the two box-only g++ traps only (Traps). Left: no cross-library tests for the
     accessor/vendor/array-bounds lowerers;
     mixed legacy/modern in-out inheritance untested; a source FB extending a library FB binds no base inputs
-    positionally; a recorded dependency that is not loaded falls back to a shadow; program-time clash renames can
+    positionally; a recorded dependency that is not loaded is an error, but not when the sources
+    declare its name: a base FB then fails g++ ("invalid use of incomplete type"), a FUNCTION silently runs the sources' one; program-time clash renames can
     drop the chunk-dep preference; the FB_init flat fallback (no symbol tables) names blocks by C++ name in messages.
   - **Item 102 merged (#452, `92cd515d`):** a library alias TYPE's default that reads a global (`TYPE TI : INT :=
     lg.q`) is folded to the member's constant initial value in the manifest (`7`), so a consumer's variable starts
     there instead of at 0; self-contained, so a consumer local of the same name cannot capture it. The fold follows
     FB bases and STRUCT `EXTENDS`, composite constants (`K + 5`, `[K, 2]`), array members and standard conversion
     calls; an LTIME member of a TIME alias is converted and a TIME ARRAY's LTIME elements too. Anything not
-    reducible to literals (an FB-local constant/member, a reference alias, `K[1]`, a cross-library path, a cycle)
+    reducible to literals (an FB-local constant/member, a reference alias, a cycle)
     is left absent rather than raw or wrong; constant inlining (`(11)`) and `LEA#Q2` are preserved, an array
     constant no longer becomes `({5, 6})`, and parameter array defaults stay omitted/required. Tests
     `tests/integration/s20-library-alias-default-e2e.test.ts` (2, g++). Full run 764 files, 10,863 passed, 1
-    skipped, the two box-only g++ traps only. Left: an FB-local/bare or path member default drops; a library
-    STRUCT field of a global-reading alias still hits the type-before-global ordering (item 121 family); folding
+    skipped, the two box-only g++ traps only. Left: folding
     uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
@@ -1935,12 +1935,7 @@ TEST variables their type default and completes their lists. Its review found th
     a STRUCT TYPE default naming a shared member (`ST : S := (e := Run)`) is accepted, the field's type settles it.
     Tests `tests/semantic/s20-array-element-gaps.test.ts`, g++ `tests/integration/s20-array-element-gaps-e2e.test.ts`
     (58). Full run 772 files, 10,989 passed, 1 skipped, the two g++ 15 tests since fixed by #460 only.
-    Left, silently 0 instead of the type's default (HEAD before it too): a partial list inside a structure or FB
-    initializer (`h : H := (f := [4])`); the rest of a STRUCT field whose ARRAY type has its own partial default
-    (`foldStructFieldDefaults`, libraries too); `v : T1 := [6]` where T1 has its own default (`typeArrayShape`
-    returns undefined); a test-file variable without an initializer. Left, fails g++: a STRUCT field default naming a
-    global constant array; `[[1, 2.5], [3, 4]]` (mixed literal kinds) and rows mixing TIME and LTIME; outer ARRAYs of
-    4 and more dimensions; calls in test files (item 111). Left, wording: names in library STRUCT fields and aliases
+    Left, wording: names in library STRUCT fields and aliases
     are upper case, and one narrowing warning can repeat when a default pads both 1D and 2D lists.
   - **Item 105 merged (#458, `97c3c14d`):** a constant in an ARRAY bound was read in the wrong scope: silently wrong
     array sizes. `ast-builder.ts` folded names from a per-POU table without METHOD constants that was never cleared (a
@@ -1955,12 +1950,9 @@ TEST variables their type default and completes their lists. Its review found th
     compile-time value is an error; a REAL/BOOL constant is no bound. The exported `parse()` leaves named bounds in
     `unresolvedArray`. Tests `tests/semantic/s20-array-bound-scope.test.ts` (26), g++
     `tests/integration/s20-array-bound-scope-e2e.test.ts` (2). Full run 770 files, 10,931 passed, 1 skipped, the two
-    box-only g++ traps only. Left (all predate it): `ARRAY[0..N - M]` with constants past 2^53 is computed in doubles
-    (subranges are exact, item 89); `STRING(EB)` of an enumeration member and of an undeclared name fails g++; a
-    library base's `VAR_INPUT CONSTANT` counts as a variable; a named bound in a `--test` file's VAR block failed g++ (fixed in item 132);
-    `TYPE P : POINTER TO ARRAY[..] OF NS.T` keeps only `NS`; a `-D` constant STRING length is not compared with a
-    literal one; `localInteger` takes exponential time on long constant chains. Wording: an enumeration value naming a
-    valueless library constant says only "is not a constant", and a POINTER TO ARRAY external's mismatch omits
+    box-only g++ traps only. Left (all predate it): a library base's `VAR_INPUT CONSTANT` counts as a variable; a named bound in a `--test` file's VAR block failed g++ (fixed in item 132);
+    a `-D` constant STRING length is not compared with a
+    literal one. Wording: a POINTER TO ARRAY external's mismatch omits
     "POINTER TO".
   - **Item 104 merged (#456, `9a48df98`):** a library's named ARRAY TYPE (`TYPE GA : ARRAY[0..1] OF INT`) was
     registered with its `ArrayDefinition`, but the semantic layer looked for array structure only in the AST, so a
@@ -1975,11 +1967,7 @@ TEST variables their type default and completes their lists. Its review found th
     library-array argument one. Tests `tests/semantic/s20-library-array-type.test.ts` (17), g++ e2e
     `tests/integration/s20-library-array-type-e2e.test.ts` (2); s17-unsupported-forms (51), ref-compare-types (145),
     ref-compare-rest (188), reference-assignment (47) and array-of-arrays (43) re-run green. Its clean full run is item
-    105's gate, which ran on top of it. Left: a
-    library STRUCT/FB member declared as an inline `ARRAY[...]` gets no subscript-rank check (local inline fields are
-    the same); the archive cannot describe an ARRAY of
-    `REF_TO`, so `glrx[0]` reads as `REF_TO` and a legal store is refused (library-compiler metadata); `REF(SUPER.x)`
-    is a parser gap (`refSource` accepts THIS only); a REF of a selection operand is not examined.
+    105's gate, which ran on top of it.
   - **Item 103 merged (#454, `e98e4b39`):** a named `ARRAY[*]` (`TYPE T : ARRAY[*] OF INT`) used as an ARRAY element
     lowered to its base type and failed g++. `refuseVariableLengthStorage` now refuses it at every storage site
     (PROGRAM/FB/FUNCTION/interface locals and members, parameters, globals, CONFIGURATION/RESOURCE, STRUCT fields,
@@ -2002,9 +1990,7 @@ TEST variables their type default and completes their lists. Its review found th
     `lateLibraryTypes`). (3) was item 97's. Corpus 174 files x 4 modes and 145 files x 3 modes with the bundled
     libraries: 0 diffs; `.stlib`s byte-identical; suite 759 files, 10828 tests. Two reviews (blocker fixed, recheck
     clean). Tests `tests/integration/s20-library-global-order-e2e.test.ts`,
-    `tests/backend/s20-library-global-order-codegen.test.ts`. **Left (new item 121):** a STRUCT field default
-    reading a member of a global instance (`a : INT := lh.q`) or a non-constant library global is accepted, where
-    a plain global (`g0`) is refused as not constant; `lh.q` then fails g++.
+    `tests/backend/s20-library-global-order-codegen.test.ts`.
   - **Item 96 merged (#444, `eb30d9f`):** nothing
     writes a constant, in every mode. `validateExternalConstness` (analyzer.ts) refuses a `VAR_EXTERNAL` without
     CONSTANT that names a `VAR_GLOBAL CONSTANT` (top-level, named global list, CONFIGURATION, RESOURCE; names
@@ -2045,21 +2031,11 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
     (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
     acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
-    `s20-any-inputs.test.ts` (the new external error). **Left:** a `VAR_EXTERNAL` of a library global is refused
-    outright ("has no matching VAR_GLOBAL declaration"), as before; METHOD/PROPERTY/ACTION cannot declare
-    VAR_EXTERNAL (grammar); a `THIS^.k`/`SUPER^.k` message names it upper-cased (`'THIS^.KC'`: FB member
-    declarations are stored upper-cased); `kp^ := 1` of a `VAR CONSTANT kp : POINTER TO INT` is refused (older,
-    unrelated); a `--test` file's own `VAR CONSTANT` is a plain variable (the test parser drops CONSTANT); in a METHOD, a PROPERTY named like a
-    global constant is taken for the constant (`Inc(P)` refused on development already); review 3 follow-ups: a library FB's
-    VAR CONSTANT is no constant in a derived FB (archive has no read-only flag), a PROPERTY returning a pointer is
-    not followed (`THIS^.PG^.kf := 3`), `pr(ic := 11)` on a PROGRAM's VAR_INPUT CONSTANT is accepted (g++ fails),
-    `itf.kf` is not checked, message path case is mixed; `THIS^.gs[1].kc(i := 3)` parses as `THIS.GS(...)` and drops
-    `[1].kc` (parser, on development too); review 4 follow-ups: `ks.rc.i := 5` stays refused by the root check
-    (as development), g++ fails on `THIS^.c(i := 2)`/`cs[0](...)` in a METHOD and a test file's call into an FB's
-    internal FB (development too), parse gaps `kps^.fa[1]()`, `kh.pc^()`, `SUPER^.cb[1].M()`; review 5: a call through a VAR_IN_OUT FB member of a
-    constant (`kb.bio()`) is refused, whether VAR_IN_OUT counts like REFERENCE TO is open. Review 6: `kh.rk REF= y` of a
-    constant instance's VAR_INPUT CONSTANT reference is accepted (g++ refuses; `visible` in `walkConstantPath` counts
-    only "variable" members); `r REF= kh.rc` is refused on the source side, as on development.
+    `s20-any-inputs.test.ts` (the new external error). **Left:** a PROPERTY accessor (refused with a message) and an
+    ACTION (grammar) cannot declare VAR_EXTERNAL; a `THIS^.k`/`SUPER^.k` message names it upper-cased (`'THIS^.KC'`: FB member
+    declarations are stored upper-cased); review 3 follow-ups: message path case is mixed; `THIS^.gs[1].kc(i := 3)` parses as `THIS.GS(...)` and drops
+    `[1].kc` (parser, on development too); review 4 follow-ups: parse gaps `kps^.fa[1]()`, `kh.pc^()`, `SUPER^.cb[1].M()`; review 5: a call through a VAR_IN_OUT FB member of a
+    constant (`kb.bio()`) is refused, whether VAR_IN_OUT counts like REFERENCE TO is open.
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
@@ -2068,8 +2044,6 @@ TEST variables their type default and completes their lists. Its review found th
     chain (`codegen.ts`): a subscript reaches the element type. LEFT/RIGHT/MID/INSERT/REPLACE/LEN, `=`/`<`,
     `ar[i]^ := 'k'` and REFERENCE TO elements already built. Corpus differ=0. Tests
     `tests/integration/s20-concat-ref-string-elem-e2e.test.ts`, `tests/backend/s20-concat-ref-string-elem-codegen.test.ts`.
-    **Left:** `ar[i]^ := 5` passes analysis and fails g++ (the untyped target is not checked; `n := ar[i]^` is);
-    `ARRAY[0..2] OF ARRAY[0..1] OF …` is a parse error ("Expected `Identifier`, found `ARRAY`").
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
@@ -2078,8 +2052,7 @@ TEST variables their type default and completes their lists. Its review found th
     (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
     one). A name that is both a source enumeration's value and a library ARRAY global is the value there
     (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
-    with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
-    passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
+    with a wrong argument count gets no second error. Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
     can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
@@ -2088,8 +2061,7 @@ TEST variables their type default and completes their lists. Its review found th
     target warns (an error under --strict). `ADR(x) * 2` and `(p - q) * 2` keep their checks. MIN, MAX, LIMIT and MUX
     balance such a term by its old type (`xwordNumberBalance`, set by the checker, read by `harmonizeStdFuncArgs` and
     `widenMuxInputs`): by ULINT, `MAX(xw * 2, l)` compared unsigned and gave -5 for 14 (review). Values unchanged.
-    Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `10 - mx` through an alias
-    of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
+    Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
   - **Item 35 merged (#316, `cc3688b`):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
     compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
     error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
