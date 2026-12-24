@@ -76,20 +76,27 @@ VAR_GLOBAL c : ARRAY[1..b] OF INT := [3, 4]; END_VAR
   };
 
   it("hides the bare names of every block", () => {
-    expect(check(LIST + main("a + b + c[1]"), gvl).errors).toEqual([
+    expect(
+      check(main("a + b + c[1]"), {
+        ...gvl,
+        fileName: "Main.st",
+        additionalSources: [{ fileName: "GVL.st", source: LIST }],
+      }).errors,
+    ).toEqual([
       "Undeclared variable 'a'",
       "Undeclared variable 'b'",
       "Undeclared variable 'c'",
     ]);
   });
 
-  it("does so in an additional source and in the default set", () => {
-    expect(
-      check(main("b"), {
-        fileName: "Main.st",
-        additionalSources: [{ fileName: "GVL.st", source: LIST }],
-      }).errors,
-    ).toEqual(["Undeclared variable 'b'"]);
+  it("hides the marked block alone in the default set and beside a POU", () => {
+    const own = {
+      fileName: "Main.st",
+      additionalSources: [{ fileName: "GVL.st", source: LIST }],
+    };
+    const hidden = ["Undeclared variable 'a'"];
+    expect(check(main("a + b + c[1]"), own).errors).toEqual(hidden);
+    expect(check(LIST + main("a + b + c[1]"), gvl).errors).toEqual(hidden);
   });
 
   it("is ignored with a warning under iec-3", () => {
