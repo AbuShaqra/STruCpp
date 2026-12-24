@@ -12,6 +12,7 @@
 
 import type {
   Statement,
+  EnumType,
   Expression,
   FunctionCallExpression,
   CompilationUnit,
@@ -20,6 +21,7 @@ import type {
   VarBlock,
   VarDeclaration,
   AssertCall,
+  MockStatement,
   BinaryExpression,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -30,6 +32,8 @@ import type { StlibArchive } from "../library/library-manifest.js";
 import type { CodeGenOptions, LateInitialValues } from "./codegen.js";
 import {
   buildEnumMemberMap,
+  canonicalElementaryName,
+  typeName as iecTypeName,
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
@@ -37,6 +41,9 @@ import type { SymbolTables } from "../semantic/symbol-table.js";
 import { walkAST } from "../ast-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { collectFileScopeGlobals } from "../project-model.js";
+
+/** The 64-bit temporal types, integers in C++. */
+const LONG_TEMPORALS = ["LTIME", "LDATE", "LTOD", "LDT"] as const;
 
 /** The upper-cased names an initial value starts an access or a call with. */
 function namesIn(value: Expression | undefined): Set<string> {
@@ -66,7 +73,11 @@ function withMembers(
     subscripts: instance.subscripts,
     isDereference: instance.isDereference,
     fieldAccess: [...instance.fieldAccess, ...names],
-    accessChain: [...(instance.accessChain ?? []), ...steps],
+    accessChain: [
+      ...(instance.accessChain ??
+        instance.fieldAccess.map((name) => ({ kind: "field" as const, name }))),
+      ...steps,
+    ],
   };
 }
 
@@ -200,7 +211,7 @@ export class TestCodeGenerator extends CodeGenerator {
    * resolve is left alone.
    */
   checkMockTarget(
-    path: string[],
+    instance: VariableExpression,
     site: {
       what: string;
       written: string;
@@ -209,7 +220,10 @@ export class TestCodeGenerator extends CodeGenerator {
       file?: string;
     },
   ): void {
-    const typeName = this.memberPathType(path);
+    const typeName =
+      instance.resolvedType !== undefined
+        ? iecTypeName(instance.resolvedType)
+        : this.memberPathType([instance.name, ...instance.fieldAccess]);
     if (typeName === undefined) return;
     const library = this.unhookableLibraryFBs.get(typeName.toUpperCase());
     if (library === undefined) return;
@@ -465,6 +479,11 @@ export class TestCodeGenerator extends CodeGenerator {
     this.localMangledNames = this.mangleLocalNames(own);
   }
 
+  /** What starts a variable declared without an initial value: a raw C++ value type has none. */
+  uninitializedStart(type: TypeReference): string {
+    return this.scalarTypeInit(type);
+  }
+
   /** The C++ name a SETUP member is declared under. */
   setupDeclarationName(name: string): string {
     return this.setupMangledNames.get(name.toUpperCase()) ?? name;
@@ -508,7 +527,8 @@ export class TestCodeGenerator extends CodeGenerator {
 
   /** The statements of `MOCK instance`, reached as any other access to the instance. */
   emitMock(instance: VariableExpression, indent: string): string[] {
-    this.clearOutput();
+    // The buffer holds the statements around a nested one
+    const before = this.output.length;
     this.emitStatement(
       {
         kind: "AssignmentStatement",
@@ -524,9 +544,7 @@ export class TestCodeGenerator extends CodeGenerator {
       },
       indent,
     );
-    const lines = [...this.getOutput()];
-    this.clearOutput();
-    return lines;
+    return this.output.splice(before);
   }
 
   /** How often the mocked `instance` was called, as a C++ expression. */
@@ -561,6 +579,53 @@ export class TestCodeGenerator extends CodeGenerator {
       return name;
     });
     return { statements, values };
+  }
+
+  /** `value`, the C++ of `operand` compared with `other`, as a failed assertion shows it. */
+  shownOperand(
+    operand: Expression,
+    value: string,
+    other: Expression | undefined,
+  ): string {
+    const beside = other?.resolvedType;
+    // A library enumeration's bare value has no type of its own
+    const type =
+      operand.resolvedType?.typeKind !== "enum" &&
+      beside?.typeKind === "enum" &&
+      operand.kind === "VariableExpression" &&
+      operand.fieldAccess.length === 0 &&
+      (beside as EnumType).values.some(
+        (v) => v.toUpperCase() === operand.name.toUpperCase(),
+      ) &&
+      !this.currentScopeVarTypes.has(operand.name.toUpperCase())
+        ? beside
+        : operand.resolvedType;
+    if (type?.typeKind === "enum") {
+      const { name, values } = type as EnumType;
+      const names = values.map((member) => {
+        const enumerator = this.emitExpression({
+          kind: "VariableExpression",
+          sourceSpan: operand.sourceSpan,
+          name,
+          subscripts: [],
+          fieldAccess: [member],
+          isDereference: false,
+        });
+        const spelled =
+          this.options.spellings?.(member.toUpperCase()) ?? member;
+        return `if (e == strucpp::enum_number(${enumerator})) return "${spelled}";`;
+      });
+      return `strucpp::ShownEnum{strucpp::enum_number(${value}), [](int64_t e) -> const char* { ${names.join(" ")} return nullptr; }}`;
+    }
+    if (type?.typeKind !== "elementary") return value;
+    const long = LONG_TEMPORALS.find(
+      (name) =>
+        name ===
+        canonicalElementaryName(this.comparedAliasBase(iecTypeName(type))),
+    );
+    return long === undefined
+      ? value
+      : `strucpp::shown_temporal<strucpp::LongTemporal::${long}>(${value})`;
   }
 
   /** The comparison of an assertion, on the values its operands gave, as the operator computes it. */
@@ -675,11 +740,11 @@ export class TestCodeGenerator extends CodeGenerator {
     this.generateStatements([stmt], indent);
   }
 
-  /** Emit a nested ASSERT_* through `emitter` (undefined: drop it, as in a POU). */
-  setAssertEmitter(
-    emitter: ((stmt: AssertCall, indent: string) => string[]) | undefined,
+  /** Emit a nested assertion or mock statement through `emitter`. */
+  setTestStatementEmitter(
+    emitter: (stmt: AssertCall | MockStatement, indent: string) => string[],
   ): void {
-    this.assertEmitter = emitter;
+    this.testStatementEmitter = emitter;
   }
 
   /** Make a RETURN in the statements emitted next return `value` (undefined: as in a POU). */

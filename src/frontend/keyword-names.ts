@@ -442,3 +442,170 @@ export function keywordsAsNames(lexed: IToken[]): IToken[] {
   });
   return changed ? out : input;
 }
+
+const TEST_BLOCK_ENDS: ReadonlySet<TokenType> = new Set([
+  tokens.END_TEST,
+  tokens.END_SETUP,
+  tokens.END_TEARDOWN,
+]);
+
+const TEST_BLOCK_STARTS: ReadonlySet<TokenType> = new Set([
+  tokens.TEST,
+  tokens.SETUP,
+  tokens.TEARDOWN,
+]);
+
+/** `ASSERT_EQ(...)` and the like: a word and its arguments. */
+const TEST_CALLS: ReadonlySet<TokenType> = new Set([
+  tokens.ADVANCE_TIME,
+  tokens.ASSERT_EQ,
+  tokens.ASSERT_NEQ,
+  tokens.ASSERT_TRUE,
+  tokens.ASSERT_FALSE,
+  tokens.ASSERT_GT,
+  tokens.ASSERT_LT,
+  tokens.ASSERT_GE,
+  tokens.ASSERT_LE,
+  tokens.ASSERT_NEAR,
+  tokens.MOCK_VERIFY_CALL_COUNT,
+  tokens.MOCK_VERIFY_CALLED,
+]);
+
+/** Whether the test word at `i` starts or ends what it is the word for. */
+function isTestKeyword(input: readonly IToken[], i: number): boolean {
+  const type = input[i]!.tokenType;
+  const before = input[i - 1];
+  const next = input[i + 1];
+  const nextIs = (types: ReadonlySet<TokenType>): boolean =>
+    next !== undefined && types.has(next.tokenType);
+  if (type === tokens.RETURNS) {
+    return input[i - 2]?.tokenType === tokens.MOCK_FUNCTION;
+  }
+  if (is(before, tokens.Dot)) return false;
+  const mocked =
+    before?.tokenType === tokens.MOCK ||
+    before?.tokenType === tokens.MOCK_FUNCTION;
+  if (mocked && isTestKeyword(input, i - 1)) return false;
+  // A colon ends a CASE label too, where a statement follows
+  const operand =
+    before !== undefined &&
+    BEFORE_NAME.has(before.tokenType) &&
+    !is(before, tokens.Colon);
+  const named =
+    nextIs(AFTER_NAME) ||
+    is(next, tokens.Colon) ||
+    is(next, tokens.AT) ||
+    isSetReset(next, input[i + 2]);
+  if (TEST_BLOCK_STARTS.has(type)) {
+    if (before === undefined || TEST_BLOCK_ENDS.has(before.tokenType)) {
+      return true;
+    }
+    if (type === tokens.TEST) {
+      return (
+        is(next, tokens.StringLiteral) || is(next, tokens.WideStringLiteral)
+      );
+    }
+    return !operand && !named;
+  }
+  if (TEST_BLOCK_ENDS.has(type)) {
+    if (next === undefined || nextIs(TEST_BLOCK_STARTS)) return true;
+    return !operand && (!named || is(next, tokens.Semicolon));
+  }
+  if (operand) return false;
+  if (TEST_CALLS.has(type)) return is(next, tokens.LParen) || !named;
+  // MOCK and MOCK_FUNCTION: a name follows; `MOCK;` forgot it, `x : Mock;` is a type
+  return !named || (is(next, tokens.Semicolon) && !is(before, tokens.Colon));
+}
+
+/** What the first operand of a call of the test syntax is. */
+function firstOperand(type: TokenType): string {
+  if (type === tokens.ADVANCE_TIME) return "the time to advance by";
+  if (type === tokens.MOCK_VERIFY_CALLED) return "the mocked instance";
+  if (type === tokens.MOCK_VERIFY_CALL_COUNT) {
+    return "the mocked instance and a count";
+  }
+  if (type === tokens.ASSERT_TRUE || type === tokens.ASSERT_FALSE) {
+    return "a condition";
+  }
+  return type === tokens.ASSERT_NEAR
+    ? "two values and a tolerance"
+    : "two values";
+}
+
+/** A statement of the test syntax without what has to follow its first word. */
+export interface UnfinishedTestStatement {
+  message: string;
+  token: IToken;
+  /** Offset of the statement's first word. */
+  start: number;
+}
+
+/**
+ * The first statement of the test syntax in `input`, the tokens
+ * {@link testWordsAsNames} gave, that lacks its name, `(` or operands: the
+ * grammar's alternatives look further ahead, and would blame its first word.
+ */
+export function unfinishedTestStatement(
+  input: readonly IToken[],
+): UnfinishedTestStatement | undefined {
+  for (let i = 0; i < input.length; i++) {
+    const word = input[i]!;
+    const type = word.tokenType;
+    const next = input[i + 1];
+    const found =
+      next === undefined ? "the end of the file" : `\`${next.image}\``;
+    if (type === tokens.MOCK || type === tokens.MOCK_FUNCTION) {
+      if (
+        is(next, tokens.Identifier) ||
+        (next !== undefined &&
+          tokens.CONTEXTUAL_KEYWORDS.includes(next.tokenType))
+      ) {
+        continue;
+      }
+      const what = type === tokens.MOCK ? "an instance" : "a FUNCTION";
+      return {
+        message: `Expected the name of ${what} after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (!TEST_CALLS.has(type)) continue;
+    if (!is(next, tokens.LParen)) {
+      return {
+        message: `Expected \`(\` after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (is(input[i + 2], tokens.RParen)) {
+      return {
+        message: `\`${word.image}\` needs ${firstOperand(type)} between its parentheses`,
+        token: word,
+        start: word.startOffset,
+      };
+    }
+  }
+  return undefined;
+}
+
+const TEST_WORDS: ReadonlySet<TokenType> = new Set([
+  ...TEST_BLOCK_STARTS,
+  ...TEST_BLOCK_ENDS,
+  ...TEST_CALLS,
+  tokens.MOCK,
+  tokens.MOCK_FUNCTION,
+  tokens.RETURNS,
+]);
+
+/**
+ * A test file's tokens with each word of the test syntax that stands for a
+ * name (`fb(test := 1)`, `fb.Setup()`, `mock := 2;`) as an Identifier: a
+ * program declares such names freely.
+ */
+export function testWordsAsNames(input: IToken[]): IToken[] {
+  return input.map((token, i) =>
+    TEST_WORDS.has(token.tokenType) && !isTestKeyword(input, i)
+      ? asName(token)
+      : token,
+  );
+}

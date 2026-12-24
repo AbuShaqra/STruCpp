@@ -18,7 +18,11 @@ import {
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
-import { keywordsAsNames } from "./keyword-names.js";
+import {
+  keywordsAsNames,
+  testWordsAsNames,
+  unfinishedTestStatement,
+} from "./keyword-names.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
@@ -1808,6 +1812,14 @@ export class STParser extends CstParser {
           // Test files only: the token is lexed there alone, so IF/loop bodies reach it
           ALT: () => this.SUBRULE(this.advanceTimeStatement),
           GATE: () => this.LA(1).tokenType === tokens.ADVANCE_TIME,
+        },
+        {
+          ALT: () => this.SUBRULE(this.mockVerifyStatement),
+          GATE: () => this.isMockVerifyAhead(),
+        },
+        {
+          ALT: () => this.SUBRULE(this.mockStatement),
+          GATE: () => this.isMockAhead(),
         },
         {
           // Empty statement (bare semicolon) — tolerates ELSE; and similar CODESYS patterns
@@ -4100,7 +4112,7 @@ export class STParser extends CstParser {
         // MOCK instance.path ;
         ALT: () => {
           this.CONSUME2(tokens.MOCK);
-          this.SUBRULE(this.qualifiedIdentifier);
+          this.SUBRULE(this.variable);
           this.CONSUME2(tokens.Semicolon);
         },
       },
@@ -4117,7 +4129,7 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME(tokens.MOCK_VERIFY_CALL_COUNT);
           this.CONSUME(tokens.LParen);
-          this.SUBRULE(this.qualifiedIdentifier);
+          this.SUBRULE(this.variable);
           this.CONSUME(tokens.Comma);
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.RParen);
@@ -4130,24 +4142,12 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME2(tokens.MOCK_VERIFY_CALLED);
           this.CONSUME2(tokens.LParen);
-          this.SUBRULE2(this.qualifiedIdentifier);
+          this.SUBRULE2(this.variable);
           this.CONSUME2(tokens.RParen);
           this.CONSUME2(tokens.Semicolon);
         },
       },
     ]);
-  });
-
-  /**
-   * Qualified identifier: Identifier (.Identifier)*
-   * Used for mock instance paths like ctrl.sensor or ctrl.subsystem.valve
-   */
-  public qualifiedIdentifier = this.RULE("qualifiedIdentifier", () => {
-    this.CONSUME(tokens.Identifier);
-    this.MANY(() => {
-      this.CONSUME(tokens.Dot);
-      this.CONSUME2(tokens.Identifier);
-    });
   });
 
   /**
@@ -4309,7 +4309,8 @@ export function parseTestSource(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenizeTest(source);
-  const named = keywordsAsNames(lexResult.tokens);
+  const words = testWordsAsNames(lexResult.tokens);
+  const named = keywordsAsNames(words);
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4321,13 +4322,21 @@ export function parseTestSource(
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
   testParser.labelsAfterElse.clear();
   const cst = testParser.testFile();
+  // What the parser reports from an unfinished statement on follows from it
+  const unfinished =
+    testParser.errors.length > 0 ? unfinishedTestStatement(words) : undefined;
+  const reported = withFeatureNames(testParser, named, options);
+  const parserErrors =
+    unfinished === undefined
+      ? reported
+      : [
+          ...reported.filter((e) => e.token.startOffset < unfinished.start),
+          unfinished,
+        ];
 
   return {
     cst,
-    errors: [
-      ...lexResult.errors,
-      ...withFeatureNames(testParser, named, options),
-    ],
+    errors: [...lexResult.errors, ...parserErrors],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,

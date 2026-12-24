@@ -38,7 +38,6 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   Statement,
-  TestStatement,
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
@@ -820,10 +819,7 @@ export class GlobalListResolver {
   }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
-  rewriteStatements(
-    stmts: ReadonlyArray<Statement | TestStatement>,
-    scope: GlobalListScope,
-  ): void {
+  rewriteStatements(stmts: readonly Statement[], scope: GlobalListScope): void {
     if (this.idle) return;
     for (const stmt of stmts) this.rewriteStatement(stmt, scope);
   }
@@ -923,10 +919,7 @@ export class GlobalListResolver {
     });
   }
 
-  private rewriteStatement(
-    stmt: Statement | TestStatement,
-    scope: GlobalListScope,
-  ): void {
+  private rewriteStatement(stmt: Statement, scope: GlobalListScope): void {
     const ex = (e: Expression): Expression => this.rewriteExpression(e, scope);
     switch (stmt.kind) {
       case "AssignmentStatement":

@@ -63,7 +63,7 @@ import type {
   LiteralExpression,
   MethodCallExpression,
   MethodDeclaration,
-  MockFunctionStatement,
+  MockFBStatement,
   NewExpression,
   PropertyDeclaration,
   TypeDeclaration,
@@ -80,6 +80,7 @@ import type {
   Visibility,
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
+import type { EnumNameClash } from "./enum-name-clash.js";
 import {
   describeInlineType,
   displayInlineTypes,
@@ -276,6 +277,7 @@ import {
 } from "./located-addresses.js";
 import {
   respellDiagnostics,
+  testInlineEnumerators,
   spellingsOf,
   testFileSpellings,
 } from "./declared-spellings.js";
@@ -7529,6 +7531,18 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** `VAR PUBLIC` where no FUNCTION_BLOCK declares the section. */
+  private refuseVarAccessSpecifier(block: VarBlock): void {
+    const access = block.access?.[0];
+    if (access === undefined) return;
+    this.addError(
+      `${access} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
+      block.sourceSpan.startLine,
+      block.sourceSpan.startCol,
+      block.sourceSpan.file,
+    );
+  }
+
   /**
    * A variable access specifier (PUBLIC, PRIVATE, PROTECTED, INTERNAL) is
    * allowed on a FUNCTION_BLOCK's own VAR section only, once (Ed. 3 6.6.5.10:
@@ -7544,15 +7558,9 @@ export class SemanticAnalyzer {
       if (node.kind !== "VarBlock") return;
       const block = node as VarBlock;
       const access = block.access ?? [];
-      if (access.length === 0) return;
       const at = block.sourceSpan;
       if (!allowed.has(block)) {
-        this.addError(
-          `${access[0]!} applies only to a VAR section of a FUNCTION_BLOCK, not to ${block.blockType} here`,
-          at.startLine,
-          at.startCol,
-          at.file,
-        );
+        this.refuseVarAccessSpecifier(block);
       } else if (access.length > 1) {
         this.addError(
           `A VAR section takes one access specifier, not ${access.join(" and ")}`,
@@ -9011,6 +9019,10 @@ export class SemanticAnalyzer {
         walk(stmt.duration);
       } else if (stmt.kind === "AssertCall") {
         for (const arg of stmt.args) walk(arg);
+      } else if (stmt.kind === "MockFunctionStatement") {
+        walk(stmt.returnValue);
+      } else if (stmt.kind === "MockVerifyCallCountStatement") {
+        walk(stmt.expectedCount);
       } else if (stmt.kind === "CaseStatement") {
         for (const element of stmt.cases) {
           for (const label of element.labels) {
@@ -10190,16 +10202,13 @@ export class SemanticAnalyzer {
     return true;
   }
 
-  /**
-   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
-   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
-   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
-   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
-   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
-   * global, which is refused.
-   */
-  private refuseVariableLengthStorage(ast: CompilationUnit): void {
-    const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+  /** The TYPEs of `ast` and of its libraries, by upper-case name. */
+  private typesWithLibraries(
+    ast: CompilationUnit | undefined,
+  ): Map<string, TypeDeclaration> {
+    const types = new Map(
+      (ast?.types ?? []).map((t) => [t.name.toUpperCase(), t]),
+    );
     // A library ARRAY[*] TYPE (`TYPE T : ARRAY[*] OF INT`) is a variable-length
     // type a consumer's declarations must refuse too
     for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
@@ -10209,6 +10218,19 @@ export class SemanticAnalyzer {
       const declaration = sym.declaration as TypeDeclaration | undefined;
       if (declaration !== undefined) types.set(upper, declaration);
     }
+    return types;
+  }
+
+  /**
+   * An ARRAY[*] has no size of its own, so it is only a parameter bound to
+   * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
+   * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
+   * (a global, a local, an FB or PROGRAM member, a STRUCT field) it is
+   * refused. A UNION member is refused by union.ts; a VAR_EXTERNAL names a
+   * global, which is refused.
+   */
+  private refuseVariableLengthStorage(ast: CompilationUnit): void {
+    const types = this.typesWithLibraries(ast);
     const isVariableLength = (type: TypeReference): boolean =>
       this.isVariableLengthType(type, types);
     const refuse = (decl: VarDeclaration, where: string): void => {
@@ -11920,6 +11942,29 @@ export class SemanticAnalyzer {
         case "AdvanceTimeStatement":
           this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
           break;
+        case "MockFunctionStatement":
+          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
+          break;
+        case "MockVerifyCallCountStatement":
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALL_COUNT",
+            stmt.instance,
+            scope,
+            ctx,
+          );
+          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
+          break;
+        case "MockFBStatement":
+          this.validateMockedInstance("MOCK", stmt.instance, scope, ctx);
+          break;
+        case "MockVerifyCalledStatement":
+          this.validateMockedInstance(
+            "MOCK_VERIFY_CALLED",
+            stmt.instance,
+            scope,
+            ctx,
+          );
+          break;
         case "ForStatement":
           if (!this.listRefused.has(stmt)) {
             this.checkNameDeclared(
@@ -13162,15 +13207,7 @@ export class SemanticAnalyzer {
     for (const tc of testFile.testCases) {
       varBlockNames(tc.varBlocks, testDeclaredNames);
     }
-    for (const typeDecl of testFile.inlineTypes ?? []) {
-      if (typeDecl.definition.kind !== "EnumDefinition") continue;
-      for (const member of typeDecl.definition.members) {
-        testDeclaredNames.push({
-          name: member.name,
-          span: member.sourceSpan,
-        });
-      }
-    }
+    testDeclaredNames.push(...testInlineEnumerators(testFile));
     this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
     this.qualifiedOnlyInternalNames.clear();
@@ -13318,9 +13355,7 @@ export class SemanticAnalyzer {
     );
 
     // Validate type references in SETUP and TEST var blocks
-    const sourceTypes = new Map(
-      (sourceAst?.types ?? []).map((t) => [t.name.toUpperCase(), t] as const),
-    );
+    const sourceTypes = this.typesWithLibraries(sourceAst);
     if (testFile.setup) {
       this.validateTestVarBlocks(
         testFile.setup.varBlocks,
@@ -13358,6 +13393,7 @@ export class SemanticAnalyzer {
             ...sourceAst,
             types: [...sourceAst.types, ...testFile.inlineTypes],
           };
+    this.refusedMocks.clear();
     this.testSourceLines = testFile.source?.split(/\r\n|\r|\n/);
 
     // Build SETUP scope (parented to the test file's own types)
@@ -13391,7 +13427,7 @@ export class SemanticAnalyzer {
     }
 
     if (sourceAst !== undefined) {
-      this.settleTestInitialNames(testFile, sourceAst);
+      this.settleTestNames(testFile, sourceAst);
     }
 
     this.constantAst = sourceAst;
@@ -13406,7 +13442,7 @@ export class SemanticAnalyzer {
       );
       this.walkTestStatementsForUndeclaredVars(testFile.setup.body, setupScope);
       this.validateStatementsForConstantAssignment(
-        testFile.setup.body as Statement[],
+        testFile.setup.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.setup.body, setupScope);
@@ -13421,7 +13457,7 @@ export class SemanticAnalyzer {
         setupScope,
       );
       this.validateStatementsForConstantAssignment(
-        testFile.teardown.body as Statement[],
+        testFile.teardown.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.teardown.body, setupScope);
@@ -13542,10 +13578,7 @@ export class SemanticAnalyzer {
       this.checkTestInitialValueNames(tc.varBlocks, testScope, sourceAst);
       this.walkTestStatementsForUndeclaredVars(tc.body, testScope);
       // A CONSTANT global, of a list or a CONFIGURATION, is not written
-      this.validateStatementsForConstantAssignment(
-        tc.body as Statement[],
-        testScope,
-      );
+      this.validateStatementsForConstantAssignment(tc.body, testScope);
       this.refuseConstantInstanceCalls(tc.body, testScope);
       this.refuseTestConstantExternals(tc.varBlocks, sourceAst);
       this.checkTestMemberAccess(
@@ -13634,7 +13667,11 @@ export class SemanticAnalyzer {
     const errors = [
       ...systemNameErrors,
       ...parameterNameErrors,
-      ...this.errors.filter((e) => !refused.has(at(e))),
+      ...this.errors.filter(
+        (e) =>
+          !refused.has(at(e)) &&
+          (this.refusedMocks.get(at(e)) ?? e.message) === e.message,
+      ),
     ].filter((e) => {
       const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
       if (seen.has(key)) return false;
@@ -13750,7 +13787,7 @@ export class SemanticAnalyzer {
     ): void => {
       const s = listScope(scope);
       resolver.rewriteDeclarations(blocks, s);
-      resolver.rewriteStatements(body as Statement[], s);
+      resolver.rewriteStatements(body, s);
     };
     if (testFile.setup) {
       rewrite(testFile.setup.varBlocks, testFile.setup.body, setupScope);
@@ -14104,8 +14141,11 @@ export class SemanticAnalyzer {
     this.warnings = [...warnings, ...found[1]!];
   }
 
-  /** Initial values of SETUP and TEST blocks naming a variable and an enumerator. */
-  private settleTestInitialNames(
+  /** CASE labels of a test file naming a variable and an enumerator, to settle with their selector. */
+  private testCaseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map();
+
+  /** Names in SETUP, TEARDOWN and TEST blocks that are a variable's and an enumerator's. */
+  private settleTestNames(
     testFile: TestFile,
     sourceAst: CompilationUnit,
   ): void {
@@ -14114,12 +14154,13 @@ export class SemanticAnalyzer {
       name: string,
       blocks: VarBlock[],
       visible: VarBlock[],
+      body: Statement[],
     ): ProgramDeclaration => ({
       kind: "ProgramDeclaration",
       sourceSpan: (blocks[0] ?? sourceAst).sourceSpan,
       name,
       varBlocks: visible,
-      body: [],
+      body,
       methods: [],
       actions: [],
     });
@@ -14132,16 +14173,25 @@ export class SemanticAnalyzer {
       this.iec3Rules,
     );
     checker.profileSelected = this.profileSelected();
-    const found = checker.settleTestInitialNames({
+    const found = checker.settleTestNames({
       ...sourceAst,
       types: [...sourceAst.types, ...(testFile.inlineTypes ?? [])],
       programs: [
-        program("__SETUP", setup, setup),
+        program("__SETUP", setup, setup, [
+          ...(testFile.setup?.body ?? []),
+          ...(testFile.teardown?.body ?? []),
+        ]),
         ...testFile.testCases.map((tc, i) =>
-          program(`__TEST${i}`, tc.varBlocks, [...setup, ...tc.varBlocks]),
+          program(
+            `__TEST${i}`,
+            tc.varBlocks,
+            [...setup, ...tc.varBlocks],
+            tc.body,
+          ),
         ),
       ],
     });
+    this.testCaseLabels = found.caseLabels;
     // SETUP's declarations are read again beside each TEST's
     const seen = new Set<string>();
     const fresh = (d: CompileError): boolean => {
@@ -14185,7 +14235,13 @@ export class SemanticAnalyzer {
       );
       checker.profileSelected = this.profileSelected();
       checker.listShapeCheck = this.listShapeCheck(ast);
-      const found = checker.checkTestBody(varBlocks, body, scope, ast);
+      const found = checker.checkTestBody(
+        varBlocks,
+        body,
+        scope,
+        ast,
+        this.testCaseLabels,
+      );
       this.errors.push(...found.errors);
       // The checks before this one report some of the same
       const at = (d: CompileError): string =>
@@ -14272,15 +14328,28 @@ export class SemanticAnalyzer {
     inherited: readonly TestStatement[] = [],
   ): void {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
-    const mocked = [...inherited, ...stmts].flatMap((stmt) =>
-      stmt.kind === "MockFBStatement"
-        ? [
-            [stmt.instance.name, ...stmt.instance.fieldAccess].map((p) =>
-              p.toUpperCase(),
-            ),
-          ]
-        : [],
-    );
+    const mocked: string[][] = [];
+    // What a mock statement names is no access to a member
+    const named = new Set<ASTNode>();
+    walkRoots([...inherited, ...stmts], (node) => {
+      if (
+        node.kind !== "MockFBStatement" &&
+        node.kind !== "MockVerifyCalledStatement" &&
+        node.kind !== "MockVerifyCallCountStatement"
+      ) {
+        return;
+      }
+      const { instance } = node as MockFBStatement;
+      named.add(instance);
+      if (node.kind !== "MockFBStatement") return;
+      const path = [instance.name.toUpperCase()];
+      for (const step of instance.accessChain ?? []) {
+        // A dereferenced step is no name of its own on the path
+        if (step.kind === "field") path.push(step.name.toUpperCase());
+        else if (step.kind === "subscript") path.push("[]");
+      }
+      mocked.push(path);
+    });
     const onMockPath = (path: string[]): boolean =>
       mocked.some(
         (m) =>
@@ -14296,11 +14365,8 @@ export class SemanticAnalyzer {
           return [stmt.returnValue];
         case "MockVerifyCallCountStatement":
           return [stmt.expectedCount];
-        case "MockFBStatement":
-        case "MockVerifyCalledStatement":
-          return [];
         default:
-          return [stmt as ASTNode];
+          return [stmt];
       }
     });
     const writes = new Set<Expression>();
@@ -14406,7 +14472,7 @@ export class SemanticAnalyzer {
     };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
+        if (node.kind !== "VariableExpression" || named.has(node)) return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
         const steps: readonly AccessStep[] =
@@ -14438,7 +14504,6 @@ export class SemanticAnalyzer {
           }
           if (refs > 0) return;
           if (step.kind === "subscript") {
-            // An element is no instance a MOCK names
             if (sourceAst === undefined) return;
             let next = shape.element;
             if (next === undefined) {
@@ -14783,7 +14848,6 @@ export class SemanticAnalyzer {
     );
     const check = (block: VarBlock, where: string): void => {
       if (block.blockType !== "VAR_EXTERNAL") return;
-      this.refuseExternalInitialValues(block);
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const symbol = globals.lookup(name);
@@ -14918,22 +14982,22 @@ export class SemanticAnalyzer {
     types: ReadonlyMap<string, TypeDeclaration> = new Map(),
   ): void {
     for (const block of varBlocks) {
-      if (block.isConstant) {
-        if (block.blockType === "VAR_OUTPUT") {
-          this.addError(
-            "VAR_OUTPUT cannot be CONSTANT",
-            block.sourceSpan.startLine,
-            block.sourceSpan.startCol,
-            block.sourceSpan.file,
-          );
-        } else if (block.blockType === "VAR_IN_OUT") {
-          this.requireFeature(
-            FEATURES.var_in_out_constant,
-            "VAR_IN_OUT CONSTANT",
-            block.sourceSpan,
-          );
-        }
+      if (!TEST_VAR_BLOCKS.has(block.blockType)) {
+        const { startLine, startCol, file } = block.sourceSpan;
+        this.addError(
+          `${block.blockType} is not allowed in ${context}: ${
+            block.blockType === "VAR_GLOBAL"
+              ? "a test names a global of the sources directly"
+              : "it has no caller; declare the variables in VAR"
+          }`,
+          startLine,
+          startCol,
+          file,
+        );
+        continue;
       }
+      this.validateVarModifiers(block, true);
+      this.refuseVarAccessSpecifier(block);
       for (const decl of block.declarations) {
         if (decl.address !== undefined && !isWildcardAddress(decl.address)) {
           this.addError(
@@ -14944,21 +15008,19 @@ export class SemanticAnalyzer {
           );
         }
         this.refuseElementVla(decl, types);
-        this.validateSingleTypeReference(decl.type, context);
         if (
-          block.isConstant &&
-          block.blockType !== "VAR_INPUT" &&
-          block.blockType !== "VAR_IN_OUT" &&
           block.blockType !== "VAR_EXTERNAL" &&
-          decl.initialValue === undefined
+          this.isVariableLengthType(decl.type, types)
         ) {
-          this.addWarning(
-            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
+          const at = decl.type.sourceSpan ?? decl.sourceSpan;
+          this.addError(
+            `'${decl.names.join(", ")}' is a variable-length ARRAY[*] in ${context}: it needs fixed bounds there`,
+            at.startLine,
+            at.startCol,
+            at.file,
           );
         }
+        this.validateSingleTypeReference(decl.type, context);
       }
     }
   }
@@ -15032,56 +15094,17 @@ export class SemanticAnalyzer {
 
   /** The sources of the test file being checked, with the types it declares itself. */
   private mockTargetAst: CompilationUnit | undefined;
+  /** The refusal at each place the test file being checked mocks what is no instance. */
+  private readonly refusedMocks = new Map<string, string>();
   /** The text of the test file being checked, by line. */
   private testSourceLines: readonly string[] | undefined;
 
-  /**
-   * Walk test statements checking for undeclared variable usage.
-   * Handles test-specific statement kinds (AssertCall, AdvanceTime, Mock*).
-   */
+  /** Walk test statements checking for undeclared variable usage. */
   private walkTestStatementsForUndeclaredVars(
     stmts: TestStatement[],
     scope: Scope,
   ): void {
-    const ctx: UndeclaredVarContext = { checkContinue: true };
-    for (const stmt of stmts) {
-      switch (stmt.kind) {
-        case "AssertCall":
-          this.checkAssertCall(stmt, scope, ctx);
-          break;
-        case "AdvanceTimeStatement":
-          this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
-          break;
-        case "MockFunctionStatement":
-          this.validateMockFunction(stmt);
-          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
-          break;
-        case "MockVerifyCallCountStatement":
-          this.validateMockedInstance(
-            "MOCK_VERIFY_CALL_COUNT",
-            stmt.instance,
-            scope,
-            ctx,
-          );
-          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
-          break;
-        case "MockFBStatement":
-          this.validateMockedInstance("MOCK", stmt.instance, scope, ctx);
-          break;
-        case "MockVerifyCalledStatement":
-          this.validateMockedInstance(
-            "MOCK_VERIFY_CALLED",
-            stmt.instance,
-            scope,
-            ctx,
-          );
-          break;
-        default:
-          // Regular Statement — delegate to existing walker
-          this.walkStatementsForUndeclaredVars([stmt as Statement], scope, ctx);
-          break;
-      }
-    }
+    this.walkStatementsForUndeclaredVars(stmts, scope, { checkContinue: true });
   }
 
   /**
@@ -15133,22 +15156,6 @@ export class SemanticAnalyzer {
     }
   }
 
-  /**
-   * Validate MOCK_FUNCTION target exists in global scope or std function registry.
-   */
-  private validateMockFunction(stmt: MockFunctionStatement): void {
-    const name = stmt.functionName.toUpperCase();
-    const inGlobal = this.symbolTables.globalScope.lookup(name);
-    const inStd = this.stdRegistry.isStandardFunction(name);
-    if (!inGlobal && !inStd) {
-      this.addWarning(
-        `Unknown function '${stmt.functionName}' in MOCK_FUNCTION statement`,
-        stmt.sourceSpan.startLine,
-        stmt.sourceSpan.startCol,
-      );
-    }
-  }
-
   /** What a MOCK or MOCK_VERIFY_* names is an instance of a FUNCTION_BLOCK. */
   private validateMockedInstance(
     statement: string,
@@ -15164,7 +15171,7 @@ export class SemanticAnalyzer {
     const problem = mockTargetProblem(
       statement,
       instance,
-      this.writtenNames(span) ?? [instance.name, ...instance.fieldAccess],
+      this.writtenText(span),
       {
         scope,
         tables,
@@ -15179,17 +15186,21 @@ export class SemanticAnalyzer {
     );
     if (problem !== undefined) {
       this.addError(problem, span.startLine, span.startCol, span.file);
+      const refused = this.errors[this.errors.length - 1]!;
+      this.refusedMocks.set(
+        `${refused.file}:${refused.line}:${refused.column}`,
+        refused.message,
+      );
     }
   }
 
-  /** The names of the dotted path at `span` of the test file, as written. */
-  private writtenNames(span: SourceSpan): string[] | undefined {
+  /** The text at `span` of the test file, as written; undefined over more than one line. */
+  private writtenText(span: SourceSpan): string | undefined {
     if (span.startLine !== span.endLine) return undefined;
-    const line = this.testSourceLines?.[span.startLine - 1];
-    const path = line?.slice(span.startCol - 1, span.endCol);
-    return path !== undefined && /^\s*\w+(\s*\.\s*\w+)*\s*$/.test(path)
-      ? path.split(".").map((name) => name.trim())
-      : undefined;
+    return this.testSourceLines?.[span.startLine - 1]?.slice(
+      span.startCol - 1,
+      span.endCol,
+    );
   }
 
   /**
@@ -15212,6 +15223,13 @@ export class SemanticAnalyzer {
   }
 }
 
+/** The variable sections a SETUP or TEST holds. */
+const TEST_VAR_BLOCKS: ReadonlySet<string> = new Set([
+  "VAR",
+  "VAR_TEMP",
+  "VAR_EXTERNAL",
+]);
+
 /** The sections whose variables a call gives. */
 const PARAMETER_BLOCKS: ReadonlySet<string> = new Set([
   "VAR_INPUT",
@@ -15228,7 +15246,7 @@ function walkRoots(
 }
 
 /** The values a statement of a test file only takes. */
-function testStatementValues(stmt: Statement | TestStatement): Expression[] {
+function testStatementValues(stmt: Statement): Expression[] {
   switch (stmt.kind) {
     case "AssertCall":
       return stmt.args;

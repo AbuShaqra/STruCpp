@@ -870,11 +870,11 @@ export function lowerTestPropertyCalls(
   const { setup, teardown } = testFile;
   const shared = setup?.varBlocks ?? [];
   if (setup !== undefined) {
-    lower(setup.body as Statement[], () => shared, undefined, shared, "SETUP");
+    lower(setup.body, () => shared, undefined, shared, "SETUP");
   }
   if (teardown !== undefined) {
     lower(
-      teardown.body as Statement[],
+      teardown.body,
       () => {
         testFile.setup ??= {
           sourceSpan: teardown.sourceSpan,
@@ -890,7 +890,7 @@ export function lowerTestPropertyCalls(
   }
   for (const test of testFile.testCases) {
     lower(
-      test.body as Statement[],
+      test.body,
       () => test.varBlocks,
       undefined,
       [...test.varBlocks, ...shared],

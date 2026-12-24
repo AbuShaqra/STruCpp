@@ -2716,6 +2716,14 @@ export class ASTBuilder {
     if (children.assertCall) {
       return this.buildAssertCall(getFirstNode(children.assertCall)!);
     }
+    if (children.mockStatement) {
+      return this.buildMockStatement(getFirstNode(children.mockStatement)!);
+    }
+    if (children.mockVerifyStatement) {
+      return this.buildMockVerifyStatement(
+        getFirstNode(children.mockVerifyStatement)!,
+      );
+    }
     if (children.advanceTimeStatement) {
       return this.buildAdvanceTimeStatement(
         getFirstNode(children.advanceTimeStatement)!,
@@ -5659,40 +5667,22 @@ export class ASTBuilder {
     };
   }
 
-  /**
-   * Extract a qualified identifier path (Identifier.Identifier...) from a qualifiedIdentifier CST node.
-   */
-  private buildQualifiedIdentifier(cst: CstNode): string[] {
-    const children = cst.children as CstChildren;
-    return getAllTokens(children.Identifier).map((t) => t.image);
-  }
-
-  /** The instance a mock statement names, as its path and as an access. */
-  private buildMockedInstance(cst: CstNode): {
-    instancePath: string[];
+  /** The instance a mock statement names, and its path (`[]` for a subscript, `^` for a dereference). */
+  private buildMockedInstance(children: CstChildren): {
     instance: import("./ast.js").VariableExpression;
+    instancePath: string[];
   } {
-    const instancePath = this.buildQualifiedIdentifier(cst);
-    const [name = "", ...fieldAccess] = instancePath;
-    return {
-      instancePath,
-      instance: {
-        kind: "VariableExpression",
-        sourceSpan: nodeToSourceSpan(cst),
-        name,
-        subscripts: [],
-        fieldAccess,
-        isDereference: false,
-        ...(fieldAccess.length > 0
-          ? {
-              accessChain: fieldAccess.map((field) => ({
-                kind: "field" as const,
-                name: field,
-              })),
-            }
-          : {}),
-      },
-    };
+    const instance = this.buildVariableExpression(
+      getFirstNode(children.variable)!,
+    );
+    const steps = (instance.accessChain ?? []).map((step) =>
+      step.kind === "field"
+        ? step.name
+        : step.kind === "subscript"
+          ? "[]"
+          : "^",
+    );
+    return { instance, instancePath: [instance.name, ...steps] };
   }
 
   /**
@@ -5722,10 +5712,9 @@ export class ASTBuilder {
     }
 
     // MOCK instance.path ;
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
     return {
       kind: "MockFBStatement",
-      ...this.buildMockedInstance(qidNode ?? cst),
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5742,24 +5731,22 @@ export class ASTBuilder {
 
     // MOCK_VERIFY_CALL_COUNT(instance.path, count)
     if (children.MOCK_VERIFY_CALL_COUNT) {
-      const qidNode = getFirstNode(children.qualifiedIdentifier);
       const exprNode = getFirstNode(children.expression);
       const expectedCount = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))
         : this.createDummyLiteral(cst);
       return {
         kind: "MockVerifyCallCountStatement",
-        ...this.buildMockedInstance(qidNode ?? cst),
+        ...this.buildMockedInstance(children),
         expectedCount,
         sourceSpan: nodeToSourceSpan(cst),
       };
     }
 
     // MOCK_VERIFY_CALLED(instance.path)
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
     return {
       kind: "MockVerifyCalledStatement",
-      ...this.buildMockedInstance(qidNode ?? cst),
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }

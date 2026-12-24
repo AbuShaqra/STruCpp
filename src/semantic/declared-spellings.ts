@@ -382,12 +382,21 @@ export function declaredSpellings(
   return context;
 }
 
+/** The values of the inline enumerations a test file declares. */
+export function testInlineEnumerators(testFile: TestFile): DeclaredName[] {
+  return (testFile.inlineTypes ?? []).flatMap(({ definition }) =>
+    definition.kind === "EnumDefinition"
+      ? definition.members.map((m) => ({ name: m.name, span: m.sourceSpan }))
+      : [],
+  );
+}
+
 /** The spellings of the names a test file declares, over those of `base`. */
 export function testFileSpellings(
   testFile: TestFile,
   base: SpellingContext | undefined,
 ): SpellingContext {
-  const names: DeclaredName[] = [];
+  const names: DeclaredName[] = [...testInlineEnumerators(testFile)];
   varBlockNames(testFile.setup?.varBlocks ?? [], names);
   for (const tc of testFile.testCases) varBlockNames(tc.varBlocks, names);
   const source = testFile.source;
@@ -600,6 +609,7 @@ const NAMED_AT_POSITION = [
   /^Undeclared function '/,
   /^The label '/,
   /' is a REFERENCE TO: assigning /,
+  /^MOCK_FUNCTION replaces a FUNCTION /,
 ];
 
 /** Messages reported at a METHOD's name whose first quoted name is that METHOD. */
