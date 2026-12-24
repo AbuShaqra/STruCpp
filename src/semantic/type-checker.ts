@@ -31922,7 +31922,26 @@ export class TypeChecker {
       const expanded = this.aliasExpandedShape(t);
       if (expanded.chain.length > 0) t = expanded;
     }
-    if (t) this.validateReferenceValue(t, value, scope);
+    if (!t) return;
+    this.validateReferenceValue(t, value, scope);
+    if (t.chain[0] === "ref_to")
+      this.refuseSelectedNonReference(t, value, scope);
+  }
+
+  /**
+   * `rd := SEL(g, ADR(x), n)`: a selected value beside an address must be one
+   * a REF_TO takes by itself. True when refused.
+   */
+  private refuseSelectedNonReference(
+    t: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const refused = this.addressSelectionInputs(value, scope)?.others.some(
+      (v) => this.refuseNonReference(t, v, scope),
+    );
+    if (refused === true) this.refusedSelections.add(unparenthesized(value));
+    return refused === true;
   }
 
   /**
@@ -34600,6 +34619,13 @@ export class TypeChecker {
       checkOperand(inner.operand);
       return;
     }
+    const selected = this.addressSelectionInputs(inner, scope);
+    if (selected !== undefined) {
+      const before = this.errors.length;
+      selected.addresses.forEach(checkOperand);
+      if (this.errors.length > before) this.refusedSelections.add(inner);
+      return;
+    }
     if (inner.kind === "FunctionCallExpression") {
       const adr =
         inner.functionName.toUpperCase() === "ADR" &&
@@ -34649,6 +34675,61 @@ export class TypeChecker {
       describeReferenceShape({ chain: levels, base: keys.display }),
       holdSuffix,
     );
+  }
+
+  /**
+   * A value beside an ADR in a selection for a REF_TO that is no reference.
+   * True when refused; a 64-bit integer, which may hold an address, only
+   * warns by default.
+   */
+  private refuseNonReference(
+    t: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const v = unparenthesized(value);
+    if (
+      isNullLiteral(v) ||
+      isUntypedZero(value) ||
+      this.foldIntegerConstant(value, scope, 0) === 0n
+    ) {
+      return false;
+    }
+    if (this.addressSelectionInputs(v, scope) !== undefined) {
+      this.validateReferenceValue(t, value, scope);
+      return (
+        this.refusedSelections.has(v) ||
+        this.refuseSelectedNonReference(t, value, scope)
+      );
+    }
+    if (this.carriesAddress(v, scope)) return false;
+    const type = value.resolvedType ?? this.resolveExprType(value, scope);
+    const integer = this.storedIntegerBase(value, scope);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (integer !== undefined) {
+      const message =
+        "An integer is not a reference; a REF_TO takes REF(...), another reference or 0";
+      if (
+        !this.strict &&
+        v.kind !== "LiteralExpression" &&
+        (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer))
+      ) {
+        this.addWarning(message, startLine, startCol, file);
+        return false;
+      }
+      this.addError(message, startLine, startCol, file);
+      return true;
+    }
+    if (type?.typeKind !== "elementary" && type?.typeKind !== "enum") {
+      return false;
+    }
+    this.addError(
+      `Cannot assign ${this.aliasBase(typeNameUtil(type))} to ${describeReferenceShape(t)}: a REF_TO takes REF(...), another reference or 0`,
+      startLine,
+      startCol,
+      file,
+    );
+    return true;
   }
 
   /** Report `value` when it cannot be held by a target of shape `t`. */
