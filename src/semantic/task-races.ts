@@ -58,11 +58,11 @@ function severalWordsAt(
       } else if (at.elementReferenceChain !== undefined) {
         return false;
       } else {
-        const { arrayDimensions: _bounds, elementTypeName, ...element } = at;
-        at =
-          elementTypeName === undefined
-            ? undefined
-            : { ...element, name: elementTypeName };
+        const { elementTypeName } = at;
+        if (elementTypeName === undefined) return false;
+        at = { ...at, name: elementTypeName };
+        delete at.arrayDimensions;
+        delete at.elementTypeName;
       }
       continue;
     }
