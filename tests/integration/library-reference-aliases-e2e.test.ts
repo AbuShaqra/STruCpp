@@ -29,6 +29,10 @@ FUNCTION GI : INT VAR_INPUT x : RI; END_VAR GI := x; END_FUNCTION
 FUNCTION GB : INT VAR_INPUT x : RB; END_VAR GB := BOOL_TO_INT(x); END_FUNCTION
 FUNCTION OE : INT VAR_OUTPUT a : EN; END_VAR a := Bb; END_FUNCTION
 FUNCTION GA : INT VAR_INPUT x : RAR; END_VAR GA := x[1]; END_FUNCTION
+FUNCTION_BLOCK B0 VAR_OUTPUT o : INT := 3; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK B1 EXTENDS B0 END_FUNCTION_BLOCK
+TYPE RB0 : REFERENCE TO B0; AL1 : B1; END_TYPE
+FUNCTION GF : INT VAR_INPUT x : RB0; END_VAR GF := x.o; x.o := 8; END_FUNCTION
 FUNCTION_BLOCK FH VAR_INPUT s : RST; END_VAR END_FUNCTION_BLOCK
 `;
 
@@ -127,6 +131,16 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
           "h.s REF= e; h.i REF= j; r[0] := h.s.a; r[1] := h.i; h.s.a := 8; f(s := e); r[2] := f.s.a; h.i := 9; r[3] := j;",
         ),
       ).toBe("5 7 8 9");
+    });
+
+    it("an alias of a derived block for a reference to its base", () => {
+      expect(
+        run(
+          "blocks",
+          "a : AL1; p : POINTER TO AL1; z : RB0;",
+          "r[0] := GF(a); r[1] := a.o; p := ADR(a); r[2] := GF(p^); z REF= a; z.o := 5; r[3] := a.o;",
+        ),
+      ).toBe("3 8 8 5");
     });
 
     it("an alias of a reference to an ARRAY as argument, constants as field defaults", () => {

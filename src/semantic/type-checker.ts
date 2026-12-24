@@ -31379,6 +31379,14 @@ export class TypeChecker {
     ) {
       return;
     }
+    // So is a block's; a reference to a base block binds a derived one
+    if (
+      target.chain.join() === "reference_to" &&
+      this.isFbTypeName(base) &&
+      this.fbReferenceDerived(this.aliasBase(target.base), base)
+    ) {
+      return;
+    }
     value.aliasReferenceBinding = `binding a ${describeReferenceShape(target)} to a variable of alias type '${alias}' is not supported yet`;
   }
 
