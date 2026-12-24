@@ -237,3 +237,30 @@ PROGRAM Main VAR s : S; l : ARRAY[0..1] OF S; r1, r2, r3 : BOOL; END_VAR ${body}
     }
   });
 });
+
+describe("an IL body of a block with METHODs in ST", () => {
+  it.skipIf(!hasGpp)("runs, with a jump too", () => {
+    const text = `FUNCTION_BLOCK F1
+VAR_OUTPUT x : INT; END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT a : INT; END_VAR
+M := a;
+END_METHOD
+LD x
+GT 3
+JMPC done
+LD x
+ADD 2
+ST x
+done:
+LD x
+ST x
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : F1; r1, r2 : INT; END_VAR
+f(); f(); f(); r1 := f.M(7); r2 := f.x;
+END_PROGRAM`;
+    for (const options of [DEFAULT, IEC, TWINCAT]) {
+      expect(run(text, 2, options)).toBe("7 4");
+    }
+  });
+});

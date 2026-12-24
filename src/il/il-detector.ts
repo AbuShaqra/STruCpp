@@ -219,6 +219,59 @@ export function isILBody(bodyText: string): boolean {
   return sawLabelOnly;
 }
 
+/** The parts of a POU with a body of their own, and the header before it. */
+const INNER_BODIES: ReadonlyArray<{ keyword: string; header: RegExp }> = [
+  {
+    keyword: "METHOD",
+    header:
+      /^METHOD\s+(?:(?:ABSTRACT|FINAL|OVERRIDE|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*\w+(?:[^\S\n]*:[^\n;]*;?)?/i,
+  },
+  { keyword: "ACTION", header: /^ACTION\s+\w+(?:\s*:)?/i },
+  { keyword: "GET", header: /^GET/i },
+  { keyword: "SET", header: /^SET/i },
+];
+
+/** An IL body in a METHOD, an ACTION or an accessor of a PROPERTY, as offsets. */
+export interface InnerILBody {
+  keyword: string;
+  start: number;
+  end: number;
+}
+
+/** The IL bodies of METHODs, ACTIONs and accessors, in order. */
+export function innerILBodies(source: string): InnerILBody[] {
+  if (!/\bEND_(?:METHOD|ACTION|GET|SET)\b/i.test(source)) return [];
+  const masked = maskCommentsAndStrings(source);
+  const found: InnerILBody[] = [];
+  for (const { keyword, header } of INNER_BODIES) {
+    const openings = new RegExp(`\\b(END_)?${keyword}\\b`, "gi");
+    let open: number | undefined;
+    for (const match of masked.matchAll(openings)) {
+      if (match[1] === undefined) {
+        open = match.index;
+        continue;
+      }
+      if (open === undefined) continue;
+      const text = masked.slice(open, match.index);
+      const variables = text.toUpperCase().lastIndexOf("END_VAR");
+      const at =
+        variables >= 0
+          ? variables + "END_VAR".length
+          : (header.exec(text)?.[0].length ?? text.length);
+      const body = text.slice(at);
+      if (
+        isILBody(body) &&
+        body.split("\n").some((line) => IL_LINE_PATTERN.test(line))
+      ) {
+        const start = open + at + body.search(/\S/);
+        found.push({ keyword, start, end: match.index });
+      }
+      open = undefined;
+    }
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+
 /** The 1-based line of an offset in `source`. */
 function lineCounter(source: string): (offset: number) => number {
   const breaks: number[] = [];
@@ -253,10 +306,10 @@ const POU_HEADER = new RegExp(
 
 /** The offset after the header of the upper-cased, masked POU `pou`. */
 function headerEnd(pou: string): number {
-  const lastEndVar = pou.lastIndexOf("END_VAR");
-  // The variable sections are optional
-  return lastEndVar >= 0
-    ? lastEndVar + "END_VAR".length
+  // The variable sections are optional; the METHODs and PROPERTYs come before the body
+  const last = [...pou.matchAll(/\bEND_(?:VAR|METHOD|PROPERTY)\b/g)].at(-1);
+  return last !== undefined
+    ? last.index + last[0].length
     : (POU_HEADER.exec(pou)?.[0].length ?? pou.length);
 }
 
