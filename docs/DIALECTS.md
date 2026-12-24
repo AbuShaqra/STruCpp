@@ -209,6 +209,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `derived_pointer_inouts`        | a `POINTER TO` a derived `FUNCTION_BLOCK` for a `VAR_IN_OUT` that is a `POINTER TO` one of its base blocks; what the callee stores there is the caller's pointer ([below](#pointers-to-derived-blocks))                                                                                                                                                                                                                                       |
 | `no_positional_block_arguments` | no argument without its input's name in the call of a `FUNCTION_BLOCK` instance: `fb(4)`, which IEC 61131-3 allows, is refused, as TwinCAT does; a `FUNCTION` and a `METHOD` take both                                                                                                                                                                                                                                                        |
 | `enum_bit_patterns`             | a value of an enumeration past the range of its written base type that its bits can hold is stored by its low bits, as TwinCAT does: `(A := 16#FFFF) INT` is -1; one below 0 of an unsigned base type has a warning ([below](#enumeration-values-as-bit-patterns)). Without the feature it is refused, as in IEC 61131-3                                                                                                                      |
+| `no_ltime_timer_presets`        | no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))                                                                                                                                                                                                                                               |
 
 ### Query operators
 
@@ -1200,6 +1201,15 @@ in TwinCAT:
   needs one. TwinCAT takes INT for it and stores -25536; write the base type to have the same value in both.
 
 The TwinCAT set has the feature. In the default set and `iec-3` a value past the base type is an error.
+
+### LTIME presets
+
+`no_ltime_timer_presets` refuses a form of IEC 61131-3: Table 46 overloads the timers `TP`, `TON` and `TOF` on `TIME` and
+`LTIME`, and TwinCAT has them on `TIME` only (C0032). `ton1(PT := LTIME#1s)` is then an error, `The LTIME preset PT of a TON is
+refused by the feature no_ltime_timer_presets; use an LTON, which takes an LTIME, or convert it with LTIME_TO_TIME`. The rule is the
+same for an assigned preset (`ton1.PT := x`), an initial value (`ton1 : TON := (PT := LTIME#1s)`), IL and test files, for an alias of a
+timer, a block derived from one, and `TP_TIME`, `TON_TIME` and `TOF_TIME`. The TwinCAT set has the feature; the default set and `iec-3`
+take the preset and check that a `TIME` can hold it.
 
 ### A program reached by name
 

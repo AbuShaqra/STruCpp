@@ -658,6 +658,11 @@ export const FEATURES = Object.freeze(
         "an enumeration value past its base type is stored by its low bits",
       constructs: ["enumeration value past its base type"],
     },
+    no_ltime_timer_presets: {
+      docs: "no `LTIME` preset `PT` of a `TIME` timer: `ton1(PT := LTIME#1s)`, which IEC 61131-3 allows (Table 46), is refused, as TwinCAT does; `LTP`, `LTON` and `LTOF` take one ([below](#ltime-presets))",
+      summary: "no LTIME preset PT of the timers TP, TON and TOF",
+      constructs: ["LTIME preset of TP, TON or TOF"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

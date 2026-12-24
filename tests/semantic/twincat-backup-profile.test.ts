@@ -66,6 +66,7 @@ const EXPECTED_FEATURES = [
   "multiline_strings",
   "named_global_lists",
   "no_first_falling_edge",
+  "no_ltime_timer_presets",
   "no_negated_outputs",
   "no_new_user_type_arrays",
   "no_positional_block_arguments",

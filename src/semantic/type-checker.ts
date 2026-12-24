@@ -54445,15 +54445,34 @@ export class TypeChecker {
     return !this.strict && base === "ULINT";
   }
 
-  /** TP, TON or TOF when `typeName` is that block of the standard library, also through aliases. */
+  /**
+   * TP, TON or TOF when `typeName` is that block of the standard library, also
+   * through aliases. Where an LTIME preset is refused, also for TON_TIME and a
+   * block derived from one of them.
+   */
   private stdTimerName(typeName: string | undefined): string | undefined {
-    if (typeName === undefined) return undefined;
-    const upper = this.aliasBase(typeName).toUpperCase();
-    if (upper !== "TP" && upper !== "TON" && upper !== "TOF") return undefined;
-    return this.symbolTables.lookupFunctionBlock(upper)?.libraryName ===
-      "iec-standard-fb"
-      ? upper
-      : undefined;
+    const refused = this.refusesLtimePresets();
+    let name = typeName;
+    for (let depth = 0; name !== undefined && depth < 32; depth++) {
+      const upper: string = this.aliasBase(name).toUpperCase();
+      const block = this.symbolTables.lookupFunctionBlock(upper);
+      const timer = /^(TP|TON|TOF)(_TIME)?$/.exec(upper);
+      if (
+        timer !== null &&
+        block?.libraryName === "iec-standard-fb" &&
+        (refused || timer[2] === undefined)
+      ) {
+        return timer[1];
+      }
+      if (!refused) return undefined;
+      name = block?.declaration.extends;
+    }
+    return undefined;
+  }
+
+  /** Feature no_ltime_timer_presets. */
+  private refusesLtimePresets(): boolean {
+    return hasFeature(this.features, FEATURES.no_ltime_timer_presets);
   }
 
   /** LTIME presets checked already: an expression can be typed more than once. */
@@ -54462,7 +54481,7 @@ export class TypeChecker {
   /**
    * An LTIME preset of `timer` (TP, TON or TOF), stored in a TIME: a constant
    * a TIME does not hold exactly is an error, a value not known to fit a
-   * warning, in every mode.
+   * warning. With the feature no_ltime_timer_presets each one is an error.
    */
   private checkLtimePreset(
     timer: string,
@@ -54471,9 +54490,18 @@ export class TypeChecker {
   ): void {
     if (this.checkedPresets.has(value)) return;
     this.checkedPresets.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (this.refusesLtimePresets()) {
+      this.addError(
+        `The LTIME preset PT of a ${timer} is refused by the feature no_ltime_timer_presets; use an L${timer}, which takes an LTIME, or convert it with LTIME_TO_TIME`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
     const fit = this.ltimeFitsTime(value, scope);
     if (fit === "yes") return;
-    const { startLine, startCol, file } = value.sourceSpan;
     if (fit === "no") {
       this.addError(
         `The LTIME preset PT of a ${timer} does not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms); use an L${timer}, which takes an LTIME`,
