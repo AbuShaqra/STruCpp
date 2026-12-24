@@ -171,6 +171,24 @@ END_PROGRAM
     expect(run(source, [..."ijkstbcde"])).toBe("21 7 9 'Gbc' 'aXZ' 1 1 1 1");
   });
 
+  it("a FUNCTION fills the outputs and variables of the block it returns", () => {
+    const source = `FUNCTION_BLOCK FB
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT q : INT; s : STRING(5); END_VAR
+VAR v : INT; END_VAR
+q := q + v + i;
+END_FUNCTION_BLOCK
+FUNCTION F : FB
+F.i := 1; F.q := 40; F.s := 'abc'; F.v := 2;
+END_FUNCTION
+PROGRAM Main
+VAR x : FB; a : INT; s : STRING; END_VAR
+x := F(); x(); a := x.q; s := x.s;
+END_PROGRAM
+`;
+    expect(run(source, ["a", "s"])).toBe("43 'abc'");
+  });
+
   it("s[i] of a string held raw counts from 1", () => {
     const source = `${TYPES}
 VAR_GLOBAL CONSTANT K : SA := 'klm'; KW : WA := "klm"; KR : KRT := (s := 'klm'); KA : KAT := ['klm', 'xyz']; END_VAR

@@ -6870,6 +6870,8 @@ export class TypeChecker {
       symbol = selfSymbol;
     }
 
+    // A FUNCTION fills the block it returns: its outputs and variables too
+    const fillsResult = symbol.kind === "function";
     symbol = this.ownResultSymbol(expr, symbol) ?? symbol;
 
     // A value named like a FUNCTION, which has no value uncalled
@@ -7040,7 +7042,7 @@ export class TypeChecker {
             fieldType === undefined
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
               : undefined;
-          if (!propertyChain) {
+          if (!propertyChain && !fillsResult) {
             this.refuseInternalMember(currentTypeName, step.name, expr);
           }
           this.refuseMissingAccessor(
