@@ -657,6 +657,8 @@ export interface EnumDefinition extends ASTNode {
   defaultValue?: string;
   /** Base type written after the value list, `(A, B) DINT`; needs the feature postfix_enum_base. */
   postfixBase?: true;
+  /** No base is written and an error on a value leaves open which one the values need. */
+  unknownBase?: true;
   /** Span of a trailing comma in the member list; needs feature trailing_enum_commas. */
   trailingComma?: SourceSpan;
 }

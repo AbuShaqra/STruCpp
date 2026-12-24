@@ -345,3 +345,95 @@ END_PROGRAM
     expect(result.warnings).toEqual([]);
   });
 });
+
+describe("a constant of a CONFIGURATION in a TYPE", () => {
+  const program = (
+    types: string,
+    body: string,
+    locals = "",
+  ): string => `${types}
+PROGRAM Main
+VAR i : INT; n : DINT; ${locals} END_VAR
+${body}
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL CONSTANT W : DINT := 3; END_VAR
+RESOURCE R ON PLC
+TASK t(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p WITH t : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+  const inType =
+    "'W' is a constant of CONFIGURATION 'C', which a TYPE or file-level VAR_GLOBAL cannot name";
+  const all = (source: string): string[] => [
+    ...errorsOf(source),
+    ...warningsOf(source),
+  ];
+
+  it("gives one message for an enumeration used as a number", () => {
+    expect(
+      all(
+        program(
+          "TYPE E : (A := W, B); END_TYPE",
+          "i := e1; i := E.B; i := A; e1 := n;",
+          "e1 : E;",
+        ),
+      ),
+    ).toEqual([
+      `The value of 'A' in enumeration 'E' must be a constant expression: ${inType}`,
+    ]);
+  });
+
+  it("names no base type for any refused value", () => {
+    expect(
+      all(
+        program(
+          "TYPE E : (A := 3000000000, B); END_TYPE",
+          "i := e1;",
+          "e1 : E;",
+        ),
+      ),
+    ).toEqual([
+      "The value 3000000000 of 'A' in enumeration 'E' is outside DINT",
+    ]);
+  });
+
+  it("keeps the warning for an enumeration whose values are known", () => {
+    expect(
+      all(program("TYPE E : (A := 70000, B); END_TYPE", "i := e1;", "e1 : E;")),
+    ).toEqual(["Implicit narrowing conversion from E (DINT) to INT"]);
+  });
+
+  it("says the same of the bounds of an ARRAY and a subrange", () => {
+    expect(all(program("TYPE T : ARRAY[0..W] OF INT; END_TYPE", ""))).toEqual([
+      `The bounds of an ARRAY must be integer constants: ${inType}`,
+    ]);
+    expect(all(program("TYPE T : INT(0..W); END_TYPE", ""))).toEqual([
+      `The bounds of a subrange must be integer constants: ${inType}`,
+    ]);
+  });
+
+  it("asks for a VAR_EXTERNAL CONSTANT in a POU, which works", () => {
+    expect(all(program("", "", "a : ARRAY[0..W] OF INT;"))).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'W' is a constant of CONFIGURATION 'C', which a POU names only through VAR_EXTERNAL CONSTANT",
+    ]);
+    expect(
+      all(
+        program(
+          "",
+          "a[W] := 1;",
+          "END_VAR VAR_EXTERNAL CONSTANT W : DINT; END_VAR VAR a : ARRAY[0..W] OF INT;",
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("says nothing of the CONFIGURATION for a variable of the POU", () => {
+    expect(
+      errorsOf(program("", "", "W : INT; a : ARRAY[0..W] OF INT;")),
+    ).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'W' is not a constant",
+    ]);
+  });
+});

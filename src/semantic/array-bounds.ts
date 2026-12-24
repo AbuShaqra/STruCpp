@@ -3822,7 +3822,7 @@ export function resolveArrayBounds(
   const noValue = (name: string): string =>
     libraryConstants.get(name.split(".")[0]!.toUpperCase())?.recorded === false
       ? `'${name}' is a library constant, which carries no value here`
-      : `'${name}' is not a constant`;
+      : notConstant(name);
   const sizeofNote = (unknown: string): string | undefined =>
     !/^X?SIZEOF\(/i.test(unknown)
       ? undefined
@@ -4022,6 +4022,22 @@ export function resolveArrayBounds(
       ),
     )?.name;
   };
+  /** Why `name` of a CONFIGURATION's constant cannot be used where it is written. */
+  const configurationNote = (name: string, config: string): string =>
+    `'${name}' is a constant of CONFIGURATION '${config}', which a ${
+      globalScope
+        ? "TYPE or file-level VAR_GLOBAL cannot name"
+        : "POU names only through VAR_EXTERNAL CONSTANT"
+    }`;
+  const notConstant = (name: string): string => {
+    const config =
+      resolver.namesVariable(name) || resolver.namesLocalVariable(name)
+        ? undefined
+        : configurationOf(name);
+    return config !== undefined
+      ? configurationNote(name, config)
+      : `'${name}' is not a constant`;
+  };
   /** The value of a constant that stays a name in the C++, a supplied one or a library's. */
   const namedLength = (name: string): number | undefined => {
     const upper = name.toUpperCase();
@@ -4121,7 +4137,7 @@ export function resolveArrayBounds(
             type,
             `The length of ${written}(${name}) must be an integer constant: ${
               config !== undefined
-                ? `'${name}' is a constant of CONFIGURATION '${config}', which a TYPE or file-level VAR_GLOBAL cannot name`
+                ? configurationNote(name, config)
                 : libraryNote !== undefined
                   ? libraryNote
                   : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
@@ -4140,7 +4156,7 @@ export function resolveArrayBounds(
               resolver.namesEnumValue(name)
                 ? `'${name}' is an enumeration value`
                 : config !== undefined
-                  ? `'${name}' is a constant of CONFIGURATION '${config}', which a POU names only through VAR_EXTERNAL CONSTANT`
+                  ? configurationNote(name, config)
                   : libraryNote !== undefined
                     ? libraryNote
                     : `'${name}' is not declared`
@@ -4327,7 +4343,7 @@ export function resolveArrayBounds(
               ? sharedNote(result.unknown)
               : result.libraryMember === true
                 ? memberNote(result.unknown)
-                : `'${result.unknown}' is not a constant`)
+                : notConstant(result.unknown))
         }`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
@@ -4645,6 +4661,7 @@ export function resolveArrayBounds(
     // The full-unit walk reaches a POU's enum again with no scope
     if (checkedEnums.has(def)) return;
     checkedEnums.add(def);
+    const reportedBefore = errors.length;
     resolver.setEnumContext(def);
     let previousResolved: bigint | undefined = undefined;
     const report = (at: Expression | EnumMember, message: string): void => {
@@ -4834,7 +4851,10 @@ export function resolveArrayBounds(
                 ? `'${localVariable}' is a library constant, which carries no value here`
                 : undefined;
         const message = `The value of '${member.name}' in ${where} must be a constant expression: ${
-          libraryNote ?? `'${localVariable}' is not a constant`
+          libraryNote ??
+          (localConstant(localVariable, scope) === undefined
+            ? notConstant(localVariable)
+            : `'${localVariable}' is not a constant`)
         }`;
         const span = member.value.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
@@ -4937,6 +4957,9 @@ export function resolveArrayBounds(
       );
     }
     resolver.setEnumContext(undefined);
+    if (def.baseType === undefined && errors.length > reportedBefore) {
+      def.unknownBase = true;
+    }
   };
   /** Keep the integer values of `fb`'s constants for a library's manifest (`localConstantValue`). */
   const recordConstants = (
@@ -5046,6 +5069,7 @@ export function resolveArrayBounds(
         : ownerNamed(type.inlineScope?.pou),
     );
     resolver.enter(scoped ?? []);
+    globalScope = scoped === undefined;
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
     // An enumeration value naming a library constant: its value, as the C++
@@ -5065,7 +5089,6 @@ export function resolveArrayBounds(
         }
       }
     }
-    globalScope = scoped === undefined;
     elementScope = scoped === undefined ? undefined : type.inlineScope!.pou;
     visit(type, scoped ?? []);
     globalScope = false;

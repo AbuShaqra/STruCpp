@@ -14106,6 +14106,12 @@ export class TypeChecker {
     return def.baseType?.name ?? implicitEnumBaseName(def.members);
   }
 
+  /** A refused value of the enumeration leaves its base open: no message is to name one. */
+  private hasUnknownEnumBase(type: IECType): boolean {
+    const def = typeNamed(this.ast, typeNameUtil(type))?.definition;
+    return def?.kind === "EnumDefinition" && def.unknownBase === true;
+  }
+
   /** The elementary base type of an enumeration, when it is a known integer. */
   private enumBaseElementary(type: IECType): ElementaryType | undefined {
     const base = this.enumBaseName(type);
@@ -14987,6 +14993,7 @@ export class TypeChecker {
     if (
       base === undefined ||
       from === undefined ||
+      this.hasUnknownEnumBase(target) ||
       this.enumNarrowWarned.has(value)
     ) {
       return;
@@ -15073,6 +15080,7 @@ export class TypeChecker {
       to === undefined ||
       bits === undefined ||
       (base.sizeBits ?? 0) <= (bits.sizeBits ?? 64) ||
+      this.hasUnknownEnumBase(valueType) ||
       this.enumNarrowWarned.has(value)
     ) {
       return;
