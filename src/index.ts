@@ -2042,6 +2042,43 @@ function dropEchoes(
   diags.splice(start, diags.length - start, ...kept);
 }
 
+/**
+ * Drop the syntax error of `y.M;`, a METHOD or ACTION as a statement without
+ * parentheses: the error that asks for the call says more.
+ */
+function dropUncalledStatements(
+  errors: CompileError[],
+  parseErrorsByFile: ReadonlyMap<string, CompileError[]>,
+  primaryFile: string,
+): void {
+  for (const uncalled of [...errors]) {
+    const name =
+      /^'(\w+)' is an? (?:METHOD|ACTION) of '.*', not a variable: call it /.exec(
+        uncalled.message,
+      )?.[1];
+    if (name === undefined) continue;
+    const syntax = `after identifier \`${name}\` while parsing an assignment.`;
+    const next = (
+      parseErrorsByFile.get(uncalled.file ?? primaryFile) ?? []
+    ).find(
+      (e) =>
+        e.line > uncalled.line ||
+        (e.line === uncalled.line && e.column > uncalled.column),
+    );
+    if (next?.message.toUpperCase().endsWith(syntax.toUpperCase()) !== true) {
+      continue;
+    }
+    const at = errors.findIndex(
+      (e) =>
+        e.message === next.message &&
+        e.line === next.line &&
+        e.column === next.column &&
+        e.file === next.file,
+    );
+    if (at >= 0) errors.splice(at, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Shared pipeline
 // ---------------------------------------------------------------------------
@@ -3815,6 +3852,7 @@ function runPipeline(
   );
   dropEchoes(errors, earlierErrors, echoed, primaryFile, refusedNames);
   dropEchoes(warnings, semanticWarnings, echoed, primaryFile, refusedNames);
+  dropUncalledStatements(errors, parseErrorsByFile, primaryFile);
 
   // Only a threaded build runs two tasks at once
   if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {

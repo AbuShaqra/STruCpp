@@ -104,6 +104,56 @@ class SourcedLines {
 }
 
 /**
+ * The FUNCTION calls in the accumulator that no emitted statement evaluates
+ * yet. A call whose result is dropped still runs, as a statement at its place.
+ */
+class PendingCalls {
+  private calls: Array<{ text: string; from: number; at: number }> = [];
+
+  constructor(
+    private readonly lines: SourcedLines,
+    private readonly indent: string,
+  ) {}
+
+  /** `call` is the accumulator now; it holds the calls made before it. */
+  made(call: string, sourceLine: number): void {
+    this.calls = [
+      {
+        text: `${this.indent}${call};`,
+        from: sourceLine,
+        at: this.lines.text.length,
+      },
+    ];
+  }
+
+  /** A statement evaluated the accumulator, and its calls with it. */
+  used(): void {
+    this.calls = [];
+  }
+
+  /** The accumulator is dropped: its calls become statements. */
+  dropped(): void {
+    for (const call of this.calls.reverse()) {
+      this.lines.text.splice(call.at, 0, call.text);
+      this.lines.from.splice(call.at, 0, call.from);
+    }
+    this.calls = [];
+  }
+
+  /** Sets the calls of an operand before a parenthesis aside. */
+  open(): PendingCalls["calls"] {
+    const outer = this.calls;
+    this.calls = [];
+    return outer;
+  }
+
+  /** Joins the calls set aside with those inside the parenthesis. */
+  close(outer: PendingCalls["calls"]): void {
+    this.calls = [...outer, ...this.calls];
+  }
+}
+
+/**
  * Convert parsed IL instructions to ST body text.
  *
  * For straight-line IL (no jumps/labels), uses expression threading
@@ -129,9 +179,14 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
   const lines = new SourcedLines();
   const errors: ILConvertError[] = [];
   let expr = ""; // current accumulator expression
+  const pending = new PendingCalls(lines, "  ");
 
   // Expression stack for parenthesized expressions: (saved_expr, operator)
-  const exprStack: Array<{ expr: string; op: string }> = [];
+  const exprStack: Array<{
+    expr: string;
+    op: string;
+    calls: ReturnType<PendingCalls["open"]>;
+  }> = [];
 
   for (const elem of elements) {
     if ("kind" in elem && elem.kind === "closeParen") {
@@ -146,6 +201,7 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
       }
       const saved = exprStack.pop()!;
       expr = `(${saved.expr} ${saved.op} (${expr}))`;
+      pending.close(saved.calls);
       continue;
     }
 
@@ -155,13 +211,16 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
     const marked =
       operand !== undefined ? markOrigin(operand, instr.sourceLine) : undefined;
     lines.at = instr.sourceLine;
+    if (readsAccumulator(instr)) pending.used();
 
     switch (op) {
       case "LD":
+        pending.dropped();
         expr = marked ?? "";
         break;
 
       case "LDN":
+        pending.dropped();
         expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
         break;
 
@@ -247,7 +306,10 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
 
       case "FUNC_CALL":
         // e.g., BCD_TO_INT → expr = BCD_TO_INT(expr)
+        // A list of names does not read the accumulator
+        if (instr.callParams !== undefined) pending.dropped();
         expr = generateFunctionCall(instr, expr);
+        pending.made(expr, instr.sourceLine);
         break;
 
       default: {
@@ -256,7 +318,11 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
         if (stOp && operand) {
           if (instr.openParen) {
             // Push current expression and operator to stack
-            exprStack.push({ expr, op: markOperator(stOp, instr) });
+            exprStack.push({
+              expr,
+              op: markOperator(stOp, instr),
+              calls: pending.open(),
+            });
             expr = marked ?? "";
           } else {
             expr = `(${expr} ${markOperator(stOp, instr)} ${marked ?? ""})`;
@@ -273,6 +339,7 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
     }
   }
 
+  pending.dropped();
   return {
     stBody: stripOrigins(lines.text.join("\n")),
     markedBody: lines.text.join("\n"),
@@ -524,6 +591,7 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
   const lines = new SourcedLines();
   const errors: ILConvertError[] = [];
   let expr = "__IL_ACC_BOOL"; // default expression is the accumulator
+  const pending = new PendingCalls(lines, "");
 
   for (const instr of instructions) {
     const op = instr.operator;
@@ -531,6 +599,7 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
     const marked =
       operand !== undefined ? markOrigin(operand, instr.sourceLine) : undefined;
     lines.at = instr.sourceLine;
+    if (readsAccumulator(instr)) pending.used();
 
     // Skip control flow instructions (handled by block exit logic)
     if (
@@ -550,9 +619,11 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
 
     switch (op) {
       case "LD":
+        pending.dropped();
         expr = marked ?? "";
         break;
       case "LDN":
+        pending.dropped();
         expr = `${markOperator("NOT", instr)} ${marked ?? ""}`;
         break;
       case "ST":
@@ -601,7 +672,10 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
         break;
       }
       case "FUNC_CALL":
+        // A list of names does not read the accumulator
+        if (instr.callParams !== undefined) pending.dropped();
         expr = generateFunctionCall(instr, expr);
+        pending.made(expr, instr.sourceLine);
         break;
       default: {
         const stOp = BINARY_OP_MAP[op];
@@ -619,12 +693,43 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
     }
   }
 
+  pending.dropped();
   return { lines, errors };
 }
 
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/** IL operators whose ST statement evaluates the accumulator. */
+const ACCUMULATOR_READERS: ReadonlySet<string> = new Set([
+  "ST",
+  "ST?",
+  "STN",
+  "S",
+  "R",
+  "S1",
+  "R1",
+  "CLK",
+  "CU",
+  "CD",
+  "PV",
+  "IN",
+  "PT",
+  "CALC",
+  "CALCN",
+  "JMPC",
+  "JMPCN",
+  "RETC",
+  "RETCN",
+]);
+
+/** Whether the statement made for `instr` evaluates the accumulator. */
+function readsAccumulator(instr: ILInstruction): boolean {
+  return instr.operand !== undefined || instr.operator.startsWith("RETC")
+    ? ACCUMULATOR_READERS.has(instr.operator)
+    : false;
+}
 
 /**
  * Generate ST for a CAL instruction.

@@ -15848,7 +15848,9 @@ export class CodeGenerator {
     const end =
       this.isAddressOperand(stmt.end) && !this.isAddressOperand(variable)
         ? `strucpp::address_bits(${endValue})`
-        : endValue;
+        : this.bindsLoosely(stmt.end)
+          ? `(${endValue})`
+          : endValue;
 
     const forLine = this.currentLine;
     // The source name: a renamed `<name>_result` is no member's name
@@ -15966,6 +15968,20 @@ export class CodeGenerator {
     return `[&]() { ${type} ${tmp} = ${value}; ${step}${store} }()`;
   }
 
+  /** Whether the C++ of `value` may be an operator that binds no tighter than `<=` and `+` do. */
+  private bindsLoosely(value: Expression): boolean {
+    if (value.kind === "FunctionCallExpression") {
+      return (
+        value.comparisonOperator !== undefined &&
+        this.bindsLoosely(value.comparisonOperator)
+      );
+    }
+    return (
+      value.kind === "BinaryExpression" &&
+      !["+", "-", "*", "/", "MOD", "**"].includes(value.operator)
+    );
+  }
+
   /** Whether `value` has a signed integer type. */
   private isSignedInteger(value: Expression): boolean {
     const type = value.enumBaseCast ?? this.inferExprType(value);
@@ -15992,7 +16008,8 @@ export class CodeGenerator {
     // A constant end from 0 up converts to an unsigned variable's type
     if (
       /^U|WORD$/.test(types[0]!) &&
-      (this.evaluateLiteralInt(end) ?? -1) >= 0
+      (exactIntegerValue(end) ?? untypedIntegerConstant(end)?.value ?? -1n) >=
+        0n
     ) {
       return false;
     }
@@ -20401,6 +20418,31 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * An initial value's ADR operand that is a REFERENCE TO not bound yet: it
+   * is generated as the reference itself, which may not be constructed.
+   */
+  private isUnboundAtStart(operand: Expression): boolean {
+    if (this.initializerDepth === 0 || operand.kind !== "VariableExpression") {
+      return false;
+    }
+    if (this.isPlainReference(operand)) return true;
+    if (this.accessEndsInReference(operand)) return true;
+    const upper = operand.name.toUpperCase();
+    const type =
+      this.globalDeclType(upper) ?? this.libraryGlobalTypes.get(upper);
+    return (
+      type !== undefined &&
+      !this.currentScopeVarTypes.has(upper) &&
+      !operand.isDereference &&
+      operand.fieldAccess.length === 0 &&
+      operand.subscripts.length === 0 &&
+      (operand.accessChain?.length ?? 0) === 0 &&
+      (type.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(type.name))
+    );
+  }
+
   /** `rr`, a REFERENCE TO variable of the scope, with no access. */
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
@@ -23146,18 +23188,8 @@ export class CodeGenerator {
    */
   private literalHoldingType(expr: Expression, dominant: string): string {
     const range = INTEGER_RANGES[dominant];
-    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    if (
-      range === undefined ||
-      inner.kind !== "LiteralExpression" ||
-      inner.literalType !== "INT"
-    ) {
-      return dominant;
-    }
-    const raw = exactIntegerLiteralValue(inner.rawValue);
-    if (raw === undefined) return dominant;
-    const value =
-      expr.kind === "UnaryExpression" && expr.operator === "-" ? -raw : raw;
+    const value = this.bareIntegerValue(expr);
+    if (range === undefined || value === undefined) return dominant;
     const [min, max] = range;
     if (value >= min && value <= max) return dominant;
     const holds = (t: string): boolean => {
@@ -23167,10 +23199,32 @@ export class CodeGenerator {
     return ["DINT", "LINT"].find(holds) ?? dominant;
   }
 
-  /** Returns true if expr is a bare literal (no typePrefix), possibly negated */
+  /** The value of a bare integer literal, possibly negated, or of a constant folded past DINT. */
+  private bareIntegerValue(expr: Expression): bigint | undefined {
+    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
+    if (inner.kind === "LiteralExpression") {
+      if (inner.literalType !== "INT") return undefined;
+      const raw = exactIntegerLiteralValue(inner.rawValue);
+      return raw !== undefined &&
+        expr.kind === "UnaryExpression" &&
+        expr.operator === "-"
+        ? -raw
+        : raw;
+    }
+    return this.pastDintConstant(expr) === undefined
+      ? undefined
+      : untypedIntegerConstant(expr, true, this.untypedConstantCache)?.value;
+  }
+
+  /**
+   * Whether `expr` is a bare literal (no typePrefix), possibly negated, or an
+   * untyped integer constant emitted as one (`100000 * 100000`)
+   */
   private isBareLiteral(expr: Expression): boolean {
     const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    return inner.kind === "LiteralExpression" && !inner.typePrefix;
+    return inner.kind === "LiteralExpression"
+      ? !inner.typePrefix
+      : this.pastDintConstant(expr) !== undefined;
   }
 
   /** A STRING or WSTRING literal wider than the default 254, in parentheses too. */
@@ -23645,7 +23699,8 @@ export class CodeGenerator {
       if (
         expr.kind === "LiteralExpression" ||
         (expr.kind === "UnaryExpression" &&
-          expr.operand.kind === "LiteralExpression")
+          expr.operand.kind === "LiteralExpression") ||
+        this.isBareLiteral(expr)
       ) {
         literalIndices.push(i);
       } else {
@@ -23738,8 +23793,9 @@ export class CodeGenerator {
         if (
           COMPARISON_STD_FUNCTIONS.has(name) &&
           (fit === "ULINT" || fit === "LWORD") &&
-          expr.kind === "UnaryExpression" &&
-          expr.operator === "-"
+          (expr.kind === "UnaryExpression"
+            ? expr.operator === "-"
+            : (this.bareIntegerValue(expr) ?? 0n) < 0n)
         ) {
           fit = "LINT";
         }
@@ -24601,7 +24657,15 @@ export class CodeGenerator {
         if (expr.functionAddress === true) {
           return `strucpp::iec_code_address(&(${args[0]!}))`;
         }
-        return `&(${args[0] ?? ""})`;
+        const address = args[0] ?? "";
+        // An unbound REFERENCE TO has the address NULL; only its value faults
+        const reference = this.refWrapper(address);
+        if (address.startsWith("strucpp::iec_ref(") && reference !== address) {
+          return `strucpp::iec_ref_address(${reference})`;
+        }
+        return operand !== undefined && this.isUnboundAtStart(operand)
+          ? `strucpp::iec_unbound_address(${address})`
+          : `&(${address})`;
       }
 
       // 0a. REF_LINK(x) → REF(x) — callable form of the REF() reference operator
