@@ -40,6 +40,7 @@ import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import { markReturnedInstances, OWN_INSTANCE } from "./returned-instances.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
@@ -2612,6 +2613,7 @@ export class TypeChecker {
     this.addressStoresReported.clear();
     this.misalignedReported.clear();
     this.ast = ast;
+    this.markReturnedInstances(ast);
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
     this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
@@ -15591,6 +15593,7 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
+    this.refuseEndedArguments(expr, binding, scope);
     this.validateInterfaceArguments(inputs, expr.arguments, binding);
     const pointerInputs =
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
@@ -16112,6 +16115,7 @@ export class TypeChecker {
         scope,
       );
       this.adaptCharArguments(chainInputs, expr.arguments, chainBinding);
+      this.refuseEndedArguments(expr, chainBinding, scope);
       this.validateInterfaceArguments(
         chainInputs,
         expr.arguments,
@@ -16212,6 +16216,7 @@ export class TypeChecker {
       expr.arguments,
       methodBinding,
     );
+    this.refuseEndedArguments(expr, methodBinding, scope);
     this.validateInterfaceArguments(
       methodInputs,
       expr.arguments,
@@ -28726,6 +28731,13 @@ export class TypeChecker {
       return;
     }
     if (
+      this.lastResolvedScope !== undefined &&
+      this.refersToEndedInstance(value, this.lastResolvedScope)
+    ) {
+      this.refuseEndedInstance(value);
+      return;
+    }
+    if (
       !argument &&
       this.isFbTypeName(this.aliasBase(source)) &&
       this.lastResolvedScope !== undefined &&
@@ -35294,6 +35306,98 @@ export class TypeChecker {
         );
       }
     });
+  }
+
+  /** Records what the interface results of the unit's FUNCTIONs and METHODs may refer to. */
+  private markReturnedInstances(ast: CompilationUnit): void {
+    markReturnedInstances(ast, {
+      isInterface: (type) => this.isInterfaceDeclType(type),
+      isBlock: (type) =>
+        (type.referenceKind ?? "none") === "none" &&
+        type.arrayDimensions === undefined &&
+        this.isFbTypeName(this.aliasBase(type.name)),
+      libraryFunction: (name) => {
+        const fn = this.symbolTables.lookupFunction(name);
+        return fn?.libraryName === undefined
+          ? undefined
+          : {
+              result: fn.declaration.returnType,
+              parameters: fn.parameters.map((p) => p.name),
+            };
+      },
+    });
+  }
+
+  /** `FF().Me()`: an interface to an instance returned by value, or a member of it, which the call returns as THIS. */
+  private refersToEndedInstance(value: Expression, scope: Scope): boolean {
+    const v = unparenthesized(value);
+    if (v.kind !== "MethodCallExpression") return false;
+    if (
+      this.declaredCallResult(v, scope)?.resultRefersTo?.includes(
+        OWN_INSTANCE,
+      ) !== true
+    ) {
+      return false;
+    }
+    const object = unparenthesized(v.object);
+    return (
+      this.refersToEndedInstance(object, scope) ||
+      (this.isInstanceValue(object) && this.givesInstanceCopy(object, scope))
+    );
+  }
+
+  /** Expressions refused as an interface to an ended instance. */
+  private endedInstances = new WeakSet<Expression>();
+
+  private refuseEndedInstance(value: Expression, result?: string): void {
+    if (this.endedInstances.has(value)) return;
+    this.endedInstances.add(value);
+    const { startLine, startCol, file } = value.sourceSpan;
+    this.addError(
+      result === undefined
+        ? "The interface refers to an instance returned by value, which ends with the call; store the instance in a variable first"
+        : `The result of '${result}' may refer to the instance given to it, a copy that ends with the call; store the instance in a variable first`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /**
+   * Refuses an argument that refers to an ended instance, and an instance
+   * returned by value for an input the result may refer to, but where a
+   * statement of the call alone leaves the result unused.
+   */
+  private refuseEndedArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    binding: Map<Argument, CallParameter> | undefined,
+    scope: Scope,
+  ): void {
+    const args = call.arguments.filter((a) => a.isOutput !== true);
+    if (args.length === 0) return;
+    const names = this.statementCalls.has(call)
+      ? undefined
+      : this.declaredCallResult(call, scope)?.resultRefersTo;
+    for (const arg of args) {
+      if (this.refersToEndedInstance(arg.value, scope)) {
+        this.refuseEndedInstance(arg.value);
+        continue;
+      }
+      const input = binding?.get(arg)?.name ?? arg.name;
+      if (
+        input !== undefined &&
+        names?.includes(input.toUpperCase()) === true &&
+        this.isInstanceValue(arg.value) &&
+        this.givesInstanceCopy(arg.value, scope)
+      ) {
+        this.refuseEndedInstance(
+          arg.value,
+          call.kind === "MethodCallExpression"
+            ? call.methodName
+            : call.functionName,
+        );
+      }
+    }
   }
 
   /** Whether `value` is a FUNCTION_BLOCK instance, not an interface. */

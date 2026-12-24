@@ -836,6 +836,9 @@ export function registerLibrarySymbols(
             ? { referenceChain: fn.returnReferenceChain }
             : {}),
           ...returnArrayShape(fn.returnArray),
+          ...(Array.isArray(fn.resultRefersTo)
+            ? { resultRefersTo: fn.resultRefersTo }
+            : {}),
           ...(isStringLength(fn.returnMaxLength)
             ? { maxLength: fn.returnMaxLength }
             : manifest.stringDefaultLength !== undefined &&

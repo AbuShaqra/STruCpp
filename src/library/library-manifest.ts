@@ -50,6 +50,8 @@ export interface LibraryFunctionEntry {
   fbInitReads?: string[];
   /** Return type name (concrete IEC type or generic — see above) */
   returnType: string;
+  /** The interface inputs, in upper case, whose instance an interface result may refer to. Absent when none and in older archives. */
+  resultRefersTo?: string[];
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
   returnMaxLength?: number | string;
   /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
@@ -224,6 +226,8 @@ export interface LibraryMethodEntry {
   effects?: LibraryEffects;
   /** Return type (its `name` is the method's); absent for a method without one. */
   returnType?: LibraryVarType;
+  /** As in `LibraryFunctionEntry`; `THIS` is the block's own instance or a member of it. */
+  resultRefersTo?: string[];
   /** VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT parameters in declaration order (the C++ parameter order). */
   parameters: Array<
     LibraryVarType & {

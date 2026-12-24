@@ -225,6 +225,10 @@ export function libraryMethodDeclarations(
       respellParameters(method, fb.methods?.[i]?.parameters ?? []);
       lowerAnyParameters(method, fb.methods?.[i]?.parameters ?? []);
       withCppName(method, fb.methods?.[i]);
+      const refersTo = fb.methods?.[i]?.resultRefersTo;
+      if (refersTo !== undefined && method.returnType !== undefined) {
+        method.returnType.resultRefersTo = refersTo;
+      }
       if (fb.methods?.[i]?.fromAction === true) method.fromAction = true;
       if (fb.methods?.[i]?.isFinal === true) method.isFinal = true;
       if (fb.methods?.[i]?.isAbstract === true) method.isAbstract = true;

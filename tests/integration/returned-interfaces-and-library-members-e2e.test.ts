@@ -329,3 +329,67 @@ END_CONFIGURATION
     },
   );
 });
+
+describe("an interface that reaches an instance returned by value", () => {
+  const BLOCKS = `INTERFACE I1
+METHOD R : INT END_METHOD
+METHOD Me : I1 END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I1
+VAR v : INT := 7; END_VAR
+METHOD PUBLIC R : INT R := v; END_METHOD
+METHOD PUBLIC Me : I1 Me := THIS; END_METHOD
+METHOD PUBLIC Pass : I1 VAR_INPUT it : I1; END_VAR Pass := it; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Holder
+VAR part : F; END_VAR
+METHOD PUBLIC G : I1 G := part; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FF : F END_FUNCTION
+FUNCTION FH : Holder END_FUNCTION
+FUNCTION Same : I1 VAR_INPUT it : I1; END_VAR Same := it; END_FUNCTION
+FUNCTION Later : I1 VAR_INPUT it : I1; END_VAR VAR x : I1; END_VAR x := it; Later := Same(x); END_FUNCTION
+FUNCTION Second : I1 VAR_INPUT a, b : I1; END_VAR Second := SEL(TRUE, a, b); a.R(); END_FUNCTION
+FUNCTION Only : I1 VAR_INPUT a, b : I1; END_VAR a.R(); Only := b; END_FUNCTION
+FUNCTION Use : INT VAR_INPUT it : I1; END_VAR Use := it.R(); END_FUNCTION
+`;
+  const VARS = "q : I1; r : INT; f1 : F; h1 : Holder;";
+  const given = (name: string): string =>
+    `The result of '${name}' may refer to the instance given to it, a copy that ends with the call; store the instance in a variable first`;
+  const ENDED =
+    "The interface refers to an instance returned by value, which ends with the call; store the instance in a variable first";
+
+  it.each([
+    ["q := Same(FF());", given("Same")],
+    ["q := Same(it := (FF()));", given("Same")],
+    ["q := Same(Same(FF()));", given("Same")],
+    ["r := Use(Same(FF()));", given("Same")],
+    ["r := Same(FF()).R();", given("Same")],
+    ["q := Later(FF());", given("Later")],
+    ["q := Second(f1, FF());", given("Second")],
+    ["q := Only(b := FF(), a := f1);", given("Only")],
+    ["q := f1.Pass(FF());", given("f1.Pass")],
+    ["q := FF().Me();", ENDED],
+    ["q := FF().Me().Me();", ENDED],
+    ["r := Use(FF().Me());", ENDED],
+    ["q := FH().G();", ENDED],
+  ])("refuses %s", (body, message) => {
+    expect(errorsOf(BLOCKS + main(VARS, body))).toEqual([message]);
+    expect(
+      errorsOf(main(VARS, body), { libraries: [library(BLOCKS)] }),
+    ).toEqual([message]);
+  });
+
+  it.skipIf(!hasGpp)("runs the calls whose instance lives on", () => {
+    const body = `q := Same(f1); r := q.R(); q := Later(it := q); r := r + q.R();
+q := f1.Me(); r := r + q.R(); q := h1.G(); r := r + q.R();
+q := Only(FF(), f1); r := r + q.R(); Same(FF()); f1.Pass(FF());
+r := r + Use(FF()) + FF().Me().R() + Use(f1.Pass(Same(f1)));`;
+    const expected = "56";
+    const print = "<< +p.R.get()";
+    expect(run("itf", BLOCKS + main(VARS, body), print)).toBe(expected);
+    expect(
+      run("itflib", main(VARS, body), print, { libraries: [library(BLOCKS)] }),
+    ).toBe(expected);
+  });
+});

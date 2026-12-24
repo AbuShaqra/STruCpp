@@ -1203,6 +1203,12 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
   return temps.length > 0 ? { temps } : {};
 }
 
+/** What an interface result may refer to, when anything. */
+function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
+  const names = type.resultRefersTo ?? [];
+  return names.length > 0 ? { resultRefersTo: [...names] } : {};
+}
+
 /** A method of a library FB for the manifest: its signature, no body, and its C++ name when another. */
 function serializeMethod(
   method: MethodDeclaration,
@@ -1235,7 +1241,10 @@ function serializeMethod(
     name: method.name,
     ...(cppName !== undefined && cppName !== method.name ? { cppName } : {}),
     ...(method.returnType
-      ? { returnType: serializeVarType(method.name, method.returnType) }
+      ? {
+          returnType: serializeVarType(method.name, method.returnType),
+          ...resultReferences(method.returnType),
+        }
       : {}),
     parameters,
     ...manifestVisibility(method),
@@ -1563,6 +1572,7 @@ function buildLibraryManifest(
                 name: fn.name,
                 returnType: fn.returnType.name,
                 ...returnShape(fn.returnType),
+                ...resultReferences(fn.returnType),
                 ...recordedEffects(
                   input.result.pouEffects,
                   fn.name.toUpperCase(),
