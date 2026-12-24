@@ -15140,7 +15140,7 @@ export class TypeChecker {
    * variable may be besides. False when it is refused here.
    */
   private checkForTarget(stmt: WhileStatement, scope: Scope): boolean {
-    const { target, start, end, step, withoutBody } = stmt.forLoop!;
+    const { target, withoutBody } = stmt.forLoop!;
     if (this.strict && withoutBody === true) {
       this.addStrictErrorAt("A FOR loop must have a body", stmt.sourceSpan);
     }
@@ -15172,14 +15172,31 @@ export class TypeChecker {
       );
       return false;
     }
+    return true;
+  }
+
+  /** {@link warnEndlessFor} of a FOR written out, whose condition is typed: `end` is the end in it. */
+  private warnEndlessWritten(
+    stmt: WhileStatement,
+    end: Expression,
+    scope: Scope,
+  ): void {
+    const { target, start, step } = stmt.forLoop!;
+    const type = target.resolvedType;
+    if (
+      type === undefined ||
+      !hasFeature(this.features, FEATURES.for_any_variable) ||
+      this.isPointerValued(target, scope)
+    ) {
+      return;
+    }
     this.warnEndlessFor(
       { start, end, body: stmt.body, ...(step !== undefined ? { step } : {}) },
-      name,
+      forTargetText(target),
       type,
       scope,
       stmt,
     );
-    return true;
   }
 
   /** Warn of, or refuse, a start, end or step that is no integer the control variable of a FOR takes. */
@@ -29739,6 +29756,7 @@ export class TypeChecker {
             this.gradeWrittenBound("start", start.value, control, start.since);
           }
           this.gradeWrittenBound("end", end, control, beforeCondition);
+          this.warnEndlessWritten(stmt, end, scope);
         }
         this.validateCondition(condType, stmt.condition);
         this.checkLoopBody(stmt.body, scope);

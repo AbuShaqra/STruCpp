@@ -1335,9 +1335,14 @@ function libraryNamesHeld(chunk: LibraryChunk): Set<string> {
     "m",
   ).exec(header)?.[1];
   const alias = new RegExp(`^using ${name} = ([^;]*);`, "m").exec(header)?.[1];
+  // A static member only declares; its definition needs its type and its class
   const members = [
-    ...header.matchAll(/^(?:inline|[ \t]+)([^={(;\n]+?) \w+\s*[;={]/gm),
-  ].map((m) => m[1]!);
+    ...header.matchAll(
+      /^(?:inline|[ \t]+)([^={(;\n]+?) (?:(\w+)::)?\w+\s*[;={]/gm,
+    ),
+  ]
+    .filter((m) => !/^\s*static (?!const)/.test(m[1]!))
+    .map((m) => `${m[1]} ${m[2] ?? ""}`);
   return new Set(
     [bases ?? "", alias ?? "", ...members].flatMap(namesHeldByCppType),
   );
