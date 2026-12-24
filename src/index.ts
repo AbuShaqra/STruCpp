@@ -129,6 +129,7 @@ import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { resolveClauseAliases } from "./semantic/oop-clauses.js";
+import { HiddenMethods } from "./semantic/hidden-methods.js";
 import { lowerEdgeInputs } from "./semantic/lower-edge-inputs.js";
 import {
   isInputDefaultFunction,
@@ -2312,6 +2313,7 @@ function runPipeline(
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
   let projectModel: import("./project-model.js").ProjectModel | undefined;
+  let hiddenMethods: HiddenMethods | undefined;
   let symbolTables: SymbolTables | undefined;
   const allArchives: StlibArchive[] = [];
   let namespaceLibraries: StlibArchive[] = [];
@@ -3344,6 +3346,13 @@ function runPipeline(
       ),
     );
     const baseOwners = new Map<string, ReadonlyMap<string, string>>();
+    // Once the actions are methods
+    const hideMethods = (unit: CompilationUnit): CompileError[] => {
+      if (hasFeature(dialect.features, FEATURES.method_under_property)) {
+        hiddenMethods = new HiddenMethods(unit, libraryFbFor, warnings);
+      }
+      return [];
+    };
     const libraryFbFor = (
       name: string,
       fromLibrary?: string,
@@ -3588,6 +3597,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
+      ...hideMethods(ast),
       ...lowerEdgeInputs(ast, libraryFbFor),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
@@ -4024,6 +4034,8 @@ function runPipeline(
       severity: "error",
     });
   }
+
+  hiddenMethods?.finish(errors, warnings);
 
   if (projectModel !== undefined) updateAccumulatorTypes(projectModel, ast);
 

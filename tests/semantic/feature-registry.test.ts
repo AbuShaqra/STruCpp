@@ -118,6 +118,7 @@ const EXPECTED_FEATURE_IDS = [
   "no_negated_outputs",
   "plain_en_eno",
   "property_over_method",
+  "method_under_property",
   "no_new_user_type_arrays",
   "fb_exit",
   "multiline_strings",
