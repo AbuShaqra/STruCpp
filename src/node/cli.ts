@@ -54,7 +54,16 @@ import {
   existsSync,
   statSync,
 } from "fs";
-import { resolve, basename, dirname, extname, join, relative, sep } from "path";
+import {
+  resolve,
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "path";
 import { tmpdir, platform } from "os";
 import { execFileSync } from "child_process";
 import {
@@ -1911,9 +1920,21 @@ function decompileLibMode(options: CLIOptions): void {
   }
 
   const outputDir = options.output ? resolve(options.output) : process.cwd();
+  const paths = extractedPaths(archive.sources);
+  const outside = paths.findIndex((path) => {
+    const below = relative(outputDir, join(outputDir, path));
+    return below === "" || isAbsolute(below) || below.split(sep)[0] === "..";
+  });
+  if (outside >= 0) {
+    const { category, fileName } = archive.sources[outside]!;
+    const named = category !== undefined ? `${category}/${fileName}` : fileName;
+    console.error(
+      `Error: The archive's source '${named}' would be written outside the output folder; nothing was extracted.`,
+    );
+    process.exit(1);
+  }
   mkdirSync(outputDir, { recursive: true });
 
-  const paths = extractedPaths(archive.sources);
   archive.sources.forEach((src, i) => {
     const outPath = join(outputDir, paths[i]!);
     mkdirSync(dirname(outPath), { recursive: true });

@@ -542,6 +542,42 @@ describe("CLI Library Features", () => {
       expect(stderr).toContain("no embedded sources");
     });
 
+    it("refuses an archive with a source outside the output folder", () => {
+      const workDir = freshDir("decompile-outside");
+      const stFile = join(workDir, "math.st");
+      writeFileSync(stFile, "FUNCTION F : INT F := 1; END_FUNCTION\n");
+      const libDir = join(workDir, "lib");
+      runCLI(["--compile-lib", stFile, "-o", libDir, "--lib-name", "out-lib"]);
+      const archive = JSON.parse(
+        readFileSync(join(libDir, "out-lib.stlib"), "utf-8"),
+      );
+      const good = { fileName: "good.st", source: "" };
+      const extract = (entry: { fileName: string; category?: string }) => {
+        archive.sources = [good, { source: "(* x *)", ...entry }];
+        const path = join(workDir, "bad.stlib");
+        writeFileSync(path, JSON.stringify(archive));
+        return ["--decompile-lib", path, "-o", join(workDir, "deep", "out")];
+      };
+      for (const entry of [
+        { fileName: "../evil.st" },
+        { fileName: "evil.st", category: ".." },
+        { fileName: "evil.st", category: "a/../../b" },
+        { fileName: ".." },
+        { fileName: "." },
+      ]) {
+        expect(runCLIFail(extract(entry))).toContain(
+          "outside the output folder; nothing was extracted",
+        );
+        expect(existsSync(join(workDir, "deep"))).toBe(false);
+      }
+      // Dots that stay inside it, and a name that starts with them
+      const inside = { fileName: "..b.st", category: "a/../c" };
+      expect(runCLI(extract(inside))).toContain("Extracted 2 file(s)");
+      expect(existsSync(join(workDir, "deep", "out", "c", "..b.st"))).toBe(
+        true,
+      );
+    });
+
     it("should fail for nonexistent .stlib file", () => {
       const stderr = runCLIFail(["--decompile-lib", "/nonexistent/path.stlib"]);
       expect(stderr).toContain("Cannot read stlib archive");
