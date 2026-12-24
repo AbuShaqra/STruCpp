@@ -3168,8 +3168,18 @@ export class STParser extends CstParser {
     if (this.LA(0).tokenType !== tokens.Assign) return false;
     return (
       this.isSelfOrCallTargetAhead() ||
-      this.BACKTRACK(this.assignTargetTail).call(this)
+      (this.isAssignBeforeSemicolon() &&
+        this.BACKTRACK(this.assignTargetTail).call(this))
     );
+  }
+
+  /** A `:=` before the next `;`: without one no target follows, as none holds a `;`. */
+  private isAssignBeforeSemicolon(): boolean {
+    for (let i = 1; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.Assign) return true;
+      if (type === tokens.Semicolon || type === EOF) return false;
+    }
   }
 
   /** `THIS^.a :=`, `SUPER.a :=`, `f.M().a :=`: a target the rule `variable` does not take. */
