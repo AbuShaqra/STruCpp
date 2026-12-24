@@ -8,7 +8,7 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions } from "./il-detector.js";
+import { extractPOURegions, maskBlockComments } from "./il-detector.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
@@ -61,6 +61,7 @@ export function transpileILSource(
   // Rebuild the source, replacing IL bodies with ST equivalents.
   // Process regions in reverse order so offsets remain valid.
   let result = source;
+  const uncommented = maskBlockComments(source);
   const operandOrigins: NonNullable<ILTranspileResult["operandOrigins"]> = [];
   const ilLabels: NonNullable<ILTranspileResult["ilLabels"]> = [];
 
@@ -125,7 +126,7 @@ export function transpileILSource(
       ),
       region.bodyStartLine,
       bodyOffset - (source.lastIndexOf("\n", bodyOffset - 1) + 1),
-      source,
+      uncommented,
       operandOrigins,
     );
     const newPOU = region.headerText + body + region.closingText;

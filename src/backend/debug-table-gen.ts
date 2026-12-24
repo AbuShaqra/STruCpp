@@ -51,6 +51,7 @@ import {
   memberFunctionNamesByFB,
   collisionsIn,
   typeShadowingMemberNames,
+  methodVariablesOf,
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
@@ -421,12 +422,26 @@ export interface DebugTableGenOptions {
   /** The primary source file: its file-level globals come first, before the
    *  additional sources' in file-name order. */
   primaryFile?: string;
+  /** The emitted libraries' RETAIN globals, listed after the unit's own. */
+  libraryGlobals?: readonly RetainedLibraryGlobal[];
+}
+
+/** A RETAIN global of a library the program emits. */
+export interface RetainedLibraryGlobal {
+  library: string;
+  name: string;
+  cppName: string;
+  type: TypeReference;
 }
 
 const DEFAULTS: Required<
   Omit<
     DebugTableGenOptions,
-    "md5" | "stringDefaultLength" | "globalConstants" | "primaryFile"
+    | "md5"
+    | "stringDefaultLength"
+    | "globalConstants"
+    | "primaryFile"
+    | "libraryGlobals"
   >
 > = {
   maxEntriesPerArray: 8000,
@@ -905,11 +920,15 @@ export function generateDebugTable(
           ...fbSym.inouts,
           ...fbSym.locals,
           ...(fbSym.temps ?? []),
+          ...(fbSym.methodVariables ?? []),
         ].map((v) => v.name.toUpperCase())
-      : fbSym.declaration.varBlocks
-          .filter((b) => b.blockType !== "VAR_EXTERNAL")
-          .flatMap((b) => b.declarations.flatMap((d) => d.names))
-          .map((n) => n.toUpperCase());
+      : [
+          ...fbSym.declaration.varBlocks
+            .filter((b) => b.blockType !== "VAR_EXTERNAL")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names))
+            .map((n) => n.toUpperCase()),
+          ...methodVariablesOf(fbSym.declaration).map((v) => v.key),
+        ];
 
   /**
    * The members of an instance of function block `fbSym` (written `shownName`):
@@ -961,14 +980,20 @@ export function generateDebugTable(
       return true;
     }
     return fb.libraryName !== undefined
-      ? [...fb.inputs, ...fb.outputs, ...fb.locals].some(
-          (v) => v.isRetain || holdsRetained(v.declaration.type),
-        )
+      ? [
+          ...fb.inputs,
+          ...fb.outputs,
+          ...fb.locals,
+          ...(fb.methodVariables ?? []),
+        ].some((v) => v.isRetain || holdsRetained(v.declaration.type))
       : fb.declaration.varBlocks.some(
           (b) =>
             ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType) &&
             (b.isRetain || b.declarations.some((d) => holdsRetained(d.type))),
-        );
+        ) ||
+          methodVariablesOf(fb.declaration).some(
+            ({ block, decl }) => block.isRetain || holdsRetained(decl.type),
+          );
   };
 
   const visitFunctionBlock = (
@@ -1064,13 +1089,15 @@ export function generateDebugTable(
         // or a member of a block one of them holds, `VAR RETAIN` — which
         // retains it in every instance, as it does for a user-defined block.
         const instanceRetained = (flags & LEAF_FLAG_RETAIN) !== 0;
-        const localsToWalk = instanceRetained
-          ? fbSym.locals.filter((v) => v.isStatic !== true)
-          : fbSym.locals.filter(
-              (v) =>
-                v.isRetain ||
-                (v.isStatic !== true && holdsRetained(v.declaration.type)),
-            );
+        const localsToWalk = [
+          ...fbSym.locals,
+          ...(fbSym.methodVariables ?? []),
+        ].filter((v) =>
+          instanceRetained
+            ? v.isStatic !== true
+            : v.isRetain ||
+              (v.isStatic !== true && holdsRetained(v.declaration.type)),
+        );
         if (localsToWalk.length > 0 || instanceRetained) {
           if (
             instanceRetained &&
@@ -1156,6 +1183,38 @@ export function generateDebugTable(
           }
         }
       }
+      visitMethodVariables(path, cppExpr, fbSym.declaration, name, flags, step);
+    }
+  };
+
+  /**
+   * The retained VAR_INST variables of `owner`'s methods, `INST.METHOD.VAR`:
+   * state of the instance, not listed for the debugger otherwise.
+   */
+  const visitMethodVariables = (
+    path: string,
+    cppExpr: string,
+    owner: Parameters<typeof methodVariablesOf>[0],
+    ownerName: string,
+    flags: number,
+    step: (member: string, cppMember: string) => [string, string],
+  ): void => {
+    for (const { key, cppName, decl, block } of methodVariablesOf(owner)) {
+      const memberFlags = applyBlockFlags(flags, block);
+      const retained = (memberFlags & LEAF_FLAG_RETAIN) !== 0;
+      if (!retained && !holdsRetained(decl.type)) continue;
+      const [seg, cpp] = step(key, cppName);
+      const outerRetainOnly = retainOnly;
+      retainOnly = outerRetainOnly || !retained;
+      inDecl(`${ownerName}.${key}`, () =>
+        visitTypeRef(
+          `${path}.${seg}`,
+          `${cppExpr}.${cpp}`,
+          decl.type,
+          memberFlags,
+        ),
+      );
+      retainOnly = outerRetainOnly;
     }
   };
 
@@ -1741,6 +1800,14 @@ export function generateDebugTable(
         }
       }
     }
+  }
+
+  for (const { library, name, cppName, type } of opts.libraryGlobals ?? []) {
+    const key = name.toUpperCase();
+    // A global of the unit or of an earlier library has the bare path
+    const path = seenGlobals.has(key) ? `${library.toUpperCase()}.${key}` : key;
+    seenGlobals.add(key);
+    inDecl(path, () => visitTypeRef(path, cppName, type, LEAF_FLAG_RETAIN));
   }
 
   // Arrays filled so far hold globals only: the first program instance starts

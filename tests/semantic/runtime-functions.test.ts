@@ -9,7 +9,10 @@
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
-import { RUNTIME_CALLABLE_NAMES } from "../../src/semantic/runtime-functions.js";
+import {
+  RUNTIME_CALLABLE_NAMES,
+  RUNTIME_UNCALLABLE_NAMES,
+} from "../../src/semantic/runtime-functions.js";
 import { StdFunctionRegistry } from "../../src/semantic/std-function-registry.js";
 
 /** Template parameters, elementary type names and macros called like functions. */
@@ -56,6 +59,14 @@ describe("RUNTIME_CALLABLE_NAMES", () => {
     expect(
       [...RUNTIME_CALLABLE_NAMES].filter(
         (name) => !called.has(name) || NO_FUNCTIONS.has(name),
+      ),
+    ).toEqual([]);
+  });
+
+  it("excepts only names it lists", () => {
+    expect(
+      [...RUNTIME_UNCALLABLE_NAMES].filter(
+        (name) => !RUNTIME_CALLABLE_NAMES.has(name),
       ),
     ).toEqual([]);
   });

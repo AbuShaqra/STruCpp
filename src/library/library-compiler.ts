@@ -31,6 +31,7 @@ import {
 import { compile } from "../index.js";
 import {
   globalConstantValues,
+  signRules,
   localConstantValue,
   type RecordedConstant,
 } from "../semantic/array-bounds.js";
@@ -46,7 +47,8 @@ import type { LibraryGroupSourceFile } from "./library-group.js";
 import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
-import { withConstantValues } from "./constant-values.js";
+import { type ConstantLookup, withConstantValues } from "./constant-values.js";
+import { isElementaryType } from "../semantic/type-registry.js";
 import {
   globalDeclaration,
   memberDeclaration,
@@ -58,19 +60,16 @@ import {
 } from "./constant-lookup.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
+import { nameDependencyTypes } from "./manifest-type-names.js";
 import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import { isGlobalListName } from "../semantic/global-lists.js";
 import {
   RUNTIME_NAMESPACE_NAMES,
   wrapperNameIsTaken,
 } from "../backend/global-naming.js";
-import {
-  conflictsWithRuntime,
-  cppParameterType,
-  splitCppParameters,
-} from "../backend/runtime-signatures.js";
 import {
   globalCppNamesOf,
   libraryCppName,
@@ -87,6 +86,7 @@ import {
   memberFunctionNamesByFB,
   typeShadowingMemberNames,
   userDefinedTypeNames,
+  methodVariablesOf,
 } from "../backend/member-mangling.js";
 import {
   nativeLanguageFor,
@@ -858,7 +858,9 @@ function enumAliasDefault(
       // An enumeration of a library this one uses, or an alias of one there
       const entry = dependencies
         .flatMap((d) => d.manifest.types)
-        .find((x) => x.name.toUpperCase() === upper);
+        .find((x) =>
+          [x.name, x.cppName].some((n) => n?.toUpperCase() === upper),
+        );
       if (entry?.kind === "enum") enumType = entry.name;
       else if (entry?.kind === "alias" && entry.baseType !== undefined)
         current = entry.baseType.toUpperCase();
@@ -889,12 +891,15 @@ function enumArrayDefault(
   element: string,
   value: Expression,
   ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
 ): string | undefined {
   if (value.kind !== "ArrayLiteralExpression") {
-    return enumAliasDefault(element, value, ast);
+    return enumAliasDefault(element, value, ast, dependencies);
   }
   if (value.fill === true || value.fillRest !== undefined) return undefined;
-  const parts = value.elements.map((e) => enumArrayDefault(element, e, ast));
+  const parts = value.elements.map((e) =>
+    enumArrayDefault(element, e, ast, dependencies),
+  );
   return parts.includes(undefined) ? undefined : `[${parts.join(", ")}]`;
 }
 
@@ -950,6 +955,7 @@ interface DefaultContext {
   stNamespace: string;
   /** The dependencies' enumerations not declared here too, by upper-case name. */
   enumerations: ReadonlyMap<string, string>;
+  dependencies: readonly StlibArchive[];
 }
 
 /** `value` without the library's own ST namespace `own` in front (`LA.KP`), unless a global has that name. */
@@ -992,7 +998,9 @@ function structuredDefaultText(
   if (value.kind === "StructInitializerExpression") {
     const parts = value.elements.map((e) => {
       const member =
-        type === undefined ? undefined : memberDeclaration(type, e.name, ast);
+        type === undefined
+          ? undefined
+          : memberDeclaration(type, e.name, ast, own.dependencies);
       // Its value would name an object of the program, or none
       if (member !== undefined && isReferenceTo(member.type, ast)) {
         return undefined;
@@ -1060,7 +1068,7 @@ function structuredDefaultText(
   const enumText =
     global || type === undefined
       ? undefined
-      : enumAliasDefault(type.name, value, ast);
+      : enumAliasDefault(type.name, value, ast, own.dependencies);
   const text = enumText ?? serializeInitialValue(effective, constant);
   // An LTIME given to a TIME is converted, as the library's own variables are
   return text !== undefined &&
@@ -1069,6 +1077,31 @@ function structuredDefaultText(
     isLtimeDefault(effective, ast)
     ? `LTIME_TO_TIME(${text})`
     : text;
+}
+
+/**
+ * The initial value of constant `decl` as ST text that names no other
+ * constant; undefined for a reference and for a value without such a text.
+ */
+function constantInitialValue(
+  decl: VarDeclaration,
+  ast: CompilationUnit,
+  lookup: ConstantLookup,
+  own: DefaultContext,
+): string | undefined {
+  if (
+    decl.initialValue === undefined ||
+    (decl.type.referenceKind ?? "none") !== "none"
+  ) {
+    return undefined;
+  }
+  const value = withConstantValues(
+    writtenInitializer(decl.initialValue),
+    decl.type,
+    lookup,
+  );
+  if (value === undefined) return undefined;
+  return structuredDefaultText(decl.type, value, ast, own);
 }
 
 /** The STRING length and reference kind of a FUNCTION result, for the manifest. */
@@ -1208,6 +1241,19 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
 function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
   const names = type.resultRefersTo ?? [];
   return names.length > 0 ? { resultRefersTo: [...names] } : {};
+}
+
+/** The VAR_INST variables of `fb`'s methods, which each instance holds. */
+function serializeMethodVariables(fb: FunctionBlockDeclaration): {
+  methodVariables?: LibraryVarType[];
+} {
+  const methodVariables = methodVariablesOf(fb)
+    .filter(({ block }) => !block.isNonRetain)
+    .map(({ key, cppName, decl }) => ({
+      ...serializeVarType(key, decl.type),
+      cppName,
+    }));
+  return methodVariables.length > 0 ? { methodVariables } : {};
 }
 
 /** A method of a library FB for the manifest: its signature, no body, and its C++ name when another. */
@@ -1538,6 +1584,7 @@ function buildLibraryManifest(
         defaultStringLength(input.features),
       ),
       input.dependencies,
+      signRules(input.features),
     );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
@@ -1551,10 +1598,13 @@ function buildLibraryManifest(
         )
         .map((d) => [d.name.toUpperCase(), d.name]),
     ),
+    dependencies: input.dependencies,
   };
-  const constantLookup = constantLookupOf(ast, input, (value) =>
-    withoutNamespace(value, stNamespace, ast),
-  );
+  const ownPath = (value: Expression): Expression =>
+    withoutNamespace(value, stNamespace, ast);
+  const constantLookup = constantLookupOf(ast, input, ownPath, true);
+  // Leaves another library's constant by its name, where its value has no text
+  const ownLookup = constantLookupOf(ast, input, ownPath);
   const listVariableNames = plainListVariableNames(ast);
   const manifest: LibraryManifest = {
     name: input.identity.name,
@@ -1571,9 +1621,13 @@ function buildLibraryManifest(
             withCppName(
               {
                 name: fn.name,
-                returnType: fn.returnType.name,
-                ...returnShape(fn.returnType),
-                ...resultReferences(fn.returnType),
+                ...(fn.returnType !== undefined
+                  ? {
+                      returnType: fn.returnType.name,
+                      ...returnShape(fn.returnType),
+                      ...resultReferences(fn.returnType),
+                    }
+                  : {}),
                 ...recordedEffects(
                   input.result.pouEffects,
                   fn.name.toUpperCase(),
@@ -1634,6 +1688,7 @@ function buildLibraryManifest(
                   // state that makes them mean anything.
                   properties: fb.properties.map(serializeProperty),
                   ...serializeTemps(fb),
+                  ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
                   ...blockFbInitCodeReads(
                     input.result.fbInitCodeReads,
@@ -1765,11 +1820,16 @@ function buildLibraryManifest(
             (t.defaultValue && writtenInitializer(t.defaultValue));
           const defaultValue =
             asWritten &&
-            withConstantValues(
+            (withConstantValues(
               asWritten,
               namedType(t.name, t.sourceSpan),
               constantLookup,
-            );
+            ) ??
+              withConstantValues(
+                asWritten,
+                namedType(t.name, t.sourceSpan),
+                ownLookup,
+              ));
           if (t.definition.kind === "SubrangeDefinition") {
             // Its base, so a consumer resolves the subrange to an elementary type
             entry.baseType = t.definition.baseType.name;
@@ -1850,8 +1910,12 @@ function buildLibraryManifest(
                 effective.kind === "ArrayLiteralExpression"
               ) {
                 text =
-                  enumArrayDefault(elementType, effective, ast) ??
-                  serializeInitialValue(effective, constant);
+                  enumArrayDefault(
+                    elementType,
+                    effective,
+                    ast,
+                    input.dependencies,
+                  ) ?? serializeInitialValue(effective, constant);
               } else {
                 text = serializeInitialValue(effective, constant);
               }
@@ -2006,6 +2070,9 @@ function buildLibraryManifest(
           );
           const shape = serializeVarType("", decl.type);
           const declaredNames = libraryDeclaredNamesOf(decl) ?? decl.names;
+          const initialValue = block.isConstant
+            ? constantInitialValue(decl, ast, constantLookup, defaultContext)
+            : undefined;
           return decl.names.map((name, index) => {
             const value = block.isConstant
               ? constantValues.get(name.toUpperCase())
@@ -2021,6 +2088,8 @@ function buildLibraryManifest(
                 : name);
             const cppName =
               emittedName !== originalName ? { cppName: emittedName } : {};
+            const listVariable =
+              decl.listRenames?.[name.toUpperCase()] ?? originalName;
             return tagCategory(
               {
                 name: originalName,
@@ -2048,7 +2117,26 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
+                ...(block.globalListName !== undefined &&
+                isGlobalListName(block.globalListName)
+                  ? {
+                      list: block.globalListName,
+                      ...(listVariable.toUpperCase() !==
+                      originalName.toUpperCase()
+                        ? { listVariable }
+                        : {}),
+                    }
+                  : {}),
                 ...value,
+                ...(initialValue !== undefined &&
+                (!isElementaryType(decl.type.name) ||
+                  (value?.value === undefined &&
+                    typeof value?.constantValue !== "string"))
+                  ? { initialValue }
+                  : {}),
+                ...(block.isRetain && !block.isConstant
+                  ? { retain: true as const }
+                  : {}),
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
                   ? {
                       fbInit: true as const,
@@ -2067,6 +2155,7 @@ function buildLibraryManifest(
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
   };
+  nameDependencyTypes(manifest, input.dependencies, ast);
   const spellings = manifestSpellings(
     input.sources
       .filter((s) => nativeLanguageFor(s.fileName) === null)
@@ -2419,6 +2508,8 @@ export function compileLibrary(
     namespace: string;
     /** The ST namespace qualifying the library's symbols (default: from `name`). */
     stNamespace?: string;
+    /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
+    overloadsStandard?: boolean;
     /** Library archives this library depends on */
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
@@ -2523,6 +2614,7 @@ export function compileLibrary(
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
     libraryName: options.name,
+    libraryStNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -2567,7 +2659,11 @@ export function compileLibrary(
 
   // Declarations that cannot keep their name in C++ are emitted under another:
   // their C++ comes from a second compile that renames them, the manifest from this one.
-  const renamed = runtimeCollidingNames(ast, result.cppCode, dependencies);
+  const renamed = runtimeCollidingNames(
+    ast,
+    dependencies,
+    options.overloadsStandard === true,
+  );
   const emitted =
     renamed.size > 0
       ? compile(primarySource.source, {
@@ -2661,23 +2757,20 @@ function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
 
 /**
  * The C++ names of the declarations of `ast` that cannot keep their name, by
- * upper-cased name: each FUNCTION_BLOCK, INTERFACE and TYPE named like a
- * runtime function (the function hides it), and each FUNCTION whose
- * declaration in `cppCode` (emitted under the declared names) does not build
- * beside the runtime's of its name. A FUNCTION that overloads the runtime's
- * keeps its name, and C++ overload resolution picks at each call.
+ * upper-cased name: each FUNCTION, FUNCTION_BLOCK, INTERFACE and TYPE named
+ * like a runtime name. The runtime's function would hide a type, and beside a
+ * FUNCTION it would take the calls its overloads match better. With
+ * `overloadsStandard` a FUNCTION named like a standard one stays an overload.
  */
 function runtimeCollidingNames(
   ast: CompilationUnit,
-  cppCode: string,
   dependencies: readonly StlibArchive[],
+  overloadsStandard = false,
 ): Map<string, string> {
   const colliding = [
-    ...ast.functions.filter((fn) => {
-      if (!RUNTIME_NAMESPACE_NAMES.has(fn.name.toUpperCase())) return false;
-      const params = emittedParameterTypes(cppCode, fn.name.toUpperCase());
-      return params !== undefined && conflictsWithRuntime(fn.name, params);
-    }),
+    ...ast.functions.filter(
+      (fn) => !overloadsStandard || STD_FUNCTIONS.lookup(fn.name) === undefined,
+    ),
     ...ast.functionBlocks,
     ...ownInterfaces(ast),
     ...ast.types,
@@ -2711,26 +2804,6 @@ function runtimeCollidingNames(
     names.set(upper, cpp);
   }
   return names;
-}
-
-/**
- * The C++ parameter types of the namespace-scope function `upperName` that
- * `cppCode` defines, spelled by {@link cppParameterType}; undefined when it
- * defines none.
- */
-function emittedParameterTypes(
-  cppCode: string,
-  upperName: string,
-): string[] | undefined {
-  const def = new RegExp(
-    `^[A-Za-z_][^\\n(]*\\s${upperName}\\((.*)\\) \\{$`,
-    "m",
-  );
-  const m = def.exec(cppCode);
-  if (m === null) return undefined;
-  return splitCppParameters(m[1]!).map((p) =>
-    cppParameterType(p.trim().replace(/\s*\b\w+$/, "")),
-  );
 }
 
 /** A compile diagnostic as a library diagnostic: message and location. */
@@ -2818,6 +2891,8 @@ export function compileStlib(
     noSource?: boolean;
     /** Mark this library as a built-in runtime library */
     builtin?: boolean;
+    /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
+    overloadsStandard?: boolean;
     /** Library archives this library depends on */
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
@@ -2829,6 +2904,9 @@ export function compileStlib(
   const libResult = compileLibrary(sources, options);
   if (options.builtin) {
     libResult.manifest.isBuiltin = true;
+  }
+  if (options.overloadsStandard === true) {
+    libResult.manifest.overloadsStandard = true;
   }
 
   if (!libResult.success) {
@@ -3027,11 +3105,7 @@ export function compileLibraries(
       warnings: initialWarnings,
     };
   }
-  const renamed = runtimeCollidingNames(
-    declaredAst,
-    initial.compileResult.cppCode,
-    dependencies,
-  );
+  const renamed = runtimeCollidingNames(declaredAst, dependencies);
   const emitted =
     renamed.size > 0
       ? compileLibraryGroup(manifest, sources, {
@@ -3132,6 +3206,7 @@ export function compileLibraries(
       defaultStringLength(dialect.features),
     ),
     usedLibraries,
+    signRules(dialect.features),
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];

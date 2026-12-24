@@ -8,7 +8,7 @@
  * and a CASE state machine for IL with labels/jumps.
  */
 
-import type { ILElement, ILInstruction } from "./il-types.js";
+import type { ILCallParam, ILElement, ILInstruction } from "./il-types.js";
 
 /** Map from IL binary operators to ST operator text. */
 const BINARY_OP_MAP: Record<string, string> = {
@@ -246,11 +246,8 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
         break;
 
       case "FUNC_CALL":
-        // Inline function call: applies function to accumulator
         // e.g., BCD_TO_INT → expr = BCD_TO_INT(expr)
-        if (instr.functionName) {
-          expr = `${markOrigin(instr.functionName, instr.sourceLine)}(${expr})`;
-        }
+        expr = generateFunctionCall(instr, expr);
         break;
 
       default: {
@@ -604,9 +601,7 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
         break;
       }
       case "FUNC_CALL":
-        if (instr.functionName) {
-          expr = `${markOrigin(instr.functionName, instr.sourceLine)}(${expr})`;
-        }
+        expr = generateFunctionCall(instr, expr);
         break;
       default: {
         const stOp = BINARY_OP_MAP[op];
@@ -640,10 +635,33 @@ function generateCAL(instr: ILInstruction): string {
     return `${markOrigin(fbName, instr.sourceLine)}();`;
   }
 
-  const params = instr.callParams.map((p) => {
-    const assign = p.isOutput ? "=>" : ":=";
-    return `${p.negated === true ? "NOT " : ""}${p.name} ${assign} ${markOrigin(p.value, instr.sourceLine)}`;
-  });
+  return `${markOrigin(fbName, instr.sourceLine)}(${callArguments(instr.callParams)});`;
+}
 
-  return `${markOrigin(fbName, instr.sourceLine)}(${params.join(", ")});`;
+/** The ST arguments of an IL call's list. */
+function callArguments(params: readonly ILCallParam[]): string {
+  return params
+    .map((p) => {
+      const value = markOrigin(p.value, p.sourceLine);
+      return p.name === undefined
+        ? value
+        : `${p.negated === true ? "NOT " : ""}${p.name} ${p.isOutput ? "=>" : ":="} ${value}`;
+    })
+    .join(", ");
+}
+
+/**
+ * The call of a function used as an instruction: the accumulator `expr` is its
+ * first input and the operands the next ones, or all inputs are named in a
+ * list and the accumulator is not used.
+ */
+function generateFunctionCall(instr: ILInstruction, expr: string): string {
+  const name = markOrigin(instr.functionName ?? "", instr.sourceLine);
+  if (instr.callParams !== undefined) {
+    return `${name}(${callArguments(instr.callParams)})`;
+  }
+  const operands = (instr.operands ?? []).map((o) =>
+    markOrigin(o, instr.sourceLine),
+  );
+  return `${name}(${[expr, ...operands].join(", ")})`;
 }

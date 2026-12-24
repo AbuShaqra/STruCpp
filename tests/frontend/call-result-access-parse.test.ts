@@ -157,7 +157,7 @@ describe("writes to a call result parse for the type checker to refuse", () => {
 
 describe("parse errors near the new forms read as before", () => {
   const wrap = (stmt: string): string =>
-    `PROGRAM P\nVAR r : REFERENCE TO INT; y : INT; x : INT; END_VAR\n${stmt}\ny := 1;\nEND_PROGRAM\nFUNCTION F : INT\nVAR_INPUT i : INT := 0; END_VAR\nEND_FUNCTION\n`;
+    `PROGRAM P\nVAR r : REFERENCE TO INT; y : INT; x : INT; END_VAR\n${stmt}\ny := 1;\nEND_PROGRAM\n`;
   const messages = (stmt: string): string[] =>
     analyze(wrap(stmt)).errors.map(
       (e) => `${e.line}:${e.column}: ${e.message}`,
@@ -177,8 +177,17 @@ describe("parse errors near the new forms read as before", () => {
       "r REF= THIS^;",
       ["3:8: THIS exists only in a FUNCTION_BLOCK, which has instances"],
     ],
-    ["x := F(1).;", ["3:10: Expected `Semicolon`, found `.`."]],
-    ["x := F().[1];", ["3:9: Expected `Semicolon`, found `.`."]],
+    [
+      "x := F(1).;",
+      [
+        "3:10: Expected `Semicolon`, found `.`.",
+        "3:6: Undeclared function 'F'",
+      ],
+    ],
+    [
+      "x := F().[1];",
+      ["3:9: Expected `Semicolon`, found `.`.", "3:6: Undeclared function 'F'"],
+    ],
     [
       "IF := 1;",
       ["3:4: Unexpected `:=` after `IF` while parsing an expression."],

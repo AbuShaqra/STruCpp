@@ -228,7 +228,9 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     scopes.push(withMethods(prog.varBlocks, prog.methods, []));
   }
   for (const fn of ast.functions) {
-    scopes.push(withMethods(fn.varBlocks, [], [fn.returnType]));
+    scopes.push(
+      withMethods(fn.varBlocks, [], fn.returnType ? [fn.returnType] : []),
+    );
   }
   const enumTypes = new Set<string>();
   const enumOwners = new Map<string, string[]>();
@@ -335,6 +337,36 @@ export function needsMemberMangling(
   if (ctx.collisions?.has(upperMember) === true) return true;
 
   return ctx.memberFunctions?.has(upperMember) === true;
+}
+
+/** The C++ member that holds the VAR_INST variable `name` of METHOD `method`. */
+export function varInstMemberName(method: string, name: string): string {
+  return `__${method}__${name}`;
+}
+
+/** Each VAR_INST variable of `owner`'s methods, `key` its `METHOD.VARIABLE`. */
+export function methodVariablesOf(owner: {
+  methods: readonly MethodDeclaration[];
+}): Array<{
+  key: string;
+  cppName: string;
+  decl: VarDeclaration;
+  block: VarBlock;
+}> {
+  return owner.methods.flatMap((method) =>
+    method.varBlocks
+      .filter((block) => block.blockType === "VAR_INST")
+      .flatMap((block) =>
+        block.declarations.flatMap((decl) =>
+          decl.names.map((name) => ({
+            key: `${method.name}.${name}`.toUpperCase(),
+            cppName: varInstMemberName(method.name, name),
+            decl,
+            block,
+          })),
+        ),
+      ),
+  );
 }
 
 /** The member's C++ name: {@link needsMemberMangling} applied. */

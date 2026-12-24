@@ -6,6 +6,7 @@
 
 import type {
   BinaryExpression,
+  FunctionCallExpression,
   ElementaryType,
   Expression,
   ParenthesizedExpression,
@@ -17,6 +18,7 @@ import {
   stringBodyBeforeNul,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { isEnEnoArgument } from "../ast-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
 import {
   parseDateLiteralToDays,
@@ -70,7 +72,7 @@ export function mixedSignComparisonCpp(
   return undefined;
 }
 
-/** The operands of `expr`, cast to the type a division of mixed signs is computed in. */
+/** The operands of `expr`, cast to the type a product or division of mixed signs is computed in. */
 export function divisionOperands(
   expr: BinaryExpression,
   left: string,
@@ -244,6 +246,43 @@ export function stringLiteralValue(expr: Expression, cpp: string): string {
     return `IECWString<${capacity}>(${cpp})`;
   }
   return cpp;
+}
+
+/** Standard functions that return one of their inputs, and the first of those. */
+const SELECTED_INPUTS: ReadonlyMap<string, number> = new Map([
+  ["SEL", 1],
+  ["MUX", 1],
+  ["MAX", 0],
+  ["MIN", 0],
+  ["LIMIT", 0],
+  ["MOVE", 0],
+]);
+
+/**
+ * `cpp`, the call `expr` of a standard function, as a string value when it
+ * selects one of several STRING (or WSTRING) literals: in C++ the result is a
+ * pointer to characters, which the string functions do not take.
+ */
+export function selectedLiteralValue(
+  expr: FunctionCallExpression,
+  cpp: string,
+): string {
+  const first = SELECTED_INPUTS.get(expr.functionName.toUpperCase());
+  if (first === undefined) return cpp;
+  const inputs = expr.arguments.filter((a) => !isEnEnoArgument(a)).slice(first);
+  const literals = inputs.map(({ value }) => {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    return inner.kind === "LiteralExpression" ? inner : undefined;
+  });
+  const type = literals[0]?.literalType;
+  if (type !== "STRING" && type !== "WSTRING") return cpp;
+  let capacity = 254;
+  for (const literal of literals) {
+    if (literal?.literalType !== type) return cpp;
+    capacity = Math.max(capacity, literal.rawValue.length);
+  }
+  return `strucpp::${type === "STRING" ? "IECString" : "IECWString"}<${capacity}>(${cpp})`;
 }
 
 /**
@@ -709,8 +748,9 @@ export function literalTemporalType(expr: Expression): string | undefined {
     : undefined;
 }
 
-/** The integer and bit string types (BOOL aside) a folded constant is cast to. */
+/** The number and bit string types a folded constant is cast to. */
 const FOLDED_CAST_TYPES: ReadonlySet<string> = new Set([
+  "BOOL",
   "REAL",
   "LREAL",
   "BYTE",
@@ -766,3 +806,44 @@ export const WRAPPING_COMPUTE_TYPE: Readonly<Record<string, string>> = {
   DINT: "DINT",
   LINT: "LINT",
 };
+
+/** The end of the string or character literal of `cpp` that starts at `at`. */
+function cppLiteralEnd(cpp: string, at: number): number {
+  let i = at + 1;
+  while (i < cpp.length && cpp[i] !== cpp[at]) i += cpp[i] === "\\" ? 2 : 1;
+  return i;
+}
+
+/** The place after the lambda body that starts at or after `at` in `cpp`. */
+function cppLambdaEnd(cpp: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < cpp.length; i++) {
+    const c = cpp[i]!;
+    if (c === '"' || c === "'") i = cppLiteralEnd(cpp, i);
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return cpp.length;
+}
+
+/**
+ * `cpp`, a value at namespace scope, where a lambda can have no
+ * capture-default: each outermost `[&]` as `[]`; one inside a lambda's body
+ * captures that lambda's own names and stays.
+ */
+export function namespaceScopeValue(cpp: string): string {
+  if (!cpp.includes("[&]")) return cpp;
+  let out = "";
+  for (let i = 0; i < cpp.length; ) {
+    const c = cpp[i]!;
+    const lambda = cpp.startsWith("[&]", i) || cpp.startsWith("[](", i);
+    const end = lambda
+      ? cppLambdaEnd(cpp, i)
+      : (c === '"' || c === "'" ? cppLiteralEnd(cpp, i) : i) + 1;
+    out += lambda
+      ? `[]${cpp.slice(cpp.indexOf("]", i) + 1, end)}`
+      : cpp.slice(i, end);
+    i = end;
+  }
+  return out;
+}

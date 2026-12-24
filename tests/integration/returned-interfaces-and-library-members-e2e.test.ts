@@ -152,7 +152,7 @@ FUNCTION FA : A END_FUNCTION
     ["r := FA() = s2;", "="],
     ["r := ra^ = s2;", "="],
   ])("refuses two types: %s", (body, operator) => {
-    const message = `${operator} cannot compare A with B, a different STRUCT type; compare their members`;
+    const message = `${operator} cannot compare A with B: they are different STRUCT types; compare their members`;
     expect(errorsOf(TYPES + main(vars, body))).toEqual([message]);
     expect(errorsOf(main(vars, body), { libraries: [library(TYPES)] })).toEqual(
       [message],
@@ -165,7 +165,7 @@ FUNCTION FA : A END_FUNCTION
         dialect: "iec-3",
       }),
     ).toEqual([
-      "= cannot compare A with B, a different STRUCT type; compare their members",
+      "= cannot compare A with B: they are different STRUCT types; compare their members",
     ]);
   });
 
@@ -461,6 +461,21 @@ END_CONFIGURATION
     const paths = retained(program, { libraries: [library(BLOCKS)] });
     expect(paths.length).toBe(4);
     expect(paths).toEqual(retained(BLOCKS + program));
+  });
+
+  it("is retained in a block a METHOD's VAR_INST holds", () => {
+    const blocks = `${BLOCKS}FUNCTION_BLOCK WithMethod
+METHOD PUBLIC M
+VAR_INST i : Inner; p : Plain; n : INT; END_VAR
+i();
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK HoldsMethod VAR w : WithMethod; END_VAR END_FUNCTION_BLOCK
+`;
+    const program = source("f : WithMethod; g : HoldsMethod;");
+    const paths = retained(program, { libraries: [library(blocks)] });
+    expect(paths).toEqual(["P1.F.M.I.R", "P1.G.W.M.I.R"]);
+    expect(paths).toEqual(retained(blocks + program));
   });
 
   it("lists nothing else of the library's own variables", () => {

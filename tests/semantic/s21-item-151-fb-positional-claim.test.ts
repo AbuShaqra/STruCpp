@@ -289,10 +289,13 @@ PROGRAM Main
 VAR b : B; END_VAR
 b(v := 'a', 'abcdef');
 END_PROGRAM`;
-    expect(compiled(source("s : STRING(10); v : STRING(3)")).warnings).toEqual(
-      [],
-    );
+    const moved =
+      "Positional argument 1 of 'B' is given to 's', the next parameter no argument names";
+    expect(compiled(source("s : STRING(10); v : STRING(3)")).warnings).toEqual([
+      moved,
+    ]);
     expect(compiled(source("s : STRING(3); v : STRING(10)")).warnings).toEqual([
+      moved,
       "A STRING literal of 6 characters is longer than STRING(3): it is cut to 3",
     ]);
   });
@@ -316,13 +319,19 @@ END_PROGRAM`);
         "VAR_IN_OUT io : INT; END_VAR\nVAR_INPUT a : INT; END_VAR\nio := io + a;",
         "b(a := 1, i)",
       ),
-    ).toEqual([msg]);
+    ).toEqual([
+      "Positional argument 1 of 'B' is given to 'io', the next parameter no argument names",
+      msg,
+    ]);
     expect(
       forWarn(
         "VAR_OUTPUT o : INT; END_VAR\nVAR_IN_OUT io : INT; END_VAR\nio := io + 1;",
         "b(i)",
       ),
-    ).toEqual([msg]);
+    ).toEqual([
+      "This positional argument is given to 'io': VAR_OUTPUT 'o' of FUNCTION_BLOCK 'B', declared before it, takes none; name the arguments",
+      msg,
+    ]);
   });
 
   it("tracks the in-out a positional binds after a named claim", () => {

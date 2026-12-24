@@ -63,6 +63,7 @@ const EXPECTED_FEATURES = [
   "omitted_named_args",
   "permissive_for",
   "persistent_variables",
+  "plain_en_eno",
   "platform_types",
   "pointer_to",
   "postfix_enum_base",

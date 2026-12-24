@@ -110,6 +110,19 @@ export interface CallReads {
   unresolved?: { node: ASTNode; reason: string };
 }
 
+/** What the bodies a task's program runs do with the globals. */
+export interface ProgramRun {
+  /** Each value read by a path known exactly. */
+  reads: GlobalAccess[];
+  /** Each store by name, at a path known exactly. */
+  writes: GlobalAccess[];
+  /**
+   * `GLOBAL\0body` for each body run on the function block instance a global
+   * is, where that body stores into the instance.
+   */
+  instanceBodies: Set<string>;
+}
+
 /** One body: what it reads itself, and which bodies it runs. */
 interface Unit {
   reads: Set<string>;
@@ -120,7 +133,11 @@ interface Unit {
   writes: Set<string>;
   /** The library global instances with FB_init work read. */
   library: Set<string>;
+  /** Each store by name into a global that is no reference, with its path. */
+  writePaths: GlobalAccess[];
   runs: Set<string>;
+  /** Of `runs`, those of one of several types the instance may have. */
+  perhaps?: Set<string>;
   /** The body stores into a member of the instance it runs on. */
   selfWrites?: true;
   /** Bodies run on an instance reached from a global, or (SELF) from this one. */
@@ -382,10 +399,10 @@ export class CallReadTracer {
       if (ty === undefined || ty === UNKNOWN) return;
       if ("array" in ty) return visit(ty.array);
       if (ty.refs.length > 0) return;
-      const base = this.deAlias(ty);
-      if (base !== ty) return visit(base);
       if (seen.has(ty.name)) return;
       seen.add(ty.name);
+      const base = this.deAlias(ty);
+      if (base !== ty) return visit(base);
       const struct = this.structs.get(ty.name);
       if (struct !== undefined) {
         for (const field of struct.fields) visit(this.tyOf(field.type));
@@ -461,6 +478,47 @@ export class CallReadTracer {
     return out;
   }
 
+  /**
+   * What a task running PROGRAM `upper` does with the globals: its body and
+   * all it certainly calls.
+   */
+  programRun(upper: string): ProgramRun {
+    const out: ProgramRun = {
+      reads: [],
+      writes: [],
+      instanceBodies: new Set(),
+    };
+    const program = this.programs.get(upper);
+    if (program === undefined) return out;
+    const start = this.newUnit();
+    this.runBody(start, program);
+    const queue = [...start.runs];
+    const seen = new Set(queue);
+    for (let i = 0; i < queue.length; i++) {
+      const unit = this.unit(queue[i]!);
+      out.reads.push(...unit.valuePaths.filter((r) => r.inexact !== true));
+      out.writes.push(...unit.writePaths);
+      for (const { key, root } of unit.rootRuns ?? []) {
+        const ty = this.tyOf(this.globals.get(root)?.type);
+        if (
+          ty !== undefined &&
+          ty !== UNKNOWN &&
+          !("array" in ty) &&
+          key.endsWith(`@${ty.name}`) &&
+          this.writesSelf(key)
+        ) {
+          out.instanceBodies.add(`${root}\u0000${key}`);
+        }
+      }
+      for (const next of unit.runs) {
+        if (seen.has(next) || unit.perhaps?.has(next) === true) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+    return out;
+  }
+
   /** What every unit reachable from `key` reads (cached whole). */
   private closure(key: string): CallReads {
     const known = this.closures.get(key);
@@ -504,6 +562,7 @@ export class CallReadTracer {
       valuePaths: [],
       writes: new Set(),
       library: new Set(),
+      writePaths: [],
       runs: new Set(),
     };
   }
@@ -1150,12 +1209,11 @@ export class CallReadTracer {
           ty !== undefined &&
           ty !== UNKNOWN &&
           ("array" in ty || !this.isReference(ty));
-        this.addRead(
-          unit,
-          resolved.global,
-          !written,
-          plain ? accessPath(v) : undefined,
-        );
+        const path = plain ? accessPath(v) : undefined;
+        if (written && path !== undefined) {
+          unit.writePaths.push({ global: resolved.global, path });
+        }
+        this.addRead(unit, resolved.global, !written, path);
       }
       if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
       if (resolved?.library !== undefined && !written) {
@@ -1705,9 +1763,21 @@ export class CallReadTracer {
       return this.runLibraryInstance(unit, r, CODE_KEYS.body);
     }
     if (targets === UNKNOWN) return;
-    this.onRoot(r.root, () => {
-      for (const fb of targets) this.runBody(unit, fb);
-    });
+    this.amongTypes(unit, targets.length, () =>
+      this.onRoot(r.root, () => {
+        for (const fb of targets) this.runBody(unit, fb);
+      }),
+    );
+  }
+
+  /** Run `body`, the bodies it adds uncertain where the instance has one of `types` types. */
+  private amongTypes(unit: Unit, types: number, body: () => void): void {
+    if (types < 2) return body();
+    const certain = new Set(unit.runs);
+    body();
+    for (const key of unit.runs) {
+      if (!certain.has(key)) (unit.perhaps ??= new Set()).add(key);
+    }
   }
 
   /** `a.M()` with `a` reached as `r`. */
@@ -1723,8 +1793,10 @@ export class CallReadTracer {
     for (const fb of targets) {
       const found = this.findMethodInChain(fb, name);
       if (found !== undefined) {
-        this.onRoot(r.root, () =>
-          this.runMethod(unit, found.fb, found.method, fb),
+        this.amongTypes(unit, targets.length, () =>
+          this.onRoot(r.root, () =>
+            this.runMethod(unit, found.fb, found.method, fb),
+          ),
         );
         continue;
       }

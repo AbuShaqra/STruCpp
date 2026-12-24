@@ -151,3 +151,49 @@ export const RUNTIME_CALLABLE_NAMES: ReadonlySet<string> = new Set([
   "TRIM",
   "UPPERCASE",
 ]);
+
+/**
+ * The functions and templates above that build in no call from ST: they take
+ * C++ values only. A bare call of one is a call of an undeclared function.
+ */
+export const RUNTIME_UNCALLABLE_NAMES: ReadonlySet<string> = new Set([
+  "CONVERT",
+  "EQ_STRING",
+  "EQ_WSTRING",
+  "GE_STRING",
+  "GE_WSTRING",
+  "GT_STRING",
+  "GT_WSTRING",
+  "IEC_ARRAY_1D",
+  "IEC_ARRAY_2D",
+  "IEC_ARRAY_3D",
+  "IEC_INOUT",
+  "IEC_ITF",
+  "IEC_REFERENCE_TO",
+  "IEC_REF_TO",
+  "LE_STRING",
+  "LE_WSTRING",
+  "LT_STRING",
+  "LT_WSTRING",
+  "NE_STRING",
+  "NE_WSTRING",
+]);
+
+/** Whether a bare call of the upper-case `name`, declared nowhere in ST, runs a runtime helper. */
+export function isRuntimeCallable(name: string): boolean {
+  return (
+    RUNTIME_CALLABLE_NAMES.has(name) && !RUNTIME_UNCALLABLE_NAMES.has(name)
+  );
+}
+
+/** The runtime's text helpers of one input: its kind, and the STRING type of the result. */
+export const RUNTIME_TEXT_HELPERS: ReadonlyMap<
+  string,
+  { input: "STRING" | "ANY_INT"; result?: "STRING" }
+> = new Map([
+  ["TRIM", { input: "STRING", result: "STRING" }],
+  ["UPPERCASE", { input: "STRING", result: "STRING" }],
+  ["LOWERCASE", { input: "STRING", result: "STRING" }],
+  ["CODE", { input: "STRING" }],
+  ["CHR", { input: "ANY_INT", result: "STRING" }],
+]);

@@ -237,7 +237,7 @@ PROGRAM Main END_PROGRAM
     ]);
   });
 
-  it.each(["REAL", "BOOL", "CHAR", "TIME", "STRING", "X", "S", "FB"])(
+  it.each(["REAL", "BOOL", "TIME", "STRING", "X", "S", "FB"])(
     "refuses the base type %s",
     (base) => {
       expect(
@@ -245,7 +245,7 @@ PROGRAM Main END_PROGRAM
           `FUNCTION_BLOCK FB END_FUNCTION_BLOCK\n${using(`TYPE X : (C, D); S : STRUCT a : INT; END_STRUCT END_TYPE\nTYPE E : ${base} (A, B); END_TYPE`)}`,
         ),
       ).toEqual([
-        `An enumeration needs an integer type for its values, not ${base}`,
+        `An enumeration needs an integer, bit string or character type for its values, not ${base}`,
       ]);
     },
   );
@@ -734,7 +734,7 @@ PROGRAM Main VAR e : INT (A := 4, B) := B; g : DINT (C, D); s : ST; END_VAR END_
     ).toThrow(message("E", "INT"));
   });
 
-  it("says what a UNION's member would start at", () => {
+  it("gives a UNION's member no initial value of its type", () => {
     const union = (members: string): string[] =>
       errorsOf(
         `TYPE S : INT(3..8); Z : INT(0..8); D : INT := 3; END_TYPE
@@ -743,17 +743,10 @@ PROGRAM Main VAR u : V; END_VAR END_PROGRAM
 `,
         TWINCAT,
       );
-    const starts = (member: string, type: string): string =>
-      `Member '${member}' of UNION 'V' would start at the initial value of its type '${type}': initial values in a UNION are not supported yet`;
-    expect(union("a : S; b : D; c : INT(2..3);")).toEqual([
-      starts("a", "S"),
-      starts("b", "D"),
-      starts("c", "INT(2..3)"),
-    ]);
+    expect(union("a : S; b : D; c : INT(2..3);")).toEqual([]);
     expect(union("a : INT := 4;")).toEqual([
       "Member 'a' of UNION 'V' has an initial value: initial values in a UNION are not supported yet",
     ]);
-    // One that starts at 0 needs none
     expect(union("a : Z; b : INT;")).toEqual([]);
   });
 

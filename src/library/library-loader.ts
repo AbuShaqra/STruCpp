@@ -8,6 +8,7 @@
  */
 
 import type {
+  LibraryGlobalEntry,
   LibraryManifest,
   LibraryTypeEntry,
   LibraryFunctionEntry,
@@ -16,6 +17,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "./library-manifest.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import type {
   AnySymbol,
   FunctionBlockSymbol,
@@ -134,6 +136,29 @@ function applyStringDefaultLength(
 ): void {
   if (stringDefaultLength === undefined) return;
   lowerDefaultStringLength(ref, stringDefaultLength);
+}
+
+/** The declared type of a library's global as its manifest records it. */
+export function libraryGlobalType(
+  g: LibraryGlobalEntry,
+  stringDefaultLength: number | undefined,
+): TypeReference {
+  // A pointer or reference global's levels (archives that record them)
+  const referenceKind = g.referenceKind ?? "none";
+  const type: TypeReference = {
+    kind: "TypeReference",
+    sourceSpan: createDefaultSourceSpan(),
+    name: g.type,
+    isReference: referenceKind !== "none",
+    referenceKind,
+    ...(g.referenceChain !== undefined && g.referenceChain.length > 1
+      ? { referenceChain: [...g.referenceChain] }
+      : {}),
+    ...returnArrayShape(g),
+  };
+  applyStringLengths(type, g);
+  applyStringDefaultLength(type, stringDefaultLength);
+  return type;
 }
 
 /** The bounds and element of an inline ARRAY result or global a manifest records; none when malformed. */
@@ -517,9 +542,12 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
           `Invalid library manifest: functions[${i}].name must be a non-empty string`,
         );
       }
-      if (typeof fn.returnType !== "string" || fn.returnType.length === 0) {
+      if (
+        fn.returnType !== undefined &&
+        (typeof fn.returnType !== "string" || fn.returnType.length === 0)
+      ) {
         throw new LibraryManifestError(
-          `Invalid library manifest: functions[${i}].returnType must be a non-empty string`,
+          `Invalid library manifest: functions[${i}].returnType must be a non-empty string or absent`,
         );
       }
       if (!Array.isArray(fn.parameters)) {
@@ -620,6 +648,7 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
     isBuiltin: Boolean(obj.isBuiltin),
   };
 
+  if (obj.overloadsStandard === true) result.overloadsStandard = true;
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
@@ -805,14 +834,14 @@ export function registerLibrarySymbols(
 ): void {
   // Register functions
   for (const fn of manifest.functions) {
-    const returnType: ElementaryType = elementaryOf(
-      fn.returnType,
-      manifest,
-    ) ?? {
-      typeKind: "elementary",
-      name: fn.returnType,
-      sizeBits: 0,
-    };
+    const returnType: ElementaryType | undefined =
+      fn.returnType === undefined
+        ? undefined
+        : (elementaryOf(fn.returnType, manifest) ?? {
+            typeKind: "elementary",
+            name: fn.returnType,
+            sizeBits: 0,
+          });
 
     const symbol: FunctionSymbol = {
       name: fn.name,
@@ -823,36 +852,42 @@ export function registerLibrarySymbols(
         kind: "FunctionDeclaration",
         sourceSpan: createDefaultSourceSpan(),
         name: fn.name,
-        returnType: {
-          kind: "TypeReference",
-          sourceSpan: createDefaultSourceSpan(),
-          name: fn.returnType,
-          isReference: isReferenceKind(fn.returnReferenceKind),
-          referenceKind: isReferenceKind(fn.returnReferenceKind)
-            ? fn.returnReferenceKind
-            : "none",
-          ...(fn.returnReferenceChain?.every(isReferenceKind) === true &&
-          fn.returnReferenceChain.length > 1
-            ? { referenceChain: fn.returnReferenceChain }
-            : {}),
-          ...returnArrayShape(fn.returnArray),
-          ...(Array.isArray(fn.resultRefersTo)
-            ? { resultRefersTo: fn.resultRefersTo }
-            : {}),
-          ...(isStringLength(fn.returnMaxLength)
-            ? { maxLength: fn.returnMaxLength }
-            : manifest.stringDefaultLength !== undefined &&
-                ["STRING", "WSTRING"].includes(fn.returnType.toUpperCase())
-              ? {
-                  maxLength: manifest.stringDefaultLength,
-                  defaultLength: true as const,
-                }
-              : {}),
-        },
+        ...(fn.returnType !== undefined
+          ? {
+              returnType: {
+                kind: "TypeReference",
+                sourceSpan: createDefaultSourceSpan(),
+                name: fn.returnType,
+                isReference: isReferenceKind(fn.returnReferenceKind),
+                referenceKind: isReferenceKind(fn.returnReferenceKind)
+                  ? fn.returnReferenceKind
+                  : "none",
+                ...(fn.returnReferenceChain?.every(isReferenceKind) === true &&
+                fn.returnReferenceChain.length > 1
+                  ? { referenceChain: fn.returnReferenceChain }
+                  : {}),
+                ...returnArrayShape(fn.returnArray),
+                ...(Array.isArray(fn.resultRefersTo)
+                  ? { resultRefersTo: fn.resultRefersTo }
+                  : {}),
+                ...(isStringLength(fn.returnMaxLength)
+                  ? { maxLength: fn.returnMaxLength }
+                  : manifest.stringDefaultLength !== undefined &&
+                      ["STRING", "WSTRING"].includes(
+                        fn.returnType.toUpperCase(),
+                      )
+                    ? {
+                        maxLength: manifest.stringDefaultLength,
+                        defaultLength: true as const,
+                      }
+                    : {}),
+              },
+            }
+          : {}),
         varBlocks: [],
         body: [],
       },
-      returnType,
+      ...(returnType !== undefined ? { returnType } : {}),
       parameters: fn.parameters.map((p) => {
         const sym = makeVarSymbol(
           {
@@ -886,9 +921,24 @@ export function registerLibrarySymbols(
     if (manifest.stringLengthsRecorded || fn.prototypeShapes) {
       symbol.stringLengthsRecorded = true;
     }
+    if (fn.cppName !== undefined) symbol.cppName = fn.cppName;
+    // Under a name of the runtime, C++ would pick between the two
+    const yields = manifest.isBuiltin || manifest.overloadsStandard === true;
+    if (
+      !yields &&
+      (fn.cppName !== undefined ||
+        !RUNTIME_NAMESPACE_NAMES.has(fn.name.toUpperCase()))
+    ) {
+      symbol.replacesStandard = true;
+    }
     symbolTables.addLibraryFunction(symbol);
     try {
-      symbolTables.globalScope.defineFromLibrary(symbol, manifest.name);
+      defineLibraryDeclaration(
+        symbolTables,
+        manifest.name,
+        yields ? {} : fn,
+        symbol,
+      );
     } catch (e) {
       // Skip duplicate symbol errors (first definition wins), re-throw others
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -1155,6 +1205,13 @@ export function registerLibrarySymbols(
           makeVarSymbol(l, "local", manifest.stringDefaultLength),
         ),
         ...(fb.locals !== undefined ? { localsRecorded: true } : {}),
+        ...(fb.methodVariables !== undefined
+          ? {
+              methodVariables: fb.methodVariables.map((v) =>
+                makeVarSymbol(v, "local", manifest.stringDefaultLength),
+              ),
+            }
+          : {}),
         ...(fb.temps !== undefined
           ? {
               temps: fb.temps.map((t) =>
@@ -1231,21 +1288,7 @@ export function registerLibrarySymbols(
   // are skipped, first-wins), a program importing several libraries can see all
   // of their globals together at the same place — globals are additive.
   for (const g of manifest.globals ?? []) {
-    // A pointer or reference global's levels (archives that record them)
-    const referenceKind = g.referenceKind ?? "none";
-    const globalType: TypeReference = {
-      kind: "TypeReference",
-      sourceSpan: createDefaultSourceSpan(),
-      name: g.type,
-      isReference: referenceKind !== "none",
-      referenceKind,
-      ...(g.referenceChain !== undefined && g.referenceChain.length > 1
-        ? { referenceChain: [...g.referenceChain] }
-        : {}),
-      ...returnArrayShape(g),
-    };
-    applyStringLengths(globalType, g);
-    applyStringDefaultLength(globalType, manifest.stringDefaultLength);
+    const globalType = libraryGlobalType(g, manifest.stringDefaultLength);
     const fallbackType: ElementaryType = {
       typeKind: "elementary",
       name: g.type,
@@ -1295,6 +1338,9 @@ export function registerLibrarySymbols(
       ...(g.fbInitUnread === true
         ? { libraryFbInitUnread: true as const }
         : {}),
+      ...(g.list !== undefined && g.listVariable !== undefined
+        ? { libraryListName: `${g.list}.${g.listVariable}` }
+        : {}),
     } as AnySymbol;
     try {
       defineLibraryDeclaration(symbolTables, manifest.name, g, globalSymbol);
@@ -1328,9 +1374,10 @@ export function registerLibrarySymbols(
 }
 
 /**
- * Define a library TYPE, FUNCTION_BLOCK or global. One its archive emits under
- * a `cppName` takes the global name from the standard function of that name
- * (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the standard one.
+ * Define a library FUNCTION, TYPE, FUNCTION_BLOCK or global. One its archive
+ * emits under a `cppName` takes the global name from the standard function of
+ * that name (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the
+ * standard one, but for a FUNCTION (library-overload.ts).
  * @throws DuplicateSymbolError when the name is otherwise taken
  */
 function defineLibraryDeclaration(

@@ -35,6 +35,12 @@ import type {
   LibraryTypeEntry,
   StlibArchive,
 } from "./library/library-manifest.js";
+import { exactTimeLiteralNanoseconds } from "./literal-utils.js";
+import {
+  foldTaskConstant,
+  type TaskConstant,
+  type TaskConstantLookup,
+} from "./semantic/task-properties.js";
 import { declarationNamed } from "./frontend/declaration-index.js";
 import {
   subrangeText,
@@ -47,6 +53,8 @@ import { buildLibraryTypeDefinition } from "./library/library-loader.js";
 const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
   Object.keys(ELEMENTARY_TYPES).filter((n) => n !== "CHAR" && n !== "WCHAR"),
 );
+
+export { exactTimeLiteralNanoseconds };
 
 // =============================================================================
 // Project Model Interfaces
@@ -228,7 +236,8 @@ export interface ConfigurationDecl {
  */
 export interface FunctionDecl {
   name: string;
-  returnType: string;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: string;
   parameters: ProjectVarDeclaration[];
 }
 
@@ -565,6 +574,20 @@ export interface ProjectModelResult {
 // Time Literal Parsing
 // =============================================================================
 
+/** Milliseconds from 1970-01-01 to a date and time; Date.UTC reads the years 0 to 99 as 1900 to 1999. */
+function utcMilliseconds(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0,
+  second = 0,
+): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.setUTCHours(hour, minute, second);
+}
+
 /**
  * Parse a TIME literal string to nanoseconds.
  * Supports formats like T#20ms, T#1s, T#100us, TIME#1h2m3s, etc.
@@ -589,7 +612,7 @@ export function parseDateLiteralToDays(literal: string): bigint {
   const m = stripped.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (!m) return 0n;
   const MS_PER_DAY = 86_400_000n;
-  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const ms = utcMilliseconds(Number(m[1]), Number(m[2]), Number(m[3]));
   return BigInt(ms) / MS_PER_DAY;
 }
 
@@ -645,9 +668,9 @@ export function parseDtLiteralToNs(literal: string): bigint {
   const mm = m[5] ?? "0";
   const ss = m[6] ?? "0";
   const frac = m[7] ?? "";
-  const ms = Date.UTC(
+  const ms = utcMilliseconds(
     Number(y),
-    Number(mo) - 1,
+    Number(mo),
     Number(d),
     Number(hh),
     Number(mm),
@@ -660,36 +683,6 @@ export function parseDtLiteralToNs(literal: string): bigint {
 export function parseTimeLiteral(literal: string): TimeValue {
   const exact = exactTimeLiteralNanoseconds(literal);
   return { nanoseconds: Number(exact), exact, rawValue: literal };
-}
-
-const TIME_UNIT_NS: Record<string, bigint> = {
-  d: 86_400_000_000_000n,
-  h: 3_600_000_000_000n,
-  m: 60_000_000_000n,
-  s: 1_000_000_000n,
-  ms: 1_000_000n,
-  us: 1_000n,
-  ns: 1n,
-};
-
-/**
- * The exact nanosecond count of a TIME or LTIME literal (`T#1d2h`, `LTIME#-1_500ms`,
- * `LT#1.5s`): prefix and underscores dropped, each number times its unit, a
- * fraction truncated to whole nanoseconds.
- */
-export function exactTimeLiteralNanoseconds(literal: string): bigint {
-  let value = literal.replace(/^(?:LTIME|LT|TIME|T)#/i, "").replace(/_/g, "");
-  const negative = value.startsWith("-");
-  value = value.replace(/^[+-]/, "");
-  let total = 0n;
-  for (const m of value.matchAll(/(\d+)(?:\.(\d+))?(ms|us|ns|d|h|m|s)/gi)) {
-    const unit = TIME_UNIT_NS[m[3]!.toLowerCase()]!;
-    total += BigInt(m[1]!) * unit;
-    if (m[2] !== undefined) {
-      total += (BigInt(m[2]) * unit) / 10n ** BigInt(m[2].length);
-    }
-  }
-  return negative ? -total : total;
 }
 
 // =============================================================================
@@ -934,7 +927,9 @@ export class ProjectModelBuilder {
 
     this.functions.set(name, {
       name: func.name,
-      returnType: func.returnType.name,
+      ...(func.returnType !== undefined
+        ? { returnType: func.returnType.name }
+        : {}),
       parameters,
     });
     this.functionExternals.set(name, externals);
@@ -1103,7 +1098,7 @@ export class ProjectModelBuilder {
 
     this.refuseRepeatedNames("RESOURCE", config.resources, config.name);
     for (const resource of config.resources) {
-      resources.push(this.processResource(resource, config.name));
+      resources.push(this.processResource(resource, config));
     }
     this.checkResourceGlobals(config);
     this.qualifyInstances(resources);
@@ -1399,19 +1394,20 @@ export class ProjectModelBuilder {
    */
   private processResource(
     resource: ResourceDeclaration,
-    configName: string,
+    config: ConfigurationDeclaration,
   ): ResourceDecl {
     const tasks: TaskDecl[] = [];
+    const lookup = this.taskConstantLookup(config, resource);
 
     this.refuseRepeatedNames(
       "TASK",
       resource.tasks,
-      `${configName}.${resource.name}`,
+      `${config.name}.${resource.name}`,
     );
     // First, collect all tasks
     const taskMap = new Map<string, TaskDecl>();
     for (const task of resource.tasks) {
-      const taskDecl = this.processTask(task);
+      const taskDecl = this.processTask(task, lookup);
       taskMap.set(task.name.toUpperCase(), taskDecl);
       tasks.push(taskDecl);
     }
@@ -1430,7 +1426,7 @@ export class ProjectModelBuilder {
         continue;
       }
       instanceNames.add(key);
-      const instanceDecl = this.processProgramInstance(instance, configName);
+      const instanceDecl = this.processProgramInstance(instance, config.name);
 
       // Validate program type exists (a name the parser could not read is refused already)
       if (
@@ -1444,6 +1440,8 @@ export class ProjectModelBuilder {
           instance.sourceSpan.file,
         );
       }
+
+      this.refuseUnboundInOuts(instance);
 
       // Add to appropriate task
       if (instance.taskName) {
@@ -1484,29 +1482,185 @@ export class ProjectModelBuilder {
     };
   }
 
+  /** A program instance whose PROGRAM has a VAR_IN_OUT: no caller binds it. */
+  private refuseUnboundInOuts(instance: ProgramInstance): void {
+    const names = (
+      declarationNamed(this.unit?.programs, instance.programType.toUpperCase())
+        ?.varBlocks ?? []
+    )
+      .filter((b) => b.blockType === "VAR_IN_OUT")
+      .flatMap((b) => b.declarations.flatMap((d) => d.names));
+    if (names.length === 0) return;
+    this.addError(
+      `Program instance '${instance.instanceName}' cannot bind ${names.map((n) => `'${n}'`).join(", ")}, a VAR_IN_OUT of PROGRAM '${instance.programType}': a task calls the program without arguments; use a VAR_EXTERNAL of a global`,
+      instance.sourceSpan.startLine,
+      instance.sourceSpan.startCol,
+      instance.sourceSpan.file,
+    );
+  }
+
+  /**
+   * The CONSTANT globals the properties of a TASK of `resource` may name: its
+   * own, the CONFIGURATION's, file-level ones and those of the libraries.
+   */
+  private taskConstantLookup(
+    config: ConfigurationDeclaration,
+    resource: ResourceDeclaration,
+  ): TaskConstantLookup {
+    const fileBlocks = this.unit?.globalVarBlocks ?? [];
+    const configured = config.varBlocks.filter(
+      (b) =>
+        b.blockType === "VAR_GLOBAL" &&
+        (b.resourceName === undefined ||
+          b.resourceName.toUpperCase() === resource.name.toUpperCase()),
+    );
+    return (name, member) => {
+      const upper = (member ?? name).toUpperCase();
+      const blocks =
+        member === undefined
+          ? [...configured, ...fileBlocks]
+          : fileBlocks.filter(
+              (b) => b.globalListName?.toUpperCase() === name.toUpperCase(),
+            );
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          if (!decl.names.some((n) => n.toUpperCase() === upper)) continue;
+          const { type, initialValue } = decl;
+          return block.isConstant !== true ||
+            type.arrayDimensions !== undefined ||
+            (type.referenceKind ?? "none") !== "none"
+            ? undefined
+            : {
+                typeName: this.elementaryBase(type.name),
+                ...(initialValue !== undefined
+                  ? { initialValue }
+                  : ELEMENTARY_TYPES[type.name.toUpperCase()] !== undefined
+                    ? { value: 0 }
+                    : {}),
+              };
+        }
+      }
+      if (member !== undefined) return undefined;
+      const entry = this.libraryGlobals.get(upper)?.entry;
+      if (entry !== undefined) {
+        return entry.constant === true && entry.value !== undefined
+          ? { typeName: entry.type, value: entry.value }
+          : undefined;
+      }
+      const value = this.lengthConstants.get(upper);
+      return value === undefined ? undefined : { typeName: "LINT", value };
+    };
+  }
+
+  /** The type an alias or subrange of the sources names in the end. */
+  private elementaryBase(typeName: string): string {
+    let name = typeName;
+    for (let depth = 0; depth < 32; depth++) {
+      const def = declarationNamed(
+        this.unit?.types,
+        name.toUpperCase(),
+      )?.definition;
+      if (def?.kind === "SubrangeDefinition") name = def.baseType.name;
+      else if (def?.kind === "TypeReference") name = def.name;
+      else break;
+    }
+    return name;
+  }
+
   /**
    * Process a task declaration.
    */
-  private processTask(task: TaskDeclaration): TaskDecl {
+  private processTask(
+    task: TaskDeclaration,
+    lookup: TaskConstantLookup,
+  ): TaskDecl {
     let interval: TimeValue | undefined;
     let priority: number | undefined;
+    const refuse = (message: string, span: SourceSpan): void =>
+      this.addError(
+        `Task '${task.name}' ${message}`,
+        span.startLine,
+        span.startCol,
+        // A property's own span names no file
+        task.sourceSpan.file,
+      );
+    /** The constant of `expr`, reported when it has none or is of another kind. */
+    const constantOf = (
+      property: string,
+      expr: Expression,
+      kind: TaskConstant["kind"],
+      type: string,
+    ): bigint | undefined => {
+      const found = foldTaskConstant(expr, lookup);
+      if (found === undefined && expr.kind !== "LiteralExpression") {
+        refuse(
+          `${property} must be a constant expression of type ${type}: a literal, a CONSTANT global, or a calculation of them`,
+          expr.sourceSpan,
+        );
+      } else if (found?.kind !== kind || typeof found.value !== "bigint") {
+        refuse(`${property} takes a value of type ${type}`, expr.sourceSpan);
+      } else {
+        return found.value;
+      }
+      return undefined;
+    };
 
-    // Extract INTERVAL and PRIORITY from properties
+    if (task.properties.size === 0) {
+      this.addWarning(
+        `Task '${task.name}' gives neither INTERVAL nor PRIORITY`,
+        task.sourceSpan.startLine,
+        task.sourceSpan.startCol,
+        task.sourceSpan.file,
+      );
+    }
+    for (const repeated of task.repeatedProperties ?? []) {
+      if (repeated.name === "") continue;
+      refuse(
+        `gives ${repeated.name.toUpperCase()} more than once`,
+        repeated.sourceSpan,
+      );
+    }
     for (const [propName, expr] of task.properties) {
       const upperName = propName.toUpperCase();
+      // A name the parser could not read is refused already
+      if (upperName === "") continue;
       if (upperName === "INTERVAL") {
-        interval = this.extractTimeValue(expr);
-        if (interval !== undefined && interval.nanoseconds < 0) {
-          const span = expr.sourceSpan;
-          this.addError(
-            `Task '${task.name}' INTERVAL must not be negative`,
-            span.startLine,
-            span.startCol,
-            span.file,
-          );
+        const exact = constantOf(upperName, expr, "time", "TIME");
+        if (exact === undefined) continue;
+        interval = {
+          nanoseconds: Number(exact),
+          exact,
+          rawValue:
+            expr.kind === "LiteralExpression" ? expr.rawValue : `T#${exact}ns`,
+        };
+        if (exact < 0n) {
+          refuse("INTERVAL must not be negative", expr.sourceSpan);
         }
       } else if (upperName === "PRIORITY") {
-        priority = this.extractIntValue(expr);
+        const value = constantOf(upperName, expr, "int", "UINT");
+        if (value === undefined) continue;
+        if (value < 0n || value > 65535n) {
+          refuse(
+            `PRIORITY is ${value}, outside the range 0..65535 of UINT`,
+            expr.sourceSpan,
+          );
+        } else {
+          priority = Number(value);
+        }
+      } else if (upperName === "SINGLE") {
+        // FALSE is the default: the task runs by its INTERVAL
+        const value = foldTaskConstant(expr, lookup);
+        if (value?.kind !== "bool" || value.value) {
+          refuse(
+            "SINGLE is not supported: a task runs by its INTERVAL, not on a rising edge",
+            expr.sourceSpan,
+          );
+        }
+      } else {
+        refuse(
+          `has no property '${propName}'; a TASK takes SINGLE, INTERVAL and PRIORITY`,
+          expr.sourceSpan,
+        );
       }
     }
 
@@ -1840,39 +1994,6 @@ export class ProjectModelBuilder {
         ? { referenceChain: decl.type.referenceChain }
         : {}),
     };
-  }
-
-  /**
-   * Extract a TIME value from an expression.
-   */
-  private extractTimeValue(expr: Expression): TimeValue | undefined {
-    if (expr.kind === "LiteralExpression") {
-      const lit = expr;
-      if (lit.literalType === "TIME" && typeof lit.value === "string") {
-        return parseTimeLiteral(lit.value);
-      }
-      // Handle raw string that might be a time literal
-      if (
-        typeof lit.rawValue === "string" &&
-        lit.rawValue.match(/^T#|^TIME#/i)
-      ) {
-        return parseTimeLiteral(lit.rawValue);
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Extract an integer value from an expression.
-   */
-  private extractIntValue(expr: Expression): number | undefined {
-    if (expr.kind === "LiteralExpression") {
-      const lit = expr;
-      if (typeof lit.value === "number") {
-        return Math.floor(lit.value);
-      }
-    }
-    return undefined;
   }
 
   /**

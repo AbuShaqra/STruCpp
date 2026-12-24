@@ -24,6 +24,7 @@ import {
   getTypeBits,
 } from "./type-utils.js";
 import type {
+  ASTNode,
   AccessStep,
   BinaryExpression,
   CompilationUnit,
@@ -50,6 +51,7 @@ import type { CompileError } from "../types.js";
 import { leftChain, walkAST } from "../ast-utils.js";
 import { mergeInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import { listQualifiedName } from "./global-lists.js";
+import { FEATURES, hasFeature } from "../dialect.js";
 import {
   arrayElementType,
   constantLookupOf,
@@ -59,8 +61,11 @@ import {
   constantPathInitializer,
   type ConstantLookup,
 } from "../library/constant-values.js";
+import { acceptedWith } from "./feature-hints.js";
+import { platformTypeTarget } from "./platform-types.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
+  charLiteralUnits,
   exactIntegerValue,
   exactNumber,
   integerTypeRange,
@@ -410,6 +415,25 @@ export function localConstantValue(
   return LOCAL_VALUES.get(decl);
 }
 
+/** The features that give `-` and NOT of a typed integer another value. */
+export interface SignRules {
+  /** unsigned_not: NOT of a signed integer is unsigned in its width. */
+  unsignedNot?: boolean;
+  /** signed_negation: `-` of a 32 or 64 bit unsigned integer is signed. */
+  signedNegation?: boolean;
+}
+
+/** The {@link SignRules} of `features`; `--strict` leaves NOT signed, as in a statement. */
+export function signRules(
+  features: ReadonlySet<string>,
+  strict = false,
+): SignRules {
+  return {
+    unsignedNot: !strict && hasFeature(features, FEATURES.unsigned_not),
+    signedNegation: hasFeature(features, FEATURES.signed_negation),
+  };
+}
+
 /** The value range of an integer or bit-string type, by upper-case name. */
 function valueRange(name: string): { min: bigint; max: bigint } | undefined {
   const bits = BIT_STRING_BITS[name];
@@ -419,6 +443,26 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
       ? undefined
       : { min: 0n, max: (1n << BigInt(bits)) - 1n })
   );
+}
+
+/** The text of `expr` as a character literal (`CHAR#'a'`) when it is a string or character literal. */
+function characterLiteral(expr: Expression): string | undefined {
+  let literal = expr;
+  while (literal.kind === "ParenthesizedExpression") {
+    literal = literal.expression;
+  }
+  if (literal.kind !== "LiteralExpression") return undefined;
+  switch (literal.literalType) {
+    case "CHAR":
+    case "WCHAR":
+      return literal.rawValue;
+    case "STRING":
+      return `CHAR#${literal.rawValue}`;
+    case "WSTRING":
+      return `WCHAR#${literal.rawValue}`;
+    default:
+      return undefined;
+  }
 }
 
 /** The integer an archive records for a constant; undefined for any other value. */
@@ -586,6 +630,7 @@ class BoundResolver {
   /** The POU whose declarations are being resolved (for its own METHOD names). */
   private owner: string | undefined;
   private readonly sizes: TypeSizes | undefined;
+  private readonly vendorOperators: boolean;
   /** The variables of each scope table, for `SIZEOF(v)`. */
   private readonly variablesOf = new WeakMap<
     Constants,
@@ -608,7 +653,9 @@ class BoundResolver {
     sizes?: TypeSizeOptions,
     /** The libraries whose types the constants may have. */
     private readonly libraries: readonly StlibArchive[] = [],
+    private readonly signs: SignRules = {},
   ) {
+    this.vendorOperators = sizes?.vendorOperators === true;
     if (sizes !== undefined) {
       this.sizes = new TypeSizes(
         ast,
@@ -665,6 +712,7 @@ class BoundResolver {
     }
     let inlineCount = 0;
     walkAST(ast, (node) => {
+      this.noteStoredTypes(node);
       if (node.kind !== "TypeReference") return;
       const { inlineDefinition, elementEnum } = node as TypeReference;
       for (const def of [inlineDefinition, elementEnum]) {
@@ -688,6 +736,7 @@ class BoundResolver {
     );
     for (const entry of enums) {
       this.enumDefKey.set(entry.def, entry.key);
+      this.noteStoredTypes(entry.def);
       if (entry.named) this.enumNames.add(entry.key);
       if (!entry.named || entry.qualifiedOnly) continue;
       for (const member of entry.def.members) {
@@ -1512,11 +1561,10 @@ class BoundResolver {
       case "UnaryExpression": {
         const operand = this.exact(expr.operand, depth + 1);
         if (operand === undefined) return undefined;
-        if (expr.operator === "-") return -operand;
-        if (expr.operator === "+") return operand;
-        if (expr.operator === "NOT")
-          return this.inverted(expr.operand, operand);
-        return undefined;
+        if (expr.operator === "-" || expr.operator === "NOT") {
+          return this.signed(expr, operand);
+        }
+        return expr.operator === "+" ? operand : undefined;
       }
       case "BinaryExpression": {
         const chain = leftChain(expr);
@@ -1911,7 +1959,12 @@ class BoundResolver {
    */
   private constantElement(expr: VariableExpression): Evaluated | undefined {
     return this.readElement(expr, (value, type) => {
-      const result = this.evaluate(value);
+      const read = this.evaluate(value);
+      const whole = "value" in read ? safe(read) : undefined;
+      const result =
+        whole === undefined
+          ? read
+          : { value: Number(this.storedIn(type, value, whole)) };
       return "value" in result &&
         !holdsValue(this.ast, type, result.value, this.libraries)
         ? undefined
@@ -1925,7 +1978,9 @@ class BoundResolver {
     depth: number,
   ): bigint | undefined {
     return this.readElement(expr, (initial, type) => {
-      const value = this.exact(initial, depth + 1);
+      const read = this.exact(initial, depth + 1);
+      const value =
+        read === undefined ? undefined : this.storedIn(type, initial, read);
       const range = valueRange(this.baseType(type));
       return value !== undefined &&
         range !== undefined &&
@@ -2416,6 +2471,34 @@ class BoundResolver {
     }
   }
 
+  /**
+   * The first `+`, `-` or `*` in `expr` whose exact value is outside the DINT,
+   * LINT, UDINT or ULINT a statement computes it in, where it would wrap.
+   */
+  overflow(expr: Expression): { value: bigint; type: string } | undefined {
+    let found: { value: bigint; type: string } | undefined;
+    walkAST(expr, (node) => {
+      if (found !== undefined) return false;
+      if (node.kind !== "BinaryExpression") return undefined;
+      const operation = node as BinaryExpression;
+      if (!["+", "-", "*"].includes(operation.operator)) return undefined;
+      const type = this.writtenType(operation);
+      const range = /^U?[DL]INT$/.test(type ?? "")
+        ? integerTypeRange(type!)
+        : undefined;
+      const value = range && this.exact(operation);
+      if (
+        range !== undefined &&
+        value !== undefined &&
+        (value < range.min || value > range.max)
+      ) {
+        found = { value, type: type! };
+      }
+      return undefined;
+    });
+    return found;
+  }
+
   /** The type of `expr` where it is known to be no integer or bit string (`1.5`, `TRUE`, a REAL constant); else undefined. */
   nonIntegerType(expr: Expression): string | undefined {
     switch (expr.kind) {
@@ -2669,6 +2752,9 @@ class BoundResolver {
   private sizeofType(expr: FunctionCallExpression): number | undefined {
     const name = this.sizeofOperand(expr);
     if (name === undefined || this.sizes === undefined) return undefined;
+    if (!this.vendorOperators && /^X/i.test(expr.functionName)) {
+      return undefined;
+    }
     const upper = name.toUpperCase();
     const level = [...this.locals]
       .reverse()
@@ -2806,11 +2892,119 @@ class BoundResolver {
         };
   }
 
-  /** `NOT` of `value`, which `operand` has: a bit string keeps its width (`NOT BYTE#16#F0` is 15). */
-  private inverted(operand: Expression, value: bigint): bigint {
+  /** The value of `expr`, a `-` or NOT of the constant `operand`: in the width a statement gives it. */
+  private signed(expr: UnaryExpression, operand: bigint): bigint {
+    const value =
+      expr.operator === "NOT"
+        ? this.inverted(expr.operand, operand)
+        : this.negated(expr.operand, operand);
+    const type = this.storedTypes.get(expr);
+    return type === undefined ? value : this.storedIn(type, expr, value);
+  }
+
+  /**
+   * `value` of the initial value `expr` stored in `type`: a `-` or NOT of a
+   * typed integer that `type` does not hold wraps, as in a statement.
+   */
+  private storedIn(type: string, expr: Expression, value: bigint): bigint {
+    let inner = expr;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    const range = valueRange(this.baseType(type));
+    if (
+      inner.kind !== "UnaryExpression" ||
+      (inner.operator !== "-" && inner.operator !== "NOT") ||
+      range === undefined ||
+      (value >= range.min && value <= range.max) ||
+      this.operandType(inner.operand) === undefined
+    ) {
+      return value;
+    }
+    return this.convertExact(value, type) ?? value;
+  }
+
+  /** The integer type of the operand of a `-` or NOT, an enumeration's base included; undefined when untyped or not known. */
+  private operandType(operand: Expression): string | undefined {
     const type = this.writtenType(operand);
-    const bits = type === undefined ? undefined : BIT_STRING_BITS[type];
+    if (type !== undefined && valueRange(type) !== undefined) return type;
+    let inner = operand;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    if (inner.kind !== "VariableExpression") return undefined;
+    const base = this.enumerationBase(inner, type);
+    return base !== undefined && valueRange(base) !== undefined
+      ? base
+      : undefined;
+  }
+
+  /** The base type of the enumeration `expr` is a value (`E.a`, `E#a`) or a constant (`written`) of. */
+  private enumerationBase(
+    expr: VariableExpression,
+    written: string | undefined,
+  ): string | undefined {
+    const name =
+      expr.fieldAccess.length === 1 ? expr.name.toUpperCase() : written;
+    const def =
+      name === undefined ? undefined : typeNamed(this.ast, name)?.definition;
+    return def?.kind === "EnumDefinition"
+      ? this.baseType(def.baseType?.name ?? "INT")
+      : undefined;
+  }
+
+  /**
+   * `NOT` of `value`, which `operand` has: a bit string keeps its width
+   * (`NOT BYTE#16#F0` is 15), a signed integer with unsigned_not.
+   */
+  private inverted(operand: Expression, value: bigint): bigint {
+    const type = this.operandType(operand);
+    const range = type === undefined ? undefined : valueRange(type);
+    if (type === undefined || range === undefined) return ~value;
+    const bits =
+      BIT_STRING_BITS[type] ??
+      (range.min < 0n && this.signs.unsignedNot === true
+        ? (range.max - range.min).toString(2).length
+        : undefined);
     return bits === undefined ? ~value : BigInt.asUintN(bits, ~value);
+  }
+
+  /**
+   * `-` of `value`, which `operand` has: an unsigned integer or bit string of
+   * 32 or 64 bits stays unsigned, or is signed in its width with signed_negation.
+   */
+  private negated(operand: Expression, value: bigint): bigint {
+    const type = this.operandType(operand);
+    const bits =
+      type === "UDINT" || type === "DWORD"
+        ? 32
+        : type === "ULINT" || type === "LWORD"
+          ? 64
+          : undefined;
+    if (bits === undefined) return -value;
+    return this.signs.signedNegation === true
+      ? BigInt.asIntN(bits, -value)
+      : BigInt.asUintN(bits, -value);
+  }
+
+  /** The declared types the `-` and NOT of constants, enumeration values and subrange bounds are stored in. */
+  private readonly storedTypes = new WeakMap<Expression, string>();
+
+  noteStoredTypes(node: ASTNode): void {
+    const note = (value: Expression | undefined, type: string): void => {
+      let inner = value;
+      while (inner?.kind === "ParenthesizedExpression") {
+        inner = inner.expression;
+      }
+      if (inner?.kind === "UnaryExpression") this.storedTypes.set(inner, type);
+    };
+    if (node.kind === "VarDeclaration") {
+      const { type, initialValue } = node as VarDeclaration;
+      if (type.arrayDimensions === undefined) note(initialValue, type.name);
+    } else if (node.kind === "EnumDefinition") {
+      const { baseType, members } = node as EnumDefinition;
+      for (const m of members) note(m.value, baseType?.name ?? "INT");
+    } else if (node.kind === "SubrangeDefinition") {
+      const def = node as SubrangeDefinition;
+      note(def.lowerBound, def.baseType.name);
+      note(def.upperBound, def.baseType.name);
+    }
   }
 
   /**
@@ -3043,15 +3237,15 @@ class BoundResolver {
       case "UnaryExpression": {
         const operand = this.evaluate(expr.operand);
         if ("unknown" in operand) return operand;
-        if (expr.operator === "-") return { value: -operand.value };
         if (expr.operator === "+") return operand;
-        if (expr.operator === "NOT") {
-          const value = safe(operand);
-          return value === undefined
-            ? { unknown: expr.operator }
-            : { value: Number(this.inverted(expr.operand, value)) };
+        const value = safe(operand);
+        if (expr.operator === "-" && value === undefined) {
+          return { value: -operand.value };
         }
-        return { unknown: expr.operator };
+        return value === undefined ||
+          (expr.operator !== "-" && expr.operator !== "NOT")
+          ? { unknown: expr.operator }
+          : { value: Number(this.signed(expr, value)) };
       }
       case "BinaryExpression": {
         const chain = leftChain(expr);
@@ -3388,6 +3582,7 @@ export function globalConstantValues(
   sizes?: TypeSizeOptions,
   /** The libraries whose constants the values may name. */
   libraries: readonly StlibArchive[] = [],
+  signs: SignRules = {},
 ): Map<string, RecordedConstant> {
   const resolver = new BoundResolver(
     unit,
@@ -3398,6 +3593,7 @@ export function globalConstantValues(
     undefined,
     sizes,
     libraries,
+    signs,
   );
   const out = new Map<string, RecordedConstant>();
   for (const block of unit.globalVarBlocks) {
@@ -3432,6 +3628,8 @@ export interface BoundOptions {
   sizes?: TypeSizeOptions | undefined;
   /** The message for an operator on an enumeration's value without the feature enum_integer_ops. */
   enumOperationRefusal?: ((construct: string) => string) | undefined;
+  /** How `-` and NOT of a typed integer constant are computed. */
+  signs?: SignRules | undefined;
   /** The message for `STRING(n + 1)` without the feature string_length_expressions. */
   stringLengthRefusal?: string | undefined;
   /** The message for `STRING(K)` where a length is a number only (iec-3). */
@@ -3517,6 +3715,7 @@ export function resolveArrayBounds(
     options.namedGlobalLists ?? true,
     options.sizes,
     options.libraries,
+    options.signs,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -3531,7 +3730,18 @@ export function resolveArrayBounds(
       ? undefined
       : options.sizes === undefined
         ? `${unknown} in a constant expression needs the feature sizeof_bounds`
-        : `the size of ${unknown} is not known here`;
+        : /^X/i.test(unknown) && !options.sizes.vendorOperators
+          ? `XSIZEOF needs the feature ${FEATURES.vendor_operators.id}`
+          : `the size of ${unknown} is not known here`;
+  /** `the size of SIZEOF(PVOID) is not known here`, without the feature. */
+  const namesPlatformType = (message: string): boolean => {
+    const type = /the size of \w+\((\w+)\) is not known here$/.exec(message);
+    return (
+      type !== null &&
+      options.sizes?.platformTypes === false &&
+      platformTypeTarget(type[1]!) !== undefined
+    );
+  };
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
@@ -3543,6 +3753,9 @@ export function resolveArrayBounds(
     severity,
     ...(expr.sourceSpan.file !== undefined
       ? { file: expr.sourceSpan.file }
+      : {}),
+    ...(namesPlatformType(message)
+      ? { suggestion: acceptedWith(FEATURES.platform_types) }
       : {}),
   });
   // An enumeration whose members never settle names no value: a cycle
@@ -3603,6 +3816,7 @@ export function resolveArrayBounds(
     }
     return result;
   };
+  const warnedBounds = new WeakSet<Expression>();
   const bound = (expr: Expression): number | undefined => {
     const result = evaluate(expr, "an ARRAY");
     // A bound of constants is used exactly (a sum past 2^53 is not a double)
@@ -3613,7 +3827,20 @@ export function resolveArrayBounds(
         : "value" in result && Number.isSafeInteger(result.value)
           ? result.value
           : undefined;
-    if (value !== undefined) return value;
+    if (value !== undefined) {
+      const past = warnedBounds.has(expr) ? undefined : resolver.overflow(expr);
+      if (past !== undefined) {
+        warnedBounds.add(expr);
+        errors.push(
+          diagnostic(
+            expr,
+            `The ARRAY bound computes ${past.value}, outside ${past.type}, the type of its constants: a statement wraps it, a bound does not`,
+            "warning",
+          ),
+        );
+      }
+      return value;
+    }
     if (exact !== undefined || "value" in result) {
       errors.push(
         diagnostic(
@@ -3623,22 +3850,19 @@ export function resolveArrayBounds(
       );
       return undefined;
     }
-    errors.push({
-      message: `The bounds of an ARRAY must be integer constants: ${
-        sizeofNote(result.unknown) ??
-        (result.shared === true
-          ? sharedNote(result.unknown)
-          : result.libraryMember === true
-            ? memberNote(result.unknown)
-            : noValue(result.unknown))
-      }`,
-      line: expr.sourceSpan.startLine,
-      column: expr.sourceSpan.startCol,
-      severity: "error",
-      ...(expr.sourceSpan.file !== undefined
-        ? { file: expr.sourceSpan.file }
-        : {}),
-    });
+    const reason =
+      sizeofNote(result.unknown) ??
+      (result.shared === true
+        ? sharedNote(result.unknown)
+        : result.libraryMember === true
+          ? memberNote(result.unknown)
+          : noValue(result.unknown));
+    errors.push(
+      diagnostic(
+        expr,
+        `The bounds of an ARRAY must be integer constants: ${reason}`,
+      ),
+    );
     return undefined;
   };
   const literal = (expr: Expression, value: number): Expression => ({
@@ -3848,11 +4072,32 @@ export function resolveArrayBounds(
         (type.elementTypeName ?? "STRING").toUpperCase(),
       );
     }
+    const atLeastOne = (
+      value: number | string | undefined,
+      name: string,
+    ): number | string | undefined => {
+      if (typeof value !== "number" || value > 0) return value;
+      errors.push(
+        diagnostic(
+          type,
+          `The length of a ${name.toUpperCase()} must be at least 1, not ${value}`,
+        ),
+      );
+      return 1;
+    };
+    const own = atLeastOne(type.maxLength, type.name);
+    if (own !== undefined) type.maxLength = own;
+    const element = atLeastOne(
+      type.elementMaxLength,
+      type.elementTypeName ?? "STRING",
+    );
+    if (element !== undefined) type.elementMaxLength = element;
   };
   // A subrange's bounds naming constants: their values, which the C++
   // `constexpr` bounds need. A name that is no constant is an error.
   const reported = new Set<Expression>();
   const subrange = (def: SubrangeDefinition): void => {
+    resolver.noteStoredTypes(def);
     const range = valueRange(
       baseTypeName(unit, def.baseType.name, options.libraries),
     );
@@ -4262,9 +4507,14 @@ export function resolveArrayBounds(
     // A base that is no integer type is refused by the analyzer. Without a
     // base the values are stored in an INT, or in a DINT where one needs it
     const base = def.baseType?.name ?? "DINT";
-    const range = valueRange(
-      canonicalElementaryName(baseTypeName(unit, base, options.libraries)),
+    const stored = canonicalElementaryName(
+      baseTypeName(unit, base, options.libraries),
     );
+    // A character base holds codes: `E : CHAR (A := 'a', B := 66)`
+    const characters = stored === "CHAR" || stored === "WCHAR";
+    const range = characters
+      ? { min: 0n, max: stored === "CHAR" ? 0xffn : 0xffffn }
+      : valueRange(stored);
     /** The exact value of the member before; undefined where it is not known. */
     let last: bigint | undefined = -1n;
     let outside = false;
@@ -4301,11 +4551,19 @@ export function resolveArrayBounds(
         continue;
       }
       last = undefined;
+      const text = characters ? characterLiteral(member.value) : undefined;
+      if (text !== undefined) {
+        // Its length and kind are the type checker's (checkEnumTextValues)
+        const { units } = charLiteralUnits(text);
+        if (units.length === 1) last = BigInt(units[0]!);
+        previousResolved = undefined;
+        continue;
+      }
       const notInteger = resolver.nonIntegerType(member.value);
       if (notInteger !== undefined) {
         report(
           member.value,
-          `The value of '${member.name}' in ${where} must be an integer, not ${notInteger}`,
+          `The value of '${member.name}' in ${where} must be an integer${characters ? " or a character literal" : ""}, not ${notInteger}`,
         );
         previousResolved = undefined;
         continue;

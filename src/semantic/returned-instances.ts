@@ -30,7 +30,7 @@ export interface ReturnedInstanceLookup {
   /** A library FUNCTION's result type and its parameters' names, in declaration order. */
   libraryFunction: (
     name: string,
-  ) => { result: TypeReference; parameters: string[] } | undefined;
+  ) => { result: TypeReference | undefined; parameters: string[] } | undefined;
   implementsInterface: (block: string, itf: string) => boolean;
 }
 

@@ -48,8 +48,8 @@ export interface LibraryFunctionEntry {
    * Optional, no format bump: absent when there is none.
    */
   fbInitReads?: string[];
-  /** Return type name (concrete IEC type or generic — see above) */
-  returnType: string;
+  /** Return type name (concrete IEC type or generic — see above); absent for a FUNCTION without a result. */
+  returnType?: string;
   /** The interface inputs, in upper case, whose instance an interface result may refer to. Absent when none and in older archives. */
   resultRefersTo?: string[];
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
@@ -342,6 +342,13 @@ export interface LibraryFBEntry {
    */
   locals?: LibraryVarType[];
   /**
+   * The VAR_INST variables of the block's methods, as `METHOD.VARIABLE` with
+   * the C++ member as `cppName`: state of the instance, which a RETAINed one
+   * retains. Those of a NON_RETAIN block are left out. Absent without any and
+   * in older archives.
+   */
+  methodVariables?: LibraryVarType[];
+  /**
    * The block's own methods (ACTIONs included). Present, possibly empty, on
    * an archive that lists methods: a consumer then binds named arguments and
    * fills omitted inputs of `inst.M(...)` from it. Absent on an older archive,
@@ -565,6 +572,10 @@ export interface LibraryGlobalEntry {
   elementMaxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
+  /** The global variable list that declares it, which qualifies it (`LIST.x`); absent in older archives. */
+  list?: string;
+  /** Its name in that list, when `name` is not it (`LIST__X`). */
+  listVariable?: string;
   /**
    * An integer CONSTANT's value, when its initial value folds to one (a
    * consumer's ARRAY bounds, subranges and CASE labels may name it); absent
@@ -573,6 +584,10 @@ export interface LibraryGlobalEntry {
   value?: number;
   /** The CONSTANT's value where `value` cannot hold it: past 2^53, BOOL, ARRAY or STRUCT. Absent in older archives. */
   constantValue?: LibraryConstantValue;
+  /** The CONSTANT's initial value as ST text that names no other constant, where `value` does not tell it. Absent in older archives. */
+  initialValue?: string;
+  /** True for a RETAIN global: a consumer lists it in its retain table. Absent in older archives. */
+  retain?: true;
   /**
    * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
    * runs its FB_init work (the library was compiled with the feature
@@ -643,6 +658,8 @@ export interface LibraryManifest {
   headers: string[];
   /** Whether this is a built-in C++ runtime library */
   isBuiltin: boolean;
+  /** Its FUNCTIONs named like standard ones overload them: a call that fits the standard function keeps it. */
+  overloadsStandard?: true;
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
   /** The declared spelling of each name above that its source does not write

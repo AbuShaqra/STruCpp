@@ -391,11 +391,14 @@ class PropertyCalls {
       library === undefined
         ? declarationNamed(this.unit.functions, upper)
         : undefined;
-    if (own !== undefined) return declared(own.returnType);
+    if (own !== undefined) {
+      return own.returnType && declared(own.returnType);
+    }
     for (const l of this.libraries) {
       if (library !== undefined && l.name !== library) continue;
       const entry = l.functions.find((f) => f.name.toUpperCase() === upper);
       if (entry === undefined) continue;
+      if (entry.returnType === undefined) return undefined;
       const { returnReferenceChain, returnReferenceKind } = entry;
       return ofLibrary({
         ...entry.returnArray,
@@ -867,11 +870,11 @@ export function lowerTestPropertyCalls(
   const { setup, teardown } = testFile;
   const shared = setup?.varBlocks ?? [];
   if (setup !== undefined) {
-    lower(setup.body as Statement[], () => shared, undefined, shared, "SETUP");
+    lower(setup.body, () => shared, undefined, shared, "SETUP");
   }
   if (teardown !== undefined) {
     lower(
-      teardown.body as Statement[],
+      teardown.body,
       () => {
         testFile.setup ??= {
           sourceSpan: teardown.sourceSpan,
@@ -887,7 +890,7 @@ export function lowerTestPropertyCalls(
   }
   for (const test of testFile.testCases) {
     lower(
-      test.body as Statement[],
+      test.body,
       () => test.varBlocks,
       undefined,
       [...test.varBlocks, ...shared],

@@ -230,7 +230,9 @@ END_PROGRAM`,
   });
 
   it("accepts ADR, assignment and REF through a constant property", () => {
-    const source = (path: string): string => `${BASE}VAR_GLOBAL gext : B; gext2 : B; END_VAR
+    const source = (
+      path: string,
+    ): string => `${BASE}VAR_GLOBAL gext : B; gext2 : B; END_VAR
 VAR_GLOBAL CONSTANT kc : D := (s := (r := REF(gext))); END_VAR
 PROGRAM Main
 VAR p : POINTER TO B; q : ULINT; pr : REF_TO B; END_VAR
@@ -244,7 +246,9 @@ END_PROGRAM`;
     ];
     expect(errors(source("kc.PK^.r"))).toEqual(expected);
     expect(errors(source("kc.s.r"))).toEqual(expected);
-    const refLink = (path: string): string => `TYPE SI : STRUCT r : REFERENCE TO INT; END_STRUCT END_TYPE
+    const refLink = (
+      path: string,
+    ): string => `TYPE SI : STRUCT r : REFERENCE TO INT; END_STRUCT END_TYPE
 FUNCTION_BLOCK D2
 VAR PUBLIC s : SI; END_VAR
 PROPERTY PK : POINTER TO SI
@@ -262,7 +266,9 @@ END_PROGRAM`;
   });
 
   it("accepts REF= and REF type shapes through nonconstant property references", () => {
-    const source = (path: string): string => `${BASE}VAR_GLOBAL gext : B; gext2 : B; gd : D; END_VAR
+    const source = (
+      path: string,
+    ): string => `${BASE}VAR_GLOBAL gext : B; gext2 : B; gd : D; END_VAR
 PROGRAM Main
 VAR p : POINTER TO B; pr : REF_TO B; END_VAR
 ${path} REF= gext2;
@@ -339,14 +345,13 @@ END_PROGRAM`;
     });
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain(
-      'strucpp::iec_ref_lock((*strucpp::iec_deref(FB.get_PK()',
+      "strucpp::iec_ref_lock((*strucpp::iec_deref(FB.get_PK()",
     );
     expect(
       r.warnings?.some((w) =>
         w.message.includes("accesses through the result are not serialized"),
       ) ?? false,
     ).toBe(false);
-
   });
 
   it("locks a shared reference member behind a REFERENCE TO property", () => {
@@ -383,9 +388,7 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp", features },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
-    expect(r.cppCode).toContain(
-      'strucpp::iec_ref_lock(FB.get_PR(), "fb.PR"',
-    );
+    expect(r.cppCode).toContain('strucpp::iec_ref_lock(FB.get_PR(), "fb.PR"');
     expect(r.cppCode).toContain('"fb.PR.R"');
     expect(
       r.warnings?.some((w) =>
@@ -428,10 +431,10 @@ END_PROGRAM`,
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain(
-      'strucpp::iec_ref_store((*strucpp::iec_deref(FB.get_PK()',
+      "strucpp::iec_ref_store((*strucpp::iec_deref(FB.get_PK()",
     );
     expect(r.cppCode).toContain(
-      'strucpp::iec_ref_read((*strucpp::iec_deref(FB.get_PK()',
+      "strucpp::iec_ref_read((*strucpp::iec_deref(FB.get_PK()",
     );
     expect(
       r.warnings?.some((w) =>
@@ -471,7 +474,7 @@ END_PROGRAM`,
     expect(r.headerCode).toContain(
       "v1.A = {strucpp::ref_bind(GEXT), strucpp::ref_bind(GEXT), strucpp::ref_bind(GEXT)};",
     );
-    expect(r.cppCode).toContain('strucpp::iec_at(KC.S.A');
+    expect(r.cppCode).toContain("strucpp::iec_at(KC.S.A");
     expect(r.cppCode).toContain("strucpp::iec_ref(");
   });
 
@@ -494,15 +497,13 @@ ${body}
 END_PROGRAM`;
     const message =
       "Cannot store into a member of the value of PROPERTY 'PAR': its getter returns a copy; assign the whole property instead";
-    expect(
-      errors(source("gd.PAR[0].v := 30; out := gd.arr[0].v;")),
-    ).toEqual([message]);
-    expect(
-      errors(source("gd.PAR[0].r REF= gext; out := gext.v;")),
-    ).toEqual([message]);
-    expect(
-      errors(source("gd.PAR[0].r.v := 30; out := gext.v;")),
-    ).toEqual([]);
+    expect(errors(source("gd.PAR[0].v := 30; out := gd.arr[0].v;"))).toEqual([
+      message,
+    ]);
+    expect(errors(source("gd.PAR[0].r REF= gext; out := gext.v;"))).toEqual([
+      message,
+    ]);
+    expect(errors(source("gd.PAR[0].r.v := 30; out := gext.v;"))).toEqual([]);
     const calls = `FUNCTION_BLOCK B
 VAR_OUTPUT o : INT; END_VAR
 END_FUNCTION_BLOCK
@@ -525,7 +526,10 @@ VAR gd : D; b : B; m : M; out : INT; END_VAR
 b(o => gd.PAR[0].v);
 m.m(gd.PAR[0].v);
 END_PROGRAM`;
-    expect(errors(calls)).toEqual([message, message]);
+    expect(errors(calls)).toEqual([
+      message,
+      "VAR_IN_OUT 'x' must be bound to a variable, not a member of the value of PROPERTY 'PAR': its getter returns a copy",
+    ]);
   });
 
   it("binds standalone, named and library array-of-reference initializers", () => {
@@ -582,7 +586,9 @@ END_PROGRAM`,
     expect(r.headerCode).toContain(
       "const inline ARRB CB = {strucpp::ref_bind(GEXT), strucpp::ref_bind(GEXT)};",
     );
-    expect(r.headerCode).toContain("v1.A = {strucpp::ref_bind(GEXT), strucpp::ref_bind(GEXT)};");
+    expect(r.headerCode).toContain(
+      "v1.A = {strucpp::ref_bind(GEXT), strucpp::ref_bind(GEXT)};",
+    );
     expect(r.headerCode).not.toMatch(/REF\(GEXT\)/);
   });
 
@@ -684,7 +690,7 @@ END_PROGRAM`,
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain(
-      'strucpp::iec_ref_lock(strucpp::iec_ref(FB.get_PRB()',
+      "strucpp::iec_ref_lock(strucpp::iec_ref(FB.get_PRB()",
     );
     expect(
       r.warnings?.some((w) =>
@@ -735,17 +741,23 @@ ${body}
 END_PROGRAM`;
     const message =
       "Cannot store into a member of the value of PROPERTY 'PAR': its getter returns a copy; assign the whole property instead";
-    expect(
-      errors(source("m.outm(gd.PAR[0].v); y := F(gd.PAR[0].v);")),
-    ).toEqual([message, message]);
-    expect(errors(source("m.inoutm(gd.PAR);"))).toEqual([message]);
-    expect(errors(source("m.inoutr(gd.PAR[0].r, b2);"))).toEqual([message]);
+    expect(errors(source("m.outm(gd.PAR[0].v); y := F(gd.PAR[0].v);"))).toEqual(
+      [message, message],
+    );
+    const inOut = (what: string): string =>
+      `VAR_IN_OUT 'x' must be bound to a variable, not ${what}the value of PROPERTY 'PAR': its getter returns a copy`;
+    expect(errors(source("m.inoutm(gd.PAR);"))).toEqual([inOut("")]);
+    expect(errors(source("m.inoutr(gd.PAR[0].r, b2);"))).toEqual([
+      inOut("a member of "),
+    ]);
     expect(errors(source("m.outm(o => gd.PAR);"))).toEqual([
       "Property 'PAR' of 'D' is read-only (no SET accessor).",
     ]);
     const mismatch =
       "VAR_IN_OUT 'x' of type REAL is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference";
-    const mismatchSource = (body: string): string => `TYPE SG : STRUCT r : REFERENCE TO INT; v : INT; END_STRUCT END_TYPE
+    const mismatchSource = (
+      body: string,
+    ): string => `TYPE SG : STRUCT r : REFERENCE TO INT; v : INT; END_STRUCT END_TYPE
 FUNCTION_BLOCK D
 VAR PUBLIC s : SG; END_VAR
 PROPERTY PK : POINTER TO SG
@@ -771,9 +783,9 @@ END_PROGRAM`;
       headerFileName: "generated.hpp",
       features,
     });
-    expect(
-      direct.warnings?.filter((w) => w.message === mismatch).length,
-    ).toBe(1);
+    expect(direct.warnings?.filter((w) => w.message === mismatch).length).toBe(
+      1,
+    );
     expect(
       property.warnings?.filter((w) => w.message === mismatch).length,
     ).toBe(2);
@@ -905,8 +917,9 @@ END_PROGRAM`;
     expect(
       errors(source("gd.ab[0].inc(); gd.PAB[0].inc(); out := gext.v;")),
     ).toEqual([]);
-    expect(
-      errors(source("out := kc.sa.a[0]; out := kc.PK^.a[0];")),
-    ).toEqual(["Cannot assign B to INT", "Cannot assign B to INT"]);
+    expect(errors(source("out := kc.sa.a[0]; out := kc.PK^.a[0];"))).toEqual([
+      "Cannot assign B to INT",
+      "Cannot assign B to INT",
+    ]);
   });
 });

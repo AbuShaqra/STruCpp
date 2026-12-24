@@ -107,7 +107,7 @@ describe("generateInitializerValue", () => {
     );
   });
 
-  it("takes a nested level's type from decltype of the member", () => {
+  it("initializes a nested level in place, on the member as built", () => {
     expect(
       generateInitializerValue(
         structInit([["I", structInit([["A", literal("5")]])]]),
@@ -117,7 +117,7 @@ describe("generateInitializerValue", () => {
       ),
     ).toBe(
       "strucpp::iec_struct_init<OUTER>([](auto& v0) { " +
-        "v0.I = strucpp::iec_struct_init<decltype(v0.I)>([](auto& v1) { v1.A = 5; }); })",
+        "[](auto& v1) { v1.A = 5; }(v0.I); })",
     );
   });
 
@@ -204,6 +204,6 @@ describe("generateInitializerValue", () => {
         "Outer",
         resolvingEmitter,
       ),
-    ).toContain("v0.INNER_ = strucpp::iec_struct_init<decltype(v0.INNER_)>");
+    ).toContain("[](auto& v1) { v1.A = 5; }(v0.INNER_);");
   });
 });

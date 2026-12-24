@@ -67,10 +67,15 @@ import type {
  * Predicate: is this argument the implicit IEC EN input (`EN := <bool>`)?
  * EN gates whether the call body executes — it is not part of the function's
  * declared signature, so callers that validate or type-check arg counts
- * against a signature must filter it out first.
+ * against a signature must filter it out first. One the callee declares is an
+ * ordinary parameter (Argument.declaredEnEno).
  */
 export function isEnArgument(arg: Argument): boolean {
-  return !arg.isOutput && arg.name?.toUpperCase() === "EN";
+  return (
+    !arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "EN"
+  );
 }
 
 /**
@@ -79,7 +84,11 @@ export function isEnArgument(arg: Argument): boolean {
  * not by the function itself.
  */
 export function isEnoArgument(arg: Argument): boolean {
-  return arg.isOutput && arg.name?.toUpperCase() === "ENO";
+  return (
+    arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "ENO"
+  );
 }
 
 /**
@@ -427,7 +436,8 @@ export function getChildren(node: ASTNode): ASTNode[] {
 
     case "FunctionDeclaration": {
       const fd = node as FunctionDeclaration;
-      children.push(fd.returnType, ...fd.varBlocks, ...fd.body);
+      if (fd.returnType) children.push(fd.returnType);
+      children.push(...fd.varBlocks, ...fd.body);
       break;
     }
 
@@ -775,7 +785,7 @@ export function withoutParentheses(e: Expression): Expression {
   return inner;
 }
 
-/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
 export function dividesMixedSigns(expr: Expression): boolean {
   switch (expr.kind) {
     case "ParenthesizedExpression":

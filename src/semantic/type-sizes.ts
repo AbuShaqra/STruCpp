@@ -58,6 +58,8 @@ export interface TypeSizeOptions {
   /** Features platform_types and bit_type. */
   platformTypes: boolean;
   bitType: boolean;
+  /** Feature vendor_operators: `XSIZEOF(T)` is the operator. */
+  vendorOperators: boolean;
 }
 
 /** How types are laid out in a compile under `features`. */
@@ -71,6 +73,7 @@ export function typeLayoutOptions(
     stringLength,
     platformTypes: hasFeature(features, FEATURES.platform_types),
     bitType: hasFeature(features, FEATURES.bit_type),
+    vendorOperators: hasFeature(features, FEATURES.vendor_operators),
   };
 }
 

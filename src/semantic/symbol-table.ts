@@ -108,6 +108,8 @@ export interface VariableSymbol extends BaseSymbol {
   libraryFbInit?: true;
   /** That FB_init work changes nothing that is read of the instance. */
   libraryFbInitUnread?: true;
+  /** A library's global whose name is `LIST__X`: `LIST.X`, as messages show it. */
+  libraryListName?: string;
   /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
   isInOutConstant?: true;
 }
@@ -120,6 +122,8 @@ export interface ConstantSymbol extends BaseSymbol {
   declaration: VarDeclaration;
   /** A `VAR_INPUT CONSTANT`: constant inside its own instance only. */
   isInput?: true;
+  /** A `VAR_EXTERNAL CONSTANT`: the global constant it names has the value. */
+  isExternal?: true;
   value?: unknown;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;
@@ -131,10 +135,15 @@ export interface ConstantSymbol extends BaseSymbol {
 export interface FunctionSymbol extends BaseSymbol {
   kind: "function";
   declaration: FunctionDeclaration;
-  returnType: IECType;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: IECType;
   parameters: VariableSymbol[];
   /** Name of the library this function came from, set only by `registerLibrarySymbols`. */
   libraryName?: string;
+  /** The C++ name the archive records, when it cannot keep the declared name (`LIMIT__L`). */
+  cppName?: string;
+  /** Called instead of the standard function of its name, where its arguments fit it. */
+  replacesStandard?: true;
   /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */
@@ -172,6 +181,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * scope would take another loaded library's block of that name.
    */
   libraryBaseLibrary?: string;
+  /** The VAR_INST variables of a library FB's methods, as `METHOD.VARIABLE`. */
+  methodVariables?: VariableSymbol[];
   /** The archive lists the library FB's own VAR members (`locals`), none included. */
   localsRecorded?: boolean;
   /** A library FB's `VAR_TEMP` members, from archives that list them. */
@@ -358,7 +369,7 @@ export function constantMemberAt(
 }
 
 /**
- * The FUNCTION_BLOCK instance `expr` names, when its whole path resolves to
+ * The FUNCTION_BLOCK or PROGRAM instance `expr` names, when its whole path resolves to
  * one: the path as written (`kfb`, `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`,
  * `s.fa[..].kc`), and whether it is, or lies in, a constant with no
  * dereference or REFERENCE TO after it. Calling such an instance changes it.
@@ -370,7 +381,7 @@ export function fbInstanceAt(
   ownFb: string | undefined,
   internals = false,
   ast?: CompilationUnit,
-): { path: string; constant: boolean } | undefined {
+): { path: string; constant: boolean; program?: true } | undefined {
   const walked = walkConstantPath(
     expr,
     scope,
@@ -385,11 +396,14 @@ export function fbInstanceAt(
   );
   if (walked === undefined) return undefined;
   const end = walked.end;
+  const program = end.scope !== undefined && tables.isProgramScope(end.scope);
   return end.libraryFb === true ||
+    program ||
     (end.scope !== undefined && tables.isFBScope(end.scope))
     ? {
         path: walked.path,
         constant: walked.reference !== true && walked.constant !== undefined,
+        ...(program ? { program } : {}),
       }
     : undefined;
 }
@@ -4207,6 +4221,11 @@ export class SymbolTables {
   /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
   isFBScope(scope: Scope): boolean {
     return [...this.fbScopes.values()].includes(scope);
+  }
+
+  /** Whether `scope` is a PROGRAM's own scope. */
+  isProgramScope(scope: Scope): boolean {
+    return [...this.programScopes.values()].includes(scope);
   }
 
   /** The FUNCTION_BLOCK whose own scope is `scope`, when it is one. */

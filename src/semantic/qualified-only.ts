@@ -20,6 +20,7 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
 
@@ -105,33 +106,16 @@ function attributePragmas(
 }
 
 /**
- * Strip whitespace, IEC comments (nested `(* ... *)` included), C comments,
- * line comments and intervening pragmas from text between a pragma and a
+ * Strip whitespace, block comments (nested ones included), line comments and intervening pragmas from text between a pragma and a
  * declaration.
  */
 function stripTrivia(text: string): string {
   let out = "";
   let i = 0;
   while (i < text.length) {
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        if (text.startsWith("(*", i)) {
-          depth++;
-          i += 2;
-        } else if (text.startsWith("*)", i)) {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      continue;
-    }
-    if (text.startsWith("/*", i)) {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 2;
+    const commentEnd = blockCommentEnd(text, i);
+    if (commentEnd !== undefined) {
+      i = commentEnd < 0 ? text.length : commentEnd;
       continue;
     }
     if (text.startsWith("//", i)) {

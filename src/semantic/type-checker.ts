@@ -11,6 +11,7 @@
  */
 
 import { bitRuns } from "../backend/bit-runs.js";
+import { escapingAddresses } from "./escaping-addresses.js";
 import { internalToOtherLibrary } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
@@ -38,15 +39,24 @@ import {
 } from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
+import { unspecifiedAccess } from "./oop-rules.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
-import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import {
+  arrayTypeDefaults,
+  completeStoredList,
+} from "../frontend/type-defaults.js";
 import { markReturnedInstances, OWN_INSTANCE } from "./returned-instances.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import {
+  isRuntimeCallable,
+  RUNTIME_TEXT_HELPERS,
+} from "./runtime-functions.js";
+import { RUNTIME_HELPERS, runtimeHelperParams } from "./runtime-helpers.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
   AnyArgument,
   ArrayLiteralExpression,
+  ParenthesizedExpression,
   AssertCall,
   MockFunctionStatement,
   TestStatement,
@@ -77,6 +87,7 @@ import type {
   IECType,
   ElementaryType,
   ReferenceType,
+  EnumDefinition,
   EnumType,
   StructType,
   ArrayType,
@@ -105,6 +116,7 @@ import type {
   FunctionSymbol,
   SymbolTables,
   Scope,
+  ConstantSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
@@ -155,6 +167,7 @@ import {
   orderConfigurationGlobals,
   orderGlobals,
 } from "./global-order.js";
+import { enumMemberSets, isEnumLiteralReference } from "./fb-init-stores.js";
 import { staleFbInitReads } from "./fb-init-order.js";
 import {
   enumNameClashes,
@@ -164,10 +177,14 @@ import {
 } from "./enum-name-clash.js";
 import {
   dividesMixedSigns,
+  isEnEnoArgument,
+  isEnoArgument,
   isNegation,
   stripEnEno,
   walkAST,
 } from "../ast-utils.js";
+import { hintFeatures } from "./feature-hints.js";
+import { accessSteps } from "../library/constant-values.js";
 import {
   addressFit,
   addressMisuse,
@@ -187,6 +204,7 @@ import {
   type FeatureDef,
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
+import { keepState } from "./state-journal.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import {
   libraryOverloadFor,
@@ -196,6 +214,7 @@ import {
   exactIntegerValue,
   charLiteralUnits,
   stringBodyBeforeNul,
+  IEC_INTEGER_MAX,
 } from "../literal-utils.js";
 import type { NameLocator } from "./iec3-rules.js";
 import {
@@ -254,6 +273,11 @@ const ED3_ELEMENTARY_NAMES = new Set([
   "CHAR",
   "WCHAR",
 ]);
+
+/** A CHAR or WCHAR literal, `CHAR#'a'`. */
+function isCharLabel(e: LiteralExpression): boolean {
+  return e.literalType === "CHAR" || e.literalType === "WCHAR";
+}
 
 /** Canonical name of an elementary operand type, or undefined. */
 function temporalName(t: IECType): string | undefined {
@@ -412,6 +436,8 @@ type ArrayShape =
 /** Comparison functions whose C++ templates take no NULL argument. */
 /** Arithmetic whose result stays a pointer in the C++ when an operand is one. */
 /** The sources of `REF=` the grammar takes as a constant. */
+const REFERENCE_ZERO_REFUSAL =
+  "REF= takes a variable; the constant 0 needs the feature reference_zero";
 const REF_ASSIGN_CONSTANTS: ReadonlySet<Expression["kind"]> = new Set([
   "LiteralExpression",
   "ParenthesizedExpression",
@@ -577,6 +603,26 @@ export function isLtimeConstantExpression(expr: Expression): boolean {
 /**
  * Type checker for IEC 61131-3 programs.
  */
+/** What the warning of an in-out bound to another type of the same storage says. */
+const SAME_STORAGE_TEXT =
+  "the two have the same storage, so it is bound by reference";
+
+/** The value a variable holds, as far as copying it into an in-out goes (inOutValueKind). */
+type InOutValueKind =
+  | "integer"
+  | "number"
+  | "temporal"
+  | "longTemporal"
+  | "STRING"
+  | "WSTRING"
+  | "enum"
+  | "struct"
+  | "block"
+  | "interface"
+  | "array"
+  | "pointer"
+  | "reference";
+
 /** An input or in-out parameter of a call, in declaration order. */
 interface CallInput {
   name: string;
@@ -604,6 +650,14 @@ const MEASURING_FUNCTIONS = new Set([
   "LOWER_BOUND",
   "SIZEOF",
   "XSIZEOF",
+]);
+
+/** Functions whose argument is measured or addressed, not read. */
+const UNREAD_ARGUMENT_FUNCTIONS = new Set([
+  ...MEASURING_FUNCTIONS,
+  "ADR",
+  "REF",
+  "__ISVALIDREF",
 ]);
 
 /** A bare variable name (no index, member or dereference), upper-cased. */
@@ -698,11 +752,22 @@ function callInputsOfBlocks(blocks: readonly VarBlock[]): CallInput[] {
 /** A parameter of a call, in declaration order (VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT). */
 interface CallParameter {
   name: string;
+  /** An input without an initial value, which a call has to give. */
+  required?: true;
   /** Its place among all the POU's parameters, as a positional argument binds it. */
   position: number;
   output: boolean;
   /** The input record, for a parameter that is not a VAR_OUTPUT. */
   input?: CallInput;
+}
+
+/** Whether `decl` of `block` is an input that neither an initial value nor an attribute fills. */
+function isRequiredInput(block: VarBlock, decl: VarDeclaration): boolean {
+  return (
+    block.blockType === "VAR_INPUT" &&
+    decl.initialValue === undefined &&
+    decl.implicitParameter === undefined
+  );
 }
 
 /** Every parameter of one POU's blocks, in declaration order. */
@@ -722,6 +787,7 @@ function callParametersOfBlocks(blocks: readonly VarBlock[]): CallParameter[] {
           name,
           position,
           output,
+          ...(isRequiredInput(b, d) ? { required: true as const } : {}),
           ...(output
             ? {}
             : {
@@ -989,6 +1055,85 @@ const REAL_OF_INTEGER = new Set([
   "TRUNC",
 ]);
 
+/** An index of a StoredPath: its value where constant, else the plain variable it is, if any. */
+interface StoredIndex {
+  value?: bigint;
+  name?: string;
+}
+
+/** A variable, or a member or element of one, reached without a pointer. */
+interface StoredPath {
+  root: string;
+  steps: Array<string | StoredIndex>;
+  /** As written, upper-cased, a computed index as `...`. */
+  text: string;
+}
+
+/** The storage `e` names, or undefined for a dereference and what is no variable. */
+function storedPath(
+  e: Expression,
+  constant: (index: Expression) => bigint | undefined,
+): StoredPath | undefined {
+  if (e.kind !== "VariableExpression") return undefined;
+  if (e.isDereference) return undefined;
+  const root = e.name.toUpperCase();
+  const path: StoredPath = { root, steps: [], text: root };
+  for (const step of accessSteps(e)) {
+    if (step.kind === "dereference") return undefined;
+    if (step.kind === "field") {
+      const name = step.name.toUpperCase();
+      path.steps.push(name);
+      path.text += `.${name}`;
+      continue;
+    }
+    const shown: string[] = [];
+    for (const index of step.indices) {
+      const inner = unparenthesized(index);
+      const value = constant(index);
+      const name =
+        inner.kind === "VariableExpression" && accessSteps(inner).length === 0
+          ? inner.name.toUpperCase()
+          : undefined;
+      path.steps.push(
+        value !== undefined ? { value } : name !== undefined ? { name } : {},
+      );
+      shown.push(value === undefined ? "..." : String(value));
+    }
+    path.text += `[${shown.join(", ")}]`;
+  }
+  return path;
+}
+
+/** Whether the storage of two paths overlaps; `counts`: whether an index may have a value. */
+function pathsOverlap(
+  a: StoredPath,
+  b: StoredPath,
+  counts: (index: StoredIndex, value: bigint) => boolean,
+): "yes" | "maybe" | "no" {
+  if (a.root !== b.root) return "no";
+  let certain = true;
+  const shared = Math.min(a.steps.length, b.steps.length);
+  for (let i = 0; i < shared; i++) {
+    const x = a.steps[i]!;
+    const y = b.steps[i]!;
+    if (typeof x === "string" || typeof y === "string") {
+      if (x !== y) return "no";
+      continue;
+    }
+    if (x.value !== undefined && y.value !== undefined) {
+      if (x.value !== y.value) return "no";
+      continue;
+    }
+    if (x.value !== undefined && !counts(y, x.value)) return "no";
+    if (y.value !== undefined && !counts(x, y.value)) return "no";
+    certain = false;
+  }
+  return certain ? "yes" : "maybe";
+}
+
+/** Types a FOR bound cannot have that a conversion would still take. */
+const FOR_BOUND_REFUSED = new Set(["REAL", "LREAL", "BOOL", "BIT"]);
+
 /** Elementary types with no integer value: dates, times and strings. */
 const NO_INTEGER_VALUE = new Set([
   "TIME",
@@ -1071,6 +1216,18 @@ function referenceShapeOf(type: AccessType): ReferenceShape | undefined {
   };
 }
 
+/** The refusal of `REF(a)`, `a` an ARRAY, into a REF_TO of something else. */
+function arrayReferenceMismatch(target: ReferenceShape): string {
+  return `Cannot assign a REF_TO of an ARRAY to ${describeReferenceShape(target)}: a REF_TO of an ARRAY is not a REF_TO of its element`;
+}
+
+/** What `__NEW(T)` gives: a POINTER TO T, whatever levels T has itself. */
+function createdPointerShape(value: NewExpression): ReferenceShape {
+  const type = value.allocationType;
+  const created = referenceShapeOf(type) ?? { chain: [], base: type.name };
+  return { ...created, chain: ["pointer_to", ...created.chain] };
+}
+
 /**
  * An ARRAY element as `refuseArrayArguments` keys it: type name, reference
  * levels and, for a STRING or WSTRING, its length (254 when none is
@@ -1129,6 +1286,14 @@ function adrThroughDereference(value: Expression): boolean {
       (inner.accessChain?.some((step) => step.kind === "dereference") ?? false))
   );
 }
+
+/** The string inputs of the functions that join or search strings (CONCAT: all of its inputs). */
+const STRING_PAIR_FUNCTIONS: ReadonlyMap<string, number> = new Map([
+  ["CONCAT", Infinity],
+  ["INSERT", 2],
+  ["REPLACE", 2],
+  ["FIND", 2],
+]);
 
 /** Standard functions comparing or selecting their arguments, by leading arguments to skip. */
 const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
@@ -1191,6 +1356,11 @@ const CHAR_SELECTION_FUNCTIONS: ReadonlySet<string> = new Set([
   "SEL",
   "MUX",
 ]);
+
+/** Whether the result of the standard function `name` is one of its arguments as is. */
+function yieldsItsArgument(name: string): boolean {
+  return name === "MOVE" || CHAR_SELECTION_FUNCTIONS.has(name);
+}
 
 /** The C++ storage of each integer and bit-string type (same storage, same C++ type). */
 const INTEGER_STORAGE: Readonly<Record<string, string>> = {
@@ -1256,6 +1426,12 @@ type OutputParams = Array<{
   output: boolean;
   fromLibrary?: boolean;
 }>;
+
+/** The upper-cased names of a callee's parameters: VAR_INPUT and VAR_IN_OUT, and VAR_OUTPUT. */
+interface ArgumentDirections {
+  inputs: ReadonlySet<string>;
+  outputs: ReadonlySet<string>;
+}
 
 /** A METHOD's or FUNCTION's VAR_INPUT, VAR_IN_OUT and VAR_OUTPUT, in order. */
 type MethodParams = Array<{
@@ -1594,6 +1770,14 @@ function isLongFormOf(to: string, from: string): boolean {
   );
 }
 
+/** Whether an operand of a comparison is itself one (`a < b` in `a < b < c`). */
+function isChainedComparison(operand: Expression): boolean {
+  const inner = unparenthesized(operand);
+  return (
+    inner.kind === "BinaryExpression" && COMPARISON_OPS.has(inner.operator)
+  );
+}
+
 function strictConversionMessage(from: string, to: string): string {
   return `Implicit conversion from ${from} to ${to} is not allowed; use ${conversionFunctionFor(from, to)}`;
 }
@@ -1707,6 +1891,8 @@ function bindsReference(value: Expression): boolean {
     isNullLiteral(value)
   );
 }
+/** The largest LINT: an untyped constant above it is a ULINT in C++. */
+const IEC_LINT_MAX = 9223372036854775807n;
 
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
@@ -1791,11 +1977,13 @@ export class TypeChecker {
     body: readonly TestStatement[],
     scope: Scope,
     ast: CompilationUnit | undefined,
+    caseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map(),
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.wholeTestBody = true;
+    this.caseLabelClashes = new Map(caseLabels);
     this.ast = ast;
     this.collectWriteTargets(body as readonly ASTNode[]);
     const nodes: readonly ASTNode[] = [...varBlocks, ...body];
@@ -1909,6 +2097,15 @@ export class TypeChecker {
       },
       value: mock.returnValue,
     };
+    if (fn.returnType === undefined) {
+      this.addError(
+        `FUNCTION '${fn.name}' has no result: MOCK_FUNCTION has none to replace`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
     this.currentReturn = { name: fn.name, type: fn.returnType };
     this.checkStatements([store], new SymbolScope("mock", scope));
     this.currentReturn = undefined;
@@ -1968,10 +2165,8 @@ export class TypeChecker {
       this.methodCallArgumentsOf(owner, expr.methodName) ??
       this.callMethodParametersOf(owner, expr.methodName);
     if (params !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(
-          params.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-        ),
+      this.refuseArgumentDirections(
+        this.argumentDirections(params),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -2119,7 +2314,13 @@ export class TypeChecker {
         this.resolveFieldTypeAnywhere(owner, step.name) ??
         this.numericPropertyType(owner, step.name);
       if (fieldType === undefined) {
-        this.reportUnknownMember(owner, step.name, expr, scope);
+        this.reportUnknownMember(
+          owner,
+          step.name,
+          expr,
+          scope,
+          step === steps[steps.length - 1],
+        );
         return;
       }
       type = fieldType;
@@ -2165,6 +2366,12 @@ export class TypeChecker {
           );
           const chain =
             this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+          this.convertAddressBehindPointer(
+            stmt.target,
+            this.storeTargetTypeName(stmt.target, target, scope),
+            stmt.value,
+            scope,
+          );
           if (
             this.reachesThroughDereference(stmt.target) ||
             chain.length === 0 ||
@@ -2431,14 +2638,15 @@ export class TypeChecker {
     if (type.typeKind === "elementary") {
       if (isGenericGroupType(type)) return;
       const name = canonicalElementaryName(
-        this.aliasBase((type as ElementaryType).name),
+        this.ordinalBase((type as ElementaryType).name),
       );
       if (
         name === "TIME" ||
         name === "LTIME" ||
         (name !== "REAL" &&
           name !== "LREAL" &&
-          (this.isIntegerType(type) || TABLE35_NUMBERS.has(name)))
+          (this.isIntegerType(this.elementaryTypes[name] ?? type) ||
+            TABLE35_NUMBERS.has(name)))
       ) {
         return;
       }
@@ -2667,6 +2875,7 @@ export class TypeChecker {
         this.currentProgram = prog;
         this.checkVarBlocks(prog.varBlocks, scope);
         this.checkStatements(prog.body, scope);
+        this.warnEscapingAddresses(prog, scope);
         for (const method of prog.methods) {
           const methodScope = this.symbolTables.getMethodScope(
             prog.name,
@@ -2682,7 +2891,8 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
-          this.warnOutlivingStores(
+          this.warnEscapingAddresses(method, methodScope ?? scope);
+          this.warnOutlivingInstances(
             method.varBlocks,
             method.body,
             methodScope ?? scope,
@@ -2699,10 +2909,13 @@ export class TypeChecker {
       if (scope) {
         this.checkVarBlocks(func.varBlocks, scope);
         this.checkAddressInitialOrder(func.varBlocks);
-        this.currentReturn = { name: func.name, type: func.returnType };
+        if (func.returnType) {
+          this.currentReturn = { name: func.name, type: func.returnType };
+        }
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
-        this.warnOutlivingStores(func.varBlocks, func.body, scope);
+        this.warnEscapingAddresses(func, scope);
+        this.warnOutlivingInstances(func.varBlocks, func.body, scope);
         this.currentReturn = undefined;
       }
     }
@@ -2726,6 +2939,7 @@ export class TypeChecker {
             : scope,
         );
         this.checkStatements(fb.body, scope);
+        this.warnEscapingAddresses(fb, scope);
 
         // Method bodies (use method scope for local variable resolution)
         for (const method of fb.methods) {
@@ -2743,7 +2957,8 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
-          this.warnOutlivingStores(
+          this.warnEscapingAddresses(method, methodScope ?? scope);
+          this.warnOutlivingInstances(
             method.varBlocks,
             method.body,
             methodScope ?? scope,
@@ -2807,19 +3022,21 @@ export class TypeChecker {
         );
       };
       walkAST(value, (node) => {
+        // Typed and checked as a statement's value already
+        if (this.elementExpressions.has(node as Expression)) return false;
         if (node.kind === "UnaryExpression") {
           const unary = node as UnaryExpression;
           this.refuseNegatedTimeConstant(unary, scope);
           this.refuseNotOfReal(unary, operandType(unary.operand));
-          return;
+          return undefined;
         }
         if (node.kind === "FunctionCallExpression") {
           this.checkInitialBoundCall(node as FunctionCallExpression, scope);
           this.refuseRealModCall(node as FunctionCallExpression, scope);
           this.checkInitialStandardCall(node as FunctionCallExpression, scope);
-          return;
+          return undefined;
         }
-        if (node.kind !== "BinaryExpression") return;
+        if (node.kind !== "BinaryExpression") return undefined;
         const expr = node as BinaryExpression;
         // Table 35 in a STRUCT field default or an initializer element
         this.withLeafOperandTypes(expr, scope, () => {
@@ -2851,13 +3068,14 @@ export class TypeChecker {
           !["=", "<>", "<", ">", "<=", ">="].includes(expr.operator) ||
           this.refusedMixedComparisons.has(expr)
         ) {
-          return;
+          return undefined;
         }
         const left = this.knownOperandType(expr.left, scope);
         const right = this.knownOperandType(expr.right, scope);
         if (left !== undefined && right !== undefined) {
           this.refuseMixedStringComparison(expr, left, right);
         }
+        return undefined;
       });
     };
     const blocks = (
@@ -3144,17 +3362,6 @@ export class TypeChecker {
       const cached = this.binaryChainCache.get(expr);
       if (cached !== undefined) expr.resolvedType = cached;
       return cached;
-    }
-    // A named constant folded into a STRUCT default keeps its declared type
-    if (
-      expr.kind === "ParenthesizedExpression" &&
-      expr.foldedConstant === true &&
-      expr.resolvedType !== undefined
-    ) {
-      const declared = expr.resolvedType;
-      this.inferType(expr, scope);
-      expr.resolvedType = declared;
-      return declared;
     }
     const inferred = this.inferType(expr, scope);
     // A TYPE alias of REFERENCE TO T reads and writes T, as the inline spelling
@@ -3558,6 +3765,8 @@ export class TypeChecker {
     context: string | undefined = this.currentFBName,
     initializer = false,
     throughPointer = false,
+    /** The step of `expr`'s access chain that names `member`. */
+    step?: { index: number; scope: Scope },
   ): boolean {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return true;
@@ -3609,7 +3818,16 @@ export class TypeChecker {
       return true;
     }
     // An instance initializer writes; an access path writes when it is the target.
-    const write = initializer || this.writeTargets.has(expr as Expression);
+    // A store behind an address the member holds only reads the member.
+    const write =
+      initializer ||
+      (this.writeTargets.has(expr as Expression) &&
+        (step === undefined ||
+          !this.leavesThroughAddress(
+            expr as VariableExpression | CallResultAccessExpression,
+            step.index,
+            step.scope,
+          )));
     if (
       (owner.kind === "input" &&
         (write ||
@@ -3643,12 +3861,21 @@ export class TypeChecker {
       (owner.access === "PRIVATE"
         ? context.toUpperCase() === ownerUpper
         : this.fbLineage(context).has(ownerUpper));
-    if (inside) return true;
+    if (inside && owner.kind !== "external") return true;
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return false;
     this.unknownMemberReported.add(key);
     const fb = `FUNCTION_BLOCK '${owner.name}'`;
+    if (inside) {
+      this.addError(
+        `'${member}' is a VAR_EXTERNAL of ${fb}: a global, not a member of an instance; write '${member}' alone`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return false;
+    }
     const message = {
       internal:
         owner.access === "PRIVATE"
@@ -3670,6 +3897,29 @@ export class TypeChecker {
       return true;
     }
     this.addError(message, span.startLine, span.startCol, span.file);
+    return false;
+  }
+
+  /** Whether `expr` goes on behind an address after step `index`: `a.p^`, `a.p[1]`, `a.ps[0]^.v`. */
+  private leavesThroughAddress(
+    expr: VariableExpression | CallResultAccessExpression,
+    index: number,
+    scope: Scope,
+  ): boolean {
+    const chain = expr.accessChain ?? [];
+    for (let i = index + 1; i < chain.length; i++) {
+      const step = chain[i]!;
+      if (step.kind === "dereference") return true;
+      if (
+        step.kind === "subscript" &&
+        this.isPointerToValue(
+          { ...expr, accessChain: chain.slice(0, i) } as typeof expr,
+          scope,
+        )
+      ) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -3886,7 +4136,7 @@ export class TypeChecker {
   }
 
   /** `THIS.x` / `SUPER.x` in a block: x may be a base's PRIVATE variable. */
-  private refuseSelfMember(expr: VariableExpression): void {
+  private refuseSelfMember(expr: VariableExpression, scope: Scope): void {
     const self = expr.name.toUpperCase();
     if (
       (self !== "THIS" && self !== "SUPER") ||
@@ -3910,7 +4160,15 @@ export class TypeChecker {
           type;
         continue;
       }
-      this.refuseInternalMember(type, step.name, expr);
+      this.refuseInternalMember(
+        type,
+        step.name,
+        expr,
+        this.currentFBName,
+        false,
+        false,
+        { index, scope },
+      );
       this.refuseMissingAccessor(
         this.aliasBase(type),
         step.name,
@@ -3946,19 +4204,19 @@ export class TypeChecker {
     name: string,
     expr: VariableExpression | CallResultAccessExpression,
     scope: Scope,
-    /** On a call result: `name` is its last selector. */
-    lastOfCallResult = false,
+    /** `name` is the last selector: a bit may be selected by it. */
+    isLast: boolean,
   ): void {
     if (!this.ast || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
     const memberUpper = name.toUpperCase();
-    if (memberUpper === "EN" || memberUpper === "ENO") return;
-    const upper = this.aliasBase(ownerName);
+    const upper = this.bitOwnerBase(ownerName);
+    // Every block and PROGRAM has an ENO; an EN only where it is declared
+    if (memberUpper === "ENO" && this.hasImplicitEno(upper)) return;
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     if (this.refuseMethodVariable(upper, name, expr)) return;
     if (this.refuseUncalledMethod(upper, name, expr)) return;
     let what: string | undefined;
-    let variableBit = false;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
     } else if (
@@ -3966,46 +4224,28 @@ export class TypeChecker {
     ) {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
-      const selectsBit =
-        getBitAccessWidth(canonicalElementaryName(upper)) !== undefined;
-      const constant =
-        sym?.kind === "constant" ||
-        (sym?.kind === "variable" &&
-          this.namedConstant(
-            {
-              kind: "VariableExpression",
-              sourceSpan: expr.sourceSpan,
+      if (sym?.kind === "constant" || sym?.kind === "variable") {
+        const bits = getBitAccessWidth(canonicalElementaryName(upper));
+        if (isLast) {
+          if (bits === undefined) {
+            this.reportMemberOnce(
+              `Bit access is not valid on type ${ownerName}`,
               name,
-              subscripts: [],
-              fieldAccess: [],
-              isDereference: false,
-            },
-            scope,
-          ) !== undefined);
-      if (constant || (sym?.kind === "variable" && !selectsBit)) {
-        const last =
-          expr.kind === "VariableExpression"
-            ? expr.fieldAccess[expr.fieldAccess.length - 1]
-            : lastOfCallResult
-              ? name
-              : undefined;
-        if (selectsBit && last?.toUpperCase() === memberUpper) {
-          expr.namedBitIndex = true;
+              expr,
+            );
+          } else {
+            expr.namedBitIndex = true;
+            this.checkNamedBitIndex(ownerName, bits, name, sym, expr, scope);
+          }
+          return;
         }
-        return;
       }
-      if (sym?.kind === "variable") variableBit = true;
-      what = `A value of type '${upper}'`;
+      // A subrange by its own name
+      const shown = this.aliasBase(ownerName) === upper ? upper : ownerName;
+      what = `A value of type '${shown}'`;
     } else if (this.resolveNamedType(upper).typeKind === "enum") {
       this.refuseEnumVariableMember(upper, name, expr);
       return;
-    } else if (
-      subrangeBounds(
-        upper,
-        (n) => this.symbolTables.lookupType(n)?.declaration,
-      ) !== undefined
-    ) {
-      what = `A value of type '${ownerName}'`;
     } else if (this.isClosedStruct(upper)) {
       what = `STRUCT '${upper}'`;
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
@@ -4014,18 +4254,97 @@ export class TypeChecker {
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
+    this.reportMemberOnce(`${what} has no member '${name}'`, name, expr);
+  }
+
+  /** Report `message` about the member or bit `name` of `expr`, once however often it is visited. */
+  private reportMemberOnce(
+    message: string,
+    name: string,
+    expr: { sourceSpan: SourceSpan },
+  ): void {
     const span = expr.sourceSpan;
-    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${memberUpper}`;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${name.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
-    this.addError(
-      variableBit
-        ? `'${name}' is a variable; the number of a bit is a constant`
-        : `${what} has no member '${name}'`,
-      span.startLine,
-      span.startCol,
-      span.file,
-    );
+    this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** The elementary type whose bits a value of `name` has: through aliases and subranges, a library's too; upper case. */
+  private bitOwnerBase(name: string): string {
+    return this.subrangeBase(this.aliasBase(name));
+  }
+
+  /**
+   * `w.K`: a bit is selected by an integer constant inside the value's width.
+   * A constant whose value is not known here is checked at run time.
+   */
+  private checkNamedBitIndex(
+    ownerName: string,
+    bits: number,
+    name: string,
+    found: ConstantSymbol | VariableSymbol,
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    delete expr.namedBitWidth;
+    // A VAR_EXTERNAL is the global it names, CONSTANT or not
+    const global =
+      found.isExternal === true
+        ? this.symbolTables.globalScope.lookup(name)
+        : undefined;
+    const sym =
+      global?.kind === "constant" || global?.kind === "variable"
+        ? global
+        : found;
+    if (sym.kind !== "constant" && sym.declaration?.libraryConstant !== true) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by the variable '${name}'`,
+        name,
+        expr,
+      );
+      return;
+    }
+    const type = sym.declaration.type;
+    const base = canonicalElementaryName(this.bitOwnerBase(type.name));
+    if (
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      base === "BOOL" ||
+      getBitAccessWidth(base) === undefined
+    ) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by '${name}' of type ${type.name}`,
+        name,
+        expr,
+      );
+      return;
+    }
+    // A VAR_INPUT CONSTANT has the value its call gives it
+    const value =
+      sym.kind === "constant" && sym.isInput === true
+        ? undefined
+        : foldIntegerConstant(
+            {
+              kind: "VariableExpression",
+              sourceSpan: expr.sourceSpan,
+              name,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+            },
+            global === undefined ? scope : this.symbolTables.globalScope,
+            true,
+          );
+    if (value === undefined) {
+      expr.namedBitWidth = bits;
+    } else if (value < 0n || value >= BigInt(bits)) {
+      this.reportMemberOnce(
+        `Bit index ${value} is out of range for type ${ownerName} (0..${bits - 1})`,
+        name,
+        expr,
+      );
+    }
   }
 
   /** `a.M`, a METHOD or ACTION of the block or INTERFACE `owner` that is not called: no value and no target. */
@@ -4058,6 +4377,7 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+    this.uncalledReported.set(expr, this.errors[this.errors.length - 1]!);
     return true;
   }
 
@@ -4302,6 +4622,32 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
+    // The other fields of a STRUCT, inherited ones too, hide globals in a field's default
+    for (const { definition } of ast.types) {
+      if (definition.kind !== "StructDefinition") continue;
+      const { fields } = definition;
+      const scopeOf = (declarations: VarDeclaration[]): Scope =>
+        this.configurationGlobalScope(
+          [{ declarations, isConstant: false, isRetain: false }],
+          false,
+        );
+      let all: Scope | undefined;
+      for (const field of fields) {
+        const value = field.initialValue;
+        if (value === undefined || value.kind === "LiteralExpression") continue;
+        const own = new Set(field.names.map((n) => n.toUpperCase()));
+        let namesOwn = false;
+        walkAST(value, (node) => {
+          namesOwn ||=
+            node.kind === "VariableExpression" &&
+            own.has((node as VariableExpression).name.toUpperCase());
+        });
+        const scope = namesOwn
+          ? scopeOf(fields.filter((f) => f !== field))
+          : (all ??= scopeOf(fields));
+        inScope(scope, () => visit(field, undefined));
+      }
+    }
     visit(ast, undefined);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
@@ -4312,8 +4658,14 @@ export class TypeChecker {
           this.symbolTables.globalScope,
         );
       }
+      if (t.defaultValue && this.resolveNamedType(t.name).typeKind !== "enum") {
+        this.typeInitializerElement(t.defaultValue, undefined);
+      }
       if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
+      }
+      if (t.definition.kind === "EnumDefinition") {
+        this.checkEnumTextValues(t.definition);
       }
       if (
         !this.strict &&
@@ -4340,9 +4692,13 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
-          this.typeInitializerCalls(t.defaultValue);
-          this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
-          this.checkEnumElementAssignment(t.name, t.defaultValue);
+          this.checkElementExpression(t.name, t.defaultValue);
+          if (!this.elementExpressions.has(t.defaultValue)) {
+            this.typeInitializerCalls(t.defaultValue);
+            this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
+            this.checkEnumElementAssignment(t.name, t.defaultValue);
+            this.gradeInitializerElement(t.name, t.defaultValue);
+          }
         }
         if (
           t.definition.arrayDimensions === undefined &&
@@ -4717,6 +5073,42 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** Elements typeInitializerElement has typed: a shared default is visited once per declaration. */
+  private typedElements = new WeakSet<Expression>();
+
+  /**
+   * Check and type an element's expression as a plain initial value's: its
+   * accesses, calls and operators. A literal and a bare name have checks of
+   * their own; `block` is the function block that declares it.
+   */
+  private typeInitializerElement(
+    value: Expression,
+    block: string | undefined,
+  ): void {
+    if (
+      value.kind === "ArrayLiteralExpression" ||
+      value.kind === "StructInitializerExpression" ||
+      value.kind === "LiteralExpression" ||
+      this.isBareName(value) ||
+      this.typedElements.has(value)
+    ) {
+      return;
+    }
+    this.typedElements.add(value);
+    const outer = this.currentFBName;
+    this.currentFBName = block;
+    this.typingInitializer = true;
+    try {
+      this.resolveExprType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+    } finally {
+      this.typingInitializer = false;
+      this.currentFBName = outer;
+    }
+  }
+
   /**
    * Report an element a structure initializer names that its STRUCT or
    * function block does not have, at any depth: `(zz := 1)`, `[(zz := 1)]`,
@@ -4731,13 +5123,7 @@ export class TypeChecker {
     /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
     fieldDefault = false,
   ): void {
-    // `[F().m]`: through the reference the call returns
-    if (nested && value.kind === "CallResultAccessExpression") {
-      this.resolveExprType(
-        value,
-        this.initializerScope ?? this.symbolTables.globalScope,
-      );
-    }
+    if (nested) this.typeInitializerElement(value, context);
     if (type !== undefined) {
       if (this.refuseUnfitReference(type, value, nested, fieldDefault)) return;
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
@@ -4929,9 +5315,22 @@ export class TypeChecker {
         this.checkStructElementAssignment(type.name, value);
       }
       // A scalar TYPE's own default copied in is checked (and converted) once, as that default
-      if (nested && !this.scalarTypeDefaults.has(value)) {
+      const typeDefault = this.scalarTypeDefaults.has(value);
+      // checkVarBlocks grades a variable of an elementary type; of one of its
+      // aliases what is no expression, but for a duration or date made long
+      const ofAlias =
+        !nested &&
+        !typeDefault &&
+        this.elementaryTypes[type.name.toUpperCase()] === undefined;
+      if ((nested || ofAlias) && !typeDefault) {
+        this.checkElementExpression(type.name, value);
+      }
+      if (this.elementExpressions.has(value)) return;
+      if (nested && !typeDefault) {
         this.typeInitializerCalls(value);
         this.refuseElementOfOtherKind(type.name, value);
+      } else if (ofAlias) {
+        this.refuseElementOfOtherKind(type.name, value, false, true);
       }
       if (nested) this.checkEnumElementAssignment(type.name, value);
       // An array or structure initializer's element: fit and real powers
@@ -5014,13 +5413,11 @@ export class TypeChecker {
       if (this.isClosedStruct(upper)) {
         what = `STRUCT '${upper}'`;
       } else if (
-        memberUpper !== "EN" &&
         memberUpper !== "ENO" &&
         this.isClosedFunctionBlock(upper, memberUpper)
       ) {
         what = `Function block '${upper}'`;
       } else if (
-        memberUpper !== "EN" &&
         memberUpper !== "ENO" &&
         this.isClosedFunctionBlock(upper, "")
       ) {
@@ -5136,6 +5533,27 @@ export class TypeChecker {
       this.libraryMemberDeclaredType(upper, name) ??
       this.libraryStructFieldType(upper, name);
     return type && { ...type, referenceKind: type.referenceKind ?? "none" };
+  }
+
+  /**
+   * The type a subscript after the steps of `expr` indexes, from the declared
+   * type `root` of its variable: aliases and a REFERENCE TO followed. Undefined
+   * when a step does not resolve and for a pointer, which `p[i]` moves.
+   */
+  subscriptedType(
+    root: AccessType,
+    expr: VariableExpression,
+  ): AccessType | undefined {
+    let type = resolveAccessType(root, expr, this.memberOrPropertyLookup);
+    for (let depth = 0; type !== undefined && depth < 32; depth++) {
+      if (type.referenceKind === "reference_to") type = dereferenced(type);
+      if ((type.referenceKind ?? "none") !== "none") return undefined;
+      if (type.arrayDimensions !== undefined) return type;
+      const alias = this.typeAliasDefinition(type.name);
+      if (alias === undefined || alias.name === type.name) return type;
+      type = alias;
+    }
+    return type;
   }
 
   /** Element defaults already checked as an ARRAY initializer's padding. */
@@ -5275,7 +5693,12 @@ export class TypeChecker {
         above === 0 &&
         form !== undefined &&
         elementLevels > 0 &&
-        list.elements.every((e) => e.kind === "ArrayLiteralExpression")
+        list.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+        list.elements.every(
+          (e) =>
+            e.kind === "ArrayLiteralExpression" ||
+            this.initializerLevels.get(e) === elementLevels,
+        )
       ) {
         list.elementsAreArrays = true;
       }
@@ -5373,7 +5796,7 @@ export class TypeChecker {
     if (name.includes(".") || call.instance !== undefined) return undefined;
     const fn = this.symbolTables.lookupFunction(name);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return fn.returnType.typeKind === "elementary" ? 0 : undefined;
+      return fn.returnType?.typeKind === "elementary" ? 0 : undefined;
     }
     // SEL, MUX and MOVE pass on a value, which may be an ARRAY
     if (name === "SEL" || name === "MUX" || name === "MOVE") {
@@ -5463,7 +5886,7 @@ export class TypeChecker {
         this.findUserFunction(name) !== undefined ||
         this.symbolTables.lookupFunction(name) !== undefined ||
         this.stdRegistry?.isStandardFunction(name) === true ||
-        RUNTIME_CALLABLE_NAMES.has(name.toUpperCase()) ||
+        isRuntimeCallable(name.toUpperCase()) ||
         TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
         // A system operator's name has its own message
         vendorOperatorNamed(name.toUpperCase()) !== undefined)
@@ -5549,6 +5972,8 @@ export class TypeChecker {
     );
     const kind = strictKind(target);
     if (kind === undefined || kind === "real") return false;
+    // Its own warning says what a BOOL holds
+    if (kind === "bool" && !this.profileSelected) return false;
     if (this.realConstantsGraded.has(value)) return true;
     this.realConstantsGraded.add(value);
     const { startLine, startCol, file } = value.sourceSpan;
@@ -5611,6 +6036,125 @@ export class TypeChecker {
     }
   }
 
+  /** The operators and calls {@link checkElementExpression} typed and graded, or refused. */
+  private readonly elementExpressions = new WeakSet<Expression>();
+
+  /**
+   * An operator or standard function's call as an ARRAY's, STRUCT's or FB's
+   * element, a TYPE's default or the initial value of an alias or subrange:
+   * typed and graded as the same value is in a statement. A value of another
+   * kind (a duration into a number) is typed only; its own check converts it.
+   */
+  private checkElementExpression(targetName: string, value: Expression): void {
+    const inner = unparenthesized(value);
+    if (
+      this.elementExpressions.has(value) ||
+      (inner.kind !== "BinaryExpression" &&
+        inner.kind !== "UnaryExpression" &&
+        inner.kind !== "FunctionCallExpression")
+    ) {
+      return;
+    }
+    // Graded by gradeRealConstant
+    if (!this.strict && this.realConstantType(value) !== undefined) return;
+    const subrange = this.subrangeThroughAliases(targetName.toUpperCase());
+    const named =
+      subrange !== undefined ? this.subrangeBase(subrange) : targetName;
+    const target =
+      this.elementaryTypes[
+        canonicalElementaryName(this.elementaryAliasName(named))
+      ];
+    if (target === undefined) return;
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    // `K(3)` of a constant or variable: the analyzer names what is called
+    let callsValue = false;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const called = scope.lookup(
+        (node as FunctionCallExpression).functionName,
+      )?.kind;
+      callsValue ||= called === "variable" || called === "constant";
+    });
+    if (callsValue) return;
+    const errors = this.errors.length;
+    // What `--strict` alone refuses inside the value is not checked here
+    this.typingInitializer = true;
+    const type = this.resolveExprType(value, scope);
+    this.typingInitializer = false;
+    if (this.errors.length > errors) {
+      this.elementExpressions.add(value);
+      return;
+    }
+    if (type?.typeKind !== "elementary") return;
+    const source =
+      this.elementaryTypes[
+        canonicalElementaryName(
+          this.elementaryAliasName((type as ElementaryType).name),
+        )
+      ];
+    if (
+      source === undefined ||
+      isTemporalOrText(source) !== isTemporalOrText(target) ||
+      // TIME into LTIME and the like: converted by their own check, but LTIME into TIME
+      (isTemporalOrText(target) &&
+        source !== target &&
+        !(source.name === "LTIME" && target.name === "TIME"))
+    ) {
+      return;
+    }
+    this.elementExpressions.add(value);
+    this.markRealStore(targetName, type, value, false);
+    this.ltimeStores.add(value);
+    this.validateAssignment(
+      target,
+      type,
+      {
+        kind: "VariableExpression",
+        sourceSpan: value.sourceSpan,
+        name: targetName,
+        fieldAccess: [],
+        subscripts: [],
+        isDereference: false,
+      },
+      value,
+    );
+    this.relaxElementRefusal(errors, source, target, value);
+  }
+
+  /**
+   * A number an element's type does not take implicitly (`INT#5` into a
+   * UDINT) is stored as it is: a warning where it may fit, an error where it
+   * is a negative constant, and under iec-3 and --strict.
+   */
+  private relaxElementRefusal(
+    from: number,
+    source: ElementaryType,
+    target: ElementaryType,
+    value: Expression,
+  ): void {
+    if (this.strict || this.inOutErrors || isTemporalOrText(target)) return;
+    const refusal = this.errors[from];
+    if (
+      refusal === undefined ||
+      this.errors.length !== from + 1 ||
+      !refusal.message.startsWith("Cannot assign ")
+    ) {
+      return;
+    }
+    const constant = foldIntegerConstant(
+      value,
+      this.initializerScope ?? this.symbolTables.globalScope,
+    );
+    if (constant !== undefined && constant < 0n) return;
+    this.errors.length = from;
+    this.addWarning(
+      `${refusal.message} without a conversion; use ${source.name}_TO_${target.name}`,
+      refusal.line,
+      refusal.column,
+      refusal.file,
+    );
+  }
+
   /**
    * An array or structure initializer element of a number kind, graded as a
    * scalar initial value is: the implicit narrowing warning (`[DINT#5]` into
@@ -5653,9 +6197,23 @@ export class TypeChecker {
         vName = (named.type as ElementaryType).name;
       }
     }
+    // A named constant folded into a STRUCT default keeps its declared type
+    let folded = value;
+    while (folded.kind === "ParenthesizedExpression") {
+      if (
+        folded.foldedConstant === true &&
+        folded.resolvedType?.typeKind === "elementary"
+      ) {
+        vName = (folded.resolvedType as ElementaryType).name;
+        break;
+      }
+      folded = folded.expression;
+    }
     if (vName === undefined) return;
     const v = canonicalElementaryName(this.elementaryAliasName(vName));
     if (v === t || this.elementaryTypes[v] === undefined) return;
+    this.markRealStore(targetName, this.elementaryTypes[v], value, false);
+    if (this.refuseSignedElement(t, v, value)) return;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
     if (tKind === undefined || vKind === undefined) return;
@@ -5667,6 +6225,7 @@ export class TypeChecker {
       this.addStrictError(strictConversionMessage(v, t), value);
       return;
     }
+    this.warnNumberIntoBool(t, value);
     // An untyped literal adapts to any number or bit string, as in an assignment
     if (
       !isNarrowingConversion(t, v) ||
@@ -5692,6 +6251,58 @@ export class TypeChecker {
     );
   }
 
+  /** `b := 2`: an untyped number other than 0 and 1 stored in a BOOL. */
+  private warnNumberIntoBool(targetName: string, value: Expression): void {
+    const literal = unparenthesized(value);
+    if (
+      targetName.toUpperCase() !== "BOOL" ||
+      literal.kind !== "LiteralExpression" ||
+      (literal.typePrefix ?? "") !== "" ||
+      (literal.literalType !== "INT" && literal.literalType !== "REAL") ||
+      literal.value === 0 ||
+      literal.value === 1
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = value.sourceSpan;
+    this.addWarning(
+      `The number ${literal.rawValue} stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /** `INT#-1` or a typed constant of a signed type into an unsigned element. True when reported. */
+  private refuseSignedElement(
+    target: string,
+    source: string,
+    value: Expression,
+  ): boolean {
+    const to = this.elementaryTypes[target]!;
+    const from = this.elementaryTypes[source]!;
+    if (
+      this.isUntypedNumericLiteral(value) ||
+      !["SINT", "INT", "DINT", "LINT"].includes(source) ||
+      !["USINT", "UINT", "UDINT", "ULINT"].includes(target) ||
+      _isAssignable(to, from) ||
+      // Only warned about, as in a statement
+      isNarrowingConversion(target, source)
+    ) {
+      return false;
+    }
+    const errors = this.errors.length;
+    const span = value.sourceSpan;
+    this.addError(
+      `Cannot assign ${source} to ${target}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    this.relaxElementRefusal(errors, from, to, value);
+    return true;
+  }
+
   /**
    * An array, STRUCT or FB initializer element, a STRUCT field's default or a
    * TYPE's default whose elementary type is of another kind than its target.
@@ -5710,6 +6321,8 @@ export class TypeChecker {
     targetName: string,
     value: Expression,
     typeDefault = false,
+    /** Only the conversion into the long form (TIME into LTIME). */
+    widenOnly = false,
   ): void {
     const shortName = (upper: string): string =>
       ({
@@ -5798,7 +6411,7 @@ export class TypeChecker {
         }
         return;
       }
-      if (from === `L${to}` && from !== "LTIME") {
+      if (!widenOnly && from === `L${to}` && from !== "LTIME") {
         // A TYPE default of one builds: it warns and is converted, as by the
         // conversion it names (the raw long value was stored before)
         if (typeDefault && !this.strict && !this.inOutErrors) {
@@ -5821,6 +6434,7 @@ export class TypeChecker {
       }
       return;
     }
+    if (widenOnly) return;
     const temporal = (k: string): boolean =>
       k === "duration" || k === "date" || k === "tod" || k === "dt";
     const convertible =
@@ -6246,6 +6860,7 @@ export class TypeChecker {
       fail(
         `Cannot assign ${typeNameUtil(valueType)} to ${typeNameUtil(target)}`,
       );
+      this.hint(...this.enumStoreFeatures(target, valueType));
     }
   }
 
@@ -6444,10 +7059,23 @@ export class TypeChecker {
         this.refuseValuelessMethodCall(expr, scope);
         return type;
       }
-      case "CallResultAccessExpression":
-        return this.inferCallResultAccessType(expr, scope);
+      case "CallResultAccessExpression": {
+        const before = this.errors.length;
+        const type = this.inferCallResultAccessType(expr, scope);
+        if (this.errors.length === before) {
+          this.checkSubscriptsBehindAddress(expr, scope);
+        }
+        return type;
+      }
       case "ParenthesizedExpression": {
         const { expression } = expr;
+        // A named constant folded into a STRUCT default keeps its declared type
+        const declared =
+          expr.foldedConstant === true ? expr.resolvedType : undefined;
+        if (declared !== undefined) {
+          this.inferType(expression, scope);
+          return declared;
+        }
         // `(K)` in a STRUCT default: K's folded value keeps its declared type
         const inner =
           expression.kind === "ParenthesizedExpression"
@@ -6480,7 +7108,8 @@ export class TypeChecker {
         const operandType = this.resolveExprType(expr.operand, scope);
         if (
           !this.referenceToInitializers.has(expr) &&
-          this.refusePropertyAddress(expr.operand, "REF()", scope)
+          (this.refusePropertyAddress(expr.operand, "REF()", scope) ||
+            this.refuseNoAddress(expr.operand, "REF()", scope))
         ) {
           return undefined;
         }
@@ -6540,10 +7169,17 @@ export class TypeChecker {
         return undefined;
       }
       case "NewExpression": {
-        if (expr.arraySize) this.resolveExprType(expr.arraySize, scope);
+        if (expr.arraySize) {
+          this.resolveExprType(expr.arraySize, scope);
+          this.checkNewLength(expr.arraySize, scope);
+        }
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
         this.checkDynamicCreation(expr);
-        const itf = this.interfaceNameOf(expr.allocationType.name);
+        const allocated = referenceShapeOf(expr.allocationType);
+        const plain = (allocated?.chain.length ?? 0) === 0;
+        const itf = plain
+          ? this.interfaceNameOf(expr.allocationType.name)
+          : undefined;
         if (itf !== undefined && !this.interfaceAddressReported.has(expr)) {
           this.interfaceAddressReported.add(expr);
           this.addError(
@@ -6553,8 +7189,11 @@ export class TypeChecker {
             expr.sourceSpan.file,
           );
         }
+        if (this.refuseNewReference(expr)) return undefined;
         const allocType =
-          this.elementaryTypes[expr.allocationType.name.toUpperCase()];
+          allocated !== undefined && !plain
+            ? this.referenceShapeType(allocated)
+            : this.elementaryTypes[expr.allocationType.name.toUpperCase()];
         if (allocType) {
           const refType: ReferenceType = {
             typeKind: "reference",
@@ -6604,7 +7243,9 @@ export class TypeChecker {
       }
       return;
     }
-    if (value.resolvedType !== undefined) return;
+    if (value.resolvedType !== undefined || this.typedElements.has(value)) {
+      return;
+    }
     let calls = false;
     walkAST(value, (node) => {
       calls ||=
@@ -7093,7 +7734,8 @@ export class TypeChecker {
         ["none", "reference_to"].includes(type.referenceKind ?? "none");
       given = plain ? type.name : undefined;
     } else if (value.kind === "NewExpression") {
-      given = value.allocationType.name;
+      const created = this.aliasExpandedShape(createdPointerShape(value));
+      given = created.chain.length === 1 ? created.base : undefined;
     } else if (isBareThis(value)) {
       given = this.currentFBName;
     } else {
@@ -7515,6 +8157,7 @@ export class TypeChecker {
   ): IECType | undefined {
     this.refuseInheritedPrivateProperty(expr, scope);
     this.refuseEnumValueSelection(expr, scope);
+    this.checkSubscriptsBehindAddress(expr, scope);
     // `E#a` names the enumeration E, also beside a variable named `e`
     if (expr.typedLiteral === true && expr.fieldAccess.length === 1) {
       const enumType = this.symbolTables.lookupType(expr.name)?.resolvedType;
@@ -7620,7 +8263,7 @@ export class TypeChecker {
     }
     let selfAccess = false;
     if (symbol === undefined) {
-      this.refuseSelfMember(expr);
+      this.refuseSelfMember(expr, scope);
       const selfSymbol = this.selfAccessSymbol(expr);
       if (selfSymbol === undefined) {
         // Don't report error here — Pass 3 undeclared-variable check handles this
@@ -7756,6 +8399,7 @@ export class TypeChecker {
             this.currentFBName,
             false,
             true,
+            { index, scope },
           );
         }
         pointee = undefined;
@@ -7808,7 +8452,15 @@ export class TypeChecker {
               ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
               : undefined;
           if (!propertyChain && !fillsResult) {
-            this.refuseInternalMember(currentTypeName, step.name, expr);
+            this.refuseInternalMember(
+              currentTypeName,
+              step.name,
+              expr,
+              this.currentFBName,
+              false,
+              false,
+              { index, scope },
+            );
           }
           this.refuseMissingAccessor(
             this.aliasBase(currentTypeName),
@@ -7858,9 +8510,14 @@ export class TypeChecker {
                   step.name,
                   expr,
                   scope,
+                  index === expr.accessChain.length - 1,
                 );
               }
-              currentType = undefined;
+              // A bit selected by a named constant (`w.K`)
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -7895,6 +8552,7 @@ export class TypeChecker {
               expr.stringElement = true;
               step.stringElement = true;
               if (selfAccess) annotatedSelfAccess = true;
+              this.refuseStringUnitIndex(expr, index, step.indices[0], scope);
               if (this.rawStringBaseAt(expr, index, symbol)) {
                 step.rawStringBase = true;
               }
@@ -8121,9 +8779,18 @@ export class TypeChecker {
               currentType = this.resolveNamedType(fieldType);
             } else {
               if (currentType?.typeKind !== "reference") {
-                this.reportUnknownMember(currentTypeName, field, expr, scope);
+                this.reportUnknownMember(
+                  currentTypeName,
+                  field,
+                  expr,
+                  scope,
+                  index === expr.fieldAccess.length - 1 && !expr.isDereference,
+                );
               }
-              currentType = undefined;
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -8160,6 +8827,65 @@ export class TypeChecker {
       expr.resolvedType = currentType;
     }
     return currentType;
+  }
+
+  /** Whether `type` is, through aliases, a POINTER TO or REF_TO. */
+  namesAddress(
+    type: Pick<AccessType, "name"> &
+      Partial<Pick<AccessType, "referenceKind" | "referenceChain">>,
+  ): boolean {
+    const own = type.referenceChain?.[0] ?? type.referenceKind ?? "none";
+    const outer =
+      own !== "none"
+        ? own
+        : this.aliasExpandedShape({ chain: [], base: type.name }).chain[0];
+    return outer === "pointer_to" || outer === "ref_to";
+  }
+
+  /**
+   * The subscripts of `expr` behind an address (`p^[1]`, `s.p^.m[1]`, `p[0][1]`):
+   * an ARRAY takes one index per dimension, a value none. It reaches through
+   * THIS, PROPERTYs and calls, where refuseUnfitIndex has no declaration.
+   */
+  private checkSubscriptsBehindAddress(
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    const chain = expr.accessChain ?? [];
+    let behind = false;
+    for (const [i, step] of chain.entries()) {
+      if (step.kind === "dereference") behind = true;
+      if (step.kind !== "subscript") continue;
+      const steps = chain.slice(0, i);
+      const type =
+        expr.kind === "CallResultAccessExpression"
+          ? this.callResultAccessType(expr, steps, scope)
+          : this.accessedDeclaredType({ ...expr, accessChain: steps }, scope);
+      if (type === undefined) return;
+      if (this.namesAddress(type)) {
+        behind = true;
+        continue;
+      }
+      if (!behind) continue;
+      const why = this.unfitIndexText(type, step.indices.length);
+      if (why === undefined) continue;
+      this.unfitIndexes.add(expr);
+      const indexed = this.chainText({
+        name:
+          expr.kind === "VariableExpression"
+            ? expr.name
+            : this.callText(expr.call),
+        accessChain: steps,
+        fieldAccess: [],
+        subscripts: [],
+      });
+      const span = expr.sourceSpan;
+      const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:subscript`;
+      if (this.unknownMemberReported.has(key)) return;
+      this.unknownMemberReported.add(key);
+      this.refuseIndex(indexed, why, span);
+      return;
+    }
   }
 
   /** `p[i]`: the target of `pointer`, as `p^`, marked on the step; its type. */
@@ -8505,7 +9231,7 @@ export class TypeChecker {
         return refuse("dereference", currentTypeName);
       if (/^\d+$/.test(step.name)) {
         const bits = getBitAccessWidth(
-          canonicalElementaryName(this.aliasBase(currentTypeName)),
+          canonicalElementaryName(this.bitOwnerBase(currentTypeName)),
         );
         if (bits === undefined) return refuse("bit", currentTypeName);
         if (Number(step.name) >= bits) {
@@ -8526,7 +9252,15 @@ export class TypeChecker {
         currentTypeName,
         step.name,
       );
-      this.refuseInternalMember(currentTypeName, step.name, expr);
+      this.refuseInternalMember(
+        currentTypeName,
+        step.name,
+        expr,
+        this.currentFBName,
+        false,
+        false,
+        { index: expr.accessChain.indexOf(step), scope },
+      );
       this.refuseMissingAccessor(
         this.aliasBase(currentTypeName),
         step.name,
@@ -8574,7 +9308,16 @@ export class TypeChecker {
       currentType = this.resolveNamedType(fieldType);
     }
     if (written) {
-      const stored = this.callResultAccessType(expr, steps, scope);
+      // A bit is stored into the value it belongs to
+      const last = steps[steps.length - 1];
+      const bit =
+        last?.kind === "field" &&
+        (/^\d+$/.test(last.name) || expr.namedBitIndex === true);
+      const stored = this.callResultAccessType(
+        expr,
+        bit ? steps.slice(0, -1) : steps,
+        scope,
+      );
       if (stored !== undefined) expr.storeType = stored;
     }
     // The last step itself is a pointer or reference
@@ -8613,9 +9356,9 @@ export class TypeChecker {
       // A string alias keeps its name: it is held raw
       return this.pointerAliasDefinition(type.name) ?? type;
     };
+    this.checkStringUnitRange(typeAt(at), step.indices[0], scope);
     if (this.stringUnits) {
       step.stringUnit = true;
-      this.checkStringUnitRange(typeAt(at), step.indices[0]);
       return element;
     }
     step.stringElement = true;
@@ -8700,28 +9443,34 @@ export class TypeChecker {
       return undefined;
     }
     return this.selectedPointerType(
-      stripEnEno([...call.arguments]).slice(1),
+      stripEnEno([...call.arguments])
+        .slice(1)
+        .filter((arg) => !arg.isOutput)
+        .map((arg) => arg.value),
       scope,
     );
   }
 
   /** The pointer or REF_TO type SEL/MUX `inputs` select (a REF_TO input's first). */
   private selectedPointerType(
-    inputs: readonly Argument[],
+    inputs: readonly Expression[],
     scope: Scope,
   ): AccessType | undefined {
     const userAdr = this.findUserFunction("ADR") !== undefined;
     let pointer: AccessType | undefined;
-    for (const arg of inputs) {
-      if (arg.isOutput || isAdrCall(arg.value, userAdr)) continue;
+    for (const value of inputs) {
+      if (isAdrCall(value, userAdr)) continue;
       if (
-        unparenthesized(arg.value).kind !== "RefExpression" &&
-        this.selectionPointerSignature(arg.value, scope) === undefined
+        unparenthesized(value).kind !== "RefExpression" &&
+        this.selectionPointerSignature(value, scope) === undefined
       ) {
         continue;
       }
-      let type = this.selectionAccessType(arg.value, scope);
+      let type =
+        this.selectionAccessType(value, scope) ??
+        this.selectionResultAccessType(unparenthesized(value), scope);
       if (type === undefined) continue;
+      type = this.expandAccessAlias(type);
       // A REFERENCE TO a pointer is used as the pointer
       const levels = accessLevels(type);
       if (levels[0] === "reference_to" && levels.length > 1) {
@@ -9112,6 +9861,17 @@ export class TypeChecker {
       this.checkMixedSignComparison(expr);
     }
     this.checkMixedSignDivision(expr);
+    if (expr.operator === "/" || expr.operator === "MOD") {
+      const found = this.constantPastLint(expr.left, expr.right);
+      if (found !== undefined) {
+        this.warnConstantPastLint(
+          expr,
+          `'${expr.operator}'`,
+          found,
+          "computed as ULINT, where a negative value counts as a large one",
+        );
+      }
+    }
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
     if (
@@ -9215,7 +9975,11 @@ export class TypeChecker {
       ) {
         this.checkStrictArithmetic(expr, l, r);
       }
-      return undefined;
+      this.checkBoolOperand(expr, l, r, scope);
+      // `p <> NULL`: a comparison is a BOOL whatever its operands are
+      return COMPARISON_OPS.has(expr.operator)
+        ? ELEMENTARY_TYPES["BOOL"]
+        : undefined;
     }
 
     // CHAR and WCHAR: compared only with their own type, no arithmetic.
@@ -9253,6 +10017,7 @@ export class TypeChecker {
     ) {
       this.checkStrictArithmetic(expr, leftType, rightType);
     }
+    this.checkBoolOperand(expr, leftType, rightType, scope);
     if (expr.operator === "**")
       this.checkPowerOperands(expr, leftType, rightType);
     // TwinCAT/CODESYS relax enumeration arithmetic and comparisons with
@@ -9495,6 +10260,95 @@ export class TypeChecker {
       message: `Argument '${param}' of '${nameUpper}' expects ${expected}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
       at: value,
     };
+  }
+
+  /** Runtime helper calls whose arguments were checked. */
+  private runtimeHelperChecked = new WeakSet<FunctionCallExpression>();
+
+  /**
+   * A call of a date or time helper of the runtime no declaration names
+   * (`GT_TIME(a, b)`): its arguments are checked, all of the length of the
+   * first one, as the C++ helper takes them. The type of its result.
+   */
+  private runtimeHelperCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    const helper = RUNTIME_HELPERS.get(nameUpper);
+    if (helper === undefined || !this.callsStandardName(expr, nameUpper)) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const names = args.map((a) => this.temporalArgumentName(a, scope));
+    const long = names[0] !== undefined && LONG_TYPES.has(names[0]);
+    const inForm = (kind: string): string =>
+      long ? (TABLE35_LONG[kind] ?? kind) : kind;
+    const result = this.elementaryTypes[inForm(helper.result)];
+    if (this.runtimeHelperChecked.has(expr)) return result;
+    this.runtimeHelperChecked.add(expr);
+    // Its names were refused when the arguments were bound
+    if (this.unboundStdFunctionCalls.has(expr)) return result;
+    const required = helper.inputs.filter((p) => p.optional !== true).length;
+    if (args.length < required || args.length > helper.inputs.length) {
+      const list = helper.inputs
+        .map(
+          (p) =>
+            `${p.name} : ${p.takes.map((k) => (k === "INTEGER" ? "ANY_INT" : k)).join(" or ")}`,
+        )
+        .join(", ");
+      const { startLine, startCol, file } = expr.sourceSpan;
+      this.addError(
+        `'${nameUpper}' takes ${list}; ${args.length} given`,
+        startLine,
+        startCol,
+        file,
+      );
+      return result;
+    }
+    args.forEach(({ value }, i) => {
+      const input = helper.inputs[i]!;
+      const given = names[i];
+      if (given === "unknown") return;
+      const base = given === undefined ? undefined : this.subrangeBase(given);
+      const integer =
+        base !== undefined &&
+        (INTEGER_STORAGE[base] !== undefined || base === "__XWORD");
+      const fits = input.takes.some((kind) =>
+        kind === "INTEGER"
+          ? integer
+          : i === 0
+            ? base === kind || base === TABLE35_LONG[kind]
+            : base === inForm(kind),
+      );
+      if (fits) return;
+      const expected = input.takes
+        .map((kind) =>
+          kind === "INTEGER"
+            ? "ANY_INT"
+            : i === 0
+              ? `${kind} or ${TABLE35_LONG[kind]!}`
+              : inForm(kind),
+        )
+        .join(" or ");
+      const { message } = this.wrongTable35Argument(
+        nameUpper,
+        input.name,
+        expected,
+        value,
+      );
+      const { startLine, startCol, file } = value.sourceSpan;
+      // C++ takes a BOOL and cuts a REAL
+      const converts =
+        input.takes.includes("INTEGER") &&
+        (base === "BOOL" || base === "REAL" || base === "LREAL");
+      if (converts && !this.strict && !this.inOutErrors) {
+        this.addWarning(message, startLine, startCol, file);
+      } else {
+        this.addError(message, startLine, startCol, file);
+      }
+    });
+    return result;
   }
 
   /**
@@ -10381,13 +11235,29 @@ export class TypeChecker {
           stack.pop();
           continue;
         }
-        if (this.untypedConstantKind(cur) === "INT") {
+        // A named constant folded into a STRUCT default keeps its declared type
+        if (
+          cur.kind === "ParenthesizedExpression" &&
+          cur.foldedConstant === true
+        ) {
+          this.untypedBitCache.set(cur, false);
+          result = false;
+          stack.pop();
+          continue;
+        }
+        if (
+          this.untypedConstantKind(cur) === "INT" &&
+          !this.holdsFoldedConstant(cur)
+        ) {
           this.untypedBitCache.set(cur, true);
           result = true;
           stack.pop();
           continue;
         }
-        if (cur.kind === "ParenthesizedExpression") {
+        if (
+          cur.kind === "ParenthesizedExpression" &&
+          cur.foldedConstant !== true
+        ) {
           f.phase = 1;
           stack.push({ e: cur.expression, phase: 0 });
           continue;
@@ -10435,6 +11305,19 @@ export class TypeChecker {
       stack.pop();
     }
     return result;
+  }
+
+  /** Whether `expr`, in an initial value, has a named constant folded into a STRUCT default. */
+  private holdsFoldedConstant(expr: Expression): boolean {
+    if (this.initializerScope === undefined) return false;
+    let found = false;
+    walkAST(expr, (node) => {
+      found ||=
+        node.kind === "ParenthesizedExpression" &&
+        (node as ParenthesizedExpression).foldedConstant === true;
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /**
@@ -10614,11 +11497,17 @@ export class TypeChecker {
     const sym = scope.lookup(expr.name);
     const declared =
       sym?.kind === "variable" || sym?.kind === "constant"
-        ? (sym.declaration as VarDeclaration | undefined)
-        : this.selfAccessDeclaration(expr);
-    if (!declared) return undefined;
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.selfAccessDeclaration(expr)?.type;
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(expr)
+        ? this.resultVariableType(expr.name)
+        : undefined);
+    if (!root) return undefined;
     const type = resolveAccessType(
-      this.bitAliasTarget(declared.type),
+      this.bitAliasTarget(root),
       expr,
       this.aliasedMemberLookup,
     );
@@ -10811,7 +11700,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     const fn = this.symbolTables.lookupFunction(upper);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return isGenericGroupType(fn.returnType)
+      return fn.returnType === undefined || isGenericGroupType(fn.returnType)
         ? undefined
         : this.numericOperandKind(expr, fn.returnType, scope);
     }
@@ -10931,7 +11820,7 @@ export class TypeChecker {
           )
         : undefined;
     const operand = reference ?? pointer;
-    if (operand === undefined) return false;
+    if (operand === undefined) return this.refuseAddressOffset(expr, scope);
     // `NOT r` is told as `r AND 1` is
     this.addError(
       expr.operator === "NOT"
@@ -10946,6 +11835,65 @@ export class TypeChecker {
     this.refusedReferenceArithmetic.add(expr);
     this.refusedArithmeticEpoch++;
     return true;
+  }
+
+  /**
+   * `p + 1.5`, `ADR(x) - t`: an address is offset by an integer or a bit
+   * string, not by a REAL, BOOL, date, time, string or composite. True when refused.
+   */
+  private refuseAddressOffset(
+    expr: BinaryExpression | UnaryExpression,
+    scope: Scope,
+  ): boolean {
+    if (
+      expr.kind !== "BinaryExpression" ||
+      (expr.operator !== "+" && expr.operator !== "-")
+    ) {
+      return false;
+    }
+    for (const [address, offset] of [
+      [expr.left, expr.right],
+      [expr.right, expr.left],
+    ] as const) {
+      if (!this.isAddressValue(address, scope)) continue;
+      const what = this.nonOffsetKind(offset, scope);
+      if (what === undefined) continue;
+      const { startLine, startCol, file } = offset.sourceSpan;
+      this.addError(
+        `An address can only be offset by + or - an integer, not by ${what}`,
+        startLine,
+        startCol,
+        file,
+      );
+      this.refusedReferenceArithmetic.add(expr);
+      this.refusedArithmeticEpoch++;
+      return true;
+    }
+    return false;
+  }
+
+  /** The type of `e` when no address is offset by it, as a message names it. */
+  private nonOffsetKind(e: Expression, scope: Scope): string | undefined {
+    if (this.addressNet(e, scope) !== 0 || isNullLiteral(e)) return undefined;
+    const name = this.operandElementaryName(e, scope);
+    if (name === undefined || this.elementaryTypes[name] === undefined) {
+      const type = this.accessedType(unparenthesized(e), scope);
+      const upper = this.aliasBase(type?.name ?? "").toUpperCase();
+      return type !== undefined &&
+        (type.referenceKind ?? "none") === "none" &&
+        (typeNamed(this.ast, upper)?.definition.kind === "StructDefinition" ||
+          this.knownFunctionBlockName(upper))
+        ? type.name
+        : undefined;
+    }
+    return name === "BOOL" ||
+      name === "REAL" ||
+      name === "LREAL" ||
+      TEMPORAL_ANY_NAMES.has(name) ||
+      this.stringKindOf(ELEMENTARY_TYPES[name]) !== undefined ||
+      this.charTypeOf(ELEMENTARY_TYPES[name]) !== undefined
+      ? name
+      : undefined;
   }
 
   /**
@@ -10964,9 +11912,21 @@ export class TypeChecker {
     const address = (e: Expression): boolean =>
       this.isRefToValue(e, scope) ||
       this.isPointerToValue(e, scope) ||
+      isNullLiteral(e) ||
       this.isAddressValue(e, scope);
     const operand = sides.find((side) => this.isRefToValue(side, scope));
-    if (operand === undefined || !sides.every(address)) return false;
+    if (!sides.every(address)) return false;
+    if (operand === undefined) {
+      // `NULL <= p`: the address 0, as in `0 <= p`
+      for (const side of sides) {
+        if (!isNullLiteral(side)) continue;
+        const literal = side as LiteralExpression;
+        literal.literalType = "INT";
+        literal.value = 0;
+        literal.rawValue = "0";
+      }
+      return false;
+    }
     this.addError(
       "A REF_TO has no order; compare it with = or <>, or use a POINTER TO and ADR(...) to order addresses",
       operand.sourceSpan.startLine,
@@ -11620,6 +12580,98 @@ export class TypeChecker {
       this.negativeCountsWarned.add(arg.value);
       this.addWarning(
         `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+  }
+
+  /**
+   * A call of a runtime text helper no declaration names (`TRIM(s)`): its
+   * one argument is checked. The type of its result, where it has one.
+   */
+  private runtimeTextCall(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const name = expr.functionName.toUpperCase();
+    const helper = RUNTIME_TEXT_HELPERS.get(name);
+    if (
+      helper === undefined ||
+      expr.instance !== undefined ||
+      this.findUserFunction(name) !== undefined ||
+      this.symbolTables.lookupFunction(name) !== undefined ||
+      this.ownMethod(name) ||
+      this.calledInstance(name, scope)
+    ) {
+      return undefined;
+    }
+    const fail = (message: string, at: Expression): void =>
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    const [arg, ...more] = expr.arguments;
+    if (arg === undefined || more.length > 0) {
+      fail(`'${name}' takes 1 argument, not ${expr.arguments.length}`, expr);
+      return undefined;
+    }
+    const type =
+      arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+    const kind = this.stringKindOf(type);
+    const fits =
+      type === undefined ||
+      isGenericGroupType(type) ||
+      (helper.input === "STRING"
+        ? kind === "STRING"
+        : kind === undefined && !_isTypeInCategory(type, "ANY_DATE"));
+    if (!fits) {
+      fail(
+        `Argument of '${name}' expects ${helper.input}, got ${typeNameUtil(type)}`,
+        arg.value,
+      );
+    }
+    if (helper.result === undefined) return undefined;
+    const result = this.elementaryTypes[helper.result]!;
+    expr.resolvedType = result;
+    return result;
+  }
+
+  /**
+   * CONCAT, INSERT, REPLACE and FIND take strings of one type: a STRING
+   * beside a WSTRING is refused, as there is no implicit conversion. Any
+   * other argument is judged by the parameter's own ANY_STRING.
+   */
+  private checkStringPairArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const count = STRING_PAIR_FUNCTIONS.get(name);
+    if (
+      count === undefined ||
+      expr.instance !== undefined ||
+      this.ownMethod(name) ||
+      !this.isStdCharFunction(name)
+    ) {
+      return;
+    }
+    let first: "STRING" | "WSTRING" | undefined;
+    stripEnEno([...expr.arguments]).forEach((arg, i) => {
+      const isString =
+        arg.name !== undefined ? /^IN\d*$/i.test(arg.name) : i < count;
+      if (arg.isOutput || !isString) return;
+      const type =
+        arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+      const kind = this.stringKindOf(type);
+      if (kind === undefined) return;
+      first ??= kind;
+      if (kind === first) return;
+      this.addError(
+        `Argument of '${name}' is ${kind} where the others are ${first}; convert one with STRING_TO_WSTRING or WSTRING_TO_STRING`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -12816,9 +13868,15 @@ export class TypeChecker {
    * `to`: as TwinCAT, when its base type is no wider (C0032 otherwise).
    */
   private enumFitsEnum(to: IECType, from: IECType): boolean {
-    if (this.strict || !hasFeature(this.features, FEATURES.enum_conversions)) {
-      return false;
-    }
+    return (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.enum_conversions) &&
+      this.enumBaseFits(to, from)
+    );
+  }
+
+  /** Whether the enumeration `from` has a base type no wider than that of another one `to`. */
+  private enumBaseFits(to: IECType, from: IECType): boolean {
     if (to.typeKind !== "enum" || from.typeKind !== "enum") return false;
     const target = this.enumBaseElementary(to);
     const source = this.enumBaseElementary(from);
@@ -12828,6 +13886,75 @@ export class TypeChecker {
       source.sizeBits <= target.sizeBits &&
       typeNameUtil(to).toUpperCase() !== typeNameUtil(from).toUpperCase()
     );
+  }
+
+  /** `s[i]`, a character of a string: a BYTE or WORD with string_byte_index. */
+  private isStringCharacter(expr: Expression): boolean {
+    const e = unparenthesized(expr);
+    return (
+      (e.kind === "VariableExpression" && e.stringElement === true) ||
+      (e.kind === "CallResultAccessExpression" &&
+        e.accessChain.some(
+          (s) => s.kind === "subscript" && s.stringElement === true,
+        ))
+    );
+  }
+
+  /** The features that take `value`, of type `from`, in `target`, of type `to`. */
+  private storeFeatures(
+    to: IECType,
+    from: IECType,
+    target: Expression,
+    value: Expression,
+  ): FeatureDef[] {
+    const number = (t: IECType): boolean =>
+      this.integerOrBitBase(t) !== undefined;
+    return (this.isStringCharacter(value) && number(to)) ||
+      (this.isStringCharacter(target) && number(from))
+      ? [FEATURES.string_byte_index]
+      : this.enumStoreFeatures(to, from);
+  }
+
+  /** The feature that accepts what a message given to another method refuses. */
+  private readonly messageFeatures = new Map<string, FeatureDef>();
+
+  /** Name the features that accept the form the last error refuses; they are off under --strict. */
+  private hint(...features: FeatureDef[]): void {
+    if (!this.strict) hintFeatures(this.errors, this.features, features);
+  }
+
+  /** Name enum_as_number for a numeric standard function whose arguments are enumerations and integers. */
+  private hintEnumArgument(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (!ENUM_NUMBER_FUNCTIONS.has(upper)) return;
+    const inputs = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const values =
+      upper === "SEL" || upper === "MUX" ? inputs.slice(1) : inputs;
+    const types = values.map((a) => a.value.resolvedType);
+    if (
+      types.every(
+        (t) =>
+          t !== undefined &&
+          (t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined),
+      )
+    ) {
+      this.hint(FEATURES.enum_as_number);
+    }
+  }
+
+  /** The features that take a value of type `from` where `to` is declared, for an enumeration in either. */
+  private enumStoreFeatures(to: IECType, from: IECType): FeatureDef[] {
+    if (to.typeKind === "enum" && from.typeKind === "enum") {
+      return this.enumBaseFits(to, from) ? [FEATURES.enum_conversions] : [];
+    }
+    if (to.typeKind !== "enum" && from.typeKind !== "enum") return [];
+    const other = to.typeKind === "enum" ? from : to;
+    if (this.integerOrBitBase(other) !== undefined) {
+      return [FEATURES.enum_integer_ops];
+    }
+    return other === to && this.isRealTarget(to)
+      ? [FEATURES.enum_integer_ops, FEATURES.enum_as_number]
+      : [];
   }
 
   /**
@@ -12917,25 +14044,37 @@ export class TypeChecker {
     type: IECType,
     scope: Scope,
   ): void {
+    // A POINTER TO or REF_TO the enumeration is an address, not its value
+    const inner = unparenthesized(arg.value);
+    if (
+      this.isRefToValue(inner, scope) ||
+      this.isPointerToValue(inner, scope)
+    ) {
+      return;
+    }
     const base = this.enumBaseElementary(type);
     if (base === undefined) return;
     // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base
     const wide =
       (base.sizeBits ?? 64) < 32 &&
       this.keepEnumArithmeticWide(arg.value, "operand");
-    arg.value = {
-      kind: "FunctionCallExpression",
-      sourceSpan: arg.value.sourceSpan,
-      functionName: wide ? "TO_DINT" : `TO_${base.name.toUpperCase()}`,
-      arguments: [
-        {
-          kind: "Argument",
-          sourceSpan: arg.value.sourceSpan,
-          value: arg.value,
-          isOutput: false,
-        },
-      ],
+    const convert = (to: string): void => {
+      const { sourceSpan } = arg.value;
+      arg.value = {
+        kind: "FunctionCallExpression",
+        sourceSpan,
+        functionName: `TO_${to}`,
+        arguments: [
+          { kind: "Argument", sourceSpan, value: arg.value, isOutput: false },
+        ],
+      };
     };
+    // A character is reached through its code: only numbers take the enumeration
+    const character = this.charTypeOf(base);
+    if (character !== undefined) {
+      convert(character === "CHAR" ? "USINT" : "UINT");
+    }
+    convert(wide ? "DINT" : base.name.toUpperCase());
     this.resolveExprType(arg.value, scope);
   }
 
@@ -12978,7 +14117,7 @@ export class TypeChecker {
     stmt: CaseStatement,
     selectorType: IECType | undefined,
   ): boolean {
-    if (selectorType === undefined || !this.enumsAreNumbers()) return false;
+    if (selectorType === undefined) return false;
     const labels = stmt.cases.flatMap((c) =>
       c.labels.flatMap((l) => (l.end ? [l.start, l.end] : [l.start])),
     );
@@ -12994,6 +14133,24 @@ export class TypeChecker {
       (!enumSelector && this.integerOrBitBase(selectorType) === undefined)
     ) {
       return false;
+    }
+    if (!this.enumsAreNumbers()) {
+      // Without enum_as_number only arithmetic on an enumeration is a number
+      const isSum = (e: Expression): boolean =>
+        this.enumArithmeticResult(e) !== undefined;
+      const own = typeNameUtil(selectorType).toUpperCase();
+      if (
+        (enumSelector && !isSum(stmt.selector)) ||
+        !labels.every(
+          (e) =>
+            !isEnum(e) ||
+            isSum(e) ||
+            (enumSelector &&
+              typeNameUtil(e.resolvedType!).toUpperCase() === own),
+        )
+      ) {
+        return false;
+      }
     }
     if (enumSelector) {
       for (const c of stmt.cases) {
@@ -13056,6 +14213,47 @@ export class TypeChecker {
         bound.sourceSpan.file,
       );
     }
+  }
+
+  /** `__NEW` arguments already reported: an expression is typed more than once. */
+  private readonly reportedNewArguments = new WeakSet<Expression>();
+
+  /** `__NEW(REFERENCE TO T)`: a reference is no value a pointer can point to. True when refused. */
+  private refuseNewReference(expr: NewExpression): boolean {
+    const shape = referenceShapeOf(expr.allocationType);
+    if (
+      shape === undefined ||
+      this.aliasExpandedShape(shape).chain[0] !== "reference_to"
+    ) {
+      return false;
+    }
+    if (!this.reportedNewArguments.has(expr)) {
+      this.reportedNewArguments.add(expr);
+      const span = expr.allocationType.sourceSpan;
+      this.addError(
+        "__NEW cannot create a REFERENCE TO: create the variable it is bound to",
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+    return true;
+  }
+
+  /** The length of `__NEW(T, n)`: an integer, and a constant one at least 1. */
+  private checkNewLength(length: Expression, scope: Scope): void {
+    if (this.refuseNoInteger(length, "The length of __NEW", scope)) return;
+    if (this.reportedNewArguments.has(length)) return;
+    const value =
+      this.constantIntegerValue(length) ?? foldIntegerConstant(length, scope);
+    if (value === undefined || value >= 1n) return;
+    this.reportedNewArguments.add(length);
+    this.addWarning(
+      `The length of __NEW is ${value}: nothing is created and the result is NULL`,
+      length.sourceSpan.startLine,
+      length.sourceSpan.startCol,
+      length.sourceSpan.file,
+    );
   }
 
   private readonly dynamicCreationReported = new WeakSet<NewExpression>();
@@ -13756,8 +14954,26 @@ export class TypeChecker {
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
+    // Two enumerations, or one beside an integer or a bit string
+    const operands = [leftType, rightType].every(
+      (t) => t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined,
+    );
+    // Ed. 3's AND, OR and XOR take no integer, so none of its enumerations
+    const accepted =
+      operands &&
+      !(this.inOutErrors && ["AND", "OR", "XOR"].includes(expr.operator));
+    const mixed =
+      leftEnum &&
+      rightEnum &&
+      typeNameUtil(leftType).toUpperCase() !==
+        typeNameUtil(rightType).toUpperCase();
+    const features =
+      mixed && !COMPARISON_OPS.has(expr.operator)
+        ? [FEATURES.enum_integer_ops, FEATURES.enum_conversions]
+        : [FEATURES.enum_integer_ops];
     if (!COMPARISON_OPS.has(expr.operator)) {
       fail(enumOperatorMessage(expr.operator, leftEnum ? leftType : rightType));
+      if (accepted) this.hint(...features);
       return true;
     }
     const other = leftEnum ? rightType : leftType;
@@ -13772,6 +14988,7 @@ export class TypeChecker {
       fail(
         `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; an enumeration compares only with a value of its own enumeration`,
       );
+      if (accepted) this.hint(...features);
     }
     return false;
   }
@@ -14276,6 +15493,21 @@ export class TypeChecker {
     return false;
   }
 
+  /** The STRING, WSTRING, date or duration type a unary operator does not take. */
+  private unaryRefusedType(
+    operator: UnaryExpression["operator"],
+    type: IECType | undefined,
+  ): string | undefined {
+    if (type?.typeKind !== "elementary") return undefined;
+    const kind = this.stringKindOf(type);
+    if (kind !== undefined) return kind;
+    if (operator !== "NOT") return undefined;
+    const name = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    );
+    return TEMPORAL_ANY_NAMES.has(name) ? name : undefined;
+  }
+
   /**
    * Infer type of a unary expression.
    */
@@ -14320,6 +15552,19 @@ export class TypeChecker {
       );
       return undefined;
     }
+    const unsupported = this.unaryRefusedType(
+      expr.operator,
+      operandType ?? this.accessedElementaryType(expr.operand, scope),
+    );
+    if (unsupported !== undefined) {
+      this.addError(
+        `Operator '${expr.operator}' does not apply to ${unsupported}`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return undefined;
+    }
     if (operandType === undefined) {
       return undefined;
     }
@@ -14357,6 +15602,9 @@ export class TypeChecker {
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
         );
+        if (expr.operator !== "NOT" || !this.inOutErrors) {
+          this.hint(FEATURES.enum_integer_ops);
+        }
         return undefined;
       }
     }
@@ -14423,7 +15671,7 @@ export class TypeChecker {
       if (sum !== undefined) return sum;
     }
     if (this.checkTemporalFunction(expr, scope)) return undefined;
-    const charType = this.charSelectionType(expr);
+    const charType = this.charSelectionType(expr, scope);
     if (charType === undefined) return type;
     expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
@@ -14501,9 +15749,13 @@ export class TypeChecker {
     if (!this.declaresAnyInputs() || isAnyArgument(stmt.value)) return;
     const target = stmt.target;
     if (target.kind !== "VariableExpression") return;
-    const constraint = this.storeTargetDeclaredType(
-      target,
-      scope,
+    // `SUPER.v := x`, `THIS^.v := x` or an inherited `v := x`
+    const own = this.selfAccessDeclaration(target)?.type;
+    const constraint = (
+      this.storeTargetDeclaredType(target, scope) ??
+      (own === undefined
+        ? undefined
+        : resolveAccessType(own, target, this.accessLookup))
     )?.anyConstraint;
     if (constraint === undefined) return;
     const text = this.chainText(target);
@@ -14866,7 +16118,13 @@ export class TypeChecker {
       return false;
     }
     const before = this.errors.length;
-    this.reportUnknownMember(ownerType.name, stripped.step.name, at, scope);
+    this.reportUnknownMember(
+      ownerType.name,
+      stripped.step.name,
+      at,
+      scope,
+      true,
+    );
     return this.errors.length > before;
   }
 
@@ -15453,6 +16711,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    this.checkFunctionArgumentList(expr, scope);
     if (this.declaresAnyInputs()) {
       this.wrapAnyArguments(
         expr.arguments,
@@ -15600,6 +16859,19 @@ export class TypeChecker {
     this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
     this.warnUnboundOutputView(expr);
+    if (
+      addressed !== undefined &&
+      ["ADR", "REF_LINK"].includes(expr.functionName.toUpperCase()) &&
+      this.findUserFunction(expr.functionName) === undefined
+    ) {
+      const what = `${expr.functionName.toUpperCase()}()`;
+      if (
+        !this.refusePropertyAddress(addressed, what, scope) &&
+        !this.refuseNoAddress(addressed, what, scope)
+      ) {
+        this.markFunctionAddress(expr, addressed, scope);
+      }
+    }
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
     this.refusePropertyAddressArgument(expr, scope);
@@ -15620,6 +16892,9 @@ export class TypeChecker {
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
     this.warnNegativeStringCounts(expr);
+    this.checkStringPairArguments(expr, scope);
+    const helped = this.runtimeTextCall(expr, scope);
+    if (helped !== undefined) return helped;
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
@@ -15654,7 +16929,11 @@ export class TypeChecker {
       binding,
     );
     this.refuseEndedArguments(expr, binding, scope);
-    this.validateInterfaceArguments(inputs, expr.arguments, binding);
+    this.validateInterfaceArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      binding,
+    );
     const pointerInputs =
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
     this.markPointerZeroArguments(pointerInputs, expr.arguments, binding);
@@ -15674,6 +16953,12 @@ export class TypeChecker {
     this.validateEnumArguments(
       inputs ?? this.argumentInputs(expr, scope),
       expr.arguments,
+      binding,
+    );
+    this.refuseArgumentsOutsideSubrange(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      scope,
       binding,
     );
     this.validateReferenceToArguments(
@@ -15713,7 +16998,11 @@ export class TypeChecker {
       }
     }
     {
-      if (this.isFBInstanceCall(expr, scope)) {
+      if (
+        this.isFBInstanceCall(expr, scope) ||
+        this.ownMethod(expr.functionName) !== undefined ||
+        expr.functionName.includes(".")
+      ) {
         this.checkEnArgument(expr.arguments, scope);
       }
       this.checkStrictArguments(
@@ -15725,7 +17014,7 @@ export class TypeChecker {
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
-      this.refuseArrayConversion(expr, scope);
+      this.refuseCompositeConversion(expr, scope);
       this.checkMeaninglessConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
@@ -15798,6 +17087,7 @@ export class TypeChecker {
     // only its own signature takes (OSCAT's ROUND(IN, N)).
     const overload = this.libraryOverload(expr);
     if (overload) {
+      if (overload.returnType === undefined) return undefined;
       const result = this.libraryStructResult(overload.returnType);
       expr.resolvedType = result;
       return result;
@@ -15808,7 +17098,8 @@ export class TypeChecker {
     const temporal =
       this.temporalArithmeticCall(expr, nameUpper, scope) ??
       this.durationScalingCall(expr, nameUpper, scope) ??
-      this.concatDateTodCall(expr, nameUpper, scope);
+      this.concatDateTodCall(expr, nameUpper, scope) ??
+      this.runtimeHelperCall(expr, nameUpper, scope);
     if (temporal !== undefined) {
       expr.resolvedType = temporal;
       return temporal;
@@ -15850,6 +17141,7 @@ export class TypeChecker {
           return real;
         }
       }
+      if (funcSymbol.returnType === undefined) return undefined;
       let returnType = this.libraryStructResult(funcSymbol.returnType);
       // A stdlib overload returns a generic constraint (NOT -> ANY_BIT). When
       // the result type follows the first argument, use the operand's
@@ -15889,7 +17181,7 @@ export class TypeChecker {
         } else if (desc && nameUpper === "LIMIT") {
           returnType =
             signedResult ??
-            this.limitedIntegerType(userArgs, scope) ??
+            this.selectedInputsType(userArgs, scope) ??
             returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
@@ -15974,7 +17266,7 @@ export class TypeChecker {
         if (nameUpper === "LIMIT") {
           const limited =
             this.signedSelectionType(stripEnEno(expr.arguments)) ??
-            this.limitedIntegerType(stripEnEno(expr.arguments), scope);
+            this.selectedInputsType(stripEnEno(expr.arguments), scope);
           if (limited) {
             expr.resolvedType = limited;
             return limited;
@@ -16149,18 +17441,19 @@ export class TypeChecker {
         this.checkMethodCallShapes(owner.name, expr, scope);
       }
       if (owner?.name !== undefined) {
-        this.bindOutputs(
-          this.callMethodParametersOf(owner.name, expr.methodName),
-          expr.arguments,
-          scope,
-          expr.omittedArguments,
-        );
+        const params = this.callMethodParametersOf(owner.name, expr.methodName);
+        this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+        if (method !== undefined) {
+          this.checkEnoCapture(params, expr.arguments, scope);
+        }
       }
       this.checkMemberFbOutputBindings(expr, owner?.name, scope);
       const chainParams =
         owner?.name !== undefined
           ? this.methodCallArgumentsOf(owner.name, expr.methodName)
           : undefined;
+      this.checkMethodArgumentList(expr, owner?.name, chainParams);
+      this.checkEnArgument(expr.arguments, scope);
       const chainBinding =
         chainParams === undefined
           ? undefined
@@ -16183,6 +17476,12 @@ export class TypeChecker {
       );
       this.validateStructArguments(chainInputs, expr.arguments, chainBinding);
       this.validateEnumArguments(chainInputs, expr.arguments, chainBinding);
+      this.refuseArgumentsOutsideSubrange(
+        chainInputs,
+        expr.arguments,
+        scope,
+        chainBinding,
+      );
       this.validateReferenceToArguments(
         chainInputs,
         expr.arguments,
@@ -16252,6 +17551,8 @@ export class TypeChecker {
       methodOwner !== undefined
         ? this.methodCallArgumentsOf(methodOwner, expr.methodName)
         : undefined;
+    this.checkMethodArgumentList(expr, methodOwner, methodParams);
+    this.checkEnArgument(expr.arguments, scope);
     const methodBinding =
       methodParams === undefined
         ? undefined
@@ -16284,6 +17585,12 @@ export class TypeChecker {
     );
     this.validateStructArguments(methodInputs, expr.arguments, methodBinding);
     this.validateEnumArguments(methodInputs, expr.arguments, methodBinding);
+    this.refuseArgumentsOutsideSubrange(
+      methodInputs,
+      expr.arguments,
+      scope,
+      methodBinding,
+    );
     this.validateReferenceToArguments(
       methodInputs,
       expr.arguments,
@@ -16530,7 +17837,7 @@ export class TypeChecker {
     } else {
       const sym = scope.lookup(object.name);
       base =
-        sym?.kind === "variable"
+        sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined;
     }
@@ -16548,7 +17855,8 @@ export class TypeChecker {
     const root = object.name.toUpperCase();
     const [first, ...rest] = object.accessChain ?? [];
     const name = first?.kind === "field" ? first.name : undefined;
-    if (name === undefined || scope.lookup(object.name)?.kind === "variable") {
+    const named = scope.lookup(object.name)?.kind;
+    if (name === undefined || named === "variable" || named === "constant") {
       return undefined;
     }
     const program = declarationNamed(this.ast?.programs, root);
@@ -16632,7 +17940,7 @@ export class TypeChecker {
       type =
         sym === undefined
           ? this.inheritedMemberType(prefix)
-          : sym.kind === "variable"
+          : sym.kind === "variable" || sym.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)?.type
             : undefined;
     }
@@ -16647,6 +17955,15 @@ export class TypeChecker {
       );
     const kind = this.callTargetKind(type);
     if (kind === undefined) {
+      const owner = this.aliasBase(type.name);
+      if (
+        type.arrayDimensions === undefined &&
+        (type.referenceKind === "none" ||
+          type.referenceKind === "reference_to") &&
+        !this.libraryChainHasMethod(owner, methodName)
+      ) {
+        this.refuseInternalMember(owner, methodName, expr);
+      }
       this.checkLibraryMethodCall(type, methodName, span);
       return;
     }
@@ -17044,7 +18361,13 @@ export class TypeChecker {
         }
       }
     }
-    this.refuseNamedOutputInputs(outputNames, allArgs);
+    this.refuseArgumentDirections(
+      {
+        outputs: outputNames,
+        inputs: new Set([...names].filter((n) => !outputNames.has(n))),
+      },
+      allArgs,
+    );
     for (const arg of allArgs) {
       if (arg.name === undefined) continue;
       const upper = arg.name.toUpperCase();
@@ -17134,6 +18457,9 @@ export class TypeChecker {
     }
     if (!params && this.symbolTables.lookupFunction(upper) === undefined) {
       params = this.stdRegistry.resolveTypedTrunc(upper)?.params;
+    }
+    if (!params && this.callsStandardName(expr, upper)) {
+      params = runtimeHelperParams(upper, expr.arguments);
     }
     if (!params) return;
     const binding = bindStdFunctionArguments(
@@ -17365,6 +18691,16 @@ export class TypeChecker {
     ) {
       expr.fbInstanceCall = true;
       if (report) {
+        // The same access rule as `a.b.fb`
+        this.refuseInternalMember(
+          owner.name,
+          expr.methodName,
+          expr,
+          this.currentFBName,
+          false,
+          expr.object.kind === "VariableExpression" &&
+            this.endsWithDereference(expr.object),
+        );
         this.checkFbCallArgumentNames(
           member.type,
           expr.arguments,
@@ -17521,7 +18857,7 @@ export class TypeChecker {
     error(
       method.visibility === "PRIVATE"
         ? `Cannot call PRIVATE method '${method.name}' of '${declaring.name}' from outside '${declaring.name}'.`
-        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'${unspecifiedAccess(method)}.`,
       span,
     );
   }
@@ -17718,7 +19054,12 @@ export class TypeChecker {
   }
 
   /** `a.b[...].c^` as written, for messages. */
-  private chainText(object: VariableExpression): string {
+  private chainText(
+    object: Pick<
+      VariableExpression,
+      "name" | "accessChain" | "fieldAccess" | "subscripts"
+    >,
+  ): string {
     const steps = object.accessChain ?? [
       ...(object.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: object.subscripts }]
@@ -17908,9 +19249,14 @@ export class TypeChecker {
   }
 
   /** A scope holding a CONFIGURATION's globals, over the global scope. */
-  private configurationGlobalScope(blocks: readonly VarBlock[]): Scope {
+  private configurationGlobalScope(
+    blocks: ReadonlyArray<
+      Pick<VarBlock, "declarations" | "isConstant" | "isRetain">
+    >,
+    global = true,
+  ): Scope {
     const scope = new SymbolScope(
-      "configuration",
+      global ? "configuration" : "struct",
       this.symbolTables.globalScope,
     );
     for (const block of blocks) {
@@ -17938,7 +19284,7 @@ export class TypeChecker {
                     isOutput: false,
                     isInOut: false,
                     isExternal: false,
-                    isGlobal: true,
+                    isGlobal: global,
                     isRetain: block.isRetain,
                   },
             );
@@ -18830,6 +20176,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.fb_init)) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
+    this.refuseGlobalSelfReads(ast, all, later);
     if (this.strict || this.inOutErrors) {
       const topLevel = orderGlobals(ast);
       for (const [ordered, outer] of [
@@ -18864,11 +20211,11 @@ export class TypeChecker {
   }
 
   /**
-   * An interface or a reference that outlives the call (the result, an output
-   * or in/out, a member, a global) stored with a variable of the FUNCTION or
-   * METHOD, which ends with the call: a use after it reaches nothing.
+   * An interface that outlives the call (the result, an output or in/out, a
+   * member, a global) given an instance of the FUNCTION or METHOD, which ends
+   * with the call. Addresses and references: warnEscapingAddresses.
    */
-  private warnOutlivingStores(
+  private warnOutlivingInstances(
     varBlocks: readonly VarBlock[],
     body: readonly Statement[],
     scope: Scope,
@@ -18890,8 +20237,7 @@ export class TypeChecker {
     const isLocal = (name: string): boolean =>
       locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
     const check = (target: Expression, written: Expression): void => {
-      const source =
-        this.referencedOperand(written) ?? unparenthesized(written);
+      const source = unparenthesized(written);
       if (
         target.kind !== "VariableExpression" ||
         source.kind !== "VariableExpression" ||
@@ -18913,17 +20259,14 @@ export class TypeChecker {
     };
     for (const statement of body) {
       walkAST(statement, (node) => {
-        if (node.kind === "RefAssignStatement") {
-          const { target, source } = node as RefAssignStatement;
-          check(target, source);
-        } else if (node.kind === "AssignmentStatement") {
-          const { target, value } = node as AssignmentStatement;
-          const reference = value.kind === "RefExpression";
-          const instance =
-            !reference &&
-            this.uncomparableOperand(value, scope) !== undefined &&
-            this.holdsInterface(target, scope);
-          if (reference || instance) check(target, value);
+        if (node.kind !== "AssignmentStatement") return;
+        const { target, value } = node as AssignmentStatement;
+        if (
+          value.kind !== "RefExpression" &&
+          this.uncomparableOperand(value, scope) !== undefined &&
+          this.holdsInterface(target, scope)
+        ) {
+          check(target, value);
         }
       });
     }
@@ -18973,6 +20316,53 @@ export class TypeChecker {
       }
     }
     return true;
+  }
+
+  /**
+   * A global whose initial value reads it by name: its storage is not set yet.
+   * Its address, size and bounds are known, and a read through code is a cycle.
+   */
+  private refuseGlobalSelfReads(
+    ast: CompilationUnit,
+    { order, cycles }: GlobalOrder,
+    errors: Array<{ message: string; span: SourceSpan }>,
+  ): void {
+    const enumMembers = enumMemberSets(ast);
+    for (const { decl, name } of order) {
+      const self = name.toUpperCase();
+      if (
+        decl.initialValue === undefined ||
+        cycles.some((c) => c.length === 1 && c[0] === self)
+      ) {
+        continue;
+      }
+      let at: SourceSpan | undefined;
+      walkAST(decl.initialValue, (node) => {
+        if (at !== undefined) return false;
+        if (node.kind === "FunctionCallExpression") {
+          const callee = (node as FunctionCallExpression).functionName;
+          return UNREAD_ARGUMENT_FUNCTIONS.has(callee.toUpperCase()) &&
+            this.findUserFunction(callee) === undefined
+            ? false
+            : undefined;
+        }
+        if (node.kind !== "VariableExpression") return undefined;
+        const v = node as VariableExpression;
+        if (
+          v.name.toUpperCase() === self &&
+          !isEnumLiteralReference(v, enumMembers)
+        ) {
+          at = v.sourceSpan;
+        }
+        return undefined;
+      });
+      if (at !== undefined) {
+        errors.push({
+          message: `The initial value of global '${name}' reads '${name}' itself, which has no value yet`,
+          span: at,
+        });
+      }
+    }
   }
 
   /**
@@ -19048,9 +20438,11 @@ export class TypeChecker {
     target: Expression,
     scope: Scope,
     rebinding = false,
-    wholeProperty = false,
+    /** The VAR_IN_OUT `target` is the argument of: the whole value is refused too. */
+    inOut?: string,
   ): void {
     if (target.kind !== "VariableExpression") return;
+    const wholeProperty = inOut !== undefined;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
     if (this.refuseTypeAsTarget(target, scope)) return;
     const copyProperty = this.copiedPropertyValue(
@@ -19060,11 +20452,61 @@ export class TypeChecker {
       wholeProperty,
     );
     if (copyProperty === undefined) return;
+    const fields = target.fieldAccess;
+    const last =
+      target.accessChain?.at(-1)?.kind ??
+      (target.isDereference
+        ? "dereference"
+        : fields.length > 0
+          ? "field"
+          : target.subscripts.length > 0
+            ? "subscript"
+            : undefined);
+    const member =
+      last === "field"
+        ? fields.at(-1)?.toUpperCase() !== copyProperty.toUpperCase()
+        : last !== undefined;
     this.addError(
-      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
+      inOut !== undefined
+        ? `VAR_IN_OUT '${inOut}' must be bound to a variable, not ${member ? "a member of " : ""}the value of PROPERTY '${copyProperty}': its getter returns a copy`
+        : `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
       target.sourceSpan.startLine,
       target.sourceSpan.startCol,
       target.sourceSpan.file,
+    );
+  }
+
+  /** Positions of the REF= targets refused by {@link refuseGlobalRefToRebind}. */
+  private refusedRefToRebinds = new Set<string>();
+
+  /**
+   * `gp REF= x` with `gp` a global REF_TO, or a member, element or PROPERTY of
+   * that type: REF= binds a REFERENCE TO; a REF_TO is assigned REF(x).
+   */
+  private refuseGlobalRefToRebind(
+    target: VariableExpression,
+    scope: Scope,
+  ): void {
+    const sym = this.isSelfMember(target)
+      ? undefined
+      : scope.lookup(target.name);
+    const global = sym?.kind === "variable" && sym.isGlobal && !sym.isExternal;
+    if (
+      !global &&
+      this.copiedPropertyValue(target, scope, false, true, true) === undefined
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = target.sourceSpan;
+    const at = `${startLine}:${startCol}:${file ?? ""}`;
+    if (this.refusedRefToRebinds.has(at)) return;
+    this.refusedRefToRebinds.add(at);
+    const name = [target.name, ...target.fieldAccess].join(".");
+    this.addError(
+      `REF= binds a REFERENCE TO; '${name}${target.subscripts.length > 0 ? "[...]" : ""}' is a REF_TO: assign it with ':= REF(...)'`,
+      startLine,
+      startCol,
+      file,
     );
   }
 
@@ -19142,6 +20584,9 @@ export class TypeChecker {
     let current: AccessType | undefined;
     let copyProperty: string | undefined;
     let inCopy = false;
+    // The address of a REF_TO member is that of the member in the copy
+    const leadsOut = (kind: ReferenceKind, last: boolean): boolean =>
+      !last || (!rebinding && !(address && kind === "ref_to"));
     if (fbName !== undefined && (root === "THIS" || root === "SUPER")) {
       const owner = root === "THIS" ? fbName : this.fbExtends(fbName);
       if (owner === undefined) return undefined;
@@ -19155,11 +20600,9 @@ export class TypeChecker {
         const shape = refShape(rootProp);
         const kind = shape?.chain[0] ?? "none";
         if (kind === "none") {
-          if (steps.length === 0) {
-            if (!wholeProperty) return undefined;
-            copyProperty = target.name;
-            inCopy = true;
-          } else if (
+          if (steps.length === 0 && !wholeProperty) return undefined;
+          if (
+            wholeProperty ||
             !steps.every((st) => st.kind === "field" && /^\d+$/.test(st.name))
           ) {
             copyProperty = target.name;
@@ -19212,6 +20655,8 @@ export class TypeChecker {
       }
       if (current === undefined) break;
       if (step.kind === "subscript") {
+        // An index on a pointer leads to what it points at
+        if (refShape(current)?.chain[0] === "pointer_to") inCopy = false;
         const element = elementOf(current, this.accessLookup);
         if (element === undefined) {
           current = undefined;
@@ -19220,7 +20665,7 @@ export class TypeChecker {
         const shape = refShape(element);
         const kind = shape?.chain[0] ?? "none";
         if (kind === "reference_to" || kind === "ref_to") {
-          if (!rebinding || !last) inCopy = false;
+          if (leadsOut(kind, last)) inCopy = false;
           current = shape === undefined ? element : afterReference(shape);
         } else {
           current = element;
@@ -19264,7 +20709,7 @@ export class TypeChecker {
       const shape = refShape(memberType);
       const kind = shape?.chain[0] ?? "none";
       if (kind === "reference_to" || kind === "ref_to") {
-        if (!rebinding || !last) inCopy = false;
+        if (leadsOut(kind, last)) inCopy = false;
         current = shape === undefined ? memberType : afterReference(shape);
       } else {
         current = memberType;
@@ -19324,6 +20769,12 @@ export class TypeChecker {
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
+    if (
+      propShape?.chain[0] === "reference_to" ||
+      this.isReferenceToAlias(prop.type)
+    ) {
+      this.hint(FEATURES.reference_property_writes);
+    }
   }
 
   /** Refuse a positional output argument into a value property or a read-only property. */
@@ -20054,21 +21505,35 @@ export class TypeChecker {
   }
 
   /**
-   * The initial values of a test file (`unit`, whose PROGRAMs are its bodies)
-   * that name a variable and an enumerator, settled as in a POU.
+   * The names of a test file (`unit`, whose PROGRAMs are its bodies) that are
+   * a variable's and an enumerator's, settled as in a POU. `caseLabels` are
+   * settled with their selector, by {@link checkTestBody}.
    */
-  settleTestInitialNames(unit: CompilationUnit): {
+  settleTestNames(unit: CompilationUnit): {
     errors: CompileError[];
     warnings: CompileError[];
+    caseLabels: Map<Expression, EnumNameClash>;
   } {
+    const caseLabels = new Map<Expression, EnumNameClash>();
     this.errors = [];
     this.warnings = [];
     for (const hit of enumNameClashes(unit, this.libraryNames(), true)) {
-      if (!hit.initialValue) continue;
+      if (hit.caseLabel) {
+        caseLabels.set(hit.expression, hit);
+        continue;
+      }
+      if (!hit.initialValue) {
+        this.reportEnumNameClash(hit, "variable");
+        continue;
+      }
       hit.expression.enumType = hit.enumerators[0]!.enumType.name;
       if (hit.ownValue !== true) this.reportEnumNameClash(hit, "initial");
     }
-    return { errors: [...this.errors], warnings: [...this.warnings] };
+    return {
+      errors: [...this.errors],
+      warnings: [...this.warnings],
+      caseLabels,
+    };
   }
 
   /** What the libraries declare, for `enumNameClashes`. */
@@ -21397,14 +22862,32 @@ export class TypeChecker {
         .map((i) => i.name.toUpperCase()),
     );
     const known = new Set(visible.map((i) => i.name.toUpperCase()));
+    const declared = new Map(
+      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
+    );
+    // The libraries' globals no global of the sources hides
+    const globalScope = this.symbolTables.globalScope;
+    for (const symbol of globalScope.getAllSymbols()) {
+      const upper = symbol.name.toUpperCase();
+      if (
+        symbol.kind !== "variable" ||
+        symbol.isGlobal !== true ||
+        known.has(upper) ||
+        !globalScope.definedByLibrary(symbol.name)
+      ) {
+        continue;
+      }
+      known.add(upper);
+      const declaration = symbol.declaration as VarDeclaration | undefined;
+      if (declaration?.type !== undefined)
+        declared.set(upper, declaration.type);
+      if (declaration?.libraryConstant === true) constant.add(upper);
+    }
     // A name declared twice is reported as such; which one is read is moot
     const duplicated = new Set([
       ...duplicates,
       ...outer.map((i) => i.name.toUpperCase()).filter((n) => own.has(n)),
     ]);
-    const declared = new Map(
-      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
-    );
     for (const item of order) {
       const value = item.decl.initialValue;
       if (value === undefined || item.decl.names[0] !== item.name) continue;
@@ -21527,7 +23010,14 @@ export class TypeChecker {
     const shape = this.ast
       ? resolveArrayShapeByName(type.name, this.ast)
       : undefined;
-    return shape !== undefined && shape.dims.every((d) => d !== null);
+    if (shape !== undefined) return shape.dims.every((d) => d !== null);
+    const library = this.symbolTables.lookupType(type.name);
+    const def = library?.declaration?.definition;
+    return (
+      library?.resolvedType?.typeKind === "array" ||
+      def?.kind === "ArrayDefinition" ||
+      (def?.kind === "TypeReference" && (def.arrayDimensions?.length ?? 0) > 0)
+    );
   }
 
   /** Report each cycle of `ordered`, at its first global. */
@@ -21695,7 +23185,7 @@ export class TypeChecker {
 
   /**
    * Where variables are created one after another (the locals of a FUNCTION
-   * or METHOD), `p : POINTER TO T := ADR(x);` cannot take the address of a
+   * or METHOD), `p : POINTER TO T := ADR(x);` or `REF(x)` cannot take the address of a
    * variable of the same blocks declared after `p`. Parameters exist before
    * any local. Members of a PROGRAM or FB are not checked: a member's address
    * is known before the member is initialised. Globals are ordered instead.
@@ -21719,11 +23209,15 @@ export class TypeChecker {
       for (const decl of block.declarations) {
         const value = decl.initialValue;
         const operand =
-          value !== undefined &&
-          decl.type.referenceKind === "pointer_to" &&
-          isAddressOf(value)
-            ? value.arguments[0]?.value
-            : undefined;
+          value?.kind === "RefExpression" &&
+          decl.type.referenceKind !== "reference_to" &&
+          !this.isReferenceToAlias(decl.type)
+            ? value.operand
+            : value !== undefined &&
+                decl.type.referenceKind === "pointer_to" &&
+                isAddressOf(value)
+              ? value.arguments[0]?.value
+              : undefined;
         const target =
           operand?.kind === "VariableExpression"
             ? operand.name.toUpperCase()
@@ -21795,7 +23289,9 @@ export class TypeChecker {
           continue;
         }
         const outerKind = decl.type.referenceKind;
-        // A TYPE alias of a REF_TO: its initial value is refused as an inline one's
+        if (this.checkRefToInitialValue(decl, decl.initialValue, scope)) {
+          continue;
+        }
         if (
           (outerKind ?? "none") === "none" &&
           !isNullInitializer(decl.initialValue)
@@ -21806,15 +23302,6 @@ export class TypeChecker {
               base: decl.type.name,
             },
           );
-          if (aliasShape.chain[0] === "ref_to") {
-            this.addError(
-              `REF_TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
-              decl.initialValue.sourceSpan.startLine,
-              decl.initialValue.sourceSpan.startCol,
-              decl.initialValue.sourceSpan.file,
-            );
-            continue;
-          }
           if (
             aliasShape.chain[0] === "pointer_to" &&
             aliasShape.arrayKey !== undefined &&
@@ -21831,23 +23318,17 @@ export class TypeChecker {
           }
         }
         if (
-          (outerKind === "ref_to" || outerKind === "pointer_to") &&
+          outerKind === "pointer_to" &&
           !isNullInitializer(decl.initialValue) &&
-          !(outerKind === "pointer_to" && isAddressOf(decl.initialValue))
+          !isAddressOf(decl.initialValue)
         ) {
-          if (
-            outerKind === "pointer_to" &&
-            this.startsAtInteger(decl.initialValue, scope)
-          ) {
-            continue;
-          }
-          if (outerKind === "pointer_to" && !block.isConstant) {
+          if (this.startsAtInteger(decl.initialValue, scope)) continue;
+          if (!block.isConstant) {
             this.checkPointerInitialValue(decl, decl.initialValue, scope);
             continue;
           }
-          const kindText = outerKind === "ref_to" ? "REF_TO" : "POINTER TO";
           this.addError(
-            `${kindText} initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+            `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
             decl.initialValue.sourceSpan.startLine,
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
@@ -21937,6 +23418,8 @@ export class TypeChecker {
         if (referenceTo && this.refuseReferenceToValue(decl)) {
           continue;
         }
+        // Typed and graded by checkElementExpression
+        if (this.elementExpressions.has(decl.initialValue)) continue;
         const targetType =
           this.elementaryTypes[decl.type.name.toUpperCase()] ??
           this.elementaryBehind(decl, decl.initialValue, scope);
@@ -21963,6 +23446,43 @@ export class TypeChecker {
         );
       }
     }
+  }
+
+  /**
+   * The initial value of a REF_TO, or a TYPE alias of one: `REF(x)` or NULL
+   * (IEC 61131-3 Ref_Value). False when `decl` is no REF_TO or starts as NULL.
+   */
+  private checkRefToInitialValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (isNullInitializer(value) || decl.type.arrayDimensions !== undefined) {
+      return false;
+    }
+    const shape = this.aliasExpandedShape(
+      referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+    );
+    if (shape.chain[0] !== "ref_to") return false;
+    const name = decl.names[0] ?? "";
+    if (value.kind !== "RefExpression") {
+      this.addError(
+        `The initial value of the REF_TO '${name}' is REF(...) of a variable or NULL; assign '${name}' in the body instead`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    this.resolveExprType(value, scope);
+    if (
+      value.operand.kind === "VariableExpression" &&
+      this.refuseReferenceToBit(value.operand, `REF_TO '${name}'`)
+    ) {
+      return true;
+    }
+    this.validateReferenceValue(shape, value, scope);
+    return true;
   }
 
   /** `[REF(x)]`, `(r := REF(x))`: x is of the type the REFERENCE TO names. True when refused. */
@@ -22087,10 +23607,9 @@ export class TypeChecker {
     return false;
   }
 
-  /**
-   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
-   * reference, not bind it. True when refused.
-   */
+  /** The NULL that stands for a written `REF= 0`: a declaration is bound more than once. */
+  private readonly unboundInitializers = new WeakSet<Expression>();
+
   /**
    * `REF= x` is refused on a declaration that is no REFERENCE TO; on a TYPE
    * alias of one, `REF= x` and `:= x` of a variable bind as `:= REF(x)` (the
@@ -22101,13 +23620,44 @@ export class TypeChecker {
     referenceTo: boolean,
   ): boolean {
     const value = decl.initialValue;
-    if (value === undefined) return false;
+    if (value === undefined || this.unboundInitializers.has(value)) {
+      return false;
+    }
     if (decl.refAssign === true && !referenceTo) {
       this.addError(
         `REF= binds only a REFERENCE TO; '${(decl.names[0] ?? "").toUpperCase()}' is not one`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
+      );
+      return true;
+    }
+    const bound = value.kind === "RefExpression" ? value.operand : value;
+    if (
+      decl.refAssign === true &&
+      REF_ASSIGN_CONSTANTS.has(bound.kind) &&
+      this.isWrittenZero(bound, this.symbolTables.globalScope)
+    ) {
+      if (hasFeature(this.features, FEATURES.reference_zero)) {
+        // `r : REFERENCE TO T REF= 0;` refers to nothing, as `:= NULL` does;
+        // in place, since the project model holds the value too
+        const unbound: LiteralExpression = {
+          kind: "LiteralExpression",
+          sourceSpan: value.sourceSpan,
+          literalType: "NULL",
+          value: "NULL",
+          rawValue: "NULL",
+        };
+        Reflect.deleteProperty(value, "operand");
+        Object.assign(value, unbound);
+        this.unboundInitializers.add(value);
+        return false;
+      }
+      this.addError(
+        REFERENCE_ZERO_REFUSAL,
+        bound.sourceSpan.startLine,
+        bound.sourceSpan.startCol,
+        bound.sourceSpan.file,
       );
       return true;
     }
@@ -22122,6 +23672,10 @@ export class TypeChecker {
     return false;
   }
 
+  /**
+   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
+   * reference, not bind it. True when refused.
+   */
   private refuseReferenceToValue(decl: VarDeclaration): boolean {
     const value = decl.initialValue;
     if (
@@ -22151,7 +23705,15 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const value = decl.initialValue;
-    if (value === undefined || value.kind === "RefExpression") return false;
+    if (
+      value === undefined ||
+      // The REF= source of a REFERENCE TO is checked as such
+      (value.kind === "RefExpression" &&
+        (decl.type.referenceKind === "reference_to" ||
+          this.isReferenceToAlias(decl.type)))
+    ) {
+      return false;
+    }
     const fb = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (fb === undefined || fb.varBlocks !== blocks) return false;
     let found: VariableExpression | undefined;
@@ -22417,6 +23979,46 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `p : REF_TO INT := Get()`, `:= REF(x)`: the initial value of a global
+   * REF_TO is a reference to its declared type, as a value assigned to it is.
+   */
+  private validateGlobalReferenceValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const inner = unparenthesized(value);
+    if (
+      (inner.kind === "FunctionCallExpression" ||
+        inner.kind === "MethodCallExpression") &&
+      this.addressSelectionInputs(inner, scope) === undefined &&
+      addressSource(
+        inner,
+        (name) => this.findUserFunction(name) !== undefined,
+        this.isPointerRead,
+      ) === undefined &&
+      this.comparedAddressShape(inner, scope)?.chain[0] !== "ref_to"
+    ) {
+      this.addError(
+        `A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign '${decl.names[0] ?? ""}' in the body instead`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
+    const declared = this.referenceShapeOfType(decl.type);
+    if (declared === undefined) return;
+    this.validateReferenceValue(
+      declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared,
+      value,
+      scope,
+    );
+  }
+
   /** Top-level and CONFIGURATION globals: a REFERENCE TO bound by a non-REF value. */
   private refuseGlobalReferenceToValues(ast: CompilationUnit): void {
     const lists: Array<{ blocks: readonly VarBlock[]; scope: Scope }> = [
@@ -22498,6 +24100,12 @@ export class TypeChecker {
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
           );
+        } else if (
+          shape.chain[0] === "ref_to" &&
+          decl.initialValue !== undefined &&
+          !isNullInitializer(decl.initialValue)
+        ) {
+          this.validateGlobalReferenceValue(decl, decl.initialValue, scope);
         }
         if (
           shape.chain[0] === "pointer_to" &&
@@ -22660,6 +24268,8 @@ export class TypeChecker {
       source.fieldAccess;
     const last = steps[steps.length - 1] ?? "";
     if (!/^\d+$/.test(last) && source.namedBitIndex !== true) return false;
+    if (this.noAddressReported.has(source)) return true;
+    this.noAddressReported.add(source);
     this.addError(
       `${what} cannot be bound to a bit of a variable: a bit has no address of its own`,
       source.sourceSpan.startLine,
@@ -22667,6 +24277,197 @@ export class TypeChecker {
       source.sourceSpan.file,
     );
     return true;
+  }
+
+  /** Warn where a body stores the address of a variable that ends with the call. */
+  private warnEscapingAddresses(
+    pou:
+      | FunctionDeclaration
+      | MethodDeclaration
+      | FunctionBlockDeclaration
+      | ProgramDeclaration,
+    scope: Scope,
+  ): void {
+    const ownsLocals =
+      pou.kind === "FunctionDeclaration" || pou.kind === "MethodDeclaration";
+    const found = escapingAddresses({
+      blocks: pou.varBlocks,
+      body: pou.body,
+      ownsLocals,
+      ...(ownsLocals && pou.returnType !== undefined
+        ? { result: pou.name }
+        : {}),
+      levels: (access) => {
+        const result = this.resultVariableType(access.name);
+        const type =
+          result !== undefined
+            ? resolveAccessType(result, access, this.memberOrPropertyLookup)
+            : this.accessedDeclaredType(access, scope);
+        if (type === undefined) return undefined;
+        const shape = referenceShapeOf(type);
+        return shape === undefined
+          ? (type.referenceChain ??
+              ((type.referenceKind ?? "none") === "none"
+                ? []
+                : [type.referenceKind]))
+          : this.aliasExpandedShape(shape).chain;
+      },
+      isVariable: (name) =>
+        scope.lookup(name)?.kind === "variable" ||
+        this.inheritedMemberType(name) !== undefined,
+      userFunction: (name) => this.findUserFunction(name) !== undefined,
+    });
+    for (const { target, source, indirect, span } of found) {
+      const named = indirect
+        ? `the address ${source} holds, of a variable that exists`
+        : `the address of ${source}, which exists`;
+      this.addWarning(
+        `${target} keeps ${named} during this call only: read after it, it reaches freed memory`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+  }
+
+  /** Operands of ADR and REF without an address, reported once. */
+  private readonly noAddressReported = new WeakSet<Expression>();
+
+  /** What refuseUncalledMethod reported at an expression. */
+  private readonly uncalledReported = new WeakMap<Expression, CompileError>();
+
+  /**
+   * `ADR(w.3)`, `REF(INT)`, `ADR(f.M)`: a bit, a type, a PROGRAM, a METHOD or an
+   * ACTION is no variable and has no address `what` can take. A FUNCTION has
+   * one, which ADR gives. True when refused.
+   */
+  private refuseNoAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const e = unparenthesized(operand);
+    if (
+      e.kind !== "VariableExpression" &&
+      e.kind !== "CallResultAccessExpression"
+    ) {
+      return false;
+    }
+    if (this.noAddressReported.has(e)) return true;
+    const steps =
+      e.kind === "VariableExpression"
+        ? this.variableAccessSteps(e)
+        : e.accessChain;
+    const last = steps[steps.length - 1];
+    const bit =
+      (last?.kind === "field" && /^\d+$/.test(last.name)) ||
+      (e.kind === "VariableExpression" && e.namedBitIndex === true);
+    const reason = bit
+      ? "cannot take a bit of a variable: a bit has no address of its own; copy it to a BOOL variable first"
+      : e.kind === "VariableExpression"
+        ? this.namedWithoutAddress(e, steps, scope)
+        : undefined;
+    if (reason === undefined) return false;
+    this.noAddressReported.add(e);
+    // An address needs no call: this says more than the report of the bare name
+    const bare = this.uncalledReported.get(e);
+    if (bare !== undefined) {
+      bare.message = `${what} ${reason}`;
+      return true;
+    }
+    this.addError(
+      `${what} ${reason}`,
+      e.sourceSpan.startLine,
+      e.sourceSpan.startCol,
+      e.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** `operand` is an ARRAY[*] parameter as a whole. */
+  private isArrayView(operand: Expression, scope: Scope): boolean {
+    const type = this.accessedDeclaredType(unparenthesized(operand), scope);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      this.isVariableLengthType(type)
+    );
+  }
+
+  /** `ADR(F)`: marks the call when F is a FUNCTION outside its own body. */
+  private markFunctionAddress(
+    call: FunctionCallExpression,
+    operand: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      operand.kind === "VariableExpression" &&
+      this.variableAccessSteps(operand).length === 0 &&
+      this.resultVariableType(operand.name) === undefined &&
+      scope.lookup(operand.name)?.kind === "function"
+    ) {
+      call.functionAddress = true;
+    }
+  }
+
+  /** Why the type, PROGRAM, METHOD or ACTION `e` names has no address; undefined for anything else. */
+  private namedWithoutAddress(
+    e: VariableExpression,
+    steps: readonly AccessStep[],
+    scope: Scope,
+  ): string | undefined {
+    if (this.accessedDeclaredType(e, scope) !== undefined) return undefined;
+    const last = steps[steps.length - 1];
+    if (last === undefined) {
+      if (this.resultVariableType(e.name) !== undefined) return undefined;
+      const upper = e.name.toUpperCase();
+      const kind = scope.lookup(e.name)?.kind;
+      if (kind === "program") {
+        return `cannot take the PROGRAM ${upper}: take the address of one of its variables`;
+      }
+      if (
+        (kind === undefined || kind === "function") &&
+        this.findUserFunction(e.name) === undefined &&
+        this.stdRegistry?.isStandardFunction(e.name) === true
+      ) {
+        return `needs a variable, and ${upper} is a standard function`;
+      }
+      return kind === "type" ||
+        kind === "functionBlock" ||
+        (kind === undefined && this.elementaryTypes[upper] !== undefined)
+        ? `needs a variable, and ${upper} is a type: declare a variable of it`
+        : undefined;
+    }
+    if (last.kind !== "field") return undefined;
+    const before = steps.slice(0, -1);
+    const owner = this.accessedDeclaredType(
+      {
+        ...e,
+        subscripts: [],
+        fieldAccess: before.flatMap((s) =>
+          s.kind === "field" ? [s.name] : [],
+        ),
+        isDereference: false,
+        accessChain: before,
+      },
+      scope,
+    );
+    if (
+      owner === undefined ||
+      (owner.referenceKind !== undefined &&
+        owner.referenceKind !== "none" &&
+        owner.referenceKind !== "reference_to") ||
+      owner.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const block = this.blockThroughAliases(owner.name) ?? owner.name;
+    const found = this.lookupChainMethod(block, last.name);
+    return found === "action" ||
+      typeof found === "object" ||
+      this.libraryChainHasMethod(block, last.name)
+      ? `needs a variable, and ${this.chainText(e)} is a METHOD or ACTION`
+      : undefined;
   }
 
   /** `REF(x)` of a REFERENCE TO initial value: a constant `x` is refused as a REF= source. */
@@ -22870,7 +24671,10 @@ export class TypeChecker {
     }
     const span = source.node.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
-    if (source.operand?.kind !== "VariableExpression") {
+    if (
+      source.operand === undefined ||
+      unparenthesized(source.operand).kind !== "VariableExpression"
+    ) {
       if (fit !== undefined && !this.addressStoresReported.has(key)) {
         this.addressStoresReported.add(key);
         this.addError(
@@ -22899,6 +24703,45 @@ export class TypeChecker {
       span.file,
     );
     return true;
+  }
+
+  /**
+   * `q^ := p` with `q : POINTER TO LWORD`: the target is the raw integer in
+   * C++, which takes no pointer, so the address is converted here.
+   */
+  private convertAddressBehindPointer(
+    target: Expression,
+    typeName: string | undefined,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      typeName === undefined ||
+      this.addressFitOf(typeName) !== "wide" ||
+      (target.kind !== "VariableExpression" &&
+        target.kind !== "CallResultAccessExpression")
+    ) {
+      return;
+    }
+    const chain = target.accessChain;
+    const dereferenced =
+      chain !== undefined && chain.length > 0
+        ? chain[chain.length - 1]!.kind === "dereference"
+        : target.kind === "VariableExpression" && target.isDereference;
+    const v = unparenthesized(value);
+    // A bare PROPERTY of the own block included
+    const read = this.accessedDeclaredType(v, scope);
+    if (
+      dereferenced &&
+      !this.isAddressDifference(v) &&
+      (this.yieldsAddress(v, scope) ||
+        this.isPointerSum(v, scope) ||
+        this.isPointerToValue(v, scope) ||
+        this.isRefToValue(v, scope) ||
+        (read !== undefined && this.namesAddress(read)))
+    ) {
+      value.addressInto = typeName;
+    }
   }
 
   /** The pointer `__NEW` returns stored into `typeName`: refused when that is no 64-bit integer. */
@@ -23255,6 +25098,25 @@ export class TypeChecker {
     return true;
   }
 
+  /** Whether the REFERENCE TO `target` refers to an ARRAY, a STRUCT, a function block or an enumeration. */
+  private refersToComposite(target: VariableExpression, scope: Scope): boolean {
+    const declared = this.declaredReferenceShape(target, scope);
+    if (declared === undefined) return false;
+    const { chain, base, arrayKey } = this.aliasExpandedShape(declared);
+    if (chain.length !== 1) return false;
+    return (
+      arrayKey !== undefined ||
+      this.arrayStorageIdentityFromType({
+        name: base,
+        referenceKind: "none",
+      }) !== undefined ||
+      this.compositeTypeKind(this.aliasBase(base)) !== undefined ||
+      this.symbolTables.lookupFunctionBlock(this.aliasBase(base)) !==
+        undefined ||
+      this.isEnumerationTypeName(this.aliasBase(base))
+    );
+  }
+
   /** The type name an assignment stores into: resolved, the result, a variable access or a property. */
   /**
    * `r := REF(g)` / `r := ADR(g)` into a REFERENCE TO: the assignment would
@@ -23269,10 +25131,13 @@ export class TypeChecker {
     // Only into an elementary referent no address fits (a 64-bit integer
     // or a pointer takes it: checkAddressStore)
     const referent = this.storeTargetDeclaredType(target, scope)?.name;
-    const fit =
-      referent === undefined ? undefined : this.addressFitOf(referent);
-    if (fit === undefined || fit === "wide") return false;
-    if (target.kind !== "VariableExpression") return false;
+    if (referent === undefined || target.kind !== "VariableExpression") {
+      return false;
+    }
+    const fit = this.addressFitOf(referent);
+    const composite =
+      fit === undefined && this.refersToComposite(target, scope);
+    if (!composite && (fit === undefined || fit === "wide")) return false;
     const source = addressSource(
       value,
       (name) => this.findUserFunction(name) !== undefined,
@@ -23283,7 +25148,7 @@ export class TypeChecker {
     // A POINTER TO or REF_TO variable's value: an address as well
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
-    if (what === undefined && v.kind === "VariableExpression") {
+    if (what === undefined && !composite && v.kind === "VariableExpression") {
       const declared = this.declaredVariableType(v, scope);
       const type =
         declared === undefined
@@ -23413,8 +25278,14 @@ export class TypeChecker {
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : undefined;
-    if (declared === undefined) return undefined;
-    return resolveAccessType(declared, target, lookup);
+    // `F.n`, `M[i]`: a member or element of the POU's own result
+    const root =
+      declared ??
+      (this.hasMemberAccess(target)
+        ? this.resultVariableType(target.name)
+        : undefined);
+    if (root === undefined) return undefined;
+    return resolveAccessType(root, target, lookup);
   }
 
   /**
@@ -23845,8 +25716,8 @@ export class TypeChecker {
         ? this.methodParameters(library.method)
         : undefined);
     if (params === undefined) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -24158,7 +26029,7 @@ export class TypeChecker {
     if (kind === undefined) return false;
     const span = target.sourceSpan;
     this.addError(
-      `'${target.name}' names a ${kind}, not a variable; it cannot be assigned`,
+      `'${target.name}' names a ${kind}, not a variable`,
       span.startLine,
       span.startCol,
       span.file,
@@ -24357,8 +26228,15 @@ export class TypeChecker {
       }
       const sym = scope.lookup(e.name);
       if (sym?.kind === "enumValue") return sym.enumType;
-      if (sym?.kind !== "variable" && sym?.kind !== "constant")
-        return undefined;
+      // A PROPERTY's value in its accessor, and one of the block or a base
+      if (e.name.toUpperCase() === this.currentPropertyName) {
+        return valueName(this.currentPropertyType);
+      }
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return this.currentFBName === undefined
+          ? undefined
+          : valueName(this.fbPropertyType(this.currentFBName, e.name));
+      }
     }
     return valueName(
       this.accessedType(e, scope) ?? this.propertyTargetType(e, scope),
@@ -24511,6 +26389,12 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      if (
+        address ||
+        (compared && INTEGER_STORAGE[base] !== undefined && base !== "BOOL")
+      ) {
+        this.hint(FEATURES.null_as_number);
+      }
     }
   }
 
@@ -25018,35 +26902,21 @@ export class TypeChecker {
     copies: Map<object, object>,
     scope: Scope,
   ): CompileError[] {
-    const fields = this as unknown as Record<string, unknown>;
-    const saved = Object.keys(fields).map((key) => {
-      const value = fields[key];
-      const copy =
-        value instanceof Set
-          ? new Set(value)
-          : value instanceof Map
-            ? new Map(value)
-            : Array.isArray(value)
-              ? [...(value as unknown[])]
-              : undefined;
-      return { key, value, copy };
-    });
-    const withCopies = (set: ReadonlySet<Expression>): Set<Expression> => {
-      const out = new Set(set);
+    const restore = keepState(this);
+    const addCopies = (set: Set<Expression>): void => {
       for (const [from, to] of copies) {
-        if (set.has(from as Expression)) out.add(to as Expression);
+        if (set.has(from as Expression)) set.add(to as Expression);
       }
-      return out;
     };
     // Reported once per position: the real check's reports must not hide the re-check's
     this.unknownMemberReported = new Set();
     this.misalignedReported = new Set();
     this.addressStoresReported = new Set();
     this.strictReported = new Set();
-    this.writeTargets = withCopies(this.writeTargets);
-    this.referenceSources = withCopies(this.referenceSources);
-    this.typeDefaults = withCopies(this.typeDefaults);
-    this.scalarTypeDefaults = withCopies(this.scalarTypeDefaults);
+    addCopies(this.writeTargets);
+    addCopies(this.referenceSources);
+    addCopies(this.typeDefaults);
+    addCopies(this.scalarTypeDefaults);
     const start = this.errors.length;
     this.untypedDereferences = true;
     let found: CompileError[] = [];
@@ -25056,27 +26926,14 @@ export class TypeChecker {
         .slice(start)
         .filter((e) => !this.settledStatementErrors.has(e));
     } finally {
-      this.untypedDereferences = false;
-      for (const { key, value, copy: contents } of saved) {
-        fields[key] = value;
-        if (value instanceof Set && contents instanceof Set) {
-          value.clear();
-          for (const v of contents) value.add(v);
-        } else if (value instanceof Map && contents instanceof Map) {
-          value.clear();
-          for (const [k, v] of contents) value.set(k, v);
-        } else if (Array.isArray(value) && Array.isArray(contents)) {
-          value.length = 0;
-          value.push(...contents);
-        }
-      }
+      restore();
     }
     return found;
   }
 
   private checkStatementKind(stmt: Statement, scope: Scope): void {
     if (this.testBody) {
-      const test = stmt as TestStatement;
+      const test = stmt;
       switch (test.kind) {
         case "AssertCall":
           this.checkAssertion(test, scope);
@@ -25092,7 +26949,12 @@ export class TypeChecker {
         case "MockFunctionStatement":
           this.checkMockedResult(test, scope);
           return;
+        case "MockFBStatement":
+        case "MockVerifyCalledStatement":
+          this.resolveExprType(test.instance, scope);
+          return;
         case "MockVerifyCallCountStatement":
+          this.resolveExprType(test.instance, scope);
           this.resolveExprType(test.expectedCount, scope);
           this.refuseTestValue(
             test.expectedCount,
@@ -25213,16 +27075,26 @@ export class TypeChecker {
         this.validateInOutMemberWrite(stmt.target, scope);
         // An address stored in an integer, also through a dereference (a
         // POINTER TO or reference target takes it whole).
-        const targetChain =
-          this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+        const declaredTarget = this.declaredReferenceShape(stmt.target, scope);
+        const targetChain = declaredTarget?.chain ?? [];
+        const boundChain =
+          declaredTarget !== undefined && targetChain.length === 0
+            ? this.aliasExpandedShape(declaredTarget).chain
+            : targetChain;
         if (
-          targetChain.length === 1 &&
-          targetChain[0] === "reference_to" &&
+          boundChain.length === 1 &&
+          boundChain[0] === "reference_to" &&
           !this.reachesThroughDereference(stmt.target) &&
           this.refuseAddressIntoReference(stmt.target, stmt.value, scope)
         ) {
           break;
         }
+        this.convertAddressBehindPointer(
+          stmt.target,
+          this.storeTargetTypeName(stmt.target, targetType, scope),
+          stmt.value,
+          scope,
+        );
         if (
           (this.reachesThroughDereference(stmt.target) ||
             targetChain.length === 0 ||
@@ -25294,6 +27166,12 @@ export class TypeChecker {
           ) {
             break;
           }
+          this.settleStoredList(
+            declared ?? this.resultAccessType(stmt.target),
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           this.checkStoredList(
             declared ?? this.resultAccessType(stmt.target),
             stmt.target,
@@ -25490,6 +27368,8 @@ export class TypeChecker {
                 stmt.target.sourceSpan.startCol,
                 stmt.target.sourceSpan.file,
               );
+            } else if (refKind === "ref_to") {
+              this.refuseGlobalRefToRebind(stmt.target, scope);
             }
           }
         }
@@ -25547,6 +27427,8 @@ export class TypeChecker {
           selectorType?.typeKind === "enum"
             ? typeNameUtil(selectorType)
             : undefined;
+        // Labels of a refused STRING selector are not reported one by one
+        const stringSelector = this.stringKindOf(selectorType) !== undefined;
         const compared: Array<() => void> = [];
         for (const c of stmt.cases) {
           for (const label of c.labels) {
@@ -25578,10 +27460,19 @@ export class TypeChecker {
               }
               continue;
             }
+            if (stringSelector) continue;
             compared.push(() => {
-              this.validateCaseLabelType(selectorType, label.start);
+              this.validateCaseLabelType(
+                selectorType,
+                label.start,
+                stmt.selector,
+              );
               if (label.end) {
-                this.validateCaseLabelType(selectorType, label.end);
+                this.validateCaseLabelType(
+                  selectorType,
+                  label.end,
+                  stmt.selector,
+                );
               }
             });
           }
@@ -25634,6 +27525,7 @@ export class TypeChecker {
           : undefined;
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
+        this.refusePropertyAsControl(stmt, controlSym);
         if (controlSym?.kind !== "variable") {
           const control: VariableExpression = {
             kind: "VariableExpression",
@@ -25689,8 +27581,18 @@ export class TypeChecker {
         if (controlType !== undefined) {
           this.setForComparison(stmt, controlType, scope);
         }
-        for (const [label, bound, boundType] of enumControl ? [] : bounds) {
+        // An enumeration that cannot count is refused as the control variable
+        const boundsChecked = !enumControl && controlType?.typeKind !== "enum";
+        for (const [label, bound, boundType] of boundsChecked ? bounds : []) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
+          // The control variable is refused below, not its own values
+          if (
+            controlType?.typeKind === "enum" &&
+            typeNameUtil(controlType).toUpperCase() ===
+              typeNameUtil(boundType).toUpperCase()
+          ) {
+            continue;
+          }
           if (relaxEnumBound) {
             const base =
               controlType === undefined
@@ -25716,6 +27618,13 @@ export class TypeChecker {
             bound.sourceSpan.startCol,
             bound.sourceSpan.file,
           );
+          if (
+            controlType !== undefined &&
+            (label !== "step" ||
+              this.integerOrBitBase(controlType) !== undefined)
+          ) {
+            this.hint(...this.enumStoreFeatures(controlType, boundType));
+          }
         }
         // Start, end and step are stored in the control variable.
         const addressBound = new Set<Expression>();
@@ -25813,7 +27722,13 @@ export class TypeChecker {
               stmt.sourceSpan.startCol,
               stmt.sourceSpan.file,
             );
+            if (ctrlType.typeKind === "enum") {
+              this.hint(FEATURES.enum_as_number);
+            } else if (this.isBitStringTarget(stepped)) {
+              this.hint(FEATURES.permissive_for);
+            }
           }
+          let refusedStep: Expression | undefined;
           // A POINTER TO control variable takes an address (`e : PINT` included).
           if (level === "pointer_to") {
             for (const bound of [stmt.start, stmt.end]) {
@@ -25824,9 +27739,24 @@ export class TypeChecker {
                 addressBound.add(bound);
               }
             }
+            const by =
+              stmt.step === undefined
+                ? undefined
+                : this.nonOffsetKind(stmt.step, scope);
+            if (by !== undefined) {
+              this.addError(
+                `FOR control variable '${spelled}' is a POINTER TO, which steps by an integer, not by ${by}`,
+                stmt.step!.sourceSpan.startLine,
+                stmt.step!.sourceSpan.startCol,
+                stmt.step!.sourceSpan.file,
+              );
+              refusedStep = stmt.step;
+            }
           }
           // A date, time, string or STRUCT bound has no integer value (Table 72)
-          const refusedBound = new Set<Expression>();
+          const refusedBound = new Set<Expression>(
+            refusedStep === undefined ? [] : [refusedStep],
+          );
           if (
             level === "none" &&
             ctrlType &&
@@ -25875,49 +27805,42 @@ export class TypeChecker {
               );
             }
           }
-          // Validate start/end compatibility with control variable
-          // Use warnings instead of errors — CODESYS is lenient with FOR bounds
-          if (
-            ctrlType &&
-            startType &&
-            !addressBound.has(stmt.start) &&
-            !refusedBound.has(stmt.start) &&
-            !this.isUntypedNumericLiteral(stmt.start) &&
-            !this.selectsIntegerConstants(stmt.start)
-          ) {
+          // Start, end and step are integers of the control variable's type
+          for (const [label, bound, boundType] of bounds) {
             if (
-              ctrlType.typeKind === "elementary" &&
-              startType.typeKind === "elementary" &&
-              !_isAssignable(ctrlType, startType)
+              bound === undefined ||
+              boundType === undefined ||
+              !ctrlType ||
+              addressBound.has(bound) ||
+              refusedBound.has(bound) ||
+              ctrlType.typeKind !== "elementary" ||
+              boundType.typeKind !== "elementary"
             ) {
-              this.addWarning(
-                `FOR start value type ${typeNameUtil(startType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`,
-                stmt.start.sourceSpan.startLine,
-                stmt.start.sourceSpan.startCol,
-                stmt.start.sourceSpan.file,
-              );
+              continue;
+            }
+            const base = this.elementaryAliasBase(boundType);
+            const noInteger =
+              this.integerOrBitBase(ctrlType) !== undefined &&
+              FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
+            if (
+              !noInteger &&
+              (label === "step" ||
+                this.isUntypedNumericLiteral(bound) ||
+                this.selectsIntegerConstants(bound) ||
+                _isAssignable(ctrlType, boundType))
+            ) {
+              continue;
+            }
+            const { startLine, startCol, file } = bound.sourceSpan;
+            const message = `FOR ${label} value type ${typeNameUtil(boundType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`;
+            if (noInteger && (this.strict || this.inOutErrors)) {
+              this.addError(message, startLine, startCol, file);
+            } else {
+              this.addWarning(message, startLine, startCol, file);
             }
           }
-          if (
-            ctrlType &&
-            endType &&
-            !addressBound.has(stmt.end) &&
-            !refusedBound.has(stmt.end) &&
-            !this.isUntypedNumericLiteral(stmt.end) &&
-            !this.selectsIntegerConstants(stmt.end)
-          ) {
-            if (
-              ctrlType.typeKind === "elementary" &&
-              endType.typeKind === "elementary" &&
-              !_isAssignable(ctrlType, endType)
-            ) {
-              this.addWarning(
-                `FOR end value type ${typeNameUtil(endType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`,
-                stmt.end.sourceSpan.startLine,
-                stmt.end.sourceSpan.startCol,
-                stmt.end.sourceSpan.file,
-              );
-            }
+          if (ctrlType && (level === "none" || level === "reference_to")) {
+            this.warnEndlessFor(stmt, spelled, ctrlType, scope);
           }
         }
         this.checkLoopBody(stmt.body, scope);
@@ -26429,6 +28352,94 @@ export class TypeChecker {
   }
 
   /**
+   * A FOR loop whose constants keep it from ending: an increment of 0, or an
+   * end value at or past the limit of the control variable's type, which wraps
+   * around before it is greater. An EXIT or RETURN in the body may end it.
+   */
+  private warnEndlessFor(
+    stmt: ForStatement,
+    spelled: string,
+    control: IECType,
+    scope: Scope,
+  ): void {
+    const base = this.integerOrBitBase(control);
+    const range =
+      base === undefined
+        ? undefined
+        : (integerTypeRange(base) ?? bitStringRange(base));
+    // A subrange faults at its own limits
+    if (base === undefined || range === undefined) return;
+    if (
+      this.symbolTables.lookupType(typeNameUtil(control))?.declaration
+        ?.definition.kind === "SubrangeDefinition"
+    ) {
+      return;
+    }
+    let leaves = false;
+    for (const root of stmt.body) {
+      walkAST(root, (node) => {
+        if (node.kind === "ExitStatement" || node.kind === "ReturnStatement") {
+          leaves = true;
+        }
+      });
+    }
+    if (leaves) return;
+    const constant = (e: Expression): bigint | undefined => {
+      const real = this.realLiteralValue(e);
+      return real !== undefined
+        ? BigInt(Math.trunc(real))
+        : (this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope));
+    };
+    const start = constant(stmt.start);
+    const end = constant(stmt.end);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    if (step === undefined) return;
+    const warn = (message: string, at: Expression): void => {
+      const { startLine, startCol, file } = at.sourceSpan;
+      this.addWarning(message, startLine, startCol, file);
+    };
+    const down = step < 0n;
+    const runs =
+      start === undefined ||
+      end === undefined ||
+      (down ? start >= end : start <= end);
+    if (!runs) return;
+    if (step === 0n) {
+      warn(
+        "The increment of the FOR loop is 0: it does not end by its end value",
+        stmt.step ?? stmt.end,
+      );
+      return;
+    }
+    if (end === undefined) return;
+    // Compared as LINT, a 64-bit unsigned end from 2**63 on is negative
+    if (range.max > 0x7fffffffffffffffn && end > 0x7fffffffffffffffn) return;
+    if (down ? end > range.min : end < range.max) return;
+    const past = down ? end < range.min : end > range.max;
+    warn(
+      past
+        ? `FOR end value ${end} is outside ${base}, the type of control variable '${spelled}': the loop does not end there`
+        : `FOR end value ${end} is the ${down ? "smallest" : "largest"} value of ${base}, the type of control variable '${spelled}': the loop does not end there`,
+      stmt.end,
+    );
+  }
+
+  /** The value of a REAL literal, also signed or in parentheses. */
+  private realLiteralValue(e: Expression): number | undefined {
+    const inner = unparenthesized(e);
+    if (inner.kind === "UnaryExpression" && inner.operator === "-") {
+      const value = this.realLiteralValue(inner.operand);
+      return value === undefined ? undefined : -value;
+    }
+    return inner.kind === "LiteralExpression" &&
+      inner.literalType === "REAL" &&
+      typeof inner.value === "number" &&
+      Number.isFinite(inner.value)
+      ? inner.value
+      : undefined;
+  }
+
+  /**
    * IEC 61131-3 7.3.3.4.2: the repeated statements of a FOR loop do not alter
    * its control variable, or a variable its final value or increment reads
    * (not as the argument of UPPER_BOUND, LOWER_BOUND or SIZEOF). Only a
@@ -26438,16 +28449,10 @@ export class TypeChecker {
    * under iec-3 it replaces the Ed. 3 warning at the same place.
    */
   private checkForAlterations(stmt: ForStatement, scope: Scope): void {
-    const bare = (e: Expression): string | undefined =>
-      e.kind === "VariableExpression" &&
-      e.subscripts.length === 0 &&
-      e.fieldAccess.length === 0 &&
-      !e.isDereference &&
-      (e.accessChain?.length ?? 0) === 0
-        ? e.name.toUpperCase()
-        : undefined;
+    const constant = (e: Expression): bigint | undefined =>
+      this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope);
     const control = stmt.controlVariable.toUpperCase();
-    const boundReads = new Set<string>();
+    const reads: StoredPath[] = [];
     for (const bound of [stmt.end, stmt.step]) {
       if (bound === undefined) continue;
       walkAST(bound, (node) => {
@@ -26462,25 +28467,35 @@ export class TypeChecker {
             return false;
           }
         }
-        const name = bare(node as Expression);
-        if (name !== undefined) boundReads.add(name);
+        const path = storedPath(node as Expression, constant);
+        if (path !== undefined && path.root !== control) reads.push(path);
         return undefined;
       });
     }
-    boundReads.delete(control);
+    // An index that is the control variable: which constants it cannot be
+    const start = constant(stmt.start);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    const counts = (index: StoredIndex, value: bigint): boolean =>
+      index.name !== control ||
+      start === undefined ||
+      step === undefined ||
+      (step >= 0n ? value >= start : value <= start);
     const reported = new Set<string>();
-    const report = (name: string, node: { sourceSpan: SourceSpan }): void => {
+    const report = (
+      altered: { name: string; certain: boolean },
+      node: { sourceSpan: SourceSpan },
+    ): void => {
       const site = `${node.sourceSpan.startLine}:${node.sourceSpan.startCol}`;
       if (reported.has(site)) return;
       reported.add(site);
-      const message =
-        name === control
-          ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
-          : `The FOR loop alters '${name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
+      const isControl = altered.name === control;
+      const message = isControl
+        ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
+        : `The FOR loop ${altered.certain ? "alters" : "may alter"} '${altered.name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
       const span = node.sourceSpan;
-      if (this.strict || this.inOutErrors) {
+      if (altered.certain && (this.strict || this.inOutErrors)) {
         this.addError(message, span.startLine, span.startCol, span.file);
-        if (name === control) {
+        if (isControl) {
           this.forAlterationSites.add(
             `${span.file ?? ""}:${span.startLine}:${span.startCol}`,
           );
@@ -26494,18 +28509,33 @@ export class TypeChecker {
         );
       }
     };
-    const watched = (name: string | undefined): name is string =>
-      name !== undefined && (name === control || boundReads.has(name));
+    /** What a store to `path` alters: the control variable or a read of the bounds. */
+    const alters = (
+      path: StoredPath | undefined,
+    ): { name: string; certain: boolean } | undefined => {
+      if (path === undefined) return undefined;
+      if (path.root === control) return { name: control, certain: true };
+      let possible: string | undefined;
+      for (const read of reads) {
+        const overlap = pathsOverlap(read, path, counts);
+        if (overlap === "yes") return { name: read.text, certain: true };
+        if (overlap === "maybe") possible ??= read.text;
+      }
+      return possible === undefined
+        ? undefined
+        : { name: possible, certain: false };
+    };
     for (const root of stmt.body) {
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
           const target = (node as AssignmentStatement).target;
-          const name = bare(target);
-          if (watched(name)) report(name, target);
+          const altered = alters(storedPath(target, constant));
+          if (altered) report(altered, target);
         } else if (node.kind === "ForStatement") {
           const inner = node as ForStatement;
           const name = inner.controlVariable.toUpperCase();
-          if (watched(name)) report(name, inner);
+          const altered = alters({ root: name, steps: [], text: name });
+          if (altered) report(altered, inner);
         } else if (
           node.kind === "FunctionCallExpression" ||
           node.kind === "MethodCallExpression"
@@ -26523,9 +28553,9 @@ export class TypeChecker {
             : [];
           let position = 0;
           for (const arg of args) {
-            const name = bare(arg.value);
+            const altered = alters(storedPath(arg.value, constant));
             if (arg.isOutput) {
-              if (watched(name)) report(name, arg.value);
+              if (altered) report(altered, arg.value);
               continue;
             }
             const param =
@@ -26534,17 +28564,42 @@ export class TypeChecker {
                 : callee?.params.find(
                     (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
                   );
-            if (callee === undefined || !watched(name)) continue;
+            if (callee === undefined || altered === undefined) continue;
             if (
               param?.input?.inOut === true &&
               assignsName(callee.body, param.name)
             ) {
-              report(name, arg.value);
+              report(altered, arg.value);
             }
           }
         }
       });
     }
+  }
+
+  /** A PROPERTY of the enclosing block as a FOR control variable: it has no storage to count in. */
+  private refusePropertyAsControl(
+    stmt: ForStatement,
+    symbol: ReturnType<Scope["lookup"]>,
+  ): void {
+    const name = stmt.controlVariable;
+    if (
+      this.currentFBName === undefined ||
+      name.toUpperCase() === this.currentPropertyName ||
+      (symbol !== undefined &&
+        symbol !== this.symbolTables.globalScope.lookup(name)) ||
+      this.resultVariableType(name) !== undefined ||
+      this.fbPropertyDeclaration(this.currentFBName, name) === undefined
+    ) {
+      return;
+    }
+    const at = this.nameLocator?.(name, stmt.sourceSpan);
+    this.addError(
+      `FOR control variable '${at?.spelling ?? name}' is a PROPERTY, not a variable; count in a variable and assign it to the PROPERTY in the loop`,
+      stmt.sourceSpan.startLine,
+      stmt.sourceSpan.startCol,
+      stmt.sourceSpan.file,
+    );
   }
 
   /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */
@@ -26965,6 +29020,15 @@ export class TypeChecker {
                 this.memberOrPropertyLookup,
               )
             : (this.plainValueType(operand, scope) ?? declared?.type);
+        if (this.isArrayView(operand, scope)) {
+          this.addError(
+            arrayReferenceMismatch(shape),
+            value.sourceSpan.startLine,
+            value.sourceSpan.startCol,
+            value.sourceSpan.file,
+          );
+          return true;
+        }
         const array =
           type === undefined ? undefined : this.declaredArrayName(type);
         if (array !== undefined && type !== undefined) {
@@ -26981,7 +29045,7 @@ export class TypeChecker {
             // A source or element array keeps the existing REF message
             if (sourceOperand) return false;
             this.addError(
-              `Cannot assign a REF_TO of an ARRAY to ${describeReferenceShape(shape)}: a REF_TO of an ARRAY is not a REF_TO of its element`,
+              arrayReferenceMismatch(shape),
               value.sourceSpan.startLine,
               value.sourceSpan.startCol,
               value.sourceSpan.file,
@@ -27041,7 +29105,14 @@ export class TypeChecker {
     if (valueShape !== undefined) {
       const expanded = this.aliasExpandedShape(valueShape);
       if (expanded.chain.length > 0) {
-        if (this.sameReferenceShape(shape, expanded)) {
+        // An alias of STRING(n) is the string type of its length, on both sides
+        if (
+          this.sameReferenceShape(shape, expanded) ||
+          this.sameReferenceShape(
+            this.stringAliasResolved(shape),
+            this.stringAliasResolved(expanded),
+          )
+        ) {
           // `RFD` vs `REF_TO FDer` resolve to different names but one C++ type
           return declared!.chain.length === 0 || valueShape.chain.length === 0
             ? "alias"
@@ -27614,6 +29685,7 @@ export class TypeChecker {
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
+      if (!difference) this.hintIntegerAddress(expr, integer, scope);
       return "refuse";
     };
     const notRefMessage = (sourceText: string): boolean => {
@@ -28062,10 +30134,41 @@ export class TypeChecker {
     return this.resolveNamedType(this.aliasBase(alias.target.name));
   }
 
-  /** `s := 9`, `s : INT(1..5)`: a constant outside the target's subrange. */
+  /** Arguments refused by {@link refuseArgumentsOutsideSubrange}. */
+  private outsideSubrangeReported = new WeakSet<Expression>();
+
+  /** `F(9)` with an input of `INT(1..5)`: a constant outside it, as in an assignment. */
+  private refuseArgumentsOutsideSubrange(
+    inputs: CallInput[] | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+    binding?: Map<Argument, CallParameter>,
+  ): void {
+    if (!inputs) return;
+    stripEnEno([...args]).forEach((arg, i) => {
+      if (arg.isOutput || this.outsideSubrangeReported.has(arg.value)) return;
+      const input = boundArgumentInput(inputs, arg, i, binding);
+      if (!input || input.inOut) return;
+      const errors = this.errors.length;
+      this.refuseOutsideSubrange(
+        input.type,
+        ` of input '${input.name}'`,
+        arg.value,
+        scope,
+      );
+      if (this.errors.length > errors) {
+        this.outsideSubrangeReported.add(arg.value);
+      }
+    });
+  }
+
+  /**
+   * `s := 9`, `s : INT(1..5)`: a constant outside the target's subrange. The
+   * target is the expression stored into, or the words that name it.
+   */
   private refuseOutsideSubrange(
     type: AccessType | undefined,
-    target: Expression,
+    target: Expression | string,
     value: Expression,
     scope: Scope,
   ): void {
@@ -28086,9 +30189,11 @@ export class TypeChecker {
     const v = foldIntegerConstant(value, scope, true);
     if (v === undefined || (v >= range.lo && v <= range.hi)) return;
     const stored =
-      target.kind === "VariableExpression"
-        ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
-        : " it is stored in";
+      typeof target === "string"
+        ? target
+        : target.kind === "VariableExpression"
+          ? ` of '${[target.name, ...target.fieldAccess].join(".")}'`
+          : " it is stored in";
     const span = value.sourceSpan;
     this.addError(
       `The value ${v} is outside the subrange ${range.lo}..${range.hi}${stored}`,
@@ -28096,6 +30201,46 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /**
+   * A REAL into an alias or subrange of an integer or bit string: C++ holds
+   * it without the wrapper that truncates and saturates, so the value itself
+   * is converted. A store checked against a subrange does it there.
+   */
+  private markRealStore(
+    name: string | undefined,
+    valueType: IECType | undefined,
+    value: Expression,
+    isArgument: boolean,
+  ): void {
+    if (
+      name === undefined ||
+      valueType?.typeKind !== "elementary" ||
+      this.elementaryTypes[name.toUpperCase()] !== undefined
+    ) {
+      return;
+    }
+    if (
+      !isArgument &&
+      this.subrangeThroughAliases(name.toUpperCase()) !== undefined
+    ) {
+      return;
+    }
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(name)),
+    );
+    const kind = strictKind(base);
+    if (
+      (kind === "int" || kind === "bit") &&
+      strictKind(
+        canonicalElementaryName(
+          this.aliasBase((valueType as ElementaryType).name),
+        ),
+      ) === "real"
+    ) {
+      value.realStoredAs = base;
+    }
   }
 
   private validateAssignment(
@@ -28114,6 +30259,17 @@ export class TypeChecker {
     }
     if (this.adaptCharLiteral(value, this.charTypeOf(targetType))) {
       valueType = value.resolvedType;
+    }
+    if (argument === undefined) {
+      this.markRealStore(
+        this.resultTargetType(target)?.name ??
+          (targetType?.typeKind === "elementary"
+            ? (targetType as ElementaryType).name
+            : undefined),
+        valueType,
+        value,
+        false,
+      );
     }
     // `w := NOT 16#00F0`: NOT of an untyped constant takes the target's type
     if (this.typeNotFromExpected(value, targetType)) {
@@ -28206,7 +30362,7 @@ export class TypeChecker {
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
     // A subrange takes values of its base: a duration, date or string into
-    // one is checked as into that base (C++ has no conversion)
+    // one is checked as into that base (C++ has no conversion), a REAL warned about
     if (
       targetType.typeKind === "elementary" &&
       this.elementaryTypes[
@@ -28214,7 +30370,8 @@ export class TypeChecker {
       ] === undefined &&
       valueType.typeKind === "elementary" &&
       (_isTypeInCategory(valueType, "ANY_DATE") ||
-        _isTypeInCategory(valueType, "ANY_STRING"))
+        _isTypeInCategory(valueType, "ANY_STRING") ||
+        this.isRealTarget(valueType))
     ) {
       const base =
         this.elementaryTypes[
@@ -28333,6 +30490,9 @@ export class TypeChecker {
           _isTypeInCategory(targetType, "ANY_NUM") ||
           _isTypeInCategory(targetType, "ANY_BIT")
         ) {
+          if (argument === undefined) {
+            this.warnNumberIntoBool((targetType as ElementaryType).name, value);
+          }
           return;
         }
       }
@@ -28344,7 +30504,7 @@ export class TypeChecker {
       // variable named like a standard function (`lt`) is checked
       if (
         target.kind === "VariableExpression" &&
-        this.resultTargetType(target) === undefined &&
+        this.resultVariableType(target.name) === undefined &&
         (this.lastResolvedScope === undefined ||
           this.accessRootSymbol(target, this.lastResolvedScope)?.kind !==
             "variable")
@@ -28498,6 +30658,7 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      this.hint(...this.storeFeatures(targetType, valueType, target, value));
       return;
     }
   }
@@ -28519,11 +30680,17 @@ export class TypeChecker {
     // A typed literal (`DINT#5`) keeps its type; an untyped constant or a
     // named constant is judged by its value.
     let bare = value;
-    while (bare.kind === "ParenthesizedExpression") bare = bare.expression;
+    // Also a named constant folded into a STRUCT default
+    let named = false;
+    while (bare.kind === "ParenthesizedExpression") {
+      named ||= bare.foldedConstant === true;
+      bare = bare.expression;
+    }
+    named ||= bare.kind === "VariableExpression";
     const v =
       this.untypedConstantKind(value) === "INT"
         ? this.constantIntegerValue(value)
-        : bare.kind === "VariableExpression" && scope !== undefined
+        : named && scope !== undefined
           ? foldIntegerConstant(bare, scope)
           : undefined;
     if (v !== undefined) return v >= range.min && v <= range.max;
@@ -29447,8 +31614,7 @@ export class TypeChecker {
     right: IECType | undefined,
     scope: Scope,
   ): void {
-    if (!COMPARISON_OPS.has(expr.operator)) return;
-    const ordered = expr.operator !== "=" && expr.operator !== "<>";
+    if (expr.operator !== "=" && expr.operator !== "<>") return;
     // A POINTER TO or REF_TO itself, a call's result too, compares the reference, not the STRUCT.
     const isAddress = (operand: Expression): boolean => {
       const value = unparenthesized(operand);
@@ -29499,27 +31665,20 @@ export class TypeChecker {
       return;
     }
     if (leftName === undefined || rightName === undefined) return;
-    const twoTypes =
+    const isUnion = this.isUnionStorageType(leftName);
+    // Two types have no comparison in any dialect
+    if (
       this.aliasTarget(leftName).toUpperCase() !==
-      this.aliasTarget(rightName).toUpperCase();
-    if (ordered || twoTypes) {
-      const missing = ordered
-        ? undefined
-        : this.fieldMissingIn(leftName, rightName);
-      const why = ordered
-        ? ""
-        : missing === undefined
-          ? ", a different STRUCT type"
-          : `, which has no member '${missing}'`;
+      this.aliasTarget(rightName).toUpperCase()
+    ) {
       this.addError(
-        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}${why}; compare their members`,
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}: they are different STRUCT types; compare their members`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
       return;
     }
-    const isUnion = this.isUnionStorageType(leftName);
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
         ? "is a UNION"
@@ -29559,24 +31718,6 @@ export class TypeChecker {
       name = this.aliasTarget(elementType.name);
     }
     return name;
-  }
-
-  /** The first member of STRUCT `left` that STRUCT `right` lacks. */
-  private fieldMissingIn(left: string, right: string): string | undefined {
-    if (left.toUpperCase() === right.toUpperCase()) return undefined;
-    const fields = (name: string): string[] | undefined => {
-      const definition = (
-        typeNamed(this.ast, name.toUpperCase()) ??
-        this.symbolTables.lookupType(name)?.declaration
-      )?.definition;
-      return definition?.kind === "StructDefinition"
-        ? definition.fields.flatMap((f) => f.names)
-        : undefined;
-    };
-    const theirs = fields(right)?.map((f) => f.toUpperCase());
-    return theirs === undefined
-      ? undefined
-      : fields(left)?.find((f) => !theirs.includes(f.toUpperCase()));
   }
 
   /** What a STRUCT holds, at any depth, that has no comparison: an instance or a UNION. */
@@ -29631,7 +31772,9 @@ export class TypeChecker {
       const inner = unparenthesized(expr);
       if (inner.kind !== "VariableExpression") return undefined;
       const sym = scope.lookup(inner.name);
-      if (sym?.kind !== "variable") return undefined;
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return undefined;
+      }
       const declared = sym.declaration as VarDeclaration | undefined;
       if (!declared) return undefined;
       const access = resolveAccessType(declared.type, inner, this.accessLookup);
@@ -29716,6 +31859,34 @@ export class TypeChecker {
       : undefined;
   }
 
+  /**
+   * An in-out of an enumeration or integer type, not an alias, and a variable
+   * of another one of its size, no subrange: one can refer to the other.
+   */
+  private sharesInOutStorage(param: AccessType, arg: AccessType): boolean {
+    const bits = (t: AccessType, alias: boolean): number | undefined => {
+      if (
+        (t.referenceKind ?? "none") !== "none" ||
+        t.arrayDimensions !== undefined ||
+        this.subrangeThroughAliases(t.name) !== undefined
+      ) {
+        return undefined;
+      }
+      const upper = t.name.toUpperCase();
+      const name = alias ? this.aliasBase(upper).toUpperCase() : upper;
+      const integer = this.elementaryTypes[canonicalElementaryName(name)];
+      if (integer !== undefined) return integer.sizeBits;
+      const definition =
+        typeNamed(this.ast, name)?.definition ??
+        this.symbolTables.lookupType(name)?.declaration?.definition;
+      return definition?.kind === "EnumDefinition"
+        ? this.enumBaseElementary(this.resolveNamedType(name))?.sizeBits
+        : undefined;
+    };
+    const size = bits(param, false);
+    return size !== undefined && size === bits(arg, true);
+  }
+
   /** The casts of an in/out between an enumeration and an integer or bit string; undefined for other pairs. */
   private integerEnumBase(
     paramType: AccessType,
@@ -29783,6 +31954,7 @@ export class TypeChecker {
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
       );
+      this.hint(...this.enumStoreFeatures(paramType, valueType));
     });
   }
 
@@ -29980,6 +32152,9 @@ export class TypeChecker {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
         );
+        if (this.isStringLiteralFor(target, value)) {
+          this.hint(FEATURES.literal_references);
+        }
         return;
       }
       if (
@@ -30107,6 +32282,13 @@ export class TypeChecker {
     delete owner.resolvedType;
     const given =
       this.declaredReferenceShape(owner, scope) ?? this.ownPropertyShape(owner);
+    if (
+      last.kind === "subscript" &&
+      given !== undefined &&
+      this.aliasExpandedShape(given).chain[0] === "pointer_to"
+    ) {
+      return false;
+    }
     let member = shape;
     if (last.kind === "field") {
       if (given === undefined) return false;
@@ -30220,6 +32402,26 @@ export class TypeChecker {
     delete stmt.unbinds;
     const { source, target } = stmt;
     if (!REF_ASSIGN_CONSTANTS.has(source.kind)) return true;
+    const zero =
+      this.isWrittenZero(source, scope) && !this.refAssignsRefTo(target, scope);
+    if (zero && hasFeature(this.features, FEATURES.reference_zero)) {
+      stmt.unbinds = true;
+      return true;
+    }
+    const { startLine, startCol, file } = source.sourceSpan;
+    this.addError(
+      zero
+        ? REFERENCE_ZERO_REFUSAL
+        : "REF= takes a variable, not a constant or an expression",
+      startLine,
+      startCol,
+      file,
+    );
+    return false;
+  }
+
+  /** Whether `source` is an integer 0 written with literals. */
+  private isWrittenZero(source: Expression, scope: Scope): boolean {
     let literal = true;
     walkAST(source, (node) => {
       if (
@@ -30230,24 +32432,7 @@ export class TypeChecker {
         literal = false;
       }
     });
-    const zero =
-      literal &&
-      foldIntegerConstant(source, scope) === 0n &&
-      !this.refAssignsRefTo(target, scope);
-    if (zero && hasFeature(this.features, FEATURES.reference_zero)) {
-      stmt.unbinds = true;
-      return true;
-    }
-    const { startLine, startCol, file } = source.sourceSpan;
-    this.addError(
-      zero
-        ? "REF= takes a variable; the constant 0 needs the feature reference_zero"
-        : "REF= takes a variable, not a constant or an expression",
-      startLine,
-      startCol,
-      file,
-    );
-    return false;
+    return literal && foldIntegerConstant(source, scope) === 0n;
   }
 
   /** Whether the target of a `REF=` is a REF_TO rather than a REFERENCE TO. */
@@ -30260,9 +32445,19 @@ export class TypeChecker {
     target: ReferenceShape,
     value: Expression,
   ): boolean {
-    const literal = unparenthesized(value);
     return (
       hasFeature(this.features, FEATURES.literal_references) &&
+      this.isStringLiteralFor(target, value)
+    );
+  }
+
+  /** Whether `value` is a string literal of the string type a REFERENCE TO `target` refers to. */
+  private isStringLiteralFor(
+    target: ReferenceShape,
+    value: Expression,
+  ): boolean {
+    const literal = unparenthesized(value);
+    return (
       literal.kind === "LiteralExpression" &&
       target.chain.length === 1 &&
       (literal.literalType === "STRING" || literal.literalType === "WSTRING") &&
@@ -30324,6 +32519,12 @@ export class TypeChecker {
     if (given === undefined) return undefined;
     const declared = behindAlias(given);
     const kind = declared.referenceKind ?? "none";
+    if (kind === "none" && this.isVariableLengthType(declared)) {
+      return {
+        message:
+          "An ARRAY[*] cannot be bound to a REFERENCE TO: its bounds are known in the call only; bind an element of it",
+      };
+    }
     const have =
       kind === "none" || kind === "reference_to"
         ? this.knownArrayShape(declared)
@@ -30538,7 +32739,14 @@ export class TypeChecker {
           ) {
             return undefined;
           }
-          return `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable`;
+          const message = `${describeReferenceShape(t)} cannot refer to ${withArticle(stringText(v))} variable`;
+          if (target.chain.length === 1 && target.chain[0] === "reference_to") {
+            this.messageFeatures.set(
+              message,
+              FEATURES.string_reference_lengths,
+            );
+          }
+          return message;
         }
         if (
           target.chain[0] === "reference_to" &&
@@ -30671,6 +32879,8 @@ export class TypeChecker {
     }
     const userArgs = stripEnEno([...args]);
     const bound = new Set<string>();
+    const variables: Array<{ input: CallInput; value: VariableExpression }> =
+      [];
     userArgs.forEach((arg, i) => {
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
@@ -30697,7 +32907,16 @@ export class TypeChecker {
         return;
       }
       this.validateInOutArgument(input, arg, scope);
+      if (arg.value.kind === "VariableExpression" && arg.inOutTemp !== true) {
+        this.warnOverlappingInOut(input, arg.value, variables, scope);
+        this.warnUnionNamedByCallee(input, arg.value, call, scope);
+        variables.push({ input, value: arg.value });
+      }
     });
+    for (const arg of userArgs) {
+      // `z => x` is refused as such
+      if (arg.isOutput) bound.add(arg.name?.toUpperCase() ?? "");
+    }
     for (const input of inputs) {
       if (!input.inOut || bound.has(input.name.toUpperCase())) continue;
       this.inOutDiagnostic(
@@ -30708,6 +32927,172 @@ export class TypeChecker {
         call,
       );
     }
+  }
+
+  /**
+   * Two in/outs of a call on storage they share in a UNION: a member is copied
+   * in and back, so the later copy-back undoes a write through the other. Two
+   * in/outs of one type on the same member share the copy.
+   */
+  private warnOverlappingInOut(
+    input: CallInput,
+    value: VariableExpression,
+    earlier: ReadonlyArray<{ input: CallInput; value: VariableExpression }>,
+    scope: Scope,
+  ): void {
+    const other = earlier.find(
+      (e) =>
+        (value.unionMember === true || e.value.unionMember === true) &&
+        this.sharesUnionStorage(e, { input, value }, scope),
+    );
+    if (other === undefined) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${other.input.name}' and '${input.name}' are bound to the same storage of UNION variable '${value.name}'; a UNION member is passed by copy-in / copy-out, so a write through one of them can be lost`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** A member of a global UNION, copied for the call of a POU that names the same UNION itself. */
+  private warnUnionNamedByCallee(
+    input: CallInput,
+    value: VariableExpression,
+    call: { sourceSpan: SourceSpan },
+    scope: Scope,
+  ): void {
+    if (value.unionMember !== true || this.ast === undefined) return;
+    const root = scope.lookup(value.name);
+    if (
+      root?.kind !== "variable" ||
+      (root.isGlobal !== true && root.isExternal !== true)
+    ) {
+      return;
+    }
+    const callee = this.calleeOf(call as Expression, scope);
+    if (callee === undefined) return;
+    const upper = value.name.toUpperCase();
+    const own = callee.varBlocks.some(
+      (b) =>
+        b.blockType !== "VAR_EXTERNAL" &&
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+    );
+    if (own) return;
+    let named = false;
+    for (const statement of callee.body) {
+      walkAST(statement, (node) => {
+        named ||=
+          node.kind === "VariableExpression" &&
+          (node as VariableExpression).name.toUpperCase() === upper;
+      });
+    }
+    if (!named) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${input.name}' is bound to a member of the global UNION '${value.name}', which '${callee.name}' also uses by its name; the member is passed by copy-in / copy-out, so one of the two does not see the other's writes and can undo them`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** The FUNCTION, FUNCTION_BLOCK or METHOD of this unit that `call` runs. */
+  private calleeOf(
+    call: Expression,
+    scope: Scope,
+  ): { name: string; varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    if (this.ast === undefined) return undefined;
+    if (call.kind === "MethodCallExpression") {
+      const type = this.accessedDeclaredType(call.object, scope);
+      const block =
+        type === undefined
+          ? undefined
+          : blockNamed(this.ast, this.aliasBase(type.name));
+      return declarationNamed(block?.methods, call.methodName.toUpperCase());
+    }
+    if (call.kind !== "FunctionCallExpression") return undefined;
+    // `f.M()` of a variable f, else a FUNCTION or an instance
+    const [head = "", method] = call.functionName.split(".");
+    const sym = scope.lookup(head);
+    const type =
+      call.instance !== undefined
+        ? this.accessedDeclaredType(call.instance, scope)
+        : sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+    if (type !== undefined) {
+      const block = blockNamed(this.ast, this.aliasBase(type.name));
+      return method === undefined
+        ? block
+        : declarationNamed(block?.methods, method.toUpperCase());
+    }
+    return declarationNamed(
+      this.ast.functions,
+      call.functionName.toUpperCase(),
+    );
+  }
+
+  /** Whether two in/out arguments reach the same bytes of a UNION, by paths that are not one shared copy. */
+  private sharesUnionStorage(
+    a: { input: CallInput; value: VariableExpression },
+    b: { input: CallInput; value: VariableExpression },
+    scope: Scope,
+  ): boolean {
+    if (a.value.name.toUpperCase() !== b.value.name.toUpperCase()) return false;
+    const left = this.variableAccessSteps(a.value);
+    const right = this.variableAccessSteps(b.value);
+    const index = (e: Expression): string => {
+      const constant = exactIntegerValue(e);
+      return constant !== undefined
+        ? constant.toString()
+        : e.kind === "VariableExpression" &&
+            !this.hasMemberAccess(e) &&
+            e.subscripts.length === 0
+          ? e.name.toUpperCase()
+          : "?";
+    };
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      const l = left[i]!;
+      const r = right[i]!;
+      if (l.kind === "field" && r.kind === "field") {
+        if (l.name.toUpperCase() === r.name.toUpperCase()) continue;
+        // Two members share storage in a UNION only
+        const owner = this.accessedDeclaredType(
+          {
+            ...a.value,
+            fieldAccess: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+            subscripts: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "subscript" ? s.indices : [])),
+            accessChain: left.slice(0, i),
+          },
+          scope,
+        );
+        return (
+          owner !== undefined &&
+          this.isUnionStorageType(this.aliasBase(owner.name))
+        );
+      }
+      if (l.kind === "subscript" && r.kind === "subscript") {
+        const ls = l.indices.map(index);
+        const rs = r.indices.map(index);
+        const constants = [...ls, ...rs].every((t) => /^-?\d+$/.test(t));
+        if (ls.join() === rs.join() && !ls.includes("?")) continue;
+        return !constants;
+      }
+      if (l.kind !== r.kind) return true;
+    }
+    // One path: a single copy when both parameters have one type
+    return (
+      left.length !== right.length ||
+      a.input.type.name.toUpperCase() !== b.input.type.name.toUpperCase() ||
+      a.input.type.referenceKind !== b.input.type.referenceKind
+    );
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
@@ -31011,6 +33396,7 @@ export class TypeChecker {
       type: this.writtenReferenceTo(declaredInput.type),
     };
     delete arg.inOutCopy;
+    delete arg.inOutSameStorage;
     delete arg.inOutBindsTarget;
     let value = arg.value;
     if (value.kind === "VariableExpression") {
@@ -31027,6 +33413,16 @@ export class TypeChecker {
             input.type.name.toUpperCase()
         ) {
           value.inOutInterfaceHold = input.type.name;
+          if (t !== undefined) {
+            const errorsBefore = this.errors.length;
+            this.checkInterfaceValue(
+              this.interfaceNameOf(input.type.name) ?? input.type.name,
+              t,
+              value,
+              true,
+            );
+            if (this.errors.length > errorsBefore) return;
+          }
         }
       }
     }
@@ -31081,7 +33477,7 @@ export class TypeChecker {
       return;
     }
     if (this.hidesGlobalAsOwnProperty(value)) {
-      this.refuseStoreIntoPropertyValue(value, scope, true, true);
+      this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
       return;
     }
     const constant = this.writeTargetInfo(value, scope);
@@ -31090,7 +33486,7 @@ export class TypeChecker {
       return;
     }
     const errorsBefore = this.errors.length;
-    this.refuseStoreIntoPropertyValue(value, scope, true, true);
+    this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
     if (this.errors.length > errorsBefore) return;
     const upper = value.name.toUpperCase();
     const sym =
@@ -31174,12 +33570,24 @@ export class TypeChecker {
     if (enumMismatch !== undefined) {
       const base = this.sameBaseEnums(input.type, enumArgType);
       if (base !== undefined) {
+        value.inOutEnum = { base, ...enumMismatch };
+        if (
+          this.sharesInOutStorage(input.type, enumArgType) &&
+          this.bindsAliasValue(
+            value,
+            variable?.isExternal === true,
+            declaredType,
+          )
+        ) {
+          arg.inOutSameStorage = true;
+        }
         this.inOutDiagnostic(
           `VAR_IN_OUT '${input.name}' of type ${enumMismatch.param} is bound to a variable of type ${enumMismatch.arg}`,
-          "it is passed by copy-in / copy-out, not by reference",
+          arg.inOutSameStorage === true
+            ? SAME_STORAGE_TEXT
+            : "it is passed by copy-in / copy-out, not by reference",
           value,
         );
-        value.inOutEnum = { base, ...enumMismatch };
         arg.inOutCopy = true;
         return;
       }
@@ -31193,6 +33601,7 @@ export class TypeChecker {
     }
     if (this.refuseBlockInOut(input, argType, value)) return;
     if (this.checkReferenceToArrayInOut(input, argType, arg, value)) return;
+    const errorsBeforeArray = this.errors.length;
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
       input.type,
@@ -31200,6 +33609,7 @@ export class TypeChecker {
       scope,
       true,
     );
+    if (this.errors.length > errorsBeforeArray) return;
     const aliasElements = this.aliasElementsDiffer(input.type, argType);
     if (aliasElements) {
       const { startLine, startCol, file } = value.sourceSpan;
@@ -31249,6 +33659,7 @@ export class TypeChecker {
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
     if (this.checkPointerInOut(input, argType, value)) return;
+    if (this.refuseUncopiableInOut(input, argType, value)) return;
     const structCopy = this.structBaseCopy(input.type.name, argType.name);
     if (structCopy !== undefined) {
       value.structCopyFrom = structCopy.from;
@@ -31256,14 +33667,15 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
-    const mismatch = this.inOutTypeMismatch(
-      input.type,
-      argType,
-      input.fromLibrary === true,
-      // A member or a library global may be a library's unrecorded STRING(n).
-      this.hasMemberAccess(value) ||
-        this.symbolTables.globalScope.definedByLibrary(value.name),
-    );
+    const mismatch =
+      this.inOutTypeMismatch(
+        input.type,
+        argType,
+        input.fromLibrary === true,
+        // A member or a library global may be a library's unrecorded STRING(n).
+        this.hasMemberAccess(value) ||
+          this.symbolTables.globalScope.definedByLibrary(value.name),
+      ) ?? this.pointerInOutCopy(input.type, argType);
     if (mismatch === undefined) {
       this.markInOutPointee(value, argType);
       return;
@@ -31287,15 +33699,62 @@ export class TypeChecker {
       arg.inOutAliasBase = true;
       return;
     }
-    this.inOutDiagnostic(
-      `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
-      "it is passed by copy-in / copy-out, not by reference",
-      value,
-    );
+    if (this.hasNoCopy(input.type, enumArgType)) {
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     // An integer variable bound to an enumeration in/out, or the reverse
     const mixed = this.integerEnumBase(input.type, enumArgType);
-    if (mixed !== undefined) value.inOutEnum = mixed;
+    if (mixed !== undefined) {
+      value.inOutEnum = mixed;
+      if (
+        this.sharesInOutStorage(input.type, enumArgType) &&
+        this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
+      ) {
+        arg.inOutSameStorage = true;
+      }
+    }
+    this.inOutDiagnostic(
+      `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+      arg.inOutSameStorage === true
+        ? SAME_STORAGE_TEXT
+        : "it is passed by copy-in / copy-out, not by reference",
+      value,
+    );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * True for two values of which one is a string, a character or a 32-bit
+   * date or time of a kind the other is not of: no assignment copies them.
+   */
+  private hasNoCopy(param: AccessType, arg: AccessType): boolean {
+    const group = (type: AccessType): string | undefined => {
+      if (
+        type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      const base = this.aliasBase(type.name);
+      const resolved = this.resolveNamedType(base);
+      const text = this.stringKindOf(resolved) ?? this.charTypeOf(resolved);
+      if (text !== undefined) return text;
+      const name = canonicalElementaryName(base);
+      return TEMPORAL_ANY_NAMES.has(name) ? name.replace(/^L/, "") : "OTHER";
+    };
+    const from = group(arg);
+    const to = group(param);
+    if (from === undefined || to === undefined || from === to) return false;
+    const converts = (type: AccessType): boolean =>
+      /^(OTHER|TIME|DATE|TOD|DT)$/.test(group(type)!) &&
+      !TEMPORAL32_NAMES.has(canonicalElementaryName(this.aliasBase(type.name)));
+    return !(converts(param) && converts(arg));
   }
 
   /**
@@ -31425,6 +33884,57 @@ export class TypeChecker {
       return;
     }
     byTemp();
+  }
+
+  /** The lists statements and arguments store, with their ARRAY type and the name of what takes them. */
+  readonly storedLists: Array<{
+    list: ArrayLiteralExpression;
+    type: AccessType;
+    name: string;
+    scope: Scope;
+  }> = [];
+
+  /**
+   * Give a list stored into an ARRAY of `type` the element defaults a
+   * declaration's list takes, once its shape was checked (refuseStoredList).
+   */
+  private settleStoredList(
+    type: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+    name: string,
+  ): void {
+    const list = unparenthesized(value);
+    if (
+      type === undefined ||
+      this.ast === undefined ||
+      this.listShapeCheck === undefined ||
+      list.kind !== "ArrayLiteralExpression" ||
+      list.storedAs !== undefined
+    ) {
+      return;
+    }
+    const target =
+      type.referenceKind === "reference_to" &&
+      (type.referenceChain?.length ?? 1) === 1
+        ? dereferenced(type)
+        : type;
+    if ((target.referenceKind ?? "none") !== "none") return;
+    const shape = this.bindingShapeOf(target);
+    if (shape?.kind !== "array" || shape.dims === undefined) return;
+    this.storedLists.push({ list, type: target, name, scope });
+    if (list.listForm === undefined) this.classifyLists(target, list, scope);
+    const sizes = shape.dims.map((d) => d.end - d.start + 1);
+    const room =
+      list.listForm === "rows"
+        ? (sizes[0] ?? 0)
+        : sizes.reduce((n, size) => n * size, 1);
+    if (
+      list.elements.length <= room &&
+      completeStoredList(list, target, this.ast)
+    ) {
+      list.storedAs = target;
+    }
   }
 
   /** A list stored in a value of `type`, which is no ARRAY. True when it was refused. */
@@ -31597,7 +34107,14 @@ export class TypeChecker {
       );
     };
     list.elements.forEach(check);
-    if (list.fillRest !== undefined) check(list.fillRest);
+    // One default pads many lists: its own diagnostics once
+    if (
+      list.fillRest !== undefined &&
+      !this.checkedPadding.has(list.fillRest)
+    ) {
+      this.checkedPadding.add(list.fillRest);
+      check(list.fillRest);
+    }
   }
 
   /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
@@ -31607,6 +34124,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const literal = unparenthesized(value);
+    this.settleStoredList(input.type, value, scope, input.name);
     if (
       literal.kind === "ArrayLiteralExpression" &&
       (input.type.referenceKind ?? "none") === "none"
@@ -31827,7 +34345,7 @@ export class TypeChecker {
     return false;
   }
 
-  /** checkPointerInOut and refuseBlockInOut for a library's in-out not otherwise checked: a variable argument only. */
+  /** The type checks of a library's in-out not otherwise checked: a variable argument only. */
   private refuseInOutOfOtherKind(
     input: CallInput,
     value: Expression,
@@ -31848,7 +34366,8 @@ export class TypeChecker {
         : declared.type;
     if (argType === undefined) return;
     if (this.checkPointerInOut(input, argType, value)) return;
-    this.refuseBlockInOut(input, argType, value);
+    if (this.refuseBlockInOut(input, argType, value)) return;
+    this.refuseUncopiableInOut(input, argType, value);
   }
 
   /**
@@ -31874,8 +34393,12 @@ export class TypeChecker {
     ) {
       return false;
     }
+    // A library's STRUCT or enumeration is known as this compile's is
     const known = (name: string): boolean =>
-      this.isExactlyKnownType(this.aliasBase(name));
+      this.isExactlyKnownType(this.aliasBase(name)) ||
+      ["struct", "enum", "array"].includes(
+        this.inOutValueKind({ name, referenceKind: "none" }) ?? "",
+      );
     if (!known(input.type.name) || !known(argType.name)) return false;
     const level = kind === "ref_to" ? "REF_TO" : "POINTER TO";
     const target = input.type.name.toUpperCase();
@@ -31911,6 +34434,254 @@ export class TypeChecker {
       value.sourceSpan.file,
     );
     return true;
+  }
+
+  /** The kind of value a variable of `type` holds, for inOutCopies; undefined when not known. */
+  private inOutValueKind(type: AccessType): InOutValueKind | undefined {
+    const { chain, base } = this.aliasExpandedShape(
+      this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
+    );
+    const levels = chain[0] === "reference_to" ? chain.slice(1) : chain;
+    if (levels.length > 0) {
+      return levels.every((l) => l === "pointer_to") ? "pointer" : "reference";
+    }
+    // A POINTER TO an ARRAY written in place has no shape of its own
+    if (type.referenceKind === "pointer_to") return "pointer";
+    if (type.referenceKind === "ref_to") return "reference";
+    if (type.arrayDimensions !== undefined) return "array";
+    const name = canonicalElementaryName(this.aliasBase(base).toUpperCase());
+    if (name === "STRING" || name === "WSTRING") return name;
+    if (this.elementaryTypes[name] !== undefined) {
+      if (/^L?(TIME|DATE|TOD|DT)$/.test(name)) {
+        return name.startsWith("L") ? "longTemporal" : "temporal";
+      }
+      return _isTypeInCategory(this.elementaryTypes[name], "ANY_INT") ||
+        (_isTypeInCategory(this.elementaryTypes[name], "ANY_BIT") &&
+          name !== "BOOL")
+        ? "integer"
+        : "number";
+    }
+    if (this.interfaceNamed(name) !== undefined) return "interface";
+    if (this.isFbTypeName(name)) return "block";
+    if (this.subrangeThroughAliases(name) !== undefined) return "integer";
+    const definition =
+      typeNamed(this.ast, name)?.definition ??
+      this.symbolTables.lookupType(name)?.declaration?.definition;
+    switch (definition?.kind) {
+      case "EnumDefinition":
+        return "enum";
+      case "StructDefinition":
+        return "struct";
+      case "ArrayDefinition":
+        return "array";
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * A VAR_IN_OUT given a variable whose value cannot be copied into the
+   * parameter and back (a STRING for an INT, a REF_TO for a POINTER TO, a
+   * STRUCT for a number): refused. Returns whether it was.
+   */
+  private refuseUncopiableInOut(
+    input: CallInput,
+    argType: AccessType,
+    value: VariableExpression,
+  ): boolean {
+    const param = this.inOutValueKind(input.type);
+    const arg = this.inOutValueKind(argType);
+    if (param === undefined || arg === undefined) return false;
+    // An in-out REF_TO an ARRAY written in place is refused where it is declared
+    if (param === "reference") {
+      const shape = this.aliasExpandedShape(
+        this.referenceShapeOfType(input.type) ?? {
+          chain: [],
+          base: input.type.name,
+        },
+      );
+      if (shape.arrayKey !== undefined) return false;
+    }
+    const refuse = (detail = ""): true => {
+      // The argument's own check may have refused it already
+      const { startLine, startCol, file } = value.sourceSpan;
+      if (
+        this.errors.some(
+          (e) =>
+            e.line === startLine && e.column === startCol && e.file === file,
+        )
+      ) {
+        return true;
+      }
+      const written = (t: AccessType): string =>
+        this.inOutTypeText(t).toUpperCase();
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type ${written(input.type)} cannot be bound to a variable of type ${written(argType)}${detail}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    };
+    if (param === "interface" && (arg === "block" || arg === "interface")) {
+      const detail = this.interfaceMismatch(input.type.name, argType.name);
+      return detail !== undefined && refuse(detail);
+    }
+    if (param === "block" && arg === "block") {
+      return !this.isBlockOrBase(input.type.name, argType.name) && refuse();
+    }
+    // A REF_TO T for a POINTER TO T: its address is copied
+    if (param === "pointer" && this.isReferenceToPointee(input.type, argType)) {
+      return false;
+    }
+    if (param === arg && (param === "pointer" || param === "reference")) {
+      return this.pointeesDiffer(input.type, argType) && refuse();
+    }
+    if (param === arg && param !== "temporal") return false;
+    const elementaryName = (t: AccessType): string =>
+      canonicalElementaryName(this.aliasBase(t.name).toUpperCase());
+    const numeric = (k: InOutValueKind): boolean =>
+      k === "integer" || k === "number" || k === "longTemporal";
+    const isReal = (t: AccessType): boolean =>
+      /^L?REAL$/.test(elementaryName(t));
+    if (numeric(param) && numeric(arg)) return false;
+    if (param === "temporal" || arg === "temporal") {
+      const [p, a] = [elementaryName(input.type), elementaryName(argType)];
+      if (p === a || p === `L${a}` || a === `L${p}`) return false;
+    }
+    if (
+      (param === "enum" && arg === "integer") ||
+      (param === "integer" && arg === "enum")
+    ) {
+      return false;
+    }
+    // An address in a number: an elementary type written as such, no REAL
+    if (
+      numeric(param) &&
+      arg === "pointer" &&
+      !isReal(input.type) &&
+      this.elementaryTypes[canonicalElementaryName(input.type.name)] !==
+        undefined
+    ) {
+      return false;
+    }
+    if (param === "pointer" && arg === "integer") {
+      const width = elementaryName(argType);
+      if (
+        addressFit(width, this.ast?.types ?? []) === "wide" ||
+        XWORD_NAMES.includes(width)
+      ) {
+        return false;
+      }
+    }
+    return refuse();
+  }
+
+  /** Block `arg` is block `param`, by any of its names, or derives from it. */
+  private isBlockOrBase(param: string, arg: string): boolean {
+    if (this.fbReferenceDerived(param, arg)) return true;
+    const want = this.symbolTables.lookupFunctionBlock(this.aliasBase(param));
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(this.aliasBase(arg));
+    if (want === undefined || fb === undefined) return true;
+    while (fb !== undefined && !seen.has(fb)) {
+      if (fb === want) return true;
+      seen.add(fb);
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    return false;
+  }
+
+  /** What a pointer of type `t` finally points to, and its kind of value. */
+  private pointeeOf(t: AccessType): {
+    name: string;
+    kind: InOutValueKind | undefined;
+  } {
+    const { base } = this.aliasExpandedShape(
+      this.referenceShapeOfType(t) ?? { chain: [], base: t.name },
+    );
+    if (t.arrayDimensions !== undefined) {
+      const target: AccessType = { ...t, referenceKind: "none" };
+      delete target.referenceChain;
+      return { name: this.inOutTypeText(target), kind: "array" };
+    }
+    return {
+      name: this.aliasBase(base).toUpperCase(),
+      kind: this.inOutValueKind({ name: base, referenceKind: "none" }),
+    };
+  }
+
+  /** `arg` is a REF_TO of what the POINTER TO `param` points to, or of a block derived from it. */
+  private isReferenceToPointee(param: AccessType, arg: AccessType): boolean {
+    const expand = (t: AccessType): ReferenceShape => {
+      const shape = this.aliasExpandedShape(
+        this.referenceShapeOfType(t) ?? { chain: [], base: t.name },
+      );
+      // A POINTER TO an ARRAY written in place
+      const kind = t.referenceKind ?? "none";
+      return shape.chain.length === 0 && kind !== "none"
+        ? { ...shape, chain: [kind] }
+        : shape;
+    };
+    const p = expand(param);
+    const a = expand(arg);
+    if (
+      a.chain[0] !== "ref_to" ||
+      p.chain.slice(1).join() !== a.chain.slice(1).join()
+    ) {
+      return false;
+    }
+    const [target, given] = [this.pointeeOf(param), this.pointeeOf(arg)];
+    return (
+      target.name === given.name ||
+      (p.chain.length === 1 &&
+        target.kind === "block" &&
+        given.kind === "block" &&
+        this.isBlockOrBase(target.name, given.name))
+    );
+  }
+
+  /** Two pointers to different composite types, or to an ARRAY and another value. */
+  private pointeesDiffer(param: AccessType, arg: AccessType): boolean {
+    const p = this.pointeeOf(param);
+    const a = this.pointeeOf(arg);
+    if (p.kind === undefined || a.kind === undefined) return false;
+    if (p.kind === "array" || a.kind === "array") return p.kind !== a.kind;
+    if (p.kind === "block" && a.kind === "block") {
+      return !this.isBlockOrBase(p.name, a.name);
+    }
+    const composite = (k: InOutValueKind): boolean =>
+      k === "block" || k === "struct";
+    return composite(p.kind) && composite(a.kind) && p.name !== a.name;
+  }
+
+  /**
+   * The two type names when a POINTER TO in-out is given an address held in
+   * another C++ type (an LWORD, a pointer to a derived block): it is copied.
+   */
+  private pointerInOutCopy(
+    param: AccessType,
+    arg: AccessType,
+  ): { param: string; arg: string } | undefined {
+    if (
+      this.inOutValueKind(param) !== "pointer" ||
+      param.arrayDimensions !== undefined ||
+      arg.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const kind = this.inOutValueKind(arg);
+    if (kind !== "integer" && !this.isReferenceToPointee(param, arg)) {
+      if (kind !== "pointer") return undefined;
+      const [p, a] = [this.pointeeOf(param), this.pointeeOf(arg)];
+      if (p.kind !== "block" || a.kind !== "block" || p.name === a.name) {
+        return undefined;
+      }
+    }
+    return {
+      param: this.inOutTypeText(param).toUpperCase(),
+      arg: this.inOutTypeText(arg).toUpperCase(),
+    };
   }
 
   /** `v` ends in a dereference (`p^`, `s.p^`). */
@@ -32080,6 +34851,33 @@ export class TypeChecker {
     return true;
   }
 
+  /** `t` as a diagnostic of an in-out names it: reference levels and string length included. */
+  private inOutTypeText(t: AccessType): string {
+    if (t.arrayDimensions !== undefined) {
+      const kind = t.referenceKind ?? "none";
+      if (kind !== "none") {
+        const target = this.inOutTypeText({ ...t, referenceKind: "none" });
+        return describeReferenceShape({
+          chain: t.referenceChain ?? [kind],
+          base: target,
+        });
+      }
+      const element = describeReferenceShape({
+        chain: [...(t.elementReferenceChain ?? [])],
+        base: t.elementTypeName ?? t.name,
+      });
+      return `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${element}`;
+    }
+    const levels = referenceShapeOf(t)?.chain ?? [];
+    const length = t.maxLength;
+    // A subrange written in place is its text, not the name it was given
+    const name = /^__INLINE_SUBRANGE_/i.test(t.name)
+      ? (subrangeKey(t.name, this.symbolTables) ?? t.name)
+      : t.name;
+    const base = length !== undefined ? `${name}(${String(length)})` : name;
+    return describeReferenceShape({ chain: levels, base });
+  }
+
   /**
    * The two type names when an in-out of type `param` cannot refer to a
    * variable of type `arg`: elementary, STRING / WSTRING (with length), enum
@@ -32113,16 +34911,7 @@ export class TypeChecker {
     };
     if (!simple(param) || !simple(arg)) return undefined;
     if (this.isSameStructuredAccess(param, arg)) return undefined;
-    const describe = (t: AccessType): string => {
-      const levels = referenceShapeOf(t)?.chain ?? [];
-      const length = t.maxLength;
-      // A subrange written in place is its text, not the name it was given
-      const name = /^__INLINE_SUBRANGE_/i.test(t.name)
-        ? (subrangeKey(t.name, this.symbolTables) ?? t.name)
-        : t.name;
-      const base = length !== undefined ? `${name}(${String(length)})` : name;
-      return describeReferenceShape({ chain: levels, base });
-    };
+    const describe = (t: AccessType): string => this.inOutTypeText(t);
     // A STRING / WSTRING a variable of this compile declares without a length
     // is one of 254 (the feature string_default_80 gives every plain one its
     // length before this); a library's or a member's may be an unrecorded STRING(n).
@@ -32760,7 +35549,7 @@ export class TypeChecker {
     }
   }
 
-  /** Operands already refused (an initial value is walked more than once). */
+  /** Operands already refused (an expression is walked more than once). */
   private readonly reportedConstantAddresses = new WeakSet<Expression>();
 
   /** Report `operand` of `what` (`ADR()`, `REF()`) when it names a constant. */
@@ -32779,6 +35568,7 @@ export class TypeChecker {
       operand.sourceSpan.startCol,
       operand.sourceSpan.file,
     );
+    if (what === "ADR()") this.hint(FEATURES.constant_addresses);
     return true;
   }
 
@@ -32921,6 +35711,25 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `E : CHAR (A := 'a')`: a one-character literal is the character's code.
+   * Any other text is refused; one in an enumeration of numbers is already.
+   */
+  private checkEnumTextValues(def: EnumDefinition): void {
+    const base = def.baseType?.name;
+    if (base === undefined || this.charTypeOfName(base) === undefined) return;
+    for (const { value } of def.members) {
+      if (value === undefined) continue;
+      const literal = unparenthesized(value);
+      if (
+        literal.kind === "LiteralExpression" &&
+        /^W?(STRING|CHAR)$/.test(literal.literalType)
+      ) {
+        this.checkCharInitialValue(base, literal);
+      }
+    }
+  }
+
   /** The type a literal names: its prefix when typed, else its literal type. */
   private charLiteralSourceType(lit: LiteralExpression): string {
     return lit.typePrefix !== undefined && lit.typePrefix !== ""
@@ -32999,19 +35808,29 @@ export class TypeChecker {
    */
   private charSelectionType(
     expr: FunctionCallExpression,
+    scope?: Scope,
   ): "CHAR" | "WCHAR" | undefined {
     const name = expr.functionName.toUpperCase();
-    if (!CHAR_SELECTION_FUNCTIONS.has(name) || !this.isStdCharFunction(name)) {
+    if (!yieldsItsArgument(name) || !this.isStdCharFunction(name)) {
       return undefined;
     }
     const args = stripEnEno(expr.arguments).slice(
       CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
     );
-    const first = this.charTypeOf(args[0]?.value.resolvedType);
+    // `MAX(r^, 'a')`: a dereference has no expression type; its declared one counts
+    const charOf = (value: Expression): "CHAR" | "WCHAR" | undefined =>
+      this.charTypeOf(
+        value.resolvedType ??
+          (scope && this.accessedElementaryType(value, scope)),
+      );
+    // Settled where its scope was known
+    if (scope === undefined) {
+      const settled = this.charTypeOf(expr.resolvedType);
+      if (settled !== undefined) return settled;
+    }
+    const first = args[0] && charOf(args[0].value);
     if (first === undefined) return undefined;
-    return args.every((a) => this.charTypeOf(a.value.resolvedType) === first)
-      ? first
-      : undefined;
+    return args.every((a) => charOf(a.value) === first) ? first : undefined;
   }
 
   /**
@@ -33067,7 +35886,7 @@ export class TypeChecker {
     }
     if (expr.kind === "FunctionCallExpression") {
       const name = expr.functionName.toUpperCase();
-      if (!CHAR_SELECTION_FUNCTIONS.has(name)) return false;
+      if (!yieldsItsArgument(name)) return false;
       if (!this.isStdCharFunction(name)) return false;
       const args = stripEnEno(expr.arguments).slice(
         CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
@@ -33075,7 +35894,10 @@ export class TypeChecker {
       for (const a of args) this.adaptCharLiteral(a.value, charType);
       if (this.charSelectionType(expr) !== charType) {
         this.checkCharStdArguments(expr);
-        return false;
+        // One error for arguments of two kinds
+        if (!args.some((a) => this.reportedCharValues.has(a.value))) {
+          return false;
+        }
       }
       expr.resolvedType = this.elementaryTypes[charType]!;
       return true;
@@ -33118,7 +35940,7 @@ export class TypeChecker {
   }
 
   /** Accesses whose index refuseUnfitIndex has refused. */
-  private readonly unfitIndexes = new WeakSet<VariableExpression>();
+  private readonly unfitIndexes = new WeakSet<Expression>();
 
   /**
    * An index on a value that is no ARRAY, STRING or POINTER TO (`n[0]`,
@@ -33154,18 +35976,22 @@ export class TypeChecker {
         ...expr,
         accessChain: expr.accessChain?.slice(0, skipped + i) ?? [],
       });
-      const span = expr.sourceSpan;
-      this.addError(
-        why.startsWith("has ")
-          ? `'${indexed}' ${why}.`
-          : `Cannot index '${indexed}': ${why}`,
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
+      this.refuseIndex(indexed, why, expr.sourceSpan);
       return true;
     }
     return false;
+  }
+
+  /** Refuse the index on the path `indexed` for the reason unfitIndexText gives. */
+  private refuseIndex(indexed: string, why: string, span: SourceSpan): void {
+    this.addError(
+      why.startsWith("has ")
+        ? `'${indexed}' ${why}.`
+        : `Cannot index '${indexed}': ${why}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /** Why a value of `type` does not take `count` indices; undefined when it does or is not known. */
@@ -33241,7 +36067,7 @@ export class TypeChecker {
     return hasFeature(this.features, FEATURES.string_byte_index);
   }
 
-  /** A constant `i` in `s[i]` outside 0 to the declared length of `s`. */
+  /** A constant `i` in `s[i]` outside the declared length of `s`. */
   private refuseStringUnitIndex(
     expr: VariableExpression,
     at: number,
@@ -33262,16 +36088,21 @@ export class TypeChecker {
     this.checkStringUnitRange(
       this.accessedType(base, scope) ?? this.propertyTargetType(base, scope),
       index,
+      scope,
     );
   }
 
-  /** A constant `index` into a string of `type` outside 0 to its declared length. */
+  /** A constant `index` into a string of `type` outside its declared length: from 0 with string_byte_index, else from 1. */
   private checkStringUnitRange(
     type: AccessType | undefined,
     index: Expression | undefined,
+    scope: Scope,
   ): void {
     const value =
-      index === undefined ? undefined : this.constantIntegerValue(index);
+      index === undefined
+        ? undefined
+        : (this.constantIntegerValue(index) ??
+          foldIntegerConstant(index, scope));
     if (value === undefined) return;
     const declared =
       type === undefined
@@ -33279,11 +36110,15 @@ export class TypeChecker {
         : (type.maxLength ??
           this.stringAliasResolved({ chain: [], base: type.name }).length);
     const length = typeof declared === "number" ? declared : undefined;
-    if (value >= 0n && (length === undefined || value <= BigInt(length))) {
+    const first = this.stringUnits ? 0 : 1;
+    if (
+      value >= BigInt(first) &&
+      (length === undefined || value <= BigInt(length))
+    ) {
       return;
     }
     this.addError(
-      `The index ${value} of a string is outside ${length === undefined ? "the string: it counts from 0" : `0..${length}`}`,
+      `The index ${value} of a string is outside ${length === undefined ? `the string: it counts from ${first}` : `${first}..${length}`}`,
       index!.sourceSpan.startLine,
       index!.sourceSpan.startCol,
       index!.sourceSpan.file,
@@ -33308,10 +36143,8 @@ export class TypeChecker {
       if (params === undefined) {
         const dotted = this.dottedCallParameters(expr.functionName, scope);
         if (dotted !== undefined) {
-          this.refuseNamedOutputInputs(
-            new Set(
-              dotted.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-            ),
+          this.refuseArgumentDirections(
+            this.argumentDirections(dotted),
             expr.arguments,
             expr.omittedArguments,
           );
@@ -33322,6 +36155,7 @@ export class TypeChecker {
       params = this.calledFunctionParameters(expr.functionName);
     }
     this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+    this.checkEnoCapture(params, expr.arguments, scope);
   }
 
   /** `obj.M(o => v)` (a method call on an array element or member): see checkOutputBindings. */
@@ -33331,15 +36165,12 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (objType?.typeKind !== "elementary") return;
-    this.bindOutputs(
-      this.callMethodParametersOf(
-        (objType as ElementaryType).name,
-        expr.methodName,
-      ),
-      expr.arguments,
-      scope,
-      expr.omittedArguments,
+    const params = this.callMethodParametersOf(
+      (objType as ElementaryType).name,
+      expr.methodName,
     );
+    this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+    this.checkEnoCapture(params, expr.arguments, scope);
   }
 
   /** The parameters of `owner.M`: a method of a FUNCTION_BLOCK this unit declares. */
@@ -33411,23 +36242,50 @@ export class TypeChecker {
       );
   }
 
+  /** The upper-cased names of `params` by direction, an in/out being an input. */
+  private argumentDirections(
+    params: ReadonlyArray<{ name: string; output: boolean }>,
+  ): ArgumentDirections {
+    const named = (output: boolean): Set<string> =>
+      new Set(
+        params
+          .filter((p) => p.output === output)
+          .map((p) => p.name.toUpperCase()),
+      );
+    return { inputs: named(false), outputs: named(true) };
+  }
+
+  /** argumentDirections of the function block or PROGRAM `typeName`. */
+  private blockArgumentDirections(typeName: string): ArgumentDirections {
+    const outputs = new Set(
+      this.fbOutputsOf(typeName).map((o) => o.name.toUpperCase()),
+    );
+    const names = this.fbParameterNames(this.aliasBase(typeName)) ?? [];
+    return {
+      outputs,
+      inputs: new Set([...names].filter((n) => !outputs.has(n))),
+    };
+  }
+
   /**
-   * A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are
-   * captured with `=>`. An omitted `Q :=` / `Q := ,` is an unconnected output.
+   * A named argument of the wrong direction: `o := v` to a VAR_OUTPUT, which
+   * `=>` captures, or `i => v` of a VAR_INPUT or VAR_IN_OUT, which `:=` gives.
+   * An omitted `Q :=` / `Q := ,` is an unconnected output.
    */
-  private refuseNamedOutputInputs(
-    outputs: ReadonlySet<string>,
+  private refuseArgumentDirections(
+    { inputs, outputs }: ArgumentDirections,
     args: readonly Argument[],
     omitted?: readonly Argument[],
   ): void {
     for (const arg of [...args, ...(omitted ?? [])]) {
-      if (arg.name === undefined || arg.isOutput || arg.omitted === true) {
-        continue;
-      }
+      if (arg.name === undefined || arg.omitted === true) continue;
       const upper = arg.name.toUpperCase();
-      if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
+      if (upper === "EN" || upper === "ENO") continue;
+      if (arg.isOutput ? !inputs.has(upper) : !outputs.has(upper)) continue;
       this.addStrictErrorAt(
-        `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
+        arg.isOutput
+          ? `'${arg.name}' is no VAR_OUTPUT: give it with ':=', not '=>'`
+          : `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
         arg.sourceSpan,
       );
     }
@@ -33440,12 +36298,13 @@ export class TypeChecker {
     scope: Scope,
     omitted?: readonly Argument[],
   ): void {
-    if (params === undefined || !params.some((p) => p.output)) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    if (params === undefined) return;
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       args,
       omitted,
     );
+    if (!params.some((p) => p.output)) return;
     const expr = { arguments: args };
     const claimed = claimedArgumentSlots(expr.arguments, omitted);
     const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
@@ -33845,7 +36704,11 @@ export class TypeChecker {
       arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      arg = this.accessedDeclaredType(bare, scope);
+      const sym = scope.lookup(bare.name);
+      arg =
+        sym?.kind === "constant"
+          ? resolveAccessType(sym.declaration.type, bare, this.accessLookup)
+          : this.accessedDeclaredType(bare, scope);
     }
     if (arg === undefined) return false;
     const valueType =
@@ -34285,7 +37148,10 @@ export class TypeChecker {
         upper = canonicalElementaryName(this.aliasBase(def.baseType.name));
         continue;
       }
-      return upper;
+      // A library's subrange is recorded as an alias of its base
+      return def === undefined && this.subrangeThroughAliases(upper) === upper
+        ? canonicalElementaryName(this.aliasBase(upper))
+        : upper;
     }
     return upper;
   }
@@ -34933,10 +37799,21 @@ export class TypeChecker {
       (paramKey !== undefined &&
         boundKey !== undefined &&
         paramKey !== boundKey) ||
-      this.defaultStringIntoSized(param, bound)
+      this.defaultStringIntoSized(param, bound) ||
+      this.stringAliasDiffers(param, bound)
     ) {
       arg.inOutCopy = true;
     }
+  }
+
+  /** One of two strings is of a TYPE alias, which holds its value directly, and the other is not or has another length. */
+  private stringAliasDiffers(a: AccessType, b: AccessType): boolean {
+    const x = this.stringCapacity(a);
+    const y = this.stringCapacity(b);
+    if (x === undefined || y === undefined || x.kind !== y.kind) return false;
+    const plain = (t: AccessType): boolean => isStringBase(t.name);
+    if (plain(a) && plain(b)) return false;
+    return plain(a) !== plain(b) || x.max !== y.max;
   }
 
   /** Keep on `target` the casts of the enumeration `output` captured into it; true when there are any. */
@@ -36034,8 +38911,15 @@ export class TypeChecker {
   private comparedTargetKey(
     shape: ReferenceShape,
   ): { storage: string; exact: string } | undefined {
-    if (shape.arrayKey !== undefined) {
-      return { storage: shape.arrayKey, exact: shape.arrayKey };
+    const identity =
+      shape.arrayKey ??
+      this.arrayStorageIdentityFromType({
+        name: shape.base,
+        referenceKind: "none",
+      });
+    if (identity !== undefined) {
+      const key = this.comparedArrayIdentity(identity);
+      return key === undefined ? undefined : { storage: key, exact: key };
     }
     const subrange = this.subrangeThroughAliases(shape.base);
     if (subrange !== undefined) {
@@ -36045,9 +38929,13 @@ export class TypeChecker {
       return { storage: canonical, exact: `RAW ${canonical}` };
     }
     const name = this.aliasBase(shape.base);
-    const array = this.arrayTargetKey(name);
-    if (array !== undefined) return { storage: array, exact: array };
-    if (!this.isExactlyKnownType(name)) return undefined;
+    if (
+      !this.isExactlyKnownType(name) &&
+      !this.isEnumerationTypeName(name) &&
+      !this.isLibraryStructType(name)
+    ) {
+      return undefined;
+    }
     const canonical = canonicalElementaryName(name).toUpperCase();
     // A pointer-sized integer's width is the target's
     if (XWORD_NAMES.includes(canonical)) return undefined;
@@ -36055,30 +38943,26 @@ export class TypeChecker {
   }
 
   /**
-   * `ARRAY[1..3] OF INT` for an ARRAY TYPE of this unit with literal bounds
-   * and an elementary or STRING(n) element; undefined for anything else.
+   * The storage identity of an ARRAY for comparing addresses: a subrange
+   * element is held raw, whatever its bounds. Undefined for an element whose
+   * width or length is not known here.
    */
-  private arrayTargetKey(name: string): string | undefined {
-    const upper = name.toUpperCase();
-    const def = typeNamed(this.ast, upper)?.definition;
-    if (def?.kind !== "ArrayDefinition") return undefined;
-    if (accessLevels(def.elementType).length > 0) return undefined;
-    const bounds = def.dimensions.map((d) => {
-      const lo = literalBound(d.start);
-      const hi = literalBound(d.end);
-      return lo === undefined || hi === undefined ? undefined : `${lo}..${hi}`;
-    });
-    if (bounds.some((x) => x === undefined)) return undefined;
-    const element = this.arrayElementKey(
-      def.elementType.name,
-      def.elementType.maxLength,
-    );
-    return element === undefined
-      ? undefined
-      : `ARRAY[${bounds.join(", ")}] OF ${element}`;
+  private comparedArrayIdentity(identity: string): string | undefined {
+    const at = identity.lastIndexOf(" ") + 1;
+    const element = identity.slice(at);
+    if (
+      XWORD_NAMES.includes(element) ||
+      /^W?STRING\((?!\d+\)$)/.test(element)
+    ) {
+      return undefined;
+    }
+    const subrange = this.subrangeThroughAliases(element);
+    if (subrange === undefined) return identity;
+    const base = this.subrangeBase(subrange).toUpperCase();
+    return `${identity.slice(0, at)}RAW ${base}`;
   }
 
-  /** An array element's key for {@link arrayTargetKey}; undefined when not elementary. */
+  /** An ARRAY element's elementary type; undefined when not elementary. */
   private arrayElementKey(
     name: string,
     maxLength: number | string | undefined,
@@ -36192,9 +39076,15 @@ export class TypeChecker {
       level = "ref_to";
     }
     if (operand !== undefined && level !== undefined) {
-      const arrayKey = this.inlineArrayKey(operand, scope);
-      if (arrayKey !== undefined) {
-        return { chain: [level], base: arrayKey, arrayKey };
+      const type = this.accessedType(operand, scope);
+      if (
+        type?.arrayDimensions !== undefined &&
+        (type.referenceKind ?? "none") === "none"
+      ) {
+        const keys = this.arrayStorageKeys(type);
+        return keys === undefined
+          ? undefined
+          : { chain: [level], base: keys.display, arrayKey: keys.identity };
       }
       // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
       if (
@@ -36246,28 +39136,6 @@ export class TypeChecker {
         (a) => a.addressInto !== undefined || this.selectsAddressBits(a),
       )
     );
-  }
-
-  /** `ARRAY[1..4] OF INT` for a variable of an inline ARRAY with literal bounds. */
-  private inlineArrayKey(e: Expression, scope: Scope): string | undefined {
-    const type = this.accessedType(e, scope);
-    if (
-      type?.arrayDimensions === undefined ||
-      type.elementTypeName === undefined ||
-      type.elementReferenceChain !== undefined ||
-      (type.referenceKind ?? "none") !== "none"
-    ) {
-      return undefined;
-    }
-    const element = this.arrayElementKey(
-      type.elementTypeName,
-      type.elementMaxLength,
-    );
-    if (element === undefined) return undefined;
-    const bounds = type.arrayDimensions
-      .map((d) => `${d.start}..${d.end}`)
-      .join(", ");
-    return `ARRAY[${bounds}] OF ${element}`;
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
@@ -37209,10 +40077,15 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const declared = this.declaredReferenceShape(target, scope);
-    const shape =
-      declared !== undefined && declared.chain.length === 0
+    let shape =
+      declared !== undefined &&
+      (declared.chain.length === 0 || declared.chain[0] === "reference_to")
         ? this.aliasExpandedShape(declared)
         : declared;
+    // A store through a REFERENCE TO a pointer lands in that pointer
+    if (shape?.chain[0] === "reference_to") {
+      shape = { ...shape, chain: shape.chain.slice(1) };
+    }
     if (shape?.chain[0] !== "pointer_to") return false;
     // One error for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
@@ -37271,7 +40144,22 @@ export class TypeChecker {
       ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
     this.addError(message, span.startLine, span.startCol, span.file);
+    if (!difference) this.hintIntegerAddress(value, integer, scope);
     return true;
+  }
+
+  /** Name integer_into_pointer where it takes the refused integer `value`: no 32-bit variable. */
+  private hintIntegerAddress(
+    value: Expression,
+    base: string | undefined,
+    scope: Scope,
+  ): void {
+    if (
+      (base !== undefined && elementarySize(base)?.bytes !== 4n) ||
+      this.pointsAsConstant(value, scope)
+    ) {
+      this.hint(FEATURES.integer_into_pointer);
+    }
   }
 
   /**
@@ -37313,6 +40201,7 @@ export class TypeChecker {
         v.sourceSpan.startCol,
         v.sourceSpan.file,
       );
+      this.hintIntegerAddress(v, base, scope);
       return true;
     });
   }
@@ -37515,6 +40404,9 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+      if (exactIntegerValue(value) !== undefined) {
+        this.hint(FEATURES.integer_into_pointer);
+      }
       return;
     }
     this.checkStatementKind(
@@ -37647,6 +40539,9 @@ export class TypeChecker {
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
+    if (elementarySize(base)?.bytes !== 4n) {
+      this.hint(FEATURES.integer_into_pointer);
+    }
     return "refused";
   }
 
@@ -37994,7 +40889,7 @@ export class TypeChecker {
     const reached = resolveAccessType(
       expanded,
       { ...expr, accessChain: expr.accessChain.slice(0, index) },
-      this.accessLookup,
+      this.memberOrPropertyLookup,
     );
     if (
       reached !== undefined &&
@@ -38248,7 +41143,9 @@ export class TypeChecker {
     const inner = unparenthesized(value);
     if (
       inner.kind !== "RefExpression" &&
-      inner.kind !== "FunctionCallExpression"
+      inner.kind !== "FunctionCallExpression" &&
+      inner.kind !== "MethodCallExpression" &&
+      inner.kind !== "VariableExpression"
     ) {
       return;
     }
@@ -38277,7 +41174,10 @@ export class TypeChecker {
     const held = (s: ReferenceShape): boolean =>
       s.arrayKey !== undefined ||
       this.subrangeThroughAliases(s.base) !== undefined ||
-      this.arrayTargetKey(this.aliasBase(s.base)) !== undefined;
+      this.arrayStorageIdentityFromType({
+        name: s.base,
+        referenceKind: "none",
+      }) !== undefined;
     if (!held(t) && !held(v)) return undefined;
     const kt = this.comparedTargetKey(t);
     const kv = this.comparedTargetKey(v);
@@ -38302,13 +41202,14 @@ export class TypeChecker {
    */
   private arrayStoredApart(
     t: ReferenceShape,
-    address: RefExpression | FunctionCallExpression,
+    address: Expression,
     scope: Scope,
   ): ReferenceShape | undefined {
     const operand =
       address.kind === "RefExpression"
         ? address.operand
-        : isAdrCall(address, this.findUserFunction("ADR") !== undefined)
+        : address.kind === "FunctionCallExpression" &&
+            isAdrCall(address, this.findUserFunction("ADR") !== undefined)
           ? stripEnEno([...address.arguments])[0]?.value
           : undefined;
     const type =
@@ -38676,6 +41577,19 @@ export class TypeChecker {
         adrOperand = source.operand;
       }
     }
+    if (
+      adrOperand !== undefined &&
+      t.chain[0] === "ref_to" &&
+      this.isArrayView(adrOperand, scope)
+    ) {
+      this.addError(
+        arrayReferenceMismatch(t),
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
     const adrShape =
       adrOperand === undefined
@@ -38685,7 +41599,7 @@ export class TypeChecker {
           : this.declaredReferenceShape(adrOperand, scope);
     const declaredValue: ReferenceShape | undefined =
       inner.kind === "NewExpression"
-        ? { chain: ["pointer_to"], base: inner.allocationType.name }
+        ? createdPointerShape(inner)
         : adrShape !== undefined
           ? { ...adrShape, chain: ["ref_to", ...adrShape.chain] }
           : this.declaredReferenceShape(value, scope);
@@ -38739,28 +41653,30 @@ export class TypeChecker {
         t.chain.every((kind, i) => kind === v.chain[i]);
       return sameLevels && this.sameArrayTargets(t, v) ? undefined : v;
     }
-    const enumeration = (name: string): string | undefined => {
-      const base = this.aliasBase(name).toUpperCase();
-      return this.isEnumerationTypeName(base) ? base : undefined;
-    };
-    const known = [t.base, v.base].every(
+    // An alias is the type it names; a subrange is not its base
+    const bases = [t.base, v.base].map((name) =>
+      this.subrangeThroughAliases(name) !== undefined
+        ? name
+        : this.aliasBase(name),
+    );
+    const known = bases.every(
       (name) =>
-        this.isExactlyKnownType(name) ||
-        enumeration(name) !== undefined ||
-        this.isLibraryStructType(name.toUpperCase()),
+        this.subrangeThroughAliases(name) === undefined &&
+        (this.isExactlyKnownType(name) ||
+          this.isEnumerationTypeName(name.toUpperCase()) ||
+          this.isLibraryStructType(name.toUpperCase())),
     );
     if (!known) {
       return undefined;
     }
+    const [tBase, vBase] = bases as [string, string];
     const sameLevels =
       t.chain.length === v.chain.length &&
       t.chain.every((kind, i) => kind === v.chain[i]);
     const sameBase =
-      canonicalElementaryName(t.base.toUpperCase()) ===
-        canonicalElementaryName(v.base.toUpperCase()) ||
-      (enumeration(t.base) !== undefined &&
-        enumeration(t.base) === enumeration(v.base)) ||
-      this.fbReferenceDerived(t.base, v.base);
+      canonicalElementaryName(tBase.toUpperCase()) ===
+        canonicalElementaryName(vBase.toUpperCase()) ||
+      this.fbReferenceDerived(tBase, vBase);
     return sameLevels &&
       sameBase &&
       !stringLengthsDiffer(t, v, this.symbolTables.globalConstants)
@@ -39056,7 +41972,9 @@ export class TypeChecker {
     }
     const canonical = canonicalElementaryName(upper).toUpperCase();
     if (canonical === "STRING" || canonical === "WSTRING") {
-      const resolved = len ?? 254;
+      const resolved =
+        len ??
+        (hasFeature(this.features, FEATURES.string_default_80) ? 80 : 254);
       const key = `${canonical}(${String(resolved).toUpperCase()})`;
       return aliased && !underReference ? `RAW ${key}` : key;
     }
@@ -39213,7 +42131,7 @@ export class TypeChecker {
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
       if (fn !== undefined) {
-        const shape = this.referenceShapeOfType(fn.returnType);
+        const shape = fn.returnType && this.referenceShapeOfType(fn.returnType);
         if (shape !== undefined) {
           return shape.chain.length === 0
             ? this.aliasExpandedShape(shape)
@@ -39251,20 +42169,22 @@ export class TypeChecker {
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
     }
-    // A member (`s.r`) is shaped by its own declaration.
-    // Some symbols (a method's return variable) carry no declaration.
-    const declared = sym.declaration as VarDeclaration | undefined;
+    // A member (`s.r`) is shaped by its own declaration; the result variable
+    // has none, only its type.
+    const declared =
+      (sym.declaration as VarDeclaration | undefined)?.type ??
+      this.resultVariableType(expr.name);
     if (!declared) return undefined;
     const type = this.hasMemberAccess(expr)
-      ? resolveAccessType(declared.type, expr, this.memberOrPropertyLookup)
-      : declared.type;
+      ? resolveAccessType(declared, expr, this.memberOrPropertyLookup)
+      : declared;
     const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;
     // one reached through any other path may not carry it.
     if (
       shape &&
       this.hasSubscript(expr) &&
-      !this.isDirectElementOfDeclaredArray(expr, declared.type)
+      !this.isDirectElementOfDeclaredArray(expr, declared)
     ) {
       shape.lengthUnknown = true;
     }
@@ -39457,7 +42377,7 @@ export class TypeChecker {
 
   /**
    * The PROGRAM a call invokes: a bare `P(...)` reached by name (with
-   * program_methods on) or a variable, member, array element or reference of a
+   * program_methods on, or in a test) or a variable, member, array element or reference of a
    * PROGRAM type; undefined otherwise.
    */
   private programCallDeclaration(
@@ -39467,7 +42387,10 @@ export class TypeChecker {
     if (expr.instance === undefined && !expr.functionName.includes(".")) {
       const sym = scope.lookup(expr.functionName);
       if (sym?.kind === "program") {
-        if (!hasFeature(this.features, FEATURES.program_methods)) {
+        if (
+          !this.testBody &&
+          !hasFeature(this.features, FEATURES.program_methods)
+        ) {
           return undefined;
         }
         return declarationNamed(this.ast?.programs, sym.name.toUpperCase());
@@ -39724,6 +42647,7 @@ export class TypeChecker {
     this.refuseInstanceArguments(inputs, args, scope, binding);
     this.validateStructArguments(inputs, args, binding);
     this.validateEnumArguments(inputs, args, binding);
+    this.refuseArgumentsOutsideSubrange(inputs, args, scope, binding);
     this.validateReferenceToArguments(inputs, args, scope, binding);
     this.validateInOutArguments(inputs, args, scope, true, call, binding);
     this.checkStrictArguments(inputs, args, scope, false, binding);
@@ -39755,8 +42679,8 @@ export class TypeChecker {
       call,
       this.programCallReceiver(call),
     );
-    this.refuseNamedOutputInputs(
-      this.programOutputNames(program),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(program.name),
       args,
       call.omittedArguments,
     );
@@ -39875,6 +42799,9 @@ export class TypeChecker {
               name: member.name,
               position: position++,
               output: false,
+              ...(!inOut && member.initialValue === undefined
+                ? { required: true as const }
+                : {}),
               input: {
                 name: member.name,
                 type,
@@ -39910,6 +42837,9 @@ export class TypeChecker {
           for (const name of decl.names) {
             params.push({
               name,
+              ...(isRequiredInput(block, decl)
+                ? { required: true as const }
+                : {}),
               position: position++,
               output: false,
               input: {
@@ -39927,6 +42857,297 @@ export class TypeChecker {
       }
     }
     return params.length > 0 ? params : undefined;
+  }
+
+  /** Calls whose argument list checkArgumentList has checked. */
+  private checkedArgumentLists = new WeakSet<
+    FunctionCallExpression | MethodCallExpression
+  >();
+
+  /** checkArgumentList for `F(...)`, `fb(...)`, `M(...)` and `fb.M(...)`. */
+  private checkFunctionArgumentList(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.programCallDeclaration(expr, scope) !== undefined) return;
+    const name = expr.functionName;
+    // Before a variable of its name, which its block may have too
+    const method =
+      expr.instance !== undefined
+        ? undefined
+        : (this.ownMethod(name) ??
+          (name.includes(".")
+            ? this.dottedMethodAnywhere(name, scope)
+            : undefined));
+    if (method !== undefined) {
+      this.checkArgumentList(
+        expr,
+        method.fromAction === true ? "ACTION" : "METHOD",
+        method.name,
+        this.callParameters(expr, scope),
+      );
+      return;
+    }
+    const blockType = this.calledFbType(expr, scope);
+    if (blockType !== undefined) {
+      const block = this.aliasBase(blockType);
+      if (this.symbolTables.lookupFunctionBlock(block) === undefined) return;
+      this.refuseInstanceCallValue(expr, scope);
+      this.checkArgumentList(
+        expr,
+        "FUNCTION_BLOCK",
+        blockType,
+        this.fbPositionalParameters(blockType),
+      );
+      return;
+    }
+    const standard =
+      this.isStandardFunctionCall(expr, scope) &&
+      this.libraryOverload(expr) === undefined
+        ? this.stdRegistry?.lookup(name.toUpperCase())
+        : undefined;
+    this.checkArgumentList(
+      expr,
+      "FUNCTION",
+      name,
+      standard === undefined
+        ? this.callParameters(expr, scope)
+        : standard.params.map((p, position) => ({
+            name: p.name,
+            position,
+            output: false,
+          })),
+    );
+  }
+
+  /** checkArgumentList for `obj.M(...)`, METHOD `M` or a block instance in `obj`, of type `owner`. */
+  private checkMethodArgumentList(
+    expr: MethodCallExpression,
+    owner: string | undefined,
+    params: CallParameter[] | undefined,
+  ): void {
+    if (owner === undefined) return;
+    if (params !== undefined) {
+      const found = this.lookupChainMethod(
+        this.aliasBase(owner).toUpperCase(),
+        expr.methodName,
+      );
+      const action =
+        typeof found === "object"
+          ? found.fromAction
+          : this.libraryMethodOf(this.aliasBase(owner), expr.methodName)?.method
+              .fromAction;
+      this.checkArgumentList(
+        expr,
+        action === true ? "ACTION" : "METHOD",
+        expr.methodName,
+        params,
+      );
+      return;
+    }
+    const blockType = this.resolveFieldTypeAnywhere(
+      this.aliasBase(owner),
+      expr.methodName,
+    );
+    const blockParams = this.fbPositionalParameters(blockType);
+    if (blockType === undefined || blockParams === undefined) return;
+    if (!this.statementCalls.has(expr)) {
+      this.addStrictErrorAt(
+        `'${expr.methodName}' is a FUNCTION_BLOCK instance: its call has no value`,
+        expr.sourceSpan,
+      );
+    }
+    this.checkArgumentList(expr, "FUNCTION_BLOCK", blockType, blockParams);
+  }
+
+  /**
+   * The argument list of a call as a whole. Ed. 3 (6.6.1.4.2) has a formal
+   * list, every argument named, and a non-formal one, which gives every
+   * parameter by its place; the two mixed are refused under iec-3 and --strict
+   * and warn where a name moves a positional argument to another parameter.
+   */
+  private checkArgumentList(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    params: readonly CallParameter[] | undefined,
+  ): void {
+    if (this.checkedArgumentLists.has(expr)) return;
+    this.checkedArgumentLists.add(expr);
+    // Those of a FUNCTION or METHOD are refused as unknown names
+    if (kind === "FUNCTION_BLOCK" || kind === "ACTION") {
+      this.checkEnEnoDirections(expr.arguments, params ?? []);
+    }
+    // As written: an omitted `X := ,` is kept apart from the others
+    const args = stripEnEno(
+      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
+    ).sort(
+      ({ sourceSpan: a }, { sourceSpan: b }) =>
+        a.startLine - b.startLine || a.startCol - b.startCol,
+    );
+    const positional = args.filter((a) => a.name === undefined);
+    // EN and ENO given by name leave a non-formal list as it is, declared or not
+    const mixed =
+      positional.length > 0 &&
+      args.some(
+        (a) =>
+          a.name !== undefined && !["EN", "ENO"].includes(a.name.toUpperCase()),
+      );
+    const strict = this.strict || this.inOutErrors;
+    const bound = bindCallArguments(
+      params ?? [],
+      expr.arguments.filter((a) => !isEnEnoArgument(a)),
+      expr.omittedArguments,
+    );
+    // Past the parameters of a METHOD, block or declared FUNCTION: counted by its own check
+    const counted =
+      kind === "METHOD" ||
+      kind === "FUNCTION_BLOCK" ||
+      (kind === "FUNCTION" && params?.some((p) => p.input !== undefined));
+    if (
+      mixed &&
+      counted === true &&
+      params !== undefined &&
+      positional.some((a) => !a.isOutput && !bound.has(a))
+    ) {
+      return;
+    }
+    if (mixed && strict) {
+      this.addStrictErrorAt(
+        `The call of '${name}' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call`,
+        expr.sourceSpan,
+      );
+      return;
+    }
+    if (params === undefined) return;
+    // checkActionArguments counts an ACTION's
+    if (mixed && kind !== "ACTION") {
+      if (kind === "FUNCTION_BLOCK") this.warnPassedOverOutput(expr, name);
+      this.checkMixedArguments(name, args, params, bound);
+    }
+    const given = new Set([...bound.values()].map((p) => p.name.toUpperCase()));
+    for (const a of args) if (a.name) given.add(a.name.toUpperCase());
+    const missing = params
+      .filter((p) => p.required === true && !given.has(p.name.toUpperCase()))
+      .filter((p) => !["EN", "ENO"].includes(p.name.toUpperCase()));
+    if (missing.length === 0) return;
+    this.reportMissingInputs(expr, kind, name, missing, {
+      positional: positional.length > 0 && !mixed,
+      strict,
+    });
+  }
+
+  /** `ENO := v` or `EN => v` in the call of a block with `params`. */
+  private checkEnEnoDirections(
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+  ): void {
+    const declaresEno = params.some((p) => p.name.toUpperCase() === "ENO");
+    for (const arg of args) {
+      const upper = arg.name?.toUpperCase();
+      if (arg.omitted === true) continue;
+      if (upper === "ENO" && !arg.isOutput && !declaresEno) {
+        this.addStrictErrorAt(
+          "'ENO' is an output: capture it with '=>'",
+          arg.sourceSpan,
+        );
+      } else if (upper === "EN" && arg.isOutput) {
+        this.addStrictErrorAt(
+          "'EN' is an input: give it with ':=', not '=>'",
+          arg.sourceSpan,
+        );
+      }
+    }
+  }
+
+  /** A positional argument that named ones move off its place, or leave no parameter. */
+  private checkMixedArguments(
+    name: string,
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+    bound: ReadonlyMap<Argument, CallParameter>,
+  ): void {
+    // An output captured with `=>` takes no place
+    const captured = new Set(
+      args.filter((a) => a.isOutput).map((a) => a.name?.toUpperCase()),
+    );
+    const places = params.filter((p) => !captured.has(p.name.toUpperCase()));
+    let number = 0;
+    args
+      .filter((a) => !a.isOutput)
+      .forEach((arg, place) => {
+        if (arg.name !== undefined) return;
+        number++;
+        const param = bound.get(arg);
+        if (param !== undefined && places[place] === param) return;
+        if (this.passedOverArguments.has(arg)) return;
+        const at = arg.sourceSpan;
+        if (param === undefined) {
+          this.addError(
+            `Positional argument ${number} of '${name}' has no parameter left: the named arguments take the others`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        } else {
+          this.addWarning(
+            `Positional argument ${number} of '${name}' is given to '${param.name}', the next parameter no argument names`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+      });
+  }
+
+  /** The inputs a call leaves out (a FUNCTION's: checkRequiredFunctionInputs of the analyzer). */
+  private reportMissingInputs(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    missing: readonly CallParameter[],
+    call: { positional: boolean; strict: boolean },
+  ): void {
+    if (kind === "FUNCTION") return;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    const several = missing.length > 1;
+    const list = missing.map((p) => `'${p.name}'`).join(", ");
+    if (kind === "METHOD") {
+      if (call.positional) {
+        this.addError(
+          `'${name}' is missing required input${several ? "s" : ""}: ${missing.map((p) => p.name).join(", ")}`,
+          startLine,
+          startCol,
+          file,
+        );
+      } else if (!this.inOutErrors) {
+        // Ed. 3 gives an input that a formal list leaves out its initial value
+        this.addWarning(
+          `'${name}' is called without its input${several ? "s" : ""} ${list}, which ${several ? "have" : "has"} the default value of the type`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return;
+    }
+    // A named list may leave out inputs, which keep their last value
+    if (!call.positional) return;
+    if (call.strict) {
+      this.addError(
+        `The positional arguments of '${name}' leave out ${list}: IEC 61131-3 Ed. 3 needs every parameter in such a list`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else {
+      this.addWarning(
+        `The positional arguments of '${name}' leave out ${list}, which ${several ? "keep their last values" : "keeps its last value"}`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
   }
 
   /**
@@ -40023,6 +43244,117 @@ export class TypeChecker {
     );
   }
 
+  /** A call of block `fbType` with more positional arguments than inputs and in-outs are left for. */
+  private refuseExtraFbArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    fbType: string | undefined,
+  ): void {
+    if (fbType === undefined) return;
+    // A call used as a value is refused as such
+    if (
+      call.kind === "FunctionCallExpression" &&
+      !this.statementCalls.has(call)
+    ) {
+      return;
+    }
+    const name = this.aliasBase(fbType);
+    let block = this.symbolTables.lookupFunctionBlock(name);
+    const declared = block?.name ?? name;
+    const names: string[] = [];
+    for (let depth = 0; ; depth++) {
+      // A block or base that is not known may have inputs
+      if (block === undefined || depth > 32) return;
+      const own =
+        block.libraryName !== undefined
+          ? [...block.inputs, ...block.inouts].map((v) => v.name)
+          : block.declaration.varBlocks
+              .filter(
+                (b) =>
+                  b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+              )
+              .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      for (const n of own) {
+        if (!names.includes(n.toUpperCase())) names.push(n.toUpperCase());
+      }
+      if (block.declaration?.extends === undefined) {
+        // An older archive does not record a base
+        if (
+          block.libraryName !== undefined &&
+          block.libraryMethodNames === undefined
+        ) {
+          return;
+        }
+        break;
+      }
+      block = this.symbolTables.lookupFunctionBlockBase(block);
+    }
+    const args = stripEnEno([...call.arguments]).filter((a) => !a.isOutput);
+    const claimed = claimedArgumentSlots(args, call.omittedArguments);
+    const taken = names.filter((n) => claimed.has(n)).length;
+    const positional = args.filter((a) => a.name === undefined);
+    const extra = positional[names.length - taken];
+    if (extra === undefined) return;
+    this.addError(
+      `FUNCTION_BLOCK '${declared}' takes ${names.length} argument${names.length === 1 ? "" : "s"}, got ${taken + positional.length}`,
+      extra.sourceSpan.startLine,
+      extra.sourceSpan.startCol,
+      extra.sourceSpan.file,
+    );
+  }
+
+  /** Arguments warnPassedOverOutput has reported. */
+  private passedOverArguments = new WeakSet<Argument>();
+
+  /**
+   * A positional argument of a block call that binds a parameter declared
+   * after a VAR_OUTPUT: it skips the output, which a FUNCTION's would not.
+   */
+  private warnPassedOverOutput(
+    call: FunctionCallExpression | MethodCallExpression,
+    fbType: string | undefined,
+  ): void {
+    const args = stripEnEno([...call.arguments]);
+    if (fbType === undefined || args.every((a) => a.name !== undefined)) return;
+    if (this.passedOverChecked.has(call)) return;
+    this.passedOverChecked.add(call);
+    const chain: FunctionBlockDeclaration[] = [];
+    let current = blockNamed(this.ast, this.aliasBase(fbType).toUpperCase());
+    while (current !== undefined && !chain.includes(current)) {
+      chain.unshift(current);
+      current =
+        current.extends === undefined
+          ? undefined
+          : blockNamed(this.ast, current.extends.toUpperCase());
+    }
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const positional = args.filter((a) => a.name === undefined);
+    let bound = 0;
+    let output: string | undefined;
+    for (const { name, output: isOutput } of chain.flatMap((fb) =>
+      callParametersOfBlocks(fb.varBlocks),
+    )) {
+      if (claimed.has(name.toUpperCase())) continue;
+      if (isOutput) {
+        output ??= name;
+        continue;
+      }
+      const arg = positional[bound++];
+      if (arg === undefined) return;
+      if (output === undefined) continue;
+      this.passedOverArguments.add(arg);
+      this.addWarning(
+        `This positional argument is given to '${name}': VAR_OUTPUT '${output}' of FUNCTION_BLOCK '${chain[chain.length - 1]!.name}', declared before it, takes none; name the arguments`,
+        arg.sourceSpan.startLine,
+        arg.sourceSpan.startCol,
+        arg.sourceSpan.file,
+      );
+      return;
+    }
+  }
+
+  /** Calls warnPassedOverOutput has looked at. */
+  private passedOverChecked = new WeakSet<Expression>();
+
   /**
    * An FB call's `o => v` follows the rules of the assignment `v := o`, as a
    * FUNCTION's output does (checkOutputBindings): its refusals, its narrowing
@@ -40032,6 +43364,15 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
+    // A METHOD of the own block goes before a global instance of its name
+    const ownMethod =
+      this.ownMethod(expr.functionName) !== undefined ||
+      (this.currentFBName !== undefined &&
+        this.libraryChainHasMethod(this.currentFBName, expr.functionName));
+    if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
+      this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
+    }
+    this.warnPassedOverOutput(expr, this.calledFbType(expr, scope));
     const hasOutput = expr.arguments.some((a) => a.isOutput);
     const allArgs = this.withOmittedArguments(
       expr.arguments,
@@ -40045,16 +43386,16 @@ export class TypeChecker {
     }
     const fbType = this.calledFbType(expr, scope);
     if (fbType !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(fbType),
         expr.arguments,
         expr.omittedArguments,
       );
     }
     const program = this.calledProgramType(expr, scope);
     if (program !== undefined) {
-      this.refuseNamedOutputInputs(
-        this.programOutputNames(program),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(program.name),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -40108,18 +43449,6 @@ export class TypeChecker {
       span.file,
     );
     return true;
-  }
-
-  /** The VAR_OUTPUT names of a PROGRAM declaration. */
-  private programOutputNames(program: ProgramDeclaration): Set<string> {
-    const names = new Set<string>();
-    for (const block of program.varBlocks) {
-      if (block.blockType !== "VAR_OUTPUT") continue;
-      for (const decl of block.declarations) {
-        for (const name of decl.names) names.add(name.toUpperCase());
-      }
-    }
-    return names;
   }
 
   /** The PROGRAM a call invokes: a variable, member, array element or reference of its type. */
@@ -40355,9 +43684,12 @@ export class TypeChecker {
       this.aliasBase(ownerType),
       expr.methodName,
     );
-    if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+    if (fbType === undefined) return;
+    this.refuseExtraFbArguments(expr, fbType);
+    if (!this.isFunctionBlockName(fbType)) return;
+    this.warnPassedOverOutput(expr, fbType);
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(fbType),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -40371,15 +43703,43 @@ export class TypeChecker {
     return (blockNamed(this.ast, upper) !== undefined) === true;
   }
 
-  /** Each `o => v` of a call of FB type `fbType`, checked as `v := o`. */
+  /** Whether `upper` is a function block or PROGRAM, which has an ENO without declaring it. */
+  private hasImplicitEno(upper: string): boolean {
+    return (
+      this.symbolTables.lookupFunctionBlock(upper) !== undefined ||
+      this.symbolTables.lookupProgram(upper) !== undefined ||
+      blockNamed(this.ast, upper) !== undefined ||
+      declarationNamed(this.ast?.programs, upper) !== undefined
+    );
+  }
+
+  /** `ENO => v` of a FUNCTION's or METHOD's call, unless `params` declares ENO (bindOutputs). */
+  private checkEnoCapture(
+    params: OutputParams | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+  ): void {
+    if (params?.some((p) => p.output && p.name.toUpperCase() === "ENO")) return;
+    const eno = args.filter(isEnoArgument);
+    if (eno.length > 0) this.checkFbOutputs(undefined, eno, scope);
+  }
+
+  /** Each `o => v` of a call of FB type `fbType`, checked as `v := o`; undefined: the implicit ENO only. */
   private checkFbOutputs(
-    fbType: string,
+    fbType: string | undefined,
     args: readonly Argument[],
     scope: Scope,
     /** An LTIME output captured into a TIME is converted (codegen): it warns. */
     convertsLtime = false,
   ): void {
-    const outputs = this.fbOutputsOf(fbType);
+    const outputs = fbType === undefined ? [] : this.fbOutputsOf(fbType);
+    if (!outputs.some((o) => o.name.toUpperCase() === "ENO")) {
+      outputs.push({
+        name: "ENO",
+        typeName: "BOOL",
+        type: { name: "BOOL", referenceKind: "none" },
+      });
+    }
     for (const arg of args) {
       if (!arg.isOutput || arg.name === undefined) continue;
       if (
@@ -40389,7 +43749,6 @@ export class TypeChecker {
         continue;
       }
       const upper = arg.name.toUpperCase();
-      if (upper === "ENO") continue;
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
       if (out !== undefined && this.refuseNegatedOutput(arg, out.type)) {
         continue;
@@ -40965,7 +44324,7 @@ export class TypeChecker {
     return method === undefined ? undefined : { method, recorded };
   }
 
-  /** `inputs` with only its elementary (STRING included), library alias and REFERENCE TO in-outs marked; undefined without one. */
+  /** `inputs` with only its elementary (STRING included), interface, library alias and REFERENCE TO in-outs marked; undefined without one. */
   private onlyStringInOuts(
     inputs: CallInput[] | undefined,
   ): CallInput[] | undefined {
@@ -40986,6 +44345,7 @@ export class TypeChecker {
         isStringBase(upper) ||
         this.elementaryTypes[upper] !== undefined ||
         this.libraryAliasDefinition(upper) !== undefined ||
+        this.isInterfaceDeclType(input.type) ||
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
@@ -41318,7 +44678,11 @@ export class TypeChecker {
             ? this.dottedMethodAnywhere(name, scope)
             : this.ownMethod(name);
     }
-    if (method === undefined || method.returnType !== undefined) return;
+    if (method === undefined) {
+      this.refuseValuelessFunctionCall(expr, scope);
+      return;
+    }
+    if (method.returnType !== undefined) return;
     if (
       !this.strict &&
       hasFeature(this.features, FEATURES.void_call_results) &&
@@ -41333,6 +44697,26 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
   }
+
+  /** `x := F(1)`: a FUNCTION without a result, called as a value. */
+  private refuseValuelessFunctionCall(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.kind !== "FunctionCallExpression") return;
+    if (this.calledInstance(expr.functionName, scope)) return;
+    const fn =
+      this.libraryOverload(expr) ??
+      this.symbolTables.lookupFunction(expr.functionName);
+    if (fn === undefined || fn.declaration.returnType !== undefined) return;
+    this.addError(
+      `FUNCTION '${fn.name}' returns no value: call it as a statement`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   /** PROGRAM body calls used as a value or condition (no result). */
   private checkedProgramCallValues = new WeakSet<
     FunctionCallExpression | MethodCallExpression
@@ -41604,10 +44988,6 @@ export class TypeChecker {
   }
 
   /**
-   * The type of the inputs SEL or MUX selects from: the one type of its typed
-   * inputs (untyped constants adapt); else undefined (left generic).
-   */
-  /**
    * The string kind SEL, MUX, MOVE, MIN, MAX or LIMIT returns when every input
    * it selects from is a STRING, or every one a WSTRING; undefined otherwise.
    */
@@ -41626,26 +45006,60 @@ export class TypeChecker {
     return kinds.size === 1 ? kind : undefined;
   }
 
-  private limitedIntegerType(
-    values: Argument[],
-    scope: Scope,
-  ): IECType | undefined {
-    const type = this.selectedInputsType(values, scope);
-    return type !== undefined && this.isIntegerType(type) ? type : undefined;
-  }
+  /** The numbers beside an interface in a SEL or MUX, checked as stored in it. */
+  private valuesBesideInterface = new WeakSet<Expression>();
 
+  /**
+   * The type of the inputs SEL, MUX or LIMIT selects from: the one type of its
+   * typed inputs (untyped constants adapt); else undefined (left generic).
+   */
   private selectedInputsType(
     values: Argument[],
     scope: Scope,
   ): IECType | undefined {
     // `SEL(g, p, ADR(x))`: typed as `p` is, by its target, whatever the order
-    const selected = this.selectedPointerType(values, scope);
+    const selected = this.selectedPointerType(
+      values.filter((a) => !a.isOutput).map((a) => a.value),
+      scope,
+    );
     if (selected !== undefined && accessLevels(selected).length === 1) {
       const target = this.resolveNamedType(selected.name);
       if (target !== undefined) return target;
     }
     const types = values.map((a) => a.value.resolvedType);
-    // Strings and characters keep their own rules (checkCharStdArguments)
+    const selectedInterface = types
+      .map((t) => this.interfaceTypeOf(t))
+      .find((name) => name !== undefined);
+    if (selectedInterface !== undefined) {
+      for (const { value } of values) {
+        const type = value.resolvedType;
+        const inner = unparenthesized(value);
+        if (this.valuesBesideInterface.has(inner)) continue;
+        if (inner.kind === "LiteralExpression" && isUntypedZero(inner)) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceZero(selectedInterface, inner);
+        } else if (
+          type?.typeKind === "elementary" &&
+          !isNullLiteral(inner) &&
+          this.elementaryTypes[
+            canonicalElementaryName(
+              this.aliasBase((type as ElementaryType).name),
+            )
+          ] !== undefined
+        ) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceValue(selectedInterface, type, value);
+        }
+      }
+    }
+    const kind = this.stringKindOf(types[0]);
+    if (
+      kind !== undefined &&
+      types.every((t) => this.stringKindOf(t) === kind)
+    ) {
+      return this.elementaryTypes[kind];
+    }
+    // Other strings and characters keep their own rules (checkCharStdArguments)
     if (
       types.some(
         (t) =>
@@ -42109,7 +45523,10 @@ export class TypeChecker {
   private checkMixedSignComparison(expr: BinaryExpression): void {
     const sameWidth = hasFeature(this.features, FEATURES.same_width_comparison);
     const pair = this.mixedSignPair(expr.left, expr.right, sameWidth);
-    if (pair === undefined) return;
+    if (pair === undefined) {
+      this.compareWithConstantPastLint(expr, sameWidth);
+      return;
+    }
     const wide = UNSIGNED_BITS[pair.unsigned]! < 64;
     if (sameWidth) {
       expr.compareAs = sameWidthType(pair);
@@ -42158,14 +45575,28 @@ export class TypeChecker {
    * a negative constant, which C++ divides unsigned: both are divided as
    * LINT, by value for 32 bits. LINT cannot hold every ULINT or LWORD: that
    * warns (an error under iec-3 and --strict), as the comparisons do.
+   * `*` of two such values is a LINT too, whichever stands first; its low
+   * 32 or 64 bits are those of the unsigned product, so nothing warns.
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.divideAs;
+    if (expr.operator === "*") {
+      if (this.multipliesMixedSigns(expr.left, expr.right)) {
+        expr.divideAs = "LINT";
+      }
+      return;
+    }
     if (expr.operator !== "/" && expr.operator !== "MOD") return;
     const pair = this.mixedSignDivisionPair(expr.left, expr.right);
     if (pair === undefined) return;
     expr.divideAs = "LINT";
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  /** Whether one of the factors is an unsigned integer of 32 bits or more and the other a signed one, a typed literal included. */
+  private multipliesMixedSigns(left: Expression, right: Expression): boolean {
+    const pair = this.mixedSignPair(left, right, true);
+    return pair?.signed.startsWith("signed ") === true;
   }
 
   private reportMixedSignDivision(
@@ -42190,6 +45621,88 @@ export class TypeChecker {
   }
 
   /**
+   * `l < 9223372036854775808`: an untyped constant no LINT holds is a ULINT in
+   * C++, so a signed operand is compared by value, as beside a ULINT variable
+   * (in the width of LINT with same_width_comparison), with a warning.
+   */
+  private compareWithConstantPastLint(
+    expr: BinaryExpression,
+    sameWidth: boolean,
+  ): void {
+    const found = this.constantPastLint(expr.left, expr.right);
+    if (found === undefined) return;
+    if (sameWidth) expr.compareAs = "LINT";
+    else {
+      expr.compareByValue = found.at === expr.left ? "left" : "right";
+    }
+    this.warnConstantPastLint(
+      expr,
+      `'${expr.operator}'`,
+      found,
+      sameWidth ? "compared as LINT, not by value" : "compared by value",
+    );
+  }
+
+  /**
+   * An untyped decimal constant above the LINT maximum beside a signed
+   * operand or a negative constant. A based one is a bit pattern, compared as
+   * such.
+   */
+  private constantPastLint(
+    a: Expression,
+    b: Expression,
+  ): { at: Expression; value: bigint; signed: string } | undefined {
+    for (const [at, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const value =
+        this.untypedConstantKind(at) === "INT"
+          ? this.constantIntegerValue(at)
+          : undefined;
+      const inner = unparenthesized(at);
+      if (
+        value === undefined ||
+        value <= IEC_LINT_MAX ||
+        value > IEC_INTEGER_MAX ||
+        (inner.kind === "LiteralExpression" &&
+          /^(2|8|16)#/.test(inner.rawValue))
+      ) {
+        continue;
+      }
+      if (this.untypedConstantKind(other) !== undefined) {
+        const second = this.constantIntegerValue(other);
+        return second !== undefined && second < 0n
+          ? { at, value, signed: "a negative constant" }
+          : undefined;
+      }
+      const type =
+        other.resolvedType && this.integerOrBitBase(other.resolvedType);
+      return type !== undefined && SIGNED_BITS[type] !== undefined
+        ? { at, value, signed: `signed ${type}` }
+        : undefined;
+    }
+    return undefined;
+  }
+
+  private warnConstantPastLint(
+    expr: Expression,
+    operation: string,
+    found: { at: Expression; value: bigint; signed: string },
+    how: string,
+  ): void {
+    if (this.mixedSignCompareReported.has(expr)) return;
+    this.mixedSignCompareReported.add(expr);
+    const { startLine, startCol, file } = found.at.sourceSpan;
+    this.addWarning(
+      `${operation} mixes ${found.signed} and the constant ${found.value}, past the LINT maximum: ${how}`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /**
    * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
    * unsigned integer of 32 bits or more and a signed one: the runtime
    * compares them by value, and it warns as the operators do (an error
@@ -42210,7 +45723,12 @@ export class TypeChecker {
       .map((a) => a.value);
     for (let k = 0; k + 1 < args.length; k++) {
       const pair = this.mixedSignPair(args[k]!, args[k + 1]!);
-      if (pair === undefined) continue;
+      if (pair === undefined) {
+        const found = this.constantPastLint(args[k]!, args[k + 1]!);
+        if (found === undefined) continue;
+        this.warnConstantPastLint(expr, upper, found, "compared by value");
+        return;
+      }
       if (this.mixedSignCompareReported.has(expr)) return;
       this.mixedSignCompareReported.add(expr);
       const message = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value; convert one of them`;
@@ -42278,6 +45796,7 @@ export class TypeChecker {
       other.value.sourceSpan.startCol,
       other.value.sourceSpan.file,
     );
+    this.hintEnumArgument(expr);
     return "refused";
   }
 
@@ -42326,7 +45845,16 @@ export class TypeChecker {
 
   /** An enumeration value, an address or a value of no integer type as an array index. */
   private refuseEnumIndex(index: Expression, scope: Scope): void {
-    if (this.checkedEnumIndices.has(index)) return;
+    this.refuseNoInteger(index, "Array index", scope);
+  }
+
+  /** The same for `index` used as `what`. True when refused here. */
+  private refuseNoInteger(
+    index: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    if (this.checkedEnumIndices.has(index)) return false;
     this.checkedEnumIndices.add(index);
     if (isNullLiteral(index)) {
       this.settleNullOperand(index);
@@ -42347,24 +45875,24 @@ export class TypeChecker {
       this.isAddressValue(index, scope);
     if (refTo || pointer) {
       this.addError(
-        "Array index must be an integer, got an address; convert it explicitly",
+        `${what} must be an integer, got an address; convert it explicitly`,
         index.sourceSpan.startLine,
         index.sourceSpan.startCol,
         index.sourceSpan.file,
       );
-      return;
+      return true;
     }
     const noIndex = this.noIndexName(type, inner, scope);
     if (noIndex !== undefined) {
       this.addError(
-        `Array index must be an integer, got ${noIndex}`,
+        `${what} must be an integer, got ${noIndex}`,
         index.sourceSpan.startLine,
         index.sourceSpan.startCol,
         index.sourceSpan.file,
       );
-      return;
+      return true;
     }
-    if (type?.typeKind !== "enum") return;
+    if (type?.typeKind !== "enum") return false;
     if (!this.strict && hasFeature(this.features, FEATURES.enum_integer_ops)) {
       const baseName = this.enumBaseName(type);
       const base = this.enumBaseElementary(type);
@@ -42376,15 +45904,17 @@ export class TypeChecker {
         index.enumBaseCast = baseName.toUpperCase();
         index.enumBaseFrom = typeNameUtil(type).toUpperCase();
         this.keepEnumArithmeticWide(index, "operand");
-        return;
+        return false;
       }
     }
     this.addError(
-      `Array index must be an integer, got ${typeNameUtil(type)}`,
+      `${what} must be an integer, got ${typeNameUtil(type)}`,
       index.sourceSpan.startLine,
       index.sourceSpan.startCol,
       index.sourceSpan.file,
     );
+    this.hint(FEATURES.enum_integer_ops);
+    return true;
   }
 
   /**
@@ -42394,6 +45924,7 @@ export class TypeChecker {
   private validateCaseLabelType(
     selectorType: IECType | undefined,
     label: Expression,
+    selector: Expression,
   ): void {
     const labelType = label.resolvedType;
     if (selectorType === undefined || labelType === undefined) return;
@@ -42435,6 +45966,13 @@ export class TypeChecker {
     }
     const other = selectorEnum ? labelType : selectorType;
     if (other.typeKind !== "enum" && other.typeKind !== "elementary") return;
+    // Arithmetic on an enumeration is a number: another label is the wrong one
+    if (
+      this.integerOrBitBase(other) !== undefined &&
+      this.enumArithmeticResult(selectorEnum ? selector : label) !== undefined
+    ) {
+      return;
+    }
     this.reportCaseLabelType(selectorType, labelType, label);
   }
 
@@ -42487,6 +46025,16 @@ export class TypeChecker {
       label.sourceSpan.startCol,
       label.sourceSpan.file,
     );
+    if (selectorType.typeKind === "enum" && labelType.typeKind === "enum") {
+      this.hint(...this.enumStoreFeatures(selectorType, labelType));
+    } else if (
+      (selectorType.typeKind === "enum" &&
+        this.integerOrBitBase(labelType) !== undefined) ||
+      (labelType.typeKind === "enum" &&
+        this.integerOrBitBase(selectorType) !== undefined)
+    ) {
+      this.hint(FEATURES.enum_as_number);
+    }
   }
 
   /** `SEL(b, 1, 2)`, `MUX(k, 1, 2)`: a selection among integer literals, which takes its type from its use. */
@@ -42814,7 +46362,16 @@ export class TypeChecker {
             this.selectionAddressSignature(v, scope, true)
           )?.startsWith("POINTER TO ") === true,
       );
-    if (!address) return;
+    if (!address) {
+      const type = this.selectedPointerType(values, scope);
+      if (type === undefined || accessLevels(type)[0] !== "ref_to") return;
+      for (const v of values) {
+        if (!isNullLiteral(v)) continue;
+        (unparenthesized(v) as LiteralExpression).nullOf =
+          this.expandAccessAlias(type);
+      }
+      return;
+    }
     for (const v of values) {
       if (!isNullLiteral(v)) continue;
       const literal = unparenthesized(v) as LiteralExpression;
@@ -42853,7 +46410,12 @@ export class TypeChecker {
       return true;
     }
     // Declared types where every input has one, else the expression shapes
-    const exact = values.map((v) => this.selectionKey(v, scope));
+    const isReferenceNull = (v: Expression): boolean =>
+      isNullLiteral(v) &&
+      (unparenthesized(v) as LiteralExpression).nullOf !== undefined;
+    const exact = values
+      .filter((v) => !isReferenceNull(v))
+      .map((v) => this.selectionKey(v, scope));
     const legacy = exact.every((k) => k !== undefined) ? undefined : true;
     const pointerSignatures = values.map((v) =>
       this.selectionPointerSignature(v, scope, legacy),
@@ -42875,6 +46437,7 @@ export class TypeChecker {
       (value, i) =>
         nested[i] ??
         pointerSignatures[i] ??
+        (isReferenceNull(value) ? first : undefined) ??
         (first.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
           ? first
           : undefined) ??
@@ -42923,6 +46486,9 @@ export class TypeChecker {
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
+    if (signatures.every((x) => x.startsWith("POINTER TO "))) {
+      this.hint(FEATURES.mixed_pointer_selection);
+    }
     this.refusedSelections.add(expr);
     return true;
   }
@@ -43050,8 +46616,11 @@ export class TypeChecker {
     return true;
   }
 
+  /** Conversions whose argument is refused as a STRUCT, block or ARRAY. */
+  private readonly refusedConversions = new WeakSet<FunctionCallExpression>();
+
   /** A STRUCT or FUNCTION_BLOCK instance given to a conversion (`TO_INT(s)`). True when refused. */
-  private refuseCompositeConversion(
+  private refuseConvertedInstance(
     expr: FunctionCallExpression,
     nameUpper: string,
     scope: Scope,
@@ -43071,13 +46640,15 @@ export class TypeChecker {
       return false;
     }
     const kind = this.uncomparableOperand(arg.value, scope);
-    // An ARRAY: refuseArrayConversion
+    // An ARRAY: refuseCompositeConversion
     const got =
       this.structValueName(arg.value, arg.value.resolvedType, scope) ??
       (kind !== undefined && "fb" in kind ? kind.fb : undefined);
     if (got === undefined) return false;
+    if (this.refusedConversions.has(expr)) return true;
     const { startLine, startCol, file } = arg.value.sourceSpan;
     const expected = conversion?.fromType ?? "ANY_ELEMENTARY";
+    this.refusedConversions.add(expr);
     this.addError(
       `Argument 'IN' of '${nameUpper}' expects ${expected}, got ${got}`,
       startLine,
@@ -43690,8 +47261,16 @@ export class TypeChecker {
           this.containsFunctionCall(arg.value) ||
           this.isComputedIntegerValue(arg.value)),
     );
-    if (safe) return false;
     const arg = args[boolIndex]!;
+    if (safe) {
+      const number = bases.find((b) => b !== "BOOL");
+      if (number === undefined) return false;
+      return this.reportBoolBesideNumber(
+        arg.value,
+        `'${nameUpper}' takes numbers, and a BOOL is none`,
+        number,
+      );
+    }
     const named =
       arg.name === undefined
         ? undefined
@@ -43826,6 +47405,7 @@ export class TypeChecker {
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
       );
+      this.hintEnumArgument(expr);
     });
     this.enumOrderingChecked.set(expr, refused);
     return refused;
@@ -43839,7 +47419,7 @@ export class TypeChecker {
 
     const nameUpper = expr.functionName.toUpperCase();
     if (this.refuseListArguments(expr, nameUpper, scope)) return;
-    if (this.refuseCompositeConversion(expr, nameUpper, scope)) return;
+    if (this.refuseConvertedInstance(expr, nameUpper, scope)) return;
     if (this.refuseStructSelection(expr, nameUpper, scope)) return;
     const desc =
       this.stdRegistry.lookup(nameUpper) ??
@@ -44152,6 +47732,10 @@ export class TypeChecker {
       arg.value.sourceSpan.startCol,
       arg.value.sourceSpan.file,
     );
+    // Ed. 3's ANY_REAL takes no integer
+    if (expected !== "ANY_REAL" || !this.inOutErrors) {
+      this.hintEnumArgument(expr);
+    }
   }
 
   /**
@@ -44227,9 +47811,9 @@ export class TypeChecker {
   /** CHAR initial values already refused (a declaration is visited more than once). */
   private reportedCharValues = new Set<Expression>();
   /** The default values declared on types (`TYPE T : ... := value`). */
-  private typeDefaults: ReadonlySet<Expression> = new Set();
+  private typeDefaults = new Set<Expression>();
   /** The defaults of TYPEs that are a plain type reference, checked by their own TYPE's check. */
-  private scalarTypeDefaults: ReadonlySet<Expression> = new Set();
+  private scalarTypeDefaults = new Set<Expression>();
   /** The property whose GET or SET body is being checked, upper-cased. */
   private currentPropertyName: string | undefined;
   /** The declared type of that property. */
@@ -44250,6 +47834,7 @@ export class TypeChecker {
   ): void {
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    delete stmt.overlappingLabels;
     const selectorType = stmt.selector.resolvedType;
     const selectorBase =
       selectorType === undefined
@@ -44278,10 +47863,12 @@ export class TypeChecker {
           (label.end !== undefined && !this.isLiteralLabel(label.end));
         const lo =
           this.caseLabelValue(label.start, scope) ??
-          this.namedLabelValue(label.start, scope);
+          this.namedLabelValue(label.start, scope) ??
+          this.computedLabelValue(label.start);
         const hi = label.end
           ? (this.caseLabelValue(label.end, scope) ??
-            this.namedLabelValue(label.end, scope))
+            this.namedLabelValue(label.end, scope) ??
+            this.computedLabelValue(label.end))
           : lo;
         // An enumeration value compared numerically once a range is involved
         const num = (
@@ -44313,9 +47900,15 @@ export class TypeChecker {
           duplicate = over.length > 0;
           named ||= over.some((r) => r.named);
           ranges.push({ lo: l, hi: h, named });
-          text = l === h ? String(l) : `${l}..${h}`;
+          const shown = (e: Expression, v: number): string =>
+            e.kind === "LiteralExpression" && isCharLabel(e)
+              ? e.rawValue
+              : String(v);
+          text = shown(label.start, l);
+          if (label.end && l !== h) text += `..${shown(label.end, h)}`;
         }
         if (!duplicate) continue;
+        if (named) stmt.overlappingLabels = true;
         if (this.strict) {
           this.addStrictErrorAt(
             `Duplicate CASE label ${text}`,
@@ -44369,8 +47962,9 @@ export class TypeChecker {
     }
     // C++ compares narrower types as 32-bit integers
     const never =
-      label.end === undefined &&
-      (this.elementaryTypes[base]?.sizeBits ?? 64) < 32;
+      label.neverMatches === true ||
+      (label.end === undefined &&
+        (this.elementaryTypes[base]?.sizeBits ?? 64) < 32);
     this.addWarning(
       `CASE ${label.end === undefined ? "label" : "range bound"} ${number} is outside ${base}, the type of the selector${never ? ": it never matches" : ""}`,
       value.sourceSpan.startLine,
@@ -44390,6 +47984,7 @@ export class TypeChecker {
   ): void {
     const end = value === label.end;
     delete label[end ? "endTest" : "startTest"];
+    this.markLabelNeverMatches(selector, label);
     if (value.caseCompare !== true && label.end?.caseCompare !== true) return;
     const test: BinaryExpression = {
       kind: "BinaryExpression",
@@ -44402,6 +47997,36 @@ export class TypeChecker {
     if (test.compareAs !== undefined || test.compareByValue !== undefined) {
       label[end ? "endTest" : "startTest"] = test;
     }
+  }
+
+  /**
+   * A single literal label above the maximum of a signed selector: none of its
+   * values equals it, where C++ would refuse the label or cut it to another.
+   */
+  private markLabelNeverMatches(selector: Expression, label: CaseLabel): void {
+    delete label.neverMatches;
+    const type =
+      selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    const value = exactIntegerValue(label.start);
+    const literal = unparenthesized(label.start);
+    if (
+      label.end !== undefined ||
+      type === undefined ||
+      SIGNED_BITS[type] === undefined ||
+      value === undefined ||
+      literal.kind !== "LiteralExpression"
+    ) {
+      return;
+    }
+    // As the operators: a based label is a bit pattern, and TwinCAT compares as DINT or LINT
+    if (
+      SIGNED_BITS[type] >= 32 &&
+      (/^([A-Z_]+#)?(2|8|16)#/i.test(literal.rawValue) ||
+        hasFeature(this.features, FEATURES.same_width_comparison))
+    ) {
+      return;
+    }
+    if (value > integerTypeRange(type)!.max) label.neverMatches = true;
   }
 
   /** A CASE label's symbol: in scope, else an inherited base FB member. */
@@ -44614,7 +48239,21 @@ export class TypeChecker {
   private isLiteralLabel(e: Expression): boolean {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind === "UnaryExpression") e = e.operand;
-    return e.kind === "LiteralExpression";
+    return e.kind === "LiteralExpression" && !isCharLabel(e);
+  }
+
+  /** The value of a label `1 + 1`, or the code of a CHAR or WCHAR literal. */
+  private computedLabelValue(e: Expression): number | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.kind === "LiteralExpression" && isCharLabel(e)) {
+      const { units } = charLiteralUnits(e.rawValue);
+      return units.length === 1 ? units[0] : undefined;
+    }
+    if (e.kind !== "BinaryExpression") return undefined;
+    const value = this.constantIntegerValue(e);
+    return value === undefined || !Number.isSafeInteger(Number(value))
+      ? undefined
+      : Number(value);
   }
 
   /**
@@ -44821,8 +48460,8 @@ export class TypeChecker {
       return;
     }
     const allArgs = this.withOmittedArguments(args, omitted);
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(type.name).map((o) => o.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(type.name),
       allArgs,
     );
     const known = this.fbParameterNames(type.name);
@@ -44987,7 +48626,11 @@ export class TypeChecker {
         }
         break;
       case "ParenthesizedExpression":
-        result = this.untypedConstantKind(expr.expression);
+        // A named constant folded into a STRUCT default has its declared type
+        result =
+          expr.foldedConstant === true
+            ? undefined
+            : this.untypedConstantKind(expr.expression);
         break;
       case "UnaryExpression": {
         const k = this.untypedConstantKind(expr.operand);
@@ -45103,7 +48746,10 @@ export class TypeChecker {
   private strictExprType(expr: Expression): IECType | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
-        return this.strictExprType(expr.expression);
+        // A named constant folded into a STRUCT default has its declared type
+        return expr.foldedConstant === true
+          ? expr.resolvedType
+          : this.strictExprType(expr.expression);
       case "UnaryExpression":
         return expr.operator === "NOT"
           ? expr.resolvedType
@@ -45224,6 +48870,104 @@ export class TypeChecker {
   }
 
   /** Strict arithmetic: rows d and e. One diagnostic per operation. */
+  /** BOOL operands already reported by {@link reportBoolBesideNumber}. */
+  private boolOperandReported = new WeakSet<Expression>();
+
+  /**
+   * A BOOL used as a number of type `number`: a warning, an error under iec-3
+   * and --strict unless `chained`. True for an error.
+   */
+  private reportBoolBesideNumber(
+    operand: Expression,
+    what: string,
+    number: string,
+    chained = false,
+  ): boolean {
+    const error = !chained && (this.strict || this.inOutErrors);
+    if (this.boolOperandReported.has(operand)) return error;
+    this.boolOperandReported.add(operand);
+    const message = `${what}; convert it with BOOL_TO_${number}`;
+    const { startLine, startCol, file } = operand.sourceSpan;
+    if (error) this.addError(message, startLine, startCol, file);
+    else this.addWarning(message, startLine, startCol, file);
+    return error;
+  }
+
+  /**
+   * `b > i`, `b + i`: BOOL converts to no number (Ed. 3 Figure 11), so an
+   * operator refuses the pair as GT and ADD do. An untyped 0 or 1 compared
+   * with a BOOL is a BOOL. --strict has its own message for arithmetic. A
+   * chain (`a < b < c`) stays accepted in every set, with the warning.
+   */
+  private checkBoolOperand(
+    expr: BinaryExpression,
+    leftType: IECType | undefined,
+    rightType: IECType | undefined,
+    scope: Scope,
+  ): void {
+    const compares = COMPARISON_OPS.has(expr.operator);
+    if (
+      !compares &&
+      (this.strict ||
+        expr.addressArithmetic === true ||
+        !STRICT_ARITHMETIC_OPS.has(expr.operator))
+    ) {
+      return;
+    }
+    const kindOf = (
+      operand: Expression,
+      type: IECType | undefined,
+    ): string | undefined => {
+      if (type?.typeKind !== "elementary") return undefined;
+      // `b + c`, typed BOOL, was reported at its own operand
+      const inner = unparenthesized(operand);
+      if (
+        inner.kind === "BinaryExpression" &&
+        STRICT_ARITHMETIC_OPS.has(inner.operator) &&
+        this.boolOperandReported.has(inner.left)
+      ) {
+        return undefined;
+      }
+      // `(w AND 1)`, an untyped bit constant, is a BOOL by context only
+      if (this.isUntypedBitConstant(operand)) {
+        const value = untypedIntegerConstant(operand)?.value;
+        if (value === undefined || (compares && (value === 0n || value === 1n)))
+          return undefined;
+      }
+      return canonicalElementaryName(
+        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+      ).toUpperCase();
+    };
+    const left = kindOf(expr.left, leftType);
+    const right = kindOf(expr.right, rightType);
+    const [bool, number] =
+      left === "BOOL" ? [expr.left, right] : [expr.right, left];
+    if (left !== "BOOL" && right !== "BOOL") return;
+    if (
+      number === undefined ||
+      (number !== "REAL" &&
+        number !== "LREAL" &&
+        INTEGER_STORAGE[number] === undefined &&
+        (compares || number !== "BOOL"))
+    ) {
+      return;
+    }
+    // A bit string takes a BOOL (Figure 12)
+    if (compares && BIT_STRING_BITS[number] !== undefined) return;
+    // `p = b`: an address beside a BOOL has its own message
+    if ([expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))) {
+      return;
+    }
+    this.reportBoolBesideNumber(
+      bool,
+      compares
+        ? `'${expr.operator}' compares values of one type, and a BOOL is no ${number}`
+        : `'${expr.operator}' takes numbers, and a BOOL is none`,
+      number === "BOOL" ? "INT" : number,
+      compares && isChainedComparison(bool),
+    );
+  }
+
   private checkStrictArithmetic(
     expr: BinaryExpression,
     leftType: IECType,
@@ -45252,10 +48996,41 @@ export class TypeChecker {
   }
 
   /**
-   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY: a conversion takes one
-   * value, and did not build. An error in every mode.
+   * What a value of `type` is, and what to write, where a conversion cannot
+   * take it: a STRUCT, an instance or an ANY input's descriptor.
    */
-  private refuseArrayConversion(
+  private compositeOperand(type: IECType | undefined): string | undefined {
+    if (type?.typeKind === "reference") {
+      const ref = type as ReferenceType;
+      return ref.isImplicitDeref
+        ? this.compositeOperand(ref.referencedType)
+        : undefined;
+    }
+    if (type === undefined || type.typeKind === "array") return undefined;
+    const name = typeNameUtil(type);
+    const target = this.aliasTarget(name);
+    if (target.toUpperCase() === "__SYSTEM_ANYTYPE") {
+      return "a __SYSTEM.AnyType, the descriptor an ANY input holds: a conversion takes one value; read it through the descriptor's pValue";
+    }
+    const library = this.symbolTables.lookupType(target)?.declaration;
+    if (
+      this.isStructType(target) ||
+      (typeNamed(this.ast, target.toUpperCase()) === undefined &&
+        library?.definition.kind === "StructDefinition")
+    ) {
+      return `of type ${name}: a conversion takes one value; convert a member`;
+    }
+    if (this.isFbTypeName(target) || this.interfaceTypeOf(type)) {
+      return `an instance of ${name}: a conversion takes one value; convert one it gives`;
+    }
+    return undefined;
+  }
+
+  /**
+   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY, a STRUCT, an instance or an
+   * ANY input's descriptor: a conversion takes one value. An error in every mode.
+   */
+  private refuseCompositeConversion(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
@@ -45280,6 +49055,21 @@ export class TypeChecker {
         (this.isEnumGlobalName(value, scope) &&
           this.enumOwning(value.name) !== undefined))
     ) {
+      return;
+    }
+    // A pointer's type may be named by its target: an address converts
+    const what = this.compositeOperand(
+      arg.value.resolvedType ?? this.resolveExprType(arg.value, scope),
+    );
+    if (what !== undefined && !this.yieldsAddress(arg.value, scope)) {
+      if (this.refusedConversions.has(expr)) return;
+      this.refusedConversions.add(expr);
+      this.addError(
+        `Argument 'IN' of '${upper}' is ${what}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
       return;
     }
     if (!this.isArrayValue(arg.value, scope)) return;
@@ -45479,9 +49269,12 @@ export class TypeChecker {
       return undefined;
     }
     const mixedDivision =
-      (operator === "/" || operator === "MOD") &&
       args.length === 2 &&
-      this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !== undefined;
+      (operator === "/" || operator === "MOD"
+        ? this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !==
+          undefined
+        : operator === "*" &&
+          this.multipliesMixedSigns(args[0]!.value, args[1]!.value));
     const types = new Set<string>();
     for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
@@ -45539,7 +49332,7 @@ export class TypeChecker {
     expr.comparisonOperator = binary;
     for (const node of chain) {
       const pair =
-        node.divideAs === undefined
+        node.divideAs === undefined || node.operator === "*"
           ? undefined
           : this.mixedSignDivisionPair(node.left, node.right);
       if (pair !== undefined) {
@@ -45842,6 +49635,7 @@ export class TypeChecker {
         if (this.refuseStoredList(input.type, arg.value, input.name, scope)) {
           return;
         }
+        this.settleStoredList(input.type, arg.value, scope, input.name);
         this.checkStoredList(input.type, arg.value, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
@@ -46124,7 +49918,26 @@ export class TypeChecker {
   /** `EN := v` of an FB call: checked as a BOOL input (a FUNCTION's EN has its own check). */
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
-    if (en !== undefined) this.checkArgumentValue("BOOL", en.value, scope);
+    if (en === undefined) return;
+    const reported = this.errors.length + this.warnings.length;
+    this.checkArgumentValue("BOOL", en.value, scope);
+    // A number is assignable to BOOL, but EN is a condition
+    const type = en.value.resolvedType;
+    if (
+      this.errors.length + this.warnings.length > reported ||
+      type?.typeKind !== "elementary"
+    ) {
+      return;
+    }
+    const base = this.elementaryAliasBase(type);
+    if (!this.isIntegerType(base)) return;
+    const { startLine, startCol, file } = en.value.sourceSpan;
+    this.addError(
+      `'EN' input must be a BOOL expression, got ${typeNameUtil(type)}`,
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**
@@ -46138,6 +49951,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
+    this.markRealStore(typeName, value.resolvedType, value, true);
     const base = canonicalElementaryName(this.aliasBase(typeName));
     const target = this.elementaryTypes[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
@@ -46874,6 +50688,10 @@ export class TypeChecker {
       severity: "error",
       ...(file ? { file } : {}),
     });
+    const feature = this.messageFeatures.get(message);
+    if (feature !== undefined) {
+      hintFeatures(this.errors, this.features, [feature]);
+    }
   }
 
   /**
@@ -47045,6 +50863,13 @@ function literalExtents(
   return [list.elements.length, ...row!];
 }
 
+/** The variable a store names, with its members (`s.a`), for a message. */
+function storedName(target: Expression): string {
+  return target.kind === "VariableExpression"
+    ? [target.name, ...target.fieldAccess].join(".")
+    : "the target";
+}
+
 /** `expr` without its enclosing parentheses, at any depth. */
 function unparenthesized(expr: Expression): Expression {
   let inner = expr;
@@ -47094,6 +50919,10 @@ const STATEMENT_KINDS: ReadonlySet<string> = new Set<Statement["kind"]>([
   "DeleteStatement",
   "AssertCall",
   "AdvanceTimeStatement",
+  "MockFBStatement",
+  "MockFunctionStatement",
+  "MockVerifyCalledStatement",
+  "MockVerifyCallCountStatement",
 ]);
 
 const isStatementNode = (node: unknown): boolean =>
@@ -47243,5 +51072,16 @@ function isAdrCall(value: Expression, userAdr: boolean): boolean {
     inner.kind === "FunctionCallExpression" &&
     inner.instance === undefined &&
     inner.functionName.toUpperCase() === "ADR"
+  );
+}
+
+/** A duration, date, STRING or CHAR kind: nothing a number is stored in as it is. */
+function isTemporalOrText(type: ElementaryType): boolean {
+  return (
+    _isTypeInCategory(type, "ANY_DATE") ||
+    _isTypeInCategory(type, "ANY_STRING") ||
+    /^(L?(TIME|DATE|TOD|DT|TIME_OF_DAY|DATE_AND_TIME)|W?(CHAR|STRING))$/i.test(
+      type.name,
+    )
   );
 }

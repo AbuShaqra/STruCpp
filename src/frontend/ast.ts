@@ -30,8 +30,13 @@ export interface ASTNode {
   /** Owning library of a top-level declaration in a multi-library group compile. */
   libraryOwner?: string;
 
-  /** Spans of `label :` prefixes before this statement; needs feature statement_labels. */
-  statementLabels?: SourceSpan[];
+  /** The `label :` prefixes before this statement; needs feature statement_labels. */
+  statementLabels?: StatementLabel[];
+}
+
+/** A `label :` before a statement. */
+export interface StatementLabel extends SourceSpan {
+  name: string;
 }
 
 /**
@@ -44,6 +49,8 @@ export interface TypedNode extends ASTNode {
   pointerTerm?: true;
   /** Set by the type checker on an untyped REAL constant in the list of an integer or bit string ARRAY. */
   realIntoInteger?: true;
+  /** Set by the type checker on a REAL stored in an alias or subrange of this integer type, which C++ holds without a wrapper. */
+  realStoredAs?: string;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
@@ -204,6 +211,8 @@ export interface CompilationUnit extends ASTNode {
   methodNameCollisions?: Record<string, string[]>;
   /** Labels written before a bare `;` statement, which produced no statement node. */
   orphanStatementLabels?: SourceSpan[];
+  /** The feature plain_en_eno: a declared EN or ENO has no effect on a call. */
+  plainEnEno?: true;
 }
 
 /**
@@ -245,7 +254,8 @@ export interface FunctionDeclaration extends ASTNode {
   name: string;
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
-  returnType: TypeReference;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: TypeReference;
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
@@ -296,6 +306,8 @@ export interface MethodDeclaration extends ASTNode {
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
   visibility: Visibility;
+  /** Written without an access specifier: PUBLIC, and PROTECTED under `--dialect iec-3`. */
+  defaultAccess?: true;
   /** Declared INTERNAL: PUBLIC where declared, PROTECTED to the programs that load the library. */
   internal?: true;
   isAbstract: boolean;
@@ -457,6 +469,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** `x : BOOL R_EDGE`: the block reads the input's edge (lower-edge-inputs.ts). */
+  edge?: { kind: "R_EDGE" | "F_EDGE"; span: SourceSpan };
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
   /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
@@ -813,6 +827,8 @@ export interface TaskDeclaration extends ASTNode {
   kind: "TaskDeclaration";
   name: string;
   properties: Map<string, Expression>;
+  /** Properties given again, which is an error; `properties` keeps the first. */
+  repeatedProperties?: Array<{ name: string; sourceSpan: SourceSpan }>;
 }
 
 /**
@@ -847,7 +863,8 @@ export type Statement =
   | ExternalCodePragma
   | DeleteStatement
   | AssertCall
-  | AdvanceTimeStatement;
+  | AdvanceTimeStatement
+  | MockStatement;
 
 /**
  * Assignment statement
@@ -922,6 +939,8 @@ export interface CaseStatement extends ASTNode {
   kind: "CaseStatement";
   unterminated?: UnterminatedEnd;
   selector: Expression;
+  /** Set by the type checker: two labels, not both integer literals, share a value; the first runs. */
+  overlappingLabels?: true;
   cases: CaseElement[];
   elseStatements: Statement[];
 }
@@ -946,6 +965,8 @@ export interface CaseLabel extends ASTNode {
   startTest?: BinaryExpression;
   /** The selector compared with `end`, likewise. */
   endTest?: BinaryExpression;
+  /** Set by the type checker on a constant past every value of the selector: no `case` is built for it. */
+  neverMatches?: true;
 }
 
 /**
@@ -1109,7 +1130,7 @@ export interface BinaryExpression extends TypedNode {
   compareAs?: string;
   /** Set by the type checker on a comparison of a 64-bit unsigned integer and a signed one: the unsigned operand; both compare by value through `iec_cmp_*`. */
   compareByValue?: "left" | "right";
-  /** Set by the type checker on `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are divided in. */
+  /** Set by the type checker on `*`, `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are computed in. */
   divideAs?: "LINT";
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
@@ -1167,8 +1188,6 @@ export interface FunctionCallExpression extends TypedNode {
   ownList?: string;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1177,6 +1196,8 @@ export interface FunctionCallExpression extends TypedNode {
   vendorOperator?: VendorOperator;
   /** Set by the type checker: a `__QUERYPOINTER` whose pointee is no function block binds the instance's address. */
   queryPointerAddress?: true;
+  /** Set by the type checker: `ADR(F)` of a FUNCTION, the address of its code. */
+  functionAddress?: true;
   /** Set by the type checker: a query whose source is a FUNCTION_BLOCK instance or a REFERENCE TO an interface. */
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
@@ -1269,6 +1290,8 @@ export interface CallResultAccessExpression extends TypedNode {
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the type checker on a `REF=` target: the REFERENCE TO property it sets. */
   reboundProperty?: string;
   /** The block or INTERFACE `reboundProperty` belongs to. */
@@ -1289,6 +1312,12 @@ export interface Argument extends ASTNode {
   omitted?: true;
   /** `NOT q => x` (Ed. 3, Param_Assign): x takes the complement of the BOOL output. */
   negated?: true;
+  /**
+   * Bound to the EN or ENO the callee declares, by name or place: a parameter
+   * like any other (set by standard-parameter-names.ts). PLAIN: one that has
+   * no effect on the call (CompilationUnit.plainEnEno).
+   */
+  declaredEnEno?: "EN" | "ENO" | "PLAIN";
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */
@@ -1306,6 +1335,12 @@ export interface Argument extends ASTNode {
    * codegen binds the variable's value by reference where it can.
    */
   inOutAliasBase?: true;
+  /**
+   * With inOutCopy: an enumeration in-out given a variable of another
+   * enumeration or an integer of its base's size (or the reverse); codegen
+   * binds the variable's storage by reference where it can.
+   */
+  inOutSameStorage?: true;
   /**
    * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
    * type LTIME (a warning by default): copied in with TO_LTIME and copied out
@@ -1381,8 +1416,6 @@ export interface VariableExpression extends TypedNode {
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**
@@ -1403,6 +1436,8 @@ export interface VariableExpression extends TypedNode {
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the analyzer when a bare member of several enumerations is settled by the enum type it initialises or is assigned to: that enum's name. */
   enumType?: string;
   /** Set by the type checker on `s[i]`, a character of a STRING or WSTRING. */
@@ -1444,6 +1479,8 @@ export interface LiteralExpression extends TypedNode {
   typePrefix?: string;
   /** Set by the type checker: a `0` stored in an interface (feature interface_zero), emitted as NULL. */
   asNull?: boolean;
+  /** Set by the type checker: the REF_TO type a NULL has beside one in SEL or MUX. */
+  nullOf?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**
@@ -1544,6 +1581,11 @@ export interface ArrayLiteralExpression extends TypedNode {
     type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
     sizes: number[];
   };
+  /**
+   * The ARRAY type a list in a statement or argument is stored into, set by the
+   * type checker when the list takes defaults of its elements' type.
+   */
+  storedAs?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**
@@ -1571,6 +1613,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
+  whole?: true;
 }
 
 // =============================================================================
@@ -1667,9 +1711,9 @@ export interface AssertCall extends ASTNode {
  */
 export interface MockFBStatement extends ASTNode {
   kind: "MockFBStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   sourceSpan: SourceSpan;
 }
 
@@ -1688,9 +1732,9 @@ export interface MockFunctionStatement extends ASTNode {
  */
 export interface MockVerifyCalledStatement extends ASTNode {
   kind: "MockVerifyCalledStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   sourceSpan: SourceSpan;
 }
 
@@ -1699,16 +1743,13 @@ export interface MockVerifyCalledStatement extends ASTNode {
  */
 export interface MockVerifyCallCountStatement extends ASTNode {
   kind: "MockVerifyCallCountStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   expectedCount: Expression;
   sourceSpan: SourceSpan;
 }
 
-/**
- * A statement within a test block (either a regular statement, assert call, or mock statement).
- */
 /**
  * ADVANCE_TIME(duration) - Advance scan-cycle time in tests.
  */
@@ -1718,12 +1759,15 @@ export interface AdvanceTimeStatement extends ASTNode {
   sourceSpan: SourceSpan;
 }
 
-export type TestStatement =
-  | Statement
+/** The mock statements of a test file, at any depth of a block. */
+export type MockStatement =
   | MockFBStatement
   | MockFunctionStatement
   | MockVerifyCalledStatement
   | MockVerifyCallCountStatement;
+
+/** A statement within a test block. */
+export type TestStatement = Statement;
 
 // =============================================================================
 // Factory Functions

@@ -41,15 +41,19 @@ import type {
   VarDeclaration,
   Statement,
   Expression,
+  MockStatement,
   TypeDeclaration,
   VariableExpression,
+  ForStatement,
   FunctionCallExpression,
   BinaryExpression,
 } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
 import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import { declaredPouNames } from "./pou-naming.js";
 import {
   nameSpelling,
@@ -265,6 +269,20 @@ function emitTestMain(
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
             wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
             lowerWhenDisabled: true,
+            globalLists: {
+              enabled: hasFeature(
+                dialect?.features,
+                FEATURES.named_global_lists,
+              ),
+              featureMessage: (construct) =>
+                featureRefusalMessage(
+                  FEATURES.named_global_lists,
+                  construct,
+                  dialect
+                    ? profilesWithFeature(dialect, FEATURES.named_global_lists)
+                    : [],
+                ),
+            },
             featureMessage: (construct) =>
               featureRefusalMessage(
                 FEATURES.library_namespaces,
@@ -635,6 +653,8 @@ function addRootNames(names: Set<string>, value: unknown): Set<string> {
     } else if (node.kind === "FunctionCallExpression") {
       const call = node as FunctionCallExpression;
       names.add(call.functionName.split(".")[0]!.toUpperCase());
+    } else if (node.kind === "ForStatement") {
+      names.add((node as ForStatement).controlVariable.toUpperCase());
     }
     for (const [key, child] of Object.entries(value)) {
       if (key !== "sourceSpan") visit(child);
@@ -682,9 +702,11 @@ function collectMockedFunctions(
   names: Set<string>,
 ): void {
   for (const stmt of body) {
-    if (stmt.kind === "MockFunctionStatement") {
-      names.add(stmt.functionName);
-    }
+    walkAST(stmt, (node) => {
+      if (node.kind === "MockFunctionStatement") {
+        names.add((node as MockFunctionStatement).functionName);
+      }
+    });
   }
 }
 
@@ -984,7 +1006,7 @@ class TestFunctionGenerator {
       decl.initialValue!,
       cppType,
       decl.type.name,
-      decl.names.join(", "),
+      decl,
     );
     const head = `strucpp::iec_struct_init<${cppType}>(`;
     return init.startsWith(head)
@@ -1038,7 +1060,10 @@ class TestFunctionGenerator {
       // A reached PROGRAM has one instance: the test's variable names it.
       const shared = testCodegen.sharedInstanceOfType(decl.type.name);
       const ctorArgs = testCodegen.programInstanceArgs(decl.type.name);
-      const fresh = ctorArgs === undefined ? "" : `{${ctorArgs}}`;
+      const fresh =
+        ctorArgs === undefined
+          ? testCodegen.uninitializedStart(decl.type)
+          : `{${ctorArgs}}`;
       // A declaration's `p : Point := (x := 1.0)` takes the initializer lowering
       const value =
         shared !== undefined || decl.initialValue === undefined
@@ -1049,7 +1074,7 @@ class TestFunctionGenerator {
                 decl.initialValue,
                 cppType,
                 decl.type.name,
-                decl.names.join(", "),
+                decl,
               );
       for (const name of decl.names) {
         const cppName = cppNameOf(name);
@@ -1077,13 +1102,13 @@ class TestFunctionGenerator {
   }
 
   private generateTestStatement(lines: string[], stmt: TestStatement): void {
-    // An ASSERT_* nested in IF, a loop or CASE is checked as a top-level one.
-    this.testCodegen.setAssertEmitter((nested, indent) => {
+    // One nested in IF, a loop or CASE is emitted as a top-level one.
+    this.testCodegen.setTestStatementEmitter((nested, indent) => {
       const out: string[] = [];
       const saved = this.indent;
       this.indent = indent;
       try {
-        this.generateAssertCall(out, nested);
+        this.generateTestSyntax(out, nested);
       } finally {
         this.indent = saved;
       }
@@ -1097,21 +1122,11 @@ class TestFunctionGenerator {
     };
     switch (stmt.kind) {
       case "AssertCall":
-        this.generateAssertCall(lines, stmt);
-        declareTemps();
-        break;
       case "MockFBStatement":
-        this.generateMockFB(lines, stmt);
-        break;
       case "MockFunctionStatement":
-        this.generateMockFunction(lines, stmt);
-        break;
       case "MockVerifyCalledStatement":
-        this.generateMockVerifyCalled(lines, stmt);
-        declareTemps();
-        break;
       case "MockVerifyCallCountStatement":
-        this.generateMockVerifyCallCount(lines, stmt);
+        this.generateTestSyntax(lines, stmt);
         declareTemps();
         break;
       case "ReturnStatement":
@@ -1140,12 +1155,36 @@ class TestFunctionGenerator {
     }
   }
 
+  /** An assertion or a mock statement, at any depth of a block. */
+  private generateTestSyntax(
+    lines: string[],
+    stmt: AssertCall | MockStatement,
+  ): void {
+    switch (stmt.kind) {
+      case "AssertCall":
+        this.generateAssertCall(lines, stmt);
+        break;
+      case "MockFBStatement":
+        this.generateMockFB(lines, stmt);
+        break;
+      case "MockFunctionStatement":
+        this.generateMockFunction(lines, stmt);
+        break;
+      case "MockVerifyCalledStatement":
+        this.generateMockVerifyCalled(lines, stmt);
+        break;
+      case "MockVerifyCallCountStatement":
+        this.generateMockVerifyCallCount(lines, stmt);
+        break;
+    }
+  }
+
   // ===========================================================================
   // Mock statement generation
   // ===========================================================================
 
   private generateMockFB(lines: string[], stmt: MockFBStatement): void {
-    this.checkMockTarget(stmt, "MOCK");
+    this.checkMockTarget("MOCK", stmt);
     lines.push(...this.testCodegen.emitMock(stmt.instance, this.indent));
   }
 
@@ -1155,7 +1194,7 @@ class TestFunctionGenerator {
   ): void {
     const name = stmt.functionName;
     const astFunc = this.astFunctionMap.get(name.toUpperCase());
-    if (astFunc) {
+    if (astFunc?.returnType !== undefined) {
       // Use production codegen for correct signature
       const sig = this.testCodegen.generateFunctionSignature(astFunc);
       const params = sig.params
@@ -1170,7 +1209,7 @@ class TestFunctionGenerator {
       const value = this.testCodegen.emitMockedResult(
         stmt.returnValue,
         sig.returnType,
-        astFunc,
+        { name: astFunc.name, returnType: astFunc.returnType },
       );
       // Static: the replacement is a function pointer, which captures nothing
       lines.push(
@@ -1190,11 +1229,11 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCalledStatement,
   ): void {
-    this.checkMockTarget(stmt, "MOCK_VERIFY_CALLED");
+    this.checkMockTarget("MOCK_VERIFY_CALLED", stmt);
     const line = stmt.sourceSpan.startLine;
     const count = this.testCodegen.emitMockCallCount(stmt.instance);
     lines.push(
-      `${this.indent}if (!ctx.assert_true(${count} > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_true(${count} > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenInstance(stmt))})", ${line})) return false;`,
     );
   }
 
@@ -1202,27 +1241,23 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCallCountStatement,
   ): void {
-    this.checkMockTarget(stmt, "MOCK_VERIFY_CALL_COUNT");
+    this.checkMockTarget("MOCK_VERIFY_CALL_COUNT", stmt);
     const line = stmt.sourceSpan.startLine;
     const count = this.testCodegen.emitMockCallCount(stmt.instance);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_call_count(${count}, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_call_count(${count}, ${expected}, "${escapeString(this.writtenInstance(stmt))}", ${line})) return false;`,
     );
   }
 
   /** Refuse a mock statement on a library FB instance that cannot take the hooks. */
   private checkMockTarget(
-    stmt:
-      | MockFBStatement
-      | MockVerifyCalledStatement
-      | MockVerifyCallCountStatement,
     what: string,
+    stmt: Exclude<MockStatement, MockFunctionStatement>,
   ): void {
-    const { instance } = stmt;
-    this.testCodegen.checkMockTarget([instance.name, ...instance.fieldAccess], {
+    this.testCodegen.checkMockTarget(stmt.instance, {
       what,
-      written: this.writtenPath(stmt.instancePath, stmt),
+      written: this.writtenInstance(stmt),
       line: stmt.sourceSpan.startLine,
       column: stmt.sourceSpan.startCol,
       file: stmt.sourceSpan.file,
@@ -1287,14 +1322,17 @@ class TestFunctionGenerator {
       values[0]!,
       values[1]!,
     );
+    const shown = values.map((value, i) =>
+      this.testCodegen.shownOperand(args[i]!, value, args[1 - i]),
+    );
     if (structs) {
       const text = `${this.expressionToString(args[0]!)} ${relation.operator} ${this.expressionToString(args[1]!)}`;
       push(`assert_true(${holds}, "${escapeString(text)}"`);
     } else if (assertType === "ASSERT_NEQ") {
-      push(`assert_differs(${holds}, ${values[0]}, ${texts[0]}`);
+      push(`assert_differs(${holds}, ${shown[0]}, ${texts[0]}`);
     } else {
       push(
-        `assert_compared(${holds}, ${values.join(", ")}, "${assertType}", "${relation.text}", ${texts[0]}`,
+        `assert_compared(${holds}, ${shown.join(", ")}, "${assertType}", "${relation.text}", ${texts[0]}`,
       );
     }
   }
@@ -1307,22 +1345,15 @@ class TestFunctionGenerator {
     return this.writtenText(expr) ?? this.rebuiltText(expr);
   }
 
-  /** An instance path as written in `stmt`, else joined from the AST's upper-case names. */
-  private writtenPath(
-    path: readonly string[],
-    stmt: { sourceSpan: SourceSpan },
-  ): string {
-    const joined = path.join(".");
-    const text = this.writtenText(stmt);
-    if (text === undefined) return joined;
-    const pattern = path
-      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("\\s*\\.\\s*");
-    const found = new RegExp(
-      `(?<![A-Za-z0-9_])${pattern}(?![A-Za-z0-9_])`,
-      "i",
-    ).exec(text);
-    return found === null ? joined : found[0].replace(/\s+/g, "");
+  /** The instance a mock statement names, as written, without its spaces. */
+  private writtenInstance(stmt: {
+    instance: Expression;
+    instancePath: readonly string[];
+  }): string {
+    return (
+      this.writtenText(stmt.instance)?.replace(/\s*([.,^[\]])\s*/g, "$1") ??
+      stmt.instancePath.join(".")
+    );
   }
 
   /** The text of `node` as written in the test file, comments dropped and whitespace runs as one space. */
@@ -1378,7 +1409,7 @@ class TestFunctionGenerator {
 }
 
 /**
- * `text` with its ST comments (parenthesis-star, nested as the lexer nests
+ * `text` with its ST comments (block comments, nested as the lexer nests
  * them, and `//` to the end of the line) replaced by a space; string literals
  * are kept whole.
  */
@@ -1394,21 +1425,9 @@ function withoutComments(text: string): string {
       while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
-    } else if (two === "(*") {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        const pair = text.slice(i, i + 2);
-        if (pair === "(*") {
-          depth++;
-          i += 2;
-        } else if (pair === "*)") {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
+    } else if (blockCommentEnd(text, i) !== undefined) {
+      const end = blockCommentEnd(text, i)!;
+      i = end < 0 ? text.length : end;
       out += " ";
     } else if (two === "//") {
       const end = text.indexOf("\n", i);

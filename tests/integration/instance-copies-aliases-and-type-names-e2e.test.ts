@@ -250,7 +250,7 @@ END_FUNCTION
     ["FOR AL := 1 TO 3 DO i := 1; END_FOR;", "AL", "type"],
   ])("refuses %s", (statement, name, kind) => {
     expect(errorsOf(`${TYPES}${main("i : INT;", statement)}`)).toEqual([
-      `'${name}' names a ${kind}, not a variable; it cannot be assigned`,
+      `'${name}' names a ${kind}, not a variable`,
     ]);
   });
 
@@ -267,7 +267,7 @@ END_FUNCTION
       );
       for (const options of [{}, { dialect: "iec-3" }]) {
         expect(errorsOf(source, options)).toEqual([
-          "'n' is a variable; the number of a bit is a constant",
+          "A bit is selected by a number or an integer constant, not by the variable 'n'",
         ]);
       }
     },
@@ -291,7 +291,7 @@ END_FUNCTION
     ],
     [
       "s1 = s2",
-      "= cannot compare S with S2, which has no member 'A'; compare their members",
+      "= cannot compare S with S2: they are different STRUCT types; compare their members",
     ],
     ["s1 < s3", "< cannot order values of S; compare its members"],
     ["s1 >= 5", ">= cannot order values of S; compare its members"],

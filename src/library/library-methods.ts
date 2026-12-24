@@ -272,7 +272,7 @@ export function libraryFunctionDeclaration(
       `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
   );
   const source = [
-    `FUNCTION ${fn.name} : ${fn.returnType}`,
+    `FUNCTION ${fn.name}${fn.returnType !== undefined ? ` : ${fn.returnType}` : ""}`,
     ...params,
     "END_FUNCTION",
   ].join("\n");

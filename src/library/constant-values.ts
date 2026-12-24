@@ -106,6 +106,17 @@ function integerOf(e: Expression): bigint | undefined {
   }
 }
 
+/** STRING literal `e` cut to `length` characters; undefined for one with other than plain ASCII. */
+function cutLiteral(
+  e: LiteralExpression,
+  length: number,
+): LiteralExpression | undefined {
+  const text = /^(['"])([ -#%-~]*)\1$/.exec(e.rawValue);
+  if (text === null) return undefined;
+  const value = text[2]!.slice(0, length);
+  return { ...e, value, rawValue: `${text[1]}${value}${text[1]}` };
+}
+
 /** The item of a list of one per index at `place`; undefined past its end. */
 function itemAt(
   list: ArrayLiteralExpression,
@@ -323,7 +334,12 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
     | undefined => {
     const steps = accessSteps(path);
     let typeDefault = false;
-    let at: { value: Expression | undefined; type: TypeReference } = {
+    let at: {
+      value: Expression | undefined;
+      type: TypeReference;
+      /** The defaults of the place, nearest first, for what `value` leaves out. */
+      bases?: Expression[];
+    } = {
       value: root.initialValue,
       type: root.type,
     };
@@ -339,12 +355,27 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
             typeDefault = true;
           }
         }
-        const given =
-          at.value?.kind === "StructInitializerExpression"
-            ? at.value.elements.find(
+        const memberIn = (
+          list: Expression | undefined,
+        ): Expression | undefined =>
+          list?.kind === "StructInitializerExpression"
+            ? list.elements.find(
                 (e) => e.name.toUpperCase() === step.name.toUpperCase(),
               )?.value
             : undefined;
+        const written = memberIn(at.value);
+        const bases = at.bases ?? [];
+        if (
+          written === undefined &&
+          bases.some((b) => b.kind !== "StructInitializerExpression")
+        ) {
+          return undefined;
+        }
+        const inherited = [...bases.map(memberIn), member.initialValue].filter(
+          (e) => e !== undefined,
+        );
+        const given =
+          written ?? bases.map(memberIn).find((e) => e !== undefined);
         // A value that is no list, as a call's result, has no member to read;
         // a library STRUCT's default is not recorded
         if (
@@ -355,7 +386,11 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
           return undefined;
         }
         typeDefault ||= given === undefined;
-        at = { value: given ?? member.initialValue, type: member.type };
+        at = {
+          value: given ?? member.initialValue,
+          type: member.type,
+          bases: written === undefined ? inherited.slice(1) : inherited,
+        };
       } else if (step.kind === "subscript") {
         const array = lookup.array(at.type);
         const list = at.value;
@@ -459,14 +494,13 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
         }
         const at = constantAt(path, root);
         if (at === undefined || active.has(root)) return undefined;
-        // Cut to its declared length, which no default text can say
         const length = lookup.stringLength(at.type);
         if (
           length !== undefined &&
           at.value.kind === "LiteralExpression" &&
           (stringLiteralLength(at.value) ?? 0) > length
         ) {
-          return undefined;
+          return cutLiteral(at.value, length);
         }
         active.add(root);
         const outer = numeric;
