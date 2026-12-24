@@ -16,7 +16,7 @@ import {
   type TokenType,
 } from "chevrotain";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
-import { externalTagEnd, stretchAt } from "./source-scanner.js";
+import { externalTagEnd, loneCrAsLf, stretchAt } from "./source-scanner.js";
 
 // =============================================================================
 // Token Categories
@@ -759,7 +759,7 @@ function upperCase(text: string): string {
 
 /**
  * Uppercase ST source while preserving case inside string literals, comments
- * and pragmas (of `{external ...}` the tag is uppercased).
+ * and the C++ code of `{external ...}`.
  * IEC 61131-3 is case-insensitive, so this normalizes identifiers/keywords.
  * The result has the source's length: a character whose upper case is longer
  * is kept as written.
@@ -773,8 +773,13 @@ export function uppercaseSource(source: string): string {
       i++;
       continue;
     }
+    // A pragma's marks are no code, but its words have no case either
     const kept =
-      found.kind === "external" ? (externalTagEnd(source, i) ?? i) : i;
+      found.kind === "pragma"
+        ? found.end
+        : found.kind === "external"
+          ? (externalTagEnd(source, i) ?? i)
+          : i;
     out += upperCase(source.slice(from, kept)) + source.slice(kept, found.end);
     from = i = found.end;
   }
@@ -844,7 +849,7 @@ export function missingQuoteErrors(
       line: open.startLine,
       column: open.startColumn,
       length: open.image.split(LINE_END)[0]!.length,
-      message: `${MISSING_QUOTE}${open.endLine}, where the source goes wrong: its closing ${quote} seems to be missing`,
+      message: `${MISSING_QUOTE}${open.endLine}, where the source goes wrong: its closing ${quote} seems to be missing ($${quote} is a quote inside a literal; write $$ for a dollar sign)`,
     },
   ];
 }
@@ -963,7 +968,9 @@ export function pragmaSourceText(tok: IToken, source: string): string {
     tok.startOffset,
     tok.startOffset + tok.image.length,
   );
-  return slice.toUpperCase() === tok.image.toUpperCase() ? slice : tok.image;
+  return loneCrAsLf(slice).toUpperCase() === loneCrAsLf(tok.image).toUpperCase()
+    ? slice
+    : tok.image;
 }
 
 /** Longest pragma text quoted in a diagnostic before it is shortened. */

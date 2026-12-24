@@ -292,7 +292,11 @@ describe.each(SETS)("string and character checks in %s", (_set, options) => {
   });
 
   it("names the quote that no other closes", () => {
-    expect(inMain("s : STRING;", "s := 'cost 5$';\ns := 'x';")[0]).toBe(
+    const found = inMain("s : STRING;", "s := 'cost 5$';\ns := 'x';");
+    expect(found[0]).toMatch(
+      /^The literal that starts here runs on to line \d, where .* closing ' seems to be missing \(\$' is a quote inside a literal; write \$\$ for a dollar sign\)$/,
+    );
+    expect(found).toContain(
       "No ' closes the literal that starts here ($' is a quote inside a literal; write $$ for a dollar sign)",
     );
   });

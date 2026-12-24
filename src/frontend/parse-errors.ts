@@ -153,8 +153,7 @@ export function multilineLiteralErrors(
     .filter(
       (e) =>
         !open.some(
-          (o) =>
-            o.line < e.line || (o.line === e.line && o.column <= e.column),
+          (o) => o.line < e.line || (o.line === e.line && o.column <= e.column),
         ),
     );
 }

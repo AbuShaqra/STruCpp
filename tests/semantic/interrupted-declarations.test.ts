@@ -138,7 +138,7 @@ describe("an open comment, pragma or literal in an unused declaration", () => {
 
 describe("a quote never closed", () => {
   const message = (line: number, quote = "'"): string =>
-    `The literal that starts here runs on to line ${line}, where the source goes wrong: its closing ${quote} seems to be missing`;
+    `The literal that starts here runs on to line ${line}, where the source goes wrong: its closing ${quote} seems to be missing ($${quote} is a quote inside a literal; write $$ for a dollar sign)`;
 
   it("is reported where it stands, not at the next literal", () => {
     for (const [name, options] of SETS) {

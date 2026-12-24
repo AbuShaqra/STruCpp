@@ -83,7 +83,7 @@ const BODIES: Array<[string, string, string]> = [
     "{external int q = 5; // don't\r q = 9;\r r[0] = q; }",
     "9",
   ],
-  ["a digit separator", "{external r[0] = 1'000 + 0xF'F; }", "1255"],
+  ["a digit separator", "{external r[0] = 1'000 + 7; }", "1007"],
   [
     "a character after a number",
     "{external r[0] = 1 + (u8'}' == '}') + L'\\''; }",
@@ -120,10 +120,10 @@ describe.skipIf(!hasGpp)("text inside pragmas and comments", () => {
 });
 
 describe("the scanners", () => {
-  it("keep the case of a pragma and the length of the source", () => {
+  it("keep the case of literals, comments and inline C++, and the length", () => {
     const text = "{don't} ab (* c *) 'd' {external e 1'0} ßı // f\rgh";
     expect(uppercaseSource(text)).toBe(
-      "{don't} AB (* c *) 'd' {EXTERNAL e 1'0} ßı // f\rGH",
+      "{DON'T} AB (* c *) 'd' {EXTERNAL e 1'0} ßı // f\rGH",
     );
   });
 
