@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A library FUNCTION named like a standard function (OSCAT's `ROUND(IN, N)`)
- * is called instead of the standard one when the call's arguments fit only the
- * library's signature. A call that fits the standard function keeps it,
- * unless it is qualified by the library's namespace (`NS.ROUND(...)`).
+ * A library FUNCTION named like a standard function is called instead of the
+ * standard one when the call's arguments fit its signature, as a FUNCTION of
+ * the sources is. One of a library that overloads the standard functions
+ * (OSCAT's `ROUND(IN, N)`), or of an older archive, is called when they fit only its signature: a call that fits
+ * the standard function keeps it, unless it is qualified by the library's
+ * namespace (`NS.ROUND(...)`).
  */
 import type { FunctionCallExpression } from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
@@ -71,7 +73,7 @@ export function standardOverQualified(
   return desc !== undefined &&
     symbolTables
       .libraryFunctionsNamed(expr.functionName.toUpperCase())
-      .some((fn) => fn.libraryName === library) &&
+      .some((fn) => fn.libraryName === library && fn.cppName === undefined) &&
     standardFits(expr, desc)
     ? library
     : undefined;
@@ -93,7 +95,7 @@ export function libraryOverloadFor(
   }
   const upper = expr.functionName.toUpperCase();
   const desc = stdRegistry.lookup(upper);
-  if (!desc) return undefined;
+  if (!desc && !stdRegistry.resolveConversion(upper)) return undefined;
   // A user FUNCTION of the name replaces every library one.
   if (
     symbolTables.lookupFunction(upper) !== undefined &&
@@ -114,9 +116,7 @@ export function libraryOverloadFor(
   }
 
   const { positional, names } = argumentShape(expr);
-  if (standardFits(expr, desc)) return undefined;
-
-  return candidates.find((fn) => {
+  const takesCall = (fn: FunctionSymbol): boolean => {
     const required = fn.parameters.filter(
       (p) => p.isInOut || (p.isInput && p.initialValue === undefined),
     ).length;
@@ -126,5 +126,12 @@ export function libraryOverloadFor(
       positional,
       names,
     );
-  });
+  };
+  const replacing = candidates.find(
+    (fn) => fn.replacesStandard === true && takesCall(fn),
+  );
+  if (replacing !== undefined) return replacing;
+  return desc === undefined || standardFits(expr, desc)
+    ? undefined
+    : candidates.find(takesCall);
 }

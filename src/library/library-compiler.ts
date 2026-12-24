@@ -68,11 +68,6 @@ import {
   wrapperNameIsTaken,
 } from "../backend/global-naming.js";
 import {
-  conflictsWithRuntime,
-  cppParameterType,
-  splitCppParameters,
-} from "../backend/runtime-signatures.js";
-import {
   globalCppNamesOf,
   libraryCppName,
   libraryDeclaredCppNames,
@@ -2600,7 +2595,7 @@ export function compileLibrary(
 
   // Declarations that cannot keep their name in C++ are emitted under another:
   // their C++ comes from a second compile that renames them, the manifest from this one.
-  const renamed = runtimeCollidingNames(ast, result.cppCode, dependencies);
+  const renamed = runtimeCollidingNames(ast, dependencies);
   const emitted =
     renamed.size > 0
       ? compile(primarySource.source, {
@@ -2694,23 +2689,16 @@ function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
 
 /**
  * The C++ names of the declarations of `ast` that cannot keep their name, by
- * upper-cased name: each FUNCTION_BLOCK, INTERFACE and TYPE named like a
- * runtime function (the function hides it), and each FUNCTION whose
- * declaration in `cppCode` (emitted under the declared names) does not build
- * beside the runtime's of its name. A FUNCTION that overloads the runtime's
- * keeps its name, and C++ overload resolution picks at each call.
+ * upper-cased name: each FUNCTION, FUNCTION_BLOCK, INTERFACE and TYPE named
+ * like a runtime name. The runtime's function would hide a type, and beside a
+ * FUNCTION it would take the calls its overloads match better.
  */
 function runtimeCollidingNames(
   ast: CompilationUnit,
-  cppCode: string,
   dependencies: readonly StlibArchive[],
 ): Map<string, string> {
   const colliding = [
-    ...ast.functions.filter((fn) => {
-      if (!RUNTIME_NAMESPACE_NAMES.has(fn.name.toUpperCase())) return false;
-      const params = emittedParameterTypes(cppCode, fn.name.toUpperCase());
-      return params !== undefined && conflictsWithRuntime(fn.name, params);
-    }),
+    ...ast.functions,
     ...ast.functionBlocks,
     ...ownInterfaces(ast),
     ...ast.types,
@@ -2744,26 +2732,6 @@ function runtimeCollidingNames(
     names.set(upper, cpp);
   }
   return names;
-}
-
-/**
- * The C++ parameter types of the namespace-scope function `upperName` that
- * `cppCode` defines, spelled by {@link cppParameterType}; undefined when it
- * defines none.
- */
-function emittedParameterTypes(
-  cppCode: string,
-  upperName: string,
-): string[] | undefined {
-  const def = new RegExp(
-    `^[A-Za-z_][^\\n(]*\\s${upperName}\\((.*)\\) \\{$`,
-    "m",
-  );
-  const m = def.exec(cppCode);
-  if (m === null) return undefined;
-  return splitCppParameters(m[1]!).map((p) =>
-    cppParameterType(p.trim().replace(/\s*\b\w+$/, "")),
-  );
 }
 
 /** A compile diagnostic as a library diagnostic: message and location. */
@@ -2851,6 +2819,8 @@ export function compileStlib(
     noSource?: boolean;
     /** Mark this library as a built-in runtime library */
     builtin?: boolean;
+    /** Its FUNCTIONs named like standard ones overload them (manifest `overloadsStandard`). */
+    overloadsStandard?: boolean;
     /** Library archives this library depends on */
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
@@ -2862,6 +2832,9 @@ export function compileStlib(
   const libResult = compileLibrary(sources, options);
   if (options.builtin) {
     libResult.manifest.isBuiltin = true;
+  }
+  if (options.overloadsStandard === true) {
+    libResult.manifest.overloadsStandard = true;
   }
 
   if (!libResult.success) {
@@ -3060,11 +3033,7 @@ export function compileLibraries(
       warnings: initialWarnings,
     };
   }
-  const renamed = runtimeCollidingNames(
-    declaredAst,
-    initial.compileResult.cppCode,
-    dependencies,
-  );
+  const renamed = runtimeCollidingNames(declaredAst, dependencies);
   const emitted =
     renamed.size > 0
       ? compileLibraryGroup(manifest, sources, {

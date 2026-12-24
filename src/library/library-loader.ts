@@ -16,6 +16,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "./library-manifest.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import type {
   AnySymbol,
   FunctionBlockSymbol,
@@ -619,6 +620,7 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
     isBuiltin: Boolean(obj.isBuiltin),
   };
 
+  if (obj.overloadsStandard === true) result.overloadsStandard = true;
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
@@ -882,9 +884,24 @@ export function registerLibrarySymbols(
     if (manifest.stringLengthsRecorded || fn.prototypeShapes) {
       symbol.stringLengthsRecorded = true;
     }
+    if (fn.cppName !== undefined) symbol.cppName = fn.cppName;
+    // Under a name of the runtime, C++ would pick between the two
+    const yields = manifest.isBuiltin || manifest.overloadsStandard === true;
+    if (
+      !yields &&
+      (fn.cppName !== undefined ||
+        !RUNTIME_NAMESPACE_NAMES.has(fn.name.toUpperCase()))
+    ) {
+      symbol.replacesStandard = true;
+    }
     symbolTables.addLibraryFunction(symbol);
     try {
-      symbolTables.globalScope.defineFromLibrary(symbol, manifest.name);
+      defineLibraryDeclaration(
+        symbolTables,
+        manifest.name,
+        yields ? {} : fn,
+        symbol,
+      );
     } catch (e) {
       // Skip duplicate symbol errors (first definition wins), re-throw others
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -1319,9 +1336,10 @@ export function registerLibrarySymbols(
 }
 
 /**
- * Define a library TYPE, FUNCTION_BLOCK or global. One its archive emits under
- * a `cppName` takes the global name from the standard function of that name
- * (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the standard one.
+ * Define a library FUNCTION, TYPE, FUNCTION_BLOCK or global. One its archive
+ * emits under a `cppName` takes the global name from the standard function of
+ * that name (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the
+ * standard one, but for a FUNCTION (library-overload.ts).
  * @throws DuplicateSymbolError when the name is otherwise taken
  */
 function defineLibraryDeclaration(

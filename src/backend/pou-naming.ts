@@ -44,6 +44,7 @@ import type {
 } from "../semantic/symbol-table.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type {
   ProjectModel,
   ProjectVarDeclaration,
@@ -105,7 +106,10 @@ export function libraryCppNames(
     const m = archive.manifest;
     for (const fn of m.functions) {
       const upper = fn.name.toUpperCase();
-      if (seenFunctions.has(upper)) continue;
+      // The standard functions stand beside a library's (library-overload.ts)
+      if (seenFunctions.has(upper) || m.name === STD_FUNCTIONS_LIBRARY) {
+        continue;
+      }
       seenFunctions.add(upper);
       if (fn.cppName !== undefined) {
         functions.set(upper, {

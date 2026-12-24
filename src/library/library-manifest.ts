@@ -637,6 +637,8 @@ export interface LibraryManifest {
   headers: string[];
   /** Whether this is a built-in C++ runtime library */
   isBuiltin: boolean;
+  /** Its FUNCTIONs named like standard ones overload them: a call that fits the standard function keeps it. */
+  overloadsStandard?: true;
   /** Original ST source files (for ST libraries) */
   sourceFiles?: string[];
   /** The declared spelling of each name above that its source does not write

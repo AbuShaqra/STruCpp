@@ -711,9 +711,380 @@ END_PROGRAM
   },
 ];
 
+/** FUNCTIONs of a library named like the standard ones. */
+const STANDARD_NAMES: Case[] = [
+  {
+    name: "standard names called from the program and the library",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+FUNCTION Limit : INT
+VAR_INPUT a, b, c : INT; END_VAR
+Limit := 77;
+END_FUNCTION
+FUNCTION Inner : INT Inner := Limit(1, 2, 3);
+END_FUNCTION
+FUNCTION Move : INT
+VAR_INPUT a : INT; b : INT := 5; END_VAR
+Move := a + b;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : INT := 3; r, s, t : INT; END_VAR
+r := Limit(1, 2, 3); s := Inner(); t := Move(x);
+END_PROGRAM
+`,
+    results: ["r", "s", "t"],
+    expected: "77 77 8",
+  },
+  {
+    name: "literals as arguments",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Max : INT
+VAR_INPUT a, b : INT; END_VAR
+Max := 77;
+END_FUNCTION
+FUNCTION Abs : INT
+VAR_INPUT a : LREAL; END_VAR
+Abs := 77;
+END_FUNCTION
+FUNCTION Sel : INT
+VAR_INPUT g : BOOL; a, b : INT; END_VAR
+Sel := 77;
+END_FUNCTION
+FUNCTION Trunc : INT
+VAR_INPUT a : LREAL; END_VAR
+Trunc := 77;
+END_FUNCTION
+FUNCTION Find : INT
+VAR_INPUT a, b : STRING; END_VAR
+Find := 77;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR s : STRING := 'abc'; r1, r2, r3, r4, r5 : INT; END_VAR
+r1 := Max(1, 2); r2 := Abs(1.5); r3 := Sel(FALSE, 1, 2); r4 := Trunc(1.5); r5 := Find(s, 'b');
+END_PROGRAM
+`,
+    results: ["r1", "r2", "r3", "r4", "r5"],
+    expected: "77 77 77 77 77",
+  },
+  {
+    name: "an ARRAY input and an input left out",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+TYPE A : ARRAY[0..1] OF INT;
+END_TYPE
+FUNCTION Move : INT
+VAR_INPUT a : A; b : INT := 5; END_VAR
+Move := a[0] + b;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : A := [3, 4]; r : INT; END_VAR
+r := Move(x);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "8",
+  },
+  {
+    name: "called by a second library",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Limit : INT
+VAR_INPUT a, b, c : INT; END_VAR
+Limit := 77;
+END_FUNCTION
+FUNCTION Inner : INT Inner := Limit(1, 2, 3);
+END_FUNCTION
+FUNCTION Move : INT
+VAR_INPUT a : INT; b : INT := 5; END_VAR
+Move := a + b;
+END_FUNCTION
+`,
+      LB: `
+FUNCTION Q : INT Q := Limit(1, 2, 3);
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r : INT; END_VAR
+r := Q();
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "77",
+  },
+  {
+    name: "string functions",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Trim : STRING
+VAR_INPUT s : STRING; END_VAR
+Trim := 'xyz';
+END_FUNCTION
+FUNCTION Len : INT
+VAR_INPUT s : STRING; END_VAR
+Len := 77;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : STRING := ' a '; b : STRING; r : INT; END_VAR
+b := Trim(a); IF b = 'xyz' THEN r := Len(b); END_IF
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "77",
+  },
+  {
+    name: "a FUNCTION of every other standard name",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Min : INT
+VAR_INPUT a, b : INT; END_VAR
+Min := a * 10 + b;
+END_FUNCTION
+FUNCTION Mux : INT
+VAR_INPUT a, b : INT; END_VAR
+Mux := a * 10 + b;
+END_FUNCTION
+FUNCTION Concat : INT
+VAR_INPUT a, b : INT; END_VAR
+Concat := a * 10 + b;
+END_FUNCTION
+FUNCTION Shl : INT
+VAR_INPUT a, b : INT; END_VAR
+Shl := a * 10 + b;
+END_FUNCTION
+FUNCTION Rol : INT
+VAR_INPUT a, b : INT; END_VAR
+Rol := a * 10 + b;
+END_FUNCTION
+FUNCTION Add : INT
+VAR_INPUT a, b : INT; END_VAR
+Add := a * 10 + b;
+END_FUNCTION
+FUNCTION Eq : INT
+VAR_INPUT a, b : INT; END_VAR
+Eq := a * 10 + b;
+END_FUNCTION
+FUNCTION Gt : INT
+VAR_INPUT a, b : INT; END_VAR
+Gt := a * 10 + b;
+END_FUNCTION
+FUNCTION Sin : INT
+VAR_INPUT a, b : INT; END_VAR
+Sin := a * 10 + b;
+END_FUNCTION
+FUNCTION Sqrt : INT
+VAR_INPUT a, b : INT; END_VAR
+Sqrt := a * 10 + b;
+END_FUNCTION
+FUNCTION Expt : INT
+VAR_INPUT a, b : INT; END_VAR
+Expt := a * 10 + b;
+END_FUNCTION
+FUNCTION Insert : INT
+VAR_INPUT a, b : INT; END_VAR
+Insert := a * 10 + b;
+END_FUNCTION
+FUNCTION Left : INT
+VAR_INPUT a, b : INT; END_VAR
+Left := a * 10 + b;
+END_FUNCTION
+FUNCTION Mid : INT
+VAR_INPUT a, b : INT; END_VAR
+Mid := a * 10 + b;
+END_FUNCTION
+FUNCTION Replace : INT
+VAR_INPUT a, b : INT; END_VAR
+Replace := a * 10 + b;
+END_FUNCTION
+FUNCTION Delete : INT
+VAR_INPUT a, b : INT; END_VAR
+Delete := a * 10 + b;
+END_FUNCTION
+FUNCTION Upper_Case : INT
+VAR_INPUT a, b : INT; END_VAR
+Upper_Case := a * 10 + b;
+END_FUNCTION
+FUNCTION Code : INT
+VAR_INPUT a, b : INT; END_VAR
+Code := a * 10 + b;
+END_FUNCTION
+FUNCTION Uppercase : INT
+VAR_INPUT a, b : INT; END_VAR
+Uppercase := a * 10 + b;
+END_FUNCTION
+FUNCTION Lowercase : INT
+VAR_INPUT a, b : INT; END_VAR
+Lowercase := a * 10 + b;
+END_FUNCTION
+FUNCTION Trim : INT
+VAR_INPUT a, b : INT; END_VAR
+Trim := a * 10 + b;
+END_FUNCTION
+FUNCTION Atan2 : INT
+VAR_INPUT a, b : INT; END_VAR
+Atan2 := a * 10 + b;
+END_FUNCTION
+FUNCTION Round : INT
+VAR_INPUT a, b : INT; END_VAR
+Round := a * 10 + b;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR x : INT := 3; r : DINT; END_VAR
+r := r + Min(1, 2) + Min(x, 4) + Min(b := x, a := 1); r := r + Mux(1, 2) + Mux(x, 4) + Mux(b := x, a := 1); r := r + Concat(1, 2) + Concat(x, 4) + Concat(b := x, a := 1); r := r + Shl(1, 2) + Shl(x, 4) + Shl(b := x, a := 1); r := r + Rol(1, 2) + Rol(x, 4) + Rol(b := x, a := 1); r := r + Add(1, 2) + Add(x, 4) + Add(b := x, a := 1); r := r + Eq(1, 2) + Eq(x, 4) + Eq(b := x, a := 1); r := r + Gt(1, 2) + Gt(x, 4) + Gt(b := x, a := 1); r := r + Sin(1, 2) + Sin(x, 4) + Sin(b := x, a := 1); r := r + Sqrt(1, 2) + Sqrt(x, 4) + Sqrt(b := x, a := 1); r := r + Expt(1, 2) + Expt(x, 4) + Expt(b := x, a := 1); r := r + Insert(1, 2) + Insert(x, 4) + Insert(b := x, a := 1); r := r + Left(1, 2) + Left(x, 4) + Left(b := x, a := 1); r := r + Mid(1, 2) + Mid(x, 4) + Mid(b := x, a := 1); r := r + Replace(1, 2) + Replace(x, 4) + Replace(b := x, a := 1); r := r + Delete(1, 2) + Delete(x, 4) + Delete(b := x, a := 1); r := r + Code(1, 2) + Code(x, 4) + Code(b := x, a := 1); r := r + Uppercase(1, 2) + Uppercase(x, 4) + Uppercase(b := x, a := 1); r := r + Lowercase(1, 2) + Lowercase(x, 4) + Lowercase(b := x, a := 1); r := r + Trim(1, 2) + Trim(x, 4) + Trim(b := x, a := 1); r := r + Atan2(1, 2) + Atan2(x, 4) + Atan2(b := x, a := 1); r := r + Round(1, 2) + Round(x, 4) + Round(b := x, a := 1);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1298",
+  },
+  {
+    name: "a conversion's name",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION INT_TO_REAL : REAL
+VAR_INPUT a : INT; END_VAR
+INT_TO_REAL := 7.0;
+END_FUNCTION
+FUNCTION TO_DINT : DINT
+VAR_INPUT a : INT; END_VAR
+TO_DINT := 5;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r : DINT; END_VAR
+IF INT_TO_REAL(1) = 7.0 THEN r := 10; END_IF r := r + TO_DINT(1);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "15",
+  },
+  {
+    name: "arguments that fit the standard function only",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Max : INT
+VAR_INPUT a : INT; END_VAR
+Max := 77;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r, s : INT; END_VAR
+r := Max(1, 2); s := Max(4);
+END_PROGRAM
+`,
+    results: ["r", "s"],
+    expected: "2 77",
+  },
+  {
+    name: "through the library's namespace",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+FUNCTION Limit : INT
+VAR_INPUT a, b, c : INT; END_VAR
+Limit := 77;
+END_FUNCTION
+`,
+    },
+    program: `
+PROGRAM Main
+VAR r, s : INT; END_VAR
+r := LA.Limit(1, 2, 3); s := Limit(MN := 1, IN := 2, MX := 0);
+END_PROGRAM
+`,
+    results: ["r", "s"],
+    expected: "77 0",
+  },
+  {
+    name: "called in initial values, blocks and METHODs",
+    sets: ["default", "twincat"],
+    libraries: {
+      LA: `
+FUNCTION Max : INT
+VAR_INPUT a, b : INT; END_VAR
+Max := 77;
+END_FUNCTION
+FUNCTION_BLOCK F
+VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT M := Max(1, 2);
+END_METHOD
+q := Max(a := 1, b := 2);
+END_FUNCTION_BLOCK
+`,
+    },
+    program: `
+FUNCTION_BLOCK G EXTENDS F
+VAR_OUTPUT p : INT; END_VAR
+p := Max(3, 4) + M();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : F; g : G; r, s : INT; END_VAR
+f(); g(); r := f.q + f.M(); s := g.p; IF Max(1, 2) = 77 AND NOT (Max(1, 2) < 3) THEN s := s + 1; END_IF
+END_PROGRAM
+`,
+    results: ["r", "s"],
+    expected: "154 155",
+  },
+  {
+    name: "a FUNCTION of the program over the library's",
+    sets: ["twincat"],
+    libraries: {
+      LA: `
+FUNCTION Max : INT
+VAR_INPUT a, b : INT; END_VAR
+Max := 77;
+END_FUNCTION
+FUNCTION L : INT L := Max(1, 2);
+END_FUNCTION
+`,
+    },
+    program: `
+FUNCTION Max : INT
+VAR_INPUT a, b : INT; END_VAR
+Max := 55;
+END_FUNCTION
+PROGRAM Main
+VAR r, s : INT; END_VAR
+r := Max(1, 2); s := L();
+END_PROGRAM
+`,
+    results: ["r", "s"],
+    expected: "55 77",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
+  ["A library's FUNCTION named like a standard one", STANDARD_NAMES],
 ];
 
 function optionsOf(set: DialectSet): {

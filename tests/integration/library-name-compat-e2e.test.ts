@@ -3,8 +3,8 @@
 /**
  * E2E: programs an older compiler ran keep their values next to libraries
  * whose declarations are named like runtime functions. OSCAT's TRIM,
- * UPPERCASE, LOWERCASE and ATAN2 keep their names, so each call resolves as
- * before; user declarations named like a C++ name a library declaration
+ * UPPERCASE and LOWERCASE are called for a STRING of any length, the standard
+ * ATAN2 for what fits it; user declarations named like a C++ name a library declaration
  * takes (ROUND_, TRIM_, LT_, LT__L, LN_) build beside it. Also: a user block
  * extending a library block and implementing its interface, and a library
  * block member named like its renamed type, and the variables a REFERENCE
@@ -71,7 +71,7 @@ int main() {
     });
   };
 
-  it("TRIM, UPPERCASE and LOWERCASE on STRING, STRING(10) and STRING(80) give the values they gave", () => {
+  it("TRIM, UPPERCASE and LOWERCASE on STRING, STRING(10) and STRING(80) are the library's", () => {
     const out = run(
       `PROGRAM Main
 VAR s : STRING := ' a b '; s10 : STRING(10) := ' a b '; s80 : STRING(80) := ' a b ';
@@ -84,8 +84,8 @@ END_PROGRAM
 `,
       ["L1", "L2", "L3", "L4", "U1", "U2", "U3", "D1", "D2", "D3"],
     );
-    // A STRING(n) other than STRING(254) takes the runtime's TRIM, as before
-    expect(out).toBe("2 3 3 2 1 1 1 1 1 1");
+    // OSCAT's TRIM, which removes every blank, for a STRING of any length
+    expect(out).toBe("2 2 2 2 1 1 1 1 1 1");
   });
 
   it("ATAN2 on INT, REAL and LREAL, positional and named, gives the values it gave", () => {
