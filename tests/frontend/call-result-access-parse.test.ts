@@ -157,7 +157,7 @@ describe("writes to a call result parse for the type checker to refuse", () => {
 
 describe("parse errors near the new forms read as before", () => {
   const wrap = (stmt: string): string =>
-    `PROGRAM P\nVAR r : REFERENCE TO INT; y : INT; x : INT; END_VAR\n${stmt}\ny := 1;\nEND_PROGRAM\n`;
+    `PROGRAM P\nVAR r : REFERENCE TO INT; y : INT; x : INT; END_VAR\n${stmt}\ny := 1;\nEND_PROGRAM\nFUNCTION F : INT\nEND_FUNCTION\n`;
   const messages = (stmt: string): string[] =>
     analyze(wrap(stmt)).errors.map(
       (e) => `${e.line}:${e.column}: ${e.message}`,
