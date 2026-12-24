@@ -1952,6 +1952,45 @@ export interface HeldType {
   calculated: boolean;
 }
 
+/**
+ * `scope` with each PROGRAM that is visible in it as a variable of its type: a
+ * test body names the one instance's members so (`MAIN.x`).
+ */
+function programsAsVariables(
+  scope: Scope,
+  ast: CompilationUnit | undefined,
+): Scope {
+  const programs = new SymbolScope("programs", scope);
+  for (const { name, sourceSpan } of ast?.programs ?? []) {
+    if (scope.lookup(name)?.kind !== "program") continue;
+    if (programs.lookupLocal(name) !== undefined) continue;
+    programs.define({
+      name,
+      kind: "variable",
+      type: { typeKind: "elementary", name, sizeBits: 0 } as ElementaryType,
+      declaration: {
+        kind: "VarDeclaration",
+        sourceSpan,
+        names: [name],
+        type: {
+          kind: "TypeReference",
+          sourceSpan,
+          name,
+          isReference: false,
+          referenceKind: "none",
+        },
+      },
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: false,
+      isRetain: false,
+    });
+  }
+  return programs;
+}
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   /**
@@ -2012,7 +2051,7 @@ export class TypeChecker {
   checkTestBody(
     varBlocks: VarBlock[],
     body: readonly TestStatement[],
-    scope: Scope,
+    testScope: Scope,
     ast: CompilationUnit | undefined,
     caseLabels: ReadonlyMap<Expression, EnumNameClash> = new Map(),
   ): { errors: CompileError[]; warnings: CompileError[] } {
@@ -2022,6 +2061,7 @@ export class TypeChecker {
     this.wholeTestBody = true;
     this.caseLabelClashes = new Map(caseLabels);
     this.ast = ast;
+    const scope = programsAsVariables(testScope, ast);
     this.collectWriteTargets(body as readonly ASTNode[]);
     const nodes: readonly ASTNode[] = [...varBlocks, ...body];
     for (const root of nodes) {
@@ -8524,15 +8564,13 @@ export class TypeChecker {
     const enumValueType = this.enumValueType(expr, symbol);
     if (enumValueType) return enumValueType;
 
-    // `PRG_A.x`: a member of the program's one instance (feature
-    // program_methods, and any test body)
+    // `PRG_A.x`: a member of the program's one instance (feature program_methods)
     if (
       symbol.kind !== "variable" &&
       symbol.kind !== "constant" &&
       !(
         symbol.kind === "program" &&
-        (this.wholeTestBody ||
-          hasFeature(this.features, FEATURES.program_methods)) &&
+        hasFeature(this.features, FEATURES.program_methods) &&
         (expr.accessChain?.[0]?.kind === "field" ||
           (expr.accessChain === undefined && expr.fieldAccess.length > 0))
       )

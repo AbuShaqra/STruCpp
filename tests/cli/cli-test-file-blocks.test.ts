@@ -395,6 +395,21 @@ TEST '5' ASSERT_EQ(P.a[0], q1); END_TEST`,
   );
 
   it.skipIf(!hasGpp)(
+    "leave the members of a PROGRAM usable, a REF_TO and a bit included",
+    async () => {
+      const outcome = await test(
+        `FUNCTION_BLOCK FA VAR_INPUT i : INT; END_VAR VAR_OUTPUT o : INT; END_VAR VAR x : INT; END_VAR x := i; o := x * 2; END_FUNCTION_BLOCK
+PROGRAM MAIN VAR fa : FA; arr : ARRAY[0..1] OF FA; w : WORD; r : REF_TO INT; k : INT; END_VAR fa(i := k); END_PROGRAM`,
+        `TEST 'a' VAR n : INT; END_VAR MAIN.k := 3; MAIN(); ASSERT_EQ(MAIN.fa.x, 3); MAIN.fa.x := 9; ASSERT_EQ(MAIN.fa.x, 9);
+MAIN.arr[1](i := 4); ASSERT_EQ(MAIN.arr[1].o, 8); MAIN.w := 16#8; ASSERT_TRUE(MAIN.w.3);
+MAIN.r := REF(MAIN.k); MAIN.r^ := 12; n := MAIN.k; ASSERT_EQ(n + MAIN.k, 24); END_TEST`,
+      );
+      expectPassed(outcome, 1);
+    },
+    TIMEOUT,
+  );
+
+  it.skipIf(!hasGpp)(
     "spell a library enumeration's values as its library does",
     async () => {
       const cwd = folder({
