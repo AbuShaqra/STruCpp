@@ -190,14 +190,42 @@ function startsStatement(text: string): boolean {
   return end >= 0 && /^(?::=|\?=|REF=|;)/i.test(text.slice(end));
 }
 
+/** The words an ST statement starts with. */
+const ST_KEYWORD = /^(?:IF|WHILE|CASE|FOR|REPEAT|RETURN|EXIT|CONTINUE)$/i;
+
+/** An IL line `F` or `F b, c`: a function applied to the accumulator. */
+const POSITIONAL_CALL = /^([A-Z_]\w*)(?:\s+[^\s(].*)?$/i;
+
+/**
+ * The offset of the line after the call `name(` ... `)` that the line at
+ * `start` begins, over any number of lines, when nothing follows it on its
+ * line: IL's function call, for ST ends a call with `;`. Undefined otherwise.
+ */
+function endOfUnendedCall(text: string, start: number): number | undefined {
+  const head = /^\s*(?:\w+\s*:(?!=)\s*)?([A-Z_][\w.]*)\s*\(/i.exec(
+    text.slice(start),
+  );
+  if (head === null || ST_KEYWORD.test(head[1]!)) return undefined;
+  const close = closingParen(text, start + head[0].length - 1);
+  if (close < 0) return undefined;
+  const rest = /^[^\S\n]*(?:\n|$)/.exec(text.slice(close + 1));
+  return rest === null ? undefined : close + 1 + rest[0].length;
+}
+
 /**
  * Detect whether a POU body contains IL or ST.
  *
  * Heuristic: examine the first non-blank, non-comment line of the body.
  * - If it matches an IL operator pattern (with no semicolons), it's IL.
+ * - If it is a call no `;` ends, the line after the call decides.
  * - Otherwise it's ST.
  */
 export function isILBody(bodyText: string): boolean {
+  return holdsIL(bodyText, false);
+}
+
+/** isILBody, for the rest of a body after a call no `;` ends (`afterCall`) too. */
+function holdsIL(bodyText: string, afterCall: boolean): boolean {
   const body = maskCommentsAndStrings(bodyText);
   let sawLabelOnly = false;
   let offset = 0;
@@ -228,7 +256,12 @@ export function isILBody(bodyText: string): boolean {
     if (IL_LINE_PATTERN.test(line)) {
       return !startsStatement(body.slice(lineStart));
     }
-    return CLOSE_PAREN_PATTERN.test(line);
+    if (CLOSE_PAREN_PATTERN.test(line)) return true;
+    const word = afterCall ? POSITIONAL_CALL.exec(line)?.[1] : undefined;
+    if (word !== undefined && !line.includes(";"))
+      return !ST_KEYWORD.test(word);
+    const rest = endOfUnendedCall(body, lineStart);
+    return rest !== undefined && holdsIL(body.slice(rest), true);
   }
 
   // A label-only body is IL (its label has no ST statement to introduce);

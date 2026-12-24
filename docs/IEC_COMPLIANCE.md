@@ -233,7 +233,7 @@ Bundled as a compiled `.stlib` library (`libs/iec-standard-fb.stlib`):
 | TOF | Off-delay timer |
 | TP | Pulse timer |
 | LTON, LTOF, LTP | The timers with an LTIME preset and elapsed time |
-| TP_TIME, TON_TIME, TOF_TIME, TP_LTIME, TON_LTIME, TOF_LTIME | The typed timer names of Table 46, on TIME and on LTIME. TP, TON and TOF also take an LTIME preset (`PT`), in a call or assigned (`t.PT := ltimeValue`, also `arr[i].PT` and `s.tm.PT`) |
+| TP_TIME, TON_TIME, TOF_TIME, TP_LTIME, TON_LTIME, TOF_LTIME | The typed timer names of Table 46, on TIME and on LTIME. TP, TON and TOF (also through an alias) take an LTIME preset (`PT`) too, in a call, assigned (`t.PT := ltimeValue`, also `arr[i].PT` and `s.tm.PT`) or as an initial value, but stay TIME timers: `PT` holds whole milliseconds up to T#49d17h2m47s295ms and `ET` is a TIME. A constant LTIME preset a TIME does not hold exactly (`LTIME#50d`, `LTIME#500us`) is an error, and a value not known to fit is cut to a TIME with a warning; LTP, LTON and LTOF take every LTIME |
 | CTU | Count-up counter |
 | CTD | Count-down counter |
 | CTUD | Up/down counter |

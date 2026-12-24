@@ -93,6 +93,7 @@ describe.skipIf(!hasGpp)("pointer and argument stores — g++ e2e", () => {
     expect(result.warnings.map((w) => `${w.line}: ${w.message}`)).toEqual([
       "27: A REF_TO value gives a 64-bit address, which DWORD cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT",
       "33: Cannot pass SINT to an input of type UINT without a conversion; use SINT_TO_UINT",
+      "34: The LTIME preset PT of a TON may not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms) and is cut to it; use an LTON, which takes an LTIME, or convert it with LTIME_TO_TIME",
       "40: Cannot pass LTIME to an input of type LINT without a conversion; use LTIME_TO_LINT",
     ]);
     const stdout = compileAndRunStandalone({

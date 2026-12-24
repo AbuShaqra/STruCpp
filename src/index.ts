@@ -97,6 +97,7 @@ import type {
   VarBlock,
   Expression,
   BinaryExpression,
+  IfStatement,
   MethodCallExpression,
   RefExpression,
   RefAssignStatement,
@@ -1907,6 +1908,8 @@ function moveToIlOperands(
  * A binary expression an IL body generated starts at its operator, whose
  * origin is the IL instruction applying it: an error of the operation is
  * reported there, not at the `LD` or the store of the whole expression.
+ * The statement of an `S` or `R`, whose TRUE or FALSE has such an origin, is
+ * marked as that operator's.
  */
 function anchorIlOperators(
   ast: CompilationUnit,
@@ -1920,6 +1923,19 @@ function anchorIlOperators(
   }
   if (operators.size === 0) return;
   walkAST(ast, (node) => {
+    if (node.kind === "IfStatement") {
+      const stmt = node as IfStatement;
+      const store = stmt.thenStatements[0];
+      if (store?.kind !== "AssignmentStatement") return;
+      const { value } = store;
+      if (value.kind !== "LiteralExpression") return;
+      const { startLine, startCol } = value.sourceSpan;
+      const marked = operators
+        .get(stmt.sourceSpan.file || primaryFile)
+        ?.some((o) => o.line === startLine && o.column === startCol);
+      if (marked === true) stmt.ilOperator = value.value === true ? "S" : "R";
+      return;
+    }
     if (node.kind !== "BinaryExpression") return;
     const expr = node as BinaryExpression;
     // The spans of a chain without parentheses all end where the chain does

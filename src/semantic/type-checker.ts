@@ -217,7 +217,10 @@ import {
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { keepState } from "./state-journal.js";
-import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import {
+  STD_FUNCTIONS_LIBRARY,
+  YIELDING_FUNCTIONS_LIBRARY,
+} from "../library/library-manifest.js";
 import {
   libraryOverloadFor,
   standardOverQualified,
@@ -1950,6 +1953,9 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
 /** The most nanoseconds an LTIME holds. */
 const MAX_LTIME = 9223372036854775807n;
 
+/** The most nanoseconds a TIME holds: T#49d17h2m47s295ms. */
+const MAX_TIME = 4_294_967_295_000_000n;
+
 /** What pointerOperandInfo tells of an operand. */
 interface PointerOperandInfo {
   pointerish: boolean;
@@ -2568,11 +2574,37 @@ export class TypeChecker {
       }
     }
     const binding = this.argumentBinding(call, scope);
+    const timer =
+      declared !== undefined ? this.stdTimerName(declared.name) : undefined;
     try {
-      this.checkStrictArguments(inputs, call.arguments, scope, false, binding);
+      this.checkStrictArguments(
+        inputs,
+        call.arguments,
+        scope,
+        { timer, parts: this.datePartsFunction(call) },
+        binding,
+      );
+      if (timer !== undefined) this.convertTestPreset(call, binding, scope);
       this.validateReferenceToArguments(inputs, call.arguments, scope, binding);
     } finally {
       for (const value of typed) delete value.resolvedType;
+    }
+  }
+
+  /** An LTIME preset of a timer called in a test: converted here, its type is not kept for codegen. */
+  private convertTestPreset(
+    call: FunctionCallExpression,
+    binding: Map<Argument, CallParameter> | undefined,
+    scope: Scope,
+  ): void {
+    for (const arg of call.arguments) {
+      if (
+        !arg.isOutput &&
+        (arg.name ?? binding?.get(arg)?.input?.name)?.toUpperCase() === "PT" &&
+        this.operandElementaryName(arg.value, scope) === "LTIME"
+      ) {
+        this.convertLtimeInPlace(arg.value);
+      }
     }
   }
 
@@ -5536,15 +5568,19 @@ export class TypeChecker {
         this.libraryMemberDeclaredType(upper, el.name) ??
         this.libraryStructFieldType(upper, el.name);
       if (libraryMember !== undefined) {
+        const preset = this.checkInitialPreset(upper, el);
         this.checkInitializerElements(
           {
             ...libraryMember,
+            // An LTIME preset is checked as an LTIME, then converted
+            ...(preset ? { name: "LTIME" } : {}),
             referenceKind: libraryMember.referenceKind ?? "none",
           },
           el.value,
           context,
           true,
         );
+        if (preset) this.convertLtimeInPlace(el.value);
         continue;
       }
       if (this.resolveFieldTypeAnywhere(upper, el.name) !== undefined) continue;
@@ -5583,6 +5619,41 @@ export class TypeChecker {
         span.file,
       );
     }
+  }
+
+  /**
+   * `t : TON := (PT := LTIME#1d)`: an LTIME preset, checked as one a call
+   * gives. True when it is one.
+   */
+  private checkInitialPreset(
+    owner: string,
+    el: StructElementInitializer,
+  ): boolean {
+    if (el.name.toUpperCase() !== "PT") return false;
+    const timer = this.stdTimerName(owner);
+    if (timer === undefined) return false;
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    if (this.storedElementaryName(el.value, scope) !== "LTIME") return false;
+    this.checkLtimePreset(timer, el.value, scope);
+    return true;
+  }
+
+  /** The elementary type of an initial value, which may not be typed yet. */
+  private storedElementaryName(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const known = this.operandElementaryName(value, scope);
+    const inner = unparenthesized(value);
+    if (known !== undefined || inner.resolvedType !== undefined) return known;
+    // Typed for this question only: its own check reports what is wrong
+    const copy = structuredClone(inner);
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    this.inferType(copy, scope);
+    this.errors.length = errors;
+    this.warnings.length = warnings;
+    return this.operandElementaryName(copy, scope);
   }
 
   /**
@@ -15564,6 +15635,18 @@ export class TypeChecker {
     e: Expression,
     scope: Scope,
   ): VarDeclaration | undefined {
+    const declaration = this.durationConstantDeclaration(e, scope);
+    return declaration !== undefined &&
+      canonicalElementaryName(this.aliasBase(declaration.type.name)) === "TIME"
+      ? declaration
+      : undefined;
+  }
+
+  /** The declaration `e` names when it is a TIME or LTIME constant (through aliases). */
+  private durationConstantDeclaration(
+    e: Expression,
+    scope: Scope,
+  ): VarDeclaration | undefined {
     if (
       e.kind !== "VariableExpression" ||
       e.fieldAccess.length !== 0 ||
@@ -15581,9 +15664,8 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    return canonicalElementaryName(this.aliasBase(type.name)) === "TIME"
-      ? sym.declaration
-      : undefined;
+    const name = canonicalElementaryName(this.aliasBase(type.name));
+    return name === "TIME" || name === "LTIME" ? sym.declaration : undefined;
   }
 
   /**
@@ -17561,7 +17643,10 @@ export class TypeChecker {
         this.argumentInputs(expr, scope),
         expr.arguments,
         scope,
-        this.isStdTimerType(this.calledFbType(expr, scope)),
+        {
+          timer: this.stdTimerName(this.calledFbType(expr, scope)),
+          parts: this.datePartsFunction(expr),
+        },
         this.argumentBinding(expr, scope),
       );
       if (!this.refusePointerConversion(expr, scope)) {
@@ -18122,7 +18207,7 @@ export class TypeChecker {
           this.methodInputsOf(owner?.name, expr.methodName),
           expr.arguments,
           scope,
-          false,
+          undefined,
           chainBinding,
         );
       }
@@ -18255,7 +18340,7 @@ export class TypeChecker {
         this.methodInputs(objType, expr, scope),
         expr.arguments,
         scope,
-        false,
+        undefined,
         methodBinding,
       );
     }
@@ -28177,7 +28262,14 @@ export class TypeChecker {
             scope,
           );
         }
-        if (this.isTimerPresetTakingLtime(stmt.target, valueType, scope)) {
+        if (
+          this.isTimerPresetTakingLtime(
+            stmt.target,
+            stmt.value,
+            valueType,
+            scope,
+          )
+        ) {
           break;
         }
         this.refuseOutsideSubrange(
@@ -36586,10 +36678,11 @@ export class TypeChecker {
   /**
    * `x.PT := ltimeValue` on a TP, TON or TOF of the standard library, held in
    * a variable, an array element or a member: Table 46 overloads those timers
-   * on TIME and LTIME, and both have one representation.
+   * on TIME and LTIME. The value is checked to fit (checkLtimePreset).
    */
   private isTimerPresetTakingLtime(
     target: Expression,
+    value: Expression,
     valueType: IECType | undefined,
     scope: Scope,
   ): boolean {
@@ -36627,15 +36720,12 @@ export class TypeChecker {
     this.warnings.length = warnings;
     const typeName =
       ownerType !== undefined
-        ? typeNameUtil(ownerType).toUpperCase()
-        : undefined;
-    if (typeName !== "TP" && typeName !== "TON" && typeName !== "TOF") {
-      return false;
-    }
-    return (
-      this.symbolTables.lookupFunctionBlock(typeName)?.libraryName ===
-      "iec-standard-fb"
-    );
+        ? typeNameUtil(ownerType)
+        : this.accessedDeclaredType(owner, scope)?.name;
+    const timer = this.stdTimerName(typeName);
+    if (timer === undefined) return false;
+    this.checkLtimePreset(timer, value, scope);
+    return true;
   }
 
   /**
@@ -44283,7 +44373,7 @@ export class TypeChecker {
     this.refuseArgumentsOutsideSubrange(inputs, args, scope, binding);
     this.validateReferenceToArguments(inputs, args, scope, binding);
     this.validateInOutArguments(inputs, args, scope, true, call, binding);
-    this.checkStrictArguments(inputs, args, scope, false, binding);
+    this.checkStrictArguments(inputs, args, scope, undefined, binding);
     if (inputs !== undefined) {
       stripEnEno(args).forEach((arg, i) => {
         if (arg.isOutput) return;
@@ -45655,6 +45745,14 @@ export class TypeChecker {
       current = fb.extends?.toUpperCase();
     }
     return out;
+  }
+
+  /** The names of the VAR_INPUTs of a function block type, upper-cased; undefined for another type. */
+  blockInputNames(typeName: string): string[] | undefined {
+    if (!this.isFbTypeName(this.aliasBase(typeName))) return undefined;
+    return (this.fbInputsOf(typeName) ?? [])
+      .filter((i) => !i.inOut)
+      .map((i) => i.name.toUpperCase());
   }
 
   /** The VAR_INPUT and VAR_IN_OUT of a function block type, its bases' first; a library's too. */
@@ -52394,7 +52492,8 @@ export class TypeChecker {
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
     scope: Scope,
-    stdTimer = false,
+    /** The standard timer or Table 36 function called, whose inputs are overloaded. */
+    callee?: { timer?: string | undefined; parts?: string | undefined },
     binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
@@ -52462,9 +52561,16 @@ export class TypeChecker {
       }
       // Table 46: TP, TON and TOF take a TIME or an LTIME preset.
       if (
-        stdTimer &&
+        callee?.timer !== undefined &&
         input.name.toUpperCase() === "PT" &&
         this.operandElementaryName(arg.value, scope) === "LTIME"
+      ) {
+        this.checkLtimePreset(callee.timer, arg.value, scope);
+        return;
+      }
+      if (
+        callee?.parts !== undefined &&
+        this.checkDatePart(callee.parts, input, arg.value, scope)
       ) {
         return;
       }
@@ -52472,14 +52578,215 @@ export class TypeChecker {
     });
   }
 
-  /** TP, TON or TOF of the standard library. */
-  private isStdTimerType(typeName: string | undefined): boolean {
-    const upper = typeName?.toUpperCase();
-    if (upper !== "TP" && upper !== "TON" && upper !== "TOF") return false;
-    return (
-      this.symbolTables.lookupFunctionBlock(upper)?.libraryName ===
+  /** The function of Table 36 `call` calls that makes a date or time of its parts (CONCAT_DATE). */
+  private datePartsFunction(call: FunctionCallExpression): string | undefined {
+    const name = call.functionName.toUpperCase();
+    return call.instance === undefined &&
+      /^CONCAT_(?:DATE|L?TOD|L?DT)$/.test(name) &&
+      !this.findUserFunction(name) &&
+      this.ownMethod(name) === undefined &&
+      this.symbolTables.lookupFunction(name)?.libraryName ===
+        YIELDING_FUNCTIONS_LIBRARY
+      ? name
+      : undefined;
+  }
+
+  /**
+   * The parts of a date or time are ANY_INT (IEC 61131-3 Table 36), checked
+   * as the lengths of the string functions are: a BOOL is an error, a REAL one
+   * under iec-3. True when `value` needs no other check.
+   */
+  private checkDatePart(
+    fn: string,
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const base = this.operandElementaryName(value, scope);
+    if (base === undefined) return false;
+    const real = base === "REAL" || base === "LREAL";
+    if (base === "BOOL" || (real && this.inOutErrors && !this.strict)) {
+      const { startLine, startCol, file } = value.sourceSpan;
+      this.addError(
+        `Argument '${input.name}' of '${fn}' expects ANY_INT, got ${base}; convert it with ${base}_TO_INT`,
+        startLine,
+        startCol,
+        file,
+      );
+      return true;
+    }
+    return !this.strict && base === "ULINT";
+  }
+
+  /** TP, TON or TOF when `typeName` is that block of the standard library, also through aliases. */
+  private stdTimerName(typeName: string | undefined): string | undefined {
+    if (typeName === undefined) return undefined;
+    const upper = this.aliasBase(typeName).toUpperCase();
+    if (upper !== "TP" && upper !== "TON" && upper !== "TOF") return undefined;
+    return this.symbolTables.lookupFunctionBlock(upper)?.libraryName ===
       "iec-standard-fb"
-    );
+      ? upper
+      : undefined;
+  }
+
+  /** LTIME presets checked already: an expression can be typed more than once. */
+  private readonly checkedPresets = new WeakSet<Expression>();
+
+  /**
+   * An LTIME preset of `timer` (TP, TON or TOF), stored in a TIME: a constant
+   * a TIME does not hold exactly is an error, a value not known to fit a
+   * warning, in every mode.
+   */
+  private checkLtimePreset(
+    timer: string,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (this.checkedPresets.has(value)) return;
+    this.checkedPresets.add(value);
+    const fit = this.ltimeFitsTime(value, scope);
+    if (fit === "yes") return;
+    const { startLine, startCol, file } = value.sourceSpan;
+    if (fit === "no") {
+      this.addError(
+        `The LTIME preset PT of a ${timer} does not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms); use an L${timer}, which takes an LTIME`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else {
+      this.addWarning(
+        `The LTIME preset PT of a ${timer} may not fit a TIME (whole milliseconds, T#0ms to T#49d17h2m47s295ms) and is cut to it; use an L${timer}, which takes an LTIME, or convert it with LTIME_TO_TIME`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
+  }
+
+  /** Whether a TIME holds the LTIME `value` exactly, as far as it is known here. */
+  private ltimeFitsTime(
+    value: Expression,
+    scope: Scope,
+    depth = 0,
+  ): "yes" | "no" | "unknown" {
+    const e = unparenthesized(value);
+    const ns = this.constantDuration(e, scope)?.ns;
+    if (ns !== undefined) {
+      return ns >= 0n && ns <= MAX_TIME && ns % 1_000_000n === 0n
+        ? "yes"
+        : "no";
+    }
+    if (
+      depth > 16 ||
+      e.kind !== "FunctionCallExpression" ||
+      e.instance !== undefined ||
+      this.findUserFunction(e.functionName) ||
+      this.ownMethod(e.functionName) !== undefined
+    ) {
+      return "unknown";
+    }
+    const name = e.functionName.toUpperCase();
+    const args = stripEnEno([...e.arguments]);
+    if (name === "TIME_TO_LTIME" || name === "TO_LTIME") {
+      const from = args[0]?.value;
+      return from !== undefined &&
+        this.storedElementaryName(from, scope) === "TIME"
+        ? "yes"
+        : "unknown";
+    }
+    // One of the operands: the result fits when each of them does
+    if (!CHAR_SELECTION_FUNCTIONS.has(name)) return "unknown";
+    const skip = CHAR_COMPARE_FUNCTIONS.get(name) ?? 0;
+    const selected = args.slice(skip);
+    return selected.length > 0 &&
+      selected.every(
+        (a) => this.ltimeFitsTime(a.value, scope, depth + 1) === "yes",
+      )
+      ? "yes"
+      : "unknown";
+  }
+
+  /**
+   * The value of a constant duration: a TIME or LTIME literal or constant,
+   * their sums and differences, and one times or divided by an integer
+   * constant. A TIME result wraps as at run time.
+   */
+  private constantDuration(
+    value: Expression,
+    scope: Scope,
+    depth = 0,
+  ): { ns: bigint; long: boolean } | undefined {
+    if (depth > 16) return undefined;
+    const e = unparenthesized(value);
+    const result = (
+      ns: bigint,
+      long: boolean,
+    ): { ns: bigint; long: boolean } => ({
+      ns: long ? ns : BigInt.asUintN(32, ns / 1_000_000n) * 1_000_000n,
+      long,
+    });
+    switch (e.kind) {
+      case "LiteralExpression":
+        return e.literalType === "TIME" || e.literalType === "LTIME"
+          ? result(
+              exactTimeLiteralNanoseconds(e.rawValue),
+              e.literalType === "LTIME",
+            )
+          : undefined;
+      case "UnaryExpression": {
+        if (e.operator !== "-" && e.operator !== "+") return undefined;
+        const v = this.constantDuration(e.operand, scope, depth + 1);
+        return v !== undefined && e.operator === "-"
+          ? result(-v.ns, v.long)
+          : v;
+      }
+      case "BinaryExpression": {
+        const l = this.constantDuration(e.left, scope, depth + 1);
+        const r = this.constantDuration(e.right, scope, depth + 1);
+        if (e.operator === "+" || e.operator === "-") {
+          if (l === undefined || r === undefined) return undefined;
+          return result(
+            e.operator === "+" ? l.ns + r.ns : l.ns - r.ns,
+            l.long || r.long,
+          );
+        }
+        if (e.operator !== "*" && e.operator !== "/") return undefined;
+        const [duration, number] =
+          l !== undefined
+            ? [l, this.constantIntegerValue(e.right)]
+            : e.operator === "*"
+              ? [r, this.constantIntegerValue(e.left)]
+              : [undefined, undefined];
+        if (duration === undefined || number === undefined) return undefined;
+        if (e.operator === "*") {
+          return result(duration.ns * number, duration.long);
+        }
+        // A TIME divides in whole milliseconds, which result() keeps
+        return number === 0n
+          ? undefined
+          : result(duration.ns / number, duration.long);
+      }
+      case "VariableExpression": {
+        // A VAR_EXTERNAL has no value of its own: it is the global it names
+        const symbol = scope.lookup(e.name);
+        const external =
+          (symbol?.kind === "variable" || symbol?.kind === "constant") &&
+          symbol.isExternal === true;
+        const decl = this.durationConstantDeclaration(
+          e,
+          external ? this.symbolTables.globalScope : scope,
+        );
+        if (decl?.initialValue === undefined) return undefined;
+        const v = this.constantDuration(decl.initialValue, scope, depth + 1);
+        // A TIME constant holds its LTIME initial value cut
+        const long =
+          canonicalElementaryName(this.aliasBase(decl.type.name)) === "LTIME";
+        return v === undefined ? undefined : result(v.ns, long);
+      }
+      default:
+        return undefined;
+    }
   }
 
   /**

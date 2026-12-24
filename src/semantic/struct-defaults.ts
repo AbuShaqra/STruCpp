@@ -38,9 +38,11 @@ import {
   withoutInheritedMembers,
 } from "../frontend/type-defaults.js";
 import type { CompileError } from "../types.js";
-import type {
-  LibraryTypeEntry,
-  StlibArchive,
+import {
+  type LibraryFunctionEntry,
+  type LibraryTypeEntry,
+  type StlibArchive,
+  YIELDING_FUNCTIONS_LIBRARY,
 } from "../library/library-manifest.js";
 import { constantBound, constantLookupOf } from "../library/constant-lookup.js";
 import {
@@ -64,8 +66,10 @@ interface Globals {
   lists: Set<string>;
   /** A constant's declared elementary type name, upper case, when it has one. */
   types: Map<string, string>;
-  /** Upper-case names of the unit's FUNCTIONs, and of the libraries' that share no standard function's name. */
+  /** Upper-case names of the unit's FUNCTIONs, and of the libraries' but the standard functions. */
   functions: Set<string>;
+  /** Upper-case names of the Table 36 functions a default may call (isTable36Value). */
+  table36: Set<string>;
   /** Upper-case enumeration type names -> their upper-case member names. */
   enumMembers: Map<string, Set<string>>;
   /** Upper-case names an enumeration value has without its type's name. */
@@ -868,6 +872,18 @@ function fieldIsArray(
 }
 
 /**
+ * Whether `fn` of `library` is a standard function of IEC 61131-3 Table 36
+ * that only gives a value (CONCAT_DATE, DAY_OF_WEEK): as constant as its
+ * arguments. A FUNCTION of its name elsewhere hides it and is no such one.
+ */
+function isTable36Value(library: string, fn: LibraryFunctionEntry): boolean {
+  return (
+    library === YIELDING_FUNCTIONS_LIBRARY &&
+    fn.parameters.every((p) => p.direction === "input")
+  );
+}
+
+/**
  * Fold the global constants in the field defaults of every STRUCT of `unit`.
  * Mutates `unit`. Returns one error per global variable a default names.
  */
@@ -891,9 +907,20 @@ export function foldStructFieldDefaults(
     functions: new Set([
       ...unit.functions.map((f) => f.name.toUpperCase()),
       ...libraries
-        .flatMap((a) => a.manifest.functions.map((f) => f.name.toUpperCase()))
+        .flatMap((a) =>
+          a.manifest.functions
+            .filter((f) => !isTable36Value(a.manifest.name, f))
+            .map((f) => f.name.toUpperCase()),
+        )
         .filter((name) => !standard.isStandardFunction(name)),
     ]),
+    table36: new Set(
+      libraries.flatMap((a) =>
+        a.manifest.functions
+          .filter((f) => isTable36Value(a.manifest.name, f))
+          .map((f) => f.name.toUpperCase()),
+      ),
+    ),
     enumMembers: new Map<string, Set<string>>(),
     enumValues: new Set<string>(),
     libraryConstants: new Set<string>(),
@@ -1118,6 +1145,8 @@ class FieldOrder {
     if (definition.kind !== "StructDefinition") return [];
     const errors: CompileError[] = [];
     for (const decl of this.own) {
+      // C++ declares the library's functions after the STRUCT
+      if (this.callsTable36(decl.initialValue)) decl.defaultNeedsGlobals = true;
       const { reads, addressed } = this.namedIn(decl);
       const field = `${this.type.name}.${decl.names[0] ?? ""}`.toUpperCase();
       const refuse = (at: ASTNode, message: string): void => {
@@ -1142,7 +1171,7 @@ class FieldOrder {
       if (definition.isUnion === true) continue;
       const at = this.fields.get((decl.names[0] ?? "").toUpperCase())?.at ?? 0;
       const needed: string[] = [];
-      let later = false;
+      let later = decl.defaultNeedsGlobals === true;
       let circular = false;
       let calling: string | undefined;
       let fromLibrary: string | undefined;
@@ -1235,6 +1264,17 @@ class FieldOrder {
       return true;
     });
     return { reads, addressed };
+  }
+
+  private callsTable36(value: Expression | undefined): boolean {
+    let calls = false;
+    if (value === undefined) return calls;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const name = (node as FunctionCallExpression).functionName.toUpperCase();
+      calls ||= this.globals.table36.has(name);
+    });
+    return calls;
   }
 
   /** Whether making a value for `decl` calls a FUNCTION, in its default or a default of its type's members. */

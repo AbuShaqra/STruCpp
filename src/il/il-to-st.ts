@@ -546,9 +546,14 @@ class BlockConverter {
         case "STN":
           return [`${named} := ${markOperator("NOT", instr)} (${held});`];
         case "S":
-          return [`IF ${held} THEN ${named} := TRUE; END_IF;`];
+          // The mark tells the analysis which statement is a set (index.ts anchorIlOperators)
+          return [
+            `IF ${held} THEN ${named} := ${markOperator("TRUE", instr)}; END_IF;`,
+          ];
         case "R":
-          return [`IF ${held} THEN ${named} := FALSE; END_IF;`];
+          return [
+            `IF ${held} THEN ${named} := ${markOperator("FALSE", instr)}; END_IF;`,
+          ];
         case "CALC":
           return [`IF ${held} THEN ${generateCAL(instr)} END_IF;`];
         case "CALCN":
