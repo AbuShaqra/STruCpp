@@ -112,6 +112,7 @@ export function transpileILSource(
       parseResult.instructions,
       parseResult.hasControlFlow,
       parseResult.endLabels,
+      /\b(?:PROPERTY|EXTENDS)\b/i.test(region.headerText),
     );
     // An instruction left out for its own error leaves others without a value
     for (const err of parseResult.errors.length === 0

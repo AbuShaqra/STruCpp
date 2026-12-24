@@ -69,6 +69,11 @@ const STORE_CASES: Case[] = (
     ["an index in an expression", "Nx(n := i)\nST t[i * 1]", { r: 7 }],
     ["an input operator", "Nb(n := i)\nCLK c[i]\nLD c[1].q\nST t[1]", { r: 1 }],
     [
+      "an input operator with a call in its operand",
+      "LD TRUE\nCLK c[Nx(n := i) - 6]\nLD i\nMUL 10\nADD c[1].q\nST t[1]",
+      { r: 11 },
+    ],
+    [
       "an index that changes the value",
       "LD i\nST t[Nx(n := i) - 6]\nLD i\nMUL 10\nADD t[1]\nST t[1]",
       { r: 10 },

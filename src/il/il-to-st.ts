@@ -176,12 +176,14 @@ const NO_VALUE =
  *
  * For straight-line IL (no jumps/labels), uses expression threading.
  * For IL with jumps/labels, generates a CASE-based state machine;
- * `endLabels` are the labels at the end of the body.
+ * `endLabels` are the labels at the end of the body, `hasAccessors` tells
+ * that a bare name may be a PROPERTY.
  */
 export function convertILToST(
   elements: ILElement[],
   hasControlFlow: boolean,
   endLabels: readonly string[] = [],
+  hasAccessors = false,
 ): ILConvertResult {
   const errors: ILConvertError[] = [];
   const lines = new SourcedLines();
@@ -196,9 +198,13 @@ export function convertILToST(
       lines,
       names,
       errors,
+      hasAccessors,
     );
   } else {
-    new BlockConverter(lines, names, errors, "  ").run(elements, false);
+    new BlockConverter(lines, names, errors, "  ", hasAccessors).run(
+      elements,
+      false,
+    );
   }
   const declared = [
     ...(hasControlFlow ? [`    ${STATE_VARIABLE} : INT := 0;`] : []),
@@ -263,11 +269,13 @@ const EXPONENT_LITERAL =
 /** `INT#-5`, `T#1h2m`, `WORD#16#FF`. */
 const TYPED_LITERAL = /\b[A-Z_]\w*#[-+]?(?:\d+#)?[\w.:]+/gi;
 
+const QUOTED = /'[^']*'|"[^"]*"/g;
+
 /** `operand` with a name in the place of each literal that can hold a sign. */
 function withoutSignedLiterals(operand: string): string {
   return operand
     .replace(/\$./g, "")
-    .replace(/'[^']*'|"[^"]*"/g, "x")
+    .replace(QUOTED, "x")
     .replace(DATE_LITERAL, "x")
     .replace(EXPONENT_LITERAL, "x")
     .replace(TYPED_LITERAL, "x");
@@ -299,6 +307,14 @@ function isFoundAtRunTime(target: string): boolean {
   return /[[^(]/.test(target.replace(/\[[\s\d,]*\]/g, ""));
 }
 
+const CALL =
+  /(?<!\w)(?!(?:AND|OR|XOR|NOT|MOD)\b)[A-Z_]\w*\s*\(|[\])^]\s*\(|\.\s*[A-Z_]/i;
+
+/** Whether `text` holds a call or a member, which may be a PROPERTY. */
+function mayRunCode(text: string): boolean {
+  return CALL.test(stripOrigins(text).replace(/\$./g, "").replace(QUOTED, ""));
+}
+
 /** The accumulator held by the temporary `name`. */
 function temporary(name: string): Accumulator {
   return { text: name, stable: true, depth: 0, length: 0 };
@@ -316,6 +332,8 @@ class BlockConverter {
     private readonly names: Temporaries,
     private readonly errors: ILConvertError[],
     private readonly indent: string,
+    /** A name without a path may be a PROPERTY of the POU. */
+    private readonly hasAccessors: boolean,
     /** The temporary that holds the accumulator where the block starts. */
     entry?: string,
   ) {
@@ -577,7 +595,11 @@ class BlockConverter {
     }
 
     // ST finds the target of an assignment before it calculates the value
-    if (isFoundAtRunTime(operand) && !/^(?:[SR]|CALCN?)$/.test(op)) {
+    if (
+      isFoundAtRunTime(operand) &&
+      !/^(?:[SR]|CALCN?)$/.test(op) &&
+      (this.hasAccessors || mayRunCode(value) || mayRunCode(operand))
+    ) {
       this.settleDeferred();
       this.accumulator = this.settled(this.accumulator!);
     }
@@ -605,7 +627,10 @@ class BlockConverter {
         default:
           // Implicit FB invocation: assign the accumulator to the named input,
           // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
-          return [`${named}.${op} := ${held};`, `${named}();`];
+          // An operand with a call in it is found once
+          return operand.includes("(")
+            ? [`${named}(${op} := ${held});`]
+            : [`${named}.${op} := ${held};`, `${named}();`];
       }
     });
   }
@@ -708,6 +733,7 @@ function convertWithStateMachine(
   lines: SourcedLines,
   names: Temporaries,
   errors: ILConvertError[],
+  hasAccessors: boolean,
 ): void {
   const blocks = basicBlocks(instructions, endLabels);
   const exitId = blocks.length - 1;
@@ -834,6 +860,7 @@ function convertWithStateMachine(
       names,
       errors,
       "        ",
+      hasAccessors,
       entry,
     );
     let left = converter.run(block.instructions, later);
