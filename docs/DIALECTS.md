@@ -195,6 +195,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `duration_unit_fractions`     | a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one (default set)                                                                                                                                                                                                                                                                                                             |
 | `no_negated_outputs`          | no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does                                                                                                                                                                                                                                                                                        |
 | `plain_en_eno`                | an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran                                                                                                                                                                                                            |
+| `no_new_user_type_arrays`     | no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT, UNION or enumeration `T`, of the sources or a library, an alias or an ARRAY of one included: TwinCAT creates arrays of elementary types only. Without the feature `n` objects are created                                                                                                                                                                                                    |
 
 ### Query operators
 
@@ -1503,6 +1504,12 @@ has no such call. The TwinCAT set has the feature; the default set and `iec-3` t
 ran, and a POU that declares `EN` or `ENO` itself keeps that meaning. In TwinCAT a declared `EN` or `ENO` is a parameter like
 any other: `k(EN := FALSE)` runs the body of `k`, and only the body sets `ENO`. The TwinCAT set has the feature. An `EN` or `ENO`
 the POU does not declare keeps the meaning of the standard in every set.
+
+`no_new_user_type_arrays` refuses `__NEW(T, n)` where `T` is a FUNCTION_BLOCK, STRUCT, UNION or enumeration, of the sources or
+of a library, also by an alias or as the element of an ARRAY TYPE: `__NEW(FB_A, n) creates an array of FUNCTION_BLOCK 'FB_A',
+which the feature no_new_user_type_arrays refuses: create each object with a __NEW of its own`. TwinCAT creates arrays of
+elementary types only (C0249). `__NEW(FB_A)` and `__NEW(INT, n)` are taken, and so are an alias and a subrange of an elementary
+type. The TwinCAT set has the feature; without it `n` objects are created.
 
 Under `strict_enumerations`, `{attribute 'strict'}` before a TYPE makes its enumeration strict, as TwinCAT does:
 

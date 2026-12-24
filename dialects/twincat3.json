@@ -97,7 +97,8 @@
     "pou_header_semicolon",
     "duration_unit_fractions",
     "no_negated_outputs",
-    "plain_en_eno"
+    "plain_en_eno",
+    "no_new_user_type_arrays"
   ],
   "semantics": {}
 }

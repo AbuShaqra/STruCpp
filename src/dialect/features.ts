@@ -578,6 +578,12 @@ export const FEATURES = Object.freeze(
       summary: "a declared EN or ENO has no effect on the call",
       constructs: ["declared EN", "declared ENO"],
     },
+    no_new_user_type_arrays: {
+      docs: "no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT, UNION or enumeration `T`, of the sources or a library, an alias or an ARRAY of one included: TwinCAT creates arrays of elementary types only. Without the feature `n` objects are created",
+      summary:
+        "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT, UNION or enumeration",
+      constructs: ["__NEW(T, n) of a user-defined type"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

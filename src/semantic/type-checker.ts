@@ -6836,6 +6836,7 @@ export class TypeChecker {
         }
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
         this.checkDynamicCreation(expr);
+        this.refuseNewUserTypeArray(expr);
         const allocated = referenceShapeOf(expr.allocationType);
         const plain = (allocated?.chain.length ?? 0) === 0;
         const itf = plain
@@ -13829,6 +13830,70 @@ export class TypeChecker {
     this.dynamicCreationReported.add(expr);
     this.addError(
       `__NEW of ${found.what} '${found.name}' needs {attribute 'enable_dynamic_creation'} before its declaration`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  /** The FUNCTION_BLOCK, STRUCT, UNION or enumeration `upper` names, through aliases and ARRAY TYPEs. */
+  private userTypeBehind(
+    upper: string,
+  ): { name: string; what: string } | undefined {
+    const seen = new Set<string>();
+    let name = upper;
+    while (!seen.has(name)) {
+      seen.add(name);
+      const fb =
+        declarationNamed(this.ast?.functionBlocks, name) ??
+        this.symbolTables.lookupFunctionBlock(name)?.declaration;
+      if (fb !== undefined) return { name: fb.name, what: "FUNCTION_BLOCK" };
+      // Elementary types are registered without a declaration
+      const declared: Partial<TypeDeclaration> | undefined =
+        typeNamed(this.ast, name) ??
+        this.symbolTables.lookupType(name)?.declaration;
+      const def = declared?.definition;
+      const shown = declared?.name ?? name;
+      if (def?.kind === "StructDefinition") {
+        return { name: shown, what: def.isUnion === true ? "UNION" : "STRUCT" };
+      }
+      if (def?.kind === "EnumDefinition") {
+        return { name: shown, what: "enumeration" };
+      }
+      const next = def?.kind === "ArrayDefinition" ? def.elementType : def;
+      if (next?.kind !== "TypeReference") return undefined;
+      if (
+        next.referenceKind !== "none" ||
+        (next.elementReferenceChain ?? []).length > 0
+      ) {
+        return undefined;
+      }
+      name = (next.elementTypeName ?? next.name).toUpperCase();
+    }
+    return undefined;
+  }
+
+  private readonly newArrayReported = new WeakSet<NewExpression>();
+
+  /** `__NEW(T, n)` of a user-defined type under no_new_user_type_arrays. */
+  private refuseNewUserTypeArray(expr: NewExpression): void {
+    const type = expr.allocationType;
+    if (
+      expr.arraySize === undefined ||
+      this.newArrayReported.has(expr) ||
+      !hasFeature(this.features, FEATURES.no_new_user_type_arrays) ||
+      type.referenceKind !== "none" ||
+      (type.elementReferenceChain ?? []).length > 0
+    ) {
+      return;
+    }
+    const found = this.userTypeBehind(
+      (type.elementTypeName ?? type.name).toUpperCase(),
+    );
+    if (found === undefined) return;
+    this.newArrayReported.add(expr);
+    this.addError(
+      `__NEW(${type.name}, n) creates an array of ${found.what} '${found.name}', which the feature no_new_user_type_arrays refuses: create each object with a __NEW of its own`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
