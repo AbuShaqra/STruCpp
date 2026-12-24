@@ -13,7 +13,12 @@ import type { CompileResult } from "../../src/types.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const FEATURES = (
   JSON.parse(
@@ -114,6 +119,25 @@ END_PROGRAM
   },
 ];
 
+const TEST_FILE = `SETUP
+VAR su : ARRAY[0..1] OF ARRAY[0..1] OF P := [[(w := 1)]]; END_VAR
+END_SETUP
+TEST 'arrays of arrays of STRUCTs'
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF P := [[(w := 1)]]; b : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..1] OF P := [[[(w := 1)]]]; END_VAR
+ASSERT_EQ(a[0][0].w, 1); ASSERT_EQ(a[0][0].f[1], 7); ASSERT_EQ(a[0][1].w, 3); ASSERT_EQ(a[1][1].w, 3);
+ASSERT_EQ(su[0][0].f[1], 7); ASSERT_EQ(su[0][1].w, 3); ASSERT_EQ(b[0][0][0].f[1], 7);
+END_TEST
+TEST 'rows, and elements that are arrays'
+VAR a : ARRAY[0..1,0..1] OF TA := [[[1]],[[2],[3]]]; b : ARRAY[0..1,0..1] OF TA := [[1],[2]]; c : ARRAY[0..1,0..1] OF P := [[(w := 1)],[(w := 2)]]; d : ARRAY[0..1] OF ARRAY[0..2] OF D := [[1],[2]]; END_VAR
+ASSERT_EQ(a[0,0][1], 7); ASSERT_EQ(a[1,1][0], 3); ASSERT_EQ(b[0,1][0], 2); ASSERT_EQ(b[1,1][0], 7); ASSERT_EQ(c[1,0].w, 2); ASSERT_EQ(c[1,1].w, 3);
+ASSERT_EQ(d[1][0], 2); ASSERT_EQ(d[1][1], 7);
+END_TEST
+TEST 'four dimensions'
+VAR a : ${RANK_4} OF D := [1]; b : ${RANK_4} OF D := [[[[1]],[[2]]]]; c : ${RANK_4} OF INT := [[[[1]],[[2]]]]; d : ${RANK_4} OF D; END_VAR
+ASSERT_EQ(a[0,0,0,1], 7); ASSERT_EQ(b[0,1,0,0], 2); ASSERT_EQ(b[0,1,0,1], 7); ASSERT_EQ(c[0,1,0,0], 2); ASSERT_EQ(d[1,1,1,1], 7);
+END_TEST
+`;
+
 function library(source: string): StlibArchive {
   const built = compileStlib([{ fileName: "LA.st", source }], {
     name: "LA",
@@ -192,4 +216,18 @@ int main() {
     },
     180_000,
   );
+
+  it("completes the lists of a test file", () => {
+    const r = runE2ETestPipeline({
+      sourceST: `${TYPES}PROGRAM Main
+END_PROGRAM
+`,
+      testST: TEST_FILE,
+      testFileName: "lists_test.st",
+      tempDirPrefix: "strucpp-lists-test-",
+      passSourceAst: true,
+    });
+    expect(r.stdout).toContain("3 passed, 0 failed");
+    expect(r.exitCode).toBe(0);
+  }, 180_000);
 });

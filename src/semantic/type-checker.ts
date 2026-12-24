@@ -4494,6 +4494,12 @@ export class TypeChecker {
     this.ast = ast;
   }
 
+  /** classifyInitializers for one declaration of the unit in use. */
+  classifyInitializer(decl: VarDeclaration, scope: Scope): void {
+    if (decl.initialValue === undefined) return;
+    this.classifyLists(decl.type, decl.initialValue, scope);
+  }
+
   /** Settle what the lists of every declared initial value stand for, each in its own scope. */
   classifyInitializers(ast: CompilationUnit): void {
     const seen = new Set<VarDeclaration>();

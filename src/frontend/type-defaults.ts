@@ -23,11 +23,13 @@
 
 import { typeNamed, declarationNamed } from "./declaration-index.js";
 import type {
+  ArrayDefinition,
   FunctionBlockDeclaration,
   ArrayLiteralExpression,
   StructDefinition,
   StructInitializerExpression,
   TestFile,
+  TypeDeclaration,
   CompilationUnit,
   Expression,
   FunctionDeclaration,
@@ -96,15 +98,9 @@ export function applyTypeDefaults(
       (def.referenceKind === undefined || def.referenceKind === "none")
     ) {
       aliasTargets.set(key, def.name.toUpperCase());
-    } else if (
-      def.kind === "ArrayDefinition" &&
-      def.elementType.referenceKind === "none" &&
-      def.dimensions.every((d) => !d.isVariableLength)
-    ) {
-      shapes.arrays.set(key, {
-        dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
-        element: def.elementType.name.toUpperCase(),
-      });
+    } else if (def.kind === "ArrayDefinition") {
+      const shape = definedArrayShape(def);
+      if (shape !== undefined) shapes.arrays.set(key, shape);
     } else if (def.kind === "SubrangeDefinition") {
       const low = subrangeLowExpression(def.lowerBound);
       if (low !== undefined) shapes.subrangeLows.set(key, low);
@@ -475,8 +471,12 @@ export function applyTestTypeDefaults(
   /** Whether a library declares the global `upper`. */
   libraryGlobal: (upper: string) => boolean = () => false,
 ): void {
-  const shapes = unitShapes.get(unit);
-  if (shapes === undefined) return;
+  const known = unitShapes.get(unit);
+  if (known === undefined) return;
+  const shapes = withInlineArrays(
+    known,
+    files.flatMap((f) => f.inlineTypes ?? []),
+  );
   const cppByName = new Map<string, string>();
   for (const [cpp, declared] of declaredNames) {
     if (!cppByName.has(declared)) cppByName.set(declared, cpp);
@@ -727,16 +727,18 @@ const unitShapes = new WeakMap<CompilationUnit, TypeShapes>();
 export function completeTestInitializer(
   decl: VarDeclaration,
   unit: CompilationUnit,
+  inlineTypes: readonly TypeDeclaration[] = [],
 ): void {
-  const shapes = unitShapes.get(unit);
+  const known = unitShapes.get(unit);
   const value = decl.initialValue;
   if (
-    shapes === undefined ||
+    known === undefined ||
     value?.kind !== "ArrayLiteralExpression" ||
     (decl.type.referenceKind ?? "none") !== "none"
   ) {
     return;
   }
+  const shapes = withInlineArrays(known, inlineTypes);
   const shape = declArrayShape(decl, shapes);
   if (shape !== undefined) completePartial(value, shape, shapes, 0, true);
 }
@@ -754,6 +756,35 @@ interface TypeShapes {
 export interface ArrayShape {
   dims: Array<number | undefined>;
   element: string;
+}
+
+/** The shape of an ARRAY type's definition; undefined for an ARRAY[*] or elements that are addresses. */
+function definedArrayShape(def: ArrayDefinition): ArrayShape | undefined {
+  if (
+    def.elementType.referenceKind !== "none" ||
+    def.dimensions.some((d) => d.isVariableLength)
+  ) {
+    return undefined;
+  }
+  return {
+    dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
+    element: def.elementType.name.toUpperCase(),
+  };
+}
+
+/** `shapes` with the ARRAY types a test file declares inline. */
+function withInlineArrays(
+  shapes: TypeShapes,
+  inlineTypes: readonly TypeDeclaration[],
+): TypeShapes {
+  if (inlineTypes.length === 0) return shapes;
+  const arrays = new Map(shapes.arrays);
+  for (const { name, definition } of inlineTypes) {
+    if (definition.kind !== "ArrayDefinition") continue;
+    const shape = definedArrayShape(definition);
+    if (shape !== undefined) arrays.set(name.toUpperCase(), shape);
+  }
+  return { ...shapes, arrays };
 }
 
 /** Element count of a dimension whose bounds are integer literals. */
