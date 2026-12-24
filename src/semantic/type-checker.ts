@@ -18459,6 +18459,17 @@ export class TypeChecker {
         scope,
       );
       if (method) this.calledMethods.set(expr, method);
+      // As a value it has none, which checkMethodArgumentList reports
+      if (
+        expr.fbInstanceCall === true &&
+        object.kind === "VariableExpression" &&
+        this.statementCalls.has(expr)
+      ) {
+        const call = this.memberInstanceCall(expr, object);
+        this.statementCalls.add(call);
+        this.inferCallType(call, scope);
+        return undefined;
+      }
       const chainInputs =
         this.methodInputsOf(owner?.name, expr.methodName) ??
         (owner?.name !== undefined
@@ -19725,10 +19736,11 @@ export class TypeChecker {
       );
       return undefined;
     }
-    // `a.b.fb(args)`: invoking a function block instance held in a member
+    // `a.b.fb(args)`: invoking a function block instance held in a member, or one a REFERENCE TO member is bound to
     if (
       member !== undefined &&
-      member.type.referenceKind === "none" &&
+      (member.type.referenceKind === "none" ||
+        member.type.referenceKind === "reference_to") &&
       member.type.arrayDimensions === undefined &&
       (this.callTargetKind(member.type) === "fb" ||
         this.symbolTables.lookupFunctionBlock(member.type.name) !== undefined)
@@ -46674,6 +46686,31 @@ export class TypeChecker {
       arg.value.structCaptureFrom = captureCopy.from;
       arg.value.structCaptureTo = captureCopy.to;
     }
+  }
+
+  /** `a[i].fb(args)`, written as a method call, as the call of the instance `a[i].fb`: its arguments are checked alike. */
+  private memberInstanceCall(
+    call: MethodCallExpression,
+    object: VariableExpression,
+  ): FunctionCallExpression {
+    const steps: AccessStep[] =
+      object.accessChain ??
+      object.fieldAccess.map((name): AccessStep => ({ kind: "field", name }));
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: call.sourceSpan,
+      functionName: object.name,
+      arguments: call.arguments,
+      ...(call.omittedArguments !== undefined
+        ? { omittedArguments: call.omittedArguments }
+        : {}),
+      instance: {
+        ...object,
+        fieldAccess: [...object.fieldAccess, call.methodName],
+        accessChain: [...steps, { kind: "field", name: call.methodName }],
+        sourceSpan: call.sourceSpan,
+      },
+    };
   }
 
   /** The FB type an instance call invokes: `fb(...)`, `arr[i](...)`, `s.f(...)`. */

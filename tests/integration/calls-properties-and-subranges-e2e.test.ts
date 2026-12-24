@@ -139,4 +139,112 @@ END_PROGRAM`,
       expect(out).toBe("56");
     },
   );
+
+  it.each([DEFAULT, TC])(
+    "a REFERENCE TO a block in an inherited STRUCT or ARRAY is called, %s set",
+    (_, opts) => {
+      const out = run(
+        `${BLOCK}
+FUNCTION_BLOCK FA
+VAR s : SR; m : FM; a : ARRAY[1..2] OF REFERENCE TO FM; sa : ARRAY[1..2] OF SR; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FO EXTENDS FA
+VAR_OUTPUT q : DINT; END_VAR
+VAR t : INT; END_VAR
+METHOD PUBLIC MM : INT
+s.rm(i := 7); MM := s.rm.M1() + a[2].M1();
+END_METHOD
+s.rm REF= m; a[2] REF= m; sa[1].rm REF= m; s.am[2] REF= m;
+q := s.rm.M1();
+s.rm(i := 3); q := q * 10 + a[2].M1();
+a[2](i := 4, o => t); q := q * 10 + sa[1].rm.M1(); q := q * 10 + t;
+sa[1].rm(i := 1, o => t); q := q * 10 + s.am[2].M1(); q := q * 10 + t;
+s.am[2](i := 5); q := q * 10 + s.rm.M1();
+q := q * 100 + MM();
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FO; r : DINT; END_VAR f(); r := f.q; END_PROGRAM`,
+        opts,
+      );
+      expect(out).toBe("256532718");
+    },
+  );
+
+  it.each([DEFAULT, TC])(
+    "a REFERENCE TO a block in a POU's own result is called, %s set",
+    (_, opts) => {
+      const out = run(
+        `${BLOCK}
+TYPE AR : ARRAY[1..2] OF REFERENCE TO FM; END_TYPE
+VAR_GLOBAL gm : FM; END_VAR
+FUNCTION F : SR
+VAR_EXTERNAL gm : FM; END_VAR
+F.rm REF= gm; F.rm(i := 1); F.k := F.rm.M1();
+END_FUNCTION
+FUNCTION G : AR
+VAR_EXTERNAL gm : FM; END_VAR
+G[2] REF= gm; G[2](i := 2); gm(i := G[2].M1());
+END_FUNCTION
+FUNCTION_BLOCK B
+VAR_EXTERNAL gm : FM; END_VAR
+METHOD PUBLIC W : SR
+W.am[2] REF= gm; W.am[2](i := 3); W.k := W.am[2].M1();
+END_METHOD
+PROPERTY P : SR
+GET P.rm REF= gm; P.rm(i := 4); P.k := P.rm.M1(); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR t : SR; ar : AR; b1 : B; r : INT; END_VAR
+t := F(); r := t.k;
+ar := G(); r := r * 10 + ar[2].M1();
+t := b1.W(); r := r * 10 + t.k;
+t := b1.P; r := r * 10 + t.k;
+END_PROGRAM`,
+        opts,
+      );
+      expect(out).toBe("3656");
+    },
+  );
+
+  it("a member an inherited variable has wins over a global of its name", () => {
+    const out = run(
+      `${BLOCK}
+TYPE SV : STRUCT rm : FM; END_STRUCT; END_TYPE
+VAR_GLOBAL gs : SR; END_VAR
+FUNCTION_BLOCK FA VAR gs : SV; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FO EXTENDS FA
+VAR_OUTPUT q : INT; END_VAR
+gs.rm(i := 2); q := gs.rm.M1();
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FO; r : INT; END_VAR f(); r := f.q; END_PROGRAM`,
+      {},
+    );
+    expect(out).toBe("4");
+  });
+
+  it("the arguments of a block in an element's member are checked as those of a member", () => {
+    const call = (target: string, args: string): string[] =>
+      compile(
+        `${BLOCK}
+TYPE SV : STRUCT m : FM; rm : REFERENCE TO FM; n : REFERENCE TO INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR s : SV; a : ARRAY[1..2] OF SV; r : INT; END_VAR
+${target}(${args});
+END_PROGRAM`,
+        {},
+      ).errors.map((e) => e.message);
+    for (const args of ["i := 'a'", "x := 1", "i => r", "1, 2", "h := 1"]) {
+      const member = call("s.m", args);
+      expect(member).not.toEqual([]);
+      expect(call("a[1].m", args)).toEqual(member);
+      expect(call("a[1].rm", args)).toEqual(member);
+    }
+    expect(call("a[1].rm", "i := 1, o => r")).toEqual([]);
+    expect(call("a[1].n", "i := 1")).toEqual([
+      "'a[...].n' is a member that is not a function block instance, not a method",
+    ]);
+    expect(call("r := a[1].rm", "i := 1")).toEqual([
+      "'rm' is a FUNCTION_BLOCK instance: its call has no value",
+    ]);
+  });
 });
