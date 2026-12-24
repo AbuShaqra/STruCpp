@@ -203,6 +203,8 @@ export interface LibraryNamespaceOptions {
   own?: SiblingLibraryNamespace;
   /** Sibling libraries sharing a multi-library group compile. */
   siblings?: readonly SiblingLibraryNamespace[];
+  /** Filled with each declaration of the sources that `NS.X` names past a variable X, by upper-cased library. */
+  hiddenBySources?: Map<string, Set<string>>;
   /** Explicit logical source file -> owning library for a group compile. */
   sourceOwners?: ReadonlyMap<string, string>;
 }
@@ -830,6 +832,14 @@ export function lowerLibraryNamespaces(
       // A list named like its library: `LA.g` is the library's global g either way
       if (options.enabled && listed.toUpperCase() === member) {
         if (!locals.has(member)) return undefined;
+        // Without lists the library's g is reached by a C++ name of its own
+        if (
+          options.globalLists?.enabled === false &&
+          (options.hiddenBySources !== undefined ||
+            space?.emittedValueNames.has(member) === true)
+        ) {
+          return undefined;
+        }
         const emitted = space?.emittedValueNames.get(member) ?? second;
         return {
           path: [first, emitted, ...path.slice(2)],
@@ -1106,6 +1116,36 @@ export function lowerLibraryNamespaces(
       );
       return undefined;
     }
+    const recordedEmitted =
+      expected === "type"
+        ? (info.emittedTypeNames.get(upper) ??
+          // The C++ name of a global beside the type is not the type's
+          (info.types?.has(upper) === true
+            ? undefined
+            : (info.emittedValueNames.get(upper) ??
+              info.emittedFunctionNames.get(upper))))
+        : expected === "call"
+          ? (info.emittedFunctionNames.get(upper) ??
+            info.emittedValueNames.get(upper) ??
+            info.emittedTypeNames.get(upper))
+          : (info.emittedValueNames.get(upper) ??
+            info.emittedFunctionNames.get(upper) ??
+            info.emittedTypeNames.get(upper));
+    if (info.source === true && locals.has(upper)) {
+      if (
+        recordedEmitted !== undefined &&
+        !locals.has(recordedEmitted.toUpperCase())
+      ) {
+        renamedDeclarations.set(recordedEmitted, {
+          library: info.library,
+          upper,
+        });
+        return recordedEmitted;
+      }
+      const library = info.library.toUpperCase();
+      const found = options.hiddenBySources?.get(library) ?? new Set<string>();
+      options.hiddenBySources?.set(library, found.add(upper));
+    }
     const refOwner = ownerOfSpan(span);
     const selfTarget =
       nsUpper === ownNamespace ||
@@ -1146,21 +1186,6 @@ export function lowerLibraryNamespaces(
         return undefined;
       }
     }
-    const recordedEmitted =
-      expected === "type"
-        ? (info.emittedTypeNames.get(upper) ??
-          // The C++ name of a global beside the type is not the type's
-          (info.types?.has(upper) === true
-            ? undefined
-            : (info.emittedValueNames.get(upper) ??
-              info.emittedFunctionNames.get(upper))))
-        : expected === "call"
-          ? (info.emittedFunctionNames.get(upper) ??
-            info.emittedValueNames.get(upper) ??
-            info.emittedTypeNames.get(upper))
-          : (info.emittedValueNames.get(upper) ??
-            info.emittedFunctionNames.get(upper) ??
-            info.emittedTypeNames.get(upper));
     const owning = archives.find((a) => a.manifest.name === info.library);
     const firstOwner = owner.get(upper);
     // Its C++ name is an earlier library's too (`MID__L`, `SQRT_`): renamed beside it
@@ -1966,6 +1991,51 @@ function reportedOnce(errors: readonly CompileError[]): CompileError[] {
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * The declarations of a group's (or one library's own) sources that a
+ * qualified name reaches past a variable of their name (`LA.g` beside a local
+ * g), by upper-cased library: each needs a C++ name of its own. Found on a copy.
+ */
+export function declarationsHiddenByVariables(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+  options: Pick<
+    LibraryNamespaceOptions,
+    "siblings" | "own" | "sourceOwners" | "globalLists"
+  >,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const found = new Map<string, Set<string>>();
+  const declared = new Set(
+    [...(options.siblings ?? []), ...(options.own ? [options.own] : [])]
+      .flatMap((s) => [...s.names])
+      .map((n) => n.toUpperCase()),
+  );
+  let hides = false;
+  walkAST(ast, (n) => {
+    if (n.kind === "VarBlock") {
+      return !hides && (n as VarBlock).blockType !== "VAR_GLOBAL";
+    }
+    hides ||=
+      n.kind === "VarDeclaration" &&
+      (n as VarDeclaration).names.some((v) => declared.has(v.toUpperCase()));
+    return !hides;
+  });
+  // A base from an archive may have a member of such a name
+  const blocks = new Set(ast.functionBlocks.map((b) => b.name.toUpperCase()));
+  hides ||= ast.functionBlocks.some(
+    (b) => b.extends !== undefined && !blocks.has(b.extends.toUpperCase()),
+  );
+  if (!hides) return found;
+  lowerLibraryNamespaces(structuredClone(ast), archives, {
+    ...options,
+    clashRenames: new Map(),
+    enabled: true,
+    featureMessage: () => "",
+    hiddenBySources: found,
+  });
+  return found;
 }
 
 /**

@@ -80,6 +80,7 @@ import {
   groupedOperand,
   isNarrowUnsigned,
   mayLeaveSubrangeBase,
+  unsignedDifferenceOf,
   signedComputeType,
   getChildren,
   isEnArgument,
@@ -234,6 +235,7 @@ import {
 import {
   externalPointerName,
   mangledMemberName,
+  renamedMember,
   memberFunctionNamesByFB,
   typesPastMethods,
   collisionScope,
@@ -6634,10 +6636,11 @@ export class CodeGenerator {
     /** The METHOD's or FUNCTION's collision scope (collisionScope, member-mangling.ts). */
     scope?: string,
   ): string {
+    const collisions = collisionsIn(this.ast, scope);
     return (this.isUserDefinedType(typeName) &&
       name.toUpperCase() === typeName.toUpperCase()) ||
-      collisionsIn(this.ast, scope)?.has(name.toUpperCase()) === true
-      ? `${name}_`
+      collisions?.has(name.toUpperCase()) === true
+      ? renamedMember(name, collisions)
       : name;
   }
 
@@ -9786,10 +9789,7 @@ export class CodeGenerator {
     struct: string,
   ): string {
     return (
-      field.libraryCppName ??
-      (this.needsFieldMangling(name, field.type.name, struct)
-        ? `${name}_`
-        : name)
+      field.libraryCppName ?? this.fieldCppName(name, field.type.name, struct)
     );
   }
 
@@ -11973,6 +11973,11 @@ export class CodeGenerator {
       exactIntegerValue(e) ??
       untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
     const constant = valueExpr === undefined ? undefined : folded(valueExpr);
+    const difference = valueExpr && unsignedDifferenceOf(valueExpr);
+    const store =
+      difference !== undefined
+        ? `iec_subrange_store_wrapped<${difference}_t>`
+        : "iec_subrange_store";
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
@@ -11987,7 +11992,7 @@ export class CodeGenerator {
       ) {
         return undefined;
       }
-      return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
+      return `strucpp::${store}(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
     const lo = folded(decl.definition.lowerBound);
@@ -12002,7 +12007,7 @@ export class CodeGenerator {
       return undefined;
     }
     // Qualified: a variable named SR_MIN or SR_MAX would hide the bound
-    return `strucpp::iec_subrange_store(${value}, ::strucpp::${decl.name}_MIN, ::strucpp::${decl.name}_MAX, "${shown}", ${this.faultSite(site)})`;
+    return `strucpp::${store}(${value}, ::strucpp::${decl.name}_MIN, ::strucpp::${decl.name}_MAX, "${shown}", ${this.faultSite(site)})`;
   }
 
   /**
@@ -19288,9 +19293,7 @@ export class CodeGenerator {
           const fieldCppName =
             this.bitMemberPath(currentType, field) ??
             this.hiddenMemberQualifier(currentType, field) +
-              (this.needsFieldMangling(field, fieldType, currentType)
-                ? `${field}_`
-                : field);
+              this.fieldCppName(field, fieldType, currentType);
           if (i > 0) result += ".";
           result += fieldCppName;
           if (this.isRefInOutMember(currentType, field)) {
@@ -19349,9 +19352,7 @@ export class CodeGenerator {
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName =
             this.bitMemberPath(currentType, field) ??
-            (this.needsFieldMangling(field, fieldType, currentType)
-              ? `${field}_`
-              : field);
+            this.fieldCppName(field, fieldType, currentType);
           if (i > 0) result += ".";
           result += fieldCppName;
           if (this.isRefInOutMember(currentType, field)) {
@@ -22378,9 +22379,7 @@ export class CodeGenerator {
         const fieldCppName =
           this.bitMemberPath(bitOwner, field) ??
           this.hiddenMemberQualifier(currentType, field) +
-            (this.needsFieldMangling(field, fieldType, currentType)
-              ? `${field}_`
-              : field);
+            this.fieldCppName(field, fieldType, currentType);
         bitOwner = this.bitFieldType(bitOwner, field);
         result += `.${fieldCppName}`;
         if (this.isRefInOutMember(currentType, field)) {
@@ -22536,9 +22535,7 @@ export class CodeGenerator {
           const fieldCppName =
             this.bitMemberPath(bitOwner, step.name) ??
             this.hiddenMemberQualifier(currentType, step.name) +
-              (this.needsFieldMangling(step.name, fieldType, currentType)
-                ? `${step.name}_`
-                : step.name);
+              this.fieldCppName(step.name, fieldType, currentType);
           bitOwner = this.bitFieldType(bitOwner, step.name);
           // Array elements store T directly — always use . for field access
           result += `.${fieldCppName}`;
@@ -23424,9 +23421,7 @@ export class CodeGenerator {
             name: name.toUpperCase(),
             member:
               this.bitMemberPath(upper, name) ??
-              (this.needsFieldMangling(name, field.type.name, upper)
-                ? `${name}_`
-                : name),
+              this.fieldCppName(name, field.type.name, upper),
           })),
         );
       }
@@ -23628,9 +23623,7 @@ export class CodeGenerator {
       for (const name of field.names) {
         const member =
           this.bitMemberPath(typeName, name) ??
-          (this.needsFieldMangling(name, field.type.name, typeName)
-            ? `${name}_`
-            : name);
+          this.fieldCppName(name, field.type.name, typeName);
         const fl = `${l}.${member}`;
         const fr = `${r}.${member}`;
         const rows = this.arrayRowsEqual(field.type, fl, fr, depth, library);
@@ -25730,11 +25723,11 @@ export class CodeGenerator {
       field.names.flatMap((name) => {
         // A BIT member is one bit of a byte it shares
         if (this.bitMemberPath(type.name, name) !== undefined) return [];
-        const member = `${item}.${
-          this.needsFieldMangling(name, field.type.name, type.name)
-            ? `${name}_`
-            : name
-        }`;
+        const member = `${item}.${this.fieldCppName(
+          name,
+          field.type.name,
+          type.name,
+        )}`;
         return (
           this.memberSwap(field.type, member, depth + 1, struct.library) ??
           `::strucpp::detail::iec_swap_bytes(${member});`
@@ -28958,7 +28951,7 @@ export class CodeGenerator {
               ? this.refTarget(read, f, expr)
               : read;
         } else {
-          const name = `${this.hiddenMemberQualifier(ct, f)}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+          const name = `${this.hiddenMemberQualifier(ct, f)}${this.fieldCppName(f, ft, ct)}`;
           object = object === undefined ? `this->${name}` : `${object}.${name}`;
           // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
           if (
@@ -28995,7 +28988,7 @@ export class CodeGenerator {
               ? this.refTarget(read, f, expr)
               : read;
         } else {
-          const name = `${this.hiddenMemberQualifier(ct, f)}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+          const name = `${this.hiddenMemberQualifier(ct, f)}${this.fieldCppName(f, ft, ct)}`;
           object =
             object === undefined ? `this->${ct}::${name}` : `${object}.${name}`;
           // `SUPER.rf.P`: a REFERENCE TO member reaches the object it is bound to
@@ -29358,7 +29351,17 @@ export class CodeGenerator {
                         : this.currentFBInterfaceMethods,
                 }))
           ) {
-            this.memberMangledNames.set(name.toUpperCase(), `${name}_`);
+            this.memberMangledNames.set(
+              name.toUpperCase(),
+              renamedMember(
+                name,
+                block.blockType === "VAR_EXTERNAL"
+                  ? undefined
+                  : stackBlocks.includes(block)
+                    ? stackCollisions
+                    : memberCollisions,
+              ),
+            );
           }
         }
       }
@@ -31525,13 +31528,11 @@ export class CodeGenerator {
     fbTypeName: string | undefined,
   ): string {
     if (fbTypeName === undefined) return paramName;
-    return this.needsFieldMangling(
+    return this.fieldCppName(
       paramName,
       this.resolveMemberType(fbTypeName, paramName),
       fbTypeName,
-    )
-      ? `${paramName}_`
-      : paramName;
+    );
   }
 
   /**
@@ -31554,9 +31555,7 @@ export class CodeGenerator {
     // Mangled as the bitfield is declared (a member named like a type).
     const member =
       decl?.libraryCppName ??
-      (this.needsFieldMangling(name, decl?.type.name, ownerType)
-        ? `${name}_`
-        : name);
+      this.fieldCppName(name, decl?.type.name, ownerType);
     return `${bitRunMemberName(place.run)}.${member}`;
   }
 
@@ -31754,17 +31753,22 @@ export class CodeGenerator {
   }
 
   /**
-   * Check if a field access needs mangling — true when the field name collides
-   * with its type name (GCC -Wchanges-meaning) or with an interface method name.
+   * The C++ name of a field: renamed when it collides with its type name
+   * (GCC -Wchanges-meaning) or with an interface method name.
    *
    * Reaching a member through a named owner rather than from inside it, so the
    * interface methods come from that owner's entry.
    */
-  protected needsFieldMangling(
+  protected fieldCppName(
     fieldName: string,
     fieldTypeName: string | undefined,
     accessedType?: string,
-  ): boolean {
+  ): string {
+    // A name as an archive records it, in the letter case of the access
+    const asRecorded = (cpp: string): string =>
+      cpp.toUpperCase().startsWith(fieldName.toUpperCase())
+        ? fieldName + cpp.slice(fieldName.length)
+        : cpp;
     // An alias has no members of its own: those of the type it names count
     const parentTypeName = this.resolvedTypeName(accessedType);
     // A library member on the chain: the C++ name its archive records, if any
@@ -31773,7 +31777,7 @@ export class CodeGenerator {
         ? this.memberInChain(parentTypeName, fieldName)
         : undefined;
     if (chainMember?.library === true && chainMember.cppName !== undefined) {
-      return chainMember.cppName !== fieldName;
+      return asRecorded(chainMember.cppName);
     }
     const owner =
       chainMember?.block ??
@@ -31785,11 +31789,11 @@ export class CodeGenerator {
       owner?.toUpperCase() ?? "",
     );
     const recorded = libraryMembers?.get(fieldName.toUpperCase());
-    if (recorded !== undefined) return recorded !== fieldName;
+    if (recorded !== undefined) return asRecorded(recorded);
     const field = this.libraryFieldCppNames.get(
       `${(parentTypeName ?? "").toUpperCase()}.${fieldName.toUpperCase()}`,
     );
-    if (field !== undefined) return field !== fieldName;
+    if (field !== undefined) return asRecorded(field);
     // A library's member or STRUCT field: this unit's scopes do not rename it
     const ofLibrary =
       chainMember?.library === true ||
@@ -31797,7 +31801,7 @@ export class CodeGenerator {
       (parentTypeName !== undefined &&
         this.libraryTypeNames.has(parentTypeName.toUpperCase()) &&
         !this.isOwnStructType(parentTypeName));
-    return needsMemberMangling(fieldName, fieldTypeName, {
+    return mangledMemberName(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: ofLibrary ? undefined : this.shadowingNames(owner),
       declaredTypeName: ofLibrary ? undefined : this.declaredTypeName(),
@@ -32147,6 +32151,7 @@ export class CodeGenerator {
       !globalIsRenamed(upper) ||
       (this.currentScopeVarTypes.has(upper) &&
         !this.scopeExternalNames.has(upper)) ||
+      this.isInheritedMember(upper) ||
       !this.isNamespaceGlobal(upper)
     ) {
       return name;
@@ -32194,6 +32199,17 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /** Whether `upper` is a base's variable here, which hides a global of the name. */
+  private isInheritedMember(upper: string): boolean {
+    return (
+      this.currentFBExtends !== undefined &&
+      !this.scopeExternalNames.has(upper) &&
+      !this.stackExternalNames.has(upper) &&
+      (this.inheritsOwnMember(upper) ||
+        this.inheritedMemberTypeName(upper) !== undefined)
+    );
   }
 
   /** The global of an FB's VAR_EXTERNAL whose name a base's member, PRIVATE there, has too. */
@@ -32900,13 +32916,11 @@ export class CodeGenerator {
         ownerTypeName: string | undefined,
       ): string =>
         this.bitMemberPath(ownerTypeName, fieldName) ??
-        (this.needsFieldMangling(
+        this.fieldCppName(
           fieldName,
           this.resolveMemberType(ownerTypeName, fieldName),
           ownerTypeName,
-        )
-          ? `${fieldName}_`
-          : fieldName),
+        ),
       propertyName: (
         fieldName: string,
         ownerTypeName: string | undefined,

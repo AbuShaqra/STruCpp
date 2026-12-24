@@ -180,6 +180,7 @@ import {
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
   buildSiblingLibraryNamespaces,
+  declarationsHiddenByVariables,
   hiddenDeclarationRenames,
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
@@ -1343,9 +1344,15 @@ function renameNeededClashes(
     );
     const more: ClashRenames = new Map();
     for (const clash of shake.clashes) {
-      if (clash.declared !== undefined) continue;
+      const { declared: names } = clash;
+      // `Sqrt` and `SQRT_`: the program may name either, so neither is renamed
+      if (names?.some((n) => n.toUpperCase() !== names[0]!.toUpperCase())) {
+        continue;
+      }
       const first = archives.find((a) =>
-        (a.chunks ?? []).some((c) => c.name.toUpperCase() === clash.name),
+        names === undefined
+          ? (a.chunks ?? []).some((c) => c.name.toUpperCase() === clash.name)
+          : clash.libraries.includes(a.manifest.name),
       );
       if (
         first === undefined ||
@@ -1357,9 +1364,11 @@ function renameNeededClashes(
         if (lib === first.manifest.name) continue;
         const archive = archives.find((a) => a.manifest.name === lib);
         const declared =
-          archive === undefined
-            ? clash.name
-            : declaredNameOfEmitted(archive, clash.name);
+          names !== undefined
+            ? names[0]!.toUpperCase()
+            : archive === undefined
+              ? clash.name
+              : declaredNameOfEmitted(archive, clash.name);
         // Not renamable, or its new name taken: the clash is reported as before
         if (
           archive === undefined ||
@@ -3180,7 +3189,12 @@ function runPipeline(
       };
     }
 
-    ast = mergeCompilationUnits(units);
+    ast = mergeCompilationUnits(
+      units,
+      mergedOptions.libraryGroup !== undefined
+        ? groupOwnerOf(mergedOptions.libraryGroup)
+        : undefined,
+    );
     recordSourceTokens(ast, tokensByFile);
     const leavesUnusedOut =
       unusedDeclarationsEnabled &&
@@ -3353,6 +3367,19 @@ function runPipeline(
       namedElsewhere = (upper, kind): boolean =>
         outsideOfGroup(archives, 0).resolve("", upper) !== undefined ||
         (kind === "function" && isStandardFunctionName(upper));
+      const hidden = hasFeature(dialect.features, FEATURES.library_namespaces)
+        ? declarationsHiddenByVariables(ast, archives, {
+            siblings: buildSiblingLibraryNamespaces(ast, groupMetadata),
+            sourceOwners: groupOwnership.sourceOwners,
+            globalLists: {
+              enabled: hasFeature(
+                dialect.features,
+                FEATURES.named_global_lists,
+              ),
+              featureMessage: () => "",
+            },
+          })
+        : undefined;
       groupSharedPlan = planSharedDeclarationNames(
         hasFeature(dialect.features, FEATURES.library_namespaces)
           ? besideLoadedLibraries(groupOwnership, archives)
@@ -3364,6 +3391,7 @@ function runPipeline(
           outsideOfGroup(mergedOptions.libraries ?? [], stringDefaultLength),
         ),
         namedElsewhere,
+        hidden,
       );
       libraryReexports = groupSharedPlan.renames.flatMap((r) =>
         r.mergedInto === undefined
@@ -3564,6 +3592,18 @@ function runPipeline(
         mergedOptions.libraryName,
         sourcesByFile,
         mergedOptions.libraries ?? [],
+        ownNamespace !== undefined
+          ? declarationsHiddenByVariables(ast, mergedOptions.libraries ?? [], {
+              own: ownNamespace,
+              globalLists: {
+                enabled: hasFeature(
+                  dialect.features,
+                  FEATURES.named_global_lists,
+                ),
+                featureMessage: () => "",
+              },
+            })
+          : undefined,
       );
       const emitted = plannedEmittedNames(groupSharedPlan)?.get(
         mergedOptions.libraryName.toUpperCase(),

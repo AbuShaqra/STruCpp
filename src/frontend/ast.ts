@@ -1214,6 +1214,12 @@ export interface BinaryExpression extends TypedNode {
    * operand is signed, DINT when a signed one joins such an operand.
    */
   narrowUnsignedAs?: "UDINT" | "DINT";
+  /**
+   * Set by the type checker (feature unsigned_arithmetic) on a value with an
+   * unsigned difference in it: its integer type. Stored in a subrange at least
+   * as wide it is converted to the subrange's base type before the check.
+   */
+  unsignedDifference?: string;
   /** Set with `computeAs` UDINT (feature unsigned_arithmetic) on AND/OR/XOR of operands of at most 16 unsigned bits. */
   narrowBitwise?: true;
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */

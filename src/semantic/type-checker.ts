@@ -194,6 +194,7 @@ import {
   groupedOperand,
   isNarrowUnsigned,
   mayLeaveSubrangeBase,
+  unsignedDifferenceOf,
   signedComputeType,
   isEnEnoArgument,
   isEnoArgument,
@@ -10937,6 +10938,9 @@ export class TypeChecker {
         return undefined;
       }
       this.refuseIntegerBitwise(expr, leftType, rightType);
+      // A subrange's bits are those of its base type
+      leftType = this.subrangeInteger(leftType);
+      rightType = this.subrangeInteger(rightType);
       delete expr.computeAs;
       // Untyped constants only: typed by context, as before (BOOL here)
       // An untyped constant takes the type of the other operand when that is
@@ -11073,6 +11077,7 @@ export class TypeChecker {
       return enumResult;
     }
     if (type) expr.resolvedType = type;
+    this.markUnsignedDifference(expr);
     return type;
   }
 
@@ -11770,6 +11775,11 @@ export class TypeChecker {
         this.aliasBase((t as ElementaryType).name),
       )
     );
+  }
+
+  /** The base type of an integer subrange; `t` for any other type. */
+  private subrangeInteger(t: IECType): IECType {
+    return this.isIntegerType(t) ? t : (this.integerBaseOf(t) ?? t);
   }
 
   /** The integer type of a bit operation's operand, also a subrange's. */
@@ -13034,6 +13044,41 @@ export class TypeChecker {
       upper = this.aliasBase(def.baseType.name);
     }
     return upper;
+  }
+
+  /**
+   * Whether the parameter of `call` that its argument `name` is for takes a
+   * copy: no VAR_IN_OUT, REFERENCE TO or generic one, and one that is known.
+   */
+  takesValueOf(
+    call: FunctionCallExpression,
+    name: string | undefined,
+    scope: Scope,
+    fbName: string | undefined,
+  ): boolean {
+    this.currentFBName = fbName;
+    try {
+      const upper = name?.toUpperCase();
+      const arg = call.arguments.find((a) => a.name?.toUpperCase() === upper);
+      if (arg === undefined) return false;
+      if (this.isStandardFunctionCall(call, scope)) return true;
+      const input =
+        this.argumentBinding(call, scope)?.get(arg)?.input ??
+        this.argumentInputs(call, scope)?.find(
+          (i) => i.name.toUpperCase() === upper,
+        );
+      if (input === undefined) return false;
+      const { type } = input;
+      return (
+        !input.inOut &&
+        type.name !== ANY_TYPE_NAME &&
+        type.referenceKind !== "reference_to" &&
+        this.referencedType(this.resolveNamedType(type.name)) === undefined &&
+        !/^(ANY(_|$)|__VLA_)/i.test(type.name)
+      );
+    } finally {
+      this.currentFBName = undefined;
+    }
   }
 
   /**
@@ -33092,7 +33137,11 @@ export class TypeChecker {
     );
     if (range === undefined) return;
     const v = foldStoredConstant(value, scope);
-    if (v === undefined || (v >= range.lo && v <= range.hi)) return;
+    if (v === undefined) {
+      this.refuseWiderDifference(type.name, range, value);
+      return;
+    }
+    if (v >= range.lo && v <= range.hi) return;
     const stored =
       typeof target === "string"
         ? target
@@ -33102,6 +33151,26 @@ export class TypeChecker {
     const span = value.sourceSpan;
     this.addError(
       `The value ${v} is outside the subrange ${range.lo}..${range.hi}${stored}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** `s := ud - 5`, `s : INT(-10..10)`: an unsigned difference wider than the subrange's base type is not converted to it. */
+  private refuseWiderDifference(
+    name: string,
+    range: { lo: bigint; hi: bigint },
+    value: Expression,
+  ): void {
+    const from = unsignedDifferenceOf(value);
+    if (from === undefined) return;
+    const base = canonicalElementaryName(this.subrangeBase(name));
+    const bits = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
+    if (bits === undefined || UNSIGNED_BITS[from]! <= bits) return;
+    const span = value.sourceSpan;
+    this.addError(
+      `Cannot convert ${from} to ${base}(${range.lo}..${range.hi}): a difference of ${from} below 0 does not fit; convert it with ${from}_TO_${base}`,
       span.startLine,
       span.startCol,
       span.file,
@@ -50913,6 +50982,34 @@ export class TypeChecker {
     return this.wrappingDifferences(e)[0]?.bits;
   }
 
+  /** Sets `unsignedDifference`, from the operands' own: a long sum is not walked at each of its operators. */
+  private markUnsignedDifference(expr: BinaryExpression): void {
+    delete expr.unsignedDifference;
+    if (
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+      expr.resolvedType === undefined ||
+      expr.addressArithmetic === true ||
+      expr.narrowUnsignedAs === "DINT" ||
+      expr.divideAs !== undefined
+    ) {
+      return;
+    }
+    const holds = (e: Expression): boolean =>
+      unsignedDifferenceOf(e) !== undefined;
+    const found =
+      expr.operator === "-"
+        ? this.wrapsBelowZero(expr) !== undefined
+        : expr.operator === "/"
+          ? holds(expr.left)
+          : ["+", "*"].includes(expr.operator) &&
+            (holds(expr.left) || holds(expr.right));
+    if (!found) return;
+    const base = this.integerOrBitBase(expr.resolvedType);
+    if (base !== undefined && UNSIGNED_BITS[base] !== undefined) {
+      expr.unsignedDifference = base;
+    }
+  }
+
   /** The differences {@link wrapsBelowZero} finds in `e`, from the left. */
   private wrappingDifferences(
     e: Expression,
@@ -55462,10 +55559,17 @@ export class TypeChecker {
             this.joinsNegativeConstant(value, other)),
       ),
     );
+    // `SUB(ud, 5)` into a subrange is converted as `ud - 5` is
+    const wraps =
+      hasFeature(this.features, FEATURES.unsigned_arithmetic) &&
+      UNSIGNED_BITS[only] !== undefined &&
+      (operator === "-" ||
+        operands.some((value) => unsignedDifferenceOf(value) !== undefined));
     if (
       !mixedDivision &&
       !mixesReal &&
       !widens &&
+      !wraps &&
       types.size < 2 &&
       !/^U?S?INT$/.test(only)
     ) {

@@ -104,7 +104,20 @@ int main() {
       "r := b.M(us - 254);",
       "b.P := us - 254; r := b.P;",
     ];
-    expect(results(statements, options)).toEqual(statements.map(() => OUTSIDE));
+    // TwinCAT cuts an unsigned difference to the base type before the check
+    const cut = new Map([
+      ["r := FW(ui - 5);", "65534"],
+      ...statements
+        .filter((s) =>
+          /^(?!.*(?:SEL|ABS)).*(?:us - 254|ud - 4294967294|SUB)/.test(s),
+        )
+        .map((s): [string, string] => [s, "5"]),
+    ]);
+    expect(results(statements, options)).toEqual(
+      statements.map((s) =>
+        options === TWINCAT ? (cut.get(s) ?? OUTSIDE) : OUTSIDE,
+      ),
+    );
   });
 
   it.each(SETS)("inside the range keeps its value in %s", (_name, options) => {

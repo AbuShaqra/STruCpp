@@ -49,6 +49,8 @@ function orderClashes<T extends { name: string; sourceSpan: SourceSpan }>(
  */
 export function mergeCompilationUnits(
   units: CompilationUnit[],
+  /** The library of each unit of a group compile, whose TYPE names are still its own. */
+  libraryOf?: (unit: CompilationUnit) => string | undefined,
 ): CompilationUnit {
   if (units.length === 0) {
     return createCompilationUnit();
@@ -96,7 +98,20 @@ export function mergeCompilationUnits(
   // run by the AST builder can't see across. Re-run it on the merged unit; the
   // pass only fills declarations that still have no initialiser, so declarations
   // already resolved per-unit are untouched.
-  applyTypeDefaults(merged);
+  if (libraryOf === undefined) {
+    applyTypeDefaults(merged);
+    return merged;
+  }
+  // Two libraries of a group may declare one name: each library's own TYPEs
+  // here, those of its siblings once the shared names are told apart
+  const byLibrary = new Map<string | undefined, CompilationUnit[]>();
+  for (const unit of units) {
+    const library = libraryOf(unit);
+    const own = byLibrary.get(library);
+    if (own === undefined) byLibrary.set(library, [unit]);
+    else own.push(unit);
+  }
+  for (const own of byLibrary.values()) mergeCompilationUnits(own);
 
   return merged;
 }
