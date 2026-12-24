@@ -148,7 +148,6 @@ describe("the type of a VAR_IN_OUT's argument", () => {
   S : STRUCT a : DINT; END_STRUCT
   E : (EA, EB);
   PI : POINTER TO INT;
-  RI : REF_TO INT;
   AR : ARRAY[0..1] OF INT;
 END_TYPE
 INTERFACE ITF
@@ -214,10 +213,7 @@ END_PROGRAM
     ["DT", "DATE"],
     ["INT", "REF_TO INT"],
     ["B2", "B1"],
-    ["POINTER TO INT", "REF_TO INT"],
-    ["PI", "REF_TO INT"],
-    ["PI", "RI"],
-    ["POINTER TO S", "REF_TO S"],
+    ["POINTER TO POINTER TO INT", "REF_TO REF_TO INT"],
     ["POINTER TO ARRAY[0..1] OF INT", "POINTER TO INT"],
   ])("refuses an in-out %s given a %s", (param, arg) => {
     for (const set of [{}, { twincat: true }] as const) {
@@ -462,7 +458,8 @@ PROGRAM Main
 VAR
   s : ARRAY[0..4] OF SQ; w : LWORD; lt : LTIME := LTIME#1s;
   ob : OwnB; lb : LibB; ot : OwnT; lt2 : LibT;
-  d : Derived; pd : POINTER TO Derived; o : ARRAY[0..9] OF DINT;
+  d : Derived; pd : POINTER TO Derived;
+  r : REF_TO SQ; o : ARRAY[0..10] OF DINT;
 END_VAR
 w := ADR(s[0]);
 OwnF(w); ob(p := w); LibF(p := w); lb(w);
@@ -471,10 +468,12 @@ o[4] := TO_DINT(w = ADR(s[4]));
 ot(t := lt); lt2(t := lt);
 o[5] := TO_DINT(lt = LTIME#5s);
 pd := ADR(d); OwnD(pd); o[6] := d.i; d.i := 0; LibD(pd); o[7] := d.i;
+r := REF(s[2]); r^.a := 0; OwnF(r); lb(r); LibF(r); r := REF(s[3]); r^.a := 5; ob(r);
+o[8] := s[2].a + s[4].a; o[9] := s[3].a; o[10] := TO_DINT(r = REF(s[4]));
 END_PROGRAM
 `;
-    expect(run(source, 8, { lib: types + callees("Lib") })).toBe(
-      "1 10 1 10 1 1 7 7",
+    expect(run(source, 11, { lib: types + callees("Lib") })).toBe(
+      "1 10 1 10 1 1 7 7 2 15 1",
     );
   });
 

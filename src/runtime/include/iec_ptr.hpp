@@ -35,6 +35,7 @@ namespace strucpp {
 
 // Forward declare IECVar for arithmetic overloads
 template<typename T> class IECVar;
+template<typename T> class IEC_REF_TO;
 
 namespace detail {
 /**
@@ -95,6 +96,13 @@ public:
     template<typename U>
     IEC_Ptr& operator=(IEC_Ptr<U> other) noexcept {
         ptr_ = other.get_void();
+        return *this;
+    }
+
+    // A REF_TO passed to a POINTER TO in-out: the address it holds
+    template<typename U>
+    IEC_Ptr& operator=(const IEC_REF_TO<U>& other) noexcept {
+        ptr_ = const_cast<void*>(static_cast<const volatile void*>(other.get()));
         return *this;
     }
 

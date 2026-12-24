@@ -289,6 +289,13 @@ public:
         return *this;
     }
 
+    /** The address back from a POINTER TO in-out this REF_TO was passed to. */
+    template<typename U>
+    IEC_REF_TO& operator=(const IEC_Ptr<U>& other) noexcept {
+        ptr_ = static_cast<pointer_type>(other.get_void());
+        return *this;
+    }
+
     /**
      * Get the pointer (for internal use)
      */

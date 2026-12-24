@@ -28954,6 +28954,16 @@ export class TypeChecker {
     const arg = this.inOutValueKind(argType);
     if (param === undefined || arg === undefined) return false;
     const refuse = (detail = ""): true => {
+      // The argument's own check may have refused it already
+      const { startLine, startCol, file } = value.sourceSpan;
+      if (
+        this.errors.some(
+          (e) =>
+            e.line === startLine && e.column === startCol && e.file === file,
+        )
+      ) {
+        return true;
+      }
       const written = (t: AccessType): string =>
         this.inOutTypeText(t).toUpperCase();
       this.addError(
@@ -28971,14 +28981,14 @@ export class TypeChecker {
     if (param === "block" && arg === "block") {
       return !this.isBlockOrBase(input.type.name, argType.name) && refuse();
     }
+    // A REF_TO T for a POINTER TO T: its address is copied
+    if (param === "pointer" && this.isReferenceToPointee(input.type, argType)) {
+      return false;
+    }
     if (param === "pointer" && arg === "pointer") {
       return this.pointeesDiffer(input.type, argType) && refuse();
     }
     if (param === arg && param !== "temporal") return false;
-    // Refused by validateReferenceValue
-    if (input.type.referenceKind === "ref_to" && arg === "pointer") {
-      return false;
-    }
     const elementaryName = (t: AccessType): string =>
       canonicalElementaryName(this.aliasBase(t.name).toUpperCase());
     const numeric = (k: InOutValueKind): boolean =>
@@ -29038,16 +29048,48 @@ export class TypeChecker {
     name: string;
     kind: InOutValueKind | undefined;
   } {
-    const { chain, base } = this.aliasExpandedShape(
+    const { base } = this.aliasExpandedShape(
       this.referenceShapeOfType(t) ?? { chain: [], base: t.name },
     );
-    if (chain.length === 0 && t.arrayDimensions !== undefined) {
-      return { name: this.inOutTypeText(t), kind: "array" };
+    if (t.arrayDimensions !== undefined) {
+      const target: AccessType = { ...t, referenceKind: "none" };
+      delete target.referenceChain;
+      return { name: this.inOutTypeText(target), kind: "array" };
     }
     return {
       name: this.aliasBase(base).toUpperCase(),
       kind: this.inOutValueKind({ name: base, referenceKind: "none" }),
     };
+  }
+
+  /** `arg` is a REF_TO of what the POINTER TO `param` points to, or of a block derived from it. */
+  private isReferenceToPointee(param: AccessType, arg: AccessType): boolean {
+    const expand = (t: AccessType): ReferenceShape => {
+      const shape = this.aliasExpandedShape(
+        this.referenceShapeOfType(t) ?? { chain: [], base: t.name },
+      );
+      // A POINTER TO an ARRAY written in place
+      const kind = t.referenceKind ?? "none";
+      return shape.chain.length === 0 && kind !== "none"
+        ? { ...shape, chain: [kind] }
+        : shape;
+    };
+    const p = expand(param);
+    const a = expand(arg);
+    if (
+      a.chain[0] !== "ref_to" ||
+      p.chain.slice(1).join() !== a.chain.slice(1).join()
+    ) {
+      return false;
+    }
+    const [target, given] = [this.pointeeOf(param), this.pointeeOf(arg)];
+    return (
+      target.name === given.name ||
+      (p.chain.length === 1 &&
+        target.kind === "block" &&
+        given.kind === "block" &&
+        this.isBlockOrBase(target.name, given.name))
+    );
   }
 
   /** Two pointers to different composite types, or to an ARRAY and another value. */
@@ -29080,7 +29122,7 @@ export class TypeChecker {
       return undefined;
     }
     const kind = this.inOutValueKind(arg);
-    if (kind !== "integer") {
+    if (kind !== "integer" && !this.isReferenceToPointee(param, arg)) {
       if (kind !== "pointer") return undefined;
       const [p, a] = [this.pointeeOf(param), this.pointeeOf(arg)];
       if (p.kind !== "block" || a.kind !== "block" || p.name === a.name) {
