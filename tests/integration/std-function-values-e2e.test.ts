@@ -351,3 +351,42 @@ END_PROGRAM
     }
   });
 });
+
+const MUX_VARS =
+  "d : DINT := 65536; l : LINT := 4294967297; ud : UDINT := 1; ul : ULINT := 18446744073709551615; ui : UINT := 65535; m : DINT := -1;";
+
+describe("MUX selector", () => {
+  it("takes every integer type without a warning", () => {
+    for (const [, options] of [
+      ...SETS,
+      ["strict", { strict: true }] as const,
+    ]) {
+      for (const k of ["d", "l", "ud", "ul", "ui", "LINT#1"]) {
+        expect(
+          messages(`${MUX_VARS} r : INT;`, `r := MUX(${k}, 10, 20);`, options),
+        ).toEqual({ errors: [], warnings: [] });
+      }
+    }
+  });
+
+  it.skipIf(!hasGpp)(
+    "is taken whole: out of range gives the last input",
+    () => {
+      const source = `
+TYPE LONG : DINT; SR : DINT(0..100000); S : STRUCT a : INT := MUX(DINT#65536, 10, 20, 30); END_STRUCT; END_TYPE
+PROGRAM Main
+VAR r : ARRAY[1..12] OF LINT; ${MUX_VARS} a : LONG := 65536; s : SR := 65537; q : S; t : TIME; END_VAR
+r[1] := MUX(d, 10, 20, 30); r[2] := MUX(l, 10, 20, 30); r[3] := MUX(ud, 10, 20, 30);
+r[4] := MUX(ul, 10, 20, 30); r[5] := MUX(ui, 10, 20, 30); r[6] := MUX(m, 10, 20, 30);
+r[7] := MUX(IN1 := 20, K := ud, IN0 := 10); r[8] := MUX(65536, 10, 20, 30); r[9] := MUX(a, 10, 20, 30);
+r[10] := MUX(s, 10, 20, 30); r[11] := q.a; t := MUX(d, T#1s, T#2s); r[12] := TIME_TO_LINT(t);
+END_PROGRAM
+`;
+      for (const [, options] of SETS) {
+        expect(run(source, 12, options)).toEqual(
+          "30 30 20 30 30 30 20 30 30 30 30 2000".split(" "),
+        );
+      }
+    },
+  );
+});

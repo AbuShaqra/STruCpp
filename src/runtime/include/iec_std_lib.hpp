@@ -806,6 +806,14 @@ inline detail::iec_str_common_t<T, U, Args...> MUX(
         detail::iec_str_as<R>(rest)...);
 }
 
+/** A MUX selector wider than INT, clamped so that one out of range stays out of range. */
+template<typename K>
+inline IEC_INT iec_mux_selector(const K& k) noexcept {
+    const auto v = iec_unwrap(k);
+    if (v < 0) return IEC_INT(static_cast<INT_t>(-1));
+    return IEC_INT(static_cast<INT_t>(v > 32767 ? 32767 : v));
+}
+
 /** The first POINTER TO among the inputs of a MUX. */
 template<typename T, typename... Rest>
 struct first_pointer : first_pointer<Rest...> {};

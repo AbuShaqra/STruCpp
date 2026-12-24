@@ -40124,6 +40124,14 @@ export class TypeChecker {
       // Check specific type constraint
       if (param.constraint === "specific" && param.specificType) {
         const specUpper = param.specificType.toUpperCase();
+        // K of MUX is ANY_INT (IEC 61131-3 Table 32): code generation clamps a wide one
+        if (
+          nameUpper === "MUX" &&
+          param.name === "K" &&
+          this.integerBaseOf(argType) !== undefined
+        ) {
+          continue;
+        }
         if (argTypeName.toUpperCase() !== specUpper) {
           const specType = this.elementaryTypes[specUpper];
           // Allow implicit widening to the specific type

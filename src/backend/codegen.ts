@@ -21687,6 +21687,26 @@ export class CodeGenerator {
     }
   }
 
+  /** A MUX selector that may exceed INT, clamped in its own type: out of range takes the last input. */
+  private clampMuxSelector(args: string[], expr: FunctionCallExpression): void {
+    const index = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || a.name.toUpperCase() === "K"),
+    );
+    const selector = expr.arguments[index]?.value;
+    if (selector === undefined) return;
+    const constant = untypedIntegerConstant(selector)?.value;
+    const type = this.baseTypeName(selector);
+    const fits =
+      constant !== undefined
+        ? constant >= -32768n && constant <= 32767n
+        : type === undefined ||
+          ["SINT", "INT", "USINT", "BYTE", "BOOL"].includes(type) ||
+          getTypeBits(type) === undefined;
+    if (!fits) args[index] = `strucpp::iec_mux_selector(${args[index]})`;
+  }
+
   /**
    * MUX inputs of integer types of different widths, each passed at the
    * widest: the runtime takes the first two inputs' type for the result.
@@ -22938,7 +22958,10 @@ export class CodeGenerator {
           }
         }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
-        if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
+        if (nameUpper === "MUX") {
+          this.clampMuxSelector(args, expr);
+          this.widenMuxInputs(args, expr);
+        }
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           this.widenTemporalInputs(args, expr);
         }
