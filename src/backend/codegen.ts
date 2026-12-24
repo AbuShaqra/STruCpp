@@ -18391,7 +18391,13 @@ export class CodeGenerator {
    * UNION member, another type) rather than bound to it.
    */
   private isCopiedArgument(a: Argument): boolean {
-    if (a.inOutCopy === true || a.inOutBindsTarget === true) return true;
+    if (
+      a.inOutCopy === true ||
+      a.negated === true ||
+      a.inOutBindsTarget === true
+    ) {
+      return true;
+    }
     const v = a.value;
     if (v.kind !== "VariableExpression") return false;
     if (v.unionMember === true) return true;

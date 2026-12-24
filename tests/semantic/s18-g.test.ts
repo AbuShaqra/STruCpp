@@ -27,7 +27,7 @@ b3 := EQ(MAX(SHL(1, 40), li), li);
 b4 := EQ(MIN(SHL(1, 40) + 1, li), li);
 b5 := EQ(LIMIT(0, SHL(1, 40), li + 1), li);
 b6 := EQ(SEL(TRUE, li, SHL(1, 40)), li);
-b7 := EQ(MUX(FALSE, li, SHL(1, 40)), li);
+b7 := EQ(MUX(0, li, SHL(1, 40)), li);
 END_PROGRAM`;
 
 describe("G1/G2: comparison width in operator and function forms", () => {
