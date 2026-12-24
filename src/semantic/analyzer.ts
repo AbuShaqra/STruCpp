@@ -10241,9 +10241,10 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A TYPE that names itself through aliases, or a STRUCT or ARRAY type that
-   * holds itself by value (not through a POINTER TO or REFERENCE TO), has no
-   * size: one error per cycle, at the first of its types declared.
+   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type or
+   * FUNCTION_BLOCK that holds itself by value (not through a POINTER TO or
+   * REFERENCE TO), has no size: one error per cycle, at the first of its types
+   * declared. A cycle of EXTENDS alone is refuseCircularExtends's.
    */
   private validateTypeContainmentCycles(ast: CompilationUnit): void {
     // A recovered declaration may carry an elementary name: no TYPE of its own
@@ -10252,6 +10253,15 @@ export class SemanticAnalyzer {
         .filter((t) => ELEMENTARY_TYPES[t.name.toUpperCase()] === undefined)
         .map((t) => [t.name.toUpperCase(), t]),
     );
+    const blocks = new Map(
+      ast.functionBlocks
+        .filter((fb) => !types.has(fb.name.toUpperCase()))
+        .map((fb) => [fb.name.toUpperCase(), fb]),
+    );
+    const declared = (
+      name: string,
+    ): TypeDeclaration | FunctionBlockDeclaration | undefined =>
+      types.get(name) ?? blocks.get(name);
     const held = (type: {
       name: string;
       referenceKind?: string;
@@ -10268,8 +10278,40 @@ export class SemanticAnalyzer {
       }
       return type.name.toUpperCase();
     };
-    /** The types a TYPE holds by value, with the field leading to each. */
+    const heldBy = (
+      declarations: readonly VarDeclaration[],
+    ): Array<{ type: string; via: string }> =>
+      declarations.flatMap((d) => {
+        const t = held(d.type);
+        return t === undefined
+          ? []
+          : d.names.map((n) => ({ type: t, via: `.${n}` }));
+      });
+    /** The types a TYPE or block holds by value, with the field leading to each. */
     const holds = (name: string): Array<{ type: string; via: string }> => {
+      const fb = blocks.get(name);
+      if (fb !== undefined) {
+        const members = (
+          varBlocks: readonly VarBlock[],
+          kinds: readonly string[],
+        ): Array<{ type: string; via: string }> =>
+          varBlocks
+            // A VAR_STAT is no part of the instance
+            .filter((b) => kinds.includes(b.blockType) && b.isStatic !== true)
+            .flatMap((b) => heldBy(b.declarations));
+        return [
+          ...(fb.extends !== undefined
+            ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
+            : []),
+          ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),
+          ...fb.methods.flatMap((m) =>
+            members(m.varBlocks, ["VAR_INST"]).map((x) => ({
+              type: x.type,
+              via: `.${m.name}${x.via}`,
+            })),
+          ),
+        ];
+      }
       const def = types.get(name)?.definition;
       if (def === undefined) return [];
       switch (def.kind) {
@@ -10284,19 +10326,14 @@ export class SemanticAnalyzer {
             : [];
         }
         case "StructDefinition":
-          return def.fields.flatMap((f) => {
-            const t = held(f.type);
-            return t === undefined
-              ? []
-              : f.names.map((n) => ({ type: t, via: `.${n}` }));
-          });
+          return heldBy(def.fields);
         default:
           return [];
       }
     };
     const reported = new Set<string>();
     const done = new Set<string>();
-    for (const start of types.keys()) {
+    for (const start of [...types.keys(), ...blocks.keys()]) {
       if (done.has(start)) continue;
       // Depth-first: a type met again on the current path closes a cycle
       const path: Array<{ type: string; via: string }> = [];
@@ -10305,11 +10342,14 @@ export class SemanticAnalyzer {
         if (onPath.has(name)) {
           const from = path.findIndex((p) => p.type === name);
           const cycle = path.slice(from);
+          if ([...cycle.slice(1), { via }].every((c) => c.via === " EXTENDS")) {
+            return;
+          }
           const key = [...cycle.map((c) => c.type)].sort().join(",");
           if (reported.has(key)) return;
           reported.add(key);
           const first = cycle
-            .map((c) => types.get(c.type)!)
+            .map((c) => declared(c.type)!)
             .sort(
               (a, b) =>
                 a.sourceSpan.startLine - b.sourceSpan.startLine ||
@@ -10318,18 +10358,21 @@ export class SemanticAnalyzer {
           const steps = [...cycle.slice(1), { type: name, via }]
             .map(
               (c) =>
-                `${c.via === "" ? " -> " : c.via + " -> "}${types.get(c.type)!.name}`,
+                `${c.via === "" ? " -> " : c.via === " EXTENDS" ? " EXTENDS " : c.via + " -> "}${declared(c.type)!.name}`,
             )
             .join("");
+          const holder = declared(cycle[0]!.type)!.name;
           this.addError(
-            `TYPE '${types.get(cycle[0]!.type)!.name}' holds itself (${types.get(cycle[0]!.type)!.name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            blocks.has(cycle[0]!.type)
+              ? `FUNCTION_BLOCK '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+              : `TYPE '${holder}' holds itself (${holder}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
             first.sourceSpan.file,
           );
           return;
         }
-        if (done.has(name) || !types.has(name)) return;
+        if (done.has(name) || declared(name) === undefined) return;
         onPath.add(name);
         path.push({ type: name, via });
         for (const next of holds(name)) visit(next.type, next.via);
