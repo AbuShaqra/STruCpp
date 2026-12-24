@@ -12032,8 +12032,11 @@ export class CodeGenerator {
     );
   }
 
-  /** An output's value `code` as the capture target `arg` stores it (enumCapture). */
-  private capturedEnum(arg: Expression, code: string): string {
+  /** An output's value `code` as the capture target `arg` stores it (enumCapture, realCapture). */
+  private capturedValue(arg: Expression, code: string): string {
+    if (arg.realCapture !== undefined) {
+      return `strucpp::iec_real_store<${arg.realCapture}_t>(${code})`;
+    }
     const { base, from, target } = arg.enumCapture ?? {};
     return this.enumCasts(code, base, from, target);
   }
@@ -12060,7 +12063,7 @@ export class CodeGenerator {
     const value =
       from !== undefined && to !== undefined
         ? this.structBaseCopyExpression(tmp, from, to)
-        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
+        : this.capturedValue(arg, copyArg.negated ? `!${tmp}` : tmp);
     return {
       declaration: `${cppType} ${tmp};`,
       copyOut: `${this.propertySetterCall(write, value)};`,
@@ -12143,14 +12146,16 @@ export class CodeGenerator {
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
     if (
-      (addressInto !== undefined || arg.enumCapture !== undefined) &&
+      (addressInto !== undefined ||
+        arg.enumCapture !== undefined ||
+        arg.realCapture !== undefined) &&
       cppType !== undefined
     ) {
       const out = this.subrangeCopyOut(
         copyArg,
         addressInto !== undefined
           ? this.addressAsInteger(addressInto, tmp)
-          : this.capturedEnum(arg, tmp),
+          : this.capturedValue(arg, tmp),
       );
       const store = copyArg.sharedElement
         ? this.compositeGlobalStore(arg, out)
@@ -29584,7 +29589,7 @@ export class CodeGenerator {
         return;
       }
     }
-    source = this.capturedEnum(target, source);
+    source = this.capturedValue(target, source);
     if (
       target.structCaptureFrom !== undefined &&
       target.structCaptureTo !== undefined

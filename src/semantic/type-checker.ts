@@ -39063,7 +39063,7 @@ export class TypeChecker {
       return;
     }
     this.validateAssignment(boundType, paramType, value, output);
-    if (this.captureEnum(value, output)) arg.inOutCopy = true;
+    if (this.captureConversion(value, output)) arg.inOutCopy = true;
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
       paramType === undefined ? "" : typeNameUtil(paramType),
@@ -39102,12 +39102,14 @@ export class TypeChecker {
     return plain(a) !== plain(b) || x.max !== y.max;
   }
 
-  /** Keep on `target` the casts of the enumeration `output` captured into it; true when there are any. */
-  private captureEnum(target: Expression, output: Expression): boolean {
+  /** Keep on `target` how `output` is converted when captured: an enumeration's casts, a REAL into an integer alias. */
+  private captureConversion(target: Expression, output: Expression): boolean {
     delete target.enumCapture;
-    const { enumBaseCast, enumBaseFrom, enumTargetCast } = output;
+    delete target.realCapture;
+    const { enumBaseCast, enumBaseFrom, enumTargetCast, realStoredAs } = output;
+    if (realStoredAs !== undefined) target.realCapture = realStoredAs;
     if (enumBaseCast === undefined && enumTargetCast === undefined) {
-      return false;
+      return realStoredAs !== undefined;
     }
     target.enumCapture = {
       ...(enumBaseCast !== undefined ? { base: enumBaseCast } : {}),
@@ -45177,7 +45179,7 @@ export class TypeChecker {
           arg.value,
           output,
         );
-        this.captureEnum(arg.value, output);
+        this.captureConversion(arg.value, output);
         continue;
       }
       if (out !== undefined) {
@@ -45260,7 +45262,7 @@ export class TypeChecker {
       );
       if (pointerCapture !== "none") continue;
       this.validateAssignment(boundType, outType, arg.value, output);
-      this.captureEnum(arg.value, output);
+      this.captureConversion(arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),
         typeNameUtil(outType),
