@@ -48,6 +48,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
 import { libraryStNamespace } from "../semantic/library-namespaces.js";
 import {
@@ -365,7 +366,7 @@ export function planSharedDeclarationNames(
 }
 
 /** Upper-cased top-level names `manifest` declares. */
-function manifestNames(manifest: LibraryManifest): Set<string> {
+export function manifestNames(manifest: LibraryManifest): Set<string> {
   return new Set(
     [
       ...manifest.functions,
@@ -410,8 +411,21 @@ export function separateFromDependencies(
   const theirs: LibraryDeclarationOwner[] = [];
   for (const { manifest, ...archive } of dependencies) {
     const ns = libraryStNamespace({ manifest, ...archive }).toUpperCase();
+    // Built with an earlier `name`, it calls that one's X `X__NAME` beside its own
+    const usedHere = new Set(
+      archive.chunks.flatMap((c) =>
+        c.deps
+          .filter((d) => d.library.toUpperCase() === name.toUpperCase())
+          .map((d) => d.name.toUpperCase()),
+      ),
+    );
     for (const upper of manifestNames(manifest)) {
-      if (!written.has(`${ns}.${upper}`)) continue;
+      if (
+        !written.has(`${ns}.${upper}`) &&
+        !usedHere.has(clashRenamedName(upper, name))
+      ) {
+        continue;
+      }
       theirs.push(foreignDeclaration(upper, manifest.name));
     }
   }

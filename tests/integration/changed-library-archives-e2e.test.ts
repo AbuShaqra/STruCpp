@@ -220,4 +220,116 @@ Fb := LA.g * 10 + UPPER_BOUND(a, 1); END_FUNCTION\n`,
       }
     });
   });
+
+  describe("a library compiled again with archives that use its earlier build", () => {
+    const P = "TYPE P : STRUCT r : INT := 2; END_STRUCT; END_TYPE\n";
+    const I = "INTERFACE I METHOD A : INT END_METHOD END_INTERFACE\n";
+    const X = (n: number): string =>
+      `FUNCTION_BLOCK X IMPLEMENTS I METHOD PUBLIC A : INT A := ${n}; END_METHOD END_FUNCTION_BLOCK\n`;
+
+    /** The group with `name` compiled alone beside the others, its earlier archive among them or not. */
+    const rebuilt = (
+      sources: Record<string, string>,
+      name: string,
+      withEarlier: boolean,
+      features: string[],
+    ): StlibArchive[] => {
+      const archives = group(sources, features);
+      const others = archives.filter((a) => a.manifest.name !== name);
+      const again = library(
+        name,
+        sources[name]!,
+        withEarlier ? archives : others,
+        features,
+      );
+      expect(again.dependencies.map((d) => d.name)).not.toContain(name);
+      return archives.map((a) => (a.manifest.name === name ? again : a));
+    };
+
+    it.each([
+      ["LA", false, []],
+      ["LA", true, []],
+      ["LB", true, []],
+      ["LC", true, []],
+      ["LA", false, NAMESPACES],
+      ["LA", true, NAMESPACES],
+      ["LB", true, NAMESPACES],
+      ["LC", true, NAMESPACES],
+    ])(
+      "stays the one to declare what others share: %s, earlier build there: %s, %j",
+      (name, withEarlier, features) => {
+        const use = (f: string, factor: number): string =>
+          `FUNCTION ${f} : INT VAR_INPUT p : P; i : I; END_VAR ${f} := p.r * ${factor} + i.A(); END_FUNCTION\n`;
+        const libraries = rebuilt(
+          {
+            LA: P + I + X(1),
+            LB: P + I + use("Fb", 10),
+            LC: P + I + use("Fc", 100),
+          },
+          name,
+          withEarlier,
+          features,
+        );
+        const main = program("r := Fb(p, x) + Fc(p, x);", "p : P; x : X;");
+        expect(run(main, libraries, features)).toBe(222);
+      },
+    );
+
+    it("takes its sources' INTERFACE for the one another's block implements", () => {
+      const sources = {
+        LA: `${I}FUNCTION G : INT VAR i : I; x : X; END_VAR i := x; G := i.A(); END_FUNCTION\n`,
+        LB: X(5),
+      };
+      for (const features of [[], NAMESPACES]) {
+        for (const withEarlier of [false, true]) {
+          const libraries = rebuilt(sources, "LA", withEarlier, features);
+          expect(run(program("r := G();"), libraries, features)).toBe(5);
+        }
+      }
+    });
+
+    it.each(["LA", "LB"])(
+      "extends an INTERFACE of its name in the other: %s",
+      (name) => {
+        const sources = {
+          LA: `${I}FUNCTION U : INT VAR_INPUT i : I; END_VAR U := i.A(); END_FUNCTION
+FUNCTION V : INT VAR x : LB.X; END_VAR V := U(x) + x.B(); END_FUNCTION\n`,
+          LB: `INTERFACE I EXTENDS LA.I METHOD B : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK X IMPLEMENTS I METHOD PUBLIC A : INT A := 3; END_METHOD
+METHOD PUBLIC B : INT B := 40; END_METHOD END_FUNCTION_BLOCK\n`,
+        };
+        const libraries = rebuilt(sources, name, true, NAMESPACES);
+        expect(run(program("r := V();"), libraries)).toBe(43);
+      },
+    );
+
+    it("tells its STRUCT from the other library's of the name", () => {
+      const sources = {
+        LA: `TYPE S : STRUCT a : INT := 5; END_STRUCT; END_TYPE
+FUNCTION W : INT VAR b : LB.Bb; s : S; END_VAR b(s := s); W := b.q; END_FUNCTION\n`,
+        LB: `TYPE S : STRUCT z : LREAL; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Bb VAR_INPUT s : LA.S; END_VAR VAR_OUTPUT q : INT; END_VAR q := s.a; END_FUNCTION_BLOCK\n`,
+      };
+      const libraries = rebuilt(sources, "LA", true, NAMESPACES);
+      expect(run(program("r := W();"), libraries)).toBe(5);
+    });
+
+    it("is compiled as a group beside the group's earlier archives", () => {
+      const sources = { LA: P + I, LB: P + I + X(4) };
+      const first = group(sources, []);
+      const names = Object.keys(sources) as Array<keyof typeof sources>;
+      const again = compileLibraries(
+        { libraries: names.map((name) => ({ name, files: [`${name}.st`] })) },
+        names.map((name) => ({
+          library: name,
+          fileName: `${name}.st`,
+          source: sources[name],
+        })),
+        { dependencies: first },
+      );
+      expect(again.errors).toEqual([]);
+      const main = program("i := x; r := i.A() + p.r;", "p : P; i : I; x : X;");
+      expect(run(main, again.archives.map(reload), [])).toBe(6);
+    });
+  });
 });
