@@ -5203,7 +5203,8 @@ export class TypeChecker {
       !["SINT", "INT", "DINT", "LINT"].includes(source) ||
       !["USINT", "UINT", "UDINT", "ULINT"].includes(target) ||
       _isAssignable(to, from) ||
-      (isNarrowingConversion(target, source) && !this.inOutErrors)
+      // Only warned about, as in a statement
+      isNarrowingConversion(target, source)
     ) {
       return false;
     }
