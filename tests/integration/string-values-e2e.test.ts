@@ -247,6 +247,33 @@ END_PROGRAM
       "107 108 'llm' 'klA'",
     );
   });
+
+  it("a library's FUNCTION is called where the runtime has a template of its name", () => {
+    const lib = library(`TYPE S7 : STRING(7); END_TYPE
+FUNCTION UPPERCASE : STRING VAR_INPUT s : STRING; END_VAR UPPERCASE := 'own'; END_FUNCTION
+FUNCTION LOWERCASE : STRING VAR_INPUT s : STRING; n : INT := 3; END_VAR LOWERCASE := 'own'; END_FUNCTION
+FUNCTION TRIM : STRING(9) VAR_INPUT s : STRING(9); END_VAR TRIM := 'own'; END_FUNCTION
+FUNCTION CODE : INT VAR_INPUT s : S7; END_VAR CODE := 77; END_FUNCTION
+FUNCTION LEN : INT VAR_INPUT s : STRING; END_VAR LEN := 88; END_FUNCTION
+FUNCTION INNER : STRING VAR_INPUT s : STRING(10); END_VAR INNER := UPPERCASE(s); END_FUNCTION`);
+    const source = (
+      qualified: string,
+    ): string => `TYPE ST : STRUCT m : STRING(6); END_STRUCT; END_TYPE
+PROGRAM Main
+VAR k : STRING(10) := 'k'; s : STRING := 'kk'; t : ST;
+a, b, c, d, e, f, g : STRING; h, i, j, l : INT; END_VAR
+a := UPPERCASE(s); b := UPPERCASE(k); c := LOWERCASE(k); d := TRIM(CONCAT(k, 'b')); e := TRIM(s := t.m); f := INNER(k);
+g := ${qualified}UPPERCASE(k);
+h := CODE(k); i := LEN(k); j := LEN(s); l := LEN('abc');
+END_PROGRAM
+`;
+    const names = [..."abcdefghijl"];
+    const own = "'own' 'own' 'own' 'own' 'own' 'own' 'own' 77 88 88 88";
+    expect(run(source(""), names, { libraries: [lib] })).toBe(own);
+    expect(
+      run(source("LA."), names, { libraries: [lib], dialect: TWINCAT }),
+    ).toBe(own);
+  });
 });
 
 describe("the own result's members and elements are checked as a variable's", () => {

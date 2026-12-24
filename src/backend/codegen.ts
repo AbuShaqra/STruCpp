@@ -237,6 +237,7 @@ import {
   type ArrayInitTypeInfo,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
+import { RUNTIME_CALLABLE_NAMES } from "../semantic/runtime-functions.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
 import { TYPE_CLASS_NAME } from "../semantic/any-inputs.js";
@@ -23287,6 +23288,10 @@ export class CodeGenerator {
           args[0] = this.atRealType(args[0]!, expr.arguments[0]?.value);
           if (this.truncToDint(expr)) return `TRUNC_DINT(${args.join(", ")})`;
         }
+        // A library's FUNCTION of the name is an overload the C++ call resolves
+        if (this.libraryFunctionTakesStringsOf(expr)) {
+          this.sizeRuntimeNamedStrings(args, expr);
+        }
         const selector =
           nameUpper === "MUX" &&
           expr.arguments.some((a) => a.value.integerAddress === true)
@@ -23319,6 +23324,7 @@ export class CodeGenerator {
     if (hasNamedArgs && this.ast) {
       const reordered = this.reorderNamedArguments(expr);
       if (reordered) {
+        this.sizeRuntimeNamedStrings(reordered, expr);
         return `${expr.functionName}(${reordered.join(", ")})`;
       }
     }
@@ -23391,8 +23397,85 @@ export class CodeGenerator {
       );
       args.splice(0, suppliedArgs, ...supplied);
     }
+    this.sizeRuntimeNamedStrings(args, expr);
 
     return `${expr.functionName}(${args.join(", ")})`;
+  }
+
+  /** STRING or WSTRING when `name` is one, also through TYPE aliases of the sources and libraries. */
+  private stringKindNamed(name: string): "STRING" | "WSTRING" | undefined {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      if (upper === "STRING" || upper === "WSTRING") return upper;
+      const def = this.typeAliasDefinition(upper);
+      if (
+        def === undefined ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** Whether a library's FUNCTION of the called name has inputs of the kinds of the strings given. */
+  private libraryFunctionTakesStringsOf(expr: FunctionCallExpression): boolean {
+    const blocks = this.libraryFunctionDeclaration(
+      expr.functionName,
+    )?.varBlocks;
+    if (blocks === undefined) return false;
+    const params = this.callParameterDecls(blocks);
+    return (
+      expr.arguments.length === params.length &&
+      expr.arguments.every((a, i) => {
+        const given = a.value.resolvedType;
+        return (
+          !isEnEnoArgument(a) &&
+          this.stringKindNamed(
+            given && "name" in given ? String(given.name) : "",
+          ) === this.stringKindNamed(params[i]!.type.name)
+        );
+      })
+    );
+  }
+
+  /**
+   * STRING arguments of a call of a library FUNCTION the runtime has a template
+   * of the name for (`TRIM`, `LEN`), at the length of the parameter: for
+   * another length the template is the better match in C++.
+   */
+  private sizeRuntimeNamedStrings(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    if (
+      !RUNTIME_CALLABLE_NAMES.has(upper) &&
+      this.stdRegistry.lookup(upper) === undefined
+    ) {
+      return;
+    }
+    const blocks = (
+      declarationNamed(this.ast?.functions, upper) ??
+      this.libraryFunctionDeclaration(upper, expr.libraryFunction)
+    )?.varBlocks;
+    if (blocks === undefined) return;
+    const params = this.callParameterDecls(blocks);
+    if (args.length > params.length) return;
+    for (const [i, arg] of args.entries()) {
+      const { type, blockType } = params[i]!;
+      if (
+        blockType !== "VAR_INPUT" ||
+        this.stringKindNamed(type.name) === undefined ||
+        type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        continue;
+      }
+      args[i] = `${this.mapTypeRefToCpp(type)}(${arg})`;
+    }
   }
 
   /**
