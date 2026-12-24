@@ -32664,15 +32664,18 @@ export class TypeChecker {
   private markInOutPointee(
     value: VariableExpression,
     type: AccessType | undefined,
+    /** A REFERENCE TO refers to it: a raw variable of an alias too, but no subrange. */
+    referred = false,
   ): void {
     delete value.inOutPointee;
     if (type === undefined) return;
     const base = this.aliasBase(type.name).toUpperCase();
     if (
-      this.endsWithDereference(value) &&
+      (this.endsWithDereference(value) ||
+        (referred && type.name.toUpperCase() !== base)) &&
       type.arrayDimensions === undefined &&
       (type.referenceKind ?? "none") === "none" &&
-      ((type.name.toUpperCase() === base &&
+      (((referred || type.name.toUpperCase() === base) &&
         this.elementaryTypes[base] !== undefined) ||
         this.resolveNamedType(type.name).typeKind === "enum")
     ) {
@@ -32991,6 +32994,7 @@ export class TypeChecker {
       (input.type.maxLength ?? "") === (argType.maxLength ?? "")
     ) {
       arg.inOutBindsTarget = true;
+      this.markInOutPointee(value, argType, true);
       return;
     }
     // A REFERENCE TO S in-out given a variable of another STRUCT: no reference to S
