@@ -105,6 +105,7 @@ const EXPECTED_FEATURES = [
   "type_colon_optional",
   "union",
   "unsigned_abs",
+  "unsigned_arithmetic",
   "unsigned_not",
   "unused_declarations",
   "var_in_out_constant",

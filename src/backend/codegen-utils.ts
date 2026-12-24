@@ -78,12 +78,11 @@ export function divisionOperands(
   left: string,
   right: string,
 ): [string, string] {
-  return expr.divideAs === undefined
+  const divides = expr.operator === "/" || expr.operator === "MOD";
+  const type = expr.divideAs ?? (divides ? expr.narrowUnsignedAs : undefined);
+  return type === undefined
     ? [left, right]
-    : [
-        `static_cast<${expr.divideAs}_t>(${left})`,
-        `static_cast<${expr.divideAs}_t>(${right})`,
-      ];
+    : [`static_cast<${type}_t>(${left})`, `static_cast<${type}_t>(${right})`];
 }
 
 /** True when `expr` is an unparenthesised comparison. */

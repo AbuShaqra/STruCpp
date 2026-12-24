@@ -489,6 +489,11 @@ export const FEATURES = Object.freeze(
         "MAX, MIN and LIMIT of integers of different signs and bit strings",
       ],
     },
+    unsigned_arithmetic: {
+      docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside it makes it signed; without the feature it is computed by value, -200",
+      summary: "unsigned 32-bit arithmetic of USINT, UINT, BYTE and WORD",
+      constructs: ["a difference of USINT, UINT, BYTE or WORD below 0"],
+    },
     unsigned_abs: {
       docs: "`ABS` of an unsigned integer expression gives it unchanged, as 32 bits at least: `ABS(u - u3)` of the UINTs 100 and 300 is 4294967096; without the feature the difference is taken by value, 200. A constant is taken by value either way",
       summary: "ABS of an unsigned integer expression leaves it unchanged",

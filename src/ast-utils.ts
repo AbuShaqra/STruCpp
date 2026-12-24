@@ -808,6 +808,14 @@ export function dividesMixedSigns(expr: Expression): boolean {
   }
 }
 
+/** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
+export function isNarrowUnsigned(expr: Expression): boolean {
+  const inner = withoutParentheses(expr);
+  return (
+    inner.kind === "BinaryExpression" && inner.narrowUnsignedAs === "UDINT"
+  );
+}
+
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
 export function isNegation(expr: Expression): boolean {
   if (expr.kind === "ParenthesizedExpression") {

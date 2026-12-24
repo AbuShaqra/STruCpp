@@ -177,6 +177,7 @@ import {
 } from "./enum-name-clash.js";
 import {
   dividesMixedSigns,
+  isNarrowUnsigned,
   isEnEnoArgument,
   isEnoArgument,
   isNegation,
@@ -46062,6 +46063,12 @@ export class TypeChecker {
     }
     const pair = this.mixedSignPair(variable, stmt.end, true);
     if (pair !== undefined) stmt.compareAs = sameWidthType(pair);
+    else if (
+      isNarrowUnsigned(stmt.end) &&
+      (SIGNED_BITS[this.integerOrBitBase(control) ?? ""] ?? 64) <= 32
+    ) {
+      stmt.compareAs = "DINT";
+    }
   }
 
   /** Comparisons already reported by {@link checkMixedSignComparison}. */
@@ -46249,8 +46256,13 @@ export class TypeChecker {
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.divideAs;
+    this.markNarrowUnsigned(expr);
     if (expr.operator === "*") {
-      if (this.multipliesMixedSigns(expr.left, expr.right)) {
+      if (
+        this.multipliesMixedSigns(expr.left, expr.right) ||
+        (expr.narrowUnsignedAs === undefined &&
+          this.multipliesPastDint(expr.left, expr.right))
+      ) {
         expr.divideAs = "LINT";
       }
       return;
@@ -46260,6 +46272,67 @@ export class TypeChecker {
     if (pair === undefined) return;
     expr.divideAs = "LINT";
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  /**
+   * `u - u2` or `u * u2` of USINT, UINT, BYTE and WORD, and arithmetic on
+   * one: 32 bits unsigned with the feature unsigned_arithmetic, signed when a
+   * signed variable or typed literal of up to 32 bits joins.
+   */
+  private markNarrowUnsigned(expr: BinaryExpression): void {
+    delete expr.narrowUnsignedAs;
+    const compares = COMPARISON_OPS.has(expr.operator);
+    if (
+      (!compares && !["+", "-", "*", "/", "MOD"].includes(expr.operator)) ||
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic)
+    ) {
+      return;
+    }
+    const operands = [expr.left, expr.right];
+    const marked = operands.map(isNarrowUnsigned);
+    if (!marked.includes(true) && !["-", "*"].includes(expr.operator)) return;
+    let variables = 0;
+    for (const [i, e] of operands.entries()) {
+      if (marked[i] === true) {
+        variables++;
+        continue;
+      }
+      if (untypedIntegerConstant(e) !== undefined) continue;
+      const base =
+        e.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(e.resolvedType);
+      if (base === undefined) return;
+      const signed = SIGNED_BITS[base];
+      if (signed !== undefined) {
+        if (signed > 32 || !marked.includes(true)) return;
+        if (compares) expr.compareAs = "DINT";
+        else expr.narrowUnsignedAs = "DINT";
+        return;
+      }
+      if (compares || UNSIGNED_BITS[base]! > 16) return;
+      if (this.constantOrdinal(e) === undefined) variables++;
+    }
+    if (variables > 0 && !compares) expr.narrowUnsignedAs = "UDINT";
+  }
+
+  /** `u * u2` of two 16-bit unsigned factors, which the DINT of narrow arithmetic does not hold. */
+  private multipliesPastDint(left: Expression, right: Expression): boolean {
+    let typed = false;
+    for (const e of [left, right]) {
+      const constant = untypedIntegerConstant(e)?.value;
+      if (constant !== undefined) {
+        if (constant <= 32767n || constant > 65535n) return false;
+        continue;
+      }
+      const base =
+        e.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(e.resolvedType);
+      if (base === undefined || UNSIGNED_BITS[base] !== 16) return false;
+      typed = true;
+    }
+    return typed;
   }
 
   /** Whether one of the factors is an unsigned integer of 32 bits or more and the other a signed one, a typed literal included. */
