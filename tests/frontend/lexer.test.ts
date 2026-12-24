@@ -5,15 +5,9 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { tokenize, STLexer, uppercaseSource } from '../../src/frontend/lexer.js';
+import { tokenize, uppercaseSource } from '../../src/frontend/lexer.js';
 
-describe('STLexer', () => {
-  describe('initialization', () => {
-    it('should create a valid lexer', () => {
-      expect(STLexer).toBeDefined();
-    });
-  });
-
+describe('lexer', () => {
   describe('tokenize', () => {
     it('should tokenize an empty string', () => {
       const result = tokenize('');

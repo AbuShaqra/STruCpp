@@ -186,11 +186,38 @@ export const Comment = createToken({
 });
 
 // =============================================================================
+// Identifier (last in the token list to avoid matching keywords)
+// =============================================================================
+
+/** Control characters a character class names as range ends (not written literally). */
+const TAB = String.fromCharCode(0x09);
+const CR = String.fromCharCode(0x0d);
+
+/**
+ * A name's characters: A–Z, a–z, digits and _, and any other character but
+ * whitespace and ASCII punctuation (non-ASCII, and control characters), so a
+ * word holding one lexes as one Identifier and each such character is then
+ * refused (see collectRefused).
+ */
+export const Identifier = createToken({
+  name: "Identifier",
+  pattern: new RegExp(
+    `[^${TAB}-${CR}\\x20-\\x40\\x5B-\\x5E\\x60\\x7B-\\x7E\\s][^${TAB}-${CR}\\x20-\\x2F\\x3A-\\x40\\x5B-\\x5E\\x60\\x7B-\\x7E\\s]*`,
+  ),
+});
+
+// =============================================================================
 // Keywords
 // =============================================================================
 
+// The categories are given here: chevrotain's lexer would set them for its own
+// tokens only, and wordLexer leaves these out of it
 const keywordTokens: readonly TokenType[] = KEYWORD_SPECS.map((spec) =>
-  createToken({ name: spec.name, pattern: spec.pattern }),
+  createToken({
+    name: spec.name,
+    pattern: spec.pattern,
+    ...(spec.identifierCategory === true ? { categories: [Identifier] } : {}),
+  }),
 );
 const keywordByName: ReadonlyMap<string, TokenType> = new Map(
   KEYWORD_SPECS.map((spec, index) => [spec.name, keywordTokens[index]!]),
@@ -553,38 +580,6 @@ export const DirectAddress = createToken({
 });
 
 // =============================================================================
-// Identifier (must be last to avoid matching keywords)
-// =============================================================================
-
-/**
- * A name's characters: A–Z, a–z, digits and _, and any non-ASCII character
- * but whitespace, so a word holding one lexes as one Identifier and each such
- * character is then refused by name (see collectRefused).
- */
-/** Control characters a character class names as range ends (not written literally). */
-const TAB = String.fromCharCode(0x09);
-const CR = String.fromCharCode(0x0d);
-
-/**
- * A name's characters: A–Z, a–z, digits and _, and any other character but
- * whitespace and ASCII punctuation (non-ASCII, and control characters), so a
- * word holding one lexes as one Identifier and each such character is then
- * refused (see collectRefused).
- */
-export const Identifier = createToken({
-  name: "Identifier",
-  pattern: new RegExp(
-    `[^${TAB}-${CR}\\x20-\\x40\\x5B-\\x5E\\x60\\x7B-\\x7E\\s][^${TAB}-${CR}\\x20-\\x2F\\x3A-\\x40\\x5B-\\x5E\\x60\\x7B-\\x7E\\s]*`,
-  ),
-});
-
-for (const spec of KEYWORD_SPECS) {
-  if (spec.identifierCategory === true) {
-    keywordByName.get(spec.name)!.CATEGORIES = [Identifier];
-  }
-}
-
-// =============================================================================
 // Keyword Configuration
 // =============================================================================
 
@@ -694,10 +689,40 @@ export const allTokens = [
   Identifier,
 ];
 
+/** A lexer, and the keyword of each word it gives as an Identifier. */
+interface WordLexer {
+  readonly lexer: Lexer;
+  readonly keywords: ReadonlyMap<string, TokenType>;
+}
+
 /**
- * The STruC++ lexer instance.
+ * A lexer of `tokenTypes` that leaves out the keywords spelled as one word and
+ * gives their map: looking up a whole word is faster than trying the pattern
+ * of each. `validate` checks the patterns, for tests.
  */
-export const STLexer = new Lexer(allTokens);
+export function wordLexer(
+  tokenTypes: readonly TokenType[],
+  validate = false,
+): WordLexer {
+  const keywords = new Map<string, TokenType>();
+  const patterns: TokenType[] = [];
+  for (const type of tokenTypes) {
+    if (
+      type.LONGER_ALT === Identifier &&
+      type.PATTERN instanceof RegExp &&
+      /^\w+$/.test(type.PATTERN.source)
+    ) {
+      keywords.set(type.PATTERN.source, type);
+    } else patterns.push(type);
+  }
+  return {
+    lexer: new Lexer(patterns, { skipValidations: !validate }),
+    keywords,
+  };
+}
+
+/** The lexer of source files. */
+const sourceLexer = wordLexer(allTokens);
 
 /**
  * Token list for test files. Built programmatically from allTokens by
@@ -718,11 +743,8 @@ export const allTestTokens = (() => {
   ];
 })();
 
-/**
- * The STruC++ test file lexer instance.
- * Uses allTestTokens which includes TEST/END_TEST/ASSERT_* tokens.
- */
-export const TestLexer = new Lexer(allTestTokens);
+/** The lexer of test files, with TEST/END_TEST/ASSERT_* too; built on first use. */
+let testLexer: WordLexer | undefined;
 
 /** The block comment of `source` that is never closed, if any. */
 function findUnclosedBlockComment(
@@ -1363,15 +1385,15 @@ function lexWithoutRefused<R extends ILexingResult>(
  * @param source - The ST source code to tokenize
  * @returns Lexer result with tokens and any lexing errors
  */
-export function tokenize(source: string): ReturnType<typeof STLexer.tokenize> {
-  return lexWithoutRefused(source, (text) => lexOnce(text, STLexer));
+export function tokenize(source: string): ILexingResult {
+  return lexWithoutRefused(source, (text) => lexOnce(text, sourceLexer));
 }
 
 /** One lexing pass: upper-cased copy, unclosed comments, pragma checks. */
 function lexOnce(
   source: string,
-  lexer: typeof STLexer,
-): ReturnType<typeof STLexer.tokenize> {
+  { lexer, keywords }: WordLexer,
+): ILexingResult {
   // Normalize to uppercase for case-insensitive matching (preserves string/comment contents)
   const upperSource = uppercaseSource(source);
 
@@ -1379,6 +1401,18 @@ function lexOnce(
   const unclosedComment = findUnclosedBlockComment(upperSource);
 
   const result = lexer.tokenize(upperSource);
+  for (const token of result.tokens) {
+    if (token.tokenType !== Identifier) continue;
+    // After an unclosed comment, pragma or literal the text keeps its case
+    const keyword =
+      keywords.get(token.image) ??
+      (/^\w*[a-z]\w*$/.test(token.image)
+        ? keywords.get(token.image.toUpperCase())
+        : undefined);
+    if (keyword === undefined) continue;
+    token.tokenType = keyword;
+    token.tokenTypeIdx = keyword.tokenTypeIdx!;
+  }
 
   if (unclosedComment) {
     result.errors.push({
@@ -1398,13 +1432,12 @@ function lexOnce(
 
 /**
  * Tokenize test file source code using the test lexer.
- * Identical to tokenize() but uses TestLexer (which recognizes TEST/ASSERT_* tokens).
+ * Identical to tokenize() but recognizes TEST/ASSERT_* tokens.
  *
  * @param source - The test file source code to tokenize
  * @returns Lexer result with tokens and any lexing errors
  */
-export function tokenizeTest(
-  source: string,
-): ReturnType<typeof TestLexer.tokenize> {
-  return lexWithoutRefused(source, (text) => lexOnce(text, TestLexer));
+export function tokenizeTest(source: string): ILexingResult {
+  const lexer = (testLexer ??= wordLexer(allTestTokens));
+  return lexWithoutRefused(source, (text) => lexOnce(text, lexer));
 }
