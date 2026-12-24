@@ -24,6 +24,7 @@ import type {
 } from "./library-manifest.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { isElementaryType } from "../semantic/type-registry.js";
+import { declarationNamed } from "../frontend/declaration-index.js";
 
 type Mergeable = TypeDeclaration | InterfaceDeclaration;
 
@@ -561,13 +562,13 @@ export function addReexports(
       }
       chunks.push({ ...chunk, copyOf: source.name });
     };
-    const type = source.types.find((t) => t.name.toUpperCase() === upper);
+    const type = declarationNamed(source.types, upper);
     if (type !== undefined) {
       manifest.types.push({ ...type, reexportedFrom: source.name });
       copy(type.cppName ?? type.name);
       continue;
     }
-    const itf = source.interfaces?.find((i) => i.name.toUpperCase() === upper);
+    const itf = declarationNamed(source.interfaces, upper);
     if (itf !== undefined) {
       manifest.interfaces = [
         ...(manifest.interfaces ?? []),

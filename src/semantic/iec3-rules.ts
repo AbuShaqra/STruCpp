@@ -18,7 +18,7 @@
  * stand between two digits (Ed. 3 Table 5; Table 8 for durations).
  */
 
-import { blockNamed } from "../frontend/declaration-index.js";
+import { blockNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   ActionDeclaration,
@@ -573,9 +573,7 @@ function paramSlots(
     if (fb === undefined || fb.extends !== undefined) return undefined;
     blocks = fb.varBlocks;
   } else {
-    blocks = pou.unit.functions.find(
-      (f) => f.name.toUpperCase() === upper,
-    )?.varBlocks;
+    blocks = declarationNamed(pou.unit.functions, upper)?.varBlocks;
   }
   if (blocks === undefined) return undefined;
   const uses: Partial<Record<string, ParamUse>> = {
@@ -628,7 +626,7 @@ export function userTruncCalls(
   libraryBaseDeclares: (base: string) => boolean = () => false,
 ): (call: FunctionCallExpression) => boolean {
   if (
-    ast.functions.some((f) => f.name.toUpperCase() === "TRUNC") ||
+    declarationNamed(ast.functions, "TRUNC") !== undefined ||
     declaresTruncVar(ast.globalVarBlocks) ||
     ast.configurations.some((c) => declaresTruncVar(c.varBlocks))
   ) {

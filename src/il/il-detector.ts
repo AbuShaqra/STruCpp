@@ -205,6 +205,24 @@ export function isILBody(bodyText: string): boolean {
   return false;
 }
 
+/** The 1-based line of an offset in `source`. */
+function lineCounter(source: string): (offset: number) => number {
+  const breaks: number[] = [];
+  for (let i = source.indexOf("\n"); i >= 0; i = source.indexOf("\n", i + 1)) {
+    breaks.push(i);
+  }
+  return (offset) => {
+    let low = 0;
+    let high = breaks.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (breaks[middle]! < offset) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
+}
+
 /**
  * Extract POU regions from a source file.
  *
@@ -222,6 +240,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
   const masked = maskCommentsAndStrings(source);
   const upperMasked = masked.toUpperCase();
 
+  const lineAt = lineCounter(source);
   // Find every POU opener and pair it with the next END_* of the same kind,
   // anywhere later in the source. This works even when POUs appear out of
   // order or interleaved.
@@ -249,7 +268,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
       const lastEndVarIdx = pouMasked.lastIndexOf("END_VAR");
 
       // Compute the POU's start line for diagnostic positioning.
-      const pouStartLine = source.substring(0, pouStart).split("\n").length;
+      const pouStartLine = lineAt(pouStart);
 
       // Extract the POU's name from the original source (header line).
       const headerLineMatch = source
@@ -280,9 +299,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
       const headerText = source.substring(pouStart, pouStart + bodyStart);
       const bodyText = source.substring(pouStart + bodyStart, closeStart);
       const closingText = source.substring(closeStart, closeEnd);
-      const bodyStartLine = source
-        .substring(0, pouStart + bodyStart)
-        .split("\n").length;
+      const bodyStartLine = lineAt(pouStart + bodyStart);
 
       regions.push({
         startOffset: pouStart,

@@ -40,6 +40,10 @@ import {
   LibraryBlockResolver,
   type LibraryBlockRef,
 } from "../library/library-base.js";
+import {
+  declarationNamed,
+  declarationsNamed,
+} from "../frontend/declaration-index.js";
 
 /** A block or interface, as far as its methods' C++ names go. */
 export interface MethodOwner {
@@ -117,7 +121,7 @@ export class MethodRenaming {
       const upper = bare(owner.name);
       if (classCppName(owner.name).toUpperCase() !== upper) continue;
       if (
-        !owner.methods.some((m) => m.name.toUpperCase() === upper) &&
+        declarationNamed(owner.methods, upper) === undefined &&
         !this.forwardsOwnName(owner)
       ) {
         continue;
@@ -187,7 +191,7 @@ export class MethodRenaming {
       .some(
         (i) =>
           !inherited.has(bare(i.name)) &&
-          i.methods.some((m) => m.name.toUpperCase() === upper),
+          declarationNamed(i.methods, upper) !== undefined,
       );
   }
 
@@ -239,9 +243,11 @@ export class MethodRenaming {
   ): Array<{ owner: MethodOwner; name: string; cppName?: string | undefined }> {
     const upper = method.toUpperCase();
     return this.ancestors(owner).flatMap((o) =>
-      o.methods
-        .filter((m) => m.name.toUpperCase() === upper)
-        .map((m) => ({ owner: o, name: m.name, cppName: m.cppName })),
+      declarationsNamed(o.methods, upper).map((m) => ({
+        owner: o,
+        name: m.name,
+        cppName: m.cppName,
+      })),
     );
   }
 
@@ -302,7 +308,7 @@ export class MethodRenaming {
       if (libraryRoot === undefined) continue;
       for (const owner of this.local.values()) {
         if (!this.inRenamedSlot(owner, upper)) continue;
-        const own = owner.methods.find((m) => m.name.toUpperCase() === upper);
+        const own = declarationNamed(owner.methods, upper);
         if (own === undefined || bare(owner.name) !== upper) continue;
         out.push({ owner, method: own.name, libraryOwner: libraryRoot.name });
       }
@@ -310,7 +316,7 @@ export class MethodRenaming {
     // A METHOD a renamed member's name takes, in a slot a library declares
     for (const { owner: ownerUpper, method } of this.forcedPairs) {
       const owner = this.local.get(ownerUpper);
-      const own = owner?.methods.find((m) => m.name.toUpperCase() === method);
+      const own = declarationNamed(owner?.methods, method);
       if (owner === undefined || own === undefined) continue;
       const library = this.declarers(owner, method).find(
         (d) => d.owner.library,

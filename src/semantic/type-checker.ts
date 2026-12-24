@@ -13,7 +13,11 @@
 import { internalToOtherLibrary } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import {
   TABLE35_FUNCTIONS,
   TABLE35_LONG,
@@ -1690,7 +1694,7 @@ export class TypeChecker {
   /** The value a mocked FUNCTION returns: checked as the FUNCTION's own store of its result. */
   private checkMockedResult(mock: MockFunctionStatement, scope: Scope): void {
     const upper = mock.functionName.toUpperCase();
-    const fn = this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
+    const fn = declarationNamed(this.ast?.functions, upper);
     const at = mock.sourceSpan;
     if (fn === undefined) {
       this.resolveExprType(mock.returnValue, scope);
@@ -2958,9 +2962,7 @@ export class TypeChecker {
       ]) {
         if (m.name.toUpperCase() === fu) return m.declaration?.type?.name;
       }
-      const prop = fb.declaration.properties.find(
-        (p) => p.name.toUpperCase() === fu,
-      );
+      const prop = declarationNamed(fb.declaration.properties, fu);
       if (prop !== undefined && fb.libraryName !== undefined) {
         return prop.type.name;
       }
@@ -3216,7 +3218,7 @@ export class TypeChecker {
           continue;
         }
       }
-      const prop = fb.properties.find((p) => p.name.toUpperCase() === upper);
+      const prop = declarationNamed(fb.properties, upper);
       if (prop !== undefined) {
         const internal = internalToOtherLibrary(
           this.ast,
@@ -3285,8 +3287,9 @@ export class TypeChecker {
   ): boolean {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return true;
-    const program = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === this.aliasBase(typeName).toUpperCase(),
+    const program = declarationNamed(
+      this.ast?.programs,
+      this.aliasBase(typeName).toUpperCase(),
     );
     if (program !== undefined) {
       const block = program.varBlocks.find((b) =>
@@ -3462,9 +3465,7 @@ export class TypeChecker {
         if (names.has(name.toUpperCase())) continue;
         names.add(name.toUpperCase());
         const itf = this.interfaceNamed(name);
-        const prop = itf?.properties.find(
-          (p) => p.name.toUpperCase() === upper,
-        );
+        const prop = declarationNamed(itf?.properties, upper);
         if (prop?.[accessor] !== undefined) return true;
         pending.push(...(itf?.extends ?? []));
       }
@@ -3476,9 +3477,7 @@ export class TypeChecker {
     if (block === undefined) return true;
     while (block !== undefined && !seen.has(block)) {
       seen.add(block);
-      const prop = block.declaration.properties.find(
-        (p) => p.name.toUpperCase() === upper,
-      );
+      const prop = declarationNamed(block.declaration.properties, upper);
       if (prop?.[accessor] !== undefined) return true;
       block = this.symbolTables.lookupFunctionBlockBase(block);
     }
@@ -3549,7 +3548,7 @@ export class TypeChecker {
     const upper = expr.name.toUpperCase();
     const own = blockNamed(this.ast, this.currentFBName?.toUpperCase());
     if (own?.extends === undefined) return;
-    if (own.properties.some((p) => p.name.toUpperCase() === upper)) return;
+    if (declarationNamed(own.properties, upper) !== undefined) return;
     const local = scope.lookup(expr.name);
     if (local !== undefined && local.kind !== "functionBlock") {
       const declaredHere = own.varBlocks.some((b) =>
@@ -5095,7 +5094,7 @@ export class TypeChecker {
       seen.add(current);
       const fb = blockNamed(this.ast, current);
       if (fb === undefined) return undefined;
-      const method = fb.methods.find((m) => m.name.toUpperCase() === target);
+      const method = declarationNamed(fb.methods, target);
       if (method !== undefined) return method;
       current = fb.extends?.toUpperCase();
     }
@@ -5320,9 +5319,8 @@ export class TypeChecker {
           library.libraryMethodNames.some(
             (m) => m.toUpperCase() === memberUpper,
           ) ||
-          library.declaration.properties.some(
-            (p) => p.name.toUpperCase() === memberUpper,
-          )
+          declarationNamed(library.declaration.properties, memberUpper) !==
+            undefined
         ) {
           return false;
         }
@@ -6117,7 +6115,7 @@ export class TypeChecker {
       const current: string = name;
       const fb = blockNamed(this.ast, current);
       if (fb === undefined) return undefined;
-      const found = fb.properties.find((p) => p.name.toUpperCase() === prop);
+      const found = declarationNamed(fb.properties, prop);
       if (found !== undefined) return { fb, prop: found };
       name = fb.extends?.toUpperCase();
     }
@@ -6148,9 +6146,7 @@ export class TypeChecker {
     }
     const bodies: Statement[][] = [prop.getter ?? []];
     if (prop.getterMethod !== undefined) {
-      const m = fb.methods.find(
-        (x) => x.name.toUpperCase() === prop.getterMethod!.toUpperCase(),
-      );
+      const m = declarationNamed(fb.methods, prop.getterMethod.toUpperCase());
       if (m !== undefined) bodies.push(m.body);
     }
     const target = prop.name.toUpperCase();
@@ -9243,9 +9239,7 @@ export class TypeChecker {
       e.functionName.toUpperCase() === "ADR" &&
       e.libraryFunction === undefined
     ) {
-      return (
-        this.ast?.functions.some((f) => f.name.toUpperCase() === "ADR") !== true
-      );
+      return declarationNamed(this.ast?.functions, "ADR") === undefined;
     }
     if (
       e.kind === "CallResultAccessExpression" ||
@@ -14360,9 +14354,7 @@ export class TypeChecker {
     while (fb !== undefined && !seen.has(fb)) {
       seen.add(fb);
       if (fb.libraryName === undefined) return undefined;
-      const found = fb.declaration.methods.find(
-        (m) => m.name.toUpperCase() === upper,
-      );
+      const found = declarationNamed(fb.declaration.methods, upper);
       if (found) return found;
       fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
@@ -14448,9 +14440,7 @@ export class TypeChecker {
     if (name === undefined || scope.lookup(object.name)?.kind === "variable") {
       return undefined;
     }
-    const program = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === root,
-    );
+    const program = declarationNamed(this.ast?.programs, root);
     const type = program?.varBlocks
       .flatMap((b) => b.declarations)
       .find((d) =>
@@ -14771,8 +14761,7 @@ export class TypeChecker {
     if (owner === undefined) return;
     const ownerUpper = owner.toUpperCase();
     const isProgram =
-      this.ast?.programs.some((p) => p.name.toUpperCase() === ownerUpper) ===
-      true;
+      declarationNamed(this.ast?.programs, ownerUpper) !== undefined;
     const found = isProgram
       ? this.methodsOfType(owner)?.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
@@ -14880,9 +14869,7 @@ export class TypeChecker {
   /** The upper-cased VAR_IN_OUT pins of PROGRAM `owner`. */
   private programInOutNames(owner: string): Set<string> {
     const names = new Set<string>();
-    const prog = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === owner.toUpperCase(),
-    );
+    const prog = declarationNamed(this.ast?.programs, owner.toUpperCase());
     for (const block of prog?.varBlocks ?? []) {
       if (block.blockType !== "VAR_IN_OUT") continue;
       for (const decl of block.declarations) {
@@ -14899,9 +14886,7 @@ export class TypeChecker {
     omitted: readonly Argument[] | undefined,
     scope: Scope,
   ): void {
-    const prog = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === owner.toUpperCase(),
-    );
+    const prog = declarationNamed(this.ast?.programs, owner.toUpperCase());
     if (prog === undefined) return;
     const allArgs = this.withOmittedArguments(args, omitted);
     const names = new Set<string>();
@@ -15469,9 +15454,9 @@ export class TypeChecker {
     const methodUpper = methodName.toUpperCase();
     const fb = blockNamed(this.ast, upper);
     if (fb) {
-      const own = fb.methods.find((m) => m.name.toUpperCase() === methodUpper);
+      const own = declarationNamed(fb.methods, methodUpper);
       if (own) return own;
-      if (fb.actions.some((a) => a.name.toUpperCase() === methodUpper)) {
+      if (declarationNamed(fb.actions, methodUpper) !== undefined) {
         return "action";
       }
       return fb.extends === undefined
@@ -15480,7 +15465,7 @@ export class TypeChecker {
     }
     const itf = this.interfaceNamed(upper);
     if (!itf) return undefined;
-    const own = itf.methods.find((m) => m.name.toUpperCase() === methodUpper);
+    const own = declarationNamed(itf.methods, methodUpper);
     if (own) return own;
     let unknownBase = false;
     for (const base of itf.extends ?? []) {
@@ -15546,7 +15531,7 @@ export class TypeChecker {
         seenLibraries.add(library);
         if (library.libraryName === undefined) return undefined;
         const methods = library.libraryMethods?.();
-        const found = methods?.find((m) => m.name.toUpperCase() === upper);
+        const found = declarationNamed(methods, upper);
         if (found !== undefined) return found;
         // Listed by name only (no signature): this FB declares it, unresolved
         if (
@@ -15600,7 +15585,7 @@ export class TypeChecker {
     const upper = typeName.toUpperCase();
     return (
       blockNamed(this.ast, upper)?.methods ??
-      this.ast?.programs.find((p) => p.name.toUpperCase() === upper)?.methods
+      declarationNamed(this.ast?.programs, upper)?.methods
     );
   }
 
@@ -16190,9 +16175,7 @@ export class TypeChecker {
         ? this.libraryChainMethod(this.currentFBName, name)
         : undefined;
     }
-    return this.currentProgram?.methods.find(
-      (m) => m.name.toUpperCase() === upper,
-    );
+    return declarationNamed(this.currentProgram?.methods, upper);
   }
 
   /**
@@ -16218,7 +16201,7 @@ export class TypeChecker {
     const upper = this.aliasBase(type.name).toUpperCase();
     return (
       (blockNamed(this.ast, upper) !== undefined) === true ||
-      this.ast?.programs.some((p) => p.name.toUpperCase() === upper) === true ||
+      declarationNamed(this.ast?.programs, upper) !== undefined ||
       this.symbolTables.lookupFunctionBlock(upper) !== undefined
     );
   }
@@ -18174,7 +18157,7 @@ export class TypeChecker {
       });
     }
     if (addressed) return false;
-    const fn = this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
+    const fn = declarationNamed(this.ast?.functions, upper);
     if (fn === undefined) {
       // A library FUNCTION is not followed
       const declared = this.symbolTables.lookupFunction(upper);
@@ -18269,9 +18252,9 @@ export class TypeChecker {
     upper: string,
   ): { varBlocks: VarBlock[]; body: Statement[] } | undefined {
     for (const fb of [...chain].reverse()) {
-      const method = fb.methods.find((m) => m.name.toUpperCase() === upper);
+      const method = declarationNamed(fb.methods, upper);
       if (method !== undefined) return method;
-      const action = fb.actions.find((a) => a.name.toUpperCase() === upper);
+      const action = declarationNamed(fb.actions, upper);
       if (action !== undefined) return { varBlocks: [], body: action.body };
     }
     return undefined;
@@ -23009,9 +22992,7 @@ export class TypeChecker {
     while (fb !== undefined && !seen.has(fb)) {
       seen.add(fb);
       if (fb.libraryName === undefined) return false;
-      if (
-        fb.declaration.properties.some((p) => p.name.toUpperCase() === upper)
-      ) {
+      if (declarationNamed(fb.declaration.properties, upper) !== undefined) {
         return true;
       }
       fb = this.symbolTables.lookupFunctionBlockBase(fb);
@@ -23369,9 +23350,7 @@ export class TypeChecker {
       fbName: string | undefined,
       method: string,
     ): MethodDeclaration | undefined =>
-      fbNamed(fbName)?.methods.find(
-        (m) => m.name.toUpperCase() === method.toUpperCase(),
-      );
+      declarationNamed(fbNamed(fbName)?.methods, method.toUpperCase());
     const typeOfVar = (name: string): string | undefined => {
       const sym = scope.lookup(name);
       const t =
@@ -25330,7 +25309,7 @@ export class TypeChecker {
     // The list grows by each interface's bases, once each
     for (const name of pending) {
       const itf = this.interfaceNamed(name);
-      const method = itf?.methods.find((m) => m.name.toUpperCase() === upper);
+      const method = declarationNamed(itf?.methods, upper);
       if (method !== undefined) return method;
       for (const base of itf?.extends ?? []) {
         if (!pending.includes(base.toUpperCase())) {
@@ -34178,7 +34157,7 @@ export class TypeChecker {
 
   private findUserFunction(name: string): FunctionDeclaration | undefined {
     const upper = name.toUpperCase();
-    return this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
+    return declarationNamed(this.ast?.functions, upper);
   }
 
   /**
@@ -34243,9 +34222,7 @@ export class TypeChecker {
         if (!hasFeature(this.features, FEATURES.program_methods)) {
           return undefined;
         }
-        return this.ast?.programs.find(
-          (p) => p.name.toUpperCase() === sym.name.toUpperCase(),
-        );
+        return declarationNamed(this.ast?.programs, sym.name.toUpperCase());
       }
     }
     return this.calledProgramType(expr, scope);
@@ -34284,7 +34261,7 @@ export class TypeChecker {
       return undefined;
     }
     const upper = this.aliasBase(member.type.name).toUpperCase();
-    return this.ast.programs.find((p) => p.name.toUpperCase() === upper);
+    return declarationNamed(this.ast.programs, upper);
   }
 
   /**
@@ -34933,7 +34910,7 @@ export class TypeChecker {
       return undefined;
     }
     const upper = this.aliasBase(accessed.name).toUpperCase();
-    return this.ast?.programs.find((p) => p.name.toUpperCase() === upper);
+    return declarationNamed(this.ast?.programs, upper);
   }
 
   /** The receiver of a call as written (`pr`, `h.pr`, `arr[..]`, `r^`). */
@@ -35271,9 +35248,7 @@ export class TypeChecker {
       referenceKind?: string;
       type: AccessType;
     }> = [];
-    const program = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === upper,
-    );
+    const program = declarationNamed(this.ast?.programs, upper);
     if (program !== undefined) {
       for (const b of program.varBlocks) {
         if (b.blockType !== "VAR_OUTPUT") continue;
@@ -35356,9 +35331,7 @@ export class TypeChecker {
           ),
         );
     const typeName = this.aliasBase(fbTypeName).toUpperCase();
-    const program = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === typeName,
-    );
+    const program = declarationNamed(this.ast?.programs, typeName);
     if (program !== undefined) return fromBlocks(program.varBlocks);
     const chain: FunctionBlockDeclaration[] = [];
     let current: string | undefined = typeName;
@@ -35641,7 +35614,7 @@ export class TypeChecker {
         name,
       );
       if (own === undefined) break;
-      if (own.methods.some((m) => m.name.toUpperCase() === upper)) {
+      if (declarationNamed(own.methods, upper) !== undefined) {
         return undefined;
       }
       current = own.extends;
@@ -40251,9 +40224,7 @@ export class TypeChecker {
   ): CallInput[] | undefined {
     const itf = this.interfaceNamed(typeName);
     if (!itf || depth > 32) return undefined;
-    const method = itf.methods.find(
-      (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-    );
+    const method = declarationNamed(itf.methods, methodName.toUpperCase());
     if (method) {
       const inputs = callInputsOfBlocks(method.varBlocks);
       return this.interfaceFromLibrary(typeName)
@@ -40391,9 +40362,7 @@ export class TypeChecker {
       const fb = blockNamed(this.ast, name);
       if (!fb) {
         // A PROGRAM's methods (programs have no base type)
-        const prog = this.ast.programs.find(
-          (p) => p.name.toUpperCase() === name,
-        );
+        const prog = declarationNamed(this.ast.programs, name);
         if (prog === undefined) {
           // An interface's (`GetI().M(...)`, `arr[1].M(...)`), or an extended one's
           return (
@@ -40401,14 +40370,10 @@ export class TypeChecker {
             this.libraryMethodInputs(name, methodName)
           );
         }
-        const own = prog.methods.find(
-          (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-        );
+        const own = declarationNamed(prog.methods, methodName.toUpperCase());
         return own ? inputsOf(own, fbTypeName) : undefined;
       }
-      const method = fb.methods.find(
-        (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-      );
+      const method = declarationNamed(fb.methods, methodName.toUpperCase());
       if (method) return inputsOf(method, fbTypeName);
       current = fb.extends?.toUpperCase();
     }
@@ -40506,11 +40471,9 @@ export class TypeChecker {
       }
       return params;
     }
-    const prog = this.ast.programs.find((p) => p.name.toUpperCase() === upper);
+    const prog = declarationNamed(this.ast.programs, upper);
     if (prog !== undefined) {
-      const method = prog.methods.find(
-        (m) => m.name.toUpperCase() === methodName.toUpperCase(),
-      );
+      const method = declarationNamed(prog.methods, methodName.toUpperCase());
       return method === undefined ? undefined : actionParams(method);
     }
     const found = this.libraryMethodOf(upper, methodName);
@@ -40528,9 +40491,7 @@ export class TypeChecker {
     const inputs = this.fbInputsOf(owner);
     const outputs = this.fbOutputsOf(owner);
     if (inputs === undefined && outputs.length === 0) {
-      const prog = this.ast?.programs.find(
-        (p) => p.name.toUpperCase() === owner.toUpperCase(),
-      );
+      const prog = declarationNamed(this.ast?.programs, owner.toUpperCase());
       if (prog === undefined) return undefined;
       const params: CallParameter[] = [];
       let position = 0;
@@ -40628,8 +40589,8 @@ export class TypeChecker {
       const pou =
         blockNamed(this.ast, name) ??
         this.interfaceNamed(name) ??
-        this.ast.programs.find((p) => p.name.toUpperCase() === name);
-      const found = pou?.methods.find((m) => m.name.toUpperCase() === method);
+        declarationNamed(this.ast.programs, name);
+      const found = declarationNamed(pou?.methods, method);
       if (found) return found;
       if (
         pou?.kind === "FunctionBlockDeclaration" &&

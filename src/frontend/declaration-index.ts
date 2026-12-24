@@ -17,7 +17,7 @@ interface NameIndex {
 const indexes = new WeakMap<readonly Named[], NameIndex>();
 let renames = 0;
 
-/** Call after renaming a TYPE or FUNCTION_BLOCK declaration in place. */
+/** Call after renaming a declaration (a POU, METHOD, INTERFACE or TYPE) in place. */
 export function declarationsRenamed(): void {
   renames++;
 }
@@ -41,6 +41,49 @@ export function declarationsByName<T extends Named>(
     indexes.set(list, index);
   }
   return index.byName as ReadonlyMap<string, T>;
+}
+
+const groups = new WeakMap<
+  readonly Named[],
+  {
+    renames: number;
+    length: number;
+    byName: ReadonlyMap<string, readonly Named[]>;
+  }
+>();
+
+/** Every declaration of `list` named `upper` (upper-cased), in order. */
+export function declarationsNamed<T extends Named>(
+  list: readonly T[],
+  upper: string,
+): readonly T[] {
+  let group = groups.get(list);
+  if (
+    group === undefined ||
+    group.renames !== renames ||
+    group.length !== list.length
+  ) {
+    const byName = new Map<string, T[]>();
+    for (const declaration of list) {
+      const name = declaration.name.toUpperCase();
+      const same = byName.get(name);
+      if (same === undefined) byName.set(name, [declaration]);
+      else same.push(declaration);
+    }
+    group = { renames, length: list.length, byName };
+    groups.set(list, group);
+  }
+  return (group.byName.get(upper) ?? []) as readonly T[];
+}
+
+/** The first declaration of `list` named `upper` (upper-cased). */
+export function declarationNamed<T extends Named>(
+  list: readonly T[] | undefined,
+  upper: string | undefined,
+): T | undefined {
+  return list === undefined || upper === undefined
+    ? undefined
+    : declarationsByName(list).get(upper);
 }
 
 /** The first TYPE of `unit` named `upper` (upper-cased). */

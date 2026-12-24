@@ -41,7 +41,11 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
  * transformed into an Abstract Syntax Tree (AST) by the visitor.
  */
 export class STParser extends CstParser {
-  constructor(tokenVocabulary?: import("chevrotain").TokenType[]) {
+  /** `validateGrammar` checks the rules themselves (ambiguities, left recursion), for tests. */
+  constructor(
+    tokenVocabulary?: import("chevrotain").TokenType[],
+    validateGrammar = false,
+  ) {
     // `errorMessageProvider` swaps chevrotain's default
     // alternation-path dump (1,400+ lines for a top-level statement
     // failure) for a rule-aware sentence.  `resolveErrorMessageProvider`
@@ -52,6 +56,7 @@ export class STParser extends CstParser {
     super(tokenVocabulary ?? tokens.allTokens, {
       recoveryEnabled: true,
       maxLookahead: 3,
+      skipValidations: !validateGrammar,
       ...(errorMessageProvider ? { errorMessageProvider } : {}),
     });
 

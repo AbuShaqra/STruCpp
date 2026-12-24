@@ -32,6 +32,7 @@ import type {
   LibraryGlobalEntry,
   StlibArchive,
 } from "./library/library-manifest.js";
+import { declarationNamed } from "./frontend/declaration-index.js";
 
 /** Names no TYPE, FUNCTION_BLOCK or INTERFACE may take (CHAR and WCHAR are free in TwinCAT). */
 const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
@@ -970,7 +971,7 @@ export class ProjectModelBuilder {
       const upper = typeName.toUpperCase();
       if (seen.has(upper)) return;
       seen.add(upper);
-      const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      const fb = declarationNamed(ast.functionBlocks, upper);
       if (fb !== undefined) {
         const blocks = [
           ...fb.varBlocks,
@@ -988,7 +989,7 @@ export class ProjectModelBuilder {
         visitType(fb.extends);
         return;
       }
-      const type = ast.types.find((t) => t.name.toUpperCase() === upper);
+      const type = declarationNamed(ast.types, upper);
       const def = type?.definition;
       if (def?.kind === "StructDefinition") {
         for (const field of def.fields) {
@@ -1103,8 +1104,9 @@ export class ProjectModelBuilder {
           );
         }
         // Through the function blocks the program holds
-        const progAst = this.unit?.programs.find(
-          (p) => p.name.toUpperCase() === instance.programType.toUpperCase(),
+        const progAst = declarationNamed(
+          this.unit?.programs,
+          instance.programType.toUpperCase(),
         );
         const reported = new Set<string>();
         for (const ext of this.externalsReachedBy(progAst?.varBlocks ?? [])) {

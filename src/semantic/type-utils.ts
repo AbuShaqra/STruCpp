@@ -12,7 +12,11 @@
  * - codegen.ts (IEC_TYPE_BITS, IEC_TYPE_CAT, canImplicitWiden, resolveMemberType)
  */
 
-import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import {
+  blockNamed,
+  typeNamed,
+  declarationNamed,
+} from "../frontend/declaration-index.js";
 import type {
   AccessStep,
   IECType,
@@ -635,7 +639,7 @@ export function resolveFieldDeclaration(
   }
 
   // Program members (instance member access)
-  const prog = ast.programs.find((p) => p.name.toUpperCase() === typeUpper);
+  const prog = declarationNamed(ast.programs, typeUpper);
   if (prog) {
     for (const block of prog.varBlocks) {
       const decl = block.declarations.find(named);
@@ -818,17 +822,11 @@ export function resolveArrayElementAccessType(
   const typeUpper = typeName.toUpperCase();
   const vla = VLA_NAME.exec(typeUpper);
   if (vla) return { name: vla[1]!, referenceKind: "none" };
-  for (const td of ast.types) {
-    if (td.name.toUpperCase() !== typeUpper) continue;
-    if (td.definition.kind === "ArrayDefinition") {
-      return td.definition.elementType;
-    }
-    if (td.definition.kind === "TypeReference") {
-      return resolveArrayElementAccessType(td.definition.name, ast, depth + 1);
-    }
-    return undefined;
-  }
-  return undefined;
+  const definition = typeNamed(ast, typeUpper)?.definition;
+  if (definition?.kind === "ArrayDefinition") return definition.elementType;
+  return definition?.kind === "TypeReference"
+    ? resolveArrayElementAccessType(definition.name, ast, depth + 1)
+    : undefined;
 }
 
 /** An `AccessLookup` over this compile's AST. */
@@ -1313,7 +1311,7 @@ export function enumBehindAlias(
       return undefined;
     }
     const target = def.name.toUpperCase();
-    current = types.find((t) => t.name.toUpperCase() === target);
+    current = declarationNamed(types, target);
   }
   return undefined;
 }

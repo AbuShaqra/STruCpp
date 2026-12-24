@@ -8,7 +8,7 @@
  */
 
 import { typeSizeOptions } from "../semantic/type-sizes.js";
-import { typeNamed } from "../frontend/declaration-index.js";
+import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import type {
   LibraryChunk,
@@ -444,7 +444,7 @@ function arrayElementOfType(
   const upper = name.toUpperCase();
   if (seen.has(upper)) return undefined;
   seen.add(upper);
-  const own = ast.types.find((x) => x.name.toUpperCase() === upper);
+  const own = declarationNamed(ast.types, upper);
   if (own !== undefined) {
     const def = own.definition;
     if (def.kind === "ArrayDefinition") return def.elementType.name;
@@ -496,7 +496,7 @@ function isTimeArrayElementType(
   if (upper === "TIME") return true;
   if (seen.has(upper)) return false;
   seen.add(upper);
-  const own = ast.types.find((x) => x.name.toUpperCase() === upper);
+  const own = declarationNamed(ast.types, upper);
   if (own !== undefined) {
     const def = own.definition;
     if (def.kind === "TypeReference") {
@@ -827,7 +827,7 @@ function enumAliasDefault(
   let current = base.toUpperCase();
   for (let depth = 0; depth < 32 && enumType === undefined; depth++) {
     const upper = current;
-    const t = ast.types.find((x) => x.name.toUpperCase() === upper);
+    const t = declarationNamed(ast.types, upper);
     if (t === undefined) {
       // An enumeration of a library this one uses, or an alias of one there
       const entry = dependencies

@@ -16,6 +16,7 @@
 import {
   declarationsByName,
   typeNamed,
+  declarationNamed,
 } from "../frontend/declaration-index.js";
 import type {
   Argument,
@@ -88,7 +89,7 @@ export function varInstDeclarations(
 export function ownFbInit(
   fb: FunctionBlockDeclaration,
 ): MethodDeclaration | undefined {
-  return fb.methods.find((m) => m.name.toUpperCase() === FB_INIT);
+  return declarationNamed(fb.methods, FB_INIT);
 }
 
 /** Finds a FUNCTION_BLOCK by upper-case name: a unit's {@link fbIndex}, or that with library blocks. */
