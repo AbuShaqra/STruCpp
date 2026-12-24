@@ -542,4 +542,40 @@ END_PROGRAM
 `;
     expect(run(source, 4, { lib: callee("LibF") })).toBe("1 2 5 6");
   });
+
+  it("computes a VAR_TEMP's initial value at the call, not at start-up", () => {
+    const source = `VAR_GLOBAL ticks : INT; END_VAR
+FUNCTION Tick : INT
+VAR_EXTERNAL ticks : INT; END_VAR
+ticks := ticks + 1; Tick := ticks;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT p : POINTER TO INT; d : INT; END_VAR
+VAR_TEMP
+  s : REFERENCE TO INT REF= p^; v : INT := p^; q : INT := 100 / d; t : INT := Tick();
+  c : INT := 5; a : ARRAY[0..1] OF INT := [1, 2]; w : INT := a[d - 9];
+END_VAR
+VAR_OUTPUT r : INT; END_VAR
+s := s + v; r := q + c * 100 + t * 1000 + w * 10000;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS FB
+VAR_TEMP v2 : INT := p^ + 1; END_VAR
+VAR_OUTPUT r2 : INT; END_VAR
+r2 := v2;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL ticks : INT; END_VAR
+VAR i : INT := 2; f : FB; g : Derived; o : ARRAY[0..4] OF DINT; END_VAR
+VAR_TEMP u : INT := Tick(); END_VAR
+o[0] := ticks; o[1] := u;
+f(p := ADR(i), d := 10);
+o[2] := f.r; o[3] := i;
+g(p := ADR(i), d := 10);
+o[4] := g.r2;
+END_PROGRAM
+`;
+    for (const set of [{}, { twincat: true }] as const) {
+      expect(run(source, 5, set)).toBe("1 1 22510 4 5");
+    }
+  });
 });

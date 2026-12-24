@@ -7194,14 +7194,76 @@ export class CodeGenerator {
         this.namesValueOfOwnEnum(types.get(v.name.toUpperCase()), v.name));
   }
 
+  /**
+   * The VAR_TEMPs of `blocks` whose initial value runs a call or may fault (a
+   * `^`, an index, a division): it is computed at each call only (emitTempResets),
+   * not in the constructor, unless another member starts from it.
+   */
+  private tempsLeftToCall(
+    blocks: readonly VarBlock[],
+  ): ReadonlySet<VarDeclaration> {
+    const actsOrFaults = (value: Expression): boolean => {
+      let found = false;
+      walkAST(value, (n) => {
+        const v = n as Expression;
+        if (
+          v.kind === "FunctionCallExpression" ||
+          v.kind === "MethodCallExpression" ||
+          v.kind === "CallResultAccessExpression" ||
+          v.kind === "DrefExpression" ||
+          (v.kind === "BinaryExpression" &&
+            (v.operator === "/" || v.operator === "MOD")) ||
+          (v.kind === "VariableExpression" && !this.isPlainPath(v))
+        ) {
+          found = true;
+        }
+        return !found;
+      });
+      return found;
+    };
+    const left = new Set<VarDeclaration>();
+    const others: Expression[] = [];
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        if (decl.initialValue === undefined) continue;
+        if (block.blockType === "VAR_TEMP" && actsOrFaults(decl.initialValue)) {
+          left.add(decl);
+        } else if (block.blockType !== "VAR_TEMP") {
+          others.push(decl.initialValue);
+        }
+      }
+    }
+    if (left.size === 0) return left;
+    const named = new Set<string>();
+    for (const value of others) {
+      walkAST(value, (n) => {
+        if (n.kind === "VariableExpression") {
+          named.add((n as VariableExpression).name.toUpperCase());
+        }
+      });
+    }
+    for (const decl of left) {
+      if (decl.names.some((n) => named.has(n.toUpperCase()))) left.delete(decl);
+    }
+    return left;
+  }
+
   /** The member initializers of a PROGRAM's constructor; `late` is filled in. */
   private programMemberInits(
     prog: { varDeclarations: readonly ProjectVarDeclaration[] },
     late: LateInitialValues,
+    blocks: readonly VarBlock[],
   ): string[] {
     const inits: string[] = [];
-    for (const decl of prog.varDeclarations) {
-      if (decl.isInOut === true) continue;
+    const leftToCall = new Set(
+      [...this.tempsLeftToCall(blocks)].flatMap((d) =>
+        d.names.map((n) => n.toUpperCase()),
+      ),
+    );
+    for (const declared of prog.varDeclarations) {
+      if (declared.isInOut === true) continue;
+      const decl = { ...declared };
+      if (leftToCall.has(decl.name.toUpperCase())) delete decl.initialValue;
       const value = this.projectVarInitializer(decl);
       if (!value) continue;
       // The name `generateProgramHeaderFromModel` declares: `scale : Scale` is `SCALE_`
@@ -7282,6 +7344,7 @@ export class CodeGenerator {
     // Members named like their type are reached by their C++ names.
     this.enterScope(fb.varBlocks);
     const late = this.lateInitialValues(fb.varBlocks, fb);
+    const leftToCall = this.tempsLeftToCall(fb.varBlocks);
     for (const block of fb.varBlocks) {
       // An in-out refers to the caller's variable: nothing to initialise.
       if (
@@ -7291,7 +7354,7 @@ export class CodeGenerator {
       )
         continue;
       for (const decl of block.declarations) {
-        if (decl.initialValue) {
+        if (decl.initialValue && !leftToCall.has(decl)) {
           const cppType = this.mapTypeRefToCpp(decl.type);
           const initExpr = this.generateInitializer(
             decl.initialValue,
@@ -7987,7 +8050,9 @@ export class CodeGenerator {
       // Members typed as the body sees them (a REFERENCE TO member read through)
       const restore = this.withProgramMemberTypes(astProg);
       const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
-      inits.push(...this.programMemberInits(prog, late));
+      inits.push(
+        ...this.programMemberInits(prog, late, astProg?.varBlocks ?? []),
+      );
       restore();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
@@ -8015,7 +8080,9 @@ export class CodeGenerator {
       const inits: string[] = [];
       const restore = this.withProgramMemberTypes(astProg);
       const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
-      inits.push(...this.programMemberInits(prog, late));
+      inits.push(
+        ...this.programMemberInits(prog, late, astProg?.varBlocks ?? []),
+      );
       restore();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
