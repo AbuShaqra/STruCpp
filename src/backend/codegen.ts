@@ -28095,6 +28095,7 @@ export class CodeGenerator {
         filteredArgs.push(given);
       } else if (arg.declaredEnEno === "ENO") {
         enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
         enoByCall = true;
         filteredArgs.push(arg);
       } else if (isEnArgument(arg)) {
@@ -28137,6 +28138,7 @@ export class CodeGenerator {
         enExpr = this.generateExpression(arg.value);
       } else if (upper === "ENO" && arg.isOutput) {
         enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
       } else {
         filteredArgs.push(arg);
       }
