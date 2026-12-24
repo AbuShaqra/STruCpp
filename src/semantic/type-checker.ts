@@ -176,6 +176,7 @@ import {
   type FeatureDef,
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
+import { keepState } from "./state-journal.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import { libraryOverloadFor } from "./library-overload.js";
 import {
@@ -22681,35 +22682,21 @@ export class TypeChecker {
     copies: Map<object, object>,
     scope: Scope,
   ): CompileError[] {
-    const fields = this as unknown as Record<string, unknown>;
-    const saved = Object.keys(fields).map((key) => {
-      const value = fields[key];
-      const copy =
-        value instanceof Set
-          ? new Set(value)
-          : value instanceof Map
-            ? new Map(value)
-            : Array.isArray(value)
-              ? [...(value as unknown[])]
-              : undefined;
-      return { key, value, copy };
-    });
-    const withCopies = (set: ReadonlySet<Expression>): Set<Expression> => {
-      const out = new Set(set);
+    const restore = keepState(this);
+    const addCopies = (set: Set<Expression>): void => {
       for (const [from, to] of copies) {
-        if (set.has(from as Expression)) out.add(to as Expression);
+        if (set.has(from as Expression)) set.add(to as Expression);
       }
-      return out;
     };
     // Reported once per position: the real check's reports must not hide the re-check's
     this.unknownMemberReported = new Set();
     this.misalignedReported = new Set();
     this.addressStoresReported = new Set();
     this.strictReported = new Set();
-    this.writeTargets = withCopies(this.writeTargets);
-    this.referenceSources = withCopies(this.referenceSources);
-    this.typeDefaults = withCopies(this.typeDefaults);
-    this.scalarTypeDefaults = withCopies(this.scalarTypeDefaults);
+    addCopies(this.writeTargets);
+    addCopies(this.referenceSources);
+    addCopies(this.typeDefaults);
+    addCopies(this.scalarTypeDefaults);
     const start = this.errors.length;
     this.untypedDereferences = true;
     let found: CompileError[] = [];
@@ -22719,20 +22706,7 @@ export class TypeChecker {
         .slice(start)
         .filter((e) => !this.settledStatementErrors.has(e));
     } finally {
-      this.untypedDereferences = false;
-      for (const { key, value, copy: contents } of saved) {
-        fields[key] = value;
-        if (value instanceof Set && contents instanceof Set) {
-          value.clear();
-          for (const v of contents) value.add(v);
-        } else if (value instanceof Map && contents instanceof Map) {
-          value.clear();
-          for (const [k, v] of contents) value.set(k, v);
-        } else if (Array.isArray(value) && Array.isArray(contents)) {
-          value.length = 0;
-          value.push(...contents);
-        }
-      }
+      restore();
     }
     return found;
   }
@@ -39661,9 +39635,9 @@ export class TypeChecker {
   /** CHAR initial values already refused (a declaration is visited more than once). */
   private reportedCharValues = new Set<Expression>();
   /** The default values declared on types (`TYPE T : ... := value`). */
-  private typeDefaults: ReadonlySet<Expression> = new Set();
+  private typeDefaults = new Set<Expression>();
   /** The defaults of TYPEs that are a plain type reference, checked by their own TYPE's check. */
-  private scalarTypeDefaults: ReadonlySet<Expression> = new Set();
+  private scalarTypeDefaults = new Set<Expression>();
   /** The property whose GET or SET body is being checked, upper-cased. */
   private currentPropertyName: string | undefined;
   /** The declared type of that property. */
