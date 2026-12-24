@@ -32164,6 +32164,9 @@ export class TypeChecker {
     scope: Scope,
   ): AccessType | undefined {
     const inner = unparenthesized(value);
+    // `THIS` alone is the instance's address
+    const address: boolean = isBareThis(inner);
+    if (address) return undefined;
     if (inner.kind === "VariableExpression") {
       const last = this.variableAccessSteps(inner).at(-1);
       if (
