@@ -520,6 +520,8 @@ export function withDeclaredSpelling(
  * whose words are names (the assigned and target types; a cycle's path).
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
+  /^Operator '[^'\n]+' does not apply to (.+?)(?=;|$)/d,
+  /^\S+ cannot order values of (.+?);/d,
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
   /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,

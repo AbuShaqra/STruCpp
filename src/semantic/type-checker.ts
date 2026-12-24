@@ -15079,7 +15079,9 @@ export class TypeChecker {
       return undefined;
     }
 
-    const struct = this.structValueName(expr.operand, operandType, scope);
+    const struct =
+      this.structValueName(expr.operand, operandType, scope) ??
+      this.instanceOperandName(expr.operand, scope);
     if (struct !== undefined) {
       const { startLine, startCol, file } = expr.sourceSpan;
       this.addError(
@@ -20355,7 +20357,11 @@ export class TypeChecker {
   ): { fb: string } | { array: true } | undefined {
     const e = unparenthesized(operand);
     if (e.kind === "ArrayLiteralExpression") return { array: true };
-    if (isBareThis(e) && this.currentFBName !== undefined) {
+    if (
+      this.currentFBName !== undefined &&
+      e.kind === "VariableExpression" &&
+      isOwnInstance(e)
+    ) {
       return { fb: this.currentFBName };
     }
     // A pointer (often typed as its pointee) is none
@@ -30896,8 +30902,33 @@ export class TypeChecker {
     return INTEGER_STORAGE[base] !== undefined;
   }
 
+  /** The FUNCTION_BLOCK an operand is an instance of, not a pointer or an address of one. */
+  private instanceOperandName(
+    operand: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const value = unparenthesized(operand);
+    if (
+      value.kind === "FunctionCallExpression" ||
+      value.kind === "MethodCallExpression"
+    ) {
+      const result = this.declaredCallResult(value, scope);
+      if (
+        result === undefined ||
+        (result.referenceKind ?? "none") !== "none" ||
+        result.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      const name = this.aliasBase(result.name);
+      return this.isFbTypeName(name) ? name : undefined;
+    }
+    const whole = this.uncomparableOperand(value, scope);
+    return whole !== undefined && "fb" in whole ? whole.fb : undefined;
+  }
+
   /**
-   * A STRUCT or UNION value has no order and no arithmetic (`s < t`, `s + 1`).
+   * A STRUCT or UNION value or an instance has no order and no arithmetic (`s < t`, `s + 1`).
    * `=` and `<>` have their own check (requireStructCompare). True when refused.
    */
   private refuseStructOperands(
@@ -30908,7 +30939,11 @@ export class TypeChecker {
     const { operator } = expr;
     if (operator === "=" || operator === "<>") return false;
     for (const [i, operand] of [expr.left, expr.right].entries()) {
-      const struct = this.structValueName(operand, types[i], scope);
+      const struct =
+        this.structValueName(operand, types[i], scope) ??
+        (COMPARISON_OPS.has(operator)
+          ? undefined
+          : this.instanceOperandName(operand, scope));
       if (struct === undefined) continue;
       const { startLine, startCol, file } = operand.sourceSpan;
       this.addError(
