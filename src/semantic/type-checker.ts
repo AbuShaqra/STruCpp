@@ -29008,6 +29008,16 @@ export class TypeChecker {
     const param = this.inOutValueKind(input.type);
     const arg = this.inOutValueKind(argType);
     if (param === undefined || arg === undefined) return false;
+    // An in-out REF_TO an ARRAY written in place is refused where it is declared
+    if (param === "reference") {
+      const shape = this.aliasExpandedShape(
+        this.referenceShapeOfType(input.type) ?? {
+          chain: [],
+          base: input.type.name,
+        },
+      );
+      if (shape.arrayKey !== undefined) return false;
+    }
     const refuse = (detail = ""): true => {
       // The argument's own check may have refused it already
       const { startLine, startCol, file } = value.sourceSpan;
@@ -29040,7 +29050,7 @@ export class TypeChecker {
     if (param === "pointer" && this.isReferenceToPointee(input.type, argType)) {
       return false;
     }
-    if (param === "pointer" && arg === "pointer") {
+    if (param === arg && (param === "pointer" || param === "reference")) {
       return this.pointeesDiffer(input.type, argType) && refuse();
     }
     if (param === arg && param !== "temporal") return false;
