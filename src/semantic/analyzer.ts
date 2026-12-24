@@ -4659,9 +4659,15 @@ export class SemanticAnalyzer {
         accessChain: before,
       });
       if (array === undefined) continue;
-      const shape =
-        resolveArrayShape(array, ast) ?? this.libraryArrayShape(array.name);
-      if (!shape || step.indices.length === shape.dims.length) continue;
+      const variable = /^__VLA_(\d+)D_/i.exec(array.name)?.[1];
+      const rank =
+        variable !== undefined
+          ? Number(variable)
+          : (
+              resolveArrayShape(array, ast) ??
+              this.libraryArrayShape(array.name)
+            )?.dims.length;
+      if (rank === undefined || step.indices.length === rank) continue;
       const path = before
         .map((s) =>
           s.kind === "field"
@@ -4672,8 +4678,8 @@ export class SemanticAnalyzer {
         )
         .join("");
       this.addError(
-        `'${expr.name}${instance !== undefined && chain !== expr.accessChain ? "^" : ""}${path}' has ${shape.dims.length} dimension` +
-          `${shape.dims.length === 1 ? "" : "s"} but is indexed with ` +
+        `'${expr.name}${instance !== undefined && chain !== expr.accessChain ? "^" : ""}${path}' has ${rank} dimension` +
+          `${rank === 1 ? "" : "s"} but is indexed with ` +
           `${step.indices.length} ` +
           `${step.indices.length === 1 ? "index" : "indices"}.`,
         expr.sourceSpan.startLine,
