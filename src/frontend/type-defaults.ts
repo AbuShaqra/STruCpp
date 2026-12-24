@@ -59,6 +59,31 @@ export interface LibraryTypeShapes {
   subrangeLows?: ReadonlyMap<string, Expression>;
 }
 
+/** Enter the defaults, aliases, ARRAYs and subranges of `types` into `shapes`. */
+function addTypeShapes(
+  types: readonly TypeDeclaration[],
+  shapes: TypeShapes,
+): void {
+  for (const td of types) {
+    const key = td.name.toUpperCase();
+    if (td.defaultValue) shapes.defaults.set(key, td.defaultValue);
+    const def = td.definition;
+    // A POINTER TO / REFERENCE TO alias holds an address: not its target's default
+    if (
+      def.kind === "TypeReference" &&
+      (def.referenceKind === undefined || def.referenceKind === "none")
+    ) {
+      shapes.aliasTargets.set(key, def.name.toUpperCase());
+    } else if (def.kind === "ArrayDefinition") {
+      const shape = definedArrayShape(def);
+      if (shape !== undefined) shapes.arrays.set(key, shape);
+    } else if (def.kind === "SubrangeDefinition") {
+      const low = subrangeLowExpression(def.lowerBound);
+      if (low !== undefined) shapes.subrangeLows.set(key, low);
+    }
+  }
+}
+
 /** The types of `unit` and its libraries, as the passes here read them. */
 function typeShapesOf(
   unit: CompilationUnit,
@@ -81,24 +106,7 @@ function typeShapesOf(
     shapes.subrangeLows.delete(key);
   }
 
-  for (const td of unit.types) {
-    const key = td.name.toUpperCase();
-    if (td.defaultValue) defaults.set(key, td.defaultValue);
-    const def = td.definition;
-    // A POINTER TO / REFERENCE TO alias holds an address: not its target's default
-    if (
-      def.kind === "TypeReference" &&
-      (def.referenceKind === undefined || def.referenceKind === "none")
-    ) {
-      aliasTargets.set(key, def.name.toUpperCase());
-    } else if (def.kind === "ArrayDefinition") {
-      const shape = definedArrayShape(def);
-      if (shape !== undefined) shapes.arrays.set(key, shape);
-    } else if (def.kind === "SubrangeDefinition") {
-      const low = subrangeLowExpression(def.lowerBound);
-      if (low !== undefined) shapes.subrangeLows.set(key, low);
-    }
-  }
+  addTypeShapes(unit.types, shapes);
   return shapes;
 }
 
@@ -150,7 +158,6 @@ export function applyTypeDefaults(
 
   const partial: Array<() => void> = [];
   partialInitializers.set(unit, partial);
-  unitShapes.set(unit, shapes);
   // A named ARRAY type's own default, shared by everything that starts from it
   for (const [name, value] of defaults) {
     const shape = namedArrayShape(name, shapes);
@@ -756,12 +763,8 @@ export function applyTestTypeDefaults(
   /** Whether a library declares the global `upper`. */
   libraryGlobal: (upper: string) => boolean = () => false,
 ): void {
-  const known = unitShapes.get(unit);
-  if (known === undefined) return;
-  const shapes = withInlineArrays(
-    known,
-    files.flatMap((f) => f.inlineTypes ?? []),
-  );
+  const unitTypes = unitShapes.get(unit);
+  if (unitTypes === undefined) return;
   const cppByName = new Map<string, string>();
   for (const [cpp, declared] of declaredNames) {
     if (!cppByName.has(declared)) cppByName.set(declared, cpp);
@@ -775,12 +778,12 @@ export function applyTestTypeDefaults(
       const v = map.get(declared);
       if (v !== undefined && !map.has(cpp)) map.set(cpp, v);
     };
-    alias(shapes.defaults);
-    alias(shapes.aliasTargets);
-    alias(shapes.subrangeLows);
-    const array = shapes.arrays.get(declared);
-    if (array !== undefined && !shapes.arrays.has(cpp)) {
-      shapes.arrays.set(cpp, {
+    alias(unitTypes.defaults);
+    alias(unitTypes.aliasTargets);
+    alias(unitTypes.subrangeLows);
+    const array = unitTypes.arrays.get(declared);
+    if (array !== undefined && !unitTypes.arrays.has(cpp)) {
+      unitTypes.arrays.set(cpp, {
         dims: array.dims,
         element: cppOf(array.element),
       });
@@ -832,7 +835,21 @@ export function applyTestTypeDefaults(
       }),
     ];
   });
+  // Each file's inline enumerations and subranges, beside the unit's types
+  const shapesOf = new Map(
+    files.map((file) => {
+      const shapes: TypeShapes = {
+        defaults: new Map(unitTypes.defaults),
+        aliasTargets: new Map(unitTypes.aliasTargets),
+        arrays: new Map(unitTypes.arrays),
+        subrangeLows: new Map(unitTypes.subrangeLows),
+      };
+      addTypeShapes(file.inlineTypes ?? [], shapes);
+      return [file, shapes];
+    }),
+  );
   for (const { file, block, hidden } of blocks) {
+    const shapes = shapesOf.get(file)!;
     const hides = [...hidden].some((n) => isGlobal(n) || enumOf.has(n));
     for (const decl of block.declarations) {
       if ((decl.type.referenceKind ?? "none") !== "none") continue;

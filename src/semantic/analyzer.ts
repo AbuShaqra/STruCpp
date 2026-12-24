@@ -8422,6 +8422,8 @@ export class SemanticAnalyzer {
         const indices = callResultIndices(expr);
         for (let i = indices.length - 1; i >= 0; i--) stack.push(indices[i]!);
         stack.push(expr.call);
+      } else if (expr.kind === "ArrayLiteralExpression") {
+        stack.push(...[...new Set(expr.elements)].reverse());
       }
     }
   }
@@ -8480,7 +8482,7 @@ export class SemanticAnalyzer {
   private checkStdFunctionArgs(
     expr: FunctionCallExpression,
     varTypeMap: ReadonlyMap<string, TypeReference>,
-    /** Check the argument count of a standard function only. */
+    /** Check the argument counts only, and no missing input of a FUNCTION. */
     countsOnly = false,
   ): void {
     const nameUpper = expr.functionName.toUpperCase();
@@ -8563,7 +8565,9 @@ export class SemanticAnalyzer {
       // user functions). Function-block invocations resolve to a variable,
       // not a function, so their optional inputs never reach this path.
       // Each misnamed argument (reported by the type checks) may be one missing input.
-      if (userFunctionSym !== undefined && !countsOnly) {
+      if (userFunctionSym !== undefined && countsOnly) {
+        this.refuseExtraArguments(expr, userFunctionSym, userArgs);
+      } else if (userFunctionSym !== undefined) {
         this.checkRequiredFunctionInputs(
           expr,
           userFunctionSym,
@@ -8686,6 +8690,29 @@ export class SemanticAnalyzer {
     return names;
   }
 
+  /** A positional argument more than `sym` has parameters. True when reported. */
+  private refuseExtraArguments(
+    expr: FunctionCallExpression,
+    sym: FunctionSymbol,
+    userArgs: Argument[],
+  ): boolean {
+    const free = this.functionParameterNames(sym);
+    if (free === undefined) return false;
+    const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
+    const extra = userArgs.filter((a) => a.name === undefined && !a.isOutput)[
+      free.filter((name) => !claimed.has(name)).length
+    ];
+    if (extra === undefined) return false;
+    const at = extra.sourceSpan ?? extra.value.sourceSpan;
+    this.addError(
+      `Too many arguments: '${expr.functionName.toUpperCase()}' has ${free.length} parameter${free.length === 1 ? "" : "s"}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
+    return true;
+  }
+
   /**
    * Option A: every input without an initial value is mandatory. Resolve the
    * call's named/positional arguments to parameter slots (mirroring the
@@ -8700,23 +8727,7 @@ export class SemanticAnalyzer {
     misnamed = 0,
   ): void {
     const inputParams = this.functionInputParams(sym);
-    const free = this.functionParameterNames(sym);
-    if (free !== undefined) {
-      const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
-      const extra = userArgs.filter((a) => a.name === undefined && !a.isOutput)[
-        free.filter((name) => !claimed.has(name)).length
-      ];
-      if (extra !== undefined) {
-        const at = extra.sourceSpan ?? extra.value.sourceSpan;
-        this.addError(
-          `Too many arguments: '${expr.functionName.toUpperCase()}' has ${free.length} parameter${free.length === 1 ? "" : "s"}`,
-          at.startLine,
-          at.startCol,
-          at.file,
-        );
-        return;
-      }
-    }
+    if (this.refuseExtraArguments(expr, sym, userArgs)) return;
     const required = inputParams.filter((p) => !p.optional);
     if (required.length === 0) return;
 
@@ -8950,9 +8961,42 @@ export class SemanticAnalyzer {
       return ancestors;
     };
 
+    // A value several declarations share is reported once
+    const checkedValues = new Set<Expression>();
+    const checkInitialValues = (
+      blocks: readonly VarBlock[],
+      varTypeMap: Map<string, TypeReference>,
+      callerFB: string | null,
+    ): void => {
+      for (const decl of blocks.flatMap((b) => b.declarations)) {
+        const values = [
+          decl.initialValue,
+          ...(decl.fbInitArguments ?? []).map((a) => a.value),
+        ];
+        for (const value of values) {
+          if (value === undefined || checkedValues.has(value)) continue;
+          checkedValues.add(value);
+          this.walkExpressionForAccessViolations(
+            value,
+            varTypeMap,
+            methodVisibility,
+            callerFB,
+            getAncestors,
+          );
+        }
+      }
+    };
+    for (const blocks of [
+      ast.globalVarBlocks,
+      ...ast.configurations.map((c) => c.varBlocks),
+    ]) {
+      checkInitialValues(blocks, this.buildVarTypeMap(blocks), null);
+    }
+
     // Check method calls in programs (caller context: not in any FB)
     for (const prog of ast.programs) {
       const varTypeMap = this.buildVarTypeMap(prog.varBlocks);
+      checkInitialValues(prog.varBlocks, varTypeMap, null);
       this.walkStatementsForAccessViolations(
         prog.body,
         varTypeMap,
@@ -8965,6 +9009,7 @@ export class SemanticAnalyzer {
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
         }
+        checkInitialValues(method.varBlocks, methodVarMap, null);
         this.walkStatementsForAccessViolations(
           method.body,
           methodVarMap,
@@ -8978,6 +9023,7 @@ export class SemanticAnalyzer {
     // Check method calls in functions
     for (const func of ast.functions) {
       const varTypeMap = this.buildVarTypeMap(func.varBlocks);
+      checkInitialValues(func.varBlocks, varTypeMap, null);
       this.walkStatementsForAccessViolations(
         func.body,
         varTypeMap,
@@ -8990,6 +9036,7 @@ export class SemanticAnalyzer {
     // Check method calls in FBs and their methods
     for (const fb of ast.functionBlocks) {
       const varTypeMap = this.buildVarTypeMap(fb.varBlocks);
+      checkInitialValues(fb.varBlocks, varTypeMap, fb.name.toUpperCase());
       this.walkStatementsForAccessViolations(
         fb.body,
         varTypeMap,
@@ -9002,6 +9049,11 @@ export class SemanticAnalyzer {
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
         }
+        checkInitialValues(
+          method.varBlocks,
+          methodVarMap,
+          fb.name.toUpperCase(),
+        );
         this.walkStatementsForAccessViolations(
           method.body,
           methodVarMap,

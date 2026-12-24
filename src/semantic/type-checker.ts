@@ -54,6 +54,7 @@ import type {
   AdvanceTimeStatement,
   AnyArgument,
   ArrayLiteralExpression,
+  ParenthesizedExpression,
   AssertCall,
   MockFunctionStatement,
   TestStatement,
@@ -4556,6 +4557,32 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
+    // The other fields of a STRUCT, inherited ones too, hide globals in a field's default
+    for (const { definition } of ast.types) {
+      if (definition.kind !== "StructDefinition") continue;
+      const { fields } = definition;
+      const scopeOf = (declarations: VarDeclaration[]): Scope =>
+        this.configurationGlobalScope(
+          [{ declarations, isConstant: false, isRetain: false }],
+          false,
+        );
+      let all: Scope | undefined;
+      for (const field of fields) {
+        const value = field.initialValue;
+        if (value === undefined || value.kind === "LiteralExpression") continue;
+        const own = new Set(field.names.map((n) => n.toUpperCase()));
+        let namesOwn = false;
+        walkAST(value, (node) => {
+          namesOwn ||=
+            node.kind === "VariableExpression" &&
+            own.has((node as VariableExpression).name.toUpperCase());
+        });
+        const scope = namesOwn
+          ? scopeOf(fields.filter((f) => f !== field))
+          : (all ??= scopeOf(fields));
+        inScope(scope, () => visit(field, undefined));
+      }
+    }
     visit(ast, undefined);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
@@ -4565,6 +4592,9 @@ export class TypeChecker {
           t.name,
           this.symbolTables.globalScope,
         );
+      }
+      if (t.defaultValue && this.resolveNamedType(t.name).typeKind !== "enum") {
+        this.typeInitializerElement(t.defaultValue, undefined);
       }
       if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
@@ -4974,6 +5004,42 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** Elements typeInitializerElement has typed: a shared default is visited once per declaration. */
+  private typedElements = new WeakSet<Expression>();
+
+  /**
+   * Check and type an element's expression as a plain initial value's: its
+   * accesses, calls and operators. A literal and a bare name have checks of
+   * their own; `block` is the function block that declares it.
+   */
+  private typeInitializerElement(
+    value: Expression,
+    block: string | undefined,
+  ): void {
+    if (
+      value.kind === "ArrayLiteralExpression" ||
+      value.kind === "StructInitializerExpression" ||
+      value.kind === "LiteralExpression" ||
+      this.isBareName(value) ||
+      this.typedElements.has(value)
+    ) {
+      return;
+    }
+    this.typedElements.add(value);
+    const outer = this.currentFBName;
+    this.currentFBName = block;
+    this.typingInitializer = true;
+    try {
+      this.resolveExprType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+    } finally {
+      this.typingInitializer = false;
+      this.currentFBName = outer;
+    }
+  }
+
   /**
    * Report an element a structure initializer names that its STRUCT or
    * function block does not have, at any depth: `(zz := 1)`, `[(zz := 1)]`,
@@ -4988,13 +5054,7 @@ export class TypeChecker {
     /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
     fieldDefault = false,
   ): void {
-    // `[F().m]`: through the reference the call returns
-    if (nested && value.kind === "CallResultAccessExpression") {
-      this.resolveExprType(
-        value,
-        this.initializerScope ?? this.symbolTables.globalScope,
-      );
-    }
+    if (nested) this.typeInitializerElement(value, context);
     if (type !== undefined) {
       if (this.refuseUnfitReference(type, value, nested, fieldDefault)) return;
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
@@ -6904,7 +6964,9 @@ export class TypeChecker {
       }
       return;
     }
-    if (value.resolvedType !== undefined) return;
+    if (value.resolvedType !== undefined || this.typedElements.has(value)) {
+      return;
+    }
     let calls = false;
     walkAST(value, (node) => {
       calls ||=
@@ -10792,7 +10854,20 @@ export class TypeChecker {
           stack.pop();
           continue;
         }
-        if (this.untypedConstantKind(cur) === "INT") {
+        // A named constant folded into a STRUCT default keeps its declared type
+        if (
+          cur.kind === "ParenthesizedExpression" &&
+          cur.foldedConstant === true
+        ) {
+          this.untypedBitCache.set(cur, false);
+          result = false;
+          stack.pop();
+          continue;
+        }
+        if (
+          this.untypedConstantKind(cur) === "INT" &&
+          !this.holdsFoldedConstant(cur)
+        ) {
           this.untypedBitCache.set(cur, true);
           result = true;
           stack.pop();
@@ -10846,6 +10921,19 @@ export class TypeChecker {
       stack.pop();
     }
     return result;
+  }
+
+  /** Whether `expr`, in an initial value, has a named constant folded into a STRUCT default. */
+  private holdsFoldedConstant(expr: Expression): boolean {
+    if (this.initializerScope === undefined) return false;
+    let found = false;
+    walkAST(expr, (node) => {
+      found ||=
+        node.kind === "ParenthesizedExpression" &&
+        (node as ParenthesizedExpression).foldedConstant === true;
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /**
@@ -18743,9 +18831,14 @@ export class TypeChecker {
   }
 
   /** A scope holding a CONFIGURATION's globals, over the global scope. */
-  private configurationGlobalScope(blocks: readonly VarBlock[]): Scope {
+  private configurationGlobalScope(
+    blocks: ReadonlyArray<
+      Pick<VarBlock, "declarations" | "isConstant" | "isRetain">
+    >,
+    global = true,
+  ): Scope {
     const scope = new SymbolScope(
-      "configuration",
+      global ? "configuration" : "struct",
       this.symbolTables.globalScope,
     );
     for (const block of blocks) {
@@ -18773,7 +18866,7 @@ export class TypeChecker {
                     isOutput: false,
                     isInOut: false,
                     isExternal: false,
-                    isGlobal: true,
+                    isGlobal: global,
                     isRetain: block.isRetain,
                   },
             );
@@ -25656,8 +25749,15 @@ export class TypeChecker {
       }
       const sym = scope.lookup(e.name);
       if (sym?.kind === "enumValue") return sym.enumType;
-      if (sym?.kind !== "variable" && sym?.kind !== "constant")
-        return undefined;
+      // A PROPERTY's value in its accessor, and one of the block or a base
+      if (e.name.toUpperCase() === this.currentPropertyName) {
+        return valueName(this.currentPropertyType);
+      }
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return this.currentFBName === undefined
+          ? undefined
+          : valueName(this.fbPropertyType(this.currentFBName, e.name));
+      }
     }
     return valueName(
       this.accessedType(e, scope) ?? this.propertyTargetType(e, scope),
@@ -44123,6 +44223,9 @@ export class TypeChecker {
     return kinds.size === 1 ? kind : undefined;
   }
 
+  /** The numbers beside an interface in a SEL or MUX, checked as stored in it. */
+  private valuesBesideInterface = new WeakSet<Expression>();
+
   /**
    * The type of the inputs SEL, MUX or LIMIT selects from: the one type of its
    * typed inputs (untyped constants adapt); else undefined (left generic).
@@ -44141,6 +44244,31 @@ export class TypeChecker {
       if (target !== undefined) return target;
     }
     const types = values.map((a) => a.value.resolvedType);
+    const selectedInterface = types
+      .map((t) => this.interfaceTypeOf(t))
+      .find((name) => name !== undefined);
+    if (selectedInterface !== undefined) {
+      for (const { value } of values) {
+        const type = value.resolvedType;
+        const inner = unparenthesized(value);
+        if (this.valuesBesideInterface.has(inner)) continue;
+        if (inner.kind === "LiteralExpression" && isUntypedZero(inner)) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceZero(selectedInterface, inner);
+        } else if (
+          type?.typeKind === "elementary" &&
+          !isNullLiteral(inner) &&
+          this.elementaryTypes[
+            canonicalElementaryName(
+              this.aliasBase((type as ElementaryType).name),
+            )
+          ] !== undefined
+        ) {
+          this.valuesBesideInterface.add(inner);
+          this.checkInterfaceValue(selectedInterface, type, value);
+        }
+      }
+    }
     const kind = this.stringKindOf(types[0]);
     if (
       kind !== undefined &&

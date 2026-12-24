@@ -766,3 +766,44 @@ export const WRAPPING_COMPUTE_TYPE: Readonly<Record<string, string>> = {
   DINT: "DINT",
   LINT: "LINT",
 };
+
+/** The end of the string or character literal of `cpp` that starts at `at`. */
+function cppLiteralEnd(cpp: string, at: number): number {
+  let i = at + 1;
+  while (i < cpp.length && cpp[i] !== cpp[at]) i += cpp[i] === "\\" ? 2 : 1;
+  return i;
+}
+
+/** The place after the lambda body that starts at or after `at` in `cpp`. */
+function cppLambdaEnd(cpp: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < cpp.length; i++) {
+    const c = cpp[i]!;
+    if (c === '"' || c === "'") i = cppLiteralEnd(cpp, i);
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return cpp.length;
+}
+
+/**
+ * `cpp`, a value at namespace scope, where a lambda can have no
+ * capture-default: each outermost `[&]` as `[]`; one inside a lambda's body
+ * captures that lambda's own names and stays.
+ */
+export function namespaceScopeValue(cpp: string): string {
+  if (!cpp.includes("[&]")) return cpp;
+  let out = "";
+  for (let i = 0; i < cpp.length; ) {
+    const c = cpp[i]!;
+    const lambda = cpp.startsWith("[&]", i) || cpp.startsWith("[](", i);
+    const end = lambda
+      ? cppLambdaEnd(cpp, i)
+      : (c === '"' || c === "'" ? cppLiteralEnd(cpp, i) : i) + 1;
+    out += lambda
+      ? `[]${cpp.slice(cpp.indexOf("]", i) + 1, end)}`
+      : cpp.slice(i, end);
+    i = end;
+  }
+  return out;
+}

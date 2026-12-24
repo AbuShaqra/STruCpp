@@ -205,6 +205,7 @@ import {
   stringComparisonCpp,
   stringLiteralLength,
   stringLiteralValue,
+  namespaceScopeValue,
   parenthesizedCpp,
   isNonZeroIntegerLiteral,
   literalTemporalType,
@@ -5171,7 +5172,7 @@ export class CodeGenerator {
     try {
       const value = make();
       return temps.length === 0
-        ? value
+        ? namespaceScopeValue(value)
         : `[]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
     } finally {
       this.outputTempFrame = saved;
