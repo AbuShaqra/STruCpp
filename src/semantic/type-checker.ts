@@ -19185,6 +19185,7 @@ export class TypeChecker {
     if (!type) return;
     const span = expr.sourceSpan;
     if (checksAccess) this.checkHeadMethodAccess(type, methodName, span);
+    this.refuseHeadWithoutGet(type, prefix, expr, scope);
     const notInstance = (): void =>
       this.addError(
         `Cannot call method '${methodName}' on '${prefix}': it is not a function block instance`,
@@ -19251,6 +19252,26 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /** `P.M()` reads the PROPERTY `P` of the enclosing block: it needs a GET. */
+  private refuseHeadWithoutGet(
+    type: TypeReference,
+    head: string,
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const block = this.currentFBName;
+    if (
+      block === undefined ||
+      this.ownResultType(head, scope) !== undefined ||
+      this.fbPropertyType(block, head) !== type ||
+      this.hasAccessor(block, head, "getter")
+    ) {
+      return;
+    }
+    const name = this.fbPropertyDeclaration(block, head)?.name ?? head;
+    this.reportMissingAccessor(block, name, expr, "GET");
   }
 
   /**

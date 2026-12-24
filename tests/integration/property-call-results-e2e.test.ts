@@ -337,3 +337,78 @@ PROGRAM Main VAR h : ${body.includes("FB_D") ? "FB_D" : "FB_H"}; END_VAR h(); EN
     ).toEqual([]);
   });
 });
+
+describe("a METHOD called on a PROPERTY without a GET", () => {
+  const BASE = `FUNCTION_BLOCK FB_N
+METHOD PUBLIC Num : INT Num := 1; END_METHOD
+METHOD PUBLIC Me : REFERENCE TO FB_N Me REF= THIS^; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_S
+VAR _n : FB_N; END_VAR
+VAR_OUTPUT i : INT; END_VAR
+PROPERTY PUBLIC so : REFERENCE TO FB_N SET _n := so; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+  const library = compileStlib([{ source: BASE, fileName: "base.st" }], {
+    name: "base-lib",
+    version: "1.0.0",
+    namespace: "baselib",
+  });
+  const errorsOf = (
+    members: string,
+    body: string,
+    fromLibrary = false,
+  ): string[] =>
+    compile(
+      `${fromLibrary ? "" : BASE}
+FUNCTION_BLOCK FB_H EXTENDS FB_S
+${members}
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : ${members.includes("FB_D") ? "FB_D" : "FB_H"}; END_VAR h(); END_PROGRAM`,
+      {
+        ...TWINCAT_PROFILE,
+        ...(fromLibrary ? { libraries: [library.archive!] } : {}),
+      },
+    ).errors.map((e) => e.message);
+  const own =
+    "PROPERTY mine : REFERENCE TO FB_N SET _n := mine; END_SET END_PROPERTY";
+
+  it.each([
+    "i := @.Num();",
+    "@.Num();",
+    "i := @.Me().Num();",
+    "i := ABS(@.Num());",
+  ])("is refused: %s", (code) => {
+    expect(library.success).toBe(true);
+    for (const on of ["mine", "THIS^.mine"]) {
+      expect(errorsOf(own, code.replaceAll("@", on))).toEqual([
+        "Property 'mine' of 'FB_H' has no GET accessor",
+      ]);
+    }
+    for (const fromLibrary of [false, true]) {
+      expect(errorsOf("", code.replaceAll("@", "so"), fromLibrary)).toEqual([
+        "Property 'so' of 'FB_H' has no GET accessor",
+      ]);
+    }
+  });
+
+  it("is taken in its SET, for a nearer variable and with a base's GET", () => {
+    expect(
+      errorsOf(
+        `PROPERTY mine : REFERENCE TO FB_N SET i := mine.Num(); END_SET END_PROPERTY
+METHOD Go VAR so : FB_N; END_VAR i := so.Num(); END_METHOD`,
+        "Go(); mine REF= _n;",
+      ),
+    ).toEqual([]);
+    expect(
+      errorsOf(
+        `PROPERTY rw : REFERENCE TO FB_N GET rw REF= _n; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_D EXTENDS FB_H
+PROPERTY rw : REFERENCE TO FB_N SET _n := rw; END_SET END_PROPERTY`,
+        "i := rw.Num();",
+      ),
+    ).toEqual([]);
+  });
+});
