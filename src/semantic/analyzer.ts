@@ -1378,6 +1378,8 @@ export class SemanticAnalyzer {
           decl.names.forEach((n, i) => {
             const upper = n.toUpperCase();
             if (upper === "EN" || upper === "ENO") return;
+            // Each block's IL body has its own state and accumulator
+            if (upper.startsWith("__IL_")) return;
             const from = inherited.get(upper);
             if (from === undefined) return;
             const at = decl.nameSpans?.[i] ?? decl.sourceSpan;

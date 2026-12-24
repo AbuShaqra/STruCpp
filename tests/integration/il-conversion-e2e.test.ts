@@ -11,6 +11,7 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import { nodeDialectIO } from "../../src/node/dialect-io.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 type Options = Parameters<typeof compile>[1];
@@ -429,11 +430,47 @@ describe("warnings of IL bodies", () => {
   });
 });
 
-describe("the archive of a library with IL", () => {
-  it("records no temporary of a type that is not its value's", () => {
+/** FUNCTION_BLOCK `name` that keeps `type` values over a store and a jump. */
+const keeper = (name: string, base = ""): string =>
+  `FUNCTION_BLOCK ${name}${base}
+VAR_INPUT i${name} : TIME; END_VAR
+VAR_OUTPUT o${name} : TIME; p${name} : TIME; END_VAR
+LD i${name}
+ADD T#1s
+ST o${name}
+ST p${name}
+GT T#3s
+JMPC L
+LD T#0s
+ST p${name}
+L:
+END_FUNCTION_BLOCK
+`;
+
+describe("IL in derived and library blocks", () => {
+  it("a derived block with IL keeps an accumulator of its own", () => {
+    for (const options of [...SETS.map(([, o]) => o), { strict: true }]) {
+      const result = compile(keeper("K") + keeper("M", " EXTENDS K"), options);
+      expect(result.errors).toEqual([]);
+      expect(
+        result.warnings.filter((w) => !w.message.includes("deprecated")),
+      ).toEqual([]);
+    }
+  });
+
+  it("the temporaries of a library block have their types in the archive and the program", () => {
+    const library = compileStlib([{ source: keeper("K"), fileName: "k.st" }], {
+      name: "Kl",
+      version: "1.0.0",
+      namespace: "kl",
+    });
+    expect(library.success).toBe(true);
+    expect(JSON.stringify(library.archive.chunks)).toMatch(
+      /IEC_TIME __IL_ACC1/,
+    );
     const result = compile(
-      `FUNCTION_BLOCK K VAR_INPUT t : TIME; END_VAR VAR_OUTPUT u : TIME; v : TIME; END_VAR\nLD t\nADD T#1s\nST u\nST v\nEND_FUNCTION_BLOCK\n`,
-      { fileName: "il.st" },
+      "PROGRAM Main VAR f : K; t : TIME; u : TIME; END_VAR\nCAL f(iK := T#4s)\nLD f.pK\nST t\nST u\nEND_PROGRAM\n",
+      { libraries: [library.archive] },
     );
     expect(result.errors).toEqual([]);
     expect(result.headerCode).toMatch(/IEC_TIME __IL_ACC1/);
