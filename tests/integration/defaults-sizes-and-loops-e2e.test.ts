@@ -204,3 +204,87 @@ FUNCTION_BLOCK Holder VAR mIn : Main; END_VAR END_FUNCTION_BLOCK`,
     ).toContain("(Ali -> Bli -> Ali)");
   });
 });
+
+describe("a FOR loop up to an unsigned difference", () => {
+  const TEXT =
+    "The end value of the FOR loop is an unsigned difference: below 0 it wraps to a large number, and the loop does not end there; test for that before the loop or count with a signed type";
+  /** Counts to 70000, then faults: `n` starts at 0, as every unsigned operand. */
+  const source = (header: string): string =>
+    main(
+      "u, u1 : UINT; ud, ud1 : UDINT; ul : ULINT; w : DWORD; i : INT; d : DINT; l : LINT; ku : UINT; kd : UDINT; kl : ULINT; n : DINT; r : ARRAY[0..0] OF DINT;",
+      `u1 := 1; ud1 := 1; FOR ${header} DO n := n + 1; IF n > 70000 THEN r[0] := 1; n := n / 0; END_IF; END_FOR;`,
+    );
+  /** Whether the loop ends when the program runs. */
+  const ends = (header: string, options: Options): boolean => {
+    const result = compile(source(header), {
+      headerFileName: "generated.hpp",
+      ...options,
+    });
+    expect(result.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir: dir,
+      pchPath: pch,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: `t${count++}`,
+      mainCode: `#include <iostream>
+int main() {
+  static strucpp::Program_MAIN p;
+  try { p.run(); } catch (const std::exception&) { std::cout << "endless"; return 0; }
+  std::cout << "ends";
+}
+`,
+    });
+    return out === "ends";
+  };
+  const told = (header: string, options: Options): string[] =>
+    warningsOf(source(header), options).filter((m) => m === TEXT);
+  const SETS: Array<[string, Options]> = [
+    ["default", DEFAULT],
+    ["iec-3", IEC3],
+  ];
+  const ENDLESS = [
+    "kd := 0 TO ud - 1",
+    "ku := 0 TO ud - ud1",
+    "d := 0 TO ud - 1",
+    "l := 0 TO (ud - 2) + 1",
+    "kl := 0 TO ul - 1",
+    "l := 0 TO (ul - 1) / 2",
+    "kd := 0 TO u - u1",
+  ];
+  const ENDING = [
+    "ku := 0 TO u - 1",
+    "i := 0 TO u - 1",
+    "l := 0 TO ul - 1",
+    "l := 0 TO i - ud - 1",
+    "d := 0 TO MAX(ud, 1) - 1",
+    "kd := 1 TO ud",
+  ];
+
+  it.each(SETS)("is told where it may not end (%s)", (_s, o) => {
+    for (const header of ENDLESS) {
+      expect([header, told(header, o)]).toEqual([header, [TEXT]]);
+    }
+    expect(told("kd := 0 TO w - 1", DEFAULT)).toEqual([TEXT]);
+    for (const header of [
+      ...ENDING,
+      "kd := 0 TO UDINT#5 - 1",
+      "kd := 5 TO ud - 1 BY -1",
+    ]) {
+      expect([header, told(header, o)]).toEqual([header, []]);
+    }
+  });
+
+  it.skipIf(!hasGpp)(
+    "does not end there when it runs",
+    () => {
+      for (const header of ENDLESS) {
+        expect([header, ends(header, DEFAULT)]).toEqual([header, false]);
+      }
+      for (const header of ENDING) {
+        expect([header, ends(header, DEFAULT)]).toEqual([header, true]);
+      }
+    },
+    90_000,
+  );
+});

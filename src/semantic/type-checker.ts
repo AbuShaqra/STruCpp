@@ -29905,11 +29905,7 @@ export class TypeChecker {
       return;
     }
     if (end === undefined) {
-      const bits = down ? undefined : this.wrapsBelowZero(stmt.end);
-      if (
-        bits !== undefined &&
-        (UNSIGNED_BITS[base] !== undefined || (base === "LINT" && bits === 32))
-      ) {
+      if (!down && this.endWrapsBelowZero(stmt.end, base)) {
         warn(
           "The end value of the FOR loop is an unsigned difference: below 0 it wraps to a large number, and the loop does not end there; test for that before the loop or count with a signed type",
           stmt.end,
@@ -29926,6 +29922,38 @@ export class TypeChecker {
         ? `FOR end value ${end} is outside ${base}, the type of control variable '${spelled}': the loop does not end there`
         : `FOR end value ${end} is the ${down ? "smallest" : "largest"} value of ${base}, the type of control variable '${spelled}': the loop does not end there`,
       stmt.end,
+    );
+  }
+
+  /**
+   * Whether the end value `e` of a loop up is a difference that below 0 is a
+   * large number beside a control variable of integer type `control`.
+   */
+  private endWrapsBelowZero(e: Expression, control: string): boolean {
+    const bits = this.wrapsBelowZero(e);
+    const controlBits = UNSIGNED_BITS[control];
+    if (hasFeature(this.features, FEATURES.unsigned_arithmetic)) {
+      return (
+        bits !== undefined &&
+        (controlBits !== undefined || (control === "LINT" && bits === 32))
+      );
+    }
+    // 32 bits compare by value with a signed variable, 64 bits as LINT; a
+    // narrower difference is a DINT, taken as unsigned beside 32 bits or more
+    if (bits === 32) return true;
+    if (bits === 64) {
+      return controlBits !== undefined || this.halvesDifference(e);
+    }
+    return bits === 16 && controlBits !== undefined && controlBits >= 32;
+  }
+
+  /** `(ul - 1) / 2`: below 0 the wrapped difference is divided unsigned, so it is large as a LINT too. */
+  private halvesDifference(e: Expression): boolean {
+    const inner = unparenthesized(e);
+    return (
+      inner.kind === "BinaryExpression" &&
+      inner.operator === "/" &&
+      this.wrapsBelowZero(inner.left) === 64
     );
   }
 
@@ -48502,15 +48530,15 @@ export class TypeChecker {
   }
 
   /**
-   * The width a difference in `e` wraps in below 0 (`u - 1` of a UINT) with
-   * the feature unsigned_arithmetic; undefined for a constant, a signed
+   * The width a difference in `e` wraps in below 0 (`u - 1` of a UDINT); 16
+   * for one of narrower unsigned operands without the feature
+   * unsigned_arithmetic, computed as DINT. Undefined for a constant, a signed
    * difference or one of a MAX or LIMIT.
    */
-  private wrapsBelowZero(e: Expression): 32 | 64 | undefined {
+  private wrapsBelowZero(e: Expression): 16 | 32 | 64 | undefined {
     const inner = unparenthesized(e);
     if (
       inner.kind !== "BinaryExpression" ||
-      !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
       inner.addressArithmetic === true ||
       inner.narrowUnsignedAs === "DINT" ||
       inner.divideAs !== undefined ||
@@ -48519,10 +48547,11 @@ export class TypeChecker {
       return undefined;
     }
     if (["+", "*", "/"].includes(inner.operator)) {
-      return (
-        this.wrapsBelowZero(inner.left) ??
-        (inner.operator === "/" ? undefined : this.wrapsBelowZero(inner.right))
-      );
+      const left = this.wrapsBelowZero(inner.left);
+      if (inner.operator !== "/") {
+        return left ?? this.wrapsBelowZero(inner.right);
+      }
+      return left === 16 ? undefined : left;
     }
     if (inner.operator !== "-" || inner.resolvedType === undefined) {
       return undefined;
@@ -48537,7 +48566,42 @@ export class TypeChecker {
     if (isNarrowUnsigned(inner)) return 32;
     const base = this.integerOrBitBase(inner.resolvedType);
     const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
-    return bits === 32 || bits === 64 ? bits : undefined;
+    if (hasFeature(this.features, FEATURES.unsigned_arithmetic)) {
+      return bits === 32 || bits === 64 ? bits : undefined;
+    }
+    return bits === undefined ? undefined : this.widthOfDifference(inner);
+  }
+
+  /**
+   * The width of {@link wrapsBelowZero} without unsigned_arithmetic, from the
+   * operands: 32 bits beside a signed one are computed as LINT, which does not wrap.
+   */
+  private widthOfDifference(e: Expression): 16 | 32 | 64 | undefined {
+    let widest = 0;
+    let signed = false;
+    const visit = (operand: Expression): void => {
+      const inner = unparenthesized(operand);
+      if (
+        inner.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD"].includes(inner.operator)
+      ) {
+        visit(inner.left);
+        visit(inner.right);
+        return;
+      }
+      if (untypedIntegerConstant(inner) !== undefined) return;
+      const base =
+        inner.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(inner.resolvedType);
+      const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
+      if (bits === undefined) signed = true;
+      else widest = Math.max(widest, bits);
+    };
+    visit(e);
+    if (widest === 64) return 64;
+    if (widest === 32) return signed ? undefined : 32;
+    return widest > 0 ? 16 : undefined;
   }
 
   /** Offsets already reported by {@link warnUnsignedOffset}. */
@@ -48547,6 +48611,7 @@ export class TypeChecker {
   private warnUnsignedOffset(expr: BinaryExpression, scope: Scope): void {
     for (const side of [expr.left, expr.right]) {
       if (
+        !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
         this.isAddressOperand(side, scope) ||
         this.unsignedOffsetReported.has(side) ||
         this.wrapsBelowZero(side) !== 32
