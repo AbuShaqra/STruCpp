@@ -422,4 +422,31 @@ ${decls}PROGRAM Main VAR ${vars} END_VAR ; END_PROGRAM`;
       ]);
     }
   });
+
+  it("reads a value through a reference, a pointer or an enumeration before the check", () => {
+    const REFS = `TYPE E : INT (e0, e50 := 50, e300 := 300); END_TYPE
+FUNCTION FR : REFERENCE TO DINT VAR_INPUT p : POINTER TO DINT; END_VAR FR REF= p^; END_FUNCTION
+`;
+    expect(
+      runCases(
+        `${TYPES}${POUS}${REFS}`,
+        "d : DINT := 9; big : DINT := 65536; q : REFERENCE TO DINT; pd : POINTER TO DINT; b1 : FB; e : E := E#e50; e3 : E := E#e300;",
+        [
+          "q REF= d; r := FI(q) + FI(FR(ADR(d))) + FL([1, FR(ADR(d))]) + FC(q);",
+          "q REF= d; b1.P := q; r := b1.P; b1.P := FR(ADR(d)); r := r + b1.P;",
+          "pd := ADR(d); b1.P := pd^; r := FI(pd^) + b1.P;",
+          "b1.P := FR(ADR(big));",
+          "b1.P := e; r := FI(e) + b1.P;",
+          "b1.P := e3;",
+        ],
+      ),
+    ).toEqual([
+      "36",
+      "18",
+      "18",
+      "Value 65536 outside -100..100 stored in P",
+      "100",
+      "Value 300 outside -100..100 stored in P",
+    ]);
+  });
 });

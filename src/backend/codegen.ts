@@ -17246,15 +17246,12 @@ export class CodeGenerator {
     ) {
       return code;
     }
-    return (
-      this.subrangeChecked(
-        type,
-        code,
-        typeof value === "string" ? undefined : value,
-        propertyName,
-        site,
-      ) ?? code
-    );
+    const expr = typeof value === "string" ? undefined : value;
+    const read =
+      expr === undefined
+        ? code
+        : this.referencedValue(withoutParens(expr), code);
+    return this.subrangeChecked(type, read, expr, propertyName, site) ?? code;
   }
 
   /** The defaults of a STRUCT's fields a fault names: checked where the STRUCT's C++ sets them. */
