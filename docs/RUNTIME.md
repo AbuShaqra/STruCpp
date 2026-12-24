@@ -210,7 +210,61 @@ For a source-level debugger that has stopped the program, the header exports
 `strucpp_force_capture(void* ptr, unsigned size)`
 -- force the variable to the bytes it holds now -- and `strucpp_unforce(void*
 ptr)`. They return 0 on success and never wait for the table lock (5 when it is
-held).
+held). The address does not tell what holds the variable, so a new force is
+marked `FLAG_OWNER_UNKNOWN`: under `STRUCPP_THREADED` every program instance
+applies it until the one that holds the variable takes it over, and a global or
+VAR_STAT stays with all of them. Such a force knows no lock: on a CONFIGURATION
+global it is written without the global's mutex, unless `handle_set` had forced
+the global before (its flags and lock are kept).
+
+## Retain Image (`iec_retain.hpp`)
+
+`strucpp::retain::pack` writes the values of all retained variables into one
+byte array and `unpack` restores them; where the bytes are kept is the host's
+business. `blob_size(size_of)` is the size of the image, 0 when nothing is
+retained. The format is 3. All numbers are little-endian:
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 2 | Magic, 0x4F52 |
+| 2 | 1 | Format, 3 |
+| 3 | 1 | Flags, 0 (reserved) |
+| 4 | 4 | Layout hash, `retain_layout_hash` of the program |
+| 8 | 4 | Payload length in bytes |
+| 12 | 4 | CRC-32 (IEEE 802.3) over bytes 0 to 11 and the payload |
+| 16 | | Payload |
+
+The payload holds the values in the order of the generated `retain_vars[]`,
+without padding, names or type tags:
+
+- a scalar has the bytes it has on the debug protocol: TIME, DATE, TOD and DT 4,
+  their long forms 8, BOOL 1;
+- a `STRING(n)` takes n bytes, a `WSTRING(n)` 2n (its code units), whatever the
+  value's length is, zero past the value. The full length counts (254 without
+  one), not the 126 characters the debug protocol carries;
+- a forced variable is stored with its forced value; that it is forced is not
+  stored.
+
+`unpack` checks the image before it writes a variable. Any result but `Ok`
+discards the stored values, and every variable keeps its initial value:
+
+| Result | When |
+|--------|------|
+| `Empty` | No image |
+| `Truncated` | Shorter than its header or its payload length says, or a payload of another size than the program needs |
+| `BadMagic` | Not a retain image |
+| `BadFormat` | Written in another format. Format 1 had 8-byte TIME, DATE, TOD and DT; format 2 had a 16-bit payload length, strings cut to 126 characters and a layout hash without the details below |
+| `BadCrc` | A torn or damaged write |
+| `StaleLayout` | The retained variables of the program are not those of the image |
+
+The layout hash covers, for each retained variable in order, its path and its
+type with the length of a string, the bounds of a subrange and the values of an
+enumeration. Adding, removing, renaming, moving or retyping a retained variable,
+or changing one of these details, discards the stored values; a change of a body,
+an initial value or a variable that is not retained keeps them. A program that
+retains nothing takes any image as `Ok` and reads none of it.
+
+On an AVR `retain_vars[]` is in flash and is read with the `pgm_read_*` macros.
 
 ## Type Traits (`iec_traits.hpp`)
 
@@ -240,8 +294,7 @@ TOD, DT or DATE plus or minus a TIME and the TIME between two of them; the
 a TIME, DATE, TOD or DT leaf is a `TAG_TIME`, `TAG_DATE`, `TAG_TOD` or `TAG_DT`
 leaf (tags 22 to 25) of 4 bytes, and `libs/iec-types.json` lists them with the
 `duration-ms-u32`, `date-s-u32`, `tod-ms-u32` and `datetime-s-u32` wire formats.
-The retain image format is 2: one written by format 1, where these were 8
-bytes, is not loaded.
+In the retain image they are 4 bytes too (see [Retain Image](#retain-image-iec_retainhpp)).
 
 ## LTIME, LDATE, LTOD and LDT
 
@@ -543,7 +596,7 @@ The interactive REPL binary uses [isocline](https://github.com/daanx/isocline) (
 | `iec_located.hpp` | Located variable (AT %IX0.0) support |
 | `iec_pointer.hpp` | POINTER TO type |
 | `iec_ptr.hpp` | REF_TO, REFERENCE TO, and ADR support |
-| `iec_retain.hpp` | RETAIN variable tracking |
+| `iec_retain.hpp` | Retain image: packs and restores the RETAIN variables |
 | `iec_memory.hpp` | Dynamic allocation (__NEW/__DELETE) |
 | `iec_std_lib.hpp` | Standard function implementations |
 | `iec_test.hpp` | Test runtime for `--test` builds (assertion context, test runner, failure output); included only by the generated test main |

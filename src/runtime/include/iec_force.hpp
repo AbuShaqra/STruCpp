@@ -88,6 +88,10 @@ constexpr uint16_t SCALAR_BYTES = 8;
 /** Slot flag: the variable belongs to no program instance (a global). */
 constexpr uint8_t FLAG_GLOBAL = 1 << 0;
 
+/** Slot flag: not told whether a program instance holds the variable. Every
+ *  Scope applies it, until that of the instance holding it takes it over. */
+constexpr uint8_t FLAG_OWNER_UNKNOWN = 1 << 1;
+
 /** Result of set(). */
 enum class Status : uint8_t {
     Ok = 0,
@@ -248,7 +252,15 @@ inline bool has_lock(const Slot<N>& s) noexcept {
 
 inline bool owned(const void* ptr, uint8_t flags, std::uintptr_t lo, std::uintptr_t hi) noexcept {
     const std::uintptr_t p = reinterpret_cast<std::uintptr_t>(ptr);
-    return (flags & FLAG_GLOBAL) != 0 || (p >= lo && p < hi);
+    return (flags & (FLAG_GLOBAL | FLAG_OWNER_UNKNOWN)) != 0 || (p >= lo && p < hi);
+}
+
+/** Apply slot `s` for the instance `[lo, hi)`, which takes over one of unknown owner it holds. */
+template <std::size_t N>
+inline void apply_for(Slot<N>& s, std::uintptr_t lo, std::uintptr_t hi) noexcept {
+    if (!s.used || has_lock(s) || !owned(s.ptr, s.flags, lo, hi)) return;
+    if (owned(s.ptr, 0, lo, hi)) s.flags = static_cast<uint8_t>(s.flags & ~FLAG_OWNER_UNKNOWN);
+    apply_slot(s);
 }
 
 }  // namespace detail
@@ -519,7 +531,7 @@ inline void apply_all() noexcept {
 
 /**
  * Write the forced values of the variables inside `[base, base + len)` and of
- * every FLAG_GLOBAL variable.
+ * every FLAG_GLOBAL or FLAG_OWNER_UNKNOWN variable.
  */
 inline void apply_owned(const void* base, std::size_t len) noexcept {
     detail::Table& t = detail::table();
@@ -528,16 +540,8 @@ inline void apply_owned(const void* base, std::size_t len) noexcept {
     const std::uintptr_t hi = lo + len;
     {
         detail::Lock lock(t);
-        for (const auto& s : t.scalars) {
-            if (s.used && !detail::has_lock(s) && detail::owned(s.ptr, s.flags, lo, hi)) {
-                detail::apply_slot(s);
-            }
-        }
-        for (const auto& s : t.strings) {
-            if (s.used && !detail::has_lock(s) && detail::owned(s.ptr, s.flags, lo, hi)) {
-                detail::apply_slot(s);
-            }
-        }
+        for (auto& s : t.scalars) detail::apply_for(s, lo, hi);
+        for (auto& s : t.strings) detail::apply_for(s, lo, hi);
     }
 #ifdef STRUCPP_THREADED
     detail::apply_global_slots(t, lo, hi, false);
@@ -612,7 +616,9 @@ inline int with_table_try_lock(F&& f) noexcept {
 }  // namespace strucpp
 
 /** Force the variable at `ptr` to the `size` bytes it holds now. 0 when forced,
- *  otherwise a force::Status value or 5 (table busy). */
+ *  otherwise a force::Status value or 5 (table busy). The address does not say
+ *  what holds the variable: a force already on it keeps its flags and lock,
+ *  a new one has FLAG_OWNER_UNKNOWN and no lock. */
 STRUCPP_DEBUGGER_ENTRY int strucpp_force_capture(void* ptr, unsigned size) noexcept {
     return strucpp::force::detail::with_table_try_lock([&](strucpp::force::detail::Table& t) {
         uint8_t value[STRUCPP_FORCE_STRING_BYTES];
@@ -621,8 +627,19 @@ STRUCPP_DEBUGGER_ENTRY int strucpp_force_capture(void* ptr, unsigned size) noexc
                                                         : strucpp::force::Status::BadArgument);
         }
         std::memcpy(value, ptr, size);
+        uint8_t flags = strucpp::force::FLAG_OWNER_UNKNOWN;
+        void* lock = nullptr;
+        const auto keep = [&](const auto* s) {
+            if (s == nullptr) return;
+            flags = s->flags;
+#ifdef STRUCPP_THREADED
+            lock = s->lock;
+#endif
+        };
+        keep(strucpp::force::detail::find_in(t.scalars, ptr));
+        keep(strucpp::force::detail::find_in(t.strings, ptr));
         return static_cast<int>(strucpp::force::detail::set_locked(
-            t, ptr, value, static_cast<uint16_t>(size), 0, nullptr));
+            t, ptr, value, static_cast<uint16_t>(size), flags, nullptr, lock));
     });
 }
 

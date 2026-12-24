@@ -2347,8 +2347,11 @@ function withoutWarnings(
 function taskRaceWarnings(
   ast: CompilationUnit,
   projectModel: ProjectModel,
+  symbolTables: SymbolTables | undefined,
 ): CompileError[] {
-  return unlockedTaskRaces(ast, projectModel).map(
+  const isLibraryBlock = (upper: string): boolean =>
+    symbolTables?.lookupFunctionBlock(upper) !== undefined;
+  return unlockedTaskRaces(ast, projectModel, isLibraryBlock).map(
     ({ name, decl, writer, other, kind }) => {
       const { startLine, startCol, file } = decl.sourceSpan;
       const tasks = `The tasks '${writer}' and '${other}' both`;
@@ -4167,7 +4170,7 @@ function runPipeline(
 
   // Only a threaded build runs two tasks at once
   if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
-    warnings.push(...taskRaceWarnings(ast, projectModel));
+    warnings.push(...taskRaceWarnings(ast, projectModel, symbolTables));
   }
 
   // Annotate errors/warnings with POU + section context so programmatic

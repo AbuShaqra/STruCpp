@@ -14305,6 +14305,12 @@ export class TypeChecker {
     return def.baseType?.name ?? implicitEnumBaseName(def.members);
   }
 
+  /** A refused value of the enumeration leaves its base open: no message is to name one. */
+  private hasUnknownEnumBase(type: IECType): boolean {
+    const def = typeNamed(this.ast, typeNameUtil(type))?.definition;
+    return def?.kind === "EnumDefinition" && def.unknownBase === true;
+  }
+
   /** The elementary base type of an enumeration, when it is a known integer. */
   private enumBaseElementary(type: IECType): ElementaryType | undefined {
     const base = this.enumBaseName(type);
@@ -15226,6 +15232,7 @@ export class TypeChecker {
     if (
       base === undefined ||
       from === undefined ||
+      this.hasUnknownEnumBase(target) ||
       this.enumNarrowWarned.has(value)
     ) {
       return;
@@ -15312,6 +15319,7 @@ export class TypeChecker {
       to === undefined ||
       bits === undefined ||
       (base.sizeBits ?? 0) <= (bits.sizeBits ?? 64) ||
+      this.hasUnknownEnumBase(valueType) ||
       this.enumNarrowWarned.has(value)
     ) {
       return;
@@ -35888,6 +35896,12 @@ export class TypeChecker {
     );
     if (this.errors.length > errorsBefore) return;
     if (
+      ["struct", "array"].includes(this.inOutValueKind(input.type) ?? "") &&
+      this.refuseUncopiableInOut(input, argType, value)
+    ) {
+      return;
+    }
+    if (
       value.structCopyFrom !== undefined &&
       value.structCopyTo !== undefined
     ) {
@@ -36190,6 +36204,12 @@ export class TypeChecker {
       return;
     }
     this.validateLibraryInOutTemp(input, value, scope);
+    if (
+      (input.type.referenceKind ?? "none") === "none" &&
+      !this.refuseScalarIntoComposite(input, value, scope)
+    ) {
+      this.refuseCompositeArgument(input, value, scope);
+    }
   }
 
   /** Validate an array literal passed to a read-only in-out or a VAR_INPUT ARRAY[*]: its shape and elements. */
@@ -36592,6 +36612,12 @@ export class TypeChecker {
 
   /** The kind of value a variable of `type` holds, for inOutCopies; undefined when not known. */
   private inOutValueKind(type: AccessType): InOutValueKind | undefined {
+    if (
+      (type.referenceKind ?? "none") === "none" &&
+      this.isVariableLengthType(type)
+    ) {
+      return "array";
+    }
     const { chain, base } = this.aliasExpandedShape(
       this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
     );
@@ -38655,7 +38681,8 @@ export class TypeChecker {
       this.bindingShapeOf(arg) ??
       ((!open || inOut) &&
       (this.isInterfaceDeclType(arg) ||
-        this.isFbTypeName(this.aliasBase(arg.name)))
+        this.isFbTypeName(this.aliasBase(arg.name)) ||
+        (!view && this.isStructType(this.aliasTarget(arg.name))))
         ? { kind: "scalar" as const, text: arg.name.toUpperCase() }
         : undefined);
     if (actual === undefined) return;
@@ -47650,7 +47677,7 @@ export class TypeChecker {
     return (
       this.commonInterface(candidates) ??
       this.longTemporalOf(candidates) ??
-      this.realBesideInteger(values) ??
+      this.widestReal(values) ??
       this.widestInteger(values)
     );
   }
@@ -47664,7 +47691,7 @@ export class TypeChecker {
     const types = args.map((a) => a.value.resolvedType);
     return types.every((t): t is IECType => t !== undefined)
       ? (this.longTemporalOf(types) ??
-          this.realBesideInteger(args) ??
+          this.widestReal(args) ??
           this.widestInteger(args))
       : undefined;
   }
@@ -47704,24 +47731,27 @@ export class TypeChecker {
     return this.elementaryTypes[holder ?? (narrow ? "DINT" : "")];
   }
 
-  /** REAL or LREAL where numbers of real and of integer types are selected from; undefined for any other mix. */
-  private realBesideInteger(args: readonly Argument[]): IECType | undefined {
+  /** REAL or LREAL where numbers of several types, one of them real, are selected from; undefined for any other mix. */
+  private widestReal(args: readonly Argument[]): IECType | undefined {
     const inputs = args.map((a) => ({
       type: this.numberBaseOf(a.value.resolvedType!),
       constant: this.untypedConstantKind(a.value) !== undefined,
     }));
     const isReal = (t: IECType): boolean => _isTypeInCategory(t, "ANY_REAL");
+    const reals = inputs.filter((i) => isReal(i.type));
+    const typed = reals.filter((i) => !i.constant);
+    const mixed =
+      inputs.some((i) => this.integerBaseOf(i.type) !== undefined) ||
+      new Set(typed.map((i) => typeNameUtil(i.type).toUpperCase())).size > 1;
     if (
-      !inputs.some((i) => isReal(i.type)) ||
-      !inputs.some((i) => this.integerBaseOf(i.type) !== undefined) ||
+      reals.length === 0 ||
+      !mixed ||
       !inputs.every(
         (i) => isReal(i.type) || this.integerBaseOf(i.type) !== undefined,
       )
     ) {
       return undefined;
     }
-    const reals = inputs.filter((i) => isReal(i.type));
-    const typed = reals.filter((i) => !i.constant);
     return (typed.length > 0 ? typed : reals)
       .map((i) => i.type)
       .reduce((a, b) => getCommonType(a, b) ?? a);
@@ -52357,18 +52387,20 @@ export class TypeChecker {
           (a) => this.untypedConstantKind(a) === undefined,
         );
         if (typed.length === 0) return expr.resolvedType;
-        // AND/OR/XOR of typed arguments of different types: the type they combine to
-        if (
-          ["AND", "OR", "XOR"].includes(expr.functionName.toUpperCase()) &&
-          new Set(
-            typed.map((a) =>
-              a.resolvedType ? typeNameUtil(a.resolvedType).toUpperCase() : "",
-            ),
-          ).size > 1
-        ) {
-          return expr.resolvedType;
-        }
-        const other = this.strictExprType(typed[0]!);
+        // Typed arguments of different types: the one that holds all others,
+        // else the type they combine to
+        const types = typed.map((a) => this.strictExprType(a));
+        const nameOf = (type: IECType | undefined): string =>
+          type?.typeKind === "elementary"
+            ? this.elementaryAliasName((type as ElementaryType).name)
+            : "";
+        const other = types.find((t) =>
+          types.every(
+            (o) =>
+              nameOf(o) === nameOf(t) ||
+              strictIsExactWidening(nameOf(o), nameOf(t)),
+          ),
+        );
         if (other?.typeKind !== "elementary") return expr.resolvedType;
         const kind = strictKind((other as ElementaryType).name);
         const adapts = args.every((a) => {
@@ -53071,30 +53103,34 @@ export class TypeChecker {
     }
   }
 
-  /** Whether `X_TO_Y`, X a duration, a date, a string or a character, is given a POINTER TO or REF_TO; reported once. */
+  /**
+   * Whether `X_TO_Y`, X a duration, a date, a string or a character, or `TO_Y`,
+   * Y a duration or a date, is given a POINTER TO or REF_TO; reported once.
+   */
   private refusePointerConversion(
     expr: FunctionCallExpression,
     scope: Scope,
   ): boolean {
-    const typed = this.stdRegistry?.resolveConversion(
-      expr.functionName.toUpperCase(),
-    );
+    const name = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(name);
     const arg = stripEnEno(expr.arguments)[0];
-    if (typed === undefined || arg === undefined) return false;
-    const from = canonicalElementaryName(typed.fromType);
-    if (
-      (!TEMPORAL_ANY_NAMES.has(from) && !POINTER_REFUSING_INPUTS.has(from)) ||
-      !this.isStandardFunctionCall(expr, scope)
-    ) {
-      return false;
-    }
+    if (arg === undefined) return false;
+    const from = typed && canonicalElementaryName(typed.fromType);
+    const to = /^TO_(\w+)$/.exec(name)?.[1] ?? "";
+    const refuses =
+      from === undefined
+        ? TEMPORAL_ANY_NAMES.has(canonicalElementaryName(to))
+        : TEMPORAL_ANY_NAMES.has(from) || POINTER_REFUSING_INPUTS.has(from);
+    if (!refuses || !this.isStandardFunctionCall(expr, scope)) return false;
     const got = this.pointerValueText(arg.value, scope);
     if (got === undefined) return false;
     if (!this.refusedPointerConversions.has(expr)) {
       this.refusedPointerConversions.add(expr);
       const { startLine, startCol, file } = arg.value.sourceSpan;
       this.addError(
-        `Argument 'IN' of '${expr.functionName.toUpperCase()}' expects ${from}, got ${got}`,
+        from === undefined
+          ? `'${name}' cannot convert an address, got ${got}: write '^' after the pointer to convert what it points to`
+          : `Argument 'IN' of '${name}' expects ${from}, got ${got}`,
         startLine,
         startCol,
         file,
@@ -53703,6 +53739,14 @@ export class TypeChecker {
     }
   }
 
+  /** An error is reported at the start of `value`. */
+  private errorReportedAt(value: Expression): boolean {
+    const { startLine, startCol, file } = value.sourceSpan;
+    return this.errors.some(
+      (e) => e.line === startLine && e.column === startCol && e.file === file,
+    );
+  }
+
   /**
    * An address, a pointer or an elementary value bound to an ARRAY or STRUCT
    * input (`F(ADR(arr))`): no C++ conversion exists, so it is refused in
@@ -53715,7 +53759,8 @@ export class TypeChecker {
   ): boolean {
     const name = input.type.name;
     const kind =
-      input.type.arrayDimensions !== undefined
+      input.type.arrayDimensions !== undefined ||
+      this.isVariableLengthType(input.type)
         ? "ARRAY"
         : this.aliasBase(name).toUpperCase() === ANY_TYPE_NAME
           ? "STRUCT"
@@ -53726,7 +53771,13 @@ export class TypeChecker {
     // A UNION input has its own check (validateStructArguments).
     if (kind === undefined || this.isUnionType(name)) return false;
     let what: string | undefined;
-    if (this.yieldsAddress(value, scope)) {
+    const literal = unparenthesized(value);
+    if (
+      literal.kind === "LiteralExpression" &&
+      literal.literalType === "NULL"
+    ) {
+      what = "NULL";
+    } else if (this.yieldsAddress(value, scope)) {
       what = "an address";
     } else if (value.resolvedType?.typeKind === "elementary") {
       const base = canonicalElementaryName(
@@ -53736,8 +53787,9 @@ export class TypeChecker {
         what = `a value of type ${base}`;
     }
     if (what === undefined) return false;
+    if (this.errorReportedAt(value)) return true;
     this.addError(
-      `Cannot pass ${what} to input '${input.name}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
+      `Cannot pass ${what} to ${input.inOut ? "VAR_IN_OUT" : "input"} '${input.name}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
@@ -53820,6 +53872,7 @@ export class TypeChecker {
       source = this.interfaceTypeOf(valueType);
     }
     if (source === undefined) return false;
+    if (this.errorReportedAt(value)) return true;
     this.addError(
       target === "array"
         ? `Cannot pass a value of type ${source} to input '${input.name}', which takes an ARRAY`
