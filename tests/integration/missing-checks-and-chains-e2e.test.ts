@@ -203,3 +203,62 @@ ${main("f : D; k : INT;", "f.M(a := k);")}`;
     expect(warningsOf(narrower)).toEqual([]);
   });
 });
+
+describe("an FB_init that calls an instance set up after it", () => {
+  const source = (body: string, order = "aa : A; gg : G;"): string =>
+    `FUNCTION_BLOCK N
+VAR z : INT := 1; END_VAR
+METHOD PUBLIC GetZ : INT GetZ := z; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR v : INT := 7; c : INT; inner : N; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+v := 9;
+END_METHOD
+METHOD PUBLIC Get : INT Get := THIS^.Own(); END_METHOD
+METHOD PUBLIC Own : INT Own := v; c := c + 1; END_METHOD
+METHOD PUBLIC Lazy : INT IF v = 7 THEN v := 8; END_IF Lazy := v; END_METHOD
+METHOD PUBLIC Other : INT Other := c; END_METHOD
+PROPERTY PUBLIC PP : INT GET PP := v; END_GET END_PROPERTY
+c := v;
+END_FUNCTION_BLOCK
+FUNCTION FG : INT FG := gg.Get(); END_FUNCTION
+FUNCTION_BLOCK A
+VAR w : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+${body}
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL ${order} END_VAR
+${main("x : INT;", "x := gg.Get();")}`;
+  const STALE =
+    "The FB_init of 'aa' reads 'gg.v' before the FB_init of 'gg', declared after it, sets it: it reads the initial value; declare 'gg' first";
+  const stale = (...args: Parameters<typeof source>): string[] =>
+    warningsOf(source(...args), "twincat3").filter((w) =>
+      w.startsWith("The FB_init"),
+    );
+
+  it.each([
+    ["a METHOD", "w := gg.Get();"],
+    ["a PROPERTY", "w := gg.PP;"],
+    ["its body", "gg();"],
+    ["a FUNCTION", "w := FG();"],
+  ])("warns where %s reads what its FB_init sets", (_what, body) => {
+    expect(stale(body)).toEqual([STALE]);
+  });
+
+  it.each([
+    ["reads another member", "w := gg.Other();"],
+    ["reads a member's own", "w := gg.inner.GetZ();"],
+    ["may set it itself", "w := gg.Lazy();"],
+    ["was called after one that may set it", "gg.Lazy(); w := gg.Get();"],
+  ])("says nothing where the METHOD %s", (_what, body) => {
+    expect(stale(body)).toEqual([]);
+  });
+
+  it("says nothing where the instance is declared before", () => {
+    expect(stale("w := gg.Get();", "gg : G; aa : A;")).toEqual([]);
+  });
+});

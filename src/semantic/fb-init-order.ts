@@ -15,7 +15,8 @@
  * the reader certainly stores there too (`n := n + 1`, a count), or an
  * earlier instance's FB_init certainly stores all it reads (it reads that).
  * A read of a later global instance's own member, which the FB_init of that
- * instance certainly stores, is reported as a warning.
+ * instance certainly stores, is reported as a warning, also one by a METHOD,
+ * PROPERTY, ACTION or body called on that instance.
  * An earlier store at a non-constant index is not reported either where the
  * reader first stores at that same index.
  * Under a CONFIGURATION the PROGRAM instances are created after the
@@ -179,7 +180,16 @@ export function staleFbInitReads(
           !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
           !storesInto(r.global).some((e) => e.at < i && covers(e.store, r)),
       );
-      if (read.length === 0) return;
+      // What the code it calls on a later instance reads of that instance
+      const members = (
+        tracer.fbInitReads(reader.decl).memberReads ?? []
+      ).filter(
+        (r) =>
+          r.global !== reader.global &&
+          !storesOf(reader.decl).some((s) => maybeOverlaps(s, r)) &&
+          !storesInto(r.global).some((e) => e.at < i && maybeOverlaps(e.store, r)),
+      );
+      if (read.length === 0 && members.length === 0) return;
       const later = [
         ...new Set(
           read.flatMap((r) =>
@@ -234,7 +244,9 @@ export function staleFbInitReads(
         const own =
           global === undefined
             ? []
-            : read.filter((r) => r.global === global && r.inexact !== true);
+            : [...read, ...members].filter(
+                (r: ValueRead) => r.global === global && r.inexact !== true,
+              );
         if (global === undefined || own.length === 0) continue;
         const stored = certainOwnStores(ast, writer.decl, global);
         const hit = own.find((r) => stored.some((s) => overlaps(s, r)));
