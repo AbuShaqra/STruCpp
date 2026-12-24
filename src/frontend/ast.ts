@@ -68,6 +68,11 @@ export interface TypedNode extends ASTNode {
    * elementary type (`u := E.A`): the base type name, cast to in C++.
    */
   enumBaseCast?: string;
+  /**
+   * Set by the type checker on a REAL element of a list for an integer or bit
+   * string: the elementary type it is cast to in C++.
+   */
+  narrowedTo?: string;
   /** The enumeration's C++ type name, for the cast through it. */
   enumBaseFrom?: string;
   /** Set when an arithmetic expression on an enumeration yields that enumeration. */
@@ -222,6 +227,8 @@ export interface ActionDeclaration extends ASTNode {
 export interface ProgramDeclaration extends ASTNode {
   kind: "ProgramDeclaration";
   name: string;
+  /** Span of a `;` after the header; needs feature pou_header_semicolon. */
+  headerSemicolon?: SourceSpan;
   varBlocks: VarBlock[];
   /** METHODs declared in the PROGRAM (the dialect feature program_methods). */
   methods: MethodDeclaration[];
@@ -236,6 +243,8 @@ export interface ProgramDeclaration extends ASTNode {
 export interface FunctionDeclaration extends ASTNode {
   kind: "FunctionDeclaration";
   name: string;
+  /** Span of a `;` after the header; needs feature pou_header_semicolon. */
+  headerSemicolon?: SourceSpan;
   returnType: TypeReference;
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
@@ -251,6 +260,8 @@ export interface FunctionDeclaration extends ASTNode {
 export interface FunctionBlockDeclaration extends ASTNode {
   kind: "FunctionBlockDeclaration";
   name: string;
+  /** Span of a `;` after the header; needs feature pou_header_semicolon. */
+  headerSemicolon?: SourceSpan;
   isAbstract: boolean;
   isFinal: boolean;
   extends?: string;
@@ -282,6 +293,8 @@ export interface MethodDeclaration extends ASTNode {
   calledOnAnother?: boolean;
   kind: "MethodDeclaration";
   name: string;
+  /** Span of a `;` after the header; needs feature pou_header_semicolon. */
+  headerSemicolon?: SourceSpan;
   visibility: Visibility;
   /** Written without an access specifier: PUBLIC, and PROTECTED under `--dialect iec-3`. */
   defaultAccess?: true;
@@ -405,6 +418,8 @@ export interface VarBlock extends ASTNode {
   isNonRetain: boolean;
   /** A `VAR_STAT` (feature var_stat), whose blockType is `VAR`: one for all calls and instances. */
   isStatic?: true;
+  /** Where the block spells `PERSISTENT`; needs feature persistent_variables. */
+  persistentSpan?: SourceSpan;
   declarations: VarDeclaration[];
   /** Global variable list of a top-level VAR_GLOBAL block (feature named_global_lists). */
   globalListName?: string;
@@ -841,6 +856,8 @@ export interface AssignmentStatement extends ASTNode {
   kind: "AssignmentStatement";
   target: Expression;
   value: Expression;
+  /** One store of a chain `a := b := x;`; needs feature chained_assignments. */
+  chained?: true;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
   /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */
@@ -1268,6 +1285,8 @@ export interface Argument extends ASTNode {
   value: Expression;
   /** Written with no value (`X := ,`, `Y => )`), so the argument is omitted. */
   omitted?: true;
+  /** `NOT q => x` (Ed. 3, Param_Assign): x takes the complement of the BOOL output. */
+  negated?: true;
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */

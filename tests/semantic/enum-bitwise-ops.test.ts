@@ -430,7 +430,7 @@ describe("operands that are no ANY_BIT under iec-3", () => {
 
   it("an enumeration in a bound", () => {
     expect(errorsOf("EE", inBound, "iec-3")).toEqual([
-      "Operator 'AND' cannot be applied to the enumeration EE; convert it first, for example with TO_INT",
+      "'AND' on the enumeration value 'K' in a constant needs the feature enum_integer_ops",
     ]);
   });
 });

@@ -299,12 +299,15 @@ function parseCALInstruction(
       const trimmed = p.trim();
       if (trimmed.length === 0) continue;
 
-      const assignMatch = trimmed.match(/^(\w+)\s*(:=|=>)\s*(.+)$/);
+      const assignMatch = trimmed.match(
+        /^(?:(NOT)\s+(?=\w+\s*=>))?(\w+)\s*(:=|=>)\s*(.+)$/i,
+      );
       if (assignMatch) {
         callParams.push({
-          name: assignMatch[1]!,
-          value: assignMatch[3]!.trim(),
-          isOutput: assignMatch[2] === "=>",
+          name: assignMatch[2]!,
+          value: assignMatch[4]!.trim(),
+          isOutput: assignMatch[3] === "=>",
+          ...(assignMatch[1] !== undefined ? { negated: true as const } : {}),
         });
       }
     }

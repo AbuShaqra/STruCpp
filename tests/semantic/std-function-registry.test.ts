@@ -163,11 +163,11 @@ describe("StdFunctionRegistry", () => {
   });
 
   describe("comparison functions", () => {
-    it("should have all comparison functions as variadic", () => {
+    it("has the comparison functions, extensible but for NE (Table 33)", () => {
       for (const name of ["GT", "GE", "EQ", "LE", "LT", "NE"]) {
         const desc = registry.lookup(name);
         expect(desc).toBeDefined();
-        expect(desc!.isVariadic).toBe(true);
+        expect(desc!.isVariadic).toBe(name !== "NE");
         expect(desc!.returnConstraint).toBe("BOOL");
       }
     });

@@ -271,14 +271,15 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings; different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise",
+      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise",
       summary:
-        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, array indexes and FOR bounds",
+        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, also in constants, array indexes and FOR bounds",
       constructs: [
         "Enumeration with an integer or bit string",
         "Comparison of two enumerations",
         "Bitwise AND, OR or XOR on an enumeration",
         "An enumeration as a FOR bound",
+        "An operator on an enumeration in a constant",
       ],
     },
     global_scope_operator: {
@@ -333,10 +334,11 @@ export const FEATURES = Object.freeze(
       constructs: ["ADR() of a constant"],
     },
     memory_builtins: {
-      docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
+      docs: "the `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
       summary:
-        "the MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
+        "the MEMCPY, MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
       constructs: [
+        "MEMCPY",
         "MEMSET",
         "MEMMOVE",
         "MEMCMP",
@@ -533,6 +535,33 @@ export const FEATURES = Object.freeze(
       docs: "`CTU`, `CTD` and `CTUD` of the bundled library, bare or as `iec_standard_fb.CTU`, count in WORD: `PV` and `CV` go to 65535; without the feature they are INT, as in IEC 61131-3. A CTU of the sources or of another library stays as declared, and a library keeps the counters it was compiled with",
       summary: "CTU, CTD and CTUD with WORD values",
       constructs: ["PV and CV of CTU, CTD and CTUD"],
+    },
+    chained_assignments: {
+      docs: "a chained assignment, `a := b := x;`: every target gets the value, from right to left",
+      summary: "a chained assignment, a := b := x;",
+      constructs: ["Chained assignment"],
+    },
+    persistent_variables: {
+      docs: "the qualifier `PERSISTENT` of a variable block, `VAR PERSISTENT` or `VAR RETAIN PERSISTENT`, compiled as `RETAIN`",
+      summary: "the qualifier PERSISTENT of a variable block",
+      constructs: ["PERSISTENT"],
+    },
+    address_words: {
+      docs: "the type `__XWORD`, an unsigned number as wide as an address (with `platform_types` too), and `REF_LINK(x)`, the reference to `x` as a call",
+      summary: "the type __XWORD and REF_LINK(x)",
+      constructs: ["__XWORD", "REF_LINK"],
+    },
+    standard_parameter_names: {
+      docs: "TwinCAT's names for the parameters of the standard counters, bistables and string functions, beside the standard's: `ctu(RESET := x)` for `R`, `ctd(LOAD := x)` for `LD`, `sr(SET1 := x)` for `S1`, `LEN(STR := s)` for `IN`, `LEFT(STR := s, SIZE := 2)`",
+      summary:
+        "TwinCAT's parameter names of the standard counters, bistables and string functions, RESET for R or STR for IN",
+      constructs: ["Parameter name of a standard block or function"],
+    },
+    pou_header_semicolon: {
+      docs: "a `;` between the header of a FUNCTION, FUNCTION_BLOCK, PROGRAM or METHOD and its declarations, `FUNCTION F : INT; VAR ...`",
+      summary:
+        "a ';' between the header of a POU or METHOD and its declarations",
+      constructs: ["';' after the header"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

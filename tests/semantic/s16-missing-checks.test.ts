@@ -492,6 +492,8 @@ END_PROGRAM
     expect(diags(src)).toEqual({
       errors: [],
       warnings: [
+        "5:31: Implicit narrowing conversion from REAL to INT",
+        "6:19: Implicit narrowing conversion from REAL to INT",
         "7:31: Implicit narrowing conversion from DINT to INT",
         "9:32: The constant expression is 300, outside BYTE (0..255): it wraps",
         "8:15: Implicit narrowing conversion from DINT to INT",

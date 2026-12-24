@@ -10,7 +10,8 @@
  *
  * Only for the blocks of the standard library and the standard functions: a
  * block or function of the same name declared elsewhere keeps its own names,
- * and so does a member a derived block declares itself.
+ * and so does a member a derived block declares itself. Without the feature
+ * standard_parameter_names each such name is refused where it stands.
  */
 
 import type {
@@ -116,6 +117,9 @@ export type LibraryBlockLookup = (
   fromLibrary?: string,
   fromBlock?: string,
 ) => (LibraryFBEntry & { library: string }) | undefined;
+
+/** The message that refuses `construct`, with the feature standard_parameter_names off. */
+export type ParameterNameRefusal = (construct: string) => string;
 
 /** What a name means where an expression stands. */
 interface Context {
@@ -367,6 +371,8 @@ class StandardParameterNames {
     constantNames: readonly string[],
     /** Where a repeated parameter is a warning (feature repeated_named_args); otherwise it is an error. */
     private readonly repeatWarnings?: CompileError[],
+    /** Refuses TwinCAT's names where the feature is off; the sources' and then each test file's. */
+    private refusal?: ParameterNameRefusal,
   ) {
     for (const t of ast.types) this.types.set(t.name.toUpperCase(), t);
     for (const p of ast.programs) {
@@ -725,6 +731,23 @@ class StandardParameterNames {
     })?.name;
   }
 
+  /** Refuse `written`, TwinCAT's name of parameter `to`, where the feature is off. */
+  private refuseName(
+    written: string,
+    to: string,
+    owner: string,
+    span: SourceSpan,
+  ): void {
+    if (this.refusal === undefined) return;
+    this.errors.push({
+      message: `${this.refusal(`Parameter name '${written.toUpperCase()}' of '${owner.toUpperCase()}'`)}; write ${to}`,
+      line: span.startLine,
+      column: span.startCol,
+      severity: "error",
+      ...(span.file !== undefined ? { file: span.file } : {}),
+    });
+  }
+
   /** `declaredName` on a value that is a block instance. */
   private renamed(
     type: AccessType | undefined,
@@ -850,7 +873,10 @@ class StandardParameterNames {
       if (part.name === undefined) continue;
       const written = part.name;
       const to = this.renamed(type, written);
-      if (to !== undefined) part.name = to;
+      if (to !== undefined) {
+        this.refuseName(written, to, this.value(type).name, part.sourceSpan);
+        part.name = to;
+      }
       const key = part.name.toUpperCase();
       const before = given.get(key);
       if (
@@ -956,6 +982,8 @@ class StandardParameterNames {
     base: AccessType | undefined,
     steps: readonly AccessStep[],
     renamedField: (index: number, name: string) => void,
+    /** Where the steps stand in the source. */
+    span?: SourceSpan,
   ): AccessType | undefined {
     let current = base;
     let fields = 0;
@@ -993,6 +1021,9 @@ class StandardParameterNames {
       }
       const to = this.renamed(value, step.name);
       if (to !== undefined) {
+        if (span !== undefined) {
+          this.refuseName(step.name, to, value.name, span);
+        }
         step.name = to;
         renamedField(fields, to);
       }
@@ -1035,6 +1066,7 @@ class StandardParameterNames {
       // A base's parameter by its bare name, in a block derived from it
       const to = this.declaredName(ctx.block, expr.name);
       if (to !== undefined) {
+        this.refuseName(expr.name, to, ctx.block, expr.sourceSpan);
         expr.writtenName = expr.name;
         base = this.member(ctx.block, to);
         if (
@@ -1063,9 +1095,14 @@ class StandardParameterNames {
     ) {
       steps = steps.slice(1);
     }
-    return this.follow(base, steps, (i, name) => {
-      if (i < expr.fieldAccess.length) expr.fieldAccess[i] = name;
-    });
+    return this.follow(
+      base,
+      steps,
+      (i, name) => {
+        if (i < expr.fieldAccess.length) expr.fieldAccess[i] = name;
+      },
+      expr.sourceSpan,
+    );
   }
 
   private callResult(
@@ -1109,6 +1146,7 @@ class StandardParameterNames {
       this.typeOf(expr.call, ctx),
       expr.accessChain,
       () => undefined,
+      expr.sourceSpan,
     );
   }
 
@@ -1364,7 +1402,9 @@ class StandardParameterNames {
     const upper = arg.name.toUpperCase();
     const extra = fn === "CONCAT" ? EXTRA_CONCAT_INPUT.exec(upper) : null;
     const to = names[upper] ?? (extra ? `IN${extra[1]!}` : undefined);
-    if (to !== undefined) arg.name = to;
+    if (to === undefined) return;
+    this.refuseName(arg.name, to, fn, arg.sourceSpan);
+    arg.name = to;
   }
 
   /** An initial value of `type`: the members its structure initializers name. */
@@ -1603,7 +1643,11 @@ class StandardParameterNames {
     return this.takeErrors();
   }
 
-  lowerTestFile(file: TestFile): CompileError[] {
+  lowerTestFile(
+    file: TestFile,
+    refusal: ParameterNameRefusal | undefined,
+  ): CompileError[] {
+    this.refusal = refusal;
     // Passes after this one may have added declarations
     this.members = new Map();
     const shared = this.scope(file.setup?.varBlocks ?? [], undefined);
@@ -1629,6 +1673,7 @@ export function lowerStandardParameterNames(
   libraryBlock: LibraryBlockLookup,
   constantNames: readonly string[] = [],
   repeatWarnings?: CompileError[],
+  refusal?: ParameterNameRefusal,
 ): CompileError[] {
   const pass = new StandardParameterNames(
     ast,
@@ -1636,6 +1681,7 @@ export function lowerStandardParameterNames(
     libraryBlock,
     constantNames,
     repeatWarnings,
+    refusal,
   );
   passes.set(ast, pass);
   return pass.lowerSources();
@@ -1661,6 +1707,7 @@ export function dropOverriddenArguments(ast: CompilationUnit): void {
 export function lowerTestFileParameterNames(
   testFile: TestFile,
   ast: CompilationUnit | undefined,
+  refusal?: ParameterNameRefusal,
 ): CompileError[] {
-  return (ast && passes.get(ast)?.lowerTestFile(testFile)) ?? [];
+  return (ast && passes.get(ast)?.lowerTestFile(testFile, refusal)) ?? [];
 }

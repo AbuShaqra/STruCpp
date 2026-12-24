@@ -270,6 +270,27 @@ function getFirstNode(
 }
 
 /**
+ * The `;` between a POU's or METHOD's header and its declarations. With no
+ * declaration after it, it is the body's empty statement (Ed. 3 Table 72),
+ * which a METHOD prototype cannot have.
+ */
+function headerSemicolonOf(
+  children: CstChildren,
+  prototype = false,
+): { headerSemicolon?: SourceSpan } {
+  const token = getFirstToken(children.Semicolon);
+  const declares =
+    prototype ||
+    children.varBlock !== undefined ||
+    children.methodVarBlock !== undefined ||
+    children.methodDeclaration !== undefined ||
+    children.propertyDeclaration !== undefined;
+  return token !== undefined && declares
+    ? { headerSemicolon: tokenToSourceSpan(token) }
+    : {};
+}
+
+/**
  * Get all CST nodes from a children array.
  */
 function getAllNodes(items: (CstNode | IToken)[] | undefined): CstNode[] {
@@ -622,6 +643,7 @@ export class ASTBuilder {
       kind: "ProgramDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       varBlocks,
       methods,
       actions: getAllNodes(children.actionDeclaration).map((a) =>
@@ -706,6 +728,7 @@ export class ASTBuilder {
       kind: "FunctionDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       returnType,
       varBlocks,
       body,
@@ -779,6 +802,7 @@ export class ASTBuilder {
       kind: "FunctionBlockDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       isAbstract,
       isFinal,
       varBlocks,
@@ -866,6 +890,7 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children, true),
       visibility: "PUBLIC",
       isAbstract: true,
       isFinal: false,
@@ -931,6 +956,7 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       visibility,
       ...(internal ? { internal: true as const } : {}),
       ...(defaultAccess ? { defaultAccess: true as const } : {}),
@@ -979,6 +1005,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
     };
   }
@@ -1939,6 +1972,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
       ...(access.length > 0 ? { access } : {}),
     };
@@ -2772,6 +2812,7 @@ export class ASTBuilder {
         sourceSpan: nodeToSourceSpan(node),
         target,
         value: read,
+        chained: true,
       });
       stored = target;
     }
@@ -4918,6 +4959,9 @@ export class ASTBuilder {
       value,
       ...(name !== undefined ? { name } : {}),
       ...(exprNode === undefined ? { omitted: true as const } : {}),
+      ...(isOutput && children.NOT !== undefined
+        ? { negated: true as const }
+        : {}),
     };
   }
 
