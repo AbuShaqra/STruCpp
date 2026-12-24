@@ -61,6 +61,7 @@ import {
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
+  charLiteralUnits,
   exactIntegerValue,
   exactNumber,
   integerTypeRange,
@@ -419,6 +420,26 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
       ? undefined
       : { min: 0n, max: (1n << BigInt(bits)) - 1n })
   );
+}
+
+/** The text of `expr` as a character literal (`CHAR#'a'`) when it is a string or character literal. */
+function characterLiteral(expr: Expression): string | undefined {
+  let literal = expr;
+  while (literal.kind === "ParenthesizedExpression") {
+    literal = literal.expression;
+  }
+  if (literal.kind !== "LiteralExpression") return undefined;
+  switch (literal.literalType) {
+    case "CHAR":
+    case "WCHAR":
+      return literal.rawValue;
+    case "STRING":
+      return `CHAR#${literal.rawValue}`;
+    case "WSTRING":
+      return `WCHAR#${literal.rawValue}`;
+    default:
+      return undefined;
+  }
 }
 
 /** The integer an archive records for a constant; undefined for any other value. */
@@ -3848,6 +3869,26 @@ export function resolveArrayBounds(
         (type.elementTypeName ?? "STRING").toUpperCase(),
       );
     }
+    const atLeastOne = (
+      value: number | string | undefined,
+      name: string,
+    ): number | string | undefined => {
+      if (typeof value !== "number" || value > 0) return value;
+      errors.push(
+        diagnostic(
+          type,
+          `The length of a ${name.toUpperCase()} must be at least 1, not ${value}`,
+        ),
+      );
+      return 1;
+    };
+    const own = atLeastOne(type.maxLength, type.name);
+    if (own !== undefined) type.maxLength = own;
+    const element = atLeastOne(
+      type.elementMaxLength,
+      type.elementTypeName ?? "STRING",
+    );
+    if (element !== undefined) type.elementMaxLength = element;
   };
   // A subrange's bounds naming constants: their values, which the C++
   // `constexpr` bounds need. A name that is no constant is an error.
@@ -4262,9 +4303,14 @@ export function resolveArrayBounds(
     // A base that is no integer type is refused by the analyzer. Without a
     // base the values are stored in an INT, or in a DINT where one needs it
     const base = def.baseType?.name ?? "DINT";
-    const range = valueRange(
-      canonicalElementaryName(baseTypeName(unit, base, options.libraries)),
+    const stored = canonicalElementaryName(
+      baseTypeName(unit, base, options.libraries),
     );
+    // A character base holds codes: `E : CHAR (A := 'a', B := 66)`
+    const characters = stored === "CHAR" || stored === "WCHAR";
+    const range = characters
+      ? { min: 0n, max: stored === "CHAR" ? 0xffn : 0xffffn }
+      : valueRange(stored);
     /** The exact value of the member before; undefined where it is not known. */
     let last: bigint | undefined = -1n;
     let outside = false;
@@ -4301,11 +4347,19 @@ export function resolveArrayBounds(
         continue;
       }
       last = undefined;
+      const text = characters ? characterLiteral(member.value) : undefined;
+      if (text !== undefined) {
+        // Its length and kind are the type checker's (checkEnumTextValues)
+        const { units } = charLiteralUnits(text);
+        if (units.length === 1) last = BigInt(units[0]!);
+        previousResolved = undefined;
+        continue;
+      }
       const notInteger = resolver.nonIntegerType(member.value);
       if (notInteger !== undefined) {
         report(
           member.value,
-          `The value of '${member.name}' in ${where} must be an integer, not ${notInteger}`,
+          `The value of '${member.name}' in ${where} must be an integer${characters ? " or a character literal" : ""}, not ${notInteger}`,
         );
         previousResolved = undefined;
         continue;

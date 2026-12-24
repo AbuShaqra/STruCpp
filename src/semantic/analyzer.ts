@@ -109,7 +109,7 @@ import {
   completePartialInitializers,
   completeTestInitializer,
 } from "../frontend/type-defaults.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { isRuntimeCallable } from "./runtime-functions.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import {
   ANY_ARGUMENT_CALL,
@@ -3216,6 +3216,7 @@ export class SemanticAnalyzer {
 
     // Register function declarations
     for (const funcDecl of ast.functions) {
+      this.refuseVariableNamedAsFunction(funcDecl);
       try {
         const returnType = this.resolveVarType(
           funcDecl.returnType.name.toUpperCase(),
@@ -6134,6 +6135,25 @@ export class SemanticAnalyzer {
           }
         }
       }
+    }
+  }
+
+  /** `FUNCTION F : INT VAR f : ...`: the result is the variable of that name. */
+  private refuseVariableNamedAsFunction(
+    func: CompilationUnit["functions"][0],
+  ): void {
+    for (const decl of func.varBlocks.flatMap((block) => block.declarations)) {
+      const name = decl.names.find(
+        (n) => n.toUpperCase() === func.name.toUpperCase(),
+      );
+      if (name === undefined) continue;
+      const { startLine, startCol, file } = decl.sourceSpan;
+      this.addError(
+        `Variable '${name}' has the name of its FUNCTION '${func.name}', which names the result; rename the variable`,
+        startLine,
+        startCol,
+        file,
+      );
     }
   }
 
@@ -10319,7 +10339,7 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** An enumeration's values are stored in an integer or bit-string type. */
+  /** An enumeration's values are stored in an integer, bit-string or character type. */
   private checkEnumBase(def: EnumDefinition): void {
     if (
       def.baseType === undefined ||
@@ -10327,9 +10347,11 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
+    const { name } = this.throughAliases(def.baseType);
+    if (/^W?CHAR$/i.test(name)) return;
     const at = def.baseType.sourceSpan;
     this.addError(
-      `An enumeration needs an integer type for its values, not ${def.baseType.name}`,
+      `An enumeration needs an integer, bit string or character type for its values, not ${def.baseType.name}`,
       at.startLine,
       at.startCol,
       at.file,
@@ -12526,7 +12548,7 @@ export class SemanticAnalyzer {
       this.symbolTables.lookupFunction(upper) !== undefined ||
       // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
       declarationNamed(this.undeclaredUnit?.functions, upper) !== undefined ||
-      RUNTIME_CALLABLE_NAMES.has(upper) ||
+      isRuntimeCallable(upper) ||
       TABLE35_FUNCTIONS.has(upper)
     );
   }
@@ -12682,7 +12704,7 @@ export class SemanticAnalyzer {
     if (this.isOwnMethod(upper, ctx)) return;
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
-    if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (isRuntimeCallable(upper)) return;
     if (upper === ANY_ARGUMENT_CALL) return;
     if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)
@@ -14106,12 +14128,47 @@ export class SemanticAnalyzer {
       }
       return shapeFromName(t.name, refCount(t), depth);
     };
+    /** The shape of a STRUCT's or block's member `name`. */
+    const memberShape = (
+      owner: string,
+      name: string,
+    ): TestTypeShape | undefined => {
+      const def = typeNamed(sourceAst, owner.toUpperCase())?.definition;
+      if (def?.kind === "StructDefinition") {
+        return shapeFromTypeRef(
+          def.fields.find((decl) =>
+            decl.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+          )?.type,
+        );
+      }
+      const fb = this.symbolTables.lookupFunctionBlock(owner);
+      return shapeFromTypeRef(
+        fb && testMemberOf(this.symbolTables, fb.name, name)?.typeRef,
+      );
+    };
+    /** Whether `rest`, from a member of `shape` on, goes behind an address (`^`, `p[1]`). */
+    const leavesThroughAddress = (
+      shape: TestTypeShape | undefined,
+      rest: readonly AccessStep[],
+    ): boolean => {
+      let current = shape;
+      for (const step of rest) {
+        if (step.kind === "dereference") return true;
+        if (step.kind === "subscript") {
+          if ((current?.refs ?? 0) > 0) return true;
+          current = current?.element;
+        } else {
+          current = current && memberShape(current.name, step.name);
+        }
+      }
+      return false;
+    };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
         if (node.kind !== "VariableExpression") return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
-        const steps =
+        const steps: readonly AccessStep[] =
           expr.accessChain ??
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
         const rootShape: TestTypeShape | undefined =
@@ -14212,7 +14269,13 @@ export class SemanticAnalyzer {
           const found = testMemberOf(this.symbolTables, fb.name, step.name);
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
-          const write = writes.has(expr);
+          // A store behind an address the member holds only reads the member
+          const write =
+            writes.has(expr) &&
+            !leavesThroughAddress(
+              shapeFromTypeRef(found.typeRef),
+              steps.slice(steps.indexOf(step) + 1),
+            );
           const vendorLenient =
             this.options.strict !== true &&
             hasFeature(this.features, FEATURES.fb_input_read);

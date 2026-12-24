@@ -386,7 +386,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "REF_TO initializers are not supported; assign 'p' in the body instead",
+      "The initial value of the REF_TO 'p' is REF(...) of a variable or NULL; assign 'p' in the body instead",
     ]);
     expect(
       compile(

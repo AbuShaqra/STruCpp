@@ -55,8 +55,8 @@ END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR a : ARRAY[1..2] OF STRING(2) := ['abc', 'd']; t : ST := (f := 'xyz'); m : MyS := 'abcdef';
-z : STRING(0); ws : WSTRING(1) := "\u{1F600}"; r : STRING; END_VAR
-z := 'a';
+z : STRING(1); ws : WSTRING(1) := "\u{1F600}"; r : STRING; END_VAR
+z := 'aa';
 r := F();
 END_PROGRAM
 `);
@@ -67,7 +67,7 @@ END_PROGRAM
         "16:67 A STRING literal of 3 characters is longer than STRING(2): it is cut to 2",
         "16:86 A STRING literal of 6 characters is longer than STRING(3): it is cut to 3",
         "17:35 A WSTRING literal of 2 UTF-16 code units is longer than WSTRING(1): it is cut to 1",
-        "18:6 A STRING literal of 1 character is longer than STRING(0): it is cut to 0",
+        "18:6 A STRING literal of 2 characters is longer than STRING(1): it is cut to 1",
         "4:6 A STRING literal of 6 characters is longer than STRING(3): it is cut to 3",
         "7:22 A STRING literal of 3 characters is longer than STRING(2): it is cut to 2",
         "9:7 A STRING literal of 2 characters is longer than STRING(1): it is cut to 1",
@@ -82,7 +82,7 @@ END_PROGRAM
   it("counts a # inside a STRING literal as a character", () => {
     expect(
       warnings(`PROGRAM Main
-VAR a : STRING(3) := 'ab#cdef'; b : STRING(3) := '#abcde'; c : STRING(7) := 'a#''bcdef'; d : STRING(3) := 'a#b'; END_VAR
+VAR a : STRING(3) := 'ab#cdef'; b : STRING(3) := '#abcde'; c : STRING(7) := 'a#$'bcdef'; d : STRING(3) := 'a#b'; END_VAR
 END_PROGRAM
 `),
     ).toEqual([
