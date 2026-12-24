@@ -14978,7 +14978,11 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
-    this.validateInterfaceArguments(inputs, expr.arguments, binding);
+    this.validateInterfaceArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      binding,
+    );
     const pointerInputs =
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
     this.markPointerZeroArguments(pointerInputs, expr.arguments, binding);
@@ -30086,6 +30090,16 @@ export class TypeChecker {
             input.type.name.toUpperCase()
         ) {
           value.inOutInterfaceHold = input.type.name;
+          if (t !== undefined) {
+            const errorsBefore = this.errors.length;
+            this.checkInterfaceValue(
+              this.interfaceNameOf(input.type.name) ?? input.type.name,
+              t,
+              value,
+              true,
+            );
+            if (this.errors.length > errorsBefore) return;
+          }
         }
       }
     }
@@ -39269,7 +39283,7 @@ export class TypeChecker {
     return method === undefined ? undefined : { method, recorded };
   }
 
-  /** `inputs` with only its elementary (STRING included), library alias and REFERENCE TO in-outs marked; undefined without one. */
+  /** `inputs` with only its elementary (STRING included), interface, library alias and REFERENCE TO in-outs marked; undefined without one. */
   private onlyStringInOuts(
     inputs: CallInput[] | undefined,
   ): CallInput[] | undefined {
@@ -39290,6 +39304,7 @@ export class TypeChecker {
         isStringBase(upper) ||
         this.elementaryTypes[upper] !== undefined ||
         this.libraryAliasDefinition(upper) !== undefined ||
+        this.isInterfaceDeclType(input.type) ||
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
