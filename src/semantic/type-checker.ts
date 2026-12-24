@@ -25382,11 +25382,29 @@ export class TypeChecker {
     }
     return (
       this.resultTargetType(target) ??
+      this.ownPropertyTargetType(target, scope) ??
       this.accessedType(target, scope) ??
       this.propertyTargetType(target, scope) ??
       // `f.Q^.p` through a PROPERTY Q
       this.accessedType(target, scope, this.memberOrPropertyLookup)
     );
+  }
+
+  /** The type of a PROPERTY of the enclosing block set by its bare name: a GET's result, or `Pr :=` elsewhere. */
+  private ownPropertyTargetType(
+    target: Expression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    if (
+      this.currentFBName === undefined ||
+      target.kind !== "VariableExpression" ||
+      !this.isBareName(target) ||
+      (target.name.toUpperCase() !== this.currentPropertyName &&
+        !this.namesProperty(target, scope, true))
+    ) {
+      return undefined;
+    }
+    return this.fbPropertyType(this.currentFBName, target.name);
   }
 
   /** The type of a PROPERTY set by `fb.Pr :=`, `itf.Pr :=` or `THIS^.Pr :=`. */

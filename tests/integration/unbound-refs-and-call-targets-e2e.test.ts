@@ -312,3 +312,38 @@ x := b.Pt()^.a := y := 6; R[5] := x * 100 + b.a * 10 + y + b.n;`),
     }
   });
 });
+
+describe.skipIf(!hasGpp)("THIS as the value of a pointer PROPERTY", () => {
+  it("is the instance's address in a GET, through a SET and an alias", () => {
+    expect(
+      values(
+        `TYPE PB : POINTER TO B; END_TYPE
+FUNCTION_BLOCK B VAR PUBLIC k : INT := 7; q : POINTER TO B; END_VAR
+PROPERTY PUBLIC PP : POINTER TO B GET PP := THIS; END_GET SET q := PP; END_SET END_PROPERTY
+PROPERTY PUBLIC PA : PB GET PA := THIS; END_GET END_PROPERTY
+PROPERTY PUBLIC PV : PVOID GET PV := THIS; END_GET END_PROPERTY
+METHOD PUBLIC W PP := THIS; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+PROPERTY PUBLIC PC : POINTER TO B GET PC := THIS; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR R : ARRAY[0..4] OF DINT; b1 : B; c1 : C; p : POINTER TO B; END_VAR
+p := b1.PP; R[0] := p^.k; p := b1.PA; R[1] := p^.k; b1.W(); R[2] := b1.q^.k;
+p := c1.PC; R[3] := p^.k; R[4] := SEL(b1.PV = ADR(b1), 0, 1);
+END_PROGRAM`,
+        TWINCAT,
+      ),
+    ).toEqual([7, 7, 7, 7, 1]);
+  }, 60_000);
+
+  it("is so without the TwinCAT features", () => {
+    expect(
+      values(`FUNCTION_BLOCK B VAR PUBLIC k : INT := 7; END_VAR
+PROPERTY PUBLIC PP : POINTER TO B GET PP := THIS; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR R : ARRAY[0..0] OF DINT; b1 : B; p : POINTER TO B; END_VAR
+p := b1.PP; R[0] := p^.k; END_PROGRAM`),
+    ).toEqual([7]);
+  }, 60_000);
+});
