@@ -2634,25 +2634,12 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
     libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
     and assigned to and from a library global, inherited constants with a VAR_EXTERNAL and bindings across scopes).
-    **Left:** pre-existing in the plain path, which the elements now share or differ from: the AST builder resolves a
-    METHOD's plain `ARRAY[0..N]` with its FB's `N` where the METHOD declares its own (`ast-builder.ts`
-    `scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds` does), and `resolveArrayBounds`
-    reads a constant's initializer in the flat POU+METHOD scope (FB `K := M` in a METHOD declaring `M` takes the
-    METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
-    the global's value), plain and element alike; a plain `VAR_EXTERNAL p : ARRAY[0..N]` takes a local `N` that
-    shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
-    differs by a local `N` is accepted; `STRING(GM)` with a global `GM := SIZEOF(INT)` passes and fails g++, plain
-    and element alike; a VAR_EXTERNAL's outer bounds are never compared with its global's, and its messages drop them (plain too); a plain
-    `ARRAY OF POINTER TO INT` global against an external `ARRAY OF INT` is accepted. Known limit (coordinator decision,
+    Known limit (coordinator decision,
     seventh review): a user or library TYPE named with the compiler's `__INLINE_ARRAY_` prefix is shown as an array
     (`ARRAY OF X`) in a message that also names an array of arrays; a user name cannot be told from a generated one
-    after the fact. The analyzer does not know a *library's* ARRAY TYPE (named
-    or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
-    element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
-    for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages
+    after the fact. **Left:** messages
     spell an element's identifiers in upper case (`ARRAY[0..V]`: the lexer sees uppercased source); `x := a[0].foo` on an array element is not
-    checked, nor `a[0](1)` (pre-existing, g++ catches both); `REF_TO ARRAY[..]` is a parse error for any array
-    (pre-existing); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
+    checked, nor `a[0](1)` (pre-existing, g++ catches both); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
     refused the flat initializer and failed g++ with the nested one (fixed by item 106, as are `a[0].foo` and `a[0](1)`).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
@@ -2672,11 +2659,6 @@ TEST variables their type default and completes their lists. Its review found th
     `LBIG B{9007199254740993};` and `STY LT{3};`. Corpus (165 files x 3 modes) differ=0 against `8118abc`; bundled
     `.stlib`s and `iec-types.json` byte-identical. Tests
     `tests/backend/s20-subrange-const-bounds.test.ts`, `tests/integration/s20-subrange-const-bounds-e2e.test.ts`.
-    **Left:** a VAR_INST member of a subrange TYPE starts at 0, whatever its bounds (`INT(5..10)` too, so it
-    predates this item): `collectVarInstMembers` (`codegen.ts:4621`) gives no initializer without an initial value
-    instead of `scalarTypeInit`. A bound written as INT64's minimum literal (`LINT(-9223372036854775808..0)`, no
-    constant) emits `-9223372036854775808ULL` (unary minus over the literal, untouched by this item): `SM X{…}` is a
-    g++ narrowing error, `SM_MIN = …` an unsigned conversion; the folded form writes `(-9223372036854775807LL - 1)`.
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
@@ -2768,16 +2750,13 @@ TEST variables their type default and completes their lists. Its review found th
     instance, reached g++ "is private/protected within this context". `checkDottedFunctionCallAccess`
     (`src/semantic/analyzer.ts`) now checks bare, `THIS.` and `SUPER.` calls (a bare name a variable holds is
     skipped), and `validateAccessModifiers` adds library blocks with their archive's method visibility. Errors in
-    every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases). Still
-    missed (review; fail g++ as before): a call inside an FB-call argument (`c(k := Pm())`, as `c(k := b.Pm())` was
-    before), a PROPERTY setter's body, and a library PRIVATE method through an array (`arr[0].Pm()`).
+    every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases).
   - **Items 42–44 (found by item 19's review; all predate it, in-unit bases alike unless said; 43 and 44 have their own entries):** 42
     merged (#322, `6cb8f1f`): a METHOD without a result type or an ACTION called as a value
     (`v := gr(k := 2)`, own, inherited, a library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for
     'operator=' … and 'void'"; the checker now refuses it, "METHOD 'GR' returns no value: call it as a statement"
-    (`refuseValuelessMethodCall`, `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one). Its
-    review: a library METHOD through an array element or a pointer (`x := arr[0].Bump(k := 1)`, `p^.Bump(…)`) is
-    still missed (fails g++ as before); two tests that expected no error for an ACTION used as a value now expect it
+    (`refuseValuelessMethodCall`, `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one).
+    Two tests that expected no error for an ACTION used as a value now expect it
     (their source failed g++).
   - **Item 44 merged (#326, `6701034`):** with a user `FUNCTION GR(z)` and a
     library base block's `METHOD GR(k)`, the derived block's `GR(k := 5)` was checked against the FUNCTION ("missing
@@ -2832,14 +2811,12 @@ TEST variables their type default and completes their lists. Its review found th
     `get_ISON()` instead of `UNIT.ISON`. `generateTestMain` takes `fbInit`, which the CLI fills from the
     run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts`. The review's limits are S20
     item 5.
-  - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
-    of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
+  - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
     overlap; a prior-store warning can fire when the reader's own wildcard store overwrites the earlier store;
     plain aliases stay non-exact (`p : REF_TO DINT; p := REF(aliasOfInt)` accepted); G7's library-slot message
-    spelling and G9's typed-`p^` cost are not changed. From S19: a global REF_TO initial value that is a
-    FUNCTION/METHOD call is accepted without checking that it returns a reference; address operands of MAX/MIN/
-    LIMIT/SEL beyond ABS/NEG keep their existing store checks only.
+    spelling is not changed. From S19: a global REF_TO initial value that is a
+    FUNCTION/METHOD call is accepted without checking that it returns a reference.
 
 ## Traps
 
