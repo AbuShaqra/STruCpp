@@ -528,6 +528,14 @@ export function applyTestTypeDefaults(
   );
   const isGlobal = (upper: string): boolean =>
     own.has(upper) || libraryGlobal(upper);
+  /** Upper-case enumeration value → its TYPE. */
+  const enumOf = new Map<string, string>();
+  for (const type of unit.types) {
+    if (type.definition.kind !== "EnumDefinition") continue;
+    for (const member of type.definition.members) {
+      enumOf.set(member.name.toUpperCase(), type.name);
+    }
+  }
   const blocks = files.flatMap((file) => {
     const setup = file.setup?.varBlocks ?? [];
     const shared = declaredNamesOf(setup);
@@ -540,7 +548,7 @@ export function applyTestTypeDefaults(
     ];
   });
   for (const { file, block, hidden } of blocks) {
-    const hides = [...hidden].some(isGlobal);
+    const hides = [...hidden].some((n) => isGlobal(n) || enumOf.has(n));
     for (const decl of block.declarations) {
       if ((decl.type.referenceKind ?? "none") !== "none") continue;
       const written = new Set<object>();
@@ -615,6 +623,7 @@ export function applyTestTypeDefaults(
               }
               return alias;
             },
+            (upper) => (hidden.has(upper) ? enumOf.get(upper) : undefined),
           );
         }
       }
@@ -640,16 +649,20 @@ function globalNames(unit: CompilationUnit): Set<string> {
 
 /**
  * `value` with each variable a TYPE's default names, not one of `written`,
- * called what `aliasOf` gives. The default is shared: what changes is copied.
+ * called what `aliasOf` gives, an enumeration value marked with the TYPE
+ * `enumOf` gives. The default is shared: what changes is copied.
  */
 function pastTestNames<T>(
   value: T,
   written: ReadonlySet<object>,
   aliasOf: (upper: string) => string | undefined,
+  enumOf: (upper: string) => string | undefined,
 ): T {
   if (typeof value !== "object" || value === null) return value;
   if (Array.isArray(value)) {
-    const items = value.map((v: unknown) => pastTestNames(v, written, aliasOf));
+    const items = value.map((v: unknown) =>
+      pastTestNames(v, written, aliasOf, enumOf),
+    );
     return items.some((v, i) => v !== value[i]) ? (items as T) : value;
   }
   const node = value as Partial<VariableExpression>;
@@ -658,11 +671,20 @@ function pastTestNames<T>(
   const changes: Record<string, unknown> = {};
   if (!own && node.kind === "VariableExpression" && node.name !== undefined) {
     const alias = aliasOf(node.name.toUpperCase());
-    if (alias !== undefined) changes.name = alias;
+    if (alias !== undefined) {
+      changes.name = alias;
+    } else if (
+      node.enumType === undefined &&
+      node.typedLiteral !== true &&
+      (node.fieldAccess?.length ?? 0) === 0
+    ) {
+      const type = enumOf(node.name.toUpperCase());
+      if (type !== undefined) changes.enumType = type;
+    }
   }
   for (const [key, part] of Object.entries(value)) {
     if (key === "sourceSpan" || key === "resolvedType") continue;
-    const next: unknown = pastTestNames(part, written, aliasOf);
+    const next: unknown = pastTestNames(part, written, aliasOf, enumOf);
     if (next !== part) changes[key] = next;
   }
   if (Object.keys(changes).length === 0) return value;

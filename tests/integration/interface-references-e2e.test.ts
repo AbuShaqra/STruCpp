@@ -393,7 +393,7 @@ ${main("INT_MIN : INT; e : EBUSY; k : EE;", "INT_MIN := 6; r[0] := INT_MIN; r[1]
       [
         {
           source:
-            "FUNCTION LX : DINT VAR x : DINT; END_VAR\n{external X = INT_MAX; }\nLX := x; END_FUNCTION\n",
+            "FUNCTION LX : DINT VAR x : DINT; END_VAR\n{external X = INT32_MAX; }\nLX := x; END_FUNCTION\n",
           fileName: "lib.st",
         },
       ],
@@ -405,7 +405,7 @@ ${main("INT_MIN : INT; e : EBUSY; k : EE;", "INT_MIN := 6; r[0] := INT_MIN; r[1]
         "inline_macros",
         main(
           "x : DINT; NAN : INT;",
-          "NAN := 4; {external X = SHRT_MAX; }\nr[0] := x; r[1] := LX(); r[2] := NAN;",
+          "NAN := 4; {external X = INT16_MAX; }\nr[0] := x; r[1] := LX(); r[2] := NAN;",
         ).replace(VARS, ""),
         3,
         FEATURES,

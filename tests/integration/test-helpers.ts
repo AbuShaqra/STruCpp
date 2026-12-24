@@ -61,6 +61,20 @@ const TIMEOUT_BINARY: string | undefined = (() => {
   }
 })();
 
+/** The first start of a new program can wait this long for the antivirus on Windows (up to 16 s seen). */
+const WINDOWS_START_MS = 60_000;
+
+/**
+ * The deadline of a program: longer on Windows, but for one of under a second,
+ * which a test of the deadline itself asks for.
+ */
+function programTimeout(options: RunProgramOptions): number {
+  const timeout = options.timeout ?? PROGRAM_TIMEOUT_MS;
+  return process.platform === 'win32' && timeout >= 1000
+    ? Math.max(timeout, WINDOWS_START_MS)
+    : timeout;
+}
+
 /**
  * Like runProgram, for a program whose non-zero exit is expected: its output,
  * exit status and whether it had to be killed at the timeout.
@@ -75,7 +89,7 @@ export function runProgramRaw(
   signal: NodeJS.Signals | null;
   timedOut: boolean;
 } {
-  const timeout = options.timeout ?? PROGRAM_TIMEOUT_MS;
+  const timeout = programTimeout(options);
   const args = [...(options.args ?? [])];
   const spawnOptions = {
     encoding: 'utf-8' as const,
@@ -121,7 +135,7 @@ export function runProgram(
   const name = path.basename(executable);
   if (run.timedOut) {
     throw new Error(
-      `Program ${name} did not finish within ${options.timeout ?? PROGRAM_TIMEOUT_MS} ms and was killed`,
+      `Program ${name} did not finish within ${programTimeout(options)} ms and was killed`,
     );
   }
   if (run.status !== 0 || run.signal !== null) {
@@ -142,7 +156,7 @@ export function runProgramMerged(
   const name = path.basename(executable);
   if (run.timedOut) {
     throw new Error(
-      `Program ${name} did not finish within ${options.timeout ?? PROGRAM_TIMEOUT_MS} ms and was killed`,
+      `Program ${name} did not finish within ${programTimeout(options)} ms and was killed`,
     );
   }
   const output = `${run.stdout}${run.stderr}`;
@@ -447,6 +461,7 @@ export function runE2ETestPipeline(
     pous,
     isTestBuild,
     ast: result.ast,
+    ...(result.symbolTables ? { symbolTables: result.symbolTables } : {}),
     libraryArchives: result.resolvedLibraries,
     fbInit: opts.compileOptions?.features?.includes('+fb_init') === true,
   });
@@ -485,7 +500,7 @@ export function runE2ETestPipeline(
     const run = runProgramRaw(binaryPath, { timeout: 10000 });
     if (run.timedOut) {
       throw new Error(
-        'Program test_runner did not finish within 10000 ms and was killed',
+        `Program test_runner did not finish within ${programTimeout({ timeout: 10000 })} ms and was killed`,
       );
     }
     // A program killed by a signal (not the deadline, which throws) is
