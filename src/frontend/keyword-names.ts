@@ -576,6 +576,13 @@ export function unfinishedTestStatement(
         (next !== undefined &&
           tokens.CONTEXTUAL_KEYWORDS.includes(next.tokenType))
       ) {
+        if (type === tokens.MOCK_FUNCTION && is(input[i + 2], tokens.Dot)) {
+          return {
+            message: `MOCK_FUNCTION takes the name of a FUNCTION, not a path: a METHOD cannot be mocked`,
+            token: next!,
+            start: word.startOffset,
+          };
+        }
         continue;
       }
       const what = type === tokens.MOCK ? "an instance" : "a FUNCTION";

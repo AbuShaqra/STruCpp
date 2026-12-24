@@ -23,6 +23,7 @@
 #include <exception>
 #include <vector>
 #include <functional>
+#include <memory>
 #include <string>
 #include <sstream>
 #include <type_traits>

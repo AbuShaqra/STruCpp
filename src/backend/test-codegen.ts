@@ -37,6 +37,7 @@ import {
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
+import { lookupBaseType } from "../semantic/iec-types-data.js";
 import { FbExitPlan } from "../semantic/fb-exit.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { walkAST } from "../ast-utils.js";
@@ -486,6 +487,22 @@ export class TestCodeGenerator extends CodeGenerator {
     return this.scalarTypeInit(type);
   }
 
+  /** Whether `type` may be an ARRAY, a STRUCT, a block or a PROGRAM: it is not elementary, a reference or an INTERFACE. */
+  holdsMembers(type: TypeReference): boolean {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      (type.referenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    if (type.arrayDimensions !== undefined) return true;
+    const base = this.comparedAliasBase(type.name);
+    return (
+      lookupBaseType(base) === undefined &&
+      !this.knownInterfaceTypes.has(base.toUpperCase())
+    );
+  }
+
   /** The C++ name a SETUP member is declared under. */
   setupDeclarationName(name: string): string {
     return this.setupMangledNames.get(name.toUpperCase()) ?? name;
@@ -614,7 +631,7 @@ export class TestCodeGenerator extends CodeGenerator {
           isDereference: false,
         });
         const spelled =
-          this.options.spellings?.(member.toUpperCase()) ?? member;
+          this.options.spellings?.(member.toUpperCase(), name) ?? member;
         return `if (e == strucpp::enum_number(${enumerator})) return "${spelled}";`;
       });
       return `strucpp::ShownEnum{strucpp::enum_number(${value}), [](int64_t e) -> const char* { ${names.join(" ")} return nullptr; }}`;

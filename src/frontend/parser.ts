@@ -4156,17 +4156,40 @@ export class STParser extends CstParser {
   // ==========================================================================
 
   /**
-   * Top-level rule for test files: optional SETUP, optional TEARDOWN, then TEST blocks
+   * Top-level rule for test files: at most one SETUP and one TEARDOWN, and
+   * TEST blocks, in any order
    */
   public testFile = this.RULE("testFile", () => {
-    this.OPTION(() => {
-      this.SUBRULE(this.setupBlock);
-    });
-    this.OPTION2(() => {
-      this.SUBRULE(this.teardownBlock);
-    });
+    const seen = new Set<string>();
+    const once = (): void => {
+      this.ACTION(() => {
+        const at = this.LA(1);
+        const name = at.image.toUpperCase();
+        if (seen.has(name)) {
+          this.refuse(
+            `A test file has one ${name}: this is a second one. Put their statements into one ${name} block`,
+            at,
+          );
+        }
+        seen.add(name);
+      });
+    };
     this.MANY(() => {
-      this.SUBRULE(this.testCase);
+      this.OR([
+        {
+          ALT: () => {
+            once();
+            this.SUBRULE(this.setupBlock);
+          },
+        },
+        {
+          ALT: () => {
+            once();
+            this.SUBRULE(this.teardownBlock);
+          },
+        },
+        { ALT: () => this.SUBRULE(this.testCase) },
+      ]);
     });
   });
 

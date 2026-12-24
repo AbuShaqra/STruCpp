@@ -50,6 +50,42 @@ export interface TestFileBoundOptions {
   features?: ReadonlySet<string> | undefined;
 }
 
+/**
+ * `varBlocks` with a VAR_EXTERNAL CONSTANT for each constant of a
+ * CONFIGURATION: a test file names one without declaring it.
+ */
+function withConfigurationConstants(
+  varBlocks: VarBlock[],
+  ast: CompilationUnit | undefined,
+): VarBlock[] {
+  const known = new Set(
+    [
+      ...varBlocks,
+      // A file-level global is the one its name reaches
+      ...(ast?.globalVarBlocks ?? []),
+    ].flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
+  );
+  const externals: VarBlock[] = [];
+  for (const block of (ast?.configurations ?? []).flatMap((c) => c.varBlocks)) {
+    if (!block.isConstant || block.blockType !== "VAR_GLOBAL") continue;
+    const declarations = block.declarations.flatMap((decl) => {
+      const names = decl.names.filter((n) => !known.has(n.toUpperCase()));
+      for (const name of names) known.add(name.toUpperCase());
+      if (names.length === 0) return [];
+      const external = { ...decl, names };
+      delete external.initialValue;
+      delete external.address;
+      return [external];
+    });
+    if (declarations.length > 0) {
+      externals.push({ ...block, blockType: "VAR_EXTERNAL", declarations });
+    }
+  }
+  return externals.length === 0 ? varBlocks : [...externals, ...varBlocks];
+}
+
 /** Resolve every pending bound in `testFile`; returns its diagnostics. */
 export function resolveTestFileArrayBounds(
   testFile: TestFile,
@@ -81,7 +117,7 @@ export function resolveTestFileArrayBounds(
   ): ProgramDeclaration => ({
     kind: "ProgramDeclaration",
     name,
-    varBlocks,
+    varBlocks: withConfigurationConstants(varBlocks, sourceAst),
     methods: [],
     actions: [],
     body: body as Statement[],

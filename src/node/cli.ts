@@ -110,6 +110,7 @@ import { discoverSTFiles } from "./library-utils.js";
 import { defineValue } from "./define-value.js";
 import { compileOutputs, outputProblem } from "./output-paths.js";
 import { generateReplMain } from "../backend/repl-main-gen.js";
+import { explainUncalledMethods } from "../testing/uncalled-methods.js";
 import { parseTestFile } from "../testing/test-parser.js";
 import {
   generateTestMain,
@@ -1648,6 +1649,33 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   // 2. Build POU info from the compiled AST
   const { pous } = result.ast ? buildPOUInfoFromAST(result.ast) : { pous: [] };
 
+  // The run's features reach the test files (checked already by checkDialect),
+  // and the test main's SETUP instances run their FB_init under the same ones.
+  const testDialect = resolveDialect(
+    dialectCompileOptions(options),
+    nodeDialectIO.readFile,
+    nodeDialectIO.listDir,
+    nodeDialectIO.realPath,
+    nodeDialectIO.foldCase,
+  );
+
+  const analyzeTest = (
+    testFile: import("../testing/test-model.js").TestFile,
+  ): ReturnType<typeof analyzeTestFile> =>
+    result.symbolTables === undefined
+      ? { errors: [], warnings: [] }
+      : analyzeTestFile(
+          testFile,
+          result.symbolTables,
+          result.ast,
+          testDialect,
+          options.strict,
+          result.symbolTables.resolvedLibraries ??
+            compileOptions.libraries ??
+            result.resolvedLibraries ??
+            [],
+        );
+
   // 3. Parse test files
   const testFiles: import("../testing/test-model.js").TestFile[] = [];
   const testSources: DiagnosticSource[] = [];
@@ -1671,7 +1699,13 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
       failTestMode(
         options,
         `Error parsing ${testPath}:\n`,
-        parseResult.errors,
+        explainUncalledMethods(
+          testSource,
+          testPath,
+          parseResult.errors,
+          dialectCompileOptions(options),
+          (testFile) => analyzeTest(testFile).errors,
+        ),
         testSources,
       );
     }
@@ -1680,37 +1714,15 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     }
   }
 
-  // The run's features reach the test files (checked already by checkDialect),
-  // and the test main's SETUP instances run their FB_init under the same ones.
-  const testDialect = resolveDialect(
-    dialectCompileOptions(options),
-    nodeDialectIO.readFile,
-    nodeDialectIO.listDir,
-    nodeDialectIO.realPath,
-    nodeDialectIO.foldCase,
-  );
-
   // 3b. Semantic analysis of test files
-  if (result.symbolTables) {
-    const testErrors: CompileError[] = [];
-    for (const tf of testFiles) {
-      const analysisResult = analyzeTestFile(
-        tf,
-        result.symbolTables,
-        result.ast,
-        testDialect,
-        options.strict,
-        result.symbolTables?.resolvedLibraries ??
-          compileOptions.libraries ??
-          result.resolvedLibraries ??
-          [],
-      );
-      testErrors.push(...analysisResult.errors);
-      warnTestRun(options, analysisResult.warnings, testSources);
-    }
-    if (testErrors.length > 0) {
-      failTestMode(options, "Error in test files:\n", testErrors, testSources);
-    }
+  const testErrors: CompileError[] = [];
+  for (const tf of testFiles) {
+    const analysisResult = analyzeTest(tf);
+    testErrors.push(...analysisResult.errors);
+    warnTestRun(options, analysisResult.warnings, testSources);
+  }
+  if (testErrors.length > 0) {
+    failTestMode(options, "Error in test files:\n", testErrors, testSources);
   }
   if (testFiles.every((tf) => tf.testCases.length === 0)) {
     failTestMode(options, "Error: No test cases found in test files");

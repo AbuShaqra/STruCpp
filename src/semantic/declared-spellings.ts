@@ -494,6 +494,9 @@ export function testFileSpellings(
 const QUOTED_NAME =
   /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+)|\[[^\]'\n]*\])*(?:\(\.\.\.\))?)'/g;
 
+/** A message that tells which value of an enumeration to write. */
+const VALUE_TO_WRITE = /\bwrite [A-Z_]\w*#[A-Z_]/i;
+
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
   /^Cannot assign to CONSTANT variable '([^']+)'/,
@@ -1146,6 +1149,18 @@ export function respellDiagnostics(
     const arrays = context !== undefined ? arrayTypeParts(d.message) : [];
     if (arrays.length > 0) {
       d.message = withBareSpellings(d.message, arrays, { get: declaredOf });
+    }
+    // `write E#Q1`, `the enumerator E#Q1`: a value to write stands outside quotes
+    if (context !== undefined && VALUE_TO_WRITE.test(d.message)) {
+      d.message = d.message.replace(
+        /(?<!')\b([A-Z_][A-Z0-9_]*)#([A-Z_][A-Z0-9_]*)\b/g,
+        (whole: string, type: string, value: string) => {
+          if (ELEMENTARY_TYPES[type] !== undefined) return whole;
+          return context.isLibraryPou?.(type) === true
+            ? `${type}#${context.libraryMemberSpelling?.(type, value) ?? value}`
+            : `${declaredOf(type) ?? type}#${declaredOf(value) ?? value}`;
+        },
+      );
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;

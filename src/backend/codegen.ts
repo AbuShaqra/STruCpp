@@ -315,6 +315,8 @@ import {
 import { typeDefaultOf } from "../frontend/type-defaults.js";
 import {
   MOCK_STATE_MEMBERS,
+  chunkBaseClass,
+  libraryChunkTakesMockHooks,
   withLibraryMockHooks,
 } from "./library-mock-hooks.js";
 import {
@@ -790,7 +792,7 @@ export interface CodeGenOptions {
   faultSiteNames?: ReadonlyMap<string, string>;
 
   /** Declared spelling of an upper-cased name, for a runtime fault's path. */
-  spellings?: (upper: string) => string | undefined;
+  spellings?: (upper: string, owner?: string) => string | undefined;
 }
 
 /**
@@ -5901,7 +5903,10 @@ export class CodeGenerator {
     }
 
     // Test build: add mock infrastructure
-    if (this.options.isTestBuild) {
+    if (
+      this.options.isTestBuild &&
+      !this.inheritsMockState(fb.name, fb.extends)
+    ) {
       this.emitHeader("");
       this.emitHeader("    // Test mock infrastructure");
       for (const member of MOCK_STATE_MEMBERS) this.emitHeader(member);
@@ -6879,7 +6884,12 @@ export class CodeGenerator {
     ) {
       members.push("ENO");
     }
-    if (this.options.isTestBuild) members.push("__mocked_", "__mock_state_");
+    if (
+      this.options.isTestBuild &&
+      !this.inheritsMockState(fb.name, fb.extends)
+    ) {
+      members.push("__mocked_", "__mock_state_");
+    }
     const bases = [
       ...(fb.extends !== undefined ? [fb.extends] : []),
       ...this.ownInterfaces(fb).map((i) =>
@@ -6910,6 +6920,25 @@ export class CodeGenerator {
     this.emit("");
   }
 
+  /** Upper-cased classes with mock state of a test build, own or inherited. */
+  private readonly mockStateClasses = new Set<string>();
+
+  /**
+   * Whether the class `name` has the mock state of its base `base`, which a
+   * pointer to either reads. Classes are declared after their base; `hooked`:
+   * it declares the state itself where the base has none.
+   */
+  private inheritsMockState(
+    name: string,
+    base: string | undefined,
+    hooked = true,
+  ): boolean {
+    const inherited =
+      base !== undefined && this.mockStateClasses.has(base.toUpperCase());
+    if (inherited || hooked) this.mockStateClasses.add(name.toUpperCase());
+    return inherited;
+  }
+
   /**
    * A library chunk as this build emits it: a test build gives a function
    * block its mock hooks, as the project's own function blocks have them.
@@ -6922,7 +6951,14 @@ export class CodeGenerator {
       this.withOwnTypes(this.withSharedBases(chunk)),
       archive,
     );
-    return this.options.isTestBuild ? withLibraryMockHooks(shared) : shared;
+    if (!this.options.isTestBuild || chunk.kind !== "functionBlock") {
+      return shared;
+    }
+    const hooked = libraryChunkTakesMockHooks(shared);
+    return withLibraryMockHooks(
+      shared,
+      this.inheritsMockState(chunk.name, chunkBaseClass(shared), hooked),
+    );
   }
 
   /**
@@ -7984,7 +8020,7 @@ export class CodeGenerator {
     const lines: string[] = [];
     for (const { member, value, readsItself } of late.values()) {
       if (member === undefined || value === undefined) continue;
-      const type = `std::remove_const_t<decltype(${member})>`;
+      const type = `std::remove_const_t<std::remove_reference_t<decltype(${member})>>`;
       lines.push(
         readsItself
           ? `const_cast<${type}&>(${member}) = ${type}(${value});`
