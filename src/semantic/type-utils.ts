@@ -678,6 +678,17 @@ export interface AccessLookup {
   arrayElement(typeName: string): AccessType | undefined;
   /** The TypeReference a plain TYPE alias names, when aliases are followed. */
   typeAlias?(typeName: string): AccessType | undefined;
+  /** `s[i]` is a BYTE or WORD, not a CHAR or WCHAR (feature string_byte_index). */
+  stringUnits?: () => boolean;
+}
+
+/** The type of `s[i]` for a STRING or WSTRING. */
+export function stringElementName(
+  string: "STRING" | "WSTRING",
+  units: boolean,
+): string {
+  if (string === "STRING") return units ? "BYTE" : "CHAR";
+  return units ? "WORD" : "WCHAR";
 }
 
 function referenceLevels(type: AccessType): ReferenceKind[] {
@@ -779,10 +790,9 @@ export function resolveAccessType(
       return undefined;
     } else if (step.kind === "subscript") {
       const upper: string = cur.name.toUpperCase();
-      if (upper === "STRING") {
-        cur = { name: "CHAR", referenceKind: "none" };
-      } else if (upper === "WSTRING") {
-        cur = { name: "WCHAR", referenceKind: "none" };
+      if (upper === "STRING" || upper === "WSTRING") {
+        const name = stringElementName(upper, lookup.stringUnits?.() === true);
+        cur = { name, referenceKind: "none" };
       } else {
         const element = elementOf(cur, lookup);
         if (element === undefined) return undefined;

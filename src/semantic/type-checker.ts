@@ -125,6 +125,7 @@ import {
   REFERABLE_ALIAS_BASES,
   getBitAccessWidth,
   resolveAccessType,
+  stringElementName,
   dereferenced,
   elementOf,
   resolveArrayElementAccessType,
@@ -6658,7 +6659,11 @@ export class TypeChecker {
               arrayElem === undefined
                 ? this.stringElementType(currentTypeName, step.indices.length)
                 : undefined;
-            if (stringElem !== undefined) {
+            if (stringElem !== undefined && this.stringUnits) {
+              step.stringUnit = true;
+              if (selfAccess) annotatedSelfAccess = true;
+              this.refuseStringUnitIndex(expr, index, step.indices[0], scope);
+            } else if (stringElem !== undefined) {
               expr.stringElement = true;
               step.stringElement = true;
               if (selfAccess) annotatedSelfAccess = true;
@@ -6851,7 +6856,9 @@ export class TypeChecker {
           arrayElem === undefined
             ? this.stringElementType(currentTypeName, expr.subscripts.length)
             : undefined;
-        if (stringElem !== undefined) expr.stringElement = true;
+        if (stringElem !== undefined && !this.stringUnits) {
+          expr.stringElement = true;
+        }
         const elemType = arrayElem ?? stringElem;
         if (elemType) {
           currentTypeName = elemType;
@@ -9036,6 +9043,7 @@ export class TypeChecker {
 
   /** `accessLookup` with PROPERTYs as members and TYPE aliases expanded. */
   private readonly aliasedMemberLookup: AccessLookup = {
+    stringUnits: () => this.stringUnits,
     field: (typeName, fieldName) => {
       const owner = this.bitAliasTarget({
         name: typeName,
@@ -12640,11 +12648,12 @@ export class TypeChecker {
         }
         const upper = current.name.toUpperCase();
         current =
-          upper === "STRING"
-            ? { name: "CHAR", referenceKind: "none" }
-            : upper === "WSTRING"
-              ? { name: "WCHAR", referenceKind: "none" }
-              : elementOf(current, this.accessLookup);
+          upper === "STRING" || upper === "WSTRING"
+            ? {
+                name: stringElementName(upper, this.stringUnits),
+                referenceKind: "none",
+              }
+            : elementOf(current, this.accessLookup);
         continue;
       }
       if (
@@ -16422,6 +16431,7 @@ export class TypeChecker {
 
   /** `accessLookup`, with a PROPERTY of an FB of this compile read as a member of its type. */
   private readonly memberOrPropertyLookup: AccessLookup = {
+    stringUnits: () => this.stringUnits,
     field: (typeName, fieldName) => {
       const member = this.lookupMember(typeName, fieldName);
       if (member) return member;
@@ -28115,6 +28125,7 @@ export class TypeChecker {
 
   /** Member lookup through TYPE aliases, to find a BIT member behind one. */
   private readonly bitAccessLookup: AccessLookup = {
+    stringUnits: () => this.stringUnits,
     field: (typeName, fieldName) => {
       const owner = this.bitAliasTarget({
         name: typeName,
@@ -28663,11 +28674,54 @@ export class TypeChecker {
   ): string | undefined {
     if (indexCount !== 1) return undefined;
     const base = this.aliasBase(typeName);
-    return base === "STRING"
-      ? "CHAR"
-      : base === "WSTRING"
-        ? "WCHAR"
-        : undefined;
+    return base === "STRING" || base === "WSTRING"
+      ? stringElementName(base, this.stringUnits)
+      : undefined;
+  }
+
+  /** `s[i]` is a BYTE or WORD counted from 0 (feature string_byte_index). */
+  private get stringUnits(): boolean {
+    return hasFeature(this.features, FEATURES.string_byte_index);
+  }
+
+  /** A constant `i` in `s[i]` outside 0 to the declared length of `s`. */
+  private refuseStringUnitIndex(
+    expr: VariableExpression,
+    at: number,
+    index: Expression | undefined,
+    scope: Scope,
+  ): void {
+    const value =
+      index === undefined ? undefined : this.constantIntegerValue(index);
+    if (value === undefined) return;
+    const accessChain = expr.accessChain!.slice(0, at);
+    const base: VariableExpression = {
+      ...expr,
+      accessChain,
+      fieldAccess: accessChain.flatMap((s) =>
+        s.kind === "field" ? [s.name] : [],
+      ),
+      subscripts: accessChain.flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+    };
+    const type =
+      this.accessedType(base, scope) ?? this.propertyTargetType(base, scope);
+    const declared =
+      type === undefined
+        ? undefined
+        : (type.maxLength ??
+          this.stringAliasResolved({ chain: [], base: type.name }).length);
+    const length = typeof declared === "number" ? declared : undefined;
+    if (value >= 0n && (length === undefined || value <= BigInt(length))) {
+      return;
+    }
+    this.addError(
+      `The index ${value} of a string is outside ${length === undefined ? "the string: it counts from 0" : `0..${length}`}`,
+      index!.sourceSpan.startLine,
+      index!.sourceSpan.startCol,
+      index!.sourceSpan.file,
+    );
   }
 
   /**
@@ -35810,6 +35864,7 @@ export class TypeChecker {
    * library function block, whose members the symbol tables carry.
    */
   private readonly accessLookup: AccessLookup = {
+    stringUnits: () => this.stringUnits,
     field: (typeName, fieldName) => this.lookupMember(typeName, fieldName),
     arrayElement: (typeName) => {
       const local = this.ast

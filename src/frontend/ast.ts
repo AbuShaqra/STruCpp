@@ -1276,6 +1276,8 @@ export type AccessStep =
       pointerWrapped?: true;
       /** Set by the type checker: a character of a STRING or WSTRING. */
       stringElement?: true;
+      /** Set by the type checker: a BYTE or WORD of a string, from 0 (feature string_byte_index). */
+      stringUnit?: true;
       /** The string base is raw storage (a string alias or a pointer target). */
       rawStringBase?: true;
     }

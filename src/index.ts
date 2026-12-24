@@ -1891,6 +1891,8 @@ interface PipelineResult {
   mergedOptions: CompileOptions;
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
+  /** The feature string_byte_index is on (set once analysis ran). */
+  stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
   stringDefaultLength: number;
   /** File name → lines the conditional-pragma pass blanked (set once analysis ran). */
@@ -1956,6 +1958,7 @@ function runPipeline(
 
   let dialect: ResolvedDialect;
   let fbInit = false;
+  let stringByteIndex = false;
   let stringDefaultLength = IEC_DEFAULT_STRING_LENGTH;
   try {
     dialect = resolveDialect(
@@ -1990,6 +1993,7 @@ function runPipeline(
     });
   }
   fbInit = hasFeature(dialect.features, FEATURES.fb_init);
+  stringByteIndex = hasFeature(dialect.features, FEATURES.string_byte_index);
   stringDefaultLength = defaultStringLength(dialect.features);
   const qualifiedOnlyEnabled = hasFeature(
     dialect.features,
@@ -3404,6 +3408,7 @@ function runPipeline(
     allArchives,
     mergedOptions,
     fbInit,
+    stringByteIndex,
     stringDefaultLength,
     blankedByFile,
     ilOrigins,
@@ -4000,6 +4005,7 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.stringByteIndex ? { stringByteIndex: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }
       : {}),

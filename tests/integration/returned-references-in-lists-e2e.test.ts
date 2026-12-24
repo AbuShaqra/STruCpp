@@ -50,6 +50,16 @@ const RUNS: Array<{
   lib?: Files;
 }> = [
   {
+    title: "instances stored in a list of an ARRAY OF an INTERFACE",
+    source:
+      "INTERFACE IQ METHOD MI : INT END_METHOD END_INTERFACE FUNCTION_BLOCK FA IMPLEMENTS IQ VAR n : INT := 21; ia : ARRAY[0..0] OF IQ; END_VAR METHOD MI : INT MI := n; n := n + 1; END_METHOD PROPERTY PF : REFERENCE TO FA GET PF REF= THIS^; END_GET END_PROPERTY METHOD T : INT ia := [PF]; T := ia[0].MI(); ia := [THIS^]; T := T * 100 + ia[0].MI(); END_METHOD END_FUNCTION_BLOCK\n" +
+      main(
+        "g : FA; h : FA; ib : ARRAY[0..1] OF IQ; m : ARRAY[0..1, 0..1] OF IQ;",
+        "r[0] := g.T(); r[1] := g.n; ib := [g, h]; r[2] := ib[0].MI(); m := [g, h, ib[1], g]; r[3] := m[1, 0].MI(); r[4] := h.n;",
+      ),
+    expected: "2122 23 23 21 22",
+  },
+  {
     title: "members of a returned REFERENCE TO in lists",
     source:
       STRUCTURE +

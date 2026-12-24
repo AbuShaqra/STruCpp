@@ -44,6 +44,7 @@ import type {
   TypeDeclaration,
   TypeDefinition,
   AccessStep,
+  ArrayLiteralExpression,
   ExternalCodePragma,
   MethodDeclaration,
   VarBlock,
@@ -622,6 +623,9 @@ export interface CodeGenOptions {
 
   /** The feature fb_init is on: run FB_init at start-up (see fb-init.ts). */
   fbInit?: boolean;
+
+  /** The feature string_byte_index is on: `s[i]` is a BYTE or WORD, from 0. */
+  stringByteIndex?: boolean;
 
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
@@ -9794,6 +9798,19 @@ export class CodeGenerator {
       return;
     }
 
+    let list = stmt.value;
+    while (list.kind === "ParenthesizedExpression") list = list.expression;
+    if (list.kind === "ArrayLiteralExpression") {
+      const target = this.declaredStoreType(stmt.target);
+      const element = target && this.arrayElementShape(target);
+      if (element !== undefined && this.isInterfaceType(element.name)) {
+        this.interfaceLists.set(
+          list,
+          `strucpp::IEC_ITF<${this.mapVarTypeToCpp(element.name)}>`,
+        );
+      }
+    }
+
     // Check for property write: m.Speed := 75 → m.set_Speed(75)
     const propWrite = this.detectPropertyWrite(stmt.target);
     if (propWrite) {
@@ -10069,6 +10086,7 @@ export class CodeGenerator {
 
   /** `accessLookup`, which also reaches a library STRUCT's fields: for a store's declared type and a REFERENCE TO member. */
   private readonly storeLookup: AccessLookup = {
+    stringUnits: () => this.options.stringByteIndex === true,
     field: (type, field) => {
       const prop = this.resolvePropertyName(type, field);
       if (prop !== undefined) {
@@ -10654,6 +10672,26 @@ export class CodeGenerator {
       );
     }
     return locked(`${lv} = ${tmp};`);
+  }
+
+  /**
+   * With string_byte_index, an index whose base the checker left untyped (a
+   * FUNCTION's result under its name): the C++ type tells a string from an array.
+   */
+  private mayIndexString(
+    step: Extract<AccessStep, { kind: "subscript" }>,
+    baseType: string | undefined,
+  ): boolean {
+    return (
+      this.options.stringByteIndex === true &&
+      step.indices.length === 1 &&
+      step.stringElement !== true &&
+      step.pointerElement !== true &&
+      (baseType === undefined ||
+        this.ast === undefined ||
+        (resolveArrayElementTypeUtil(baseType, this.ast) === undefined &&
+          this.libraryArrayElement(baseType) === undefined))
+    );
   }
 
   /** The store into `gs[i]` of a shared STRING: its index read before the lock is taken. */
@@ -14156,6 +14194,7 @@ export class CodeGenerator {
 
   /** Member and element lookups over the AST and the library FBs. */
   private readonly accessLookup: AccessLookup = {
+    stringUnits: () => this.options.stringByteIndex === true,
     field: (type, field) => {
       const resolved = this.resolvedTypeName(type) ?? type;
       const local = this.ast
@@ -15243,7 +15282,16 @@ export class CodeGenerator {
         return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
-        const elements = expr.elements.map((e) => this.listElement(e));
+        const itf = this.interfaceLists.get(expr);
+        const elements = expr.elements.map((e) => {
+          if (itf === undefined) return this.listElement(e);
+          // A list holds copies: of the references, not of the instances
+          if (e.kind === "ArrayLiteralExpression") {
+            this.interfaceLists.set(e, itf);
+            return this.generateExpression(e);
+          }
+          return `static_cast<${itf}>(${this.listElement(e)})`;
+        });
         // One value for every element (an ARRAY of a type with a default)
         if (expr.fill === true && elements.length === 1) {
           return `{strucpp::iec_fill(${elements[0]})}`;
@@ -15276,6 +15324,9 @@ export class CodeGenerator {
    * `F(1).n`, `fb.M()[2].a` (feature call_result_access): the selectors are
    * rendered on the call's C++ value, so the call runs once.
    */
+  /** The lists stored into an ARRAY OF an INTERFACE in a statement, with its element's C++ type. */
+  private interfaceLists = new WeakMap<ArrayLiteralExpression, string>();
+
   /** An element of an array list: a call returning a REFERENCE TO as the value it refers to. */
   private listElement(element: Expression): string {
     return this.readThroughCall(element, this.generateExpression(element));
@@ -18896,7 +18947,12 @@ export class CodeGenerator {
             const args = step.indices.map((idx) =>
               this.generateExpression(idx),
             );
-            if (step.stringElement === true) {
+            if (
+              step.stringUnit === true ||
+              this.mayIndexString(step, currentType)
+            ) {
+              result = `strucpp::iec_at(strucpp::iec_string_units(${result}), ${siteCode}, ${args.join(", ")})`;
+            } else if (step.stringElement === true) {
               // A raw IECString alias or pointer target is wrapped as the
               // IECStringVar whose at() is 1-based and yields a lvalue.
               const base =
@@ -18918,6 +18974,8 @@ export class CodeGenerator {
               currentType = step.pointerTarget;
               bitOwner = currentType;
             }
+          } else if (step.stringUnit === true) {
+            currentType = undefined;
           } else if (step.stringElement !== true) {
             // The element's type, for a property of it (`arr[i].P`)
             if (currentType !== undefined && this.ast) {
