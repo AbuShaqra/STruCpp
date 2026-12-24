@@ -24,6 +24,9 @@ export function claimedArgumentSlots(
 
 function addClaimedSlot(claimed: Set<string>, arg: Argument): void {
   const name = arg.name?.toUpperCase();
-  if (name === undefined || name === "EN" || name === "ENO") return;
+  if (name === undefined) return;
+  if (arg.declaredEnEno === undefined && (name === "EN" || name === "ENO")) {
+    return;
+  }
   claimed.add(name);
 }

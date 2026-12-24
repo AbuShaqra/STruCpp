@@ -8160,7 +8160,10 @@ export class SemanticAnalyzer {
     // boolean and ENO to bind to a boolean l-value; bail early with a clear
     // message rather than letting the C++ compiler explode downstream.
     for (const arg of expr.arguments) {
-      if (isEnArgument(arg)) {
+      if (
+        isEnArgument(arg) ||
+        (arg.declaredEnEno === "EN" && arg.name !== undefined)
+      ) {
         const t = arg.value.resolvedType;
         if (t) {
           const isBool =

@@ -14,7 +14,12 @@ import type { CompileOptions, CompileResult } from "../../src/types.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const TWINCAT = (
   JSON.parse(
@@ -79,6 +84,101 @@ END_FUNCTION_BLOCK
 `;
 
 const CASES: Case[] = [
+  {
+    name: "the ENO a FUNCTION, a METHOD and a block give",
+    shared: `FUNCTION Fx : INT
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+Fx := a; IF a = 0 THEN ENO := FALSE; END_IF;
+END_FUNCTION
+FUNCTION_BLOCK Kb
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+METHOD PUBLIC Mx : INT
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+ENO := a > 0; Mx := a;
+END_METHOD
+ENO := a > 0;
+END_FUNCTION_BLOCK
+`,
+    program: main(
+      "k : Kb; x : INT; b : BOOL := TRUE;",
+      `x := Fx(0, ENO => b); r[0] := BOOL_TO_DINT(b);
+x := Fx(a := 1, ENO => b); r[1] := BOOL_TO_DINT(b);
+x := k.Mx(a := 0, ENO => b); r[2] := BOOL_TO_DINT(b);
+k.Mx(a := 1, ENO => b); r[3] := BOOL_TO_DINT(b);
+Fx(EN := FALSE, a := 1, ENO => b); r[4] := BOOL_TO_DINT(b);
+b := TRUE; k(a := 0, ENO => b); r[5] := BOOL_TO_DINT(b); r[6] := BOOL_TO_DINT(k.ENO);
+IF Fx(a := 5, ENO => b) = 5 THEN r[7] := BOOL_TO_DINT(b); END_IF;`,
+    ),
+    expected: "0 1 0 1 0 0 0 1",
+  },
+  {
+    name: "the EN a FUNCTION declares, named, by place and left out",
+    shared: `FUNCTION Fx : INT
+VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; o : INT := 7; END_VAR
+Fx := a; o := a * 2;
+END_FUNCTION
+${BUMP}`,
+    program: main(
+      "x : INT := 9; y, z : INT; b : BOOL := TRUE;",
+      `x := Fx(EN := FALSE, a := Bump(z), ENO => b, o => y);
+r[0] := x; r[1] := BOOL_TO_DINT(b); r[2] := y + z;
+x := Fx(FALSE, 3); r[3] := x;
+x := Fx(EN := TRUE, 5, ENO => b, o => y); r[4] := x; r[5] := y + BOOL_TO_INT(b);
+x := 1 + Fx(FALSE, 3); r[6] := x;
+x := 1 + Fx(a := 3); r[7] := x;
+x := 1 + Fx(EN := z > 0, a := 3, ENO => b); r[8] := x; r[9] := BOOL_TO_DINT(b);`,
+    ),
+    expected: "9 0 0 9 5 11 1 4 1 0",
+  },
+  {
+    name: "the EN a METHOD declares, through an INTERFACE and bare",
+    shared: `INTERFACE It
+METHOD Mx : INT VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR VAR_OUTPUT ENO : BOOL; END_VAR END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK K IMPLEMENTS It
+VAR n : INT; END_VAR
+METHOD PUBLIC Mx : INT
+VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+n := n + 1; Mx := a; IF a = 0 THEN ENO := FALSE; END_IF;
+END_METHOD
+METHOD PUBLIC Q : INT Mx(FALSE, 1); Mx(EN := TRUE, a := 1); THIS.Mx(TRUE, 0); Q := n; END_METHOD
+END_FUNCTION_BLOCK
+`,
+    program: main(
+      "k : K; ka : ARRAY[0..1] OF K; i : It; x : INT := 9; b : BOOL := TRUE;",
+      `i := k; x := i.Mx(FALSE, 4, b); r[0] := x; r[1] := BOOL_TO_DINT(b);
+x := i.Mx(TRUE, 4, b); r[2] := x; r[3] := BOOL_TO_DINT(b);
+x := ka[1].Mx(EN := FALSE, a := 6, ENO => b); r[4] := x; r[5] := BOOL_TO_DINT(b);
+r[6] := ka[0].Q(); k.Mx(TRUE, 0, b); r[7] := BOOL_TO_DINT(b);`,
+    ),
+    expected: "9 0 4 1 4 0 2 0",
+  },
+  {
+    name: "the EN a block declares, stored and tested by every call",
+    shared: `FUNCTION_BLOCK Kb
+VAR_INPUT EN : BOOL := TRUE; i : INT; END_VAR
+VAR_OUTPUT o : INT; e : BOOL; END_VAR
+o := o + 1; e := EN;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Kd EXTENDS Kb o := o + 100; END_FUNCTION_BLOCK
+TYPE St : STRUCT k : Kb; END_STRUCT END_TYPE
+`,
+    program: main(
+      "a, b, d : Kb; c : Kb := (EN := FALSE); k : Kd; s : St; l : ARRAY[0..1] OF Kb; x : INT := 9; y : BOOL := TRUE;",
+      `a.EN := FALSE; a(); r[0] := a.o; a(EN := TRUE); r[1] := a.o * 10 + BOOL_TO_INT(a.e);
+b(FALSE, 3, o => x, ENO => y); r[2] := x; r[3] := BOOL_TO_DINT(y); r[4] := b.o;
+c(); r[5] := c.o;
+k.EN := FALSE; k(i := 1); r[6] := k.o; k(EN := TRUE, 1); r[7] := k.o;
+s.k(FALSE, 1); l[1].EN := FALSE; l[1](i := 1); r[8] := s.k.o + l[1].o;
+d(); r[9] := d.o;`,
+    ),
+    expected: "0 11 9 0 0 0 0 100 0 1",
+  },
   {
     name: "the receiver of a METHOD call before its arguments, an element",
     shared: `${RECEIVER}TYPE St : STRUCT q : ARRAY[0..5] OF Kb; END_STRUCT END_TYPE
@@ -299,6 +399,22 @@ TYPE St : STRUCT k : Kb; a : INT; END_STRUCT END_TYPE
   });
 });
 
+describe("EN of a FUNCTION that declares it", () => {
+  const F =
+    "FUNCTION Fx : INT VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR Fx := a; END_FUNCTION\n";
+
+  it.each([
+    ["x := Fx(EN := 5, a := 1);", /^'EN' input must be a BOOL expression/],
+    ["x := Fx('a', 1);", /^Cannot assign STRING to BOOL$/],
+    ["x := Fx(EN := TRUE, 1, 2);", /^Too many arguments: 'Fx' has 2 /],
+    ["x := Fx(EN := TRUE);", /^'Fx' is missing required input: A$/],
+  ])("refuses %s", (body, message) => {
+    const errors = errorsOf(F + main("x : INT;", body));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(message);
+  });
+});
+
 describe("Positional arguments of a block call", () => {
   const BLOCK = `FUNCTION_BLOCK Kb
 VAR_INPUT i : INT; END_VAR
@@ -376,4 +492,32 @@ int main() {
       }, 60_000);
     },
   );
+
+  it("gives a test file's calls the same EN", () => {
+    const { stdout, exitCode } = runE2ETestPipeline({
+      sourceST: `FUNCTION Fx : INT
+VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR
+VAR_OUTPUT ENO : BOOL; END_VAR
+Fx := a; IF a = 0 THEN ENO := FALSE; END_IF;
+END_FUNCTION
+FUNCTION_BLOCK Kb
+VAR_INPUT EN : BOOL := TRUE; i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+`,
+      testST: `TEST 'declared EN'
+VAR k : Kb; x : INT := 9; b : BOOL := TRUE; END_VAR
+k.EN := FALSE; k(i := 1); ASSERT_EQ(k.o, 0);
+k(EN := TRUE, 3); ASSERT_EQ(k.o, 3);
+x := Fx(FALSE, 4, b); ASSERT_EQ(x, 9); ASSERT_FALSE(b);
+x := Fx(EN := TRUE, 5, ENO => b); ASSERT_TRUE(b); ASSERT_EQ(x, 5);
+x := Fx(TRUE, 0, ENO => b); ASSERT_FALSE(b);
+END_TEST
+`,
+      passSourceAst: true,
+    });
+    expect(stdout).toContain("1 passed");
+    expect(exitCode).toBe(0);
+  }, 60_000);
 });

@@ -31,7 +31,7 @@ import type {
   Scope,
   SymbolTables,
 } from "./symbol-table.js";
-import { walkAST } from "../ast-utils.js";
+import { isEnEnoArgument, walkAST } from "../ast-utils.js";
 
 /** One input of a callee (or a member): its name and its generic ANY. */
 interface Input {
@@ -304,14 +304,14 @@ export function testAnyInputErrors(
       args.flatMap((a) => {
         if (a.name === undefined) return [];
         const name = a.name.toUpperCase();
-        return name === "EN" || name === "ENO" ? [] : [name];
+        return isEnEnoArgument(a) ? [] : [name];
       }),
     );
     const free = inputs.filter((i) => !claimed.has(upper(i.name)));
     let position = 0;
     for (const arg of args) {
       const argName = arg.name?.toUpperCase();
-      if (argName === "EN" || argName === "ENO") continue;
+      if (isEnEnoArgument(arg)) continue;
       const input =
         argName !== undefined
           ? inputs.find((i) => upper(i.name) === argName)

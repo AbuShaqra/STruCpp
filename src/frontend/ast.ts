@@ -1266,6 +1266,11 @@ export interface Argument extends ASTNode {
   value: Expression;
   /** Written with no value (`X := ,`, `Y => )`), so the argument is omitted. */
   omitted?: true;
+  /**
+   * Bound to the EN or ENO the callee declares, by name or place: a parameter
+   * like any other (set by standard-parameter-names.ts).
+   */
+  declaredEnEno?: "EN" | "ENO";
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */

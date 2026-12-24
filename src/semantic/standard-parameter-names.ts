@@ -51,6 +51,7 @@ import type {
 import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { lowerDeclaredEnEno } from "./declared-en-eno.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
   dereferenced,
@@ -146,8 +147,19 @@ interface Parameter {
   type: AccessType;
 }
 
+/** A parameter of a FUNCTION or METHOD: its name, and whether it is an output or a BOOL input. */
+interface Slot {
+  name: string;
+  output: boolean;
+  boolInput: boolean;
+}
+
 /** The members of a declaration: every name it takes, its values and its methods' results and parameters. */
 interface Members {
+  /** Each METHOD's parameters in order, outputs included. */
+  slots: ReadonlyMap<string, readonly Slot[]>;
+  /** A PROGRAM's or block's own inputs and outputs. */
+  ownSlots: readonly Slot[];
   names: ReadonlySet<string>;
   values: ReadonlyMap<string, AccessType>;
   methods: ReadonlyMap<string, AccessType | undefined>;
@@ -223,7 +235,43 @@ function libraryParameters(
     .map((p) => ({ name: p.name, type: libraryVarType(p) }));
 }
 
+function isPlainBool(type: AccessType): boolean {
+  return (
+    type.name.toUpperCase() === "BOOL" &&
+    (type.referenceKind ?? "none") === "none" &&
+    type.arrayDimensions === undefined
+  );
+}
+
+function declaredSlots(blocks: readonly VarBlock[]): Slot[] {
+  return blocks
+    .filter((b) =>
+      ["VAR_INPUT", "VAR_IN_OUT", "VAR_OUTPUT"].includes(b.blockType),
+    )
+    .flatMap((b) =>
+      b.declarations.flatMap((d) =>
+        d.names.map((name) => ({
+          name: name.toUpperCase(),
+          output: b.blockType === "VAR_OUTPUT",
+          boolInput: b.blockType === "VAR_INPUT" && isPlainBool(d.type),
+        })),
+      ),
+    );
+}
+
+function librarySlots(
+  parameters: LibraryFunctionEntry["parameters"] | LibraryMethodParameters,
+): Slot[] {
+  return parameters.map((p) => ({
+    name: p.name.toUpperCase(),
+    output: p.direction === "output",
+    boolInput: p.direction === "input" && isPlainBool(libraryVarType(p)),
+  }));
+}
+
 function membersOf(unit: Unit): Members {
+  const slots = new Map<string, readonly Slot[]>();
+  const ownSlots: Slot[] = [];
   const names = new Set<string>();
   const values = new Map<string, AccessType>();
   const methods = new Map<string, AccessType | undefined>();
@@ -237,10 +285,12 @@ function membersOf(unit: Unit): Members {
     name: string,
     result: AccessType | undefined,
     taken: readonly Parameter[],
+    all: readonly Slot[] = [],
   ): void => {
     const upper = name.toUpperCase();
     names.add(upper);
     if (methods.has(upper)) return;
+    slots.set(upper, all);
     methods.set(upper, result);
     parameters.set(upper, taken);
   };
@@ -250,12 +300,18 @@ function membersOf(unit: Unit): Members {
       addDeclarations(own, unit.varBlocks);
       for (const [name, type] of own) value(name, type);
       for (const a of unit.actions) method(a.name, undefined, []);
+      ownSlots.push(...declaredSlots(unit.varBlocks));
     }
     if (unit.kind !== "ProgramDeclaration") {
       for (const p of unit.properties) value(p.name, p.type);
     }
     for (const m of unit.methods) {
-      method(m.name, m.returnType, declaredParameters(m.varBlocks));
+      method(
+        m.name,
+        m.returnType,
+        declaredParameters(m.varBlocks),
+        declaredSlots(m.varBlocks),
+      );
     }
   } else {
     if ("inputs" in unit) {
@@ -268,6 +324,13 @@ function membersOf(unit: Unit): Members {
       ]) {
         value(v.name, libraryVarType(v));
       }
+      const own = (name: string, output: boolean, boolInput = false): void => {
+        ownSlots.push({ name: name.toUpperCase(), output, boolInput });
+      };
+      for (const v of unit.inputs) {
+        own(v.name, false, isPlainBool(libraryVarType(v)));
+      }
+      for (const v of unit.outputs) own(v.name, true);
     }
     for (const p of unit.properties ?? []) {
       value(p.name, libraryVarType(p.type));
@@ -277,10 +340,11 @@ function membersOf(unit: Unit): Members {
         m.name,
         m.returnType === undefined ? undefined : libraryVarType(m.returnType),
         libraryParameters(m.parameters),
+        librarySlots(m.parameters),
       );
     }
   }
-  return { names, values, methods, parameters };
+  return { names, values, methods, parameters, slots, ownSlots };
 }
 
 /** A type conversion, `TO_INT(x)` or `INT_TO_REAL(x)`. */
@@ -340,6 +404,8 @@ class StandardParameterNames {
   private readonly withStandardBase = new Map<string, boolean>();
   /** The parameters of the libraries' FUNCTIONs. */
   private readonly functionParameters = new Map<string, readonly Parameter[]>();
+  /** The parameters of every FUNCTION in order, outputs included. */
+  private readonly functionSlots = new Map<string, readonly Slot[]>();
   /** Functions declared by the sources or by another library. */
   private readonly declaredFunctions = new Set<string>();
   /** The function results: the sources' first, then the libraries'. */
@@ -385,6 +451,7 @@ class StandardParameterNames {
       this.declaredFunctions.add(upper);
       this.functionResults.set(upper, f.returnType);
       this.functionParameters.set(upper, declaredParameters(f.varBlocks));
+      this.functionSlots.set(upper, declaredSlots(f.varBlocks));
     }
     for (const n of [
       ...this.types.keys(),
@@ -455,6 +522,7 @@ class StandardParameterNames {
       const upper = f.name.toUpperCase();
       if (!this.functionParameters.has(upper)) {
         this.functionParameters.set(upper, libraryParameters(f.parameters));
+        this.functionSlots.set(upper, librarySlots(f.parameters));
       }
     }
     if (library === STANDARD_FUNCTIONS) return;
@@ -1331,7 +1399,68 @@ class StandardParameterNames {
     return owner === undefined ? undefined : this.value(owner).name;
   }
 
+  /** Mark the arguments of a FUNCTION's or METHOD's call that bind an EN or ENO it declares. */
+  private markCall(args: readonly Argument[], slots: readonly Slot[]): void {
+    if (!slots.some((s) => s.name === "EN" || s.name === "ENO")) return;
+    const named = new Set(args.map((a) => a.name?.toUpperCase()));
+    const free = slots.filter((s) => !named.has(s.name));
+    let place = 0;
+    for (const arg of args) {
+      const name = arg.name?.toUpperCase();
+      const slot =
+        name === undefined ? free[place++] : slots.find((s) => s.name === name);
+      if (slot === undefined) continue;
+      if (slot.name === "EN" && slot.boolInput && !arg.isOutput) {
+        arg.declaredEnEno = "EN";
+      } else if (
+        slot.name === "ENO" &&
+        slot.output &&
+        (name === undefined || arg.isOutput)
+      ) {
+        arg.declaredEnEno = "ENO";
+      }
+    }
+  }
+
+  /** Mark the named EN and ENO of a call of an instance of `type` that declares them. */
+  private markInstanceCall(args: readonly Argument[], type: AccessType): void {
+    if (!args.some((a) => /^ENO?$/i.test(a.name ?? ""))) return;
+    const slots: Slot[] = [];
+    this.find(this.value(type).name, (m) => {
+      slots.push(...m.ownSlots);
+      return undefined;
+    });
+    this.markCall(
+      args.filter((a) => a.name !== undefined),
+      slots,
+    );
+  }
+
+  /** The parameters of METHOD `name` of `owner`, outputs included. */
+  private methodSlots(owner: string, name: string): readonly Slot[] {
+    const upper = name.toUpperCase();
+    return this.find(owner, (m) => m.slots.get(upper)) ?? [];
+  }
+
+  /** The parameters of the FUNCTION or METHOD `call` names, outputs included. */
+  private calledSlots(
+    call: FunctionCallExpression,
+    ctx: Context,
+  ): readonly Slot[] {
+    const name = call.functionName;
+    const dot = name.lastIndexOf(".");
+    const owner =
+      dot < 0
+        ? (ctx.block ?? ctx.program)
+        : this.pathOwner(name.slice(0, dot), ctx, call);
+    if (owner !== undefined && this.hasMethod(owner, name.slice(dot + 1))) {
+      return this.methodSlots(owner, name.slice(dot + 1));
+    }
+    return dot < 0 ? (this.functionSlots.get(name.toUpperCase()) ?? []) : [];
+  }
+
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
+    this.markArguments(call, ctx);
     if (!call.arguments.some((a) => a.name !== undefined)) return;
     const callee =
       call.instance !== undefined
@@ -1357,6 +1486,25 @@ class StandardParameterNames {
       return;
     }
     for (const arg of call.arguments) this.functionArgument(upper, names, arg);
+  }
+
+  private markArguments(call: FunctionCallExpression, ctx: Context): void {
+    if (call.arguments.length === 0) return;
+    const instance =
+      call.instance !== undefined
+        ? this.typeOf(call.instance, ctx)
+        : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
+    if (instance !== undefined && !this.holdsData(instance)) {
+      this.markInstanceCall(call.arguments, instance);
+    } else if (call.instance === undefined) {
+      this.markCall(call.arguments, this.calledSlots(call, ctx));
+    }
+  }
+
+  /** Whether `type` is no block, PROGRAM or interface: a variable of it is not called. */
+  private holdsData(type: AccessType): boolean {
+    const { name } = this.value(type);
+    return this.find(name, () => true) === undefined;
   }
 
   private functionArgument(fn: string, names: Names, arg: Argument): void {
@@ -1558,9 +1706,14 @@ class StandardParameterNames {
       this.expectArguments(call.arguments, ctx, (name) =>
         this.member(block, this.declaredName(block, name) ?? name),
       );
+      this.markInstanceCall(call.arguments, instance);
       this.renameAll(instance, call.arguments, call.arguments);
       return;
     }
+    this.markCall(
+      call.arguments,
+      this.methodSlots(value.name, call.methodName),
+    );
     this.expectParameters(
       call.arguments,
       ctx,
@@ -1638,7 +1791,9 @@ export function lowerStandardParameterNames(
     repeatWarnings,
   );
   passes.set(ast, pass);
-  return pass.lowerSources();
+  const errors = pass.lowerSources();
+  lowerDeclaredEnEno(ast);
+  return errors;
 }
 
 /** Take out the arguments and structure elements a later one of the same name overrides, once they are checked. */

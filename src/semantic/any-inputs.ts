@@ -38,7 +38,7 @@ import type {
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
-import { walkAST } from "../ast-utils.js";
+import { isEnEnoArgument, walkAST } from "../ast-utils.js";
 import { parse as parseSource } from "../frontend/parser.js";
 import { buildAST } from "../frontend/ast-builder.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
@@ -529,16 +529,14 @@ export function lowerAnyInputs(
       const claimed = new Set(
         call.arguments.flatMap((a) => {
           const name = a.name?.toUpperCase();
-          return name === undefined || name === "EN" || name === "ENO"
-            ? []
-            : [name];
+          return name === undefined || isEnEnoArgument(a) ? [] : [name];
         }),
       );
       const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
       let position = 0;
       for (const arg of call.arguments) {
         const argName = arg.name?.toUpperCase();
-        if (argName === "EN" || argName === "ENO") continue;
+        if (isEnEnoArgument(arg)) continue;
         const param =
           argName !== undefined
             ? params.find((p) => p.name.toUpperCase() === argName)

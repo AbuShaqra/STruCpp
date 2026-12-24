@@ -71,12 +71,15 @@ import {
 } from "../literal-utils.js";
 import {
   getChildren,
+  isEnArgument,
   isEnEnoArgument,
+  isEnoArgument,
   stripEnEno,
   walkAST,
   holdsCall,
   withoutParentheses,
 } from "../ast-utils.js";
+import { boolLiteral } from "../semantic/declared-en-eno.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
@@ -1277,6 +1280,14 @@ const INTEGER_BITS: Readonly<Record<string, number>> = {
   ULINT: 64,
   LWORD: 64,
 };
+
+/** A type written by its name alone: no array, reference or pointer. */
+function isPlainType(type: TypeReference): boolean {
+  return (
+    type.arrayDimensions === undefined &&
+    (type.referenceKind ?? "none") === "none"
+  );
+}
 
 /** A STRING or WSTRING parameter with no length (254), not an array or reference. */
 function isPlainString(type: {
@@ -9980,17 +9991,25 @@ export class CodeGenerator {
           this.hasEnEno(stmt.call.arguments)
         ) {
           // Method call statement with EN/ENO, as a function call's below
-          const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
+          const { enExpr, enoVar, enoByCall, filteredArgs } = this.extractEnEno(
             stmt.call.arguments,
           );
           const callExpr = this.generateExpression(
             this.strippedCall(stmt.call, filteredArgs),
           );
-          this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-            this.flushDeferredCopyIns(bi);
-            this.emit(`${bi}${callExpr};`);
-            this.flushGlobalCopyOuts(bi);
-          });
+          this.emitEnEnoWrapper(
+            indent,
+            enExpr,
+            enoVar,
+            (bi) => {
+              this.flushDeferredCopyIns(bi);
+              this.emit(`${bi}${callExpr};`);
+              this.flushGlobalCopyOuts(bi);
+            },
+            null,
+            false,
+            enoByCall,
+          );
         } else if (stmt.call.kind === "MethodCallExpression") {
           this.emit(`${indent}${this.generateExpression(stmt.call)};`);
         } else {
@@ -10011,17 +10030,24 @@ export class CodeGenerator {
             this.hasEnEno(stmt.call.arguments)
           ) {
             // Non-FB function call statement with EN/ENO
-            const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
-              stmt.call.arguments,
-            );
+            const { enExpr, enoVar, enoByCall, filteredArgs } =
+              this.extractEnEno(stmt.call.arguments);
             const callExpr = this.generateExpression(
               this.strippedCall(stmt.call, filteredArgs),
             );
-            this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-              this.flushDeferredCopyIns(bi);
-              this.emit(`${bi}${callExpr};`);
-              this.flushGlobalCopyOuts(bi);
-            });
+            this.emitEnEnoWrapper(
+              indent,
+              enExpr,
+              enoVar,
+              (bi) => {
+                this.flushDeferredCopyIns(bi);
+                this.emit(`${bi}${callExpr};`);
+                this.flushGlobalCopyOuts(bi);
+              },
+              null,
+              false,
+              enoByCall,
+            );
           } else {
             this.emit(`${indent}${this.generateExpression(stmt.call)};`);
           }
@@ -10176,7 +10202,7 @@ export class CodeGenerator {
         stmt.value.kind === "MethodCallExpression") &&
       this.hasEnEno(stmt.value.arguments)
     ) {
-      const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
+      const { enExpr, enoVar, enoByCall, filteredArgs } = this.extractEnEno(
         stmt.value.arguments,
       );
       const stripped: AssignmentStatement = {
@@ -10184,11 +10210,19 @@ export class CodeGenerator {
         value: this.strippedCall(stmt.value, filteredArgs),
       };
       // Copy-ins and copy-outs of arguments passed by copy run only with the call
-      this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-        this.flushDeferredCopyIns(bi);
-        this.generateAssignmentStatement(stripped, bi);
-        this.flushGlobalCopyOuts(bi);
-      });
+      this.emitEnEnoWrapper(
+        indent,
+        enExpr,
+        enoVar,
+        (bi) => {
+          this.flushDeferredCopyIns(bi);
+          this.generateAssignmentStatement(stripped, bi);
+          this.flushGlobalCopyOuts(bi);
+        },
+        null,
+        false,
+        enoByCall,
+      );
       return;
     }
 
@@ -13709,10 +13743,7 @@ export class CodeGenerator {
 
   /** Whether binding argument `a` by reference evaluates an index or dereference that reads state. */
   private readsToBind(a: Argument): boolean {
-    const name = a.name?.toUpperCase();
-    if ((name === "EN" && !a.isOutput) || (name === "ENO" && a.isOutput)) {
-      return false;
-    }
+    if (isEnEnoArgument(a)) return false;
     const v = a.value;
     if (v.kind !== "VariableExpression") return !this.isConstantExpression(v);
     if (v.isDereference) return true;
@@ -23966,7 +23997,11 @@ export class CodeGenerator {
       const upper: string = current;
       const fb = blockNamed(this.ast, upper);
       const owner = fb ?? declarationNamed(this.ast?.programs, upper);
-      if (!owner) return undefined;
+      if (!owner) {
+        const eno = this.libraryBlockVariable(upper, "ENO");
+        if (eno === undefined) return undefined;
+        return isPlainType(eno) ? eno.name.toUpperCase() : "";
+      }
       for (const block of owner.varBlocks) {
         for (const decl of block.declarations) {
           if (decl.names.some((n) => n.toUpperCase() === "ENO")) {
@@ -23980,6 +24015,53 @@ export class CodeGenerator {
       current = fb?.extends?.toUpperCase();
     }
     return undefined;
+  }
+
+  /** The type of the input, output or local `upper` of a library block, its bases' included. */
+  private libraryBlockVariable(
+    blockName: string,
+    upper: string,
+    inputsOnly = false,
+  ): TypeReference | undefined {
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this._symbolTables?.lookupFunctionBlock(blockName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      const variables = inputsOnly
+        ? fb.inputs
+        : [...fb.inputs, ...fb.outputs, ...fb.inouts, ...fb.locals];
+      const found = variables.find((v) => v.name.toUpperCase() === upper);
+      if (found !== undefined) return found.declaration.type;
+      fb = this._symbolTables?.lookupFunctionBlockBase(fb);
+    }
+    return undefined;
+  }
+
+  /** Whether an FB, its bases included, or a PROGRAM declares the input EN : BOOL. */
+  private declaresEn(typeName: string): boolean {
+    const isEn = (type: TypeReference): boolean =>
+      isPlainType(type) && type.name.toUpperCase() === "BOOL";
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const upper: string = current;
+      const fb = blockNamed(this.ast, upper);
+      const owner = fb ?? declarationNamed(this.ast?.programs, upper);
+      if (owner === undefined) {
+        const en = this.libraryBlockVariable(upper, "EN", true);
+        return en !== undefined && isEn(en);
+      }
+      for (const block of owner.varBlocks) {
+        for (const { names, type } of block.declarations) {
+          if (names.some((n) => n.toUpperCase() === "EN")) {
+            return block.blockType === "VAR_INPUT" && isEn(type);
+          }
+        }
+      }
+      current = fb?.extends?.toUpperCase();
+    }
+    return false;
   }
 
   private findMethodDeclaration(
@@ -24411,7 +24493,7 @@ export class CodeGenerator {
     for (const arg of callArgs) {
       if (arg.name !== undefined) {
         const upperName = arg.name.toUpperCase();
-        if (upperName === "EN" || upperName === "ENO") continue;
+        if (isEnEnoArgument(arg)) continue;
         const param = params.find((p) => p.name === upperName);
         const generated = generateParamValue(arg, param);
         const adapted = this.generateCallArgumentForParam(
@@ -26605,28 +26687,75 @@ export class CodeGenerator {
   /**
    * Extract implicit EN/ENO arguments from a function/FB call.
    * Returns the EN condition expression, ENO target variable, and the
-   * remaining arguments with EN/ENO stripped out.
+   * remaining arguments with EN/ENO stripped out. Those a FUNCTION or METHOD
+   * declares stay: EN as TRUE, since the call is made only then, and ENO as
+   * the output it is (`enoByCall`), written here only where no call is made.
    */
   private extractEnEno(args: Argument[]): {
     enExpr: string | null;
     enoVar: Expression | null;
+    enoByCall: boolean;
     filteredArgs: Argument[];
   } {
     let enExpr: string | null = null;
     let enoVar: Expression | null = null;
+    let enoByCall = false;
     const filteredArgs: Argument[] = [];
 
     for (const arg of args) {
-      const nameUpper = arg.name?.toUpperCase();
-      if (nameUpper === "EN" && !arg.isOutput) {
+      if (arg.declaredEnEno === "EN") {
         enExpr = this.generateExpression(arg.value);
-      } else if (nameUpper === "ENO" && arg.isOutput) {
+        const given: Argument = {
+          ...arg,
+          value: boolLiteral(true, arg.value.sourceSpan),
+        };
+        this.guardedEn.add(given);
+        filteredArgs.push(given);
+      } else if (arg.declaredEnEno === "ENO") {
+        enoVar = arg.value;
+        enoByCall = true;
+        filteredArgs.push(arg);
+      } else if (isEnArgument(arg)) {
+        enExpr = this.generateExpression(arg.value);
+      } else if (isEnoArgument(arg)) {
         enoVar = arg.value;
       } else {
         filteredArgs.push(arg);
       }
     }
 
+    return { enExpr, enoVar, enoByCall, filteredArgs };
+  }
+
+  /**
+   * extractEnEno for a call of a block or PROGRAM of type `typeName`: an EN it
+   * declares is stored as any input, and its body runs when `instance`'s is TRUE.
+   */
+  private extractBlockEnEno(
+    args: Argument[],
+    typeName: string | undefined,
+    instance: string,
+  ): {
+    enExpr: string | null;
+    enoVar: Expression | null;
+    filteredArgs: Argument[];
+  } {
+    const declared = typeName !== undefined && this.declaresEn(typeName);
+    let enExpr = declared
+      ? `${instance}.${this.fbParamMemberName("EN", typeName)}`
+      : null;
+    let enoVar: Expression | null = null;
+    const filteredArgs: Argument[] = [];
+    for (const arg of args) {
+      const upper = arg.name?.toUpperCase();
+      if (upper === "EN" && !arg.isOutput && !declared) {
+        enExpr = this.generateExpression(arg.value);
+      } else if (upper === "ENO" && arg.isOutput) {
+        enoVar = arg.value;
+      } else {
+        filteredArgs.push(arg);
+      }
+    }
     return { enExpr, enoVar, filteredArgs };
   }
 
@@ -26644,14 +26773,19 @@ export class CodeGenerator {
   }
 
   /**
-   * Check if a function call argument list contains EN or ENO implicit parameters.
+   * Check if a function call argument list contains EN or ENO implicit
+   * parameters, or gives an EN the callee declares.
    */
   private hasEnEno(args: Argument[]): boolean {
-    return args.some((a) => {
-      const n = a.name?.toUpperCase();
-      return (n === "EN" && !a.isOutput) || (n === "ENO" && a.isOutput);
-    });
+    return args.some(
+      (a) =>
+        isEnEnoArgument(a) ||
+        (a.declaredEnEno === "EN" && !this.guardedEn.has(a)),
+    );
   }
+
+  /** The EN arguments of calls extractEnEno put under their guard. */
+  private guardedEn = new WeakSet<Argument>();
 
   /**
    * Emit an EN/ENO wrapper around a body-emitting callback.
@@ -26676,6 +26810,8 @@ export class CodeGenerator {
     emitBody: (bodyIndent: string) => void,
     instanceEnoTarget: string | null = null,
     instanceEnoDeclared = false,
+    /** The call binds the target to an ENO the callee declares (extractEnEno). */
+    enoByCall = false,
   ): void {
     // A declared BOOL ENO: TRUE before the body, which may clear it; the
     // caller's ENO => target then reads it.
@@ -26703,7 +26839,7 @@ export class CodeGenerator {
     }
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
-      if (enoVar !== null) {
+      if (enoVar !== null && !(enoByCall && value)) {
         this.emitCaptureToLvalue(enoVar, String(value), atIndent);
       }
       if (instanceEnoTarget !== null) {
@@ -26790,12 +26926,14 @@ export class CodeGenerator {
                   this.memberMangledNames.get(rawName.toUpperCase()) ??
                   rawName);
 
-    // Extract implicit EN/ENO parameters
-    const { enExpr, enoVar, filteredArgs } = this.extractEnEno(call.arguments);
-
     // Resolve FB type for positional argument mapping
     const fbTypeName =
       program ?? this.getFBInvocationType(call.functionName, call.instance);
+    const { enExpr, enoVar, filteredArgs } = this.extractBlockEnEno(
+      call.arguments,
+      fbTypeName,
+      instanceName,
+    );
     // A PROGRAM's own instance or a variable of PROGRAM type: run() it.
     const programType =
       program ??
