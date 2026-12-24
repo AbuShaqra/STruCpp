@@ -406,3 +406,48 @@ describe("units of a duration", () => {
     expect(messages(source, { dialect: "iec-3" }).errors).toEqual([text]);
   });
 });
+
+describe("REAL literals past their range", () => {
+  it("are refused when typed", () => {
+    for (const literal of ["REAL#1.0E39", "REAL#-3.5E38", "LREAL#1.0E309"]) {
+      for (const source of places("LREAL", literal)) {
+        refusedEverywhere(
+          source,
+          /^Typed literal '.*' is outside the range of L?REAL$/,
+        );
+      }
+    }
+  });
+
+  it("warn when stored in a REAL", () => {
+    for (const literal of ["3.5E38", "-1.0E300", "(1.0E39)"]) {
+      for (const [name, options] of SETS) {
+        for (const source of [
+          ...places("REAL", literal),
+          program(
+            "r : REAL;",
+            `r := F(${literal});`,
+            "FUNCTION F : REAL VAR_INPUT x : REAL; END_VAR F := x; END_FUNCTION",
+          ),
+        ]) {
+          const { errors, warnings } = messages(source, options);
+          expect(errors, `${name}: ${source}`).toEqual([]);
+          expect(warnings, `${name}: ${source}`).toEqual([
+            expect.stringMatching(
+              /^The constant .* is outside REAL \(up to 3\.4028235E38\): it becomes infinite$/,
+            ),
+          ]);
+        }
+      }
+    }
+  });
+
+  it("are told from those that fit", () => {
+    cleanEverywhere(
+      program(
+        "r : REAL; l : LREAL; b : BOOL;",
+        "r := 3.4028235E38; r := 1.0E-60; r := REAL#-3.4028235E38; l := 1.0E300; l := LREAL#1.7E308; b := r < 1.0E300;",
+      ),
+    );
+  });
+});

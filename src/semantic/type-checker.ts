@@ -10784,6 +10784,7 @@ export class TypeChecker {
     this.overflowChecked.add(value);
     this.markConstantRotate(targetType as ElementaryType, value);
     this.markWideConstantShifts(targetType as ElementaryType, value);
+    this.warnRealOverflow(targetType as ElementaryType, value);
     // A typed literal has its own range check
     if (value.kind === "LiteralExpression" && (value.typePrefix ?? "") !== "") {
       return;
@@ -10845,6 +10846,40 @@ export class TypeChecker {
     if (negativeIntoUnsigned32 && this.inOutErrors) return;
     if (this.basedLiteralFitsWidth(value, v, name)) return;
     if (this.warnOverflowAt(value, v, name)) this.wrapWarned.add(value);
+  }
+
+  /** An untyped real literal (signed or in parentheses) stored in a REAL that cannot hold it (`1.0E300`). */
+  private warnRealOverflow(target: ElementaryType, value: Expression): void {
+    if (this.aliasBase(target.name).toUpperCase() !== "REAL") return;
+    let literal = value;
+    while (
+      literal.kind === "ParenthesizedExpression" ||
+      (literal.kind === "UnaryExpression" && literal.operator !== "NOT")
+    ) {
+      literal =
+        literal.kind === "ParenthesizedExpression"
+          ? literal.expression
+          : literal.operand;
+    }
+    if (
+      literal.kind !== "LiteralExpression" ||
+      literal.literalType !== "REAL" ||
+      (literal.typePrefix ?? "") !== ""
+    ) {
+      return;
+    }
+    // One no LREAL holds is refused on its own
+    const number = Number(literal.value);
+    if (!Number.isFinite(number) || Number.isFinite(Math.fround(number))) {
+      return;
+    }
+    const span = value.sourceSpan;
+    this.addWarning(
+      `The constant ${literal.rawValue} is outside REAL (up to 3.4028235E38): it becomes infinite`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /**

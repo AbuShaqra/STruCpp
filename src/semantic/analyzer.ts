@@ -4984,17 +4984,32 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Reject an untyped real literal no LREAL can hold (`1E400`): its value would
-   * be infinite, which the C++ compiler refuses.
+   * Reject a real literal its type cannot hold (`REAL#1E39`), or no LREAL when
+   * untyped (`1E400`): its value would be infinite.
    */
   private validateRealLiteralRange(roots: readonly ASTNode[]): void {
     walkRoots(roots, (node) => {
       if (node.kind !== "LiteralExpression") return;
       const literal = node as LiteralExpression;
       if (this.literalsReported.has(literal)) return;
-      if (literal.literalType !== "REAL" || (literal.typePrefix ?? "") !== "") {
+      const prefix = (literal.typePrefix ?? "").toUpperCase();
+      if (prefix === "REAL" || prefix === "LREAL") {
+        const text = literal.rawValue
+          .slice(literal.rawValue.indexOf("#") + 1)
+          .replace(/_/g, "");
+        const value = Number(text);
+        const stored = prefix === "REAL" ? Math.fround(value) : value;
+        if (Math.abs(stored) !== Infinity) return;
+        const at = literal.sourceSpan;
+        this.addError(
+          `Typed literal '${literal.rawValue}' is outside the range of ${prefix}`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
         return;
       }
+      if (literal.literalType !== "REAL" || prefix !== "") return;
       if (Number.isFinite(Number(literal.value))) return;
       const span = literal.sourceSpan;
       this.addError(
