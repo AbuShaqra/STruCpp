@@ -495,16 +495,18 @@ This file is the summary; that file is the detail.
 - **References between enumerations (F240, 2026-12-24, branch `feature/enumeration-references`, merged):** with `enum_conversions` a REFERENCE TO an enumeration binds a variable of another enumeration or integer of the same base type, and the reverse, as TwinCAT does; another base type is refused (C0032, C0201; Probe95).
   The checker marks the variable (`boundAs`, `sharesEnumBase`), codegen wraps it (`boundAsTarget`, runtime `iec_bound_as`, layout-checked). VAR_IN_OUT was copied in and out already. REF_TO and POINTER TO are unchanged. Test: `enumeration-references-e2e`.
   Elements of ARRAY and STRUCT initial values and FB_init arguments given as `REF(x)` are checked too (`refuseElementBinding`): another type was a g++ error, or for an integer a crash at run time. UINT for a REFERENCE TO WORD (USINT for BYTE), which some of these forms took, is refused as with `REF=`.
-  Open from its review: (F249) An alias of another library's enumeration, in a library with its own of that name, fails in g++ when the archives come in dependency order. (F250) The message "cannot refer to a the inline enumeration of".
 - **Small reference findings (2026-12-24, branch `fix/findings-small-leftovers`, merged):** (F242, F243, F244, F246, F247, F248) and older gaps. A REFERENCE TO a STRUCT binds one that EXTENDS it (`boundAs`, as for enumerations), `F((x))` and `F(REF(x))` bind x, an ARRAY of an alias of an enumeration binds as that of the enumeration: TwinCAT accepts all (Probe96).
   A bit named by a constant works behind a REFERENCE TO (`z.w.kb`), a member behind an alias of one is checked, `p^.1` works through an alias of POINTER TO, a global named as an enumeration is reached (`COLOR.a`), a constant ARRAY of a library's type is folded. TwinCAT refuses a REFERENCE TO output (C0222); here it stays accepted. Test: `reference-leftovers-e2e`.
-  Open from its review: (F241) under `iec-3` a bound `K AND 4` is accepted for a library's subrange or enumeration constant K.
-  (F245) An enumeration value named as a block, or as its own type (`E1 : (e0, e1)`), used bare is a g++ error for a library's type and in a list; in a body of the sources it is refused (`names a type`). TwinCAT accepts it (Probe96).
+- **Names of values and types (2026-12-24, branch `fix/findings-open-leftovers`, merged):** (F245) a bare enumeration value that a TYPE or FUNCTION_BLOCK shares its name with (`TYPE E1 : (e0, e1)`) is qualified before the checks (`qualifyValuesNamedAsTypes`: `E1#e1`), unless a variable or member of the name hides it.
+  (F241) `libraryConstantTable` gives a constant's type through the library's aliases and subranges, so `iec-3` refuses `K AND 4` in a bound as in the sources. (F249) `registerLibrarySymbols` takes the archive's dependencies: in a manifest a plain `EA` beside an own `EA` with a `cppName` is the dependency's.
+  From batch 6's review: a REFERENCE TO a STRUCT does not bind a derived one whose first BIT member shares a byte with the base's last (`sharesBitStorage`); `F(REF(a))` binds an ARRAY; REF_TO an alias of an enumeration is compared as the enumeration; `COLOR.red` of a global STRUCT is its member.
+  Open from it: `s.pw^.1` with a member of an alias of POINTER TO; a constant ARRAY of a library's type in a bound (`ARRAY[0..KA[0]]`); g++ errors for `F(a1)` of a REFERENCE TO ARRAY input, `FK(x)` with x a REFERENCE TO an INTERFACE, `g(o => e)` with a REFERENCE TO output into a plain enumeration, `p^.kw` and `w.kb` with a named bit, `COLOR.a` of a library's global.
+  (F250) `displayInlineTypes` drops an article before "the inline enumeration of". Test: `names-of-values-and-types-e2e`.
 - **Mocks, bounds and reference inputs (2026-12-24, branch `fix/findings-mocks-and-bounds`, merged):** (F186) a mocked result outside the FUNCTION's subrange faults as its own store does (`emitMockedResult`). (F183) warnings of a test file's code generation are printed (`TestMainGenOptions.onWarning`). (F182) a bare value of an inline and a declared enumeration in a test file is its target's (`settleTestInlineMembers`).
   (F200) an element of a constant ARRAY, or a STRUCT member, of an enumeration without a written value has the enumeration's default in bounds (`enumDefault`). (F201) `iec-3` and `--strict` refuse AND, OR, XOR, NOT, SHL, SHR, ROL and ROR of integers in bounds as in statements (`integerBitOperands`; an unsigned SHL stays accepted, as there).
   An FB_init argument for a REFERENCE TO input is checked as a call's (an expression was a g++ error, a literal bound a temporary), and the value of a PROPERTY is refused for every REFERENCE TO input. `__QUERYINTERFACE(q, g)` with a REFERENCE TO destination builds; a library records its `VAR_INPUT CONSTANT` (`readOnly`), read-only in a derived block.
   Not a bug: `c := p^` of another type warns where `c := i` is refused (`softenDereferencedStore`, on purpose); `STRING(Bb)` of a bare enumeration value is refused (pinned by `s21-item-127-names-constants`), `STRING(E.Bb)` works. A chain of 500 METHODs each calling the next overflows the compiler's stack. Test: `mocks-bounds-and-reference-inputs-e2e`.
-  Open from its review: (F235) in a test file, a value an inline and a declared enumeration share still takes the inline one in `ASSERT_EQ(e, Aa)`, `MOCK_FUNCTION F RETURNS Aa`, `SEL(..., Aa, Cc)`, a PROPERTY store, and where a library declares the enumeration.
+  Open from its review: (F235) in a test file, a value an inline and a declared enumeration share still takes the inline one in `ASSERT_EQ(e, Aa)`, `MOCK_FUNCTION F RETURNS Aa`, `SEL(..., Aa, Cc)`, a PROPERTY store, and where a library declares the enumeration. There `v := e1` of an INT v is refused too where a TYPE is named `E1` (`qualifyValuesNamedAsTypes` does not run on test files).
 - **Audit of `iec-3` (2026-12-23, asked for by the user):** every program of the unit and end-to-end tests (and a corpus of 6602) compiled as plain
   `iec-3` by the compiler before this work (`2536610`) and by the current one. It found two forms
   accepted without a switch, both now behind one: the keywords `ACTION`, `CONTINUE`, `ABSTRACT`, `FINAL`, `AND`, `OR`, `XOR`, `NOT` and `MOD` as names
@@ -2919,6 +2921,8 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **The default without a dialect flag stays the default feature set (user, 2026-12-24):** it does not move to `iec-3` or `iec-4`; the strict
+  rules are `--dialect iec-3`. Roadmap item S8 is dropped.
 - **A dialect switch only for a form Ed. 3 does not allow (user, 2026-12-23):** look the form up in the standard before adding one; what it allows
   works in every dialect, even where the compiler refused it.
 - **Vendor flavours are add-ons (user, 2026-12-20):** only `iec-3` and the default feature set are built-in
@@ -2959,6 +2963,16 @@ what to do instead. Delete an entry once the trap itself is gone.
   from outside; this fork refuses (feature difference, not a fix).
 
 ## How work is done here
+
+**Cloud workers: check them at every session start** (user, 2026-12-24). Several cloud sessions fix, hunt and review in
+parallel, each on its own `claude/*` branch. The branch `cloud-work` holds their list (`WORKERS.tsv`), their jobs and
+rules (`WORK.md`) and the check:
+`git fetch -q origin cloud-work && git show origin/cloud-work:check-workers.sh | bash`
+QUIET (no push for 25 minutes) or MISSING (no branch): read the run's log (`RemoteTrigger`, `get_run_log`) and start the
+job again. Start a job with `RemoteTrigger` `run` on `trig_01HP8WN3zaBu9AbJZKdWT4dk` and the body
+`{"text": "JOB: ..."}`, then add its line to the list. The timer that repeats the check (`CronCreate`, every 12 minutes)
+ends with its session: create it again. Keep as many workers busy as is useful until Saturday morning, 2026-12-26. Nothing
+private may go into a job. A worker never merges: its branch is reviewed, tested as a whole and merged from here.
 
 - **No test run without a memory limit (user, 2026-12-13).** vitest puts itself under one before its workers start, here
   and in `vscode-extension/` (`scripts/memory-cap.mjs`, the first globalSetup): half of the host's memory for one run,

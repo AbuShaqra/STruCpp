@@ -10,6 +10,7 @@
  * Sub-Phase C: Validates type rules (assignment compatibility, conditions, FOR vars, function args).
  */
 
+import { bitRuns } from "../backend/bit-runs.js";
 import { internalToOtherLibrary } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
@@ -26546,6 +26547,29 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * Whether BIT members `derived` adds are stored with the last ones of the
+   * STRUCT `base` it extends: a store of the whole base would write them.
+   */
+  private sharesBitStorage(derived: string, base: string): boolean {
+    const fieldsOf = (name: string): VarDeclaration[] => {
+      const type = this.aliasTarget(name).toUpperCase();
+      const def = (
+        typeNamed(this.ast, type) ??
+        this.symbolTables.lookupType(type)?.declaration
+      )?.definition;
+      return def?.kind === "StructDefinition" ? def.fields : [];
+    };
+    // The base's fields come first in the derived STRUCT's
+    const inherited = fieldsOf(base).length;
+    const fields = fieldsOf(derived);
+    return bitRuns(fields).some(
+      ({ members }) =>
+        fields.indexOf(members[0]!.field) < inherited &&
+        fields.indexOf(members.at(-1)!.field) >= inherited,
+    );
+  }
+
   /** A UNION TYPE of a library. */
   private isLibraryUnion(name: string): boolean {
     if (typeNamed(this.ast, name) !== undefined) return false;
@@ -27092,7 +27116,7 @@ export class TypeChecker {
       }
       // A value, not a variable, for a REFERENCE TO ARRAY: nothing to refer to
       if (
-        REFERENCE_VALUE_KINDS.has(arg.value.kind) &&
+        REFERENCE_VALUE_KINDS.has(value.kind) &&
         input.type.referenceKind === "reference_to" &&
         (input.type.referenceChain?.length ?? 1) === 1 &&
         this.ast !== undefined &&
@@ -27626,7 +27650,8 @@ export class TypeChecker {
         target.chain[0] === "reference_to" &&
         (this.sharesEnumBase(target.base, source.base) ||
           // A STRUCT that EXTENDS the target starts with its members
-          this.structExtendsAny(source.base, target.base))
+          (this.structExtendsAny(source.base, target.base) &&
+            !this.sharesBitStorage(source.base, target.base)))
       ) {
         value.boundAs = this.aliasBase(target.base);
         if (value.kind === "VariableExpression") {
@@ -34758,10 +34783,14 @@ export class TypeChecker {
         t.arrayKey === v.arrayKey;
       return sameLevels && same ? undefined : v;
     }
+    const enumeration = (name: string): string | undefined => {
+      const base = this.aliasBase(name).toUpperCase();
+      return this.isEnumerationTypeName(base) ? base : undefined;
+    };
     const known = [t.base, v.base].every(
       (name) =>
         this.isExactlyKnownType(name) ||
-        this.isEnumerationTypeName(name.toUpperCase()) ||
+        enumeration(name) !== undefined ||
         this.isLibraryStructType(name.toUpperCase()),
     );
     if (!known) {
@@ -34773,6 +34802,8 @@ export class TypeChecker {
     const sameBase =
       canonicalElementaryName(t.base.toUpperCase()) ===
         canonicalElementaryName(v.base.toUpperCase()) ||
+      (enumeration(t.base) !== undefined &&
+        enumeration(t.base) === enumeration(v.base)) ||
       this.fbReferenceDerived(t.base, v.base);
     return sameLevels && sameBase && !stringLengthsDiffer(t, v) ? undefined : v;
   }

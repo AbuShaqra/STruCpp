@@ -901,6 +901,7 @@ export class SemanticAnalyzer {
     this.refuseVariableLengthStorage(ast);
     // Before type checking, so every later pass sees the unqualified form.
     this.resolveGlobalListAccess(ast);
+    this.qualifyValuesNamedAsTypes(ast);
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
     this.validateVendorFormFeatures(ast);
@@ -1295,6 +1296,95 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /**
+   * Qualify each bare enumeration value that a TYPE or FUNCTION_BLOCK shares
+   * its name with (`TYPE E1 : (e0, e1)`: `i := e1` is `i := E1#e1`).
+   */
+  private qualifyValuesNamedAsTypes(ast: CompilationUnit): void {
+    const globalScope = this.symbolTables.globalScope;
+    const owners = new Map<string, string>();
+    for (const [name, { typeName }] of this.enumMemberMap) {
+      const kind = globalScope.lookupLocal(name)?.kind;
+      if (typeName !== null && (kind === "type" || kind === "functionBlock")) {
+        owners.set(name, typeName);
+      }
+    }
+    if (owners.size === 0) return;
+    // A value a library's enumeration has too is its target's (settleEnumMember)
+    for (const sym of globalScope.getAllSymbols()) {
+      if (
+        sym.kind !== "type" ||
+        sym.resolvedType?.typeKind !== "enum" ||
+        !globalScope.definedByLibrary(sym.name)
+      ) {
+        continue;
+      }
+      const type = sym.resolvedType as EnumType;
+      for (const value of type.values) {
+        const owner = owners.get(value.toUpperCase());
+        if (
+          owner !== undefined &&
+          owner.toUpperCase() !== type.name.toUpperCase() &&
+          owner.toUpperCase() !== sym.name.toUpperCase()
+        ) {
+          owners.delete(value.toUpperCase());
+        }
+      }
+    }
+    /** Operands that may be the type itself: `SIZEOF(E1)`. */
+    const typeOperands = new Set<ASTNode>();
+    const qualify = (
+      roots: readonly ASTNode[],
+      scope: Scope,
+      ctx: UndeclaredVarContext,
+    ): void => {
+      for (const root of roots) {
+        walkAST(root, (node) => {
+          if (
+            node.kind === "FunctionCallExpression" &&
+            /^(X?SIZEOF|__NEW)$/i.test(
+              (node as FunctionCallExpression).functionName,
+            )
+          ) {
+            for (const arg of (node as FunctionCallExpression).arguments) {
+              typeOperands.add(arg.value);
+            }
+            return true;
+          }
+          if (node.kind !== "VariableExpression" || typeOperands.has(node)) {
+            return true;
+          }
+          const value = node as VariableExpression;
+          const upper = value.name.toUpperCase();
+          const owner = owners.get(upper);
+          if (
+            owner === undefined ||
+            value.fieldAccess.length > 0 ||
+            value.subscripts.length > 0 ||
+            (value.accessChain?.length ?? 0) > 0 ||
+            value.isDereference ||
+            value.globalDot !== undefined ||
+            scope.lookup(upper) !== globalScope.lookupLocal(upper) ||
+            this.isContextName(upper, ctx)
+          ) {
+            return true;
+          }
+          value.fieldAccess = [value.name];
+          value.accessChain = [{ kind: "field", name: value.name }];
+          value.name = owner;
+          value.typedLiteral = true;
+          return true;
+        });
+      }
+    };
+    this.forEachPouBody(ast, qualify);
+    this.forEachVarBlocks(ast, qualify);
+    for (const config of ast.configurations) {
+      qualify(config.varBlocks, globalScope, {});
+    }
+    qualify(ast.types, globalScope, {});
   }
 
   /**

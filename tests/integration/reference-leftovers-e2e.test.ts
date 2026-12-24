@@ -22,7 +22,7 @@ const FEATURES = (
 ).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
 const TYPES = `TYPE EA : (a0, a1, a2); EB : (b0, b1, b2); AEA : EA; AW : WORD; PW : POINTER TO AW; AR3 : ARRAY[0..2] OF INT;
-SB : STRUCT l : LINT; b : BOOL; w : WORD; END_STRUCT SX EXTENDS SB : STRUCT c : BOOL; d : BYTE; END_STRUCT RSB : REFERENCE TO SB; U1 : UNION i : INT; w : WORD; END_UNION END_TYPE
+SB : STRUCT l : LINT; b : BOOL; w : WORD; END_STRUCT SX EXTENDS SB : STRUCT c : BOOL; d : BYTE; END_STRUCT RSB : REFERENCE TO SB; BT0 : STRUCT f0 : BIT; END_STRUCT BT1 EXTENDS BT0 : STRUCT f1 : BIT; END_STRUCT BT2 EXTENDS BT0 : STRUCT i : INT; f1 : BIT; END_STRUCT U1 : UNION i : INT; w : WORD; END_UNION END_TYPE
 FUNCTION FS : DINT VAR_INPUT x : REFERENCE TO SB; END_VAR FS := LINT_TO_DINT(x.l); x.l := 7; END_FUNCTION
 FUNCTION FI : INT VAR_INPUT x : REFERENCE TO INT; END_VAR x := x + 1; FI := x; END_FUNCTION
 FUNCTION_BLOCK FO VAR_OUTPUT o : REFERENCE TO EB; END_VAR VAR e : EB; END_VAR o REF= e; END_FUNCTION_BLOCK
@@ -64,6 +64,9 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
       "i := o; pi := ADR(i); r[0] := FK(pi^);",
       "REFERENCE TO BI cannot refer to a variable of INTERFACE II",
     ],
+    // A store of the whole base would write the BIT beside its own
+    ["u : BT1; x : REFERENCE TO BT0;", "x REF= u;", "cannot refer to a"],
+    ["b : EB; t : REF_TO AEA;", "t := REF(b);", "Cannot assign REF_TO EB"],
     ["v : SB; z : RSB;", "z REF= v; z.zz := 1;", "has no member 'zz'"],
     ["u : U1 := 5;", ";", "U1"],
   ])("%s %s is refused", (vars, body, message) => {
@@ -101,6 +104,12 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
         "v : SB; z : RSB; y : REFERENCE TO SB; w : AW := 2; p : PW;",
         "z REF= v; y REF= v; z.w.kb := TRUE; r[0] := TO_INT(v.w); IF y.w.kb THEN y.w.kb := FALSE; r[1] := 1 + TO_INT(v.w); END_IF p := ADR(w); r[2] := TO_INT(p^.1); p^.0 := TRUE; r[3] := TO_INT(w);",
         "4 1 1 3",
+      ],
+      [
+        "BIT members",
+        "u : BT2; v : BT0; x : REFERENCE TO BT0; b : EA := a1; t : REF_TO AEA;",
+        "u.f1 := TRUE; u.i := 5; v.f0 := TRUE; x REF= u; x := v; r[0] := u.i; r[1] := SEL(u.f0 AND u.f1, 0, 1); t := REF(b); r[2] := TO_INT(t^);",
+        "5 1 1 0",
       ],
       [
         "names",
