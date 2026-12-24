@@ -11944,7 +11944,7 @@ export class TypeChecker {
     stmt: CaseStatement,
     selectorType: IECType | undefined,
   ): boolean {
-    if (selectorType === undefined || !this.enumsAreNumbers()) return false;
+    if (selectorType === undefined) return false;
     const labels = stmt.cases.flatMap((c) =>
       c.labels.flatMap((l) => (l.end ? [l.start, l.end] : [l.start])),
     );
@@ -11962,6 +11962,24 @@ export class TypeChecker {
       return false;
     }
     if (enumSelector) {
+    if (!this.enumsAreNumbers()) {
+      // Without enum_as_number only arithmetic on an enumeration is a number
+      const isSum = (e: Expression): boolean =>
+        this.enumArithmeticResult(e) !== undefined;
+      const own = typeNameUtil(selectorType).toUpperCase();
+      if (
+        (enumSelector && !isSum(stmt.selector)) ||
+        !labels.every(
+          (e) =>
+            !isEnum(e) ||
+            isSum(e) ||
+            (enumSelector &&
+              typeNameUtil(e.resolvedType!).toUpperCase() === own),
+        )
+      ) {
+        return false;
+      }
+    }
       for (const c of stmt.cases) {
         for (const label of c.labels) {
           const type = label.start.resolvedType;
@@ -24361,9 +24379,17 @@ export class TypeChecker {
               continue;
             }
             compared.push(() => {
-              this.validateCaseLabelType(selectorType, label.start);
+              this.validateCaseLabelType(
+                selectorType,
+                label.start,
+                stmt.selector,
+              );
               if (label.end) {
-                this.validateCaseLabelType(selectorType, label.end);
+                this.validateCaseLabelType(
+                  selectorType,
+                  label.end,
+                  stmt.selector,
+                );
               }
             });
           }
@@ -40156,6 +40182,7 @@ export class TypeChecker {
         (base.typeKind === "elementary" &&
           !_isTypeInCategory(base, "ANY_INT") &&
           !_isTypeInCategory(base, "ANY_BIT") &&
+    selector: Expression,
           !this.selectsIntegerConstants(label));
       if (refused) this.reportCaseLabelType(selectorType, labelType, label);
       else this.refuseZeroDivisionLabel(label);
@@ -40196,6 +40223,13 @@ export class TypeChecker {
           node.sourceSpan.file,
         );
       }
+    // Arithmetic on an enumeration is a number: another label is the wrong one
+    if (
+      this.integerOrBitBase(other) !== undefined &&
+      this.enumArithmeticResult(selectorEnum ? selector : label) !== undefined
+    ) {
+      return;
+    }
     });
   }
 
