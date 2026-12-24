@@ -69,10 +69,12 @@ END_FUNCTION_BLOCK
 describe("a call of no function in a default", () => {
   const refused = (name: string, what: string): string =>
     `Cannot call '${name}': it is ${what}, not a function or function block instance`;
+  const noInstance = (name: string): string =>
+    `Cannot call '${name}': a value of type 'INT' is not a function block instance`;
 
   it.each([
-    ["K(3)", refused("K", "a constant")],
-    ["v(3)", refused("v", "a variable")],
+    ["K(3)", noInstance("K")],
+    ["v(3)", noInstance("v")],
     ["E(1)", refused("E", "a type")],
     ["nofn(1)", "Undeclared function 'nofn'"],
   ])("refuses %s in a STRUCT field", (value, message) => {
@@ -86,12 +88,8 @@ ${main("x : S;")}`,
 
   it("refuses it in a TYPE's own default, used or not", () => {
     const type = `${CONSTANTS}TYPE T : INT := K(3); END_TYPE\n`;
-    expect(errors(type + main("x : INT;"))).toEqual([
-      refused("K", "a constant"),
-    ]);
-    expect(errors(type + main("x, y : T;"))).toEqual([
-      refused("K", "a constant"),
-    ]);
+    expect(errors(type + main("x : INT;"))).toEqual([noInstance("K")]);
+    expect(errors(type + main("x, y : T;"))).toEqual([noInstance("K")]);
   });
 
   it("refuses a call of a type in a body and an initial value", () => {

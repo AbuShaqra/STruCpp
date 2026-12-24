@@ -11,7 +11,12 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
-import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+import {
+  hasGpp,
+  createPCH,
+  compileAndRunStandalone,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const TWINCAT = JSON.parse(
   fs.readFileSync(
@@ -286,4 +291,191 @@ END_PROGRAM
       expect(errorsOf(bounds, options)).toEqual([]);
     }
   });
+});
+
+const PROPERTY = (type: string): string => `FUNCTION_BLOCK FA
+VAR v : LWORD := 5; END_VAR
+PROPERTY P : ${type}
+GET
+P := NULL;
+END_GET
+END_PROPERTY
+PROPERTY Q : LWORD
+GET
+Q := v;
+END_GET
+SET
+v := Q;
+END_SET
+END_PROPERTY
+METHOD PUBLIC M
+Q := NULL;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+describe("NULL stored in a PROPERTY's value", () => {
+  it.skipIf(!hasGpp)(
+    "is 0 with null_as_number, in the getter and through the setter",
+    () => {
+      const source = `${PROPERTY("LWORD")}${main("f : FA; a, b, c : LWORD := 7;", "a := f.P; b := f.Q; f.M(); c := f.Q;")}`;
+      expect(run(source, "a b c", TC3)).toBe("0 5 0");
+    },
+    60_000,
+  );
+
+  it("is refused without the feature and in a type that holds no address", () => {
+    const refusals = (type: string, options: Options) =>
+      errorsOf(PROPERTY(type) + main("f : FA;", ""), options);
+    expect(refusals("LWORD", DEFAULT)).toEqual([
+      "Cannot assign NULL to LWORD",
+      "Cannot assign NULL to LWORD",
+    ]);
+    expect(refusals("INT", TC3)).toEqual(["Cannot assign NULL to INT"]);
+    expect(refusals("POINTER TO INT", TC3)).toEqual([]);
+  });
+});
+
+const INTERFACE = `INTERFACE IA
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS IA
+METHOD PUBLIC M : INT
+M := 4;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+describe("0 beside an interface in SEL and MUX", () => {
+  const source = `${INTERFACE}${main(
+    "f : FA; i, j : IA; k : IA := SEL(TRUE, i, 0); r1, r2, r3, r4 : BOOL; r5 : INT;",
+    "j := f; i := SEL(TRUE, j, 0); r1 := i = NULL; i := MUX(1, j, 0); r2 := i = NULL; i := SEL(FALSE, SEL(TRUE, 0, j), 0); r3 := i <> NULL; r4 := k = NULL; r5 := i.M();",
+  )}`;
+
+  it.skipIf(!hasGpp)(
+    "is NULL with interface_zero",
+    () => {
+      expect(run(source, "r1 r2 r3 r4 r5", TC3)).toBe("1 1 1 1 4");
+    },
+    60_000,
+  );
+
+  it("needs the feature, and no other number stands beside an interface", () => {
+    for (const options of [DEFAULT, IEC3]) {
+      const errors = errorsOf(source, options);
+      expect(errors).toHaveLength(5);
+      for (const message of errors) {
+        expect(message).toContain(
+          "Assigning 0 to interface IA needs the feature interface_zero",
+        );
+      }
+    }
+    expect(
+      errorsOf(INTERFACE + main("i : IA;", "i := SEL(TRUE, i, 1);"), TC3),
+    ).toEqual(["Cannot assign INT to IA"]);
+  });
+});
+
+describe("= of two STRUCTs", () => {
+  const TYPES = `TYPE SA : STRUCT a : INT; z : STRING := '[&](x) {'; END_STRUCT; SB EXTENDS SA : STRUCT c : INT; END_STRUCT; W : STRUCT s : SA; f : BOOL; END_STRUCT; END_TYPE
+`;
+
+  it("refuses a STRUCT and one that extends it, on either side", () => {
+    for (const compared of ["t = s", "s <> t"]) {
+      expect(
+        errorsOf(
+          TYPES + main("s : SA; t : SB; r : BOOL;", `r := ${compared};`),
+          TC3,
+        ),
+      ).toEqual([expect.stringContaining("they are different STRUCT types")]);
+    }
+  });
+
+  it.skipIf(!hasGpp)(
+    "builds in the initial value of a global",
+    () => {
+      const source = `${TYPES}VAR_GLOBAL CONSTANT s, t : SA := (a := 3); b : BOOL := s = t; END_VAR
+VAR_GLOBAL u : SA; c : ARRAY[0..1] OF BOOL := [s <> u, s = u]; w : W := (f := s = t); e : INT := SEL(s = t, 4, 5); x : STRING := '[&](x) {'; END_VAR
+CONFIGURATION C
+VAR_GLOBAL g, h : W; d : BOOL := g = h; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P1 WITH T1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM Main
+VAR_EXTERNAL d : BOOL; END_VAR
+VAR r1, r2, r3, r4, r5, r7 : BOOL; r6 : INT; END_VAR
+r1 := b; r2 := c[0]; r3 := c[1]; r4 := w.f; r5 := d; r6 := e; r7 := x = s.z;
+END_PROGRAM
+`;
+      expect(run(source, "r1 r2 r3 r4 r5 r6 r7", TC3)).toBe("1 1 0 1 1 5 1");
+    },
+    60_000,
+  );
+});
+
+describe("features in the globals of a CONFIGURATION and a RESOURCE", () => {
+  const program = (
+    globals: string,
+    resource: string,
+  ): string => `CONFIGURATION C
+VAR_GLOBAL ${globals} END_VAR
+RESOURCE R ON PLC
+VAR_GLOBAL ${resource} END_VAR
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P1 WITH T1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+${main("", "")}`;
+
+  it.each([
+    ["a : XINT;", "XINT needs the feature platform_types"],
+    ["a : ARRAY[0..1] OF PVOID;", "PVOID needs the feature platform_types"],
+    [
+      "a : UDINT := XSIZEOF(INT);",
+      "XSIZEOF needs the feature vendor_operators",
+    ],
+    [
+      "a : STRING := __POUNAME();",
+      "__POUNAME needs the feature vendor_operators",
+    ],
+  ])("asks for the feature of %s", (decl, message) => {
+    for (const source of [
+      program(decl, "z : INT;"),
+      program("z : INT;", decl),
+    ]) {
+      expect(errorsOf(source, IEC3)).toEqual([
+        expect.stringContaining(message),
+      ]);
+      expect(errorsOf(source, TC3)).toEqual([]);
+    }
+  });
+});
+
+describe.skipIf(!hasGpp)("inline subranges in a test file", () => {
+  it("start at their lower bound", () => {
+    const { stdout } = runE2ETestPipeline({
+      sourceST: `VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+${main("a : INT;", "")}`,
+      testST: `SETUP
+VAR sa : INT(K..4); sb : ARRAY[0..1] OF INT(2..4); END_VAR
+END_SETUP
+TEST 'variables'
+VAR a, b : INT(1..4); c : DINT(-3..5); d : INT(0..4); e : INT(1..4) := 3; END_VAR
+ASSERT_EQ(a, 1); ASSERT_EQ(b, 1); ASSERT_EQ(c, -3); ASSERT_EQ(d, 0); ASSERT_EQ(e, 3);
+ASSERT_EQ(sa, 2); ASSERT_EQ(sb[1], 2);
+END_TEST
+TEST 'elements'
+VAR a : ARRAY[0..1] OF INT(5..9); b : ARRAY[0..1] OF ARRAY[0..1] OF INT(5..9); c : ARRAY[0..1] OF INT(5..9) := [6]; END_VAR
+ASSERT_EQ(a[1], 5); ASSERT_EQ(b[1][1], 5); ASSERT_EQ(c[0], 6); ASSERT_EQ(c[1], 5);
+END_TEST
+`,
+      compileOptions: { dialect: TWINCAT },
+      passSourceAst: true,
+      testFeatures: ["+inline_subranges"],
+    });
+    expect(stdout).toContain("2 tests, 2 passed, 0 failed");
+  }, 60_000);
 });
