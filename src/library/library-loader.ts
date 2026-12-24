@@ -705,6 +705,7 @@ function structAliasOf<T>(
   t: LibraryTypeEntry,
   manifest: LibraryManifest,
   structTypes: ReadonlyMap<string, T>,
+  isDependencys: (upper: string) => boolean,
 ): T | undefined {
   let entry: LibraryTypeEntry | undefined = t;
   for (let depth = 0; entry !== undefined && depth < 32; depth++) {
@@ -712,6 +713,7 @@ function structAliasOf<T>(
       return undefined;
     }
     const upper = entry.baseType.toUpperCase();
+    if (isDependencys(upper)) return undefined;
     const struct = structTypes.get(upper);
     if (struct !== undefined) return struct;
     entry = manifest.types.find((x) => manifestNameMatches(x, upper));
@@ -776,12 +778,15 @@ export function settleLibraryAliases(symbolTables: SymbolTables): void {
  * `baseLibraries` maps an upper-case FUNCTION_BLOCK name to the library that
  * declares the block it extends, resolved from the archive by
  * `libraryBaseLibraries`.
+ * `dependencies` are the archive's: an alias of a type of theirs that this
+ * library declares too is of theirs.
  */
 export function registerLibrarySymbols(
   manifest: LibraryManifest,
   symbolTables: SymbolTables,
   sharedNames: ReadonlySet<string> = new Set(),
   baseLibraries: ReadonlyMap<string, string> = new Map(),
+  dependencies: ReadonlyArray<{ name: string }> = [],
 ): void {
   // Register functions
   for (const fn of manifest.functions) {
@@ -880,6 +885,15 @@ export function registerLibrarySymbols(
     }
   }
 
+  // Before this library's own are registered
+  const dependencyTypes = new Set<string>();
+  for (const t of manifest.types) {
+    const library = symbolTables.globalScope.definingLibrary(t.name);
+    if (dependencies.some((d) => d.name === library)) {
+      dependencyTypes.add(t.name.toUpperCase());
+    }
+  }
+
   // For a struct with exported fields, register a real StructType carrying its
   // member types, so member access on a dependency struct (e.g. `MATH.PI`)
   // resolves to the field's type rather than staying untyped.
@@ -923,16 +937,24 @@ export function registerLibrarySymbols(
     }
   }
 
+  /** Whether `upper` names a dependency's type here: this library's own of the name goes by its C++ name. */
+  const isDependencys = (upper: string): boolean => {
+    const own = manifest.types.find((t) => t.name.toUpperCase() === upper);
+    if (own?.cppName === undefined || own.cppName.toUpperCase() === upper) {
+      return false;
+    }
+    return dependencyTypes.has(upper);
+  };
   // Register types; a REFERENCE TO ARRAY alias is written inline where used
   for (const t of manifest.types) {
     if (t.referenceArray !== undefined) continue;
     const resolvedType: IECType =
       structTypes.get(t.name.toUpperCase()) ??
       // An alias of one of this library's STRUCTs is that STRUCT.
-      structAliasOf(t, manifest, structTypes) ??
+      structAliasOf(t, manifest, structTypes, isDependencys) ??
       enumTypes.get(t.name.toUpperCase()) ??
       // An alias of one of its enumerations is that enumeration.
-      structAliasOf(t, manifest, enumTypes) ??
+      structAliasOf(t, manifest, enumTypes, isDependencys) ??
       ELEMENTARY_TYPES[t.name.toUpperCase()] ??
       // An alias of an elementary type is that type (archives with `baseType`).
       elementaryOf(t.name, manifest) ??
