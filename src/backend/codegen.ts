@@ -4460,8 +4460,9 @@ export class CodeGenerator {
         this.headerOutput,
         this.options.headerFileName,
       ).join(eol),
-      lineMap: primaryMaps?.lineMap ?? new Map(),
-      headerLineMap: primaryMaps?.headerLineMap ?? new Map(),
+      lineMap: primaryMaps?.lineMap ?? new Map<number, LineMapEntry>(),
+      headerLineMap:
+        primaryMaps?.headerLineMap ?? new Map<number, LineMapEntry>(),
       lineMapsByFile: this.lineMaps,
       warnings: this.codegenWarnings,
       errors: this.codegenErrors,

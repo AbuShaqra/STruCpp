@@ -4075,8 +4075,8 @@ function runPipeline(
   moveToIlOperands(warnings, ilOrigins, primaryFile);
   if (ast) {
     const given = givenSources(source, mergedOptions);
-    annotateErrorsWithPouContext(errors, ast, given, primaryFile);
-    annotateErrorsWithPouContext(warnings, ast, given, primaryFile);
+    annotateErrorsWithPouContext(errors, ast, given);
+    annotateErrorsWithPouContext(warnings, ast, given);
     const written = new Map([...sourcesByFile, ...writtenByFile]);
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
@@ -4653,7 +4653,6 @@ function compileOnce(
         found,
         ast,
         givenSources(source, pipeline.mergedOptions),
-        primaryFile,
       );
       pipeline.warnings.push(...found);
     };
@@ -5030,7 +5029,6 @@ function analyzeOnce(
       racy,
       pipeline.ast,
       givenSources(source, pipeline.mergedOptions),
-      pipeline.mergedOptions.fileName ?? "main.st",
     );
     respellDiagnostics(racy, spellingsOf(pipeline.ast));
     attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);

@@ -382,14 +382,12 @@ function sectionsByFile(ast: CompilationUnit): Map<string, Section[]> {
  * also fall through unchanged — those map to non-POU sections in the
  * editor and don't need POU-relative location.
  *
- * `sources` holds the text of each file as the caller gave it. An error
- * without a file is one of `primaryFile`.
+ * `sources` holds the text of each file as the caller gave it.
  */
 export function annotateErrorsWithPouContext(
   errors: CompileError[],
   ast: CompilationUnit,
   sources: ReadonlyMap<string, string>,
-  primaryFile: string,
 ): void {
   if (errors.length === 0) return;
   const byFile = sectionsByFile(ast);
@@ -398,7 +396,7 @@ export function annotateErrorsWithPouContext(
 
   for (const err of errors) {
     if (err.line <= 0) continue;
-    const file = err.file ?? primaryFile;
+    const file = err.file ?? "";
     const at: Place = { line: err.line, column: err.column };
     // A member lies within its POU: the section that starts last is the inner one
     let best: Section | undefined;

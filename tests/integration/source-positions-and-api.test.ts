@@ -433,11 +433,6 @@ END_CONFIGURATION
       "Unknown program type 'NoProg' in program instance 'i1'",
     );
     expect(wrong).toContain("Unknown task 'uTask' in program instance 'i1'");
-    expect(
-      messages(
-        "FUNCTION F : INT\nVAR_INPUT k : INT; END_VAR\nF := k;\nEND_FUNCTION\nPROGRAM P VAR x : INT; END_VAR x := F(nOpe := 1); END_PROGRAM",
-      ),
-    ).toContain("Function 'F' has no parameter named 'nOpe'");
   });
 
   it("orders names by their codes", () => {

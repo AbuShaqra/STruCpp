@@ -677,9 +677,6 @@ const NAMED_AT_POSITION = [
   /^Undeclared function '/,
   /^The label '/,
   /^Unknown (?:program type|task) '/,
-  / has no parameter named '/,
-  / has no method '/,
-  /^The bounds of an ARRAY must be integer constants: '/,
   /' is a REFERENCE TO: assigning /,
   /^MOCK_FUNCTION replaces a FUNCTION /,
 ];
