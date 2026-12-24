@@ -11,6 +11,9 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { nodeDialectIO } from "../../src/node/dialect-io.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
@@ -31,6 +34,19 @@ const refused = (st: string): string[] => {
   const [first, ...rest] = Object.keys(SETS).map((set) => errorsOf(st, set));
   for (const other of rest) expect(other).toEqual(first);
   return first!;
+};
+
+const compileLibrary = (source: string): ReturnType<typeof compileStlib> =>
+  compileStlib([{ source, fileName: "lib.st" }], {
+    name: "arrlib",
+    version: "1.0.0",
+    namespace: "arrlib",
+    stNamespace: "ArrLib",
+  });
+const library = (source: string): StlibArchive => {
+  const built = compileLibrary(source);
+  expect(built.errors).toEqual([]);
+  return loadStlibArchive(JSON.parse(JSON.stringify(built.archive)));
 };
 
 let dir = "";
@@ -100,5 +116,67 @@ r[0] := a[0,1].x; r[1] := a[1,0].x; r[2] := b[0,0].x; r[3] := b[0,1].x; r[4] := 
 END_PROGRAM
 `),
     ).toBe("5 6 3 9 5");
+  });
+});
+
+/** `s = t` of equal values, then `s <> t` after `change`. */
+const compared = (types: string, change: string): string => `${types}
+PROGRAM Main
+VAR s, t : S; i : INT; r : ARRAY[0..1] OF DINT; END_VAR
+IF s = t THEN r[0] := 1; END_IF
+${change}
+IF s <> t THEN r[1] := 1; END_IF
+END_PROGRAM
+`;
+const NESTED = `TYPE P : STRUCT q : INT; w : ARRAY[0..1] OF INT; END_STRUCT;
+  I : ARRAY[0..1] OF P; J : ARRAY[0..1,0..1] OF I; D4 : ARRAY[0..1,0..1,0..1,0..1] OF P;
+  PA : ARRAY[0..1] OF REF_TO INT;`;
+
+describe.skipIf(!hasGpp)("= of STRUCTs holding ARRAYs of ARRAYs", () => {
+  it.each([
+    ["ARRAY[0..1] OF ARRAY[0..1] OF INT", "t.f[1][1] := 3;"],
+    ["ARRAY[0..1] OF J", "t.f[1][1,1][0].w[1] := 3;"],
+    ["ARRAY[0..1,0..1,0..1,0..1] OF INT", "t.f[1,0,1,0] := 3;"],
+    ["ARRAY[0..1] OF D4", "t.f[1][1,0,1,0].q := 3;"],
+    ["ARRAY[0..1] OF PA", "t.f[1][0] := REF(i);"],
+  ])("compares every element of %s", (type, change) => {
+    const types = `${NESTED} S : STRUCT f : ${type}; END_STRUCT; END_TYPE`;
+    expect(run(compared(types, change))).toBe("1 1");
+  });
+
+  it("compares a library's STRUCT and ARRAY types", () => {
+    const lib = library(
+      `${NESTED} S : STRUCT f : ARRAY[0..1] OF I; g : D4; END_STRUCT; END_TYPE
+FUNCTION LF : INT VAR_INPUT x : INT; END_VAR LF := x; END_FUNCTION
+`,
+    );
+    expect(
+      run(compared("", "t.g[1,0,1,0].q := 3;"), { libraries: [lib] }),
+    ).toBe("1 1");
+    expect(
+      run(
+        compared(
+          "TYPE L4 : D4; S2 : STRUCT f : ARRAY[0..1] OF L4; END_STRUCT; END_TYPE",
+          "t.f[1][1,0,1,0].q := 3;",
+        ).replace("s, t : S;", "s, t : S2;"),
+        { libraries: [lib] },
+      ),
+    ).toBe("1 1");
+  });
+});
+
+describe("= of STRUCTs with something uncomparable in an ARRAY of ARRAYs", () => {
+  it.each([
+    ["G", "holds an instance of FUNCTION_BLOCK 'G' ('f')"],
+    ["U", "holds a UNION ('f')"],
+  ])("refuses an element of %s", (element, why) => {
+    const st = `FUNCTION_BLOCK G VAR x : INT; END_VAR END_FUNCTION_BLOCK
+TYPE U : STRUCT OVERLAP z : INT; y : WORD; END_STRUCT; A1 : ARRAY[0..1] OF ${element};
+  S : STRUCT f : ARRAY[0..1] OF A1; END_STRUCT; END_TYPE
+PROGRAM Main VAR s, t : S; b : BOOL; END_VAR b := s = t; END_PROGRAM
+`;
+    expect(errorsOf(st)).toEqual([
+      `= cannot compare two values of S, which ${why}; compare its members`,
+    ]);
   });
 });

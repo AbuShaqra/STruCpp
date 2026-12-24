@@ -27085,6 +27085,21 @@ export class TypeChecker {
     if (added !== undefined) this.refusals.add(added);
   }
 
+  /** The type of the values an ARRAY TYPE holds, through ARRAYs of ARRAYs; `typeName` itself for any other, undefined for pointers. */
+  private innermostElement(typeName: string): string | undefined {
+    let name = this.aliasTarget(typeName);
+    for (let depth = 0; depth < 32; depth++) {
+      const definition =
+        this.symbolTables.lookupType(name)?.declaration?.definition ??
+        typeNamed(this.ast, name.toUpperCase())?.definition;
+      if (definition?.kind !== "ArrayDefinition") return name;
+      const { elementType } = definition;
+      if ((elementType.referenceKind ?? "none") !== "none") return undefined;
+      name = this.aliasTarget(elementType.name);
+    }
+    return name;
+  }
+
   /** What a STRUCT holds, at any depth, that has no comparison: an instance or a UNION. */
   private uncomparableMember(
     typeName: string,
@@ -27096,12 +27111,6 @@ export class TypeChecker {
     const definition =
       this.symbolTables.lookupType(upper)?.declaration?.definition ??
       typeNamed(this.ast, upper)?.definition;
-    if (definition?.kind === "ArrayDefinition") {
-      const { elementType } = definition;
-      return (elementType.referenceKind ?? "none") === "none"
-        ? this.uncomparableMember(elementType.name, seen)
-        : undefined;
-    }
     if (definition?.kind !== "StructDefinition") return undefined;
     for (const field of definition.fields) {
       const { type } = field;
@@ -27111,8 +27120,9 @@ export class TypeChecker {
       ) {
         continue;
       }
-      const name = this.aliasTarget(type.elementTypeName ?? type.name);
+      const name = this.innermostElement(type.elementTypeName ?? type.name);
       const member = field.names[0] ?? "";
+      if (name === undefined) continue;
       if (this.isUnionStorageType(name)) {
         return `holds a UNION ('${member}')`;
       }

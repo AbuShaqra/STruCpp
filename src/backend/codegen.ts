@@ -20173,30 +20173,6 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** The element type of an ARRAY type (inline or named, through aliases), else undefined. */
-  private arrayElementTypeOf(type: TypeReference): string | undefined {
-    if (type.referenceKind !== "none") return undefined;
-    if (type.arrayDimensions !== undefined) return type.elementTypeName;
-    const seen = new Set<string>();
-    let name = type.name.toUpperCase();
-    while (!seen.has(name)) {
-      seen.add(name);
-      const upper = name;
-      const def = typeNamed(this.ast, upper)?.definition;
-      if (def?.kind === "ArrayDefinition") {
-        return def.elementType.referenceKind === "none"
-          ? def.elementType.name
-          : undefined;
-      }
-      if (def?.kind !== "TypeReference" || def.referenceKind !== "none") {
-        return undefined;
-      }
-      if (def.arrayDimensions !== undefined) return def.elementTypeName;
-      name = def.name.toUpperCase();
-    }
-    return undefined;
-  }
-
   /**
    * C++ for `l = r` on two values of type `typeName`: field by field for a
    * STRUCT, element by element for an ARRAY, else `==`.
@@ -20273,7 +20249,11 @@ export class CodeGenerator {
     from?: string,
   ): string {
     const compared = this.comparedFieldsOf(typeName, from);
-    if (compared === undefined) return `(${l} == ${r})`;
+    if (compared === undefined) {
+      // An element that is itself an ARRAY
+      const type = { name: typeName, referenceKind: "none" as const };
+      return this.arrayRowsEqual(type, l, r, depth, from) ?? `(${l} == ${r})`;
+    }
     const { fields, library } = compared;
     const parts: string[] = [];
     for (const field of fields) {
@@ -20285,16 +20265,9 @@ export class CodeGenerator {
             : name);
         const fl = `${l}.${member}`;
         const fr = `${r}.${member}`;
-        const element =
-          library === undefined
-            ? this.arrayElementTypeOf(field.type)
-            : this.arrayElementShape(field.type)?.name;
-        if (element !== undefined) {
-          const x = `__x${depth}`;
-          const y = `__y${depth}`;
-          parts.push(
-            `::strucpp::iec_equal_each(${fl}, ${fr}, [&](const auto& ${x}, const auto& ${y}) { return ${this.memberwiseEqual(element, x, y, depth + 1, library)}; })`,
-          );
+        const rows = this.arrayRowsEqual(field.type, fl, fr, depth, library);
+        if (rows !== undefined) {
+          parts.push(rows);
         } else if (field.type.referenceKind !== "none") {
           parts.push(`(${fl} == ${fr})`);
         } else {
@@ -20305,6 +20278,75 @@ export class CodeGenerator {
       }
     }
     return parts.length === 0 ? "true" : `(${parts.join(" && ")})`;
+  }
+
+  /** The element of an ARRAY type, a pointer or reference element included; undefined for any other type. */
+  private comparedElementOf(
+    type: TypeShape,
+  ): { name: string; referenceKind?: string } | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName === undefined
+        ? undefined
+        : {
+            name: type.elementTypeName,
+            referenceKind: type.elementReferenceChain?.[0] ?? "none",
+          };
+    }
+    return this.storeLookup.arrayElement(type.name);
+  }
+
+  /** How many dimensions an ARRAY type has, without its elements' own; 0 when not known. */
+  private comparedRankOf(type: TypeShape): number {
+    if (type.arrayDimensions !== undefined) return type.arrayDimensions.length;
+    let name = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const definition =
+        typeNamed(this.ast, name)?.definition ??
+        this.libraryTypeDefinitions.get(name) ??
+        this._symbolTables?.lookupType(name)?.declaration?.definition;
+      if (definition?.kind === "ArrayDefinition") {
+        return definition.dimensions.length;
+      }
+      if (definition?.kind !== "TypeReference") return 0;
+      if (definition.arrayDimensions !== undefined) {
+        return definition.arrayDimensions.length;
+      }
+      name = definition.name.toUpperCase();
+    }
+    return 0;
+  }
+
+  /** C++ comparing two values of the ARRAY `type` element by element; undefined when it is no ARRAY. */
+  private arrayRowsEqual(
+    type: TypeShape,
+    l: string,
+    r: string,
+    depth: number,
+    library: string | undefined,
+  ): string | undefined {
+    const element = this.comparedElementOf(type);
+    if (element === undefined) return undefined;
+    // Four dimensions and more are nested one-dimensional arrays
+    const rank = this.comparedRankOf(type);
+    const levels = rank > 3 ? rank : 1;
+    const inner = depth + levels - 1;
+    let code =
+      (element.referenceKind ?? "none") === "none"
+        ? this.memberwiseEqual(
+            element.name,
+            `__x${inner}`,
+            `__y${inner}`,
+            inner + 1,
+            library,
+          )
+        : `(__x${inner} == __y${inner})`;
+    for (let level = inner; level >= depth; level--) {
+      const [a, b] =
+        level === depth ? [l, r] : [`__x${level - 1}`, `__y${level - 1}`];
+      code = `::strucpp::iec_equal_each(${a}, ${b}, [&](const auto& __x${level}, const auto& __y${level}) { return ${code}; })`;
+    }
+    return code;
   }
 
   /**
