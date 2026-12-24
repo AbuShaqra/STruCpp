@@ -1125,6 +1125,11 @@ const CHAR_SELECTION_FUNCTIONS: ReadonlySet<string> = new Set([
   "MUX",
 ]);
 
+/** Whether the result of the standard function `name` is one of its arguments as is. */
+function yieldsItsArgument(name: string): boolean {
+  return name === "MOVE" || CHAR_SELECTION_FUNCTIONS.has(name);
+}
+
 /** The C++ storage of each integer and bit-string type (same storage, same C++ type). */
 const INTEGER_STORAGE: Readonly<Record<string, string>> = {
   SINT: "i8",
@@ -13199,7 +13204,7 @@ export class TypeChecker {
     }
     if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
     if (this.checkTemporalFunction(expr, scope)) return undefined;
-    const charType = this.charSelectionType(expr);
+    const charType = this.charSelectionType(expr, scope);
     if (charType === undefined) return type;
     expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
@@ -30372,19 +30377,29 @@ export class TypeChecker {
    */
   private charSelectionType(
     expr: FunctionCallExpression,
+    scope?: Scope,
   ): "CHAR" | "WCHAR" | undefined {
     const name = expr.functionName.toUpperCase();
-    if (!CHAR_SELECTION_FUNCTIONS.has(name) || !this.isStdCharFunction(name)) {
+    if (!yieldsItsArgument(name) || !this.isStdCharFunction(name)) {
       return undefined;
     }
     const args = stripEnEno(expr.arguments).slice(
       CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
     );
-    const first = this.charTypeOf(args[0]?.value.resolvedType);
+    // `MAX(r^, 'a')`: a dereference has no expression type; its declared one counts
+    const charOf = (value: Expression): "CHAR" | "WCHAR" | undefined =>
+      this.charTypeOf(
+        value.resolvedType ??
+          (scope && this.accessedElementaryType(value, scope)),
+      );
+    // Settled where its scope was known
+    if (scope === undefined) {
+      const settled = this.charTypeOf(expr.resolvedType);
+      if (settled !== undefined) return settled;
+    }
+    const first = args[0] && charOf(args[0].value);
     if (first === undefined) return undefined;
-    return args.every((a) => this.charTypeOf(a.value.resolvedType) === first)
-      ? first
-      : undefined;
+    return args.every((a) => charOf(a.value) === first) ? first : undefined;
   }
 
   /**
@@ -30440,7 +30455,7 @@ export class TypeChecker {
     }
     if (expr.kind === "FunctionCallExpression") {
       const name = expr.functionName.toUpperCase();
-      if (!CHAR_SELECTION_FUNCTIONS.has(name)) return false;
+      if (!yieldsItsArgument(name)) return false;
       if (!this.isStdCharFunction(name)) return false;
       const args = stripEnEno(expr.arguments).slice(
         CHAR_COMPARE_FUNCTIONS.get(name) ?? 0,
