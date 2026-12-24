@@ -17363,9 +17363,9 @@ export class CodeGenerator {
       target === undefined
         ? "pointer_to"
         : (target.referenceChain?.[0] ??
-          target.referenceKind ??
-          this.aliasReferenceKind(target.name) ??
-          "none");
+          ((target.referenceKind ?? "none") !== "none"
+            ? target.referenceKind
+            : this.aliasReferenceKind(target.name)));
     if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
     if (pointee === undefined) return true;
