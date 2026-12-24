@@ -522,21 +522,19 @@ function parseArgs(args: string[]): CLIOptions {
     i++;
   }
 
+  refuseTwoModes(options);
+
   if (options.compileLibs !== undefined) {
     const conflicts: Array<[boolean, string]> = [
-      [options.compileLib, "--compile-lib"],
       [options.libNameSpecified, "--lib-name"],
       [options.libVersionSpecified, "--lib-version"],
       [options.libNamespaceSpecified, "--lib-namespace"],
       [options.libStNamespaceSpecified, "--lib-st-namespace"],
       [options.inputs.length > 0, "input files"],
-      [options.testSpecified, "--test"],
       [
         options.check && options.output !== undefined,
         "--check and -o/--output",
       ],
-      [options.decompileLibSpecified, "--decompile-lib"],
-      [options.importLibSpecified, "--import-lib"],
       [options.listTests, "--list-tests"],
       [options.builtin, "--builtin"],
       [options.fileDefines.length > 0, "--file-define"],
@@ -594,6 +592,30 @@ function parseArgs(args: string[]): CLIOptions {
   }
 
   return options;
+}
+
+/**
+ * End the run when the command names two modes: only one of them would run.
+ * `--check` reports its own conflicts, as JSON too, and takes `--compile-libs`.
+ */
+function refuseTwoModes(options: CLIOptions): void {
+  if (options.check) return;
+  const modes: Array<[boolean, string]> = [
+    [options.compileLibs !== undefined, "--compile-libs"],
+    [options.compileLib, "--compile-lib"],
+    [options.decompileLibSpecified, "--decompile-lib"],
+    [options.importLibSpecified, "--import-lib"],
+    [options.testSpecified, "--test"],
+    [options.build, "--build"],
+  ];
+  const [first, second] = modes.flatMap(([given, flag]) =>
+    given ? [flag] : [],
+  );
+  if (second === undefined) return;
+  console.error(
+    `error: ${first} cannot be combined with ${second}: a command has one mode`,
+  );
+  process.exit(2);
 }
 
 /** The `--global-list` name given for input file `input`, if any. */
@@ -2168,6 +2190,7 @@ function checkMode(options: CLIOptions): never {
     [options.build, "--build"],
     [options.compileLib, "--compile-lib"],
     [options.test.length > 0, "--test"],
+    [options.listTests, "--list-tests"],
     [options.decompileLib !== undefined, "--decompile-lib"],
     [options.importLib !== undefined, "--import-lib"],
     [options.output !== undefined, "-o/--output"],
@@ -2280,6 +2303,14 @@ function checkMode(options: CLIOptions): never {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const options = parseArgs(args);
+  if (options.optimizationLevel > 0 && !options.build) {
+    console.error(
+      "Note: -O has no effect on the generated C++; it is the level g++ gets with --build",
+    );
+  }
+  if (options.sourceComments) {
+    console.error("Note: --source-comments has no effect");
+  }
 
   if (options.showVersion) {
     console.log(`STruC++ version ${getVersion()}`);
@@ -2303,14 +2334,6 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  if (options.optimizationLevel > 0 && !options.build) {
-    console.error(
-      "Note: -O has no effect on the generated C++; it is the level g++ gets with --build",
-    );
-  }
-  if (options.sourceComments) {
-    console.error("Note: --source-comments has no effect");
-  }
   checkDialect(options);
 
   // Decompile mode
@@ -2553,6 +2576,9 @@ async function main(): Promise<void> {
       `-I${runtimeIncludeDir}`,
       `-I${replDir}`,
       `-I${outputDir}`,
+      ...(options.optimizationLevel > 0
+        ? [`-O${options.optimizationLevel}`]
+        : []),
       ...splitCxxFlags(options.cxxFlags),
       // The language is given: -o may have any extension
       "-x",
@@ -2576,9 +2602,6 @@ async function main(): Promise<void> {
       console.log(`Run it with: ${binaryPath}`);
     } catch (err: unknown) {
       const exitCode = (err as { status?: number }).status;
-      ...(options.optimizationLevel > 0
-        ? [`-O${options.optimizationLevel}`]
-        : []),
       console.error(
         `Error: g++ compilation failed (exit code ${exitCode ?? "unknown"}).`,
       );

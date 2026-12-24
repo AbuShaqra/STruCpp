@@ -367,3 +367,26 @@ describe("options that act on --build only", () => {
     expect(p.read("main.cpp").length).toBeLessThan(withMap.length);
   });
 });
+
+describe("two modes in one command", () => {
+  it("are a usage error", async () => {
+    const cases: string[][] = [
+      ["--compile-lib", "s.st", "--lib-name", "a", "--test", "t.st"],
+      ["s.st", "--build", "--test", "t.st"],
+      ["--decompile-lib", "x.stlib", "--test", "t.st"],
+      ["--import-lib", "x.lib", "--lib-name", "a", "--build"],
+      ["--compile-lib", "s.st", "--lib-name", "a", "--build"],
+      ["--compile-lib", "s.st", "--lib-name", "a", "--import-lib", "x.lib"],
+      ["--compile-libs", "m.json", "--test", "t.st"],
+      ["s.st", "--check", "--build"],
+      ["s.st", "--check", "--list-tests"],
+    ];
+    await each(cases, async (args) => {
+      const p = project({ "s.st": PROGRAM, "t.st": "TEST 'a' END_TEST" });
+      const r = await p.run(...args);
+      expect(r.status, args.join(" ")).toBe(2);
+      expect(r.err).toContain("cannot be combined with");
+      expect(p.list()).toEqual(["s.st", "t.st"]);
+    });
+  });
+});
