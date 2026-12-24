@@ -3,7 +3,8 @@
 /**
  * E2E: a library whose dependency is not loaded while the sources declare the
  * missing name, SEL and MUX of references to ARRAYs, and writes through a
- * PROPERTY of a constant instance whose pointer a FUNCTION returns.
+ * PROPERTY of a constant instance whose pointer a FUNCTION returns, and
+ * enumeration values past 2^53.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -203,6 +204,27 @@ END_PROGRAM`;
   });
 });
 
+describe("an enumeration value the compiler cannot compute", () => {
+  it.each([
+    [
+      "TYPE E : INT (A := Nope.K + 2, B); END_TYPE",
+      "The value of 'A' in enumeration 'E' must be a constant expression: 'Nope.K' is not a constant",
+    ],
+    [
+      "TYPE E : LINT (A := K + 2, B); END_TYPE VAR_GLOBAL CONSTANT K : LINT := 9223372036854775807; END_VAR",
+      "The value 9223372036854775809 of 'A' in enumeration 'E' is outside LINT",
+    ],
+    [
+      "TYPE E : LINT (A := K + 1, B); END_TYPE VAR_GLOBAL CONSTANT K : LINT := 9223372036854775806; END_VAR",
+      "The value 9223372036854775808 of 'B' in enumeration 'E' is outside LINT",
+    ],
+  ])("is refused: %s", (declaration, message) => {
+    expect(
+      messages(`${declaration} PROGRAM Main VAR e : E; END_VAR END_PROGRAM`),
+    ).toEqual([message]);
+  });
+});
+
 describe.skipIf(!hasGpp)("the built programs", () => {
   let tempDir = "";
   let pchPath = "";
@@ -296,5 +318,35 @@ PROGRAM Main VAR CONSTANT kh : H; END_VAR VAR o1 : INT; o2 : INT; END_VAR
 kh.PF^.v := 5; kh.PG^.v := 6; o1 := gs.v; o2 := gt.v;
 END_PROGRAM`;
     expect(run(source, printed(2), "property")).toEqual(["5", "6"]);
+  }, 60000);
+
+  it("hold enumeration values past 2^53 exactly", () => {
+    const source = `VAR_GLOBAL CONSTANT K : LINT := 9007199254740991; U : ULINT := 18446744073709551612; W : LWORD := 16#FFFFFFFFFFFFFFF0; N : LINT := -9223372036854775806; END_VAR
+TYPE
+E : LINT (A := K + 2, B, C := A + 5, D := K, F);
+G : LINT (GA := E.B + 1, GB);
+EU : ULINT (UA := U + 2, UB);
+EW : LWORD (WA := W + 2);
+EN : LINT (NA := N - 2, NB);
+ED : LINT (DA := K + 2, DB) := DB;
+END_TYPE
+PROGRAM Main VAR e1 : E; ed1 : ED;
+o1 : LINT; o2 : LINT; o3 : LINT; o4 : LINT; o5 : LINT; o6 : LINT; o7 : LINT; o8 : LINT; o9 : LINT; o10 : LINT; o11 : LINT; END_VAR
+o1 := E#A; o2 := E#B; o3 := E#C; o4 := E#F; o5 := G#GB; o6 := ULINT_TO_LINT(EU#UB); o7 := LWORD_TO_LINT(EW#WA); o8 := EN#NA; o9 := EN#NB; o10 := ed1;
+e1 := E.B; CASE e1 OF E.A: o11 := 1; E.B: o11 := 2; E.C: o11 := 3; END_CASE
+END_PROGRAM`;
+    expect(run(source, printed(11), "enumerations")).toEqual([
+      "9007199254740993",
+      "9007199254740994",
+      "9007199254740998",
+      "9007199254740992",
+      "9007199254740996",
+      "-1",
+      "-14",
+      "-9223372036854775808",
+      "-9223372036854775807",
+      "9007199254740994",
+      "2",
+    ]);
   }, 60000);
 });
