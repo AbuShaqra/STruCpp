@@ -458,7 +458,7 @@ function emitTestMain(
     lines.push("");
   }
 
-  for (const testFile of testFiles) {
+  for (const testFile of testFiles.map(withoutExternals)) {
     // Generate SETUP/TEARDOWN struct if either is present
     let setupStructName: string | undefined;
     if (testFile.setup || testFile.teardown) {
@@ -627,6 +627,27 @@ function addRootNames(names: Set<string>, value: unknown): Set<string> {
   };
   visit(value);
   return names;
+}
+
+/** `testFile` without its VAR_EXTERNAL blocks: a name they declare is the global's own. */
+function withoutExternals(testFile: TestFile): TestFile {
+  const own = (blocks: readonly VarBlock[]): VarBlock[] =>
+    blocks.filter((b) => b.blockType !== "VAR_EXTERNAL");
+  return {
+    ...testFile,
+    ...(testFile.setup !== undefined
+      ? {
+          setup: {
+            ...testFile.setup,
+            varBlocks: own(testFile.setup.varBlocks),
+          },
+        }
+      : {}),
+    testCases: testFile.testCases.map((tc) => ({
+      ...tc,
+      varBlocks: own(tc.varBlocks),
+    })),
+  };
 }
 
 /** Upper-cased names of the variables `varBlocks` declare. */

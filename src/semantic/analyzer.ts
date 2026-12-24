@@ -223,9 +223,11 @@ import {
 import { cp1252Byte } from "../byte-utils.js";
 import {
   exactTimeLiteralNanoseconds,
+  externalTypeMismatch,
   parseDateLiteralToDays,
   parseDtLiteralToNs,
   parseTodLiteralToNs,
+  toProjectVarDeclaration,
 } from "../project-model.js";
 import { libraryOverloadFor } from "./library-overload.js";
 import {
@@ -288,6 +290,8 @@ function parseAddress(address: string): ParsedAddress | null {
 
   const area = match[1]!.toUpperCase() as "I" | "Q" | "M";
   let size = match[2]?.toUpperCase() as "X" | "B" | "W" | "D" | "L" | undefined;
+  // Only a bit address has a bit number
+  if (size && size !== "X" && match[4] !== undefined) return null;
   const byteIndex = parseInt(match[3]!, 10);
   const bitIndex = match[4] ? parseInt(match[4], 10) : 0;
 
@@ -529,7 +533,19 @@ export function unusableAddressMessage(decl: VarDeclaration): string {
       `a variable bound to an alias that no longer exists is left unlocated.`
     );
   }
-  return `Invalid address format: ${decl.address}`;
+  return invalidAddressMessage(decl.address ?? "");
+}
+
+/** Why a direct address (`%IW2.5`, `%IX1.2.3`) is not one the compiler can place. */
+function invalidAddressMessage(address: string): string {
+  const wide = /^%[IQM]([BWDL])\d+(?:\.\d+)+$/i.exec(address);
+  const why =
+    wide !== null
+      ? `; only a bit address (size X) has a bit number, one of size ${wide[1]!.toUpperCase()} has none`
+      : /^%[IQM]X?\d+(?:\.\d+){2,}$/i.test(address)
+        ? "; an address of more than a byte and a bit number is not supported"
+        : "";
+  return `Invalid address format: ${address}${why}`;
 }
 
 /** A partly specified location (`AT %I*`, `AT %Q*`): no fixed slot; treated as unlocated. */
@@ -551,6 +567,8 @@ interface LocatedVarInfo {
    *  during symbol building. */
   scopeType: "program" | "function" | "functionBlock" | "configuration";
   scopeName: string;
+  /** The METHOD of `scopeName` that declares it. */
+  methodName?: string;
   declaration: VarDeclaration;
 }
 
@@ -3249,6 +3267,7 @@ export class SemanticAnalyzer {
           "functionBlock",
           ownerName,
           false,
+          method.name,
         );
         this.refuseSelfReadingInstances(method);
         if (method.returnType) {
@@ -3297,6 +3316,7 @@ export class SemanticAnalyzer {
      * FB's are, and overloading it would change that unrelated rule.
      */
     hasInstanceState: boolean,
+    methodName?: string,
   ): void {
     for (const block of varBlocks) {
       this.validateVarModifiers(block, hasInstanceState);
@@ -3363,6 +3383,7 @@ export class SemanticAnalyzer {
                     typeName: decl.type.name,
                     scopeType,
                     scopeName,
+                    ...(methodName !== undefined ? { methodName } : {}),
                     declaration: decl,
                   });
                 } else {
@@ -3410,8 +3431,18 @@ export class SemanticAnalyzer {
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
 
+    for (const config of ast.configurations) {
+      for (const block of config.varBlocks) {
+        // Any other block is refused as such by the project model
+        if (block.blockType === "VAR_GLOBAL") {
+          this.validateVarModifiers(block, true);
+        }
+      }
+    }
+
     // Validate located variables
     this.validateLocatedVariables(ast);
+    this.refuseLocatedFields(ast.types);
 
     // Validate CONSTANT assignment restrictions
     this.validateConstantAssignments(ast);
@@ -5509,10 +5540,45 @@ export class SemanticAnalyzer {
     return counts;
   }
 
+  /** A METHOD of `owner` in a message; the lowered body of a PROPERTY accessor by that PROPERTY. */
+  private methodPlace(
+    ast: CompilationUnit,
+    owner: string,
+    method: string,
+  ): string {
+    const property = ast.functionBlocks
+      .find((fb) => fb.name.toUpperCase() === owner.toUpperCase())
+      ?.properties.find(
+        (p) => p.getterMethod === method || p.setterMethod === method,
+      );
+    return property !== undefined
+      ? `PROPERTY '${owner}.${property.name}'`
+      : `METHOD '${owner}.${method}'`;
+  }
+
+  /** A STRUCT or UNION field has no fixed location: the address would be dropped. */
+  private refuseLocatedFields(types: readonly TypeDeclaration[]): void {
+    for (const type of types) {
+      if (type.definition.kind !== "StructDefinition") continue;
+      const kind = type.definition.isUnion === true ? "UNION" : "STRUCT";
+      for (const field of type.definition.fields) {
+        if (field.address === undefined || isWildcardAddress(field.address)) {
+          continue;
+        }
+        this.addError(
+          `Field '${field.names.join(", ")}' of ${kind} '${type.name}' cannot have a location ('AT ${field.address}'); locate a variable instead`,
+          field.sourceSpan.startLine,
+          field.sourceSpan.startCol,
+          field.sourceSpan.file,
+        );
+      }
+    }
+  }
+
   /**
    * Validate located variables for IEC 61131-3 compliance.
    * Checks:
-   * - Located variables not allowed in function blocks
+   * - Located variables not allowed in functions, function blocks and methods
    * - Located variables not allowed in a PROGRAM instantiated more than once
    * - No duplicate addresses (POU-local and configuration globals together)
    * - Type must be compatible with address size
@@ -5536,10 +5602,17 @@ export class SemanticAnalyzer {
     for (const locVar of allLocatedVars) {
       const decl = locVar.declaration;
 
-      // Rule 1: Located variables not allowed in function blocks
-      if (locVar.scopeType === "functionBlock") {
+      // Rule 1: Located variables only in a PROGRAM or a CONFIGURATION global
+      if (
+        locVar.scopeType === "functionBlock" ||
+        locVar.scopeType === "function"
+      ) {
+        const where =
+          locVar.methodName !== undefined
+            ? this.methodPlace(ast, locVar.scopeName, locVar.methodName)
+            : `${locVar.scopeType === "function" ? "FUNCTION" : "FUNCTION_BLOCK"} '${locVar.scopeName}'`;
         this.addError(
-          `Located variable '${locVar.name}' at ${locVar.address} not allowed in FUNCTION_BLOCK '${locVar.scopeName}'. Located variables can only be declared in PROGRAM or VAR_GLOBAL scope.`,
+          `Located variable '${locVar.name}' at ${locVar.address} not allowed in ${where}. Located variables can only be declared in PROGRAM or VAR_GLOBAL scope.`,
           decl.sourceSpan.startLine,
           decl.sourceSpan.startCol,
           decl.sourceSpan.file,
@@ -5596,7 +5669,7 @@ export class SemanticAnalyzer {
             ? `Array element type '${shape.elementTypeName}'`
             : `Type '${shape.elementTypeName}'`;
         this.addError(
-          `${subject} is not compatible with address size '${locVar.parsed.size}' in '${locVar.address}'. Expected one of: ${compatibleTypes.join(", ")}`,
+          `${subject} is not compatible with address size ${locVar.parsed.size} of '${locVar.address}'. Expected one of: ${compatibleTypes.join(", ")}`,
           decl.sourceSpan.startLine,
           decl.sourceSpan.startCol,
           decl.sourceSpan.file,
@@ -5656,6 +5729,20 @@ export class SemanticAnalyzer {
    * - Block type restrictions for CONSTANT
    * - Block type restrictions for RETAIN
    */
+  /** A VAR_EXTERNAL names a global and has no value of its own. */
+  private refuseExternalInitialValues(block: VarBlock): void {
+    if (block.blockType !== "VAR_EXTERNAL") return;
+    for (const { names, initialValue } of block.declarations) {
+      if (initialValue === undefined) continue;
+      this.addError(
+        `VAR_EXTERNAL '${names.join(", ")}' cannot have an initial value: the VAR_GLOBAL it names has it`,
+        initialValue.sourceSpan.startLine,
+        initialValue.sourceSpan.startCol,
+        initialValue.sourceSpan.file,
+      );
+    }
+  }
+
   /**
    * Validate variable block modifiers (CONSTANT, RETAIN, NON_RETAIN,
    * PERSISTENT).
@@ -5671,6 +5758,8 @@ export class SemanticAnalyzer {
     hasInstanceState: boolean,
   ): void {
     const blockType = block.blockType;
+
+    this.refuseExternalInitialValues(block);
 
     // ---- Contradictions, checked first: once two qualifiers disagree there is
     // no single intent left to validate the rest against. ------------------
@@ -12448,6 +12537,7 @@ export class SemanticAnalyzer {
         sourceTypes,
       );
     }
+    this.validateTestExternals(testFile, sourceAst, typeScope);
     this.validateTestFbInitArguments(testFile, sourceAst);
     if (sourceAst !== undefined) {
       this.refuseTestAbstractInstances(testFile, sourceAst);
@@ -13736,6 +13826,62 @@ export class SemanticAnalyzer {
     return scope;
   }
 
+  /**
+   * A VAR_EXTERNAL of a SETUP or TEST names a global of the sources, of its
+   * type. The test code then names that global (see withoutExternals).
+   */
+  private validateTestExternals(
+    testFile: TestFile,
+    sourceAst: CompilationUnit | undefined,
+    globals: Scope,
+  ): void {
+    const types = [
+      ...(sourceAst?.types ?? []),
+      ...(testFile.inlineTypes ?? []),
+    ];
+    const setupNames = new Set(
+      (testFile.setup?.varBlocks ?? [])
+        .filter((b) => b.blockType !== "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
+    const check = (block: VarBlock, where: string): void => {
+      if (block.blockType !== "VAR_EXTERNAL") return;
+      this.refuseExternalInitialValues(block);
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          const symbol = globals.lookup(name);
+          let problem: string | undefined;
+          if (symbol?.kind !== "variable" && symbol?.kind !== "constant") {
+            problem = `VAR_EXTERNAL '${name}' in ${where} has no matching VAR_GLOBAL declaration`;
+          } else if (setupNames.has(name.toUpperCase())) {
+            problem = `VAR_EXTERNAL '${name}' in ${where} is hidden by the variable '${name}' of SETUP; rename that variable`;
+          } else if (symbol.declaration?.type !== undefined) {
+            const mismatch = externalTypeMismatch(
+              toProjectVarDeclaration(name, symbol.declaration, block),
+              toProjectVarDeclaration(name, decl, block),
+              types,
+            );
+            if (mismatch !== undefined) {
+              problem = `Type mismatch for VAR_EXTERNAL '${name}' in ${where}: ${mismatch}`;
+            }
+          }
+          if (problem === undefined) continue;
+          this.addError(
+            problem,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
+        }
+      }
+    };
+    for (const block of testFile.setup?.varBlocks ?? []) check(block, "SETUP");
+    for (const tc of testFile.testCases) {
+      for (const block of tc.varBlocks) check(block, `TEST '${tc.name}'`);
+    }
+  }
+
   /** An ABSTRACT block has no instance in a test either. */
   private refuseTestAbstractInstances(
     testFile: TestFile,
@@ -13835,6 +13981,14 @@ export class SemanticAnalyzer {
         }
       }
       for (const decl of block.declarations) {
+        if (decl.address !== undefined && !isWildcardAddress(decl.address)) {
+          this.addError(
+            `Located variable '${decl.names.join(", ")}' at ${decl.address} not allowed in ${context}: a test has no process image`,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
+        }
         this.refuseElementVla(decl, types);
         this.validateSingleTypeReference(decl.type, context);
         if (
