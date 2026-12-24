@@ -238,6 +238,7 @@ function toDiagnostic(
     severity,
     ...(err.file ? { file: err.file } : {}),
     ...(err.library ? { library: err.library } : {}),
+    ...(err.suggestion !== undefined ? { suggestion: err.suggestion } : {}),
   };
 }
 
@@ -2490,6 +2491,7 @@ async function main(): Promise<void> {
       headerCode: result.headerCode,
       lineMap: result.lineMap,
       headerLineMap: result.headerLineMap,
+      ...(result.symbolTables ? { symbolTables: result.symbolTables } : {}),
     });
     writeFileSync(mainCppPath, mainCppCode, "utf-8");
     console.log(`REPL main written to ${mainCppPath}`);

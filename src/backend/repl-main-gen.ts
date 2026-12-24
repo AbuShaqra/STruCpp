@@ -14,6 +14,16 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
+import type { SymbolTables } from "../semantic/symbol-table.js";
+import {
+  subrangeBounds,
+  type SubrangeBounds,
+  type TypeLookup,
+} from "../semantic/subrange-values.js";
+import {
+  canonicalElementaryName,
+  implicitEnumBaseName,
+} from "../semantic/type-utils.js";
 import type { LineMapEntry } from "../types.js";
 import { getProjectNamespace, instanceMemberName } from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -69,6 +79,22 @@ const TYPE_TAG_MAP: Record<string, string> = {
   STRING: "STRING",
 };
 
+/** The tags of the types an enumeration's values are read as. */
+const INTEGER_TAGS: ReadonlySet<string> = new Set([
+  "SINT",
+  "INT",
+  "DINT",
+  "LINT",
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
 /** A PROGRAM variable the REPL shows. */
 interface ReplVar {
   name: string;
@@ -77,18 +103,72 @@ interface ReplVar {
   tag: string;
   /** A const member: shown, never written */
   isConstant: boolean;
+  /** The enumerators of an enumeration, as spelled in its declaration */
+  members?: string[];
+  /** The bounds of a subrange */
+  range?: SubrangeBounds;
 }
 
-/** The VarTypeTag of a type; a pointer or reference is no value of its target. */
-function getTypeTag(type: TypeReference): string {
-  if (type.referenceKind !== "none") return "OTHER";
-  return TYPE_TAG_MAP[type.name.toUpperCase()] ?? "OTHER";
+/** What the REPL reads and writes a variable as. */
+type ReplType = Pick<ReplVar, "tag" | "members" | "range">;
+
+/**
+ * The elementary type a type is stored as, through aliases, subranges and
+ * enumerations; OTHER for a pointer, a reference and any type without one.
+ */
+function replTypeOf(type: TypeReference, lookup: TypeLookup): ReplType {
+  const other: ReplType = { tag: "OTHER" };
+  let current = type;
+  let members: string[] | undefined;
+  for (let depth = 0; depth < 32; depth++) {
+    if (
+      current.referenceKind !== "none" ||
+      current.arrayDimensions !== undefined
+    ) {
+      return other;
+    }
+    const upper = current.name.toUpperCase();
+    const def = lookup(upper)?.definition;
+    if (def === undefined || members !== undefined) {
+      const tag = TYPE_TAG_MAP[canonicalElementaryName(upper)];
+      if (tag === undefined) return other;
+      if (members !== undefined) {
+        return INTEGER_TAGS.has(tag) ? { tag, members } : other;
+      }
+      const range = subrangeBounds(type.name, lookup);
+      return range !== undefined ? { tag, range } : { tag };
+    }
+    if (def.kind === "EnumDefinition") {
+      members = def.members.map((m) => m.name);
+      current = def.baseType ?? {
+        ...current,
+        name: implicitEnumBaseName(def.members),
+      };
+    } else if (def.kind === "SubrangeDefinition") {
+      current = def.baseType;
+    } else if (def.kind === "TypeReference") {
+      current = def;
+    } else {
+      return other;
+    }
+  }
+  return other;
+}
+
+/** The TYPEs of the sources, then those the symbol tables hold of the libraries. */
+function typeLookup(ast: CompilationUnit, tables?: SymbolTables): TypeLookup {
+  return (upper) =>
+    declarationNamed(ast.types, upper) ??
+    tables?.lookupType(upper)?.declaration;
 }
 
 /**
  * Collect variable names and types from var blocks (only VAR, VAR_INPUT, VAR_OUTPUT).
  */
-function collectVarsFromBlocks(varBlocks: VarBlock[]): ReplVar[] {
+function collectVarsFromBlocks(
+  varBlocks: VarBlock[],
+  lookup: TypeLookup,
+): ReplVar[] {
   const vars: ReplVar[] = [];
   for (const block of varBlocks) {
     // Include VAR, VAR_INPUT, VAR_OUTPUT — skip VAR_EXTERNAL, VAR_TEMP, VAR_IN_OUT
@@ -102,7 +182,7 @@ function collectVarsFromBlocks(varBlocks: VarBlock[]): ReplVar[] {
           vars.push({
             name,
             typeName: decl.type.name,
-            tag: getTypeTag(decl.type),
+            ...replTypeOf(decl.type, lookup),
             // The host writes a located constant, so its member is not const
             isConstant: block.isConstant && decl.address === undefined,
           });
@@ -129,6 +209,8 @@ export interface ReplMainGenOptions {
   lineMap?: Map<number, LineMapEntry>;
   /** Line mapping from ST to C++ header for side-by-side alignment */
   headerLineMap?: Map<number, LineMapEntry>;
+  /** The compile's symbol tables, for variables of a library's types */
+  symbolTables?: SymbolTables;
 }
 
 /**
@@ -233,10 +315,11 @@ export function generateReplMain(
 
   const hasConfigurations = projectModel.configurations.length > 0;
 
+  const lookup = typeLookup(ast, options.symbolTables);
   if (hasConfigurations) {
-    generateWithConfiguration(lines, ast, projectModel);
+    generateWithConfiguration(lines, ast, projectModel, lookup);
   } else {
-    generateStandalone(lines, ast, projectModel);
+    generateStandalone(lines, ast, projectModel, lookup);
   }
 
   return lines.join("\n");
@@ -282,8 +365,8 @@ function emitVarDescriptors(
   };
   for (const prog of programs) {
     if (prog.vars.length > 0) {
-      lines.push(`static VarDescriptor ${prog.varsDescName}[] = {`);
-      for (const v of prog.vars) {
+      const descriptors: string[] = [];
+      prog.vars.forEach((v, index) => {
         // The address must name the member as codegen declared it — a variable
         // named after its own type is emitted with a trailing underscore (see
         // member-mangling.ts). The descriptor's display name stays the ST name,
@@ -292,24 +375,40 @@ function emitVarDescriptors(
           ...ctx,
           collisions: collisionsIn(ast, prog.programType),
         });
-        const address = `&${prog.instanceExpr}.${member}`;
+        const object = `${prog.instanceExpr}.${member}`;
         const fields = [
           `"${v.name}"`,
           `VarTypeTag::${v.tag}`,
           v.isConstant
-            ? `const_cast<void*>(static_cast<const void*>(${address}))`
-            : address,
+            ? `const_cast<void*>(static_cast<const void*>(&${object}))`
+            : `&${object}`,
         ];
-        if (v.isConstant || v.tag === "STRING") {
+        const isString = v.tag === "STRING";
+        const { members, range } = v;
+        if (v.isConstant || isString || members || range) {
           fields.push(String(v.isConstant));
         }
-        if (v.tag === "STRING") {
-          fields.push(
-            `strucpp::declared_length(${prog.instanceExpr}.${member})`,
-          );
+        if (isString) fields.push(`strucpp::declared_length(${object})`);
+        if (members) {
+          const table = `${prog.varsDescName}_members_${index}`;
+          lines.push(`static const strucpp::EnumMember ${table}[] = {`);
+          for (const name of members) {
+            lines.push(
+              `    {"${name}", static_cast<uint64_t>(strucpp::enum_type_of<decltype(${object})>::${name})},`,
+            );
+          }
+          lines.push("};");
+          fields.push("0", table, String(members.length));
+        } else if (range) {
+          const bits = (value: bigint): string =>
+            `${BigInt.asUintN(64, value)}ULL`;
+          fields.push("0", "nullptr", "0", "true");
+          fields.push(bits(range.lo), bits(range.hi));
         }
-        lines.push(`    {${fields.join(", ")}},`);
-      }
+        descriptors.push(`    {${fields.join(", ")}},`);
+      });
+      lines.push(`static VarDescriptor ${prog.varsDescName}[] = {`);
+      lines.push(...descriptors);
       lines.push("};");
     } else {
       lines.push(`static VarDescriptor* ${prog.varsDescName} = nullptr;`);
@@ -364,6 +463,7 @@ function generateStandalone(
   lines: string[],
   ast: CompilationUnit,
   _projectModel: ProjectModel,
+  lookup: TypeLookup,
 ): void {
   const programs: ProgramInfo[] = ast.programs.map((prog) => {
     const instanceVar = `prog_${prog.name}`;
@@ -372,7 +472,7 @@ function generateStandalone(
       programType: prog.name,
       instanceExpr: instanceVar,
       varsDescName: `${instanceVar}_vars`,
-      vars: collectVarsFromBlocks(prog.varBlocks),
+      vars: collectVarsFromBlocks(prog.varBlocks, lookup),
       intervalNs: 0,
     };
   });
@@ -400,6 +500,7 @@ function generateWithConfiguration(
   lines: string[],
   ast: CompilationUnit,
   projectModel: ProjectModel,
+  lookup: TypeLookup,
 ): void {
   const config = projectModel.configurations[0];
   if (!config) return;
@@ -429,7 +530,7 @@ function generateWithConfiguration(
           programType: inst.programType,
           instanceExpr: `${configInstanceVar}.${instanceMemberName(inst)}`,
           varsDescName: `vars_${instanceMemberName(inst)}`,
-          vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],
+          vars: astProg ? collectVarsFromBlocks(astProg.varBlocks, lookup) : [],
           intervalNs,
           ...(task.notStarted === true ? { notStarted: true as const } : {}),
           task: task.name,

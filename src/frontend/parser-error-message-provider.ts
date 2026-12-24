@@ -294,6 +294,20 @@ export const stParserErrorMessageProvider: IParserErrorMessageProvider = {
   },
 };
 
+const ACCESS_SPECIFIERS: ReadonlySet<string> = new Set([
+  "PUBLIC",
+  "PRIVATE",
+  "PROTECTED",
+]);
+
+/** Keywords the name they declare follows at once. */
+const DECLARING_KEYWORDS: ReadonlySet<string> = new Set([
+  "FUNCTION",
+  "FUNCTION_BLOCK",
+  "INTERFACE",
+  "PROGRAM",
+]);
+
 /**
  * Internal helper exported for the suggestion layer.  Given a parser
  * rule name and the actual unexpected token, return a short
@@ -317,6 +331,17 @@ export function suggestionForParseError(
   }
   if (tokenName === "Ampersand" && before === "Ampersand") {
     return "The logical AND is written `AND` or `&`, not `&&`.";
+  }
+  if (
+    tokenName !== undefined &&
+    before !== undefined &&
+    ACCESS_SPECIFIERS.has(tokenName) &&
+    DECLARING_KEYWORDS.has(before)
+  ) {
+    return (
+      `\`${tokenName}\` is a keyword of IEC 61131-3 and cannot be the name ` +
+      `declared by ${before}; rename it. An access specifier is not supported here.`
+    );
   }
   // After a colon the name is the type of a declaration
   if (

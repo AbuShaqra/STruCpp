@@ -159,3 +159,24 @@ describe("signs of other notations name the form of ST", () => {
     ).toEqual([]);
   });
 });
+
+describe("an access specifier for a name", () => {
+  it.each([
+    ["FUNCTION_BLOCK Public END_FUNCTION_BLOCK", "PUBLIC", "FUNCTION_BLOCK"],
+    ["FUNCTION Private : INT END_FUNCTION", "PRIVATE", "FUNCTION"],
+    ["PROGRAM Protected END_PROGRAM", "PROTECTED", "PROGRAM"],
+    ["INTERFACE Public END_INTERFACE", "PUBLIC", "INTERFACE"],
+  ])("%s", (source, word, keyword) => {
+    expect(hints(source)[0]).toBe(
+      `\`${word}\` is a keyword of IEC 61131-3 and cannot be the name declared by ${keyword}; rename it. An access specifier is not supported here.`,
+    );
+  });
+
+  it("nothing is said of a specifier in its place", () => {
+    expect(
+      reported(
+        "FUNCTION_BLOCK F VAR PUBLIC x : INT; END_VAR METHOD PRIVATE m x := 1; END_METHOD END_FUNCTION_BLOCK",
+      ),
+    ).toEqual([]);
+  });
+});

@@ -2823,7 +2823,7 @@ function runtimeCollidingNames(
   return names;
 }
 
-/** A compile diagnostic as a library diagnostic: message and location. */
+/** A compile diagnostic as a library diagnostic: message, hint and location. */
 function toLibraryError(e: CompileError): LibraryCompileError {
   const entry: LibraryCompileError = {
     message: e.message,
@@ -2832,6 +2832,7 @@ function toLibraryError(e: CompileError): LibraryCompileError {
   };
   if (e.file !== undefined) entry.file = e.file;
   if (e.library !== undefined) entry.library = e.library;
+  if (e.suggestion !== undefined) entry.suggestion = e.suggestion;
   return entry;
 }
 
