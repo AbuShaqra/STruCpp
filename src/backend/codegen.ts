@@ -15548,6 +15548,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase()) ??
       this.libraryGlobalTypes.get(value.name.toUpperCase());
     return root !== undefined && hasAccess
@@ -15613,6 +15614,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15642,6 +15644,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15676,6 +15679,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -15696,6 +15700,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
@@ -21510,6 +21515,7 @@ export class CodeGenerator {
     const upper = expr.name.toUpperCase();
     let root =
       this.currentScopeVarTypeRefs.get(upper) ??
+      this.inheritedMemberTypeRef(upper) ??
       this.globalDeclType(upper) ??
       this.libraryGlobalTypes.get(upper) ??
       this.namespaceGlobalTypeRef(upper);
@@ -24071,6 +24077,7 @@ export class CodeGenerator {
               ? this.currentFunctionResult
               : undefined) ??
             this.currentScopeVarTypeRefs.get(root) ??
+            this.inheritedMemberTypeRef(root) ??
             this.globalDeclType(root) ??
             this.libraryGlobalTypes.get(root) ??
             this.namespaceGlobalTypeRef(root));
@@ -30296,6 +30303,7 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
+      this.inheritedMemberTypeRef(value.name.toUpperCase()) ??
       this.namespaceGlobalTypeRef(value.name.toUpperCase());
     const type =
       root !== undefined && hasAccess
