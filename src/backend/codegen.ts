@@ -6873,6 +6873,8 @@ export class CodeGenerator {
         this.emit(
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
         );
+      } else {
+        this.emitSubrangeCheck(prop.type, prop.name, prop.name, prop);
       }
       this.withReferenceScope(
         propertyReferenceScope(classScope, prop.name, "SET"),
@@ -10420,27 +10422,41 @@ export class CodeGenerator {
     for (const block of blocks) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
-        // A reference's target holds a value checked already
-        if (this.aliasReferenceKind(decl.type.name) !== undefined) continue;
-        const element = this.subrangeName(this.arrayElementShape(decl.type));
         for (const name of decl.names) {
-          const member = this.localCppName(name);
-          const checked = this.subrangeChecked(
+          this.emitSubrangeCheck(
             decl.type,
-            member,
-            undefined,
+            this.localCppName(name),
             name,
             decl,
           );
-          if (checked !== undefined) {
-            this.emit(`    ${member} = ${checked};`);
-          } else if (element !== undefined) {
-            this.emit(
-              `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(decl)});`,
-            );
-          }
         }
       }
+    }
+  }
+
+  /** The check of a value passed in `member`, when `type` is a subrange or holds elements of one. */
+  private emitSubrangeCheck(
+    type: TypeReference,
+    member: string,
+    name: string,
+    declared: VarDeclaration | PropertyDeclaration,
+  ): void {
+    // A reference's target holds a value checked already
+    if (this.aliasReferenceKind(type.name) !== undefined) return;
+    const element = this.subrangeName(this.arrayElementShape(type));
+    const checked = this.subrangeChecked(
+      type,
+      member,
+      undefined,
+      name,
+      declared,
+    );
+    if (checked !== undefined) {
+      this.emit(`    ${member} = ${checked};`);
+    } else if (element !== undefined) {
+      this.emit(
+        `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(declared)});`,
+      );
     }
   }
 
