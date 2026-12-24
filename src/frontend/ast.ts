@@ -30,8 +30,13 @@ export interface ASTNode {
   /** Owning library of a top-level declaration in a multi-library group compile. */
   libraryOwner?: string;
 
-  /** Spans of `label :` prefixes before this statement; needs feature statement_labels. */
-  statementLabels?: SourceSpan[];
+  /** The `label :` prefixes before this statement; needs feature statement_labels. */
+  statementLabels?: StatementLabel[];
+}
+
+/** A `label :` before a statement. */
+export interface StatementLabel extends SourceSpan {
+  name: string;
 }
 
 /**
@@ -245,7 +250,8 @@ export interface FunctionDeclaration extends ASTNode {
   name: string;
   /** Span of a `;` after the header; needs feature pou_header_semicolon. */
   headerSemicolon?: SourceSpan;
-  returnType: TypeReference;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: TypeReference;
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];

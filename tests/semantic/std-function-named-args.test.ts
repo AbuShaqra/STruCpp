@@ -152,14 +152,13 @@ describe("bindStdFunctionArguments", () => {
     expect(bind("ADD", [arg("IN1", "a"), arg("X3", "b")]).failed).toBe(true);
   });
 
-  it("warns on '=>' to an input and still binds it", () => {
+  it("refuses '=>' to an input", () => {
     const r = bind("MID", [arg("IN", "s"), arg("L", "l", true), arg("P", "p")]);
     expect(values(r.ordered)).toEqual(["s", "l", "p"]);
     expect(r.issues).toEqual([
       expect.objectContaining({
-        severity: "warning",
-        message:
-          "Output argument '=>' used for input parameter 'l' — did you mean ':='?",
+        severity: "error",
+        message: "'L' is no VAR_OUTPUT: give it with ':=', not '=>'",
       }),
     ]);
   });

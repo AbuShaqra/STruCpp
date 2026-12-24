@@ -547,6 +547,8 @@ interface UndeclaredVarContext {
   programName?: string;
   methodName?: string;
   propertyName?: string;
+  /** The body's POU, when it has no result: its own name is no variable there. */
+  valueless?: "FUNCTION" | "METHOD" | "ACTION";
   /** Test bodies only (the type checker never sees them): report a CONTINUE outside a loop. */
   checkContinue?: boolean;
   /** Loops enclosing the statements being walked. */
@@ -1023,6 +1025,8 @@ export class SemanticAnalyzer {
     this.validateNoGlobalPrograms(ast);
     this.refuseNestedProgramArrays(ast.types, ast);
     this.validateDeclaredEno(ast);
+    this.warnMisplacedEnEno(ast);
+    this.warnStatementLabels(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
     this.validateMethodCppNames(ast);
@@ -1341,6 +1345,73 @@ export class SemanticAnalyzer {
           });
         }
       }
+    }
+  }
+
+  /** A statement label written twice in one body, or named as a variable there. */
+  private warnStatementLabels(ast: CompilationUnit): void {
+    if (!hasFeature(this.features, FEATURES.statement_labels)) return;
+    this.forEachPouBody(ast, (body, scope) => {
+      const seen = new Set<string>();
+      for (const root of body) {
+        walkAST(root, (node) => {
+          for (const label of node.statementLabels ?? []) {
+            const upper = label.name.toUpperCase();
+            const twice = seen.has(upper);
+            seen.add(upper);
+            const kind = scope.lookup(upper)?.kind;
+            if (!twice && kind !== "variable" && kind !== "constant") continue;
+            this.addWarning(
+              twice
+                ? `The label '${label.name}' is declared more than once in this body`
+                : `The label '${label.name}' has the name of a variable`,
+              label.startLine,
+              label.startCol,
+              label.file,
+            );
+          }
+        });
+      }
+    });
+  }
+
+  /**
+   * A local or VAR_OUTPUT named EN, or a VAR_INPUT or VAR_IN_OUT named ENO:
+   * `EN :=` and `ENO =>` of a call reach the implicit EN and ENO, not these.
+   */
+  private warnMisplacedEnEno(ast: CompilationUnit): void {
+    const check = (varBlocks: readonly VarBlock[]): void => {
+      for (const { blockType, declarations } of varBlocks) {
+        const misplaced =
+          blockType === "VAR_INPUT"
+            ? ["ENO"]
+            : blockType === "VAR_IN_OUT"
+              ? ["EN", "ENO"]
+              : blockType === "VAR_EXTERNAL"
+                ? []
+                : ["EN"];
+        for (const { names, sourceSpan: at } of declarations) {
+          for (const name of names) {
+            const upper = name.toUpperCase();
+            if (!misplaced.includes(upper)) continue;
+            this.addWarning(
+              `'${name}' declared in ${blockType} is not the ${upper} of a call, which is ${upper === "EN" ? "VAR_INPUT EN" : "VAR_OUTPUT ENO"} : BOOL: '${upper} ${upper === "EN" ? ":=" : "=>"}' does not reach it`,
+              at.startLine,
+              at.startCol,
+              at.file,
+            );
+          }
+        }
+      }
+    };
+    for (const pou of [...ast.functions, ...ast.programs]) check(pou.varBlocks);
+    for (const fb of ast.functionBlocks) check(fb.varBlocks);
+    for (const { methods } of [
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.programs,
+    ]) {
+      for (const method of methods) check(method.varBlocks);
     }
   }
 
@@ -3309,14 +3380,15 @@ export class SemanticAnalyzer {
     for (const funcDecl of ast.functions) {
       this.refuseVariableNamedAsFunction(funcDecl);
       try {
-        const returnType = this.resolveVarType(
-          funcDecl.returnType.name.toUpperCase(),
-        );
+        const returnType =
+          funcDecl.returnType === undefined
+            ? undefined
+            : this.resolveVarType(funcDecl.returnType.name.toUpperCase());
         this.symbolTables.globalScope.defineOrReplace({
           name: funcDecl.name,
           kind: "function",
           declaration: funcDecl,
-          returnType,
+          ...(returnType !== undefined ? { returnType } : {}),
           parameters: [],
         });
 
@@ -8603,7 +8675,7 @@ export class SemanticAnalyzer {
     const satisfied = new Set<string>();
     const positional: Argument[] = [];
     for (const arg of userArgs) {
-      if (arg.isOutput) continue; // `=> var` outputs don't fill inputs
+      // `a => x` of an input is refused as such
       if (arg.name !== undefined) satisfied.add(arg.name.toUpperCase());
       else positional.push(arg);
     }
@@ -9796,10 +9868,12 @@ export class SemanticAnalyzer {
     // Functions — var blocks + return type
     for (const func of ast.functions) {
       validateVarBlocks(func.varBlocks, `FUNCTION '${func.name}'`);
-      this.validateSingleTypeReference(
-        func.returnType,
-        `FUNCTION '${func.name}' return type`,
-      );
+      if (func.returnType) {
+        this.validateSingleTypeReference(
+          func.returnType,
+          `FUNCTION '${func.name}' return type`,
+        );
+      }
     }
 
     // Function blocks — var blocks, methods, properties, EXTENDS, IMPLEMENTS
@@ -10207,6 +10281,7 @@ export class SemanticAnalyzer {
     }
     for (const func of ast.functions) {
       blocks(func.varBlocks, parameters, `FUNCTION ${func.name.toUpperCase()}`);
+      if (func.returnType === undefined) continue;
       // A result is storage of its own: fixed bounds (inline or an ARRAY type)
       const resultElement = this.arrayElementVla(func.returnType, types);
       if (resultElement !== undefined) {
@@ -10229,7 +10304,7 @@ export class SemanticAnalyzer {
         func.returnType.arrayDimensions !== undefined &&
         !this.resultElementVlaRefused(func.returnType, types)
       ) {
-        this.checkInlineArrayResult(func);
+        this.checkInlineArrayResult(func, func.returnType);
       }
     }
     for (const owner of [...ast.interfaces, ...ast.functionBlocks]) {
@@ -10314,11 +10389,14 @@ export class SemanticAnalyzer {
    * --dialect iec-3 and --strict; accepted in every mode with the feature
    * inline_array_result.
    */
-  private checkInlineArrayResult(func: FunctionDeclaration): void {
+  private checkInlineArrayResult(
+    func: FunctionDeclaration,
+    returnType: TypeReference,
+  ): void {
     this.checkInlineArrayResultOf(
       "FUNCTION",
       func.name,
-      func.returnType,
+      returnType,
       func.sourceSpan,
     );
   }
@@ -11721,6 +11799,12 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
     visit: (body: Statement[], scope: Scope, ctx: UndeclaredVarContext) => void,
   ): void {
+    const valueless = (
+      method: MethodDeclaration,
+    ): Pick<UndeclaredVarContext, "valueless"> =>
+      method.returnType !== undefined
+        ? {}
+        : { valueless: method.fromAction === true ? "ACTION" : "METHOD" };
     // Programs
     for (const prog of ast.programs) {
       const scope = this.symbolTables.getProgramScope(prog.name);
@@ -11734,6 +11818,7 @@ export class SemanticAnalyzer {
           visit(method.body, methodScope ?? scope, {
             programName: prog.name,
             methodName: method.name,
+            ...valueless(method),
           });
         }
       }
@@ -11745,6 +11830,7 @@ export class SemanticAnalyzer {
       if (scope) {
         visit(func.body, scope, {
           functionName: func.name,
+          ...(func.returnType === undefined ? { valueless: "FUNCTION" } : {}),
         });
       }
     }
@@ -11764,6 +11850,7 @@ export class SemanticAnalyzer {
           visit(method.body, methodScope ?? scope, {
             fbName: fb.name,
             methodName: method.name,
+            ...valueless(method),
           });
         }
         for (const prop of fb.properties) {
@@ -12922,6 +13009,23 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** Whether `upper` can only name the POU being walked, which has no result. */
+  private namesValuelessPou(
+    upper: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): boolean {
+    if (ctx.valueless === undefined) return false;
+    const { functionName, methodName, ...outer } = ctx;
+    if (upper !== (methodName ?? functionName)?.toUpperCase()) return false;
+    const hit = scope.lookup(upper);
+    return (
+      (hit === undefined || hit.kind === "function") &&
+      !this.enumMemberMap.has(upper) &&
+      !this.isContextName(upper, outer)
+    );
+  }
+
   /**
    * Check whether a name is declared in the current scope chain or context.
    */
@@ -12932,6 +13036,15 @@ export class SemanticAnalyzer {
     sourceSpan: { startLine: number; startCol: number; file?: string },
   ): void {
     const upper = name.toUpperCase();
+    if (this.namesValuelessPou(upper, scope, ctx)) {
+      this.addError(
+        `${ctx.valueless} '${name}' has no result: its name is no variable in its body`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+      return;
+    }
     if (this.qualifiedOnlyInternalNames.has(upper)) {
       const hit = scope.lookup(upper);
       const globalLocal = this.symbolTables.globalScope.lookupLocal(upper);

@@ -1159,7 +1159,7 @@ class TestFunctionGenerator {
   ): void {
     const name = stmt.functionName;
     const astFunc = this.astFunctionMap.get(name.toUpperCase());
-    if (astFunc) {
+    if (astFunc?.returnType !== undefined) {
       // Use production codegen for correct signature
       const sig = this.testCodegen.generateFunctionSignature(astFunc);
       const params = sig.params
@@ -1174,7 +1174,7 @@ class TestFunctionGenerator {
       const value = this.testCodegen.emitMockedResult(
         stmt.returnValue,
         sig.returnType,
-        astFunc,
+        { name: astFunc.name, returnType: astFunc.returnType },
       );
       // Static: the replacement is a function pointer, which captures nothing
       lines.push(

@@ -403,7 +403,7 @@ END_PROGRAM`,
       ]);
     });
 
-    it("should warn when => is used on a VAR_INPUT parameter", () => {
+    it("should refuse => on a VAR_INPUT parameter", () => {
       const result = compile(`
         FUNCTION Divide : INT
           VAR_INPUT dividend : INT := 0; divisor : INT; END_VAR
@@ -418,12 +418,9 @@ END_PROGRAM`,
         END_PROGRAM
       `);
 
-      expect(result.success).toBe(true);
-      const directionWarnings = result.warnings.filter((w) =>
-        w.message.includes("did you mean"),
-      );
-      expect(directionWarnings.length).toBe(1);
-      expect(directionWarnings[0]!.message).toContain("dividend");
+      expect(result.errors.map((e) => e.message)).toEqual([
+        "'dividend' is no VAR_OUTPUT: give it with ':=', not '=>'",
+      ]);
     });
   });
 
@@ -784,7 +781,7 @@ describe("Codegen - omitted inputs take their default", () => {
       PROGRAM Main
         VAR r : INT; fb : FB_U; END_VAR
         r := F_T(1);
-        r := fb.U(1);
+        r := fb.U(k := 1);
       END_PROGRAM
     `);
     expect(result.cppCode).not.toMatch(/F_T\(1, \)/);
@@ -794,7 +791,7 @@ describe("Codegen - omitted inputs take their default", () => {
     expect(result.cppCode).toContain("FB.U(1, ST_P(), IEC_E_M())");
   });
 
-  it("pads a positional method call with defaults and an output temporary", () => {
+  it("pads a method call with defaults and an output temporary", () => {
     const result = compileAndCheck(`${types}
       FUNCTION_BLOCK FB_X
       METHOD M : INT
@@ -803,7 +800,7 @@ describe("Codegen - omitted inputs take their default", () => {
         M := x;
       END_METHOD
       METHOD Run : INT
-        Run := M(1);
+        Run := M(x := 1);
       END_METHOD
       END_FUNCTION_BLOCK
       PROGRAM Main

@@ -169,11 +169,13 @@ import {
 } from "./enum-name-clash.js";
 import {
   dividesMixedSigns,
+  isEnEnoArgument,
   isNegation,
   stripEnEno,
   walkAST,
 } from "../ast-utils.js";
 import { hintFeatures } from "./feature-hints.js";
+import { accessSteps } from "../library/constant-values.js";
 import {
   addressFit,
   addressMisuse,
@@ -730,11 +732,22 @@ function callInputsOfBlocks(blocks: readonly VarBlock[]): CallInput[] {
 /** A parameter of a call, in declaration order (VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT). */
 interface CallParameter {
   name: string;
+  /** An input without an initial value, which a call has to give. */
+  required?: true;
   /** Its place among all the POU's parameters, as a positional argument binds it. */
   position: number;
   output: boolean;
   /** The input record, for a parameter that is not a VAR_OUTPUT. */
   input?: CallInput;
+}
+
+/** Whether `decl` of `block` is an input that neither an initial value nor an attribute fills. */
+function isRequiredInput(block: VarBlock, decl: VarDeclaration): boolean {
+  return (
+    block.blockType === "VAR_INPUT" &&
+    decl.initialValue === undefined &&
+    decl.implicitParameter === undefined
+  );
 }
 
 /** Every parameter of one POU's blocks, in declaration order. */
@@ -754,6 +767,7 @@ function callParametersOfBlocks(blocks: readonly VarBlock[]): CallParameter[] {
           name,
           position,
           output,
+          ...(isRequiredInput(b, d) ? { required: true as const } : {}),
           ...(output
             ? {}
             : {
@@ -1020,6 +1034,85 @@ const REAL_OF_INTEGER = new Set([
   "ROUND",
   "TRUNC",
 ]);
+
+/** An index of a StoredPath: its value where constant, else the plain variable it is, if any. */
+interface StoredIndex {
+  value?: bigint;
+  name?: string;
+}
+
+/** A variable, or a member or element of one, reached without a pointer. */
+interface StoredPath {
+  root: string;
+  steps: Array<string | StoredIndex>;
+  /** As written, upper-cased, a computed index as `...`. */
+  text: string;
+}
+
+/** The storage `e` names, or undefined for a dereference and what is no variable. */
+function storedPath(
+  e: Expression,
+  constant: (index: Expression) => bigint | undefined,
+): StoredPath | undefined {
+  if (e.kind !== "VariableExpression") return undefined;
+  if (e.isDereference) return undefined;
+  const root = e.name.toUpperCase();
+  const path: StoredPath = { root, steps: [], text: root };
+  for (const step of accessSteps(e)) {
+    if (step.kind === "dereference") return undefined;
+    if (step.kind === "field") {
+      const name = step.name.toUpperCase();
+      path.steps.push(name);
+      path.text += `.${name}`;
+      continue;
+    }
+    const shown: string[] = [];
+    for (const index of step.indices) {
+      const inner = unparenthesized(index);
+      const value = constant(index);
+      const name =
+        inner.kind === "VariableExpression" && accessSteps(inner).length === 0
+          ? inner.name.toUpperCase()
+          : undefined;
+      path.steps.push(
+        value !== undefined ? { value } : name !== undefined ? { name } : {},
+      );
+      shown.push(value === undefined ? "..." : String(value));
+    }
+    path.text += `[${shown.join(", ")}]`;
+  }
+  return path;
+}
+
+/** Whether the storage of two paths overlaps; `counts`: whether an index may have a value. */
+function pathsOverlap(
+  a: StoredPath,
+  b: StoredPath,
+  counts: (index: StoredIndex, value: bigint) => boolean,
+): "yes" | "maybe" | "no" {
+  if (a.root !== b.root) return "no";
+  let certain = true;
+  const shared = Math.min(a.steps.length, b.steps.length);
+  for (let i = 0; i < shared; i++) {
+    const x = a.steps[i]!;
+    const y = b.steps[i]!;
+    if (typeof x === "string" || typeof y === "string") {
+      if (x !== y) return "no";
+      continue;
+    }
+    if (x.value !== undefined && y.value !== undefined) {
+      if (x.value !== y.value) return "no";
+      continue;
+    }
+    if (x.value !== undefined && !counts(y, x.value)) return "no";
+    if (y.value !== undefined && !counts(x, y.value)) return "no";
+    certain = false;
+  }
+  return certain ? "yes" : "maybe";
+}
+
+/** Types a FOR bound cannot have that a conversion would still take. */
+const FOR_BOUND_REFUSED = new Set(["REAL", "LREAL", "BOOL", "BIT"]);
 
 /** Elementary types with no integer value: dates, times and strings. */
 const NO_INTEGER_VALUE = new Set([
@@ -1313,6 +1406,12 @@ type OutputParams = Array<{
   output: boolean;
   fromLibrary?: boolean;
 }>;
+
+/** The upper-cased names of a callee's parameters: VAR_INPUT and VAR_IN_OUT, and VAR_OUTPUT. */
+interface ArgumentDirections {
+  inputs: ReadonlySet<string>;
+  outputs: ReadonlySet<string>;
+}
 
 /** A METHOD's or FUNCTION's VAR_INPUT, VAR_IN_OUT and VAR_OUTPUT, in order. */
 type MethodParams = Array<{
@@ -1963,6 +2062,15 @@ export class TypeChecker {
       },
       value: mock.returnValue,
     };
+    if (fn.returnType === undefined) {
+      this.addError(
+        `FUNCTION '${fn.name}' has no result: MOCK_FUNCTION has none to replace`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
     this.currentReturn = { name: fn.name, type: fn.returnType };
     this.checkStatements([store], new SymbolScope("mock", scope));
     this.currentReturn = undefined;
@@ -2022,10 +2130,8 @@ export class TypeChecker {
       this.methodCallArgumentsOf(owner, expr.methodName) ??
       this.callMethodParametersOf(owner, expr.methodName);
     if (params !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(
-          params.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-        ),
+      this.refuseArgumentDirections(
+        this.argumentDirections(params),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -2760,7 +2866,9 @@ export class TypeChecker {
       if (scope) {
         this.checkVarBlocks(func.varBlocks, scope);
         this.checkAddressInitialOrder(func.varBlocks);
-        this.currentReturn = { name: func.name, type: func.returnType };
+        if (func.returnType) {
+          this.currentReturn = { name: func.name, type: func.returnType };
+        }
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
         this.warnEscapingAddresses(func, scope);
@@ -5466,7 +5574,7 @@ export class TypeChecker {
     if (name.includes(".") || call.instance !== undefined) return undefined;
     const fn = this.symbolTables.lookupFunction(name);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return fn.returnType.typeKind === "elementary" ? 0 : undefined;
+      return fn.returnType?.typeKind === "elementary" ? 0 : undefined;
     }
     // SEL, MUX and MOVE pass on a value, which may be an ARRAY
     if (name === "SEL" || name === "MUX" || name === "MOVE") {
@@ -11017,7 +11125,7 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     const fn = this.symbolTables.lookupFunction(upper);
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
-      return isGenericGroupType(fn.returnType)
+      return fn.returnType === undefined || isGenericGroupType(fn.returnType)
         ? undefined
         : this.numericOperandKind(expr, fn.returnType, scope);
     }
@@ -16018,6 +16126,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    this.checkFunctionArgumentList(expr, scope);
     if (this.declaresAnyInputs()) {
       this.wrapAnyArguments(
         expr.arguments,
@@ -16292,7 +16401,11 @@ export class TypeChecker {
       }
     }
     {
-      if (this.isFBInstanceCall(expr, scope)) {
+      if (
+        this.isFBInstanceCall(expr, scope) ||
+        this.ownMethod(expr.functionName) !== undefined ||
+        expr.functionName.includes(".")
+      ) {
         this.checkEnArgument(expr.arguments, scope);
       }
       this.checkStrictArguments(
@@ -16377,6 +16490,7 @@ export class TypeChecker {
     // only its own signature takes (OSCAT's ROUND(IN, N)).
     const overload = this.libraryOverload(expr);
     if (overload) {
+      if (overload.returnType === undefined) return undefined;
       const result = this.libraryStructResult(overload.returnType);
       expr.resolvedType = result;
       return result;
@@ -16429,6 +16543,7 @@ export class TypeChecker {
           return real;
         }
       }
+      if (funcSymbol.returnType === undefined) return undefined;
       let returnType = this.libraryStructResult(funcSymbol.returnType);
       // A stdlib overload returns a generic constraint (NOT -> ANY_BIT). When
       // the result type follows the first argument, use the operand's
@@ -16740,6 +16855,8 @@ export class TypeChecker {
         owner?.name !== undefined
           ? this.methodCallArgumentsOf(owner.name, expr.methodName)
           : undefined;
+      this.checkMethodArgumentList(expr, owner?.name, chainParams);
+      this.checkEnArgument(expr.arguments, scope);
       const chainBinding =
         chainParams === undefined
           ? undefined
@@ -16830,6 +16947,8 @@ export class TypeChecker {
       methodOwner !== undefined
         ? this.methodCallArgumentsOf(methodOwner, expr.methodName)
         : undefined;
+    this.checkMethodArgumentList(expr, methodOwner, methodParams);
+    this.checkEnArgument(expr.arguments, scope);
     const methodBinding =
       methodParams === undefined
         ? undefined
@@ -17631,7 +17750,13 @@ export class TypeChecker {
         }
       }
     }
-    this.refuseNamedOutputInputs(outputNames, allArgs);
+    this.refuseArgumentDirections(
+      {
+        outputs: outputNames,
+        inputs: new Set([...names].filter((n) => !outputNames.has(n))),
+      },
+      allArgs,
+    );
     for (const arg of allArgs) {
       if (arg.name === undefined) continue;
       const upper = arg.name.toUpperCase();
@@ -24868,8 +24993,8 @@ export class TypeChecker {
         ? this.methodParameters(library.method)
         : undefined);
     if (params === undefined) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -26713,7 +26838,9 @@ export class TypeChecker {
         if (controlType !== undefined) {
           this.setForComparison(stmt, controlType, scope);
         }
-        for (const [label, bound, boundType] of enumControl ? [] : bounds) {
+        // An enumeration that cannot count is refused as the control variable
+        const boundsChecked = !enumControl && controlType?.typeKind !== "enum";
+        for (const [label, bound, boundType] of boundsChecked ? bounds : []) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
           // The control variable is refused below, not its own values
           if (
@@ -26931,49 +27058,42 @@ export class TypeChecker {
               );
             }
           }
-          // Validate start/end compatibility with control variable
-          // Use warnings instead of errors — CODESYS is lenient with FOR bounds
-          if (
-            ctrlType &&
-            startType &&
-            !addressBound.has(stmt.start) &&
-            !refusedBound.has(stmt.start) &&
-            !this.isUntypedNumericLiteral(stmt.start) &&
-            !this.selectsIntegerConstants(stmt.start)
-          ) {
+          // Start, end and step are integers of the control variable's type
+          for (const [label, bound, boundType] of bounds) {
             if (
-              ctrlType.typeKind === "elementary" &&
-              startType.typeKind === "elementary" &&
-              !_isAssignable(ctrlType, startType)
+              bound === undefined ||
+              boundType === undefined ||
+              !ctrlType ||
+              addressBound.has(bound) ||
+              refusedBound.has(bound) ||
+              ctrlType.typeKind !== "elementary" ||
+              boundType.typeKind !== "elementary"
             ) {
-              this.addWarning(
-                `FOR start value type ${typeNameUtil(startType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`,
-                stmt.start.sourceSpan.startLine,
-                stmt.start.sourceSpan.startCol,
-                stmt.start.sourceSpan.file,
-              );
+              continue;
+            }
+            const base = this.elementaryAliasBase(boundType);
+            const noInteger =
+              this.integerOrBitBase(ctrlType) !== undefined &&
+              FOR_BOUND_REFUSED.has(typeNameUtil(base).toUpperCase());
+            if (
+              !noInteger &&
+              (label === "step" ||
+                this.isUntypedNumericLiteral(bound) ||
+                this.selectsIntegerConstants(bound) ||
+                _isAssignable(ctrlType, boundType))
+            ) {
+              continue;
+            }
+            const { startLine, startCol, file } = bound.sourceSpan;
+            const message = `FOR ${label} value type ${typeNameUtil(boundType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`;
+            if (noInteger && (this.strict || this.inOutErrors)) {
+              this.addError(message, startLine, startCol, file);
+            } else {
+              this.addWarning(message, startLine, startCol, file);
             }
           }
-          if (
-            ctrlType &&
-            endType &&
-            !addressBound.has(stmt.end) &&
-            !refusedBound.has(stmt.end) &&
-            !this.isUntypedNumericLiteral(stmt.end) &&
-            !this.selectsIntegerConstants(stmt.end)
-          ) {
-            if (
-              ctrlType.typeKind === "elementary" &&
-              endType.typeKind === "elementary" &&
-              !_isAssignable(ctrlType, endType)
-            ) {
-              this.addWarning(
-                `FOR end value type ${typeNameUtil(endType)} is not compatible with control variable type ${typeNameUtil(ctrlType)}`,
-                stmt.end.sourceSpan.startLine,
-                stmt.end.sourceSpan.startCol,
-                stmt.end.sourceSpan.file,
-              );
-            }
+          if (ctrlType && (level === "none" || level === "reference_to")) {
+            this.warnEndlessFor(stmt, spelled, ctrlType, scope);
           }
         }
         this.checkLoopBody(stmt.body, scope);
@@ -27485,6 +27605,94 @@ export class TypeChecker {
   }
 
   /**
+   * A FOR loop whose constants keep it from ending: an increment of 0, or an
+   * end value at or past the limit of the control variable's type, which wraps
+   * around before it is greater. An EXIT or RETURN in the body may end it.
+   */
+  private warnEndlessFor(
+    stmt: ForStatement,
+    spelled: string,
+    control: IECType,
+    scope: Scope,
+  ): void {
+    const base = this.integerOrBitBase(control);
+    const range =
+      base === undefined
+        ? undefined
+        : (integerTypeRange(base) ?? bitStringRange(base));
+    // A subrange faults at its own limits
+    if (base === undefined || range === undefined) return;
+    if (
+      this.symbolTables.lookupType(typeNameUtil(control))?.declaration
+        ?.definition.kind === "SubrangeDefinition"
+    ) {
+      return;
+    }
+    let leaves = false;
+    for (const root of stmt.body) {
+      walkAST(root, (node) => {
+        if (node.kind === "ExitStatement" || node.kind === "ReturnStatement") {
+          leaves = true;
+        }
+      });
+    }
+    if (leaves) return;
+    const constant = (e: Expression): bigint | undefined => {
+      const real = this.realLiteralValue(e);
+      return real !== undefined
+        ? BigInt(Math.trunc(real))
+        : (this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope));
+    };
+    const start = constant(stmt.start);
+    const end = constant(stmt.end);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    if (step === undefined) return;
+    const warn = (message: string, at: Expression): void => {
+      const { startLine, startCol, file } = at.sourceSpan;
+      this.addWarning(message, startLine, startCol, file);
+    };
+    const down = step < 0n;
+    const runs =
+      start === undefined ||
+      end === undefined ||
+      (down ? start >= end : start <= end);
+    if (!runs) return;
+    if (step === 0n) {
+      warn(
+        "The increment of the FOR loop is 0: it does not end by its end value",
+        stmt.step ?? stmt.end,
+      );
+      return;
+    }
+    if (end === undefined) return;
+    // Compared as LINT, a 64-bit unsigned end from 2**63 on is negative
+    if (range.max > 0x7fffffffffffffffn && end > 0x7fffffffffffffffn) return;
+    if (down ? end > range.min : end < range.max) return;
+    const past = down ? end < range.min : end > range.max;
+    warn(
+      past
+        ? `FOR end value ${end} is outside ${base}, the type of control variable '${spelled}': the loop does not end there`
+        : `FOR end value ${end} is the ${down ? "smallest" : "largest"} value of ${base}, the type of control variable '${spelled}': the loop does not end there`,
+      stmt.end,
+    );
+  }
+
+  /** The value of a REAL literal, also signed or in parentheses. */
+  private realLiteralValue(e: Expression): number | undefined {
+    const inner = unparenthesized(e);
+    if (inner.kind === "UnaryExpression" && inner.operator === "-") {
+      const value = this.realLiteralValue(inner.operand);
+      return value === undefined ? undefined : -value;
+    }
+    return inner.kind === "LiteralExpression" &&
+      inner.literalType === "REAL" &&
+      typeof inner.value === "number" &&
+      Number.isFinite(inner.value)
+      ? inner.value
+      : undefined;
+  }
+
+  /**
    * IEC 61131-3 7.3.3.4.2: the repeated statements of a FOR loop do not alter
    * its control variable, or a variable its final value or increment reads
    * (not as the argument of UPPER_BOUND, LOWER_BOUND or SIZEOF). Only a
@@ -27494,16 +27702,10 @@ export class TypeChecker {
    * under iec-3 it replaces the Ed. 3 warning at the same place.
    */
   private checkForAlterations(stmt: ForStatement, scope: Scope): void {
-    const bare = (e: Expression): string | undefined =>
-      e.kind === "VariableExpression" &&
-      e.subscripts.length === 0 &&
-      e.fieldAccess.length === 0 &&
-      !e.isDereference &&
-      (e.accessChain?.length ?? 0) === 0
-        ? e.name.toUpperCase()
-        : undefined;
+    const constant = (e: Expression): bigint | undefined =>
+      this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope);
     const control = stmt.controlVariable.toUpperCase();
-    const boundReads = new Set<string>();
+    const reads: StoredPath[] = [];
     for (const bound of [stmt.end, stmt.step]) {
       if (bound === undefined) continue;
       walkAST(bound, (node) => {
@@ -27518,25 +27720,35 @@ export class TypeChecker {
             return false;
           }
         }
-        const name = bare(node as Expression);
-        if (name !== undefined) boundReads.add(name);
+        const path = storedPath(node as Expression, constant);
+        if (path !== undefined && path.root !== control) reads.push(path);
         return undefined;
       });
     }
-    boundReads.delete(control);
+    // An index that is the control variable: which constants it cannot be
+    const start = constant(stmt.start);
+    const step = stmt.step === undefined ? 1n : constant(stmt.step);
+    const counts = (index: StoredIndex, value: bigint): boolean =>
+      index.name !== control ||
+      start === undefined ||
+      step === undefined ||
+      (step >= 0n ? value >= start : value <= start);
     const reported = new Set<string>();
-    const report = (name: string, node: { sourceSpan: SourceSpan }): void => {
+    const report = (
+      altered: { name: string; certain: boolean },
+      node: { sourceSpan: SourceSpan },
+    ): void => {
       const site = `${node.sourceSpan.startLine}:${node.sourceSpan.startCol}`;
       if (reported.has(site)) return;
       reported.add(site);
-      const message =
-        name === control
-          ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
-          : `The FOR loop alters '${name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
+      const isControl = altered.name === control;
+      const message = isControl
+        ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
+        : `The FOR loop ${altered.certain ? "alters" : "may alter"} '${altered.name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
       const span = node.sourceSpan;
-      if (this.strict || this.inOutErrors) {
+      if (altered.certain && (this.strict || this.inOutErrors)) {
         this.addError(message, span.startLine, span.startCol, span.file);
-        if (name === control) {
+        if (isControl) {
           this.forAlterationSites.add(
             `${span.file ?? ""}:${span.startLine}:${span.startCol}`,
           );
@@ -27550,18 +27762,33 @@ export class TypeChecker {
         );
       }
     };
-    const watched = (name: string | undefined): name is string =>
-      name !== undefined && (name === control || boundReads.has(name));
+    /** What a store to `path` alters: the control variable or a read of the bounds. */
+    const alters = (
+      path: StoredPath | undefined,
+    ): { name: string; certain: boolean } | undefined => {
+      if (path === undefined) return undefined;
+      if (path.root === control) return { name: control, certain: true };
+      let possible: string | undefined;
+      for (const read of reads) {
+        const overlap = pathsOverlap(read, path, counts);
+        if (overlap === "yes") return { name: read.text, certain: true };
+        if (overlap === "maybe") possible ??= read.text;
+      }
+      return possible === undefined
+        ? undefined
+        : { name: possible, certain: false };
+    };
     for (const root of stmt.body) {
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
           const target = (node as AssignmentStatement).target;
-          const name = bare(target);
-          if (watched(name)) report(name, target);
+          const altered = alters(storedPath(target, constant));
+          if (altered) report(altered, target);
         } else if (node.kind === "ForStatement") {
           const inner = node as ForStatement;
           const name = inner.controlVariable.toUpperCase();
-          if (watched(name)) report(name, inner);
+          const altered = alters({ root: name, steps: [], text: name });
+          if (altered) report(altered, inner);
         } else if (
           node.kind === "FunctionCallExpression" ||
           node.kind === "MethodCallExpression"
@@ -27579,9 +27806,9 @@ export class TypeChecker {
             : [];
           let position = 0;
           for (const arg of args) {
-            const name = bare(arg.value);
+            const altered = alters(storedPath(arg.value, constant));
             if (arg.isOutput) {
-              if (watched(name)) report(name, arg.value);
+              if (altered) report(altered, arg.value);
               continue;
             }
             const param =
@@ -27590,12 +27817,12 @@ export class TypeChecker {
                 : callee?.params.find(
                     (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
                   );
-            if (callee === undefined || !watched(name)) continue;
+            if (callee === undefined || altered === undefined) continue;
             if (
               param?.input?.inOut === true &&
               assignsName(callee.body, param.name)
             ) {
-              report(name, arg.value);
+              report(altered, arg.value);
             }
           }
         }
@@ -31840,6 +32067,10 @@ export class TypeChecker {
       }
       this.validateInOutArgument(input, arg, scope);
     });
+    for (const arg of userArgs) {
+      // `z => x` is refused as such
+      if (arg.isOutput) bound.add(arg.name?.toUpperCase() ?? "");
+    }
     for (const input of inputs) {
       if (!input.inOut || bound.has(input.name.toUpperCase())) continue;
       this.inOutDiagnostic(
@@ -34831,10 +35062,8 @@ export class TypeChecker {
       if (params === undefined) {
         const dotted = this.dottedCallParameters(expr.functionName, scope);
         if (dotted !== undefined) {
-          this.refuseNamedOutputInputs(
-            new Set(
-              dotted.filter((p) => p.output).map((p) => p.name.toUpperCase()),
-            ),
+          this.refuseArgumentDirections(
+            this.argumentDirections(dotted),
             expr.arguments,
             expr.omittedArguments,
           );
@@ -34934,23 +35163,50 @@ export class TypeChecker {
       );
   }
 
+  /** The upper-cased names of `params` by direction, an in/out being an input. */
+  private argumentDirections(
+    params: ReadonlyArray<{ name: string; output: boolean }>,
+  ): ArgumentDirections {
+    const named = (output: boolean): Set<string> =>
+      new Set(
+        params
+          .filter((p) => p.output === output)
+          .map((p) => p.name.toUpperCase()),
+      );
+    return { inputs: named(false), outputs: named(true) };
+  }
+
+  /** argumentDirections of the function block or PROGRAM `typeName`. */
+  private blockArgumentDirections(typeName: string): ArgumentDirections {
+    const outputs = new Set(
+      this.fbOutputsOf(typeName).map((o) => o.name.toUpperCase()),
+    );
+    const names = this.fbParameterNames(this.aliasBase(typeName)) ?? [];
+    return {
+      outputs,
+      inputs: new Set([...names].filter((n) => !outputs.has(n))),
+    };
+  }
+
   /**
-   * A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are
-   * captured with `=>`. An omitted `Q :=` / `Q := ,` is an unconnected output.
+   * A named argument of the wrong direction: `o := v` to a VAR_OUTPUT, which
+   * `=>` captures, or `i => v` of a VAR_INPUT or VAR_IN_OUT, which `:=` gives.
+   * An omitted `Q :=` / `Q := ,` is an unconnected output.
    */
-  private refuseNamedOutputInputs(
-    outputs: ReadonlySet<string>,
+  private refuseArgumentDirections(
+    { inputs, outputs }: ArgumentDirections,
     args: readonly Argument[],
     omitted?: readonly Argument[],
   ): void {
     for (const arg of [...args, ...(omitted ?? [])]) {
-      if (arg.name === undefined || arg.isOutput || arg.omitted === true) {
-        continue;
-      }
+      if (arg.name === undefined || arg.omitted === true) continue;
       const upper = arg.name.toUpperCase();
-      if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
+      if (upper === "EN" || upper === "ENO") continue;
+      if (arg.isOutput ? !inputs.has(upper) : !outputs.has(upper)) continue;
       this.addStrictErrorAt(
-        `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
+        arg.isOutput
+          ? `'${arg.name}' is no VAR_OUTPUT: give it with ':=', not '=>'`
+          : `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
         arg.sourceSpan,
       );
     }
@@ -34963,12 +35219,13 @@ export class TypeChecker {
     scope: Scope,
     omitted?: readonly Argument[],
   ): void {
-    if (params === undefined || !params.some((p) => p.output)) return;
-    this.refuseNamedOutputInputs(
-      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+    if (params === undefined) return;
+    this.refuseArgumentDirections(
+      this.argumentDirections(params),
       args,
       omitted,
     );
+    if (!params.some((p) => p.output)) return;
     const expr = { arguments: args };
     const claimed = claimedArgumentSlots(expr.arguments, omitted);
     const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
@@ -40658,7 +40915,7 @@ export class TypeChecker {
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
       if (fn !== undefined) {
-        const shape = this.referenceShapeOfType(fn.returnType);
+        const shape = fn.returnType && this.referenceShapeOfType(fn.returnType);
         if (shape !== undefined) {
           return shape.chain.length === 0
             ? this.aliasExpandedShape(shape)
@@ -41202,8 +41459,8 @@ export class TypeChecker {
       call,
       this.programCallReceiver(call),
     );
-    this.refuseNamedOutputInputs(
-      this.programOutputNames(program),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(program.name),
       args,
       call.omittedArguments,
     );
@@ -41322,6 +41579,9 @@ export class TypeChecker {
               name: member.name,
               position: position++,
               output: false,
+              ...(!inOut && member.initialValue === undefined
+                ? { required: true as const }
+                : {}),
               input: {
                 name: member.name,
                 type,
@@ -41357,6 +41617,9 @@ export class TypeChecker {
           for (const name of decl.names) {
             params.push({
               name,
+              ...(isRequiredInput(block, decl)
+                ? { required: true as const }
+                : {}),
               position: position++,
               output: false,
               input: {
@@ -41374,6 +41637,288 @@ export class TypeChecker {
       }
     }
     return params.length > 0 ? params : undefined;
+  }
+
+  /** Calls whose argument list checkArgumentList has checked. */
+  private checkedArgumentLists = new WeakSet<
+    FunctionCallExpression | MethodCallExpression
+  >();
+
+  /** checkArgumentList for `F(...)`, `fb(...)`, `M(...)` and `fb.M(...)`. */
+  private checkFunctionArgumentList(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.programCallDeclaration(expr, scope) !== undefined) return;
+    const name = expr.functionName;
+    // Before a variable of its name, which its block may have too
+    const method =
+      expr.instance !== undefined
+        ? undefined
+        : (this.ownMethod(name) ??
+          (name.includes(".")
+            ? this.dottedMethodAnywhere(name, scope)
+            : undefined));
+    if (method !== undefined) {
+      this.checkArgumentList(
+        expr,
+        method.fromAction === true ? "ACTION" : "METHOD",
+        method.name,
+        this.callParameters(expr, scope),
+      );
+      return;
+    }
+    const blockType = this.calledFbType(expr, scope);
+    if (blockType !== undefined) {
+      const block = this.aliasBase(blockType);
+      if (this.symbolTables.lookupFunctionBlock(block) === undefined) return;
+      this.refuseInstanceCallValue(expr, scope);
+      this.checkArgumentList(
+        expr,
+        "FUNCTION_BLOCK",
+        blockType,
+        this.fbPositionalParameters(blockType),
+      );
+      return;
+    }
+    const standard =
+      this.isStandardFunctionCall(expr, scope) &&
+      this.libraryOverload(expr) === undefined
+        ? this.stdRegistry?.lookup(name.toUpperCase())
+        : undefined;
+    this.checkArgumentList(
+      expr,
+      "FUNCTION",
+      name,
+      standard === undefined
+        ? this.callParameters(expr, scope)
+        : standard.params.map((p, position) => ({
+            name: p.name,
+            position,
+            output: false,
+          })),
+    );
+  }
+
+  /** checkArgumentList for `obj.M(...)`, METHOD `M` or a block instance in `obj`, of type `owner`. */
+  private checkMethodArgumentList(
+    expr: MethodCallExpression,
+    owner: string | undefined,
+    params: CallParameter[] | undefined,
+  ): void {
+    if (owner === undefined) return;
+    if (params !== undefined) {
+      const found = this.lookupChainMethod(
+        this.aliasBase(owner).toUpperCase(),
+        expr.methodName,
+      );
+      const action =
+        typeof found === "object"
+          ? found.fromAction
+          : this.libraryMethodOf(this.aliasBase(owner), expr.methodName)?.method
+              .fromAction;
+      this.checkArgumentList(
+        expr,
+        action === true ? "ACTION" : "METHOD",
+        expr.methodName,
+        params,
+      );
+      return;
+    }
+    const blockType = this.resolveFieldTypeAnywhere(
+      this.aliasBase(owner),
+      expr.methodName,
+    );
+    const blockParams = this.fbPositionalParameters(blockType);
+    if (blockType === undefined || blockParams === undefined) return;
+    if (!this.statementCalls.has(expr)) {
+      this.addStrictErrorAt(
+        `'${expr.methodName}' is a FUNCTION_BLOCK instance: its call has no value`,
+        expr.sourceSpan,
+      );
+    }
+    this.checkArgumentList(expr, "FUNCTION_BLOCK", blockType, blockParams);
+  }
+
+  /**
+   * The argument list of a call as a whole. Ed. 3 (6.6.1.4.2) has a formal
+   * list, every argument named, and a non-formal one, which gives every
+   * parameter by its place; the two mixed are refused under iec-3 and --strict
+   * and warn where a name moves a positional argument to another parameter.
+   */
+  private checkArgumentList(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    params: readonly CallParameter[] | undefined,
+  ): void {
+    if (this.checkedArgumentLists.has(expr)) return;
+    this.checkedArgumentLists.add(expr);
+    // Those of a FUNCTION or METHOD are refused as unknown names
+    if (kind === "FUNCTION_BLOCK" || kind === "ACTION") {
+      this.checkEnEnoDirections(expr.arguments, params ?? []);
+    }
+    // As written: an omitted `X := ,` is kept apart from the others
+    const args = stripEnEno(
+      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
+    ).sort(
+      ({ sourceSpan: a }, { sourceSpan: b }) =>
+        a.startLine - b.startLine || a.startCol - b.startCol,
+    );
+    const positional = args.filter((a) => a.name === undefined);
+    const mixed = positional.length > 0 && positional.length < args.length;
+    const strict = this.strict || this.inOutErrors;
+    const bound = bindCallArguments(
+      params ?? [],
+      expr.arguments.filter((a) => !isEnEnoArgument(a)),
+      expr.omittedArguments,
+    );
+    // Past the parameters of a METHOD or declared FUNCTION: counted by its own check
+    const counted =
+      kind === "METHOD" ||
+      (kind === "FUNCTION" && params?.some((p) => p.input !== undefined));
+    if (
+      mixed &&
+      counted === true &&
+      params !== undefined &&
+      positional.some((a) => !a.isOutput && !bound.has(a))
+    ) {
+      return;
+    }
+    if (mixed && strict) {
+      this.addStrictErrorAt(
+        `The call of '${name}' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call`,
+        expr.sourceSpan,
+      );
+      return;
+    }
+    if (params === undefined) return;
+    // checkActionArguments counts an ACTION's
+    if (mixed && kind !== "ACTION") {
+      this.checkMixedArguments(name, args, params, bound);
+    }
+    const given = new Set([...bound.values()].map((p) => p.name.toUpperCase()));
+    for (const a of args) if (a.name) given.add(a.name.toUpperCase());
+    const missing = params
+      .filter((p) => p.required === true && !given.has(p.name.toUpperCase()))
+      .filter((p) => !["EN", "ENO"].includes(p.name.toUpperCase()));
+    if (missing.length === 0) return;
+    this.reportMissingInputs(expr, kind, name, missing, {
+      positional: positional.length > 0 && !mixed,
+      strict,
+    });
+  }
+
+  /** `ENO := v` or `EN => v` in the call of a block with `params`. */
+  private checkEnEnoDirections(
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+  ): void {
+    const declaresEno = params.some((p) => p.name.toUpperCase() === "ENO");
+    for (const arg of args) {
+      const upper = arg.name?.toUpperCase();
+      if (arg.omitted === true) continue;
+      if (upper === "ENO" && !arg.isOutput && !declaresEno) {
+        this.addStrictErrorAt(
+          "'ENO' is an output: capture it with '=>'",
+          arg.sourceSpan,
+        );
+      } else if (upper === "EN" && arg.isOutput) {
+        this.addStrictErrorAt(
+          "'EN' is an input: give it with ':=', not '=>'",
+          arg.sourceSpan,
+        );
+      }
+    }
+  }
+
+  /** A positional argument that named ones move off its place, or leave no parameter. */
+  private checkMixedArguments(
+    name: string,
+    args: readonly Argument[],
+    params: readonly CallParameter[],
+    bound: ReadonlyMap<Argument, CallParameter>,
+  ): void {
+    // An output captured with `=>` takes no place
+    const captured = new Set(
+      args.filter((a) => a.isOutput).map((a) => a.name?.toUpperCase()),
+    );
+    const places = params.filter((p) => !captured.has(p.name.toUpperCase()));
+    let number = 0;
+    args
+      .filter((a) => !a.isOutput)
+      .forEach((arg, place) => {
+        if (arg.name !== undefined) return;
+        number++;
+        const param = bound.get(arg);
+        if (param !== undefined && places[place] === param) return;
+        const at = arg.sourceSpan;
+        if (param === undefined) {
+          this.addError(
+            `Positional argument ${number} of '${name}' has no parameter left: the named arguments take the others`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        } else {
+          this.addWarning(
+            `Positional argument ${number} of '${name}' is given to '${param.name}', the next parameter no argument names`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+      });
+  }
+
+  /** The inputs a call leaves out (a FUNCTION's: checkRequiredFunctionInputs of the analyzer). */
+  private reportMissingInputs(
+    expr: FunctionCallExpression | MethodCallExpression,
+    kind: "FUNCTION" | "FUNCTION_BLOCK" | "METHOD" | "ACTION",
+    name: string,
+    missing: readonly CallParameter[],
+    call: { positional: boolean; strict: boolean },
+  ): void {
+    if (kind === "FUNCTION") return;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    const several = missing.length > 1;
+    const list = missing.map((p) => `'${p.name}'`).join(", ");
+    if (kind === "METHOD") {
+      if (call.positional) {
+        this.addError(
+          `'${name}' is missing required input${several ? "s" : ""}: ${missing.map((p) => p.name).join(", ")}`,
+          startLine,
+          startCol,
+          file,
+        );
+      } else if (!this.inOutErrors) {
+        // Ed. 3 gives an input that a formal list leaves out its initial value
+        this.addWarning(
+          `'${name}' is called without its input${several ? "s" : ""} ${list}, which ${several ? "have" : "has"} the default value of the type`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return;
+    }
+    // A named list may leave out inputs, which keep their last value
+    if (!call.positional) return;
+    if (call.strict) {
+      this.addError(
+        `The positional arguments of '${name}' leave out ${list}: IEC 61131-3 Ed. 3 needs every parameter in such a list`,
+        startLine,
+        startCol,
+        file,
+      );
+    } else {
+      this.addWarning(
+        `The positional arguments of '${name}' leave out ${list}, which ${several ? "keep their last values" : "keeps its last value"}`,
+        startLine,
+        startCol,
+        file,
+      );
+    }
   }
 
   /**
@@ -41492,16 +42037,16 @@ export class TypeChecker {
     }
     const fbType = this.calledFbType(expr, scope);
     if (fbType !== undefined) {
-      this.refuseNamedOutputInputs(
-        new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(fbType),
         expr.arguments,
         expr.omittedArguments,
       );
     }
     const program = this.calledProgramType(expr, scope);
     if (program !== undefined) {
-      this.refuseNamedOutputInputs(
-        this.programOutputNames(program),
+      this.refuseArgumentDirections(
+        this.blockArgumentDirections(program.name),
         expr.arguments,
         expr.omittedArguments,
       );
@@ -41555,18 +42100,6 @@ export class TypeChecker {
       span.file,
     );
     return true;
-  }
-
-  /** The VAR_OUTPUT names of a PROGRAM declaration. */
-  private programOutputNames(program: ProgramDeclaration): Set<string> {
-    const names = new Set<string>();
-    for (const block of program.varBlocks) {
-      if (block.blockType !== "VAR_OUTPUT") continue;
-      for (const decl of block.declarations) {
-        for (const name of decl.names) names.add(name.toUpperCase());
-      }
-    }
-    return names;
   }
 
   /** The PROGRAM a call invokes: a variable, member, array element or reference of its type. */
@@ -41766,8 +42299,8 @@ export class TypeChecker {
       expr.methodName,
     );
     if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(fbType),
       expr.arguments,
       expr.omittedArguments,
     );
@@ -42728,7 +43261,11 @@ export class TypeChecker {
             ? this.dottedMethodAnywhere(name, scope)
             : this.ownMethod(name);
     }
-    if (method === undefined || method.returnType !== undefined) return;
+    if (method === undefined) {
+      this.refuseValuelessFunctionCall(expr, scope);
+      return;
+    }
+    if (method.returnType !== undefined) return;
     if (
       !this.strict &&
       hasFeature(this.features, FEATURES.void_call_results) &&
@@ -42743,6 +43280,26 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
   }
+
+  /** `x := F(1)`: a FUNCTION without a result, called as a value. */
+  private refuseValuelessFunctionCall(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.kind !== "FunctionCallExpression") return;
+    if (this.calledInstance(expr.functionName, scope)) return;
+    const fn =
+      this.libraryOverload(expr) ??
+      this.symbolTables.lookupFunction(expr.functionName);
+    if (fn === undefined || fn.declaration.returnType !== undefined) return;
+    this.addError(
+      `FUNCTION '${fn.name}' returns no value: call it as a statement`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   /** PROGRAM body calls used as a value or condition (no result). */
   private checkedProgramCallValues = new WeakSet<
     FunctionCallExpression | MethodCallExpression
@@ -46309,8 +46866,8 @@ export class TypeChecker {
       return;
     }
     const allArgs = this.withOmittedArguments(args, omitted);
-    this.refuseNamedOutputInputs(
-      new Set(this.fbOutputsOf(type.name).map((o) => o.name.toUpperCase())),
+    this.refuseArgumentDirections(
+      this.blockArgumentDirections(type.name),
       allArgs,
     );
     const known = this.fbParameterNames(type.name);
@@ -47612,7 +48169,26 @@ export class TypeChecker {
   /** `EN := v` of an FB call: checked as a BOOL input (a FUNCTION's EN has its own check). */
   private checkEnArgument(args: readonly Argument[], scope: Scope): void {
     const en = args.find((a) => !a.isOutput && a.name?.toUpperCase() === "EN");
-    if (en !== undefined) this.checkArgumentValue("BOOL", en.value, scope);
+    if (en === undefined) return;
+    const reported = this.errors.length + this.warnings.length;
+    this.checkArgumentValue("BOOL", en.value, scope);
+    // A number is assignable to BOOL, but EN is a condition
+    const type = en.value.resolvedType;
+    if (
+      this.errors.length + this.warnings.length > reported ||
+      type?.typeKind !== "elementary"
+    ) {
+      return;
+    }
+    const base = this.elementaryAliasBase(type);
+    if (!this.isIntegerType(base)) return;
+    const { startLine, startCol, file } = en.value.sourceSpan;
+    this.addError(
+      `'EN' input must be a BOOL expression, got ${typeNameUtil(type)}`,
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /**

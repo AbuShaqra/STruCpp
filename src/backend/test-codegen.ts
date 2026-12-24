@@ -271,7 +271,7 @@ export class TestCodeGenerator extends CodeGenerator {
   emitMockedResult(
     value: Expression,
     cppType: string,
-    fn: Pick<FunctionDeclaration, "name" | "returnType">,
+    fn: { name: string; returnType: TypeReference },
   ): string {
     const code = this.emitInitializer(
       value,
@@ -407,7 +407,7 @@ export class TestCodeGenerator extends CodeGenerator {
     params: string[];
   } {
     return {
-      returnType: this.mapTypeRefToCpp(func.returnType),
+      returnType: this.functionReturnType(func),
       params: this.generateFunctionParams(func),
     };
   }

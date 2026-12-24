@@ -728,7 +728,9 @@ function resolveExprType(
     const upper = name.toUpperCase();
     const fn = declarationNamed(ast.functions, upper);
     if (fn !== undefined) {
-      return resolveTypeRef(ast, fn.returnType, new Set(), library);
+      return fn.returnType === undefined
+        ? undefined
+        : resolveTypeRef(ast, fn.returnType, new Set(), library);
     }
     const owner = scopes.get(scopeKey)?.owner;
     if (owner?.fbName !== undefined) {
