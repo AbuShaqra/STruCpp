@@ -26253,7 +26253,14 @@ export class TypeChecker {
     if (valueShape !== undefined) {
       const expanded = this.aliasExpandedShape(valueShape);
       if (expanded.chain.length > 0) {
-        if (this.sameReferenceShape(shape, expanded)) {
+        // An alias of STRING(n) is the string type of its length, on both sides
+        if (
+          this.sameReferenceShape(shape, expanded) ||
+          this.sameReferenceShape(
+            this.stringAliasResolved(shape),
+            this.stringAliasResolved(expanded),
+          )
+        ) {
           // `RFD` vs `REF_TO FDer` resolve to different names but one C++ type
           return declared!.chain.length === 0 || valueShape.chain.length === 0
             ? "alias"
