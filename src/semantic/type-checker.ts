@@ -2016,6 +2016,12 @@ export class TypeChecker {
           );
           const chain =
             this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+          this.convertAddressBehindPointer(
+            stmt.target,
+            this.storeTargetTypeName(stmt.target, target, scope),
+            stmt.value,
+            scope,
+          );
           if (
             this.reachesThroughDereference(stmt.target) ||
             chain.length === 0 ||
@@ -21890,6 +21896,45 @@ export class TypeChecker {
     return true;
   }
 
+  /**
+   * `q^ := p` with `q : POINTER TO LWORD`: the target is the raw integer in
+   * C++, which takes no pointer, so the address is converted here.
+   */
+  private convertAddressBehindPointer(
+    target: Expression,
+    typeName: string | undefined,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      typeName === undefined ||
+      this.addressFitOf(typeName) !== "wide" ||
+      (target.kind !== "VariableExpression" &&
+        target.kind !== "CallResultAccessExpression")
+    ) {
+      return;
+    }
+    const chain = target.accessChain;
+    const dereferenced =
+      chain !== undefined && chain.length > 0
+        ? chain[chain.length - 1]!.kind === "dereference"
+        : target.kind === "VariableExpression" && target.isDereference;
+    const v = unparenthesized(value);
+    // A bare PROPERTY of the own block included
+    const read = this.accessedDeclaredType(v, scope);
+    if (
+      dereferenced &&
+      !this.isAddressDifference(v) &&
+      (this.yieldsAddress(v, scope) ||
+        this.isPointerSum(v, scope) ||
+        this.isPointerToValue(v, scope) ||
+        this.isRefToValue(v, scope) ||
+        (read !== undefined && this.namesAddress(read)))
+    ) {
+      value.addressInto = typeName;
+    }
+  }
+
   /** The pointer `__NEW` returns stored into `typeName`: refused when that is no 64-bit integer. */
   private checkNewStore(typeName: string, value: Expression): boolean {
     const fit = this.addressFitOf(typeName);
@@ -24189,6 +24234,12 @@ export class TypeChecker {
         ) {
           break;
         }
+        this.convertAddressBehindPointer(
+          stmt.target,
+          this.storeTargetTypeName(stmt.target, targetType, scope),
+          stmt.value,
+          scope,
+        );
         if (
           (this.reachesThroughDereference(stmt.target) ||
             targetChain.length === 0 ||

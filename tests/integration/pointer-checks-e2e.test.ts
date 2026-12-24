@@ -436,6 +436,181 @@ p := ADR(a); q[1] := p; r := p[0][0,1] + q[1][0][1,0];
 END_PROGRAM
 `,
   },
+  {
+    name: "stores a pointer behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p; IF w = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores ADR behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := ADR(x); IF w = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a dereferenced pointer behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; pp : POINTER TO POINTER TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); pp := ADR(p); q := ADR(w); q^ := pp^; IF w = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a pointer behind a POINTER TO ULINT",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO ULINT; w : ULINT; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p; IF w = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a pointer behind a POINTER TO LINT",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO LINT; w : LINT; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p; IF w = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores an address behind a POINTER TO __XWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO __XWORD; w : __XWORD; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p; IF w = p THEN r := 1; END_IF; w := 0; q^ := ADR(x) + 0; IF w <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a moved and a selected pointer behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p + 2; IF w = p + 2 THEN r := 1; END_IF; q^ := SEL(TRUE, p, p); IF w <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a REF_TO behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+PROGRAM Main
+VAR p : REF_TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := REF(x); q := ADR(w); q^ := p; IF w = p THEN r := 1; END_IF; q^ := REF(x);
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a pointer behind aliases of 64-bit pointers",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+TYPE LW : LWORD; PL : POINTER TO LWORD; PLL : POINTER TO LW; END_TYPE
+PROGRAM Main
+VAR p : POINTER TO INT; q : PL; qq : PLL; w : LWORD; ww : LW; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := p; qq := ADR(ww); qq^ := p; IF w = p AND ww = p THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a pointer behind members and elements",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+TYPE S : STRUCT q : POINTER TO LWORD; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR p : POINTER TO INT; s : S; a : ARRAY[0..1] OF POINTER TO LWORD; w,w2,w3 : LWORD; pq : POINTER TO POINTER TO LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); s.q := ADR(w); a[1] := ADR(w2); s.q^ := p; a[1]^ := p; pq := ADR(s.q); IF w = p AND w2 = p THEN r := 1; END_IF; w := 0; pq^^ := p; IF w <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a returned pointer behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+FUNCTION F : POINTER TO INT VAR_IN_OUT x : INT; END_VAR F := ADR(x); END_FUNCTION
+FUNCTION G : INT VAR_INPUT q : POINTER TO LWORD; p : POINTER TO INT; END_VAR q^ := p; END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO INT; q : POINTER TO LWORD; w : LWORD; x : INT; r : INT; END_VAR
+p := ADR(x); q := ADR(w); q^ := F(x); IF w = p THEN r := 1; END_IF; w := 0; G(q, p); IF w <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores THIS behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+FUNCTION_BLOCK B VAR_INPUT q : POINTER TO LWORD; END_VAR q^ := THIS; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; w : LWORD; r : INT; END_VAR
+b(q := ADR(w)); IF w = ADR(b) THEN r := 1; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores a difference of addresses behind a POINTER TO LINT",
+    options: [DEFAULT, TWINCAT],
+    result: "4",
+    source: `
+PROGRAM Main
+VAR p,p2 : POINTER TO INT; q : POINTER TO LINT; w : LINT; x : INT; r : INT; END_VAR
+p := ADR(x); p2 := p + 4; q := ADR(w); q^ := p2 - p; r := LINT_TO_INT(w);
+END_PROGRAM
+`,
+  },
+  {
+    name: "copies 64-bit integers behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "4",
+    source: `
+PROGRAM Main
+VAR q : POINTER TO LWORD; w : LWORD; x : LWORD := 4; r : INT; q2 : POINTER TO LWORD; END_VAR
+q := ADR(w); q2 := ADR(x); q^ := q2^; r := LWORD_TO_INT(w); q^ := x; q^ := 4; q^ := q^ + 0; q^ := SIZEOF(x) * 0 + x;
+END_PROGRAM
+`,
+  },
+  {
+    name: "stores the pointer of a METHOD and a PROPERTY behind a POINTER TO LWORD",
+    options: [DEFAULT, TWINCAT],
+    result: "1",
+    source: `
+FUNCTION_BLOCK B VAR x : INT; END_VAR
+METHOD PUBLIC M : POINTER TO INT M := ADR(x); END_METHOD
+PROPERTY PUBLIC P : POINTER TO INT GET P := ADR(x); END_GET END_PROPERTY
+METHOD PUBLIC S VAR_INPUT q : POINTER TO LWORD; END_VAR q^ := M(); q^ := P; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; q : POINTER TO LWORD; w : LWORD; r : INT; END_VAR
+q := ADR(w); q^ := b.M(); IF w = b.P THEN r := 1; END_IF; w := 0; q^ := b.P; IF w <> b.P THEN r := 0; END_IF; w := 0; b.S(q); IF w <> b.P THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {
