@@ -279,4 +279,80 @@ w := STRING_TO_WSTRING(a);`;
       SANITIZE,
     );
   });
+
+  it("LEN and FIND stay at 32767 past it", () => {
+    check(
+      "a : STRING(40000); w : WSTRING(33000); b : STRING(32767); i : DINT;",
+      [
+        [`INT_TO_STRING(LEN(a))`, "32767"],
+        [`BOOL_TO_STRING(LEN(a) > 0)`, "TRUE"],
+        [`INT_TO_STRING(FIND(a, 'z'))`, "32767"],
+        [`INT_TO_STRING(FIND(a, 'y'))`, "0"],
+        [`INT_TO_STRING(LEN(w))`, "32767"],
+        [`INT_TO_STRING(FIND(w, "z"))`, "32767"],
+        [`INT_TO_STRING(FIND(w, "y"))`, "0"],
+        [`INT_TO_STRING(LEN(b))`, "32767"],
+        [`RIGHT(a, 2)`, "xz"],
+      ],
+      `a := 'x'; FOR i := 1 TO 15 DO a := CONCAT(a, a); END_FOR; b := a; a := CONCAT(a, LEFT(a, 7231)); a := CONCAT(a, 'z');
+w := "x"; FOR i := 1 TO 15 DO w := CONCAT(w, w); END_FOR; w := CONCAT(w, LEFT(w, 231)); w := CONCAT(w, "z");`,
+    );
+  });
+});
+
+describe("a STRING longer than an INT counts", () => {
+  const PAST =
+    /^A W?STRING of \d+ characters is longer than LEN and FIND can count/;
+  const warnings = (
+    source: string,
+    options: Parameters<typeof compile>[1] = {},
+  ): string[] => {
+    const result = compile(source, options);
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    return result.warnings
+      .filter((w) => PAST.test(w.message))
+      .sort((a, b) => a.line - b.line)
+      .map((w) => `${w.line}: ${w.message.split(" is ")[0]}`);
+  };
+
+  it("warns once at each declaration, whatever declares it", () => {
+    expect(
+      warnings(`TYPE
+A : STRING(40000);
+S : STRUCT t : WSTRING[32768]; END_STRUCT;
+END_TYPE
+VAR_GLOBAL CONSTANT N : DINT := 50000; END_VAR
+VAR_GLOBAL g : STRING(N); END_VAR
+FUNCTION F : STRING(40001)
+VAR_INPUT i : STRING(40002); END_VAR
+F := i;
+END_FUNCTION
+FUNCTION_BLOCK B
+VAR p, q : ARRAY[0..1] OF STRING(40003); END_VAR
+METHOD M : INT
+VAR_IN_OUT x : STRING(40004); END_VAR
+M := 0;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : A; s : S; f1 : B; ok : STRING(32767); w : WSTRING(32767); d : STRING; END_VAR
+END_PROGRAM`),
+    ).toEqual([
+      "2: A STRING of 40000 characters",
+      "3: A WSTRING of 32768 characters",
+      "6: A STRING of 50000 characters",
+      "7: A STRING of 40001 characters",
+      "8: A STRING of 40002 characters",
+      "12: A STRING of 40003 characters",
+      "14: A STRING of 40004 characters",
+    ]);
+  });
+
+  it("warns for a length a supplied constant gives", () => {
+    const main = "PROGRAM Main\nVAR s : STRING(N); END_VAR\nEND_PROGRAM";
+    expect(warnings(main, { globalConstants: { N: 40000 } })).toEqual([
+      "2: A STRING of 40000 characters",
+    ]);
+    expect(warnings(main, { globalConstants: { N: 100 } })).toEqual([]);
+  });
 });

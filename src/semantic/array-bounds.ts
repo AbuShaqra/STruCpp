@@ -3694,6 +3694,9 @@ export function globalConstantValues(
 /** The length a refused STRING goes on with: the default one, so no literal is called too long. */
 const REFUSED_LENGTH = 254;
 
+/** The longest text whose length and positions LEN and FIND give, as an INT. */
+const MAX_INT_LENGTH = 32767;
+
 /** How `resolveArrayBounds` treats what the sources leave to it. */
 export interface BoundOptions {
   /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
@@ -4011,6 +4014,36 @@ export function resolveArrayBounds(
       ),
     )?.name;
   };
+  /** The value of a constant that stays a name in the C++, a supplied one or a library's. */
+  const namedLength = (name: string): number | undefined => {
+    const upper = name.toUpperCase();
+    for (const constants of [
+      supplied,
+      ...(options.libraries ?? []).map((a) => a.globalConstants ?? {}),
+    ]) {
+      const entry = Object.entries(constants).find(
+        ([key]) => key.toUpperCase() === upper,
+      );
+      if (entry !== undefined) return Number(entry[1]);
+    }
+    return undefined;
+  };
+  /** Warn of a string longer than the INT of LEN and FIND counts. */
+  const warnPastInt = (
+    type: TypeReference,
+    written: number | string | undefined,
+    name: string,
+  ): void => {
+    const length = typeof written === "string" ? namedLength(written) : written;
+    if (length === undefined || length <= MAX_INT_LENGTH) return;
+    errors.push(
+      diagnostic(
+        type,
+        `A ${name.toUpperCase()} of ${length} characters is longer than LEN and FIND can count: they give an INT, which stays at ${MAX_INT_LENGTH} for a longer text or a position behind that`,
+        "warning",
+      ),
+    );
+  };
   const stringLength = (type: TypeReference): void => {
     const length = (name: string, written: string): number | string => {
       if (options.stringLengthNameRefusal !== undefined) {
@@ -4185,6 +4218,8 @@ export function resolveArrayBounds(
       type.elementTypeName ?? "STRING",
     );
     if (element !== undefined) type.elementMaxLength = element;
+    warnPastInt(type, type.maxLength, type.name);
+    warnPastInt(type, type.elementMaxLength, type.elementTypeName ?? "STRING");
   };
   // A subrange's bounds naming constants: their values, which the C++
   // `constexpr` bounds need. A name that is no constant is an error.

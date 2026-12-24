@@ -746,7 +746,7 @@ template<typename A> inline detail::if_wstring_var<A> operator!=(const char16_t*
 
 template<typename S, typename = detail::if_wstring<S>>
 inline INT_t LEN(const S& s) noexcept {
-    return static_cast<INT_t>(detail::wvalue(s).length());
+    return detail::int_count(detail::wvalue(s).length());
 }
 
 template<typename S, typename = detail::if_wstring<S>>
@@ -803,7 +803,7 @@ inline detail::joined_wstring<A, B> REPLACE(const A& s1, const B& s2, detail::ch
 
 template<typename A, typename B, typename = detail::if_wstring<A>, typename = detail::if_wstring<B>>
 inline INT_t FIND(const A& s1, const B& s2) noexcept {
-    return static_cast<INT_t>(detail::wfind(detail::wvalue(s1), detail::wvalue(s2)));
+    return detail::int_count(detail::wfind(detail::wvalue(s1), detail::wvalue(s2)));
 }
 
 /** What the code of a library compiled by an earlier version calls. */

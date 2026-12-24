@@ -768,12 +768,15 @@ public:
     char_count(const T& v) noexcept : value_(clamped(static_cast<long long>(v))) {}
     operator size_t() const noexcept { return value_; }
 };
+
+/** A length or position as the INT that LEN and FIND give: 32767 when it is larger. */
+inline INT_t int_count(size_t n) noexcept { return static_cast<INT_t>(n < 32767u ? n : 32767u); }
 }  // namespace detail
 
 /** LEN(IN): an INT, as every length and position ST reads, so that it compares and divides signed. */
 template<size_t MaxLen>
 inline INT_t LEN(const IECString<MaxLen>& s) noexcept {
-    return static_cast<INT_t>(s.length());
+    return detail::int_count(s.length());
 }
 
 // IECStringVar overload: template deduction doesn't go through implicit conversions
@@ -956,7 +959,7 @@ template<typename A, typename B, detail::if_string_pair<A, B> = 0>
 inline INT_t FIND(const A& s1, const B& s2) noexcept {
     const auto& haystack = detail::svalue(s1);
     const size_t pos = haystack.find(detail::svalue(s2));
-    return pos == std::remove_reference<decltype(haystack)>::type::npos ? INT_t(0) : static_cast<INT_t>(pos + 1);
+    return pos == std::remove_reference<decltype(haystack)>::type::npos ? INT_t(0) : detail::int_count(pos + 1);
 }
 
 template<size_t N>
