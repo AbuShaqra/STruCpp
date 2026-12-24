@@ -92,7 +92,10 @@ c := TO_CHAR(xw + 4);`;
 
   it("is an error under iec-3 and --strict", () => {
     expect(
-      diagnostics(body, { dialect: "iec-3", features: ["+pointer_to"] }).errors,
+      diagnostics(body, {
+        dialect: "iec-3",
+        features: ["+pointer_to", "+address_words"],
+      }).errors,
     ).toEqual(expected);
     expect(diagnostics(body, { strict: true }).errors).toEqual(expected);
   });
