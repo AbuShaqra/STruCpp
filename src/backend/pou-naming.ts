@@ -333,27 +333,11 @@ class PouRenamer {
   ): void {
     walkAST(node, (n) => {
       this.renameType((n as ASTNode & { resolvedType?: IECType }).resolvedType);
-      const casts = n as ASTNode & {
-        enumTargetCast?: string;
-        enumBaseFrom?: string;
-        enumBaseCast?: string;
-        enumResultCast?: string;
-        enumResultBase?: string;
-      };
-      if (casts.enumTargetCast !== undefined) {
-        casts.enumTargetCast = this.typeName(casts.enumTargetCast);
-      }
-      if (casts.enumBaseFrom !== undefined) {
-        casts.enumBaseFrom = this.typeName(casts.enumBaseFrom);
-      }
-      if (casts.enumBaseCast !== undefined) {
-        casts.enumBaseCast = this.typeName(casts.enumBaseCast);
-      }
-      if (casts.enumResultCast !== undefined) {
-        casts.enumResultCast = this.typeName(casts.enumResultCast);
-      }
-      if (casts.enumResultBase !== undefined) {
-        casts.enumResultBase = this.typeName(casts.enumResultBase);
+      const annotated = n as ASTNode &
+        Partial<Record<(typeof TYPE_NAME_ANNOTATIONS)[number], string>>;
+      for (const key of TYPE_NAME_ANNOTATIONS) {
+        const name = annotated[key];
+        if (name !== undefined) annotated[key] = this.typeName(name);
       }
       const nested = n as ASTNode & {
         enumControl?: { type: string; base: string };
@@ -380,6 +364,11 @@ class PouRenamer {
           // Fields inherited through EXTENDS are not walked: rename them here.
           (n as StructDefinition).fields.forEach((field, i) => {
             this.renameTypeRef(field.type);
+            if (field.libraryDefault !== undefined) {
+              field.libraryDefault.struct = this.typeName(
+                field.libraryDefault.struct,
+              );
+            }
             const inherited =
               i < ((n as StructDefinition).inheritedDeclarations ?? 0);
             if (inherited && field.initialValue !== undefined) {
@@ -467,6 +456,21 @@ class PouRenamer {
     }
   }
 }
+
+/** What analysis sets on an expression that is a type's name. */
+const TYPE_NAME_ANNOTATIONS = [
+  "enumTargetCast",
+  "enumBaseFrom",
+  "enumBaseCast",
+  "enumResultCast",
+  "enumResultBase",
+  "addressInto",
+  "boundAs",
+  "structCopyFrom",
+  "structCopyTo",
+  "structCaptureFrom",
+  "structCaptureTo",
+] as const;
 
 const ELEMENTARY: ReadonlySet<IECType> = new Set(
   Object.values(ELEMENTARY_TYPES),

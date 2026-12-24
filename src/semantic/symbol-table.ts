@@ -3703,7 +3703,23 @@ export class Scope {
    */
   defineFromLibrary(symbol: AnySymbol, libraryName = ""): void {
     const upper = symbol.name.toUpperCase();
+    if (symbol.kind === "enumValue") {
+      const owners = this.libraryEnumOwners.get(upper) ?? [];
+      if (!owners.includes(symbol.enumType)) owners.push(symbol.enumType);
+      this.libraryEnumOwners.set(upper, owners);
+    }
     const existing = this.symbols.get(upper);
+    // A library's global keeps the plain lookup beside a library's enumeration
+    // value, in any load order: the value is found by libraryEnumsOwning
+    if (
+      existing?.kind === "enumValue" &&
+      this.librarySymbols.has(existing) &&
+      (symbol.kind === "variable" || symbol.kind === "constant")
+    ) {
+      this.symbols.set(upper, symbol);
+      this.librarySymbols.set(symbol, libraryName);
+      return;
+    }
     // A library's TYPE and another library's value (an enum member) may share
     // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
     // the other is still found by kind (lookupTypeLike)
@@ -3712,7 +3728,10 @@ export class Scope {
     if (
       existing !== undefined &&
       isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
-      (existing.kind === "enumValue" || symbol.kind === "enumValue") &&
+      (existing.kind === "enumValue" ||
+        symbol.kind === "enumValue" ||
+        // The global took an enumeration value's place above
+        (isTypeLikeSymbol(symbol) && this.libraryEnumOwners.has(upper))) &&
       !this.alternate.has(upper)
     ) {
       this.revision++;
@@ -3721,6 +3740,14 @@ export class Scope {
       return;
     }
     this.addSymbol(symbol, libraryName);
+  }
+
+  /** Upper-cased enumeration value → the library enumerations that have it, in load order. */
+  private readonly libraryEnumOwners = new Map<string, string[]>();
+
+  /** The library enumerations with a bare value `name`, also one a library's global hides. */
+  libraryEnumsOwning(name: string): readonly string[] {
+    return this.libraryEnumOwners.get(name.toUpperCase()) ?? [];
   }
 
   /** Record that a library's global `name` found the name taken by another library's FUNCTION. */
@@ -3758,9 +3785,11 @@ export class Scope {
     if (alternate === undefined || !isTypeLikeSymbol(alternate)) {
       return undefined;
     }
-    // A user declaration of the name hides every library symbol of it
+    // A user declaration of the name hides every library symbol of it, but an
+    // enumeration's value, which names no type
     if (
       symbol !== undefined &&
+      symbol.kind !== "enumValue" &&
       !this.librarySymbols.has(symbol) &&
       this.librarySymbols.has(alternate)
     ) {
@@ -3798,7 +3827,8 @@ export class Scope {
     const upper = symbol.name.toUpperCase();
     this.revision++;
     this.symbols.set(upper, symbol);
-    this.alternate.delete(upper);
+    // An enumeration's value takes a library value's place, not its TYPE's
+    if (symbol.kind !== "enumValue") this.alternate.delete(upper);
     this.librarySymbols.delete(symbol);
   }
 

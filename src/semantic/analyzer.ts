@@ -12483,6 +12483,10 @@ export class SemanticAnalyzer {
       else this.errors.push(diagnostic);
     }
 
+    if (sourceAst !== undefined) {
+      this.settleTestInitialNames(testFile, sourceAst);
+    }
+
     this.constantCheckTypes = sourceAst?.types ?? [];
     this.constantAst = sourceAst;
     // A test file reaches an FB's internals
@@ -13172,6 +13176,53 @@ export class SemanticAnalyzer {
     const found = [this.errors.filter(fresh), this.warnings.filter(fresh)];
     this.errors = [...errors, ...found[0]!];
     this.warnings = [...warnings, ...found[1]!];
+  }
+
+  /** Initial values of SETUP and TEST blocks naming a variable and an enumerator. */
+  private settleTestInitialNames(
+    testFile: TestFile,
+    sourceAst: CompilationUnit,
+  ): void {
+    const setup = testFile.setup?.varBlocks ?? [];
+    const program = (
+      name: string,
+      blocks: VarBlock[],
+      visible: VarBlock[],
+    ): ProgramDeclaration => ({
+      kind: "ProgramDeclaration",
+      sourceSpan: (blocks[0] ?? sourceAst).sourceSpan,
+      name,
+      varBlocks: visible,
+      body: [],
+      methods: [],
+      actions: [],
+    });
+    const checker = new TypeChecker(
+      this.symbolTables,
+      this.stdRegistry,
+      this.options.strict === true,
+      this.features,
+      (feature, construct) => this.featureMessage(feature, construct),
+      this.iec3Rules,
+    );
+    const found = checker.settleTestInitialNames({
+      ...sourceAst,
+      types: [...sourceAst.types, ...(testFile.inlineTypes ?? [])],
+      programs: [
+        program("__SETUP", setup, setup),
+        ...testFile.testCases.map((tc, i) =>
+          program(`__TEST${i}`, tc.varBlocks, [...setup, ...tc.varBlocks]),
+        ),
+      ],
+    });
+    // SETUP's declarations are read again beside each TEST's
+    const seen = new Set<string>();
+    const fresh = (d: CompileError): boolean => {
+      const key = `${d.line}:${d.column}`;
+      return !seen.has(key) && seen.add(key) !== undefined;
+    };
+    this.errors.push(...found.errors.filter(fresh));
+    this.warnings.push(...found.warnings.filter(fresh));
   }
 
   /** Declarations and bodies of a test file, type-checked as a POU's. */

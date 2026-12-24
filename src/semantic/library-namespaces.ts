@@ -38,6 +38,7 @@ import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { resolveFieldDeclaration } from "./type-utils.js";
 import {
   addClashRename,
   clashRenameRefusal,
@@ -935,11 +936,87 @@ export function lowerLibraryNamespaces(
   };
 
   /**
+   * The globals of the sources whose name no TYPE or POU of theirs has;
+   * without the feature a file-level one hides a library's TYPE instead.
+   */
+  const sourceValues = new Map<string, TypeReference>();
+  if (!groupMode) {
+    const others = new Set(
+      [
+        ...ast.programs,
+        ...ast.functions,
+        ...ast.functionBlocks,
+        ...ast.interfaces,
+        ...ast.types,
+        ...ast.configurations,
+      ].map((d) => d.name.toUpperCase()),
+    );
+    for (const block of [
+      ...(options.enabled ? ast.globalVarBlocks : []),
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+    ]) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          const upper = name.toUpperCase();
+          if (!others.has(upper)) sourceValues.set(upper, decl.type);
+        }
+      }
+    }
+  }
+
+  /**
+   * The name of the first library's TYPE or FUNCTION_BLOCK `upper` in a type
+   * position beside a global of the sources: a global names no type, so the
+   * library's declaration is renamed beside it; undefined where none can be.
+   */
+  const typeBesideValue = (
+    upper: string,
+    name: string,
+    span: SourceSpan,
+  ): string | undefined => {
+    const archive = archives.find((a) =>
+      [...a.manifest.types, ...a.manifest.functionBlocks].some(
+        (d) => d.name.toUpperCase() === upper,
+      ),
+    );
+    if (archive === undefined || options.clashRenames === undefined) {
+      return undefined;
+    }
+    const library = archive.manifest.name;
+    if (
+      library === STD_FUNCTIONS_LIBRARY ||
+      clashRenameRefusal(archive, upper, archives, true) !== undefined ||
+      clashRenameTakenBy(archives, upper, library) !== undefined ||
+      declared.has(clashRenamedName(upper, library))
+    ) {
+      return undefined;
+    }
+    return renameBeside(library, upper, name, span);
+  };
+
+  /** `EE.v`, `EE#v`: a value of a library's enumeration EE, not a member of the global EE. */
+  const namesLibraryEnumValue = (v: VariableExpression): boolean => {
+    const upper = v.name.toUpperCase();
+    const field = v.fieldAccess[0];
+    const type = sourceValues.get(upper);
+    if (type === undefined || field === undefined) return false;
+    const info = [...namespaces.values()].find((n) => n.enums.has(upper));
+    return (
+      info?.enumMembers.get(upper)?.has(field.toUpperCase()) === true &&
+      (v.typedLiteral === true ||
+        resolveFieldDeclaration(type.name, field, ast) === undefined)
+    );
+  };
+
+  /**
    * A bare `X` of a program under the name `LA.X` is lowered to, LA being the
    * first library declaring it: its archive names its own X so (`X__LA`).
    */
-  const bareLibraryType = (name: string): string => {
+  const bareLibraryType = (name: string, typeSpan?: SourceSpan): string => {
     const upper = name.toUpperCase();
+    if (typeSpan !== undefined && sourceValues.has(upper)) {
+      return typeBesideValue(upper, name, typeSpan) ?? name;
+    }
     const library = owner.get(upper);
     if (
       library === undefined ||
@@ -1109,12 +1186,15 @@ export function lowerLibraryNamespaces(
           const v = n as VariableExpression;
           dropOuterNamespaces(v, locals);
           const step = v.accessChain?.[0];
-          // `EE.v`, `SIZEOF(T)`: a library type named bare
+          // `EE.v`, `SIZEOF(T)`: a library type named bare; `EE#v` is no local's
           if (
             (v.fieldAccess.length > 0 || typeOperands.has(v)) &&
-            !locals.has(v.name.toUpperCase())
+            (v.typedLiteral === true || !locals.has(v.name.toUpperCase()))
           ) {
-            v.name = bareLibraryType(v.name);
+            v.name = bareLibraryType(
+              v.name,
+              namesLibraryEnumValue(v) ? v.sourceSpan : undefined,
+            );
           }
           if (
             v.fieldAccess[0] === undefined ||
@@ -1200,7 +1280,7 @@ export function lowerLibraryNamespaces(
             if (m === null) {
               const [, made = "", name = ""] =
                 /^(__INLINE_ARRAY_|__VLA_\d+D_)?([\s\S]*)$/.exec(text)!;
-              t[key] = `${made}${bareLibraryType(name)}`;
+              t[key] = `${made}${bareLibraryType(name, t.sourceSpan)}`;
               continue;
             }
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none, "type");
@@ -1259,7 +1339,7 @@ export function lowerLibraryNamespaces(
       .slice(outerNamespaceCount(parts, span, none))
       .join(".");
     const dot = written.indexOf(".");
-    if (dot <= 0) return bareLibraryType(written);
+    if (dot <= 0) return bareLibraryType(written, span);
     const reported = errors.length;
     const bare = resolve(
       written.slice(0, dot),
@@ -1295,7 +1375,9 @@ export function lowerLibraryNamespaces(
       base.name = parts.slice(count).join(".");
     }
     const dot = base?.name.indexOf(".") ?? -1;
-    if (base !== undefined && dot < 0) base.name = bareLibraryType(base.name);
+    if (base !== undefined && dot < 0) {
+      base.name = bareLibraryType(base.name, base.sourceSpan);
+    }
     if (base === undefined || dot <= 0) continue;
     const reported = errors.length;
     const bare = resolve(

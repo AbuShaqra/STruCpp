@@ -1515,6 +1515,7 @@ function buildLibraryManifest(
   const constantLookup = constantLookupOf(ast, input, (value) =>
     withoutNamespace(value, stNamespace, ast),
   );
+  const listVariableNames = plainListVariableNames(ast);
   return {
     name: input.identity.name,
     version: input.identity.version,
@@ -1962,7 +1963,10 @@ function buildLibraryManifest(
             const value = block.isConstant
               ? constantValues.get(name.toUpperCase())
               : undefined;
-            const originalName = declaredNames[index] ?? name;
+            const originalName =
+              listVariableNames.get(name.toUpperCase()) ??
+              declaredNames[index] ??
+              name;
             const emittedName =
               globalCppNames.get(name.toUpperCase()) ??
               (RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
@@ -2011,6 +2015,31 @@ function buildLibraryManifest(
     isBuiltin: false,
     sourceFiles: input.sources.map((s) => s.fileName),
   };
+}
+
+/**
+ * The declared name (upper-cased) of each variable of a list that was renamed
+ * `LIST__NAME` beside an enumeration's value of its name, where no other
+ * global of the library has it; a consumer reaches it by that name.
+ */
+function plainListVariableNames(ast: CompilationUnit): Map<string, string> {
+  const renamed = new Map<string, string>();
+  const count = new Map<string, number>();
+  for (const block of ast.globalVarBlocks) {
+    // One beside an enumeration's value is marked qualified-only for that alone
+    if (block.qualifiedOnly === true && block.enumWithName === undefined) {
+      continue;
+    }
+    for (const decl of block.declarations) {
+      for (const name of decl.names) {
+        const upper = name.toUpperCase();
+        const own = decl.listRenames?.[upper]?.toUpperCase();
+        if (own !== undefined) renamed.set(upper, own);
+        count.set(own ?? upper, (count.get(own ?? upper) ?? 0) + 1);
+      }
+    }
+  }
+  return new Map([...renamed].filter(([, own]) => count.get(own) === 1));
 }
 
 /**

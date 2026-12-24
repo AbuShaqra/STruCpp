@@ -18975,7 +18975,8 @@ export class CodeGenerator {
       this.currentScopeVarTypes.has(upper) ||
       this.isCurrentFunctionResult(upper) ||
       this.currentSetterProperty === upper ||
-      this.resolvePropertyName(this.currentFBName, expr.name) === undefined
+      this.resolvePropertyName(this.currentFBName, expr.name) === undefined ||
+      this.namesEnumBesideProperty(expr, this.currentFBName)
     ) {
       return undefined;
     }
@@ -18995,6 +18996,30 @@ export class CodeGenerator {
       fieldAccess: [propName, ...expr.fieldAccess],
       accessChain: [{ kind: "field", name: propName }, ...steps],
     };
+  }
+
+  /** `E.m1` beside a PROPERTY E of `owner` whose type has no member m1: a value of the enumeration E. */
+  private namesEnumBesideProperty(
+    expr: VariableExpression,
+    owner: string,
+  ): boolean {
+    const member = expr.fieldAccess[0];
+    if (
+      member === undefined ||
+      (expr.accessChain !== undefined && expr.accessChain[0]?.kind !== "field")
+    ) {
+      return false;
+    }
+    return (
+      this.enumTypeMembers
+        .get(expr.name.toUpperCase())
+        ?.has(member.toUpperCase()) === true &&
+      this.resolveMemberType(
+        this.resolvePropertyType(owner, expr.name)?.name ??
+          this.propertyTypeName(owner, expr.name),
+        member,
+      ) === undefined
+    );
   }
 
   /** `nameUpper` names the result variable of the function being generated. */

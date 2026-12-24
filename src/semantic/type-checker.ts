@@ -177,7 +177,10 @@ import {
 } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
-import { libraryOverloadFor } from "./library-overload.js";
+import {
+  libraryOverloadFor,
+  standardOverQualified,
+} from "./library-overload.js";
 import {
   exactIntegerValue,
   charLiteralUnits,
@@ -1638,8 +1641,16 @@ export class TypeChecker {
     this.wholeTestBody = true;
     this.ast = ast;
     this.collectWriteTargets(body as readonly ASTNode[]);
+    const nodes: readonly ASTNode[] = [...varBlocks, ...body];
+    for (const root of nodes) {
+      walkAST(root, (node) => this.settleStorageNames(node, scope));
+    }
     this.checkTestDeclarations(varBlocks, scope);
     this.checkStatements(body as Statement[], scope);
+    const reported = new Set<string>();
+    for (const root of nodes) {
+      walkAST(root, (node) => this.reportEnumGlobalName(node, scope, reported));
+    }
     return { errors: [...this.errors], warnings: [...this.warnings] };
   }
 
@@ -2428,6 +2439,7 @@ export class TypeChecker {
     this.ast = ast;
     this.collectWriteTargets([ast]);
     this.warnEnumNameClashes(ast);
+    this.walkScopes(ast, (node, scope) => this.settleStorageNames(node, scope));
     this.checkAllInitializerElements(ast);
 
     this.checkGlobalInitialCycles(ast);
@@ -6688,6 +6700,17 @@ export class TypeChecker {
     );
   }
 
+  /** Whether the block being checked has a PROPERTY `name` whose type has a member `member`. */
+  private ownPropertyHasMember(name: string, member: string): boolean {
+    if (this.currentFBName === undefined) return false;
+    const type = this.fbPropertyType(this.currentFBName, name);
+    return (
+      type !== undefined &&
+      type.arrayDimensions === undefined &&
+      this.lookupMember(this.aliasBase(type.name), member) !== undefined
+    );
+  }
+
   private inferVariableType(
     expr: VariableExpression,
     scope: Scope,
@@ -6707,6 +6730,14 @@ export class TypeChecker {
       }
     }
     let symbol = scope.lookup(expr.name);
+    // `E.m1` of a PROPERTY E whose type has m1 is no value of the enumeration E
+    const propertyMember =
+      symbol?.kind === "type" &&
+      expr.typedLiteral !== true &&
+      expr.globalDot === undefined &&
+      expr.fieldAccess[0] !== undefined &&
+      this.ownPropertyHasMember(expr.name, expr.fieldAccess[0]);
+    if (propertyMember) symbol = undefined;
     // A PROPERTY of the enclosing block under its bare name
     if (
       this.currentFBName !== undefined &&
@@ -6767,6 +6798,7 @@ export class TypeChecker {
       if (
         type?.typeKind === "enum" &&
         (type as EnumType).values.some((v) => v.toUpperCase() === member) &&
+        !propertyMember &&
         (symbol === undefined ||
           symbol.kind === "type" ||
           (symbol.kind === "variable" &&
@@ -12108,6 +12140,7 @@ export class TypeChecker {
   private relaxedEnumBitwiseCall(
     expr: FunctionCallExpression,
     nameUpper: string,
+    scope: Scope,
   ): IECType | null | undefined {
     if (!["AND", "OR", "XOR", "NOT"].includes(nameUpper)) return undefined;
     if (this.unboundStdFunctionCalls.has(expr)) return undefined;
@@ -12138,6 +12171,10 @@ export class TypeChecker {
     const numericOthers = defined.every(
       (t) => t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined,
     );
+    if (!sameEnum && numericOthers) {
+      const mixed = this.bitwiseCallAsOperator(expr, nameUpper, args, scope);
+      if (mixed !== undefined) return mixed;
+    }
     if (!sameEnum || !numericOthers) {
       this.addError(
         enumOperatorMessage(nameUpper, first),
@@ -12165,6 +12202,42 @@ export class TypeChecker {
     if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
     expr.resolvedType = first;
     return first;
+  }
+
+  /**
+   * `OR(EA.A, EB.B)` of different enumerations (feature enum_conversions):
+   * built as `EA.A OR EB.B`, whose result type is returned. Undefined without
+   * the feature, or with EN or ENO, which the operator has no place for.
+   */
+  private bitwiseCallAsOperator(
+    expr: FunctionCallExpression,
+    operator: string,
+    args: readonly Argument[],
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      (operator !== "AND" && operator !== "OR" && operator !== "XOR") ||
+      !hasFeature(this.features, FEATURES.enum_conversions) ||
+      args.length !== expr.arguments.length
+    ) {
+      return undefined;
+    }
+    const binary = args
+      .map((a) => a.value)
+      .reduce(
+        (left, right): Expression => ({
+          kind: "BinaryExpression",
+          operator,
+          left,
+          right,
+          sourceSpan: expr.sourceSpan,
+        }),
+      ) as BinaryExpression;
+    const type = this.resolveExprType(binary, scope);
+    if (type === undefined) return undefined;
+    expr.comparisonOperator = binary;
+    expr.resolvedType = type;
+    return type;
   }
 
   /**
@@ -12863,6 +12936,7 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     if (isAnyArgument(expr)) return this.inferAnyArgument(expr, scope);
+    if (this.refuseQualifiedStandardName(expr)) return undefined;
     const errorsBefore = this.errors.length;
     delete expr.comparisonOperator;
     const type = this.inferCallType(expr, scope);
@@ -12877,6 +12951,30 @@ export class TypeChecker {
     expr.resolvedType = this.elementaryTypes[charType]!;
     return expr.resolvedType;
   }
+
+  /** Refuse `NS.LIMIT(1, 2, 3)` where the standard LIMIT would run instead of the library's. */
+  private refuseQualifiedStandardName(expr: FunctionCallExpression): boolean {
+    const library = standardOverQualified(
+      expr,
+      this.symbolTables,
+      this.stdRegistry,
+    );
+    if (library === undefined) return false;
+    if (!this.qualifiedStandardNames.has(expr)) {
+      this.qualifiedStandardNames.add(expr);
+      const span = expr.sourceSpan;
+      this.addError(
+        `'${expr.functionName}' of library ${library} cannot be called by its qualified name: the standard function '${expr.functionName}' takes the same arguments and would be called; rename the library's FUNCTION`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+    return true;
+  }
+
+  private readonly qualifiedStandardNames =
+    new WeakSet<FunctionCallExpression>();
 
   /** Whether the unit has an ANY input (any-inputs.ts added its descriptor TYPE). */
   private declaresAnyInputs(): boolean {
@@ -13777,23 +13875,24 @@ export class TypeChecker {
       expr.name,
     );
     const steps = this.variableAccessSteps(expr);
-    if (
-      sym?.kind === "enumValue" ||
-      (sym === undefined &&
-        this.isEnumValueName(expr.name) &&
-        !this.isSourceTypeName(expr.name))
-    ) {
-      return { text: expr.name, selects: steps.length > 0 };
-    }
     const type = this.symbolTables.lookupType(expr.name)?.resolvedType;
     const first = steps[0];
-    return (sym === undefined || sym.kind === "type") &&
+    // `Foo#p1` of an enumeration Foo, also beside a value Foo of another one
+    if (
+      (sym === undefined || sym.kind === "type" || sym.kind === "enumValue") &&
       type?.typeKind === "enum" &&
       first?.kind === "field" &&
       (type as EnumType).values.some(
         (v) => v.toUpperCase() === first.name.toUpperCase(),
       )
-      ? { text: `${expr.name}.${first.name}`, selects: steps.length > 1 }
+    ) {
+      return { text: `${expr.name}.${first.name}`, selects: steps.length > 1 };
+    }
+    return sym?.kind === "enumValue" ||
+      (sym === undefined &&
+        this.isEnumValueName(expr.name) &&
+        !this.isSourceTypeName(expr.name))
+      ? { text: expr.name, selects: steps.length > 0 }
       : undefined;
   }
 
@@ -14042,7 +14141,11 @@ export class TypeChecker {
       ["AND", "OR", "XOR", "NOT"].includes(bitwiseCallName) &&
       this.isStandardFunctionCall(expr, scope)
     ) {
-      const relaxedEnum = this.relaxedEnumBitwiseCall(expr, bitwiseCallName);
+      const relaxedEnum = this.relaxedEnumBitwiseCall(
+        expr,
+        bitwiseCallName,
+        scope,
+      );
       if (relaxedEnum !== undefined) {
         if (relaxedEnum === null) return undefined;
         expr.resolvedType = relaxedEnum;
@@ -17975,20 +18078,57 @@ export class TypeChecker {
    */
   private warnEnumNameClashes(ast: CompilationUnit): void {
     this.caseLabelClashes.clear();
+    for (const hit of enumNameClashes(ast, this.libraryNames())) {
+      if (hit.caseLabel) {
+        this.caseLabelClashes.set(hit.expression, hit);
+        continue;
+      }
+      if (hit.initialValue) {
+        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      }
+      if (hit.ownValue === true && hit.initialValue) continue;
+      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
+    }
+  }
+
+  /**
+   * The initial values of a test file (`unit`, whose PROGRAMs are its bodies)
+   * that name a variable and an enumerator, settled as in a POU.
+   */
+  settleTestInitialNames(unit: CompilationUnit): {
+    errors: CompileError[];
+    warnings: CompileError[];
+  } {
+    this.errors = [];
+    this.warnings = [];
+    for (const hit of enumNameClashes(unit, this.libraryNames(), true)) {
+      if (!hit.initialValue) continue;
+      hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      if (hit.ownValue !== true) this.reportEnumNameClash(hit, "initial");
+    }
+    return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** What the libraries declare, for `enumNameClashes`. */
+  private libraryNames(): LibraryNames {
     const global = this.symbolTables.globalScope;
-    const library: LibraryNames = {
+    return {
       valueOwner: (upper) => {
-        const sym = global.lookup(upper);
-        if (sym?.kind !== "enumValue" || !global.definedByLibrary(upper)) {
+        const owner = global.libraryEnumsOwning(upper)[0];
+        if (owner === undefined || !global.definedByLibrary(upper)) {
           return undefined;
         }
-        const type = this.symbolTables.lookupType(sym.enumType)?.resolvedType;
+        const type = this.symbolTables.lookupType(owner)?.resolvedType;
         const member =
           type?.typeKind === "enum"
             ? (type as EnumType).values.find((v) => v.toUpperCase() === upper)
             : undefined;
-        return { enumType: sym.enumType, member: member ?? sym.name };
+        return { enumType: owner, member: member ?? upper };
       },
+      typeNamed: (upper) =>
+        global.definedByLibrary(upper)
+          ? this.symbolTables.lookupType(upper)?.declaration
+          : undefined,
       enumNamed: (upper) => {
         const type = this.symbolTables.lookupType(upper)?.resolvedType;
         return type?.typeKind === "enum" && global.definedByLibrary(upper)
@@ -18031,16 +18171,6 @@ export class TypeChecker {
         };
       },
     };
-    for (const hit of enumNameClashes(ast, library)) {
-      if (hit.caseLabel) {
-        this.caseLabelClashes.set(hit.expression, hit);
-        continue;
-      }
-      if (hit.initialValue) {
-        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
-      }
-      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
-    }
   }
 
   /** Bare CASE labels that are a variable and an enumerator, to settle with their selector. */
@@ -18087,6 +18217,13 @@ export class TypeChecker {
     const literals = hit.enumerators.map(
       (e) => `${spell(e.enumType)}#${spell(e.member)}`,
     );
+    if (meaning === "initial" && hit.enumerators[0]!.inline === true) {
+      this.addClashDiagnostic(
+        `'${name}' names both the variable '${variable}' and a value of the enumeration it initializes; in an initial value it means the enumeration's value — rename the variable`,
+        hit.span,
+      );
+      return;
+    }
     const both =
       literals.length === 1
         ? `the enumerator ${literals[0]!}`
@@ -18098,7 +18235,11 @@ export class TypeChecker {
         : meaning === "case"
           ? `${head}; in a CASE label it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
           : `${head}; it means the variable here — write ${literals.join(" or ")} for the enumerator, or rename the variable`;
-    const span = hit.span;
+    this.addClashDiagnostic(message, hit.span);
+  }
+
+  /** A warning, an error under iec-3 and --strict. */
+  private addClashDiagnostic(message: string, span: SourceSpan): void {
     if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
@@ -22305,7 +22446,7 @@ export class TypeChecker {
     }
     const kind = this.libraryGlobalShape(value.name)?.kind;
     if (kind === undefined || kind === "elementary" || kind === "enum") return;
-    const owner = this.sourceEnumOwning(value.name);
+    const owner = this.enumOwning(value.name);
     if (owner !== undefined) value.enumType = owner;
   }
 
@@ -22353,8 +22494,8 @@ export class TypeChecker {
   }
 
   /**
-   * A bare name that is both a value of an enumeration of the sources and a
-   * library's global (`LK`), where no variable of the sources hides it.
+   * A bare name that is both a value of an enumeration (the sources' or a
+   * library's) and a library's global (`LK`), where no variable of the sources hides it.
    */
   private isEnumGlobalName(
     e: Expression,
@@ -22363,26 +22504,115 @@ export class TypeChecker {
     return (
       this.isBareName(e) &&
       e.typedLiteral !== true &&
+      e.namesType !== true &&
       this.isLibraryValueName(e.name.toUpperCase()) &&
       !this.isSourceVariable(e.name, scope) &&
-      this.sourceEnumOwning(e.name) !== undefined
+      this.enumOwning(e.name) !== undefined
     );
   }
 
   /**
-   * Refuse each bare name that is both a value of an enumeration of the
-   * sources and a library's global where no context settled which one it is
+   * Refuse each bare name that is both a value of an enumeration and a
+   * library's global where no context settled which one it is
    * (`settleBareValue`), once at the name, in every dialect.
    */
   private reportEnumGlobalNames(ast: CompilationUnit): void {
-    const global = this.symbolTables.globalScope;
     const reported = new Set<string>();
+    this.walkScopes(ast, (node, within) =>
+      this.reportEnumGlobalName(node, within, reported),
+    );
+  }
+
+  private reportEnumGlobalName(
+    node: ASTNode,
+    within: Scope,
+    reported: Set<string>,
+  ): void {
+    if (node.kind !== "VariableExpression") return;
+    const e = node as VariableExpression;
+    if (
+      e.enumType !== undefined ||
+      e.libraryGlobal === true ||
+      !this.isEnumGlobalName(e, within)
+    ) {
+      return;
+    }
+    const span = e.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    // As declared: the enumeration's name is not quoted, so not re-spelled later
+    const spelled = (n: string): string =>
+      (this.ast === undefined
+        ? undefined
+        : spellingsOf(this.ast)?.spellings().get(n.toUpperCase())) ?? n;
+    const owner = spelled(this.enumOwning(e.name) ?? "");
+    const value = spelled(e.name);
+    this.addError(
+      `'${value}' is both a value of enumeration ${owner} and a library global; write ${owner}#${value} for the value`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /**
+   * Mark each name `node` writes or takes the address of that is both a value
+   * of an enumeration and a library's global: only the global is a variable.
+   */
+  private settleStorageNames(node: ASTNode, within: Scope): void {
+    const settle = (operand: Expression | undefined): void => {
+      if (operand === undefined) return;
+      const e = unparenthesized(operand);
+      if (this.isEnumGlobalName(e, within)) e.libraryGlobal = true;
+    };
+    switch (node.kind) {
+      case "AssignmentStatement":
+        settle((node as AssignmentStatement).target);
+        break;
+      case "RefAssignStatement":
+        settle((node as RefAssignStatement).target);
+        settle((node as RefAssignStatement).source);
+        break;
+      case "RefExpression":
+        settle((node as RefExpression).operand);
+        break;
+      case "Argument":
+        if ((node as Argument).isOutput) settle((node as Argument).value);
+        break;
+      case "FunctionCallExpression": {
+        const call = node as FunctionCallExpression;
+        const callee = call.functionName.toUpperCase();
+        if (["ADR", "REF"].includes(callee)) {
+          for (const arg of call.arguments) settle(arg.value);
+        } else if (["SIZEOF", "XSIZEOF"].includes(callee)) {
+          for (const { value } of call.arguments) {
+            const e = unparenthesized(value);
+            if (!this.isEnumGlobalName(e, within)) continue;
+            // A library's TYPE of the name is measured before a value
+            if (
+              this.symbolTables.globalScope.lookupTypeLike(e.name) !== undefined
+            ) {
+              e.namesType = true;
+            } else e.libraryGlobal = true;
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  /** Visit each node of `ast` with the scope its names are looked up in. */
+  private walkScopes(
+    ast: CompilationUnit,
+    visit: (node: ASTNode, scope: Scope) => void,
+  ): void {
+    const global = this.symbolTables.globalScope;
     const walk = (
       root: ASTNode | undefined,
       scope: Scope | undefined,
     ): void => {
       if (root === undefined) return;
-      const within = scope ?? global;
       walkAST(root, (node): boolean | void => {
         // A method, property or action is walked with its own scope
         if (
@@ -22393,32 +22623,7 @@ export class TypeChecker {
         ) {
           return false;
         }
-        if (node.kind !== "VariableExpression") return;
-        const e = node as VariableExpression;
-        if (
-          e.enumType !== undefined ||
-          e.libraryGlobal === true ||
-          !this.isEnumGlobalName(e, within)
-        ) {
-          return;
-        }
-        const span = e.sourceSpan;
-        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
-        if (reported.has(key)) return;
-        reported.add(key);
-        // As declared: the enumeration's name is not quoted, so not re-spelled later
-        const spelled = (n: string): string =>
-          (this.ast === undefined
-            ? undefined
-            : spellingsOf(this.ast)?.spellings().get(n.toUpperCase())) ?? n;
-        const owner = spelled(this.sourceEnumOwning(e.name) ?? "");
-        const value = spelled(e.name);
-        this.addError(
-          `'${value}' is both a value of enumeration ${owner} and a library global; write ${owner}#${value} for the value`,
-          span.startLine,
-          span.startCol,
-          span.file,
-        );
+        visit(node, scope ?? global);
       });
     };
     for (const block of ast.globalVarBlocks) walk(block, global);
@@ -22445,9 +22650,12 @@ export class TypeChecker {
     }
   }
 
-  /** The enumeration of the sources that has the value `name`; undefined otherwise. */
-  private sourceEnumOwning(name: string): string | undefined {
-    return this.sourceEnumsOwning(name)[0];
+  /** The enumeration that has the value `name`: the sources', else a library's; undefined for none. */
+  private enumOwning(name: string): string | undefined {
+    return (
+      this.sourceEnumsOwning(name)[0] ??
+      this.symbolTables.globalScope.libraryEnumsOwning(name)[0]
+    );
   }
 
   /** Every enumeration of the sources that has the value `name`. */
@@ -23214,6 +23422,9 @@ export class TypeChecker {
             this.settleCaseLabelClash(label.start, selectorType);
             if (label.end) this.settleCaseLabelClash(label.end, selectorType);
             this.settleBareValue(label.start, selectorTypeName, scope);
+            if (label.end) {
+              this.settleBareValue(label.end, selectorTypeName, scope);
+            }
             this.resolveExprType(label.start, scope);
             if (label.end) this.resolveExprType(label.end, scope);
             this.typeNotFromExpected(label.start, selectorType);
@@ -40822,7 +41033,7 @@ export class TypeChecker {
       value.kind === "VariableExpression" &&
       (value.enumType !== undefined ||
         (this.isEnumGlobalName(value, scope) &&
-          this.sourceEnumOwning(value.name) !== undefined))
+          this.enumOwning(value.name) !== undefined))
     ) {
       return;
     }
