@@ -245,3 +245,76 @@ END_PROGRAM`;
     });
   },
 );
+
+describe("A pointer to a character, string, date, time or real", () => {
+  const TYPES = [
+    "CHAR",
+    "WCHAR",
+    "STRING",
+    "TIME",
+    "DT",
+    "LTIME",
+    "LDATE",
+    "LREAL",
+  ];
+  const program = (type: string, body: string, results = 1): string =>
+    `VAR_GLOBAL gp, gq : POINTER TO ${type}; END_VAR
+PROGRAM Main
+VAR r : ARRAY[0..${results - 1}] OF DINT; a : ARRAY[0..1] OF ${type}; p, q : POINTER TO ${type};
+u, w : REF_TO ${type}; v : ${type}; n : LINT; b : BOOL; t : TIME; x : LREAL; END_VAR
+p := ADR(a[0]); q := ADR(a[1]); gp := p; gq := q; u := REF(a[0]); w := REF(a[1]);
+${body}
+END_PROGRAM`;
+
+  it.skipIf(!hasGpp).each(TYPES)(
+    "is compared and offset as an address: %s",
+    (type) => {
+      expect(
+        run(
+          program(
+            type,
+            `r[0] := BOOL_TO_DINT(p < q AND q >= p AND gp < gq);
+r[1] := BOOL_TO_DINT(q = ADR(a[1]) AND ADR(a[0]) <> q AND q <> 0);
+r[2] := BOOL_TO_DINT(w = REF(a[1]) AND w <> u AND w <> NULL AND NOT (w = 0));
+n := q - p; r[3] := BOOL_TO_DINT(n = SIZEOF(v) AND q - p = SIZEOF(v));
+n := gq - ADR(a[0]); r[4] := BOOL_TO_DINT(n = SIZEOF(v));
+p := p + SIZEOF(v); r[5] := BOOL_TO_DINT(p = q);
+p := p - SIZEOF(v); gp := SIZEOF(v) + gp; r[6] := BOOL_TO_DINT(gp = gq AND p < gp);`,
+            7,
+          ),
+        ),
+      ).toBe("1 1 1 1 1 1 1");
+    },
+  );
+
+  it.each(TYPES)("is no value of %s", (type) => {
+    const refused = (body: string): string[] => errorsOf(program(type, body));
+    expect(refused("b := p < v;")).toEqual([
+      `A pointer or an address cannot be compared with ${type}; it compares only with another address or an integer`,
+    ]);
+    expect(refused("p := p + v;")).toHaveLength(1);
+    expect(refused("t := q - p;")).toEqual(["Cannot assign INT to TIME"]);
+    expect(refused("v := q + 1;")).toHaveLength(1);
+    expect(refused("x := q + 1;")).toEqual([
+      "__XWORD gives a 64-bit address, which LREAL cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT",
+    ]);
+  });
+
+  it("offsets a pointer to a REAL under --strict", () => {
+    expect(
+      errorsOf(program("REAL", "n := p + 1; p := p + 4;"), { strict: true }),
+    ).toEqual([]);
+  });
+
+  it.skipIf(!hasGpp)("keeps a REF_TO comparison in iec-3", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR r : ARRAY[0..1] OF DINT; c, d : CHAR; q : REF_TO CHAR := REF(c); s : REF_TO LDT; l : LDT; END_VAR
+s := REF(l); r[0] := BOOL_TO_DINT(q = REF(c) AND q <> REF(d)); r[1] := BOOL_TO_DINT(s = REF(l));
+END_PROGRAM`,
+        IEC3,
+      ),
+    ).toBe("1 1");
+  });
+});

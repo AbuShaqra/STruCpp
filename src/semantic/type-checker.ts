@@ -10136,8 +10136,18 @@ export class TypeChecker {
       this.settleNullOperand(expr.left);
       this.settleNullOperand(expr.right);
     }
-    let leftType = this.resolveExprType(expr.left, scope);
-    let rightType = this.resolveExprType(expr.right, scope);
+    let leftType = this.addressAsNumber(
+      expr,
+      expr.left,
+      this.resolveExprType(expr.left, scope),
+      scope,
+    );
+    let rightType = this.addressAsNumber(
+      expr,
+      expr.right,
+      this.resolveExprType(expr.right, scope),
+      scope,
+    );
     // `p * 2 = 1.5`, `(r + 0) AND 1`: the operand's refusal is the only error
     if (
       this.holdsRefusedReferenceArithmetic(expr.left) ||
@@ -15301,6 +15311,39 @@ export class TypeChecker {
     value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
     this.keepEnumArithmeticWide(value, "target");
     return true;
+  }
+
+  /**
+   * The type of operand `e` of a comparison, `+` or `-`. A pointer to a
+   * character, string, date, time or real is a number there, as one to an INT is.
+   */
+  private addressAsNumber(
+    expr: BinaryExpression,
+    e: Expression,
+    type: IECType | undefined,
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      type?.typeKind !== "elementary" ||
+      !(
+        COMPARISON_OPS.has(expr.operator) ||
+        expr.operator === "+" ||
+        expr.operator === "-"
+      )
+    ) {
+      return type;
+    }
+    const name = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    ).toUpperCase();
+    return (this.charTypeOf(type) !== undefined ||
+      this.stringKindOf(type) !== undefined ||
+      TEMPORAL_ANY_NAMES.has(name) ||
+      name === "REAL" ||
+      name === "LREAL") &&
+      this.isAddressOperand(e, scope)
+      ? this.elementaryTypes["INT"]
+      : type;
   }
 
   /** The type of operand `e`; for an address of an enumeration its base type: the address is no value of it. */
@@ -26000,7 +26043,14 @@ export class TypeChecker {
       return false;
     }
     const fit = this.addressFitOf(typeName);
-    if (typeof fit !== "object" || !isNarrowInteger(fit.narrow)) return false;
+    if (typeof fit !== "object") return false;
+    // `lr := p + 1`: a pointer in C++, where an __XWORD variable is a number
+    const inner = unparenthesized(value);
+    const pointerIntoReal =
+      /^L?REAL$/.test(fit.narrow) &&
+      inner.kind === "BinaryExpression" &&
+      inner.addressArithmetic === true;
+    if (!pointerIntoReal && !isNarrowInteger(fit.narrow)) return false;
     const span = value.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
     if (!this.addressStoresReported.has(key)) {
@@ -51588,7 +51638,17 @@ export class TypeChecker {
         if ((leftK === undefined) === (rightK === undefined)) {
           return expr.resolvedType;
         }
-        const other = this.strictExprType(leftK ? expr.right : expr.left);
+        const typed = leftK ? expr.right : expr.left;
+        const scope = this.lastResolvedScope;
+        const other =
+          scope === undefined
+            ? this.strictExprType(typed)
+            : this.addressAsNumber(
+                expr,
+                typed,
+                this.strictExprType(typed),
+                scope,
+              );
         if (other?.typeKind !== "elementary") return expr.resolvedType;
         const kind = strictKind((other as ElementaryType).name);
         return TypeChecker.constantAdapts((leftK ?? rightK)!, kind)

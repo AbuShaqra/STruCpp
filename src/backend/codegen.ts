@@ -2864,31 +2864,15 @@ export class CodeGenerator {
     const isAddress = (kind: string | undefined): boolean =>
       kind === "pointer_to" || kind === "ref_to";
     if (isAddress(this.refAssignTargetKind(e))) return true;
-    const nameUpper = e.name.toUpperCase();
-    const hasAccess =
-      e.subscripts.length > 0 ||
-      e.fieldAccess.length > 0 ||
-      e.isDereference ||
-      (e.accessChain !== undefined && e.accessChain.length > 0);
-    const base = this.currentScopeVarTypeRefs.get(nameUpper);
-    const declared =
-      base === undefined || !hasAccess
-        ? base
-        : resolveAccessType(base, e, this.accessLookup);
-    let name =
-      (declared?.referenceKind ?? "none") === "none"
-        ? declared?.name
-        : undefined;
-    for (let i = 0; name !== undefined && i < 32; i++) {
-      const current = name.toUpperCase();
-      const def = typeNamed(this.ast, current)?.definition;
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-        return false;
-      }
-      if (isAddress(def.referenceKind)) return true;
-      name = def.name;
+    // Also a file-level global, a result or a library's
+    const declared = this.declaredStoreType(e);
+    if (declared === undefined || declared.arrayDimensions !== undefined) {
+      return false;
     }
-    return false;
+    const kind = declared.referenceKind ?? "none";
+    return isAddress(
+      kind === "none" ? this.aliasReferenceKind(declared.name) : kind,
+    );
   }
 
   /** An untyped integer literal (in parentheses or negated) outside DINT. */
@@ -22058,6 +22042,8 @@ export class CodeGenerator {
   private temporalBase(e: Expression): string | undefined {
     if (e.kind === "ParenthesizedExpression")
       return this.temporalBase(e.expression);
+    // A pointer is typed as what it points to
+    if (this.isAddressOperand(e)) return undefined;
     // SEL, MUX, LIMIT, MAX and MIN yield the type their operands share.
     const selected = this.selectionOperands(e);
     if (selected !== undefined) {
@@ -22231,6 +22217,8 @@ export class CodeGenerator {
   private isCharExpr(e: Expression): boolean {
     const t = e.resolvedType;
     if (t?.typeKind !== "elementary") return false;
+    // A pointer is typed as what it points to
+    if (this.isAddressOperand(e)) return false;
     let name = (t as ElementaryType).name.toUpperCase();
     for (let i = 0; i < 32 && name !== "CHAR"; i++) {
       const upper = name;
@@ -22407,14 +22395,13 @@ export class CodeGenerator {
       if (this.comparedFieldsOf(rt.name) !== undefined) return rt.name;
     }
     if (expr.kind !== "VariableExpression") return undefined;
-    const upper = expr.name.toUpperCase();
-    const root = this.currentScopeVarTypeRefs.get(upper);
-    if (root === undefined) return undefined;
     const hasAccess =
       expr.subscripts.length > 0 ||
       expr.fieldAccess.length > 0 ||
       expr.isDereference ||
       (expr.accessChain !== undefined && expr.accessChain.length > 0);
+    const root = this.currentScopeVarTypeRefs.get(expr.name.toUpperCase());
+    if (root === undefined) return undefined;
     const type = hasAccess
       ? resolveAccessType(root, expr, this.accessLookup)
       : root;
