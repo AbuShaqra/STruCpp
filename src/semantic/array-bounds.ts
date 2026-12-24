@@ -18,12 +18,17 @@ import {
   typeNamed,
   declarationNamed,
 } from "../frontend/declaration-index.js";
-import { getTypeBits } from "./type-utils.js";
+import {
+  canonicalElementaryName,
+  ELEMENTARY_TYPES,
+  getTypeBits,
+} from "./type-utils.js";
 import type {
   AccessStep,
   BinaryExpression,
   CompilationUnit,
   EnumDefinition,
+  EnumMember,
   Expression,
   FunctionBlockDeclaration,
   FunctionCallExpression,
@@ -59,6 +64,7 @@ import {
   exactIntegerValue,
   exactNumber,
   integerTypeRange,
+  untypedIntegerConstant,
 } from "../literal-utils.js";
 
 /**
@@ -660,16 +666,18 @@ class BoundResolver {
     let inlineCount = 0;
     walkAST(ast, (node) => {
       if (node.kind !== "TypeReference") return;
-      const def = (node as TypeReference).inlineDefinition;
-      if (def?.kind !== "EnumDefinition" || seenDefs.has(def)) return;
-      seenDefs.add(def);
-      enums.push({
-        key: `__INLINE_ENUM_${inlineCount++}`,
-        name: "",
-        named: false,
-        qualifiedOnly: false,
-        def,
-      });
+      const { inlineDefinition, elementEnum } = node as TypeReference;
+      for (const def of [inlineDefinition, elementEnum]) {
+        if (def?.kind !== "EnumDefinition" || seenDefs.has(def)) continue;
+        seenDefs.add(def);
+        enums.push({
+          key: `__INLINE_ENUM_${inlineCount++}`,
+          name: "",
+          named: false,
+          qualifiedOnly: false,
+          def,
+        });
+      }
     });
     const listNames = new Set(
       ast.globalVarBlocks
@@ -761,6 +769,8 @@ class BoundResolver {
           next = value + 1;
           fallbackNext = fallback + 1;
           prevKnown = known;
+          // A name written twice is refused; two values of one would never settle
+          if (nextValues.has(key)) continue;
           if (known) nextKnown.add(key);
           nextValues.set(key, value);
           nextFallback.set(key, fallback);
@@ -2352,6 +2362,78 @@ class BoundResolver {
       default:
         return undefined;
     }
+  }
+
+  /** The type of `expr` where it is known to be no integer or bit string (`1.5`, `TRUE`, a REAL constant); else undefined. */
+  nonIntegerType(expr: Expression): string | undefined {
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.nonIntegerType(expr.expression);
+      case "LiteralExpression": {
+        const type = expr.typePrefix?.toUpperCase();
+        if (type === undefined) {
+          return expr.literalType === "INT" ? undefined : expr.literalType;
+        }
+        return valueRange(canonicalElementaryName(type)) === undefined
+          ? type
+          : undefined;
+      }
+      case "UnaryExpression":
+        return this.nonIntegerType(expr.operand);
+      case "BinaryExpression":
+        return /^(=|<>|<|>|<=|>=)$/.test(expr.operator)
+          ? "BOOL"
+          : (this.nonIntegerType(expr.left) ?? this.nonIntegerType(expr.right));
+      case "VariableExpression": {
+        if (this.ownValue(expr) === undefined) {
+          const reference = this.enumReference(expr);
+          if (reference !== undefined && reference.library !== true) {
+            return undefined;
+          }
+        }
+        const type = this.writtenType(expr);
+        if (type === undefined || type === UNKNOWN_TYPE) return undefined;
+        const elementary = canonicalElementaryName(type);
+        return ELEMENTARY_TYPES[elementary] !== undefined &&
+          valueRange(elementary) === undefined
+          ? elementary
+          : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** Whether `expr`, or a constant it names, divides by an integer constant 0. */
+  dividesByZero(expr: Expression, depth = 0): boolean {
+    if (depth > 32) return false;
+    let found = false;
+    walkAST(expr, (node) => {
+      if (found) return false;
+      if (node.kind === "BinaryExpression") {
+        const { operator, right } = node as BinaryExpression;
+        found = operator === "/" && this.exact(right) === 0n;
+      } else if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const args = this.standardCall(call)?.args;
+        found =
+          call.functionName.toUpperCase() === "DIV" &&
+          args?.[1] !== undefined &&
+          this.exact(args[1]) === 0n;
+      } else if (node.kind === "VariableExpression") {
+        const v = node as VariableExpression;
+        if (v.fieldAccess.length > 0 || v.subscripts.length > 0) return true;
+        if (this.enumReference(v) !== undefined) return false;
+        const root = this.constantRoot(v);
+        if (root?.root.initialValue === undefined) return true;
+        const outer = this.locals;
+        this.locals = root.levels;
+        found = this.dividesByZero(root.root.initialValue, depth + 1);
+        this.locals = outer;
+      }
+      return !found;
+    });
+    return found;
   }
 
   /** `SHL(IN, N)` and the like in the width of IN's type; undefined where the type matters and is not written. */
@@ -4020,21 +4102,78 @@ export function resolveArrayBounds(
     checkedEnums.add(def);
     resolver.setEnumContext(def);
     let previousResolved: number | undefined = undefined;
+    const report = (at: Expression | EnumMember, message: string): void => {
+      const span = at.sourceSpan;
+      const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+      if (reportedEnumValue.has(key)) return;
+      reportedEnumValue.add(key);
+      errors.push(diagnostic(at, message));
+    };
+    const names = new Set<string>();
+    for (const member of def.members) {
+      const upper = member.name.toUpperCase();
+      if (names.has(upper)) {
+        report(member, `'${member.name}' is named twice in ${where}`);
+      }
+      names.add(upper);
+    }
+    // A base that is no integer type is refused by the analyzer. Without a
+    // base the values are stored in an INT, or in a DINT where one needs it
+    const base = def.baseType?.name ?? "DINT";
+    const range = valueRange(
+      canonicalElementaryName(baseTypeName(unit, base, options.libraries)),
+    );
+    /** The exact value of the member before; undefined where it is not known. */
+    let last: bigint | undefined = -1n;
+    let outside = false;
+    const checkValue = (
+      member: EnumMember,
+      value: bigint | undefined,
+    ): void => {
+      last = value;
+      if (value === undefined || range === undefined || outside) return;
+      if (value >= range.min && value <= range.max) return;
+      outside = true;
+      report(
+        member.value ?? member,
+        `The value ${value} of '${member.name}' in ${where} is outside ${base}`,
+      );
+    };
     const fold = (
       member: EnumDefinition["members"][number],
       value: number,
     ): void => {
+      checkValue(member, BigInt(value));
       member.value = literal(member.value!, value);
       resolver.recordEnumMember(def, member.name, value);
       previousResolved = value;
     };
     for (const member of def.members) {
       if (member.value === undefined) {
+        checkValue(member, last === undefined ? undefined : last + 1n);
         if (previousResolved !== undefined) {
           const value: number = previousResolved + 1;
           resolver.recordEnumMember(def, member.name, value);
           previousResolved = value;
         }
+        continue;
+      }
+      last = undefined;
+      const notInteger = resolver.nonIntegerType(member.value);
+      if (notInteger !== undefined) {
+        report(
+          member.value,
+          `The value of '${member.name}' in ${where} must be an integer, not ${notInteger}`,
+        );
+        previousResolved = undefined;
+        continue;
+      }
+      if (resolver.dividesByZero(member.value)) {
+        report(
+          member.value,
+          `The value of '${member.name}' in ${where} divides by 0: it has no value`,
+        );
+        previousResolved = undefined;
         continue;
       }
       resolver.usedLibrary = false;
@@ -4224,14 +4363,18 @@ export function resolveArrayBounds(
       };
       findCall(member.value, scope, 0);
       if (called !== undefined) {
-        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${called}' is not a C++ constant`;
-        const span = member.value.sourceSpan;
-        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
-        if (!reportedEnumValue.has(key)) {
-          reportedEnumValue.add(key);
-          errors.push(diagnostic(member.value, message));
-        }
+        report(
+          member.value,
+          `The value of '${member.name}' in ${where} must be a constant expression: '${called}' is not a C++ constant`,
+        );
+        continue;
       }
+      checkValue(
+        member,
+        exact ??
+          exactIntegerValue(member.value) ??
+          untypedIntegerConstant(member.value)?.value,
+      );
     }
     resolver.setEnumContext(undefined);
   };
@@ -4268,8 +4411,10 @@ export function resolveArrayBounds(
       stringLength(node as TypeReference);
       const def = (node as TypeReference).inlineDefinition;
       if (def?.kind === "SubrangeDefinition") subrange(def);
-      if (def?.kind === "EnumDefinition") {
-        checkEnum(def, "an inline enumeration", scope);
+      for (const inlined of [def, (node as TypeReference).elementEnum]) {
+        if (inlined?.kind === "EnumDefinition") {
+          checkEnum(inlined, "an inline enumeration", scope);
+        }
       }
     });
   };

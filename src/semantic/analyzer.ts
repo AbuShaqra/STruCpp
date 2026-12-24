@@ -40,8 +40,10 @@ import type {
   ArrayLiteralExpression,
   AssertCall,
   AssignmentStatement,
+  BinaryExpression,
   CompilationUnit,
   ElementaryType,
+  EnumDefinition,
   EnumType,
   Expression,
   FunctionBlockDeclaration,
@@ -9834,36 +9836,78 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** A subrange is of an integer or bit-string type that holds its bounds. */
-  private checkSubrangeBase(def: SubrangeDefinition): void {
-    const { name, sourceSpan: at } = this.throughAliases(def.baseType);
+  /**
+   * The values an integer or bit-string type, or a subrange of one, holds;
+   * null for another type, undefined for one that is not known here.
+   */
+  private integerBaseRange(
+    base: TypeReference,
+  ): { range: readonly [bigint, bigint]; subrange?: true } | null | undefined {
+    const { name } = this.throughAliases(base);
     const upper = canonicalElementaryName(name.toUpperCase());
     const range = INTEGER_RANGES[upper];
+    if (range !== undefined) return { range };
+    if (
+      isElementaryType(upper) ||
+      this.symbolTables.lookupFunctionBlock(name) !== undefined
+    ) {
+      return null;
+    }
     const type = this.symbolTables.lookupType(name)?.declaration;
+    if (type === undefined) return undefined;
+    const { definition, librarySubrange } = type;
+    if (librarySubrange !== undefined) {
+      const { low, high } = librarySubrange;
+      return high === undefined
+        ? undefined
+        : { range: [BigInt(low), BigInt(high)], subrange: true };
+    }
+    if (definition.kind !== "SubrangeDefinition") return null;
+    const low = exactIntegerValue(definition.lowerBound);
+    const high = exactIntegerValue(definition.upperBound);
+    return low === undefined || high === undefined
+      ? undefined
+      : { range: [low, high], subrange: true };
+  }
+
+  /** A subrange is of an integer or bit-string type, or of a subrange, that holds its bounds. */
+  private checkSubrangeBase(def: SubrangeDefinition): void {
+    const at = this.throughAliases(def.baseType).sourceSpan;
     const refuse = (message: string): void =>
       this.addError(message, at.startLine, at.startCol, at.file);
-    if (range === undefined) {
-      // One not declared is reported already; a subrange may be of a subrange
-      if (
-        isElementaryType(upper) ||
-        (type !== undefined &&
-          type.librarySubrange === undefined &&
-          type.definition.kind !== "SubrangeDefinition") ||
-        this.symbolTables.lookupFunctionBlock(name) !== undefined
-      ) {
-        refuse(`A subrange needs an integer type, not ${def.baseType.name}`);
-      }
-      return;
+    const base = this.integerBaseRange(def.baseType);
+    if (base === null) {
+      refuse(`A subrange needs an integer type, not ${def.baseType.name}`);
     }
+    if (!base) return;
+    const [low, high] = base.range;
     for (const bound of [def.lowerBound, def.upperBound]) {
       const value = exactIntegerValue(bound);
-      if (value !== undefined && (value < range[0] || value > range[1])) {
+      if (value !== undefined && (value < low || value > high)) {
+        const range = base.subrange ? ` (${low}..${high})` : "";
         refuse(
-          `The bound ${value} of a subrange is outside ${def.baseType.name}`,
+          `The bound ${value} of a subrange is outside ${def.baseType.name}${range}`,
         );
         return;
       }
     }
+  }
+
+  /** An enumeration's values are stored in an integer or bit-string type. */
+  private checkEnumBase(def: EnumDefinition): void {
+    if (
+      def.baseType === undefined ||
+      this.integerBaseRange(def.baseType) !== null
+    ) {
+      return;
+    }
+    const at = def.baseType.sourceSpan;
+    this.addError(
+      `An enumeration needs an integer type for its values, not ${def.baseType.name}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
   }
 
   /**
@@ -9899,6 +9943,7 @@ export class SemanticAnalyzer {
       case "EnumDefinition":
         if (def.baseType) {
           this.validateSingleTypeReference(def.baseType, `ENUM '${typeName}'`);
+          this.checkEnumBase(def);
         }
         break;
       case "TypeReference":
@@ -10208,9 +10253,7 @@ export class SemanticAnalyzer {
     const integer = (t: IECType | undefined): boolean =>
       t?.typeKind === "elementary" &&
       (isTypeInCategory(t, "ANY_INT") || isTypeInCategory(t, "ANY_BIT"));
-    walkRoots(roots, (node) => {
-      if (node.kind !== "BinaryExpression") return;
-      const e = node as Extract<Expression, { kind: "BinaryExpression" }>;
+    const check = (e: BinaryExpression): void => {
       if (e.operator !== "/" && e.operator !== "MOD") return;
       if (!zero(e.right) || (e.resolvedType && !integer(e.resolvedType))) {
         return;
@@ -10238,6 +10281,11 @@ export class SemanticAnalyzer {
           span.file,
         );
       }
+    };
+    walkRoots(roots, (node) => {
+      if (node.kind === "BinaryExpression") check(node as BinaryExpression);
+      // An enumeration's value never runs: refused where it is folded
+      return node.kind !== "EnumMember";
     });
   }
 
@@ -13153,6 +13201,8 @@ export class SemanticAnalyzer {
     for (const { definition } of testFile.inlineTypes ?? []) {
       if (definition.kind === "SubrangeDefinition") {
         this.checkSubrangeBase(definition);
+      } else if (definition.kind === "EnumDefinition") {
+        this.checkEnumBase(definition);
       }
     }
     // The one check that reads declarations and bodies together
