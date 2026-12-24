@@ -5942,6 +5942,8 @@ export class SemanticAnalyzer {
       }
     }
 
+    this.validateRedeclaredPrototypes(ast, ifaceDecls);
+
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
       for (const method of prog.methods) {
@@ -6557,6 +6559,135 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * Where `method` differs from `required`, declared by `other`, in its C++
+   * signature: what to say, and the parameters compared alike before it.
+   */
+  private signatureMismatch(
+    method: MethodDeclaration,
+    required: MethodDeclaration,
+    other: string,
+    inputsMayDiffer = false,
+  ): { detail: string; parameter: number } | undefined {
+    const key = (m: MethodDeclaration): string =>
+      m.returnType ? this.signatureKey(m.returnType) : "";
+    const result = (m: MethodDeclaration): string =>
+      m.returnType ? typeText(m.returnType) : "nothing";
+    if (!sameCppType(key(method), key(required))) {
+      return {
+        detail: `it returns ${result(method)}, ${other} ${result(required)}`,
+        parameter: 0,
+      };
+    }
+    const own = signatureParams(method);
+    const want = signatureParams(required);
+    if (own.length !== want.length) {
+      return {
+        detail: `it has ${own.length} parameter(s), ${other} ${want.length}`,
+        parameter: 0,
+      };
+    }
+    for (const [i, a] of own.entries()) {
+      const b = want[i]!;
+      const byRef = a.blockType !== "VAR_INPUT";
+      if (byRef !== (b.blockType !== "VAR_INPUT")) {
+        return {
+          detail: `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`,
+          parameter: i,
+        };
+      }
+      if (
+        !sameCppType(
+          this.parameterKey(a.blockType, a.type),
+          this.parameterKey(b.blockType, b.type),
+        ) &&
+        (byRef || !inputsMayDiffer || !this.mayDiffer(a.type, b.type))
+      ) {
+        return {
+          detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
+          parameter: i,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * An interface and its EXTENDS bases may declare a METHOD or PROPERTY twice
+   * only with one signature: no block could provide both. Reported at the
+   * interface that brings the two together.
+   */
+  private validateRedeclaredPrototypes(
+    ast: CompilationUnit,
+    ifaceDecls: ReadonlyMap<string, InterfaceDeclaration>,
+  ): void {
+    const closure = (
+      iface: InterfaceDeclaration,
+    ): Set<InterfaceDeclaration> => {
+      const found = new Set([iface]);
+      for (const one of found) {
+        for (const base of one.extends ?? []) {
+          const decl = ifaceDecls.get(base.toUpperCase());
+          if (decl !== undefined) found.add(decl);
+        }
+      }
+      return found;
+    };
+    for (const iface of ast.interfaces) {
+      const all = [...closure(iface)];
+      const bases = all.slice(1).map((b) => closure(b));
+      const check = <T extends MethodDeclaration | PropertyDeclaration>(
+        what: string,
+        members: (i: InterfaceDeclaration) => readonly T[],
+        differs: (a: T, b: T) => string | undefined,
+      ): void => {
+        const nearest = new Map<
+          string,
+          { member: T; of: InterfaceDeclaration }
+        >();
+        for (const of of all) {
+          for (const member of members(of)) {
+            const key = member.name.toUpperCase();
+            const first = nearest.get(key);
+            if (first === undefined) {
+              nearest.set(key, { member, of });
+              continue;
+            }
+            if (
+              first.of === of ||
+              bases.some((b) => b.has(first.of) && b.has(of))
+            ) {
+              continue;
+            }
+            const detail = differs(first.member, member);
+            if (detail === undefined) continue;
+            const span =
+              first.of === iface ? first.member.sourceSpan : iface.sourceSpan;
+            this.addError(
+              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}': ${detail}`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+          }
+        }
+      };
+      check(
+        "Method",
+        (i) => i.methods.filter((m) => m.name !== ""),
+        (a, b) => this.signatureMismatch(a, b, "the other")?.detail,
+      );
+      check(
+        "Property",
+        (i) => i.properties.filter((p) => p.name !== ""),
+        (a, b) =>
+          sameCppType(this.signatureKey(a.type), this.signatureKey(b.type))
+            ? undefined
+            : `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+      );
+    }
+  }
+
+  /**
    * Each method an FB provides for an interface method must have its C++
    * signature: the same inputs (by value) and outputs or in/outs (by
    * reference) in order, of the same types, and the same return type. A
@@ -6586,49 +6717,17 @@ export class SemanticAnalyzer {
           );
         const own = signatureParams(method);
         const want = signatureParams(required);
-        const ownRet = method.returnType
-          ? this.signatureKey(method.returnType)
-          : "";
-        const wantRet = required.returnType
-          ? this.signatureKey(required.returnType)
-          : "";
-        if (!sameCppType(ownRet, wantRet)) {
-          fail(
-            `it returns ${method.returnType ? typeText(method.returnType) : "nothing"}, the interface ${required.returnType ? typeText(required.returnType) : "nothing"}`,
-          );
-          continue;
-        }
-        if (own.length !== want.length) {
-          fail(
-            `it has ${own.length} parameter(s), the interface ${want.length}`,
-          );
-          continue;
-        }
-        for (let i = 0; i < own.length; i++) {
+        const mismatch = this.signatureMismatch(
+          method,
+          required,
+          "the interface",
+          // TwinCAT compares the inputs of the block's own METHOD only
+          !fb.methods.includes(method),
+        );
+        if (mismatch !== undefined) fail(mismatch.detail);
+        for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
           const b = want[i]!;
-          const byRef = a.blockType !== "VAR_INPUT";
-          if (byRef !== (b.blockType !== "VAR_INPUT")) {
-            fail(
-              `parameter ${i + 1} '${a.name}' is ${a.blockType}, the interface's '${b.name}' is ${b.blockType}`,
-            );
-            break;
-          }
-          if (
-            !sameCppType(
-              this.parameterKey(a.blockType, a.type),
-              this.parameterKey(b.blockType, b.type),
-            ) &&
-            // TwinCAT compares the inputs of the block's own METHOD only
-            (byRef ||
-              fb.methods.includes(method) ||
-              !this.mayDiffer(a.type, b.type))
-          ) {
-            fail(
-              `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, the interface's '${b.name}' is ${typeText(b.type)}`,
-            );
-            break;
-          }
           if (a.name.toUpperCase() !== b.name.toUpperCase()) {
             this.addWarning(
               `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is named '${b.name}' in interface '${iface.name}': a call with named arguments through the FB differs from one through the interface`,

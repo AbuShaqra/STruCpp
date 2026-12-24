@@ -6119,9 +6119,76 @@ export class CodeGenerator {
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
     }
 
+    // One prototype for those several bases declare: C++ finds none otherwise
+    for (const method of this.ambiguousInherited(iface, (i) => i.methods)) {
+      const returnType = method.returnType
+        ? this.mapTypeRefToCpp(method.returnType)
+        : "void";
+      this.emitHeader(
+        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, undefined, true)}) = 0;`,
+      );
+    }
+    for (const accessor of ["getter", "setter"] as const) {
+      for (const prop of this.ambiguousInherited(iface, (i) =>
+        i.properties.filter((p) => p[accessor] !== undefined),
+      )) {
+        const type = this.mapTypeRefToCpp(prop.type);
+        this.emitHeader(
+          accessor === "getter"
+            ? `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const = 0;`
+            : `    virtual void set_${prop.name}(${type} ${prop.name}) = 0;`,
+        );
+      }
+    }
+
     this.emitHeader("};");
     this.emitHeaderLineReset();
     this.emitHeader("");
+  }
+
+  /**
+   * The prototypes `iface` inherits from two or more bases, none of which
+   * extends another, and does not declare itself: one of each name.
+   */
+  private ambiguousInherited<T extends { name: string }>(
+    iface: InterfaceDeclaration,
+    members: (i: InterfaceDeclaration) => readonly T[],
+  ): T[] {
+    if ((iface.extends?.length ?? 0) < 2) return [];
+    const closure = (
+      start: InterfaceDeclaration,
+    ): Set<InterfaceDeclaration> => {
+      const found = new Set([start]);
+      for (const one of found) {
+        for (const base of one.extends ?? []) {
+          const name = this.interfaceTargetName(base) ?? base;
+          const decl = declarationNamed(
+            this.ast?.interfaces,
+            name.toUpperCase(),
+          );
+          if (decl !== undefined) found.add(decl);
+        }
+      }
+      return found;
+    };
+    const declaring = new Map<string, Map<InterfaceDeclaration, T>>();
+    for (const base of closure(iface)) {
+      for (const member of members(base)) {
+        const upper = member.name.toUpperCase();
+        const by = declaring.get(upper) ?? new Map<InterfaceDeclaration, T>();
+        by.set(base, member);
+        declaring.set(upper, by);
+      }
+    }
+    const result: T[] = [];
+    for (const by of declaring.values()) {
+      if (by.has(iface)) continue;
+      const nearest = [...by.keys()].filter(
+        (i) => ![...by.keys()].some((o) => o !== i && closure(o).has(i)),
+      );
+      if (nearest.length > 1) result.push(by.get(nearest[0]!)!);
+    }
+    return result;
   }
 
   /**
