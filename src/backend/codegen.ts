@@ -11978,12 +11978,10 @@ export class CodeGenerator {
     const early = this.variableIndices(target).filter(
       (ix) => !this.argumentSnapshots.has(ix),
     );
-    // One that runs code too: once, and not while this lock is held
+    // Then all of them, so that they keep their order
     if (
-      early.some(
-        (ix) =>
-          this.runsCode(ix) ||
-          this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+      early.some((ix) =>
+        this.indexTakesOtherLock(ix, target.name.toUpperCase()),
       )
     ) {
       const reads = early.map((ix) => {
