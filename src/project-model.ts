@@ -18,7 +18,6 @@ import type {
   ProgramDeclaration,
   FunctionDeclaration,
   FunctionBlockDeclaration,
-  TypeDeclaration,
   VarBlock,
   VarDeclaration,
   Expression,
