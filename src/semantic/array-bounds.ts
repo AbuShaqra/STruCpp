@@ -20,6 +20,7 @@ import {
 } from "../frontend/declaration-index.js";
 import {
   canonicalElementaryName,
+  constantIntegerPower,
   ELEMENTARY_TYPES,
   getTypeBits,
 } from "./type-utils.js";
@@ -3330,6 +3331,8 @@ function foldExact(operator: string, l: bigint, r: bigint): bigint | undefined {
       return r === 0n ? undefined : l / r;
     case "MOD":
       return r === 0n ? 0n : l % r;
+    case "**":
+      return constantIntegerPower(l, r);
     case "AND":
       return l & r;
     case "OR":
@@ -3367,6 +3370,15 @@ function foldNumbers(operator: string, l: number, r: number): Evaluated {
     case "MOD":
       // Table 29 note e: MOD by 0 is 0
       return { value: r === 0 ? 0 : l % r };
+    case "**": {
+      const value =
+        Number.isSafeInteger(l) && Number.isSafeInteger(r)
+          ? constantIntegerPower(BigInt(l), BigInt(r))
+          : undefined;
+      return value !== undefined && Number.isSafeInteger(Number(value))
+        ? { value: Number(value) }
+        : { unknown: operator };
+    }
     case "AND":
       return { value: l & r };
     case "OR":
@@ -3438,6 +3450,7 @@ const INTEGER_FUNCTIONS: ReadonlyMap<
   ["OR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a | b) }],
   ["XOR", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a ^ b) }],
   ["MOVE", { min: 1, max: 1, fold: (v) => v[0]! }],
+  ["EXPT", { min: 2, max: 2, fold: (v) => constantIntegerPower(v[0]!, v[1]!) }],
   [
     "MUX",
     {
@@ -4307,6 +4320,7 @@ export function resolveArrayBounds(
           else if (operator === "-") l -= r;
           else if (operator === "*") l *= r;
           else if (operator === "MOD" && r !== 0) l %= r;
+          else if (operator === "**" && r >= 0) l **= r;
           else if (operator === "/" && r !== 0) l = Math.trunc(l / r);
           else return undefined;
         }

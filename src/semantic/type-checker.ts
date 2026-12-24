@@ -146,6 +146,7 @@ import {
   typeName as typeNameUtil,
   isGenericGroupType,
   canonicalElementaryName,
+  constantIntegerPower,
   REFERABLE_ALIAS_BASES,
   getBitAccessWidth,
   resolveAccessType,
@@ -1356,27 +1357,6 @@ const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
   ["SEL", 1],
   ["MUX", 1],
 ]);
-
-/**
- * The exact value of an integer `base ** exponent`, as the runtime's iec_expt
- * computes it before it wraps: a negative exponent gives 0, or 1 / -1 for a
- * base of 1 / -1. Undefined for 0 to a negative power and huge exponents.
- */
-function constantIntegerPower(
-  base: bigint,
-  exponent: bigint,
-): bigint | undefined {
-  if (exponent < 0n) {
-    if (base === 0n) return undefined;
-    if (base === 1n) return 1n;
-    if (base === -1n) return exponent % 2n === 0n ? 1n : -1n;
-    return 0n;
-  }
-  if (base !== 0n && base !== 1n && base !== -1n && exponent > 256n) {
-    return undefined;
-  }
-  return base ** exponent;
-}
 
 /** The bit string of a signed integer's width (SHL/SHR/ROL/ROR take ANY_BIT). */
 const SIGNED_SHIFT_BIT_STRING: Readonly<Record<string, string>> = {
@@ -13675,6 +13655,22 @@ export class TypeChecker {
     return bits !== undefined && v >= 0n && v < 1n << BigInt(bits);
   }
 
+  /** An untyped integer constant expression (`3 + 1`) whose value the integer type holds. */
+  private untypedConstantFits(type: IECType, value: Expression): boolean {
+    if (
+      type.typeKind !== "elementary" ||
+      this.untypedConstantKind(value) !== "INT"
+    ) {
+      return false;
+    }
+    const name = this.aliasBase((type as ElementaryType).name).toUpperCase();
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    const v = this.constantIntegerValue(value);
+    return (
+      v !== undefined && range !== undefined && v >= range.min && v <= range.max
+    );
+  }
+
   /** Values warnConstantOverflow has checked (an argument is checked by two routes). */
   private overflowChecked = new WeakSet<Expression>();
 
@@ -22664,21 +22660,17 @@ export class TypeChecker {
         // storage in the C++, which reads no referent
         if (v === operand && !path.includes(".")) return false;
         const why = this.unboundReason("the globals are created");
-        const itself =
+        // ADR or REF of an unbound REFERENCE TO is NULL
+        if (
           v === operand &&
           path.split(".").length ===
-            1 + (v.accessChain?.length ?? v.fieldAccess.length);
-        // ADR of an unbound REFERENCE TO is NULL
-        if (
-          itself &&
-          node.kind === "FunctionCallExpression" &&
-          (node as FunctionCallExpression).functionName.toUpperCase() === "ADR"
+            1 + (v.accessChain?.length ?? v.fieldAccess.length) &&
+          (node.kind === "RefExpression" ||
+            /^(ADR|REF)$/i.test((node as FunctionCallExpression).functionName))
         ) {
           return false;
         }
-        const message = itself
-          ? `The initial value of global '${item.name}' takes the address of what the REFERENCE TO '${path}' refers to, ${why}: it faults at start-up; assign '${item.name}' in a program instead`
-          : `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', ${why}: it faults at start-up; assign '${item.name}' in a program instead`;
+        const message = `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', ${why}: it faults at start-up; assign '${item.name}' in a program instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -26101,11 +26093,29 @@ export class TypeChecker {
     }
     return (
       this.resultTargetType(target) ??
+      this.ownPropertyTargetType(target, scope) ??
       this.accessedType(target, scope) ??
       this.propertyTargetType(target, scope) ??
       // `f.Q^.p` through a PROPERTY Q
       this.accessedType(target, scope, this.memberOrPropertyLookup)
     );
+  }
+
+  /** The type of a PROPERTY of the enclosing block set by its bare name: a GET's result, or `Pr :=` elsewhere. */
+  private ownPropertyTargetType(
+    target: Expression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    if (
+      this.currentFBName === undefined ||
+      target.kind !== "VariableExpression" ||
+      !this.isBareName(target) ||
+      (target.name.toUpperCase() !== this.currentPropertyName &&
+        !this.namesProperty(target, scope, true))
+    ) {
+      return undefined;
+    }
+    return this.fbPropertyType(this.currentFBName, target.name);
   }
 
   /** The type of a PROPERTY set by `fb.Pr :=`, `itf.Pr :=` or `THIS^.Pr :=`. */
@@ -27870,6 +27880,7 @@ export class TypeChecker {
         if (stmt.readsTarget === true) {
           this.refusePropertyInChain(stmt.value, scope);
         }
+        this.lastStoreTarget = stmt.target;
         this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
@@ -28734,6 +28745,7 @@ export class TypeChecker {
               (label === "step" ||
                 this.isUntypedNumericLiteral(bound) ||
                 this.selectsIntegerConstants(bound) ||
+                this.untypedConstantFits(ctrlType, bound) ||
                 _isAssignable(ctrlType, boundType))
             ) {
               continue;
@@ -29593,6 +29605,16 @@ export class TypeChecker {
    * a PROPERTY is what its GET gives, not the value assigned.
    */
   private refusePropertyInChain(target: Expression, scope: Scope): void {
+    if (target.kind === "CallResultAccessExpression") {
+      // The store before this one is into the same target, its access resolved
+      const stored = this.lastStoreTarget;
+      const property =
+        stored?.kind === "CallResultAccessExpression"
+          ? stored.reboundProperty
+          : undefined;
+      if (property !== undefined) this.reportPropertyInChain(property, target);
+      return;
+    }
     if (
       target.kind !== "VariableExpression" ||
       (this.isBareName(target) &&
@@ -29601,9 +29623,19 @@ export class TypeChecker {
     ) {
       return;
     }
+    this.reportPropertyInChain(
+      target.fieldAccess.at(-1) ?? target.name,
+      target,
+    );
+  }
+
+  /** The target of the last assignment checked. */
+  private lastStoreTarget: Expression | undefined;
+
+  private reportPropertyInChain(name: string, target: Expression): void {
     const { startLine, startCol, file } = target.sourceSpan;
     this.addError(
-      `PROPERTY '${target.fieldAccess.at(-1) ?? target.name}' can only be the first target of a chained assignment; write an assignment of its own for it`,
+      `PROPERTY '${name}' can only be the first target of a chained assignment; write an assignment of its own for it`,
       startLine,
       startCol,
       file,
@@ -29728,6 +29760,62 @@ export class TypeChecker {
       const inner = this.selectedInputs(input, depth + 1);
       return inner.length > 0 ? inner : [input];
     });
+  }
+
+  /**
+   * The untyped constants outside the integer type stored into that a
+   * standard MAX, MIN or LIMIT of `value` may return: MAX one above the type,
+   * MIN one below it, LIMIT its IN, an MN above or an MX below.
+   */
+  private limitingConstants(
+    targetType: IECType | undefined,
+    value: Expression,
+  ): Expression[] {
+    if (targetType?.typeKind !== "elementary") return [];
+    const name = this.aliasBase(
+      (targetType as ElementaryType).name,
+    ).toUpperCase();
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    if (range === undefined) return [];
+    const found: Expression[] = [];
+    const stack = [value];
+    while (stack.length > 0) {
+      const call = unparenthesized(stack.pop()!);
+      if (
+        call.kind !== "FunctionCallExpression" ||
+        call.instance !== undefined ||
+        this.ownMethod(call.functionName.toUpperCase()) ||
+        !this.isStandardFunctionName(call.functionName.toUpperCase())
+      ) {
+        continue;
+      }
+      const upper = call.functionName.toUpperCase();
+      if (upper === "SEL" || upper === "MUX") {
+        stack.push(...(this.realPowerOperands(call) ?? []));
+        continue;
+      }
+      if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") continue;
+      const args = stripEnEno(call.arguments).filter((a) => !a.isOutput);
+      // All constant: the call's own value is checked
+      if (this.constantIntegerValue(call) !== undefined) continue;
+      args.forEach((arg, i) => {
+        const v = this.constantIntegerValue(arg.value);
+        if (v === undefined) {
+          stack.push(arg.value);
+          return;
+        }
+        const role =
+          upper === "LIMIT"
+            ? (arg.name?.toUpperCase() ?? ["MN", "IN", "MX"][i])
+            : upper;
+        const above = role === "MAX" || role === "MN" || role === "IN";
+        const below = role === "MIN" || role === "MX" || role === "IN";
+        if ((above && v > range.max) || (below && v < range.min)) {
+          found.push(arg.value);
+        }
+      });
+    }
+    return found;
   }
 
   /** `SEL(g, NULL, NULL)`, `MUX(k, NULL, NULL)`: NULL whichever input is taken. */
@@ -31331,6 +31419,9 @@ export class TypeChecker {
     for (const input of this.selectedInputs(value)) {
       this.warnConstantOverflow(targetType, input);
       this.refuseNegativeIntoUnsigned(targetType, input);
+    }
+    for (const input of this.limitingConstants(targetType, value)) {
+      this.warnConstantOverflow(targetType, input);
     }
     if (
       targetType !== undefined &&

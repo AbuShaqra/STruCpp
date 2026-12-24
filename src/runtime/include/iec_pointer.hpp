@@ -1432,6 +1432,26 @@ inline IEC_REF_TO<E> REF(IEC_ENUM_Var<E>& var) noexcept {
     return IEC_REF_TO<E>(&var);
 }
 
+/** REF of a REFERENCE TO: a reference to what it is bound to, NULL for an unbound one. */
+template<typename R>
+inline auto iec_ref_of(R&& r) -> decltype(REF(r.target())) {
+    if (r.is_null()) return decltype(REF(r.target())){};
+    return REF(r.target());
+}
+
+/** iec_ref_of of a target held as its raw value (see iec_var_at). */
+template<typename R>
+inline auto iec_ref_of_var(R&& r) -> decltype(REF(iec_var_at(r.target()))) {
+    if (r.is_null()) return decltype(REF(iec_var_at(r.target()))){};
+    return REF(iec_var_at(r.target()));
+}
+
+/** iec_ref_of, in an initial value, of a REFERENCE TO nothing has bound; `r` is not read. */
+template<typename R>
+inline auto iec_unbound_ref(R& r) noexcept -> decltype(REF(r.target())) {
+    return decltype(REF(r.target())){};
+}
+
 // Note: REF() for array elements and struct fields works automatically
 // because they return IECVar<T>& from operator[] and member access.
 

@@ -1741,6 +1741,11 @@ export class STParser extends CstParser {
           ALT: () => this.SUBRULE(this.refAssignStatement),
           GATE: () => this.isRefAssignAhead(),
         },
+        // `THIS^();`: parsed so that one error says what is wrong with it.
+        {
+          ALT: (): CstNode => this.SUBRULE(this.thisBodyCallStatement),
+          GATE: (): boolean => this.isThisBodyCallAhead(),
+        },
         {
           ALT: () => this.SUBRULE(this.thisStatement),
           GATE: () => this.LA(1).tokenType === tokens.THIS,
@@ -1839,6 +1844,22 @@ export class STParser extends CstParser {
     });
   });
 
+  private isThisBodyCallAhead(): boolean {
+    if (this.LA(1).tokenType !== tokens.THIS) return false;
+    const next = this.LA(2).tokenType === tokens.Caret ? 3 : 2;
+    return this.LA(next).tokenType === tokens.LParen;
+  }
+
+  /** `THIS^(args);`, `THIS(args);`: a call of the block's own body, which the analyzer refuses. */
+  public thisBodyCallStatement = this.RULE("thisBodyCallStatement", () => {
+    this.CONSUME(tokens.THIS);
+    this.OPTION(() => this.CONSUME(tokens.Caret));
+    this.CONSUME(tokens.LParen);
+    this.OPTION2(() => this.SUBRULE(this.argumentList));
+    this.CONSUME(tokens.RParen);
+    this.CONSUME(tokens.Semicolon);
+  });
+
   /**
    * THIS.member := expr; THIS.member REF= var; or THIS.method(args); statement.
    * `THIS^.` is accepted here and gated by the feature self_caret in the analyzer.
@@ -1859,6 +1880,10 @@ export class STParser extends CstParser {
         // Assignment: THIS.member := expression;
         ALT: () => {
           this.assignOperator();
+          this.MANY2({
+            GATE: (): boolean => this.isAssignTargetTailAhead(),
+            DEF: () => this.SUBRULE(this.assignTargetTail),
+          });
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.Semicolon);
         },
@@ -2560,6 +2585,10 @@ export class STParser extends CstParser {
         {
           ALT: (): void => {
             this.assignOperator();
+            this.MANY2({
+              GATE: (): boolean => this.isAssignTargetTailAhead(),
+              DEF: () => this.SUBRULE(this.assignTargetTail),
+            });
             this.SUBRULE(this.expression);
           },
         },
@@ -2925,6 +2954,10 @@ export class STParser extends CstParser {
         { ALT: (): IToken => this.CONSUME(tokens.AssignAttempt) },
         { ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator) },
       ]);
+      this.MANY({
+        GATE: (): boolean => this.isAssignTargetTailAhead(),
+        DEF: () => this.SUBRULE(this.assignTargetTail),
+      });
       this.SUBRULE(this.expression);
       this.CONSUME(tokens.Semicolon);
     },
@@ -2993,10 +3026,7 @@ export class STParser extends CstParser {
     this.SUBRULE(this.variable);
     this.assignOperator();
     this.MANY({
-      // A chain is written with `:=` only
-      GATE: (): boolean =>
-        this.LA(0).tokenType !== tokens.AssignAttempt &&
-        this.BACKTRACK(this.assignTargetTail).call(this),
+      GATE: (): boolean => this.isAssignTargetTailAhead(),
       DEF: () => this.SUBRULE(this.assignTargetTail),
     });
     this.SUBRULE(this.expression);
@@ -3030,9 +3060,55 @@ export class STParser extends CstParser {
 
   /** One extra `target :=` link in a chained assignment (`… := target := …`). */
   public assignTargetTail = this.RULE("assignTargetTail", () => {
-    this.SUBRULE(this.variable);
+    this.OR({
+      DEF: [
+        {
+          GATE: (): boolean => this.isSelfOrCallTargetAhead(),
+          ALT: (): CstNode => this.SUBRULE(this.callResultTarget),
+        },
+        { ALT: (): CstNode => this.SUBRULE(this.variable) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
     this.CONSUME(tokens.Assign);
   });
+
+  /** After an assignment operator: another `target :=`. A chain is written with `:=` only. */
+  private isAssignTargetTailAhead(): boolean {
+    if (this.LA(0).tokenType !== tokens.Assign) return false;
+    return (
+      this.isSelfOrCallTargetAhead() ||
+      this.BACKTRACK(this.assignTargetTail).call(this)
+    );
+  }
+
+  /** `THIS^.a :=`, `SUPER.a :=`, `f.M().a :=`: a target the rule `variable` does not take. */
+  private isSelfOrCallTargetAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    let other = first === tokens.THIS || first === tokens.SUPER;
+    if (!other && !this.isIdentifierOrKeywordToken(first)) return false;
+    let i = 2;
+    for (;;) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.Assign) return other;
+      if (type === tokens.Dot) {
+        i += 2;
+      } else if (type === tokens.Caret) {
+        i++;
+      } else if (type === tokens.LParen || type === tokens.LBracket) {
+        other ||= type === tokens.LParen;
+        let depth = 0;
+        do {
+          const inner = this.LA(i++).tokenType;
+          if (inner === EOF || inner === tokens.Semicolon) return false;
+          if (inner === tokens.LParen || inner === tokens.LBracket) depth++;
+          if (inner === tokens.RParen || inner === tokens.RBracket) depth--;
+        } while (depth > 0);
+      } else {
+        return false;
+      }
+    }
+  }
 
   /**
    * IF statement

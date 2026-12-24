@@ -54,7 +54,7 @@ import {
   existsSync,
   statSync,
 } from "fs";
-import { resolve, basename, dirname, join, relative, sep } from "path";
+import { resolve, basename, dirname, extname, join, relative, sep } from "path";
 import { tmpdir, platform } from "os";
 import { execFileSync } from "child_process";
 import {
@@ -629,6 +629,34 @@ function withBaseNames(archive: StlibArchive): void {
       pou.sourceFile = basename(pou.sourceFile);
     }
   }
+}
+
+/**
+ * The path of each source of an archive below the output folder: its category
+ * and file name. Of several at one path (upper and lower case alike) the later
+ * ones get the first free number, `f_2.st`.
+ */
+function extractedPaths(
+  sources: ReadonlyArray<{ fileName: string; category?: string }>,
+): string[] {
+  const paths = sources.map((src) =>
+    join(...(src.category?.split("/") ?? []), src.fileName),
+  );
+  const taken = new Set(paths.map((path) => path.toLowerCase()));
+  const used = new Set<string>();
+  return paths.map((path) => {
+    let free = path;
+    if (used.has(path.toLowerCase())) {
+      const ext = extname(path);
+      const stem = path.slice(0, path.length - ext.length);
+      for (let n = 2; taken.has(free.toLowerCase()); n++) {
+        free = `${stem}_${n}${ext}`;
+      }
+      taken.add(free.toLowerCase());
+    }
+    used.add(free.toLowerCase());
+    return free;
+  });
 }
 
 /** The `--file-define` defines given for input file `input`, in order. */
@@ -1885,17 +1913,16 @@ function decompileLibMode(options: CLIOptions): void {
   const outputDir = options.output ? resolve(options.output) : process.cwd();
   mkdirSync(outputDir, { recursive: true });
 
-  for (const src of archive.sources) {
-    // Normalize forward-slash category paths to platform separators and
-    // ensure the destination folder exists before writing.
-    const subdir = src.category
-      ? join(outputDir, ...src.category.split("/"))
-      : outputDir;
-    mkdirSync(subdir, { recursive: true });
-    const outPath = join(subdir, src.fileName);
+  const paths = extractedPaths(archive.sources);
+  archive.sources.forEach((src, i) => {
+    const outPath = join(outputDir, paths[i]!);
+    mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, src.source, "utf-8");
-    console.log(`  ${outPath}`);
-  }
+    const own = basename(paths[i]!) === basename(src.fileName);
+    console.log(
+      `  ${outPath}${own ? "" : ` (another source is named '${src.fileName}')`}`,
+    );
+  });
   console.log(
     `Extracted ${archive.sources.length} file(s) from ${archive.manifest.name} v${archive.manifest.version}`,
   );

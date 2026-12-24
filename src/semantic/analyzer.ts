@@ -13318,6 +13318,13 @@ export class SemanticAnalyzer {
   /** `f(o => 5)`: an output is stored in a variable (ENO: checked with EN). */
   private checkOutputTarget(arg: Argument): void {
     if (!arg.isOutput || isEnoArgument(arg) || this.isLValue(arg.value)) return;
+    // `o => f.I().P`: the SET of a returned interface's PROPERTY
+    if (
+      arg.value.kind === "CallResultAccessExpression" &&
+      arg.value.reboundProperty !== undefined
+    ) {
+      return;
+    }
     const span = arg.value.sourceSpan;
     this.addError(
       `'${arg.name ?? ""}' output must be bound to a variable`,
@@ -13471,6 +13478,16 @@ export class SemanticAnalyzer {
     }
     if (this.isOwnProperty(upper, ctx) && !this.namesFunction(upper)) {
       this.refuseCallee(call, "a PROPERTY");
+      return;
+    }
+    if (upper === "THIS" && this.isContextName(upper, ctx)) {
+      const span = call.sourceSpan;
+      this.addError(
+        "A FUNCTION_BLOCK's own body cannot be called through THIS; put its statements in a METHOD and call that",
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
       return;
     }
     if (this.isContextName(upper, ctx)) return;

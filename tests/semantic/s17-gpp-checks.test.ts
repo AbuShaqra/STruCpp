@@ -520,11 +520,9 @@ VAR V : INT; END_VAR
 V := 1;
 END_PROGRAM
 `;
-  const message = (g: string): string =>
-    `The initial value of global '${g}' takes the address of what the REFERENCE TO 'gfb.r' refers to, which nothing binds before the globals are created: it faults at start-up; assign '${g}' in a program instead`;
-  it("warns for REF by default, an error under --strict; ADR is NULL", () => {
-    expect(diagnostics(SRC).warnings).toEqual([message("gq")]);
-    expect(diagnostics(SRC, MODES[2]![1]).errors).toEqual([message("gq")]);
+  it("is NULL for ADR and REF, without a message", () => {
+    expect(diagnostics(SRC).warnings).toEqual([]);
+    expect(diagnostics(SRC, MODES[2]![1]).errors).toEqual([]);
   });
 
   it("stays silent for ADR of a never-bound global REFERENCE TO itself (its own storage)", () => {
