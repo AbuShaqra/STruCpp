@@ -63,7 +63,7 @@ describe("S21 item 160: keyword names and METHOD INTERNAL", () => {
     const r = compile(SOURCE, { headerFileName: "generated.hpp" });
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain("TASKM();");
-    expect(r.cppCode).toContain("FB_.REF()");
+    expect(r.cppCode).toContain("FB2_.REF()");
     expect(r.cppCode).toContain("P = strucpp::REF(W)");
     expect(r.headerCode).toContain("IEC_INT get_TASK()");
     expect(r.headerCode).toContain("IEC_INT get_REF()");
