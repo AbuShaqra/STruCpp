@@ -177,3 +177,75 @@ END_FUNCTION_BLOCK`;
     expect(run(source, 4, TWINCAT)).toEqual([2, 4, 1, 1]);
   });
 });
+
+describe.skipIf(!hasGpp)(
+  "a pointer member reached through a REFERENCE TO",
+  () => {
+    const TYPES = `FUNCTION_BLOCK FB
+VAR_INPUT n : INT; o : POINTER TO INT; END_VAR VAR_OUTPUT q : INT; END_VAR
+METHOD PUBLIC G : INT G := n; END_METHOD
+q := n + 1;
+END_FUNCTION_BLOCK
+TYPE S0 : STRUCT v : INT := 9; END_STRUCT;
+S1 : STRUCT p : POINTER TO INT; ps : POINTER TO S0; a : ARRAY[0..1] OF POINTER TO INT; rt : REF_TO INT; f : POINTER TO FB; END_STRUCT;
+END_TYPE
+`;
+
+    it("is dereferenced after the reference", () => {
+      const source = `${TYPES}
+FUNCTION FI : INT VAR_INPUT rr : REFERENCE TO S1; END_VAR FI := rr.p^ + rr.a[1]^; END_FUNCTION
+FUNCTION_BLOCK FC VAR_INPUT rr : REFERENCE TO S1; END_VAR VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT M := rr.p^; END_METHOD
+PROPERTY PP : INT GET PP := rr.ps^.v; END_GET END_PROPERTY
+q := M() + PP;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FD EXTENDS FC VAR_OUTPUT z : INT; END_VAR z := rr.p^ + THIS.rr.p^; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S1; rr : REFERENCE TO S1; s0 : S0; x : INT := 4; y : INT := 6; fb1 : FB; rf : REFERENCE TO FB; pi : POINTER TO INT;
+ap1 : ARRAY[0..1] OF POINTER TO INT; ra : REFERENCE TO ARRAY[0..1] OF POINTER TO INT; rp : REFERENCE TO POINTER TO INT;
+fc1 : FC; fd1 : FD; r : ARRAY[0..19] OF INT; END_VAR
+rr REF= s; rr.p := ADR(x); rr.ps := ADR(s0); rr.a[1] := ADR(y); rr.rt := REF(x); rr.f := ADR(fb1);
+rf REF= fb1; rf.o := ADR(x); ra REF= ap1; ap1[1] := ADR(y); pi := ADR(y); rp REF= pi;
+r[0] := rr.p^; rr.p^ := 5; r[1] := x;
+r[2] := rr.ps^.v; rr.ps^.v := 8; r[3] := s0.v;
+r[4] := rr.a[1]^; rr.a[1]^ := 7; r[5] := y;
+r[6] := rr.rt^; r[7] := rf.o^; r[8] := ra[1]^; r[9] := rp^;
+rr.f^(n := 3); r[10] := rr.f^.q; r[11] := rr.f^.G();
+rr.p^.3 := TRUE; r[12] := x; rr.p^ := 5;
+r[13] := FI(s); fc1(rr := s); r[14] := fc1.q; fd1(rr := s); r[15] := fd1.z;
+END_PROGRAM`;
+      const expected = [4, 5, 9, 8, 6, 7, 5, 5, 7, 7, 4, 3, 13, 12, 13, 10];
+      for (const options of [DEFAULT, TWINCAT]) {
+        expect(run(source, expected.length, options)).toEqual(expected);
+      }
+    });
+
+    it("is read under the lock of the shared global it is bound into", () => {
+      const source = `${TYPES}
+PROGRAM Main
+VAR_EXTERNAL gs : S1; gr : REFERENCE TO S1; END_VAR
+VAR rr : REFERENCE TO S1; x : INT := 4; y : INT := 6; fb1 : FB; r : ARRAY[0..19] OF INT; END_VAR
+gs.p := ADR(x); gs.a[1] := ADR(y); gs.f := ADR(fb1); rr REF= gs; gr REF= gs;
+r[0] := rr.p^; rr.p^ := 5; r[1] := x; r[2] := rr.a[1]^; rr.a[1]^ := 7; r[3] := y;
+r[4] := gr.p^; gr.p^ := 3; r[5] := x; r[6] := gr.a[1]^; gr.a[1]^ := 1; r[7] := y;
+gr.f^(n := 5); r[8] := gr.f^.q; r[9] := rr.f^.G();
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL gs : S1; gr : REFERENCE TO S1; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1); TASK T2(INTERVAL := T#20ms, PRIORITY := 2);
+PROGRAM P1 WITH T1 : Main; PROGRAM P2 WITH T2 : Main;
+END_RESOURCE
+END_CONFIGURATION`;
+      expect(compile(source).cppCode).toContain("iec_ref_read(GR->read()");
+      const expected = [4, 5, 6, 7, 5, 3, 7, 1, 6, 5];
+      expect(run(source, expected.length, DEFAULT)).toEqual(expected);
+      expect(
+        run(source, expected.length, DEFAULT, [
+          "-DSTRUCPP_THREADED",
+          "-pthread",
+        ]),
+      ).toEqual(expected);
+    });
+  },
+);

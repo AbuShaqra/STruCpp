@@ -18252,8 +18252,11 @@ export class CodeGenerator {
     // `p^` / `p^.x` on a VAR_EXTERNAL POINTER TO / REF_TO: dereference the
     // pointer the shared global holds, read under its lock.
     if (this.programExternals.has(nameUpper) && expr.isDereference) {
+      const held = this.sharedReferenceBinding(expr.name);
       return this.renderAccessTail(
-        this.sharedReferenceBinding(expr.name),
+        this.reachesThroughReference(expr)
+          ? this.reachedTarget(held, expr)
+          : held,
         expr,
         nameUpper,
       );
@@ -18580,7 +18583,7 @@ export class CodeGenerator {
     }
 
     if (this.reachesThroughReference(expr)) {
-      result = this.refTarget(result, expr.name, expr);
+      result = this.reachedTarget(result, expr);
     } else if (
       !this.keepReferenceWrapper &&
       (this.isPlainReference(expr) ||
@@ -21069,7 +21072,8 @@ export class CodeGenerator {
     const reference = this.isCurrentFunctionResult(upper)
       ? this.resultIsReference()
       : kind === "reference_to" || this.isGlobalReferenceRoot(upper);
-    if (!reference || expr.isDereference) return false;
+    if (!reference) return false;
+    // In `r.p^` the `^` applies to the member, in `r^.p` to the reference
     const first = expr.accessChain?.[0];
     if (first !== undefined) {
       return (
@@ -21079,6 +21083,7 @@ export class CodeGenerator {
           !(expr.namedBitIndex === true && expr.accessChain!.length === 1))
       );
     }
+    if (expr.isDereference) return false;
     if (expr.subscripts.length > 0) return true;
     const field = expr.fieldAccess[0];
     return (
@@ -21086,6 +21091,15 @@ export class CodeGenerator {
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
     );
+  }
+
+  /** The object the reference `bound` refers to; for `r.p^` into a shared global its value, read under the global's lock. */
+  private reachedTarget(bound: string, expr: VariableExpression): string {
+    const target = this.refTarget(bound, expr.name, expr);
+    return expr.isDereference &&
+      this.isLockedSharedReference(expr.name.toUpperCase())
+      ? target.replace(/^strucpp::iec_ref\(/, "strucpp::iec_ref_read(")
+      : target;
   }
 
   /** The current FUNCTION, METHOD or accessor returns a REFERENCE TO, through an alias too. */
