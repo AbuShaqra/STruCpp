@@ -162,8 +162,9 @@ export interface ILTranspileResult {
   /** Each label an IL body declares, as written, where it is written in the original source. */
   ilLabels?: Array<{ name: string; line: number; column: number }>;
   /**
-   * Each IL operand in the generated ST (`line`, `column`, `length`) and the
-   * IL line and column that name it: a diagnostic at the operand belongs there.
+   * Each IL operand and `operator` in the generated ST (`line`, `column`,
+   * `length`) and the IL line and column a diagnostic at it belongs to: the
+   * operand's own, for an operator those of the operand it applies.
    */
   operandOrigins?: Array<{
     line: number;
@@ -171,6 +172,7 @@ export interface ILTranspileResult {
     length: number;
     ilLine: number;
     ilColumn: number;
+    operator?: boolean;
   }>;
   /** Transpilation errors */
   errors: Array<{

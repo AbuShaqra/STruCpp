@@ -62,3 +62,50 @@ END_PROGRAM`);
     ]);
   });
 });
+
+describe("IL operator errors", () => {
+  const il = (body: string): string[] =>
+    errorsOf(`PROGRAM I
+VAR a, x, y : INT; b : BOOL; s : STRING; d : DATE; END_VAR
+${body}END_PROGRAM
+`).map((e) => e.slice(0, 44));
+
+  it("are at the instruction applying the operator, in a chain", () => {
+    expect(il("LD a\nADD 1\nADD s\nST a\n")).toEqual([
+      "5:5 Operator '+' does not apply to STRING; j",
+    ]);
+    expect(il("LD a\nMUL 2\nADD s\nADD 3\nST a\n")).toEqual([
+      "5:5 Operator '+' does not apply to STRING; j",
+    ]);
+  });
+
+  it("are at the opening instruction of a parenthesis and at ANDN, NOT, STN", () => {
+    expect(il("LD a\nMUL( d\n)\nST a\n")).toEqual([
+      "4:6 Operator '*' does not apply to INT and D",
+    ]);
+    expect(il("LD b\nANDN s\nST b\n")).toEqual([
+      "4:6 Operator 'AND' does not apply to STRING",
+    ]);
+    expect(il("LD a\nADD 1\nST a\nLDN s\nST b\n")).toEqual([
+      "6:5 Cannot assign STRING to BOOL",
+    ]);
+  });
+
+  it("are at the instruction in a body with jumps", () => {
+    expect(
+      il(
+        "LD a\nGT 3\nJMPC skip\nLD a\nADD 1\nADD s\nST a\nskip:\nLD a\nST x\n",
+      ),
+    ).toEqual(["8:5 Operator '+' does not apply to STRING; j"]);
+  });
+
+  it("are given once for a result stored twice", () => {
+    expect(il("LD a\nADD 1\nADD s\nST x\nST y\n")).toHaveLength(1);
+  });
+
+  it("leaves correct IL alone", () => {
+    expect(
+      il("LD a\nADD( 2\nMUL 3\n)\nSUB 1\nST a\nLDN b\nANDN b\nNOT\nSTN b\n"),
+    ).toEqual([]);
+  });
+});
