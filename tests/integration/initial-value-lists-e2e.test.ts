@@ -335,9 +335,9 @@ TYPE T : STRUCT a : ARRAY[0..1] OF S := [(x := g, k := 1), (y := REF(g))]; b : T
 `,
     program: `TYPE U : STRUCT s : S := (x := g); END_STRUCT END_TYPE
 PROGRAM Main
-VAR s : TS; t : TSA; u : T; v : U; r : ARRAY[0..11] OF DINT; END_VAR
+VAR st : TS; t : TSA; u : T; v : U; r : ARRAY[0..11] OF DINT; END_VAR
 g := 9;
-r[0] := s.x; r[1] := s.k; r[2] := t[0].x; r[3] := t[1].y; r[4] := t[1].k; r[5] := u.a[0].x; r[6] := u.a[1].y; r[7] := u.b[0].x; r[8] := u.a[0].k; r[9] := u.c.x; r[10] := v.s.x; r[11] := v.s.k;
+r[0] := st.x; r[1] := st.k; r[2] := t[0].x; r[3] := t[1].y; r[4] := t[1].k; r[5] := u.a[0].x; r[6] := u.a[1].y; r[7] := u.b[0].x; r[8] := u.a[0].k; r[9] := u.c.x; r[10] := v.s.x; r[11] := v.s.k;
 END_PROGRAM
 `,
     expected: "9 2 9 9 5 9 9 9 1 9 9 5",
