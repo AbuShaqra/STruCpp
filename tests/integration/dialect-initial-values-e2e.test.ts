@@ -373,7 +373,7 @@ describe("0 beside an interface in SEL and MUX", () => {
     }
     expect(
       errorsOf(INTERFACE + main("i : IA;", "i := SEL(TRUE, i, 1);"), TC3),
-    ).toEqual(["Cannot assign INT to IA"]);
+    ).toEqual(["'SEL' mixes IA and INT; a selection takes one type"]);
   });
 });
 

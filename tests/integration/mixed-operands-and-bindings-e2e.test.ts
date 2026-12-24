@@ -594,3 +594,32 @@ ${main(
     }
   });
 });
+
+describe.skipIf(!hasGpp)("arithmetic of a selection of unsigned types", () => {
+  const vars =
+    "r1, r2, r3, r4 : LINT; us : USINT := 5; u : UINT := 100; u3 : UINT := 300; big : UINT := 60000; b : BOOL := TRUE;";
+  const body =
+    "r1 := SEL(b, us, u) - u3; r2 := MAX(us, u) - u3; r3 := LIMIT(us, u, big) - u3; r4 := MAX(us, big) * MAX(us, big);";
+
+  it("is computed by value, a product past DINT included", () => {
+    expect(run(main(vars, body), 4)).toBe("-200 -200 -200 3600000000");
+  });
+
+  it("is computed as 32 bits unsigned in the TwinCAT set", () => {
+    expect(run(main(vars, body), 4, TWINCAT)).toBe(
+      "4294967096 4294967096 4294967096 3600000000",
+    );
+  });
+});
+
+describe("an ARRAY member of a call result without call_result_access", () => {
+  it("is refused once as an operand", () => {
+    const source = `TYPE H : STRUCT v : ARRAY[0..2] OF INT; END_STRUCT; END_TYPE
+FUNCTION F : H F.v[0] := 1; END_FUNCTION
+${main("i : INT;", "i := F().v + 1; i := -F().v;")}`;
+    const refusal =
+      "Member access on a call result needs the feature call_result_access; assign the result to a variable first";
+    expect(errorsOf(source)).toEqual([refusal, refusal]);
+    expect(errorsOf(source, IEC3)).toEqual([refusal, refusal]);
+  });
+});
