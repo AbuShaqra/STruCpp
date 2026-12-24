@@ -774,8 +774,7 @@ class Folder {
     delete owner.accessChain;
     const bit = this.bitNumber(last, this.constantType(owner), expr, field);
     if (bit === undefined) return expr;
-    const { accessChain: _steps, ...rest } = expr;
-    return { ...rest, fieldAccess: [...owner.fieldAccess, bit] };
+    return { ...owner, fieldAccess: [...owner.fieldAccess, bit] };
   }
 
   /**
