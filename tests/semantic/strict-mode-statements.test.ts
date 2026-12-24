@@ -77,7 +77,7 @@ describe("strict mode: row g, reserved names", () => {
     const onType = prog("x : INT;", "x := 1;", "TYPE on : INT; END_TYPE\n");
     expect(msgs(onType)).toEqual([
       "1: Expected `END_TYPE`, found `ON`.",
-      "1: Expected `Colon`, found `;`.",
+      "1: Expected `:`, found `;`.",
     ]);
     expect(laxMsgs(onType)).toEqual(msgs(onType));
     pin(prog("c : Col;", "c := Col.A;", "TYPE Col : (A, STEP); END_TYPE\n"), [

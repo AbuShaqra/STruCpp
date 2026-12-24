@@ -1236,6 +1236,11 @@ export function shortPragmaText(image: string): string {
  * too when it shows (not only format, control, separator or mark characters).
  */
 function nameLetterMessage(cluster: string): string {
+  const ascii = ASCII_OPERATORS.get(cluster) ?? ASCII_QUOTES.get(cluster);
+  if (ascii !== undefined) {
+    const point = cluster.charCodeAt(0).toString(16).toUpperCase();
+    return `'${cluster}' (U+${point.padStart(4, "0")}) is not a character of ST: write ${ascii}`;
+  }
   const chars = [...cluster];
   const points = chars
     .map(
@@ -1248,6 +1253,67 @@ function nameLetterMessage(cluster: string): string {
   );
   const shown = visible ? `'${cluster}' (${points})` : points;
   return `${shown} is not allowed in a name: identifiers use A–Z, digits and _`;
+}
+
+/** Signs of a text editor or another notation, and the ASCII that ST writes for them. */
+const ASCII_OPERATORS: ReadonlyMap<string, string> = new Map([
+  ["\u2264", "<="],
+  ["\u2265", ">="],
+  ["\u2260", "<>"],
+  ["\u2010", "-"],
+  ["\u2011", "-"],
+  ["\u2012", "-"],
+  ["\u2013", "-"],
+  ["\u2014", "-"],
+  ["\u2212", "-"],
+  ["\u00D7", "*"],
+  ["\u2217", "*"],
+  ["\u00F7", "/"],
+  ["\u2215", "/"],
+  ["\u2026", ".."],
+  ["\u2025", ".."],
+  // Full-width ( ) * + , - . / : ; < = >
+  ...[..."()*+,-./:;<=>"].map((c): [string, string] => [
+    String.fromCharCode(c.charCodeAt(0) + 0xfee0),
+    c,
+  ]),
+]);
+
+/** Typographic quotes, and the straight one. */
+const ASCII_QUOTES: ReadonlyMap<string, string> = new Map([
+  ...[..."\u2018\u2019\u201A\u201B\u2032\uFF07"].map((c): [string, string] => [
+    c,
+    "'",
+  ]),
+  ...[..."\u201C\u201D\u201E\u201F\u2033\uFF02"].map((c): [string, string] => [
+    c,
+    '"',
+  ]),
+]);
+
+/** What ST writes for a sign of another language, by the sign's first character. */
+const OTHER_SIGNS: Readonly<Record<string, string>> = {
+  "!": "a negation is written NOT",
+  "%": "the remainder is written MOD, and a direct address %IX0.0, %QW2 or %MD4",
+  "?": "a choice between two values is written SEL(condition, ifFalse, ifTrue)",
+  "|": "a logical or bitwise or is written OR",
+  "~": "a bitwise complement is written NOT",
+};
+
+/** Replace, in place, the lexer's own text at characters that start no token. */
+function nameOtherSigns(result: ILexingResult, lexed: string): void {
+  for (const err of result.errors) {
+    if (!err.message.startsWith("unexpected character")) continue;
+    const end = err.offset + err.length;
+    const text = lexed.slice(err.offset, end);
+    const hint =
+      text === "!" && lexed.charAt(end) === "="
+        ? "not equal is written <>"
+        : OTHER_SIGNS[text.charAt(0)];
+    err.message =
+      `Unexpected character${text.length > 1 ? "s" : ""} '${text}'` +
+      (hint !== undefined ? `: ${hint}` : "");
+  }
 }
 
 /** A combining mark or a zero-width joiner, kept with the character before it. */
@@ -1362,9 +1428,10 @@ function collectRefused(
 }
 
 /**
- * Lexes `source` as if its refused characters were not there: a first pass
- * finds and refuses them, a second lexes the text without them, its tokens
- * and errors mapped back to the source's offsets, lines and columns.
+ * Lexes `source` as if its refused characters were not there, or were the
+ * operator they look like: a first pass finds and refuses them, a second lexes
+ * the text without them, its tokens and errors mapped back to the source's
+ * offsets, lines and columns.
  */
 function lexWithoutRefused<R extends ILexingResult>(
   source: string,
@@ -1382,6 +1449,10 @@ function lexWithoutRefused<R extends ILexingResult>(
     if (from < k) continue;
     text += source.slice(k, from);
     for (let i = k; i < from; i++) at.push(i);
+    // An operator's look-alike is read as the operator, so that no error follows from it
+    const ascii = ASCII_OPERATORS.get(source.slice(from, to)) ?? "";
+    text += ascii;
+    for (let i = 0; i < ascii.length; i++) at.push(from);
     k = to;
   }
   text += source.slice(k);
@@ -1418,10 +1489,6 @@ function lexWithoutRefused<R extends ILexingResult>(
     const last = at[stripped + e.length - 1];
     if (last !== undefined) e.length = last + 1 - e.offset;
     if (e.line !== undefined) e.column = column(e.offset, e.line);
-    e.message = e.message.replace(
-      `at offset: ${stripped},`,
-      `at offset: ${e.offset},`,
-    );
   }
   second.errors.push(...refusals.errors);
   second.errors.sort((a, b) => a.offset - b.offset);
@@ -1463,6 +1530,7 @@ function lexOnce(
 
   checkPragmas(result, source, upperSource);
   checkStringLiterals(result, upperSource);
+  nameOtherSigns(result, upperSource);
   return result;
 }
 

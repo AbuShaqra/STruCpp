@@ -24,6 +24,7 @@ import {
   testWordsAsNames,
   unfinishedTestStatement,
 } from "./keyword-names.js";
+import { misspelledKeyword } from "./misspelled-keywords.js";
 import { FEATURES, type FeatureDef } from "../dialect.js";
 import { acceptedWith } from "../semantic/feature-hints.js";
 import {
@@ -4303,9 +4304,27 @@ function suggesting(
   return Object.assign(error, { suggestion: acceptedWith(feature) });
 }
 
+/** Name the keyword meant by `ENDIF`, `END IF` or `ELSEIF` at `error` or just before it. */
+function suggestKeyword(
+  error: IRecognitionException & { previousToken?: IToken },
+  input: IToken[],
+): void {
+  const next =
+    error.token.image.toUpperCase() === "END"
+      ? input[input.indexOf(error.token) + 1]
+      : undefined;
+  const suggestion =
+    misspelledKeyword(error.token, next) ??
+    misspelledKeyword(error.previousToken);
+  if (suggestion !== undefined && !("suggestion" in error)) {
+    Object.assign(error, { suggestion });
+  }
+}
+
 /**
  * The errors of `parser` over `input`, each at a form a feature would accept
- * with that feature named: a leading dot, or a label after ELSE in a CASE.
+ * with that feature named (a leading dot, a label after ELSE in a CASE), or at
+ * a misspelled keyword with the keyword named.
  */
 function withFeatureNames(
   parser: STParser,
@@ -4326,6 +4345,7 @@ function withFeatureNames(
         ? FEATURES.case_else_anywhere
         : undefined;
     if (feature !== undefined) suggesting(error, feature);
+    else suggestKeyword(error, input);
   }
   return errors;
 }

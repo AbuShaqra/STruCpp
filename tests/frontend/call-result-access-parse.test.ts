@@ -180,13 +180,13 @@ describe("parse errors near the new forms read as before", () => {
     [
       "x := F(1).;",
       [
-        "3:10: Expected `Semicolon`, found `.`.",
+        "3:10: Expected `;`, found `.`.",
         "3:6: Undeclared function 'F'",
       ],
     ],
     [
       "x := F().[1];",
-      ["3:9: Expected `Semicolon`, found `.`.", "3:6: Undeclared function 'F'"],
+      ["3:9: Expected `;`, found `.`.", "3:6: Undeclared function 'F'"],
     ],
     [
       "IF := 1;",

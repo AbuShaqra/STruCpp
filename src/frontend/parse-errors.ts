@@ -68,17 +68,34 @@ function positionOf(err: RawFrontendError): { line: number; column: number } {
 }
 
 /**
+ * `errors` without the parse errors at a token that has one already: each rule
+ * around the one that failed reports the token it stopped at once more.
+ */
+function firstAtEachToken(errors: ReadonlyArray<unknown>): unknown[] {
+  const seen = new Set<number>();
+  return errors.filter((raw) => {
+    const token = (raw as RawFrontendError | null)?.token;
+    if (token === undefined) return true;
+    // The end of the source has no offset
+    const at = Number.isFinite(token.startOffset) ? token.startOffset! : -1;
+    if (seen.has(at)) return false;
+    seen.add(at);
+    return true;
+  });
+}
+
+/**
  * Convert frontend errors to `CompileError`s.
  *
  * @param errors - Errors returned by `parse()` or `parseTestSource()`
  * @param file - Source file name to attach, when known
- * @returns One `CompileError` per input error, in order
+ * @returns The errors in order, of those at one token the first
  */
 export function toCompileErrors(
   errors: ReadonlyArray<unknown>,
   file?: string,
 ): CompileError[] {
-  return errors.map((raw) => {
+  return firstAtEachToken(errors).map((raw) => {
     const err: RawFrontendError =
       typeof raw === "object" && raw !== null ? (raw as RawFrontendError) : {};
     const { line, column } = positionOf(err);
@@ -107,6 +124,7 @@ export function toCompileErrors(
           : suggestionForParseError(
               typeof rule === "string" ? rule : "",
               err.token as IToken,
+              err.previousToken,
             );
       if (suggestion !== undefined) entry.suggestion = suggestion;
     }

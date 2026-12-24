@@ -50,7 +50,7 @@ END_FUNCTION
 const LIB_OPTS = { name: "l", version: "1.0.0", namespace: "l" };
 
 function lexerErrorOf(errors: ReadonlyArray<{ message: string }>) {
-  return errors.find((e) => e.message.includes("unexpected character"));
+  return errors.find((e) => e.message.includes("Unexpected character"));
 }
 
 describe("toCompileErrors", () => {

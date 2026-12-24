@@ -494,22 +494,22 @@ describe("parser recovery around ARRAY in a declaration", () => {
   it("recovers as before the REFERENCE TO ARRAY form was read", () => {
     expect(
       errors("PROGRAM P VAR x : ARRAY; y : INT; END_VAR y := 1; END_PROGRAM"),
-    ).toEqual(["Expected `LBracket`, found `;`."]);
+    ).toEqual(["Expected `[`, found `;`."]);
     expect(
       errors(
         "PROGRAM P VAR x : ARRAY INT; y : INT; END_VAR y := 1; END_PROGRAM",
       ),
     ).toEqual([
-      "Expected `LBracket`, found identifier `INT`.",
-      "Expected `DoubleDot`, found `;`.",
+      "Expected `[`, found identifier `INT`.",
+      "Expected `..`, found `;`.",
     ]);
     expect(
       errors(
         "PROGRAM P VAR x : POINTER TO ARRAY INT; y : INT; END_VAR END_PROGRAM",
       ),
     ).toEqual([
-      "Expected `LBracket`, found identifier `INT`.",
-      "Expected `DoubleDot`, found `;`.",
+      "Expected `[`, found identifier `INT`.",
+      "Expected `..`, found `;`.",
     ]);
   });
 });
