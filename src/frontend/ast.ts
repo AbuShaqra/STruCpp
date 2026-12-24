@@ -75,8 +75,8 @@ export interface TypedNode extends ASTNode {
    * "operand" keeps the value uncut, "target" casts it to enumBaseCast only.
    */
   enumWide?: "operand" | "target";
-  /** Set on an integer given to MAX, MIN or LIMIT (feature same_width_comparison): the signed type compared in. */
-  signedAs?: "DINT" | "LINT";
+  /** Set on an integer given to MAX, MIN or LIMIT (feature same_width_comparison): the type compared in. */
+  selectAs?: "DINT" | "LINT" | "UDINT" | "ULINT";
   /** Set on `-` of an unsigned integer (feature signed_negation): the signed type of its value. */
   signedNegation?: "DINT" | "LINT";
   /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */
@@ -1144,6 +1144,8 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
+  /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
+  unsignedAbs?: "UDINT" | "ULINT";
   /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, built as this operator. */
   comparisonOperator?: BinaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */

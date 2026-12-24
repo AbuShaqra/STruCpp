@@ -266,7 +266,7 @@ This file is the summary; that file is the detail.
   SIZEOF of a REFERENCE TO, a returned one too, is the size of its target (probes 49 and 50; `iec_size_of_type`).
   From the review, measured in probes 51 to 53: `X_TO_Y(v)` takes `v` as an X first (`INT_TO_DINT` of the UINT 65528 is -8); a sum of 8- or
   16-bit enumerations is cut by a conversion only, not by MAX, LIMIT, SHL or AND/OR; `NOT i = -8` is FALSE and `CASE NOT i OF -8` no match for an
-  INT, both match for a DINT; `ABS` of an unsigned difference is that difference in TwinCAT (-200), ours its absolute value.
+  INT, both match for a DINT; `ABS` of an unsigned difference is that difference in TwinCAT (switch `unsigned_abs`).
   (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
   global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
   only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
@@ -528,11 +528,15 @@ This file is the summary; that file is the detail.
   virtual (`codegen.ts`, "Execute function block"), as Ed. 3 6.6.7.2.9 rule 4 says and TwinCAT does (measured in its machine code). A library compiled
   before this keeps the base's body until it is rebuilt.
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, not merged):** with `same_width_comparison` (TwinCAT
-  set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string of 32 or 64 bits compare and return the signed type of the widest
-  (`markSignedSelection`, `signedAs`), measured in TwinCAT 4026.22; without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
+  set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string compare and return the signed type of the widest, 32 bits at least, a typed
+  constant (`INT#5`) counting as a variable; an unsigned one beside an untyped negative constant compares as unsigned (`MAX(ud, -1)` is 4294967295)
+  (`markSelectionType`, `selectAs`), measured in TwinCAT 4026.22 (Probes 105 and 106); without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
   MIN and MAX of three or more arguments whose first two differ in type no longer fail in g++ (all are compared in their C++ common type).
-  ABS of an unsigned integer returns it unchanged. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
-  SINT base is 248, not -8 (`unsignedNotSelector`). Open: CTU, CTD and CTUD have `PV` and `CV` as INT (IEC); TwinCAT has WORD, which needs a switch
+  Left: TwinCAT compares three arguments pair by pair, so beside a constant past 32 bits a UDINT past DINT is first cut to DINT there; here all are LINT.
+  Open, new: a plain difference of UINTs is the 32-bit unsigned number in TwinCAT (`l := u - u3` is 4294967096, `(u - u3) > 5` TRUE; Probe107), here -200.
+  New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
+  200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
+  SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. Open: CTU, CTD and CTUD have `PV` and `CV` as INT (IEC); TwinCAT has WORD, which needs a switch
   of its own. Test `mixed-sign-selection-e2e.test.ts`.
 - **Names of values and types (2026-12-24, merged):** (F245) a bare enumeration value that a TYPE or FUNCTION_BLOCK shares its name with (`TYPE E1 : (e0, e1)`) is qualified before the checks (`qualifyValuesNamedAsTypes`: `E1#e1`), unless a variable or member of the name hides it.
   (F241) `libraryConstantTable` gives a constant's type through the library's aliases and subranges, so `iec-3` refuses `K AND 4` in a bound as in the sources. (F249) `registerLibrarySymbols` takes the archive's dependencies: in a manifest a plain `EA` beside an own `EA` with a `cppName` is the dependency's.
