@@ -194,3 +194,77 @@ int main() {
     expect(out.trim()).toBe("3|7|3|4|3|5|3|9|3|3|");
   });
 });
+
+const taskSource = (first: string, second: string): string => `TYPE
+  SB : STRUCT b : TON; END_STRUCT;
+  MyT : TON;
+END_TYPE
+FUNCTION_BLOCK Own
+VAR k : TON; END_VAR
+k(IN := TRUE, PT := T#1s);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Der EXTENDS TON
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+  t : TON; u : TON; ta : ARRAY[0..2] OF TON; s : SB; m : MyT; o : Own; d : Der;
+END_VAR
+PROGRAM P1
+VAR b : BOOL; l : TON; END_VAR
+${first}
+END_PROGRAM
+PROGRAM P2
+VAR b : BOOL; l : TON; END_VAR
+${second}
+END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK t1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#20ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : P1;
+PROGRAM p2 WITH t2 : P2;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+describe("a library block two tasks run in a threaded build", () => {
+  const libraries = [
+    JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../libs/iec-standard-fb.stlib"),
+        "utf-8",
+      ),
+    ) as NonNullable<NonNullable<Options>["libraries"]>[number],
+  ];
+  const races = (first: string, second: string, threaded = true): string[] => {
+    const result = compile(taskSource(first, second), { libraries, threaded });
+    expect(result.errors).toEqual([]);
+    return result.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+  };
+  const instance = (name: string): string =>
+    `The tasks 't1' and 't2' both run the function block instance '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`;
+  const held = (name: string): string =>
+    `The tasks 't1' and 't2' both run a function block instance held in '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`;
+
+  it.each([
+    ["an instance", "t(IN := TRUE, PT := T#1s);", "t();", instance("t")],
+    ["one of an alias type", "m();", "m();", instance("m")],
+    ["one a block extends", "d();", "d();", instance("d")],
+    ["one a block holds", "o();", "o();", instance("o")],
+    ["an ARRAY element", "ta[1]();", "ta[1]();", held("ta")],
+    ["a STRUCT member", "s.b();", "s.b();", held("s")],
+  ])("warns about %s", (_what, first, second, message) => {
+    expect(races(first, second)).toEqual([message]);
+    expect(races(first, second, false)).toEqual([]);
+  });
+
+  it.each([
+    ["two instances", "t();", "u();"],
+    ["two ARRAY elements", "ta[0]();", "ta[1]();"],
+    ["local instances", "l();", "l();"],
+    ["one task only reading an output", "t();", "b := t.Q;"],
+  ])("does not warn about %s", (_what, first, second) => {
+    expect(races(first, second)).toEqual([]);
+  });
+});

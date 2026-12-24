@@ -306,6 +306,8 @@ export class CallReadTracer {
     private readonly fbInit = false,
     /** What library code reads, where that matters. */
     private readonly library?: LibraryCodeReads,
+    /** `upper` is a library's FUNCTION_BLOCK: its body counts as storing into its instance (programRun). */
+    private readonly isLibraryBlock?: (upper: string) => boolean,
   ) {
     this.flow = new PointerFlow(ast, owner, globals);
     this.enumMembers = enumMemberSets(ast);
@@ -1095,7 +1097,29 @@ export class CallReadTracer {
         this.bodyUnit(owner.body, { fb: owner, self, blocks: [] }),
       );
     }
-    this.runLibraryBlock(unit, this.libraryBase(self), CODE_KEYS.body);
+    const base = this.libraryBase(self);
+    this.runLibraryBlock(unit, base, CODE_KEYS.body);
+    this.runUnknownBody(unit, base);
+  }
+
+  /** The body of library block `upper`, which stores into the instance it runs on. */
+  private runUnknownBody(unit: Unit, upper: string | undefined): void {
+    if (upper === undefined || this.isLibraryBlock?.(upper) !== true) return;
+    this.run(unit, `L:${upper}`, () => {
+      const body = this.newUnit();
+      this.storesSelf(body, undefined);
+      return body;
+    });
+  }
+
+  /** The body of a library's block, called on the instance reached as `r`. */
+  private runLibraryBody(unit: Unit, r: Receiver): void {
+    this.runLibraryInstance(unit, r, CODE_KEYS.body);
+    const type =
+      r.ty === undefined || r.ty === UNKNOWN ? undefined : this.deAlias(r.ty);
+    if (type === undefined || type === UNKNOWN || "array" in type) return;
+    if (type.refs.some((k, i) => i > 0 || k !== "reference_to")) return;
+    this.onRoot(r.root, () => this.runUnknownBody(unit, type.name), r.at);
   }
 
   /** The accessor of `name` a read (or a write) runs on an instance of `self`. */
@@ -2118,7 +2142,7 @@ export class CallReadTracer {
   private callInstance(r: Receiver, node: ASTNode, unit: Unit): void {
     const targets = this.targets(r, node, unit);
     if (targets === undefined) {
-      return this.runLibraryInstance(unit, r, CODE_KEYS.body);
+      return this.runLibraryBody(unit, r);
     }
     if (targets === UNKNOWN) return;
     this.amongTypes(unit, targets.length, () =>
