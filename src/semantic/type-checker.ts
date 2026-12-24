@@ -17181,7 +17181,7 @@ export class TypeChecker {
           });
           const targetType =
             this.elementaryTypes[decl.type.name.toUpperCase()] ??
-            this.integerTakingEnumValue(decl.type, value, scope);
+            this.elementaryBehind(decl.type);
           // NOT of an untyped constant takes the global's bit string type
           if (decl.type.arrayDimensions === undefined) {
             typeUntypedNot(value, this.aliasBase(decl.type.name).toUpperCase());
@@ -17198,8 +17198,13 @@ export class TypeChecker {
             (hasOperator || !this.storesAddress(value))
               ? this.resolveExprType(value, scope)
               : undefined;
-          if (targetType !== undefined && valueType !== undefined) {
+          if (
+            targetType !== undefined &&
+            valueType !== undefined &&
+            !this.ltimeIntoAlias(decl, valueType)
+          ) {
             this.ltimeStores.add(value);
+            const errors = this.errors.length;
             this.validateAssignment(
               targetType,
               valueType,
@@ -17213,6 +17218,7 @@ export class TypeChecker {
               },
               value,
             );
+            this.dropTypeDefaultErrors(decl, value, errors);
           }
           if (
             value.kind === "ArrayLiteralExpression" ||
@@ -21243,13 +21249,14 @@ export class TypeChecker {
         }
         const targetType =
           this.elementaryTypes[decl.type.name.toUpperCase()] ??
-          this.integerTakingEnumValue(decl.type, decl.initialValue, scope);
+          this.elementaryBehind(decl.type);
         if (!targetType) continue; // Non-elementary types — handled elsewhere
         // A CHAR initial value refused already (checkCharInitialValue).
         if (this.reportedCharValues.has(decl.initialValue)) continue;
         const valueType = this.resolveExprType(decl.initialValue, scope);
-        if (!valueType) continue;
+        if (!valueType || this.ltimeIntoAlias(decl, valueType)) continue;
         this.ltimeStores.add(decl.initialValue);
+        const errors = this.errors.length;
         this.validateAssignment(
           targetType,
           valueType,
@@ -21265,6 +21272,7 @@ export class TypeChecker {
           },
           decl.initialValue,
         );
+        this.dropTypeDefaultErrors(decl, decl.initialValue, errors);
       }
     }
   }
@@ -21583,30 +21591,53 @@ export class TypeChecker {
     return unparenthesized(value).kind === "BinaryExpression" && holds(value);
   }
 
-  /** The integer behind the alias or subrange `type`, when `value` is an enumeration's. */
-  private integerTakingEnumValue(
-    type: TypeReference,
+  /** An LTIME as the initial value of an alias of TIME, which has a check of its own. */
+  private ltimeIntoAlias(decl: VarDeclaration, value: IECType): boolean {
+    return (
+      this.elementaryTypes[decl.type.name.toUpperCase()] === undefined &&
+      this.aliasBase(decl.type.name) === "TIME" &&
+      value.typeKind === "elementary" &&
+      this.elementaryAliasName((value as ElementaryType).name) === "LTIME"
+    );
+  }
+
+  /** Drop the errors past `count` when `value` is the default of `decl`'s TYPE, refused at the TYPE already. */
+  private dropTypeDefaultErrors(
+    decl: VarDeclaration,
     value: Expression,
-    scope: Scope,
-  ): IECType | undefined {
+    count: number,
+  ): void {
+    const { file, startLine, startCol } = value.sourceSpan;
+    const at = decl.sourceSpan;
+    const inside =
+      file === at.file &&
+      (startLine > at.startLine ||
+        (startLine === at.startLine && startCol >= at.startCol)) &&
+      startLine <= at.endLine;
+    if (
+      !inside &&
+      this.elementaryTypes[decl.type.name.toUpperCase()] === undefined
+    ) {
+      this.errors.length = Math.min(this.errors.length, count);
+    }
+  }
+
+  /** The elementary type behind the alias or subrange `type`, which its initial value is checked against. */
+  private elementaryBehind(type: TypeReference): IECType | undefined {
     if (
       (type.referenceKind ?? "none") !== "none" ||
       type.arrayDimensions !== undefined ||
-      unparenthesized(value).kind !== "VariableExpression"
+      this.isUserTypeOfEd3Name(type.name)
     ) {
       return undefined;
     }
     const subrange = this.subrangeThroughAliases(type.name.toUpperCase());
-    const named =
-      subrange !== undefined ? this.subrangeBase(subrange) : type.name;
-    const base =
-      this.elementaryTypes[
-        canonicalElementaryName(this.aliasBase(named)).toUpperCase()
-      ];
-    return base !== undefined &&
-      this.resolveExprType(value, scope)?.typeKind === "enum"
-      ? base
-      : undefined;
+    const base = this.aliasBase(
+      subrange !== undefined ? this.subrangeBase(subrange) : type.name,
+    );
+    return this.isUserTypeOfEd3Name(base)
+      ? undefined
+      : this.elementaryTypes[canonicalElementaryName(base).toUpperCase()];
   }
 
   /** A value declared as the pointer `shape`. */
