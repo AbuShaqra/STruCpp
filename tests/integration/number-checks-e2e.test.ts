@@ -315,6 +315,20 @@ describe("untyped constants of MOD and of numeric functions", () => {
       ),
     ).toEqual(cases.map(([, value]) => value));
   });
+
+  it.runIf(hasGpp)("keep a power real where it is stored in an LREAL", () => {
+    expect(
+      values(
+        program(
+          "r : ARRAY[0..2] OF BOOL; l : LREAL;",
+          `l := MAX(2 ** 40 / 3, 1); r[0] := l > 366503875925.1;
+           l := MIN(MAX(2 ** 40 / 3, 1), 2 ** 50); r[1] := l > 366503875925.1;
+           l := ADD(2 ** 70, 1); r[2] := l > 1.0E21;`,
+        ),
+        3,
+      ),
+    ).toEqual(["1", "1", "1"]);
+  });
 });
 
 /** `literal` as a statement, an initial value, an ARRAY element, a STRUCT default and a TYPE default. */

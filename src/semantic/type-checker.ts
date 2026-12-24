@@ -25294,7 +25294,17 @@ export class TypeChecker {
           stack.push(value.right, value.left);
         }
       } else if (value.kind === "FunctionCallExpression") {
-        for (const a of this.realPowerOperands(value) ?? []) stack.push(a);
+        const operands = this.realPowerOperands(value);
+        if (operands === undefined) continue;
+        // `MAX(2 ** 40 / 3, 1)` into an LREAL is no integer constant
+        if (value.constantValue !== undefined) {
+          walkAST(value, (n) => {
+            if ((n as BinaryExpression).operator === "**") {
+              delete value.constantValue;
+            }
+          });
+        }
+        stack.push(...operands);
       }
     }
   }
