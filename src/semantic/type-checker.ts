@@ -36720,7 +36720,11 @@ export class TypeChecker {
       this.elementaryTypes[canonicalElementaryName(input.type.name)] !==
         undefined
     ) {
-      return false;
+      const fit = addressFit(input.type.name, this.ast?.types ?? []);
+      return (
+        typeof fit === "object" &&
+        refuse(`: ${fit.narrow} cannot hold a 64-bit address`)
+      );
     }
     if (param === "pointer" && arg === "integer") {
       const width = elementaryName(argType);
