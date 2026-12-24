@@ -96,6 +96,7 @@ import type {
 import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
+  BYTE_ORDER_FUNCTIONS,
   StdFunctionRegistry,
   type StdFunctionDescriptor,
 } from "../semantic/std-function-registry.js";
@@ -12755,6 +12756,7 @@ export class CodeGenerator {
             (params.get(arg)?.type.referenceKind ?? "none") === "none"
         : call.kind === "FunctionCallExpression" &&
             (SELECTION_OR_MATH.has(call.functionName.toUpperCase()) ||
+              BYTE_ORDER_FUNCTIONS.has(call.functionName.toUpperCase()) ||
               this.stdRegistry.resolveConversion(
                 call.functionName.toUpperCase(),
               ) !== undefined);
@@ -24318,6 +24320,70 @@ export class CodeGenerator {
     return tn === "REAL" || tn === "LREAL" ? `IEC_${tn}(${code})` : code;
   }
 
+  /**
+   * The argument of TO_BIG_ENDIAN and the like: an elementary value at its ST
+   * type; for a type that holds a STRUCT, a second one that swaps its members.
+   */
+  private addByteOrderSwap(args: string[], expr: FunctionCallExpression): void {
+    const index = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
+    const value = expr.arguments[index]?.value;
+    if (value === undefined) return;
+    const type = this.baseTypeName(value);
+    if (type === undefined) return;
+    const elementary = canonicalElementaryName(type);
+    if (ELEMENTARY_TYPES[elementary] !== undefined) {
+      if (!elementary.startsWith("__")) {
+        args[index] = `static_cast<IEC_${elementary}>(${args[index]!})`;
+      }
+      return;
+    }
+    const swap = this.memberSwap({ name: type, referenceKind: "none" }, "v", 0);
+    if (swap !== undefined) {
+      args.splice(index + 1, 0, `[](auto& v) { ${swap} }`);
+    }
+  }
+
+  /** C++ that reverses the bytes of each member of the STRUCTs `target` is or holds; undefined for a type without one. */
+  private memberSwap(
+    type: TypeShape,
+    target: string,
+    depth: number,
+    from?: string,
+  ): string | undefined {
+    const inline = /^__INLINE_ARRAY_(.+)$/i.exec(type.name);
+    const element =
+      type.arrayDimensions === undefined && inline !== null
+        ? { name: inline[1]!, referenceKind: "none" as const }
+        : this.comparedElementOf(type);
+    if (element !== undefined) {
+      return this.memberSwap(
+        { name: element.name, referenceKind: "none" },
+        target,
+        depth,
+        from,
+      );
+    }
+    const struct = this.comparedFieldsOf(type.name, from);
+    if (struct === undefined) return undefined;
+    const item = `__m${depth}`;
+    const swaps = struct.fields.flatMap((field) =>
+      field.names.flatMap((name) => {
+        // A BIT member is one bit of a byte it shares
+        if (this.bitMemberPath(type.name, name) !== undefined) return [];
+        const member = `${item}.${
+          this.needsFieldMangling(name, field.type.name, type.name)
+            ? `${name}_`
+            : name
+        }`;
+        return (
+          this.memberSwap(field.type, member, depth + 1, struct.library) ??
+          `::strucpp::detail::iec_swap_bytes(${member});`
+        );
+      }),
+    );
+    return `::strucpp::for_each_element(${target}, [](auto& ${item}) { (void)${item}; ${swaps.join(" ")} }, 0);`;
+  }
+
   /** `code` as a value of the elementary type `arg` has in ST; an untyped integer constant stays as it is. */
   private atElementaryType(code: string, arg: Expression | undefined): string {
     if (arg === undefined || isUntypedIntegerConstant(arg)) return code;
@@ -25336,6 +25402,9 @@ export class CodeGenerator {
         }
         if (stdFunc.params[0]?.types !== undefined && args.length > 0) {
           args[0] = this.atElementaryType(args[0]!, expr.arguments[0]?.value);
+        }
+        if (BYTE_ORDER_FUNCTIONS.has(nameUpper)) {
+          this.addByteOrderSwap(args, expr);
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the

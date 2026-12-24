@@ -2757,6 +2757,70 @@ inline T MOVE(T value) noexcept {
     return value;
 }
 
+namespace detail {
+/** Whether the target stores the most significant byte first. */
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+constexpr bool iec_host_big_endian = true;
+#else
+constexpr bool iec_host_big_endian = false;
+#endif
+
+/** Reverse the bytes of a one-value argument. */
+template<typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline void iec_swap_bytes(T& value) noexcept {
+    const uint64_t from = static_cast<uint64_t>(value);
+    uint64_t to = 0u;
+    for (unsigned i = 0u; i < sizeof(T); ++i) {
+        to = (to << 8) | ((from >> (8u * i)) & 0xFFu);
+    }
+    value = static_cast<T>(to);
+}
+template<int K>
+inline void iec_swap_bytes(IecTemporal32<K>& value) noexcept {
+    iec_swap_bytes(value.raw);
+}
+template<typename T>
+inline void iec_swap_bytes(IECVar<T>& value) noexcept {
+    T raw = value.get();
+    iec_swap_bytes(raw);
+    value.set(raw);
+}
+/** Reverse the bytes of each element of an ARRAY, nested ones too. */
+template<typename A>
+inline auto iec_swap_bytes(A& array) noexcept -> decltype(array.begin(), array.data(), void()) {
+    for (auto& element : array) iec_swap_bytes(element);
+}
+
+/** `value` with `swap` run on it when the byte order Big is not the target's. */
+template<bool Big, typename V, typename Swap>
+inline V iec_in_byte_order(V value, Swap swap) noexcept {
+    if (Big != iec_host_big_endian) swap(value);
+    return value;
+}
+}  // namespace detail
+
+/**
+ * The byte order functions (IEC 61131-3 Ed. 3, Table 37). Input and output
+ * are of one type: an integer, a bit string, CHAR, WCHAR, a date or time or an
+ * ARRAY of them; each value has its own bytes reversed. For a type that holds
+ * a STRUCT the generated code passes `swap`, which reverses its members.
+ */
+#define STRUCPP_BYTE_ORDER(NAME, BIG)                                               \
+    template<typename V, typename Swap>                                             \
+    inline V NAME(V value, Swap swap) noexcept {                                    \
+        return detail::iec_in_byte_order<BIG>(value, swap);                         \
+    }                                                                               \
+    template<typename V>                                                            \
+    inline V NAME(V value) noexcept {                                               \
+        return detail::iec_in_byte_order<BIG>(                                      \
+            value, [](V& v) { detail::iec_swap_bytes(v); });                        \
+    }
+STRUCPP_BYTE_ORDER(TO_BIG_ENDIAN, true)
+STRUCPP_BYTE_ORDER(FROM_BIG_ENDIAN, true)
+STRUCPP_BYTE_ORDER(TO_LITTLE_ENDIAN, false)
+STRUCPP_BYTE_ORDER(FROM_LITTLE_ENDIAN, false)
+#undef STRUCPP_BYTE_ORDER
+
 // =============================================================================
 // Scan-Cycle Time (CODESYS/MatIEC-compatible)
 // =============================================================================

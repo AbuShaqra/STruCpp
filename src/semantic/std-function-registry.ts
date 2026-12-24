@@ -160,6 +160,14 @@ const LONG_TEMPORAL_ALIASES: ReadonlyMap<string, string> = new Map([
   ["LDATE_AND_TIME", "LDT"],
 ]);
 
+/** The byte order functions of IEC 61131-3 Ed. 3, Table 37: the value of the argument's type, its bytes in that order. */
+export const BYTE_ORDER_FUNCTIONS: ReadonlySet<string> = new Set([
+  "TO_BIG_ENDIAN",
+  "TO_LITTLE_ENDIAN",
+  "FROM_BIG_ENDIAN",
+  "FROM_LITTLE_ENDIAN",
+]);
+
 /** The bit strings that hold BCD digits, by width (IEC 61131-3 Ed. 3, Table 22). */
 const BCD_BIT_STRINGS = ["BYTE", "WORD", "DWORD", "LWORD"] as const;
 /** The unsigned integers BCD digits convert into and from, by width. */
@@ -285,6 +293,7 @@ export class StdFunctionRegistry {
     this.registerConversionFunctions();
     this.registerBcdFunctions();
     this.registerValidityFunctions();
+    this.registerByteOrderFunctions();
     this.registerStringFunctions();
     this.registerTimeFunctions();
     this.registerSystemFunctions();
@@ -747,6 +756,21 @@ export class StdFunctionRegistry {
           { constraint: "specific", specificType: from },
         ),
       );
+    }
+  }
+
+  private registerByteOrderFunctions(): void {
+    for (const name of BYTE_ORDER_FUNCTIONS) {
+      this.register({
+        name,
+        cppName: name,
+        returnConstraint: "ANY",
+        returnMatchesFirstParam: true,
+        params: [{ name: "IN", constraint: "ANY", isByRef: false }],
+        isVariadic: false,
+        isConversion: false,
+        category: "conversion",
+      });
     }
   }
 

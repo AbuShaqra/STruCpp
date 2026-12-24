@@ -23,6 +23,10 @@ const NO_FUNCTIONS = new Set([
   "INT",
   "STRING",
   "WSTRING",
+  "NAME",
+  "STRUCPP_BCD_OF",
+  "STRUCPP_BCD_PAIR",
+  "STRUCPP_BYTE_ORDER",
   "STRUCPP_TYPED_TRUNC",
 ]);
 
