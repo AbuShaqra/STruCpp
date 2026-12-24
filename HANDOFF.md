@@ -672,6 +672,9 @@ This file is the summary; that file is the detail.
   Open from them: a library's enumeration past 2^53 is recorded without its members; `a := SEL(TRUE, FA(), 'abc')` gives two errors.
 - **23A merged (front end):** `src/frontend/source-scanner.ts` is the one place that finds comments, pragmas, inline C++ and literals. Two new switches, in the default and the TwinCAT set, off under `iec-3`: `multiline_strings` (a literal over a
   line end) and `empty_constructs` (a CASE without a selection, a STRUCT without a field); TwinCAT takes both (Probes 126 to 133).
+- **24A merged (branch `wip/merge-clean`, not merged):** a named constant folds in its declared type (`foldIntegerConstant`, `namedLabelValue`, `BoundResolver.constant`); a FOR over a subrange refuses a constant start or end the body
+  would see outside the range and checks each value at run time (the end may lie outside when no value does: `2 TO 10 BY 7` in 0..9); a TYPE's own default is checked without a variable of it. ATAN2 of integers: `realAtan2OfInteger`
+  (LREAL; an error under `iec-3` and `--strict`, as SIN of an integer). Open: items 210 to 212 of FINDINGS-NEW.md (package 28A).
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
   Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member
