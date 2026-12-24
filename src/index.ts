@@ -2470,6 +2470,7 @@ function runPipeline(
         qualifiedPragmas,
         effectiveSource,
         parseResult.tokens,
+        hasFeature(dialect.features, FEATURES.named_global_lists),
       );
       dropAppliedPragmaWarnings(
         qualifiedPragmas,
@@ -2596,6 +2597,7 @@ function runPipeline(
                 qualifiedPragmas,
                 effectiveAddlSource,
                 addlParseResult.tokens,
+                hasFeature(dialect.features, FEATURES.named_global_lists),
               );
               dropAppliedPragmaWarnings(
                 qualifiedPragmas,

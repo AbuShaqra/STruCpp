@@ -173,24 +173,41 @@ function qualifyOwnDefault(type: TypeDeclaration): void {
   value.accessChain = [{ kind: "field", name: member }];
 }
 
+/** Whether the file `ast` declares VAR_GLOBAL blocks only, as a global variable list does. */
+function holdsOnlyGlobals(ast: CompilationUnit): boolean {
+  return (
+    ast.programs.length === 0 &&
+    ast.functions.length === 0 &&
+    ast.functionBlocks.length === 0 &&
+    ast.interfaces.length === 0 &&
+    ast.configurations.length === 0 &&
+    ast.actions.length === 0 &&
+    ast.types.every((t) => t.inline !== undefined)
+  );
+}
+
 /**
  * Mark each TYPE enumeration an attribute immediately precedes with
- * `qualifiedOnly`, and each top-level VAR_GLOBAL block with the list's blocks
- * after it. `ast` is one file, which is one list.
+ * `qualifiedOnly`, and each top-level VAR_GLOBAL block. With `namedLists`
+ * (feature named_global_lists) a file of nothing but VAR_GLOBAL blocks is one
+ * list, whose blocks after the marked one have the attribute too.
  */
 export function markQualifiedOnly(
   ast: CompilationUnit,
   pragmas: readonly QualifiedOnlyPragma[],
   source: string,
   tokens: ReadonlyArray<IToken> = [],
+  namedLists = false,
 ): Set<number> {
+  const wholeList = namedLists && holdsOnlyGlobals(ast);
   return markDeclarations(ast, pragmas, source, tokens, {
     type: (type) => {
       type.qualifiedOnly = true;
       qualifyOwnDefault(type);
     },
     block: (block) => {
-      // The attribute is the list's: its later blocks have it too
+      block.qualifiedOnly = true;
+      if (!wholeList) return;
       const from = ast.globalVarBlocks.indexOf(block);
       for (const later of ast.globalVarBlocks.slice(from)) {
         if (
