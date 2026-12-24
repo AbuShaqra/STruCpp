@@ -343,4 +343,49 @@ int main() { strucpp::Configuration_C c; c.P1.run(); std::cout << c.P1.R.get(); 
       ),
     ).toBe("9 11 2 9");
   });
+
+  it.each([
+    ["TYPE", "TYPE Foo : STRUCT a : INT := 3; END_STRUCT END_TYPE"],
+    [
+      "FUNCTION_BLOCK",
+      "FUNCTION_BLOCK Foo VAR_OUTPUT a : INT := 3; END_VAR END_FUNCTION_BLOCK",
+    ],
+  ])(
+    "a library's %s beside two enumerations' values, in any order",
+    (_, source) => {
+      const value = library("LM", "TYPE EN : (Zoo, Foo); END_TYPE");
+      const type = library("LY", source);
+      for (const libraries of [
+        [value, type],
+        [type, value],
+      ]) {
+        expect(
+          run(
+            "TYPE U : (Zed, Foo); END_TYPE",
+            "s : Foo; q : ARRAY[0..1] OF Foo; u1 : U := Foo;",
+            "r[0] := s.a; r[1] := q[1].a; r[2] := TO_DINT(u1);",
+            libraries,
+          ),
+        ).toBe("3 3 1 0");
+      }
+    },
+  );
+
+  it("a library's enumeration named like a value of the sources", () => {
+    const value = library("LM", "TYPE EN : (Zoo, Foo); END_TYPE");
+    const type = library("LY", "TYPE Foo : (p0, p1); END_TYPE");
+    for (const libraries of [
+      [value, type],
+      [type, value],
+    ]) {
+      expect(
+        run(
+          "TYPE U : (Zed, Foo); END_TYPE",
+          "s : Foo := Foo#p1; u1 : U := Foo;",
+          "r[0] := TO_DINT(s); r[1] := TO_DINT(u1);",
+          libraries,
+        ),
+      ).toBe("1 1 0 0");
+    }
+  });
 });

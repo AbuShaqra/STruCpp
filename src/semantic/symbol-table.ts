@@ -3785,9 +3785,11 @@ export class Scope {
     if (alternate === undefined || !isTypeLikeSymbol(alternate)) {
       return undefined;
     }
-    // A user declaration of the name hides every library symbol of it
+    // A user declaration of the name hides every library symbol of it, but an
+    // enumeration's value, which names no type
     if (
       symbol !== undefined &&
+      symbol.kind !== "enumValue" &&
       !this.librarySymbols.has(symbol) &&
       this.librarySymbols.has(alternate)
     ) {
@@ -3825,7 +3827,8 @@ export class Scope {
     const upper = symbol.name.toUpperCase();
     this.revision++;
     this.symbols.set(upper, symbol);
-    this.alternate.delete(upper);
+    // An enumeration's value takes a library value's place, not its TYPE's
+    if (symbol.kind !== "enumValue") this.alternate.delete(upper);
     this.librarySymbols.delete(symbol);
   }
 

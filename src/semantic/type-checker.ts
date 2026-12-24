@@ -13766,23 +13766,24 @@ export class TypeChecker {
       expr.name,
     );
     const steps = this.variableAccessSteps(expr);
-    if (
-      sym?.kind === "enumValue" ||
-      (sym === undefined &&
-        this.isEnumValueName(expr.name) &&
-        !this.isSourceTypeName(expr.name))
-    ) {
-      return { text: expr.name, selects: steps.length > 0 };
-    }
     const type = this.symbolTables.lookupType(expr.name)?.resolvedType;
     const first = steps[0];
-    return (sym === undefined || sym.kind === "type") &&
+    // `Foo#p1` of an enumeration Foo, also beside a value Foo of another one
+    if (
+      (sym === undefined || sym.kind === "type" || sym.kind === "enumValue") &&
       type?.typeKind === "enum" &&
       first?.kind === "field" &&
       (type as EnumType).values.some(
         (v) => v.toUpperCase() === first.name.toUpperCase(),
       )
-      ? { text: `${expr.name}.${first.name}`, selects: steps.length > 1 }
+    ) {
+      return { text: `${expr.name}.${first.name}`, selects: steps.length > 1 };
+    }
+    return sym?.kind === "enumValue" ||
+      (sym === undefined &&
+        this.isEnumValueName(expr.name) &&
+        !this.isSourceTypeName(expr.name))
+      ? { text: expr.name, selects: steps.length > 0 }
       : undefined;
   }
 
