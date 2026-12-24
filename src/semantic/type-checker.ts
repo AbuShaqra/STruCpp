@@ -26795,7 +26795,8 @@ export class TypeChecker {
         return;
       }
       if (
-        input.type.referenceKind === "reference_to" &&
+        (input.type.referenceKind === "reference_to" ||
+          this.isReferenceToAlias(input.type)) &&
         value.kind === "VariableExpression" &&
         value.unionMember === true
       ) {
@@ -26999,10 +27000,20 @@ export class TypeChecker {
    * element type, the refusal when it is known not to be, else undefined.
    */
   private arrayReferenceBinding(
-    target: AccessType,
+    declaredTarget: AccessType,
     source: Expression,
     scope: Scope,
   ): "ok" | { message: string } | undefined {
+    // `RAR : REFERENCE TO AR` is its target's reference
+    const alias =
+      (declaredTarget.referenceKind ?? "none") === "none" &&
+      declaredTarget.arrayDimensions === undefined
+        ? this.referenceAliasTarget(declaredTarget.name)
+        : undefined;
+    const target: AccessType =
+      alias?.levels.length === 1 && alias.levels[0] === "reference_to"
+        ? { ...alias.target, referenceKind: "reference_to" }
+        : declaredTarget;
     if (
       target.referenceKind !== "reference_to" ||
       (target.referenceChain?.length ?? 1) !== 1 ||
