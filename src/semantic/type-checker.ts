@@ -3919,6 +3919,18 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
+    // The fields of a STRUCT, inherited ones too, hide globals in its defaults
+    for (const { definition } of ast.types) {
+      if (definition.kind !== "StructDefinition") continue;
+      const fields = {
+        declarations: definition.fields,
+        isConstant: false,
+        isRetain: false,
+      };
+      inScope(this.configurationGlobalScope([fields], false), () =>
+        visit(definition, undefined),
+      );
+    }
     visit(ast, undefined);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
@@ -3928,6 +3940,9 @@ export class TypeChecker {
           t.name,
           this.symbolTables.globalScope,
         );
+      }
+      if (t.defaultValue && this.resolveNamedType(t.name).typeKind !== "enum") {
+        this.typeInitializerElement(t.defaultValue, undefined);
       }
       if (t.defaultValue && t.definition.kind === "SubrangeDefinition") {
         this.checkEnumElementAssignment(t.name, t.defaultValue);
@@ -4204,6 +4219,40 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** Elements typeInitializerElement has typed: a shared default is visited once per declaration. */
+  private typedElements = new WeakSet<Expression>();
+
+  /**
+   * Check and type an element's expression as a plain initial value's: its
+   * accesses, calls and operators. A literal and a bare name have checks of
+   * their own; `block` is the function block that declares it.
+   */
+  private typeInitializerElement(
+    value: Expression,
+    block: string | undefined,
+  ): void {
+    if (
+      value.kind === "ArrayLiteralExpression" ||
+      value.kind === "StructInitializerExpression" ||
+      value.kind === "LiteralExpression" ||
+      this.isBareName(value) ||
+      this.typedElements.has(value)
+    ) {
+      return;
+    }
+    this.typedElements.add(value);
+    const outer = this.currentFBName;
+    this.currentFBName = block;
+    try {
+      this.resolveExprType(
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+    } finally {
+      this.currentFBName = outer;
+    }
+  }
+
   /**
    * Report an element a structure initializer names that its STRUCT or
    * function block does not have, at any depth: `(zz := 1)`, `[(zz := 1)]`,
@@ -4218,13 +4267,7 @@ export class TypeChecker {
     /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
     fieldDefault = false,
   ): void {
-    // `[F().m]`: through the reference the call returns
-    if (nested && value.kind === "CallResultAccessExpression") {
-      this.resolveExprType(
-        value,
-        this.initializerScope ?? this.symbolTables.globalScope,
-      );
-    }
+    if (nested) this.typeInitializerElement(value, context);
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
       if (nested && this.isInterfaceDeclType(type)) {
@@ -5927,7 +5970,9 @@ export class TypeChecker {
       for (const e of value.elements) this.resolveListedCalls(e.value, scope);
       return;
     }
-    if (value.resolvedType !== undefined) return;
+    if (value.resolvedType !== undefined || this.typedElements.has(value)) {
+      return;
+    }
     let throughCall = false;
     walkAST(value, (node) => {
       throughCall ||=
@@ -16894,9 +16939,14 @@ export class TypeChecker {
   }
 
   /** A scope holding a CONFIGURATION's globals, over the global scope. */
-  private configurationGlobalScope(blocks: readonly VarBlock[]): Scope {
+  private configurationGlobalScope(
+    blocks: ReadonlyArray<
+      Pick<VarBlock, "declarations" | "isConstant" | "isRetain">
+    >,
+    global = true,
+  ): Scope {
     const scope = new SymbolScope(
-      "configuration",
+      global ? "configuration" : "struct",
       this.symbolTables.globalScope,
     );
     for (const block of blocks) {
@@ -16924,7 +16974,7 @@ export class TypeChecker {
                     isOutput: false,
                     isInOut: false,
                     isExternal: false,
-                    isGlobal: true,
+                    isGlobal: global,
                     isRetain: block.isRetain,
                   },
             );
@@ -43224,6 +43274,7 @@ export class TypeChecker {
       }
       if (!input.inOut) {
         this.checkArrayValue(input.name, input.type, arg.value, scope);
+        this.checkStoredList(input.type, arg.value, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
       if (input.inOut) {

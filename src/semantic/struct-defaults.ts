@@ -458,10 +458,14 @@ class Folder {
       case "FunctionCallExpression": {
         const size = this.sizeOfConstant(expr);
         if (size !== undefined) return size;
-        // A FUNCTION call is no constant expression (its body runs at run time)
-        if (this.globals.functions.has(expr.functionName.toUpperCase())) {
+        // A FUNCTION call is no constant expression (its body runs at run time), nor is `gfb.M()`
+        const method = expr.functionName.includes(".");
+        if (
+          method ||
+          this.globals.functions.has(expr.functionName.toUpperCase())
+        ) {
           this.errors.push({
-            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a FUNCTION call`,
+            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a ${method ? "METHOD" : "FUNCTION"} call`,
             line: expr.sourceSpan.startLine,
             column: expr.sourceSpan.startCol,
             severity: "error",
@@ -487,6 +491,24 @@ class Folder {
           })),
         };
       }
+      case "CallResultAccessExpression": {
+        const call = this.foldNames(expr.call, field);
+        return call.kind === "FunctionCallExpression" ||
+          call.kind === "MethodCallExpression"
+          ? { ...expr, call }
+          : expr;
+      }
+      case "MethodCallExpression":
+        this.errors.push({
+          message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.methodName}' is a METHOD call`,
+          line: expr.sourceSpan.startLine,
+          column: expr.sourceSpan.startCol,
+          severity: "error",
+          ...(expr.sourceSpan.file !== undefined
+            ? { file: expr.sourceSpan.file }
+            : {}),
+        });
+        return expr;
       case "ArrayLiteralExpression":
         return {
           ...expr,
