@@ -103,6 +103,7 @@ import type {
   LibraryTypeEntry,
   LibraryVarType,
 } from "./library-manifest.js";
+import { inoutPositionsOf } from "./block-parameter-order.js";
 import type {
   ASTNode,
   ArrayDefinition,
@@ -2314,11 +2315,13 @@ function buildFBEntry(
         ),
       );
 
+  const inoutPositions = inoutPositionsOf(fb.varBlocks);
   return {
     name: fb.name,
     inputs: varsOfBlock("VAR_INPUT"),
     outputs: varsOfBlock("VAR_OUTPUT"),
     inouts: varsOfBlock("VAR_IN_OUT"),
+    ...(inoutPositions !== undefined ? { inoutPositions } : {}),
   };
 }
 

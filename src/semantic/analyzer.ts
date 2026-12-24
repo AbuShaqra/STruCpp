@@ -320,6 +320,10 @@ import {
   lowerTestPouOperators,
   refusedOperatorCalls,
 } from "./vendor-pou-operators.js";
+import {
+  inputOrderKnown,
+  orderedInputs,
+} from "../library/block-parameter-order.js";
 
 /**
  * Variable-block kinds that may carry a physical location ("AT %...").
@@ -4176,19 +4180,18 @@ export class SemanticAnalyzer {
         varBlocks: [...chain]
           .reverse()
           .flatMap((b) =>
-            [...b.inputs, ...b.inouts, ...b.outputs, ...b.locals].flatMap(
-              symbolVarBlock,
-            ),
+            [
+              ...orderedInputs(b).map(({ member }) => member),
+              ...b.outputs,
+              ...b.locals,
+            ].flatMap(symbolVarBlock),
           ),
         methods: chain.flatMap((b) => b.libraryMethods?.() ?? []),
         properties: chain.flatMap((b) => b.declaration.properties),
       };
       delete block.extends;
       if (!complete) incomplete.add(block);
-      if (
-        chain.length > 1 ||
-        (own.inputs.length > 0 && own.inouts.length > 0)
-      ) {
+      if (chain.length > 1 || !inputOrderKnown(own)) {
         unordered.add(block);
       }
       return block;

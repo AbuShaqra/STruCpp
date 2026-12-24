@@ -322,6 +322,7 @@ import {
   valuesAfterTheirReads,
   valuesStoredLate,
 } from "./initial-value-order.js";
+import { orderedInputs } from "../library/block-parameter-order.js";
 
 // =============================================================================
 // Located Variable Support
@@ -1813,7 +1814,8 @@ export class CodeGenerator {
   /** `LIBRARY:FB` (upper case): a library block's own inputs, in-outs and field shapes, shadowed names included. */
   private libraryFbInputsByLibrary = new Map<string, string[]>();
   private libraryFbInoutsByLibrary = new Map<string, Set<string>>();
-  private libraryFbInoutsOrderByLibrary = new Map<string, string[]>();
+  /** The same block's inputs and in-outs together, in declaration order. */
+  private libraryFbParametersByLibrary = new Map<string, string[]>();
   private libraryFbFieldTypesByLibrary = new Map<string, string>();
   private libraryFbFieldRefsByLibrary = new Map<string, LibraryFieldShape>();
   private libraryLegacyInOutsByLibrary = new Set<string>();
@@ -3428,6 +3430,7 @@ export class CodeGenerator {
       name: string;
       inputNames: string[];
       inoutNames: string[];
+      parameterNames: string[];
       inoutByReference: boolean;
       fields: Array<LibraryField>;
     }>,
@@ -3455,8 +3458,10 @@ export class CodeGenerator {
           this.fbInoutParams.set(fbUpper, new Set(inoutNames));
         }
         this.libraryFbInoutsByLibrary.set(key, new Set(inoutNames));
-        this.libraryFbInoutsOrderByLibrary.set(key, inoutNames);
       }
+      const parameters = fb.parameterNames.map((n) => n.toUpperCase());
+      this.libraryFbParametersByLibrary.set(key, parameters);
+      if (first) this.libraryFbPositional.set(fbUpper, parameters);
       for (const f of fb.fields) {
         const field = f.name.toUpperCase();
         const fieldKey = `${fbUpper}.${field}`;
@@ -3861,6 +3866,7 @@ export class CodeGenerator {
             name: fb.name,
             inputNames: fb.inputs.map((i) => i.name),
             inoutNames: fb.inouts.map((i) => i.name),
+            parameterNames: orderedInputs(fb).map(({ member }) => member.name),
             inoutByReference: fb.inoutByReference === true,
             fields: [
               ...fb.inputs.map(mapVar),
@@ -3911,6 +3917,7 @@ export class CodeGenerator {
       if (symbol !== undefined && symbol.libraryName !== undefined) {
         this.inheritLibraryBaseMembers(fb, symbol);
       } else {
+        this.libraryFbPositional.delete(fb);
         this.inheritLibraryInOutsFlat(fb);
       }
     }
@@ -3930,17 +3937,14 @@ export class CodeGenerator {
     const inputs = [...(this.fbInputParams.get(fb) ?? [])];
     const chain = symbolTables.libraryFunctionBlockChain(symbol);
     // Positional order as the checker's libraryFbInputs takes it: bases
-    // farthest first, each block's inputs then its in-outs, then the block's.
+    // farthest first, each block's parameters as declared, then the block's.
     const positional: string[] = [];
     for (const base of [...chain].reverse()) {
       if (base.libraryName === undefined) continue;
       const key = `${base.libraryName.toUpperCase()}:${(
         base.cppName ?? base.name
       ).toUpperCase()}`;
-      positional.push(
-        ...(this.libraryFbInputsByLibrary.get(key) ?? []),
-        ...(this.libraryFbInoutsOrderByLibrary.get(key) ?? []),
-      );
+      positional.push(...(this.libraryFbParametersByLibrary.get(key) ?? []));
     }
     if (positional.length > 0) {
       this.libraryFbPositional.set(fb.toUpperCase(), positional);
@@ -5009,30 +5013,67 @@ export class CodeGenerator {
     return names;
   }
 
-  /** Whether `expr` reads a library global emitted after this compile's types (not one `declared` hides), or calls a library FUNCTION. */
+  /**
+   * Whether `expr` reads a library global emitted after this compile's types
+   * (not one `declared` hides), or calls a library FUNCTION: itself, or in the
+   * FUNCTIONs and FUNCTION_BLOCKs of this compile it runs.
+   */
   private usesLateLibraryCode(
     expr: Expression,
     declared: ReadonlySet<string>,
   ): boolean {
     let found = false;
-    walkAST(expr, (n) => {
-      if (n.kind === "FunctionCallExpression") {
-        const called = (n as FunctionCallExpression).functionName;
-        if (
-          this.libraryFunctionNames.has(called.toUpperCase()) &&
-          declarationNamed(this.ast?.functions, called.toUpperCase()) ===
-            undefined
-        ) {
+    const pous = new Set<
+      FunctionDeclaration | FunctionBlockDeclaration | TypeDeclaration
+    >();
+    const visit = (root: ASTNode, hidden: ReadonlySet<string>): void => {
+      const global = (name: string): void => {
+        const upper = name.toUpperCase();
+        if (this.lateLibraryGlobals.has(upper) && !hidden.has(upper)) {
           found = true;
         }
+      };
+      walkAST(root, (n) => {
+        if (found) return false;
+        if (n.kind === "TypeReference") {
+          for (const held of typeNamesHeldByValue(n as TypeReference)) {
+            const type =
+              blockNamed(this.ast, held.toUpperCase()) ??
+              typeNamed(this.ast, held.toUpperCase());
+            if (type !== undefined) pous.add(type);
+          }
+        } else if (n.kind === "FunctionCallExpression") {
+          const upper = (
+            n as FunctionCallExpression
+          ).functionName.toUpperCase();
+          const own = declarationNamed(this.ast?.functions, upper);
+          if (own !== undefined) pous.add(own);
+          else if (this.libraryFunctionNames.has(upper)) found = true;
+          // `g.M()`: the instance g is in the name of the call
+          else if (upper.includes(".")) global(upper.split(".")[0]!);
+        } else if (n.kind === "VariableExpression") {
+          global((n as VariableExpression).name);
+        }
         return;
+      });
+    };
+    visit(expr, declared);
+    // A set is iterated over what is added meanwhile
+    for (const pou of pous) {
+      if (found) break;
+      if (pou.kind === "TypeDeclaration") {
+        visit(pou, declared);
+        continue;
       }
-      if (n.kind !== "VariableExpression") return;
-      const upper = (n as VariableExpression).name.toUpperCase();
-      if (this.lateLibraryGlobals.has(upper) && !declared.has(upper)) {
-        found = true;
+      if (pou.kind === "FunctionBlockDeclaration" && pou.extends) {
+        const base = blockNamed(this.ast, pou.extends.toUpperCase());
+        if (base !== undefined) pous.add(base);
       }
-    });
+      const locals = pou.varBlocks
+        .filter((b) => b.blockType !== "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      visit(pou, new Set([...declared, ...locals.map((n) => n.toUpperCase())]));
+    }
     return found;
   }
 
@@ -24949,7 +24990,10 @@ export class CodeGenerator {
         (nameUpper === "TO_STRING" || nameUpper === "TO_WSTRING") &&
         expr.arguments.length === 1
       ) {
-        const from = this.temporalBase(expr.arguments[0]!.value);
+        const from =
+          expr.arguments[0]!.value.addressInto === undefined
+            ? this.temporalBase(expr.arguments[0]!.value)
+            : undefined;
         const text =
           from === undefined
             ? undefined
@@ -24978,6 +25022,10 @@ export class CodeGenerator {
       if (stdFunc) {
         const args = expr.arguments.map((arg, idx) => {
           let generated = this.generateExpression(arg.value);
+          // An address converts as its number, whatever the pointer points at
+          if (stdFunc.isConversion && arg.value.addressInto !== undefined) {
+            return generated;
+          }
           // SIZEOF of a REFERENCE TO reads no binding: the wrapper's type tells the size
           if (nameUpper === "SIZEOF") generated = this.refWrapper(generated);
           if (stdFunc.isConversion) {

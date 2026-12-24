@@ -256,6 +256,10 @@ import {
   untypedNotTarget,
 } from "./untyped-not.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import {
+  inputOrderKnown,
+  orderedInputs,
+} from "../library/block-parameter-order.js";
 
 // Re-export from type-utils for backward compatibility
 export { ELEMENTARY_TYPES, TYPE_CATEGORIES } from "./type-utils.js";
@@ -3560,6 +3564,7 @@ export class TypeChecker {
       if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return "array";
       const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind === "ArrayDefinition") return "array";
+      if (this.interfaceNamed(upper) !== undefined) return "scalar";
       return def === undefined &&
         (upper !== "__XWORD" || expr === target) &&
         this.elementaryTypes[canonicalElementaryName(upper)] !== undefined
@@ -16932,10 +16937,71 @@ export class TypeChecker {
     return `the enumeration value '${spelled.toUpperCase()}'`;
   }
 
+  /**
+   * `F.fb(...)` in the body of F, `fb` a block member of F's result: a call of
+   * the instance reached from the result variable, as `F.fbs[i](...)` is.
+   */
+  private reachOwnResultInstance(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.instance !== undefined) return;
+    const [root, member, ...rest] = expr.functionName.split(".");
+    if (member === undefined || rest.length > 0) return;
+    const result = this.ownResultType(root!, scope);
+    if (
+      result === undefined ||
+      result.arrayDimensions !== undefined ||
+      !["none", "reference_to"].includes(result.referenceKind ?? "none")
+    ) {
+      return;
+    }
+    const owner = this.aliasBase(result.name);
+    const method = this.lookupChainMethod(owner, member);
+    if (
+      (method !== undefined && method !== "missing") ||
+      this.libraryChainHasMethod(owner, member)
+    ) {
+      return;
+    }
+    const type = this.lookupMember(owner, member)?.type;
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      !this.isFbTypeName(this.aliasBase(type.name))
+    ) {
+      return;
+    }
+    expr.functionName = root!;
+    expr.instance = {
+      kind: "VariableExpression",
+      sourceSpan: expr.sourceSpan,
+      name: root!,
+      subscripts: [],
+      fieldAccess: [member],
+      isDereference: false,
+      accessChain: [{ kind: "field", name: member }],
+    };
+  }
+
+  /**
+   * The type of the FUNCTION's or METHOD's result `name` stands for in its
+   * body, unless a declared variable has the name.
+   */
+  private ownResultType(name: string, scope: Scope): TypeReference | undefined {
+    const symbol = scope.lookup(name);
+    const declared =
+      (symbol?.kind === "variable" || symbol?.kind === "constant") &&
+      (symbol.declaration as VarDeclaration | undefined)?.type !== undefined;
+    return declared ? undefined : this.resultVariableType(name);
+  }
+
   private inferCallType(
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    this.reachOwnResultInstance(expr, scope);
     this.checkFunctionArgumentList(expr, scope);
     if (this.declaresAnyInputs()) {
       this.wrapAnyArguments(
@@ -17020,6 +17086,17 @@ export class TypeChecker {
       const selector = selection === "SEL" || selection === "MUX";
       for (const arg of selector ? inputs.slice(1) : inputs) {
         this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
+    // `TO_LWORD(THIS)`: the address is converted, as `TO_LWORD(ADR(THIS))` does
+    if (
+      this.currentFBName !== undefined &&
+      /^(?:\w+_)?TO_\w+$/.test(selection) &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      for (const arg of expr.arguments) {
+        if (!arg.isOutput)
+          this.thisOperandAsAddress(unparenthesized(arg.value));
       }
     }
     this.thisAsMemoryAddress(expr, scope);
@@ -18076,6 +18153,7 @@ export class TypeChecker {
         sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined;
+      base ??= this.ownResultType(object.name, scope);
     }
     if (!base) return undefined;
     return this.referredType(
@@ -18174,11 +18252,12 @@ export class TypeChecker {
       const sym = scope.lookup(prefix);
       // A member the enclosing FB inherits is checked as its own
       type =
-        sym === undefined
+        this.ownResultType(prefix, scope) ??
+        (sym === undefined
           ? this.inheritedMemberType(prefix)
           : sym.kind === "variable" || sym.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)?.type
-            : undefined;
+            : undefined);
     }
     if (!type) return;
     const span = expr.sourceSpan;
@@ -31648,6 +31727,9 @@ export class TypeChecker {
     const targetName = this.aliasBase(target);
     const sourceName = this.aliasBase(source);
     const upper = sourceName.toUpperCase();
+    if (/^ARRAY\b.* OF /i.test(source) || this.isArrayTypeName(upper)) {
+      return "";
+    }
     if (this.interfaceNamed(sourceName)) {
       return !this.interfaceExtends(sourceName, targetName)
         ? `: ${source} does not extend ${target}`
@@ -37060,7 +37142,12 @@ export class TypeChecker {
     if (arg === undefined) return;
     const argLevels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
     if (argLevels.some((k) => k !== "none")) return;
-    const actual = this.bindingShapeOf(arg);
+    const actual =
+      this.bindingShapeOf(arg) ??
+      (this.isInterfaceDeclType(arg) ||
+      this.isFbTypeName(this.aliasBase(arg.name))
+        ? { kind: "scalar" as const, text: arg.name.toUpperCase() }
+        : undefined);
     if (actual === undefined) return;
     const describe = (shape: ArrayShape): string =>
       shape.kind === "scalar"
@@ -37491,6 +37578,14 @@ export class TypeChecker {
     const t = innermost(target);
     const v = innermost(value);
     if (t === "" || v === "" || t === v) return false;
+    const tItf = this.interfaceNamed(t) !== undefined;
+    const vItf = this.interfaceNamed(v) !== undefined;
+    // An element of an extending interface converts; an instance is no interface value
+    if (tItf && vItf) return this.interfaceMismatch(t, v) !== undefined;
+    if (tItf || vItf) return true;
+    if (this.isFbTypeName(t) && this.isFbTypeName(v)) {
+      return this.fbUnrelated(v, t);
+    }
     const own = (name: string): boolean =>
       this.resolveNamedType(name).typeKind === "enum" ||
       this.isStructType(name);
@@ -39918,7 +40013,9 @@ export class TypeChecker {
         (conversion &&
           (this.isReferenceItself(unparenthesized(arg.value), scope) ||
             this.isPointerAliasTarget(arg.value, scope) ||
-            this.isPointerResult(arg.value, scope)))
+            this.isPointerResult(arg.value, scope) ||
+            this.isPointerOffset(arg.value, scope) ||
+            this.isMovedPointer(arg.value, scope)))
       ) {
         arg.value.addressInto ??= "__XWORD";
       }
@@ -39933,6 +40030,37 @@ export class TypeChecker {
         kind === "MethodCallExpression" ||
         kind === "FunctionCallExpression") &&
       this.selectionPointerSignature(e, scope) !== undefined
+    );
+  }
+
+  /** `p + 8`, `8 + p`, `p - 2` of a POINTER TO: another address, not a difference of two. */
+  private isPointerOffset(e: Expression, scope: Scope): boolean {
+    const v = unparenthesized(e);
+    return (
+      v.kind === "BinaryExpression" &&
+      (v.operator === "+" || v.operator === "-") &&
+      !this.isAddressOffset(v) &&
+      this.isPointerValued(v, scope)
+    );
+  }
+
+  /** The standard `MOVE(p)` or `MOVE(p + 8)` of a POINTER TO or REF_TO. */
+  private isMovedPointer(e: Expression, scope: Scope): boolean {
+    const call = unparenthesized(e);
+    if (
+      call.kind !== "FunctionCallExpression" ||
+      call.functionName.toUpperCase() !== "MOVE" ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return false;
+    }
+    const moved = stripEnEno([...call.arguments]).find((a) => !a.isOutput);
+    return (
+      moved !== undefined &&
+      (this.isReferenceItself(unparenthesized(moved.value), scope) ||
+        this.isPointerAliasTarget(moved.value, scope) ||
+        this.isPointerOffset(moved.value, scope) ||
+        this.isMovedPointer(moved.value, scope))
     );
   }
 
@@ -43419,36 +43547,30 @@ export class TypeChecker {
         bases.unshift(fb);
       }
       for (const base of bases) {
-        for (const [members, inOut] of [
-          [base.inputs, false],
-          [base.inouts, true],
-        ] as const) {
-          for (const member of members) {
-            const type = (member.declaration as VarDeclaration | undefined)
-              ?.type;
-            if (type === undefined) continue;
-            params.push({
+        for (const { member, inOut } of orderedInputs(base)) {
+          const type = (member.declaration as VarDeclaration | undefined)?.type;
+          if (type === undefined) continue;
+          params.push({
+            name: member.name,
+            position: position++,
+            output: false,
+            ...(!inOut && member.initialValue === undefined
+              ? { required: true as const }
+              : {}),
+            input: {
               name: member.name,
-              position: position++,
-              output: false,
-              ...(!inOut && member.initialValue === undefined
-                ? { required: true as const }
+              type,
+              inOut,
+              ...(inOut && isInOutConstantSymbol(member)
+                ? { readOnly: true as const }
                 : {}),
-              input: {
-                name: member.name,
-                type,
-                inOut,
-                ...(inOut && isInOutConstantSymbol(member)
-                  ? { readOnly: true as const }
-                  : {}),
-                position: position - 1,
-                fromLibrary:
-                  base.stringLengthsRecorded !== true &&
-                  base.inOutLengthsRecovered !== true,
-                library: true,
-              },
-            });
-          }
+              position: position - 1,
+              fromLibrary:
+                base.stringLengthsRecorded !== true &&
+                base.inOutLengthsRecovered !== true,
+              library: true,
+            },
+          });
         }
       }
     };
@@ -43898,7 +44020,7 @@ export class TypeChecker {
       if (block === undefined || depth > 32) return;
       const own =
         block.libraryName !== undefined
-          ? [...block.inputs, ...block.inouts].map((v) => v.name)
+          ? orderedInputs(block).map(({ member }) => member.name)
           : block.declaration.varBlocks
               .filter(
                 (b) =>
@@ -43949,6 +44071,7 @@ export class TypeChecker {
     if (fbType === undefined || args.every((a) => a.name !== undefined)) return;
     if (this.passedOverChecked.has(call)) return;
     this.passedOverChecked.add(call);
+    this.warnUnknownInputOrder(call, args, fbType);
     const chain: FunctionBlockDeclaration[] = [];
     let current = blockNamed(this.ast, this.aliasBase(fbType).toUpperCase());
     while (current !== undefined && !chain.includes(current)) {
@@ -43982,6 +44105,37 @@ export class TypeChecker {
       );
       return;
     }
+  }
+
+  /** Positional arguments of a library block whose archive does not record its parameter order. */
+  private warnUnknownInputOrder(
+    call: FunctionCallExpression | MethodCallExpression,
+    args: readonly Argument[],
+    fbType: string,
+  ): void {
+    let name = this.aliasBase(fbType);
+    for (let depth = 0; depth < 32; depth++) {
+      const base = blockNamed(this.ast, name.toUpperCase())?.extends;
+      if (base === undefined) break;
+      name = base;
+    }
+    const first = this.symbolTables.lookupFunctionBlock(name);
+    if (first?.libraryName === undefined) return;
+    const block = this.symbolTables
+      .libraryFunctionBlockChain(first)
+      .find((fb) => fb.libraryName !== undefined && !inputOrderKnown(fb));
+    if (block === undefined) return;
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const free = (members: readonly VariableSymbol[]): boolean =>
+      members.some((m) => !claimed.has(m.name.toUpperCase()));
+    if (!free(block.inputs) || !free(block.inouts)) return;
+    const { sourceSpan } = args.find((a) => a.name === undefined)!;
+    this.addWarning(
+      `The archive of library '${block.libraryName}' does not record the order of the VAR_INPUT and VAR_IN_OUT of '${block.name}': the positional arguments are given to its VAR_INPUT first. Name the arguments, or rebuild the library`,
+      sourceSpan.startLine,
+      sourceSpan.startCol,
+      sourceSpan.file,
+    );
   }
 
   /** Calls warnPassedOverOutput has looked at. */
@@ -44686,10 +44840,7 @@ export class TypeChecker {
     }
     if (blocks.length === 0) return undefined;
     return blocks.flatMap((libraryFb) =>
-      [
-        ...libraryFb.inputs.map((m) => ({ m, inOut: false })),
-        ...libraryFb.inouts.map((m) => ({ m, inOut: true })),
-      ].map(({ m, inOut }) => ({
+      orderedInputs(libraryFb).map(({ member: m, inOut }) => ({
         name: m.name,
         type: m.declaration.type,
         inOut,
@@ -50542,7 +50693,9 @@ export class TypeChecker {
     const elementaryBase = canonicalElementaryName(this.aliasBase(type.name));
     const composite = this.compositeTypeKind(type.name);
     const target =
-      type.arrayDimensions !== undefined || composite === "ARRAY"
+      type.arrayDimensions !== undefined ||
+      composite === "ARRAY" ||
+      this.isArrayTypeName(type.name)
         ? "array"
         : this.elementaryTypes[elementaryBase] !== undefined &&
             !this.isUserTypeOfEd3Name(elementaryBase)
@@ -50592,6 +50745,8 @@ export class TypeChecker {
         return false;
       }
       source = operand.fb.toUpperCase();
+    } else if (target === "array" && !this.isPointerValued(value, scope)) {
+      source = this.interfaceTypeOf(valueType);
     }
     if (source === undefined) return false;
     this.addError(
