@@ -186,7 +186,10 @@ END_CASE;
 END_PROGRAM
 `,
         FEATURES,
-      ).warnings.map((w) => w.message);
+      )
+        .warnings.map((w) => w.message)
+        // A label of another enumeration has a warning of its own
+        .filter((m) => !m.includes("they are compared by number"));
     expect(warnings("EA.Stop: i := 1;\nEB.Run: i := 2;")).toEqual([
       "CASE label RUN overlaps an earlier label; only the first that matches runs",
     ]);

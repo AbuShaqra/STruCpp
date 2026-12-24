@@ -22,7 +22,10 @@ const FEATURES = (
       "utf8",
     ),
   ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  // Its blocks and STRUCTs have no enable_dynamic_creation
+  .filter((f) => f !== "dynamic_creation_attribute")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 const errorsOf = (
   source: string,
@@ -628,7 +631,7 @@ VAR r : ARRAY[0..0] OF DINT; i : INT := 9; END_VAR
 CASE i OF MyF(9): r[0] := 7; END_CASE
 END_PROGRAM
 `,
-      "CASE label is not a constant expression: the value of 'MYF(...)' is not known to the compiler",
+      "CASE label is not a constant expression: the value of 'MyF(...)' is not known to the compiler",
     ],
     [
       "a variable in a CASE label's call",
@@ -670,7 +673,7 @@ END_PROGRAM
     expect(errorsOf(source)).toEqual([message]);
   });
 
-  it("the elements of a library's constant, whose values its archive does not record", () => {
+  it("the elements of a library's constant whose values an older archive does not record", () => {
     const { archive } = compileStlib(
       [
         {
@@ -681,6 +684,7 @@ END_PROGRAM
       ],
       { name: "LA", version: "1.0.0", namespace: "la" },
     );
+    for (const g of archive.manifest.globals ?? []) delete g.constantValue;
     expect(
       errorsOf(
         "PROGRAM Main VAR a : ARRAY[0..KA[1]] OF INT; END_VAR END_PROGRAM\n",

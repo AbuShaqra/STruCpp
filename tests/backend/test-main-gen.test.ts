@@ -986,7 +986,7 @@ describe("ADVANCE_TIME nested in IF and loops", () => {
     return code.slice(start, end);
   }
 
-  const ADVANCE = "strucpp::__CURRENT_TIME_NS += strucpp::iec_duration_ns(";
+  const ADVANCE = "strucpp::advance_time(";
 
   it("lowers ADVANCE_TIME inside a FOR body into the loop", () => {
     // It used to be a parse error: only the TEST body's top level knew ADVANCE_TIME.

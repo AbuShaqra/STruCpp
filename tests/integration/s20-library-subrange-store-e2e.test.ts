@@ -63,8 +63,8 @@ VAR ps : PSR; q : REF_TO LSRT; v : INT := 160; END_VAR
 q := REF(ps); q^ := v;
 END_PROGRAM
 PROGRAM Konst
-VAR ps : PSR; END_VAR
-ps := -5;
+VAR ps : PSR; v : INT := -5; END_VAR
+ps := v;
 END_PROGRAM
 PROGRAM Local
 VAR s : SRT; v : INT := 200; END_VAR

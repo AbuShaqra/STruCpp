@@ -27,7 +27,9 @@ import type {
   VarBlock,
 } from "../frontend/ast.js";
 import type { LibraryFBEntry } from "../library/library-manifest.js";
+import { FEATURES } from "../dialect.js";
 import type { CompileError } from "../types.js";
+import { acceptedWith } from "./feature-hints.js";
 import { declarationNamed } from "../frontend/declaration-index.js";
 
 /** A library's FUNCTION_BLOCK; the base of one is looked up from its library. */
@@ -236,12 +238,18 @@ function checkInheritance(
       }
       if (inherited !== undefined && inherited.m.fromAction) {
         const kind = method.fromAction === true ? "an ACTION" : "a METHOD";
-        errors.push(
-          error(
-            `ACTION ${inherited.m.name} of ${inherited.base.name} cannot be overridden by ${kind} of ${fb.name}`,
-            method.sourceSpan,
-          ),
+        const refused = error(
+          `ACTION ${inherited.m.name} of ${inherited.base.name} cannot be overridden by ${kind} of ${fb.name}`,
+          method.sourceSpan,
         );
+        if (
+          !overrides &&
+          !returnsOrTakes(method) &&
+          !inherited.m.returnsOrTakes
+        ) {
+          refused.suggestion = acceptedWith(FEATURES.action_override);
+        }
+        errors.push(refused);
       } else if (method.fromAction === true && inherited) {
         errors.push(
           error(

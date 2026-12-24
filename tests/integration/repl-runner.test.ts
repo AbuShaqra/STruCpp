@@ -119,6 +119,23 @@ describeIfCompilers('REPL Runner Integration Tests', () => {
     expect(output).toContain('3');
   });
 
+  it('should find programs and variables in any letter case', () => {
+    const source = `
+      PROGRAM Counter
+        VAR count : INT; END_VAR
+        count := count + 1;
+      END_PROGRAM
+    `;
+    const output = buildAndRun(
+      source,
+      'run 3\nset counter.Count 41\nrun\nget Counter.count\nvars counter\nget counter.nope\nquit',
+      'any_case',
+    );
+    expect(output).toContain('COUNTER.COUNT : INT = 42');
+    expect(output.match(/= 42/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(output).toContain('Unknown variable: nope in counter');
+  });
+
   it('should get and set variables', () => {
     const source = `
       PROGRAM Test

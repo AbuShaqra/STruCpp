@@ -15,7 +15,10 @@ const FEATURES = (
       "utf8",
     ),
   ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  // Its blocks and STRUCTs have no enable_dynamic_creation
+  .filter((f) => f !== "dynamic_creation_attribute")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 const SOURCE_1 = `TYPE E32 : (ea, eb := 5) DINT; ST : STRUCT a : INT; b : INT; END_STRUCT END_TYPE
 FUNCTION_BLOCK FBC VAR_INPUT i : INT; END_VAR VAR_OUTPUT n : INT; END_VAR METHOD Me : REFERENCE TO FBC Me REF= THIS^; END_METHOD n := i * 2; END_FUNCTION_BLOCK

@@ -27,14 +27,15 @@ FUNCTION F_B : INT VAR_INPUT x : ST_B; END_VAR F_B := x.b1; END_FUNCTION
 FUNCTION F_IO : INT VAR_IN_OUT x : ST_A; END_VAR F_IO := x.a1; END_FUNCTION
 FUNCTION_BLOCK FB_U
 VAR_INPUT x : ST_A; END_VAR
-METHOD M : INT VAR_INPUT y : ST_A; END_VAR M := y.a1; END_METHOD
+METHOD PUBLIC M : INT VAR_INPUT y : ST_A; END_VAR M := y.a1; END_METHOD
 END_FUNCTION_BLOCK
 `;
 
 function errorsOf(source: string, options: Options): string[] {
-  return compile(source, { headerFileName: "generated.hpp", ...options }).errors.map(
-    (e) => e.message,
-  );
+  return compile(source, {
+    headerFileName: "generated.hpp",
+    ...options,
+  }).errors.map((e) => e.message);
 }
 
 describe("a derived STRUCT is copied into its base STRUCT", () => {
@@ -55,8 +56,14 @@ END_PROGRAM
 `,
         { headerFileName: "generated.hpp", ...options },
       );
-      expect(r.errors.map((e) => e.message), label).toEqual([]);
-      expect(r.warnings.map((e) => e.message), label).toEqual([]);
+      expect(
+        r.errors.map((e) => e.message),
+        label,
+      ).toEqual([]);
+      expect(
+        r.warnings.map((e) => e.message),
+        label,
+      ).toEqual([]);
       expect(r.cppCode).toMatch(/\.A1 = __sbc_src\d+\.A1/);
       expect(r.cppCode).toMatch(/\.B1 = __sbc_src\d+\.B1/);
     });
@@ -76,7 +83,10 @@ END_PROGRAM
 `,
         { headerFileName: "generated.hpp", ...options },
       );
-      expect(r.errors.map((e) => e.message), label).toEqual([]);
+      expect(
+        r.errors.map((e) => e.message),
+        label,
+      ).toEqual([]);
       expect(r.cppCode).toMatch(/__sbc_src\d+/);
     });
 

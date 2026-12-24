@@ -279,7 +279,7 @@ PROGRAM MAIN
 VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..2] OF INT; END_VAR
 END_PROGRAM`),
     ).toEqual([
-      "3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..1] OF INT' but found 'ARRAY OF ARRAY[0..2] OF INT'",
+      "3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY[0..1] OF ARRAY[0..1] OF INT' but found 'ARRAY[0..1] OF ARRAY[0..2] OF INT'",
     ]);
   });
 
@@ -602,8 +602,8 @@ VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..4] OF INT;
   s : ARRAY[0..1] OF ARRAY[0..1] OF STRING(4); END_VAR
 END_PROGRAM`),
     ).toEqual([
-      "5:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..N] OF INT' but found 'ARRAY OF ARRAY[0..4] OF INT'",
-      "6:3: Type mismatch for VAR_EXTERNAL 's' in program 'MAIN': expected 'ARRAY OF ARRAY[0..1] OF STRING(N)' but found 'ARRAY OF ARRAY[0..1] OF STRING(4)'",
+      "5:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY[0..1] OF ARRAY[0..N] OF INT' but found 'ARRAY[0..1] OF ARRAY[0..4] OF INT'",
+      "6:3: Type mismatch for VAR_EXTERNAL 's' in program 'MAIN': expected 'ARRAY[0..1] OF ARRAY[0..1] OF STRING(N)' but found 'ARRAY[0..1] OF ARRAY[0..1] OF STRING(4)'",
     ]);
   });
 
@@ -646,8 +646,8 @@ END_PROGRAM`);
       ),
     ).toEqual(
       mismatch(
-        `ARRAY OF ARRAY[0..N] OF ${theirs}`,
-        `ARRAY OF ARRAY[0..1] OF ${ours}`,
+        `ARRAY[0..1] OF ARRAY[0..N] OF ${theirs}`,
+        `ARRAY[0..1] OF ARRAY[0..1] OF ${ours}`,
       ),
     );
   });
@@ -667,7 +667,9 @@ END_PROGRAM`);
   it("names a named element against an inline one without an internal name", () => {
     expect(
       external("ARRAY[0..1] OF E3", "ARRAY[0..1] OF ARRAY[0..1] OF INT"),
-    ).toEqual(mismatch("ARRAY OF E3", "ARRAY OF ARRAY[0..1] OF INT"));
+    ).toEqual(
+      mismatch("ARRAY[0..1] OF E3", "ARRAY[0..1] OF ARRAY[0..1] OF INT"),
+    );
   });
 });
 
@@ -692,7 +694,7 @@ END_PROGRAM`,
       opts,
     );
   const mismatch = (global: string, ext: string): string[] => [
-    `3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF ${global}' but found 'ARRAY OF ARRAY[0..3] OF ${ext}'`,
+    `3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY[0..1] OF ARRAY[0..3] OF ${global}' but found 'ARRAY[0..1] OF ARRAY[0..3] OF ${ext}'`,
   ];
 
   it("matches a STRING or WSTRING element with no length to the default length", () => {
@@ -720,7 +722,7 @@ PROGRAM MAIN
 VAR_EXTERNAL g : __INLINE_ARRAY_X; END_VAR
 END_PROGRAM`),
     ).toEqual([
-      "4:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF INT' but found 'ARRAY OF X'",
+      "4:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY[0..1] OF ARRAY[0..3] OF INT' but found 'ARRAY OF X'",
     ]);
   });
 });

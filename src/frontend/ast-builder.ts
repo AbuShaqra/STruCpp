@@ -7,12 +7,13 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
-import { holdsCall } from "../ast-utils.js";
+import { holdsCall, walkAST } from "../ast-utils.js";
 import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
   exactIntegerLiteralValue,
   exactIntegerValue,
+  exactNumber,
 } from "../literal-utils.js";
 import type {
   CompilationUnit,
@@ -269,6 +270,27 @@ function getFirstNode(
 }
 
 /**
+ * The `;` between a POU's or METHOD's header and its declarations. With no
+ * declaration after it, it is the body's empty statement (Ed. 3 Table 72),
+ * which a METHOD prototype cannot have.
+ */
+function headerSemicolonOf(
+  children: CstChildren,
+  prototype = false,
+): { headerSemicolon?: SourceSpan } {
+  const token = getFirstToken(children.Semicolon);
+  const declares =
+    prototype ||
+    children.varBlock !== undefined ||
+    children.methodVarBlock !== undefined ||
+    children.methodDeclaration !== undefined ||
+    children.propertyDeclaration !== undefined;
+  return token !== undefined && declares
+    ? { headerSemicolon: tokenToSourceSpan(token) }
+    : {};
+}
+
+/**
  * Get all CST nodes from a children array.
  */
 function getAllNodes(items: (CstNode | IToken)[] | undefined): CstNode[] {
@@ -497,6 +519,21 @@ function referenceChainOf(children: CstChildren): ReferenceKind[] {
     .map(([, kind]) => kind);
 }
 
+/** `UDINT#1 - 2`: calculated in a type of its own, which array-bounds.ts checks. */
+function calculatesTypedLiteral(expr: Expression | undefined): boolean {
+  let calculated = false;
+  let typed = false;
+  if (expr !== undefined) {
+    walkAST(expr, (node) => {
+      calculated ||= node.kind === "BinaryExpression";
+      typed ||=
+        node.kind === "LiteralExpression" &&
+        (node as LiteralExpression).typePrefix !== undefined;
+    });
+  }
+  return calculated && typed;
+}
+
 /** The dataType node of an ARRAY's element, without the bounds of a subrange; see buildInlineSubrange. */
 function elementDataType(arrayChildren: CstChildren): CstNode | undefined {
   const element = getFirstNode(arrayChildren.dataTypeOrSubrange);
@@ -508,6 +545,11 @@ function elementDataType(arrayChildren: CstChildren): CstNode | undefined {
     return undefined;
   }
   return getFirstNode((element.children as CstChildren).dataType);
+}
+
+/** A statement, or the several a chained assignment becomes. */
+function single(stmts: AssignmentStatement[]): Statement | Statement[] {
+  return stmts.length === 1 ? stmts[0]! : stmts;
 }
 
 export class ASTBuilder {
@@ -621,6 +663,7 @@ export class ASTBuilder {
       kind: "ProgramDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       varBlocks,
       methods,
       actions: getAllNodes(children.actionDeclaration).map((a) =>
@@ -669,20 +712,11 @@ export class ASTBuilder {
     // Get return type from the dataType subrule, or an inline ARRAY
     const dataTypeNode = getFirstNode(children.dataTypeOrSubrange);
     const arrayTypeNode = getFirstNode(children.arrayType);
-    let returnType: TypeReference;
+    let returnType: TypeReference | undefined;
     if (arrayTypeNode) {
       returnType = this.buildArrayResultType(arrayTypeNode);
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
-    } else {
-      // Fallback to VOID if no return type specified
-      returnType = {
-        kind: "TypeReference",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
-        isReference: false,
-        referenceKind: "none",
-      };
     }
 
     const varBlocks: VarBlock[] = [];
@@ -705,7 +739,8 @@ export class ASTBuilder {
       kind: "FunctionDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
-      returnType,
+      ...headerSemicolonOf(children),
+      ...(returnType !== undefined ? { returnType } : {}),
       varBlocks,
       body,
     };
@@ -778,6 +813,7 @@ export class ASTBuilder {
       kind: "FunctionBlockDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       isAbstract,
       isFinal,
       varBlocks,
@@ -865,6 +901,7 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children, true),
       visibility: "PUBLIC",
       isAbstract: true,
       isFinal: false,
@@ -891,6 +928,8 @@ export class ASTBuilder {
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
     const internal = getFirstNode(children.internalVisibility) !== undefined;
+    const defaultAccess =
+      visibility === "PUBLIC" && !internal && children.PUBLIC === undefined;
 
     // Modifiers
     const isAbstract = !!children.ABSTRACT;
@@ -928,8 +967,10 @@ export class ASTBuilder {
       kind: "MethodDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
+      ...headerSemicolonOf(children),
       visibility,
       ...(internal ? { internal: true as const } : {}),
+      ...(defaultAccess ? { defaultAccess: true as const } : {}),
       isAbstract,
       isFinal,
       isOverride,
@@ -975,6 +1016,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
     };
   }
@@ -1545,11 +1593,16 @@ export class ASTBuilder {
       if (exprNodes.length >= 2) {
         const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
         const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-        if (startVal !== undefined && endVal !== undefined) {
-          arrayDimensions.push({ start: startVal, end: endVal });
-        }
         const start = this.buildExpression(exprNodes[0]!);
         const end = this.buildExpression(exprNodes[1]!);
+        if (
+          startVal !== undefined &&
+          endVal !== undefined &&
+          !calculatesTypedLiteral(start) &&
+          !calculatesTypedLiteral(end)
+        ) {
+          arrayDimensions.push({ start: startVal, end: endVal });
+        }
         if (start && end) written.push({ start, end });
       }
     }
@@ -1731,13 +1784,67 @@ export class ASTBuilder {
       }
     }
 
+    const unsupported = this.unsupportedConfigurationForms(children);
     return {
       kind: "ConfigurationDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
       varBlocks,
       resources,
+      ...(unsupported.length > 0 ? { unsupported } : {}),
     };
+  }
+
+  /** The forms of a CONFIGURATION (6.8.1) that parse and have no implementation. */
+  private unsupportedConfigurationForms(
+    children: CstChildren,
+  ): NonNullable<ConfigurationDeclaration["unsupported"]> {
+    const found: NonNullable<ConfigurationDeclaration["unsupported"]> = [];
+    const refuse = (node: CstNode, message: string): void => {
+      found.push({ message, sourceSpan: nodeToSourceSpan(node) });
+    };
+    for (const node of getAllNodes(children.accessVarBlock)) {
+      refuse(node, "VAR_ACCESS is not supported");
+    }
+    for (const node of getAllNodes(children.configVarBlock)) {
+      refuse(
+        node,
+        "VAR_CONFIG is not supported; give a variable its location and initial value where it is declared",
+      );
+    }
+    const direct = [
+      ...getAllNodes(children.taskDeclaration),
+      ...getAllNodes(children.programInstance),
+    ][0];
+    if (direct !== undefined) {
+      refuse(
+        direct,
+        "A TASK or PROGRAM directly in a CONFIGURATION is not supported; declare it in a RESOURCE",
+      );
+    }
+    const instances = getAllNodes(children.resourceDeclaration).flatMap(
+      (resource) =>
+        getAllNodes((resource.children as CstChildren).programInstance),
+    );
+    for (const instance of instances) {
+      const parts = instance.children as CstChildren;
+      const name = getAllTokens(parts.Identifier)[0]?.image ?? "";
+      if (parts.RETAIN !== undefined || parts.NON_RETAIN !== undefined) {
+        const word = parts.RETAIN !== undefined ? "RETAIN" : "NON_RETAIN";
+        refuse(
+          instance,
+          `${word} of program instance '${name}' is not supported; declare the variables of the PROGRAM ${word}`,
+        );
+      }
+      const elements = getFirstNode(parts.programElements);
+      if (elements !== undefined) {
+        refuse(
+          elements,
+          `The connections of program instance '${name}' are not supported; connect the PROGRAM by VAR_EXTERNAL`,
+        );
+      }
+    }
+    return found;
   }
 
   /**
@@ -1779,6 +1886,8 @@ export class ASTBuilder {
 
     // Parse task properties (INTERVAL, PRIORITY, etc.)
     const properties = new Map<string, Expression>();
+    const repeated: Array<{ name: string; sourceSpan: SourceSpan }> = [];
+    const given = new Set<string>();
     const propIdentifiers = getAllTokens(children.Identifier);
     const expressions = getAllNodes(children.expression);
 
@@ -1793,7 +1902,11 @@ export class ASTBuilder {
       if (propToken && exprNode) {
         const propName = propToken.image;
         const expr = this.buildExpression(exprNode);
-        if (expr) {
+        if (expr === undefined) continue;
+        if (given.has(propName.toUpperCase())) {
+          repeated.push({ name: propName, sourceSpan: expr.sourceSpan });
+        } else {
+          given.add(propName.toUpperCase());
           properties.set(propName, expr);
         }
       }
@@ -1804,6 +1917,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       properties,
+      ...(repeated.length > 0 ? { repeatedProperties: repeated } : {}),
     };
   }
 
@@ -1881,6 +1995,13 @@ export class ASTBuilder {
       isRetain,
       isNonRetain,
       ...(children.VAR_STAT ? { isStatic: true as const } : {}),
+      ...(children.PERSISTENT
+        ? {
+            persistentSpan: tokenToSourceSpan(
+              getFirstToken(children.PERSISTENT)!,
+            ),
+          }
+        : {}),
       declarations,
       ...(access.length > 0 ? { access } : {}),
     };
@@ -2070,6 +2191,11 @@ export class ASTBuilder {
       type.referenceKind === "reference_to",
     );
 
+    const edgeToken = getFirstToken(
+      (getFirstNode(children.edgeQualifier)?.children as CstChildren)
+        ?.Identifier,
+    );
+
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
     let addressKind: "direct" | "alias" | undefined;
@@ -2096,6 +2222,17 @@ export class ASTBuilder {
           }
         }
       }
+    }
+
+    // `AT %IW6 : INT;`: the address is its name, until lowerDirectAddresses
+    if (
+      names.length === 0 &&
+      addressKind === "direct" &&
+      address &&
+      addressSpan
+    ) {
+      names.push(address.toUpperCase());
+      nameSpans.push(addressSpan);
     }
 
     // Init arguments of an FB instance (feature fb_init)
@@ -2143,6 +2280,17 @@ export class ASTBuilder {
       type,
       ...(initialValue !== undefined ? { initialValue } : {}),
       ...(refAssign ? { refAssign: true as const } : {}),
+      ...(edgeToken !== undefined
+        ? {
+            edge: {
+              kind:
+                edgeToken.image.toUpperCase() === "R_EDGE"
+                  ? ("R_EDGE" as const)
+                  : ("F_EDGE" as const),
+              span: tokenToSourceSpan(edgeToken),
+            },
+          }
+        : {}),
       ...(address !== undefined ? { address } : {}),
       ...(addressKind !== undefined ? { addressKind } : {}),
       ...(addressSpan !== undefined ? { addressSpan } : {}),
@@ -2330,11 +2478,16 @@ export class ASTBuilder {
         if (exprNodes.length >= 2) {
           const startVal = this.extractIntegerFromExpression(exprNodes[0]!);
           const endVal = this.extractIntegerFromExpression(exprNodes[1]!);
-          if (startVal !== undefined && endVal !== undefined) {
-            arrayDimensions.push({ start: startVal, end: endVal });
-          }
           const start = this.buildExpression(exprNodes[0]!);
           const end = this.buildExpression(exprNodes[1]!);
+          if (
+            startVal !== undefined &&
+            endVal !== undefined &&
+            !calculatesTypedLiteral(start) &&
+            !calculatesTypedLiteral(end)
+          ) {
+            arrayDimensions.push({ start: startVal, end: endVal });
+          }
           if (start && end) written.push({ start, end });
         }
       }
@@ -2447,7 +2600,11 @@ export class ASTBuilder {
           : nodeToSourceSpan(labeled);
         const first = Array.isArray(built) ? built[0] : built;
         if (first !== undefined) {
-          first.statementLabels = [...(first.statementLabels ?? []), labelSpan];
+          const name = labelNode ? getIdentifierOrKeywordImage(labelNode) : "";
+          first.statementLabels = [
+            ...(first.statementLabels ?? []),
+            { ...labelSpan, name },
+          ];
         } else {
           this.orphanStatementLabels.push(labelSpan);
         }
@@ -2466,7 +2623,7 @@ export class ASTBuilder {
         getFirstNode(children.assignmentStatement) ??
           getFirstNode(children.setResetAssignmentStatement)!,
       );
-      return stmts.length === 1 ? stmts[0] : stmts;
+      return single(stmts);
     }
     if (children.ifStatement) {
       return this.buildIfStatement(getFirstNode(children.ifStatement)!);
@@ -2505,15 +2662,9 @@ export class ASTBuilder {
     if (children.callResultWriteStatement) {
       const stmtNode = getFirstNode(children.callResultWriteStatement)!;
       const stmt = stmtNode.children as CstChildren;
-      const built =
-        this.buildPrimaryExpression(getFirstNode(stmt.callResultTarget)!) ??
+      const buildTarget = (): Expression =>
+        this.buildCallResultTarget(getFirstNode(stmt.callResultTarget)!) ??
         this.createDummyLiteral(stmtNode);
-      // `F() := v;`: the variable a returned REFERENCE TO refers to
-      const call: Expression =
-        built.kind === "FunctionCallExpression" ||
-        built.kind === "MethodCallExpression"
-          ? wholeCallResult(built)
-          : built;
       const sourceSpan = nodeToSourceSpan(stmtNode);
       const valueNode = getFirstNode(stmt.expression);
       const value =
@@ -2521,16 +2672,22 @@ export class ASTBuilder {
         this.createDummyLiteral(stmtNode);
       const setReset = getFirstNode(stmt.setResetAssignOperator);
       if (setReset !== undefined) {
-        return this.buildCallResultSetReset(setReset, call, value, sourceSpan);
+        return this.buildCallResultSetReset(
+          setReset,
+          buildTarget(),
+          value,
+          sourceSpan,
+        );
       }
-      return stmt.RefAssign
-        ? {
-            kind: "RefAssignStatement",
-            sourceSpan,
-            target: call,
-            source: value,
-          }
-        : { kind: "AssignmentStatement", sourceSpan, target: call, value };
+      if (stmt.RefAssign) {
+        return {
+          kind: "RefAssignStatement",
+          sourceSpan,
+          target: buildTarget(),
+          source: value,
+        };
+      }
+      return single(this.buildAssignments(stmtNode, buildTarget, value));
     }
     if (children.functionCallStatement) {
       return this.buildFunctionCallStatement(
@@ -2575,6 +2732,35 @@ export class ASTBuilder {
         call: this.buildMemberChainCall(callNode),
       };
     }
+    if (children.thisBodyCallStatement) {
+      const call = getFirstNode(children.thisBodyCallStatement)!;
+      const parts = call.children as CstChildren;
+      const args = getFirstNode(parts.argumentList);
+      // As `p^(args)`: `THIS` names the instance, `THIS^` is the vendor spelling
+      const caret = parts.Caret ? { bareCaret: true as const } : {};
+      return {
+        kind: "FunctionCallStatement",
+        sourceSpan: nodeToSourceSpan(call),
+        call: this.withOmittedArguments(
+          {
+            kind: "FunctionCallExpression",
+            sourceSpan: nodeToSourceSpan(call),
+            functionName: "THIS",
+            instance: {
+              kind: "VariableExpression",
+              sourceSpan: nodeToSourceSpan(call),
+              name: "THIS",
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: true,
+              ...caret,
+            },
+            arguments: this.buildArguments(args),
+          },
+          args,
+        ),
+      };
+    }
     if (children.thisStatement) {
       return this.buildThisStatement(getFirstNode(children.thisStatement)!);
     }
@@ -2585,6 +2771,14 @@ export class ASTBuilder {
     }
     if (children.assertCall) {
       return this.buildAssertCall(getFirstNode(children.assertCall)!);
+    }
+    if (children.mockStatement) {
+      return this.buildMockStatement(getFirstNode(children.mockStatement)!);
+    }
+    if (children.mockVerifyStatement) {
+      return this.buildMockVerifyStatement(
+        getFirstNode(children.mockVerifyStatement)!,
+      );
     }
     if (children.advanceTimeStatement) {
       return this.buildAdvanceTimeStatement(
@@ -2657,49 +2851,92 @@ export class ASTBuilder {
       ];
     }
 
-    // Targets in source order: the leading `variable`, then each chained
-    // `assignTargetTail`'s `variable` (CODESYS `a := b := expr;`).
-    const firstVar = getFirstNode(children.variable);
-    const targetNodes: (CstNode | undefined)[] = [firstVar];
-    for (const tail of getAllNodes(children.assignTargetTail)) {
-      targetNodes.push(getFirstNode((tail.children as CstChildren).variable));
-    }
-    const buildTarget = (n: CstNode | undefined): Expression =>
-      (n ? this.buildVariableExpression(n) : undefined) ??
-      this.createDummyVariable(node);
+    const targetNode = getFirstNode(children.variable);
+    return this.buildAssignments(
+      node,
+      () =>
+        (targetNode ? this.buildVariableExpression(targetNode) : undefined) ??
+        this.createDummyVariable(node),
+      value,
+    );
+  }
 
-    // Single (non-chained) assignment — the common case.
-    if (targetNodes.length === 1) {
+  /**
+   * The assignment of `value` to the target `first` builds, then to those of
+   * the `assignTargetTail`s of `node` (`a := b := x;`). A chain becomes stores
+   * from right to left, each reading the target to its right back:
+   *   tn := expr;  t(n-1) := tn;  ...  t0 := t1;
+   */
+  private buildAssignments(
+    node: CstNode,
+    first: () => Expression,
+    value: Expression,
+  ): AssignmentStatement[] {
+    const children = node.children as CstChildren;
+    const sourceSpan = nodeToSourceSpan(node);
+    const targets = [
+      first,
+      ...getAllNodes(children.assignTargetTail).map(
+        (tail) => (): Expression => this.buildTailTarget(tail),
+      ),
+    ];
+    if (targets.length === 1) {
       return [
         {
           kind: "AssignmentStatement",
-          sourceSpan: nodeToSourceSpan(node),
-          target: buildTarget(targetNodes[0]),
+          sourceSpan,
+          target: first(),
           value,
+          ...this.attemptMark(children),
         },
       ];
     }
-
-    // Desugar `t0 := t1 := … := tn := expr;` into sequential assignments,
-    // evaluated right-to-left so every target ends up holding `expr`'s value:
-    //   tn := expr;  t(n-1) := tn;  …  t0 := t1;
-    // (each later target is read fresh as the RHS of the next-left assignment).
     const out: AssignmentStatement[] = [];
     let stored: Expression | undefined;
-    for (let i = targetNodes.length - 1; i >= 0; i--) {
-      const target = buildTarget(targetNodes[i]);
-      const read =
-        stored === undefined ? value : buildTarget(targetNodes[i + 1]);
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const target = targets[i]!();
+      const read = stored === undefined ? value : targets[i + 1]!();
       if (stored !== undefined) this.shareIndices(stored, read);
       out.push({
         kind: "AssignmentStatement",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         target,
         value: read,
+        chained: true,
+        ...(stored !== undefined ? { readsTarget: true as const } : {}),
       });
       stored = target;
     }
     return out;
+  }
+
+  /** The target of an `assignTargetTail`: a variable, or a path from THIS, SUPER or a call. */
+  private buildTailTarget(tail: CstNode): Expression {
+    const children = tail.children as CstChildren;
+    const variable = getFirstNode(children.variable);
+    const path = getFirstNode(children.callResultTarget);
+    return (
+      (path
+        ? this.buildCallResultTarget(path)
+        : variable && this.buildVariableExpression(variable)) ??
+      this.createDummyVariable(tail)
+    );
+  }
+
+  /** A `callResultTarget` as written to: `F()` is the variable a returned REFERENCE TO refers to. */
+  private buildCallResultTarget(node: CstNode): Expression | undefined {
+    const built = this.buildPrimaryExpression(node);
+    return built?.kind === "FunctionCallExpression" ||
+      built?.kind === "MethodCallExpression"
+      ? wholeCallResult(built)
+      : built;
+  }
+
+  /** The mark of an assignment written `?=`. */
+  private attemptMark(
+    children: CstChildren,
+  ): Pick<AssignmentStatement, "attempt"> {
+    return children.AssignAttempt ? { attempt: true } : {};
   }
 
   /** Numbers given by {@link shareIndices}. */
@@ -2817,16 +3054,25 @@ export class ASTBuilder {
     };
   }
 
-  /** Mark the indices with calls of two copies of one target, to be computed once. */
+  /** Mark the calls two copies of one target start with, and their indices with calls, to be computed once. */
   private shareIndices(target: Expression, copy: Expression): void {
+    if (
+      target.kind === "CallResultAccessExpression" &&
+      copy.kind === "CallResultAccessExpression"
+    ) {
+      target.call.computedOnce = copy.call.computedOnce = ++this
+        .sharedIndexCount;
+    }
     const indices = (e: Expression): Expression[] =>
-      e.kind !== "VariableExpression"
+      e.kind !== "VariableExpression" && e.kind !== "CallResultAccessExpression"
         ? []
         : e.accessChain !== undefined
           ? e.accessChain.flatMap((s) =>
               s.kind === "subscript" ? s.indices : [],
             )
-          : e.subscripts;
+          : e.kind === "VariableExpression"
+            ? e.subscripts
+            : [];
     const copies = indices(copy);
     for (const [i, index] of indices(target).entries()) {
       const other = copies[i];
@@ -2905,7 +3151,7 @@ export class ASTBuilder {
   /**
    * Build a ForStatement from a CST node.
    */
-  buildForStatement(node: CstNode): ForStatement | Statement[] {
+  buildForStatement(node: CstNode): Statement | Statement[] {
     const children = node.children as CstChildren;
     const identifiers = getAllTokens(children.Identifier);
     const controlVariable = identifiers[0]?.image ?? "i";
@@ -2935,6 +3181,22 @@ export class ASTBuilder {
     const writtenStatements = stmtListNode
       ? getAllNodes((stmtListNode.children as CstChildren).statement).length
       : 0;
+
+    // A refused control variable (the parse error says so): a loop, for the checks of its body
+    if (children.memberSteps !== undefined || children.THIS !== undefined) {
+      return {
+        kind: "WhileStatement",
+        sourceSpan: nodeToSourceSpan(node),
+        condition: {
+          kind: "LiteralExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          literalType: "BOOL",
+          value: true,
+          rawValue: "TRUE",
+        },
+        body,
+      };
+    }
 
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
     const forStmt: ForStatement = {
@@ -4166,20 +4428,23 @@ export class ASTBuilder {
    */
   buildVariableExpression(node: CstNode): VariableExpression {
     const children = node.children as CstChildren;
-    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors
+    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors.
+    // A direct address (`%IW6`) is the name itself, and every node a field accessor.
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
-    const name = idOrKwNodes[0]
-      ? getIdentifierOrKeywordImage(idOrKwNodes[0])
-      : "";
+    const direct = getFirstToken(children.DirectAddress);
+    const firstField = direct !== undefined ? 0 : 1;
+    const name =
+      direct?.image.toUpperCase() ??
+      (idOrKwNodes[0] ? getIdentifierOrKeywordImage(idOrKwNodes[0]) : "");
 
     // Check for dereference operator (^)
     const isDereference = !!children.Caret;
 
-    // Get additional field access from identifierOrKeyword nodes (index 1+)
+    // Get additional field access from the other identifierOrKeyword nodes
     // Also include IntegerLiteral tokens for bit access (var.0, var.31)
     const allIntLiterals = getAllTokens(children.IntegerLiteral);
     const fieldAccess: string[] = [];
-    for (let i = 1; i < idOrKwNodes.length; i++) {
+    for (let i = firstField; i < idOrKwNodes.length; i++) {
       const node = idOrKwNodes[i];
       if (node) fieldAccess.push(getIdentifierOrKeywordImage(node));
     }
@@ -4188,16 +4453,15 @@ export class ASTBuilder {
       fieldAccess.push(intToken.image);
     }
 
-    // Extract subscript expressions from array access: arr[i], arr[i,j], etc.
-    const subscripts: Expression[] = [];
-    for (const exprNode of getAllNodes(children.expression)) {
-      const expr = this.buildExpression(exprNode);
-      if (expr) subscripts.push(expr);
-    }
+    // The indices of arr[i], arr[i,j]: `subscripts` and the access chain hold the same nodes.
+    const indices = getAllNodes(children.expression).map((exprNode) =>
+      this.buildExpression(exprNode),
+    );
+    const subscripts = indices.filter((expr) => expr !== undefined);
 
     // Build ordered access chain by sorting markers by source position.
     // This preserves the interleaving of field accesses, subscripts, and dereferences.
-    const accessChain = this.buildAccessChain(children);
+    const accessChain = this.buildAccessChain(children, firstField, indices);
 
     const varExpr: VariableExpression = {
       kind: "VariableExpression",
@@ -4221,6 +4485,7 @@ export class ASTBuilder {
   private buildAccessChain(
     children: CstChildren,
     firstField = 1,
+    built?: ReadonlyArray<Expression | undefined>,
   ): AccessStep[] {
     type Marker =
       | { kind: "field"; offset: number; name: string }
@@ -4287,7 +4552,10 @@ export class ASTBuilder {
         const exprOffset = getNodeStartOffset(exprNodes[exprIdx]!);
         if (exprOffset > rbOffset) break;
         if (exprOffset > lb.startOffset) {
-          const expr = this.buildExpression(exprNodes[exprIdx]!);
+          const expr =
+            built !== undefined
+              ? built[exprIdx]
+              : this.buildExpression(exprNodes[exprIdx]!);
           if (expr) indices.push(expr);
         }
         exprIdx++;
@@ -4832,6 +5100,9 @@ export class ASTBuilder {
       value,
       ...(name !== undefined ? { name } : {}),
       ...(exprNode === undefined ? { omitted: true as const } : {}),
+      ...(isOutput && children.NOT !== undefined
+        ? { negated: true as const }
+        : {}),
     };
   }
 
@@ -5017,7 +5288,7 @@ export class ASTBuilder {
    * Assignments map to AssignmentStatement / RefAssignStatement; a method call
    * maps to FunctionCallStatement.
    */
-  buildThisStatement(node: CstNode): Statement {
+  buildThisStatement(node: CstNode): Statement | Statement[] {
     const children = node.children as CstChildren;
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
     const memberName =
@@ -5066,19 +5337,16 @@ export class ASTBuilder {
       };
     }
 
-    // Check if it's an assignment (has Assign token)
-    if (children.Assign) {
+    // Check if it's an assignment (`:=` or `?=`)
+    if (children.Assign || children.AssignAttempt) {
       const exprNode = getFirstNode(children.expression);
       const value = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
         : this.createDummyLiteral(node);
 
-      return {
-        kind: "AssignmentStatement",
-        sourceSpan: nodeToSourceSpan(node),
-        target,
-        value,
-      } as AssignmentStatement;
+      return single(
+        this.buildAssignments(node, () => buildTarget(buildSteps()), value),
+      );
     }
 
     // Otherwise it's a method call: THIS.method(args);
@@ -5132,41 +5400,42 @@ export class ASTBuilder {
    * Build a SUPER call statement: SUPER.method(args); SUPER^(); or SUPER^.method(args);
    * Body call → functionName = "SUPER"; method call → functionName = "SUPER.method"
    */
-  buildSuperCallStatement(node: CstNode): Statement {
+  buildSuperCallStatement(node: CstNode): Statement | Statement[] {
     const children = node.children as CstChildren;
     const tailNode = getFirstNode(children.superMemberTail);
     const caret = children.Caret ? { bareCaret: true as const } : {};
 
     // SUPER.member := expr; / SUPER.member REF= variable;
-    if (tailNode && (children.Assign || children.RefAssign)) {
-      const tail = this.buildMemberTail(tailNode);
-      const target: VariableExpression = {
-        ...this.selfAccessVariable(
-          "SUPER",
-          tail.name,
-          tail.steps,
-          nodeToSourceSpan(tailNode),
-        ),
-        ...caret,
-        ...(children.Caret ? { bareCaretSpan: nodeToSourceSpan(node) } : {}),
+    if (
+      tailNode &&
+      (children.Assign || children.AssignAttempt || children.RefAssign)
+    ) {
+      const buildTarget = (): VariableExpression => {
+        const tail = this.buildMemberTail(tailNode);
+        return {
+          ...this.selfAccessVariable(
+            "SUPER",
+            tail.name,
+            tail.steps,
+            nodeToSourceSpan(tailNode),
+          ),
+          ...caret,
+          ...(children.Caret ? { bareCaretSpan: nodeToSourceSpan(node) } : {}),
+        };
       };
       if (children.RefAssign) {
         return {
           kind: "RefAssignStatement",
           sourceSpan: nodeToSourceSpan(node),
-          target,
+          target: buildTarget(),
           source: this.buildRefSource(children, node),
         };
       }
       const exprNode = getFirstNode(children.expression);
-      return {
-        kind: "AssignmentStatement",
-        sourceSpan: nodeToSourceSpan(node),
-        target,
-        value: exprNode
-          ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
-          : this.createDummyLiteral(node),
-      } as AssignmentStatement;
+      const value =
+        (exprNode ? this.buildExpression(exprNode) : undefined) ??
+        this.createDummyLiteral(node);
+      return single(this.buildAssignments(node, buildTarget, value));
     }
 
     // SUPER^() — parent body call (no method name)
@@ -5249,7 +5518,8 @@ export class ASTBuilder {
       if (expr.kind === "LiteralExpression") {
         // A typed integer literal is exact (`SINT#16#FF` is -1)
         const exact = exactIntegerValue(expr);
-        if (exact !== undefined) return Number(exact);
+        // Past 2^53 its double may be another: resolveArrayBounds refuses that
+        if (exact !== undefined) return exactNumber(exact);
         // `TRUE`, `'5'` and `2.0` are no integers
         if (expr.literalType !== "INT") return undefined;
         const val = Number(expr.value);
@@ -5508,12 +5778,22 @@ export class ASTBuilder {
     };
   }
 
-  /**
-   * Extract a qualified identifier path (Identifier.Identifier...) from a qualifiedIdentifier CST node.
-   */
-  private buildQualifiedIdentifier(cst: CstNode): string[] {
-    const children = cst.children as CstChildren;
-    return getAllTokens(children.Identifier).map((t) => t.image);
+  /** The instance a mock statement names, and its path (`[]` for a subscript, `^` for a dereference). */
+  private buildMockedInstance(children: CstChildren): {
+    instance: import("./ast.js").VariableExpression;
+    instancePath: string[];
+  } {
+    const instance = this.buildVariableExpression(
+      getFirstNode(children.variable)!,
+    );
+    const steps = (instance.accessChain ?? []).map((step) =>
+      step.kind === "field"
+        ? step.name
+        : step.kind === "subscript"
+          ? "[]"
+          : "^",
+    );
+    return { instance, instancePath: [instance.name, ...steps] };
   }
 
   /**
@@ -5543,11 +5823,9 @@ export class ASTBuilder {
     }
 
     // MOCK instance.path ;
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockFBStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5564,28 +5842,22 @@ export class ASTBuilder {
 
     // MOCK_VERIFY_CALL_COUNT(instance.path, count)
     if (children.MOCK_VERIFY_CALL_COUNT) {
-      const qidNode = getFirstNode(children.qualifiedIdentifier);
-      const instancePath = qidNode
-        ? this.buildQualifiedIdentifier(qidNode)
-        : [];
       const exprNode = getFirstNode(children.expression);
       const expectedCount = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))
         : this.createDummyLiteral(cst);
       return {
         kind: "MockVerifyCallCountStatement",
-        instancePath,
+        ...this.buildMockedInstance(children),
         expectedCount,
         sourceSpan: nodeToSourceSpan(cst),
       };
     }
 
     // MOCK_VERIFY_CALLED(instance.path)
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockVerifyCalledStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5717,11 +5989,11 @@ export function buildTestAST(
  */
 function setFileOnSpans(root: unknown, fileName: string): void {
   const stack: unknown[] = [root];
+  const seen = new Set<object>();
   while (stack.length > 0) {
     const node = stack.pop();
-    if (node === null || node === undefined || typeof node !== "object") {
-      continue;
-    }
+    if (node === null || typeof node !== "object" || seen.has(node)) continue;
+    seen.add(node);
     const obj = node as Record<string, unknown>;
     if (
       typeof obj.startLine === "number" &&

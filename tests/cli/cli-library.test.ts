@@ -16,7 +16,7 @@ import {
   rmSync,
   mkdtempSync,
 } from "fs";
-import { resolve, join } from "path";
+import { resolve, join, dirname } from "path";
 import { tmpdir } from "os";
 
 const CLI_PATH = resolve(__dirname, "../../dist/node/cli.js");
@@ -273,14 +273,7 @@ describe("CLI Library Features", () => {
       );
 
       const outDir = join(workDir, "out");
-      runCLI([
-        "--compile-lib",
-        stFile,
-        "-o",
-        outDir,
-        "--lib-name",
-        "src-lib",
-      ]);
+      runCLI(["--compile-lib", stFile, "-o", outDir, "--lib-name", "src-lib"]);
 
       const archive = JSON.parse(
         readFileSync(join(outDir, "src-lib.stlib"), "utf-8"),
@@ -341,10 +334,7 @@ describe("CLI Library Features", () => {
       expect(cppCode).toContain("EXTFUNC");
       expect(cppCode).toContain("Library: ext-lib");
 
-      const hppCode = readFileSync(
-        outFile.replace(".cpp", ".hpp"),
-        "utf-8",
-      );
+      const hppCode = readFileSync(outFile.replace(".cpp", ".hpp"), "utf-8");
       expect(hppCode).toContain("Library: ext-lib");
     });
 
@@ -474,14 +464,7 @@ describe("CLI Library Features", () => {
 
       // First compile into a .stlib
       const libDir = join(workDir, "lib");
-      runCLI([
-        "--compile-lib",
-        stFile,
-        "-o",
-        libDir,
-        "--lib-name",
-        "math-lib",
-      ]);
+      runCLI(["--compile-lib", stFile, "-o", libDir, "--lib-name", "math-lib"]);
 
       const stlibPath = join(libDir, "math-lib.stlib");
       expect(existsSync(stlibPath)).toBe(true);
@@ -498,6 +481,34 @@ describe("CLI Library Features", () => {
       const extracted = readFileSync(join(outDir, "math.st"), "utf-8");
       const original = readFileSync(stFile, "utf-8");
       expect(extracted).toBe(original);
+    });
+
+    it("keeps every source of one base name", () => {
+      const workDir = freshDir("decompile-same-name");
+      const files = ["a/f.st", "b/f.st", "c/F.st", "d/f_2.st"].map((f) =>
+        join(workDir, f),
+      );
+      const sources = files.map(
+        (_, i) => `FUNCTION F${i} : INT F${i} := ${i}; END_FUNCTION\n`,
+      );
+      files.forEach((file, i) => {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, sources[i]!);
+      });
+      const libDir = join(workDir, "lib");
+      runCLI(["--compile-lib", ...files, "-o", libDir, "--lib-name", "same"]);
+      const outDir = join(workDir, "extracted");
+      const stdout = runCLI([
+        "--decompile-lib",
+        join(libDir, "same.stlib"),
+        "-o",
+        outDir,
+      ]);
+      const read = (name: string): string =>
+        readFileSync(join(outDir, name), "utf-8");
+      expect(["f.st", "f_3.st", "F_4.st", "f_2.st"].map(read)).toEqual(sources);
+      expect(stdout).toContain("(another source is named 'f.st')");
+      expect(stdout).toContain("Extracted 4 file(s)");
     });
 
     it("should fail for archive compiled with --no-source", () => {
@@ -532,10 +543,7 @@ describe("CLI Library Features", () => {
     });
 
     it("should fail for nonexistent .stlib file", () => {
-      const stderr = runCLIFail([
-        "--decompile-lib",
-        "/nonexistent/path.stlib",
-      ]);
+      const stderr = runCLIFail(["--decompile-lib", "/nonexistent/path.stlib"]);
       expect(stderr).toContain("Cannot read stlib archive");
     });
   });
@@ -580,9 +588,10 @@ describe("CLI Library Features", () => {
         archive.manifest.functions.map((f: { name: string }) => [f.name, f]),
       );
       const fbByName = new Map(
-        archive.manifest.functionBlocks.map(
-          (fb: { name: string }) => [fb.name, fb],
-        ),
+        archive.manifest.functionBlocks.map((fb: { name: string }) => [
+          fb.name,
+          fb,
+        ]),
       );
 
       expect((fnByName.get("ADD2") as { category?: string }).category).toBe(
@@ -599,9 +608,10 @@ describe("CLI Library Features", () => {
       // Sources mirror the manifest categories so --decompile-lib can
       // recreate the folder layout without re-parsing the .st content.
       const srcByName = new Map<string, { category?: string }>(
-        archive.sources.map(
-          (s: { fileName: string; category?: string }) => [s.fileName, s],
-        ),
+        archive.sources.map((s: { fileName: string; category?: string }) => [
+          s.fileName,
+          s,
+        ]),
       );
       expect(srcByName.get("add.st")?.category).toBe("math");
       expect(srcByName.get("echo.st")?.category).toBe("io/serial");
@@ -630,14 +640,7 @@ describe("CLI Library Features", () => {
       );
 
       const libDir = join(workDir, "out");
-      runCLI([
-        "--compile-lib",
-        libRoot,
-        "-o",
-        libDir,
-        "--lib-name",
-        "rt-lib",
-      ]);
+      runCLI(["--compile-lib", libRoot, "-o", libDir, "--lib-name", "rt-lib"]);
 
       const extractDir = join(workDir, "extracted");
       runCLI([
@@ -663,14 +666,7 @@ describe("CLI Library Features", () => {
       );
 
       const libDir = join(workDir, "out");
-      runCLI([
-        "--compile-lib",
-        stFile,
-        "-o",
-        libDir,
-        "--lib-name",
-        "flat-lib",
-      ]);
+      runCLI(["--compile-lib", stFile, "-o", libDir, "--lib-name", "flat-lib"]);
 
       const archive = JSON.parse(
         readFileSync(join(libDir, "flat-lib.stlib"), "utf-8"),

@@ -29,6 +29,7 @@
  * method name, THIS/SUPER), that wins and nothing is rewritten.
  */
 
+import { leftChain } from "../ast-utils.js";
 import type {
   ArrayDefinition,
   SubrangeDefinition,
@@ -818,7 +819,7 @@ export class GlobalListResolver {
   }
 
   /** Rewrite every qualified access in `stmts` (recursively) in place. */
-  rewriteStatements(stmts: Statement[], scope: GlobalListScope): void {
+  rewriteStatements(stmts: readonly Statement[], scope: GlobalListScope): void {
     if (this.idle) return;
     for (const stmt of stmts) this.rewriteStatement(stmt, scope);
   }
@@ -988,9 +989,29 @@ export class GlobalListResolver {
       case "AdvanceTimeStatement":
         stmt.duration = ex(stmt.duration);
         break;
+      case "MockFunctionStatement":
+        stmt.returnValue = ex(stmt.returnValue);
+        break;
+      case "MockVerifyCallCountStatement":
+        stmt.expectedCount = ex(stmt.expectedCount);
+        this.rewriteInstance(stmt, scope);
+        break;
+      case "MockFBStatement":
+      case "MockVerifyCalledStatement":
+        this.rewriteInstance(stmt, scope);
+        break;
       default:
         break;
     }
+  }
+
+  /** Rewrite the instance a mock statement names. */
+  private rewriteInstance(
+    stmt: { instance: VariableExpression },
+    scope: GlobalListScope,
+  ): void {
+    const instance = this.rewriteExpression(stmt.instance, scope);
+    if (instance.kind === "VariableExpression") stmt.instance = instance;
   }
 
   /** Rewrite the children of `expr`, then `expr` itself; returns its replacement. */
@@ -1045,10 +1066,12 @@ export class GlobalListResolver {
         }
         return expr;
       }
-      case "BinaryExpression":
-        expr.left = ex(expr.left);
-        expr.right = ex(expr.right);
+      case "BinaryExpression": {
+        const chain = leftChain(expr);
+        chain[0]!.left = ex(chain[0]!.left);
+        for (const e of chain) e.right = ex(e.right);
         return expr;
+      }
       case "UnaryExpression":
         expr.operand = ex(expr.operand);
         return expr;
@@ -1180,7 +1203,6 @@ export class GlobalListResolver {
     span: SourceSpan,
     scope: GlobalListScope,
     call: boolean,
-    implied = false,
   ):
     | {
         list?: string;
@@ -1198,7 +1220,7 @@ export class GlobalListResolver {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
       for (const list of this.lists.lists.values()) {
         if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
-        const name = this.target(list, head, span, scope, implied);
+        const name = this.target(list, head, span, scope, true);
         return name === undefined
           ? undefined
           : { list: list.name, name, tookMember: false };
@@ -1280,7 +1302,6 @@ export class GlobalListResolver {
         expr.sourceSpan,
         scope,
         false,
-        expr.impliedDot === true,
       );
       if (at === undefined) {
         this.refused.add(expr);
@@ -1344,14 +1365,7 @@ export class GlobalListResolver {
     const member = parts[1];
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
-      const at = this.dotTarget(
-        head,
-        member,
-        expr.sourceSpan,
-        scope,
-        true,
-        expr.impliedDot === true,
-      );
+      const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
       if (at === undefined) {
         this.refused.add(expr);
         return;

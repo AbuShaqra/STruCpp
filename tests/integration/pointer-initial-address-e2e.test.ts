@@ -28,7 +28,7 @@ VAR
   pg : POINTER TO INT := ADR(gx);
 END_VAR
 VAR_OUTPUT o : INT; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR t : INT := 4; pt : POINTER TO INT := ADR(t); pm : POINTER TO INT := ADR(v); END_VAR
   pt^ := pt^ + 1;
   M := pt^ + pm^;
@@ -121,7 +121,7 @@ END_FUNCTION`),
     ]);
     expect(
       errorsFor(`FUNCTION_BLOCK FB
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR pm : POINTER TO INT := ADR(t.x); t : ST; END_VAR
   M := pm^;
 END_METHOD
@@ -157,14 +157,12 @@ END_FUNCTION`),
     ]);
   });
 
-  it("still refuses a REF_TO initial value and a non-address pointer value", () => {
+  it("accepts REF() for a REF_TO and refuses a non-address pointer value", () => {
     const decl = (d: string): string[] =>
       errorsFor(
         `PROGRAM Main\nVAR x : INT; q : REAL; ${d} END_VAR\nEND_PROGRAM`,
       );
-    expect(decl("r : REF_TO INT := REF(x);")).toEqual([
-      "REF_TO initializers are not supported; assign 'r' in the body instead",
-    ]);
+    expect(decl("r : REF_TO INT := REF(x);")).toEqual([]);
     expect(decl("p : POINTER TO INT := q;")).toEqual([
       "A REAL is not an address; a POINTER TO takes ADR(...), another pointer or 0",
     ]);

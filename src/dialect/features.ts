@@ -62,7 +62,7 @@ export const FEATURES = Object.freeze(
       constructs: ["an enum base type written after the value list"],
     },
     named_global_lists: {
-      docs: "a global qualified by its list name, `GVL_A.x`",
+      docs: "a global qualified by its list name, `GVL_A.x`, of the sources or of a library",
       summary: "a global qualified by its list name, GVL_A.x",
       constructs: ["Global variable list access"],
     },
@@ -150,8 +150,8 @@ export const FEATURES = Object.freeze(
       constructs: ["ACTION"],
     },
     bare_self_caret: {
-      docs: "bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x`",
-      summary: "bare THIS^, and SUPER^(), SUPER^.M() and SUPER^.x",
+      docs: "bare `THIS^`, `THIS^()`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x`",
+      summary: "bare THIS^, THIS^(), and SUPER^(), SUPER^.M() and SUPER^.x",
       constructs: ["THIS^", "SUPER^"],
     },
     enum_dot_qualify: {
@@ -190,7 +190,7 @@ export const FEATURES = Object.freeze(
       ],
     },
     library_namespaces: {
-      docs: "a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))",
+      docs: "a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON`, also by the library itself ([below](#library-namespaces))",
       summary: "a library's declarations named through its namespace, NS.F(1)",
       constructs: ["library namespace access"],
     },
@@ -271,14 +271,15 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings; different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise",
+      docs: "TwinCAT/CODESYS enumerations: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds and steps with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be stored in each other nor combined arithmetically/bitwise",
       summary:
-        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, array indexes and FOR bounds",
+        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, also in constants, array indexes, FOR bounds and FOR steps",
       constructs: [
         "Enumeration with an integer or bit string",
         "Comparison of two enumerations",
         "Bitwise AND, OR or XOR on an enumeration",
         "An enumeration as a FOR bound",
+        "An operator on an enumeration in a constant",
       ],
     },
     global_scope_operator: {
@@ -297,9 +298,9 @@ export const FEATURES = Object.freeze(
       constructs: ["CASE label after ELSE"],
     },
     repeated_named_args: {
-      docs: "a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, an output given twice in any call, or a member given twice in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed; the others are still checked",
+      docs: "an input given more than once in a FUNCTION_BLOCK call, `fb(a := 1, a := 2)`, an output in any call or a member in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed. An input of a FUNCTION or METHOD, an earlier value that holds a call and an output captured into two variables stay errors",
       summary:
-        "a parameter given more than once in a call: a warning, the last value is passed",
+        "an input given more than once in a FUNCTION_BLOCK call, an output in any call or a member in an initial value: a warning, the last value is passed",
       constructs: ["Parameter given more than once"],
     },
     integer_into_pointer: {
@@ -314,7 +315,7 @@ export const FEATURES = Object.freeze(
       constructs: ["SEL or MUX of pointers to different types"],
     },
     unused_declarations: {
-      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention counts as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
+      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention and an `{attribute 'linkalways'}` count as a use. A syntax error in it is a warning too, but one at its opening keyword inside another declaration, or an open comment, pragma or literal, stays an error. Not in a library compile or where there is no PROGRAM",
       summary:
         "errors in declarations no PROGRAM uses are warnings, and those are not compiled",
       constructs: ["Error in a declaration no PROGRAM uses"],
@@ -333,10 +334,11 @@ export const FEATURES = Object.freeze(
       constructs: ["ADR() of a constant"],
     },
     memory_builtins: {
-      docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
+      docs: "the `MEMCPY`, `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
       summary:
-        "the MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
+        "the MEMCPY, MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
       constructs: [
+        "MEMCPY",
         "MEMSET",
         "MEMMOVE",
         "MEMCMP",
@@ -365,8 +367,9 @@ export const FEATURES = Object.freeze(
       constructs: ["An ARRAY as the element type of an ARRAY"],
     },
     void_call_results: {
-      docs: "a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output)",
-      summary: "using a value-less METHOD or ACTION call as an expression",
+      docs: "a METHOD without a result used as a value, `x := fb.M()`: the value is its first `VAR_OUTPUT`; one without a `VAR_OUTPUT`, an ACTION and a FUNCTION without a result have none",
+      summary:
+        "using the call of a METHOD without a result as a value, its first VAR_OUTPUT",
       constructs: ["A value-less METHOD call used as an expression"],
     },
     action_arguments: {
@@ -391,7 +394,7 @@ export const FEATURES = Object.freeze(
       constructs: ["External access to a default VAR member"],
     },
     qualified_only_attribute: {
-      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block",
+      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block, which hides the list's later blocks too",
       summary:
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
@@ -406,9 +409,9 @@ export const FEATURES = Object.freeze(
       ],
     },
     differing_signatures: {
-      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
+      docs: "a PROPERTY, or an inherited METHOD, whose types differ from the INTERFACE's: integers and bit strings, REAL and LREAL or strings of other lengths; an inherited METHOD with more parameters, with a warning; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
       summary:
-        "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's",
+        "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's, and further parameters of an inherited METHOD",
       constructs: [
         "PROPERTY of another type than the INTERFACE's",
         "Inherited METHOD with inputs of other types than the INTERFACE's",
@@ -473,7 +476,7 @@ export const FEATURES = Object.freeze(
       constructs: ["SIZEOF in the bounds of an ARRAY or a subrange"],
     },
     string_length_expressions: {
-      docs: "the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant",
+      docs: "the length of a `STRING` or `WSTRING` as a constant expression, `STRING(GVL.nLen)`, `STRING(nLen + 1)` and, with `sizeof_bounds`, `STRING(SIZEOF(T))`; without it a number or the name of a constant, under `iec-3` a number only",
       summary: "a STRING length written as a constant expression",
       constructs: ["STRING lengths as expressions"],
     },
@@ -486,6 +489,17 @@ export const FEATURES = Object.freeze(
         "the variable and the end of a FOR loop of different signs",
         "MAX, MIN and LIMIT of integers of different signs and bit strings",
       ],
+    },
+    sibling_field_defaults: {
+      docs: "in the default of a STRUCT field the name of another field is that field, also where a global constant has the name: with `K : INT := 3` a global constant, `STRUCT K : INT := 1; a : INT := K; END_STRUCT` starts `a` at 1; without the feature a constant's name is the constant, 3",
+      summary:
+        "a name in a STRUCT field's default is the field before a constant",
+      constructs: ["a STRUCT field's default naming a field and a constant"],
+    },
+    unsigned_arithmetic: {
+      docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside one of them or a `UDINT` or `DWORD` makes `+ - * /` and MOD signed in 32 bits, while AND, OR and XOR with one stay unsigned; without the feature all of these are computed by value, -200",
+      summary: "unsigned 32-bit arithmetic of USINT, UINT, BYTE and WORD",
+      constructs: ["a difference of USINT, UINT, BYTE or WORD below 0"],
     },
     unsigned_abs: {
       docs: "`ABS` of an unsigned integer expression gives it unchanged, as 32 bits at least: `ABS(u - u3)` of the UINTs 100 and 300 is 4294967096; without the feature the difference is taken by value, 200. A constant is taken by value either way",
@@ -522,6 +536,84 @@ export const FEATURES = Object.freeze(
       docs: "`VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it",
       summary: "VAR_IN_OUT CONSTANT read-only reference parameters",
       constructs: ["VAR_IN_OUT CONSTANT", "ADR of a VAR_IN_OUT CONSTANT"],
+    },
+    dynamic_creation_attribute: {
+      docs: "`__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources needs `{attribute 'enable_dynamic_creation'}` on its declaration, a derived one on its own; an alias counts as the type it names. A library's types are not checked. Without the feature the attribute is not needed",
+      summary:
+        "__NEW of a FUNCTION_BLOCK, STRUCT or UNION needs {attribute 'enable_dynamic_creation'} on it",
+      constructs: ["{attribute 'enable_dynamic_creation'}"],
+    },
+    word_counters: {
+      docs: "`CTU`, `CTD` and `CTUD` of the bundled library, bare or as `iec_standard_fb.CTU`, count in WORD: `PV` and `CV` go to 65535; without the feature they are INT, as in IEC 61131-3. A CTU of the sources or of another library stays as declared, and a library keeps the counters it was compiled with",
+      summary: "CTU, CTD and CTUD with WORD values",
+      constructs: ["PV and CV of CTU, CTD and CTUD"],
+    },
+    chained_assignments: {
+      docs: "a chained assignment, `a := b := x;`, from right to left: each target gets the value the one after it holds then. A PROPERTY can only be the first target",
+      summary: "a chained assignment, a := b := x;",
+      constructs: ["Chained assignment"],
+    },
+    persistent_variables: {
+      docs: "the qualifier `PERSISTENT` of a variable block, `VAR PERSISTENT` or `VAR RETAIN PERSISTENT`, compiled as `RETAIN`",
+      summary: "the qualifier PERSISTENT of a variable block",
+      constructs: ["PERSISTENT"],
+    },
+    address_words: {
+      docs: "the type `__XWORD`, an unsigned number as wide as an address (with `platform_types` too), and `REF_LINK(x)`, the reference to `x` as a call",
+      summary: "the type __XWORD and REF_LINK(x)",
+      constructs: ["__XWORD", "REF_LINK"],
+    },
+    standard_parameter_names: {
+      docs: "TwinCAT's names for the parameters of the standard counters, bistables and string functions, beside the standard's: `ctu(RESET := x)` for `R`, `ctd(LOAD := x)` for `LD`, `sr(SET1 := x)` for `S1`, `LEN(STR := s)` for `IN`, `LEFT(STR := s, SIZE := 2)`",
+      summary:
+        "TwinCAT's parameter names of the standard counters, bistables and string functions, RESET for R or STR for IN",
+      constructs: ["Parameter name of a standard block or function"],
+    },
+    pou_header_semicolon: {
+      docs: "a `;` between the header of a FUNCTION, FUNCTION_BLOCK, PROGRAM or METHOD and its declarations, `FUNCTION F : INT; VAR ...`",
+      summary:
+        "a ';' between the header of a POU or METHOD and its declarations",
+      constructs: ["';' after the header"],
+    },
+    duration_unit_fractions: {
+      docs: "a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one",
+      summary: "a fraction on any unit of a duration literal, T#1.5h30m",
+      constructs: ["Fraction before the last unit of a duration"],
+    },
+    no_negated_outputs: {
+      docs: "no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does",
+      summary: "no NOT before the name of an output in a call",
+      constructs: ["NOT before an output's name"],
+    },
+    plain_en_eno: {
+      docs: "an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran",
+      summary: "a declared EN or ENO has no effect on the call",
+      constructs: ["declared EN", "declared ENO"],
+    },
+    property_over_method: {
+      docs: "a `PROPERTY` may have the name of a `METHOD` its block inherits, which it hides, with a warning as in TwinCAT",
+      summary: "a PROPERTY named like an inherited METHOD",
+      constructs: ["PROPERTY named like an inherited METHOD"],
+    },
+    no_new_user_type_arrays: {
+      docs: "no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT or UNION `T`, of the sources or a library, an alias of one included, as in TwinCAT; an elementary type, an enumeration and an `ARRAY` TYPE are taken. Without the feature `n` objects are created",
+      summary: "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION",
+      constructs: ["__NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION"],
+    },
+    fb_exit: {
+      docs: "a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called",
+      summary: "FB_exit of a FUNCTION_BLOCK runs when __DELETE frees it",
+      constructs: ["FB_exit"],
+    },
+    multiline_strings: {
+      docs: "a string or character literal that runs over a line end, which becomes part of its value; IEC 61131-3 writes a line end as `$N`, `$L` or `$R`",
+      summary: "a string literal that runs over a line end",
+      constructs: ["A string literal over a line end"],
+    },
+    empty_constructs: {
+      docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
+      summary: "a CASE without a label and a STRUCT without a field",
+      constructs: ["CASE without a label", "STRUCT without a field"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

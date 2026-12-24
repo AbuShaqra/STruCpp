@@ -16,25 +16,25 @@ const describeIfGpp = hasGpp ? describe : describe.skip;
 const HIERARCHY = `FUNCTION_BLOCK FB_A
 VAR baseN : INT := 7; END_VAR
 VAR_OUTPUT count : INT; END_VAR
-METHOD Value : INT
+METHOD PUBLIC Value : INT
   Value := 1;
 END_METHOD
-METHOD Bump
+METHOD PUBLIC Bump
   THIS.count := THIS.count + 1;
 END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_B EXTENDS FB_A
-METHOD OVERRIDE Value : INT
+METHOD PUBLIC OVERRIDE Value : INT
   Value := SUPER.Value() + 10;
 END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_C EXTENDS FB_B
-METHOD OVERRIDE Value : INT
+METHOD PUBLIC OVERRIDE Value : INT
   Value := SUPER.Value() + 100;
 END_METHOD
-METHOD BaseN : INT
+METHOD PUBLIC BaseN : INT
   BaseN := SUPER.baseN;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -44,7 +44,7 @@ END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_D EXTENDS FB_Gap
 VAR log : INT; END_VAR
-METHOD OVERRIDE Value : INT
+METHOD PUBLIC OVERRIDE Value : INT
   SUPER.Bump();
   Value := SUPER.Value() + 1000;
 END_METHOD
@@ -112,12 +112,12 @@ END_PROGRAM
   it("THIS^.x behaves as THIS.x with self_caret", () => {
     const src = `FUNCTION_BLOCK FB_Self
 VAR total : INT; END_VAR
-METHOD Add : INT
+METHOD PUBLIC Add : INT
 VAR_INPUT k : INT; END_VAR
   THIS^.total := THIS^.total + k;
   Add := THIS^.Twice(v := THIS.total);
 END_METHOD
-METHOD Twice : INT
+METHOD PUBLIC Twice : INT
 VAR_INPUT v : INT; END_VAR
   Twice := v * 2;
 END_METHOD
@@ -140,11 +140,11 @@ END_PROGRAM
   it("THIS.r REF= x rebinds a member reference", () => {
     const src = `FUNCTION_BLOCK FB_Ref
 VAR r : REFERENCE TO INT; END_VAR
-METHOD Bind
+METHOD PUBLIC Bind
 VAR_IN_OUT target : INT; END_VAR
   THIS.r REF= target;
 END_METHOD
-METHOD Store
+METHOD PUBLIC Store
 VAR_INPUT v : INT; END_VAR
   r := v;
 END_METHOD
@@ -166,12 +166,12 @@ END_PROGRAM
   it("THIS.p REF= x on a REF_TO member and THIS^.p REF= x with self_caret", () => {
     const src = `FUNCTION_BLOCK FB_Ptr
 VAR p : REF_TO INT; q : REF_TO INT; END_VAR
-METHOD Bind
+METHOD PUBLIC Bind
 VAR_IN_OUT a : INT; b : INT; END_VAR
   THIS.p REF= a;
   THIS^.q REF= b;
 END_METHOD
-METHOD Store
+METHOD PUBLIC Store
   p^ := 5;
   q^ := 6;
 END_METHOD

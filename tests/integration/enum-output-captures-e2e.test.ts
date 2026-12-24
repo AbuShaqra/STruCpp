@@ -46,7 +46,7 @@ END_FUNCTION_BLOCK
 
 const CAPTURES = `PROGRAM Main
 VAR
-  r : ARRAY[0..12] OF DINT; i, j, k : INT; d : DINT; b : BYTE;
+  r : ARRAY[0..12] OF DINT; i, j, k : INT; d : DINT; b : WORD;
   arr : ARRAY[0..2] OF INT; e1, e3 : E1; e2 : E2; ea : EA; f : FB; p : POINTER TO INT;
 END_VAR
 r[0] := FO(x := 4, o => i, l => d, a => j);

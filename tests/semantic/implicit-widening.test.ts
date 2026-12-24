@@ -309,7 +309,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
 
     it(`takes a method named like a conversion as the method under --strict (${label})`, () => {
       const r = compile(
-        "FUNCTION_BLOCK FB\nMETHOD INT_TO_BYTE : BYTE VAR_INPUT v : DWORD; END_VAR INT_TO_BYTE := DWORD_TO_BYTE(v); END_METHOD\nMETHOD Run : BYTE VAR d : DWORD := 5; END_VAR Run := INT_TO_BYTE(d); END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; b : BYTE; END_VAR\nb := fb.Run();\nEND_PROGRAM\n",
+        "FUNCTION_BLOCK FB\nMETHOD INT_TO_BYTE : BYTE VAR_INPUT v : DWORD; END_VAR INT_TO_BYTE := DWORD_TO_BYTE(v); END_METHOD\nMETHOD PUBLIC Run : BYTE VAR d : DWORD := 5; END_VAR Run := INT_TO_BYTE(d); END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; b : BYTE; END_VAR\nb := fb.Run();\nEND_PROGRAM\n",
         options,
       );
       expect(r.errors).toEqual([]);

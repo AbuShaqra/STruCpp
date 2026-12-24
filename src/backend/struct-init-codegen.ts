@@ -146,15 +146,16 @@ export function generateInitializerValue(
   depth = 0,
   context?: StructInitContext,
 ): string {
-  // A folded array/struct constant (`:= CONST_ARRAY`) arrives parenthesized.
+  // A folded array/struct constant (`:= CONST_ARRAY`) arrives parenthesized;
+  // the parentheses of any other value hold its casts
+  const list = withoutParens(value);
   if (
-    value.kind === "ParenthesizedExpression" &&
-    (value.expression.kind === "ArrayLiteralExpression" ||
-      value.expression.kind === "StructInitializerExpression" ||
-      value.expression.kind === "ParenthesizedExpression")
+    list !== value &&
+    (list.kind === "ArrayLiteralExpression" ||
+      list.kind === "StructInitializerExpression")
   ) {
     return generateInitializerValue(
-      value.expression,
+      list,
       cppTypeExpr,
       stTypeName,
       emitter,
@@ -203,13 +204,23 @@ export function generateInitializerValue(
     const elementStType = rows
       ? stTypeName
       : emitter.arrayElementTypeName(stTypeName);
-    const leafCppType =
+    const leafCppName =
       rows || elementStType === undefined
         ? undefined
         : emitter.typeCppName?.(elementStType);
-    const elementCppType = rows
-      ? cppTypeExpr
-      : (leafCppType ?? arrayElementCppType(cppTypeExpr));
+    // A member or local may have the type's name
+    const leafCppType =
+      leafCppName !== undefined && /^\w+$/.test(leafCppName)
+        ? `::strucpp::${leafCppName}`
+        : leafCppName;
+    // The rows of four dimensions or more are arrays of their own in C++
+    const nested = value.nestedRank;
+    const typedRows = rows && nested !== undefined;
+    const elementCppType = typedRows
+      ? arrayElementCppType(cppTypeExpr)
+      : rows
+        ? cppTypeExpr
+        : (leafCppType ?? arrayElementCppType(cppTypeExpr, nested));
     const referenceElement =
       !rows &&
       emitter.arrayElementIsReference?.(
@@ -263,15 +274,43 @@ export function generateInitializerValue(
       return headInitializerCpp(elementCppType, rest, elements);
     }
     // Each element array named by its type: a 2D or 3D container would take the lists for its rows
-    if (value.elementsAreArrays === true) {
+    if (value.elementsAreArrays === true || typedRows) {
       return `{${elements
         .map((e) => (e.startsWith("{") ? asElementCpp(elementCppType, e) : e))
         .join(", ")}}`;
+    }
+    // `{{v}, {w}}` could be a list of values built from braces: the rows are typed
+    const leaf = arrayElementCppType(cppTypeExpr);
+    if (leaf !== undefined && hasOneValueRow(value)) {
+      return `{${elements.map((e) => `std::initializer_list<${leaf}>${e}`).join(", ")}}`;
     }
     return `{${elements.join(", ")}}`;
   }
 
   return emitter.emitValue(value, stTypeName);
+}
+
+/** True when `value` is a list of rows of which one holds a single value that is no literal. */
+function hasOneValueRow(value: ArrayLiteralExpression): boolean {
+  if (!isArrayLiteralOf(value) || value.elementsAreArrays === true) {
+    return false;
+  }
+  const rows = value.elements as ArrayLiteralExpression[];
+  return (
+    rows.every((r) => !r.elements.some((e) => listOf(e) !== undefined)) &&
+    rows.some(
+      (r) =>
+        r.elements.length === 1 &&
+        r.elements[0]!.kind !== "LiteralExpression" &&
+        r.elements[0]!.kind !== "UnaryExpression",
+    )
+  );
+}
+
+/** The array literal `value` is, parenthesized or not. */
+function listOf(value: Expression): ArrayLiteralExpression | undefined {
+  const v = withoutParens(value);
+  return v.kind === "ArrayLiteralExpression" ? v : undefined;
 }
 
 /**
@@ -307,12 +346,21 @@ export function needsTypedArrayInit(value: Expression): boolean {
   if (value.kind !== "ArrayLiteralExpression") return false;
   if (value.elementsAreArrays === true) return true;
   if (
+    value.nestedRank !== undefined &&
+    (value.fill === true ||
+      value.fillRest !== undefined ||
+      isArrayLiteralOf(value))
+  ) {
+    return true;
+  }
+  if (
     value.fill === true &&
     value.elements[0]?.kind === "ArrayLiteralExpression"
   ) {
     return true;
   }
   if (value.fillRest?.kind === "ArrayLiteralExpression") return true;
+  if (hasOneValueRow(value)) return true;
   return value.elements.some(needsTypedArrayInit);
 }
 
@@ -325,15 +373,17 @@ function isArrayLiteralOf(value: Expression): boolean {
   );
 }
 
-/** `typename <array type>::element_type`, or undefined when the type is unknown. */
+/** `typename <array type>::element_type`, `levels` arrays down; undefined when the type is unknown. */
 export function arrayElementCppType(
   cppTypeExpr: string | undefined,
+  levels = 1,
 ): string | undefined {
   if (cppTypeExpr === undefined || cppTypeExpr === "") return undefined;
+  const element = "::element_type".repeat(levels);
   // One `typename` covers a whole qualified name, so never add a second.
   return cppTypeExpr.startsWith("typename ")
-    ? `${cppTypeExpr}::element_type`
-    : `typename ${cppTypeExpr}::element_type`;
+    ? `${cppTypeExpr}${element}`
+    : `typename ${cppTypeExpr}${element}`;
 }
 
 /**
@@ -441,6 +491,16 @@ function structInPlace(
       ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
       fieldName: element.name,
     };
+    // Onto the member as built: what the initializer leaves out keeps the member's own default
+    if (element.value.kind === "StructInitializerExpression") {
+      const body = structInPlace(
+        element.value,
+        memberStType,
+        emitter,
+        depth + 1,
+      );
+      return `[](auto& v${depth + 1}) { ${body} }(${member});`;
+    }
     if (runsSetter(element.value, memberStType, emitter)) {
       return valueInPlace(
         element.value,
@@ -464,7 +524,8 @@ function structInPlace(
   return assignments.filter((a) => a !== "").join(" ");
 }
 
-function withoutParens(value: Expression): Expression {
+/** `value` without its enclosing parentheses. */
+export function withoutParens(value: Expression): Expression {
   let e = value;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   return e;
@@ -551,8 +612,14 @@ function arrayInPlace(
     const rows =
       isArrayLiteralOf(literal) && literal.elementsAreArrays !== true;
     const elementType = emitter.arrayElementTypeName(stTypeName);
-    const each = (from: number, e: Expression): string =>
-      `strucpp::iec_each_from(${target}, ${from}, [](auto& v${depth + 1}) { ${valueInPlace(e, `v${depth + 1}`, elementType, emitter, depth + 2, context)} });`;
+    // Four dimensions or more given flat: numbered through the nested arrays
+    const nested = path.length === 0 && !rows ? literal.nestedRank : undefined;
+    const each = (from: number, e: Expression, to?: number): string => {
+      const setter = `[](auto& v${depth + 1}) { ${valueInPlace(e, `v${depth + 1}`, elementType, emitter, depth + 2, context)} }`;
+      return nested === undefined
+        ? `strucpp::iec_each_from(${target}, ${from}, ${setter});`
+        : `strucpp::iec_each_nested<${nested}>(${target}, ${from}, ${to ?? "static_cast<size_t>(-1)"}, ${setter});`;
+    };
     if (literal.fill === true && literal.elements.length === 1) {
       statements.push(each(0, literal.elements[0]!));
       return;
@@ -561,6 +628,10 @@ function arrayInPlace(
       const row = withoutParens(e);
       if (rows && row.kind === "ArrayLiteralExpression") {
         visit(row, [...path, i]);
+        return;
+      }
+      if (nested !== undefined) {
+        statements.push(each(i, e, i + 1));
         return;
       }
       const slot = `strucpp::iec_array_at(${target}, ${[...path, i].join(", ")})`;

@@ -40,7 +40,7 @@ describe("F1: a POINTER TO operand of a selection or comparison function", () =>
   });
 
   it("still accepts SEL and MUX of pointers, which build", () => {
-    for (const call of ["p3 := SEL(b, p1, p2);", "p3 := MUX(b, p1, p2);"]) {
+    for (const call of ["p3 := SEL(b, p1, p2);", "p3 := MUX(1, p1, p2);"]) {
       expect(errors(`${POINTERS}${call}\nEND_PROGRAM`)).toEqual([]);
     }
   });

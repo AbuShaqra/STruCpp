@@ -5,7 +5,8 @@
  * `Type : INT`, `f.Method`, `x := Resource;`. No declaration starts after a
  * colon or an operator, nor goes on with `:=` or `.`: there the keyword's token
  * becomes an Identifier. The analyzer refuses the declared name where the
- * feature is off.
+ * feature is off. POINTER, VAR_STAT, VAR_INST and PERSISTENT are words IEC
+ * 61131-3 Ed. 3 does not reserve: names in every dialect outside their construct.
  */
 
 import { EOF, tokenMatcher, type IToken, type TokenType } from "chevrotain";
@@ -69,6 +70,7 @@ const BEFORE_NAME: ReadonlySet<TokenType> = new Set([
   tokens.LParen,
   tokens.LBracket,
   tokens.Assign,
+  tokens.AssignAttempt,
   tokens.OutputAssign,
   tokens.RefAssign,
   tokens.Equal,
@@ -112,6 +114,7 @@ const AFTER_NAME: ReadonlySet<TokenType> = new Set([
   tokens.Dot,
   tokens.DoubleDot,
   tokens.Assign,
+  tokens.AssignAttempt,
   tokens.OutputAssign,
   tokens.RefAssign,
   tokens.LParen,
@@ -199,6 +202,102 @@ function isCaseLabel(input: readonly IToken[], i: number): boolean {
   return is(input[at], tokens.Colon);
 }
 
+/** What a type is written after, in a position where `POINTER TO` can start one. */
+const BEFORE_TYPE: ReadonlySet<TokenType> = new Set([
+  tokens.Colon,
+  tokens.OF,
+  tokens.TO,
+  tokens.REF_TO,
+  tokens.REFERENCE_TO,
+]);
+
+/** Whether the POINTER at `i` starts `POINTER TO`, its TO forgotten or not. */
+function startsPointerType(input: readonly IToken[], i: number): boolean {
+  const before = input[i - 1];
+  const next = input[i + 1];
+  const afterType = before !== undefined && BEFORE_TYPE.has(before.tokenType);
+  if (is(next, tokens.TO)) {
+    // `FOR i := POINTER TO 9`: a value, the TO is the loop's
+    return (
+      before === undefined ||
+      afterType ||
+      is(before, tokens.LParen) ||
+      !BEFORE_NAME.has(before.tokenType)
+    );
+  }
+  return (
+    afterType &&
+    (is(next, tokens.Identifier) ||
+      is(next, tokens.ARRAY) ||
+      is(next, tokens.POINTER) ||
+      is(next, tokens.REF_TO) ||
+      is(next, tokens.REFERENCE_TO))
+  );
+}
+
+/** Whether the VAR_STAT, VAR_INST or PERSISTENT at `i` belongs to a variable block's header. */
+function isBlockHeader(input: readonly IToken[], i: number): boolean {
+  const token = input[i]!;
+  const before = input[i - 1];
+  const next = input[i + 1];
+  if (next === undefined) return true;
+  if (
+    is(next, tokens.Colon) ||
+    is(next, tokens.AT) ||
+    AFTER_NAME.has(next.tokenType) ||
+    isSetReset(next, input[i + 2])
+  ) {
+    return false;
+  }
+  if (token.tokenType === tokens.PERSISTENT) {
+    return before === undefined || isHeaderWord(before);
+  }
+  if (
+    before !== undefined &&
+    before.endLine === token.startLine &&
+    (BEFORE_NAME.has(before.tokenType) || HEADERS.has(before.tokenType))
+  ) {
+    return false;
+  }
+  return (
+    startsDeclaredName(next) ||
+    isHeaderWord(next) ||
+    is(next, tokens.POINTER) ||
+    is(next, tokens.END_VAR)
+  );
+}
+
+const isHeaderWord = (token: IToken): boolean =>
+  VAR_BLOCKS.has(token.tokenType) ||
+  token.tokenType === tokens.NON_RETAIN ||
+  MODIFIERS.has(token.image.toUpperCase());
+
+const asName = (token: IToken): IToken => ({
+  ...token,
+  tokenType: tokens.Identifier,
+  tokenTypeIdx: tokens.Identifier.tokenTypeIdx!,
+});
+
+/** `input` with each word of a vendor construct that stands outside it as an Identifier. */
+function vendorWordsAsNames(input: IToken[]): IToken[] {
+  let changed = false;
+  const out = input.map((token, i) => {
+    const type = token.tokenType;
+    const isKeyword =
+      type === tokens.POINTER
+        ? startsPointerType(input, i)
+        : type === tokens.VAR_STAT ||
+            type === tokens.VAR_INST ||
+            type === tokens.PERSISTENT
+          ? isBlockHeader(input, i)
+          : true;
+    if (isKeyword) return token;
+    changed = true;
+    return asName(token);
+  });
+  return changed ? out : input;
+}
+
 /** The NULL tokens in the scope of a variable of that name: a METHOD's, a POU's or a global's. */
 function nullVariables(input: readonly IToken[]): Set<IToken> {
   interface Scope {
@@ -254,7 +353,8 @@ function nullVariables(input: readonly IToken[]): Set<IToken> {
 }
 
 /** `tokens` with each declaration keyword that stands for a name as an Identifier. */
-export function keywordsAsNames(input: IToken[]): IToken[] {
+export function keywordsAsNames(lexed: IToken[]): IToken[] {
+  const input = vendorWordsAsNames(lexed);
   // Set after a header keyword until its name
   let awaitsName = false;
   let inVarBlock = false;
@@ -338,11 +438,174 @@ export function keywordsAsNames(input: IToken[]): IToken[] {
     }
     if (!isName) return token;
     changed = true;
-    return {
-      ...token,
-      tokenType: tokens.Identifier,
-      tokenTypeIdx: tokens.Identifier.tokenTypeIdx!,
-    };
+    return asName(token);
   });
   return changed ? out : input;
+}
+
+const TEST_BLOCK_ENDS: ReadonlySet<TokenType> = new Set([
+  tokens.END_TEST,
+  tokens.END_SETUP,
+  tokens.END_TEARDOWN,
+]);
+
+const TEST_BLOCK_STARTS: ReadonlySet<TokenType> = new Set([
+  tokens.TEST,
+  tokens.SETUP,
+  tokens.TEARDOWN,
+]);
+
+/** `ASSERT_EQ(...)` and the like: a word and its arguments. */
+const TEST_CALLS: ReadonlySet<TokenType> = new Set([
+  tokens.ADVANCE_TIME,
+  tokens.ASSERT_EQ,
+  tokens.ASSERT_NEQ,
+  tokens.ASSERT_TRUE,
+  tokens.ASSERT_FALSE,
+  tokens.ASSERT_GT,
+  tokens.ASSERT_LT,
+  tokens.ASSERT_GE,
+  tokens.ASSERT_LE,
+  tokens.ASSERT_NEAR,
+  tokens.MOCK_VERIFY_CALL_COUNT,
+  tokens.MOCK_VERIFY_CALLED,
+]);
+
+/** Whether the test word at `i` starts or ends what it is the word for. */
+function isTestKeyword(input: readonly IToken[], i: number): boolean {
+  const type = input[i]!.tokenType;
+  const before = input[i - 1];
+  const next = input[i + 1];
+  const nextIs = (types: ReadonlySet<TokenType>): boolean =>
+    next !== undefined && types.has(next.tokenType);
+  if (type === tokens.RETURNS) {
+    return input[i - 2]?.tokenType === tokens.MOCK_FUNCTION;
+  }
+  if (is(before, tokens.Dot)) return false;
+  const mocked =
+    before?.tokenType === tokens.MOCK ||
+    before?.tokenType === tokens.MOCK_FUNCTION;
+  if (mocked && isTestKeyword(input, i - 1)) return false;
+  // A colon ends a CASE label too, where a statement follows
+  const operand =
+    before !== undefined &&
+    BEFORE_NAME.has(before.tokenType) &&
+    !is(before, tokens.Colon);
+  const named =
+    nextIs(AFTER_NAME) ||
+    is(next, tokens.Colon) ||
+    is(next, tokens.AT) ||
+    isSetReset(next, input[i + 2]);
+  if (TEST_BLOCK_STARTS.has(type)) {
+    if (before === undefined || TEST_BLOCK_ENDS.has(before.tokenType)) {
+      return true;
+    }
+    if (type === tokens.TEST) {
+      return (
+        is(next, tokens.StringLiteral) || is(next, tokens.WideStringLiteral)
+      );
+    }
+    return !operand && !named;
+  }
+  if (TEST_BLOCK_ENDS.has(type)) {
+    if (next === undefined || nextIs(TEST_BLOCK_STARTS)) return true;
+    return !operand && (!named || is(next, tokens.Semicolon));
+  }
+  if (operand) return false;
+  if (TEST_CALLS.has(type)) return is(next, tokens.LParen) || !named;
+  // MOCK and MOCK_FUNCTION: a name follows; `MOCK;` forgot it, `x : Mock;` is a type
+  return !named || (is(next, tokens.Semicolon) && !is(before, tokens.Colon));
+}
+
+/** What the first operand of a call of the test syntax is. */
+function firstOperand(type: TokenType): string {
+  if (type === tokens.ADVANCE_TIME) return "the time to advance by";
+  if (type === tokens.MOCK_VERIFY_CALLED) return "the mocked instance";
+  if (type === tokens.MOCK_VERIFY_CALL_COUNT) {
+    return "the mocked instance and a count";
+  }
+  if (type === tokens.ASSERT_TRUE || type === tokens.ASSERT_FALSE) {
+    return "a condition";
+  }
+  return type === tokens.ASSERT_NEAR
+    ? "two values and a tolerance"
+    : "two values";
+}
+
+/** A statement of the test syntax without what has to follow its first word. */
+export interface UnfinishedTestStatement {
+  message: string;
+  token: IToken;
+  /** Offset of the statement's first word. */
+  start: number;
+}
+
+/**
+ * The first statement of the test syntax in `input`, the tokens
+ * {@link testWordsAsNames} gave, that lacks its name, `(` or operands: the
+ * grammar's alternatives look further ahead, and would blame its first word.
+ */
+export function unfinishedTestStatement(
+  input: readonly IToken[],
+): UnfinishedTestStatement | undefined {
+  for (let i = 0; i < input.length; i++) {
+    const word = input[i]!;
+    const type = word.tokenType;
+    const next = input[i + 1];
+    const found =
+      next === undefined ? "the end of the file" : `\`${next.image}\``;
+    if (type === tokens.MOCK || type === tokens.MOCK_FUNCTION) {
+      if (
+        is(next, tokens.Identifier) ||
+        (next !== undefined &&
+          tokens.CONTEXTUAL_KEYWORDS.includes(next.tokenType))
+      ) {
+        continue;
+      }
+      const what = type === tokens.MOCK ? "an instance" : "a FUNCTION";
+      return {
+        message: `Expected the name of ${what} after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (!TEST_CALLS.has(type)) continue;
+    if (!is(next, tokens.LParen)) {
+      return {
+        message: `Expected \`(\` after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (is(input[i + 2], tokens.RParen)) {
+      return {
+        message: `\`${word.image}\` needs ${firstOperand(type)} between its parentheses`,
+        token: word,
+        start: word.startOffset,
+      };
+    }
+  }
+  return undefined;
+}
+
+const TEST_WORDS: ReadonlySet<TokenType> = new Set([
+  ...TEST_BLOCK_STARTS,
+  ...TEST_BLOCK_ENDS,
+  ...TEST_CALLS,
+  tokens.MOCK,
+  tokens.MOCK_FUNCTION,
+  tokens.RETURNS,
+]);
+
+/**
+ * A test file's tokens with each word of the test syntax that stands for a
+ * name (`fb(test := 1)`, `fb.Setup()`, `mock := 2;`) as an Identifier: a
+ * program declares such names freely.
+ */
+export function testWordsAsNames(input: IToken[]): IToken[] {
+  return input.map((token, i) =>
+    TEST_WORDS.has(token.tokenType) && !isTestKeyword(input, i)
+      ? asName(token)
+      : token,
+  );
 }

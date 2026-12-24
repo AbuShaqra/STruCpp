@@ -99,15 +99,15 @@ END_VAR
     );
     expect(b.dependencies).toEqual([{ name: "LibA", version: "1.0.0" }]);
     expect(a.manifest.globals).toEqual([
-      { name: "DEVA", type: "FB_DEVICEA", fbInit: true },
-      { name: "READYA", type: "BOOL", fbInit: true },
-      { name: "FROMREADY", type: "BOOL", fbInit: true },
-      { name: "FROMCALL", type: "BOOL", fbInit: true },
-      { name: "FROMARG", type: "BOOL", fbInit: true },
+      { name: "DEVA", type: "FB_DEVICEA", list: "a", fbInit: true },
+      { name: "READYA", type: "BOOL", list: "a", fbInit: true },
+      { name: "FROMREADY", type: "BOOL", list: "a", fbInit: true },
+      { name: "FROMCALL", type: "BOOL", list: "a", fbInit: true },
+      { name: "FROMARG", type: "BOOL", list: "a", fbInit: true },
     ]);
     expect(b.manifest.globals).toEqual([
-      { name: "DEVB", type: "FB_DEVICEB", fbInit: true },
-      { name: "FROMCROSS", type: "BOOL", fbInit: true },
+      { name: "DEVB", type: "FB_DEVICEB", list: "b", fbInit: true },
+      { name: "FROMCROSS", type: "BOOL", list: "b", fbInit: true },
     ]);
     for (const name of ["READYA", "FROMREADY", "FROMCALL", "FROMARG"]) {
       const chunk = a.chunks?.find((c) => c.name === name);

@@ -15,25 +15,25 @@ const describeIfGpp = hasGpp ? describe : describe.skip;
 
 const TYPES = `FUNCTION_BLOCK FB_Counter
 VAR n : INT; END_VAR
-METHOD Add : INT
+METHOD PUBLIC Add : INT
 VAR_INPUT k : INT; END_VAR
   n := n + k;
   Add := n;
 END_METHOD
-METHOD AddTwice : INT
+METHOD PUBLIC AddTwice : INT
 VAR_INPUT k : INT; END_VAR
 VAR_OUTPUT twice : INT; END_VAR
   n := n + k;
   twice := n * 2;
   AddTwice := n;
 END_METHOD
-METHOD Reset
+METHOD PUBLIC Reset
   n := 0;
 END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_Tens EXTENDS FB_Counter
-METHOD OVERRIDE Add : INT
+METHOD PUBLIC OVERRIDE Add : INT
 VAR_INPUT k : INT; END_VAR
   n := n + 10 * k;
   Add := n;
@@ -52,14 +52,14 @@ VAR PUBLIC
   slot : ST_Slot;
   row : ARRAY[1..3] OF FB_Counter;
 END_VAR
-METHOD Bump : INT
+METHOD PUBLIC Bump : INT
   THIS.slot.c.Add(1);
   Bump := THIS.slot.c.Add(k := 1);
 END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_CellX EXTENDS FB_Cell
-METHOD BaseBump : INT
+METHOD PUBLIC BaseBump : INT
   BaseBump := SUPER.c.Add(5);
 END_METHOD
 END_FUNCTION_BLOCK

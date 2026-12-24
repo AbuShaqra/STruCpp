@@ -65,9 +65,9 @@ ASSERT_TRUE(ia = 0);
 END_TEST
 `);
     expect(main).toContain("IEC_REFERENCE_TO<ST> R;");
-    expect(main).toMatch(/iec_ref\(R, "R",[^)]*\)\.A = 7;/);
+    expect(main).toMatch(/iec_ref\(R, "r",[^)]*\)\.A = 7;/);
     expect(main).toContain("R_FB_A RA;");
-    expect(main).toContain('iec_ref(RA, "RA",');
+    expect(main).toContain('iec_ref(RA, "ra",');
     expect(main).toContain("IEC_Ptr<FB> P;");
     expect(main).toContain("P = &(F);");
     expect(main).toContain("IEC_ITF<I> IA_;");

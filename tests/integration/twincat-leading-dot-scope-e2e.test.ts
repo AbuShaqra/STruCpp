@@ -19,6 +19,7 @@ const OPTIONS: NonNullable<Parameters<typeof compile>[1]> = {
     "+qualified_only_attribute",
     "+global_scope_operator",
     "+repeated_named_args",
+    "+sibling_field_defaults",
   ],
 };
 const LIST = {

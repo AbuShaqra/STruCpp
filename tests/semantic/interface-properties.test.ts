@@ -279,11 +279,18 @@ END_FUNCTION_BLOCK
     expect(messages(ITF + fb, ON)).toEqual([]);
   });
 
-  it("an ABSTRACT FB need not provide them", () => {
+  it("an ABSTRACT FB at least declares them, and is reported alone", () => {
     const fb = `FUNCTION_BLOCK ABSTRACT FB_A IMPLEMENTS IState
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_A
+END_FUNCTION_BLOCK
 `;
-    expect(messages(ITF + fb, ON)).toEqual([]);
+    expect(messages(ITF + fb, ON)).toEqual(
+      ["State", "Level"].map(
+        (name) =>
+          `10:1 FUNCTION_BLOCK 'FB_A' implements 'IState' but does not provide property '${name}'; declare it ABSTRACT or give it a body`,
+      ),
+    );
   });
 
   it("properties of a base interface (EXTENDS) are part of the contract", () => {

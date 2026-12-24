@@ -133,8 +133,8 @@ describe("library STRING lengths in the manifest", () => {
       { name: "PLAIN", type: "STRING" },
     ]);
     expect(m.globals).toEqual([
-      { name: "GNAME", type: "STRING", maxLength: 30 },
-      { name: "GLONG", type: "STRING", maxLength: 254 },
+      { name: "GNAME", type: "STRING", maxLength: 30, list: "lib" },
+      { name: "GLONG", type: "STRING", maxLength: 254, list: "lib" },
     ]);
     const params = m.functions.find((f) => f.name === "F_LENS")!.parameters;
     expect(params.find((p) => p.name === "arr")).toMatchObject({

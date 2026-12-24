@@ -57,7 +57,7 @@ VAR b : BOOL; c : BOOL; xw : __XWORD; lw : LWORD; o : Counter; o2 : Counter;
   a1 : ARRAY[1..2] OF INT; a2 : ARRAY[1..2] OF INT; END_VAR
 ${body}
 END_FUNCTION_BLOCK`,
-    dialect === undefined ? {} : { dialect },
+    dialect === undefined ? {} : { dialect, features: ["+address_words"] },
   ).errors.map((e) => `${e.line}:${e.column}: ${e.message}`);
 
 const INSTANCE = "is an instance of FUNCTION_BLOCK 'Counter', which";

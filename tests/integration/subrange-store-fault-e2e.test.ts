@@ -208,6 +208,14 @@ END_PROGRAM
   });
 
   it("checks a typed based literal by its signed value, and a field of a FUNCTION result", () => {
+    const refused = compile(`TYPE SH : INT (100..300); END_TYPE
+PROGRAM Main
+VAR x : SH; END_VAR
+x := SINT#16#FF;
+END_PROGRAM`);
+    expect(refused.errors.map((e) => e.message)).toEqual([
+      "The value -1 is outside the subrange 100..300 of 'x'",
+    ]);
     const result = compile(
       `TYPE SR : INT (0..10); END_TYPE
 TYPE SH : INT (100..300); END_TYPE
@@ -219,7 +227,7 @@ END_FUNCTION
 PROGRAM Main
 VAR x : SH := 200; t : ST; v : INT := 42; k : INT; END_VAR
 CASE k OF
-1: x := SINT#16#FF;
+1: x := k - 2;
 2: t := FS(v);
 END_CASE;
 END_PROGRAM

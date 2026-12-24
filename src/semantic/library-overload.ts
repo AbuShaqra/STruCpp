@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A library FUNCTION named like a standard function (OSCAT's `ROUND(IN, N)`)
- * is called instead of the standard one when the call's arguments fit only the
- * library's signature. A call that fits the standard function keeps it,
- * unless it is qualified by the library's namespace (`NS.ROUND(...)`).
+ * A library FUNCTION named like a standard function is called instead of the
+ * standard one when the call's arguments fit its signature, as a FUNCTION of
+ * the sources is. One of a library that overloads the standard functions
+ * (OSCAT's `ROUND(IN, N)`), or of an older archive, is called when they fit
+ * only its signature: a call that fits the standard function keeps it, unless
+ * it is qualified by the library's namespace (`NS.ROUND(...)`).
  */
 import type { FunctionCallExpression } from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { FunctionSymbol, SymbolTables } from "./symbol-table.js";
-import type { StdFunctionRegistry } from "./std-function-registry.js";
+import type {
+  StdFunctionDescriptor,
+  StdFunctionRegistry,
+} from "./std-function-registry.js";
 
 /** Whether `names` and `positional` arguments bind to these parameters. */
 function fits(
@@ -23,6 +28,55 @@ function fits(
   if (names.some((n) => !known.has(n))) return false;
   const total = positional + names.length;
   return total <= paramNames.length && total >= required;
+}
+
+/** The number of `expr`'s positional arguments and its named ones' names, EN and ENO left out. */
+function argumentShape(expr: FunctionCallExpression): {
+  positional: number;
+  names: string[];
+} {
+  const args = stripEnEno(expr.arguments);
+  const names = args
+    .filter((a) => a.name !== undefined)
+    .map((a) => a.name!.toUpperCase());
+  return { positional: args.length - names.length, names };
+}
+
+/** Whether the arguments of `expr` bind to the standard function `desc`. */
+function standardFits(
+  expr: FunctionCallExpression,
+  desc: StdFunctionDescriptor,
+): boolean {
+  const { positional, names } = argumentShape(expr);
+  const stdNames = desc.params.map((p) => p.name.toUpperCase());
+  return desc.isVariadic
+    ? positional + names.length >= (desc.minArgs ?? desc.params.length) &&
+        names.every((n) => /^IN\d+$/.test(n) || stdNames.includes(n))
+    : fits(stdNames, stdNames.length, positional, names);
+}
+
+/**
+ * The library whose FUNCTION a qualified call `NS.LIMIT(1, 2, 3)` names while
+ * the standard function of the name takes the same arguments: both have one
+ * C++ name, and the call would run the standard function.
+ */
+export function standardOverQualified(
+  expr: FunctionCallExpression,
+  symbolTables: SymbolTables,
+  stdRegistry: StdFunctionRegistry | undefined,
+): string | undefined {
+  const library = expr.namespaceLibrary;
+  if (library === undefined || library === STD_FUNCTIONS_LIBRARY) {
+    return undefined;
+  }
+  const desc = stdRegistry?.lookup(expr.functionName.toUpperCase());
+  return desc !== undefined &&
+    symbolTables
+      .libraryFunctionsNamed(expr.functionName.toUpperCase())
+      .some((fn) => fn.libraryName === library && fn.cppName === undefined) &&
+    standardFits(expr, desc)
+    ? library
+    : undefined;
 }
 
 /**
@@ -41,7 +95,7 @@ export function libraryOverloadFor(
   }
   const upper = expr.functionName.toUpperCase();
   const desc = stdRegistry.lookup(upper);
-  if (!desc) return undefined;
+  if (!desc && !stdRegistry.resolveConversion(upper)) return undefined;
   // A user FUNCTION of the name replaces every library one.
   if (
     symbolTables.lookupFunction(upper) !== undefined &&
@@ -61,20 +115,8 @@ export function libraryOverloadFor(
     if (own !== undefined) return own;
   }
 
-  const args = stripEnEno(expr.arguments);
-  const names = args
-    .filter((a) => a.name !== undefined)
-    .map((a) => a.name!.toUpperCase());
-  const positional = args.length - names.length;
-
-  const stdNames = desc.params.map((p) => p.name.toUpperCase());
-  const stdFits = desc.isVariadic
-    ? args.length >= (desc.minArgs ?? desc.params.length) &&
-      names.every((n) => /^IN\d+$/.test(n) || stdNames.includes(n))
-    : fits(stdNames, stdNames.length, positional, names);
-  if (stdFits) return undefined;
-
-  return candidates.find((fn) => {
+  const { positional, names } = argumentShape(expr);
+  const takesCall = (fn: FunctionSymbol): boolean => {
     const required = fn.parameters.filter(
       (p) => p.isInOut || (p.isInput && p.initialValue === undefined),
     ).length;
@@ -84,5 +126,12 @@ export function libraryOverloadFor(
       positional,
       names,
     );
-  });
+  };
+  const replacing = candidates.find(
+    (fn) => fn.replacesStandard === true && takesCall(fn),
+  );
+  if (replacing !== undefined) return replacing;
+  return desc === undefined || standardFits(expr, desc)
+    ? undefined
+    : candidates.find(takesCall);
 }

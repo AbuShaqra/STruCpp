@@ -91,6 +91,8 @@ PROGRAM Main END_PROGRAM
   ],
 ];
 
+const SUGGESTION = "accepted with the feature repeated_semicolons";
+
 describe("doubled semicolon in a declaration", () => {
   for (const [label, source, line, column] of CASES) {
     it(`reports one error at the extra ; for ${label}`, () => {
@@ -100,6 +102,7 @@ describe("doubled semicolon in a declaration", () => {
           line,
           column,
           severity: "error",
+          suggestion: SUGGESTION,
         },
       ]);
       expect(
@@ -111,6 +114,7 @@ describe("doubled semicolon in a declaration", () => {
           line,
           column,
           severity: "error",
+          suggestion: SUGGESTION,
         },
       ]);
     });
@@ -123,6 +127,7 @@ describe("doubled semicolon in a declaration", () => {
       line: 2,
       column: 18,
       severity: "error",
+      suggestion: SUGGESTION,
     };
     for (const extras of [";;", ";;;"]) {
       const source = `FUNCTION_BLOCK FB
@@ -150,7 +155,13 @@ x := 1;
 END_PROGRAM
 `;
     expect(parse(source).errors).toEqual([
-      { message: MESSAGE, line: 2, column: 13, severity: "error" },
+      {
+        message: MESSAGE,
+        line: 2,
+        column: 13,
+        severity: "error",
+        suggestion: SUGGESTION,
+      },
     ]);
   });
 

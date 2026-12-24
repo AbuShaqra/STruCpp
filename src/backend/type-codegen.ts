@@ -28,10 +28,14 @@ import {
   stringBodyBeforeNul,
   untypedIntegerConstant,
   exactIntegerValue,
+  type UntypedIntegerCache,
 } from "../literal-utils.js";
+import { leftChain } from "../ast-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   formatArrayType,
   formatIntegerLiteral,
@@ -39,6 +43,7 @@ import {
   isBoolLogic,
   isComparison,
   isComparisonExpr,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   parenthesizedCpp,
@@ -72,6 +77,7 @@ import {
   libraryStructsStored,
   libraryUnionHelperLines,
   unionHelperLines,
+  typesStoredBy,
   unionStoredTypes,
   unionTypeLines,
   type LibraryStruct,
@@ -100,8 +106,12 @@ export interface TypeCodeGenOptions {
    *  back to "anything that is not elementary", all a bare TypeCodeGenerator
    *  can tell from a list of type declarations. */
   isUserDefinedType: (typeName: string) => boolean;
+  /** Lines to put before a STRUCT: what its fields' defaults call. */
+  beforeStruct?: (def: StructDefinition) => string[];
   /** Lines to put after STRUCT `typeName`. */
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
+  /** Member functions of STRUCT `typeName`, after its fields. */
+  structMembers?: (typeName: string, def: StructDefinition) => string[];
   /** Member names that hide a user type of their scope (member-mangling.ts). */
   shadowingNames?: ReadonlySet<string> | undefined;
   /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
@@ -114,14 +124,18 @@ export interface TypeCodeGenOptions {
   interfaceClassOf?: ((typeName: string) => string | undefined) | undefined;
   /** Upper-cased names of library enumerations: a field of one gets its `IEC_` wrapper. */
   libraryEnumNames?: ReadonlySet<string> | undefined;
+  /** The library enumeration an upper-cased bare value belongs to, when no name of this unit is it. */
+  libraryEnumOfValue?: ((value: string) => string | undefined) | undefined;
   /** Whether a type name this unit does not declare is a library subrange, held as its raw number. */
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
-  /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
-  callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
+  /** The C++ of a call or operator in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
+  valueToCpp?: ((value: Expression) => string) | undefined;
   /** The elementary type a call yields, in a default no type checker saw. */
   callType?: ((call: FunctionCallExpression) => string | undefined) | undefined;
   /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
   structCppName?: ((typeName: string) => string | undefined) | undefined;
+  /** The C++ class of a PROGRAM a type names; undefined for another type. */
+  programClass?: ((typeName: string) => string | undefined) | undefined;
   /** The PROPERTY `field` of block `owner`, as declared; undefined when it names none. */
   propertyName?:
     | ((field: string, owner: string | undefined) => string | undefined)
@@ -276,6 +290,13 @@ function isBitStringName(name: string): boolean {
   return getTypeCategory(upper) === "BIT" && upper !== "BOOL";
 }
 
+/** What operandTypes tells of the operands of an arithmetic expression. */
+interface OperandTypes {
+  typed: boolean;
+  integers: boolean;
+  wide: boolean;
+}
+
 /**
  * Type Code Generator for user-defined types
  */
@@ -304,7 +325,7 @@ export class TypeCodeGenerator {
   private aliasTargets: Map<string, string> = new Map();
 
   private structInitEmitter: StructInitEmitter = {
-    emitValue: (value: Expression): string => this.expressionToCpp(value),
+    emitValue: (value: Expression): string => this.fieldValueToCpp(value),
     memberName: (fieldName: string, owner: string | undefined): string =>
       this.bitInitMember(fieldName, owner) ??
       this.options.memberCppName?.(fieldName, owner) ??
@@ -337,7 +358,7 @@ export class TypeCodeGenerator {
       ) {
         return `static_cast<${elementCppType}>(IEC_NULL)`;
       }
-      return `static_cast<${elementCppType}>(${this.expressionToCpp(value)})`;
+      return `static_cast<${elementCppType}>(${this.fieldValueToCpp(value)})`;
     },
     typeCppName: (typeName: string): string | undefined => {
       const known = this.options.structCppName?.(typeName);
@@ -498,8 +519,8 @@ export class TypeCodeGenerator {
       const def = this.typesByName.get(name.toUpperCase())?.definition;
       if (def?.kind === "ArrayDefinition") return def.elementType.name;
       // `libraryStruct` looks through a library's ARRAY types itself
-      if (def === undefined && this.options.libraryStruct?.(name)) return name;
-      if (def?.kind !== "TypeReference") return undefined;
+      if (def === undefined) return this.options.libraryStruct?.(name)?.cppName;
+      if (def.kind !== "TypeReference") return undefined;
       name = def.name;
     }
     return undefined;
@@ -592,6 +613,33 @@ export class TypeCodeGenerator {
   }
 
   /**
+   * The STRUCTs of the other libraries of a group compile that `type` stores.
+   * An archive of such a library built apart from the group has no UNION
+   * helpers for them, so the chunk of `type` carries them too.
+   */
+  private groupStructsStored(
+    type: TypeDeclaration,
+  ): Pick<LibraryStruct, "cppName" | "definition">[] {
+    const owner = type.libraryOwner?.toUpperCase();
+    if (this.options.emitChunkMarkers !== true || owner === undefined) {
+      return [];
+    }
+    const out: Pick<LibraryStruct, "cppName" | "definition">[] = [];
+    for (const name of typesStoredBy(type, this.typesByName)) {
+      const other = this.typesByName.get(name);
+      if (
+        other?.definition.kind === "StructDefinition" &&
+        other.definition.isUnion !== true &&
+        other.libraryOwner !== undefined &&
+        other.libraryOwner.toUpperCase() !== owner
+      ) {
+        out.push({ cppName: other.name, definition: other.definition });
+      }
+    }
+    return out;
+  }
+
+  /**
    * Generate a single type declaration
    */
   private generateTypeDeclaration(type: TypeDeclaration): void {
@@ -602,9 +650,16 @@ export class TypeCodeGenerator {
       def.kind === "StructDefinition" &&
       (def.isUnion === true || this.unionStored.has(type.name.toUpperCase()))
     ) {
-      for (const struct of libraryStructsStored(def, lookup)) {
-        if (this.libraryUnionHelpers.has(struct.cppName)) continue;
-        this.libraryUnionHelpers.add(struct.cppName);
+      const stored = [
+        ...libraryStructsStored(def, lookup),
+        ...this.groupStructsStored(type),
+      ];
+      for (const struct of stored) {
+        // A library's chunks are used one by one: each carries what it needs
+        if (this.options.emitChunkMarkers !== true) {
+          if (this.libraryUnionHelpers.has(struct.cppName)) continue;
+          this.libraryUnionHelpers.add(struct.cppName);
+        }
         for (const line of libraryUnionHelperLines(
           struct,
           this.unionSpelling,
@@ -627,6 +682,9 @@ export class TypeCodeGenerator {
             this.emit(line);
           }
         } else {
+          for (const line of this.options.beforeStruct?.(def) ?? []) {
+            this.emit(line);
+          }
           this.generateStructType(type.name, def);
         }
         // Struct fields already contain IECVar leaves — identity alias
@@ -872,6 +930,9 @@ export class TypeCodeGenerator {
       }
     }
 
+    for (const line of this.options.structMembers?.(name, def) ?? []) {
+      this.emit(`${this.options.indent}${line}`);
+    }
     this.emit("};");
     this.emit("");
   }
@@ -890,7 +951,7 @@ export class TypeCodeGenerator {
         ? // Inherited from a library STRUCT, whose bits lie at the same places
           `${this.mapTypeRefToCpp({ name: field.libraryDefault.struct })}{}.${bitRunMemberName(run.index)}.${field.libraryDefault.field}`
         : field.initialValue
-          ? `static_cast<bool>(${this.expressionToCpp(field.initialValue)})`
+          ? `static_cast<bool>(${this.fieldValueToCpp(field.initialValue)})`
           : "false";
       const member = this.structFieldEmitName(fieldName, field.type, owner);
       this.emit(`${this.options.indent}bool ${member} : 1;`);
@@ -928,12 +989,18 @@ export class TypeCodeGenerator {
       def.baseType?.name ?? implicitEnumBaseName(def.members),
     )}`;
 
-    const members = def.members.map((member) => {
-      if (member.value) {
-        const val = this.expressionToCpp(member.value);
-        return `${member.name} = ${val}`;
-      }
-      return member.name;
+    // Codes above 127 do not fit a signed `char` without a cast
+    const character = /^ : (W?CHAR_t)$/.exec(baseType)?.[1];
+    const members = def.members.map((member, i) => {
+      const before = def.members[i - 1];
+      const val =
+        member.value !== undefined
+          ? this.expressionToCpp(member.value)
+          : character !== undefined && before !== undefined
+            ? `${before.name} + 1`
+            : undefined;
+      if (val === undefined) return member.name;
+      return `${member.name} = ${character !== undefined ? `static_cast<${character}>(${val})` : val}`;
     });
 
     this.emit(`enum class ${name}${baseType} { ${members.join(", ")} };`);
@@ -1138,7 +1205,7 @@ export class TypeCodeGenerator {
       return IEC_TO_CPP_TYPE[upperName] ?? `${upperName}_t`;
     }
 
-    return typeName;
+    return this.options.programClass?.(typeName) ?? typeName;
   }
 
   /**
@@ -1191,8 +1258,8 @@ export class TypeCodeGenerator {
       return `IEC_ITF<${typeName}>`;
     }
 
-    // Composite types (struct, array, FB) → bare name
-    return typeName;
+    // Composite types (struct, array, FB) → bare name, but for a PROGRAM's class
+    return this.options.programClass?.(typeName) ?? typeName;
   }
 
   /** Casts the type checker attached to an expression (enumeration conversions). */
@@ -1218,11 +1285,36 @@ export class TypeCodeGenerator {
     return code;
   }
 
+  /** A STRUCT field's default (or a value in it): literals, operators and calls as a body emits them. */
+  private fieldValueToCpp(value: Expression): string {
+    // The field's own emission converts an integer into an address
+    let inner = value;
+    while (
+      inner.integerAddress !== true &&
+      inner.kind === "ParenthesizedExpression"
+    ) {
+      inner = inner.expression;
+    }
+    return this.options.valueToCpp !== undefined &&
+      inner.integerAddress !== true &&
+      (value.kind === "LiteralExpression" ||
+        value.kind === "BinaryExpression" ||
+        value.kind === "UnaryExpression" ||
+        value.kind === "ParenthesizedExpression" ||
+        value.kind === "FunctionCallExpression")
+      ? this.options.valueToCpp(value)
+      : this.expressionToCpp(value);
+  }
+
   /**
    * Convert an AST expression to C++ code
    */
   private expressionToCpp(expr: Expression): string {
-    return this.enumCastsToCpp(expr, this.expressionToCppRaw(expr));
+    const code = this.enumCastsToCpp(expr, this.expressionToCppRaw(expr));
+    // Braces refuse a C++ double for an integer
+    return expr.realIntoInteger === true
+      ? `static_cast<IEC_LREAL>(${code})`
+      : code;
   }
 
   private expressionToCppRaw(expr: Expression): string {
@@ -1234,12 +1326,19 @@ export class TypeCodeGenerator {
       case "VariableExpression":
         return this.variableToCpp(expr);
       case "BinaryExpression":
-        return pastDintConstantCpp(expr) ?? this.binaryExprToCpp(expr);
+        return (
+          pastDintConstantCpp(expr, this.untypedConstants) ??
+          this.binaryExprToCpp(expr)
+        );
       case "UnaryExpression":
         return pastDintConstantCpp(expr) ?? this.unaryExprToCpp(expr);
       case "ParenthesizedExpression":
         return parenthesizedCpp(expr, this.expressionToCpp(expr.expression));
       case "FunctionCallExpression":
+        if (expr.constantValue !== undefined) {
+          const constant = pastDintConstantCpp(expr, this.untypedConstants);
+          if (constant !== undefined) return constant;
+        }
         // `NOT (x)` is parsed as a call: it is the operator NOT on x
         {
           const notType = untypedNotTarget(expr);
@@ -1293,8 +1392,8 @@ export class TypeCodeGenerator {
           }
         }
         // The body's emission maps the name (a conversion, LEN) and its arguments
-        if (this.options.callToCpp !== undefined) {
-          return this.options.callToCpp(expr);
+        if (this.options.valueToCpp !== undefined) {
+          return this.options.valueToCpp(expr);
         }
         // Positional arguments are kept (`LEN('abc')`)
         return expr.arguments.some((a) => a.name !== undefined || a.isOutput)
@@ -1371,13 +1470,17 @@ export class TypeCodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     const enumEntry = this.enumMemberToType.get(nameUpper);
+    const enumName =
+      enumEntry === undefined
+        ? this.options.libraryEnumOfValue?.(nameUpper)
+        : enumEntry.typeName;
     if (
-      enumEntry?.typeName &&
+      enumName &&
       expr.fieldAccess.length === 0 &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true
     ) {
-      return `${enumEntry.typeName}::${expr.name}`;
+      return `${enumName}::${expr.name}`;
     }
 
     // Enum qualified access: TrafficState.RED → TrafficState::RED
@@ -1407,14 +1510,40 @@ export class TypeCodeGenerator {
     return result;
   }
 
+  /** Folded untyped integer constants of this emission. */
+  private untypedConstants: UntypedIntegerCache = {
+    plain: new WeakMap(),
+    excluded: new WeakMap(),
+  };
+
   private binaryExprToCpp(expr: BinaryExpression): string {
-    const left = this.expressionToCpp(expr.left);
-    const right = this.expressionToCpp(expr.right);
+    const chain = leftChain(expr);
+    let code = this.expressionToCpp(chain[0]!.left);
+    for (const e of chain) {
+      const folded =
+        e === expr ? undefined : pastDintConstantCpp(e, this.untypedConstants);
+      code =
+        folded ?? this.binaryNodeToCpp(e, code, this.expressionToCpp(e.right));
+      // The caller casts the whole
+      if (e !== expr) code = this.enumCastsToCpp(e, code);
+    }
+    return code;
+  }
+
+  /** C++ for `expr` with its operands already emitted. */
+  private binaryNodeToCpp(
+    expr: BinaryExpression,
+    leftCode: string,
+    rightCode: string,
+  ): string {
+    const [left, right] = divisionOperands(expr, leftCode, rightCode);
     // An integer power stored in a REAL or LREAL (markRealPowers); else a
     // constant integer power is its exact value
     if (expr.operator === "**") {
       const exact =
-        expr.realPower === true ? undefined : untypedIntegerConstant(expr);
+        expr.realPower === true
+          ? undefined
+          : untypedIntegerConstant(expr, false, this.untypedConstants);
       return exact !== undefined
         ? formatIntegerLiteral(exact.value.toString(), Number(exact.value))
         : `std::pow(static_cast<double>(${left}), static_cast<double>(${right}))`;
@@ -1434,6 +1563,17 @@ export class TypeCodeGenerator {
       right,
     );
     if (dated !== undefined) return dated;
+    // An LTIME times an integer wraps, as in a body
+    const integer = (e: Expression): boolean =>
+      isUntypedIntegerConstant(e) ||
+      WRAPPING_COMPUTE_TYPE[this.elementaryBase(e) ?? ""] !== undefined;
+    if (
+      expr.operator === "*" &&
+      ((temporal(expr.left) === "LTIME" && integer(expr.right)) ||
+        (temporal(expr.right) === "LTIME" && integer(expr.left)))
+    ) {
+      return longTemporalCpp("*", left, right);
+    }
 
     const opMap: Record<string, string> = {
       "+": "+",
@@ -1509,8 +1649,14 @@ export class TypeCodeGenerator {
         return `iec_temporal_mod(${left}, ${right})`;
       }
     }
+    if (expr.divideByValue !== undefined && expr.operator === "/") {
+      return `iec_quotient(${left}, ${right})`;
+    }
     // MOD by a divisor that may be 0 gives 0 (Table 29, note e)
-    if (expr.operator === "MOD" && !isNonZeroIntegerLiteral(expr.right)) {
+    if (
+      expr.operator === "MOD" &&
+      (expr.divideByValue !== undefined || !isNonZeroIntegerLiteral(expr.right))
+    ) {
       return `iec_mod(${left}, ${right})`;
     }
     const wrapped = WRAPPING_ARITHMETIC[expr.operator];
@@ -1521,45 +1667,74 @@ export class TypeCodeGenerator {
     return `${left} ${cppOp} ${right}`;
   }
 
+  /** operandTypes of the binary expressions met. */
+  private operandTypesCache = new WeakMap<Expression, OperandTypes>();
+
+  /** The operands of the arithmetic of `e`: one typed, all integers, one of 64 bits. */
+  private operandTypes(e: Expression): OperandTypes {
+    // `2000000000 * 2` beside a typed operand: wide by its own value
+    const constant = untypedIntegerConstant(e, false, this.untypedConstants);
+    if (constant !== undefined) {
+      const { value } = constant;
+      return {
+        typed: false,
+        integers: true,
+        wide: value > 2147483647n || value < -2147483648n,
+      };
+    }
+    if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
+      return this.operandTypes(e.expression);
+    }
+    if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
+      return this.operandTypes(e.operand);
+    }
+    const arithmetic = (b: Expression): b is BinaryExpression =>
+      b.kind === "BinaryExpression" &&
+      ["+", "-", "*", "/", "MOD"].includes(b.operator);
+    if (arithmetic(e)) {
+      const chain = [e];
+      let first = e.left;
+      while (
+        arithmetic(first) &&
+        !this.operandTypesCache.has(first) &&
+        untypedIntegerConstant(first, false, this.untypedConstants) ===
+          undefined
+      ) {
+        chain.push(first);
+        first = first.left;
+      }
+      let types = this.operandTypesCache.get(first) ?? this.operandTypes(first);
+      for (const b of chain.reverse()) {
+        const right = this.operandTypes(b.right);
+        types = {
+          typed: types.typed || right.typed,
+          integers: types.integers && right.integers,
+          wide: types.wide || right.wide || b.divideAs !== undefined,
+        };
+        this.operandTypesCache.set(b, types);
+      }
+      return types;
+    }
+    const base =
+      this.enumOperandBase(e) ??
+      this.elementaryBase(e) ??
+      (e.kind === "FunctionCallExpression"
+        ? this.options.callType?.(e)
+        : undefined) ??
+      "";
+    return {
+      typed: true,
+      integers: WRAPPING_COMPUTE_TYPE[base] !== undefined,
+      wide: base === "LINT",
+    };
+  }
+
   /**
    * The type +, - and * of integers with a typed operand are computed in, as in
    * a body; undefined for literals only, which C++ computes as written.
    */
   private computeType(expr: Expression): string | undefined {
-    let typed = false;
-    let integers = true;
-    let wide = false;
-    const visit = (e: Expression): void => {
-      // `2000000000 * 2` beside a typed operand: wide by its own value
-      const constant = untypedIntegerConstant(e)?.value;
-      if (constant !== undefined) {
-        wide ||= constant > 2147483647n || constant < -2147483648n;
-        return;
-      }
-      if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
-        visit(e.expression);
-      } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
-        visit(e.operand);
-      } else if (
-        e.kind === "BinaryExpression" &&
-        ["+", "-", "*", "/", "MOD"].includes(e.operator)
-      ) {
-        visit(e.left);
-        visit(e.right);
-      } else {
-        const base =
-          this.enumOperandBase(e) ??
-          this.elementaryBase(e) ??
-          (e.kind === "FunctionCallExpression"
-            ? this.options.callType?.(e)
-            : undefined) ??
-          "";
-        typed = true;
-        if (WRAPPING_COMPUTE_TYPE[base] === undefined) integers = false;
-        wide ||= base === "LINT";
-      }
-    };
-    visit(expr);
+    const { typed, integers, wide } = this.operandTypes(expr);
     if (!integers || !typed) return undefined;
     return wide ? "LINT" : "DINT";
   }
@@ -1654,12 +1829,6 @@ export class TypeCodeGenerator {
       return this.notToCpp(expr.operand, operand, expr.unsignedNot);
     }
 
-    const opMap: Record<string, string> = {
-      NOT: "!",
-      "-": "-",
-      "+": "+",
-    };
-
     const computed =
       expr.operator === "-"
         ? (expr.signedNegation ?? this.computeType(expr.operand))
@@ -1667,8 +1836,7 @@ export class TypeCodeGenerator {
     if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
       return `strucpp::iec_neg<${computed}_t>(${operand})`;
     }
-    const cppOp = opMap[expr.operator] ?? expr.operator;
-    return `${cppOp}${operand}`;
+    return signedCpp(expr.operator, operand);
   }
 
   /** `-9223372036854775808` as a C++ constant expression: its magnitude needs unsigned. */

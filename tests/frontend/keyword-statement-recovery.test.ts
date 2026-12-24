@@ -29,7 +29,7 @@ describe("a keyword written as an assignment target", () => {
 
   it("names no empty variable after a FOR it could not read", () => {
     expect(messages(wrap("FOR := 1;"))).toEqual([
-      "3:5: Expected `Identifier`, found `:=`.",
+      "3:5: Expected a name, found `:=`.",
       "3:9: Expected `TO`, found `;`.",
     ]);
   });

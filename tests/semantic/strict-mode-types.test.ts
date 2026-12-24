@@ -219,12 +219,19 @@ describe("strict mode: row c, BOOL <-> numbers", () => {
     pin(prog(DECLS, "b := 0;"), [], [], []);
     pin(prog("b0 : BOOL := 1; b1 : BOOL := 0;", "b0 := TRUE;"), [], [], []);
   });
-  it("rejects any other integer literal for a BOOL", () => {
-    pin(prog(DECLS, "b := 2;"), [], [], [`6: ${conv("INT", "BOOL")}`]);
+  it("rejects any other integer literal for a BOOL, non-strict only warns", () => {
+    const warning =
+      "The number 2 stored in a BOOL is TRUE, as every number but 0 is; write TRUE or FALSE";
+    pin(
+      prog(DECLS, "b := 2;"),
+      [],
+      [`6: ${warning}`],
+      [`6: ${conv("INT", "BOOL")}`],
+    );
     pin(
       prog("b0 : BOOL := 2;", "b0 := TRUE;"),
       [],
-      [],
+      [`3: ${warning}`],
       [`3: ${conv("INT", "BOOL")}`],
     );
   });
@@ -259,7 +266,9 @@ describe("strict mode: rows d and e, arithmetic", () => {
       pin(
         prog(DECLS, `i := i ${op} b;`),
         [],
-        [],
+        [
+          `6: '${op}' takes numbers, and a BOOL is none; convert it with BOOL_TO_INT`,
+        ],
         ["6: Arithmetic on BOOL is not allowed"],
         op,
       );

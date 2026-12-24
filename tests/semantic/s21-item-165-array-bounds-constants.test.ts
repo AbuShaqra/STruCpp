@@ -169,9 +169,9 @@ END_VAR
 END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
-    expect(huge.errors.map((e) => e.message).join(" ")).toContain(
-      "is not a constant",
-    );
+    expect(huge.errors.map((e) => e.message)).toEqual([
+      "The ARRAY bound 18446744073709551615 is not supported: past 2^53 (9007199254740992) not every bound can be held exactly",
+    ]);
     const shadow = compile(
       `FUNCTION USINT_TO_UINT : UINT
 USINT_TO_UINT := 7;

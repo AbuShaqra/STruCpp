@@ -275,7 +275,7 @@ describe("a STRING(N) length in a TYPE or a VAR_GLOBAL", () => {
   const message =
     "The length of STRING(N) must be an integer constant: 'N' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name";
   it("refuses a name that is no global constant (a POU's own constant)", () => {
-    for (const [, options] of MODES) {
+    for (const [label, options] of MODES) {
       expect(
         diagnostics(
           `TYPE ASN : STRING(N); END_TYPE
@@ -288,7 +288,14 @@ END_PROGRAM
 `,
           options,
         ).errors,
-      ).toEqual([message, message]);
+      ).toEqual(
+        // iec-3 takes no name as a length
+        label === "iec-3"
+          ? Array<string>(3).fill(
+              "a STRING length written as the name of a constant needs the feature string_length_expressions",
+            )
+          : [message, message],
+      );
     }
   });
 
@@ -390,19 +397,19 @@ END_PROGRAM
 describe("a structure initializer for a REFERENCE TO element", () => {
   const S =
     "TYPE S : STRUCT r : REFERENCE TO INT; k : INT; END_STRUCT; END_TYPE\n";
-  it("refuses a value that is not REF(x) or NULL, in every mode", () => {
+  it("refuses a value that is no variable, REF(x) or NULL, in every mode", () => {
     for (const [, options] of MODES) {
       expect(
         diagnostics(
           `${S}PROGRAM Main
-VAR x : INT := 4; s : S := (r := x); END_VAR
+VAR x : INT := 4; s : S := (r := x + 1); END_VAR
 x := s.k;
 END_PROGRAM
 `,
           options,
         ).errors,
       ).toContain(
-        "Element 'r' of S is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)",
+        "Element 'r' of S is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)",
       );
     }
   });
@@ -513,14 +520,9 @@ VAR V : INT; END_VAR
 V := 1;
 END_PROGRAM
 `;
-  const message = (g: string): string =>
-    `The initial value of global '${g}' takes the address of what the REFERENCE TO 'gfb.r' refers to, which nothing binds before the globals are created: it faults at start-up; assign '${g}' in a program instead`;
-  it("warns by default, an error under --strict", () => {
-    expect(diagnostics(SRC).warnings).toEqual([message("gp"), message("gq")]);
-    expect(diagnostics(SRC, MODES[2]![1]).errors).toEqual([
-      message("gp"),
-      message("gq"),
-    ]);
+  it("is NULL for ADR and REF, without a message", () => {
+    expect(diagnostics(SRC).warnings).toEqual([]);
+    expect(diagnostics(SRC, MODES[2]![1]).errors).toEqual([]);
   });
 
   it("stays silent for ADR of a never-bound global REFERENCE TO itself (its own storage)", () => {

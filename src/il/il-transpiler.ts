@@ -8,13 +8,15 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions } from "./il-detector.js";
+import { extractPOURegions, maskComments, pragmasOf } from "./il-detector.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
   ORIGIN_END,
   ORIGIN_LINE_END,
   ORIGIN_START,
+  ORIGIN_TARGET,
   stripOrigins,
 } from "./il-to-st.js";
 
@@ -33,33 +35,29 @@ export function transpileILSource(
   source: string,
   fileName?: string,
 ): ILTranspileResult {
-  const { regions, errors: detectionErrors } = extractPOURegions(source);
-
-  // Detection errors (e.g. malformed POUs without VAR blocks) are reported
-  // even if no IL bodies are present, so structural problems surface in
-  // straight-ST programs too.
-  const errors: ILTranspileResult["errors"] = detectionErrors.map((e) => {
-    const entry: ILTranspileResult["errors"][number] = {
-      message: e.message,
-      line: e.line,
-      column: e.column,
-      severity: "error",
-    };
-    if (fileName) entry.file = fileName;
-    return entry;
-  });
-
+  const { regions } = extractPOURegions(source);
+  const errors: ILTranspileResult["errors"] = [];
   const ilRegions = regions.filter((r) => r.isIL);
 
   if (ilRegions.length === 0) {
-    // Even when there's no IL, propagate any detection errors so callers
-    // see them. hasIL stays false because no rewrite happened.
     return { hasIL: false, stSource: source, errors };
   }
 
   // Rebuild the source, replacing IL bodies with ST equivalents.
   // Process regions in reverse order so offsets remain valid.
   let result = source;
+  const uncommented = maskComments(source);
+  const pragmas = ilPragmas(source, ilRegions);
+  for (const p of pragmas.filter((x) => x.external)) {
+    errors.push({
+      message:
+        "{external} is not supported in an IL body: write its C++ code in a POU with an ST body and call that",
+      line: p.line,
+      column: p.column,
+      severity: "error",
+      ...(fileName ? { file: fileName } : {}),
+    });
+  }
   const operandOrigins: NonNullable<ILTranspileResult["operandOrigins"]> = [];
   const ilLabels: NonNullable<ILTranspileResult["ilLabels"]> = [];
 
@@ -80,14 +78,16 @@ export function transpileILSource(
       errors.push(entry);
     }
 
-    if (parseResult.instructions.length === 0) continue;
-
     // Convert to ST
     const convertResult = convertILToST(
       parseResult.instructions,
       parseResult.hasControlFlow,
+      parseResult.endLabels,
     );
-    for (const err of convertResult.errors) {
+    // An instruction left out for its own error leaves others without a value
+    for (const err of parseResult.errors.length === 0
+      ? convertResult.errors
+      : []) {
       const entry: ILTranspileResult["errors"][number] = {
         message: err.message,
         line: err.line,
@@ -123,11 +123,13 @@ export function transpileILSource(
         lineBreaks(region.bodyText),
       ),
       region.bodyStartLine,
-      bodyOffset - (source.lastIndexOf("\n", bodyOffset - 1) + 1),
-      source,
+      bodyOffset - (uncommented.lastIndexOf("\n", bodyOffset - 1) + 1),
+      uncommented,
       operandOrigins,
     );
-    const newPOU = region.headerText + body + region.closingText;
+    // A lone CR before the generated text would join its first line end
+    const header = region.headerText.replace(/\r$/, "\n");
+    const newPOU = header + body + region.closingText;
 
     // Replace the original POU text in the source
     result =
@@ -140,10 +142,35 @@ export function transpileILSource(
     hasIL: true,
     stSource: result,
     errors,
-    ilBodies: ilRegions.map((r) => ilBodyStart(source, r)),
+    ilBodies: ilRegions.map((r) => ilBodyStart(uncommented, r)),
+    pragmas: pragmas.filter((p) => !p.external),
     ilLabels,
     operandOrigins,
   };
+}
+
+/** The pragmas in the bodies of `regions`, each at its line and column. */
+function ilPragmas(
+  source: string,
+  regions: readonly POURegion[],
+): Array<{ text: string; line: number; column: number; external: boolean }> {
+  const text = loneCrAsLf(source);
+  return pragmasOf(source)
+    .filter(({ start }) =>
+      regions.some(
+        (r) =>
+          start >= r.startOffset + r.headerText.length && start < r.endOffset,
+      ),
+    )
+    .map(({ start, end, external }) => {
+      const before = text.slice(0, start);
+      return {
+        text: source.slice(start, end),
+        line: lineBreaks(before) + 1,
+        column: start - before.lastIndexOf("\n"),
+        external,
+      };
+    });
 }
 
 /** The number of line breaks in `text`. */
@@ -176,7 +203,7 @@ function layOutOnSourceLines(
 
 /**
  * `body` without the operand marks of the generated ST (il-to-st.ts
- * markOrigin), each marked operand recorded in `out` with its position in the
+ * markOrigin, markOperator), each marked text recorded in `out` with its position in the
  * output (line from `firstLine`; the first line starts at column
  * `firstColumnOffset` + 1) and the IL line and column naming it in `source`.
  */
@@ -199,15 +226,22 @@ function takeOrigins(
         }
         const close = line.indexOf(ORIGIN_LINE_END, k);
         const end = line.indexOf(ORIGIN_END, close);
-        const ilLine = Number(line.slice(k + 1, close));
+        const [lineText, target] = line
+          .slice(k + 1, close)
+          .split(ORIGIN_TARGET);
+        const ilLine = Number(lineText);
         const operand = stripOrigins(line.slice(close + 1, end));
-        const at = ilOperandOffset(sourceLines[ilLine - 1] ?? "", operand);
+        const at = ilOperandOffset(
+          sourceLines[ilLine - 1] ?? "",
+          target ?? operand,
+        );
         out.push({
           line: firstLine + i,
           column: text.length + 1 + (i === 0 ? firstColumnOffset : 0),
           length: operand.length,
           ilLine,
           ilColumn: at >= 0 ? at + 1 : 1,
+          ...(target !== undefined ? { operator: true } : {}),
         });
         text += operand;
         k = end;
@@ -219,15 +253,11 @@ function takeOrigins(
 
 /**
  * The offset of `operand` in IL source line `line`: after its label and its
- * operator, on word boundaries, outside comments (an inline function call
- * names itself as the operator); -1 when it is not there.
+ * operator, on word boundaries (an inline function call names itself as the
+ * operator); -1 when it is not there. Comments of `line` are blanked.
  */
 function ilOperandOffset(line: string, operand: string): number {
-  // Comments blanked, offsets kept
-  const code = line
-    .replace(/\(\*.*?\*\)/g, (c) => " ".repeat(c.length))
-    .replace(/\/\/.*$/, (c) => " ".repeat(c.length))
-    .toUpperCase();
+  const code = line.toUpperCase();
   const label = /^\s*[A-Z_][A-Z0-9_]*\s*:(?!=)/.exec(code)?.[0].length ?? 0;
   const operator =
     /^\s*[A-Z_][A-Z0-9_]*/.exec(code.slice(label))?.[0].length ?? 0;
@@ -256,7 +286,7 @@ function ilOperandOffset(line: string, operand: string): number {
 
 /** The first non-blank character of an IL body, and the POU's name from its header. */
 function ilBodyStart(
-  source: string,
+  uncommented: string,
   region: POURegion,
 ): { pou: string; line: number; column: number } {
   // Modifiers such as FINAL or ABSTRACT come before the name.
@@ -266,7 +296,7 @@ function ilBodyStart(
     )?.[1] ?? "";
   const bodyOffset = region.startOffset + region.headerText.length;
   const lead = /^\s*/.exec(region.bodyText)?.[0].length ?? 0;
-  const before = source.substring(0, bodyOffset + lead);
+  const before = uncommented.substring(0, bodyOffset + lead);
   const line = before.split("\n").length;
   return { pou, line, column: before.length - before.lastIndexOf("\n") };
 }

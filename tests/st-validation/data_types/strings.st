@@ -8,7 +8,7 @@ FUNCTION_BLOCK StringHolder
     backslashLen : INT;
   END_VAR
   dblQuote := 'say "hello"';
-  apostrophe := 'it''s working';
+  apostrophe := 'it$'s working';
   backslash := 'C:\\Users\\test';
   dblQuoteLen := LEN(dblQuote);
   apostropheLen := LEN(apostrophe);

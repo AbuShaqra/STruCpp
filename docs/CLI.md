@@ -150,7 +150,8 @@ strucpp source.st --test tests.st
 strucpp source.st --test test1.st test2.st    # Multiple test files
 ```
 
-Compiles source and test files, generates a C++ test runner, builds and executes it. Exit code reflects test results (0 = all passed).
+Compiles source and test files, generates a C++ test runner, builds and executes it. The exit code is 0 when all tests passed (see [Usage errors and exit codes](#usage-errors-and-exit-codes)). The tests
+of a run together may take 30 seconds; `--test-timeout <seconds>` sets another limit.
 
 ### Compile Library
 
@@ -324,6 +325,7 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `--cxx-flags <flags>`               | Extra flags passed to g++ (supports quoted paths); `-DSTRUCPP_THREADED` here marks a `--build`/`--test` build as threaded (below)                                                                                                                                                                                                                |
 | `--json`                            | With `--check` or `--test`: print one JSON report on stdout                                                                                                                                                                                                                                                                                      |
 | `--list-tests`                      | With `--test <file>`: list the TEST cases (name and line) without g++ or execution; `--json` gives the machine-readable form                                                                                                                                                                                                                     |
+| `--test-timeout <seconds>`          | With `--test`: the longest time the tests of the run may take together (default: 30; a fraction is allowed; `0`: no limit). See [TESTING.md](TESTING.md#how-it-works)                                                                                                                                                                            |
 | `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr size_t`). A name that is not an identifier is a usage error. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
 | `--pragma-define NAME[=VALUE]`      | Define a conditional-pragma name only (repeatable): whatever VALUE is, no global constant. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                                                                                                                                                                                    |
 | `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib` or `--compile-libs`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                              |
@@ -385,12 +387,14 @@ With no `--dialect` and no `--dialect-file` the compiler runs with the default f
 `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`,
 `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`,
 `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`,
-`fb_input_read`, `default_var_external_access`, `qualified_only_attribute` and `var_in_out_constant`
+`fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`,
+`chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`,
+`pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings` and `empty_constructs`
 (its behaviour before profiles plus the default vendor syntax). The full
 feature registry is in [DIALECT_FEATURES.md](DIALECT_FEATURES.md). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,
 `--compile-lib`, `--compile-libs`, `--import-lib`, `--check`); a bad profile prints one `error:` line and exits 1
-(2 with `--check`). A profile may not take the id `iec-3` unless it is the built-in profile itself, the ids
+(2 with `--check` and with `--test --json`). A profile may not take the id `iec-3` unless it is the built-in profile itself, the ids
 `iec` and `default` are reserved, a profile id
 loaded from two different files is an error naming both (one file reached twice is one source), and a broken `--dialect-path` profile that is not selected is only warned about (see
 [DIALECTS.md](DIALECTS.md#selecting-a-dialect)). The
@@ -419,6 +423,22 @@ strucpp main.st -o main.cpp --feature -pointer_to
 | --------------- | ------------ |
 | `-h, --help`    | Show help    |
 | `-v, --version` | Show version |
+
+## Usage errors and exit codes
+
+| Exit code | Meaning |
+| --------- | ------- |
+| 0 | Done: compiled (warnings may be present), every test passed, or the help or version was asked for |
+| 1 | The sources or test files have an error, a file cannot be read, g++ is missing or refuses the C++, a test failed or faulted, or a usage error not listed under 2 |
+| 2 | An unknown option, an option without its value, `-O` with another level than 0, 1 or 2, `--test` without a test file. Under `--check` and `--test --json` also where the check or the tests could not run, and under `--list-tests` where the files have an error |
+
+An option the CLI does not know stops it in every mode, before anything is compiled: `error: unknown option '--strictt'`. An option's
+value is the next argument; the forms `--dialect=iec-3` and `-O2` are refused and say so (`error: unknown option '--dialect=iec-3'; an option's value
+is the next argument`). Only `-D` takes its value attached (`-DNAME=1`).
+
+An option without its value is an error too: `error: --gpp needs a value`. For `-o`, `-L`, `--gpp`, `--cc` and the `--lib-...` options that value may not
+start with `-`, so `--gpp --strict` is the same error; `--cxx-flags -g` is taken. Outside `--check`, a value missing or malformed for `--dialect`, `--dialect-file`, `--dialect-path`,
+`--feature`, `-D`, `--pragma-define`, `--file-define`, `--global-list`, `--test-timeout` or `--compile-libs` exits 1.
 
 ## Library Search Order
 
@@ -482,9 +502,8 @@ With `--feature +library_namespaces` the program names each library's declaratio
 (`lib_b.FB_USE(3)`), and it may need one library's declaration of the name: only that one is emitted. A program
 may also need both (`lib_a.FB_S` beside `lib_b.FB_S`, or through a library POU using its own): the first loaded
 library's keeps its name, which a bare `FB_S` still names, and each other library's is renamed in C++ (`FB_S__LIB_B`),
-along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs and
-TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's when
-renamed at load time. Archives that already record a distinct `cppName` for each declaration — including
+along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs, TYPEs,
+INTERFACEs and globals. Archives that already record a distinct `cppName` for each declaration — including
 every archive from `--compile-libs` with a shared declaration name — need no load-time rename and can
 qualify FUNCTIONs, FUNCTION_BLOCKs, TYPEs, INTERFACEs and globals past the first library's. A bare
 `FB_S` warns, once per POU (and per TEST of a `--test` file), in every mode, `--strict` included:

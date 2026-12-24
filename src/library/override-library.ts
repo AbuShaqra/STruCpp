@@ -302,13 +302,13 @@ function overrideMismatch(
       const r = replaced.entry as LibraryFunctionEntry;
       const u = user.entry as LibraryFunctionEntry;
       if (
-        r.returnType.toUpperCase() !== u.returnType.toUpperCase() ||
+        r.returnType?.toUpperCase() !== u.returnType?.toUpperCase() ||
         r.returnReferenceKind !== u.returnReferenceKind ||
         // An older archive does not record the levels
         (r.returnReferenceChain !== undefined &&
           r.returnReferenceChain.join() !== u.returnReferenceChain?.join())
       ) {
-        return `it returns ${u.returnType}, not ${r.returnType}`;
+        return `it returns ${u.returnType ?? "nothing"}, not ${r.returnType ?? "nothing"}`;
       }
       return paramsMismatch("", r.parameters, u.parameters);
     }
@@ -410,7 +410,7 @@ export function librarySpelling(archive: StlibArchive, upper: string): string {
 
 /**
  * `decl`'s name as the archive's ST sources spell it (manifests keep it
- * upper-cased), or the manifest's name when the archive has no sources.
+ * upper-cased), else as its manifest records it, else the manifest's name.
  */
 function declaredSpelling(archive: StlibArchive, decl: Decl): string {
   const n = literal(decl.name);
@@ -436,7 +436,7 @@ function declaredSpelling(archive: StlibArchive, decl: Decl): string {
       if (m?.[1] !== undefined) return m[1];
     }
   }
-  return decl.name;
+  return archive.manifest.spellings?.[decl.name.toUpperCase()] ?? decl.name;
 }
 
 /**

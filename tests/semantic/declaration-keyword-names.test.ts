@@ -18,7 +18,15 @@ const NAMES = [
   "NON_RETAIN",
 ];
 /** Words of vendor constructs that IEC 61131-3 Ed. 3 does not reserve. */
-const NOT_RESERVED = ["AND_THEN", "OR_ELSE", "PROPERTY"];
+const NOT_RESERVED = [
+  "AND_THEN",
+  "OR_ELSE",
+  "PROPERTY",
+  "POINTER",
+  "VAR_STAT",
+  "VAR_INST",
+  "PERSISTENT",
+];
 
 const errorsOf = (source: string, dialect?: string): string[] =>
   compile(source, dialect === undefined ? {} : { dialect }).errors.map(

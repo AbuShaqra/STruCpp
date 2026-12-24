@@ -126,7 +126,7 @@ END_PROGRAM
 `,
       { dialect: TWINCAT3 },
     );
-    expect(r.errors[0]).toBe("1:8: Expected `Colon`, found identifier `INT`.");
+    expect(r.errors[0]).toBe("1:8: Expected `:`, found identifier `INT`.");
   });
 });
 
@@ -167,14 +167,14 @@ describe("conditional_return", () => {
   it("takes only a parenthesised condition", () => {
     const src = CONDITIONAL.replace("RETURN (x > 5);", "RETURN x > 5;");
     expect(diag(src, { features: ["+conditional_return"] }).errors).toContain(
-      "4:8: Expected `Semicolon`, found identifier `x`.",
+      "4:8: Expected `;`, found identifier `x`.",
     );
   });
 
   it("takes one parenthesised condition, not an expression that starts with one", () => {
     const src = CONDITIONAL.replace("RETURN (x > 5);", "RETURN (x) + 1 > 5;");
     expect(diag(src, { features: ["+conditional_return"] }).errors).toContain(
-      "4:12: Expected `Semicolon`, found `+`.",
+      "4:12: Expected `;`, found `+`.",
     );
     const ok = CONDITIONAL.replace("RETURN (x > 5);", "RETURN ((x) + 1 > 5);");
     expect(diag(ok, { features: ["+conditional_return"] }).errors).toEqual([]);

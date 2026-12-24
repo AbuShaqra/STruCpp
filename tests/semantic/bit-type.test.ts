@@ -17,7 +17,14 @@ const PROFILE: DialectProfile = {
   id: "codesys3",
   name: "codesys3",
   extends: "iec-3",
-  features: ["pointer_to", "reference_to", "ref_assign", "bit_type", "union"],
+  features: [
+    "pointer_to",
+    "reference_to",
+    "ref_assign",
+    "bit_type",
+    "union",
+    "address_words",
+  ],
   semantics: {},
 };
 const ON = { features: ["+bit_type"] };
@@ -376,7 +383,9 @@ END_PROGRAM
         "TYPE ST_O : STRUCT OVERLAP a : BIT; w : WORD; END_STRUCT; END_TYPE\nPROGRAM MAIN\nVAR s : ST_O; END_VAR\nEND_PROGRAM\n",
         { features: ["+bit_type", "+union"] },
       ).errors,
-    ).toEqual(["1:32: BIT is allowed only as the type of a STRUCT or UNION member"]);
+    ).toEqual([
+      "1:32: BIT is allowed only as the type of a STRUCT or UNION member",
+    ]);
   });
 
   it("reaches a BIT member named like a type by its mangled name", () => {

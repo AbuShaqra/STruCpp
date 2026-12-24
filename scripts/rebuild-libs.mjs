@@ -155,6 +155,7 @@ function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir 
     ...(config.stNamespace ? { stNamespace: config.stNamespace } : {}),
     noSource: false,
     builtin: config.isBuiltin === true,
+    overloadsStandard: config.overloadsStandard === true,
     dependencies,
     globalConstants: config.globalConstants,
     ...(config.pragmaDefines ? { pragmaDefines: config.pragmaDefines } : {}),

@@ -3,8 +3,7 @@
 /**
  * Library declarations that cannot keep their name in C++: the archive
  * records their C++ name (`cppName`) and emits them as NAME__L, a consumer
- * refers to them by it, and an archive without `cppName` is read as before. A
- * library FUNCTION that overloads the runtime's keeps its name. A call
+ * refers to them by it, and an archive without `cppName` is read as before. A call
  * qualified by a library namespace calls that library's FUNCTION.
  */
 import { describe, it, expect } from "vitest";
@@ -178,7 +177,7 @@ FUNCTION SUB_TIME : TIME VAR_INPUT a : TIME; b : TIME; END_VAR SUB_TIME := a; EN
       "rl",
     );
     expect(lib.manifest.functions.map((f) => f.cppName)).toEqual([
-      undefined,
+      "ADD_TIME__L",
       "SUB_TIME__L",
     ]);
     const r = compile(
@@ -189,11 +188,11 @@ END_PROGRAM
       { libraries: [...BUNDLED, lib] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toMatch(/\bADD_TIME\(/);
-    expect(r.cppCode).not.toMatch(/\bSUB_TIME\(/);
+    expect(r.cppCode).toMatch(/\bADD_TIME__L\(/);
+    expect(r.cppCode).not.toMatch(/\b(ADD|SUB)_TIME\(/);
   });
 
-  it("keeps the name of a FUNCTION that overloads the runtime's, as the C++ of an older compiler", () => {
+  it("gives a FUNCTION that would overload the runtime's a C++ name too", () => {
     const lib = library(
       `FUNCTION LIMIT : INT VAR_INPUT a : INT; END_VAR LIMIT := a + 1000; END_FUNCTION
 FUNCTION TRIM : STRING VAR_INPUT s : STRING; END_VAR TRIM := s; END_FUNCTION
@@ -202,9 +201,10 @@ FUNCTION CONCAT_DATE_TOD : DT VAR_INPUT d : DATE; t : TOD; END_VAR CONCAT_DATE_T
       "rk",
     );
     expect(lib.manifest.functions.map((f) => [f.name, f.cppName])).toEqual([
-      ["LIMIT", undefined],
-      ["TRIM", undefined],
-      ["ADD_TIME", undefined],
+      ["LIMIT", "LIMIT__L"],
+      // oscat-basic has a TRIM__L
+      ["TRIM", "TRIM__L_"],
+      ["ADD_TIME", "ADD_TIME__L"],
       ["CONCAT_DATE_TOD", "CONCAT_DATE_TOD__L"],
     ]);
     const r = compile(
@@ -221,7 +221,9 @@ END_PROGRAM
       },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("P = LIMIT(3);");
+    // Only the standard LIMIT takes three arguments
+    expect(r.cppCode).toMatch(/\bO = .*\bLIMIT\(/);
+    expect(r.cppCode).toContain("P = LIMIT__L(3);");
   });
 });
 
@@ -258,10 +260,12 @@ END_PROGRAM
     expect(r.cppCode).toContain("U = ADD_TIME__L(");
   });
 
-  it("refuse, as before, one that keeps the name of the standard function it overloads", () => {
-    expect(run("r := NSQ.ADD(1, 2);").errors.map((e) => e.message)).toEqual([
-      "'NSQ.ADD' names the 'ADD' of library rq, but library iec-std-functions also declares 'ADD' and its one is used; a name two libraries declare cannot be qualified",
-    ]);
+  it("call one named like a standard function, bare too", () => {
+    for (const call of ["NSQ.ADD(1, 2)", "ADD(1, 2)"]) {
+      const r = run(`r := ${call};`);
+      expect(r.errors).toEqual([]);
+      expect(r.cppCode).toContain("R = ADD__L(");
+    }
   });
 
   it("refuse a TYPE or FUNCTION_BLOCK, named like a standard function or not", () => {

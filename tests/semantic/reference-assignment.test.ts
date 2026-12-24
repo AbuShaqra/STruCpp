@@ -188,7 +188,7 @@ describe("pointer and reference initializers", () => {
   it.each([
     [
       "r : REF_TO REAL := REF(dw);",
-      "REF_TO initializers are not supported; assign 'r' in the body instead",
+      "Cannot assign REF_TO DWORD to REF_TO REAL: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ],
     [
       "p : POINTER TO INT := dw;",
@@ -200,6 +200,7 @@ describe("pointer and reference initializers", () => {
 
   it.each([
     "r : REF_TO INT := NULL;",
+    "r : REF_TO INT := REF(x);",
     "p : POINTER TO INT := 0;",
     "p : POINTER TO INT := ADR(x);",
   ])("accepts %s", (decl) => {

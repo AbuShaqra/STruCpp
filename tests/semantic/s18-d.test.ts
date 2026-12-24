@@ -14,7 +14,7 @@ const MESSAGE =
   "METHOD 'M' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that";
 
 const METHOD = `FUNCTION_BLOCK FB
-METHOD M : ARRAY[1..3] OF INT
+METHOD PUBLIC M : ARRAY[1..3] OF INT
   M[1] := 1;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -72,7 +72,7 @@ END_INTERFACE`;
 describe("a METHOD result of ARRAY[*]", () => {
   it("is refused: a result needs fixed bounds", () => {
     const r = compile(`FUNCTION_BLOCK FB
-METHOD M : ARRAY[*] OF INT
+METHOD PUBLIC M : ARRAY[*] OF INT
 END_METHOD
 END_FUNCTION_BLOCK`);
     expect(r.errors.map((e) => e.message)).toEqual([
@@ -85,11 +85,11 @@ describe("method signature shapes", () => {
   it("refuses an OVERRIDE whose inline ARRAY result bounds differ", () => {
     const r = compile(
       `FUNCTION_BLOCK Base
-METHOD M : ARRAY[1..3] OF INT
+METHOD PUBLIC M : ARRAY[1..3] OF INT
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : ARRAY[1..4] OF INT
+METHOD PUBLIC OVERRIDE M : ARRAY[1..4] OF INT
 END_METHOD
 END_FUNCTION_BLOCK`,
       { features: ["+inline_array_result"] },
@@ -106,7 +106,7 @@ METHOD M : ARRAY[1..3] OF STRING(5)
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS I
-METHOD M : ARRAY[1..3] OF STRING(10)
+METHOD PUBLIC M : ARRAY[1..3] OF STRING(10)
 END_METHOD
 END_FUNCTION_BLOCK`,
       { features: ["+inline_array_result"] },
@@ -119,7 +119,7 @@ END_FUNCTION_BLOCK`,
 
 describe("a PROGRAM method with an inline ARRAY result", () => {
   const SRC = `PROGRAM P
-METHOD M : ARRAY[1..3] OF INT
+METHOD PUBLIC M : ARRAY[1..3] OF INT
 END_METHOD
 END_PROGRAM`;
 
@@ -150,7 +150,7 @@ describe("ARRAY[*] and REFERENCE TO ARRAY aliases as a METHOD result", () => {
   it("refuses an ARRAY[*] alias result", () => {
     const r = compile(`TYPE AV : ARRAY[*] OF INT; END_TYPE
 FUNCTION_BLOCK FB
-METHOD M : AV
+METHOD PUBLIC M : AV
 END_METHOD
 END_FUNCTION_BLOCK`);
     expect(r.errors.map((e) => e.message)).toContain(
@@ -161,7 +161,7 @@ END_FUNCTION_BLOCK`);
   it("reports only the REFERENCE TO ARRAY refusal, not an inline ARRAY result", () => {
     const r = compile(`TYPE RA : REFERENCE TO ARRAY[1..3] OF INT; END_TYPE
 FUNCTION_BLOCK FB
-METHOD M : RA
+METHOD PUBLIC M : RA
 END_METHOD
 END_FUNCTION_BLOCK`);
     expect(r.errors.length).toBeGreaterThan(0);
@@ -179,7 +179,7 @@ VAR_INPUT a : ARRAY[*] OF STRING(5); END_VAR
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS I
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : ARRAY[*] OF STRING(10); END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`);
@@ -196,7 +196,7 @@ VAR_INPUT a : ARRAY[1..3] OF STRING; END_VAR
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS I
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : ARRAY[1..3] OF STRING(254); END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`);
@@ -208,12 +208,12 @@ describe("signature mismatch messages and reference elements", () => {
   it("shows the differing parameter types in an OVERRIDE message", () => {
     const r = compile(
       `FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT s : STRING(5); END_VAR
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : INT
+METHOD PUBLIC OVERRIDE M : INT
 VAR_INPUT s : STRING(10); END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -230,7 +230,7 @@ VAR_INPUT a : ARRAY[*] OF INT; END_VAR
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS I
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : ARRAY[*] OF POINTER TO INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`);
@@ -244,12 +244,12 @@ describe("reference levels and pathological VLA names in messages", () => {
   it("shows differing reference levels in an OVERRIDE message", () => {
     const r = compile(
       `FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT p : POINTER TO INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : INT
+METHOD PUBLIC OVERRIDE M : INT
 VAR_INPUT p : POINTER TO POINTER TO INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -262,12 +262,12 @@ END_FUNCTION_BLOCK`,
   it("spells REF_TO as written in a message", () => {
     const r = compile(
       `FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT p : REF_TO INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : INT
+METHOD PUBLIC OVERRIDE M : INT
 VAR_INPUT p : INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -278,12 +278,12 @@ END_FUNCTION_BLOCK`,
   it("keeps the outer reference level of an ARRAY type in a message", () => {
     const r = compile(
       `FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : POINTER TO ARRAY[1..3] OF INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : INT
+METHOD PUBLIC OVERRIDE M : INT
 VAR_INPUT a : ARRAY[1..3] OF INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -313,12 +313,12 @@ describe("typeText's own pathological VLA rank", () => {
   it("clamps a signature-message rank instead of allocating it", () => {
     const r = compile(`TYPE __VLA_99999999999999999999D_INT : REAL; END_TYPE
 FUNCTION_BLOCK Base
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT a : __VLA_99999999999999999999D_INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Derived EXTENDS Base
-METHOD OVERRIDE M : INT
+METHOD PUBLIC OVERRIDE M : INT
 VAR_INPUT a : INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`);

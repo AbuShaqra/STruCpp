@@ -31,7 +31,7 @@ FUNCTION_BLOCK FB3 EXTENDS FB2
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB
 VAR_INPUT x : LWORD; c : ST; f : FB2; END_VAR
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR_INPUT x : LWORD; c : ST; f : FB2; END_VAR
 M := 0;
 END_METHOD
@@ -75,7 +75,10 @@ const run = (
   );
   return {
     errors: r.errors.map((e) => e.message),
-    warnings: r.warnings.map((w) => w.message),
+    // The calls of M name the one input under test
+    warnings: r.warnings
+      .map((w) => w.message)
+      .filter((w) => !w.startsWith("'M' is called without its inputs")),
   };
 };
 

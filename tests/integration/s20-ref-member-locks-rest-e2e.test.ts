@@ -217,7 +217,7 @@ describe("S20 item 85: the rest of the REFERENCE TO member locks", () => {
     );
     // ADR: the target, not the reference
     expect(values.cppCode).toContain(
-      'P = &(strucpp::iec_ref(strucpp::iec_ref_lock(LS.RI, "ls.ri", strucpp::iec_site{"PA", 54}, [&](auto* __glk){ return (*__glk).R2; }), "ls.ri.r2", strucpp::iec_site{"PA", 54}));',
+      'P = strucpp::iec_ref_address(strucpp::iec_ref_lock(LS.RI, "ls.ri", strucpp::iec_site{"PA", 54}, [&](auto* __glk){ return (*__glk).R2; }));',
     );
     expect(race.cppCode).not.toContain("strucpp::iec_ref((*__glk).RI");
   });

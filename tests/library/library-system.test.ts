@@ -325,15 +325,19 @@ describe("Library System", () => {
       ).toThrow("functions[0].name must be a non-empty string");
     });
 
-    it("should reject function entry without returnType", () => {
-      expect(() =>
+    it("should reject function entry with an empty returnType", () => {
+      const load = (entry: object): unknown =>
         loadLibraryManifest({
           name: "lib",
           version: "1.0.0",
           namespace: "ns",
-          functions: [{ name: "Foo", parameters: [] }],
-        }),
-      ).toThrow("functions[0].returnType must be a non-empty string");
+          functions: [{ name: "Foo", parameters: [], ...entry }],
+        });
+      expect(() => load({ returnType: "" })).toThrow(
+        "functions[0].returnType must be a non-empty string or absent",
+      );
+      // Absent: a FUNCTION without a result
+      expect(() => load({})).not.toThrow();
     });
 
     it("should reject function entry without parameters array", () => {
@@ -423,13 +427,13 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1, 2, 3 or 4");
+      ).toThrow("'formatVersion' must be 1, 2, 3, 4 or 5");
     });
 
     it("should reject invalid formatVersion", () => {
       expect(() =>
         loadStlibArchive({
-          formatVersion: 5,
+          formatVersion: 6,
           manifest: {
             name: "lib",
             version: "1.0.0",
@@ -443,7 +447,7 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1, 2, 3 or 4");
+      ).toThrow("'formatVersion' must be 1, 2, 3, 4 or 5");
     });
 
     it("should reject missing manifest", () => {

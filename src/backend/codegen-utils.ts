@@ -6,6 +6,7 @@
 
 import type {
   BinaryExpression,
+  FunctionCallExpression,
   ElementaryType,
   Expression,
   ParenthesizedExpression,
@@ -17,6 +18,7 @@ import {
   stringBodyBeforeNul,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { isEnEnoArgument } from "../ast-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
 import {
   parseDateLiteralToDays,
@@ -68,6 +70,24 @@ export function mixedSignComparisonCpp(
     return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
   }
   return undefined;
+}
+
+/** The operands of `expr`, cast to the type a product or division of mixed signs is computed in. */
+export function divisionOperands(
+  expr: BinaryExpression,
+  left: string,
+  right: string,
+): [string, string] {
+  if (expr.divideByValue !== undefined) {
+    const [l, r] =
+      expr.divideByValue === "left" ? ["ULINT", "LINT"] : ["LINT", "ULINT"];
+    return [`static_cast<${l}_t>(${left})`, `static_cast<${r}_t>(${right})`];
+  }
+  const divides = expr.operator === "/" || expr.operator === "MOD";
+  const type = expr.divideAs ?? (divides ? expr.narrowUnsignedAs : undefined);
+  return type === undefined
+    ? [left, right]
+    : [`static_cast<${type}_t>(${left})`, `static_cast<${type}_t>(${right})`];
 }
 
 /** True when `expr` is an unparenthesised comparison. */
@@ -132,16 +152,24 @@ export function isBoolLogic(
   expr: Expression,
   baseType: (e: Expression) => string | undefined,
 ): boolean {
-  return (
-    expr.kind === "BinaryExpression" &&
-    (expr.operator === "AND" ||
-      expr.operator === "AND_THEN" ||
-      expr.operator === "OR" ||
-      expr.operator === "OR_ELSE" ||
-      expr.operator === "XOR") &&
-    isBoolValued(expr.left, baseType) &&
-    isBoolValued(expr.right, baseType)
-  );
+  const logic = (e: Expression): e is BinaryExpression =>
+    e.kind === "BinaryExpression" &&
+    (e.operator === "AND" ||
+      e.operator === "AND_THEN" ||
+      e.operator === "OR" ||
+      e.operator === "OR_ELSE" ||
+      e.operator === "XOR");
+  if (!logic(expr)) return false;
+  // Down the left operands in a loop: a chain nests as deep as it has terms
+  let node: BinaryExpression = expr;
+  while (isBoolValued(node.right, baseType)) {
+    let left = node.left;
+    while (left.kind === "ParenthesizedExpression") left = left.expression;
+    if (!logic(left)) return isBoolValued(left, baseType);
+    if (baseType(left) === "BOOL") return true;
+    node = left;
+  }
+  return false;
 }
 
 /** True for an integer literal other than 0 and -1, such as the `7` of `x MOD 7`. */
@@ -222,6 +250,43 @@ export function stringLiteralValue(expr: Expression, cpp: string): string {
     return `IECWString<${capacity}>(${cpp})`;
   }
   return cpp;
+}
+
+/** Standard functions that return one of their inputs, and the first of those. */
+const SELECTED_INPUTS: ReadonlyMap<string, number> = new Map([
+  ["SEL", 1],
+  ["MUX", 1],
+  ["MAX", 0],
+  ["MIN", 0],
+  ["LIMIT", 0],
+  ["MOVE", 0],
+]);
+
+/**
+ * `cpp`, the call `expr` of a standard function, as a string value when it
+ * selects one of several STRING (or WSTRING) literals: in C++ the result is a
+ * pointer to characters, which the string functions do not take.
+ */
+export function selectedLiteralValue(
+  expr: FunctionCallExpression,
+  cpp: string,
+): string {
+  const first = SELECTED_INPUTS.get(expr.functionName.toUpperCase());
+  if (first === undefined) return cpp;
+  const inputs = expr.arguments.filter((a) => !isEnEnoArgument(a)).slice(first);
+  const literals = inputs.map(({ value }) => {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    return inner.kind === "LiteralExpression" ? inner : undefined;
+  });
+  const type = literals[0]?.literalType;
+  if (type !== "STRING" && type !== "WSTRING") return cpp;
+  let capacity = 254;
+  for (const literal of literals) {
+    if (literal?.literalType !== type) return cpp;
+    capacity = Math.max(capacity, literal.rawValue.length);
+  }
+  return `strucpp::${type === "STRING" ? "IECString" : "IECWString"}<${capacity}>(${cpp})`;
 }
 
 /**
@@ -523,6 +588,18 @@ export function temporal32Cpp(
   return `${type}(${wrapped}u)`;
 }
 
+/** A signed 64-bit constant; its minimum has no literal of its own in C++. */
+function int64Cpp(value: bigint): string {
+  return value === -9223372036854775808n
+    ? "(-9223372036854775807LL - 1)"
+    : `${value}LL`;
+}
+
+/** A unary `-` or `+` before `operand`, which may start with the same sign (`-LTIME#-5s`). */
+export function signedCpp(sign: "-" | "+", operand: string): string {
+  return operand.startsWith(sign) ? `${sign}(${operand})` : `${sign}${operand}`;
+}
+
 /**
  * The C++ of a date or time literal: the 32-bit TIME, DATE, TOD and DT in
  * their types (ms, s, ms, s), the long forms as int64 (ns; days for LDATE).
@@ -536,22 +613,22 @@ export function temporalLiteralCpp(
     case "TIME":
       return temporal32Cpp("TIME_t", parseTimeLiteral(value).exact / 1000000n);
     case "LTIME":
-      return `${parseTimeLiteral(value).exact}LL`;
+      return int64Cpp(parseTimeLiteral(value).exact);
     case "DATE":
       return temporal32Cpp("DATE_t", parseDateLiteralToDays(value) * 86400n);
     case "LDATE":
-      return `${parseDateLiteralToDays(value)}LL`;
+      return int64Cpp(parseDateLiteralToDays(value));
     case "TIME_OF_DAY":
       return temporal32Cpp("TOD_t", parseTodLiteralToNs(value) / 1000000n);
     case "LTIME_OF_DAY":
-      return `${parseTodLiteralToNs(value)}LL`;
+      return int64Cpp(parseTodLiteralToNs(value));
     case "DATE_AND_TIME":
       return temporal32Cpp(
         "DT_t",
         floorDivBig(parseDtLiteralToNs(value), 1000000000n),
       );
     case "LDATE_AND_TIME":
-      return `${parseDtLiteralToNs(value)}LL`;
+      return int64Cpp(parseDtLiteralToNs(value));
     default:
       return undefined;
   }
@@ -627,20 +704,30 @@ export function temporalArithmeticCpp(
       ? undefined
       : `${wl} ${operator === "=" ? "==" : operator === "<>" ? "!=" : operator} ${wr}`;
   }
+  if (operator !== "+" && operator !== "-") return undefined;
   const raw = (code: string): string =>
     `static_cast<int64_t>(iec_unwrap(${code}))`;
   if (operator === "-" && lk[0] === "date" && rk[0] === "date") {
-    return `IEC_LTIME((${raw(wl)} - ${raw(wr)}) * ${NS_PER_DAY})`;
+    return `IEC_LTIME(iec_mul<LTIME_t>(iec_sub<LTIME_t>(${raw(wl)}, ${raw(wr)}), ${NS_PER_DAY}))`;
   }
   if (lk[0] === "date" && rk[0] === "duration") {
-    const signed = operator === "-" ? `-${raw(wr)}` : raw(wr);
+    const signed = operator === "-" ? `iec_neg<LTIME_t>(${raw(wr)})` : raw(wr);
     return `IEC_LDATE(${raw(wl)} + iec_floor_div(${signed}, ${NS_PER_DAY}))`;
   }
   if (operator === "+" && lk[0] === "duration" && rk[0] === "date") {
     return `IEC_LDATE(iec_floor_div(${raw(wl)}, ${NS_PER_DAY}) + ${raw(wr)})`;
   }
-  if (lk[1] === rk[1]) return undefined;
-  return `${wl} ${operator} ${wr}`;
+  return longTemporalCpp(operator, wl, wr);
+}
+
+/** `+`, `-` or `*` of a long date or time (int64), wrapping instead of overflowing, operands in order. */
+export function longTemporalCpp(
+  operator: "+" | "-" | "*",
+  left: string,
+  right: string,
+): string {
+  const fn = { "+": "iec_add", "-": "iec_sub", "*": "iec_mul" }[operator];
+  return `IEC_LTIME(strucpp::${fn}<LTIME_t>({${left}, ${right}}))`;
 }
 
 /** The temporal type a literal names (`D#...`, `T#...`, `LTIME#...`), canonical; else undefined. */
@@ -665,8 +752,9 @@ export function literalTemporalType(expr: Expression): string | undefined {
     : undefined;
 }
 
-/** The integer and bit string types (BOOL aside) a folded constant is cast to. */
+/** The number and bit string types a folded constant is cast to. */
 const FOLDED_CAST_TYPES: ReadonlySet<string> = new Set([
+  "BOOL",
   "REAL",
   "LREAL",
   "BYTE",
@@ -722,3 +810,44 @@ export const WRAPPING_COMPUTE_TYPE: Readonly<Record<string, string>> = {
   DINT: "DINT",
   LINT: "LINT",
 };
+
+/** The end of the string or character literal of `cpp` that starts at `at`. */
+function cppLiteralEnd(cpp: string, at: number): number {
+  let i = at + 1;
+  while (i < cpp.length && cpp[i] !== cpp[at]) i += cpp[i] === "\\" ? 2 : 1;
+  return i;
+}
+
+/** The place after the lambda body that starts at or after `at` in `cpp`. */
+function cppLambdaEnd(cpp: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < cpp.length; i++) {
+    const c = cpp[i]!;
+    if (c === '"' || c === "'") i = cppLiteralEnd(cpp, i);
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return cpp.length;
+}
+
+/**
+ * `cpp`, a value at namespace scope, where a lambda can have no
+ * capture-default: each outermost `[&]` as `[]`; one inside a lambda's body
+ * captures that lambda's own names and stays.
+ */
+export function namespaceScopeValue(cpp: string): string {
+  if (!cpp.includes("[&]")) return cpp;
+  let out = "";
+  for (let i = 0; i < cpp.length; ) {
+    const c = cpp[i]!;
+    const lambda = cpp.startsWith("[&]", i) || cpp.startsWith("[](", i);
+    const end = lambda
+      ? cppLambdaEnd(cpp, i)
+      : (c === '"' || c === "'" ? cppLiteralEnd(cpp, i) : i) + 1;
+    out += lambda
+      ? `[]${cpp.slice(cpp.indexOf("]", i) + 1, end)}`
+      : cpp.slice(i, end);
+    i = end;
+  }
+  return out;
+}

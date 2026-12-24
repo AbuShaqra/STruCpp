@@ -131,7 +131,7 @@ END_PROGRAM`;
       [library(LIB, "lsx")],
     );
     expect(r.errors).toEqual([
-      "Field 'A' of STRUCT 'MS' is already inherited from 'LS'",
+      "Field 'a' of STRUCT 'MS' is already inherited from 'LS'",
     ]);
   });
 
@@ -205,10 +205,10 @@ r := F(a := G()) + F(G()) + F(a := (G()));
   );
 
   it.each(MODES)(
-    "another element, rank or STRING element, a scalar result or an array literal: refused as before (%s)",
+    "another element, rank or STRING element, or a scalar result: refused as before (%s)",
     (_mode, options) => {
       const r = run(
-        `${SOURCE}r := F(a := GD()) + F2(a := G()) + FS(a := GS()) + F(a := GI()) + F(a := [1, 2]);
+        `${SOURCE}r := F(a := GD()) + F2(a := G()) + FS(a := GS()) + F(a := GI());
 END_PROGRAM`,
         options,
       );
@@ -217,7 +217,6 @@ END_PROGRAM`,
         REFUSED("a call result"),
         REFUSED("a call result"),
         REFUSED("a call result"),
-        REFUSED("an array literal"),
       ]);
     },
   );
@@ -449,10 +448,10 @@ END_PROGRAM`,
 describe("a member written as another member's renamed C++ name", () => {
   const LIB = `FUNCTION_BLOCK LFB
 VAR_INPUT start : INT := 1; END_VAR
-METHOD start : INT
+METHOD PUBLIC start : INT
 start := 40;
 END_METHOD
-METHOD LFB : INT
+METHOD PUBLIC LFB : INT
 LFB := 50;
 END_METHOD
 END_FUNCTION_BLOCK`;
@@ -468,7 +467,7 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB
 VAR_INPUT start : INT := 1; END_VAR
 VAR start_ : INT := 100; start__ : INT; END_VAR
-METHOD start : INT
+METHOD PUBLIC start : INT
 start := 40;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -494,7 +493,7 @@ TYPE S : STRUCT ls2 : LS2; ls2_ : INT := 4; END_STRUCT; END_TYPE`,
           source: `FUNCTION_BLOCK FB
 VAR_INPUT start : INT := 1; END_VAR
 VAR start_ : INT := 100; END_VAR
-METHOD start : INT
+METHOD PUBLIC start : INT
 start := 40;
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -536,7 +535,7 @@ TYPE LS : STRUCT start_ : INT := 8; start : INT := 9; END_STRUCT; END_TYPE`,
         `VAR_GLOBAL start__ : INT := 50; END_VAR
 FUNCTION_BLOCK B
 VAR start : INT := 1; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -572,10 +571,10 @@ F := a.v * 100 + s3 * 10 + s3_;
 END_FUNCTION
 FUNCTION_BLOCK C
 VAR run : INT := 1; END_VAR
-METHOD Run : INT
+METHOD PUBLIC Run : INT
 Run := 9;
 END_METHOD
-METHOD M : INT
+METHOD PUBLIC M : INT
 VAR run_ : INT := 5; END_VAR
 M := run * 10 + run_;
 END_METHOD
@@ -604,7 +603,7 @@ METHOD MC : INT
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK LD IMPLEMENTS I_A
-METHOD M : INT
+METHOD PUBLIC M : INT
 M := 5;
 END_METHOD
 END_FUNCTION_BLOCK`;
@@ -614,13 +613,13 @@ END_FUNCTION_BLOCK`;
       const lib = library(LIB, "ldi");
       const both = run(
         `FUNCTION_BLOCK X IMPLEMENTS I_B, I_C
-METHOD M : INT
+METHOD PUBLIC M : INT
 M := 1;
 END_METHOD
-METHOD MB : INT
+METHOD PUBLIC MB : INT
 MB := 2;
 END_METHOD
-METHOD MC : INT
+METHOD PUBLIC MC : INT
 MC := 3;
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -638,7 +637,7 @@ METHOD V : INT
 END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK X EXTENDS LD IMPLEMENTS I_V
-METHOD V : INT
+METHOD PUBLIC V : INT
 V := 7;
 END_METHOD
 END_FUNCTION_BLOCK`,
@@ -661,10 +660,10 @@ describe("a METHOD or FUNCTION parameter written as a renamed member's name", ()
       const r = run(
         `FUNCTION_BLOCK A
 VAR start : INT := 1; start_ : INT := 2; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
-METHOD MA : INT
+METHOD PUBLIC MA : INT
 VAR_INPUT start__ : INT; END_VAR
 MA := start_ * 100 + start__;
 END_METHOD
@@ -686,10 +685,10 @@ END_PROGRAM`,
     const r = run(
       `FUNCTION_BLOCK P
 VAR start : INT := 1; END_VAR
-METHOD Start : INT
+METHOD PUBLIC Start : INT
 Start := 4;
 END_METHOD
-METHOD MP : INT
+METHOD PUBLIC MP : INT
 VAR_INPUT start_ : INT; END_VAR
 MP := start + start_;
 END_METHOD

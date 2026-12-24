@@ -188,7 +188,7 @@ END_PROGRAM
     expect(out).toBe("17 2001 1 9");
   });
 
-  it("library FUNCTIONs overloading a standard one keep their name: calls resolve as with an older compiler", () => {
+  it("calls of a library's FUNCTIONs named like standard ones run the library's", () => {
     const out = run(
       `PROGRAM Main
 VAR a : INT; c : INT; e : INT; g : INT; i : INT; x : INT := 1; y : INT := 2; END_VAR
@@ -199,8 +199,7 @@ END_PROGRAM
       ["A", "C", "E", "G", "I", "X", "Y"],
       [library("rn3", "NSW", STD)],
     );
-    // The values the compiler before C++ names for library declarations gave
-    expect(out).toBe("3 3 12 10 2 103 88");
+    expect(out).toBe("103 55 42 66 88 103 88");
   });
 
   it("calls through a library interface: library and user implementers, bases, properties", () => {

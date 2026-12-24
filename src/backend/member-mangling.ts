@@ -40,6 +40,7 @@
 
 import { isElementaryType } from "../semantic/type-registry.js";
 import type {
+  ASTNode,
   CompilationUnit,
   FunctionCallExpression,
   InterfaceDeclaration,
@@ -50,6 +51,20 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { RUNTIME_NON_FUNCTION_NAMES } from "./runtime-signatures.js";
+
+/**
+ * Whether the runtime declares a type of this upper-case name (`IEC_INT`): a
+ * variable of the name would hide it in its class or function.
+ */
+function hidesRuntimeType(upper: string): boolean {
+  return upper.startsWith("IEC_") && RUNTIME_NON_FUNCTION_NAMES.has(upper);
+}
+
+/** The C++ name of the pointer a VAR_EXTERNAL is (without a parameter's suffix). */
+export function externalPointerName(name: string): string {
+  return hidesRuntimeType(name.toUpperCase()) ? `${name}_` : name;
+}
 
 /**
  * Upper-cased names of every user-defined type in a compilation unit — function
@@ -214,7 +229,9 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     scopes.push(withMethods(prog.varBlocks, prog.methods, []));
   }
   for (const fn of ast.functions) {
-    scopes.push(withMethods(fn.varBlocks, [], [fn.returnType]));
+    scopes.push(
+      withMethods(fn.varBlocks, [], fn.returnType ? [fn.returnType] : []),
+    );
   }
   const enumTypes = new Set<string>();
   const enumOwners = new Map<string, string[]>();
@@ -323,6 +340,36 @@ export function needsMemberMangling(
   return ctx.memberFunctions?.has(upperMember) === true;
 }
 
+/** The C++ member that holds the VAR_INST variable `name` of METHOD `method`. */
+export function varInstMemberName(method: string, name: string): string {
+  return `__${method}__${name}`;
+}
+
+/** Each VAR_INST variable of `owner`'s methods, `key` its `METHOD.VARIABLE`. */
+export function methodVariablesOf(owner: {
+  methods: readonly MethodDeclaration[];
+}): Array<{
+  key: string;
+  cppName: string;
+  decl: VarDeclaration;
+  block: VarBlock;
+}> {
+  return owner.methods.flatMap((method) =>
+    method.varBlocks
+      .filter((block) => block.blockType === "VAR_INST")
+      .flatMap((block) =>
+        block.declarations.flatMap((decl) =>
+          decl.names.map((name) => ({
+            key: `${method.name}.${name}`.toUpperCase(),
+            cppName: varInstMemberName(method.name, name),
+            decl,
+            block,
+          })),
+        ),
+      ),
+  );
+}
+
 /** The member's C++ name: {@link needsMemberMangling} applied. */
 export function mangledMemberName(
   memberName: string,
@@ -367,6 +414,81 @@ export function collisionsIn(
 }
 
 /**
+ * Adds to `renamedMethods` each METHOD, declared or inherited, whose class uses
+ * the user type of its name: the member function would hide the type there.
+ */
+function renameMethodsHidingTypes(
+  ast: CompilationUnit,
+  isUserDefinedType: (typeName: string) => boolean,
+  libraryBlock: (
+    upper: string,
+    fromLibrary?: string,
+  ) => LibraryMemberNames | undefined,
+  renamedMethods: Map<string, Set<string>>,
+): void {
+  type Owner = {
+    name: string;
+    methods: ReadonlyArray<{ name: string }>;
+    extends?: string | readonly string[] | undefined;
+    implements?: readonly string[] | undefined;
+  };
+  const owners: Array<Owner & ASTNode> = [
+    ...ast.functionBlocks,
+    ...ast.interfaces,
+    ...ast.programs,
+  ];
+  const named = new Map<string, Owner>();
+  for (const o of owners) named.set(o.name.toUpperCase(), o);
+  /** The METHOD names `owner` has, its bases' and interfaces' included. */
+  const methodsOf = (owner: Owner): Set<string> => {
+    const out = new Set<string>();
+    const seen = new Set<string>();
+    const pending: Array<{ name: string; library?: string | undefined }> = [
+      { name: owner.name },
+    ];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      const upper = at.name.slice(at.name.lastIndexOf(".") + 1).toUpperCase();
+      const key = `${at.library ?? ""}|${upper}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const own = at.library === undefined ? named.get(upper) : undefined;
+      if (own !== undefined) {
+        for (const m of own.methods) out.add(m.name.toUpperCase());
+        for (const name of [own.extends ?? [], own.implements ?? []].flat()) {
+          pending.push({ name });
+        }
+        continue;
+      }
+      const block = libraryBlock(upper, at.library);
+      for (const m of block?.methods ?? []) out.add(m.name.toUpperCase());
+      if (block?.extends !== undefined) {
+        pending.push({ name: block.extends, library: block.baseLibrary });
+      }
+    }
+    return out;
+  };
+  for (const owner of owners) {
+    const hiding = [...methodsOf(owner)].filter(isUserDefinedType);
+    if (hiding.length === 0) continue;
+    const used = new Set<string>();
+    walkAST(owner, (node) => {
+      if (node.kind !== "TypeReference") return;
+      const type = node as TypeReference;
+      used.add(type.name.toUpperCase());
+      if (type.elementTypeName !== undefined) {
+        used.add(type.elementTypeName.toUpperCase());
+      }
+    });
+    const upper = owner.name.toUpperCase();
+    for (const method of hiding) {
+      if (!used.has(method)) continue;
+      const methods = renamedMethods.get(upper) ?? new Set<string>();
+      renamedMethods.set(upper, methods.add(method));
+    }
+  }
+}
+
+/**
  * Per scope, the upper-cased variables written exactly as the C++ name another
  * variable or METHOD there gets by renaming (`start_` beside an input `start`
  * emitted `START_` because of a METHOD `start`): C++ would declare one name
@@ -375,8 +497,9 @@ export function collisionsIn(
  * repeats until nothing new is found. A scope is a block with what it
  * inherits (a library's recorded C++ names), its METHODs and VAR_EXTERNALs; a
  * METHOD's or FUNCTION's own variables and parameters beside those (a
- * parameter is renamed in the signature only: calls bind it by position); a
- * STRUCT's fields. A library's names, METHODs and globals are never renamed here, and
+ * parameter is renamed in the signature only: calls bind it by position), an
+ * INTERFACE's METHODs included; a STRUCT's fields. A variable named like a runtime type is renamed in every
+ * scope. A library's names, METHODs and globals are never renamed here, and
  * two variables of one written name are a redeclaration, left alone. The
  * analyzer records the result on the unit; every emitter reads it for the
  * scope it emits ({@link collisionsIn}).
@@ -401,6 +524,14 @@ export function memberNameCollisions(
   const blocks = new Map(
     ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
   );
+  const rename = (scope: string, upper: string): void => {
+    let names = collisions.get(scope);
+    if (names === undefined) {
+      names = new Set();
+      collisions.set(scope, names);
+    }
+    names.add(upper);
+  };
   /** A name as written, its C++ name, the scope that may rename it (none: fixed), and the block declaring it as a METHOD. */
   type Entry = {
     written: string;
@@ -413,13 +544,15 @@ export function memberNameCollisions(
     name: string,
     typeName: string,
     functions: ReadonlySet<string> | undefined,
-  ): string =>
-    mangledMemberName(name, typeName, {
+  ): string => {
+    if (hidesRuntimeType(name.toUpperCase())) rename(scope, name.toUpperCase());
+    return mangledMemberName(name, typeName, {
       isUserDefinedType,
       shadowingNames,
       memberFunctions: functions,
       collisions: collisions.get(scope),
     }).toUpperCase();
+  };
   const declared = (
     scope: string,
     varBlocks: readonly VarBlock[],
@@ -465,14 +598,7 @@ export function memberNameCollisions(
         d.names.map((n) => {
           const upper = n.toUpperCase();
           const shadows = isUserDefinedType(n) && used(d).has(upper);
-          if (shadows) {
-            let names = collisions.get(scope);
-            if (names === undefined) {
-              names = new Set();
-              collisions.set(scope, names);
-            }
-            names.add(upper);
-          }
+          if (shadows || hidesRuntimeType(upper)) rename(scope, upper);
           const renamed =
             (isUserDefinedType(d.type.name) &&
               upper === d.type.name.toUpperCase()) ||
@@ -581,13 +707,8 @@ export function memberNameCollisions(
               ? o
               : undefined;
         if (plain?.scope === undefined) continue;
-        let names = collisions.get(plain.scope);
-        if (names === undefined) {
-          names = new Set();
-          collisions.set(plain.scope, names);
-        }
-        if (names.has(plain.written)) continue;
-        names.add(plain.written);
+        if (collisions.get(plain.scope)?.has(plain.written) === true) continue;
+        rename(plain.scope, plain.written);
         grew = true;
       }
     }
@@ -610,6 +731,22 @@ export function memberNameCollisions(
     }
     return grew;
   };
+  for (const { name, methods } of [...ast.functionBlocks, ...ast.interfaces]) {
+    const hiding = methods
+      .map((m) => m.name.toUpperCase())
+      .filter(hidesRuntimeType);
+    if (hiding.length > 0) {
+      renamedMethods?.set(name.toUpperCase(), new Set(hiding));
+    }
+  }
+  if (renamedMethods !== undefined) {
+    renameMethodsHidingTypes(
+      ast,
+      isUserDefinedType,
+      libraryBlock,
+      renamedMethods,
+    );
+  }
   for (let round = 0; round < 8; round++) {
     let grew = false;
     for (const fb of ast.functionBlocks) {
@@ -633,6 +770,10 @@ export function memberNameCollisions(
         ...others,
       ];
       if (methodLocals(prog.name, prog.methods, members)) grew = true;
+    }
+    // An interface's prototypes: their parameters only
+    for (const itf of ast.interfaces) {
+      if (methodLocals(itf.name, itf.methods, [])) grew = true;
     }
     for (const fn of ast.functions) {
       const upper = fn.name.toUpperCase();

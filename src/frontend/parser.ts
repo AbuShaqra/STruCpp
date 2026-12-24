@@ -12,13 +12,26 @@ import {
   CstNode,
   EOF,
   MismatchedTokenException,
+  NoViableAltException,
+  type IRecognitionException,
   type IToken,
   type TokenType,
 } from "chevrotain";
 import * as tokens from "./lexer.js";
 import { takeGlobalScopeDots } from "./global-scope-operator.js";
-import { keywordsAsNames } from "./keyword-names.js";
-import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
+import {
+  keywordsAsNames,
+  testWordsAsNames,
+  unfinishedTestStatement,
+} from "./keyword-names.js";
+import { misspelledKeyword } from "./misspelled-keywords.js";
+import { FEATURES, type FeatureDef } from "../dialect.js";
+import { acceptedWith } from "../semantic/feature-hints.js";
+import {
+  resolveErrorMessageProvider,
+  shouldUseVerboseErrors,
+  stParserErrorMessageProvider,
+} from "./parser-error-message-provider.js";
 
 /** Contextual keywords accepted as names (derived from keyword metadata). */
 const CONTEXTUAL_KEYWORDS: ReadonlySet<TokenType> = new Set(
@@ -33,6 +46,13 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
   ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
+
+/** The error hooks of Chevrotain's parser that its type declarations leave out. */
+interface ErrorHooks {
+  raiseNoAltException(occurrence: number, description?: string): never;
+  getCurrRuleFullName(): string;
+  SAVE_ERROR(error: IRecognitionException): IRecognitionException;
+}
 
 /**
  * STruC++ Parser for IEC 61131-3 Structured Text.
@@ -61,6 +81,36 @@ export class STParser extends CstParser {
     });
 
     this.performSelfAnalysis();
+  }
+
+  /**
+   * Chevrotain's hook for a failed OR. Its own version lists every token path
+   * of the rule for the message, which costs far more than the parse; the
+   * provider here names the rule and the token only.
+   */
+  protected raiseNoAltException(
+    occurrence: number,
+    customUserDescription: string | undefined,
+  ): never {
+    const hooks = this as unknown as ErrorHooks;
+    if (shouldUseVerboseErrors()) {
+      const inherited = CstParser.prototype as unknown as ErrorHooks;
+      return inherited.raiseNoAltException.call(
+        this,
+        occurrence,
+        customUserDescription,
+      );
+    }
+    const actual = this.LA(1);
+    const previous = this.LA(0);
+    const message = stParserErrorMessageProvider.buildNoViableAltMessage({
+      expectedPathsPerAlt: [],
+      actual: [actual],
+      previous,
+      customUserDescription: customUserDescription ?? "",
+      ruleName: hooks.getCurrRuleFullName(),
+    });
+    throw hooks.SAVE_ERROR(new NoViableAltException(message, actual, previous));
   }
 
   // ==========================================================================
@@ -124,6 +174,10 @@ export class STParser extends CstParser {
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
     this.CONSUME(tokens.Identifier);
+    // A `;` after the header (feature pou_header_semicolon, checked in the analyzer)
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     // VAR blocks, methods and actions interleaved (before body), as in a
     // FUNCTION_BLOCK; the analyzer refuses methods without the feature
     // program_methods. PROPERTY stays out of programs.
@@ -162,15 +216,21 @@ export class STParser extends CstParser {
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
     this.SUBRULE(this.identifierOrKeyword);
-    this.CONSUME(tokens.Colon);
-    // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
-        ALT: (): CstNode => this.SUBRULE(this.arrayType),
-      },
-      { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
-    ]);
+    // No result type: a FUNCTION without a result, called as a statement
+    this.OPTION2(() => {
+      this.CONSUME(tokens.Colon);
+      // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
+      this.OR([
+        {
+          GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+          ALT: (): CstNode => this.SUBRULE(this.arrayType),
+        },
+        { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
+      ]);
+    });
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
+    });
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -219,6 +279,9 @@ export class STParser extends CstParser {
           },
         });
       });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
+      });
       // VAR blocks, methods, properties, actions interleaved (before body)
       this.MANY(() => {
         this.OR2({
@@ -265,6 +328,16 @@ export class STParser extends CstParser {
     this.OPTION(() => {
       this.CONSUME(tokens.Colon);
     });
+    this.MANY({
+      GATE: (): boolean => this.isVarBlockAhead(),
+      DEF: (): void => {
+        const block = this.LA(1);
+        this.SUBRULE(this.methodVarBlock);
+        this.ACTION(() => {
+          this.recordActionVariables(block);
+        });
+      },
+    });
     this.OPTION2(() => {
       this.SUBRULE(this.statementList);
     });
@@ -283,6 +356,16 @@ export class STParser extends CstParser {
       this.SUBRULE2(this.identifierOrKeyword); // action name
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
+      });
+      this.MANY({
+        GATE: (): boolean => this.isVarBlockAhead(),
+        DEF: (): void => {
+          const block = this.LA(1);
+          this.SUBRULE(this.methodVarBlock);
+          this.ACTION(() => {
+            this.recordActionVariables(block);
+          });
+        },
       });
       this.OPTION2(() => {
         this.SUBRULE(this.statementList);
@@ -354,6 +437,9 @@ export class STParser extends CstParser {
           { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
         ]);
       });
+      this.OPTION9(() => {
+        this.CONSUME9(tokens.Semicolon);
+      });
       // Optional VAR_INPUT blocks
       this.MANY(() => {
         this.SUBRULE(this.varBlock);
@@ -418,6 +504,9 @@ export class STParser extends CstParser {
         },
         { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
       ]);
+    });
+    this.OPTION9(() => {
+      this.CONSUME9(tokens.Semicolon);
     });
     // VAR blocks inside method
     this.MANY(() => {
@@ -621,6 +710,11 @@ export class STParser extends CstParser {
     });
   });
 
+  /** `R_EDGE` or `F_EDGE` after the type of an input. */
+  public edgeQualifier = this.RULE("edgeQualifier", () => {
+    this.CONSUME(tokens.Identifier);
+  });
+
   /** `INTERNAL`, accepted where a METHOD or PROPERTY visibility is written. */
   public internalVisibility = this.RULE("internalVisibility", () => {
     this.CONSUME(tokens.Identifier);
@@ -632,6 +726,21 @@ export class STParser extends CstParser {
   /** Feature case_else_anywhere, for the parse in progress. */
   caseElseAnywhere = false;
 
+  /** The first label after each ELSE branch that case_else_anywhere would accept. */
+  labelsAfterElse = new Set<IToken>();
+
+  /** An ACTION is a name and a body (IEC 61131-3 Ed. 3, Action): an error at each VAR block. */
+  private recordActionVariables(block: IToken): void {
+    this.errors = [
+      ...this.errors,
+      new MismatchedTokenException(
+        `An ACTION declares no variables: declare them in the PROGRAM or FUNCTION_BLOCK it belongs to, not in a ${block.image.toUpperCase()} block of its own`,
+        block,
+        block,
+      ),
+    ];
+  }
+
   /** Record one parse error at the first extra `;` after a declaration or header. */
   private recordExtraDeclarationSemicolon(
     extra: IToken,
@@ -639,13 +748,14 @@ export class STParser extends CstParser {
     what: string,
   ): void {
     if (this.repeatedSemicolons) return;
+    const error = new MismatchedTokenException(
+      `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
+      extra,
+      previous,
+    );
     this.errors = [
       ...this.errors,
-      new MismatchedTokenException(
-        `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
-        extra,
-        previous,
-      ),
+      suggesting(error, FEATURES.repeated_semicolons),
     ];
   }
 
@@ -719,17 +829,31 @@ export class STParser extends CstParser {
    * alias that reaches a real compile is still an error, and says so.
    */
   public varDeclaration = this.RULE("varDeclaration", () => {
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.identifierOrKeyword),
+    // A direct variable without a name: `AT %IW6 : INT;`
+    let unnamed = false;
+    this.OPTION4({
+      GATE: () =>
+        this.LA(1).tokenType === tokens.AT &&
+        this.LA(2).tokenType === tokens.DirectAddress,
+      DEF: (): void => {
+        this.CONSUME3(tokens.AT);
+        this.CONSUME3(tokens.DirectAddress);
+        unnamed = true;
+      },
     });
-    this.OPTION(() => {
-      this.CONSUME(tokens.AT);
-      this.OR2([
-        { ALT: () => this.CONSUME(tokens.DirectAddress) },
-        { ALT: () => this.CONSUME(tokens.Identifier) },
-      ]);
-    });
+    if (this.RECORDING_PHASE || !unnamed) {
+      this.AT_LEAST_ONE_SEP({
+        SEP: tokens.Comma,
+        DEF: () => this.SUBRULE(this.identifierOrKeyword),
+      });
+      this.OPTION(() => {
+        this.CONSUME(tokens.AT);
+        this.OR2([
+          { ALT: () => this.CONSUME(tokens.DirectAddress) },
+          { ALT: () => this.CONSUME(tokens.Identifier) },
+        ]);
+      });
+    }
     this.CONSUME(tokens.Colon);
     // Optional POINTER TO prefix (for POINTER TO ARRAY[...] OF REAL etc.)
     this.OPTION5(() => {
@@ -774,7 +898,7 @@ export class STParser extends CstParser {
           // Anonymous subrange: `level : INT(0..100) := 50;`
           this.OPTION6({
             GATE: () =>
-              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(),
+              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(2),
             DEF: () => {
               this.CONSUME(tokens.LParen);
               this.SUBRULE(this.subrangeBounds);
@@ -784,6 +908,15 @@ export class STParser extends CstParser {
         },
       },
     ]);
+    // `x : BOOL R_EDGE;` (Ed. 3): the words are no keywords elsewhere
+    this.MANY9({
+      GATE: (): boolean => {
+        const isEdge = (token: IToken): boolean =>
+          this.isWord(token, "R_EDGE") || this.isWord(token, "F_EDGE");
+        return isEdge(this.LA(1)) && !isEdge(this.LA(0));
+      },
+      DEF: (): CstNode => this.SUBRULE(this.edgeQualifier),
+    });
     // Init arguments of an FB instance, `fb : FB_A(p := 1)` (feature fb_init).
     this.OPTION7({
       GATE: () =>
@@ -1024,6 +1157,18 @@ export class STParser extends CstParser {
     // Semicolon is optional after END_STRUCT END_TYPE (CODESYS tolerance)
     this.OPTION3(() => {
       this.CONSUME(tokens.Semicolon);
+      // `X : INT;;`: one clear error, as after a variable
+      this.OPTION6(() => {
+        const previous = this.LA(0);
+        const extra = this.LA(1);
+        this.CONSUME2(tokens.Semicolon);
+        this.ACTION(() => {
+          this.recordExtraDeclarationSemicolon(extra, previous, "declaration");
+        });
+        this.MANY2(() => {
+          this.CONSUME3(tokens.Semicolon);
+        });
+      });
     });
   });
 
@@ -1167,9 +1312,18 @@ export class STParser extends CstParser {
           {
             ALT: () => {
               // Typed enum: member, member, ...
-              this.AT_LEAST_ONE_SEP({
-                SEP: tokens.Comma,
-                DEF: () => this.SUBRULE(this.enumMember),
+              this.SUBRULE(this.enumMember);
+              this.MANY({
+                GATE: (): boolean =>
+                  this.LA(1).tokenType === tokens.Comma &&
+                  this.LA(2).tokenType !== tokens.RParen,
+                DEF: (): void => {
+                  this.CONSUME(tokens.Comma);
+                  this.SUBRULE2(this.enumMember);
+                },
+              });
+              this.OPTION2(() => {
+                this.CONSUME2(tokens.Comma);
               });
             },
           },
@@ -1189,24 +1343,27 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Lookahead helper to detect if we're parsing a subrange (has ..)
+   * Lookahead for the `..` of a subrange. `first` is the first token of the
+   * bounds; a `..`, comma or `)` inside parentheses or brackets is skipped.
    */
-  private isSubrangeAhead(): boolean {
-    // Look ahead to see if there's a DoubleDot token before RParen or Comma
-    const MAX_LOOKAHEAD = 100;
-    for (let i = 1; i <= MAX_LOOKAHEAD; i++) {
-      const token = this.LA(i);
-      if (token === undefined || token.tokenType === tokens.RParen) {
-        return false;
-      }
-      if (token.tokenType === tokens.DoubleDot) {
-        return true;
-      }
-      if (token.tokenType === tokens.Comma) {
+  private isSubrangeAhead(first = 1): boolean {
+    let depth = 0;
+    for (let i = first; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.LParen || type === tokens.LBracket) {
+        depth++;
+      } else if (type === tokens.RParen || type === tokens.RBracket) {
+        if (--depth < 0) return false;
+      } else if (type === tokens.DoubleDot) {
+        if (depth === 0) return true;
+      } else if (
+        type === tokens.Semicolon ||
+        type === EOF ||
+        (type === tokens.Comma && depth === 0)
+      ) {
         return false;
       }
     }
-    return false;
   }
 
   /**
@@ -1214,13 +1371,21 @@ export class STParser extends CstParser {
    */
   public arrayType = this.RULE("arrayType", () => {
     this.CONSUME(tokens.ARRAY);
-    this.CONSUME(tokens.LBracket);
+    const open = this.CONSUME(tokens.LBracket);
+    const variable: boolean[] = [this.isStarDimensionAhead()];
     this.SUBRULE(this.arrayDimension);
     this.MANY(() => {
       this.CONSUME(tokens.Comma);
+      variable.push(this.isStarDimensionAhead());
       this.SUBRULE2(this.arrayDimension);
     });
     this.CONSUME(tokens.RBracket);
+    if (new Set(variable).size > 1) {
+      this.refuse(
+        "An ARRAY mixes '*' with fixed bounds: '*' stands for every dimension or for none",
+        open,
+      );
+    }
     this.CONSUME(tokens.OF);
     // `ARRAY[..] OF ARRAY[..] OF T`: an array of arrays, as TwinCAT and CODESYS
     // write it; lowered to a TYPE by lowerInlineArrayElements.
@@ -1272,7 +1437,7 @@ export class STParser extends CstParser {
         ["POINTER", "REF_TO", "REFERENCE_TO"].every(
           (prefix) => type.children[prefix] === undefined,
         ) &&
-        this.isSubrangeAhead(),
+        this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME(tokens.LParen);
         this.SUBRULE(this.subrangeBounds);
@@ -1385,7 +1550,7 @@ export class STParser extends CstParser {
         this.LA(2).tokenType !== tokens.RParen &&
         this.LA(3).tokenType !== tokens.Assign &&
         this.LA(3).tokenType !== tokens.Comma &&
-        !this.isSubrangeAhead(),
+        !this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME7(tokens.LParen);
         this.SUBRULE(this.expression);
@@ -1447,15 +1612,70 @@ export class STParser extends CstParser {
     () => {
       this.CONSUME(tokens.CONFIGURATION);
       this.CONSUME(tokens.Identifier);
-      this.MANY(() => {
-        this.OR([
-          { ALT: () => this.SUBRULE(this.varBlock) },
-          { ALT: () => this.SUBRULE(this.resourceDeclaration) },
-        ]);
+      this.MANY({
+        GATE: (): boolean =>
+          this.LA(1).tokenType !== tokens.Identifier ||
+          this.isWord(this.LA(1), "VAR_ACCESS") ||
+          this.isWord(this.LA(1), "VAR_CONFIG"),
+        DEF: (): void => {
+          this.OR([
+            { ALT: (): CstNode => this.SUBRULE(this.varBlock) },
+            { ALT: (): CstNode => this.SUBRULE(this.resourceDeclaration) },
+            // Parsed so the project model refuses them by name
+            { ALT: (): CstNode => this.SUBRULE(this.taskDeclaration) },
+            { ALT: (): CstNode => this.SUBRULE(this.programInstance) },
+            {
+              GATE: (): boolean => this.isWord(this.LA(1), "VAR_ACCESS"),
+              ALT: (): CstNode => this.SUBRULE(this.accessVarBlock),
+            },
+            {
+              GATE: (): boolean => this.isWord(this.LA(1), "VAR_CONFIG"),
+              ALT: (): CstNode => this.SUBRULE(this.configVarBlock),
+            },
+          ]);
+        },
       });
       this.CONSUME(tokens.END_CONFIGURATION);
     },
   );
+
+  /** `VAR_ACCESS name : R.p.x : INT READ_WRITE; END_VAR` (not supported). */
+  public accessVarBlock = this.RULE("accessVarBlock", () => {
+    this.CONSUME(tokens.Identifier); // VAR_ACCESS
+    this.MANY(() => {
+      this.CONSUME2(tokens.Identifier);
+      this.CONSUME(tokens.Colon);
+      this.SUBRULE(this.variable);
+      this.CONSUME2(tokens.Colon);
+      this.SUBRULE(this.dataType);
+      this.OPTION(() => this.CONSUME3(tokens.Identifier)); // READ_ONLY, READ_WRITE
+      this.CONSUME(tokens.Semicolon);
+    });
+    this.CONSUME(tokens.END_VAR);
+  });
+
+  /** `VAR_CONFIG R.p.x AT %IW2 : INT := 5; END_VAR` (not supported). */
+  public configVarBlock = this.RULE("configVarBlock", () => {
+    this.CONSUME(tokens.Identifier); // VAR_CONFIG
+    this.MANY(() => {
+      this.SUBRULE(this.variable);
+      this.OPTION(() => {
+        this.CONSUME(tokens.AT);
+        this.CONSUME(tokens.DirectAddress);
+      });
+      this.CONSUME(tokens.Colon);
+      this.OR([
+        { ALT: (): CstNode => this.SUBRULE(this.arrayType) },
+        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+      ]);
+      this.OPTION2(() => {
+        this.CONSUME(tokens.Assign);
+        this.SUBRULE(this.initializerExpression);
+      });
+      this.CONSUME(tokens.Semicolon);
+    });
+    this.CONSUME(tokens.END_VAR);
+  });
 
   /**
    * RESOURCE declaration
@@ -1499,6 +1719,13 @@ export class STParser extends CstParser {
    */
   public programInstance = this.RULE("programInstance", () => {
     this.CONSUME(tokens.PROGRAM);
+    // RETAIN and the list after the type are refused by the project model
+    this.OPTION2(() => {
+      this.OR([
+        { ALT: (): IToken => this.CONSUME(tokens.RETAIN) },
+        { ALT: (): IToken => this.CONSUME(tokens.NON_RETAIN) },
+      ]);
+    });
     this.CONSUME(tokens.Identifier);
     this.OPTION(() => {
       this.CONSUME(tokens.WITH);
@@ -1506,7 +1733,34 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.Colon);
     this.CONSUME3(tokens.Identifier);
+    this.OPTION3(() => this.SUBRULE(this.programElements));
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /** `(x := a, y => b, fb1 WITH T2)` after the type of a program instance. */
+  public programElements = this.RULE("programElements", () => {
+    this.CONSUME(tokens.LParen);
+    this.MANY_SEP({
+      SEP: tokens.Comma,
+      DEF: (): void => {
+        this.OR([
+          {
+            GATE: (): boolean => this.LA(2).tokenType === tokens.WITH,
+            ALT: (): void => {
+              this.CONSUME(tokens.Identifier);
+              this.CONSUME(tokens.WITH);
+              this.CONSUME2(tokens.Identifier);
+            },
+          },
+          {
+            ALT: (): void => {
+              this.SUBRULE(this.argument);
+            },
+          },
+        ]);
+      },
+    });
+    this.CONSUME(tokens.RParen);
   });
 
   // ==========================================================================
@@ -1537,6 +1791,11 @@ export class STParser extends CstParser {
           ALT: () => this.SUBRULE(this.labeledStatement),
           GATE: () => this.isStatementLabelAhead(),
         },
+        // `JMP label;`: parsed so that one error says ST has no jump.
+        {
+          ALT: (): CstNode => this.SUBRULE(this.jumpStatement),
+          GATE: (): boolean => this.isJumpAhead(),
+        },
         // `F().a := v;`: parsed so the type checker refuses the write.
         {
           ALT: (): CstNode => this.SUBRULE(this.callResultWriteStatement),
@@ -1556,6 +1815,11 @@ export class STParser extends CstParser {
         {
           ALT: () => this.SUBRULE(this.refAssignStatement),
           GATE: () => this.isRefAssignAhead(),
+        },
+        // `THIS^();`: parsed so that one error says what is wrong with it.
+        {
+          ALT: (): CstNode => this.SUBRULE(this.thisBodyCallStatement),
+          GATE: (): boolean => this.isThisBodyCallAhead(),
         },
         {
           ALT: () => this.SUBRULE(this.thisStatement),
@@ -1638,6 +1902,14 @@ export class STParser extends CstParser {
           GATE: () => this.LA(1).tokenType === tokens.ADVANCE_TIME,
         },
         {
+          ALT: () => this.SUBRULE(this.mockVerifyStatement),
+          GATE: () => this.isMockVerifyAhead(),
+        },
+        {
+          ALT: () => this.SUBRULE(this.mockStatement),
+          GATE: () => this.isMockAhead(),
+        },
+        {
           // Empty statement (bare semicolon) — tolerates ELSE; and similar CODESYS patterns
           ALT: () => this.CONSUME2(tokens.Semicolon),
           GATE: () => this.LA(1).tokenType === tokens.Semicolon,
@@ -1645,6 +1917,22 @@ export class STParser extends CstParser {
       ],
       IGNORE_AMBIGUITIES: true,
     });
+  });
+
+  private isThisBodyCallAhead(): boolean {
+    if (this.LA(1).tokenType !== tokens.THIS) return false;
+    const next = this.LA(2).tokenType === tokens.Caret ? 3 : 2;
+    return this.LA(next).tokenType === tokens.LParen;
+  }
+
+  /** `THIS^(args);`, `THIS(args);`: a call of the block's own body. */
+  public thisBodyCallStatement = this.RULE("thisBodyCallStatement", () => {
+    this.CONSUME(tokens.THIS);
+    this.OPTION(() => this.CONSUME(tokens.Caret));
+    this.CONSUME(tokens.LParen);
+    this.OPTION2(() => this.SUBRULE(this.argumentList));
+    this.CONSUME(tokens.RParen);
+    this.CONSUME(tokens.Semicolon);
   });
 
   /**
@@ -1666,7 +1954,11 @@ export class STParser extends CstParser {
       {
         // Assignment: THIS.member := expression;
         ALT: () => {
-          this.CONSUME(tokens.Assign);
+          this.assignOperator();
+          this.MANY2({
+            GATE: (): boolean => this.isAssignTargetTailAhead(),
+            DEF: () => this.SUBRULE(this.assignTargetTail),
+          });
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.Semicolon);
         },
@@ -1760,6 +2052,7 @@ export class STParser extends CstParser {
     return (
       third === tokens.Assign ||
       third === tokens.RefAssign ||
+      third === tokens.AssignAttempt ||
       third === tokens.OutputAssign ||
       third === tokens.Dot ||
       third === tokens.LBracket ||
@@ -1827,6 +2120,7 @@ export class STParser extends CstParser {
     if (
       first !== tokens.THIS &&
       first !== tokens.SUPER &&
+      first !== tokens.DirectAddress &&
       !this.isIdentifierToken(first) &&
       !this.isIdentifierOrKeywordToken(first)
     ) {
@@ -1892,6 +2186,15 @@ export class STParser extends CstParser {
       this.isIdentifierOrKeywordToken(this.LA(1).tokenType) &&
       (this.LA(2).tokenType === tokens.Assign ||
         this.LA(2).tokenType === tokens.OutputAssign)
+    );
+  }
+
+  /** `NOT q =>`: an output captured as its complement. */
+  private isNegatedOutputAhead(): boolean {
+    return (
+      this.LA(1).tokenType === tokens.NOT &&
+      this.isIdentifierOrKeywordToken(this.LA(2).tokenType) &&
+      this.LA(3).tokenType === tokens.OutputAssign
     );
   }
 
@@ -1983,6 +2286,11 @@ export class STParser extends CstParser {
    * long label lists.
    */
   private isCaseLabelStart(): boolean {
+    // `MOD(7, 4)`: the operator's name as a function call
+    const callAt = (i: number): boolean =>
+      [tokens.MOD, tokens.AND, tokens.OR, tokens.XOR].includes(
+        this.LA(i).tokenType,
+      ) && this.LA(i + 1).tokenType === tokens.LParen;
     const la1Type = this.LA(1).tokenType;
     // Case labels must start with a value expression: integer literal,
     // identifier, contextual keyword, typed literal (INT#-7) or typed enum
@@ -1997,6 +2305,7 @@ export class STParser extends CstParser {
       la1Type !== tokens.WideStringLiteral &&
       la1Type !== tokens.TypedStringLiteral &&
       la1Type !== tokens.LParen &&
+      !callAt(1) &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;
@@ -2017,6 +2326,7 @@ export class STParser extends CstParser {
         t === EOF ||
         t === tokens.Assign ||
         t === tokens.RefAssign ||
+        t === tokens.AssignAttempt ||
         t === tokens.Semicolon ||
         t === tokens.END_CASE ||
         t === tokens.ELSE
@@ -2036,6 +2346,10 @@ export class STParser extends CstParser {
         continue;
       } else if (OPERATOR_KEYWORDS.has(t)) {
         if (needValue) {
+          if (callAt(i)) {
+            previousPrefix = undefined;
+            continue;
+          }
           if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
             needValue = false;
             previousPrefix = undefined;
@@ -2092,6 +2406,7 @@ export class STParser extends CstParser {
     return (
       next !== tokens.Assign &&
       next !== tokens.RefAssign &&
+      next !== tokens.AssignAttempt &&
       next !== tokens.Dot &&
       next !== tokens.LBracket &&
       next !== tokens.LParen &&
@@ -2344,7 +2659,11 @@ export class STParser extends CstParser {
       this.OR3([
         {
           ALT: (): void => {
-            this.CONSUME(tokens.Assign);
+            this.assignOperator();
+            this.MANY2({
+              GATE: (): boolean => this.isAssignTargetTailAhead(),
+              DEF: () => this.SUBRULE(this.assignTargetTail),
+            });
             this.SUBRULE(this.expression);
           },
         },
@@ -2415,6 +2734,26 @@ export class STParser extends CstParser {
     return (
       next === tokens.Caret || next === tokens.Dot || next === tokens.LParen
     );
+  }
+
+  /** The forms parsed only to be refused with one message, in source order. */
+  public refusals: Array<{ message: string; line: number; column: number }> =
+    [];
+
+  /** Report `message` at `at` as an error of the parse. */
+  private refuse(message: string, at: IToken): void {
+    this.ACTION(() => {
+      this.refusals.push({
+        message,
+        line: at.startLine ?? 1,
+        column: at.startColumn ?? 1,
+      });
+    });
+  }
+
+  /** `*` as an ARRAY's dimension next. */
+  private isStarDimensionAhead(): boolean {
+    return this.LA(1).tokenType === tokens.Star;
   }
 
   /** A further step of an access path next: `.name`, `.0`, `[i]` or `^`. */
@@ -2581,11 +2920,15 @@ export class STParser extends CstParser {
         ) {
           return true;
         }
-        if (type === tokens.Assign || type === tokens.RefAssign) {
+        if (
+          type === tokens.Assign ||
+          type === tokens.RefAssign ||
+          type === tokens.AssignAttempt
+        ) {
           return (
             selectorAfterCall ||
             (callClosed &&
-              type === tokens.Assign &&
+              type !== tokens.RefAssign &&
               this.LA(i - 1).tokenType === tokens.RParen)
           );
         }
@@ -2637,6 +2980,7 @@ export class STParser extends CstParser {
         if (
           type === tokens.Assign ||
           type === tokens.RefAssign ||
+          type === tokens.AssignAttempt ||
           type === tokens.Colon
         ) {
           return false;
@@ -2682,8 +3026,13 @@ export class STParser extends CstParser {
       this.OR([
         { ALT: (): IToken => this.CONSUME(tokens.Assign) },
         { ALT: (): IToken => this.CONSUME(tokens.RefAssign) },
+        { ALT: (): IToken => this.CONSUME(tokens.AssignAttempt) },
         { ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator) },
       ]);
+      this.MANY({
+        GATE: (): boolean => this.isAssignTargetTailAhead(),
+        DEF: () => this.SUBRULE(this.assignTargetTail),
+      });
       this.SUBRULE(this.expression);
       this.CONSUME(tokens.Semicolon);
     },
@@ -2750,14 +3099,22 @@ export class STParser extends CstParser {
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
     this.SUBRULE(this.variable);
-    this.CONSUME(tokens.Assign);
+    this.assignOperator();
     this.MANY({
-      GATE: this.BACKTRACK(this.assignTargetTail),
+      GATE: (): boolean => this.isAssignTargetTailAhead(),
       DEF: () => this.SUBRULE(this.assignTargetTail),
     });
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
   });
+
+  /** `:=`, or the assignment attempt `?=`; once in a rule. */
+  private assignOperator(): void {
+    this.OR9([
+      { ALT: (): IToken => this.CONSUME9(tokens.Assign) },
+      { ALT: (): IToken => this.CONSUME9(tokens.AssignAttempt) },
+    ]);
+  }
 
   /** TwinCAT `target S= value;` or `target R= value;`. */
   public setResetAssignmentStatement = this.RULE(
@@ -2778,9 +3135,55 @@ export class STParser extends CstParser {
 
   /** One extra `target :=` link in a chained assignment (`… := target := …`). */
   public assignTargetTail = this.RULE("assignTargetTail", () => {
-    this.SUBRULE(this.variable);
+    this.OR({
+      DEF: [
+        {
+          GATE: (): boolean => this.isSelfOrCallTargetAhead(),
+          ALT: (): CstNode => this.SUBRULE(this.callResultTarget),
+        },
+        { ALT: (): CstNode => this.SUBRULE(this.variable) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
     this.CONSUME(tokens.Assign);
   });
+
+  /** After an assignment operator: another `target :=`. A chain is written with `:=` only. */
+  private isAssignTargetTailAhead(): boolean {
+    if (this.LA(0).tokenType !== tokens.Assign) return false;
+    return (
+      this.isSelfOrCallTargetAhead() ||
+      this.BACKTRACK(this.assignTargetTail).call(this)
+    );
+  }
+
+  /** `THIS^.a :=`, `SUPER.a :=`, `f.M().a :=`: a target the rule `variable` does not take. */
+  private isSelfOrCallTargetAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    let other = first === tokens.THIS || first === tokens.SUPER;
+    if (!other && !this.isIdentifierOrKeywordToken(first)) return false;
+    let i = 2;
+    for (;;) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.Assign) return other;
+      if (type === tokens.Dot) {
+        i += 2;
+      } else if (type === tokens.Caret) {
+        i++;
+      } else if (type === tokens.LParen || type === tokens.LBracket) {
+        other ||= type === tokens.LParen;
+        let depth = 0;
+        do {
+          const inner = this.LA(i++).tokenType;
+          if (inner === EOF || inner === tokens.Semicolon) return false;
+          if (inner === tokens.LParen || inner === tokens.LBracket) depth++;
+          if (inner === tokens.RParen || inner === tokens.RBracket) depth--;
+        } while (depth > 0);
+      } else {
+        return false;
+      }
+    }
+  }
 
   /**
    * IF statement
@@ -2834,6 +3237,14 @@ export class STParser extends CstParser {
       DEF: () => {
         this.CONSUME(tokens.ELSE);
         this.SUBRULE(this.statementList);
+        this.ACTION(() => {
+          if (
+            this.LA(1).tokenType !== tokens.END_CASE &&
+            this.isCaseLabelStart()
+          ) {
+            this.labelsAfterElse.add(this.LA(1));
+          }
+        });
       },
     });
     this.CONSUME(tokens.END_CASE);
@@ -2887,6 +3298,35 @@ export class STParser extends CstParser {
     this.SUBRULE(this.statement);
   });
 
+  /** `JMP label;`, refused where it is parsed: labels are accepted, jumps are not. */
+  public jumpStatement = this.RULE("jumpStatement", () => {
+    const jump = this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
+    this.CONSUME(tokens.Semicolon);
+    this.ACTION(() => {
+      this.errors = [
+        ...this.errors,
+        new MismatchedTokenException(
+          "JMP is not supported; use IF, EXIT, CONTINUE or RETURN",
+          jump,
+          this.LA(0),
+        ),
+      ];
+    });
+  });
+
+  /** True at `JMP label;`, JMP being no name of a variable or call there. */
+  private isJumpAhead(): boolean {
+    const label = this.LA(2).tokenType;
+    return (
+      this.LA(1).tokenType === tokens.Identifier &&
+      this.LA(1).image.toUpperCase() === "JMP" &&
+      (this.isIdentifierOrKeywordToken(label) ||
+        this.isIdentifierToken(label)) &&
+      this.LA(3).tokenType === tokens.Semicolon
+    );
+  }
+
   /** True when `Identifier :` starts a labeled statement (but not `:=`). */
   private isStatementLabelAhead(): boolean {
     const first = this.LA(1).tokenType;
@@ -2904,7 +3344,25 @@ export class STParser extends CstParser {
    */
   public forStatement = this.RULE("forStatement", () => {
     this.CONSUME(tokens.FOR);
-    this.CONSUME(tokens.Identifier);
+    const first = this.LA(1);
+    const own = first.tokenType === tokens.THIS;
+    this.OPTION5({
+      GATE: (): boolean => own,
+      DEF: () => this.CONSUME(tokens.THIS),
+    });
+    if (this.RECORDING_PHASE || !own) this.CONSUME(tokens.Identifier);
+    // Parsed whole, so that one message says what is wrong with it
+    const plain = !own && !this.isMemberStepAhead();
+    this.OPTION({
+      GATE: (): boolean => this.isMemberStepAhead(),
+      DEF: () => this.SUBRULE(this.memberSteps),
+    });
+    if (!plain) {
+      this.refuse(
+        "The control variable of a FOR must be a plain variable, not a member or an element",
+        first,
+      );
+    }
     this.CONSUME(tokens.Assign);
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.TO);
@@ -3124,11 +3582,11 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Power expression
+   * Power expression: `a ** b ** c` is `(a ** b) ** c` (Ed. 3, Power_Expr)
    */
   public powerExpression = this.RULE("powerExpression", () => {
     this.SUBRULE(this.unaryExpression);
-    this.OPTION(() => {
+    this.MANY(() => {
       this.CONSUME(tokens.Power);
       this.SUBRULE2(this.unaryExpression);
     });
@@ -3542,10 +4000,22 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Variable reference (with optional array subscripts and field access)
+   * Variable reference (with optional array subscripts and field access), by
+   * name or by direct address (`%IW6`)
    */
   public variable = this.RULE("variable", () => {
-    this.SUBRULE(this.identifierOrKeyword);
+    this.OR2([
+      {
+        ALT: (): void => {
+          this.SUBRULE(this.identifierOrKeyword);
+        },
+      },
+      {
+        ALT: (): void => {
+          this.CONSUME(tokens.DirectAddress);
+        },
+      },
+    ]);
     this.MANY(() => {
       this.OR([
         {
@@ -3617,13 +4087,18 @@ export class STParser extends CstParser {
 
   /**
    * Single argument (positional or named). A named argument may omit its
-   * value (`X := ,`, `Y => )`).
+   * value (`X := ,`, `Y => )`), and `NOT` may stand before an output's name.
    */
   public argument = this.RULE("argument", () => {
     this.OR([
       {
-        GATE: (): boolean => this.isNamedArgumentAhead(),
+        GATE: (): boolean =>
+          this.isNamedArgumentAhead() || this.isNegatedOutputAhead(),
         ALT: (): void => {
+          this.OPTION2({
+            GATE: (): boolean => this.isNegatedOutputAhead(),
+            DEF: (): IToken => this.CONSUME(tokens.NOT),
+          });
           this.SUBRULE(this.identifierOrKeyword);
           this.OR2([
             { ALT: () => this.CONSUME(tokens.Assign) },
@@ -3792,6 +4267,11 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Semicolon);
   });
 
+  /** The token the parser stands before. */
+  nextToken(): IToken {
+    return this.LA(1);
+  }
+
   /**
    * Lookahead helper to detect if next token is an ASSERT_* keyword
    */
@@ -3834,7 +4314,7 @@ export class STParser extends CstParser {
         // MOCK instance.path ;
         ALT: () => {
           this.CONSUME2(tokens.MOCK);
-          this.SUBRULE(this.qualifiedIdentifier);
+          this.SUBRULE(this.variable);
           this.CONSUME2(tokens.Semicolon);
         },
       },
@@ -3851,7 +4331,7 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME(tokens.MOCK_VERIFY_CALL_COUNT);
           this.CONSUME(tokens.LParen);
-          this.SUBRULE(this.qualifiedIdentifier);
+          this.SUBRULE(this.variable);
           this.CONSUME(tokens.Comma);
           this.SUBRULE(this.expression);
           this.CONSUME(tokens.RParen);
@@ -3864,24 +4344,12 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME2(tokens.MOCK_VERIFY_CALLED);
           this.CONSUME2(tokens.LParen);
-          this.SUBRULE2(this.qualifiedIdentifier);
+          this.SUBRULE2(this.variable);
           this.CONSUME2(tokens.RParen);
           this.CONSUME2(tokens.Semicolon);
         },
       },
     ]);
-  });
-
-  /**
-   * Qualified identifier: Identifier (.Identifier)*
-   * Used for mock instance paths like ctrl.sensor or ctrl.subsystem.valve
-   */
-  public qualifiedIdentifier = this.RULE("qualifiedIdentifier", () => {
-    this.CONSUME(tokens.Identifier);
-    this.MANY(() => {
-      this.CONSUME(tokens.Dot);
-      this.CONSUME2(tokens.Identifier);
-    });
   });
 
   /**
@@ -3903,10 +4371,18 @@ export class STParser extends CstParser {
   }
 }
 
+let sourceParserInstance: STParser | undefined;
+
 /**
- * Singleton parser instance for source files.
+ * Singleton parser instance for source files, built on first use as the one
+ * for test files is.
+ *
+ * @returns The shared source-file parser
  */
-export const parser = new STParser();
+export function getParser(): STParser {
+  sourceParserInstance ??= new STParser();
+  return sourceParserInstance;
+}
 
 let testParserInstance: STParser | undefined;
 
@@ -3931,6 +4407,80 @@ export interface ParseOptions {
   repeatedSemicolons?: boolean;
   /** Feature case_else_anywhere. */
   caseElseAnywhere?: boolean;
+}
+
+/** `error` with the feature that accepts the form, read by toCompileErrors. */
+function suggesting(
+  error: IRecognitionException,
+  feature: FeatureDef,
+): IRecognitionException {
+  return Object.assign(error, { suggestion: acceptedWith(feature) });
+}
+
+/** Name the keyword meant by `ENDIF`, `END IF` or `ELSEIF` at `error` or just before it. */
+function suggestKeyword(
+  error: IRecognitionException & { previousToken?: IToken },
+  input: IToken[],
+): void {
+  const next =
+    error.token.image.toUpperCase() === "END"
+      ? input[input.indexOf(error.token) + 1]
+      : undefined;
+  const suggestion =
+    misspelledKeyword(error.token, next) ??
+    misspelledKeyword(error.previousToken);
+  if (suggestion !== undefined && !("suggestion" in error)) {
+    Object.assign(error, { suggestion });
+  }
+}
+
+/**
+ * The errors of `parser` over `input`, each at a form a feature would accept
+ * with that feature named (a leading dot, a label after ELSE in a CASE), or at
+ * a misspelled keyword with the keyword named.
+ */
+function withFeatureNames(
+  parser: STParser,
+  input: IToken[],
+  options: ParseOptions,
+): IRecognitionException[] {
+  const { errors } = parser;
+  if (errors.length === 0) return errors;
+  const dots = new Set(
+    options.globalScopeOperator === true
+      ? []
+      : takeGlobalScopeDots(input).dots.values(),
+  );
+  for (const error of errors) {
+    const feature = dots.has(error.token)
+      ? FEATURES.global_scope_operator
+      : parser.labelsAfterElse.has(error.token)
+        ? FEATURES.case_else_anywhere
+        : undefined;
+    if (feature !== undefined) suggesting(error, feature);
+    else suggestKeyword(error, input);
+  }
+  return errors;
+}
+
+/** Whether `e` is the overflow of the call stack in a parse of deep nesting. */
+export function nestedTooDeeply(e: unknown): boolean {
+  return e instanceof RangeError && /call stack/i.test(e.message);
+}
+
+/** The CST `rule` of `parser` gives, or the one error of a source nested too deeply, where the parse stopped. */
+function parseNested(
+  parser: STParser,
+  rule: () => CstNode,
+): { cst: CstNode | null; tooDeep?: unknown[] } {
+  try {
+    return { cst: rule() };
+  } catch (e) {
+    if (!nestedTooDeeply(e)) throw e;
+    const message =
+      "Nested too deeply to be compiled: split the expression or statement here into several";
+    return { cst: null, tooDeep: [{ message, token: parser.nextToken() }] };
+  }
 }
 
 /**
@@ -3963,14 +4513,24 @@ export function parse(
       ? takeGlobalScopeDots(named)
       : { tokens: named, dots: new Map<string, IToken>() };
 
+  const parser = getParser();
   parser.input = scoped.tokens;
   parser.repeatedSemicolons = options.repeatedSemicolons === true;
   parser.caseElseAnywhere = options.caseElseAnywhere === true;
-  const cst = parser.compilationUnit();
+  parser.labelsAfterElse.clear();
+  parser.refusals = [];
+  const { cst, tooDeep } = parseNested(parser, () => parser.compilationUnit());
 
   return {
     cst,
-    errors: [...lexResult.errors, ...parser.errors],
+    errors: [
+      ...tokens.missingQuoteErrors(lexResult, parser.errors),
+      ...lexResult.errors,
+      ...(tooDeep ?? [
+        ...withFeatureNames(parser, named, options),
+        ...parser.refusals,
+      ]),
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,
@@ -3998,7 +4558,8 @@ export function parseTestSource(
   globalDots: ReadonlyMap<string, IToken>;
 } {
   const lexResult = tokens.tokenizeTest(source);
-  const named = keywordsAsNames(lexResult.tokens);
+  const words = testWordsAsNames(lexResult.tokens);
+  const named = keywordsAsNames(words);
   const scoped =
     options.globalScopeOperator === true
       ? takeGlobalScopeDots(named)
@@ -4008,11 +4569,28 @@ export function parseTestSource(
   testParser.input = scoped.tokens;
   testParser.repeatedSemicolons = options.repeatedSemicolons === true;
   testParser.caseElseAnywhere = options.caseElseAnywhere === true;
-  const cst = testParser.testFile();
+  testParser.labelsAfterElse.clear();
+  testParser.refusals = [];
+  const { cst, tooDeep } = parseNested(testParser, () => testParser.testFile());
+  // What the parser reports from an unfinished statement on follows from it
+  const unfinished =
+    testParser.errors.length > 0 ? unfinishedTestStatement(words) : undefined;
+  const reported = withFeatureNames(testParser, named, options);
+  const parserErrors =
+    unfinished === undefined
+      ? reported
+      : [
+          ...reported.filter((e) => e.token.startOffset < unfinished.start),
+          unfinished,
+        ];
 
   return {
     cst,
-    errors: [...lexResult.errors, ...testParser.errors],
+    errors: [
+      ...tokens.missingQuoteErrors(lexResult, testParser.errors),
+      ...lexResult.errors,
+      ...(tooDeep ?? [...parserErrors, ...testParser.refusals]),
+    ],
     pragmas: lexResult.groups[tokens.PRAGMA_GROUP] ?? [],
     tokens: lexResult.tokens,
     globalDots: scoped.dots,

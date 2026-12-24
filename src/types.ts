@@ -135,6 +135,13 @@ export interface CompileOptions {
   usedNames?: readonly string[];
 
   /**
+   * The parsed test files of a test build. A library declaration one of them
+   * names past another of its name (`LB.F`) is compiled in under a name of its
+   * own, as where the sources write it. They are not changed.
+   */
+  testFiles?: readonly import("./frontend/ast.js").TestFile[];
+
+  /**
    * The generated C++ is built with STRUCPP_THREADED (each task on its own
    * thread). The warnings about a shared global reached by reference then
    * apply even to a single-task CONFIGURATION. The CLI sets it for `--build`
@@ -165,6 +172,9 @@ export interface CompileOptions {
 
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
+
+  /** With `libraryName`: the ST namespace its sources may qualify its own names by. */
+  libraryStNamespace?: string;
 
   /**
    * Keep each POU's declared name in the C++ even when it collides with a
@@ -338,8 +348,18 @@ export interface CompileResult {
     { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
 
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the global
+   * instances with FB_init work that the code of each FUNCTION (key `()`) and
+   * FUNCTION_BLOCK (CODE_KEYS) reads, by upper-case name.
+   */
+  fbInitCodeReads?: Map<string, Record<string, string[]>>;
+
   /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
+
+  /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
+  fbExitTypes?: Set<string>;
 
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;
@@ -373,6 +393,13 @@ export interface CompileResult {
 
   /** Declarations a compiled library exports that are another library's. */
   libraryReexports?: readonly import("./library/library-merged-declarations.js").LibraryReexport[];
+
+  /**
+   * With cppNamesAsDeclared: the libraries as this compile named them. One
+   * whose declaration it uses beside an earlier library's of the name records
+   * a `cppName` for it (clash-renames.ts).
+   */
+  usedLibraries?: readonly import("./library/library-manifest.js").StlibArchive[];
 
   /**
    * Per-project debugger pointer-table C++ source. Write to

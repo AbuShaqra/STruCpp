@@ -11,7 +11,7 @@
 import type { CompilationUnit, VarBlock } from "../frontend/ast.js";
 import type { ProjectModel } from "../project-model.js";
 import type { LineMapEntry } from "../types.js";
-import { getProjectNamespace } from "../project-model.js";
+import { getProjectNamespace, instanceMemberName } from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import {
   mangledMemberName,
@@ -246,6 +246,8 @@ interface ProgramInfo {
   programType?: string;
   /** Task interval in nanoseconds (0 = REPL applies 20ms default) */
   intervalNs: number;
+  /** Its task is never started. */
+  notStarted?: true;
   /** The task that runs the program, named in a run-time fault */
   task?: string;
 }
@@ -301,7 +303,7 @@ function emitProgramDescriptorsAndMain(
   lines.push(`static ProgramDescriptor programs[] = {`);
   for (const prog of programs) {
     lines.push(
-      `    {"${prog.displayName}", &${prog.instanceExpr}, ${prog.varsDescName}, ${prog.vars.length}, ${prog.intervalNs}LL${prog.task !== undefined ? `, "${prog.task}"` : ""}},`,
+      `    {"${prog.displayName}", &${prog.instanceExpr}, ${prog.varsDescName}, ${prog.vars.length}, ${prog.intervalNs}LL${prog.task !== undefined ? `, "${prog.task}"${prog.notStarted === true ? ", true" : ""}` : ""}},`,
     );
   }
   lines.push("};");
@@ -394,12 +396,13 @@ function generateWithConfiguration(
           inst.programType.toUpperCase(),
         );
         programs.push({
-          displayName: inst.instanceName,
+          displayName: instanceMemberName(inst),
           programType: inst.programType,
-          instanceExpr: `${configInstanceVar}.${inst.instanceName}`,
-          varsDescName: `vars_${inst.instanceName}`,
+          instanceExpr: `${configInstanceVar}.${instanceMemberName(inst)}`,
+          varsDescName: `vars_${instanceMemberName(inst)}`,
           vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],
           intervalNs,
+          ...(task.notStarted === true ? { notStarted: true as const } : {}),
           task: task.name,
         });
       }

@@ -6,15 +6,21 @@
  * name and not through the unqualified global namespace.
  * `{attribute 'strict'}` on a TYPE enumeration: it takes its own values only
  * and no arithmetic.
+ * `{attribute 'linkalways'}` on a POU or a top-level VAR_GLOBAL block: it is
+ * compiled though no PROGRAM uses it.
+ * `{attribute 'enable_dynamic_creation'}` on a FUNCTION_BLOCK or TYPE: `__NEW`
+ * may create it.
  */
 
 import type { IToken } from "chevrotain";
 import type {
+  ASTNode,
   CompilationUnit,
   TypeDeclaration,
   VarBlock,
 } from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
+import { replaceStretches } from "../frontend/source-scanner.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
 
@@ -25,7 +31,11 @@ export function isQualifiedOnlyAttribute(text: string): boolean {
 
 const STRICT = /^\{\s*attribute\s+'strict'\s*\}$/i;
 
-/** One qualified-only or strict attribute position in a source file. */
+const DYNAMIC_CREATION = /^\{\s*attribute\s+'enable_dynamic_creation'\s*\}$/i;
+
+const LINK_ALWAYS = /^\{\s*attribute\s+'linkalways'\s*\}$/i;
+
+/** One attribute position in a source file. */
 export interface QualifiedOnlyPragma {
   file: string;
   startOffset: number;
@@ -41,6 +51,28 @@ export function strictEnumPragmas(
   file: string,
 ): QualifiedOnlyPragma[] {
   return attributePragmas(pragmas, source, file, (text) => STRICT.test(text));
+}
+
+/** The `{attribute 'linkalways'}` pragmas among a file's pragma tokens. */
+export function linkAlwaysPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, (text) =>
+    LINK_ALWAYS.test(text),
+  );
+}
+
+/** The `{attribute 'enable_dynamic_creation'}` pragmas among a file's pragma tokens. */
+export function dynamicCreationPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, (text) =>
+    DYNAMIC_CREATION.test(text),
+  );
 }
 
 /** The qualified-only attributes among a file's pragma tokens. */
@@ -74,53 +106,13 @@ function attributePragmas(
 }
 
 /**
- * Strip whitespace, IEC comments (nested `(* ... *)` included), C comments,
- * line comments and intervening pragmas from text between a pragma and a
+ * Strip whitespace, block comments (nested ones included), line comments and intervening pragmas from text between a pragma and a
  * declaration.
  */
 function stripTrivia(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      i += 2;
-      while (i < text.length && depth > 0) {
-        if (text.startsWith("(*", i)) {
-          depth++;
-          i += 2;
-        } else if (text.startsWith("*)", i)) {
-          depth--;
-          i += 2;
-        } else {
-          i++;
-        }
-      }
-      continue;
-    }
-    if (text.startsWith("/*", i)) {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 2;
-      continue;
-    }
-    if (text.startsWith("//", i)) {
-      const end = text.indexOf("\n", i + 2);
-      i = end < 0 ? text.length : end + 1;
-      continue;
-    }
-    if (text.charAt(i) === "{") {
-      const end = text.indexOf("}", i + 1);
-      i = end < 0 ? text.length : end + 1;
-      continue;
-    }
-    if (/\s/.test(text.charAt(i))) {
-      i++;
-      continue;
-    }
-    out += text.charAt(i);
-    i++;
-  }
-  return out;
+  return replaceStretches(text, (kind) =>
+    kind === "literal" ? undefined : "",
+  ).replace(/\s+/g, "");
 }
 
 /** Absolute offset of a 1-based line and column in `source`. */
@@ -159,8 +151,9 @@ function qualifyOwnDefault(type: TypeDeclaration): void {
 }
 
 /**
- * Mark each TYPE enumeration or top-level VAR_GLOBAL block an attribute
- * immediately precedes with `qualifiedOnly`.
+ * Mark each TYPE enumeration an attribute immediately precedes with
+ * `qualifiedOnly`, and each top-level VAR_GLOBAL block with the list's blocks
+ * after it. `ast` is one file, which is one list.
  */
 export function markQualifiedOnly(
   ast: CompilationUnit,
@@ -174,7 +167,16 @@ export function markQualifiedOnly(
       qualifyOwnDefault(type);
     },
     block: (block) => {
-      block.qualifiedOnly = true;
+      // The attribute is the list's: its later blocks have it too
+      const from = ast.globalVarBlocks.indexOf(block);
+      for (const later of ast.globalVarBlocks.slice(from)) {
+        if (
+          later.blockType === "VAR_GLOBAL" &&
+          later.sourceSpan.file === block.sourceSpan.file
+        ) {
+          later.qualifiedOnly = true;
+        }
+      }
     },
   });
 }
@@ -193,6 +195,55 @@ export function markStrictEnums(
   });
 }
 
+/**
+ * Mark each POU and top-level VAR_GLOBAL block such an attribute precedes with
+ * `linkAlways`. A PROGRAM is compiled anyway, so there it only counts.
+ */
+export function markLinkAlways(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+): Set<number> {
+  const mark = (node: { linkAlways?: true }) => (): void => {
+    node.linkAlways = true;
+  };
+  return markDeclarations(ast, pragmas, source, [], {
+    pous: [
+      ...ast.programs.map((node) => ({ node, mark: (): void => {} })),
+      ...ast.functions.map((node) => ({ node, mark: mark(node) })),
+      ...ast.functionBlocks.map((node) => ({ node, mark: mark(node) })),
+    ],
+    block: (block) => {
+      block.linkAlways = true;
+    },
+  });
+}
+
+/** Mark each FUNCTION_BLOCK and TYPE such an attribute precedes with `dynamicCreation`. */
+export function markDynamicCreation(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+  tokens: ReadonlyArray<IToken>,
+): Set<number> {
+  const other = (node: ASTNode) => ({ node, mark: (): void => {} });
+  return markDeclarations(ast, pragmas, source, tokens, {
+    type: (type) => {
+      type.dynamicCreation = true;
+    },
+    pous: [
+      ...ast.programs.map(other),
+      ...ast.functions.map(other),
+      ...ast.functionBlocks.map((node) => ({
+        node,
+        mark: (): void => {
+          node.dynamicCreation = true;
+        },
+      })),
+    ],
+  });
+}
+
 /** Mark what each attribute stands before; the offsets of those that count. */
 function markDeclarations(
   ast: CompilationUnit,
@@ -200,20 +251,34 @@ function markDeclarations(
   source: string,
   tokens: ReadonlyArray<IToken>,
   marks: {
-    type: (type: TypeDeclaration) => void;
+    type?: (type: TypeDeclaration) => void;
     block?: (block: VarBlock) => void;
+    pous?: ReadonlyArray<{ node: ASTNode; mark: () => void }>;
   },
 ): Set<number> {
   const applied = new Set<number>();
   if (pragmas.length === 0) return applied;
   type Candidate = {
-    kind: "type" | "block";
+    kind: "type" | "block" | "pou";
     file: string;
     start: number;
     mark: () => void;
   };
   const candidates: Candidate[] = [];
-  for (const type of ast.types) {
+  for (const { node, mark } of marks.pous ?? []) {
+    candidates.push({
+      kind: "pou",
+      file: node.sourceSpan.file ?? "",
+      start: offsetOf(
+        source,
+        node.sourceSpan.startLine,
+        node.sourceSpan.startCol,
+      ),
+      mark,
+    });
+  }
+  const markType = marks.type;
+  for (const type of markType === undefined ? [] : ast.types) {
     if (type.inline?.owner !== undefined) continue;
     candidates.push({
       kind: "type",
@@ -223,7 +288,7 @@ function markDeclarations(
         type.sourceSpan.startLine,
         type.sourceSpan.startCol,
       ),
-      mark: () => marks.type(type),
+      mark: () => markType?.(type),
     });
   }
   const markBlock = marks.block;

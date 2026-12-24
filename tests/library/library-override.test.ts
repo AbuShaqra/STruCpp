@@ -180,9 +180,16 @@ END_PROGRAM`,
     expect(r.headerCode.match(/class R_TRIG\s*[{:]/g)).toHaveLength(1);
   });
 
-  it("falls back to the manifest's upper-cased name without sources", () => {
-    const r = overridden([...bundled, userLib("motion_mocks", MOCKS, true)]);
-    expect(r.overrides.map((o) => o.name).sort()).toEqual([
+  it("names a library without sources as its manifest records, else upper-cased", () => {
+    const names = (lib: StlibArchive): string[] =>
+      overridden([...bundled, lib])
+        .overrides.map((o) => o.name)
+        .sort();
+    const closed = userLib("motion_mocks", MOCKS, true);
+    expect(names(closed)).toEqual(["MC_Power", "SMC_ERROR"]);
+    // An archive from before the spellings were recorded
+    const { spellings: _spellings, ...older } = closed.manifest;
+    expect(names({ ...closed, manifest: older })).toEqual([
       "MC_POWER",
       "SMC_ERROR",
     ]);

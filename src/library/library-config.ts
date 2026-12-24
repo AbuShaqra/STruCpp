@@ -61,6 +61,9 @@ export interface LibraryConfig {
   description?: string;
   /** Marks the library as a built-in runtime library (vs. user-installed). */
   isBuiltin?: boolean;
+  /** Its FUNCTIONs named like standard ones overload them (OSCAT's `ROUND(IN, N)`):
+   *  a call that fits the standard function keeps it. */
+  overloadsStandard?: boolean;
   /** Compile-time integer constants the library's ST sources reference
    *  (e.g. OSCAT's STRING_LENGTH and LIST_LENGTH). Forwarded to
    *  compileStlib's `globalConstants` option. */
@@ -125,6 +128,9 @@ function validateLibraryConfig(raw: unknown, path: string): LibraryConfig {
   }
   if (typeof obj.description === "string") config.description = obj.description;
   if (typeof obj.isBuiltin === "boolean") config.isBuiltin = obj.isBuiltin;
+  if (typeof obj.overloadsStandard === "boolean") {
+    config.overloadsStandard = obj.overloadsStandard;
+  }
   if (typeof obj.codesysSource === "string")
     config.codesysSource = obj.codesysSource;
 

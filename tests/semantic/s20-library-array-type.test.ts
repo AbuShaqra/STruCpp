@@ -175,7 +175,7 @@ END_PROGRAM`);
     );
   });
 
-  it("accepts C++-identical alias and subrange element arrays", () => {
+  it("refuses REF of arrays whose alias or subrange elements are held raw", () => {
     expect(
       errors(`TYPE MI : INT; END_TYPE
 TYPE SR : INT(0..10); END_TYPE
@@ -184,7 +184,12 @@ VAR a : ARRAY[0..1] OF MI; s : ARRAY[0..1] OF SR; r : REF_TO GA; END_VAR
   r := REF(a);
   r := REF(s);
 END_PROGRAM`),
-    ).toEqual([]);
+    ).toEqual(
+      ["MI", "SR"].map(
+        (element) =>
+          `Cannot assign REF_TO ARRAY[0..1] OF ${element} to REF_TO GA: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
+      ),
+    );
   });
 
   it("refuses REF of a consumer alias of a library ARRAY", () => {

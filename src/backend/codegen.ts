@@ -17,6 +17,9 @@ import {
 } from "../frontend/declaration-index.js";
 import type {
   ElementaryType,
+  IECType,
+  ArrayType,
+  StructType,
   ReferenceType,
   CompilationUnit,
   FunctionBlockDeclaration,
@@ -27,6 +30,7 @@ import type {
   AssignmentStatement,
   RefAssignStatement,
   IfStatement,
+  CaseElement,
   CaseStatement,
   ForStatement,
   WhileStatement,
@@ -55,6 +59,7 @@ import type {
   Visibility,
   ASTNode,
   AssertCall,
+  MockStatement,
   StructInitializerExpression,
 } from "../frontend/ast.js";
 import {
@@ -66,17 +71,29 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import {
+  accessIndices,
+  dividesMixedSigns,
+  isNarrowUnsigned,
   getChildren,
+  isEnArgument,
   isEnEnoArgument,
+  isNegation,
+  isEnoArgument,
   stripEnEno,
   walkAST,
   holdsCall,
+  withoutParentheses,
 } from "../ast-utils.js";
-import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
+import { boolLiteral } from "../semantic/declared-en-eno.js";
+import {
+  inputDefaultValue,
+  isInputDefaultFunction,
+} from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
   SymbolTables,
 } from "../semantic/symbol-table.js";
+import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
@@ -86,6 +103,7 @@ import type {
   ProjectModel,
   ConfigurationDecl,
   ProgramDecl,
+  ProgramInstanceDecl,
   ProjectVarDeclaration,
 } from "../project-model.js";
 import type {
@@ -97,9 +115,13 @@ import type {
 import {
   collectFileScopeGlobals,
   getProjectNamespace,
+  instanceMemberName,
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
-import { programsReachedByName } from "../semantic/program-access.js";
+import {
+  blockMemberNames,
+  programsReachedByName,
+} from "../semantic/program-access.js";
 import { claimedArgumentSlots } from "../semantic/call-arguments.js";
 import {
   FB_INIT,
@@ -114,12 +136,19 @@ import {
   initArgumentLists,
   placedBlocks,
   libraryFbInitBlock,
+  setLibraryExit,
   creationFbInitReads,
   libraryGlobalsFbInitName,
   ownFbInit,
+  symbolTableCodeReads,
   symbolTableCreationBlock,
   symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
+import {
+  CODE_KEYS,
+  CallReadTracer,
+  type CallReads,
+} from "../semantic/call-reads.js";
 import {
   type AllGlobalsOrder,
   type GlobalItem,
@@ -139,6 +168,7 @@ import {
   sharedReferencePathMayBind,
   sharedReferencePathMayLeadTo,
   sharedReferenceScopeHasPaths,
+  sharedReferencesExist,
   type SharedReferenceAnalysis,
   type SharedReferenceLibrary,
 } from "./shared-references.js";
@@ -146,9 +176,14 @@ import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
 } from "../library/library-methods.js";
-import { buildLibraryTypeDefinition } from "../library/library-loader.js";
+import type { RetainedLibraryGlobal } from "./debug-table-gen.js";
+import {
+  buildLibraryTypeDefinition,
+  libraryGlobalType,
+} from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
+  headerBoundValue,
   headerSubrangeLow,
 } from "../library/library-utils.js";
 import type { LibraryStruct } from "./union-codegen.js";
@@ -159,6 +194,8 @@ import {
 } from "./type-codegen.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   NS_PER_DAY,
   formatArrayType,
@@ -172,22 +209,27 @@ import {
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
   BY_VALUE_COMPARE,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
+  selectedLiteralValue,
   stringLiteralValue,
+  namespaceScopeValue,
   parenthesizedCpp,
   isNonZeroIntegerLiteral,
   literalTemporalType,
   translateIECString,
 } from "./codegen-utils.js";
 import {
+  externalPointerName,
   mangledMemberName,
   memberFunctionNamesByFB,
   collisionScope,
   collisionsIn,
   needsMemberMangling,
   typeShadowingMemberNames,
+  varInstMemberName,
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
@@ -221,19 +263,29 @@ import {
   REFERABLE_ALIAS_BASES,
   enumBehindAlias,
 } from "../semantic/type-utils.js";
+import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
 import {
   arrayElementCppType,
   generateInitializerValue,
   headInitializerCpp,
   isStructInitializerValue,
   needsTypedArrayInit,
+  withoutParens,
   propertySetsAfter,
   type ArrayInitTypeInfo,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
+import {
+  RUNTIME_CALLABLE_NAMES,
+  RUNTIME_TEXT_HELPERS,
+} from "../semantic/runtime-functions.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
-import { TYPE_CLASS_NAME } from "../semantic/any-inputs.js";
+import {
+  ANY_TYPE_NAME,
+  isGenericInputType,
+  TYPE_CLASS_NAME,
+} from "../semantic/any-inputs.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
 import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
@@ -249,20 +301,29 @@ import {
 } from "../semantic/calculation-type.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
+import {
+  matchedParameters,
+  signatureParams,
+} from "../semantic/differing-signatures.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
-import { withLibraryMockHooks } from "./library-mock-hooks.js";
+import {
+  MOCK_STATE_MEMBERS,
+  withLibraryMockHooks,
+} from "./library-mock-hooks.js";
 import {
   adapterName,
-  inputTypes,
   planSignatures,
+  type AdaptedMember,
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
+import { FB_EXIT_ALL, FbExitPlan, ownFbExit } from "../semantic/fb-exit.js";
 import {
   type OwnBody,
   valuesAfterTheirReads,
   valuesStoredLate,
 } from "./initial-value-order.js";
+import { orderedInputs } from "../library/block-parameter-order.js";
 
 // =============================================================================
 // Located Variable Support
@@ -295,6 +356,15 @@ const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
 
 /** An argument passed to a call by copy-in / copy-out; `cppType` types its
  *  temporary when that differs from the argument's own type. */
+/** The `case` labels a `switch` lists for the ranges of one CASE; past that they are compared by their bounds. */
+const MAX_EXPANDED_CASE_LABELS = 1024n;
+
+/** Values a CASE label matches, both bounds among them. */
+interface CaseValues {
+  from: bigint;
+  to: bigint;
+}
+
 /** What a call may change or read beyond its arguments' values (see callEffects). */
 interface CallEffects {
   /** Upper-case root names of the variables it binds by reference. */
@@ -316,8 +386,19 @@ interface MemberReferenceSplit {
   outer?: MemberReferenceSplit;
 }
 
+/**
+ * Member references whose binding a statement reads once: the one `key`
+ * names (memberReferenceKey), or, with `uses`, the elements `key` names by
+ * indices only known when they are used (memberReferenceShape).
+ */
+interface RepeatedMemberReference {
+  key: string;
+  split: MemberReferenceSplit;
+  uses?: number;
+}
+
 /** By upper-cased name, the members a constructor's body stores the initial values of, in order. */
-type LateInitialValues = Map<
+export type LateInitialValues = Map<
   string,
   { readsItself: boolean; member?: string; value?: string }
 >;
@@ -336,6 +417,20 @@ export interface BodyEffects {
   writes: boolean;
   /** Writes a member of its own instance. */
   instance: boolean;
+}
+
+/** The walks over a body and the bodies it calls, to find their effects (see bodyEffects). */
+interface EffectsWalk {
+  /** What each body found is known to do so far. */
+  known: Map<string, BodyEffects>;
+  /** How to walk each body found. */
+  walks: Map<string, () => BodyEffects>;
+  /** The bodies that call each, walked again when it gains an effect. */
+  callers: Map<string, Set<string>>;
+  /** The bodies found and not walked yet. */
+  fresh: string[];
+  /** The body being walked. */
+  current: string;
 }
 
 /** A METHOD call's target and receiver (see calledMethod). */
@@ -377,14 +472,37 @@ interface InOutCopyArg {
   narrowOut?: string;
   /** A long temporal variable bound to its 32-bit form (LTIME to TIME): the narrowing applied on copy-in. */
   narrowIn?: string;
+  /** A 32-bit temporal variable bound to an alias of its long form: its canonical type, widened on copy-in. */
+  widenIn?: string;
   /** A 32-bit output bound to its long form (TIME to LTIME): the widening applied on copy-out. */
   widenOut?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
   ltimeIntoTime?: true;
+  /** `NOT q => x`: a BOOL copied in and out as its complement. */
+  negated?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
   valueRef?: true;
+  /** The variable's storage as the parameter's type `cppType`, by reference (Argument.inOutSameStorage). */
+  storageRef?: true;
   /** An element or bit of a composite shared global: its indices read once, outside the lock. */
   sharedElement?: true;
+  /** The parameter's name and declared type, for the subrange checks of the copies. */
+  param?: { name: string; type: TypeReference };
+}
+
+/** An output into a PROPERTY of a call result (`o => f.M().P`): copied out through its setter. */
+interface CallResultPropertyArg {
+  value: CallResultAccessExpression;
+  cppType: string;
+  property: true;
+  negated?: true;
+  param?: { name: string; type: TypeReference };
+}
+
+type CopiedArg = InOutCopyArg | CallResultPropertyArg;
+
+function isCallResultProperty(arg: CopiedArg): arg is CallResultPropertyArg {
+  return arg.value.kind === "CallResultAccessExpression";
 }
 
 /** A property write through `set_<name>`; a REFERENCE TO property passes a bound reference wrapper. */
@@ -452,6 +570,10 @@ interface LocatedVarDescriptor {
   bitIndex: number;
   typeName: string;
   programName: string;
+  /** The PROGRAM member that holds it, as the C++ names it. */
+  memberName: string;
+  /** The variable, or the array's element, is of a declared type. */
+  declaredType?: true;
   /**
    * IEC index of the array element this descriptor binds, for a located
    * ARRAY. Absent for a scalar.
@@ -518,6 +640,13 @@ function resolveLineResets(
     physicalLine += physicalLineCount(line);
   }
   return out;
+}
+
+/** An access whose last field may be a bit selected by a named constant. */
+interface BitSelection {
+  sourceSpan: SourceSpan;
+  namedBitIndex?: true;
+  namedBitWidth?: number;
 }
 
 /**
@@ -625,6 +754,9 @@ export interface CodeGenOptions {
 
   /** The feature fb_init is on: run FB_init at start-up (see fb-init.ts). */
   fbInit?: boolean;
+
+  /** The feature fb_exit is on: `__DELETE` runs FB_exit (see fb-exit.ts). */
+  fbExit?: boolean;
 
   /** The feature string_byte_index is on: `s[i]` is a BYTE or WORD, from 0. */
   stringByteIndex?: boolean;
@@ -817,7 +949,8 @@ function longTemporalConversion(
   } else if (fk === "dt" && tk === "date") {
     long = `iec_floor_div(${value}, ${NS_PER_DAY})`;
   } else if (f === "dt" && t === "tod") long = `TOD_NORMALIZE(${value})`;
-  else if (fk === "date" && tk === "dt") long = `(${value}) * ${NS_PER_DAY}`;
+  else if (fk === "date" && tk === "dt")
+    long = `strucpp::iec_mul<int64_t>({${value}, ${NS_PER_DAY}})`;
   else if (f === "tod" && t === "dt") long = value;
   else return undefined;
   return toLong
@@ -946,11 +1079,24 @@ export interface CodeGenResult {
     { method: boolean; members: boolean; struct?: boolean; reads?: string[] }
   >;
 
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the global
+   * instances with FB_init work that the code of each FUNCTION (key `()`) and
+   * FUNCTION_BLOCK (CODE_KEYS) reads, by upper-case name.
+   */
+  fbInitCodeReads?: Map<string, Record<string, string[]>>;
+
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
 
+  /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
+  fbExitTypes?: Set<string>;
+
   /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
   libraryGlobalsFbInitLibraries?: string[];
+
+  /** The RETAIN globals of the libraries this program emits, for its retain table. */
+  retainedLibraryGlobals?: RetainedLibraryGlobal[];
 
   /** Warnings emitted during code generation */
   warnings: Array<{
@@ -1003,6 +1149,9 @@ const COMPUTED_ARGUMENT_KINDS: ReadonlySet<string> = new Set([
   "MethodCallExpression",
   "CallResultAccessExpression",
 ]);
+
+/** Standard functions of one deduced bit string type. */
+const BIT_LOGIC_FUNCTIONS: ReadonlySet<string> = new Set(["AND", "OR", "XOR"]);
 
 /** Standard functions whose runtime overloads take arguments of different types, at any count. */
 const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
@@ -1181,8 +1330,8 @@ function headerWords(chunk: LibraryChunk): Set<string> {
 
 /**
  * The `_MIN` / `_MAX` constants a library header chunk declares for the
- * subrange TYPE emitted as `cppName`, each as its value when written as a
- * decimal literal. Undefined when the header does not declare both.
+ * subrange TYPE emitted as `cppName`, each as its value when its text is one
+ * (`headerBoundValue`). Undefined when the header does not declare both.
  */
 function headerSubrangeBounds(
   header: string | undefined,
@@ -1190,9 +1339,10 @@ function headerSubrangeBounds(
 ): { low: bigint | undefined; high: bigint | undefined } | undefined {
   const texts = headerSubrangeBoundTexts(header, cppName);
   if (texts === undefined) return undefined;
-  const value = (text: string): bigint | undefined =>
-    /^-?\d+$/.test(text) ? BigInt(text) : undefined;
-  return { low: value(texts.min), high: value(texts.max) };
+  return {
+    low: headerBoundValue(texts.min),
+    high: headerBoundValue(texts.max),
+  };
 }
 
 /** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
@@ -1221,17 +1371,9 @@ const INTEGER_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 
-/** A STRING or WSTRING parameter with no length (254), not an array or reference. */
-function isPlainString(type: {
-  name: string;
-  maxLength?: number | string;
-  arrayDimensions?: unknown;
-  referenceKind?: string;
-}): boolean {
-  const upper = type.name.toUpperCase();
+/** A type written by its name alone: no array, reference or pointer. */
+function isPlainType(type: TypeReference): boolean {
   return (
-    (upper === "STRING" || upper === "WSTRING") &&
-    type.maxLength === undefined &&
     type.arrayDimensions === undefined &&
     (type.referenceKind ?? "none") === "none"
   );
@@ -1244,6 +1386,22 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   TOD: "LTOD",
   DT: "LDT",
 };
+
+/** Whether a canonical type name is an LTIME, LDATE, LTOD or LDT. */
+function isLongTemporal(name: string | undefined): boolean {
+  return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
+}
+
+/** Whether an upper-case type name is an elementary date or time type, in any spelling. */
+function isTemporalName(name: string): boolean {
+  const canonical = canonicalElementaryName(name);
+  return LONG_TEMPORAL_OF[canonical] !== undefined || isLongTemporal(canonical);
+}
+
+/** `code` of the 32-bit date or time type `from`, or already long, as a value of the long form. */
+function longFormOf(from: string, code: string): string {
+  return `static_cast<IEC_${LONG_TEMPORAL_OF[from]}>(${code})`;
+}
 
 /** The short spelling of a date or time type name. */
 const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
@@ -1283,11 +1441,20 @@ interface VarInstMember {
   computed?: string;
 }
 
+/** An ACTION a call statement names: the block it belongs to and how it is reached. */
+interface ActionReceiver {
+  ownerType: string;
+  actionName: string;
+  method: MethodDeclaration;
+  receiver: () => string;
+  call: (name: string, target: string) => string;
+}
+
 /**
  * C++ code generator for IEC 61131-3 programs.
  */
 export class CodeGenerator {
-  private options: CodeGenOptions;
+  protected options: CodeGenOptions;
 
   /**
    * One emit bucket per output .cpp file. The codegen splits POU
@@ -1397,6 +1564,8 @@ export class CodeGenerator {
     }
   }
 
+  /** The names of the unit's PROPERTYs (isPropertyName). */
+  private propertyNameCache: Set<string> | undefined;
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
   private calleeGlobalsCache = new Map<
     string,
@@ -1437,7 +1606,7 @@ export class CodeGenerator {
   /** Composite-global arguments of a method or function call bound to a
    *  VAR_IN_OUT / VAR_OUTPUT, mapped to the copy-in temporary the call binds
    *  instead (copy-in/copy-out, see hoistGlobalInOutCopies). */
-  private globalInOutTemps: Map<VariableExpression, string> = new Map();
+  private globalInOutTemps: Map<Expression, string> = new Map();
 
   /** Copy-out lines (no indent) of the statement being emitted, written after
    *  the call's value is computed (see hoistGlobalInOutCopies). */
@@ -1450,13 +1619,24 @@ export class CodeGenerator {
   private sequencedCalls = new Set<Expression>();
   /** Calls of sequencedCalls whose omitted defaults follow every argument (argumentsMeetDefaults). */
   private defaultsAfterArguments = new Set<Expression>();
+  /** Receivers of METHOD calls to bind ahead of the arguments (sequenceCallArguments). */
+  private receiverHolds = new Map<Expression, { name: string; code: string }>();
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
+
+  /** The value of the `?=` being generated and the type it is cast to. */
+  private attemptValues = new Map<
+    Expression,
+    NonNullable<AssignmentStatement["attemptType"]>
+  >();
 
   /** Copy-ins of a call's shared-element arguments, emitted inside its EN guard. */
   private deferredCopyIns: string[] = [];
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
+
+  /** The walks bodyEffects is in. */
+  private effectsWalk: EffectsWalk | undefined;
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
   private implementingPousCache = new Map<string, string[] | undefined>();
   private derivedBlockNames: ReadonlyMap<string, string[]> | undefined;
@@ -1472,7 +1652,7 @@ export class CodeGenerator {
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
    *  are copied in and out around the call itself (wrapGlobalInOutCall). */
-  private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
+  private globalInOutCallWraps: Map<Expression, CopiedArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
   private pointeeBinding = new Set<Expression>();
   /** Aliased in-out references being rendered (see renderAliasedReference). */
@@ -1637,7 +1817,7 @@ export class CodeGenerator {
   private librarySubrangeHeaderLows = new Map<string, string>();
   /** The declared name of each library subrange whose header declares its `_MIN` / `_MAX` constants. */
   private librarySubrangeNames = new Map<string, string>();
-  /** The bounds of those subranges whose header writes both as decimal literals. */
+  /** The bounds of those subranges whose header writes both as decimal arithmetic. */
   private librarySubrangeBounds = new Map<
     string,
     { low: bigint; high: bigint }
@@ -1649,7 +1829,7 @@ export class CodeGenerator {
   /** Each library alias TYPE's base, upper-cased. */
   private libraryAliasBases: Map<string, string> = new Map();
   /** Library enumerations whose manifest records their values. */
-  private libraryEnums: LibraryEnumValues[] = [];
+  protected libraryEnums: LibraryEnumValues[] = [];
 
   /** Extended type metadata for library FB fields (array dims, reference kind) */
   private libraryFBFieldTypeRefs: Map<string, LibraryFieldShape> = new Map();
@@ -1657,7 +1837,8 @@ export class CodeGenerator {
   /** `LIBRARY:FB` (upper case): a library block's own inputs, in-outs and field shapes, shadowed names included. */
   private libraryFbInputsByLibrary = new Map<string, string[]>();
   private libraryFbInoutsByLibrary = new Map<string, Set<string>>();
-  private libraryFbInoutsOrderByLibrary = new Map<string, string[]>();
+  /** The same block's inputs and in-outs together, in declaration order. */
+  private libraryFbParametersByLibrary = new Map<string, string[]>();
   private libraryFbFieldTypesByLibrary = new Map<string, string>();
   private libraryFbFieldRefsByLibrary = new Map<string, LibraryFieldShape>();
   private libraryLegacyInOutsByLibrary = new Set<string>();
@@ -1672,6 +1853,8 @@ export class CodeGenerator {
 
   /** UPPER(names) the current scope declares in VAR_EXTERNAL blocks. */
   private scopeExternalNames: Set<string> = new Set();
+  /** Those the METHOD or FUNCTION being generated declares itself. */
+  private stackExternalNames: Set<string> = new Set();
 
   /** Map of variable name (upper case) → referenceKind ("ref_to" | "reference_to"
    *  | "pointer_to") for current scope. Only reference/pointer vars are present;
@@ -1733,6 +1916,8 @@ export class CodeGenerator {
 
   /** FB_init start-up work of this unit (feature fb_init), or undefined when off. */
   protected fbInitPlan: FbInitPlan | undefined;
+  /** The blocks and STRUCTs with FB_exit work; undefined with the feature off. */
+  protected fbExitPlan: FbExitPlan | undefined;
   /** {@link fbInitPlan} with what each library archive leaves out (from the symbol tables), for the checks. */
   private fbInitCheckPlan: FbInitPlan | undefined;
 
@@ -1933,12 +2118,12 @@ export class CodeGenerator {
     late: ReadonlySet<string>,
   ): void {
     const named = new Set<string>();
-    const collect = (node: unknown): void => {
-      if (node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-        node.forEach(collect);
-        return;
-      }
+    const pending: unknown[] = ast.types
+      .filter((t) => !late.has(t.name))
+      .map((t) => t.definition);
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object") continue;
       for (const [key, value] of Object.entries(node)) {
         if (
           (key === "name" || key === "elementTypeName") &&
@@ -1946,12 +2131,9 @@ export class CodeGenerator {
         ) {
           named.add(value.toUpperCase());
         } else if (key !== "sourceSpan") {
-          collect(value);
+          pending.push(value);
         }
       }
-    };
-    for (const t of ast.types) {
-      if (!late.has(t.name)) collect(t.definition);
     }
     if (named.size === 0) return;
     const chunks = new Map<string, LibraryChunk>();
@@ -2209,7 +2391,11 @@ export class CodeGenerator {
     const vlaMatch = VLA_TYPE_NAME.exec(typeName);
     if (vlaMatch) {
       const ndims = vlaMatch[1];
-      const elemType = this.mapVarTypeToCpp(vlaMatch[2]!);
+      const element = vlaMatch[2]!;
+      // An INTERFACE element holds a nullable reference, as in a fixed ARRAY
+      const elemType = this.isInterfaceType(element)
+        ? `IEC_ITF<${element}>`
+        : this.mapVarTypeToCpp(element);
       return `ArrayView${ndims}D<${elemType}>`;
     }
     // Handle parameterized STRING(n) / WSTRING(n) / STRING(CONSTANT_NAME)
@@ -2416,6 +2602,16 @@ export class CodeGenerator {
     return current;
   }
 
+  /** `code` of `expr`, as a DINT when `expr` is computed as UDINT (feature unsigned_arithmetic). */
+  private narrowSigned(expr: Expression, code: string): string {
+    return isNarrowUnsigned(expr) ? `static_cast<DINT_t>(${code})` : code;
+  }
+
+  /** An index: `a[u - 5]` may be below 0 for bounds that are. */
+  private indexCpp(index: Expression): string {
+    return this.narrowSigned(index, this.generateExpression(index));
+  }
+
   /** The type `expr`'s +, -, * or unary minus is computed in so that it wraps, if any. */
   private wrappingComputeType(expr: Expression): string | undefined {
     const name = this.baseTypeName(expr);
@@ -2424,7 +2620,15 @@ export class CodeGenerator {
     const power = this.widenedPowerType(expr);
     if (power === "real") return undefined;
     if (
+      expr.kind === "BinaryExpression" &&
+      expr.narrowUnsignedAs !== undefined
+    ) {
+      return expr.narrowUnsignedAs;
+    }
+    if (
       power !== undefined &&
+      // `x * (ud * d)` of a REAL, `T#1s * (ud / d)`: no integer arithmetic
+      !/^L?(REAL|TIME|DATE|TOD|DT)$/.test(name ?? "") &&
       (INTEGER_BITS[power] ?? 0) > (INTEGER_BITS[name ?? ""] ?? 32)
     ) {
       return WRAPPING_COMPUTE_TYPE[power];
@@ -2487,6 +2691,7 @@ export class CodeGenerator {
         if (!["+", "-", "*", "/", "MOD"].includes(expr.operator)) {
           return undefined;
         }
+        if (expr.divideAs !== undefined) return expr.divideAs;
         const l = this.widenedPowerType(expr.left);
         const r = this.widenedPowerType(expr.right);
         if (l === "real" || r === "real") return "real";
@@ -2494,6 +2699,10 @@ export class CodeGenerator {
         if (r === undefined) return l;
         return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
       }
+      case "FunctionCallExpression":
+        return expr.comparisonOperator !== undefined && dividesMixedSigns(expr)
+          ? "LINT"
+          : undefined;
       default:
         return undefined;
     }
@@ -2507,6 +2716,19 @@ export class CodeGenerator {
   private fitsDint(expr: Expression): boolean {
     const cached = this.fitsDintCache.get(expr);
     if (cached !== undefined) return cached;
+    // The left operands of a chain first, innermost outwards
+    const chain: Expression[] = [];
+    let first = expr;
+    while (
+      first.kind === "BinaryExpression" &&
+      !this.fitsDintCache.has(first)
+    ) {
+      chain.push(first);
+      first = first.left;
+    }
+    for (const e of chain.reverse()) {
+      this.fitsDintCache.set(e, this.fitsDintUncached(e));
+    }
     const value = this.fitsDintUncached(expr);
     this.fitsDintCache.set(expr, value);
     return value;
@@ -2854,6 +3076,7 @@ export class CodeGenerator {
     let net = 0;
     let proto: string | undefined;
     let xwordNet = 0;
+    let real = false;
     interface Frame {
       e: Expression;
       sign: number;
@@ -2912,7 +3135,14 @@ export class CodeGenerator {
         ) {
           xwordNet += f.sign;
         }
-        parts.push(`strucpp::iec_byte_offset(${this.generateExpression(e)})`);
+        const code = this.generateExpression(e);
+        // `(p - q) + 1.5`: a REAL joins a number, it moves no address
+        if (this.isRealValued(e)) {
+          real = true;
+          parts.push(`(${code})`);
+        } else {
+          parts.push(`strucpp::iec_byte_offset(${code})`);
+        }
         stack.pop();
       }
     }
@@ -2921,11 +3151,59 @@ export class CodeGenerator {
       // decltype: the address is not evaluated a second time
       return `reinterpret_cast<decltype(${proto})>(${total})`;
     }
+    if (real) return `(${total})`;
     // `xw - ADR(y)`: an __XWORD address balances the ADR terms
     if (net === 0 || net + xwordNet === 0) {
       return `static_cast<std::intptr_t>(${total})`;
     }
+    // `ADR(a) + ADR(b) - xw`: the balance is an address held in an integer
+    if (net + xwordNet === 1) {
+      return `static_cast<std::uintptr_t>(${total})`;
+    }
     return undefined;
+  }
+
+  /** `e` was typed REAL or LREAL. */
+  private isRealValued(e: Expression): boolean {
+    const t = e.resolvedType;
+    const name =
+      t === undefined
+        ? undefined
+        : this.elementaryAliasBase(typeNameUtil(t).toUpperCase());
+    return name === "REAL" || name === "LREAL";
+  }
+
+  /** A + / - chain that adrArithmetic computes as an address. */
+  private isAddressChain(value: Expression): boolean {
+    const e = withoutParentheses(value);
+    return (
+      e.kind === "BinaryExpression" &&
+      (e.operator === "+" || e.operator === "-") &&
+      (this.holdsAdrTerm(e) || this.addressTermCount(e) >= 2) &&
+      this.addressTermNet(e) === 1
+    );
+  }
+
+  /** The address terms added in a + / - chain less the ones subtracted. */
+  private addressTermNet(chain: Expression): number {
+    let net = 0;
+    const pending = [{ e: chain, sign: 1 }];
+    while (pending.length > 0) {
+      const { e: wrapped, sign } = pending.pop()!;
+      const e = withoutParentheses(wrapped);
+      if (this.isAdrCall(e) || this.isPointerVariable(e)) {
+        net += sign;
+      } else if (
+        e.kind === "BinaryExpression" &&
+        (e.operator === "+" || e.operator === "-")
+      ) {
+        pending.push(
+          { e: e.left, sign },
+          { e: e.right, sign: e.operator === "-" ? -sign : sign },
+        );
+      }
+    }
+    return net;
   }
 
   /** A POINTER TO variable or ARRAY OF POINTER TO element, read whole: an address term (pointerReadTarget, as the type checker). */
@@ -3037,6 +3315,14 @@ export class CodeGenerator {
           ? `${before}${before === "<" ? " " : ""}::strucpp::${name}`
           : whole,
     );
+  }
+
+  /** What `__NEW(T)` creates: the C++ type a POINTER TO T points to. */
+  private allocatedCppType(type: TypeReference): string {
+    if (type.referenceKind !== "none") return this.mapTypeRefToCpp(type);
+    return type.maxLength !== undefined
+      ? this.typeCodeGen.mapTypeRefToCpp(type)
+      : this.typeCodeGen.mapTypeToCpp(type.name);
   }
 
   /** Upper-cased names that hide a type of the name where C++ is being generated. */
@@ -3167,6 +3453,7 @@ export class CodeGenerator {
       name: string;
       inputNames: string[];
       inoutNames: string[];
+      parameterNames: string[];
       inoutByReference: boolean;
       fields: Array<LibraryField>;
     }>,
@@ -3194,8 +3481,10 @@ export class CodeGenerator {
           this.fbInoutParams.set(fbUpper, new Set(inoutNames));
         }
         this.libraryFbInoutsByLibrary.set(key, new Set(inoutNames));
-        this.libraryFbInoutsOrderByLibrary.set(key, inoutNames);
       }
+      const parameters = fb.parameterNames.map((n) => n.toUpperCase());
+      this.libraryFbParametersByLibrary.set(key, parameters);
+      if (first) this.libraryFbPositional.set(fbUpper, parameters);
       for (const f of fb.fields) {
         const field = f.name.toUpperCase();
         const fieldKey = `${fbUpper}.${field}`;
@@ -3546,17 +3835,16 @@ export class CodeGenerator {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
         }
         if (!this.libraryFbInitBlocks.has(fb.name.toUpperCase())) {
-          this.libraryFbInitBlocks.set(
-            fb.name.toUpperCase(),
-            libraryFbInitBlock(
-              fb.name,
-              fb.extends,
-              fb.fbInit === true
-                ? upperCasedInputs(declarationNamed(methods, FB_INIT))
-                : undefined,
-              fb.fbInitMembers === true,
-            ),
+          const block = libraryFbInitBlock(
+            fb.name,
+            fb.extends,
+            fb.fbInit === true
+              ? upperCasedInputs(declarationNamed(methods, FB_INIT))
+              : undefined,
+            fb.fbInitMembers === true,
           );
+          setLibraryExit(block, fb.fbExit === true, false);
+          this.libraryFbInitBlocks.set(fb.name.toUpperCase(), block);
         }
         // Properties read and written through `get_X()` / `set_X(v)`.
         for (const prop of fb.properties ?? []) {
@@ -3601,6 +3889,7 @@ export class CodeGenerator {
             name: fb.name,
             inputNames: fb.inputs.map((i) => i.name),
             inoutNames: fb.inouts.map((i) => i.name),
+            parameterNames: orderedInputs(fb).map(({ member }) => member.name),
             inoutByReference: fb.inoutByReference === true,
             fields: [
               ...fb.inputs.map(mapVar),
@@ -3651,6 +3940,7 @@ export class CodeGenerator {
       if (symbol !== undefined && symbol.libraryName !== undefined) {
         this.inheritLibraryBaseMembers(fb, symbol);
       } else {
+        this.libraryFbPositional.delete(fb);
         this.inheritLibraryInOutsFlat(fb);
       }
     }
@@ -3670,17 +3960,14 @@ export class CodeGenerator {
     const inputs = [...(this.fbInputParams.get(fb) ?? [])];
     const chain = symbolTables.libraryFunctionBlockChain(symbol);
     // Positional order as the checker's libraryFbInputs takes it: bases
-    // farthest first, each block's inputs then its in-outs, then the block's.
+    // farthest first, each block's parameters as declared, then the block's.
     const positional: string[] = [];
     for (const base of [...chain].reverse()) {
       if (base.libraryName === undefined) continue;
       const key = `${base.libraryName.toUpperCase()}:${(
         base.cppName ?? base.name
       ).toUpperCase()}`;
-      positional.push(
-        ...(this.libraryFbInputsByLibrary.get(key) ?? []),
-        ...(this.libraryFbInoutsOrderByLibrary.get(key) ?? []),
-      );
+      positional.push(...(this.libraryFbParametersByLibrary.get(key) ?? []));
     }
     if (positional.length > 0) {
       this.libraryFbPositional.set(fb.toUpperCase(), positional);
@@ -3881,13 +4168,19 @@ export class CodeGenerator {
           }
         : analyzeSharedReferences(ast, this.sharedReferenceLibraryInfo());
     this.calleeGlobalsCache = new Map();
+    this.propertyNameCache = undefined;
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
+    this.fbExitPlan =
+      this.options.fbExit === true
+        ? new FbExitPlan(this.fbInitPlan ?? this.newFbInitPlan(ast))
+        : undefined;
     this.lateProperties = new WeakSet();
     this.markLateProperties(ast);
     this.fbInitCheckPlan = undefined;
     this.reachedPrograms = programsReachedByName(ast);
+    this.memberNamesOfBlocks.clear();
 
     // Build set of known FB types from AST (library FB types already registered
     // via registerLibraryFBTypes() before generate() is called)
@@ -4051,6 +4344,7 @@ export class CodeGenerator {
       ast.types,
       (name) =>
         this.knownFBTypes.has(name) ||
+        this.knownProgramTypes.has(name) ||
         (this.libraryTypeNames.has(name) &&
           !ownTypes.has(name) &&
           !this.earlyCapableLibraryTypes.has(name)),
@@ -4114,10 +4408,24 @@ export class CodeGenerator {
       this.options.emitChunkMarkers === true
         ? this.collectFbInitBlocks(ast)
         : undefined;
+    const exits = this.fbExitPlan;
+    const fbExitTypes =
+      this.options.emitChunkMarkers === true && exits !== undefined
+        ? new Set(
+            [...ast.functionBlocks, ...ast.types]
+              .map((d) => d.name.toUpperCase())
+              .filter((upper) => exits.needs(upper)),
+          )
+        : undefined;
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
+      ...(fbExitTypes !== undefined ? { fbExitTypes } : {}),
       ...(fbInitBlocks !== undefined
-        ? { fbInitBlocks, fbInitGlobals: new Set(this.fbInitGlobals) }
+        ? {
+            fbInitBlocks,
+            fbInitGlobals: new Set(this.fbInitGlobals),
+            fbInitCodeReads: this.collectFbInitCodeReads(ast, fbInitBlocks),
+          }
         : {}),
       ...(this.emittedLibraryGlobalsFbInitLibraries.length > 0
         ? {
@@ -4126,6 +4434,17 @@ export class CodeGenerator {
             ],
           }
         : {}),
+      retainedLibraryGlobals: this.libraryEmissions.flatMap(
+        ({ archive: { manifest }, reachable }) =>
+          (manifest.globals ?? [])
+            .filter((g) => g.retain === true && reachable.has(g.name))
+            .map((g) => ({
+              library: manifest.name,
+              name: g.name,
+              cppName: g.cppName ?? g.name,
+              type: libraryGlobalType(g, manifest.stringDefaultLength),
+            })),
+      ),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -4208,6 +4527,7 @@ export class CodeGenerator {
     this.emitHeader('#include "iec_pointer.hpp"');
     this.emitHeader('#include "iec_string.hpp"');
     this.emitHeader('#include "iec_wstring.hpp"');
+    if (this.options.isTestBuild) this.emitHeader('#include "iec_mock.hpp"');
     this.emitHeader("#include <array>");
     this.emitHeader("#include <cstddef>");
     this.emitHeader("#include <string>");
@@ -4339,7 +4659,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       interfaceClassOf: (t): string | undefined => this.interfaceTargetName(t),
-      callToCpp: (call): string => this.generateExpression(call),
+      valueToCpp: (value): string => this.generateExpression(value),
       callType: (call): string | undefined => this.baseTypeName(call),
       isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
@@ -4348,8 +4668,17 @@ export class CodeGenerator {
             this.enumTypeMembers.has(n) && this.libraryEnumTypeNames.has(n),
         ),
       ),
+      libraryEnumOfValue: (value): string | undefined =>
+        this.enumMemberToType.get(value)?.typeName ?? undefined,
+      beforeStruct: (def): string[] =>
+        def.fields.flatMap((f) => this.defaultPrototype(f.initialValue) ?? []),
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
+      structMembers: (t, def): string[] => this.fbExitStructMembers(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
+      programClass: (t): string | undefined =>
+        this.knownProgramTypes.has(t.toUpperCase())
+          ? `Program_${t}`
+          : undefined,
       libraryStruct: (t, library): LibraryStruct | undefined =>
         this.libraryStructOf(t, library),
       propertyName: (field, owner): string | undefined =>
@@ -4707,30 +5036,67 @@ export class CodeGenerator {
     return names;
   }
 
-  /** Whether `expr` reads a library global emitted after this compile's types (not one `declared` hides), or calls a library FUNCTION. */
+  /**
+   * Whether `expr` reads a library global emitted after this compile's types
+   * (not one `declared` hides), or calls a library FUNCTION: itself, or in the
+   * FUNCTIONs and FUNCTION_BLOCKs of this compile it runs.
+   */
   private usesLateLibraryCode(
     expr: Expression,
     declared: ReadonlySet<string>,
   ): boolean {
     let found = false;
-    walkAST(expr, (n) => {
-      if (n.kind === "FunctionCallExpression") {
-        const called = (n as FunctionCallExpression).functionName;
-        if (
-          this.libraryFunctionNames.has(called.toUpperCase()) &&
-          declarationNamed(this.ast?.functions, called.toUpperCase()) ===
-            undefined
-        ) {
+    const pous = new Set<
+      FunctionDeclaration | FunctionBlockDeclaration | TypeDeclaration
+    >();
+    const visit = (root: ASTNode, hidden: ReadonlySet<string>): void => {
+      const global = (name: string): void => {
+        const upper = name.toUpperCase();
+        if (this.lateLibraryGlobals.has(upper) && !hidden.has(upper)) {
           found = true;
         }
+      };
+      walkAST(root, (n) => {
+        if (found) return false;
+        if (n.kind === "TypeReference") {
+          for (const held of typeNamesHeldByValue(n as TypeReference)) {
+            const type =
+              blockNamed(this.ast, held.toUpperCase()) ??
+              typeNamed(this.ast, held.toUpperCase());
+            if (type !== undefined) pous.add(type);
+          }
+        } else if (n.kind === "FunctionCallExpression") {
+          const upper = (
+            n as FunctionCallExpression
+          ).functionName.toUpperCase();
+          const own = declarationNamed(this.ast?.functions, upper);
+          if (own !== undefined) pous.add(own);
+          else if (this.libraryFunctionNames.has(upper)) found = true;
+          // `g.M()`: the instance g is in the name of the call
+          else if (upper.includes(".")) global(upper.split(".")[0]!);
+        } else if (n.kind === "VariableExpression") {
+          global((n as VariableExpression).name);
+        }
         return;
+      });
+    };
+    visit(expr, declared);
+    // A set is iterated over what is added meanwhile
+    for (const pou of pous) {
+      if (found) break;
+      if (pou.kind === "TypeDeclaration") {
+        visit(pou, declared);
+        continue;
       }
-      if (n.kind !== "VariableExpression") return;
-      const upper = (n as VariableExpression).name.toUpperCase();
-      if (this.lateLibraryGlobals.has(upper) && !declared.has(upper)) {
-        found = true;
+      if (pou.kind === "FunctionBlockDeclaration" && pou.extends) {
+        const base = blockNamed(this.ast, pou.extends.toUpperCase());
+        if (base !== undefined) pous.add(base);
       }
-    });
+      const locals = pou.varBlocks
+        .filter((b) => b.blockType !== "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names));
+      visit(pou, new Set([...declared, ...locals.map((n) => n.toUpperCase())]));
+    }
     return found;
   }
 
@@ -4945,7 +5311,7 @@ export class CodeGenerator {
     try {
       const value = make();
       return temps.length === 0
-        ? value
+        ? namespaceScopeValue(value)
         : `[]() -> ${cppType} { ${temps.join(" ")} return ${value}; }()`;
     } finally {
       this.outputTempFrame = saved;
@@ -5011,6 +5377,7 @@ export class CodeGenerator {
           cppType,
           decl.type.name,
           decl.type,
+          decl.names.join(", "),
         );
         // `x : INT := F();`, F returning a REFERENCE TO: the value it refers to
         return (decl.type.referenceKind ?? "none") === "none"
@@ -5153,6 +5520,22 @@ export class CodeGenerator {
       }
     }
     return externals;
+  }
+
+  /** The VAR_EXTERNAL blocks of the source bases of block `fbName`, the furthest base's first. */
+  private inheritedExternalBlocks(fbName: string | undefined): VarBlock[] {
+    const blocks: VarBlock[] = [];
+    const seen = new Set<string>();
+    let base = blockNamed(this.ast, fbName?.toUpperCase())?.extends;
+    while (base !== undefined && !seen.has(base.toUpperCase())) {
+      seen.add(base.toUpperCase());
+      const fb = blockNamed(this.ast, base.toUpperCase());
+      blocks.unshift(
+        ...(fb?.varBlocks ?? []).filter((b) => b.blockType === "VAR_EXTERNAL"),
+      );
+      base = fb?.extends;
+    }
+    return blocks;
   }
 
   /** Upper-case names of the registered archives' VAR_GLOBALs. */
@@ -5346,7 +5729,7 @@ export class CodeGenerator {
       this.emitHeader("    // External variables (pointers to shared globals)");
       for (const ext of fbExternals) {
         this.emitHeader(
-          `    GlobalVar<${ext.cppType}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${ext.cppType}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -5383,7 +5766,8 @@ export class CodeGenerator {
     }
     this.emitHeader("");
     this.emitHeader("    // Execute function block");
-    this.emitHeader("    void operator()();");
+    // A call through a base's reference runs the derived block's body
+    this.emitHeader(`    ${fb.isFinal ? "" : "virtual "}void operator()();`);
     if (this.fbChainHasTemps(fb)) {
       this.emitHeader(
         "    // The body without the VAR_TEMP reset (SUPER^() runs it)",
@@ -5414,6 +5798,12 @@ export class CodeGenerator {
       );
     }
 
+    if (this.fbExitPlan?.definesExit(fb) === true) {
+      this.emitHeader("");
+      this.emitHeader("    // FB_exit when __DELETE frees the instance");
+      this.emitHeader(`    virtual void ${FB_EXIT_ALL}();`);
+    }
+
     // Virtual destructor (needed for classes with virtual methods)
     if (fb.methods.length > 0 || fb.properties.length > 0 || !fb.isFinal) {
       this.emitHeader("");
@@ -5424,8 +5814,7 @@ export class CodeGenerator {
     if (this.options.isTestBuild) {
       this.emitHeader("");
       this.emitHeader("    // Test mock infrastructure");
-      this.emitHeader("    bool __mocked_ = false;");
-      this.emitHeader("    struct { int call_count = 0; } __mock_state_;");
+      for (const member of MOCK_STATE_MEMBERS) this.emitHeader(member);
     }
 
     this.emitHeader("};");
@@ -5606,30 +5995,16 @@ export class CodeGenerator {
         const result = wanted.returnType
           ? this.mapTypeRefToCpp(wanted.returnType)
           : "void";
-        const given = inputTypes(provided).map((t) => this.mapTypeRefToCpp(t));
-        let input = 0;
-        const args = wanted.varBlocks.flatMap((b) =>
-          b.blockType !== "VAR_INPUT" &&
-          b.blockType !== "VAR_IN_OUT" &&
-          b.blockType !== "VAR_OUTPUT"
-            ? []
-            : b.declarations.flatMap((d) =>
-                d.names.map((n) => {
-                  const param = this.paramCppName(
-                    n,
-                    d.type.name,
-                    collisionScope(owner.name, wanted.name),
-                  );
-                  return b.blockType === "VAR_INPUT"
-                    ? `static_cast<${given[input++]}>(${param})`
-                    : param;
-                }),
-              ),
+        const receiver = `static_cast<${fb.name}&>(*this)`;
+        const { args, temps } = this.adaptedArguments(
+          member,
+          owner.name,
+          receiver,
         );
         add(
           `${result} ${this.methodCppName(owner.name, wanted.name)}(${this.generateMethodParamList(wanted, owner.name)})`,
           "",
-          `return static_cast<${fb.name}&>(*this).${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
+          `${temps.map((t) => `${t} `).join("")}return ${receiver}.${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
         );
       }
       this.hiddenTypeNames = saved;
@@ -5644,6 +6019,73 @@ export class CodeGenerator {
       }
     }
     this.emitHeader("");
+  }
+
+  /**
+   * What an adapter's METHOD hands to the block's: its own parameters
+   * converted, and for one it does not have the initial value or a temporary.
+   */
+  private adaptedArguments(
+    member: Extract<AdaptedMember, { kind: "method" }>,
+    owner: string,
+    receiver: string,
+  ): { args: string[]; temps: string[] } {
+    const { wanted, provided, from } = member;
+    const params = signatureParams(provided);
+    const matched = matchedParameters(params, signatureParams(wanted)) ?? [];
+    const temps: string[] = [];
+    const args = params.map((p, i): string | undefined => {
+      const w = matched[i];
+      if (w === undefined) return undefined;
+      const param = this.paramCppName(
+        w.name,
+        w.type.name,
+        collisionScope(owner, wanted.name),
+      );
+      return p.blockType === "VAR_INPUT"
+        ? `static_cast<${this.mapTypeRefToCpp(p.type)}>(${param})`
+        : param;
+    });
+    const values = new Map<string, string>();
+    const types = new Map<string, string>();
+    params.forEach((p, i) => {
+      const arg = args[i];
+      if (p.blockType !== "VAR_INPUT" || arg === undefined) return;
+      values.set(p.name.toUpperCase(), arg);
+      types.set(p.name.toUpperCase(), p.type.name);
+    });
+    const savedFrame = this.outputTempFrame;
+    const savedTemps = this.pendingCallTemps;
+    this.outputTempFrame = temps;
+    this.pendingCallTemps = temps;
+    try {
+      params.forEach((p, i) => {
+        if (args[i] !== undefined) return;
+        const upper = p.name.toUpperCase();
+        if (p.blockType !== "VAR_INPUT") {
+          args[i] = this.emitOutputTempVar(p.type);
+          return;
+        }
+        const code =
+          p.decl.initialValue === undefined
+            ? this.typeDefaultArgument(p.type)
+            : this.generateDefaultExpression(
+                p.decl,
+                p.type,
+                values,
+                upper,
+                this.defaultCallContext(from.name, receiver, temps),
+                types,
+              );
+        args[i] = code;
+        values.set(upper, code);
+        types.set(upper, p.type.name);
+      });
+    } finally {
+      this.outputTempFrame = savedFrame;
+      this.pendingCallTemps = savedTemps;
+    }
+    return { args: args.flatMap((a) => a ?? []), temps };
   }
 
   /** `using` lines for the members a base block provides beside an adapter's of their name. */
@@ -5927,6 +6369,13 @@ export class CodeGenerator {
     }
   }
 
+  /** The C++ result type of a FUNCTION; `void` without a result. */
+  protected functionReturnType(
+    func: Pick<FunctionDeclaration, "returnType">,
+  ): string {
+    return func.returnType ? this.mapTypeRefToCpp(func.returnType) : "void";
+  }
+
   private generateFunctionHeaderDeclaration(
     func: CompilationUnit["functions"][0],
   ): void {
@@ -5935,7 +6384,7 @@ export class CodeGenerator {
     this.emitHeaderLineDirective(func.sourceSpan.startLine);
     const declLine = this.currentHeaderLine;
     this.emitHeader(
-      `${this.mapTypeRefToCpp(func.returnType)} ${func.name}(${params.join(", ")});`,
+      `${this.functionReturnType(func)} ${func.name}(${params.join(", ")});`,
     );
     this.recordHeaderLineMapping(func.sourceSpan.startLine, declLine);
     this.emitHeaderLineReset();
@@ -5954,23 +6403,26 @@ export class CodeGenerator {
       for (const block of varBlocks) {
         if (block.blockType !== "VAR_INPUT") continue;
         for (const { initialValue: value } of block.declarations) {
-          if (
-            value?.kind !== "FunctionCallExpression" ||
-            !isInputDefaultFunction(value.functionName)
-          ) {
-            continue;
-          }
-          const made = this.ast?.functions.find(
-            (f) => f.name === value.functionName,
-          );
-          if (made === undefined) continue;
-          const params = this.generateFunctionParams(made);
-          this.emitHeader(
-            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}(${params.join(", ")});`,
-          );
+          const prototype = this.defaultPrototype(value);
+          if (prototype !== undefined) this.emitHeader(prototype);
         }
       }
     }
+  }
+
+  /** The prototype of the FUNCTION made for a default, when `value` is its call. */
+  private defaultPrototype(value: Expression | undefined): string | undefined {
+    if (
+      value?.kind !== "FunctionCallExpression" ||
+      !isInputDefaultFunction(value.functionName)
+    ) {
+      return undefined;
+    }
+    const made = this.ast?.functions.find((f) => f.name === value.functionName);
+    return (
+      made &&
+      `${this.functionReturnType(made)} ${made.name}(${this.generateFunctionParams(made).join(", ")});`
+    );
   }
 
   /**
@@ -6045,6 +6497,11 @@ export class CodeGenerator {
   // OOP Code Generation (Phase 5.2)
   // ===========================================================================
 
+  /** The name of this unit's interface whose own METHOD `method` is. */
+  private interfaceDeclaring(method: MethodDeclaration): string | undefined {
+    return this.ast?.interfaces.find((i) => i.methods.includes(method))?.name;
+  }
+
   /**
    * Generate header declaration for an interface.
    * Interfaces become abstract classes with pure virtual methods.
@@ -6070,7 +6527,7 @@ export class CodeGenerator {
       const returnType = method.returnType
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
-      const params = this.generateMethodParamList(method, undefined, true);
+      const params = this.generateMethodParamList(method, iface.name, true);
       if (method.sourceSpan) {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
@@ -6103,9 +6560,76 @@ export class CodeGenerator {
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
     }
 
+    // One prototype for those several bases declare: C++ finds none otherwise
+    for (const method of this.ambiguousInherited(iface, (i) => i.methods)) {
+      const returnType = method.returnType
+        ? this.mapTypeRefToCpp(method.returnType)
+        : "void";
+      this.emitHeader(
+        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, this.interfaceDeclaring(method), true)}) = 0;`,
+      );
+    }
+    for (const accessor of ["getter", "setter"] as const) {
+      for (const prop of this.ambiguousInherited(iface, (i) =>
+        i.properties.filter((p) => p[accessor] !== undefined),
+      )) {
+        const type = this.mapTypeRefToCpp(prop.type);
+        this.emitHeader(
+          accessor === "getter"
+            ? `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const = 0;`
+            : `    virtual void set_${prop.name}(${type} ${prop.name}) = 0;`,
+        );
+      }
+    }
+
     this.emitHeader("};");
     this.emitHeaderLineReset();
     this.emitHeader("");
+  }
+
+  /**
+   * The prototypes `iface` inherits from two or more bases, none of which
+   * extends another, and does not declare itself: one of each name.
+   */
+  private ambiguousInherited<T extends { name: string }>(
+    iface: InterfaceDeclaration,
+    members: (i: InterfaceDeclaration) => readonly T[],
+  ): T[] {
+    if ((iface.extends?.length ?? 0) < 2) return [];
+    const closure = (
+      start: InterfaceDeclaration,
+    ): Set<InterfaceDeclaration> => {
+      const found = new Set([start]);
+      for (const one of found) {
+        for (const base of one.extends ?? []) {
+          const name = this.interfaceTargetName(base) ?? base;
+          const decl = declarationNamed(
+            this.ast?.interfaces,
+            name.toUpperCase(),
+          );
+          if (decl !== undefined) found.add(decl);
+        }
+      }
+      return found;
+    };
+    const declaring = new Map<string, Map<InterfaceDeclaration, T>>();
+    for (const base of closure(iface)) {
+      for (const member of members(base)) {
+        const upper = member.name.toUpperCase();
+        const by = declaring.get(upper) ?? new Map<InterfaceDeclaration, T>();
+        by.set(base, member);
+        declaring.set(upper, by);
+      }
+    }
+    const result: T[] = [];
+    for (const by of declaring.values()) {
+      if (by.has(iface)) continue;
+      const nearest = [...by.keys()].filter(
+        (i) => ![...by.keys()].some((o) => o !== i && closure(o).has(i)),
+      );
+      if (nearest.length > 1) result.push(by.get(nearest[0]!)!);
+    }
+    return result;
   }
 
   /**
@@ -6159,7 +6683,7 @@ export class CodeGenerator {
    * These become name-mangled class members: __MethodName__varName
    */
   /**
-   * The REFERENCE TO and POINTER TO members of an FB, when one of them is bound
+   * The REFERENCE TO, REF_TO and POINTER TO members of an FB, when one of them is bound
    * by its initial value to a member of the same instance (`REF(y)`,
    * `ADR(arr[1])`): a copy rebinds each one that points into the original to
    * the same place in the copy. Empty when none is so bound.
@@ -6195,7 +6719,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         const kind = decl.type.referenceKind ?? "none";
-        // A pointer or reference at any level, or an ARRAY OF POINTER TO.
+        // A pointer or reference at any level, or an ARRAY of them.
         const levels = [
           kind,
           ...this.aliasReferenceLevels(decl.type.name),
@@ -6204,10 +6728,7 @@ export class CodeGenerator {
             ? (decl.type.elementReferenceChain ?? [])
             : []),
         ];
-        if (
-          !levels.includes("reference_to") &&
-          !levels.includes("pointer_to")
-        ) {
+        if (levels.every((level) => level === "none")) {
           continue;
         }
         const value = decl.initialValue;
@@ -6257,7 +6778,9 @@ export class CodeGenerator {
       }
     }
     if (hasExternals) {
-      members.push(...this.collectFBExternals(fb).map((e) => e.name));
+      members.push(
+        ...this.collectFBExternals(fb).map((e) => externalPointerName(e.name)),
+      );
     }
     members.push(...this.collectVarInstMembers(fb).map((m) => m.mangledName));
     if (
@@ -6428,6 +6951,7 @@ export class CodeGenerator {
   }
 
   private collectVarInstMembers(fb: {
+    name?: string;
     methods: MethodDeclaration[];
   }): VarInstMember[] {
     const result: VarInstMember[] = [];
@@ -6450,15 +6974,23 @@ export class CodeGenerator {
       for (const { name: upper } of ordered) {
         const { name, decl } = byName.get(upper)!;
         const cppType = this.mapTypeRefToCpp(decl.type);
-        const mangledName = `__${method.name}__${name}`;
-        const value = decl.initialValue
-          ? this.generateInitializer(
-              decl.initialValue,
+        const mangledName = varInstMemberName(method.name, name);
+        const { initialValue } = decl;
+        let value: string | undefined;
+        if (initialValue !== undefined) {
+          const pou =
+            this.faultPou ??
+            (fb.name === undefined ? method.name : `${fb.name}.${method.name}`);
+          this.withFaultPou(pou, this.faultOwner, () => {
+            value = this.generateInitializer(
+              initialValue,
               cppType,
               decl.type.name,
               decl.type,
-            )
-          : undefined;
+              name,
+            );
+          });
+        }
         // A FUNCTION is declared after the classes: a member function calls it
         const calls =
           decl.initialValue !== undefined && holdsCall(decl.initialValue);
@@ -6487,7 +7019,7 @@ export class CodeGenerator {
         for (const name of decl.names) {
           this.varInstMangledNames.set(
             name.toUpperCase(),
-            `__${method.name}__${name}`,
+            varInstMemberName(method.name, name),
           );
         }
       }
@@ -6515,8 +7047,13 @@ export class CodeGenerator {
       PROTECTED: [],
     };
     for (const method of methods) {
+      // The start-up code calls FB_init from outside the class
+      const startUp =
+        this.fbInitPlan !== undefined && method.name.toUpperCase() === FB_INIT;
       groups[
-        method.calledOnAnother === true ? "PUBLIC" : method.visibility
+        method.calledOnAnother === true || startUp
+          ? "PUBLIC"
+          : method.visibility
       ].push(method);
     }
 
@@ -6560,6 +7097,10 @@ export class CodeGenerator {
         } else if (method.isOverride) {
           prefix = "";
           suffix = " override";
+        } else if (method.visibility === "PRIVATE") {
+          // A derived block's METHOD of the name is another one
+          prefix = "";
+          suffix = "";
         } else {
           // No C++ `final` for FINAL, which the analyzer checks: a derived
           // block forwards an INTERFACE's method to it (emitInheritedInterfaceOverrides)
@@ -6652,14 +7193,17 @@ export class CodeGenerator {
       this.emitHeaderLineDirective(prop.sourceSpan.startLine);
       const propLine = this.currentHeaderLine;
       const pure = prop.isAbstract === true ? " = 0" : "";
+      // A derived block's PROPERTY named as a PRIVATE one is another one
+      const virtual =
+        prop.visibility === "PRIVATE" && pure === "" ? "" : "virtual ";
       if (prop.getter) {
         this.emitHeader(
-          `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
+          `    ${virtual}${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const${pure};`,
         );
       }
       if (prop.setter) {
         this.emitHeader(
-          `    virtual void set_${prop.name}(${type} ${prop.name})${pure};`,
+          `    ${virtual}void set_${prop.name}(${type} ${prop.name})${pure};`,
         );
       }
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
@@ -6680,6 +7224,40 @@ export class CodeGenerator {
       this.faultOwner,
       () => this.generateMethodImplementationBody(method, className, owner),
     );
+  }
+
+  /**
+   * The VAR_EXTERNALs a METHOD's body sees: its owner's, less the names the
+   * METHOD declares itself, and its own, each a local pointer to the GlobalVar.
+   * Returns what restores the owner's.
+   */
+  private enterMethodExternals(method: MethodDeclaration): () => void {
+    const { programExternals, compositeExternals } = this;
+    const restore = (): void => {
+      this.programExternals = programExternals;
+      this.compositeExternals = compositeExternals;
+    };
+    this.programExternals = new Set(programExternals);
+    this.compositeExternals = new Set(compositeExternals);
+    for (const name of method.varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names),
+    )) {
+      this.programExternals.delete(name.toUpperCase());
+      this.compositeExternals.delete(name.toUpperCase());
+    }
+    const own = this.collectFBExternals(method);
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
+    for (const { name, typeName, cppType } of own) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      if (!isElementaryType(typeName)) this.compositeExternals.add(upper);
+      this.emit(
+        `    GlobalVar<${cppType}>* const ${this.externalPointer(name)} = &${ns}::${globalCppName(name)};`,
+      );
+    }
+    return restore;
   }
 
   private generateMethodImplementationBody(
@@ -6710,12 +7288,13 @@ export class CodeGenerator {
     );
 
     // Declare return variable if method has return type
+    const returned = inputDefaultValue(method);
     if (method.returnType) {
-      const resultType = this.mapTypeRefToCpp(method.returnType);
-      this.emit(
-        `    ${resultType} ${method.name}_result${this.resultInit(method.returnType, resultType, method.resultDefault)};`,
-      );
-      if (method.returnType !== undefined) {
+      if (returned === undefined) {
+        const resultType = this.mapTypeRefToCpp(method.returnType);
+        this.emit(
+          `    ${resultType} ${method.name}_result${this.resultInit(method.returnType, resultType, method.resultDefault)};`,
+        );
         this.emitResultFbInit(method.returnType, `${method.name}_result`);
       }
       this.currentFunctionName = method.name;
@@ -6734,19 +7313,22 @@ export class CodeGenerator {
         method.name,
       ),
     );
-
+    const restoreExternals = this.enterMethodExternals(method);
     const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
 
     // Generate body
-    if (method.body.length > 0) {
+    if (returned === undefined && method.body.length > 0) {
       this.generateStatements(method.body);
     }
+    restoreExternals();
     if (outputs) this.emit("    }");
 
     // Return if method has return type
     if (method.returnType) {
-      this.emit(`    return ${method.name}_result;`);
+      this.emit(
+        `    return ${returned !== undefined ? this.localCppName(returned) : `${method.name}_result`};`,
+      );
       this.currentFunctionName = undefined;
     }
 
@@ -6841,6 +7423,9 @@ export class CodeGenerator {
         this.emit(
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
         );
+      } else {
+        // A SET with locals is a METHOD, which checks its input itself
+        this.emitSubrangeInputCheck(prop, prop.name, prop.name);
       }
       this.withReferenceScope(
         propertyReferenceScope(classScope, prop.name, "SET"),
@@ -6886,6 +7471,7 @@ export class CodeGenerator {
               this.mapTypeRefToCpp(decl.type),
               decl.type.name,
               decl.type,
+              decl.names.join(", "),
             );
             for (const name of decl.names) {
               this.emit(`    ${name} = ${initExpr};`);
@@ -7079,7 +7665,7 @@ export class CodeGenerator {
       const { decl } = declared.get(key)!;
       const cppType = this.mapTypeRefToCpp(decl.type);
       const init = decl.initialValue
-        ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
+        ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type, decl.names.join(", "))}`
         : this.scalarTypeInit(decl.type);
       return `${cppType} ${scope}${cppNameOf(key)}${init};`;
     };
@@ -7122,7 +7708,7 @@ export class CodeGenerator {
    * each other): stored in the constructor's body, in this order. The C++
    * member and value of each are filled in.
    */
-  private lateInitialValues(
+  protected lateInitialValues(
     blocks: readonly VarBlock[],
     pou: LateValuesPou | undefined,
   ): LateInitialValues {
@@ -7175,7 +7761,7 @@ export class CodeGenerator {
    * The value a member stored late (`late`) has until then: its TYPE's
    * default, which a member of a cycle reads. The store itself is noted.
    */
-  private noteLateValue(
+  protected noteLateValue(
     late: LateInitialValues,
     name: string,
     member: string,
@@ -7206,14 +7792,76 @@ export class CodeGenerator {
         this.namesValueOfOwnEnum(types.get(v.name.toUpperCase()), v.name));
   }
 
+  /**
+   * The VAR_TEMPs of `blocks` whose initial value runs a call or may fault (a
+   * `^`, an index, a division): it is computed at each call only (emitTempResets),
+   * not in the constructor, unless another member starts from it.
+   */
+  private tempsLeftToCall(
+    blocks: readonly VarBlock[],
+  ): ReadonlySet<VarDeclaration> {
+    const actsOrFaults = (value: Expression): boolean => {
+      let found = false;
+      walkAST(value, (n) => {
+        const v = n as Expression;
+        if (
+          v.kind === "FunctionCallExpression" ||
+          v.kind === "MethodCallExpression" ||
+          v.kind === "CallResultAccessExpression" ||
+          v.kind === "DrefExpression" ||
+          (v.kind === "BinaryExpression" &&
+            (v.operator === "/" || v.operator === "MOD")) ||
+          (v.kind === "VariableExpression" && !this.isPlainPath(v))
+        ) {
+          found = true;
+        }
+        return !found;
+      });
+      return found;
+    };
+    const left = new Set<VarDeclaration>();
+    const others: Expression[] = [];
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        if (decl.initialValue === undefined) continue;
+        if (block.blockType === "VAR_TEMP" && actsOrFaults(decl.initialValue)) {
+          left.add(decl);
+        } else if (block.blockType !== "VAR_TEMP") {
+          others.push(decl.initialValue);
+        }
+      }
+    }
+    if (left.size === 0) return left;
+    const named = new Set<string>();
+    for (const value of others) {
+      walkAST(value, (n) => {
+        if (n.kind === "VariableExpression") {
+          named.add((n as VariableExpression).name.toUpperCase());
+        }
+      });
+    }
+    for (const decl of left) {
+      if (decl.names.some((n) => named.has(n.toUpperCase()))) left.delete(decl);
+    }
+    return left;
+  }
+
   /** The member initializers of a PROGRAM's constructor; `late` is filled in. */
   private programMemberInits(
     prog: { varDeclarations: readonly ProjectVarDeclaration[] },
     late: LateInitialValues,
+    blocks: readonly VarBlock[],
   ): string[] {
     const inits: string[] = [];
-    for (const decl of prog.varDeclarations) {
-      if (decl.isInOut === true) continue;
+    const leftToCall = new Set(
+      [...this.tempsLeftToCall(blocks)].flatMap((d) =>
+        d.names.map((n) => n.toUpperCase()),
+      ),
+    );
+    for (const declared of prog.varDeclarations) {
+      if (declared.isInOut === true) continue;
+      const decl = { ...declared };
+      if (leftToCall.has(decl.name.toUpperCase())) delete decl.initialValue;
       const value = this.projectVarInitializer(decl);
       if (!value) continue;
       // The name `generateProgramHeaderFromModel` declares: `scale : Scale` is `SCALE_`
@@ -7234,15 +7882,22 @@ export class CodeGenerator {
 
   /** The stores of {@link lateInitialValues}, in a constructor's body. */
   private emitLateInitialValues(late: LateInitialValues): void {
+    for (const line of this.lateValueStores(late)) this.emit(`    ${line}`);
+  }
+
+  /** The stores of the values noted in `late`, in order. */
+  protected lateValueStores(late: LateInitialValues): string[] {
+    const lines: string[] = [];
     for (const { member, value, readsItself } of late.values()) {
       if (member === undefined || value === undefined) continue;
       const type = `std::remove_const_t<decltype(${member})>`;
-      this.emit(
+      lines.push(
         readsItself
-          ? `    const_cast<${type}&>(${member}) = ${type}(${value});`
-          : `    ::new (strucpp::iec_destroyed(const_cast<${type}&>(${member}))) ${type}(${value});`,
+          ? `const_cast<${type}&>(${member}) = ${type}(${value});`
+          : `::new (strucpp::iec_destroyed(const_cast<${type}&>(${member}))) ${type}(${value});`,
       );
     }
+    return lines;
   }
 
   private generateFBImplementationBody(
@@ -7261,11 +7916,16 @@ export class CodeGenerator {
     // to go through the GlobalVar pointer (g->read()/write()/with_lock), exactly
     // like a PROGRAM. Set for the whole implementation, cleared at the end.
     const externalDecls = this.collectFBExternals(fb);
-    this.programExternals = new Set(
-      externalDecls.map((e) => e.name.toUpperCase()),
-    );
+    // An inherited VAR_EXTERNAL is the base's pointer member
+    const reached = [
+      ...externalDecls,
+      ...this.collectFBExternals({
+        varBlocks: this.inheritedExternalBlocks(fb.name),
+      }),
+    ];
+    this.programExternals = new Set(reached.map((e) => e.name.toUpperCase()));
     this.compositeExternals = new Set(
-      externalDecls
+      reached
         .filter((e) => !isElementaryType(e.typeName))
         .map((e) => e.name.toUpperCase()),
     );
@@ -7281,7 +7941,9 @@ export class CodeGenerator {
         ? getProjectNamespace(this.projectModel)
         : "strucpp";
       for (const e of externalDecls) {
-        fbInits.push(`${e.name}(&${ns}::${globalCppName(e.name)})`);
+        fbInits.push(
+          `${externalPointerName(e.name)}(&${ns}::${globalCppName(e.name)})`,
+        );
       }
       // The members are declared after the variables: initial values reach the globals.
       this.externalPointerOf = new Map(
@@ -7294,6 +7956,7 @@ export class CodeGenerator {
     // Members named like their type are reached by their C++ names.
     this.enterScope(fb.varBlocks);
     const late = this.lateInitialValues(fb.varBlocks, fb);
+    const leftToCall = this.tempsLeftToCall(fb.varBlocks);
     for (const block of fb.varBlocks) {
       // An in-out refers to the caller's variable: nothing to initialise.
       if (
@@ -7303,13 +7966,14 @@ export class CodeGenerator {
       )
         continue;
       for (const decl of block.declarations) {
-        if (decl.initialValue) {
+        if (decl.initialValue && !leftToCall.has(decl)) {
           const cppType = this.mapTypeRefToCpp(decl.type);
           const initExpr = this.generateInitializer(
             decl.initialValue,
             cppType,
             decl.type.name,
             decl.type,
+            decl.names.join(", "),
           );
           for (const name of decl.names) {
             const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
@@ -7430,6 +8094,7 @@ export class CodeGenerator {
       this.emit("}");
       this.emit("");
     }
+    this.emitFbExit(fb);
 
     this.currentFBName = undefined;
     this.currentFBExtends = undefined;
@@ -7441,6 +8106,58 @@ export class CodeGenerator {
     this.currentReferenceScope = savedReferenceScope;
   }
 
+  /** `__fb_exit_all` of `fb`: its own FB_exit, those of the instances it holds, then its base's work. */
+  private emitFbExit(fb: CompilationUnit["functionBlocks"][0]): void {
+    const plan = this.fbExitPlan;
+    if (plan?.definesExit(fb) !== true) return;
+    this.emit(`void ${fb.name}::${FB_EXIT_ALL}() {`);
+    const own = ownFbExit(fb);
+    if (own !== undefined && own.isAbstract !== true) {
+      const takesFlag = own.varBlocks.some((b) => b.blockType === "VAR_INPUT");
+      this.emit(
+        `    this->${fb.name}::${this.methodCppName(fb.name, own.name)}(${takesFlag ? "false" : ""});`,
+      );
+    }
+    for (const decl of plan.heldMembers(fb)) {
+      for (const name of decl.names) {
+        this.emit(
+          `    ::strucpp::iec_exit(this->${this.mangleMemberIfNeeded(name, decl.type.name)});`,
+        );
+      }
+    }
+    for (const { method, decl } of plan.heldMethodVariables(fb)) {
+      for (const name of decl.names) {
+        this.emit(
+          `    ::strucpp::iec_exit(this->${varInstMemberName(method.name, name)});`,
+        );
+      }
+    }
+    if (fb.extends !== undefined && plan.needs(fb.extends)) {
+      const base = plan.types.chainFbs.get(fb.extends.toUpperCase());
+      this.emit(`    ${base?.name ?? fb.extends}::${FB_EXIT_ALL}();`);
+    }
+    this.emit("}");
+    this.emit("");
+  }
+
+  /** `__fb_exit_all` of STRUCT `name`: the FB_exit work of its fields, in their order. */
+  private fbExitStructMembers(name: string, def: StructDefinition): string[] {
+    const plan = this.fbExitPlan;
+    if (plan?.needs(name) !== true) return [];
+    return [
+      `void ${FB_EXIT_ALL}() {`,
+      ...def.fields
+        .filter((f) => plan.holdsWork(f.type))
+        .flatMap((f) =>
+          f.names.map(
+            (n) =>
+              `    ::strucpp::iec_exit(this->${this.structFieldCppName(f, n, name)});`,
+          ),
+        ),
+      "}",
+    ];
+  }
+
   /** The FB_init of the VAR_INST instances of `methods`, stored in the object being constructed. */
   private emitVarInstFbInit(methods: readonly MethodDeclaration[]): void {
     for (const method of methods) {
@@ -7449,7 +8166,7 @@ export class CodeGenerator {
       this.nameVarInst(method);
       for (const decl of declared) {
         for (const name of decl.names) {
-          const member = `__${method.name}__${name}`;
+          const member = varInstMemberName(method.name, name);
           for (const line of this.fbInitInstanceLines(decl, member)) {
             this.emit(`    ${line}`);
           }
@@ -7517,6 +8234,7 @@ export class CodeGenerator {
             cppType,
             decl.type.name,
             decl.type,
+            decl.names.join(", "),
           )
         : undefined;
       const init =
@@ -7583,20 +8301,26 @@ export class CodeGenerator {
     func: CompilationUnit["functions"][0],
   ): void {
     const params = this.generateFunctionParams(func);
-    const retType = this.mapTypeRefToCpp(func.returnType);
+    const retType = this.functionReturnType(func);
+    const { returnType } = func;
 
     // Helper to emit local variable declarations (VAR/VAR_TEMP) and body
     const emitFunctionBody = (funcName: string) => {
       const savedReferenceScope = this.currentReferenceScope;
       this.currentReferenceScope = functionReferenceScope(func.name);
       try {
-        this.emit(
-          `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
-        );
-        this.emitResultFbInit(func.returnType, `${funcName}_result`);
-        this.currentFunctionName = func.name;
-        this.currentFunctionResultType = func.returnType.name;
-        this.currentFunctionResult = func.returnType;
+        const returned = inputDefaultValue(func);
+        if (returnType !== undefined) {
+          if (returned === undefined) {
+            this.emit(
+              `    ${retType} ${funcName}_result${this.resultInit(returnType, retType, func.resultDefault)};`,
+            );
+            this.emitResultFbInit(returnType, `${funcName}_result`);
+          }
+          this.currentFunctionName = func.name;
+          this.currentFunctionResultType = returnType.name;
+          this.currentFunctionResult = returnType;
+        }
         this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
         // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
@@ -7607,7 +8331,7 @@ export class CodeGenerator {
             : "strucpp";
           for (const e of externalDecls) {
             this.emit(
-              `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
+              `    GlobalVar<${e.cppType}>* const ${externalPointerName(e.name)} = &${ns}::${globalCppName(e.name)};`,
             );
           }
         }
@@ -7623,7 +8347,9 @@ export class CodeGenerator {
         const outputs = this.emitLocalsAndOutputs(func.varBlocks);
         this.emitSubrangeInputChecks(func.varBlocks);
 
-        if (func.body.length > 0) {
+        if (returned !== undefined) {
+          this.emit(`    return ${this.localCppName(returned)};`);
+        } else if (func.body.length > 0) {
           this.generateStatements(func.body);
         } else if (this.options.sourceComments) {
           this.emit("    // Empty function body");
@@ -7633,7 +8359,9 @@ export class CodeGenerator {
         this.programExternals = new Set();
         this.compositeExternals = new Set();
         this.currentFunctionName = undefined;
-        this.emit(`    return ${funcName}_result;`);
+        if (returnType !== undefined && returned === undefined) {
+          this.emit(`    return ${funcName}_result;`);
+        }
       } finally {
         this.currentReferenceScope = savedReferenceScope;
       }
@@ -7745,8 +8473,11 @@ export class CodeGenerator {
     if (prog.varDeclarations.length > 0) {
       this.emitHeader("    // Local variables");
       for (const decl of prog.varDeclarations) {
+        // The runtime writes a located constant's storage: no const member
         const constQualifier =
-          decl.isConstant && decl.isInOut !== true ? "const " : "";
+          decl.isConstant && decl.isInOut !== true && decl.address === undefined
+            ? "const "
+            : "";
 
         // Use mapTypeRefToCpp so inline ARRAY types (where typeName looks
         // like __INLINE_ARRAY_<T> and the bounds live alongside on the
@@ -7843,7 +8574,7 @@ export class CodeGenerator {
         // the access sites (see compositeExternals), because correct locked
         // field / element / call codegen is a follow-up phase.
         this.emitHeader(
-          `    GlobalVar<${extTypes[i]!}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${extTypes[i]!}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -7869,13 +8600,13 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emitHeader(`    explicit ${className}(${params});`);
-    } else {
-      this.emitHeader(`    ${className}();`);
+      this.emitHeader("    // A variable of this PROGRAM type");
     }
+    this.emitHeader(`    ${className}();`);
     this.emitHeader("");
     this.emitHeader("    // Run program");
     this.emitHeader("    void run() override;");
@@ -7980,7 +8711,7 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emit(`Program_${prog.name}::Program_${prog.name}(${params})`);
@@ -7999,7 +8730,9 @@ export class CodeGenerator {
       // Members typed as the body sees them (a REFERENCE TO member read through)
       const restore = this.withProgramMemberTypes(astProg);
       const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
-      inits.push(...this.programMemberInits(prog, late));
+      inits.push(
+        ...this.programMemberInits(prog, late, astProg?.varBlocks ?? []),
+      );
       restore();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
@@ -8007,7 +8740,8 @@ export class CodeGenerator {
       // External globals: bind the pointer member to the canonical GlobalVar<V>
       // passed by the configuration. Identical in both builds.
       const extInits = prog.varExternal.map(
-        (ext) => `${ext.name}(${ext.name}_ref)`,
+        ({ name }) =>
+          `${externalPointerName(name)}(${externalPointerName(name)}_ref)`,
       );
       const combined = [...inits, ...extInits];
       if (combined.length > 0) {
@@ -8021,13 +8755,18 @@ export class CodeGenerator {
       this.emitProgramFbInit(prog, astProg);
 
       this.emit("}");
+      this.emit(
+        `Program_${prog.name}::Program_${prog.name}() : Program_${prog.name}(${this.externalGlobalAddresses(prog.varExternal)}) {}`,
+      );
     } else {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
       const inits: string[] = [];
       const restore = this.withProgramMemberTypes(astProg);
       const late = this.lateInitialValues(astProg?.varBlocks ?? [], astProg);
-      inits.push(...this.programMemberInits(prog, late));
+      inits.push(
+        ...this.programMemberInits(prog, late, astProg?.varBlocks ?? []),
+      );
       restore();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
@@ -8108,6 +8847,60 @@ export class CodeGenerator {
       block: (upper) => this.libraryFbInitBlocks.get(upper),
       type: (upper) => this.libraryTypeDefinitions.get(upper),
     });
+  }
+
+  /**
+   * See CodeGenResult.fbInitCodeReads. What creating a block reads through
+   * the code it calls is added to its `reads` in `blocks`.
+   */
+  private collectFbInitCodeReads(
+    ast: CompilationUnit,
+    blocks: NonNullable<CodeGenResult["fbInitBlocks"]>,
+  ): Map<string, Record<string, string[]>> {
+    const decls = new Map<string, VarDeclaration>();
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        for (const n of decl.names) decls.set(n.toUpperCase(), decl);
+      }
+    }
+    const tracer = new CallReadTracer(
+      ast,
+      new Map([...decls.keys()].map((n) => [n, n])),
+      decls,
+      true,
+      this._symbolTables && symbolTableCodeReads(this._symbolTables),
+    );
+    const names = (reads: CallReads): string[] =>
+      [
+        ...[...reads.globals].filter(
+          (g) =>
+            this.fbInitGlobals.has(g) && decls.get(g)?.fbInitUnread !== true,
+        ),
+        ...(reads.library ?? []),
+      ].sort();
+    const out = new Map<string, Record<string, string[]>>();
+    for (const f of ast.functions) {
+      const reads = names(tracer.functionReads(f));
+      if (reads.length > 0) {
+        out.set(f.name.toUpperCase(), { [CODE_KEYS.body]: reads });
+      }
+    }
+    for (const fb of ast.functionBlocks) {
+      const upper = fb.name.toUpperCase();
+      const record: Record<string, string[]> = {};
+      for (const [key, reads] of tracer.blockReads(fb)) {
+        const found = names(reads);
+        if (found.length > 0) record[key] = found;
+      }
+      if (Object.keys(record).length > 0) out.set(upper, record);
+      const created = names(tracer.creationReads(fb));
+      if (created.length > 0) {
+        const block = blocks.get(upper) ?? { method: false, members: false };
+        block.reads = [...new Set([...(block.reads ?? []), ...created])];
+        blocks.set(upper, block);
+      }
+    }
+    return out;
   }
 
   /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */
@@ -9036,8 +9829,18 @@ export class CodeGenerator {
     if (!prog) return undefined;
     const externals = this.collectFBExternals(prog);
     if (externals.length === 0) return undefined;
+    return this.externalGlobalAddresses(externals);
+  }
+
+  /** Constructor arguments: the address of each global, qualified so that no class member hides it. */
+  private externalGlobalAddresses(
+    externals: readonly { name: string }[],
+  ): string {
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
     return externals
-      .map((e) => `&strucpp::${globalCppName(e.name)}`)
+      .map((ext) => `&${ns}::${globalCppName(ext.name)}`)
       .join(", ");
   }
 
@@ -9046,7 +9849,39 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     if (!this.reachedPrograms.has(upper)) return undefined;
     if (this.currentScopeVarTypes.has(upper)) return undefined;
+    if (this.isCurrentFunctionResult(upper)) return undefined;
+    if (this.enclosingMemberNames()?.properties.has(upper) === true) {
+      return undefined;
+    }
     return declarationNamed(this.ast?.programs, upper)?.name ?? upper;
+  }
+
+  /** The reached PROGRAM a bare call `name(...)` runs: an own METHOD or ACTION of that name comes first. */
+  private calledProgramNamed(name: string): string | undefined {
+    const program = this.reachedProgramNamed(name);
+    return program !== undefined &&
+      this.enclosingMemberNames()?.methods.has(name.toUpperCase()) !== true
+      ? program
+      : undefined;
+  }
+
+  private memberNamesOfBlocks = new Map<
+    string,
+    ReturnType<typeof blockMemberNames>
+  >();
+
+  /** METHOD and PROPERTY names of the block being generated, inherited ones included. */
+  private enclosingMemberNames():
+    | ReturnType<typeof blockMemberNames>
+    | undefined {
+    const block = this.currentFBName?.toUpperCase();
+    if (block === undefined || !this.ast) return undefined;
+    let names = this.memberNamesOfBlocks.get(block);
+    if (names === undefined) {
+      names = blockMemberNames(this.ast, block);
+      this.memberNamesOfBlocks.set(block, names);
+    }
+    return names;
   }
 
   /** A reached PROGRAM's shared instance waits when its VAR_EXTERNAL binds a file-scope global. */
@@ -9192,7 +10027,7 @@ export class CodeGenerator {
           ? "&"
           : "";
         this.emitHeader(
-          `    Program_${inst.programType}${ref} ${inst.instanceName};`,
+          `    Program_${inst.programType}${ref} ${instanceMemberName(inst)};`,
         );
       }
       this.emitHeader("");
@@ -9257,16 +10092,15 @@ export class CodeGenerator {
       );
       if (prog && this.reachedPrograms.has(prog.name.toUpperCase())) {
         inits.push(
-          `${inst.instanceName}(${this.sharedProgramInstance(prog.name)})`,
+          `${instanceMemberName(inst)}(${this.sharedProgramInstance(prog.name)})`,
         );
       } else if (prog && prog.varExternal.length > 0) {
         // Pass a pointer to each canonical GlobalVar<V> member.
-        const args = prog.varExternal
-          .map((ext) => `&${globalCppName(ext.name)}`)
-          .join(", ");
-        inits.push(`${inst.instanceName}(${args})`);
+        inits.push(
+          `${instanceMemberName(inst)}(${this.externalGlobalAddresses(prog.varExternal)})`,
+        );
       } else {
-        inits.push(`${inst.instanceName}()`);
+        inits.push(`${instanceMemberName(inst)}()`);
       }
     }
 
@@ -9293,7 +10127,7 @@ export class CodeGenerator {
         // Store program pointers for this task
         for (const inst of task.programInstances) {
           this.emit(
-            `    task_programs_storage[${programIndex}] = &${inst.instanceName};`,
+            `    task_programs_storage[${programIndex}] = &${instanceMemberName(inst)};`,
           );
           programIndex++;
         }
@@ -9301,7 +10135,8 @@ export class CodeGenerator {
         // Initialize task
         const intervalNs = task.interval?.nanoseconds ?? 0;
         const priority = task.priority ?? 0;
-        const programCount = task.programInstances.length;
+        const programCount =
+          task.notStarted === true ? 0 : task.programInstances.length;
         this.emit(
           `    tasks_storage[${taskIndex}] = TaskInstance("${task.name}", ${intervalNs}LL, ${priority}, &task_programs_storage[${taskProgramStart}], ${programCount});`,
         );
@@ -9311,7 +10146,7 @@ export class CodeGenerator {
       // Initialize resource
       const taskCount = resource.tasks.length;
       this.emit(
-        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", &tasks_storage[${resourceTaskStart}], ${taskCount});`,
+        `    resources_storage[${resourceIndex}] = ResourceInstance("${resource.name}", "${resource.processor}", ${taskCount > 0 ? `&tasks_storage[${resourceTaskStart}]` : "nullptr"}, ${taskCount});`,
       );
       resourceIndex++;
     }
@@ -9335,7 +10170,9 @@ export class CodeGenerator {
     this.emit(
       `ResourceInstance* Configuration_${config.name}::get_resources() {`,
     );
-    this.emit("    return resources_storage;");
+    this.emit(
+      `    return ${config.resources.length > 0 ? "resources_storage" : "nullptr"};`,
+    );
     this.emit("}");
     this.emit("");
 
@@ -9504,7 +10341,7 @@ export class CodeGenerator {
     const outerCopyOuts = this.pendingGlobalCopyOuts;
     this.pendingGlobalCopyOuts = [];
     const outerBinds = new Set(this.inOutBindExprs);
-    let hoisted: VariableExpression[] = [];
+    let hoisted: Expression[] = [];
     let wrapped: Expression[] = [];
     let ordered: Expression[] = [];
     if (this.isCompoundStatement(stmt)) {
@@ -9620,10 +10457,7 @@ export class CodeGenerator {
         this.generateRefAssignStatement(stmt, indent);
         break;
       case "FunctionCallStatement": {
-        if (
-          stmt.call.kind === "FunctionCallExpression" &&
-          this.generateActionCallStatement(stmt.call, indent)
-        ) {
+        if (this.generateActionCallStatement(stmt.call, indent)) {
           break;
         }
         const memberInstanceCall =
@@ -9637,17 +10471,25 @@ export class CodeGenerator {
           this.hasEnEno(stmt.call.arguments)
         ) {
           // Method call statement with EN/ENO, as a function call's below
-          const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
+          const { enExpr, enoVar, enoByCall, filteredArgs } = this.extractEnEno(
             stmt.call.arguments,
           );
           const callExpr = this.generateExpression(
             this.strippedCall(stmt.call, filteredArgs),
           );
-          this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-            this.flushDeferredCopyIns(bi);
-            this.emit(`${bi}${callExpr};`);
-            this.flushGlobalCopyOuts(bi);
-          });
+          this.emitEnEnoWrapper(
+            indent,
+            enExpr,
+            enoVar,
+            (bi) => {
+              this.flushDeferredCopyIns(bi);
+              this.emit(`${bi}${callExpr};`);
+              this.flushGlobalCopyOuts(bi);
+            },
+            null,
+            false,
+            enoByCall,
+          );
         } else if (stmt.call.kind === "MethodCallExpression") {
           this.emit(`${indent}${this.generateExpression(stmt.call)};`);
         } else {
@@ -9657,7 +10499,7 @@ export class CodeGenerator {
           );
           const calledProgram =
             stmt.call.instance === undefined
-              ? this.reachedProgramNamed(stmt.call.functionName)
+              ? this.calledProgramNamed(stmt.call.functionName)
               : undefined;
           if (calledProgram !== undefined) {
             this.generateFBInvocation(stmt.call, indent, calledProgram);
@@ -9668,17 +10510,24 @@ export class CodeGenerator {
             this.hasEnEno(stmt.call.arguments)
           ) {
             // Non-FB function call statement with EN/ENO
-            const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
-              stmt.call.arguments,
-            );
+            const { enExpr, enoVar, enoByCall, filteredArgs } =
+              this.extractEnEno(stmt.call.arguments);
             const callExpr = this.generateExpression(
               this.strippedCall(stmt.call, filteredArgs),
             );
-            this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-              this.flushDeferredCopyIns(bi);
-              this.emit(`${bi}${callExpr};`);
-              this.flushGlobalCopyOuts(bi);
-            });
+            this.emitEnEnoWrapper(
+              indent,
+              enExpr,
+              enoVar,
+              (bi) => {
+                this.flushDeferredCopyIns(bi);
+                this.emit(`${bi}${callExpr};`);
+                this.flushGlobalCopyOuts(bi);
+              },
+              null,
+              false,
+              enoByCall,
+            );
           } else {
             this.emit(`${indent}${this.generateExpression(stmt.call)};`);
           }
@@ -9730,6 +10579,8 @@ export class CodeGenerator {
         this.generateExternalCodePragma(stmt, indent);
         break;
       case "DeleteStatement": {
+        const free =
+          this.fbExitPlan === undefined ? "iec_delete" : "iec_delete_exit";
         let pointer = stmt.pointer;
         while (pointer.kind === "ParenthesizedExpression") {
           pointer = pointer.expression;
@@ -9765,7 +10616,7 @@ export class CodeGenerator {
                     pointer,
                     pointer.name.toUpperCase(),
                   );
-            const call = `${ptr}->with_lock([&](auto* __glk){ strucpp::iec_delete(${lv}); });`;
+            const call = `${ptr}->with_lock([&](auto* __glk){ strucpp::${free}(${lv}); });`;
             this.emit(
               reads.length === 0
                 ? `${indent}${call}`
@@ -9776,21 +10627,25 @@ export class CodeGenerator {
           }
         } else {
           this.emit(
-            `${indent}strucpp::iec_delete(${this.generateExpression(pointer)});`,
+            `${indent}strucpp::${free}(${this.generateExpression(pointer)});`,
           );
         }
         break;
       }
       case "AssertCall":
+      case "MockFBStatement":
+      case "MockFunctionStatement":
+      case "MockVerifyCalledStatement":
+      case "MockVerifyCallCountStatement":
         // Only in test files: emitted by the test generator, nested ones too
-        for (const line of this.assertEmitter?.(stmt, indent) ?? []) {
+        for (const line of this.testStatementEmitter?.(stmt, indent) ?? []) {
           this.emit(line);
         }
         break;
       case "AdvanceTimeStatement":
         // Only in test files: lowered in place, so every pass of a loop advances time
         this.emit(
-          `${indent}strucpp::__CURRENT_TIME_NS += strucpp::iec_duration_ns(${this.generateExpression(stmt.duration)});`,
+          `${indent}strucpp::advance_time(${this.generateExpression(stmt.duration)}, ${this.faultSite(stmt)});`,
         );
         break;
       default: {
@@ -9833,7 +10688,7 @@ export class CodeGenerator {
         stmt.value.kind === "MethodCallExpression") &&
       this.hasEnEno(stmt.value.arguments)
     ) {
-      const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
+      const { enExpr, enoVar, enoByCall, filteredArgs } = this.extractEnEno(
         stmt.value.arguments,
       );
       const stripped: AssignmentStatement = {
@@ -9841,18 +10696,37 @@ export class CodeGenerator {
         value: this.strippedCall(stmt.value, filteredArgs),
       };
       // Copy-ins and copy-outs of arguments passed by copy run only with the call
-      this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-        this.flushDeferredCopyIns(bi);
-        this.generateAssignmentStatement(stripped, bi);
-        this.flushGlobalCopyOuts(bi);
-      });
+      this.emitEnEnoWrapper(
+        indent,
+        enExpr,
+        enoVar,
+        (bi) => {
+          this.flushDeferredCopyIns(bi);
+          this.generateAssignmentStatement(stripped, bi);
+          this.flushGlobalCopyOuts(bi);
+        },
+        null,
+        false,
+        enoByCall,
+      );
       return;
+    }
+
+    if (stmt.attemptType !== undefined) {
+      this.attemptValues.set(stmt.value, stmt.attemptType);
     }
 
     let list = stmt.value;
     while (list.kind === "ParenthesizedExpression") list = list.expression;
     if (list.kind === "ArrayLiteralExpression") {
       const target = this.declaredStoreType(stmt.target);
+      if (target !== undefined && stmt.target.kind === "VariableExpression") {
+        this.markSubrangePositions(
+          list,
+          target,
+          [stmt.target.name, ...stmt.target.fieldAccess].join("."),
+        );
+      }
       const element = target && this.arrayElementShape(target);
       if (element !== undefined && this.isInterfaceType(element.name)) {
         this.interfaceLists.set(
@@ -9877,7 +10751,11 @@ export class CodeGenerator {
         );
         return;
       }
-      const value = this.generateExpression(stmt.value);
+      const value = this.shortIntoLong(
+        stmt.target,
+        this.temporalBase(stmt.value),
+        this.generateExpression(stmt.value),
+      );
       this.emit(`${indent}${this.propertySetterCall(propWrite, value)};`);
       return;
     }
@@ -9961,7 +10839,11 @@ export class CodeGenerator {
       !this.indexesExternalScalar(stmt.target) &&
       this.programExternals.has(stmt.target.name.toUpperCase())
     ) {
-      const value = this.generateExpression(stmt.value);
+      const value = this.shortIntoLong(
+        stmt.target,
+        this.temporalBase(stmt.value),
+        this.generateExpression(stmt.value),
+      );
       const checked = this.subrangeStore(stmt.target, value, stmt.value);
       this.emit(
         `${indent}${this.externalScalarStore(stmt.target, checked ?? value)}`,
@@ -9970,7 +10852,7 @@ export class CodeGenerator {
     }
 
     const target = this.generateLvalue(stmt.target);
-    const value = this.shortIntoLongPointee(
+    const value = this.shortIntoLong(
       stmt.target,
       this.temporalBase(stmt.value),
       this.ltimeIntoTime(
@@ -9989,7 +10871,9 @@ export class CodeGenerator {
           ?.name ?? "",
       )
     ) {
-      this.emit(`${indent}${target}.assign(${value});`);
+      this.emit(
+        `${indent}${target}.assign(${value}, "${stmt.target.name}", ${this.faultSite(stmt)});`,
+      );
       return;
     }
 
@@ -10030,6 +10914,8 @@ export class CodeGenerator {
     target: Expression,
     value: string,
     valueExpr?: Expression,
+    /** The declared type of the value, when `valueExpr` is not given. */
+    sourceType?: TypeShape,
   ): string | undefined {
     const declared = this.declaredStoreType(target);
     if (
@@ -10039,12 +10925,7 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    // A store through a REFERENCE TO lands in its target: checked as a store into it
-    const type =
-      declared.referenceKind === "reference_to" &&
-      (declared.referenceChain?.length ?? 1) === 1
-        ? { ...declared, referenceKind: "none" }
-        : declared;
+    const type = this.throughReference(declared);
     const shown =
       target.kind === "VariableExpression"
         ? [target.name, ...target.fieldAccess].join(".")
@@ -10056,25 +10937,40 @@ export class CodeGenerator {
           ].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
-    // A whole ARRAY OF a subrange from an array of another element type: each element checked
-    const element = this.subrangeName(this.arrayElementShape(type));
+    // A list's values are checked one by one (markSubrangePositions)
     if (
-      element === undefined ||
-      valueExpr === undefined ||
-      valueExpr.kind === "ArrayLiteralExpression"
+      valueExpr !== undefined &&
+      withoutParens(valueExpr).kind === "ArrayLiteralExpression"
     ) {
       return undefined;
     }
-    const source = this.declaredStoreType(valueExpr);
-    if (source === undefined) return undefined;
-    const sourceElement = this.arrayElementShape(source);
-    if (
-      sourceElement === undefined ||
-      this.subrangeName(sourceElement) === element
-    ) {
-      return undefined;
-    }
-    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${shown}", ${this.faultSite(target)})`;
+    return this.subrangeArrayChecked(
+      type,
+      value,
+      valueExpr !== undefined ? this.declaredStoreType(valueExpr) : sourceType,
+      shown,
+      target,
+    );
+  }
+
+  /** The type a store lands in: through a REFERENCE TO, its target's. */
+  private throughReference(declared: TypeShape): TypeShape {
+    return declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+      ? { ...declared, referenceKind: "none" }
+      : declared;
+  }
+
+  /** `value`, `base` with one bit replaced, stored back into `base`: checked when that is of a subrange type. */
+  private bitStoredValue(base: Expression, value: string): string {
+    const declared = this.declaredStoreType(base);
+    const subrange =
+      declared === undefined
+        ? undefined
+        : this.subrangeName(this.throughReference(declared));
+    if (subrange === undefined) return value;
+    const typed = `static_cast<decltype(::strucpp::${subrange}_MIN)>(${value})`;
+    return this.subrangeStore(base, typed) ?? value;
   }
 
   /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
@@ -10087,6 +10983,12 @@ export class CodeGenerator {
         : undefined;
     }
     let name = type.name.toUpperCase();
+    const view = VLA_TYPE_NAME.exec(name);
+    if (view !== null) {
+      return type.elementReferenceChain === undefined
+        ? { name: view[2]! }
+        : undefined;
+    }
     for (let i = 0; i < 32; i++) {
       const current = name;
       const decl = typeNamed(this.ast, current);
@@ -10280,7 +11182,7 @@ export class CodeGenerator {
       const cppType = this.inOutParamType(type);
       const init =
         initialValue !== undefined
-          ? ` = ${this.generateInitializer(initialValue, cppType, type.name, type)}`
+          ? ` = ${this.generateInitializer(initialValue, cppType, type.name, type, decl.names.join(", "))}`
           : this.resultInit(type, cppType);
       for (const name of decl.names) {
         this.emit(`    ${cppType} ${this.localCppName(name)}${init};`);
@@ -10298,7 +11200,7 @@ export class CodeGenerator {
       const storage = kept.has(decl) ? "static " : "";
       for (const name of decl.names) {
         const initValue = decl.initialValue
-          ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
+          ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type, decl.names.join(", "))}`
           : this.scalarTypeInit(decl.type);
         const cppName = this.localCppName(name);
         this.emit(`    ${storage}${cppType} ${cppName}${initValue};`);
@@ -10360,6 +11262,7 @@ export class CodeGenerator {
                 cppType,
                 decl.type.name,
                 decl.type,
+                decl.names.join(", "),
               );
         for (const name of decl.names) {
           const cppName = this.localCppName(name);
@@ -10391,28 +11294,40 @@ export class CodeGenerator {
     for (const block of blocks) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
-        // A reference's target holds a value checked already
-        if (this.aliasReferenceKind(decl.type.name) !== undefined) continue;
-        const element = this.subrangeName(this.arrayElementShape(decl.type));
         for (const name of decl.names) {
-          const member = this.localCppName(name);
-          const checked = this.subrangeChecked(
-            decl.type,
-            member,
-            undefined,
-            name,
-            decl,
-          );
-          if (checked !== undefined) {
-            this.emit(`    ${member} = ${checked};`);
-          } else if (element !== undefined) {
-            this.emit(
-              `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(decl)});`,
-            );
-          }
+          this.emitSubrangeInputCheck(decl, this.localCppName(name), name);
         }
       }
     }
+  }
+
+  /** The check of one parameter `member` of `decl`'s type (emitSubrangeInputChecks). */
+  private emitSubrangeInputCheck(
+    decl: { type: TypeReference; sourceSpan: SourceSpan },
+    member: string,
+    name: string,
+  ): void {
+    // A reference's target holds a value checked already
+    if (this.aliasReferenceKind(decl.type.name) !== undefined) return;
+    const checked = this.subrangeChecked(
+      decl.type,
+      member,
+      undefined,
+      name,
+      decl,
+    );
+    if (checked !== undefined) {
+      this.emit(`    ${member} = ${checked};`);
+      return;
+    }
+    const each = this.subrangeArrayChecked(
+      decl.type,
+      member,
+      undefined,
+      name,
+      decl,
+    );
+    if (each !== undefined) this.emit(`    (void)${each};`);
   }
 
   /** The declared type of a global (a global variable list's or a CONFIGURATION's) of this name. */
@@ -10541,7 +11456,8 @@ export class CodeGenerator {
   /**
    * `value`, stored into `shown` of declared type `type`, checked against
    * its range when that is a subrange: undefined for any other type. An
-   * integer literal inside the range needs no check.
+   * integer constant inside the range (an expression of literals too) needs
+   * no check.
    */
   protected subrangeChecked(
     type: TypeShape | undefined,
@@ -10550,8 +11466,10 @@ export class CodeGenerator {
     shown: string,
     site: { sourceSpan: SourceSpan },
   ): string | undefined {
-    const constant =
-      valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
+    const folded = (e: Expression): bigint | undefined =>
+      exactIntegerValue(e) ??
+      untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
+    const constant = valueExpr === undefined ? undefined : folded(valueExpr);
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
@@ -10569,8 +11487,8 @@ export class CodeGenerator {
       return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
-    const lo = exactIntegerValue(decl.definition.lowerBound);
-    const hi = exactIntegerValue(decl.definition.upperBound);
+    const lo = folded(decl.definition.lowerBound);
+    const hi = folded(decl.definition.upperBound);
     if (
       constant !== undefined &&
       lo !== undefined &&
@@ -10600,7 +11518,11 @@ export class CodeGenerator {
     indent: string,
   ): void {
     const tmp = `__gwv_${this.tempVarCounter++}`;
-    const generated = this.generateExpression(valueExpr);
+    const generated = this.shortIntoLong(
+      target,
+      this.temporalBase(valueExpr),
+      this.generateExpression(valueExpr),
+    );
     const value = this.subrangeStore(target, generated, valueExpr) ?? generated;
     // In a block of its own: a declaration directly under a CASE label would
     // be jumped over by the next label (C++ "jump to case label").
@@ -10702,19 +11624,13 @@ export class CodeGenerator {
 
     if (lastField !== undefined) {
       // Base without the trailing bit index, rendered on the lock lambda param.
-      const baseVar: VariableExpression = {
-        ...target,
-        fieldAccess: target.fieldAccess.slice(0, -1),
-      };
-      if (target.accessChain) {
-        const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
-        if (trimmed) baseVar.accessChain = trimmed;
-        else delete baseVar.accessChain;
-      }
+      const baseVar = this.withoutLastField(target);
       const lv = this.renderAccessTail(base, baseVar, nameUpper);
-      return locked(
-        `${lv} = (${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField});`,
+      const stored = this.bitStoredValue(
+        baseVar,
+        `(${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
       );
+      return locked(`${lv} = ${stored};`);
     }
 
     if (this.indexesExternalString(target)) {
@@ -10804,14 +11720,14 @@ export class CodeGenerator {
   private hoistGlobalInOutCopies(
     indent: string,
     /** The statement's calls (findGlobalInOutCalls) not wrapped in place. */
-    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+    calls: Array<{ call: Expression; args: CopiedArg[] }>,
     /** The call of the statement an EN guard wraps: its copies run inside it. */
     enCall?: Expression,
-  ): VariableExpression[] {
+  ): Expression[] {
     if (!calls.some(({ args }) => args.length > 0)) return [];
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
-    const hoisted: VariableExpression[] = [];
+    const hoisted: Expression[] = [];
     for (const { call, args } of calls) {
       const copies = new Map<string, string>();
       for (const arg of args) {
@@ -10838,16 +11754,22 @@ export class CodeGenerator {
    */
   private sharesInOutCopy(
     call: Expression,
-    arg: InOutCopyArg,
+    arg: CopiedArg,
     tmp: string,
     copy: { declaration: string; copyOut: string },
     /** The copies of the call so far: their text without names, and their name. */
     copies: Map<string, string>,
   ): boolean {
+    if (isCallResultProperty(arg)) return false;
     const inOut =
       (call.kind === "FunctionCallExpression" ||
         call.kind === "MethodCallExpression") &&
-      call.arguments.some((a) => a.value === arg.value && a.inOutCopy === true);
+      call.arguments.some(
+        (a) =>
+          a.value === arg.value &&
+          !a.isOutput &&
+          (a.inOutCopy === true || arg.value.unionMember === true),
+      );
     if (!inOut || holdsCall(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
@@ -10912,10 +11834,19 @@ export class CodeGenerator {
    * member's field type, so it binds the callee's `T&`).
    */
   private inOutCopy(
-    copyArg: InOutCopyArg,
+    copyArg: CopiedArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
-    if (copyArg.valueRef === true) return this.inOutCopyCore(copyArg, tmp);
+    if (isCallResultProperty(copyArg)) {
+      const copy = this.propertyCopyOut(copyArg, copyArg.cppType, tmp);
+      if (copy === undefined) {
+        throw new Error("Internal error: an output's target is no PROPERTY");
+      }
+      return copy;
+    }
+    if (copyArg.valueRef === true || copyArg.storageRef === true) {
+      return this.inOutCopyCore(copyArg, tmp);
+    }
     // `F(o => ga[Tick()])`: the index is read once, before the lock, and the
     // copy-out stores into the same element (item 139)
     const indices = this.changingIndices(copyArg.value);
@@ -10963,10 +11894,43 @@ export class CodeGenerator {
     return indices;
   }
 
-  /** The value a copied in/out of type `type` starts at, and the way back from it. */
-  private copiedInOut(
+  /** Whether reaching `value` runs nothing and cannot fault: no index, `^` or reference on its path. */
+  private isPlainPath(value: Expression): boolean {
+    return (
+      value.kind === "LiteralExpression" ||
+      (value.kind === "VariableExpression" &&
+        value.subscripts.length === 0 &&
+        !value.isDereference &&
+        (value.accessChain ?? []).every((step) => step.kind === "field") &&
+        // A checked access is a C++ call
+        !/[\w>]\(/.test(this.generateLvalue(value)))
+    );
+  }
+
+  /**
+   * The temporary an earlier in/out of a block's call copied the same variable
+   * into, for one of the same type; else undefined, and `tmp` is recorded.
+   */
+  private sharedFbCopy(
     type: TypeReference | undefined,
     value: Expression,
+    copyIn: string,
+    tmp: string,
+    shared: Map<string, string>,
+  ): string | undefined {
+    if (type === undefined || holdsCall(value)) return undefined;
+    const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
+    const earlier = shared.get(key);
+    if (earlier === undefined) shared.set(key, tmp);
+    return earlier;
+  }
+
+  /** The value a copied in/out of type `type` starts at, and the way back from it. */
+  private copiedInOut(
+    type: TypeShape | undefined,
+    value: Expression,
+    /** The parameter as this unit declares it. */
+    own: { name: string; type: TypeReference | undefined },
   ): { copyIn: string; copyBack: (from: string) => string } {
     const read = this.generateLvalue(value);
     const plain =
@@ -10991,7 +11955,16 @@ export class CodeGenerator {
     const narrow = (fn: string | undefined, v: string): string =>
       fn === undefined ? v : `${fn}(static_cast<int64_t>(${v}))`;
     return {
-      copyIn: narrow(narrowing.narrowIn, copyIn),
+      copyIn:
+        narrowing.widenIn !== undefined
+          ? longFormOf(narrowing.widenIn, copyIn)
+          : own.type === undefined || narrowing.narrowIn !== undefined
+            ? narrow(narrowing.narrowIn, copyIn)
+            : this.subrangeCopyIn(
+                { name: own.name, type: own.type },
+                value,
+                copyIn,
+              ),
       copyBack: (from) =>
         this.inOutEnumCast(value, narrow(narrowing.narrowOut, from), false),
     };
@@ -11033,6 +12006,33 @@ export class CodeGenerator {
       : `static_cast<${this.enumInBody(target)}>(${cast})`;
   }
 
+  /** `code`, copied into the variable of `copyArg` after the call: a store, checked when that is a subrange. */
+  private subrangeCopyOut(copyArg: InOutCopyArg, code: string): string {
+    const { value, param } = copyArg;
+    if (this.lastFieldBitIndex(value) !== undefined) return code;
+    const own = this.subrangeName(this.declaredStoreType(value));
+    if (own !== undefined && own === this.subrangeName(param?.type)) {
+      return code;
+    }
+    return this.subrangeStore(value, code, undefined, param?.type) ?? code;
+  }
+
+  /** `code`, copied into a parameter of a subrange type: a store into it, unless the variable has that type. */
+  private subrangeCopyIn(
+    param: { name: string; type: TypeReference },
+    value: Expression,
+    code: string,
+  ): string {
+    const source = this.declaredStoreType(value);
+    const own = this.subrangeName(param.type);
+    if (own !== undefined && own === this.subrangeName(source)) return code;
+    return (
+      this.subrangeChecked(param.type, code, undefined, param.name, value) ??
+      this.subrangeArrayChecked(param.type, code, source, param.name, value) ??
+      code
+    );
+  }
+
   /** An output's value `code` as the capture target `arg` stores it (enumCapture). */
   private capturedEnum(arg: Expression, code: string): string {
     const { base, from, target } = arg.enumCapture ?? {};
@@ -11048,6 +12048,26 @@ export class CodeGenerator {
       : this.enumCasts(code, e.base, e.param, e.arg);
   }
 
+  /** The temporary of an output into a PROPERTY and its store through the setter; undefined for another target. */
+  private propertyCopyOut(
+    copyArg: CopiedArg,
+    cppType: string,
+    tmp: string,
+  ): { declaration: string; copyOut: string } | undefined {
+    const arg = copyArg.value;
+    const write = this.detectPropertyWrite(arg);
+    if (write === undefined) return undefined;
+    const { structCaptureFrom: from, structCaptureTo: to } = arg;
+    const value =
+      from !== undefined && to !== undefined
+        ? this.structBaseCopyExpression(tmp, from, to)
+        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
+    return {
+      declaration: `${cppType} ${tmp};`,
+      copyOut: `${this.propertySetterCall(write, value)};`,
+    };
+  }
+
   private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
@@ -11056,6 +12076,12 @@ export class CodeGenerator {
     if (copyArg.valueRef === true) {
       return {
         declaration: `auto& ${tmp} = strucpp::iec_value_ref(${this.renderInOutBound(arg)});`,
+        copyOut: "",
+      };
+    }
+    if (copyArg.storageRef === true && cppType !== undefined) {
+      return {
+        declaration: `auto& ${tmp} = strucpp::iec_same_storage<${cppType}>(${this.renderInOutBound(arg)});`,
         copyOut: "",
       };
     }
@@ -11071,7 +12097,7 @@ export class CodeGenerator {
         this.lastFieldBitIndex(arg) === undefined
       ) {
         return {
-          declaration: `${cppType} ${tmp}(${this.generateLvalue(arg)});`,
+          declaration: `${cppType} ${tmp}(${this.boundAsTarget(arg, this.generateLvalue(arg))});`,
           copyOut: "",
         };
       }
@@ -11087,36 +12113,33 @@ export class CodeGenerator {
     const captureFrom = arg.structCaptureFrom;
     const captureTo = arg.structCaptureTo;
     const capture = captureFrom !== undefined && captureTo !== undefined;
-    const propWrite =
-      property === true ? this.detectPropertyWrite(arg) : undefined;
-    if (propWrite !== undefined && cppType !== undefined) {
-      const outValue = capture
-        ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
-        : this.capturedEnum(arg, tmp);
-      return {
-        declaration: `${cppType} ${tmp};`,
-        copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
-      };
-    }
+    const intoProperty =
+      property === true && cppType !== undefined
+        ? this.propertyCopyOut(copyArg, cppType, tmp)
+        : undefined;
+    if (intoProperty !== undefined) return intoProperty;
     const read = this.generateVariableExpression(arg);
     const copyIn =
       copyArg.ltimeIntoTime === true
         ? `TO_LTIME(${read})`
-        : arg.inOutEnum !== undefined
-          ? this.inOutEnumCast(
-              arg,
-              arg.unionMember === true ? `union_value(${read})` : read,
-              true,
-            )
-          : arg.unionMember === true
-            ? `union_value(${read})`
-            : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
-              ? this.structBaseCopyExpression(
-                  read,
-                  arg.structCopyFrom,
-                  arg.structCopyTo,
-                )
-              : read;
+        : copyArg.negated === true
+          ? `!${arg.unionMember === true ? `union_value(${read})` : read}`
+          : arg.inOutEnum !== undefined
+            ? this.inOutEnumCast(
+                arg,
+                arg.unionMember === true ? `union_value(${read})` : read,
+                true,
+              )
+            : arg.unionMember === true
+              ? `union_value(${read})`
+              : arg.structCopyFrom !== undefined &&
+                  arg.structCopyTo !== undefined
+                ? this.structBaseCopyExpression(
+                    read,
+                    arg.structCopyFrom,
+                    arg.structCopyTo,
+                  )
+                : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     // An enumeration output into another type, or the reverse: its value cast.
@@ -11124,10 +12147,12 @@ export class CodeGenerator {
       (addressInto !== undefined || arg.enumCapture !== undefined) &&
       cppType !== undefined
     ) {
-      const out =
+      const out = this.subrangeCopyOut(
+        copyArg,
         addressInto !== undefined
           ? this.addressAsInteger(addressInto, tmp)
-          : this.capturedEnum(arg, tmp);
+          : this.capturedEnum(arg, tmp),
+      );
       const store = copyArg.sharedElement
         ? this.compositeGlobalStore(arg, out)
         : (this.bitStore(arg, out) ??
@@ -11151,11 +12176,13 @@ export class CodeGenerator {
           ? `${copyArg.widenOut}(${v})`
           : copyArg.ltimeIntoTime === true
             ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
-            : v;
+            : copyArg.negated === true
+              ? `!${v}`
+              : v;
     const outRaw = outOf(tmp);
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
-      : this.inOutEnumCast(arg, outRaw, false);
+      : this.subrangeCopyOut(copyArg, this.inOutEnumCast(arg, outRaw, false));
     const structBack =
       arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
         ? { from: arg.structCopyFrom, to: arg.structCopyTo }
@@ -11192,7 +12219,11 @@ export class CodeGenerator {
     const narrowed = (v: string): string =>
       copyArg.narrowIn !== undefined
         ? `${copyArg.narrowIn}(static_cast<int64_t>(${v}))`
-        : v;
+        : copyArg.widenIn !== undefined
+          ? longFormOf(copyArg.widenIn, v)
+          : copyArg.param !== undefined
+            ? this.subrangeCopyIn(copyArg.param, arg, v)
+            : v;
     // A temporary of the parameter's type when the argument's type differs.
     const declaration =
       capture && cppType !== undefined
@@ -11208,7 +12239,13 @@ export class CodeGenerator {
       copyOut === `${read} = ${out};`
     ) {
       const inOf = (v: string): string =>
-        narrowed(copyArg.ltimeIntoTime === true ? `TO_LTIME(${v})` : v);
+        narrowed(
+          copyArg.ltimeIntoTime === true
+            ? `TO_LTIME(${v})`
+            : copyArg.negated === true
+              ? `!${v}`
+              : v,
+        );
       return {
         declaration: `auto& ${tmp}_ref = ${read}; ${cppType} ${tmp}; ${tmp} = ${inOf(`${tmp}_ref`)};`,
         copyOut: `${tmp}_ref = ${out};`,
@@ -11223,9 +12260,14 @@ export class CodeGenerator {
    * (narrowIn) applies, as LTIME_TO_TIME does. Empty for any other pair.
    */
   private temporalInOutNarrowing(
-    param: TypeReference,
+    param: TypeShape,
     value: Expression,
-  ): { narrowOut?: string; narrowIn?: string; widenOut?: string } {
+  ): {
+    narrowOut?: string;
+    narrowIn?: string;
+    widenIn?: string;
+    widenOut?: string;
+  } {
     if (
       (param.referenceKind ?? "none") !== "none" ||
       param.arrayDimensions !== undefined
@@ -11243,12 +12285,31 @@ export class CodeGenerator {
       ["DT", "LDT", "dt"],
     ] as const) {
       const { narrow, widen } = TEMPORAL_CPP[kind];
-      if (p === long && a === short) return { narrowOut: narrow };
+      if (p === long && a === short) {
+        return isLongTemporal(canonicalElementaryName(param.name))
+          ? { narrowOut: narrow }
+          : { narrowOut: narrow, widenIn: short };
+      }
       if (p === short && a === long) {
         return { narrowIn: narrow, widenOut: widen };
       }
     }
     return {};
+  }
+
+  /** `target` without its last field: the value a bit access selects from. */
+  private withoutLastField(target: VariableExpression): VariableExpression {
+    const base: VariableExpression = {
+      ...target,
+      fieldAccess: target.fieldAccess.slice(0, -1),
+    };
+    delete base.namedBitIndex;
+    if (target.accessChain) {
+      const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
+      if (trimmed) base.accessChain = trimmed;
+      else delete base.accessChain;
+    }
+    return base;
   }
 
   /** `v.N := value` for a bit access `v.N` (see generateAssignmentStatement); undefined otherwise. */
@@ -11258,18 +12319,12 @@ export class CodeGenerator {
   ): string | undefined {
     const bitIdx = this.lastFieldBitIndex(target);
     if (bitIdx === undefined) return undefined;
-    const baseVar: VariableExpression = {
-      ...target,
-      fieldAccess: target.fieldAccess.slice(0, -1),
-    };
-    delete baseVar.namedBitIndex;
-    if (target.accessChain) {
-      const trimmed = this.trimLastFieldFromAccessChain(target.accessChain);
-      if (trimmed) baseVar.accessChain = trimmed;
-      else delete baseVar.accessChain;
-    }
-    const bit = (base: string): string =>
-      `(${base} & ~(1ULL << ${bitIdx})) | ((${value} ? 1ULL : 0ULL) << ${bitIdx})`;
+    const baseVar = this.withoutLastField(target);
+    const bit = (base: string, set = value): string =>
+      this.bitStoredValue(
+        baseVar,
+        `(${base} & ~(1ULL << ${bitIdx})) | ((${set} ? 1ULL : 0ULL) << ${bitIdx})`,
+      );
     // `ri.1 := b` through a shared reference: the value first, then one
     // read-modify-write under the lock of the global it is bound into
     if (
@@ -11279,7 +12334,7 @@ export class CodeGenerator {
       this.isLockedSharedReference(target.name.toUpperCase())
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
+      const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
       const store = this.lockedReferenceAccess(
         target.name,
         target,
@@ -11297,8 +12352,8 @@ export class CodeGenerator {
       !this.compositeExternals.has(target.name.toUpperCase())
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
-      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${target.name}->with_lock([&](decltype(${target.name}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
+      const stored = bit("static_cast<uint64_t>(__glk->get())", tmp);
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
     // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
     const once = this.indexCalls(baseVar);
@@ -11331,21 +12386,15 @@ export class CodeGenerator {
     // Behind a PROPERTY returning a reference: its GET runs once, after the value
     if (/\bget_\w+\(/.test(baseCode)) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
-      return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = (__bv & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx}); }`;
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); auto&& __bv = ${baseCode}; __bv = ${bit("__bv", tmp)}; }`;
     }
     return `${baseCode} = ${bit(baseCode)};`;
   }
 
   /** An index of `expr` calls a function or method: evaluating the access twice repeats the call. */
   private indexCalls(expr: VariableExpression): boolean {
-    const indices = [
-      ...expr.subscripts,
-      ...(expr.accessChain ?? []).flatMap((st) =>
-        st.kind === "subscript" ? st.indices : [],
-      ),
-    ];
     let calls = false;
-    for (const idx of indices) {
+    for (const idx of accessIndices(expr)) {
       walkAST(idx, (node) => {
         if (
           node.kind === "FunctionCallExpression" ||
@@ -11397,7 +12446,7 @@ export class CodeGenerator {
    */
   private registerEvaluationOrder(
     stmt: Statement | Expression,
-    copyCalls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+    copyCalls: Array<{ call: Expression; args: CopiedArg[] }>,
     compound: boolean,
   ): { wrapped: Expression[]; ordered: Expression[] } {
     const wrapped: Expression[] = [];
@@ -11485,6 +12534,27 @@ export class CodeGenerator {
       set.add(n);
       ordered.push(n);
     };
+    // Every node after its parent, and the place of each one's parent
+    const nodes: ASTNode[] = [];
+    const places = new Map<ASTNode, number>();
+    const parentPlaces: number[] = [];
+    for (const start of parent.keys()) {
+      const path: ASTNode[] = [];
+      let n: ASTNode | undefined = start;
+      for (; n !== undefined && !places.has(n); n = parent.get(n)) path.push(n);
+      for (const p of path.reverse()) {
+        const owner = parent.get(p);
+        parentPlaces.push(owner === undefined ? -1 : places.get(owner)!);
+        places.set(p, nodes.length);
+        nodes.push(p);
+      }
+    }
+    const readers = [...vars, ...calls].map((x) => ({
+      x,
+      place: places.get(x)!,
+      reads: effects.get(x)?.reads === true,
+      name: x.kind === "VariableExpression" ? x.name.toUpperCase() : undefined,
+    }));
     const target =
       stmt.kind === "AssignmentStatement" ? stmt.target : undefined;
     // The statement computes the target's indices, and its value, one by one
@@ -11494,20 +12564,23 @@ export class CodeGenerator {
     for (const w of calls) {
       const e = effects.get(w)!;
       if (!e.writes && e.bound.size === 0) continue;
-      const wChain = chain(w);
-      const wSet = new Set(wChain);
-      for (const x of [...vars, ...calls]) {
-        if (wSet.has(x)) continue;
-        const xChain = chain(x);
-        // Inside w: evaluated before w's call
-        if (xChain.includes(w)) continue;
+      // The innermost node each one shares with w
+      const wPlace = places.get(w)!;
+      const shared = new Int32Array(nodes.length).fill(-1);
+      for (let p = wPlace; p >= 0; p = parentPlaces[p]!) shared[p] = p;
+      for (let p = 0; p < shared.length; p++) {
+        if (shared[p] === -1 && parentPlaces[p]! >= 0) {
+          shared[p] = shared[parentPlaces[p]!]!;
+        }
+      }
+      for (const { x, place, reads, name } of readers) {
         const hit =
-          (x.kind === "VariableExpression" &&
-            (e.writes || e.bound.has(x.name.toUpperCase()))) ||
-          effects.get(x)?.reads === true;
+          reads || (name !== undefined && (e.writes || e.bound.has(name)));
         if (!hit) continue;
-        const xSet = new Set(xChain);
-        const lca = wChain.find((n) => xSet.has(n));
+        const met = shared[place]!;
+        // Around w, or inside it: evaluated before w's call
+        if (met === place || met === wPlace) continue;
+        const lca = nodes[met];
         let ok = false;
         if (lca?.kind === "BinaryExpression") {
           mark(lca as Expression, this.sequencedBinaries);
@@ -11540,7 +12613,9 @@ export class CodeGenerator {
           ok = true;
         }
         note(w, ok);
-        for (const n of xChain) note(copyOwner.get(n), ok);
+        if (copyOwner.size > 0) {
+          for (const n of chain(x)) note(copyOwner.get(n), ok);
+        }
       }
     }
     // In the right operand of AND_THEN or OR_ELSE, which may not run
@@ -11584,15 +12659,51 @@ export class CodeGenerator {
     // An element of what a getter returns by value is read as a value: it
     // would dangle
     if (this.passesPropertyValue(access)) return true;
-    // A shared global's element is reached under its lock
+    // A shared global's element is reached under its lock, but where it is bound
     if (
-      this.programExternals.has(access.name.toUpperCase()) ||
+      (this.programExternals.has(access.name.toUpperCase()) &&
+        !this.bindsElement(access, parent)) ||
       this.detectPropertyWrite(access) !== undefined
     ) {
       return false;
     }
     this.orderedElements.add(access);
     return true;
+  }
+
+  /** Whether `access` is bound to an in-out or REFERENCE TO input, or its address is taken. */
+  private bindsElement(
+    access: VariableExpression,
+    parent: ReadonlyMap<ASTNode, ASTNode>,
+  ): boolean {
+    let node: ASTNode = access;
+    let owner = parent.get(node);
+    while (owner?.kind === "ParenthesizedExpression") {
+      node = owner;
+      owner = parent.get(node);
+    }
+    if (owner?.kind === "RefExpression") return true;
+    if (owner?.kind === "Argument") owner = parent.get(owner);
+    if (
+      owner?.kind !== "FunctionCallExpression" &&
+      owner?.kind !== "MethodCallExpression"
+    ) {
+      return false;
+    }
+    const call = owner as FunctionCallExpression | MethodCallExpression;
+    const arg = call.arguments.find((a) => a.value === node);
+    if (arg === undefined || arg.isOutput || arg.name?.toUpperCase() === "EN") {
+      return false;
+    }
+    if (
+      call.kind === "FunctionCallExpression" &&
+      call.functionName.toUpperCase() === "ADR"
+    ) {
+      return true;
+    }
+    const bound: Expression[] = [];
+    this.callWrittenArgs(call, undefined, bound);
+    return bound.includes(arg.value);
   }
 
   /** Whether `access` goes on through a PROPERTY whose getter returns a copy. */
@@ -11843,12 +12954,16 @@ export class CodeGenerator {
    */
   private targetReadsCopiedRoot(
     target: Expression,
-    hoisted: readonly VariableExpression[],
+    hoisted: readonly Expression[],
   ): boolean {
     if (hoisted.length === 0 || target.kind !== "VariableExpression") {
       return false;
     }
-    const copied = new Set(hoisted.map((h) => h.name.toUpperCase()));
+    const copied = new Set(
+      hoisted.flatMap((h) =>
+        h.kind === "VariableExpression" ? [h.name.toUpperCase()] : [],
+      ),
+    );
     const steps = this.accessSteps(target);
     const bit = this.lastFieldBitIndex(target) !== undefined;
     const indexReads = steps.some(
@@ -11939,8 +13054,11 @@ export class CodeGenerator {
     });
   }
 
-  /** An array access read as a value, its indices computed in order first. */
-  private sequencedAccess(expr: VariableExpression): string {
+  /** An array access read as a value, its indices computed in order first; `render` writes it. */
+  private sequencedAccess(
+    expr: VariableExpression,
+    render: () => string = () => this.generateExpressionUnconverted(expr),
+  ): string {
     this.sequencedAccesses.delete(expr);
     const temps: string[] = [];
     const taken: Expression[] = [];
@@ -11953,7 +13071,7 @@ export class CodeGenerator {
       this.argumentSnapshots.set(ix, name);
       taken.push(ix);
     }
-    const read = this.generateExpressionUnconverted(expr);
+    const read = render();
     for (const ix of taken) this.argumentSnapshots.delete(ix);
     this.sequencedAccesses.add(expr);
     if (this.orderedElements.has(expr)) {
@@ -12710,17 +13828,56 @@ export class CodeGenerator {
   ): BodyEffects {
     const cached = this.functionEffectsCache.get(cacheKey);
     if (cached !== undefined) return cached;
-    // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(cacheKey, {
-      reads: true,
-      writes: true,
-      instance: true,
-    });
-    const result = this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
-      this.walkBodyEffects(name, varBlocks, body, members),
-    );
-    this.functionEffectsCache.set(cacheKey, result);
-    return result;
+    const walk = (): BodyEffects =>
+      this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
+        this.walkBodyEffects(name, varBlocks, body, members),
+      );
+    const none: BodyEffects = { reads: false, writes: false, instance: false };
+    // Called from a body being walked: walked after it, not inside it
+    const outer = this.effectsWalk;
+    if (outer !== undefined) {
+      const callers = outer.callers.get(cacheKey) ?? new Set<string>();
+      outer.callers.set(cacheKey, callers.add(outer.current));
+      const known = outer.known.get(cacheKey);
+      if (known !== undefined) return known;
+      outer.known.set(cacheKey, none);
+      outer.walks.set(cacheKey, walk);
+      outer.fresh.push(cacheKey);
+      return none;
+    }
+    const all: EffectsWalk = {
+      known: new Map([[cacheKey, none]]),
+      walks: new Map([[cacheKey, walk]]),
+      callers: new Map(),
+      fresh: [cacheKey],
+      current: cacheKey,
+    };
+    // A body starts with no effects; each one it gains has its callers walked again
+    const again = new Set<string>();
+    this.effectsWalk = all;
+    try {
+      for (;;) {
+        const key = all.fresh.pop() ?? again.values().next().value;
+        if (key === undefined) break;
+        again.delete(key);
+        all.current = key;
+        const before = all.known.get(key)!;
+        const found = all.walks.get(key)!();
+        if (
+          found.reads === before.reads &&
+          found.writes === before.writes &&
+          found.instance === before.instance
+        ) {
+          continue;
+        }
+        all.known.set(key, found);
+        for (const caller of all.callers.get(key) ?? []) again.add(caller);
+      }
+    } finally {
+      this.effectsWalk = undefined;
+    }
+    for (const [key, e] of all.known) this.functionEffectsCache.set(key, e);
+    return all.known.get(cacheKey)!;
   }
 
   /** The analysis of bodyEffects, in the body's scope. */
@@ -12870,7 +14027,7 @@ export class CodeGenerator {
         locals.get(upper)?.referenceKind === "reference_to"
       );
     };
-    const nonLocal = (v: VariableExpression): boolean => {
+    const nonLocal = (v: { name: string }): boolean => {
       const upper = v.name.toUpperCase();
       return !locals.has(upper) && upper !== key;
     };
@@ -12913,6 +14070,12 @@ export class CodeGenerator {
               : undefined;
           if (setter?.reads === true) result.reads = true;
           if (setter?.writes === true) result.writes = true;
+        } else if (n.kind === "DeleteStatement") {
+          // An FB_exit of any block may run
+          if (this.fbExitPlan !== undefined) {
+            result.reads = true;
+            result.writes = true;
+          }
         } else if (
           n.kind === "FunctionCallExpression" ||
           n.kind === "MethodCallExpression"
@@ -12942,6 +14105,17 @@ export class CodeGenerator {
             ) {
               result.writes = true;
             }
+          }
+        } else if (n.kind === "ForStatement") {
+          // The loop stores its control variable and reads it back
+          const upper = (n as ForStatement).controlVariable.toUpperCase();
+          if (intoInstance(upper)) result.instance = true;
+          else if (
+            nonLocal({ name: upper }) ||
+            locals.get(upper)?.referenceKind === "reference_to"
+          ) {
+            result.reads = true;
+            result.writes = true;
           }
         } else if (n.kind === "VariableExpression") {
           const v = n as VariableExpression;
@@ -13063,13 +14237,26 @@ export class CodeGenerator {
     return out;
   }
 
-  /** An argument that is an ARRAY result a VAR_INPUT ARRAY[*] views (set by the type checker). */
+  /** A list given to an ARRAY[*] parameter: an array from 0 of its own, which lives while the call runs. */
+  private viewedList(list: ArrayLiteralExpression): string {
+    const { type, sizes } = list.viewedAs!;
+    const plain = { ...list };
+    delete plain.viewedAs;
+    const view = this.typeInBody(type);
+    return `strucpp::iec_viewed_result(strucpp::viewed_array_t<${view}, ${sizes.join(", ")}>${this.generateExpression(plain)})`;
+  }
+
+  /** An argument that is an ARRAY result or a list a VAR_INPUT ARRAY[*] views (set by the type checker). */
   private isViewedResult(arg: Argument): boolean {
-    let value = arg.value;
-    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const value = withoutParentheses(arg.value);
+    if (value.kind === "ArrayLiteralExpression") {
+      return value.viewedAs !== undefined;
+    }
     return (
       (value.kind === "FunctionCallExpression" ||
-        value.kind === "MethodCallExpression") &&
+        value.kind === "MethodCallExpression" ||
+        value.kind === "CallResultAccessExpression" ||
+        value.kind === "VariableExpression") &&
       value.viewedResult === true
     );
   }
@@ -13101,7 +14288,7 @@ export class CodeGenerator {
    * snapshots (iec_snapshot) that the call then reads, so a later argument's
    * write does not reach an earlier one. A call copied in place
    * (wrapGlobalInOutCall) snapshots all of them, so its copy-in follows
-   * every argument.
+   * every argument. The receiver of a METHOD call is bound before them.
    */
   private sequenceCallArguments(
     call: FunctionCallExpression | MethodCallExpression,
@@ -13139,7 +14326,9 @@ export class CodeGenerator {
             a.value.unionMember !== true &&
             this.readsToBind(a),
         );
-    if (early.length === 0 && earlyBound.length === 0) return generate();
+    if (early.length === 0 && earlyBound.length === 0 && !wrapped) {
+      return generate();
+    }
     const n = this.tempVarCounter++;
     const types = this.boundParameters(call);
     const decls = call.arguments.flatMap((a, i) => {
@@ -13167,11 +14356,55 @@ export class CodeGenerator {
       }
       return [];
     });
+    // The receiver comes before every argument that is evaluated ahead
+    const hold = this.receiverMayMove(call)
+      ? { name: `__sqr${n}`, code: "" }
+      : undefined;
+    if (hold !== undefined) this.receiverHolds.set(call, hold);
     const body = generate();
+    this.receiverHolds.delete(call);
+    if (hold !== undefined && hold.code !== "") {
+      decls.unshift(`auto&& ${hold.name} = ${hold.code};`);
+    }
     for (const a of [...early, ...earlyBound]) {
       this.argumentSnapshots.delete(a.value);
     }
+    if (decls.length === 0) return body;
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /** Whether the receiver of METHOD call `call` depends on what an argument can write. */
+  private receiverMayMove(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): boolean {
+    if (call.kind === "FunctionCallExpression") {
+      const dot = call.functionName.indexOf(".");
+      if (dot < 0 || call.instance !== undefined) return false;
+      const root = call.functionName.slice(0, dot).toUpperCase();
+      return root !== "THIS" && root !== "SUPER";
+    }
+    const { object } = call;
+    if (object.kind !== "VariableExpression" || object.isDereference) {
+      return true;
+    }
+    const owner = this.methodCallOwnerType(object);
+    return (
+      owner === undefined ||
+      this.isInterfaceType(owner) ||
+      this.scopeRefKind(object.name.toUpperCase()) === "reference_to" ||
+      this.accessSteps(object).length > 0
+    );
+  }
+
+  /** The name that stands for `receiver` where sequenceCallArguments binds it ahead, else itself. */
+  private holdReceiver(
+    call: FunctionCallExpression | MethodCallExpression,
+    receiver: string,
+  ): string {
+    const hold = this.receiverHolds.get(call);
+    if (hold === undefined) return receiver;
+    hold.code = receiver;
+    return hold.name;
   }
 
   /**
@@ -13195,7 +14428,7 @@ export class CodeGenerator {
   }
 
   /** The C++ type of `type` inside a body, whose variables may hide its names. */
-  private typeInBody(type: TypeReference): string {
+  private typeInBody(type: TypeShape): string {
     const saved = this.hiddenTypeNames;
     const names = new Set([...saved, ...this.currentScopeVarTypes.keys()]);
     const own = this.currentFBName ?? this.currentProgramName;
@@ -13214,10 +14447,7 @@ export class CodeGenerator {
 
   /** Whether binding argument `a` by reference evaluates an index or dereference that reads state. */
   private readsToBind(a: Argument): boolean {
-    const name = a.name?.toUpperCase();
-    if ((name === "EN" && !a.isOutput) || (name === "ENO" && a.isOutput)) {
-      return false;
-    }
+    if (isEnEnoArgument(a)) return false;
     const v = a.value;
     if (v.kind !== "VariableExpression") return !this.isConstantExpression(v);
     if (v.isDereference) return true;
@@ -13260,8 +14490,8 @@ export class CodeGenerator {
    */
   private findGlobalInOutCalls(
     root: Statement | Expression,
-  ): Array<{ call: Expression; args: InOutCopyArg[] }> {
-    const found: Array<{ call: Expression; args: InOutCopyArg[] }> = [];
+  ): Array<{ call: Expression; args: CopiedArg[] }> {
+    const found: Array<{ call: Expression; args: CopiedArg[] }> = [];
     const visit = (node: ASTNode): boolean => {
       if (node !== root && node.kind.endsWith("Statement")) return false;
       // Computed before the statement, copies included
@@ -13294,7 +14524,7 @@ export class CodeGenerator {
    */
   private globalInOutArgs(
     call: FunctionCallExpression | MethodCallExpression,
-  ): InOutCopyArg[] {
+  ): CopiedArg[] {
     const isCompositeGlobal = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       !e.isDereference &&
@@ -13310,10 +14540,18 @@ export class CodeGenerator {
           (this.programExternals.has(e.name.toUpperCase()) ||
             this.scopeRefKind(e.name.toUpperCase()) === "reference_to" ||
             this.sharedMemberReference(e) !== undefined)));
-    // An output into a property is written through its setter after the call
-    const isProperty = (e: Expression): e is VariableExpression =>
+    const isSharedGlobal = (e: Expression): boolean =>
       e.kind === "VariableExpression" &&
-      this.detectPropertyWrite(e) !== undefined;
+      !e.isDereference &&
+      this.programExternals.has(e.name.toUpperCase());
+    // An output into a property is written through its setter after the call
+    const isProperty = (
+      e: Expression,
+    ): e is VariableExpression | CallResultAccessExpression =>
+      e.kind === "CallResultAccessExpression"
+        ? e.reboundProperty !== undefined
+        : e.kind === "VariableExpression" &&
+          this.detectPropertyWrite(e) !== undefined;
     const calleeBlocks = this.calleeVarBlocks(call);
     const varBlocks =
       calleeBlocks ??
@@ -13321,11 +14559,13 @@ export class CodeGenerator {
       (call.arguments.some(
         (a) =>
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.value.kind === "VariableExpression" &&
             a.value.inOutReference === true) ||
           (a.isOutput && isProperty(a.value)) ||
-          isUnionMember(a.value),
+          isUnionMember(a.value) ||
+          isSharedGlobal(a.value),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
         : undefined);
@@ -13336,7 +14576,7 @@ export class CodeGenerator {
           b.declarations.some(
             (d) =>
               this.sizedStringLength(d.type) !== undefined ||
-              isPlainString(d.type) ||
+              this.isPlainString(d.type) ||
               this.arrayStringElementLength(d.type) !== undefined ||
               this.vlaStringElementCpp(d.type) !== undefined,
           ),
@@ -13349,6 +14589,7 @@ export class CodeGenerator {
           isUnionMember(a.value) ||
           rendersBound(a.value) ||
           a.inOutCopy === true ||
+          a.negated === true ||
           a.inOutBindsTarget === true ||
           (a.isOutput && isProperty(a.value)),
       )
@@ -13384,7 +14625,7 @@ export class CodeGenerator {
     const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
     const free = params.filter((p) => !claimed.has(p.name));
     let positional = 0;
-    const result: InOutCopyArg[] = [];
+    const result: CopiedArg[] = [];
     for (const arg of call.arguments) {
       const param =
         arg.name !== undefined
@@ -13393,11 +14634,24 @@ export class CodeGenerator {
       if (!param) continue;
       if (arg.inOutTemp === true) continue;
       const value = arg.value;
+      const negated = arg.negated === true ? { negated: true as const } : {};
+      if (value.kind === "CallResultAccessExpression") {
+        if (param.blockType === "VAR_OUTPUT" && isProperty(value)) {
+          result.push({
+            value,
+            cppType: this.inOutParamType(param.type),
+            property: true,
+            ...negated,
+          });
+        }
+        continue;
+      }
       if (value.kind !== "VariableExpression") continue;
+      const first = result.length;
       // A STRING of another length bound to a plain STRING (254) parameter
       // of a library POU, which keeps its own default: copied.
       const otherLength =
-        isPlainString(param.type) &&
+        this.isPlainString(param.type) &&
         !isCompositeGlobal(value) &&
         !isUnionMember(value) &&
         !rendersBound(value) &&
@@ -13408,7 +14662,7 @@ export class CodeGenerator {
       if ((param.blockType === "VAR_IN_OUT" && !arg.isOutput) || viewOutput) {
         const sized = this.sizedStringLength(param.type);
         if (
-          param.type.referenceKind === "reference_to" &&
+          this.isReferenceToParameter(param.type) &&
           (arg.inOutCopy === true || arg.inOutBindsTarget === true)
         ) {
           // A REFERENCE TO in-out: a reference temporary (see inOutCopy)
@@ -13423,6 +14677,18 @@ export class CodeGenerator {
         } else if (arg.inOutAliasBase === true && this.bindsAliasValue(value)) {
           // A TYPE alias in-out given its base type: the variable's value itself
           result.push({ value, valueRef: true });
+          if (this.programExternals.has(value.name.toUpperCase())) {
+            this.warnSharedGlobalInOut(value.name, param.name, call);
+          }
+        } else if (
+          arg.inOutSameStorage === true &&
+          this.bindsAliasValue(value)
+        ) {
+          result.push({
+            value,
+            storageRef: true,
+            cppType: this.inOutParamType(param.type),
+          });
           if (this.programExternals.has(value.name.toUpperCase())) {
             this.warnSharedGlobalInOut(value.name, param.name, call);
           }
@@ -13486,11 +14752,13 @@ export class CodeGenerator {
           value,
           cppType: this.inOutParamType(param.type),
           property: true as const,
+          ...negated,
         });
       } else if (
         param.blockType === "VAR_OUTPUT" &&
         !isUnionMember(value) &&
         (arg.inOutCopy === true ||
+          arg.negated === true ||
           otherLength ||
           (this.sizedStringLength(param.type) !== undefined &&
             !this.hasStringLength(
@@ -13524,6 +14792,7 @@ export class CodeGenerator {
           ...(arg.ltimeIntoTime === true
             ? { ltimeIntoTime: true as const }
             : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -13533,6 +14802,7 @@ export class CodeGenerator {
         const otherSize =
           isUnionMember(value) &&
           (arg.inOutCopy === true ||
+            arg.negated === true ||
             otherLength ||
             (this.sizedStringLength(param.type) !== undefined &&
               !this.hasStringLength(
@@ -13543,6 +14813,7 @@ export class CodeGenerator {
           value,
           ...(otherSize ? { cppType: this.inOutParamType(param.type) } : {}),
           ...(isCompositeGlobal(value) ? { sharedElement: true as const } : {}),
+          ...negated,
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -13569,6 +14840,9 @@ export class CodeGenerator {
       ) {
         // Bound in place through the reference, as a VAR_IN_OUT is (renderInOutBound)
         this.inOutBindExprs.add(value);
+      }
+      for (const copy of result.slice(first)) {
+        copy.param = { name: param.name, type: param.type };
       }
     }
     return result;
@@ -13601,6 +14875,21 @@ export class CodeGenerator {
     }
     if (length === undefined || length === 254) return undefined;
     return String(length).toUpperCase();
+  }
+
+  /** A STRING or WSTRING of the default length, written (`STRING(254)`) or not; no array or reference. */
+  private isPlainString(type: {
+    name: string;
+    maxLength?: number | string;
+    arrayDimensions?: unknown;
+    referenceKind?: string;
+  }): boolean {
+    return (
+      /^W?STRING$/i.test(type.name) &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      this.sizedStringLength(type) === undefined
+    );
   }
 
   /**
@@ -13640,7 +14929,7 @@ export class CodeGenerator {
     const stringParam = byReference.some((b) =>
       b.declarations.some(
         (d) =>
-          isPlainString(d.type) ||
+          this.isPlainString(d.type) ||
           this.arrayStringElementLength(d.type) !== undefined ||
           this.vlaStringElementCpp(d.type) !== undefined,
       ),
@@ -13937,16 +15226,15 @@ export class CodeGenerator {
         : undefined;
     if (memberBinding !== undefined) sharedRoot = undefined;
     // Bound from another REFERENCE TO: the reference itself, unchecked
+    const addressed =
+      memberBinding !== undefined || stmt.unbinds === true
+        ? ""
+        : this.addressedOperand(stmt.source, "REF=", stmt, serialized);
     const source =
       memberBinding ??
-      (stmt.unbinds === true
-        ? ""
-        : this.boundAsTarget(
-            stmt.source,
-            this.refWrapper(
-              this.addressedOperand(stmt.source, "REF=", stmt, serialized),
-            ),
-          ));
+      this.boundAsTarget(stmt.source, this.refWrapper(addressed));
+    // `q REF= x` of a REF_TO, as `q := REF(x)`
+    const reference = (): string => this.referenceTo(stmt.source, addressed);
     // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
     // itself under its lock, not the copy read() returns.
     const external = this.externalRefAssignTarget(stmt.target);
@@ -13997,9 +15285,7 @@ export class CodeGenerator {
     if (locked !== undefined) {
       const ref = composite?.ref ?? "(*__glk)";
       const rebind =
-        targetKind === "ref_to"
-          ? `${ref} = strucpp::REF(${source})`
-          : bindTo(ref);
+        targetKind === "ref_to" ? `${ref} = ${reference()}` : bindTo(ref);
       const reads = composite?.reads ?? "";
       // `gr2 REF= gr`, `gs.r REF= gt.ri.a`: the source's binding read before
       // this lock is taken, as a lock taken inside another's could deadlock
@@ -14019,7 +15305,7 @@ export class CodeGenerator {
       return;
     }
     if (targetKind === "ref_to") {
-      this.emit(`${indent}${target} = strucpp::REF(${source});`);
+      this.emit(`${indent}${target} = ${reference()};`);
     } else {
       // REFERENCE_TO (and the default) rebind via bind().
       this.emit(`${indent}${bindTo(target)};`);
@@ -14297,7 +15583,7 @@ export class CodeGenerator {
     indent: string,
   ): void {
     // Split the code into lines and emit each with proper indentation
-    const lines = pragma.code.split(/\r?\n/);
+    const lines = pragma.code.split(/\r\n|\r|\n/);
     for (const line of lines) {
       // Emit the line with base indentation
       // The code is emitted AS-IS, but we add the base indent for consistency
@@ -14376,11 +15662,18 @@ export class CodeGenerator {
       this.generateCaseAsComparisons(stmt, indent);
       return;
     }
+    if (this.expandedCaseLabels(stmt) > MAX_EXPANDED_CASE_LABELS) {
+      this.generateCaseAsNumberTests(stmt, indent);
+      return;
+    }
     const switchLine = this.currentLine;
     // A label converts to the selector's type, as ST does; an unsigned
     // selector wraps a negative label instead of failing to narrow
     const selectorType = this.baseTypeName(stmt.selector);
-    this.emit(`${indent}switch (${this.sharedReadsOnce(stmt.selector)}) {`);
+    const selector = this.sharedReadsOnce(stmt.selector);
+    this.emit(
+      `${indent}switch (${this.narrowSigned(stmt.selector, selector)}) {`,
+    );
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
@@ -14391,6 +15684,7 @@ export class CodeGenerator {
       this.emitLineDirective(caseElement.sourceSpan.startLine);
       const caseLabelLine = this.currentLine;
       for (const label of caseElement.labels) {
+        if (label.neverMatches === true) continue;
         if (label.end) {
           // Range: expand to individual case labels
           const startVal = this.evaluateLiteralInt(label.start);
@@ -14404,49 +15698,32 @@ export class CodeGenerator {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
             // (the unsigned NOT of an INT is compared in 32 bits: -8 is no 65528)
-            let selector = stmt.selector;
-            while (selector.kind === "ParenthesizedExpression") {
-              selector = selector.expression;
-            }
-            const labelType =
-              selector.unsignedNot !== undefined &&
-              (getTypeBits(selector.unsignedNot) ?? 0) < 32
-                ? "DINT"
-                : selectorType;
-            const repeated = new Set<bigint>();
-            const addedHere = new Set<bigint>();
-            for (let i = startVal; i <= endVal; i++) {
-              const value = this.wrapIntegerToType(BigInt(i), labelType);
-              if (emitted.has(value)) {
-                // A value this same range wrapped onto is no other label's
-                if (!addedHere.has(value)) repeated.add(value);
-                continue;
+            const labelType = this.caseRangeType(stmt.selector);
+            let repeated: bigint | undefined;
+            for (const { from, to } of this.wrappedRange(
+              BigInt(startVal),
+              BigInt(endVal),
+              labelType,
+            )) {
+              for (let value = from; value <= to; value++) {
+                if (emitted.has(value)) {
+                  repeated ??= value;
+                  continue;
+                }
+                emitted.add(value);
+                this.emit(
+                  `${innerIndent}case ${this.integerLiteralText(value)}:`,
+                );
               }
-              emitted.add(value);
-              addedHere.add(value);
-              this.emit(
-                `${innerIndent}case ${this.integerLiteralText(value)}:`,
-              );
             }
-            if (repeated.size > 0) {
-              const first = repeated.values().next().value as bigint;
-              this.codegenWarnings.push({
-                message: `The CASE range repeats a value of another label, ${this.integerLiteralText(first)} among them: its statements for it never run`,
-                line: label.start.sourceSpan.startLine,
-                column: label.start.sourceSpan.startCol,
-                file: label.start.sourceSpan.file,
-              });
+            if (repeated !== undefined) {
+              this.warnRepeatedRange(label.start, repeated);
             }
           }
         } else {
           const value = this.emittedLabelValue(label.start, selectorType);
           if (value !== undefined && emitted.has(value)) {
-            this.codegenWarnings.push({
-              message: `The CASE label ${value} repeats a value of another label: its statements never run`,
-              line: label.start.sourceSpan.startLine,
-              column: label.start.sourceSpan.startCol,
-              file: label.start.sourceSpan.file,
-            });
+            this.warnRepeatedLabel(label.start, value);
             continue;
           }
           if (value !== undefined) emitted.add(value);
@@ -14470,6 +15747,144 @@ export class CodeGenerator {
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
   }
 
+  /** The type a CASE range converts to: the selector's (the unsigned NOT of an INT is compared in 32 bits). */
+  private caseRangeType(selector: Expression): string | undefined {
+    let e = selector;
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    return e.unsignedNot !== undefined && (getTypeBits(e.unsignedNot) ?? 0) < 32
+      ? "DINT"
+      : this.baseTypeName(selector);
+  }
+
+  /** The values `from` to `to` take in `typeName`, each once, as up to two ranges from `from` on. */
+  private wrappedRange(
+    from: bigint,
+    to: bigint,
+    typeName: string | undefined,
+  ): CaseValues[] {
+    if (to < from) return [];
+    const first = this.wrapIntegerToType(from, typeName);
+    const last = this.wrapIntegerToType(to, typeName);
+    if (last - first === to - from) return [{ from: first, to: last }];
+    // Past the type's end, it goes on at its other end
+    const bits = BigInt(INTEGER_BITS[typeName?.toUpperCase() ?? ""] ?? 64);
+    const min = integerTypeRange(typeName?.toUpperCase() ?? "")?.min ?? 0n;
+    const max = min + (1n << bits) - 1n;
+    const all = to - from > max - min;
+    const rest = { from: min, to: all ? first - 1n : last };
+    return [{ from: first, to: max }, ...(rest.to < rest.from ? [] : [rest])];
+  }
+
+  /** How many `case` labels the ranges of `stmt` expand to; a CHAR range has 256 at most and does not count. */
+  private expandedCaseLabels(stmt: CaseStatement): bigint {
+    let count = 0n;
+    for (const { start, end } of stmt.cases.flatMap((c) => c.labels)) {
+      if (end === undefined) continue;
+      for (const { from, to } of this.caseRangeValues(stmt, start, end)) {
+        count += to - from + 1n;
+      }
+    }
+    return count;
+  }
+
+  /** The values the range label `start..end` of `stmt` matches; none for a CHAR range. */
+  private caseRangeValues(
+    stmt: CaseStatement,
+    start: Expression,
+    end: Expression,
+  ): CaseValues[] {
+    const chars = this.charLabelRange(start, end);
+    if (chars !== undefined) {
+      return chars.type === "WCHAR_t" && chars.from <= chars.to
+        ? [{ from: BigInt(chars.from), to: BigInt(chars.to) }]
+        : [];
+    }
+    const from = this.evaluateLiteralInt(start);
+    const to = this.evaluateLiteralInt(end);
+    return from === undefined || to === undefined
+      ? []
+      : this.wrappedRange(
+          BigInt(from),
+          BigInt(to),
+          this.caseRangeType(stmt.selector),
+        );
+  }
+
+  private warnRepeatedRange(at: Expression, value: bigint): void {
+    this.codegenWarnings.push({
+      message: `The CASE range repeats a value of another label, ${this.integerLiteralText(value)} among them: its statements for it never run`,
+      line: at.sourceSpan.startLine,
+      column: at.sourceSpan.startCol,
+      file: at.sourceSpan.file,
+    });
+  }
+
+  private warnRepeatedLabel(at: Expression, value: bigint): void {
+    this.codegenWarnings.push({
+      message: `The CASE label ${value} repeats a value of another label: its statements never run`,
+      line: at.sourceSpan.startLine,
+      column: at.sourceSpan.startCol,
+      file: at.sourceSpan.file,
+    });
+  }
+
+  /**
+   * A CASE whose ranges hold too many values to list in a `switch`, as an `if`
+   * chain that compares the selector's number, as `switch` does.
+   */
+  private generateCaseAsNumberTests(stmt: CaseStatement, indent: string): void {
+    const selectorType = this.baseTypeName(stmt.selector);
+    const number = /^(ULINT|LWORD|__XWORD)$/.test(selectorType ?? "")
+      ? "ULINT_t"
+      : "LINT_t";
+    const sel = `__case_sel_${this.caseSelectorCounter++}`;
+    const switchLine = this.currentLine;
+    this.emit(
+      `${indent}{ const auto ${sel} = static_cast<${number}>(${this.sharedReadsOnce(stmt.selector)});`,
+    );
+    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    // The first label that has a value takes it
+    const taken: CaseValues[] = [];
+    const repeats = ({ from, to }: CaseValues): bigint | undefined => {
+      let first: bigint | undefined;
+      for (const t of taken) {
+        const at = t.from > from ? t.from : from;
+        if (at > t.to || at > to) continue;
+        if (first === undefined || at < first) first = at;
+      }
+      return first;
+    };
+    const literal = (value: bigint): string =>
+      `static_cast<${number}>(${this.integerLiteralText(value)})`;
+    this.generateCaseBranches(stmt, indent, (caseElement) =>
+      caseElement.labels.flatMap(({ start, end, neverMatches }) => {
+        if (neverMatches === true) return [];
+        if (end === undefined) {
+          const value = this.emittedLabelValue(start, selectorType);
+          if (value !== undefined) {
+            if (repeats({ from: value, to: value }) !== undefined) {
+              this.warnRepeatedLabel(start, value);
+              return [];
+            }
+            taken.push({ from: value, to: value });
+          }
+          return [
+            `(${sel} == static_cast<${number}>(${this.caseLabelCpp(start, selectorType)}))`,
+          ];
+        }
+        const ranges = this.caseRangeValues(stmt, start, end);
+        let repeated: bigint | undefined;
+        for (const range of ranges) repeated ??= repeats(range);
+        if (repeated !== undefined) this.warnRepeatedRange(start, repeated);
+        taken.push(...ranges);
+        return ranges.map(
+          ({ from, to }) =>
+            `(${sel} >= ${literal(from)} && ${sel} <= ${literal(to)})`,
+        );
+      }),
+    );
+  }
+
   /** A branch of a `switch`: in braces where it declares variables, which a later label may not jump past. */
   private generateCaseBranch(statements: Statement[], indent: string): void {
     const label = this.output.length - 1;
@@ -14484,9 +15899,10 @@ export class CodeGenerator {
    * Whether a range label of `stmt` has a bound that is no integer or
    * character literal (an enum value, a constant): `switch` cannot expand it.
    * So too a label naming a constant (`caseCompare`) or a library constant,
-   * which `case` cannot name.
+   * which `case` cannot name, and labels that share a value.
    */
   private caseNeedsComparisons(stmt: CaseStatement): boolean {
+    if (stmt.overlappingLabels === true) return true;
     const compare = (e: Expression | undefined): boolean => {
       if (e?.caseCompare === true) return true;
       while (e?.kind === "ParenthesizedExpression") e = e.expression;
@@ -14511,8 +15927,6 @@ export class CodeGenerator {
    */
   private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
-    const innerIndent = indent + this.options.indent;
-    const bodyIndent = innerIndent + this.options.indent;
     // A negated typed label converts to the selector's type here too
     const selectorType = this.baseTypeName(stmt.selector);
     const switchLine = this.currentLine;
@@ -14520,10 +15934,7 @@ export class CodeGenerator {
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
     );
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
-    let first = true;
-    for (const caseElement of stmt.cases) {
-      this.emitLineDirective(caseElement.sourceSpan.startLine);
-      const caseLabelLine = this.currentLine;
+    this.generateCaseBranches(stmt, indent, (caseElement) => {
       const value = (e: Expression): string => {
         const cpp = this.caseLabelCpp(e, selectorType);
         return e.kind === "BinaryExpression" ? `(${cpp})` : cpp;
@@ -14536,13 +15947,30 @@ export class CodeGenerator {
         test !== undefined
           ? this.binaryExpressionCpp(test, sel, value(e))
           : `${sel} ${operator} ${value(e)}`;
-      const tests = caseElement.labels.map((label) =>
+      const labels = caseElement.labels.filter((l) => l.neverMatches !== true);
+      return labels.map((label) =>
         label.end
           ? `(${compared(label.start, ">=", label.startTest)} && ${compared(label.end, "<=", label.endTest)})`
           : `(${compared(label.start, "==", label.startTest)})`,
       );
+    });
+  }
+
+  /** The branches of a CASE as an `if` chain, in the block its selector opened, which it closes. */
+  private generateCaseBranches(
+    stmt: CaseStatement,
+    indent: string,
+    testsOf: (caseElement: CaseElement) => string[],
+  ): void {
+    const innerIndent = indent + this.options.indent;
+    const bodyIndent = innerIndent + this.options.indent;
+    let first = true;
+    for (const caseElement of stmt.cases) {
+      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      const caseLabelLine = this.currentLine;
+      const tests = testsOf(caseElement);
       this.emit(
-        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
+        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ") || "false"}) {`,
       );
       first = false;
       this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
@@ -14621,7 +16049,9 @@ export class CodeGenerator {
     const end =
       this.isAddressOperand(stmt.end) && !this.isAddressOperand(variable)
         ? `strucpp::address_bits(${endValue})`
-        : endValue;
+        : this.bindsLoosely(stmt.end)
+          ? `(${endValue})`
+          : endValue;
 
     const forLine = this.currentLine;
     // The source name: a renamed `<name>_result` is no member's name
@@ -14643,10 +16073,29 @@ export class CodeGenerator {
       compareAs !== undefined
         ? `static_cast<${compareAs}_t>(${now}) ${operator} static_cast<${compareAs}_t>(${end})`
         : `${now} ${operator} ${end}`;
-    const advance = (by: string): string =>
-      enumBase !== undefined
-        ? `${varName} = ${this.enumCasts(`${now} + ${by}`, enumBase, undefined, enumType)}`
+    const shared =
+      varName !== `${this.currentFunctionName}_result` &&
+      (this.programExternals.has(variable.name.toUpperCase()) ||
+        this.isLockedLocalReferenceStore(variable));
+    const advance = (by: string): string => {
+      if (enumBase !== undefined) {
+        const next = this.enumCasts(
+          `${now} + ${by}`,
+          enumBase,
+          undefined,
+          enumType,
+        );
+        return shared
+          ? this.sharedControlStore(variable, next)
+          : `${varName} = ${next}`;
+      }
+      return shared
+        ? this.sharedControlStore(variable, now, by)
         : `${varName} += ${by}`;
+    };
+    const begin = shared
+      ? this.sharedControlStore(variable, start)
+      : `${varName} = ${start}`;
     if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
@@ -14658,21 +16107,21 @@ export class CodeGenerator {
       if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
         // The sign is known at run time only
         this.emit(
-          `${indent}for (${varName} = ${start}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else if (stepSign !== undefined && stepSign < 0) {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
         );
       }
     } else {
       // Default step is 1, ascending
       this.emit(
-        `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${enumBase !== undefined ? advance("1") : `${varName}++`}) {`,
+        `${indent}for (${begin}; ${reaches("<=")}; ${enumBase !== undefined || shared ? advance("1") : `${varName}++`}) {`,
       );
     }
     this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
@@ -14691,9 +16140,52 @@ export class CodeGenerator {
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
   }
 
+  /**
+   * The store of a FOR loop's control variable that lives in a shared global,
+   * as one C++ expression: `value`, plus `by` if given, calculated before the
+   * global's lock is taken.
+   */
+  private sharedControlStore(
+    variable: VariableExpression,
+    value: string,
+    by?: string,
+  ): string {
+    const upper = variable.name.toUpperCase();
+    const tmp = `__fcv_${this.tempVarCounter++}`;
+    const store =
+      this.compositeExternals.has(upper) ||
+      this.isLockedLocalReferenceStore(variable)
+        ? this.compositeGlobalStore(variable, tmp)
+        : this.externalScalarStore(variable, tmp);
+    // Through a reference the value read is the plain C++ number
+    const control = this.controlTypeName(variable.name);
+    const base =
+      control === undefined ? undefined : this.elementaryAliasBase(control);
+    const type =
+      this.isLockedSharedReference(upper) && base !== undefined
+        ? `IEC_${canonicalElementaryName(base)}`
+        : "auto";
+    const step = by === undefined ? "" : `${tmp} += ${by}; `;
+    return `[&]() { ${type} ${tmp} = ${value}; ${step}${store} }()`;
+  }
+
+  /** Whether the C++ of `value` may be an operator that binds no tighter than `<=` and `+` do. */
+  private bindsLoosely(value: Expression): boolean {
+    if (value.kind === "FunctionCallExpression") {
+      return (
+        value.comparisonOperator !== undefined &&
+        this.bindsLoosely(value.comparisonOperator)
+      );
+    }
+    return (
+      value.kind === "BinaryExpression" &&
+      !["+", "-", "*", "/", "MOD", "**"].includes(value.operator)
+    );
+  }
+
   /** Whether `value` has a signed integer type. */
   private isSignedInteger(value: Expression): boolean {
-    const type = this.inferExprType(value);
+    const type = value.enumBaseCast ?? this.inferExprType(value);
     if (type === undefined) return false;
     const base = canonicalElementaryName(
       this.resolvedTypeName(type) ?? type,
@@ -14717,7 +16209,8 @@ export class CodeGenerator {
     // A constant end from 0 up converts to an unsigned variable's type
     if (
       /^U|WORD$/.test(types[0]!) &&
-      (this.evaluateLiteralInt(end) ?? -1) >= 0
+      (exactIntegerValue(end) ?? untypedIntegerConstant(end)?.value ?? -1n) >=
+        0n
     ) {
       return false;
     }
@@ -14782,9 +16275,9 @@ export class CodeGenerator {
    */
   /** When set, a RETURN returns this C++ value: `true` in a TEST body, which passes. */
   protected returnValueOverride: string | undefined;
-  /** Test files: the C++ lines of an ASSERT_* met inside IF, a loop or CASE. */
-  protected assertEmitter:
-    | ((stmt: AssertCall, indent: string) => string[])
+  /** Test files: the C++ lines of an assertion or a mock statement met inside IF, a loop or CASE. */
+  protected testStatementEmitter:
+    | ((stmt: AssertCall | MockStatement, indent: string) => string[])
     | undefined;
 
   private generateReturnStatement(indent: string): void {
@@ -14813,11 +16306,13 @@ export class CodeGenerator {
     if (/^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) return undefined;
     let calculates = false;
     // An untyped constant is its value until an operand gives it a type
+    const constantOf = (e: Expression): bigint | undefined =>
+      untypedIntegerConstant(e, false, this.untypedConstantCache)?.value;
     const typeOf = (e: Expression): IntegerType | bigint | undefined => {
       if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
         return typeOf(e.expression);
       }
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = constantOf(e);
       if (constant !== undefined) return constant;
       if (e.kind === "UnaryExpression" && e.operator === "-") {
         const operand = typeOf(e.operand);
@@ -14829,12 +16324,22 @@ export class CodeGenerator {
           ? operand
           : { bits: operand.bits * 2, signed: true };
       }
-      if (
-        e.kind === "BinaryExpression" &&
-        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(e.operator)
-      ) {
-        if (!["AND", "OR", "XOR"].includes(e.operator)) calculates = true;
-        return commonIntegerType([typeOf(e.left), typeOf(e.right)]);
+      const calculated = (b: Expression): b is BinaryExpression =>
+        b.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(b.operator);
+      if (calculated(e)) {
+        const chain = [e];
+        let first = e.left;
+        while (calculated(first) && constantOf(first) === undefined) {
+          chain.push(first);
+          first = first.left;
+        }
+        let left = typeOf(first);
+        for (const b of chain.reverse()) {
+          if (!["AND", "OR", "XOR"].includes(b.operator)) calculates = true;
+          left = commonIntegerType([left, typeOf(b.right)]);
+        }
+        return left;
       }
       if (
         e.kind === "FunctionCallExpression" &&
@@ -14854,6 +16359,14 @@ export class CodeGenerator {
         type === undefined
           ? undefined
           : canonicalElementaryName(this.elementaryAliasBase(type) ?? type);
+      // An IL accumulator's temporary that holds a calculation
+      if (
+        e.kind === "VariableExpression" &&
+        e.name.startsWith(ACCUMULATOR_PREFIX) &&
+        this.currentScopeVarTypes.get(e.name.toUpperCase()) !== base
+      ) {
+        calculates = true;
+      }
       return base === undefined ? undefined : INTEGER_TYPES[base];
     };
     const result = typeOf(value);
@@ -14906,6 +16419,21 @@ export class CodeGenerator {
         return this.integerLiteralText(
           this.wrapIntegerToType(exact, selectorType),
         );
+      }
+    }
+    // `CASE d OF 16#FFFFFFFF` of a DINT: the bit pattern of -1, which `case` takes as such only
+    if (
+      literal === expr &&
+      literal.literalType === "INT" &&
+      /^[DL]INT$/i.test(selectorType ?? "")
+    ) {
+      const exact = exactIntegerValue(expr);
+      const wrapped =
+        exact === undefined
+          ? undefined
+          : this.wrapIntegerToType(exact, selectorType);
+      if (wrapped !== undefined && wrapped !== exact) {
+        return this.integerLiteralText(wrapped);
       }
     }
     if (literal !== undefined && prefix !== "") {
@@ -14978,7 +16506,12 @@ export class CodeGenerator {
       literal !== expr &&
       (literal.typePrefix ?? "") !== "" &&
       selectorType !== undefined;
-    return converted ? this.wrapIntegerToType(exact, selectorType) : exact;
+    if (converted) return this.wrapIntegerToType(exact, selectorType);
+    // `case` compares in 32 bits at least: 4294967295 and -1 are one label of a DINT
+    const bits = INTEGER_BITS[selectorType?.toUpperCase() ?? ""];
+    return bits === undefined
+      ? exact
+      : this.wrapIntegerToType(exact, bits < 32 ? "DINT" : selectorType);
   }
 
   /**
@@ -15201,6 +16734,20 @@ export class CodeGenerator {
    * Returns the C++ expression as a string.
    */
   protected generateExpression(expr: Expression): string {
+    const attempt = this.attemptValues.get(expr);
+    if (attempt !== undefined) {
+      this.attemptValues.delete(expr);
+      return `strucpp::assignment_attempt<${this.mapTypeRefToCpp(attempt)}>(${this.generateExpression(expr)})`;
+    }
+    const code = this.generateUncheckedExpression(expr);
+    const position = this.subrangePositions.get(expr);
+    return position === undefined
+      ? code
+      : this.subrangePositionValue(expr, position, code);
+  }
+
+  /** The C++ of `expr` without the check of the subrange it initializes. */
+  private generateUncheckedExpression(expr: Expression): string {
     const chained = this.binaryCodegenCache?.get(expr);
     if (chained !== undefined) return chained;
     const snapshot = this.argumentSnapshots.get(expr);
@@ -15216,10 +16763,21 @@ export class CodeGenerator {
     expr: Expression,
     code: string,
   ): string {
+    // Braces refuse a C++ double for an integer; the wrapper converts as an assignment does
+    if (expr.realStoredAs !== undefined) {
+      code = `strucpp::iec_real_store<${expr.realStoredAs}_t>(${code})`;
+    } else if (expr.realIntoInteger === true) {
+      code = `static_cast<IEC_LREAL>(${code})`;
+    }
+    if (expr.storedInLongForm === true) {
+      code = `strucpp::iec_long_store(${code})`;
+    }
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
-        expr.kind === "MethodCallExpression") &&
+        expr.kind === "MethodCallExpression" ||
+        expr.kind === "CallResultAccessExpression" ||
+        expr.kind === "VariableExpression") &&
       expr.viewedResult === true
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
@@ -15248,6 +16806,9 @@ export class CodeGenerator {
       expr.enumWide === undefined ? expr.enumBaseFrom : undefined,
       expr.enumTargetCast,
     );
+    if (expr.narrowedTo !== undefined) {
+      return `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.narrowedTo)}>(${code})`;
+    }
     if (expr.selectedAddress === true || expr.integerAddress === true) {
       return `strucpp::selected_address(${code})`;
     }
@@ -15307,6 +16868,10 @@ export class CodeGenerator {
         return parenthesizedCpp(expr, this.generateExpression(expr.expression));
       }
       case "FunctionCallExpression":
+        if (expr.constantValue !== undefined) {
+          const constant = this.pastDintConstant(expr);
+          if (constant !== undefined) return constant;
+        }
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
             this.generateFunctionCallExpression(expr),
@@ -15319,13 +16884,18 @@ export class CodeGenerator {
           ),
         );
       case "CallResultAccessExpression":
-        return this.generateCallResultAccess(expr);
+        return (
+          this.globalInOutTemps.get(expr) ?? this.generateCallResultAccess(expr)
+        );
       case "RefExpression":
-        return `strucpp::REF(${this.addressedOperand(expr.operand, "REF", expr)})`;
+        return this.referenceTo(
+          expr.operand,
+          this.addressedOperand(expr.operand, "REF", expr),
+        );
       case "DrefExpression":
-        return `${this.generateExpression(expr.operand)}.deref()`;
+        return `(*strucpp::iec_deref(${this.generateExpression(expr.operand)}, ${this.faultSite(expr)}))`;
       case "NewExpression": {
-        const cppType = this.typeCodeGen.mapTypeToCpp(expr.allocationType.name);
+        const cppType = this.allocatedCppType(expr.allocationType);
         const start =
           expr.init !== undefined
             ? this.fbInitInstanceLines(expr.init, "__o")
@@ -15347,6 +16917,9 @@ export class CodeGenerator {
         return `strucpp::iec_new<${cppType}>(${init})`;
       }
       case "ArrayLiteralExpression": {
+        if (expr.viewedAs !== undefined) return this.viewedList(expr);
+        // A list in a statement or argument, with its elements' defaults
+        if (expr.storedAs !== undefined) return this.storedListCpp(expr);
         const itf = this.interfaceLists.get(expr);
         const elements = expr.elements.map((e) => {
           if (itf === undefined) return this.listElement(e);
@@ -15401,12 +16974,164 @@ export class CodeGenerator {
   private readThroughCall(value: Expression, code: string): string {
     let inner = value;
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    // Read through its reference where it was checked
+    return this.subrangePositions.has(inner)
+      ? code
+      : this.referencedValue(inner, code);
+  }
+
+  /** `code`, the value of `inner`, read through the REFERENCE TO it returns or is. */
+  private referencedValue(inner: Expression, code: string): string {
     return this.returnsReference(inner)
       ? this.refTarget(`(${code})`, this.callResultName(inner), inner)
       : inner.kind === "VariableExpression" &&
           this.isOwnReferencePropertyRead(inner, code)
         ? this.refTarget(code, inner.name, inner)
         : this.referencePropertyTarget(inner, code);
+  }
+
+  /** A list with its elements' defaults, as a value of the ARRAY type it is stored into. */
+  private storedListCpp(list: ArrayLiteralExpression): string {
+    const type = list.storedAs!;
+    const cppType = this.mapTypeRefToCpp(type);
+    const value = generateInitializerValue(
+      list,
+      cppType,
+      type.name,
+      this.getStructInitEmitter(),
+      0,
+      { declaredType: type },
+    ).replace(/\[\]\(auto& v(\d+)\)/g, "[&](auto& v$1)");
+    return `${cppType}(${value})`;
+  }
+
+  /** The values of initial values and lists whose place is of a subrange type, or an ARRAY of one. */
+  private subrangePositions = new WeakMap<
+    Expression,
+    { type: TypeShape; shown: string }
+  >();
+
+  /**
+   * Record the places of a subrange type in `value`, given for a `type`: into
+   * lists and structure initializers, so each is checked where it is emitted.
+   */
+  private markSubrangePositions(
+    value: Expression,
+    type: TypeShape,
+    shown: string,
+  ): void {
+    // A constant the analyzer found inside its range
+    if (value.withinSubrange === true) return;
+    const inner = withoutParens(value);
+    if (inner.kind === "StructInitializerExpression") {
+      for (const el of inner.elements) {
+        // A PROPERTY's SET checks its own value
+        if (this.resolvePropertyName(type.name, el.name) !== undefined) {
+          continue;
+        }
+        const member = this.storeLookup.field(type.name, el.name);
+        if (member !== undefined) {
+          this.markSubrangePositions(
+            el.value,
+            member.type,
+            `${shown}.${el.name}`,
+          );
+        }
+      }
+      return;
+    }
+    if (inner.kind === "ArrayLiteralExpression") {
+      const element = this.arrayElementShape(type) ?? type;
+      // A list in a list is a row of the same ARRAY, or an element that is an ARRAY
+      const row =
+        inner.elementsAreArrays !== true &&
+        (inner.listForm === "rows" ||
+          this.arrayElementShape(element) === undefined);
+      for (const e of [
+        ...inner.elements,
+        ...(inner.fillRest !== undefined ? [inner.fillRest] : []),
+      ]) {
+        const list = withoutParens(e).kind === "ArrayLiteralExpression";
+        this.markSubrangePositions(e, list && row ? type : element, shown);
+      }
+      return;
+    }
+    if (this.subrangeLeaf(type) !== undefined) {
+      this.subrangePositions.set(inner, { type, shown });
+    }
+  }
+
+  /** `code`, the value of `expr`, checked against the subrange of the place it initializes. */
+  private subrangePositionValue(
+    expr: Expression,
+    { type, shown }: { type: TypeShape; shown: string },
+    code: string,
+  ): string {
+    // The value a variable of the type starts at needs no check
+    const constant = exactIntegerValue(expr);
+    if (constant !== undefined && constant === this.subrangeLow(type)) {
+      return code;
+    }
+    const read = this.referencedValue(expr, code);
+    return (
+      this.subrangeChecked(type, read, expr, shown, expr) ??
+      this.subrangeArrayChecked(
+        type,
+        read,
+        this.declaredStoreType(expr),
+        shown,
+        expr,
+      ) ??
+      code
+    );
+  }
+
+  /** The low bound of the subrange a type is, when it is known here. */
+  private subrangeLow(type: TypeShape): bigint | undefined {
+    const def = this.subrangeTypeOf(type)?.definition;
+    if (def?.kind === "SubrangeDefinition") {
+      return (
+        exactIntegerValue(def.lowerBound) ??
+        untypedIntegerConstant(def.lowerBound)?.value
+      );
+    }
+    const library = this.librarySubrangeOf(type)?.toUpperCase();
+    const low =
+      library === undefined
+        ? undefined
+        : (this.librarySubrangeLows.get(library) ??
+          this.librarySubrangeHeaderLows.get(library));
+    return low !== undefined && /^-?\d+$/.test(low) ? BigInt(low) : undefined;
+  }
+
+  /** The subrange a type or, for an ARRAY, its innermost element is; undefined for any other type. */
+  private subrangeLeaf(type: TypeShape | undefined): string | undefined {
+    let leaf = type;
+    for (let depth = 0; depth < 32 && leaf !== undefined; depth++) {
+      const element = this.arrayElementShape(leaf);
+      if (element === undefined) break;
+      leaf = element;
+    }
+    return this.subrangeName(leaf);
+  }
+
+  /**
+   * `value`, an ARRAY stored into an ARRAY of a subrange, with each element
+   * checked: undefined for any other type, or a source of the same elements.
+   */
+  private subrangeArrayChecked(
+    type: TypeShape,
+    value: string,
+    source: TypeShape | undefined,
+    shown: string,
+    site: { sourceSpan: SourceSpan },
+  ): string | undefined {
+    if (this.arrayElementShape(type) === undefined) return undefined;
+    const element = this.subrangeLeaf(type);
+    if (element === undefined || this.subrangeLeaf(source) === element) {
+      return undefined;
+    }
+    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${shown}", ${this.faultSite(site)})`;
   }
 
   /** The call written in a reference call-result fault (`FR()`, `GetParam()`). */
@@ -15428,16 +17153,20 @@ export class CodeGenerator {
     const chain = target.accessChain;
     const last = chain[chain.length - 1];
     const bit =
-      last?.kind === "field"
-        ? this.bitIndexCode(last.name, target.namedBitIndex === true)
-        : undefined;
+      last?.kind === "field" ? this.bitIndexCode(last.name, target) : undefined;
     if (bit === undefined) return undefined;
-    const base = this.generateCallResultAccess({
+    const baseAccess: CallResultAccessExpression = {
       ...target,
       accessChain: chain.slice(0, -1),
-    });
+    };
+    delete baseAccess.namedBitIndex;
+    const base = this.generateCallResultAccess(baseAccess);
     const tmp = `__gbv_${this.tempVarCounter++}`;
-    return `{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value()}); __gbb = (__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}); }`;
+    const stored = this.bitStoredValue(
+      baseAccess,
+      `(__gbb & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+    );
+    return `{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value()}); __gbb = ${stored}; }`;
   }
 
   private generateCallResultAccess(expr: CallResultAccessExpression): string {
@@ -15470,14 +17199,7 @@ export class CodeGenerator {
       implicitReference && expr.accessChain[0]?.kind !== "dereference"
         ? this.refTarget(`(${call})`, this.callResultName(expr.call), expr)
         : `(${call})`;
-    return this.generateAccessChain(
-      base,
-      expr.accessChain,
-      "",
-      baseType,
-      expr.namedBitIndex === true,
-      expr,
-    );
+    return this.generateAccessChain(base, expr.accessChain, "", baseType, expr);
   }
 
   /**
@@ -15553,7 +17275,9 @@ export class CodeGenerator {
       case "LDATE_AND_TIME":
         return temporalLiteralCpp(expr.literalType, String(expr.value))!;
       case "NULL":
-        return "IEC_NULL";
+        return expr.nullOf === undefined
+          ? "IEC_NULL"
+          : `${this.mapTypeRefToCpp(expr.nullOf)}(IEC_NULL)`;
       default:
         return String(expr.value);
     }
@@ -15802,6 +17526,7 @@ export class CodeGenerator {
         this.mapTypeRefToCpp(type),
         type.name,
         type,
+        decl.names.join(", "),
       );
       // An archive's default, which the type checker does not see
       const integer = exactIntegerValue(decl.initialValue);
@@ -16482,7 +18207,10 @@ export class CodeGenerator {
       } else {
         // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
         const memberMangled = this.memberMangledNames.get(nameUpper);
-        if (memberMangled) {
+        if (
+          memberMangled !== undefined &&
+          !this.isExternalHiddenByOwnMember(nameUpper)
+        ) {
           result = memberMangled;
         } else {
           result = this.resolveVariableBaseName(expr.name);
@@ -16629,6 +18357,20 @@ export class CodeGenerator {
     }
   }
 
+  /** `gs.r`, a REFERENCE TO member or element of a shared global itself: its binding is read under the global's lock. */
+  private externalReferenceMember(
+    operand: VariableExpression,
+  ): MemberReferenceSplit | undefined {
+    if (
+      operand.isDereference ||
+      !this.programExternals.has(operand.name.toUpperCase())
+    ) {
+      return undefined;
+    }
+    const split = this.sharedMemberReference(operand, true);
+    return split?.rest.length === 0 ? split : undefined;
+  }
+
   /** The variable `upper` of the scope is of an enumeration (or alias) that has a value `upper`. */
   private isVariableOfItsEnum(upper: string): boolean {
     return this.namesValueOfOwnEnum(
@@ -16671,7 +18413,9 @@ export class CodeGenerator {
       this.initializerDepth === 0 &&
       operand.kind === "VariableExpression"
     ) {
-      const split = this.sharedMemberReference(operand);
+      const split =
+        this.sharedMemberReference(operand) ??
+        this.externalReferenceMember(operand);
       if (split !== undefined) {
         if (split.rest.length > 0) {
           // A field through a member reference (`s.r.x`): the same unlocked
@@ -16764,7 +18508,13 @@ export class CodeGenerator {
         what === "REF_LINK" ||
         what === "REFERENCE TO argument"
         ? this.aliasVarBound(operand, rendered)
-        : rendered;
+        : this.initializerDepth === 0 && this.accessEndsInReference(operand)
+          ? this.refTarget(
+              rendered,
+              [operand.name, ...operand.fieldAccess].join("."),
+              operand,
+            )
+          : rendered;
     }
     // A REFERENCE TO that may be bound into a shared global: its address is
     // the global's storage without the global's lock, as the global's own is
@@ -16816,15 +18566,20 @@ export class CodeGenerator {
     if (this.pointeeOfWrapper(operand)) {
       return `strucpp::iec_pointee_var(${code})`;
     }
-    if (
-      operand.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${code})`;
     }
     return this.heldAsElementaryAlias(operand)
       ? `strucpp::iec_var_at(${code})`
       : code;
+  }
+
+  /** `s[i]` or `f()^.txt[i]`, a character of a string. */
+  private isStringCharacter(e: Expression): boolean {
+    if (e.kind === "VariableExpression") return e.stringElement === true;
+    if (e.kind !== "CallResultAccessExpression") return false;
+    const last = e.accessChain[e.accessChain.length - 1];
+    return last?.kind === "subscript" && last.stringElement === true;
   }
 
   /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
@@ -16872,10 +18627,7 @@ export class CodeGenerator {
     ) {
       return `strucpp::iec_pointee_var(${bound})`;
     }
-    if (
-      operand?.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (operand !== undefined && this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${bound})`;
     }
     return operand !== undefined && this.heldAsElementaryAlias(operand)
@@ -16946,9 +18698,9 @@ export class CodeGenerator {
       target === undefined
         ? "pointer_to"
         : (target.referenceChain?.[0] ??
-          target.referenceKind ??
-          this.aliasReferenceKind(target.name) ??
-          "none");
+          ((target.referenceKind ?? "none") !== "none"
+            ? target.referenceKind
+            : this.aliasReferenceKind(target.name)));
     if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
     if (pointee === undefined) return true;
@@ -17186,7 +18938,7 @@ export class CodeGenerator {
     value: string,
   ): string {
     if (!this.isLockedSharedReference(target.name.toUpperCase())) {
-      return `${target.name}->write(${value});`;
+      return `${this.externalPointer(target.name)}->write(${value});`;
     }
     const checked = this.refTarget(
       this.sharedReferenceBinding(target.name),
@@ -17319,6 +19071,8 @@ export class CodeGenerator {
    */
   private sharedMemberReference(
     expr: VariableExpression,
+    /** Also a reference of a shared global that no shared global is bound into. */
+    unshared = false,
   ): MemberReferenceSplit | undefined {
     const selfProperty =
       expr.typedLiteral === true ? undefined : this.selfPropertyAccess(expr);
@@ -17327,7 +19081,12 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      !this.scopeMayHaveSharedReferences() ||
+      (!unshared &&
+        !this.scopeMayHaveSharedReferences() &&
+        !(
+          this.programExternals.has(upper) &&
+          sharedReferencesExist(this.sharedReferences)
+        )) ||
       this.isCurrentFunctionResult(upper) ||
       (viaReference &&
         !this.isLockedSharedReference(upper) &&
@@ -17465,7 +19224,8 @@ export class CodeGenerator {
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
     const result = { ...split, rest: steps.slice(last + 1) };
-    return this.splitMayBindShared(result) ||
+    return unshared ||
+      this.splitMayBindShared(result) ||
       (usesProperty && this.scopeMayHaveSharedReferences())
       ? result
       : undefined;
@@ -17489,13 +19249,7 @@ export class CodeGenerator {
    */
   private memberReferenceKey(split: MemberReferenceSplit): string | undefined {
     const prefix = split.prefix;
-    if (
-      split.outer === undefined &&
-      (!this.programExternals.has(prefix.name.toUpperCase()) ||
-        this.accessSteps(prefix).length === 0)
-    ) {
-      return undefined;
-    }
+    if (!this.readsBindingUnderLock(split)) return undefined;
     let calls = false;
     for (const st of this.accessSteps(prefix)) {
       if (st.kind !== "subscript") continue;
@@ -17522,6 +19276,130 @@ export class CodeGenerator {
             ? v.toUpperCase()
             : v,
     );
+  }
+
+  /** Whether reading the binding of `split` takes a shared global's lock. */
+  private readsBindingUnderLock(split: MemberReferenceSplit): boolean {
+    return (
+      split.outer !== undefined ||
+      (this.programExternals.has(split.prefix.name.toUpperCase()) &&
+        this.accessSteps(split.prefix).length > 0)
+    );
+  }
+
+  /** The indices on the way to the reference `split.prefix` names, in order. */
+  private memberReferenceIndices(split: MemberReferenceSplit): Expression[] {
+    return this.accessSteps(split.prefix).flatMap((st) =>
+      st.kind === "subscript" ? st.indices : [],
+    );
+  }
+
+  /** The reference `split.prefix` names without its index values (`GS.ARR[1].R`: one index). */
+  private memberReferenceShape(split: MemberReferenceSplit): string {
+    const steps = this.accessSteps(split.prefix).map((st) =>
+      st.kind === "field"
+        ? `.${st.name.toUpperCase()}`
+        : st.kind === "subscript"
+          ? `[${st.indices.length}]`
+          : "^",
+    );
+    return `${split.prefix.name.toUpperCase()}${steps.join("")}`;
+  }
+
+  /** Whether an index of `a` and the same one of `b` are different integer literals. */
+  private namesOtherElement(
+    a: MemberReferenceSplit,
+    b: MemberReferenceSplit,
+  ): boolean {
+    const literal = (e: Expression): string | undefined =>
+      e.kind === "LiteralExpression" && typeof e.value === "number"
+        ? String(e.value)
+        : undefined;
+    const other = this.memberReferenceIndices(b).map(literal);
+    return this.memberReferenceIndices(a).some((ix, i) => {
+      const value = literal(ix);
+      return (
+        value !== undefined && other[i] !== undefined && value !== other[i]
+      );
+    });
+  }
+
+  /**
+   * Whether a call or PROPERTY in `root` may bind a reference again: a later
+   * use in the same statement then reads the new binding.
+   */
+  private mayRebindReferences(root: Statement | Expression): boolean {
+    let found = false;
+    walkAST(root, (node) => {
+      const e = node as Expression;
+      if (e.kind === "VariableExpression") {
+        found ||= this.propertyAccessEffects(e)?.writes === true;
+      } else if (
+        e.kind === "FunctionCallExpression" ||
+        e.kind === "MethodCallExpression"
+      ) {
+        const key = this.lockCallee(
+          e,
+          (upper) => this.currentScopeVarTypes.get(upper),
+          this.currentLockOwner(),
+        );
+        found ||= key !== undefined && this.calleeRebindsReferences(key);
+      }
+      return found ? false : undefined;
+    });
+    return found;
+  }
+
+  /** Whether assigning a variable of `type` may copy references inside it; true for an unknown type. */
+  private copiesReferences(type: IECType | undefined): boolean {
+    switch (type?.typeKind) {
+      case "elementary":
+      case "enum":
+        return false;
+      case "reference":
+        return this.copiesReferences((type as ReferenceType).referencedType);
+      case "array":
+        return this.copiesReferences((type as ArrayType).elementType);
+      case "struct":
+        return this.holdsLockedReference({
+          name: (type as StructType).name,
+          referenceKind: "none",
+        });
+      default:
+        return true;
+    }
+  }
+
+  /**
+   * Whether the callable `root` (see lockCallee), or one it calls, contains a
+   * REF=, a REF() or a copy of a variable that may hold references.
+   */
+  private calleeRebindsReferences(root: string): boolean {
+    const seen = new Set<string>();
+    const pending = [root];
+    while (pending.length > 0) {
+      const key = pending.pop()!;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pou = key === "*" ? undefined : this.lockPou(key);
+      if (pou === undefined) return true;
+      let found = false;
+      for (const stmt of pou.bodies.flatMap((b) => b.body)) {
+        walkAST(stmt, (n) => {
+          if (n.kind === "RefAssignStatement" || n.kind === "RefExpression") {
+            found = true;
+          } else if (n.kind === "AssignmentStatement") {
+            found ||= this.copiesReferences(
+              (n as AssignmentStatement).target.resolvedType,
+            );
+          }
+          return found ? false : undefined;
+        });
+        if (found) return true;
+      }
+      pending.push(...this.directCalleeGlobals(key).callees);
+    }
+    return false;
   }
 
   /** `expr`'s root with only `steps` after it. */
@@ -17556,6 +19434,15 @@ export class CodeGenerator {
     const hoisted =
       key === undefined ? undefined : this.memberReferenceBindings.get(key);
     if (hoisted !== undefined) return hoisted;
+    const memo = this.readsBindingUnderLock(split)
+      ? this.memberReferenceBindings.get(this.memberReferenceShape(split))
+      : undefined;
+    if (memo !== undefined) {
+      const indices = this.memberReferenceIndices(split).map((ix) =>
+        this.generateExpression(ix),
+      );
+      return `${memo}(${indices.join(", ")})`;
+    }
     if (split.outer !== undefined) {
       return this.memberReferenceRead(split.prefix, split.outer);
     }
@@ -17595,10 +19482,10 @@ export class CodeGenerator {
    */
   private memberReferencesReadTwice(
     stmt: Statement | Expression,
-  ): Array<{ key: string; split: MemberReferenceSplit }> {
-    const counts = new Map<
+  ): RepeatedMemberReference[] {
+    const shapes = new Map<
       string,
-      { split: MemberReferenceSplit; n: number }
+      Array<{ key: string | undefined; split: MemberReferenceSplit }>
     >();
     walkAST(stmt, (node) => {
       const e = node as Expression;
@@ -17606,31 +19493,72 @@ export class CodeGenerator {
       const split = this.sharedMemberReference(e);
       if (split === undefined) return;
       for (const level of this.memberReferenceLevels(split)) {
-        const key = this.memberReferenceKey(level);
-        if (key === undefined) continue;
-        const seen = counts.get(key) ?? { split: level, n: 0 };
-        seen.n++;
-        counts.set(key, seen);
+        if (!this.readsBindingUnderLock(level)) continue;
+        const shape = this.memberReferenceShape(level);
+        const uses = shapes.get(shape) ?? [];
+        uses.push({ key: this.memberReferenceKey(level), split: level });
+        shapes.set(shape, uses);
       }
     });
-    return [...counts.entries()]
-      .filter(([, c]) => c.n > 1)
-      .map(([key, c]) => ({ key, split: c.split }));
+    let rebinds: boolean | undefined;
+    return [...shapes].flatMap(([shape, uses]) => {
+      // `gs.arr[F()].r`, `gs.arr[i].r` and `gs.arr[0].r`: maybe one element
+      const mayMeet = uses.some((a, i) =>
+        uses
+          .slice(i + 1)
+          .some(
+            (b) =>
+              (a.key === undefined || a.key !== b.key) &&
+              !this.namesOtherElement(a.split, b.split),
+          ),
+      );
+      if (mayMeet && !(rebinds ??= this.mayRebindReferences(stmt))) {
+        return [{ key: shape, split: uses[0]!.split, uses: uses.length }];
+      }
+      const byKey = new Map<string, MemberReferenceSplit[]>();
+      for (const { key, split } of uses) {
+        if (key === undefined) continue;
+        byKey.set(key, [...(byKey.get(key) ?? []), split]);
+      }
+      return [...byKey]
+        .filter(([, splits]) => splits.length > 1)
+        .map(([key, splits]) => ({ key, split: splits[0]! }));
+    });
   }
 
   /**
    * Reads the bindings of `members` (memberReferencesReadTwice) into
-   * temporaries, in order, and records them; the declarations to emit.
+   * temporaries, in order, and records them; the declarations to emit. One
+   * with `uses` becomes a function of its indices (`iec_bindings`).
    */
-  private hoistMemberReferences(
-    members: Array<{ key: string; split: MemberReferenceSplit }>,
-  ): string[] {
-    return members.map(({ key, split }) => {
+  private hoistMemberReferences(members: RepeatedMemberReference[]): string[] {
+    return members.map(({ key, split, uses }) => {
       const tmp = `__grb_${this.tempVarCounter++}`;
-      const code = this.memberReferenceBinding(split);
+      const code =
+        uses === undefined
+          ? this.memberReferenceBinding(split)
+          : this.bindingsByIndex(split, uses);
       this.memberReferenceBindings.set(key, tmp);
       return `auto ${tmp} = ${code};`;
     });
+  }
+
+  /** The bindings of the elements `split` names by their indices, each read at its first use. */
+  private bindingsByIndex(split: MemberReferenceSplit, uses: number): string {
+    const indices = this.memberReferenceIndices(split);
+    const outer = indices.map((ix) => this.argumentSnapshots.get(ix));
+    const names = indices.map(() => `__gix_${this.tempVarCounter++}`);
+    indices.forEach((ix, i) => this.argumentSnapshots.set(ix, names[i]!));
+    try {
+      const params = names.map((name) => `int64_t ${name}`).join(", ");
+      return `strucpp::iec_bindings<${uses}, ${names.length}>([&](${params}) { return ${this.memberReferenceBinding(split)}; })`;
+    } finally {
+      indices.forEach((ix, i) => {
+        const saved = outer[i];
+        if (saved === undefined) this.argumentSnapshots.delete(ix);
+        else this.argumentSnapshots.set(ix, saved);
+      });
+    }
   }
 
   /** `split.rest` rendered on `(*__glk)`, the reference's target. */
@@ -17642,6 +19570,9 @@ export class CodeGenerator {
     if (rest.length === 0) return "(*__glk)";
     const tail = this.accessPrefix(expr, rest);
     if (expr.namedBitIndex === true) tail.namedBitIndex = true;
+    if (expr.namedBitWidth !== undefined) {
+      tail.namedBitWidth = expr.namedBitWidth;
+    }
     return this.renderAccessTail(
       "(*__glk)",
       tail,
@@ -17703,12 +19634,7 @@ export class CodeGenerator {
     const args = this.memberReferenceArgs(target, split);
     const last = split.rest[split.rest.length - 1];
     const bit =
-      last?.kind === "field"
-        ? this.bitIndexCode(
-            last.name,
-            split.rest.length > 0 && target.namedBitIndex,
-          )
-        : undefined;
+      last?.kind === "field" ? this.bitIndexCode(last.name, target) : undefined;
     if (split.rest.length === 0) {
       if (copyBack !== undefined) {
         return `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${this.structBaseCopyBackStatement(
@@ -17735,11 +19661,19 @@ export class CodeGenerator {
     }
     const tmp = `__gbv_${this.tempVarCounter++}`;
     if (split.rest.length === 1) {
-      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`;
+      const stored = this.bitStoredValue(
+        this.withoutLastField(target),
+        `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+      );
       return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
-    const lv = this.memberReferenceTail(target, split, split.rest.slice(0, -1));
-    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = (${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit}); }); }`;
+    const base = this.withoutLastField(target);
+    const lv = this.memberReferenceTail(base, split, split.rest.slice(0, -1));
+    const stored = this.bitStoredValue(
+      base,
+      `(${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+    );
+    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = ${stored}; }); }`;
   }
 
   /** The shared references `stmt` reaches more than once, whose binding it reads once. */
@@ -17943,8 +19877,17 @@ export class CodeGenerator {
    * UNION member, another type) rather than bound to it.
    */
   private isCopiedArgument(a: Argument): boolean {
-    if (a.inOutCopy === true || a.inOutBindsTarget === true) return true;
+    if (
+      a.inOutCopy === true ||
+      a.negated === true ||
+      a.inOutBindsTarget === true
+    ) {
+      return true;
+    }
     const v = a.value;
+    if (v.kind === "CallResultAccessExpression") {
+      return a.isOutput && v.reboundProperty !== undefined;
+    }
     if (v.kind !== "VariableExpression") return false;
     if (v.unionMember === true) return true;
     const upper = v.name.toUpperCase();
@@ -18051,24 +19994,28 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    const owner =
-      this.currentProgramName !== undefined
-        ? `P:${this.currentProgramName.toUpperCase()}`
-        : this.currentFBName !== undefined
-          ? `B:${this.currentFBName.toUpperCase()}`
-          : undefined;
     const key = this.lockCallee(
       node,
       (upper) => this.currentScopeVarTypes.get(upper),
-      owner,
+      this.currentLockOwner(),
     );
     return key === undefined ? undefined : this.calleeGlobals(key);
   }
 
+  /** The block or PROGRAM being generated, whose METHODs a bare name calls (see lockCallee). */
+  private currentLockOwner(): string | undefined {
+    if (this.currentProgramName !== undefined) {
+      return `P:${this.currentProgramName.toUpperCase()}`;
+    }
+    return this.currentFBName !== undefined
+      ? `B:${this.currentFBName.toUpperCase()}`
+      : undefined;
+  }
+
   /**
-   * The callable of the unit `call` runs: `F:NAME` (a FUNCTION), `B:NAME` (a
-   * FUNCTION_BLOCK: its body, METHODs, properties and ACTIONs), `P:NAME` (a
-   * PROGRAM's), "*" when it cannot be resolved (an INTERFACE, a longer path);
+   * The callable of the unit `call` runs: `F:NAME` (a FUNCTION), `M:NAME.M` (a
+   * METHOD or ACTION of a FUNCTION_BLOCK or PROGRAM; `M:NAME.` the body),
+   * `B:NAME` (all a FUNCTION_BLOCK holds), `P:NAME` (a PROGRAM), "*" when it cannot be resolved (an INTERFACE, a longer path);
    * undefined for a standard or library function or a library block, whose
    * bodies cannot name the unit's CONFIGURATION globals. `owner` is the block
    * or PROGRAM whose METHODs a bare name calls; `typeOf` gives a variable's type.
@@ -18082,7 +20029,10 @@ export class CodeGenerator {
       const obj = call.object;
       return obj.kind === "VariableExpression" &&
         this.accessSteps(obj).length === 0
-        ? this.lockCalleeOfVariable(obj.name, typeOf, owner)
+        ? this.lockCalleeOfMethod(
+            this.lockCalleeOfVariable(obj.name, typeOf, owner),
+            call.methodName,
+          )
         : "*";
     }
     if (
@@ -18095,22 +20045,188 @@ export class CodeGenerator {
     const parts = call.functionName.split(".");
     if (parts.length > 2) return "*";
     if (parts.length === 2 || call.instance !== undefined) {
-      return this.lockCalleeOfVariable(parts[0]!, typeOf, owner);
+      return this.lockCalleeOfMethod(
+        this.lockCalleeOfVariable(parts[0]!, typeOf, owner),
+        parts[1],
+      );
     }
     const upper = parts[0]!.toUpperCase();
     if (
       owner !== undefined &&
-      this.lockPou(owner)?.methods.has(upper) === true
+      (this.lockPou(owner)?.methods.has(upper) === true ||
+        this.findMethodDeclaration(owner.slice(2), upper) !== undefined)
     ) {
-      return owner;
+      return this.lockCalleeOfMethod(owner, upper);
     }
     if (declarationNamed(this.ast?.functions, upper) !== undefined) {
       return `F:${upper}`;
     }
     const type = typeOf(upper);
     return type !== undefined && this.isFBType(type)
-      ? this.lockCalleeOfType(type)
+      ? this.lockCalleeOfMethod(this.lockCalleeOfType(type), "")
       : undefined;
+  }
+
+  /**
+   * The callable of METHOD or ACTION `method` ("" for the body) of the block
+   * or PROGRAM `pou` keys; `pou` itself where that names none in this compile.
+   */
+  private lockCalleeOfMethod(
+    pou: string | undefined,
+    method: string | undefined,
+  ): string | undefined {
+    if (pou === undefined || method === undefined || !/^[BP]:/.test(pou)) {
+      return pou;
+    }
+    const key = `M:${pou.slice(2)}.${method.toUpperCase()}`;
+    return this.lockBodies(key) === undefined ? pou : key;
+  }
+
+  /**
+   * The bodies the call an `M:` key names may run (overrides included), each
+   * with its own variables and the POU declaring it; undefined when one is
+   * not in this compile.
+   */
+  private lockBodies(
+    key: string,
+  ):
+    | Array<{ blocks: VarBlock[]; body: Statement[]; declaring: string }>
+    | undefined {
+    const dot = key.indexOf(".");
+    const type = key.slice(2, dot);
+    const method = key.slice(dot + 1);
+    if (method !== "") {
+      return this.methodBodies(type, method, false)?.map((m) => ({
+        blocks: m.decl.varBlocks,
+        body: m.decl.body,
+        declaring: m.declaring,
+      }));
+    }
+    const out = (this.implementingPous(type) ?? []).flatMap((name) => {
+      const pou =
+        blockNamed(this.ast, name.toUpperCase()) ??
+        declarationNamed(this.ast?.programs, name.toUpperCase());
+      return pou === undefined
+        ? []
+        : [{ blocks: [], body: pou.body, declaring: pou.name }];
+    });
+    return out.length > 0 ? out : undefined;
+  }
+
+  /**
+   * What the bodies an `M:` key names reach (see directCalleeGlobals): the
+   * shared globals among the members a body names and its own variables, and
+   * its callees. A body naming a PROPERTY or a member that may refer to a
+   * shared global, or holding inline C++, counts as all its block holds.
+   */
+  private methodLockGlobals(key: string): {
+    globals: Set<string>;
+    callees: Set<string>;
+  } {
+    const result = { globals: new Set<string>(), callees: new Set<string>() };
+    const fileScope = this.fileScopeGlobalNames();
+    for (const { blocks, body, declaring } of this.lockBodies(key) ?? []) {
+      const upperOwner = declaring.toUpperCase();
+      const owner =
+        blockNamed(this.ast, upperOwner) !== undefined
+          ? `B:${upperOwner}`
+          : `P:${upperOwner}`;
+      const own = new Set<string>();
+      const named = new Set<string>();
+      let whole = false;
+      const types = new Map<string, string>();
+      const members = this.memberBlocks(declaring);
+      for (const block of [...members].reverse()) {
+        for (const d of block.declarations) {
+          for (const n of d.names) types.set(n.toUpperCase(), d.type.name);
+        }
+      }
+      for (const block of blocks) {
+        for (const d of block.declarations) {
+          for (const n of d.names) {
+            types.set(n.toUpperCase(), d.type.name);
+            own.add(n.toUpperCase());
+          }
+        }
+      }
+      const visit = (node: ASTNode): void => {
+        if (node.kind === "ExternalCodePragma") whole = true;
+        const e = node as Expression;
+        if (e.kind === "VariableExpression") {
+          const root = e.name.toUpperCase();
+          if (root !== "THIS" && root !== "SUPER") named.add(root);
+          for (const field of e.fieldAccess) {
+            if (this.isPropertyName(field)) whole = true;
+          }
+          if (!own.has(root) && this.isPropertyName(root)) whole = true;
+          if ((root === "THIS" || root === "SUPER") && e.fieldAccess[0]) {
+            named.add(e.fieldAccess[0].toUpperCase());
+            // The instance's own, also where a local hides it
+            own.delete(e.fieldAccess[0].toUpperCase());
+          }
+        } else if (
+          e.kind === "FunctionCallExpression" ||
+          e.kind === "MethodCallExpression"
+        ) {
+          if (e.kind === "FunctionCallExpression") {
+            for (const part of e.functionName.split(".")) {
+              named.add(part.toUpperCase());
+            }
+          }
+          const callee = this.lockCallee(e, (u) => types.get(u), owner);
+          if (callee !== undefined) result.callees.add(callee);
+        }
+      };
+      for (const node of [
+        ...blocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.initialValue ?? []),
+        ),
+        ...body,
+      ]) {
+        walkAST(node, visit);
+      }
+      const reach = (
+        block: VarBlock,
+        upper: string,
+        type: TypeReference,
+      ): void => {
+        const reference =
+          (type.referenceKind === "reference_to" &&
+            !this.isFBType(type.name) &&
+            !this.isInterfaceType(type.name)) ||
+          this.holdsLockedReference(type);
+        if (reference) whole = true;
+        if (block.blockType !== "VAR_EXTERNAL" || fileScope.has(upper)) return;
+        result.globals.add(isElementaryType(type.name) ? `~${upper}` : upper);
+      };
+      for (const block of blocks) {
+        for (const d of block.declarations) {
+          for (const n of d.names) reach(block, n.toUpperCase(), d.type);
+        }
+      }
+      for (const block of members) {
+        for (const d of block.declarations) {
+          for (const n of d.names) {
+            const upper = n.toUpperCase();
+            if (named.has(upper) && !own.has(upper))
+              reach(block, upper, d.type);
+          }
+        }
+      }
+      if (whole) result.callees.add(owner);
+    }
+    return result;
+  }
+
+  /** Whether a FUNCTION_BLOCK of this compile, or an INTERFACE, has a PROPERTY `name`. */
+  private isPropertyName(name: string): boolean {
+    this.propertyNameCache ??= new Set(
+      [
+        ...(this.ast?.functionBlocks ?? []),
+        ...(this.ast?.interfaces ?? []),
+      ].flatMap((pou) => pou.properties.map((p) => p.name.toUpperCase())),
+    );
+    return this.propertyNameCache.has(name.toUpperCase());
   }
 
   /** The callable (see lockCallee) a call through variable `name` runs. */
@@ -18243,6 +20359,11 @@ export class CodeGenerator {
   } {
     const cached = this.calleeGlobalsCache.get(key);
     if (cached !== undefined) return cached;
+    if (key.startsWith("M:")) {
+      const reached = this.methodLockGlobals(key);
+      this.calleeGlobalsCache.set(key, reached);
+      return reached;
+    }
     const pou = key === "*" ? undefined : this.lockPou(key);
     const result = {
       globals: new Set<string>(pou === undefined ? ["*"] : []),
@@ -18260,6 +20381,7 @@ export class CodeGenerator {
           ? programReferenceScope(key.slice(2))
           : GLOBAL_REFERENCE_SCOPE;
     const scopeShared = this.scopeMayHaveSharedReferences(scopeKey);
+    const unitShared = sharedReferencesExist(this.sharedReferences);
     for (const { blocks, body } of pou.bodies) {
       const types = new Map<string, string>();
       for (const block of [...pou.varBlocks, ...blocks]) {
@@ -18280,7 +20402,7 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-              if (holdsRef && scopeShared) result.globals.add("*");
+              if (holdsRef && unitShared) result.globals.add("*");
             } else if (
               (lockedRef && this.referencePathMayBindShared(upper, scopeKey)) ||
               (holdsRef && scopeShared)
@@ -18544,6 +20666,51 @@ export class CodeGenerator {
     );
   }
 
+  /** REF of `operand`, generated as `address`; NULL for an unbound REFERENCE TO, as ADR gives. */
+  private referenceTo(
+    operand: Expression | undefined,
+    address: string,
+  ): string {
+    const viewed = /^strucpp::iec_var_at\((strucpp::iec_ref\(.*)\)$/s.exec(
+      address,
+    );
+    const checked = viewed?.[1] ?? address;
+    const reference = this.refWrapper(checked);
+    if (checked.startsWith("strucpp::iec_ref(") && reference !== checked) {
+      return viewed === null
+        ? `strucpp::iec_ref_of(${reference})`
+        : `strucpp::iec_ref_of_var(${reference})`;
+    }
+    return operand !== undefined && this.isUnboundAtStart(operand)
+      ? `strucpp::iec_unbound_ref(${address})`
+      : `strucpp::REF(${address})`;
+  }
+
+  /**
+   * An initial value's ADR or REF operand that is a REFERENCE TO not bound yet: it
+   * is generated as the reference itself, which may not be constructed.
+   */
+  private isUnboundAtStart(operand: Expression): boolean {
+    if (this.initializerDepth === 0 || operand.kind !== "VariableExpression") {
+      return false;
+    }
+    if (this.isPlainReference(operand)) return true;
+    if (this.accessEndsInReference(operand)) return true;
+    const upper = operand.name.toUpperCase();
+    const type =
+      this.globalDeclType(upper) ?? this.libraryGlobalTypes.get(upper);
+    return (
+      type !== undefined &&
+      !this.currentScopeVarTypes.has(upper) &&
+      !operand.isDereference &&
+      operand.fieldAccess.length === 0 &&
+      operand.subscripts.length === 0 &&
+      (operand.accessChain?.length ?? 0) === 0 &&
+      (type.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(type.name))
+    );
+  }
+
   /** `rr`, a REFERENCE TO variable of the scope, with no access. */
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
@@ -18782,7 +20949,8 @@ export class CodeGenerator {
       this.currentScopeVarTypes.has(upper) ||
       this.isCurrentFunctionResult(upper) ||
       this.currentSetterProperty === upper ||
-      this.resolvePropertyName(this.currentFBName, expr.name) === undefined
+      this.resolvePropertyName(this.currentFBName, expr.name) === undefined ||
+      this.namesEnumBesideProperty(expr, this.currentFBName)
     ) {
       return undefined;
     }
@@ -18802,6 +20970,30 @@ export class CodeGenerator {
       fieldAccess: [propName, ...expr.fieldAccess],
       accessChain: [{ kind: "field", name: propName }, ...steps],
     };
+  }
+
+  /** `E.m1` beside a PROPERTY E of `owner` whose type has no member m1: a value of the enumeration E. */
+  private namesEnumBesideProperty(
+    expr: VariableExpression,
+    owner: string,
+  ): boolean {
+    const member = expr.fieldAccess[0];
+    if (
+      member === undefined ||
+      (expr.accessChain !== undefined && expr.accessChain[0]?.kind !== "field")
+    ) {
+      return false;
+    }
+    return (
+      this.enumTypeMembers
+        .get(expr.name.toUpperCase())
+        ?.has(member.toUpperCase()) === true &&
+      this.resolveMemberType(
+        this.resolvePropertyType(owner, expr.name)?.name ??
+          this.propertyTypeName(owner, expr.name),
+        member,
+      ) === undefined
+    );
   }
 
   /** `nameUpper` names the result variable of the function being generated. */
@@ -18843,7 +21035,6 @@ export class CodeGenerator {
         expr.accessChain,
         nameUpper,
         baseType,
-        expr.namedBitIndex === true,
         expr,
       );
     }
@@ -18856,11 +21047,11 @@ export class CodeGenerator {
     // the unchecked operator[]/operator() that silently corrupts memory.
     // The access names its site, so a fault reports the POU, line and indices.
     if (expr.subscripts.length > 1) {
-      const args = expr.subscripts.map((sub) => this.generateExpression(sub));
+      const args = expr.subscripts.map((sub) => this.indexCpp(sub));
       result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${args.join(", ")})`;
     } else {
       for (const sub of expr.subscripts) {
-        result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${this.generateExpression(sub)})`;
+        result = `strucpp::iec_at(${result}, ${this.faultSite(expr)}, ${this.indexCpp(sub)})`;
       }
     }
 
@@ -18873,7 +21064,7 @@ export class CodeGenerator {
         const field = expr.fieldAccess[i]!;
         const isLast = i === expr.fieldAccess.length - 1;
         // Bit access: numeric field like .0, .15, .31 → a bool, so NOT() negates it
-        const bit = this.bitIndexCode(field, isLast && expr.namedBitIndex);
+        const bit = this.bitIndexCode(field, isLast ? expr : undefined);
         if (bit !== undefined) {
           result = `static_cast<bool>((static_cast<uint64_t>(${result}) >> ${bit}) & 1)`;
           continue;
@@ -18881,8 +21072,7 @@ export class CodeGenerator {
         // A property read, also when a bit of its value is read (`fb.P.4`)
         const bitNext =
           i === expr.fieldAccess.length - 2 &&
-          this.bitIndexCode(expr.fieldAccess[i + 1]!, expr.namedBitIndex) !==
-            undefined;
+          this.bitIndexCode(expr.fieldAccess[i + 1]!, expr) !== undefined;
         // A property read, also one whose value is accessed further (`fb.P.x`)
         const propName = this.resolvePropertyName(currentType, field);
         if (propName) {
@@ -18934,14 +21124,15 @@ export class CodeGenerator {
 
   /**
    * The C++ bit index a field selects: a numeric field as written, a named
-   * constant (`w.C_BIT`, `named`) as its value; undefined for a member.
+   * constant (`w.C_BIT`, the last field of `access`) as its value, checked
+   * at run time when the compiler does not know it; undefined for a member.
    */
   private bitIndexCode(
     field: string,
-    named: boolean | undefined,
+    access: BitSelection | undefined,
   ): string | undefined {
     if (/^\d+$/.test(field)) return field;
-    if (named !== true) return undefined;
+    if (access?.namedBitIndex !== true) return undefined;
     const index = this.generateExpression({
       kind: "VariableExpression",
       sourceSpan: {
@@ -18956,15 +21147,15 @@ export class CodeGenerator {
       fieldAccess: [],
       isDereference: false,
     });
-    return `static_cast<uint64_t>(${index})`;
+    return access.namedBitWidth === undefined
+      ? `static_cast<uint64_t>(${index})`
+      : `strucpp::iec_bit_index(${index}, ${access.namedBitWidth}, ${this.faultSite(access)})`;
   }
 
   /** The bit index the last field of `expr` selects, if it is a bit access. */
   private lastFieldBitIndex(expr: VariableExpression): string | undefined {
     const last = expr.fieldAccess[expr.fieldAccess.length - 1];
-    return last === undefined
-      ? undefined
-      : this.bitIndexCode(last, expr.namedBitIndex);
+    return last === undefined ? undefined : this.bitIndexCode(last, expr);
   }
 
   /**
@@ -18984,8 +21175,7 @@ export class CodeGenerator {
     chain: AccessStep[],
     baseNameUpper: string,
     baseType?: string,
-    namedBit = false,
-    site?: { sourceSpan: SourceSpan },
+    site?: BitSelection,
   ): string {
     let result = base;
     const initialType = baseType ?? this.rootVariableType(baseNameUpper);
@@ -19011,7 +21201,7 @@ export class CodeGenerator {
         case "field": {
           path = path === "" ? step.name : `${path}.${step.name}`;
           // Bit access: numeric field like .0, .15, .31, read as a bool
-          const bit = this.bitIndexCode(step.name, isLast && namedBit);
+          const bit = this.bitIndexCode(step.name, isLast ? site : undefined);
           if (bit !== undefined) {
             result = `static_cast<bool>((static_cast<uint64_t>(${result}) >> ${bit}) & 1)`;
             continue;
@@ -19022,7 +21212,7 @@ export class CodeGenerator {
           const bitNext =
             i === chain.length - 2 &&
             next?.kind === "field" &&
-            this.bitIndexCode(next.name, namedBit) !== undefined;
+            this.bitIndexCode(next.name, site) !== undefined;
           if (
             isLast ||
             bitNext ||
@@ -19101,9 +21291,7 @@ export class CodeGenerator {
               ? this.faultSite(indexAt)
               : 'strucpp::iec_site{"?", 0}';
           if (step.indices.length > 0) {
-            const args = step.indices.map((idx) =>
-              this.generateExpression(idx),
-            );
+            const args = step.indices.map((idx) => this.indexCpp(idx));
             if (
               step.stringUnit === true ||
               this.mayIndexString(step, currentType)
@@ -19208,7 +21396,7 @@ export class CodeGenerator {
   }
 
   /** {@link stringAliasBase}, stopping at a POINTER TO or REFERENCE TO alias (no text). */
-  private comparedAliasBase(name: string): string {
+  protected comparedAliasBase(name: string): string {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
@@ -19338,6 +21526,7 @@ export class CodeGenerator {
     left: string,
     right: string,
   ): string {
+    [left, right] = divisionOperands(expr, left, right);
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -19424,6 +21613,20 @@ export class CodeGenerator {
     // A comparison nested directly in a comparison comes from a chain such
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
+      // The pointer an address chain gives is unrelated to an ADR's in C++
+      // and two variables' addresses have no order there (`ADR(i) < ADR(a)`)
+      if (
+        [expr.left, expr.right].some(
+          (e) =>
+            this.isAddressChain(e) ||
+            (!["=", "<>"].includes(expr.operator) &&
+              this.isAdrCall(withoutParentheses(e))),
+        ) &&
+        this.isAddressOperand(expr.left) &&
+        this.isAddressOperand(expr.right)
+      ) {
+        return `strucpp::address_bits(${left}) ${cppOp} strucpp::address_bits(${right})`;
+      }
       if (expr.addressEqual === true) {
         const equal = `strucpp::address_equal(${left}, ${right})`;
         return expr.operator === "<>" ? `!${equal}` : equal;
@@ -19479,10 +21682,8 @@ export class CodeGenerator {
     }
 
     // LTIME `*` or `/` a REAL: computed in double, wrapped, `/` 0 a fault (as TIME)
-    const isReal = (e: Expression): boolean => {
-      const t = this.inferExprType(e);
-      return t === "REAL" || t === "LREAL";
-    };
+    const isReal = (e: Expression): boolean =>
+      /^L?REAL$/.test(this.baseTypeName(e) ?? "");
     if (expr.operator === "/" && lk === "LTIME" && isReal(expr.right)) {
       return `iec_ltime_div_real(${left}, ${right}, ${this.faultSite(expr)})`;
     }
@@ -19491,6 +21692,16 @@ export class CodeGenerator {
     }
     if (expr.operator === "*" && rk === "LTIME" && isReal(expr.left)) {
       return `iec_ltime_scale(${right}, ${left})`;
+    }
+
+    // An LTIME times an integer, and an integer added to a long date or time, wrap
+    if (
+      (expr.operator === "*" && (lk === "LTIME" || rk === "LTIME")) ||
+      ((expr.operator === "+" || expr.operator === "-") &&
+        ((isLongTemporal(lk) && this.isIntegerExpression(expr.right)) ||
+          (isLongTemporal(rk) && this.isIntegerExpression(expr.left))))
+    ) {
+      return longTemporalCpp(expr.operator, left, right);
     }
 
     // LTIME `/` an LTIME or an integer that may be 0: a fault, as for integers
@@ -19527,8 +21738,15 @@ export class CodeGenerator {
       return `iec_div(${left}, ${right}, ${this.faultSite(expr)})`;
     }
 
+    if (expr.divideByValue !== undefined && expr.operator === "/") {
+      return `iec_quotient(${left}, ${right})`;
+    }
+
     // MOD by a divisor that may be 0 gives 0 (Table 29, note e)
-    if (expr.operator === "MOD" && !isNonZeroIntegerLiteral(expr.right)) {
+    if (
+      expr.operator === "MOD" &&
+      (expr.divideByValue !== undefined || !isNonZeroIntegerLiteral(expr.right))
+    ) {
       return `iec_mod(${left}, ${right})`;
     }
 
@@ -19574,32 +21792,66 @@ export class CodeGenerator {
   }
 
   /**
-   * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
-   * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
-   */
-  /**
    * TIME, DATE, TOD or DT stored through a pointer to its long form (`p^ :=
-   * t`, `fb(t => p^)`): the raw 64-bit value in the long form's unit.
+   * t`, `fb(t => p^)`), in a variable of an alias of it, which is held raw,
+   * or, as an output, in any variable of it: the raw 64-bit value in the long
+   * form's unit.
    */
-  private shortIntoLongPointee(
+  private shortIntoLong(
     target: Expression,
+    from: string | undefined,
+    code: string,
+    capture = false,
+  ): string {
+    if (from === undefined || LONG_TEMPORAL_OF[from] === undefined) return code;
+    if (target.kind !== "VariableExpression" && !capture) return code;
+    if (
+      capture ||
+      target.kind !== "VariableExpression" ||
+      this.endsWithDereference(target)
+    ) {
+      return this.temporalBase(target) === LONG_TEMPORAL_OF[from]
+        ? `strucpp::iec_long_store(${code})`
+        : code;
+    }
+    // Else a PROPERTY of the block being generated, by its bare name
+    const type =
+      this.declaredStoreType(target) ??
+      (this.currentFBName === undefined
+        ? undefined
+        : this.propertyDeclType(this.currentFBName, target.name));
+    return type === undefined
+      ? code
+      : this.shortIntoLongAlias(type, from, code);
+  }
+
+  /** `code` of the 32-bit type `from` for a value of `type`, where that is an alias of the long form. */
+  private shortIntoLongAlias(
+    type: {
+      readonly name: string;
+      readonly referenceKind?: string | undefined;
+      readonly arrayDimensions?: unknown;
+    },
     from: string | undefined,
     code: string,
   ): string {
     if (
-      target.kind !== "VariableExpression" ||
-      !this.endsWithDereference(target)
+      from === undefined ||
+      LONG_TEMPORAL_OF[from] === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined ||
+      isLongTemporal(canonicalElementaryName(type.name)) ||
+      this.elementaryThroughAliases(type.name) !== LONG_TEMPORAL_OF[from]
     ) {
       return code;
     }
-    const to = this.temporalBase(target);
-    return from !== undefined &&
-      ["TIME", "DATE", "TOD", "DT"].includes(from) &&
-      to === `L${from}`
-      ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
-      : code;
+    return longFormOf(from, code);
   }
 
+  /**
+   * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
+   * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
+   */
   private ltimeIntoTime(
     targetType: string | undefined,
     value: Expression,
@@ -19615,7 +21867,7 @@ export class CodeGenerator {
     const upper = this.currentFunctionName?.toUpperCase();
     if (upper === undefined || !this.ast) return undefined;
     const fn = declarationNamed(this.ast.functions, upper);
-    if (fn) return fn.returnType.name.toUpperCase();
+    if (fn) return fn.returnType?.name.toUpperCase();
     const owner = (
       this.currentFBName ?? this.currentProgramName
     )?.toUpperCase();
@@ -19638,8 +21890,14 @@ export class CodeGenerator {
     const selected = this.selectionOperands(e);
     if (selected !== undefined) {
       const kinds = selected.map((a) => this.temporalBase(a));
-      return kinds.length > 0 && kinds.every((k) => k === kinds[0])
-        ? kinds[0]
+      // A short type beside its long form selects the long one
+      const long = kinds.find((k) => isLongTemporal(k)) ?? kinds[0];
+      return kinds.length > 0 &&
+        kinds.every(
+          (k) =>
+            k === long || (k !== undefined && LONG_TEMPORAL_OF[k] === long),
+        )
+        ? long
         : undefined;
     }
     const literal = literalTemporalType(e);
@@ -19696,10 +21954,14 @@ export class CodeGenerator {
     for (let i = 0; i < 32; i++) {
       const upper = name;
       const def = typeNamed(this.ast, upper)?.definition;
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-        break;
-      }
-      name = def.name.toUpperCase();
+      const base =
+        def === undefined
+          ? this.libraryAliasBases.get(upper)
+          : def.kind === "TypeReference" && def.arrayDimensions === undefined
+            ? def.name.toUpperCase()
+            : undefined;
+      if (base === undefined || base === name) break;
+      name = base;
     }
     return canonicalElementaryName(name);
   }
@@ -19949,30 +22211,6 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** The element type of an ARRAY type (inline or named, through aliases), else undefined. */
-  private arrayElementTypeOf(type: TypeReference): string | undefined {
-    if (type.referenceKind !== "none") return undefined;
-    if (type.arrayDimensions !== undefined) return type.elementTypeName;
-    const seen = new Set<string>();
-    let name = type.name.toUpperCase();
-    while (!seen.has(name)) {
-      seen.add(name);
-      const upper = name;
-      const def = typeNamed(this.ast, upper)?.definition;
-      if (def?.kind === "ArrayDefinition") {
-        return def.elementType.referenceKind === "none"
-          ? def.elementType.name
-          : undefined;
-      }
-      if (def?.kind !== "TypeReference" || def.referenceKind !== "none") {
-        return undefined;
-      }
-      if (def.arrayDimensions !== undefined) return def.elementTypeName;
-      name = def.name.toUpperCase();
-    }
-    return undefined;
-  }
-
   /**
    * C++ for `l = r` on two values of type `typeName`: field by field for a
    * STRUCT, element by element for an ARRAY, else `==`.
@@ -20049,7 +22287,11 @@ export class CodeGenerator {
     from?: string,
   ): string {
     const compared = this.comparedFieldsOf(typeName, from);
-    if (compared === undefined) return `(${l} == ${r})`;
+    if (compared === undefined) {
+      // An element that is itself an ARRAY
+      const type = { name: typeName, referenceKind: "none" as const };
+      return this.arrayRowsEqual(type, l, r, depth, from) ?? `(${l} == ${r})`;
+    }
     const { fields, library } = compared;
     const parts: string[] = [];
     for (const field of fields) {
@@ -20061,16 +22303,9 @@ export class CodeGenerator {
             : name);
         const fl = `${l}.${member}`;
         const fr = `${r}.${member}`;
-        const element =
-          library === undefined
-            ? this.arrayElementTypeOf(field.type)
-            : this.arrayElementShape(field.type)?.name;
-        if (element !== undefined) {
-          const x = `__x${depth}`;
-          const y = `__y${depth}`;
-          parts.push(
-            `::strucpp::iec_equal_each(${fl}, ${fr}, [&](const auto& ${x}, const auto& ${y}) { return ${this.memberwiseEqual(element, x, y, depth + 1, library)}; })`,
-          );
+        const rows = this.arrayRowsEqual(field.type, fl, fr, depth, library);
+        if (rows !== undefined) {
+          parts.push(rows);
         } else if (field.type.referenceKind !== "none") {
           parts.push(`(${fl} == ${fr})`);
         } else {
@@ -20081,6 +22316,75 @@ export class CodeGenerator {
       }
     }
     return parts.length === 0 ? "true" : `(${parts.join(" && ")})`;
+  }
+
+  /** The element of an ARRAY type, a pointer or reference element included; undefined for any other type. */
+  private comparedElementOf(
+    type: TypeShape,
+  ): { name: string; referenceKind?: string } | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName === undefined
+        ? undefined
+        : {
+            name: type.elementTypeName,
+            referenceKind: type.elementReferenceChain?.[0] ?? "none",
+          };
+    }
+    return this.storeLookup.arrayElement(type.name);
+  }
+
+  /** How many dimensions an ARRAY type has, without its elements' own; 0 when not known. */
+  private comparedRankOf(type: TypeShape): number {
+    if (type.arrayDimensions !== undefined) return type.arrayDimensions.length;
+    let name = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const definition =
+        typeNamed(this.ast, name)?.definition ??
+        this.libraryTypeDefinitions.get(name) ??
+        this._symbolTables?.lookupType(name)?.declaration?.definition;
+      if (definition?.kind === "ArrayDefinition") {
+        return definition.dimensions.length;
+      }
+      if (definition?.kind !== "TypeReference") return 0;
+      if (definition.arrayDimensions !== undefined) {
+        return definition.arrayDimensions.length;
+      }
+      name = definition.name.toUpperCase();
+    }
+    return 0;
+  }
+
+  /** C++ comparing two values of the ARRAY `type` element by element; undefined when it is no ARRAY. */
+  private arrayRowsEqual(
+    type: TypeShape,
+    l: string,
+    r: string,
+    depth: number,
+    library: string | undefined,
+  ): string | undefined {
+    const element = this.comparedElementOf(type);
+    if (element === undefined) return undefined;
+    // Four dimensions and more are nested one-dimensional arrays
+    const rank = this.comparedRankOf(type);
+    const levels = rank > 3 ? rank : 1;
+    const inner = depth + levels - 1;
+    let code =
+      (element.referenceKind ?? "none") === "none"
+        ? this.memberwiseEqual(
+            element.name,
+            `__x${inner}`,
+            `__y${inner}`,
+            inner + 1,
+            library,
+          )
+        : `(__x${inner} == __y${inner})`;
+    for (let level = inner; level >= depth; level--) {
+      const [a, b] =
+        level === depth ? [l, r] : [`__x${level - 1}`, `__y${level - 1}`];
+      code = `::strucpp::iec_equal_each(${a}, ${b}, [&](const auto& __x${level}, const auto& __y${level}) { return ${code}; })`;
+    }
+    return code;
   }
 
   /**
@@ -20258,10 +22562,17 @@ export class CodeGenerator {
         if (computed !== undefined) {
           return `strucpp::iec_neg<${computed}_t>(${operand})`;
         }
-        return `-${operand}`;
+        // A duration wraps at its minimum too
+        if (
+          this.temporalBase(expr.operand) === "LTIME" &&
+          expr.operand.kind !== "LiteralExpression"
+        ) {
+          return `IEC_LTIME(strucpp::iec_neg<LTIME_t>(${operand}))`;
+        }
+        return signedCpp("-", operand);
       }
       case "+":
-        return `+${operand}`;
+        return signedCpp("+", operand);
     }
   }
 
@@ -20341,11 +22652,21 @@ export class CodeGenerator {
     );
   }
 
-  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
+  /** The object `expr` calls a METHOD of; through an INTERFACE, the instance it refers to. */
+  private methodCallReceiver(
+    expr: MethodCallExpression,
+    ownerType: string | undefined,
+  ): string {
     const read = this.generateExpression(expr.object);
     const obj = this.returnsReference(expr.object)
       ? this.refTarget(`(${read})`, this.callResultName(expr.object), expr)
       : this.referencePropertyTarget(expr.object, read);
+    return ownerType !== undefined && this.isInterfaceType(ownerType)
+      ? `itf_ref(${obj})`
+      : obj;
+  }
+
+  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodOwnerTypeName(
       this.methodCallOwnerType(expr.object),
@@ -20357,11 +22678,10 @@ export class CodeGenerator {
         ? this.resolveMethodName(ownerType, expr.methodName)
         : this.resolveMethodNameGlobal(expr.methodName),
     );
-    // Through an interface, the call goes to the instance it refers to.
-    const receiver =
-      ownerType !== undefined && this.isInterfaceType(ownerType)
-        ? `itf_ref(${obj})`
-        : obj;
+    const receiver = this.holdReceiver(
+      expr,
+      this.methodCallReceiver(expr, ownerType),
+    );
     const defaultCall = this.defaultCallContext(ownerType, receiver);
     const callReceiver = (): string => defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
@@ -20393,24 +22713,41 @@ export class CodeGenerator {
     );
   }
 
-  /**
-   * `fb.Action(x := 1, o => y)`: assign the block's inputs, run the action,
-   * then capture its outputs, as an FB call with the action body.
-   */
-  private generateActionCallStatement(
+  /** The ACTION `a.b.Act(...)`, `arr[i].Act(...)` or `F().Act(...)` calls, and its instance. */
+  private chainActionReceiver(
+    expr: MethodCallExpression,
+  ): ActionReceiver | undefined {
+    const ownerType = this.methodOwnerTypeName(
+      this.methodCallOwnerType(expr.object),
+    );
+    if (ownerType === undefined) return undefined;
+    const method = this.findMethodDeclaration(ownerType, expr.methodName);
+    if (method?.fromAction !== true) return undefined;
+    const hiddenOwner = this.hiddenMethodOwner(ownerType, expr.methodName);
+    return {
+      ownerType,
+      actionName: expr.methodName,
+      method,
+      receiver: () => this.methodCallReceiver(expr, ownerType),
+      call: (name, target) =>
+        hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}&>(${target}).${name}()`
+          : `${target}.${name}()`,
+    };
+  }
+
+  /** The ACTION `Act(...)`, `inst.Act(...)`, `THIS.Act(...)` or `SUPER.Act(...)` calls, and its instance. */
+  private actionReceiver(
     expr: FunctionCallExpression,
-    indent: string,
-  ): boolean {
-    if (expr.instance !== undefined || expr.arguments.length === 0) {
-      return false;
-    }
+  ): ActionReceiver | undefined {
+    if (expr.instance !== undefined) return undefined;
     const dotted = expr.functionName.includes(".");
     const dot = expr.functionName.indexOf(".");
     const prefix = dotted ? expr.functionName.slice(0, dot) : "";
     const actionName = dotted
       ? expr.functionName.slice(dot + 1)
       : expr.functionName;
-    if (actionName.includes(".")) return false;
+    if (actionName.includes(".")) return undefined;
     const prefixUpper = prefix.toUpperCase();
     const varType = dotted
       ? this.currentScopeVarTypes.get(prefixUpper)
@@ -20424,13 +22761,13 @@ export class CodeGenerator {
       prefixUpper === this.currentProgramName?.toUpperCase()
     ) {
       const owner = this.currentFBName ?? this.currentProgramName;
-      if (owner === undefined) return false;
+      if (owner === undefined) return undefined;
       ownerType = this.methodOwnerTypeName(owner) ?? owner;
       receiver = "(*this)";
       call = (name, target) => `${target}.${name}()`;
     } else if (prefixUpper === "SUPER" && this.currentFBExtends) {
       ownerType = this.methodOwnerTypeName(this.currentFBExtends);
-      if (ownerType === undefined) return false;
+      if (ownerType === undefined) return undefined;
       const declaring = this.methodDeclaringClass(
         this.currentFBExtends,
         actionName,
@@ -20440,7 +22777,7 @@ export class CodeGenerator {
     } else {
       const reachedProgram = this.reachedProgramNamed(prefix);
       ownerType = this.methodOwnerTypeName(this.dottedCallOwnerType(prefix));
-      if (ownerType === undefined) return false;
+      if (ownerType === undefined) return undefined;
       const instance = (): string =>
         this.generateExpression({
           kind: "VariableExpression",
@@ -20458,7 +22795,7 @@ export class CodeGenerator {
         this.rootVariableType(prefixUpper) === undefined &&
         this.ownPropertyValueType(prefix) !== undefined
           ? this.ownPropertyReceiver(prefix, expr)
-          : undefined;
+          : this.ownResultReceiver(prefixUpper, instance, expr);
       receiver =
         ownProperty !== undefined
           ? this.isInterfaceType(ownerType)
@@ -20481,7 +22818,26 @@ export class CodeGenerator {
       call = (name, target) => `${target}.${name}()`;
     }
     const method = this.findMethodDeclaration(ownerType, actionName);
-    if (method?.fromAction !== true) return false;
+    if (method?.fromAction !== true) return undefined;
+    const instance = receiver;
+    return { ownerType, actionName, method, receiver: () => instance, call };
+  }
+
+  /**
+   * `fb.Action(x := 1, o => y)`: assign the block's inputs, run the action,
+   * then capture its outputs, as an FB call with the action body.
+   */
+  private generateActionCallStatement(
+    expr: FunctionCallExpression | MethodCallExpression,
+    indent: string,
+  ): boolean {
+    if (expr.arguments.length === 0) return false;
+    const called =
+      expr.kind === "MethodCallExpression"
+        ? this.chainActionReceiver(expr)
+        : this.actionReceiver(expr);
+    if (called === undefined) return false;
+    const { ownerType, actionName, method, receiver, call } = called;
     const resolved = this.methodCppName(
       ownerType,
       method.name,
@@ -20514,10 +22870,11 @@ export class CodeGenerator {
     const recv = `__act_${this.tempVarCounter++}`;
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
-    this.emit(`${inner}auto&& ${recv} = ${receiver};`);
+    this.emit(`${inner}auto&& ${recv} = ${receiver()};`);
     const unbinds: string[] = [];
     const copyOuts: Array<{ target: Expression; source: string }> = [];
     const held: Expression[] = [];
+    const shared = new Map<string, string>();
     for (const { arg, name } of inputBindings) {
       const upper = name.toUpperCase();
       const member = `${recv}.${this.fbParamMemberName(upper, ownerType)}`;
@@ -20530,18 +22887,42 @@ export class CodeGenerator {
           this.emit(`${inner}${member}.bind(${tmp});`);
           unbinds.push(`${inner}${member}.unbind();`);
         } else if (
+          arg.inOutSameStorage === true &&
+          arg.value.kind === "VariableExpression" &&
+          this.bindsAliasValue(arg.value)
+        ) {
+          this.emit(
+            `${inner}${member}.bind(strucpp::iec_same_storage<decltype(${member})::value_type>(${this.inOutBindTarget(arg.value, name, expr)}));`,
+          );
+          if (this.isStackRooted(arg.value)) {
+            unbinds.push(`${inner}${member}.unbind();`);
+          }
+        } else if (
           arg.inOutCopy === true ||
           arg.inOutBindsTarget === true ||
           (arg.value.kind === "VariableExpression" &&
             arg.value.unionMember === true)
         ) {
           const tmp = `__io_${this.tempVarCounter++}`;
-          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
           held.push(...this.holdIndices(arg.value, inner));
-          const { copyIn, copyBack } = this.copiedInOut(
-            this.fbInOutType(ownerType, upper),
+          const type = this.fbInOutType(ownerType, upper);
+          const { copyIn, copyBack } = this.copiedInOut(type, arg.value, {
+            name,
+            type,
+          });
+          const earlier = this.sharedFbCopy(
+            type,
             arg.value,
+            copyIn,
+            tmp,
+            shared,
           );
+          if (earlier !== undefined) {
+            this.emit(`${inner}${member}.bind(${earlier});`);
+            unbinds.push(`${inner}${member}.unbind();`);
+            continue;
+          }
+          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
           this.emit(`${inner}${tmp} = ${copyIn};`);
           this.emit(`${inner}${member}.bind(${tmp});`);
           copyOuts.push({ target: arg.value, source: copyBack(tmp) });
@@ -20609,10 +22990,14 @@ export class CodeGenerator {
         for (const arg of outputs) {
           if (arg.name === undefined) continue;
           const member = `${recv}.${this.fbParamMemberName(arg.name.toUpperCase(), ownerType)}`;
-          this.emitCaptureToLvalue(arg.value, member, bi);
+          this.emitCaptureToLvalue(
+            arg.value,
+            arg.negated === true ? `!${member}` : member,
+            bi,
+          );
         }
       },
-      `${recv}.ENO`,
+      this.implicitEno(recv, ownerType),
       this.declaredEnoType(ownerType) === "BOOL",
     );
     for (const unbind of unbinds) this.emit(unbind);
@@ -21096,12 +23481,7 @@ export class CodeGenerator {
       if (argExprs[i]?.inOutTemp === true) continue; // the temp already has the parameter type
       const expr = argExprs[i]!.value;
       // So has the temporary of an in/out or output passed by copy
-      if (
-        expr.kind === "VariableExpression" &&
-        this.globalInOutTemps.has(expr)
-      ) {
-        continue;
-      }
+      if (this.globalInOutTemps.has(expr)) continue;
       const argType = this.inferExprType(expr);
       if (!argType) continue;
       const paramType = paramTypes[i]!;
@@ -21124,31 +23504,47 @@ export class CodeGenerator {
    */
   private literalHoldingType(expr: Expression, dominant: string): string {
     const range = INTEGER_RANGES[dominant];
-    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    if (
-      range === undefined ||
-      inner.kind !== "LiteralExpression" ||
-      inner.literalType !== "INT"
-    ) {
-      return dominant;
-    }
-    const raw = exactIntegerLiteralValue(inner.rawValue);
-    if (raw === undefined) return dominant;
-    const value =
-      expr.kind === "UnaryExpression" && expr.operator === "-" ? -raw : raw;
+    const value = this.bareIntegerValue(expr);
+    if (range === undefined || value === undefined) return dominant;
     const [min, max] = range;
     if (value >= min && value <= max) return dominant;
     const holds = (t: string): boolean => {
       const [tMin, tMax] = INTEGER_RANGES[t]!;
       return tMin <= min && tMax >= max && value >= tMin && value <= tMax;
     };
-    return ["DINT", "LINT"].find(holds) ?? dominant;
+    // A constant past LINT beside a signed type wraps as a LINT
+    return (
+      ["DINT", "LINT", "ULINT"].find(holds) ??
+      (SIGNED_INTEGER_NAMES.has(dominant) ? "LINT" : dominant)
+    );
   }
 
-  /** Returns true if expr is a bare literal (no typePrefix), possibly negated */
+  /** The value of a bare integer literal, possibly negated, or of a constant folded past DINT. */
+  private bareIntegerValue(expr: Expression): bigint | undefined {
+    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
+    if (inner.kind === "LiteralExpression") {
+      if (inner.literalType !== "INT") return undefined;
+      const raw = exactIntegerLiteralValue(inner.rawValue);
+      return raw !== undefined &&
+        expr.kind === "UnaryExpression" &&
+        expr.operator === "-"
+        ? -raw
+        : raw;
+    }
+    return this.pastDintConstant(expr) === undefined
+      ? undefined
+      : untypedIntegerConstant(expr, true, this.untypedConstantCache)?.value;
+  }
+
+  /**
+   * Whether `expr` is a bare literal (no typePrefix), possibly negated, or an
+   * untyped integer constant emitted as one (`100000 * 100000`)
+   */
   private isBareLiteral(expr: Expression): boolean {
     const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    return inner.kind === "LiteralExpression" && !inner.typePrefix;
+    return inner.kind === "LiteralExpression"
+      ? !inner.typePrefix
+      : this.pastDintConstant(expr) !== undefined;
   }
 
   /** A STRING or WSTRING literal wider than the default 254, in parentheses too. */
@@ -21235,8 +23631,10 @@ export class CodeGenerator {
     }
     const unit = this.temporalConversionUnit(toTypeUpper);
     if (!unit) return argExpr;
-    return unit.fromUnit === undefined
-      ? argExpr
+    if (unit.fromUnit === undefined) return argExpr;
+    // A REAL past the 64-bit range is cut to it first
+    return fromTypeUpper === "REAL" || fromTypeUpper === "LREAL"
+      ? `${unit.fromUnit}(strucpp::iec_count(${argExpr}))`
       : `${unit.fromUnit}(${argExpr})`;
   }
 
@@ -21329,7 +23727,12 @@ export class CodeGenerator {
         `static_cast<IEC_${rotated}>(static_cast<${rotated}_t>(${args[i]}))`;
       return;
     }
-    // Only an operator result is promoted; a call returns its own type
+    // Only an operator result is promoted; a call returns its own type. SHL of a
+    // narrow integer keeps the promoted width, the others work in its own.
+    const narrowInteger =
+      type === "USINT" ||
+      type === "UINT" ||
+      (upper === "SHR" && (type === "SINT" || type === "INT"));
     if (
       ![
         "BinaryExpression",
@@ -21337,17 +23740,52 @@ export class CodeGenerator {
         "ParenthesizedExpression",
       ].includes(arg.value.kind) ||
       type === undefined ||
-      !["BYTE", "WORD", "DWORD", "LWORD"].includes(type)
+      (!["BYTE", "WORD", "DWORD", "LWORD"].includes(type) &&
+        !(narrowInteger && upper !== "SHL"))
     ) {
       return;
     }
     args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
   }
 
+  /** Whether `expr` yields a BOOL, also in an initial value no checker typed. */
+  private yieldsBool(expr: Expression): boolean {
+    const known = expr.resolvedType;
+    if (known?.typeKind === "elementary") {
+      return this.elementaryAliasBase(typeNameUtil(known)) === "BOOL";
+    }
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.yieldsBool(expr.expression);
+      case "UnaryExpression":
+        return expr.operator === "NOT" && this.yieldsBool(expr.operand);
+      case "BinaryExpression":
+        return (
+          isComparison(expr.operator) ||
+          (["AND", "OR", "XOR"].includes(expr.operator) &&
+            this.yieldsBool(expr.left) &&
+            this.yieldsBool(expr.right))
+        );
+      case "FunctionCallExpression": {
+        const name = expr.functionName.toUpperCase();
+        if (["AND", "OR", "XOR", "NOT"].includes(name)) {
+          return stripEnEno([...expr.arguments]).every((a) =>
+            this.yieldsBool(a.value),
+          );
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return this.elementaryAliasBase(this.inferExprType(expr)) === "BOOL";
+  }
+
   /**
    * AND/OR/XOR whose arguments are of different integer or bit-string types:
    * every argument is passed as the call's type, which the checker gave as the
-   * infix form's (a signed and an unsigned one widen). True when cast.
+   * infix form's (a signed and an unsigned one widen). A BOOL call takes every
+   * argument as IEC_BOOL: a comparison is a raw bool. True when cast.
    */
   private castBitwiseCallArgs(
     args: string[],
@@ -21360,10 +23798,13 @@ export class CodeGenerator {
       type?.typeKind === "elementary"
         ? typeNameUtil(type).toUpperCase()
         : (expr.enumResultBase?.toUpperCase() ?? "");
-    const typeName = this.elementaryAliasBase(rawTypeName) ?? rawTypeName;
+    const typeName =
+      rawTypeName === "" && this.yieldsBool(expr)
+        ? "BOOL"
+        : (this.elementaryAliasBase(rawTypeName) ?? rawTypeName);
     if (
       INTEGER_RANGES[typeName] === undefined &&
-      !["BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
+      !["BOOL", "BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
     ) {
       return false;
     }
@@ -21374,7 +23815,7 @@ export class CodeGenerator {
         : this.inferExprType(a.value),
     );
     const typed = values.filter((t): t is string => t !== undefined);
-    if (typed.every((t) => t === typeName)) return false;
+    if (typeName !== "BOOL" && typed.every((t) => t === typeName)) return false;
     expr.arguments.forEach((a, i) => {
       if (isEnEnoArgument(a) || a.isOutput) return;
       args[i] = `static_cast<${this.iecValueType(typeName)}>(${args[i]})`;
@@ -21389,7 +23830,7 @@ export class CodeGenerator {
    * all args to the widest type if variables differ.
    */
   /**
-   * SEL or MUX inputs of a date or time and of its long form (`TIME` and
+   * SEL, MUX, MAX, MIN or LIMIT inputs of a date or time and of its long form (`TIME` and
    * `LTIME`): the short ones are passed as the long type, which holds them
    * (Ed. 3 implicit conversion), so the C++ inputs have one type.
    */
@@ -21397,11 +23838,13 @@ export class CodeGenerator {
     args: string[],
     expr: FunctionCallExpression,
   ): void {
-    const selector = expr.arguments.findIndex(
-      (a) =>
-        !isEnEnoArgument(a) &&
-        (a.name === undefined || /^(G|K)$/i.test(a.name)),
-    );
+    const selector = /^(SEL|MUX)$/i.test(expr.functionName)
+      ? expr.arguments.findIndex(
+          (a) =>
+            !isEnEnoArgument(a) &&
+            (a.name === undefined || /^(G|K)$/i.test(a.name)),
+        )
+      : -1;
     const inputs: Array<{ index: number; type: string | undefined }> = [];
     expr.arguments.forEach((a, index) => {
       if (index === selector || isEnEnoArgument(a)) return;
@@ -21418,6 +23861,44 @@ export class CodeGenerator {
         args[index] = `static_cast<${this.iecValueType(long)}>(${args[index]})`;
       }
     }
+  }
+
+  /** Interfaces of several types selected from: each as the one that is the base of all. */
+  private selectAsInterface(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const name = expr.selectedInterface;
+    if (name === undefined) return;
+    const selector = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || /^(G|K)$/i.test(a.name)),
+    );
+    expr.arguments.forEach((a, i) => {
+      if (i === selector || isEnEnoArgument(a)) return;
+      args[i] = `static_cast<${this.typeInBody({ name })}>(${args[i]})`;
+    });
+  }
+
+  /** A MUX selector that may exceed INT, clamped in its own type: out of range takes the last input. */
+  private clampMuxSelector(args: string[], expr: FunctionCallExpression): void {
+    const index = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || a.name.toUpperCase() === "K"),
+    );
+    const selector = expr.arguments[index]?.value;
+    if (selector === undefined) return;
+    const constant = untypedIntegerConstant(selector)?.value;
+    const type = this.baseTypeName(selector);
+    const fits =
+      constant !== undefined
+        ? constant >= -32768n && constant <= 32767n
+        : type === undefined ||
+          ["SINT", "INT", "USINT", "BYTE", "BOOL"].includes(type) ||
+          getTypeBits(type) === undefined;
+    if (!fits) args[index] = `strucpp::iec_mux_selector(${args[index]})`;
   }
 
   /**
@@ -21511,11 +23992,13 @@ export class CodeGenerator {
       if (a.value.selectAs !== undefined) return a.value.selectAs;
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
+      if (dividesMixedSigns(a.value)) return "LINT";
       const t = this.inferExprType(a.value);
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
       const base = this.elementaryAliasBase(t.toUpperCase());
-      return base !== undefined && getTypeCategory(base) !== undefined
+      return base !== undefined &&
+        (getTypeCategory(base) !== undefined || isTemporalName(base))
         ? base
         : t;
     });
@@ -21533,6 +24016,27 @@ export class CodeGenerator {
       }
     });
 
+    // A variable of a subrange or an alias is no IECVar<T> to the one-type
+    // templates: it is passed as its base type
+    if (!mixedOverloads && name !== "EXPT") {
+      argExprs.forEach((a, i) => {
+        if (isEnEnoArgument(a) || args[i] === undefined) return;
+        const declared = this.inferExprType(a.value);
+        const type = argTypes[i];
+        if (
+          type !== undefined &&
+          declared !== undefined &&
+          a.value.addressInto === undefined &&
+          a.value.selectAs === undefined &&
+          (INTEGER_RANGES[type] !== undefined
+            ? this.heldAsSubrange(declared) || declared !== type
+            : getTypeCategory(type) !== undefined && declared !== type)
+        ) {
+          args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
+        }
+      });
+    }
+
     // Separate variable types from literal types
     const varTypes: string[] = [];
     const literalIndices: number[] = [];
@@ -21543,7 +24047,8 @@ export class CodeGenerator {
       if (
         expr.kind === "LiteralExpression" ||
         (expr.kind === "UnaryExpression" &&
-          expr.operand.kind === "LiteralExpression")
+          expr.operand.kind === "LiteralExpression") ||
+        this.isBareLiteral(expr)
       ) {
         literalIndices.push(i);
       } else {
@@ -21575,6 +24080,27 @@ export class CodeGenerator {
           const bits2 = getTypeBits(varTypes[i]!) ?? 0;
           if (bits2 > bits1) dominant = varTypes[i]!;
         }
+      }
+      // So does a long date or time literal beside a short value (`MAX(t, LTIME#3s)`)
+      const long = LONG_TEMPORAL_OF[SHORT_TEMPORAL[dominant] ?? dominant];
+      if (
+        long !== undefined &&
+        literalIndices.some((i) => {
+          const t = argTypes[i];
+          return t !== undefined && (SHORT_TEMPORAL[t] ?? t) === long;
+        })
+      ) {
+        dominant = long;
+      }
+      // Beside a REAL constant a signed and an unsigned integer are compared as REAL
+      if (
+        (name === "MAX" || name === "MIN" || name === "LIMIT") &&
+        varTypes.some((t) => mixesSign(t, dominant))
+      ) {
+        dominant =
+          literalIndices
+            .map((i) => argTypes[i]!)
+            .find((t) => getTypeCategory(t) === "REAL") ?? dominant;
       }
       // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
       for (const i of mixedOverloads ? [] : literalIndices) {
@@ -21625,12 +24151,28 @@ export class CodeGenerator {
         if (
           COMPARISON_STD_FUNCTIONS.has(name) &&
           (fit === "ULINT" || fit === "LWORD") &&
-          expr.kind === "UnaryExpression" &&
-          expr.operator === "-"
+          (expr.kind === "UnaryExpression"
+            ? expr.operator === "-"
+            : (this.bareIntegerValue(expr) ?? 0n) < 0n)
         ) {
           fit = "LINT";
         }
+        // A decimal constant past LINT beside a signed integer: a ULINT, compared by value
+        if (
+          COMPARISON_STD_FUNCTIONS.has(name) &&
+          SIGNED_INTEGER_NAMES.has(fit) &&
+          expr.kind === "LiteralExpression" &&
+          (exactIntegerLiteralValue(expr.rawValue) ?? 0n) >
+            INTEGER_RANGES["LINT"]![1]
+        ) {
+          fit = "ULINT";
+        }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
+        continue;
+      }
+      // A long date or time literal is a raw int64, which no template takes
+      if (isLongTemporal(canonicalElementaryName(litType))) {
+        args[i] = `static_cast<${this.iecValueType(litType)}>(${args[i]})`;
         continue;
       }
       if (litType === dominant) continue;
@@ -21643,6 +24185,21 @@ export class CodeGenerator {
           expr.rawValue === "ULINT#0")
       ) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+      }
+    }
+
+    // `ATAN2(1.0, 2)`: a REAL literal is a C++ double beside the one cast to REAL
+    if (
+      varTypes.length === 0 &&
+      !mixedOverloads &&
+      name !== "EXPT" &&
+      getTypeCategory(dominant) === "REAL" &&
+      literalIndices.some((i) => argTypes[i] !== dominant)
+    ) {
+      for (const i of literalIndices) {
+        if (argTypes[i] === dominant) {
+          args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+        }
       }
     }
 
@@ -21678,6 +24235,21 @@ export class CodeGenerator {
           args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
         }
       }
+    }
+
+    // A comparison, a bit and an operator yield a raw bool, a variable an
+    // IECVar<bool>: AND, OR and XOR take all of them as IEC_BOOL.
+    if (dominant === "BOOL" && BIT_LOGIC_FUNCTIONS.has(name)) {
+      for (let i = 0; i < args.length && i < argExprs.length; i++) {
+        if (
+          argTypes[i] === "BOOL" &&
+          !isEnEnoArgument(argExprs[i]!) &&
+          !args[i]!.startsWith("static_cast<IEC_BOOL>(")
+        ) {
+          args[i] = `static_cast<IEC_BOOL>(${args[i]})`;
+        }
+      }
+      return;
     }
 
     // A computed integer is a raw C++ number: beside a variable (an IECVar<T>)
@@ -21946,10 +24518,7 @@ export class CodeGenerator {
       const bit =
         field === undefined
           ? undefined
-          : this.bitIndexCode(
-              field,
-              operand.namedBitIndex === true || !/^\d+$/.test(field),
-            );
+          : this.bitIndexCode(field, { ...operand, namedBitIndex: true });
       if (stripped === undefined || bit === undefined) {
         throw new Error(
           `Internal error: argument '${any.input}' of '${any.callee}' is not a bit access`,
@@ -22083,7 +24652,7 @@ export class CodeGenerator {
     if (!hidden) return call;
     if (this.getFBInvocationType(name, undefined) !== undefined) return call;
     if (this.ownMethodCalled(expr) !== undefined) return call;
-    if (this.reachedProgramNamed(name) !== undefined) return call;
+    if (this.calledProgramNamed(name) !== undefined) return call;
     // Only a plain call `NAME(...)`; anything else is left as generated.
     if (!/^[A-Za-z_][A-Za-z0-9_]*\(/.test(call)) return call;
     const userFunction =
@@ -22202,14 +24771,15 @@ export class CodeGenerator {
               ? { globalList: expr.globalList }
               : {}),
           });
-        // `PJ.M()`: the FB's own property, read through its getter
+        // `PJ.M()`: the FB's own property, read through its getter, or the own result
         const ownProperty =
           varType === undefined &&
           this.rootVariableType(prefix.toUpperCase()) === undefined &&
           this.ownPropertyValueType(prefix) !== undefined
             ? this.ownPropertyReceiver(prefix, expr)
-            : undefined;
-        const receiver =
+            : this.ownResultReceiver(prefixUpper, instance, expr);
+        const receiver = this.holdReceiver(
+          expr,
           ownProperty !== undefined
             ? ownerType !== undefined && this.isInterfaceType(ownerType)
               ? `itf_ref(${ownProperty})`
@@ -22227,7 +24797,8 @@ export class CodeGenerator {
                     ? this.refTarget(instance(), prefix, expr)
                     : this.isBlockInOutInstance(prefix)
                       ? instance()
-                      : this.resolveVariableBaseName(prefix);
+                      : this.resolveVariableBaseName(prefix),
+        );
         const defaultCall = this.defaultCallContext(ownerType, receiver);
         const callReceiver = (): string => defaultCall?.receiver ?? receiver;
         const hiddenOwner =
@@ -22387,23 +24958,26 @@ export class CodeGenerator {
         };
         return `(${this.generateExpression(binary)})`;
       }
-      // DIV_TIME(t, n) of a TIME faults on a zero divisor, as `t / n` does
-      if (
-        nameUpper === "DIV_TIME" &&
-        expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput) &&
-        !isNonZeroIntegerLiteral(expr.arguments[1]!.value) &&
-        this.isTemporal32(expr.arguments[0]!.value)
-      ) {
-        return `iec_temporal_div(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+      // CONCAT_DATE_TOD: named inputs in the runtime's order
+      if (expr.inputOrder !== undefined) {
+        const args = stripEnEno(expr.arguments);
+        const values = expr.inputOrder.map(
+          (n, i) =>
+            args.find((a) => a.name?.toUpperCase() === n)?.value ??
+            args[i]!.value,
+        );
+        return `${nameUpper}(${values.map((e) => this.generateExpression(e)).join(", ")})`;
       }
       // DIVTIME(a, b) faults when b is a zero duration
       if (
         nameUpper === "DIVTIME" &&
         expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput)
+        !expr.arguments.some((a) => a.isOutput || isEnEnoArgument(a))
       ) {
-        return `iec_divtime(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+        const [a, b] = expr.arguments.map(({ value }) =>
+          this.runtimeHelperArgument(value, this.generateExpression(value)),
+        );
+        return `iec_divtime(${a}, ${b}, ${this.faultSite(expr)})`;
       }
       // DIV(a, b) of integers faults on a zero divisor, as `a / b` does
       if (nameUpper === "DIV" && expr.arguments.length === 2) {
@@ -22448,7 +25022,23 @@ export class CodeGenerator {
         const args = expr.arguments.map((arg) =>
           this.addressedOperand(arg.value, "ADR", expr),
         );
-        return `&(${args[0] ?? ""})`;
+        const operand = expr.arguments[0]?.value;
+        // An ARRAY[*]'s address is its array's, not the view's
+        if (operand !== undefined && this.isArrayView(operand)) {
+          return `${args[0]!}.data()`;
+        }
+        if (expr.functionAddress === true) {
+          return `strucpp::iec_code_address(&(${args[0]!}))`;
+        }
+        const address = args[0] ?? "";
+        // An unbound REFERENCE TO has the address NULL; only its value faults
+        const reference = this.refWrapper(address);
+        if (address.startsWith("strucpp::iec_ref(") && reference !== address) {
+          return `strucpp::iec_ref_address(${reference})`;
+        }
+        return operand !== undefined && this.isUnboundAtStart(operand)
+          ? `strucpp::iec_unbound_address(${address})`
+          : `&(${address})`;
       }
 
       // 0a. REF_LINK(x) → REF(x) — callable form of the REF() reference operator
@@ -22458,7 +25048,7 @@ export class CodeGenerator {
         const args = expr.arguments.map((arg) =>
           this.addressedOperand(arg.value, "REF_LINK", expr),
         );
-        return `strucpp::REF(${args[0] ?? ""})`;
+        return this.referenceTo(expr.arguments[0]?.value, args[0] ?? "");
       }
 
       // 0aa. A call named REF reaches here only for an operand that is not a
@@ -22571,11 +25161,16 @@ export class CodeGenerator {
           // expression is. Without it `TO_UINT(time_var)` lowers to a
           // `static_cast<uint16_t>(raw_ns)` and the user sees the low 16 bits of
           // a nanosecond count.
-          return this.scaleConversionArg(
+          const scaled = this.scaleConversionArg(
             asFrom ?? generated,
             from,
             conversion.toType.toUpperCase(),
           );
+          // The digits of the text are those the type holds
+          return conversion.cppName === "TO_STRING" &&
+            (from === "REAL" || from === "LREAL")
+            ? `static_cast<${from}_t>(${scaled})`
+            : scaled;
         });
         return `${conversion.cppName}(${args.join(", ")})`;
       }
@@ -22585,7 +25180,10 @@ export class CodeGenerator {
         (nameUpper === "TO_STRING" || nameUpper === "TO_WSTRING") &&
         expr.arguments.length === 1
       ) {
-        const from = this.temporalBase(expr.arguments[0]!.value);
+        const from =
+          expr.arguments[0]!.value.addressInto === undefined
+            ? this.temporalBase(expr.arguments[0]!.value)
+            : undefined;
         const text =
           from === undefined
             ? undefined
@@ -22614,10 +25212,17 @@ export class CodeGenerator {
       if (stdFunc) {
         const args = expr.arguments.map((arg, idx) => {
           let generated = this.generateExpression(arg.value);
+          // An address converts as its number, whatever the pointer points at
+          if (stdFunc.isConversion && arg.value.addressInto !== undefined) {
+            return generated;
+          }
           // SIZEOF of a REFERENCE TO reads no binding: the wrapper's type tells the size
           if (nameUpper === "SIZEOF") generated = this.refWrapper(generated);
           if (stdFunc.isConversion) {
             generated = this.bitConversionArg(arg.value, generated);
+          }
+          if (stdFunc.cppName === "TO_STRING" && idx === 0) {
+            generated = this.atRealType(generated, arg.value);
           }
           // For the bare `TO_xxx(temporal_var)` spelling, `nameUpper` is
           // a registered std function (not a `*_TO_*` form) so the source
@@ -22655,10 +25260,28 @@ export class CodeGenerator {
         if (expr.unsignedAbs !== undefined) {
           return `static_cast<${expr.unsignedAbs}_t>(${args[0]!})`;
         }
+        // An unsigned number is its own absolute value; a computed one is not
+        if (nameUpper === "ABS" && args.length === 1) {
+          const type = this.baseTypeName(expr.arguments[0]!.value);
+          if (
+            type !== undefined &&
+            /^U(S|D|L)?INT$/.test(type) &&
+            withoutParentheses(expr.arguments[0]!.value).kind !==
+              "BinaryExpression" &&
+            !dividesMixedSigns(expr.arguments[0]!.value) &&
+            !isNegation(expr.arguments[0]!.value)
+          ) {
+            return `(${args[0]!})`;
+          }
+        }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
-        if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
-        if (nameUpper === "SEL" || nameUpper === "MUX") {
+        if (nameUpper === "MUX") {
+          this.clampMuxSelector(args, expr);
+          this.widenMuxInputs(args, expr);
+        }
+        if (["SEL", "MUX", "MAX", "MIN", "LIMIT"].includes(nameUpper)) {
           this.widenTemporalInputs(args, expr);
+          this.selectAsInterface(args, expr);
         }
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
@@ -22672,8 +25295,11 @@ export class CodeGenerator {
         }
         // An integer given to an ANY_REAL function is passed as an LREAL
         if (expr.integerAsLreal === true) {
-          const i = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
-          if (i >= 0) args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+          expr.arguments.forEach((a, i) => {
+            if (!isEnEnoArgument(a)) {
+              args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+            }
+          });
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the
@@ -22682,12 +25308,16 @@ export class CodeGenerator {
           args[0] = this.atRealType(args[0]!, expr.arguments[0]?.value);
           if (this.truncToDint(expr)) return `TRUNC_DINT(${args.join(", ")})`;
         }
+        // A library's FUNCTION of the name is an overload the C++ call resolves
+        if (this.libraryFunctionTakesStringsOf(expr)) {
+          this.sizeRuntimeNamedStrings(args, expr);
+        }
         const selector =
           nameUpper === "MUX" &&
           expr.arguments.some((a) => a.value.integerAddress === true)
             ? "strucpp::mux_address"
             : stdFunc.cppName;
-        return `${selector}(${args.join(", ")})`;
+        return selectedLiteralValue(expr, `${selector}(${args.join(", ")})`);
       }
 
       // 2b. Typed truncation (TRUNC_INT, REAL_TRUNC_INT): runtime helpers of
@@ -22714,6 +25344,7 @@ export class CodeGenerator {
     if (hasNamedArgs && this.ast) {
       const reordered = this.reorderNamedArguments(expr);
       if (reordered) {
+        this.sizeRuntimeNamedStrings(reordered, expr);
         return `${expr.functionName}(${reordered.join(", ")})`;
       }
     }
@@ -22764,6 +25395,24 @@ export class CodeGenerator {
         ? this.tempInOutArgument(arg.value, param.type)
         : this.generateExpression(arg.value);
     });
+    // `TRIM('a')`: the runtime's text helpers are templates of a string's length
+    if (calleeBlocks === undefined && RUNTIME_TEXT_HELPERS.has(nameUpper)) {
+      expr.arguments.forEach(({ value }, i) => {
+        let text = value;
+        while (text.kind === "ParenthesizedExpression") text = text.expression;
+        if (
+          text.kind === "LiteralExpression" &&
+          text.literalType === "STRING"
+        ) {
+          args[i] = `TO_STRING(${args[i]})`;
+        }
+      });
+    }
+    if (calleeBlocks === undefined && RUNTIME_HELPERS.has(nameUpper)) {
+      expr.arguments.forEach(({ value }, i) => {
+        args[i] = this.runtimeHelperArgument(value, args[i]!);
+      });
+    }
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
     if (calleeBlocks)
@@ -22777,7 +25426,7 @@ export class CodeGenerator {
 
     // Positional arguments bound to REFERENCE TO inputs.
     if (calleeBlocks) {
-      this.ltimeIntoTimeInputs(args, expr.arguments, calleeBlocks);
+      this.temporalInputs(args, expr.arguments, calleeBlocks);
       const supplied = args.slice(0, suppliedArgs);
       this.bindPositionalReferenceInputs(
         supplied,
@@ -22786,8 +25435,91 @@ export class CodeGenerator {
       );
       args.splice(0, suppliedArgs, ...supplied);
     }
+    this.sizeRuntimeNamedStrings(args, expr);
 
     return `${expr.functionName}(${args.join(", ")})`;
+  }
+
+  /** STRING or WSTRING when `name` is one, also through TYPE aliases of the sources and libraries. */
+  private stringKindNamed(name: string): "STRING" | "WSTRING" | undefined {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      if (upper === "STRING" || upper === "WSTRING") return upper;
+      const def = this.typeAliasDefinition(upper);
+      if (
+        def === undefined ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** Whether a library's FUNCTION of the called name has inputs of the kinds of the strings given. */
+  private libraryFunctionTakesStringsOf(expr: FunctionCallExpression): boolean {
+    const blocks = this.libraryFunctionDeclaration(
+      expr.functionName,
+    )?.varBlocks;
+    if (blocks === undefined) return false;
+    const params = this.callParameterDecls(blocks);
+    return (
+      expr.arguments.length === params.length &&
+      expr.arguments.every((a, i) => {
+        const given = a.value.resolvedType;
+        return (
+          !isEnEnoArgument(a) &&
+          this.stringKindNamed(
+            given && "name" in given ? String(given.name) : "",
+          ) === this.stringKindNamed(params[i]!.type.name)
+        );
+      })
+    );
+  }
+
+  /**
+   * STRING arguments of a call of a library FUNCTION the runtime has a template
+   * of the name for (`TRIM`, `LEN`), at the length of the parameter: for
+   * another length the template is the better match in C++.
+   */
+  private sizeRuntimeNamedStrings(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    if (
+      !RUNTIME_CALLABLE_NAMES.has(upper) &&
+      this.stdRegistry.lookup(upper) === undefined
+    ) {
+      return;
+    }
+    const blocks = (
+      declarationNamed(this.ast?.functions, upper) ??
+      this.libraryFunctionDeclaration(upper, expr.libraryFunction)
+    )?.varBlocks;
+    if (blocks === undefined) return;
+    const params = this.callParameterDecls(blocks);
+    if (args.length > params.length) return;
+    for (const [i, arg] of args.entries()) {
+      const { type, blockType } = params[i]!;
+      if (
+        blockType !== "VAR_INPUT" ||
+        this.stringKindNamed(type.name) === undefined ||
+        type.arrayDimensions !== undefined ||
+        (type.referenceKind ?? "none") !== "none"
+      ) {
+        continue;
+      }
+      args[i] = `${this.mapTypeRefToCpp(type)}(${arg})`;
+    }
+  }
+
+  /** `GT_TIME(LTIME#5s, t)`: a runtime helper's long form takes a value of its type, no raw number. */
+  private runtimeHelperArgument(value: Expression, cpp: string): string {
+    const base = this.temporalBase(value);
+    return isLongTemporal(base) ? `IEC_${base}(${cpp})` : cpp;
   }
 
   /**
@@ -22821,10 +25553,30 @@ export class CodeGenerator {
     }
     if (prefixUpper === "SUPER") return this.currentFBExtends;
     return (
+      this.calledOnOwnResult(prefixUpper) ??
       this.rootVariableType(prefixUpper) ??
       this.reachedProgramNamed(prefix) ??
       this.ownPropertyValueType(prefix)
     );
+  }
+
+  /** `F.M()` in the body of F: the type of the result variable the call is for. */
+  private calledOnOwnResult(prefixUpper: string): string | undefined {
+    return this.isCurrentFunctionResult(prefixUpper)
+      ? this.currentFunctionResult?.name
+      : undefined;
+  }
+
+  /** The object of that call: the result variable, or what a REFERENCE TO result refers to. */
+  private ownResultReceiver(
+    prefixUpper: string,
+    instance: () => string,
+    node: ASTNode,
+  ): string | undefined {
+    if (this.calledOnOwnResult(prefixUpper) === undefined) return undefined;
+    return this.resultIsReference()
+      ? this.refTarget(instance(), prefixUpper, node)
+      : instance();
   }
 
   /** `PJ.M()` in the FB's own body: the type of its own PROPERTY `PJ`, or the target's of a REFERENCE TO one. */
@@ -22973,7 +25725,11 @@ export class CodeGenerator {
       const upper: string = current;
       const fb = blockNamed(this.ast, upper);
       const owner = fb ?? declarationNamed(this.ast?.programs, upper);
-      if (!owner) return undefined;
+      if (!owner) {
+        const eno = this.libraryBlockVariable(upper, "ENO");
+        if (eno === undefined) return undefined;
+        return isPlainType(eno) ? eno.name.toUpperCase() : "";
+      }
       for (const block of owner.varBlocks) {
         for (const decl of block.declarations) {
           if (decl.names.some((n) => n.toUpperCase() === "ENO")) {
@@ -22987,6 +25743,66 @@ export class CodeGenerator {
       current = fb?.extends?.toUpperCase();
     }
     return undefined;
+  }
+
+  /** The type of the input, output or local `upper` of a library block, its bases' included. */
+  private libraryBlockVariable(
+    blockName: string,
+    upper: string,
+    inputsOnly = false,
+  ): TypeReference | undefined {
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this._symbolTables?.lookupFunctionBlock(blockName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      const variables = inputsOnly
+        ? fb.inputs
+        : [...fb.inputs, ...fb.outputs, ...fb.inouts, ...fb.locals];
+      const found = variables.find((v) => v.name.toUpperCase() === upper);
+      if (found !== undefined) return found.declaration.type;
+      fb = this._symbolTables?.lookupFunctionBlockBase(fb);
+    }
+    return undefined;
+  }
+
+  /** The ENO member a call of `instance` sets; null for a declared one the body alone sets (plainEnEno). */
+  private implicitEno(
+    instance: string,
+    typeName: string | undefined,
+  ): string | null {
+    return this.ast?.plainEnEno === true &&
+      typeName !== undefined &&
+      this.declaredEnoType(typeName) !== undefined
+      ? null
+      : `${instance}.ENO`;
+  }
+
+  /** Whether an FB, its bases included, or a PROGRAM declares the input EN : BOOL. */
+  private declaresEn(typeName: string): boolean {
+    if (this.ast?.plainEnEno === true) return false;
+    const isEn = (type: TypeReference): boolean =>
+      isPlainType(type) && type.name.toUpperCase() === "BOOL";
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const upper: string = current;
+      const fb = blockNamed(this.ast, upper);
+      const owner = fb ?? declarationNamed(this.ast?.programs, upper);
+      if (owner === undefined) {
+        const en = this.libraryBlockVariable(upper, "EN", true);
+        return en !== undefined && isEn(en);
+      }
+      for (const block of owner.varBlocks) {
+        for (const { names, type } of block.declarations) {
+          if (names.some((n) => n.toUpperCase() === "EN")) {
+            return block.blockType === "VAR_INPUT" && isEn(type);
+          }
+        }
+      }
+      current = fb?.extends?.toUpperCase();
+    }
+    return false;
   }
 
   private findMethodDeclaration(
@@ -23093,6 +25909,15 @@ export class CodeGenerator {
     return `auto ${name} = ${this.generateExpression(value)};`;
   }
 
+  /** A REFERENCE TO, or a TYPE alias of one. */
+  private isReferenceToParameter(type: TypeShape | undefined): boolean {
+    if (type === undefined) return false;
+    return (type.referenceKind ?? "none") === "none"
+      ? type.arrayDimensions === undefined &&
+          this.isReferenceToAliasName(type.name)
+      : type.referenceKind === "reference_to";
+  }
+
   /** A temporary copy of an expression passed to a library or read-only VAR_IN_OUT. */
   private tempInOutArgument(value: Expression, type: TypeReference): string {
     if (VLA_TYPE_NAME.test(type.name) && this.pendingCallTemps !== undefined) {
@@ -23159,7 +25984,7 @@ export class CodeGenerator {
       return this.generateExpression(a.value);
     });
     if (method) {
-      this.ltimeIntoTimeInputs(args, callArgs, method.varBlocks);
+      this.temporalInputs(args, callArgs, method.varBlocks);
       this.bindPositionalReferenceInputs(args, method.varBlocks, callArgs);
       this.padOmittedArguments(args, method.varBlocks, callArgs, defaultCall);
     }
@@ -23247,10 +26072,11 @@ export class CodeGenerator {
   }
 
   /**
-   * Positional arguments: an LTIME bound to a TIME VAR_INPUT is converted as
-   * an LTIME stored in a TIME is. Only when every argument is positional.
+   * Positional arguments: an LTIME bound to a TIME VAR_INPUT, and a 32-bit
+   * date or time bound to one of an alias of its long form, are converted as
+   * in a store. Only when every argument is positional.
    */
-  private ltimeIntoTimeInputs(
+  private temporalInputs(
     args: string[],
     callArgs: Argument[],
     varBlocks: VarBlock[],
@@ -23270,7 +26096,7 @@ export class CodeGenerator {
           if (index >= callArgs.length || block.blockType !== "VAR_INPUT") {
             continue;
           }
-          args[index] = this.ltimeIntoTimeInput(
+          args[index] = this.temporalInput(
             decl.type,
             callArgs[index]!.value,
             args[index]!,
@@ -23280,8 +26106,8 @@ export class CodeGenerator {
     }
   }
 
-  /** `code` for a value input of type `type`, an LTIME into a TIME converted. */
-  private ltimeIntoTimeInput(
+  /** `code` for a value of type `type`: an LTIME into a TIME, or a short date or time into an alias of its long form, converted. */
+  private temporalInput(
     type: {
       readonly name: string;
       readonly referenceKind?: string | undefined;
@@ -23296,11 +26122,12 @@ export class CodeGenerator {
     ) {
       return code;
     }
-    return this.ltimeIntoTime(
-      this.elementaryThroughAliases(type.name),
-      value,
-      code,
-    );
+    const canonical = this.elementaryThroughAliases(type.name);
+    return canonical === "TIME"
+      ? this.ltimeIntoTime(canonical, value, code)
+      : isLongTemporal(canonical)
+        ? this.shortIntoLongAlias(type, this.temporalBase(value), code)
+        : code;
   }
 
   /**
@@ -23409,7 +26236,7 @@ export class CodeGenerator {
     for (const arg of callArgs) {
       if (arg.name !== undefined) {
         const upperName = arg.name.toUpperCase();
-        if (upperName === "EN" || upperName === "ENO") continue;
+        if (isEnEnoArgument(arg)) continue;
         const param = params.find((p) => p.name === upperName);
         const generated = generateParamValue(arg, param);
         const adapted = this.generateCallArgumentForParam(
@@ -23420,7 +26247,7 @@ export class CodeGenerator {
         namedArgs.set(upperName, {
           expr:
             param?.blockType === "VAR_INPUT" && !arg.isOutput
-              ? this.ltimeIntoTimeInput(param.type, arg.value, adapted)
+              ? this.temporalInput(param.type, arg.value, adapted)
               : adapted,
           isOutput: arg.isOutput,
           value: arg.value,
@@ -23693,6 +26520,10 @@ export class CodeGenerator {
    * enum, array, alias, pointer or reference).
    */
   private typeDefaultArgument(type: TypeReference): string {
+    // A library's ANY input keeps its generic name in the archive
+    if (type.referenceKind === "none" && isGenericInputType(type.name)) {
+      return `${ANY_TYPE_NAME}()`;
+    }
     const elementary =
       type.referenceKind === "none" ? this.getTypeDefaultValue(type.name) : "";
     return elementary !== "" ? elementary : `${this.mapTypeRefToCpp(type)}()`;
@@ -24732,7 +27563,7 @@ export class CodeGenerator {
         : undefined;
     const init = typeDefault ?? resultDefault;
     return init !== undefined
-      ? ` = ${this.generateInitializer(init, cppType, type.name, type)}`
+      ? ` = ${this.generateInitializer(init, cppType, type.name, type, this.currentFunctionName)}`
       : this.scalarTypeInit(type);
   }
 
@@ -24742,7 +27573,7 @@ export class CodeGenerator {
    * type is the raw value type, which a member or local declared without an
    * initializer leaves indeterminate. Empty for every other type.
    */
-  private scalarTypeInit(type: {
+  protected scalarTypeInit(type: {
     name: string;
     referenceKind?: string;
     arrayDimensions?: unknown;
@@ -24830,6 +27661,10 @@ export class CodeGenerator {
     /** The collision scope of `stackBlocks` (collisionScope, member-mangling.ts). */
     stackScope?: string,
   ): void {
+    varBlocks = [
+      ...this.inheritedExternalBlocks(this.currentFBName),
+      ...varBlocks,
+    ];
     const memberCollisions = collisionsIn(
       this.ast,
       this.currentFBName ?? this.currentProgramName,
@@ -24850,6 +27685,12 @@ export class CodeGenerator {
     this.addInheritedMangledNames();
     this.scopeExternalNames = new Set(
       varBlocks
+        .filter((b) => b.blockType === "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    );
+    this.stackExternalNames = new Set(
+      stackBlocks
         .filter((b) => b.blockType === "VAR_EXTERNAL")
         .flatMap((b) => b.declarations.flatMap((d) => d.names))
         .map((n) => n.toUpperCase()),
@@ -24920,6 +27761,8 @@ export class CodeGenerator {
               name.toUpperCase(),
               decl.type.referenceKind,
             );
+          } else {
+            this.currentScopeVarRefKinds.delete(name.toUpperCase());
           }
           // The shared rule: a name colliding with a user type or a member
           // function of the class (see member-mangling.ts).
@@ -24968,6 +27811,7 @@ export class CodeGenerator {
     this.scopeInOutRefs = new Set();
     this.scopeInOutNames = new Set();
     this.stackLocals = new Set();
+    this.stackExternalNames = new Set();
   }
 
   /**
@@ -25177,6 +28021,14 @@ export class CodeGenerator {
     instance?: Expression,
   ): string | undefined {
     const isElementCall = instance !== undefined;
+    // `THIS(...)`: the own body
+    if (
+      instance?.kind === "VariableExpression" &&
+      instance.name === "THIS" &&
+      (instance.accessChain?.length ?? 0) === 0
+    ) {
+      return this.currentFBName;
+    }
     if (instance?.kind === "VariableExpression") {
       let reached = this.declaredStoreType(instance);
       if (reached === undefined) {
@@ -25257,7 +28109,10 @@ export class CodeGenerator {
         return undefined;
       }
       const targetName = this.fbAliasTarget(target.name);
-      return this.isFBType(targetName) ? targetName : undefined;
+      return this.isFBType(targetName) ||
+        this.knownProgramTypes.has(targetName.toUpperCase())
+        ? targetName
+        : undefined;
     }
     // `units[0](…)` on a file-level global array (not shadowed here)
     const globalArray = isElementCall
@@ -25300,12 +28155,13 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** The function block a user TYPE alias (chain) names, else `name`. */
+  /** The function block or PROGRAM a user TYPE alias (chain) names, else `name`. */
   private fbAliasTarget(name: string): string {
     let current = name;
     for (let depth = 0; depth < 16 && this.ast; depth++) {
       if (this.isFBType(current)) return current;
       const upper = current.toUpperCase();
+      if (this.knownProgramTypes.has(upper)) return current;
       const def: TypeDefinition | undefined =
         typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition;
@@ -25583,6 +28439,14 @@ export class CodeGenerator {
   private namespaceGlobalType(upper: string): string | undefined {
     if (this.isCurrentFunctionResult(upper)) return undefined;
     if (this.reachedProgramNamed(upper) !== undefined) return undefined;
+    // The name a global has past a POU's own (`.K`)
+    for (const block of this.ast?.globalVarBlocks ?? []) {
+      for (const decl of block.declarations) {
+        if (decl.listAliases?.some((a) => a.alias.toUpperCase() === upper)) {
+          return decl.type.name;
+        }
+      }
+    }
     if (!this.isNamespaceGlobal(upper)) return undefined;
     const sym = this._symbolTables?.globalScope.lookup(upper);
     // A VAR_GLOBAL CONSTANT is a constant symbol with the same declaration.
@@ -25603,30 +28467,85 @@ export class CodeGenerator {
   /**
    * Extract implicit EN/ENO arguments from a function/FB call.
    * Returns the EN condition expression, ENO target variable, and the
-   * remaining arguments with EN/ENO stripped out.
+   * remaining arguments with EN/ENO stripped out. Those a FUNCTION or METHOD
+   * declares stay: EN as TRUE, since the call is made only then, and ENO as
+   * the output it is (`enoByCall`), written here only where no call is made.
    */
   private extractEnEno(args: Argument[]): {
     enExpr: string | null;
     enoVar: Expression | null;
+    enoByCall: boolean;
     filteredArgs: Argument[];
   } {
     let enExpr: string | null = null;
     let enoVar: Expression | null = null;
+    let enoByCall = false;
     const filteredArgs: Argument[] = [];
 
     for (const arg of args) {
-      const nameUpper = arg.name?.toUpperCase();
-      if (nameUpper === "EN" && !arg.isOutput) {
+      if (arg.declaredEnEno === "EN") {
         enExpr = this.generateExpression(arg.value);
-      } else if (nameUpper === "ENO" && arg.isOutput) {
+        const given: Argument = {
+          ...arg,
+          value: boolLiteral(true, arg.value.sourceSpan),
+        };
+        this.guardedEn.add(given);
+        filteredArgs.push(given);
+      } else if (arg.declaredEnEno === "ENO") {
         enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
+        enoByCall = true;
+        filteredArgs.push(arg);
+      } else if (isEnArgument(arg)) {
+        enExpr = this.generateExpression(arg.value);
+      } else if (isEnoArgument(arg)) {
+        enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
       } else {
         filteredArgs.push(arg);
       }
     }
 
+    return { enExpr, enoVar, enoByCall, filteredArgs };
+  }
+
+  /**
+   * extractEnEno for a call of a block or PROGRAM of type `typeName`: an EN it
+   * declares is stored as any input, and its body runs when `instance`'s is TRUE.
+   */
+  private extractBlockEnEno(
+    args: Argument[],
+    typeName: string | undefined,
+    instance: string,
+  ): {
+    enExpr: string | null;
+    enoVar: Expression | null;
+    filteredArgs: Argument[];
+  } {
+    const declared = typeName !== undefined && this.declaresEn(typeName);
+    let enExpr = declared
+      ? `${instance}.${this.fbParamMemberName("EN", typeName)}`
+      : null;
+    let enoVar: Expression | null = null;
+    const filteredArgs: Argument[] = [];
+    for (const arg of args) {
+      const upper = arg.name?.toUpperCase();
+      if (arg.declaredEnEno === "PLAIN") {
+        filteredArgs.push(arg);
+      } else if (upper === "EN" && !arg.isOutput && !declared) {
+        enExpr = this.generateExpression(arg.value);
+      } else if (upper === "ENO" && arg.isOutput) {
+        enoVar = arg.value;
+        if (arg.negated === true) this.negatedEnos.add(arg.value);
+      } else {
+        filteredArgs.push(arg);
+      }
+    }
     return { enExpr, enoVar, filteredArgs };
   }
+
+  /** The targets written `NOT ENO => x`. */
+  private negatedEnos = new WeakSet<Expression>();
 
   /** `call` without its EN/ENO arguments, ordered as `call` is (sequencedCalls). */
   private strippedCall<T extends FunctionCallExpression | MethodCallExpression>(
@@ -25642,14 +28561,19 @@ export class CodeGenerator {
   }
 
   /**
-   * Check if a function call argument list contains EN or ENO implicit parameters.
+   * Check if a function call argument list contains EN or ENO implicit
+   * parameters, or gives an EN the callee declares.
    */
   private hasEnEno(args: Argument[]): boolean {
-    return args.some((a) => {
-      const n = a.name?.toUpperCase();
-      return (n === "EN" && !a.isOutput) || (n === "ENO" && a.isOutput);
-    });
+    return args.some(
+      (a) =>
+        isEnEnoArgument(a) ||
+        (a.declaredEnEno === "EN" && !this.guardedEn.has(a)),
+    );
   }
+
+  /** The EN arguments of calls extractEnEno put under their guard. */
+  private guardedEn = new WeakSet<Argument>();
 
   /**
    * Emit an EN/ENO wrapper around a body-emitting callback.
@@ -25674,12 +28598,22 @@ export class CodeGenerator {
     emitBody: (bodyIndent: string) => void,
     instanceEnoTarget: string | null = null,
     instanceEnoDeclared = false,
+    /** The call binds the target to an ENO the callee declares (extractEnEno). */
+    enoByCall = false,
+    /** What still runs with EN FALSE. */
+    emitSkipped: (bodyIndent: string) => void = () => {},
   ): void {
     // A declared BOOL ENO: TRUE before the body, which may clear it; the
     // caller's ENO => target then reads it.
     if (instanceEnoDeclared && instanceEnoTarget !== null) {
       const copyOut = (atIndent: string, value: string): void => {
-        if (enoVar !== null) this.emitCaptureToLvalue(enoVar, value, atIndent);
+        if (enoVar !== null) {
+          this.emitCaptureToLvalue(
+            enoVar,
+            this.negatedEnos.has(enoVar) ? `!${value}` : value,
+            atIndent,
+          );
+        }
       };
       const run = (atIndent: string): void => {
         this.emit(`${atIndent}${instanceEnoTarget} = true;`);
@@ -25694,6 +28628,7 @@ export class CodeGenerator {
       this.emit(`${indent}if (${enExpr}) {`);
       run(bodyIndent);
       this.emit(`${indent}} else {`);
+      emitSkipped(bodyIndent);
       this.emit(`${bodyIndent}${instanceEnoTarget} = false;`);
       copyOut(bodyIndent, "false");
       this.emit(`${indent}}`);
@@ -25701,8 +28636,12 @@ export class CodeGenerator {
     }
     // The caller's ENO => target is a store (a VAR_EXTERNAL writes through)
     const writeTargets = (atIndent: string, value: boolean): void => {
-      if (enoVar !== null) {
-        this.emitCaptureToLvalue(enoVar, String(value), atIndent);
+      if (enoVar !== null && !(enoByCall && value)) {
+        this.emitCaptureToLvalue(
+          enoVar,
+          String(this.negatedEnos.has(enoVar) ? !value : value),
+          atIndent,
+        );
       }
       if (instanceEnoTarget !== null) {
         this.emit(`${atIndent}${instanceEnoTarget} = ${value};`);
@@ -25715,6 +28654,7 @@ export class CodeGenerator {
       emitBody(bodyIndent);
       writeTargets(bodyIndent, true);
       this.emit(`${indent}} else {`);
+      emitSkipped(bodyIndent);
       writeTargets(bodyIndent, false);
       this.emit(`${indent}}`);
     } else {
@@ -25773,6 +28713,8 @@ export class CodeGenerator {
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
             : this.scopeRefKind(rawName.toUpperCase()) === "reference_to" ||
+                this.scopeRefKind(call.functionName.toUpperCase()) ===
+                  "reference_to" ||
                 this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.programExternals.has(rawName.toUpperCase())
@@ -25788,12 +28730,14 @@ export class CodeGenerator {
                   this.memberMangledNames.get(rawName.toUpperCase()) ??
                   rawName);
 
-    // Extract implicit EN/ENO parameters
-    const { enExpr, enoVar, filteredArgs } = this.extractEnEno(call.arguments);
-
     // Resolve FB type for positional argument mapping
     const fbTypeName =
       program ?? this.getFBInvocationType(call.functionName, call.instance);
+    const { enExpr, enoVar, filteredArgs } = this.extractBlockEnEno(
+      call.arguments,
+      fbTypeName,
+      instanceName,
+    );
     // A PROGRAM's own instance or a variable of PROGRAM type: run() it.
     const programType =
       program ??
@@ -25869,8 +28813,20 @@ export class CodeGenerator {
     };
     const tempHeld = (b: { arg: Argument }): boolean =>
       b.arg.inOutTemp === true;
+    // With EN FALSE an in-out binds nothing: a path with an index or `^` is
+    // reached only when the body runs. The inputs are assigned either way.
+    const guarded = (b: { arg: Argument; param: string }): boolean =>
+      kindOf(b.param) !== undefined && !this.isPlainPath(b.arg.value);
+    const guard = enExpr !== null && bindings.some(guarded);
+    // A variable bound by reference, as it was without EN
+    const isPlainBinding = (b: { arg: Argument; param: string }): boolean =>
+      !guarded(b) &&
+      b.arg.value.kind === "VariableExpression" &&
+      !this.isStackRooted(b.arg.value) &&
+      !(tempHeld(b) || byCopy(b) || viewHeld(b) || interfaceHeld(b));
     const outerIndent = indent;
     if (
+      !guard &&
       bindings.some(
         (b) => tempHeld(b) || byCopy(b) || viewHeld(b) || interfaceHeld(b),
       )
@@ -25883,7 +28839,11 @@ export class CodeGenerator {
     const copyBacks: string[] = [];
     const unbinds: string[] = [];
     const held: Expression[] = [];
-    for (const binding of bindings) {
+    const shared = new Map<string, string>();
+    const bind = (
+      binding: { arg: Argument; param: string },
+      indent: string,
+    ): void => {
       const { arg, param } = binding;
       const member = `${instanceName}.${this.fbParamMemberName(param, fbTypeName)}`;
       const kind = kindOf(param);
@@ -25930,7 +28890,7 @@ export class CodeGenerator {
       } else if (
         kind === "ref" &&
         byCopy(binding) &&
-        this.fbInOutType(fbTypeName, param)?.referenceKind === "reference_to"
+        this.isReferenceToParameter(this.inOutTypeRef(fbTypeName, param))
       ) {
         // A REFERENCE TO in-out: a reference bound to the variable, or to a
         // copy of it of the reference's target type
@@ -25948,14 +28908,19 @@ export class CodeGenerator {
           this.lastFieldBitIndex(value) === undefined
         ) {
           this.emit(
-            `${indent}${refType} ${tmp}(${this.generateLvalue(value)});`,
+            `${indent}${refType} ${tmp}(${this.boundAsTarget(value, this.generateLvalue(value))});`,
           );
         } else {
           held.push(...this.holdIndices(value, indent));
           this.emit(`${indent}${refType}::target_type ${tmp}_v;`);
-          this.emit(`${indent}${tmp}_v = ${this.generateExpression(value)};`);
+          this.emit(
+            `${indent}${tmp}_v = ${this.inOutEnumCast(value, this.generateExpression(value), true)};`,
+          );
           this.emit(`${indent}${refType} ${tmp}(${tmp}_v);`);
-          copyOuts.push({ target: value, source: `${tmp}_v` });
+          copyOuts.push({
+            target: value,
+            source: this.inOutEnumCast(value, `${tmp}_v`, false),
+          });
         }
         this.emit(`${indent}${member}.bind(${tmp});`);
         unbinds.push(`${member}.unbind();`);
@@ -25983,13 +28948,37 @@ export class CodeGenerator {
           `${indent}${member}.bind(strucpp::iec_value_ref(${this.inOutBindTarget(arg.value, param, call)}));`,
         );
         if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
+      } else if (
+        kind === "ref" &&
+        arg.inOutSameStorage === true &&
+        arg.value.kind === "VariableExpression" &&
+        this.bindsAliasValue(arg.value)
+      ) {
+        this.emit(
+          `${indent}${member}.bind(strucpp::iec_same_storage<decltype(${member})::value_type>(${this.inOutBindTarget(arg.value, param, call)}));`,
+        );
+        if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         held.push(...this.holdIndices(arg.value, indent));
-        const { copyIn, copyBack } = this.copiedInOut(
-          this.fbInOutType(fbTypeName, param),
+        const type = this.inOutTypeRef(fbTypeName, param);
+        const ownType = this.fbInOutType(fbTypeName, param);
+        const { copyIn, copyBack } = this.copiedInOut(type, arg.value, {
+          name: param,
+          type: ownType,
+        });
+        const earlier = this.sharedFbCopy(
+          ownType,
           arg.value,
+          copyIn,
+          tmp,
+          shared,
         );
+        if (earlier !== undefined) {
+          this.emit(`${indent}${member}.bind(${earlier});`);
+          unbinds.push(`${member}.unbind();`);
+          return;
+        }
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
         this.emit(`${indent}${tmp} = ${copyIn};`);
         this.emit(`${indent}${member}.bind(${tmp});`);
@@ -26005,7 +28994,8 @@ export class CodeGenerator {
           `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value, member, indent)};`,
         );
       }
-    }
+    };
+    if (!guard) for (const b of bindings) bind(b, indent);
 
     // Capture output arguments (=> syntax), excluding ENO (already handled)
     const captureOutputs = (atIndent: string): void => {
@@ -26026,14 +29016,16 @@ export class CodeGenerator {
           ) {
             source = `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${source}))`;
           }
-          // A TIME (or date and time kind) output into a long form's `p^`
+          // A TIME (or date and time kind) output into its long form
           if (out !== undefined && (out.referenceKind ?? "none") === "none") {
-            source = this.shortIntoLongPointee(
+            source = this.shortIntoLong(
               arg.value,
               canonicalElementaryName(this.elementaryThroughAliases(out.name)),
               source,
+              true,
             );
           }
+          if (arg.negated === true) source = `!${source}`;
           this.emitCaptureToLvalue(
             arg.value,
             arg.addressInto === undefined
@@ -26054,6 +29046,7 @@ export class CodeGenerator {
       enExpr,
       enoVar,
       (bi) => {
+        if (guard) for (const b of bindings) bind(b, bi);
         if (programType !== undefined) {
           this.emit(`${bi}${instanceName}.run();`);
         } else {
@@ -26066,9 +29059,20 @@ export class CodeGenerator {
           for (const line of copyBacks) this.emit(`${bi}${line}`);
           captureOutputs(bi);
         }
+        if (guard) {
+          for (const line of unbinds) this.emit(`${bi}${line}`);
+          for (const ix of held) this.argumentSnapshots.delete(ix);
+        }
       },
-      `${instanceName}.ENO`,
+      this.implicitEno(instanceName, fbTypeName),
       fbTypeName !== undefined && this.declaredEnoType(fbTypeName) === "BOOL",
+      false,
+      (bi) => {
+        if (!guard) return;
+        for (const b of bindings) {
+          if (kindOf(b.param) === undefined || isPlainBinding(b)) bind(b, bi);
+        }
+      },
     );
 
     // Copy-outs of in-outs passed by copy, then the bindings that end with
@@ -26079,8 +29083,10 @@ export class CodeGenerator {
       }
       for (const line of copyBacks) this.emit(`${indent}${line}`);
     }
-    for (const line of unbinds) this.emit(`${indent}${line}`);
-    for (const ix of held) this.argumentSnapshots.delete(ix);
+    if (!guard) {
+      for (const line of unbinds) this.emit(`${indent}${line}`);
+      for (const ix of held) this.argumentSnapshots.delete(ix);
+    }
     if (indent !== outerIndent) this.emit(`${outerIndent}}`);
     indent = outerIndent;
 
@@ -26101,6 +29107,17 @@ export class CodeGenerator {
           ));
     const vla = name === undefined ? null : VLA_TYPE_NAME.exec(name);
     return vla !== null && /^W?STRING$/i.test(vla[2]!);
+  }
+
+  /** `value` is an ARRAY[*] parameter as a whole. */
+  private isArrayView(value: Expression): boolean {
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const type = this.declaredStoreType(value);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      VLA_TYPE_NAME.test(type.name)
+    );
   }
 
   /** `value` is a variable (or member) of a fixed-size array type, not an ARRAY[*] view. */
@@ -26276,7 +29293,9 @@ export class CodeGenerator {
       return this.renderAliasedReference(value);
     }
     // `f(w := m[F(i), i])`: the indices computed in order
-    if (this.sequencedAccesses.has(value)) return this.sequencedAccess(value);
+    if (this.sequencedAccesses.has(value)) {
+      return this.sequencedAccess(value, () => this.renderInOutBound(value));
+    }
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local
@@ -26517,7 +29536,7 @@ export class CodeGenerator {
     if (inout?.has(paramName.toUpperCase()) === true) return generated;
     const field = this.accessLookup.field(fbTypeName, paramName);
     if (field !== undefined) {
-      generated = this.ltimeIntoTimeInput(field.type, value, generated);
+      generated = this.temporalInput(field.type, value, generated);
     }
     if (
       field?.type.referenceKind === "reference_to" ||
@@ -27524,8 +30543,16 @@ export class CodeGenerator {
   protected resolveVariableBaseName(name: string): string {
     const upper = name.toUpperCase();
     if (
+      this.programExternals.has(upper) &&
+      externalPointerName(name) !== name
+    ) {
+      return externalPointerName(name);
+    }
+    if (
       this.isGlobalHiddenByMemberFunction(upper) ||
-      this.isGlobalHiddenByRenamedMember(upper)
+      this.isGlobalHiddenByRenamedMember(upper) ||
+      this.isExternalHiddenByInheritedMember(upper) ||
+      this.isExternalHiddenByOwnMember(upper)
     ) {
       const ns = this.projectModel
         ? getProjectNamespace(this.projectModel)
@@ -27562,6 +30589,34 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /** The global of an FB's VAR_EXTERNAL whose name a base's member, PRIVATE there, has too. */
+  private isExternalHiddenByInheritedMember(upper: string): boolean {
+    return (
+      this.currentFBExtends !== undefined &&
+      this.scopeExternalNames.has(upper) &&
+      !this.programExternals.has(upper) &&
+      (this.inheritsOwnMember(upper) ||
+        this.inheritedMemberTypeName(upper) !== undefined) &&
+      this.isNamespaceGlobal(upper)
+    );
+  }
+
+  /** The global of a METHOD's VAR_EXTERNAL whose name a variable of its block or PROGRAM has too. */
+  private isExternalHiddenByOwnMember(upper: string): boolean {
+    return (
+      this.stackExternalNames.has(upper) &&
+      !this.programExternals.has(upper) &&
+      this.currentFBVarBlocks.some(
+        (b) =>
+          b.blockType !== "VAR_EXTERNAL" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ) &&
+      this.isNamespaceGlobal(upper)
+    );
   }
 
   /**
@@ -27712,6 +30767,7 @@ export class CodeGenerator {
           this.mapTypeRefToCpp(this.projectVarToTypeRef(decl)),
           decl.typeName,
           this.projectVarToTypeRef(decl),
+          decl.name,
         );
       }
       if (!binds || value === undefined) return undefined;
@@ -27728,6 +30784,7 @@ export class CodeGenerator {
         this.mapTypeRefToCpp(this.projectVarToTypeRef(decl)),
         decl.typeName,
         this.projectVarToTypeRef(decl),
+        decl.name,
       );
     }
     // Composite types (struct, enum, array, FB instance) report no default here
@@ -27748,8 +30805,19 @@ export class CodeGenerator {
     value: Expression,
     cppType: string,
     stTypeName: string | undefined,
-    declaredType?: ArrayInitTypeInfo,
+    declaredType?: TypeShape,
+    /** The variable a subrange fault names. */
+    shown = "",
+    /** The declared type for the subrange checks, when `declaredType` is not given. */
+    checkedType?: TypeShape,
   ): string {
+    const type =
+      declaredType ??
+      checkedType ??
+      (stTypeName !== undefined ? { name: stTypeName } : undefined);
+    if (type !== undefined && (type.referenceKind ?? "none") === "none") {
+      this.markSubrangePositions(value, type, shown);
+    }
     this.initializerDepth++;
     try {
       return this.generateInitializerBody(
@@ -27879,7 +30947,14 @@ export class CodeGenerator {
       !interfaceArrayValue &&
       !(cppType !== "" && needsTypedArrayInit(value))
     ) {
-      return this.generateExpression(value);
+      const code = this.generateExpression(value);
+      return stTypeName === undefined || declaredType === undefined
+        ? code
+        : this.shortIntoLongAlias(
+            { ...declaredType, name: stTypeName },
+            this.temporalBase(value),
+            code,
+          );
     }
     if (
       this.externalPointerSuffix !== "" ||
@@ -28210,10 +31285,8 @@ export class CodeGenerator {
       emitListElement: (value: Expression, code: string): string =>
         this.readThroughCall(value, code),
       emitValue: (value: Expression, stTypeName?: string): string =>
-        this.ltimeIntoTime(
-          stTypeName === undefined
-            ? undefined
-            : this.elementaryThroughAliases(stTypeName),
+        this.temporalInput(
+          { name: stTypeName ?? "" },
           value,
           this.withOwnOutputTemps(() => this.generateExpression(value)),
         ),
@@ -28407,12 +31480,8 @@ export class CodeGenerator {
    */
   private collectProgramInstances(
     config: ConfigurationDecl,
-  ): Array<{ instanceName: string; programType: string; taskName?: string }> {
-    const instances: Array<{
-      instanceName: string;
-      programType: string;
-      taskName?: string;
-    }> = [];
+  ): ProgramInstanceDecl[] {
+    const instances: ProgramInstanceDecl[] = [];
     for (const resource of config.resources) {
       for (const task of resource.tasks) {
         for (const inst of task.programInstances) {
@@ -28503,6 +31572,20 @@ export class CodeGenerator {
 
     const resolved = this.resolveLocatedDims(typeName, dims);
     const dim = resolved?.length === 1 ? resolved[0] : undefined;
+    const valueType =
+      this.ast === undefined
+        ? undefined
+        : resolveArrayShapeByName(typeName, this.ast)?.elementTypeName;
+    // As the member was declared just before (`E E_` beside a TYPE E)
+    const memberName = this.mangleMemberIfNeeded(varName, typeName);
+    const declaredType =
+      ELEMENTARY_TYPES[
+        canonicalElementaryName(
+          (valueType ?? typeName).replace(/^__INLINE_ARRAY_/i, ""),
+        )
+      ] === undefined
+        ? ({ declaredType: true } as const)
+        : {};
     if (!dim) {
       this.locatedVars.push({
         varName,
@@ -28513,6 +31596,8 @@ export class CodeGenerator {
         bitIndex: parsed.bitIndex,
         typeName,
         programName,
+        memberName,
+        ...declaredType,
       });
       return;
     }
@@ -28533,6 +31618,8 @@ export class CodeGenerator {
         bitIndex: isBit ? slot % 8 : 0,
         typeName,
         programName,
+        memberName,
+        ...declaredType,
         elementIndex: iecIndex,
       });
     }
@@ -28724,7 +31811,7 @@ export class CodeGenerator {
    * pointer of every located VAR_GLOBAL — the same raw_ptr() value written into
    * locatedVars[].pointer — letting a runtime identify the config-scope entries by
    * pointer identity, independent of array order. Located variables are always
-   * elementary types, so every entry is a scalar IECVar and raw_ptr() exists.
+   * stored as elementary types, so every entry points at one raw value.
    *
    * Emitted only under STRUCPP_THREADED: freestanding targets bind every located
    * variable directly and have no dispatcher, so they would pay RAM for nothing.
@@ -28868,6 +31955,9 @@ export class CodeGenerator {
    * where `i` is the IEC index — `IEC_ARRAY_1D::operator[]` maps the declared
    * index range onto its internal storage, so the declared index is what goes
    * in, not a zero-based offset.
+   *
+   * Of a declared type (an alias, a subrange, an enumeration):
+   * `located_storage(name)`.
    */
   private locatedStorageExpr(
     locVar: LocatedVarDescriptor,
@@ -28878,8 +31968,11 @@ export class CodeGenerator {
     const name =
       locVar.programName === "@config"
         ? globalCppName(locVar.varName)
-        : locVar.varName;
-    return `${name}${memberAccess}${element}.raw_ptr()`;
+        : locVar.memberName;
+    const variable = `${name}${memberAccess}${element}`;
+    return locVar.declaredType === true
+      ? `strucpp::located_storage(${variable})`
+      : `${variable}.raw_ptr()`;
   }
 
   /**

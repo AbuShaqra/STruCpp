@@ -9,16 +9,20 @@
 
 import type {
   AccessStep,
+  Argument,
   CompilationUnit,
   ElementaryType,
   EnumType,
   Expression,
+  FunctionCallExpression,
   FunctionDeclaration,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
+  MethodCallExpression,
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  RefExpression,
   ReferenceKind,
   Statement,
   TestFile,
@@ -80,6 +84,8 @@ export interface VariableSymbol extends BaseSymbol {
   isExternal: boolean;
   isGlobal: boolean;
   isRetain: boolean;
+  /** A library block's member of a `NON_RETAIN` section. */
+  isNonRetain?: true;
   /** A library block's `VAR_STAT` member. */
   isStatic?: true;
   address?: string | undefined;
@@ -104,6 +110,10 @@ export interface VariableSymbol extends BaseSymbol {
   access?: "PUBLIC" | "PRIVATE";
   /** A library's global instance whose FB_init the program's start-up runs (manifest `fbInit`). */
   libraryFbInit?: true;
+  /** That FB_init work changes nothing that is read of the instance. */
+  libraryFbInitUnread?: true;
+  /** A library's global whose name is `LIST__X`: `LIST.X`, as messages show it. */
+  libraryListName?: string;
   /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
   isInOutConstant?: true;
 }
@@ -116,6 +126,8 @@ export interface ConstantSymbol extends BaseSymbol {
   declaration: VarDeclaration;
   /** A `VAR_INPUT CONSTANT`: constant inside its own instance only. */
   isInput?: true;
+  /** A `VAR_EXTERNAL CONSTANT`: the global constant it names has the value. */
+  isExternal?: true;
   value?: unknown;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;
@@ -127,10 +139,17 @@ export interface ConstantSymbol extends BaseSymbol {
 export interface FunctionSymbol extends BaseSymbol {
   kind: "function";
   declaration: FunctionDeclaration;
-  returnType: IECType;
+  /** Absent for a FUNCTION without a result. */
+  returnType?: IECType;
   parameters: VariableSymbol[];
   /** Name of the library this function came from, set only by `registerLibrarySymbols`. */
   libraryName?: string;
+  /** The C++ name the archive records, when it cannot keep the declared name (`LIMIT__L`). */
+  cppName?: string;
+  /** Called instead of the standard function of its name, where its arguments fit it. */
+  replacesStandard?: true;
+  /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
+  fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */
   parameterShapes?: true;
   /** A library function whose archive records every written STRING length. */
@@ -146,6 +165,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   inputs: VariableSymbol[];
   outputs: VariableSymbol[];
   inouts: VariableSymbol[];
+  /** The place of each in-out among a library block's inputs and in-outs together. */
+  inoutPositions?: readonly number[];
   locals: VariableSymbol[];
   /**
    * Name of the library this function block came from, set only by
@@ -166,6 +187,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * scope would take another loaded library's block of that name.
    */
   libraryBaseLibrary?: string;
+  /** The VAR_INST variables of a library FB's methods, as `METHOD.VARIABLE`. */
+  methodVariables?: VariableSymbol[];
   /** The archive lists the library FB's own VAR members (`locals`), none included. */
   localsRecorded?: boolean;
   /** A library FB's `VAR_TEMP` members, from archives that list them. */
@@ -180,12 +203,18 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   fbInit?: true;
   /** A library FB whose C++ class runs its members' FB_init (manifest `fbInitMembers`). */
   fbInitMembers?: true;
+  /** A library FB: what each of its code reads (manifest `fbInitCodeReads`). */
+  fbInitCodeReads?: Readonly<Record<string, readonly string[]>>;
   /** A library FB whose archive lists a METHOD named FB_init, recorded or not. */
   fbInitMethod?: true;
   /** A library FB whose archive lists no methods or no locals (older archives): its FB_init work is not known. */
   fbInitUnknown?: true;
   /** A library FB: the global instances with FB_init work creating an instance reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
+  /** A library FB whose C++ class has `__fb_exit_all` (manifest `fbExit`). */
+  fbExit?: true;
+  /** A library FB whose archive lists a METHOD named FB_exit, recorded or not. */
+  fbExitMethod?: true;
   /** A library FB's own METHODs as declarations without bodies, parsed on first call from archives that list them. */
   libraryMethods?: () => MethodDeclaration[] | undefined;
   /** A library FB whose archive records every written STRING length. */
@@ -350,7 +379,7 @@ export function constantMemberAt(
 }
 
 /**
- * The FUNCTION_BLOCK instance `expr` names, when its whole path resolves to
+ * The FUNCTION_BLOCK or PROGRAM instance `expr` names, when its whole path resolves to
  * one: the path as written (`kfb`, `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`,
  * `s.fa[..].kc`), and whether it is, or lies in, a constant with no
  * dereference or REFERENCE TO after it. Calling such an instance changes it.
@@ -362,7 +391,7 @@ export function fbInstanceAt(
   ownFb: string | undefined,
   internals = false,
   ast?: CompilationUnit,
-): { path: string; constant: boolean } | undefined {
+): { path: string; constant: boolean; program?: true } | undefined {
   const walked = walkConstantPath(
     expr,
     scope,
@@ -377,11 +406,14 @@ export function fbInstanceAt(
   );
   if (walked === undefined) return undefined;
   const end = walked.end;
+  const program = end.scope !== undefined && tables.isProgramScope(end.scope);
   return end.libraryFb === true ||
+    program ||
     (end.scope !== undefined && tables.isFBScope(end.scope))
     ? {
         path: walked.path,
         constant: walked.reference !== true && walked.constant !== undefined,
+        ...(program ? { program } : {}),
       }
     : undefined;
 }
@@ -1039,6 +1071,8 @@ interface GetterPointsData {
   members: Map<string, PendingTarget[]>;
   paths: Map<string, PendingTarget[]>;
   locals: Map<string, PendingTarget[]>;
+  /** The bodies that pass their own result variable on, by scope key: a call may set it. */
+  passedResults: Set<string>;
 }
 
 const getterPointsCache = new WeakMap<CompilationUnit, GetterPointsData>();
@@ -1046,6 +1080,57 @@ const testGetterPointsCache = new WeakMap<
   CompilationUnit,
   WeakMap<TestFile, GetterPointsData>
 >();
+
+/** The names a body declares with their types, a FUNCTION's or METHOD's result included. */
+function localsOfCallable(
+  blocks: readonly VarBlock[],
+  callable: FunctionDeclaration | MethodDeclaration | undefined,
+): Map<string, TypeReference> {
+  const locals = new Map<string, TypeReference>();
+  if (callable?.returnType !== undefined) {
+    locals.set(callable.name.toUpperCase(), callable.returnType);
+  }
+  for (const block of blocks) {
+    // A constant global keeps its own storage, which is no local's
+    if (
+      callable !== undefined &&
+      block.blockType === "VAR_EXTERNAL" &&
+      block.isConstant
+    ) {
+      continue;
+    }
+    for (const decl of block.declarations) {
+      for (const name of decl.names) locals.set(name.toUpperCase(), decl.type);
+    }
+  }
+  return locals;
+}
+
+/** Whether `callable`'s body gives its result variable to a call, which may set it. */
+function passesResult(
+  callable: FunctionDeclaration | MethodDeclaration,
+): boolean {
+  const upper = callable.name.toUpperCase();
+  let passed = false;
+  for (const stmt of callable.body) {
+    walkAST(stmt, (node) => {
+      const operand =
+        node.kind === "RefExpression"
+          ? (node as RefExpression).operand
+          : node.kind === "Argument"
+            ? (node as Argument).value
+            : undefined;
+      const value = withoutParens(operand);
+      if (
+        value?.kind === "VariableExpression" &&
+        value.name.toUpperCase() === upper
+      ) {
+        passed = true;
+      }
+    });
+  }
+  return passed;
+}
 
 /** Pointer/reference initializers and assignments across `ast`, for getter values. */
 function getterPointsData(
@@ -1064,6 +1149,7 @@ function getterPointsData(
     members: new Map(),
     paths: new Map(),
     locals: new Map(),
+    passedResults: new Set(),
   };
   const add = (
     map: Map<string, PendingTarget[]>,
@@ -1248,8 +1334,13 @@ function getterPointsData(
     ownerName: string | undefined,
     members: ReadonlySet<string>,
     scopeKey: string,
+    /** The FUNCTION or METHOD the body is of: its name is its result variable. */
+    callable?: FunctionDeclaration | MethodDeclaration,
   ): void => {
-    const locals = namesAndTypes(blocks);
+    const locals = localsOfCallable(blocks, callable);
+    if (callable !== undefined && passesResult(callable)) {
+      data.passedResults.add(scopeKey);
+    }
     const ctx: CollectContext = {
       ...(ownerName !== undefined ? { ownerName } : {}),
       scopeKey,
@@ -1296,6 +1387,7 @@ function getterPointsData(
         fb.name,
         members,
         `METHOD:${fb.name.toUpperCase()}:${method.name.toUpperCase()}`,
+        method,
       );
     }
     for (const prop of fb.properties) {
@@ -1379,6 +1471,7 @@ function getterPointsData(
       undefined,
       new Set(),
       `FN:${fn.name.toUpperCase()}`,
+      fn,
     );
   }
   if (testFile !== undefined) {
@@ -1937,6 +2030,8 @@ function walkConstantPath(
     receiverInit?: ObjectInit;
     thisIsReceiver: boolean;
     seen: Set<string>;
+    /** What the parameters of the FUNCTION or METHOD being read were given. */
+    given?: ReadonlyMap<string, InsideResult>;
   }
   type TargetState =
     | {
@@ -2156,6 +2251,7 @@ function walkConstantPath(
   const pendingContext = (
     pending: PendingTarget,
     seen: Set<string>,
+    given: ReadonlyMap<string, InsideResult> | undefined,
   ): ResolveContext => {
     const owner =
       pending.ownerName === undefined
@@ -2168,6 +2264,7 @@ function walkConstantPath(
       ...(pending.scopeKey !== undefined ? { scopeKey: pending.scopeKey } : {}),
       thisIsReceiver: false,
       seen,
+      ...(given !== undefined ? { given } : {}),
     };
   };
   const initContext = (init: InitValue, seen: Set<string>): ResolveContext => ({
@@ -2195,13 +2292,109 @@ function walkConstantPath(
       ) {
         return classifyPlace(e.arguments[0]!.value, ctx);
       }
-      return "unknown";
+      return classifyCall(e, ctx);
     }
+    if (e.kind === "MethodCallExpression") return classifyCall(e, ctx);
     if (e.kind === "VariableExpression") {
       return classifyVariable(e, ctx, false);
     }
     if (e.kind === "LiteralExpression") return "outside";
     return "unknown";
+  };
+  /** The METHOD `name` a call on `fb`'s own instance runs, and the block declaring it. */
+  const methodInChain = (
+    fb: FunctionBlockSymbol,
+    name: string,
+  ): { owner: FunctionBlockSymbol; method: MethodDeclaration } | undefined => {
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = fb;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const method = declarationNamed(current.declaration.methods, name);
+      if (method !== undefined) return { owner: current, method };
+      current = tables.lookupFunctionBlockBase(current);
+    }
+    return undefined;
+  };
+  /** Where the result of a source FUNCTION, or of a METHOD of the own instance, points. */
+  const classifyCall = (
+    call: FunctionCallExpression | MethodCallExpression,
+    ctx: ResolveContext,
+  ): InsideResult => {
+    if (points === undefined || context.ast === undefined) return "unknown";
+    let name: string;
+    let onSelf = false;
+    if (call.kind === "MethodCallExpression") {
+      const object = withoutParens(call.object);
+      if (
+        object?.kind !== "VariableExpression" ||
+        object.name.toUpperCase() !== "THIS" ||
+        expressionSteps(object).some((step) => step.kind !== "dereference")
+      ) {
+        return "unknown";
+      }
+      name = call.methodName.toUpperCase();
+      onSelf = true;
+    } else {
+      if (call.instance !== undefined) return "unknown";
+      name = call.functionName.toUpperCase();
+      if (name.startsWith("THIS.")) {
+        name = name.slice("THIS.".length);
+        onSelf = true;
+      }
+    }
+    const own =
+      ctx.owner === undefined ? undefined : methodInChain(ctx.owner, name);
+    if (!onSelf && (ctx.locals.has(name) || ctx.members.has(name))) {
+      return "unknown";
+    }
+    const callable =
+      own?.method ??
+      (onSelf ? undefined : declarationNamed(context.ast.functions, name));
+    if (callable === undefined) return "unknown";
+    const scopeKey =
+      own === undefined
+        ? `FN:${name}`
+        : `METHOD:${own.owner.name.toUpperCase()}:${name}`;
+    if (points.passedResults.has(scopeKey)) return "unknown";
+    // Each parameter's value, or the variable an in-out is bound to
+    const given = new Map<string, InsideResult>();
+    const inputs = call.arguments.filter((a) => !a.isOutput);
+    let position = 0;
+    for (const block of callable.varBlocks) {
+      const inOut = block.blockType === "VAR_IN_OUT";
+      if (block.blockType !== "VAR_INPUT" && !inOut) continue;
+      for (const decl of block.declarations) {
+        const reference = referenceKindOf(decl.type, tables) !== "none";
+        for (const n of decl.names) {
+          const upperName = n.toUpperCase();
+          const arg =
+            inputs.find((a) => a.name?.toUpperCase() === upperName) ??
+            (inputs[position]?.name === undefined
+              ? inputs[position]
+              : undefined);
+          position++;
+          if (!inOut && !reference) continue;
+          given.set(
+            upperName,
+            arg === undefined
+              ? "unknown"
+              : inOut && reference
+                ? "unknown"
+                : inOut || referenceKindOf(decl.type, tables) === "reference_to"
+                  ? classifyPlace(arg.value, ctx)
+                  : classifyValue(arg.value, ctx),
+          );
+        }
+      }
+    }
+    return classifyPending(
+      points.locals,
+      `${scopeKey}:${name}`,
+      ctx.seen,
+      "L",
+      given,
+    );
   };
   const classifyPlace = (
     value: Expression,
@@ -2220,6 +2413,7 @@ function walkConstantPath(
     key: string,
     seen: Set<string>,
     kind: "G" | "M" | "P" | "L",
+    given?: ReadonlyMap<string, InsideResult>,
   ): InsideResult => {
     const entries = map.get(key);
     if (entries === undefined || entries.length === 0) return "unknown";
@@ -2229,7 +2423,7 @@ function walkConstantPath(
     try {
       return mergeResults(
         entries.map((pending) => {
-          const ctx = pendingContext(pending, seen);
+          const ctx = pendingContext(pending, seen, given);
           if (pending.asAddress === true) {
             return pointerOperandOf(pending.value) !== undefined
               ? classifyValue(pending.value, ctx)
@@ -2339,6 +2533,17 @@ function walkConstantPath(
       const type = ctx.locals.get(root);
       const refKind =
         type === undefined ? "none" : referenceKindOf(type, tables);
+      const given = ctx.given?.get(root);
+      if (given !== undefined) {
+        // An assignment in the body may replace what the call gave
+        const key = `${ctx.scopeKey ?? ""}:${root}`;
+        return points.locals.has(key)
+          ? mergeResults([
+              given,
+              classifyPending(points.locals, key, ctx.seen, "L", ctx.given),
+            ])
+          : given;
+      }
       if (placeMode) {
         if (refKind === "reference_to" && ctx.scopeKey !== undefined) {
           return classifyPending(
@@ -2346,6 +2551,7 @@ function walkConstantPath(
             `${ctx.scopeKey}:${root}`,
             ctx.seen,
             "L",
+            ctx.given,
           );
         }
         return "outside";
@@ -2356,6 +2562,7 @@ function walkConstantPath(
           `${ctx.scopeKey}:${root}`,
           ctx.seen,
           "L",
+          ctx.given,
         );
         if (local !== "unknown") return local;
       }
@@ -3703,7 +3910,23 @@ export class Scope {
    */
   defineFromLibrary(symbol: AnySymbol, libraryName = ""): void {
     const upper = symbol.name.toUpperCase();
+    if (symbol.kind === "enumValue") {
+      const owners = this.libraryEnumOwners.get(upper) ?? [];
+      if (!owners.includes(symbol.enumType)) owners.push(symbol.enumType);
+      this.libraryEnumOwners.set(upper, owners);
+    }
     const existing = this.symbols.get(upper);
+    // A library's global keeps the plain lookup beside a library's enumeration
+    // value, in any load order: the value is found by libraryEnumsOwning
+    if (
+      existing?.kind === "enumValue" &&
+      this.librarySymbols.has(existing) &&
+      (symbol.kind === "variable" || symbol.kind === "constant")
+    ) {
+      this.symbols.set(upper, symbol);
+      this.librarySymbols.set(symbol, libraryName);
+      return;
+    }
     // A library's TYPE and another library's value (an enum member) may share
     // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
     // the other is still found by kind (lookupTypeLike)
@@ -3712,7 +3935,10 @@ export class Scope {
     if (
       existing !== undefined &&
       isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
-      (existing.kind === "enumValue" || symbol.kind === "enumValue") &&
+      (existing.kind === "enumValue" ||
+        symbol.kind === "enumValue" ||
+        // The global took an enumeration value's place above
+        (isTypeLikeSymbol(symbol) && this.libraryEnumOwners.has(upper))) &&
       !this.alternate.has(upper)
     ) {
       this.revision++;
@@ -3721,6 +3947,14 @@ export class Scope {
       return;
     }
     this.addSymbol(symbol, libraryName);
+  }
+
+  /** Upper-cased enumeration value → the library enumerations that have it, in load order. */
+  private readonly libraryEnumOwners = new Map<string, string[]>();
+
+  /** The library enumerations with a bare value `name`, also one a library's global hides. */
+  libraryEnumsOwning(name: string): readonly string[] {
+    return this.libraryEnumOwners.get(name.toUpperCase()) ?? [];
   }
 
   /** Record that a library's global `name` found the name taken by another library's FUNCTION. */
@@ -3758,9 +3992,11 @@ export class Scope {
     if (alternate === undefined || !isTypeLikeSymbol(alternate)) {
       return undefined;
     }
-    // A user declaration of the name hides every library symbol of it
+    // A user declaration of the name hides every library symbol of it, but an
+    // enumeration's value, which names no type
     if (
       symbol !== undefined &&
+      symbol.kind !== "enumValue" &&
       !this.librarySymbols.has(symbol) &&
       this.librarySymbols.has(alternate)
     ) {
@@ -3784,6 +4020,11 @@ export class Scope {
     return symbol !== undefined && this.librarySymbols.has(symbol);
   }
 
+  /** Whether a library registered `symbol` here. */
+  isLibrarySymbol(symbol: AnySymbol): boolean {
+    return this.librarySymbols.has(symbol);
+  }
+
   /** The library whose symbol `name` is bound to; undefined for none. */
   definingLibrary(name: string): string | undefined {
     const symbol = this.symbols.get(name.toUpperCase());
@@ -3798,7 +4039,8 @@ export class Scope {
     const upper = symbol.name.toUpperCase();
     this.revision++;
     this.symbols.set(upper, symbol);
-    this.alternate.delete(upper);
+    // An enumeration's value takes a library value's place, not its TYPE's
+    if (symbol.kind !== "enumValue") this.alternate.delete(upper);
     this.librarySymbols.delete(symbol);
   }
 
@@ -4102,7 +4344,14 @@ export class SymbolTables {
         ...sym.inouts,
         ...sym.locals,
       ]) {
-        if (!scope.hasLocal(v.name)) scope.define(v);
+        if (scope.hasLocal(v.name)) continue;
+        // An archive's member carries its type's name only
+        const type = this.lookupLibraryType(v.declaration?.type?.name);
+        scope.define(
+          type?.resolvedType === undefined
+            ? v
+            : { ...v, type: type.resolvedType },
+        );
       }
       if (depth < 32) {
         // The base in the library the archive records, not one of the name.
@@ -4157,6 +4406,11 @@ export class SymbolTables {
   /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
   isFBScope(scope: Scope): boolean {
     return [...this.fbScopes.values()].includes(scope);
+  }
+
+  /** Whether `scope` is a PROGRAM's own scope. */
+  isProgramScope(scope: Scope): boolean {
+    return [...this.programScopes.values()].includes(scope);
   }
 
   /** The FUNCTION_BLOCK whose own scope is `scope`, when it is one. */
@@ -4258,6 +4512,14 @@ export class SymbolTables {
   lookupType(name: string): TypeSymbol | undefined {
     const symbol = this.globalScope.lookupTypeLike(name);
     return symbol?.kind === "type" ? symbol : undefined;
+  }
+
+  /** The TYPE of `name` when a loaded library declares it. */
+  private lookupLibraryType(name: string | undefined): TypeSymbol | undefined {
+    const symbol = name === undefined ? undefined : this.lookupType(name);
+    return symbol !== undefined && this.globalScope.isLibrarySymbol(symbol)
+      ? symbol
+      : undefined;
   }
 
   /**

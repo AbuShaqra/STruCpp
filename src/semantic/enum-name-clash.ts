@@ -43,17 +43,48 @@ const ENUM_PASSING_CALLS: ReadonlyMap<string, number> = new Map([
 /**
  * The bare names of initial values (declarations and TYPE defaults) at a
  * position whose expected type is an enumeration (or alias) with that value:
- * the whole value, an element of an ARRAY OF it, a STRUCT field of it, an
+ * the whole value, an element of an ARRAY OF it, a STRUCT field or block input of it, an
  * operand of SEL/MUX/MAX/MIN/LIMIT giving it. Each names the enumerator,
  * whatever variable shares the name; mapped to that enumeration's name,
- * upper-cased. Types of this compile only.
+ * upper-cased. `library` gives the TYPEs and blocks the sources do not declare.
  */
 export function enumeratorInitialNames(
   ast: CompilationUnit,
+  library?: LibraryNames,
 ): Map<VariableExpression, string> {
   const found = new Map<VariableExpression, string>();
   const byName = new Map<string, TypeDeclaration>();
   for (const td of ast.types) byName.set(td.name.toUpperCase(), td);
+
+  /** The members of FUNCTION_BLOCK `upper`, the nearest base's first; undefined for no block. */
+  const blockFields = (upper: string): VarDeclaration[] | undefined => {
+    const fields: VarDeclaration[] = [];
+    const seen = new Set<string>();
+    let found = false;
+    let current: string | undefined = upper;
+    let fromLibrary: string | undefined;
+    let fromBlock: string | undefined;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const name: string = current;
+      const own = blockNamed(ast, name);
+      const lib =
+        own === undefined
+          ? library?.functionBlock(name, fromLibrary, fromBlock)
+          : undefined;
+      if (own === undefined && lib === undefined) break;
+      found = true;
+      fields.push(
+        ...(own?.varBlocks.flatMap((b) => b.declarations) ??
+          lib?.declarations ??
+          []),
+      );
+      fromLibrary = lib?.library;
+      fromBlock = lib === undefined ? undefined : name;
+      current = (own?.extends ?? lib?.extends)?.toUpperCase();
+    }
+    return found ? fields : undefined;
+  };
 
   /** The definition `type` names through aliases, or an inline ARRAY's element. */
   const shapeOf = (
@@ -79,11 +110,17 @@ export function enumeratorInitialNames(
               },
             };
       }
-      const td = byName.get(current.name.toUpperCase());
-      const def: TypeDefinition | undefined = td?.definition;
-      switch (def?.kind) {
+      const upper: string = current.name.toUpperCase();
+      const td: TypeDeclaration | undefined =
+        byName.get(upper) ?? library?.typeNamed(upper);
+      if (td === undefined) {
+        const fields = blockFields(upper);
+        return fields === undefined ? undefined : { fields };
+      }
+      const def: TypeDefinition = td.definition;
+      switch (def.kind) {
         case "EnumDefinition":
-          if (td?.qualifiedOnly === true) return undefined;
+          if (td.qualifiedOnly === true) return undefined;
           return {
             enumType: current.name.toUpperCase(),
             members: new Set(def.members.map((m) => m.name.toUpperCase())),
@@ -93,6 +130,8 @@ export function enumeratorInitialNames(
         case "StructDefinition":
           return { fields: def.fields };
         case "TypeReference":
+          // A library's opaque type is an alias of its own name
+          if (def.name.toUpperCase() === upper) return undefined;
           current = def;
           break;
         default:
@@ -181,6 +220,8 @@ export interface SpelledName {
 export interface Enumerator {
   enumType: SpelledName;
   member: SpelledName;
+  /** The enumeration is written in a declaration and has no name to qualify by. */
+  inline?: true;
 }
 
 /** One bare name that has both meanings. */
@@ -204,6 +245,8 @@ export interface EnumNameClash {
   initialValue: boolean;
   /** A CASE label: what it means is settled by the selector's type. */
   caseLabel: boolean;
+  /** `Red : (Red, Blue) := Red`: only the value can be meant, nothing to report. */
+  ownValue?: true;
   span: SourceSpan;
 }
 
@@ -211,6 +254,8 @@ export interface EnumNameClash {
 export interface LibraryNames {
   /** The library enumeration a bare value `upper` is of and its spelling, if it is one. */
   valueOwner(upper: string): { enumType: string; member: string } | undefined;
+  /** The library TYPE `upper` as its library declares it. */
+  typeNamed(upper: string): TypeDeclaration | undefined;
   /** The name of the library enumeration TYPE `upper`, if it is one. */
   enumNamed(upper: string): string | undefined;
   /** The member declarations, base and library of library FUNCTION_BLOCK `upper`. */
@@ -236,6 +281,8 @@ export interface LibraryNames {
 export function enumNameClashes(
   ast: CompilationUnit,
   library?: LibraryNames,
+  /** Scan the PROGRAMs only: the bodies of a test file beside the project's units. */
+  programsOnly = false,
 ): EnumNameClash[] {
   const members = new Map<string, Enumerator[]>();
   for (const td of ast.types) {
@@ -273,7 +320,29 @@ export function enumNameClashes(
         ];
   };
   const hits: EnumNameClash[] = [];
-  const positions = enumeratorInitialNames(ast);
+  const positions = enumeratorInitialNames(ast, library);
+  /** The value `upper` of the enumeration `enumType` (upper-cased) a position expects. */
+  const expectedEnumerator = (
+    enumType: string,
+    upper: string,
+  ): Enumerator | undefined => {
+    const own = typeNamed(ast, enumType);
+    const td = own ?? library?.typeNamed(enumType);
+    if (td?.definition.kind !== "EnumDefinition") return undefined;
+    const member = td.definition.members.find(
+      (m) => m.name.toUpperCase() === upper,
+    );
+    if (member === undefined) return undefined;
+    return {
+      enumType: own
+        ? { name: td.name, span: td.sourceSpan }
+        : { name: td.name },
+      member: own
+        ? { name: member.name, span: member.sourceSpan }
+        : { name: member.name },
+      ...(td.inline !== undefined ? { inline: true as const } : {}),
+    };
+  };
 
   /** The enumeration a TYPE names (upper-cased), through aliases; undefined for anything else. */
   const enumOf = (type: TypeReference): string | undefined => {
@@ -313,6 +382,13 @@ export function enumNameClashes(
       }
     }
   };
+  // The file-level globals: only a position expecting the enumeration reads past one
+  const fileGlobals = new Map<string, Variable>();
+  addVariables(
+    fileGlobals,
+    ast.globalVarBlocks.flatMap((b) => b.declarations),
+    false,
+  );
   const variablesOf = (
     blocks: VarBlock[],
     inherited?: Map<string, Variable>,
@@ -432,16 +508,20 @@ export function enumNameClashes(
             break;
           }
           const key = v.name.toUpperCase();
-          const variable = vars.get(key);
+          // The enumeration its position expects, else the variable's own
+          const position = initialValue ? positions.get(v) : undefined;
+          const expected =
+            position === undefined
+              ? undefined
+              : expectedEnumerator(position, key);
+          const variable =
+            vars.get(key) ??
+            (expected === undefined ? undefined : fileGlobals.get(key));
           if (variable === undefined) break;
           const enumerators = enumeratorsOf(key);
-          if (enumerators.length === 0) break;
-          // The enumeration its position expects, else the variable's own
-          const expected = initialValue ? positions.get(v) : undefined;
+          if (enumerators.length === 0 && expected === undefined) break;
           const its =
-            enumerators.find(
-              (e) => e.enumType.name.toUpperCase() === expected,
-            ) ??
+            expected ??
             enumerators.find(
               (e) => e.enumType.name.toUpperCase() === variable.enumType,
             );
@@ -453,6 +533,10 @@ export function enumNameClashes(
             enumerators: meansEnumerator ? [its] : enumerators,
             initialValue: meansEnumerator,
             caseLabel: labels.has(v),
+            ...(its?.inline === true &&
+            variable.enumType === its.enumType.name.toUpperCase()
+              ? { ownValue: true as const }
+              : {}),
             span: v.sourceSpan,
           });
           break;
@@ -484,6 +568,7 @@ export function enumNameClashes(
   for (const prog of ast.programs) {
     pouVariables.set(prog.name.toUpperCase(), pouWithMethods(prog));
   }
+  if (programsOnly) return hits;
   for (const fb of ast.functionBlocks) {
     const vars = pouWithMethods(fb, inheritedOf(fb));
     pouVariables.set(fb.name.toUpperCase(), vars);
@@ -503,6 +588,7 @@ export function enumNameClashes(
     const vars = pouVariables.get(action.owner?.toUpperCase() ?? "");
     if (vars !== undefined) scan(vars, [], [action.body]);
   }
+  scan(new Map(), ast.globalVarBlocks, []);
   // A CONFIGURATION's globals: one's initial value can name another
   for (const config of ast.configurations) {
     scan(variablesOf(config.varBlocks), config.varBlocks, []);

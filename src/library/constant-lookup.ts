@@ -16,7 +16,12 @@ import type {
 import type { SourceSpan } from "../types.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import type { ConstantLookup } from "./constant-values.js";
-import type { LibraryTypeEntry, StlibArchive } from "./library-manifest.js";
+import type {
+  LibraryGlobalEntry,
+  LibraryTypeEntry,
+  StlibArchive,
+} from "./library-manifest.js";
+import { libraryTypeDefault } from "./library-methods.js";
 
 /** The declaration a name at type level names, here or in a CONFIGURATION. */
 export function globalDeclaration(
@@ -80,6 +85,147 @@ export function memberDeclaration(
     return undefined;
   }
   return undefined;
+}
+
+/**
+ * The `VAR_GLOBAL CONSTANT` a library declares as `name`, with its recorded
+ * value; undefined for any other global and where an archive records none.
+ */
+function libraryConstant(
+  name: string,
+  libraries: readonly StlibArchive[],
+  at: SourceSpan,
+): VarDeclaration | undefined {
+  const upper = name.toUpperCase();
+  let entry: LibraryGlobalEntry | undefined;
+  for (const { manifest } of libraries) {
+    entry = manifest.globals?.find((g) =>
+      [g.name, g.cppName].some((n) => n?.toUpperCase() === upper),
+    );
+    if (entry !== undefined) break;
+  }
+  if (entry?.constant !== true) return undefined;
+  const { type: typeName, value, constantValue, initialValue } = entry;
+  const type: TypeReference = {
+    kind: "TypeReference",
+    sourceSpan: at,
+    isReference: false,
+    name: typeName,
+    referenceKind: entry.referenceKind ?? "none",
+    ...(entry.referenceChain !== undefined
+      ? { referenceChain: entry.referenceChain }
+      : {}),
+    ...(entry.maxLength !== undefined ? { maxLength: entry.maxLength } : {}),
+    ...(entry.arrayDimensions !== undefined
+      ? { arrayDimensions: entry.arrayDimensions }
+      : {}),
+    ...(entry.elementTypeName !== undefined
+      ? { elementTypeName: entry.elementTypeName }
+      : {}),
+    ...(entry.elementReferenceChain !== undefined
+      ? { elementReferenceChain: entry.elementReferenceChain }
+      : {}),
+    ...(entry.elementMaxLength !== undefined
+      ? { elementMaxLength: entry.elementMaxLength }
+      : {}),
+  };
+  const text =
+    initialValue ??
+    (typeof value === "number"
+      ? String(value)
+      : typeof constantValue === "string"
+        ? constantValue
+        : undefined);
+  const parsed =
+    text === undefined
+      ? undefined
+      : libraryTypeDefault(entry.name, typeText(entry), text);
+  if (parsed === undefined) return undefined;
+  return {
+    kind: "VarDeclaration",
+    sourceSpan: at,
+    names: [entry.name],
+    type,
+    initialValue: withRecordedMembers(parsed, entry, libraries, at),
+  };
+}
+
+/** Whether member `field` of the library type `owner` is an enumeration's, whose recorded value is a bare number. */
+function isEnumMember(
+  owner: string,
+  field: string,
+  libraries: readonly StlibArchive[],
+): boolean {
+  const types = libraries.flatMap((l) => l.manifest.types);
+  const named = (name: string | undefined): LibraryTypeEntry | undefined =>
+    types.find((t) =>
+      [t.name, t.cppName].some((n) => n?.toUpperCase() === name?.toUpperCase()),
+    );
+  let entry = named(owner);
+  let inMember = false;
+  for (let depth = 0; depth < 32 && entry !== undefined; depth++) {
+    if (entry.kind === "enum") return true;
+    const member: { type: string } | undefined = inMember
+      ? undefined
+      : entry.fields?.find((f) => f.name.toUpperCase() === field.toUpperCase());
+    inMember ||= member !== undefined;
+    entry = named(
+      member?.type ?? entry.baseType ?? (inMember ? undefined : entry.extends),
+    );
+  }
+  return false;
+}
+
+/** The type of a library's global as ST text, for the parser. */
+function typeText(entry: LibraryGlobalEntry): string {
+  return entry.arrayDimensions === undefined
+    ? entry.type
+    : `ARRAY[${entry.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${entry.elementTypeName ?? entry.type}`;
+}
+
+/** Structure initializer `value` with the recorded value of each member it leaves out. */
+function withRecordedMembers(
+  value: Expression,
+  { type: owner, constantValue: recorded }: LibraryGlobalEntry,
+  libraries: readonly StlibArchive[],
+  at: SourceSpan,
+): Expression {
+  if (
+    value.kind !== "StructInitializerExpression" ||
+    recorded === undefined ||
+    typeof recorded === "string" ||
+    !("members" in recorded)
+  ) {
+    return value;
+  }
+  const written = new Set(value.elements.map((e) => e.name.toUpperCase()));
+  const rest = Object.entries(recorded.members).flatMap(([name, member]) => {
+    if (
+      written.has(name) ||
+      typeof member !== "string" ||
+      isEnumMember(owner, name, libraries)
+    ) {
+      return [];
+    }
+    const literal = libraryTypeDefault(
+      "T",
+      member.slice(0, member.indexOf("#")),
+      member,
+    );
+    return literal === undefined ? [] : [{ name, value: literal }];
+  });
+  return {
+    ...value,
+    elements: [
+      ...value.elements,
+      ...rest.map(({ name, value: member }) => ({
+        kind: "StructElementInitializer" as const,
+        sourceSpan: at,
+        name,
+        value: member,
+      })),
+    ],
+  };
 }
 
 /** Member `field` of the library STRUCT `name`, whose default its archive does not record. */
@@ -363,14 +509,31 @@ function libraryArrayShape(
   return undefined;
 }
 
-/** The declarations of `ast`, and the enumerations of its libraries, for withConstantValues. */
+/**
+ * The declarations of `ast`, and the enumerations of its libraries, for
+ * withConstantValues; with `libraryConstants` also the libraries' constants.
+ */
 export function constantLookupOf(
   ast: CompilationUnit,
   input: { dependencies: readonly StlibArchive[] },
   withoutNamespace: ConstantLookup["withoutNamespace"],
+  libraryConstants = false,
 ): ConstantLookup {
+  const constants = new Map<string, VarDeclaration | undefined>();
+  const constantNamed = (name: string): VarDeclaration | undefined => {
+    const upper = name.toUpperCase();
+    if (!constants.has(upper)) {
+      constants.set(
+        upper,
+        libraryConstant(name, input.dependencies, ast.sourceSpan),
+      );
+    }
+    return constants.get(upper);
+  };
   return {
-    global: (name) => globalDeclaration(name, ast),
+    global: (name) =>
+      globalDeclaration(name, ast) ??
+      (libraryConstants ? constantNamed(name) : undefined),
     member: (type, name) =>
       memberDeclaration(type, name, ast, input.dependencies),
     array: (type) =>

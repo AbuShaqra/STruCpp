@@ -223,16 +223,14 @@ END_PROGRAM
     }
   });
 
-  it("faults on ADR of an unbound global REFERENCE TO in a body", () => {
+  it("gives NULL for ADR of an unbound global REFERENCE TO in a body", () => {
     const src = `VAR_GLOBAL r : REFERENCE TO INT; END_VAR
 PROGRAM Main
-VAR p : POINTER TO INT; END_VAR
-p := ADR(r);
+VAR p : POINTER TO INT; R1 : INT; END_VAR
+p := ADR(r); IF p = 0 THEN R1 := 1; END_IF;
 END_PROGRAM
 `;
-    expect(() => build(src, `"ran"`, { features: POINTERS })).toThrow(
-      /Unbound REFERENCE TO r in MAIN, line 4/,
-    );
+    expect(build(src, members("R1"), { features: POINTERS })).toBe("1");
   });
 
   it("compares an untyped constant rotation or shift in the typed operand's width", () => {

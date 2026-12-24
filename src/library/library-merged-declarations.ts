@@ -125,8 +125,10 @@ const DECLARING_KINDS: ReadonlySet<string> = new Set([
 /** The members of the enumerations written in place in `node`. */
 function inlineMembers(node: ASTNode): ReadonlySet<string> {
   const names = new Set<string>();
+  const seen = new Set<object>();
   const visit = (value: unknown): void => {
-    if (typeof value !== "object" || value === null) return;
+    if (typeof value !== "object" || value === null || seen.has(value)) return;
+    seen.add(value);
     if (Array.isArray(value)) {
       value.forEach(visit);
       return;
