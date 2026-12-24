@@ -329,12 +329,18 @@ type ScopeLevel =
  */
 type Scope = readonly ScopeLevel[];
 
+/** A constant's declaration and the levels its initial value is read in. */
+interface ScopedDeclaration {
+  root: VarDeclaration;
+  levels: readonly LocalLevel[];
+}
+
 /** A level's tables, as {@link BoundResolver} looks names up. */
 interface LocalLevel {
   constants: Constants;
   decls: Declared;
-  /** Names this level declares VAR_EXTERNAL CONSTANT: their declaration is a global's. */
-  externals?: ReadonlySet<string>;
+  /** The global declaration of each name this level declares VAR_EXTERNAL CONSTANT. */
+  externals?: ReadonlyMap<string, ScopedDeclaration>;
   /** Names this level declares a variable (VAR_EXTERNAL included). */
   variables?: ReadonlySet<string>;
   /** The level of a library FUNCTION_BLOCK. */
@@ -945,7 +951,7 @@ class BoundResolver {
     into: Constants,
     keep: ReadonlySet<string> = new Set(),
     decls: Declared = new Map(),
-    externals?: Set<string>,
+    externals?: Map<string, ScopedDeclaration>,
     variables?: Set<string>,
   ): void {
     for (const block of blocks) {
@@ -965,10 +971,8 @@ class BoundResolver {
           this.variablesOf.set(into, declared);
           if (external && decl.initialValue === undefined) {
             into.set(upper, this.externalConstant(upper) ?? null);
-            const global = this.globalDecls.get(upper);
-            if (global !== undefined && global !== VARIABLE) {
-              externals?.add(upper);
-            }
+            const global = this.externalDeclaration(upper);
+            if (global !== undefined) externals?.set(upper, global);
           } else if (block.isConstant) {
             into.set(upper, decl.initialValue ?? null);
             decls.set(upper, decl);
@@ -983,30 +987,51 @@ class BoundResolver {
   }
 
   /**
-   * The value of the global constant a `VAR_EXTERNAL CONSTANT` names: the
-   * file-level one, else the one a single CONFIGURATION declares.
+   * The global constant a `VAR_EXTERNAL CONSTANT` names: the file-level one,
+   * else the one a single CONFIGURATION declares.
    */
+  private externalDeclaration(upper: string): ScopedDeclaration | undefined {
+    const file = this.globalDecls.get(upper);
+    if (file !== undefined) {
+      return file === VARIABLE ? undefined : { root: file, levels: [] };
+    }
+    if (this.globals.has(upper)) return undefined;
+    const owners = this.configurationsOf(upper);
+    if (owners.length !== 1) return undefined;
+    const level = this.levelOf({ blocks: owners[0]!.varBlocks });
+    const root = level.decls.get(upper);
+    return root === undefined || root === VARIABLE
+      ? undefined
+      : { root, levels: [level] };
+  }
+
+  /** The CONFIGURATIONs that declare a constant `upper`. */
+  private configurationsOf(upper: string): CompilationUnit["configurations"] {
+    return this.ast.configurations.filter((c) =>
+      c.varBlocks.some(
+        (b) =>
+          b.isConstant &&
+          b.blockType !== "VAR_EXTERNAL" &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ),
+    );
+  }
+
+  /** The value of the global constant a `VAR_EXTERNAL CONSTANT` names. */
   externalConstant(upper: string): number | undefined {
-    const entry = this.globals.get(upper);
     const outer = this.locals;
     this.locals = [];
     let result: Evaluated | undefined;
-    if (entry !== undefined) {
-      if (entry !== VARIABLE) result = this.constant(upper);
+    if (this.globals.has(upper)) {
+      if (this.globals.get(upper) !== VARIABLE) result = this.constant(upper);
     } else {
-      const owners = this.ast.configurations.filter((c) =>
-        c.varBlocks.some(
-          (b) =>
-            b.isConstant &&
-            b.declarations.some((d) =>
-              d.names.some((n) => n.toUpperCase() === upper),
-            ),
-        ),
-      );
-      if (owners.length === 1) {
-        this.enter([{ blocks: owners[0]!.varBlocks }]);
+      const found = this.externalDeclaration(upper);
+      if (found !== undefined) {
+        this.locals = found.levels;
         result = this.constant(upper);
-      } else if (owners.length === 0) {
+      } else if (this.configurationsOf(upper).length === 0) {
         result = this.libraryConstant(upper, false);
       }
     }
@@ -1016,32 +1041,35 @@ class BoundResolver {
 
   /** Use the names of `scope` until the next call. */
   enter(scope: Scope): void {
-    this.locals = scope.map((level) => {
-      if (level.members !== undefined) {
-        return {
-          constants: new Map(level.members),
-          decls: new Map(),
-          library: true,
-        };
-      }
-      const externals = new Set<string>();
-      const variables = new Set<string>();
-      const local: LocalLevel = {
-        constants: new Map(),
+    this.locals = scope.map((level) => this.levelOf(level));
+  }
+
+  /** The tables of one declaration level. */
+  private levelOf(level: ScopeLevel): LocalLevel {
+    if (level.members !== undefined) {
+      return {
+        constants: new Map(level.members),
         decls: new Map(),
-        externals,
-        variables,
+        library: true,
       };
-      this.addConstants(
-        level.blocks,
-        local.constants,
-        new Set(),
-        local.decls,
-        externals,
-        variables,
-      );
-      return local;
-    });
+    }
+    const externals = new Map<string, ScopedDeclaration>();
+    const variables = new Set<string>();
+    const local: LocalLevel = {
+      constants: new Map(),
+      decls: new Map(),
+      externals,
+      variables,
+    };
+    this.addConstants(
+      level.blocks,
+      local.constants,
+      new Set(),
+      local.decls,
+      externals,
+      variables,
+    );
+    return local;
   }
 
   /** Whether `name` is declared in the levels `enter` set. */
@@ -1472,7 +1500,7 @@ class BoundResolver {
       decls: Declared;
       constants: Constants;
       levels: readonly LocalLevel[];
-      externals?: ReadonlySet<string>;
+      externals?: ReadonlyMap<string, ScopedDeclaration>;
     }> =
       scope !== "any"
         ? []
@@ -1501,13 +1529,15 @@ class BoundResolver {
         // A library base's constant or an external one: its recorded value
         const entry = constants.get(upper);
         if (entry === undefined || entry === VARIABLE) continue;
-        // A VAR_EXTERNAL CONSTANT names a file-level declaration, read globally
-        if (externals?.has(upper) === true) {
-          const global = this.globalDecls.get(upper);
-          if (global !== undefined && global !== VARIABLE) {
-            const value = this.exactDeclaration(global, [], depth);
-            if (value !== undefined) return value;
-          }
+        // A VAR_EXTERNAL CONSTANT names a global's declaration, read in its scope
+        const global = externals?.get(upper);
+        if (global !== undefined) {
+          const value = this.exactDeclaration(
+            global.root,
+            global.levels,
+            depth,
+          );
+          if (value !== undefined) return value;
         }
         break;
       }
@@ -1700,9 +1730,8 @@ class BoundResolver {
       for (let i = this.locals.length - 1; i >= 0; i--) {
         const root = this.locals[i]!.decls.get(head);
         if (root === undefined) {
-          if (this.locals[i]!.externals?.has(head) === true) {
-            return global(head);
-          }
+          const external = this.locals[i]!.externals?.get(head);
+          if (external !== undefined) return { ...external, path: expr };
           if (this.locals[i]!.constants.has(head)) return undefined;
           continue;
         }
