@@ -811,3 +811,15 @@ export function isNegation(expr: Expression): boolean {
   }
   return expr.kind === "UnaryExpression" && expr.operator === "-";
 }
+
+/** `w.C_BIT`: the name of the constant that selects the bit, when the type checker found one. */
+export function namedBitConstant(
+  access: VariableExpression | CallResultAccessExpression,
+): string | undefined {
+  if (access.namedBitIndex !== true) return undefined;
+  const step = access.accessChain?.at(-1);
+  if (step?.kind === "field") return step.name;
+  return access.kind === "VariableExpression"
+    ? access.fieldAccess.at(-1)
+    : undefined;
+}
