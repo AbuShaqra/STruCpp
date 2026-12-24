@@ -38359,7 +38359,8 @@ export class TypeChecker {
     if (type === undefined || this.isVariableLengthType(type)) return undefined;
     const levels = accessLevels(type);
     if (levels.some((level) => level !== "reference_to")) return undefined;
-    const { referenceChain: _chain, ...plain } = type;
+    const plain = { ...type };
+    delete plain.referenceChain;
     return {
       ...plain,
       kind: "TypeReference",

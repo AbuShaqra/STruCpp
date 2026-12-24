@@ -15,7 +15,7 @@ import {
 } from "../../src/semantic/runtime-functions.js";
 import { StdFunctionRegistry } from "../../src/semantic/std-function-registry.js";
 
-/** Template parameters, elementary type names and macros called like functions. */
+/** Template and macro parameters, elementary type names and macros called like functions. */
 const NO_FUNCTIONS = new Set([
   "C",
   "R",
@@ -23,6 +23,8 @@ const NO_FUNCTIONS = new Set([
   "INT",
   "STRING",
   "WSTRING",
+  "BITS",
+  "UINTEGER",
   "NAME",
   "STRUCPP_BCD_OF",
   "STRUCPP_BCD_PAIR",

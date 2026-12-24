@@ -238,6 +238,26 @@ END_PROGRAM`;
     );
   });
 
+  it("leaves a METHOD, PROPERTY, variable or block of such a name alone", () => {
+    const source = `FUNCTION_BLOCK B
+VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC IS_VALID : BOOL VAR_INPUT n : INT; END_VAR IS_VALID := n > 3; END_METHOD
+IF IS_VALID(4) THEN o := 1; END_IF;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK P
+PROPERTY PUBLIC IS_VALID_BCD : BOOL GET IS_VALID_BCD := TRUE; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK BCD_TO_USINT VAR_INPUT i : INT; END_VAR VAR_OUTPUT q : INT; END_VAR q := i; END_FUNCTION_BLOCK
+FUNCTION F : BOOL VAR_INPUT IS_VALID : BOOL; END_VAR F := NOT IS_VALID; END_FUNCTION
+PROGRAM Main
+VAR r : ARRAY[0..4] OF ULINT; b : B; p : P; c : BCD_TO_USINT; TO_BCD_WORD : UINT := 9; END_VAR
+b(); r[0] := INT_TO_ULINT(b.o); r[1] := BOOL_TO_ULINT(b.IS_VALID(1));
+r[2] := BOOL_TO_ULINT(p.IS_VALID_BCD); c(i := 6); r[3] := INT_TO_ULINT(c.q) + TO_BCD_WORD;
+r[4] := BOOL_TO_ULINT(F(FALSE));
+END_PROGRAM`;
+    expect(run("names", 5, source)).toEqual(["1", "0", "1", "15", "1"]);
+  });
+
   it("calls the user's FUNCTION of such a name, of the source or a library", () => {
     const own = `FUNCTION BCD_TO_UINT : UINT
 VAR_INPUT a : INT; b : INT; END_VAR
