@@ -149,6 +149,7 @@ import {
 import { buildLibraryTypeDefinition } from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
+  headerBoundValue,
   headerSubrangeLow,
 } from "../library/library-utils.js";
 import type { LibraryStruct } from "./union-codegen.js";
@@ -1181,8 +1182,8 @@ function headerWords(chunk: LibraryChunk): Set<string> {
 
 /**
  * The `_MIN` / `_MAX` constants a library header chunk declares for the
- * subrange TYPE emitted as `cppName`, each as its value when written as a
- * decimal literal. Undefined when the header does not declare both.
+ * subrange TYPE emitted as `cppName`, each as its value when its text is one
+ * (`headerBoundValue`). Undefined when the header does not declare both.
  */
 function headerSubrangeBounds(
   header: string | undefined,
@@ -1190,9 +1191,10 @@ function headerSubrangeBounds(
 ): { low: bigint | undefined; high: bigint | undefined } | undefined {
   const texts = headerSubrangeBoundTexts(header, cppName);
   if (texts === undefined) return undefined;
-  const value = (text: string): bigint | undefined =>
-    /^-?\d+$/.test(text) ? BigInt(text) : undefined;
-  return { low: value(texts.min), high: value(texts.max) };
+  return {
+    low: headerBoundValue(texts.min),
+    high: headerBoundValue(texts.max),
+  };
 }
 
 /** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
@@ -1637,7 +1639,7 @@ export class CodeGenerator {
   private librarySubrangeHeaderLows = new Map<string, string>();
   /** The declared name of each library subrange whose header declares its `_MIN` / `_MAX` constants. */
   private librarySubrangeNames = new Map<string, string>();
-  /** The bounds of those subranges whose header writes both as decimal literals. */
+  /** The bounds of those subranges whose header writes both as decimal arithmetic. */
   private librarySubrangeBounds = new Map<
     string,
     { low: bigint; high: bigint }
@@ -10541,7 +10543,8 @@ export class CodeGenerator {
   /**
    * `value`, stored into `shown` of declared type `type`, checked against
    * its range when that is a subrange: undefined for any other type. An
-   * integer literal inside the range needs no check.
+   * integer constant inside the range (an expression of literals too) needs
+   * no check.
    */
   protected subrangeChecked(
     type: TypeShape | undefined,
@@ -10550,8 +10553,10 @@ export class CodeGenerator {
     shown: string,
     site: { sourceSpan: SourceSpan },
   ): string | undefined {
-    const constant =
-      valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
+    const folded = (e: Expression): bigint | undefined =>
+      exactIntegerValue(e) ??
+      untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
+    const constant = valueExpr === undefined ? undefined : folded(valueExpr);
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
@@ -10569,8 +10574,8 @@ export class CodeGenerator {
       return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
-    const lo = exactIntegerValue(decl.definition.lowerBound);
-    const hi = exactIntegerValue(decl.definition.upperBound);
+    const lo = folded(decl.definition.lowerBound);
+    const hi = folded(decl.definition.upperBound);
     if (
       constant !== undefined &&
       lo !== undefined &&
