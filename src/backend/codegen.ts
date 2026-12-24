@@ -94,7 +94,7 @@ import type {
   SymbolTables,
 } from "../semantic/symbol-table.js";
 import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
-import type { LineMapEntry, SourceSpan } from "../types.js";
+import type { LineMapEntry, SourceLineMaps, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
   type StdFunctionDescriptor,
@@ -1060,6 +1060,9 @@ export interface CodeGenResult {
   /** Line mapping from ST to C++ header lines */
   headerLineMap: Map<number, LineMapEntry>;
 
+  /** The line maps of each source, by its file name; `lineMap` and `headerLineMap` are the primary source's. */
+  lineMapsByFile: Map<string, SourceLineMaps>;
+
   /**
    * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
    * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
@@ -1474,8 +1477,7 @@ export class CodeGenerator {
   private headerOutput: string[] = [];
   /** The blank line of the header that undefines the macro NULL where a name needs it. */
   private nullMacroLine = 0;
-  private lineMap: Map<number, LineMapEntry> = new Map();
-  private headerLineMap: Map<number, LineMapEntry> = new Map();
+  private lineMaps: Map<string, SourceLineMaps> = new Map();
   private currentHeaderLine = 1;
   /** Header counterpart of `cppStLineActive`. */
   private headerStLineActive = false;
@@ -4142,8 +4144,7 @@ export class CodeGenerator {
     this.outputFiles = new Map();
     this.output = [];
     this.headerOutput = [];
-    this.lineMap = new Map();
-    this.headerLineMap = new Map();
+    this.lineMaps = new Map();
     this.currentLine = 1;
     this.currentHeaderLine = 1;
     this.cppStLineActive = false;
@@ -4417,6 +4418,7 @@ export class CodeGenerator {
               .filter((upper) => exits.needs(upper)),
           )
         : undefined;
+    const primaryMaps = this.lineMaps.get(this.options.fileName);
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
       ...(fbExitTypes !== undefined ? { fbExitTypes } : {}),
@@ -4458,8 +4460,9 @@ export class CodeGenerator {
         this.headerOutput,
         this.options.headerFileName,
       ).join(eol),
-      lineMap: this.lineMap,
-      headerLineMap: this.headerLineMap,
+      lineMap: primaryMaps?.lineMap ?? new Map(),
+      headerLineMap: primaryMaps?.headerLineMap ?? new Map(),
+      lineMapsByFile: this.lineMaps,
       warnings: this.codegenWarnings,
       errors: this.codegenErrors,
     };
@@ -4492,9 +4495,11 @@ export class CodeGenerator {
     const added = [...used].sort().map((name) => `#undef ${name}`);
     this.headerOutput.splice(this.nullMacroLine + 1, 0, ...added);
     // Everything mapped to the program comes after the undefined names
-    for (const entry of this.headerLineMap.values()) {
-      entry.cppStartLine += added.length;
-      entry.cppEndLine += added.length;
+    for (const { headerLineMap } of this.lineMaps.values()) {
+      for (const entry of headerLineMap.values()) {
+        entry.cppStartLine += added.length;
+        entry.cppEndLine += added.length;
+      }
     }
   }
 
@@ -5658,11 +5663,11 @@ export class CodeGenerator {
     const finalSpec = fb.isFinal ? " final" : "";
 
     this.emitSignatureAdapters(fb, true);
-    this.emitHeaderLineDirective(fb.sourceSpan.startLine);
+    this.emitHeaderLineDirective(fb.sourceSpan);
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${fb.name}${finalSpec}${inheritance} {`);
     this.emitHeader("public:");
-    this.recordHeaderLineMapping(fb.sourceSpan.startLine, classLine);
+    this.recordHeaderLineMapping(fb.sourceSpan, classLine);
 
     // Member names in this FB — used to detect a member that shadows the type
     // of a sibling member (e.g. F_LAMP has both `ONTIME : UDINT` and
@@ -5704,7 +5709,7 @@ export class CodeGenerator {
             : `${tag}${this.mapTypeRefToCpp(decl.type)}`;
         for (const name of decl.names) {
           const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
-          this.emitHeaderLineDirective(decl.sourceSpan.startLine);
+          this.emitHeaderLineDirective(decl.sourceSpan);
           const memberLine = this.currentHeaderLine;
           const init =
             block.blockType === "VAR_IN_OUT"
@@ -5717,7 +5722,7 @@ export class CodeGenerator {
               ? `    static ${cppType} ${memberName};`
               : `    ${cppType} ${memberName}${init};`,
           );
-          this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
+          this.recordHeaderLineMapping(decl.sourceSpan, memberLine);
         }
       }
     }
@@ -6243,12 +6248,12 @@ export class CodeGenerator {
   private generateProgramHeaderDeclaration(
     prog: CompilationUnit["programs"][0],
   ): void {
-    this.emitHeaderLineDirective(prog.sourceSpan.startLine);
+    this.emitHeaderLineDirective(prog.sourceSpan);
     const classLine = this.currentHeaderLine;
     this.memberScope = prog.name;
     this.emitHeader(`class Program_${prog.name} : public ProgramBase {`);
     this.emitHeader("public:");
-    this.recordHeaderLineMapping(prog.sourceSpan.startLine, classLine);
+    this.recordHeaderLineMapping(prog.sourceSpan, classLine);
 
     // Generate member variables and collect located variables
     for (const block of prog.varBlocks) {
@@ -6262,7 +6267,7 @@ export class CodeGenerator {
             : baseType;
         for (const name of decl.names) {
           const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
-          this.emitHeaderLineDirective(decl.sourceSpan.startLine);
+          this.emitHeaderLineDirective(decl.sourceSpan);
           const memberLine = this.currentHeaderLine;
           const init =
             block.blockType === "VAR_IN_OUT"
@@ -6278,7 +6283,7 @@ export class CodeGenerator {
           } else {
             this.emitHeader(`    ${cppType} ${memberName}${init};`);
           }
-          this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
+          this.recordHeaderLineMapping(decl.sourceSpan, memberLine);
         }
       }
     }
@@ -6381,12 +6386,12 @@ export class CodeGenerator {
   ): void {
     const params = this.generateFunctionParams(func);
 
-    this.emitHeaderLineDirective(func.sourceSpan.startLine);
+    this.emitHeaderLineDirective(func.sourceSpan);
     const declLine = this.currentHeaderLine;
     this.emitHeader(
       `${this.functionReturnType(func)} ${func.name}(${params.join(", ")});`,
     );
-    this.recordHeaderLineMapping(func.sourceSpan.startLine, declLine);
+    this.recordHeaderLineMapping(func.sourceSpan, declLine);
     this.emitHeaderLineReset();
     this.emitInputDefaultPrototypes([func]);
   }
@@ -6516,12 +6521,12 @@ export class CodeGenerator {
             .join(", ")}`
         : "";
 
-    this.emitHeaderLineDirective(iface.sourceSpan.startLine);
+    this.emitHeaderLineDirective(iface.sourceSpan);
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${iface.name}${extendsClause} {`);
     this.emitHeader("public:");
     this.emitHeader(`    virtual ~${iface.name}() = default;`);
-    this.recordHeaderLineMapping(iface.sourceSpan.startLine, classLine);
+    this.recordHeaderLineMapping(iface.sourceSpan, classLine);
 
     for (const method of iface.methods) {
       const returnType = method.returnType
@@ -6529,12 +6534,12 @@ export class CodeGenerator {
         : "void";
       const params = this.generateMethodParamList(method, iface.name, true);
       if (method.sourceSpan) {
-        this.emitHeaderLineDirective(method.sourceSpan.startLine);
+        this.emitHeaderLineDirective(method.sourceSpan);
         const methodLine = this.currentHeaderLine;
         this.emitHeader(
           `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${params}) = 0;`,
         );
-        this.recordHeaderLineMapping(method.sourceSpan.startLine, methodLine);
+        this.recordHeaderLineMapping(method.sourceSpan, methodLine);
       } else {
         this.emitHeader(
           `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${params}) = 0;`,
@@ -6545,7 +6550,7 @@ export class CodeGenerator {
     // Property prototypes: pure virtual accessors an implementing FB overrides
     for (const prop of iface.properties) {
       const type = this.mapTypeRefToCpp(prop.type);
-      this.emitHeaderLineDirective(prop.sourceSpan.startLine);
+      this.emitHeaderLineDirective(prop.sourceSpan);
       const propLine = this.currentHeaderLine;
       if (prop.getter) {
         this.emitHeader(
@@ -6557,7 +6562,7 @@ export class CodeGenerator {
           `    virtual void set_${prop.name}(${type} ${prop.name}) = 0;`,
         );
       }
-      this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
+      this.recordHeaderLineMapping(prop.sourceSpan, propLine);
     }
 
     // One prototype for those several bases declare: C++ finds none otherwise
@@ -7108,12 +7113,12 @@ export class CodeGenerator {
           suffix = "";
         }
 
-        this.emitHeaderLineDirective(method.sourceSpan.startLine);
+        this.emitHeaderLineDirective(method.sourceSpan);
         const methodLine = this.currentHeaderLine;
         this.emitHeader(
           `    ${prefix}${returnType} ${this.methodCppName(owner, method.name)}(${params})${suffix};`,
         );
-        this.recordHeaderLineMapping(method.sourceSpan.startLine, methodLine);
+        this.recordHeaderLineMapping(method.sourceSpan, methodLine);
       }
     }
 
@@ -7190,7 +7195,7 @@ export class CodeGenerator {
     this.emitHeader("    // Properties");
     for (const prop of properties) {
       const type = this.mapTypeRefToCpp(prop.type);
-      this.emitHeaderLineDirective(prop.sourceSpan.startLine);
+      this.emitHeaderLineDirective(prop.sourceSpan);
       const propLine = this.currentHeaderLine;
       const pure = prop.isAbstract === true ? " = 0" : "";
       // A derived block's PROPERTY named as a PRIVATE one is another one
@@ -7206,7 +7211,7 @@ export class CodeGenerator {
           `    ${virtual}void set_${prop.name}(${type} ${prop.name})${pure};`,
         );
       }
-      this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
+      this.recordHeaderLineMapping(prop.sourceSpan, propLine);
     }
   }
 
@@ -7281,7 +7286,7 @@ export class CodeGenerator {
       this.emit("}");
       this.emit("");
     }
-    this.emitLineDirective(method.sourceSpan.startLine);
+    this.emitLineDirective(method.sourceSpan);
     const implLine = this.currentLine;
     this.emit(
       `${returnType} ${className}::${this.methodCppName(owner, method.name)}(${params}) {`,
@@ -7336,11 +7341,11 @@ export class CodeGenerator {
     this.exitScope();
     this.varInstMangledNames.clear();
 
-    this.emitLineDirective(method.sourceSpan.endLine);
+    this.emitLineDirective(method.sourceSpan, method.sourceSpan.endLine);
     this.emit("}");
     this.emitLineReset();
     this.emit("");
-    this.recordLineMapping(method.sourceSpan.startLine, implLine);
+    this.recordLineMapping(method.sourceSpan, implLine);
   }
 
   /**
@@ -7372,7 +7377,7 @@ export class CodeGenerator {
 
     // Getter
     if (prop.getter) {
-      this.emitLineDirective(prop.sourceSpan.startLine);
+      this.emitLineDirective(prop.sourceSpan);
       const getterLine = this.currentLine;
       this.emit(
         `${type} ${className}::get_${prop.name}(${this.ownTypeParam("P", prop.name, type, false)}) const {`,
@@ -7400,12 +7405,12 @@ export class CodeGenerator {
       this.emit("}");
       this.emitLineReset();
       this.emit("");
-      this.recordLineMapping(prop.sourceSpan.startLine, getterLine);
+      this.recordLineMapping(prop.sourceSpan, getterLine);
     }
 
     // Setter
     if (prop.setter) {
-      this.emitLineDirective(prop.sourceSpan.startLine);
+      this.emitLineDirective(prop.sourceSpan);
       const setterLine = this.currentLine;
       this.emit(`void ${className}::set_${prop.name}(${type} ${prop.name}) {`);
       // In setter, prop.name refers to the input parameter (no redirection)
@@ -7438,7 +7443,7 @@ export class CodeGenerator {
       this.emit("}");
       this.emitLineReset();
       this.emit("");
-      this.recordLineMapping(prop.sourceSpan.startLine, setterLine);
+      this.recordLineMapping(prop.sourceSpan, setterLine);
     }
   }
 
@@ -7501,12 +7506,16 @@ export class CodeGenerator {
       }
       this.exitScope();
       this.currentProgramName = undefined;
-      this.emitLineDirective(prog.sourceSpan.endLine);
+      this.emitLineDirective(prog.sourceSpan, prog.sourceSpan.endLine);
       const closingBraceLine = this.currentLine;
       this.emit("}");
       this.emitLineReset();
       this.emit("");
-      this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
+      this.recordLineMapping(
+        prog.sourceSpan,
+        closingBraceLine,
+        prog.sourceSpan.endLine,
+      );
 
       // This path rewrites no VAR_EXTERNAL in run(), so neither in the methods.
       this.generateProgramMethodImplementations(prog, []);
@@ -8022,7 +8031,7 @@ export class CodeGenerator {
       this.emit("}");
       this.emit("");
     }
-    this.emitLineDirective(fb.sourceSpan.startLine);
+    this.emitLineDirective(fb.sourceSpan);
     const fbImplLine = this.currentLine;
     this.emit(`void ${fb.name}::${withTemps ? "__body" : "operator()"}() {`);
     if (this.options.isTestBuild) {
@@ -8036,11 +8045,11 @@ export class CodeGenerator {
       this.emit("    // Empty function block body");
     }
     this.exitScope();
-    this.emitLineDirective(fb.sourceSpan.endLine);
+    this.emitLineDirective(fb.sourceSpan, fb.sourceSpan.endLine);
     this.emit("}");
     this.emitLineReset();
     this.emit("");
-    this.recordLineMapping(fb.sourceSpan.startLine, fbImplLine);
+    this.recordLineMapping(fb.sourceSpan, fbImplLine);
 
     // Method implementations
     for (const method of fb.methods) {
@@ -8370,14 +8379,14 @@ export class CodeGenerator {
     if (this.options.isTestBuild) {
       // Test build: generate _real, dispatch pointer, and wrapper
       // 1. _real implementation (original body with renamed function)
-      this.emitLineDirective(func.sourceSpan.startLine);
+      this.emitLineDirective(func.sourceSpan);
       const realLine = this.currentLine;
       this.emit(`${retType} ${func.name}_real(${params.join(", ")}) {`);
       emitFunctionBody(func.name);
       this.emit("}");
       this.emitLineReset();
       this.emit("");
-      this.recordLineMapping(func.sourceSpan.startLine, realLine);
+      this.recordLineMapping(func.sourceSpan, realLine);
 
       // 2. Dispatch pointer (defaults to real implementation)
       this.emit(
@@ -8393,14 +8402,14 @@ export class CodeGenerator {
       this.emit("");
     } else {
       // Production build: normal function
-      this.emitLineDirective(func.sourceSpan.startLine);
+      this.emitLineDirective(func.sourceSpan);
       const funcImplLine = this.currentLine;
       this.emit(`${retType} ${func.name}(${params.join(", ")}) {`);
       emitFunctionBody(func.name);
       this.emit("}");
       this.emitLineReset();
       this.emit("");
-      this.recordLineMapping(func.sourceSpan.startLine, funcImplLine);
+      this.recordLineMapping(func.sourceSpan, funcImplLine);
     }
   }
 
@@ -8446,7 +8455,7 @@ export class CodeGenerator {
     );
 
     if (astProg) {
-      this.emitHeaderLineDirective(astProg.sourceSpan.startLine);
+      this.emitHeaderLineDirective(astProg.sourceSpan);
     }
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${className} : public ProgramBase {`);
@@ -8454,16 +8463,16 @@ export class CodeGenerator {
 
     // Map PROGRAM line → class declaration
     if (astProg) {
-      this.recordHeaderLineMapping(astProg.sourceSpan.startLine, classLine);
+      this.recordHeaderLineMapping(astProg.sourceSpan, classLine);
     }
 
-    // Build name→sourceLine lookup from AST for variable mappings
-    const varSourceLines = new Map<string, number>();
+    // Build name→sourceSpan lookup from AST for variable mappings
+    const varSourceSpans = new Map<string, SourceSpan>();
     if (astProg) {
       for (const block of astProg.varBlocks) {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            varSourceLines.set(name, decl.sourceSpan.startLine);
+            varSourceSpans.set(name, decl.sourceSpan);
           }
         }
       }
@@ -8513,9 +8522,9 @@ export class CodeGenerator {
             : baseCppType;
         const memberName = this.mangleMemberIfNeeded(decl.name, decl.typeName);
         // Map variable ST line → header member line
-        const stLine = varSourceLines.get(decl.name);
-        if (stLine !== undefined) {
-          this.emitHeaderLineDirective(stLine);
+        const stSpan = varSourceSpans.get(decl.name);
+        if (stSpan !== undefined) {
+          this.emitHeaderLineDirective(stSpan);
         }
         const memberLine = this.currentHeaderLine;
         const init =
@@ -8542,8 +8551,8 @@ export class CodeGenerator {
           );
         }
 
-        if (stLine !== undefined) {
-          this.recordHeaderLineMapping(stLine, memberLine);
+        if (stSpan !== undefined) {
+          this.recordHeaderLineMapping(stSpan, memberLine);
         }
       }
     }
@@ -8809,7 +8818,7 @@ export class CodeGenerator {
     }
     if (astProg) {
       this.exitScope();
-      this.emitLineDirective(astProg.sourceSpan.endLine);
+      this.emitLineDirective(astProg.sourceSpan, astProg.sourceSpan.endLine);
     }
     this.programExternals = new Set();
     this.compositeExternals = new Set();
@@ -8819,7 +8828,11 @@ export class CodeGenerator {
     this.emitLineReset();
     this.emit("");
     if (astProg) {
-      this.recordLineMapping(astProg.sourceSpan.endLine, closingBraceLine);
+      this.recordLineMapping(
+        astProg.sourceSpan,
+        closingBraceLine,
+        astProg.sourceSpan.endLine,
+      );
       this.generateProgramMethodImplementations(astProg, prog.varExternal);
     }
     this.currentReferenceScope = savedReferenceScope;
@@ -10333,7 +10346,7 @@ export class CodeGenerator {
       }
     }
     this.currentStatementIndent = indent;
-    this.emitLineDirective(stmt.sourceSpan.startLine);
+    this.emitLineDirective(stmt.sourceSpan);
     const cppStartLine = this.currentLine;
     // Arguments passed by copy (see globalInOutArgs): copy-in before the
     // statement (or around the call in a compound statement's header),
@@ -10668,7 +10681,7 @@ export class CodeGenerator {
       this.defaultsAfterArguments.delete(node);
     }
     if (!isCompound) {
-      this.recordLineMapping(stmt.sourceSpan.startLine, cppStartLine);
+      this.recordLineMapping(stmt.sourceSpan, cppStartLine);
     }
   }
 
@@ -15606,16 +15619,16 @@ export class CodeGenerator {
   private generateIfStatement(stmt: IfStatement, indent: string): void {
     const ifLine = this.currentLine;
     this.emit(`${indent}if (${this.sharedReadsOnce(stmt.condition)}) {`);
-    this.recordLineMapping(stmt.sourceSpan.startLine, ifLine);
+    this.recordLineMapping(stmt.sourceSpan, ifLine);
     this.generateStatements(stmt.thenStatements, indent + this.options.indent);
 
     for (const elsif of stmt.elsifClauses) {
-      this.emitLineDirective(elsif.sourceSpan.startLine);
+      this.emitLineDirective(elsif.sourceSpan);
       const elsifLine = this.currentLine;
       this.emit(
         `${indent}} else if (${this.withOwnOutputTemps(() => this.sharedReadsOnce(elsif.condition))}) {`,
       );
-      this.recordLineMapping(elsif.sourceSpan.startLine, elsifLine);
+      this.recordLineMapping(elsif.sourceSpan, elsifLine);
       this.generateStatements(elsif.statements, indent + this.options.indent);
     }
 
@@ -15634,12 +15647,12 @@ export class CodeGenerator {
             .endLine + 1;
       }
       if (elseStLine !== undefined) {
-        this.emitLineDirective(elseStLine);
+        this.emitLineDirective(stmt.sourceSpan, elseStLine);
       }
       const elseLine = this.currentLine;
       this.emit(`${indent}} else {`);
       if (elseStLine !== undefined) {
-        this.recordLineMapping(elseStLine, elseLine);
+        this.recordLineMapping(stmt.sourceSpan, elseLine, elseStLine);
       }
       this.generateStatements(
         stmt.elseStatements,
@@ -15647,10 +15660,14 @@ export class CodeGenerator {
       );
     }
 
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+    this.recordLineMapping(
+      stmt.sourceSpan,
+      closingLine,
+      stmt.sourceSpan.endLine,
+    );
   }
 
   /**
@@ -15674,14 +15691,14 @@ export class CodeGenerator {
     this.emit(
       `${indent}switch (${this.narrowSigned(stmt.selector, selector)}) {`,
     );
-    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    this.recordLineMapping(stmt.sourceSpan, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
     // A wrapped range value may equal another label of the same CASE
     const emitted = new Set<bigint>();
 
     for (const caseElement of stmt.cases) {
-      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      this.emitLineDirective(caseElement.sourceSpan);
       const caseLabelLine = this.currentLine;
       for (const label of caseElement.labels) {
         if (label.neverMatches === true) continue;
@@ -15732,7 +15749,7 @@ export class CodeGenerator {
           );
         }
       }
-      this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
+      this.recordLineMapping(caseElement.sourceSpan, caseLabelLine);
       this.generateCaseBranch(caseElement.statements, bodyIndent);
     }
 
@@ -15741,10 +15758,14 @@ export class CodeGenerator {
       this.generateCaseBranch(stmt.elseStatements, bodyIndent);
     }
 
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+    this.recordLineMapping(
+      stmt.sourceSpan,
+      closingLine,
+      stmt.sourceSpan.endLine,
+    );
   }
 
   /** The type a CASE range converts to: the selector's (the unsigned NOT of an INT is compared in 32 bits). */
@@ -15842,7 +15863,7 @@ export class CodeGenerator {
     this.emit(
       `${indent}{ const auto ${sel} = static_cast<${number}>(${this.sharedReadsOnce(stmt.selector)});`,
     );
-    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    this.recordLineMapping(stmt.sourceSpan, switchLine);
     // The first label that has a value takes it
     const taken: CaseValues[] = [];
     const repeats = ({ from, to }: CaseValues): bigint | undefined => {
@@ -15933,7 +15954,7 @@ export class CodeGenerator {
     this.emit(
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
     );
-    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    this.recordLineMapping(stmt.sourceSpan, switchLine);
     this.generateCaseBranches(stmt, indent, (caseElement) => {
       const value = (e: Expression): string => {
         const cpp = this.caseLabelCpp(e, selectorType);
@@ -15966,14 +15987,14 @@ export class CodeGenerator {
     const bodyIndent = innerIndent + this.options.indent;
     let first = true;
     for (const caseElement of stmt.cases) {
-      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      this.emitLineDirective(caseElement.sourceSpan);
       const caseLabelLine = this.currentLine;
       const tests = testsOf(caseElement);
       this.emit(
         `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ") || "false"}) {`,
       );
       first = false;
-      this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
+      this.recordLineMapping(caseElement.sourceSpan, caseLabelLine);
       this.generateStatements(caseElement.statements, bodyIndent);
     }
     if (stmt.elseStatements.length > 0) {
@@ -15981,10 +16002,14 @@ export class CodeGenerator {
       this.generateStatements(stmt.elseStatements, bodyIndent);
     }
     if (!first) this.emit(`${innerIndent}}`);
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+    this.recordLineMapping(
+      stmt.sourceSpan,
+      closingLine,
+      stmt.sourceSpan.endLine,
+    );
   }
 
   /** The codes of a CHAR or WCHAR literal range label, `'a'..'c'`. */
@@ -16126,7 +16151,7 @@ export class CodeGenerator {
         `${indent}for (${begin}; ${reaches("<=")}; ${enumBase !== undefined || shared ? advance("1") : `${varName}++`}) {`,
       );
     }
-    this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
+    this.recordLineMapping(stmt.sourceSpan, forLine);
 
     const exitLabel = {
       name: `__strucpp_loop_exit_${this.loopExitLabelCounter++}`,
@@ -16140,11 +16165,15 @@ export class CodeGenerator {
     }
     this.generateStatements(stmt.body, indent + this.options.indent);
     this.loopExitLabelStack.pop();
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+    this.recordLineMapping(
+      stmt.sourceSpan,
+      closingLine,
+      stmt.sourceSpan.endLine,
+    );
   }
 
   /**
@@ -16234,7 +16263,7 @@ export class CodeGenerator {
   private generateWhileStatement(stmt: WhileStatement, indent: string): void {
     const whileLine = this.currentLine;
     this.emit(`${indent}while (${this.sharedReadsOnce(stmt.condition)}) {`);
-    this.recordLineMapping(stmt.sourceSpan.startLine, whileLine);
+    this.recordLineMapping(stmt.sourceSpan, whileLine);
     const exitLabel = {
       name: `__strucpp_loop_exit_${this.loopExitLabelCounter++}`,
       used: false,
@@ -16242,11 +16271,15 @@ export class CodeGenerator {
     this.loopExitLabelStack.push(exitLabel);
     this.generateStatements(stmt.body, indent + this.options.indent);
     this.loopExitLabelStack.pop();
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+    this.recordLineMapping(
+      stmt.sourceSpan,
+      closingLine,
+      stmt.sourceSpan.endLine,
+    );
   }
 
   /**
@@ -16256,7 +16289,7 @@ export class CodeGenerator {
   private generateRepeatStatement(stmt: RepeatStatement, indent: string): void {
     const doLine = this.currentLine;
     this.emit(`${indent}do {`);
-    this.recordLineMapping(stmt.sourceSpan.startLine, doLine);
+    this.recordLineMapping(stmt.sourceSpan, doLine);
     const exitLabel = {
       name: `__strucpp_loop_exit_${this.loopExitLabelCounter++}`,
       used: false,
@@ -16264,7 +16297,7 @@ export class CodeGenerator {
     this.loopExitLabelStack.push(exitLabel);
     this.generateStatements(stmt.body, indent + this.options.indent);
     this.loopExitLabelStack.pop();
-    this.emitLineDirective(stmt.sourceSpan.endLine);
+    this.emitLineDirective(stmt.sourceSpan, stmt.sourceSpan.endLine);
     const untilLine = this.currentLine;
     // The end condition is outside the body's braces: its temporaries are its own
     const until = this.withOwnOutputTemps(() =>
@@ -16272,7 +16305,7 @@ export class CodeGenerator {
     );
     this.emit(`${indent}} while (!(${until}));`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
-    this.recordLineMapping(stmt.sourceSpan.endLine, untilLine);
+    this.recordLineMapping(stmt.sourceSpan, untilLine, stmt.sourceSpan.endLine);
   }
 
   /**
@@ -32028,12 +32061,9 @@ export class CodeGenerator {
   /**
    * Emit a #line directive before implementation code for source-level debugging.
    */
-  private emitLineDirective(stLine: number): void {
+  private emitLineDirective(span: SourceSpan, stLine = span.startLine): void {
     if (this.options.lineDirectives) {
-      const fn = (
-        this.options.lineDirectiveFileName ?? this.options.fileName
-      ).replaceAll("\\", "/");
-      this.emit(`#line ${stLine} "${fn}"`);
+      this.emit(`#line ${stLine} "${this.lineDirectiveFile(span)}"`);
       this.cppStLineActive = true;
     }
   }
@@ -32054,12 +32084,11 @@ export class CodeGenerator {
   /**
    * Emit a #line directive before header code for source-level debugging.
    */
-  private emitHeaderLineDirective(stLine: number): void {
+  private emitHeaderLineDirective(span: SourceSpan): void {
     if (this.options.lineDirectives) {
-      const fn = (
-        this.options.lineDirectiveFileName ?? this.options.fileName
-      ).replaceAll("\\", "/");
-      this.emitHeader(`#line ${stLine} "${fn}"`);
+      this.emitHeader(
+        `#line ${span.startLine} "${this.lineDirectiveFile(span)}"`,
+      );
       this.headerStLineActive = true;
     }
   }
@@ -32071,40 +32100,71 @@ export class CodeGenerator {
     this.headerStLineActive = false;
   }
 
-  /**
-   * Record a line mapping from ST to C++.
-   * Used in Phase 3+ for debugging support.
-   */
-  private recordLineMapping(stLine: number, cppStartLine: number): void {
+  /** The source a span is in: a node without a file belongs to the primary source. */
+  private sourceFileOf(span: SourceSpan): string {
+    return span.file || this.options.fileName;
+  }
+
+  /** The file name a `#line` for `span` gives; `lineDirectiveFileName` is the primary source's. */
+  private lineDirectiveFile(span: SourceSpan): string {
+    const file = this.sourceFileOf(span);
+    return (
+      file === this.options.fileName
+        ? (this.options.lineDirectiveFileName ?? file)
+        : file
+    ).replaceAll("\\", "/");
+  }
+
+  /** The line maps of the source `span` is in. */
+  private lineMapsOf(span: SourceSpan): SourceLineMaps {
+    const file = this.sourceFileOf(span);
+    let maps = this.lineMaps.get(file);
+    if (maps === undefined) {
+      maps = { lineMap: new Map(), headerLineMap: new Map() };
+      this.lineMaps.set(file, maps);
+    }
+    return maps;
+  }
+
+  /** Map an ST line of the source `span` is in to the C++ lines from `cppStartLine` on. */
+  private recordLineMapping(
+    span: SourceSpan,
+    cppStartLine: number,
+    stLine = span.startLine,
+  ): void {
     // currentLine points to the *next* line to be emitted, so the last
     // emitted line is currentLine - 1.
-    const lastEmittedLine = this.currentLine - 1;
-    const existing = this.lineMap.get(stLine);
-    if (existing !== undefined) {
-      existing.cppEndLine = lastEmittedLine;
-    } else {
-      this.lineMap.set(stLine, {
-        cppStartLine,
-        cppEndLine: lastEmittedLine,
-      });
-    }
+    extendLineMap(
+      this.lineMapsOf(span).lineMap,
+      stLine,
+      cppStartLine,
+      this.currentLine - 1,
+    );
   }
 
   private recordHeaderLineMapping(
-    stLine: number,
+    span: SourceSpan,
     headerStartLine: number,
   ): void {
-    const lastEmittedHeaderLine = this.currentHeaderLine - 1;
-    const existing = this.headerLineMap.get(stLine);
-    if (existing !== undefined) {
-      existing.cppEndLine = lastEmittedHeaderLine;
-    } else {
-      this.headerLineMap.set(stLine, {
-        cppStartLine: headerStartLine,
-        cppEndLine: lastEmittedHeaderLine,
-      });
-    }
+    extendLineMap(
+      this.lineMapsOf(span).headerLineMap,
+      span.startLine,
+      headerStartLine,
+      this.currentHeaderLine - 1,
+    );
   }
+}
+
+/** Add the C++ lines `start` to `end` to the entry of `stLine`. */
+function extendLineMap(
+  map: Map<number, LineMapEntry>,
+  stLine: number,
+  start: number,
+  end: number,
+): void {
+  const existing = map.get(stLine);
+  if (existing !== undefined) existing.cppEndLine = end;
+  else map.set(stLine, { cppStartLine: start, cppEndLine: end });
 }
 
 /**

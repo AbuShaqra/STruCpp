@@ -4695,8 +4695,13 @@ function compileOnce(
     ...(codeResult.fbExitTypes !== undefined
       ? { fbExitTypes: codeResult.fbExitTypes }
       : {}),
-    lineMap: codeResult.lineMap,
-    headerLineMap: codeResult.headerLineMap,
+    ...(pipeline.mergedOptions.lineMapping !== false
+      ? {
+          lineMap: codeResult.lineMap,
+          headerLineMap: codeResult.headerLineMap,
+          lineMapsByFile: codeResult.lineMapsByFile,
+        }
+      : { lineMap: new Map(), headerLineMap: new Map() }),
     errors: pipeline.errors,
     warnings: pipeline.warnings,
     ast: pipeline.ast,
@@ -5150,7 +5155,12 @@ export type {
   CompileError,
   AnalysisResult,
 } from "./types.js";
-export type { SourceSpan, LineMapEntry, Severity } from "./types.js";
+export type {
+  SourceSpan,
+  LineMapEntry,
+  SourceLineMaps,
+  Severity,
+} from "./types.js";
 
 // Re-export diagnostic formatting helpers
 export {

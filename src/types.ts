@@ -10,7 +10,7 @@
  * Compilation options for the STruC++ compiler.
  */
 export interface CompileOptions {
-  /** Enable debug mode with additional output */
+  /** Mark empty bodies and the set-up of tasks by comments in the C++; the code is the same. */
   debug: boolean;
 
   /**
@@ -46,23 +46,24 @@ export interface CompileOptions {
    */
   pragmaDefines?: Record<string, string>;
 
-  /** Generate line mapping between ST and C++ */
+  /** Fill `lineMap`, `headerLineMap` and `lineMapsByFile` of the result; false leaves them empty (default true). */
   lineMapping: boolean;
 
-  /** Optimization level (0 = none, 1 = basic, 2 = full) */
+  /** Has no effect: the generated C++ is the same at each level. Kept for compatibility. */
   optimizationLevel: 0 | 1 | 2;
 
-  /** Output directory for generated files */
+  /** Has no effect: compile() writes no file. Kept for compatibility. */
   outputDir?: string;
 
   /** Include #line directives in generated C++ */
   lineDirectives?: boolean;
 
-  /** Absolute source path used in #line directives (for debugger file resolution).
-   *  Falls back to fileName when not set. */
+  /** Absolute path of the primary source used in #line directives (for debugger
+   *  file resolution). Falls back to fileName when not set. The code of
+   *  `additionalSources` names their own `fileName`. */
   lineDirectiveFileName?: string;
 
-  /** Include ST source as comments in generated C++ */
+  /** Has no effect: no ST source is written into the C++. Kept for compatibility. */
   sourceComments?: boolean;
 
   /** Header filename to use in #include directive (default: "generated.hpp") */
@@ -286,6 +287,15 @@ export interface LineMapEntry {
   cppEndLine: number;
 }
 
+/** The line maps of one ST source. */
+export interface SourceLineMaps {
+  /** ST line to C++ implementation lines */
+  lineMap: Map<number, LineMapEntry>;
+
+  /** ST line to C++ header lines */
+  headerLineMap: Map<number, LineMapEntry>;
+}
+
 /**
  * Per-translation-unit emit produced by the codegen.
  *
@@ -361,11 +371,17 @@ export interface CompileResult {
   /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
   fbExitTypes?: Set<string>;
 
-  /** Line mapping from ST line numbers to C++ implementation line ranges */
+  /**
+   * Line mapping from the primary source's line numbers to C++ implementation
+   * line ranges. Empty when the option `lineMapping` is off.
+   */
   lineMap: Map<number, LineMapEntry>;
 
-  /** Line mapping from ST line numbers to C++ header line ranges */
+  /** Line mapping from the primary source's line numbers to C++ header line ranges */
   headerLineMap: Map<number, LineMapEntry>;
+
+  /** The line maps of each source by its file name, the primary source and `additionalSources`. */
+  lineMapsByFile?: Map<string, SourceLineMaps>;
 
   /** Compilation errors */
   errors: CompileError[];
@@ -373,7 +389,7 @@ export interface CompileResult {
   /** Compilation warnings */
   warnings: CompileError[];
 
-  /** Optional debug information */
+  /** Never set; the debug table is `debugMap` and `debugTableCpp`. Kept for compatibility. */
   debugInfo?: unknown;
 
   /** Parsed AST (only populated on successful compilation) */
