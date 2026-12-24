@@ -11,6 +11,7 @@
  */
 
 import { bitRuns } from "../backend/bit-runs.js";
+import { escapingAddresses } from "./escaping-addresses.js";
 import { internalToOtherLibrary } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
@@ -2500,6 +2501,7 @@ export class TypeChecker {
         this.currentProgram = prog;
         this.checkVarBlocks(prog.varBlocks, scope);
         this.checkStatements(prog.body, scope);
+        this.warnEscapingAddresses(prog, scope);
         for (const method of prog.methods) {
           const methodScope = this.symbolTables.getMethodScope(
             prog.name,
@@ -2515,6 +2517,7 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnEscapingAddresses(method, methodScope ?? scope);
           this.currentReturn = undefined;
         }
         this.currentProgram = undefined;
@@ -2530,6 +2533,7 @@ export class TypeChecker {
         this.currentReturn = { name: func.name, type: func.returnType };
         this.checkStatements(func.body, scope);
         this.refuseInputViewStores(func.varBlocks, func.body);
+        this.warnEscapingAddresses(func, scope);
         this.currentReturn = undefined;
       }
     }
@@ -2553,6 +2557,7 @@ export class TypeChecker {
             : scope,
         );
         this.checkStatements(fb.body, scope);
+        this.warnEscapingAddresses(fb, scope);
 
         // Method bodies (use method scope for local variable resolution)
         for (const method of fb.methods) {
@@ -2570,6 +2575,7 @@ export class TypeChecker {
           }
           this.checkStatements(method.body, methodScope ?? scope);
           this.refuseInputViewStores(method.varBlocks, method.body);
+          this.warnEscapingAddresses(method, methodScope ?? scope);
           this.currentReturn = undefined;
         }
 
@@ -14149,17 +14155,6 @@ export class TypeChecker {
     ) {
       this.refuseEnumValueAsVariable(addressed, scope, true);
     }
-    if (
-      addressed !== undefined &&
-      ["ADR", "REF_LINK"].includes(expr.functionName.toUpperCase()) &&
-      this.findUserFunction(expr.functionName) === undefined
-    ) {
-      const what = `${expr.functionName.toUpperCase()}()`;
-      this.resolveExprType(addressed, scope);
-      if (!this.refuseNoAddress(addressed, what, scope)) {
-        this.markFunctionAddress(expr, addressed, scope);
-      }
-    }
     // A bare value of a library enumeration an input's type is: its value
     // there, before the argument is typed (`LF(Blue)` beside a user `Blue`)
     if (
@@ -14280,6 +14275,16 @@ export class TypeChecker {
     this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
     this.warnUnboundOutputView(expr);
+    if (
+      addressed !== undefined &&
+      ["ADR", "REF_LINK"].includes(expr.functionName.toUpperCase()) &&
+      this.findUserFunction(expr.functionName) === undefined
+    ) {
+      const what = `${expr.functionName.toUpperCase()}()`;
+      if (!this.refuseNoAddress(addressed, what, scope)) {
+        this.markFunctionAddress(expr, addressed, scope);
+      }
+    }
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
     this.validateMemoryBuiltinArguments(expr, scope);
@@ -20814,6 +20819,57 @@ export class TypeChecker {
       source.sourceSpan.file,
     );
     return true;
+  }
+
+  /** Warn where a body stores the address of a variable that ends with the call. */
+  private warnEscapingAddresses(
+    pou:
+      | FunctionDeclaration
+      | MethodDeclaration
+      | FunctionBlockDeclaration
+      | ProgramDeclaration,
+    scope: Scope,
+  ): void {
+    const ownsLocals =
+      pou.kind === "FunctionDeclaration" || pou.kind === "MethodDeclaration";
+    const found = escapingAddresses({
+      blocks: pou.varBlocks,
+      body: pou.body,
+      ownsLocals,
+      ...(ownsLocals && pou.returnType !== undefined
+        ? { result: pou.name }
+        : {}),
+      levels: (access) => {
+        const result = this.resultVariableType(access.name);
+        const type =
+          result !== undefined
+            ? resolveAccessType(result, access, this.memberOrPropertyLookup)
+            : this.accessedDeclaredType(access, scope);
+        if (type === undefined) return undefined;
+        const shape = referenceShapeOf(type);
+        return shape === undefined
+          ? (type.referenceChain ??
+              ((type.referenceKind ?? "none") === "none"
+                ? []
+                : [type.referenceKind]))
+          : this.aliasExpandedShape(shape).chain;
+      },
+      isVariable: (name) =>
+        scope.lookup(name)?.kind === "variable" ||
+        this.inheritedMemberType(name) !== undefined,
+      userFunction: (name) => this.findUserFunction(name) !== undefined,
+    });
+    for (const { target, source, indirect, span } of found) {
+      const named = indirect
+        ? `the address ${source} holds, of a variable that exists`
+        : `the address of ${source}, which exists`;
+      this.addWarning(
+        `${target} keeps ${named} during this call only: read after it, it reaches freed memory`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
   }
 
   /** Operands of ADR and REF without an address, reported once. */

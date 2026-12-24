@@ -332,4 +332,173 @@ PROGRAM Main VAR a : ARRAY[0..3] OF INT; END_VAR F(a); END_PROGRAM`).errors;
   });
 });
 
-//CASES
+describe("an address that outlives its variable", () => {
+  const kept = (at: string, target: string, source: string): string =>
+    `${at}: ${target} keeps the address of ${source}, which exists during this call only: read after it, it reaches freed memory`;
+  const held = (at: string, target: string, source: string): string =>
+    `${at}: ${target} keeps the address ${source} holds, of a variable that exists during this call only: read after it, it reaches freed memory`;
+  const keeps = (
+    source: string,
+    options: Partial<CompileOptions> = {},
+  ): string[] => {
+    const { errors, warnings } = check(source, options);
+    expect(errors).toEqual([]);
+    return warnings.filter((w) => w.includes(" keeps the address "));
+  };
+
+  it.each([
+    ["default", {}],
+    ["iec-3", { dialect: "iec-3" }],
+    ["TwinCAT", { features: TWINCAT }],
+    ["strict", { strict: true }],
+  ] as Array<[string, Partial<CompileOptions>]>)(
+    "warns about a result, in/out, output, global and member (%s)",
+    (_set, options) => {
+      expect(
+        keeps(
+          `TYPE S : STRUCT p : REF_TO INT; END_STRUCT END_TYPE
+VAR_GLOBAL gp : REF_TO INT; gs : S; END_VAR
+FUNCTION FF : REF_TO INT
+VAR_IN_OUT io : REF_TO INT; END_VAR
+VAR_OUTPUT o : REF_TO INT; END_VAR
+VAR_EXTERNAL gp : REF_TO INT; gs : S; END_VAR
+VAR x : INT; ls : S; END_VAR
+FF := REF(x);
+io := REF(x);
+o := REF(x);
+gp := REF(x);
+gs.p := REF(x);
+ls.p := REF(x);
+END_FUNCTION
+PROGRAM Main
+VAR p, q : REF_TO INT; END_VAR
+q := FF(io := p, o => p);
+END_PROGRAM`,
+          options,
+        ),
+      ).toEqual([
+        kept("8:1", "FF", "X"),
+        kept("9:1", "IO", "X"),
+        kept("10:1", "O", "X"),
+        kept("11:1", "GP", "X"),
+        kept("12:1", "GS.P", "X"),
+      ]);
+    },
+  );
+
+  it("warns about inputs, elements, sums and local pointers to them", () => {
+    expect(
+      keeps(`FUNCTION FF : POINTER TO INT
+VAR_INPUT i : INT; END_VAR
+VAR p, q : POINTER TO INT; a : ARRAY[0..3] OF INT; END_VAR
+FF := ADR(i);
+p := ADR(a[1]); p := p + 2; q := p;
+FF := q;
+FF := ADR(p^);
+FF := ADR(a[2]) + 2;
+FF := SEL(i > 1, p, NULL);
+END_FUNCTION
+FUNCTION FR : REFERENCE TO INT
+VAR x : INT; r : REFERENCE TO INT REF= x; END_VAR
+FR REF= x;
+IF x > 1 THEN FR REF= r; END_IF
+END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO INT; r : REFERENCE TO INT; END_VAR
+p := FF(1); r REF= FR();
+END_PROGRAM`),
+    ).toEqual([
+      kept("4:1", "FF", "I"),
+      held("6:1", "FF", "Q"),
+      held("7:1", "FF", "P"),
+      kept("8:1", "FF", "A[...]"),
+      held("9:1", "FF", "P"),
+      kept("13:1", "FR", "X"),
+      held("14:15", "FR", "R"),
+    ]);
+  });
+
+  it("warns about members set in a METHOD, an accessor and a body's VAR_TEMP", () => {
+    expect(
+      keeps(
+        `FUNCTION_BLOCK FB
+VAR p : REFERENCE TO INT; pp : POINTER TO INT; END_VAR
+VAR_OUTPUT o : POINTER TO INT; END_VAR
+VAR_TEMP t : INT; END_VAR
+METHOD PUBLIC M : INT
+VAR x : INT; END_VAR
+p REF= x;
+THIS^.pp := ADR(x);
+END_METHOD
+PROPERTY PUBLIC Q : POINTER TO INT
+GET
+VAR z : INT; END_VAR
+Q := ADR(z);
+END_GET
+END_PROPERTY
+o := ADR(t);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FC EXTENDS FB
+METHOD PUBLIC M2 : INT
+VAR x : INT; END_VAR
+pp := ADR(x);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FC; pm : POINTER TO INT; END_VAR
+VAR_TEMP t : INT; END_VAR
+f(); pm := ADR(t);
+END_PROGRAM`,
+        { features: TWINCAT },
+      ).sort(),
+    ).toEqual(
+      [
+        kept("7:1", "P", "X"),
+        kept("8:1", "THIS.PP", "X"),
+        kept("13:1", "Q", "Z"),
+        kept("16:1", "O", "T"),
+        kept("21:1", "PP", "X"),
+        kept("27:6", "PM", "T"),
+      ].sort(),
+    );
+  });
+
+  it("says nothing about in/outs, globals, members, statics and what pointers reach", () => {
+    expect(
+      keeps(
+        `TYPE S : STRUCT p : POINTER TO INT; v : INT; r : REF_TO INT; END_STRUCT END_TYPE
+VAR_GLOBAL g : INT; gp : POINTER TO INT; END_VAR
+FUNCTION FF : POINTER TO INT
+VAR_IN_OUT io : INT; ss : S; aa : ARRAY[0..3] OF INT; END_VAR
+VAR_INPUT p : POINTER TO INT; r : REFERENCE TO INT; pa : POINTER TO ARRAY[0..3] OF INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_EXTERNAL g : INT; gp : POINTER TO INT; END_VAR
+VAR_STAT st1 : INT; END_VAR
+VAR q, q2, q3, q4 : POINTER TO INT; x : INT; pp : POINTER TO POINTER TO INT; ls : S; lr : REFERENCE TO INT; END_VAR
+FF := ADR(io); FF := ADR(ss.v); FF := ADR(aa[1]); FF := ADR(r); FF := p; FF := ADR(p^); FF := ADR(p[1]); FF := ADR(pa^[1]); FF := ADR(o); FF := ADR(g); FF := ADR(st1); gp := ADR(io); FF := ADR(ss.p^);
+q := ADR(x); q := p; FF := q;
+q2 := ADR(x); pp := ADR(q2); pp^ := p; FF := q2; pp^ := ADR(x);
+q3 := ADR(io); FF := q3; q4 := ADR(x); q4^ := 3;
+FF := ls.p; FF := ADR(ls.p^); lr REF= io; FF := ADR(lr);
+FF := p + (ADR(x) - ADR(x));
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR mm : INT; pm : POINTER TO INT; rm : REFERENCE TO INT; a : ARRAY[0..2] OF S; END_VAR
+VAR_INPUT i : INT; END_VAR
+METHOD PUBLIC M : POINTER TO INT
+VAR loc : POINTER TO INT; x : INT; END_VAR
+VAR_INST vi : INT; END_VAR
+M := ADR(vi); M := ADR(mm); pm := ADR(i); rm REF= mm; loc := ADR(mm); M := loc; a[1].p := ADR(mm); M := ADR(THIS^.mm); THIS^.pm := ADR(mm); rm := loc^; M := ADR(rm);
+pm := ADR(x); pm^ := 3; pm := 0;
+END_METHOD
+pm := ADR(mm);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : INT; p : POINTER TO INT; f : FB; s1 : S; aa : ARRAY[0..3] OF INT; END_VAR
+p := ADR(x); s1.p := ADR(x); p := FF(io := x, ss := s1, aa := aa, p := p, r := x, pa := ADR(aa)); f(); p := f.M();
+END_PROGRAM`,
+        { features: TWINCAT },
+      ),
+    ).toEqual([]);
+  });
+});

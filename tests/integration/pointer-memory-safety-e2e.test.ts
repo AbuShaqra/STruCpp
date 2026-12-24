@@ -286,6 +286,4 @@ END_PROGRAM`,
     );
     expect(stdout).toBe("1 1");
   });
-
-  //CASES
 });
