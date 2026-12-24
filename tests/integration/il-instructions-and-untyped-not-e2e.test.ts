@@ -215,11 +215,32 @@ const ACTION_CASES: Case[] = (
   sets: ["default", "TwinCAT"],
 }));
 
+/** `&` and `&N`, the signs of AND and ANDN. */
+const SIGN_CASES: Case[] = (
+  [
+    ["& b", 560],
+    ["&b", 560],
+    ["&N b", 4100],
+    ["& N", 4],
+    ["&N N", 4656],
+    ["&( b\nOR N\n)", 564],
+    ["&N( b\nOR N\n)", 4096],
+    ["&(\nb\n)", 560],
+    ["JMP L\nL: &N 255\nSHR 4", 288],
+  ] as Array<[string, number]>
+).map(([body, r]) => ({
+  name: JSON.stringify(body),
+  vars: "a : WORD := 16#1234; b : WORD := 16#0FF0; N : WORD := 16#F; r : WORD;",
+  body: `LD a\n${body}\nST r`,
+  want: { r },
+}));
+
 const CASES: Case[] = [
   ...NOT_CASES,
   ...LITERAL_CASES,
   ...SUPER_CASES,
   ...ACTION_CASES,
+  ...SIGN_CASES,
 ];
 
 const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
@@ -349,5 +370,26 @@ describe("refused", () => {
     ).toContain(
       "4:1 IL (Instruction List) is not supported in an ACTION: write its body in ST",
     );
+  });
+
+  it.each([
+    ["LD a\n&N\nST r", "2:1 &N needs an operand"],
+    ["LD a\n&( b\nST r", "2:1 The parenthesis of & is never closed"],
+    ["LD a\n&N a\n& zz\nST r", "3:3 Undeclared variable 'zz'"],
+    [
+      "LD a\n& b c\nST r",
+      "2:5 Unexpected 'c' in the operand of &: an IL instruction has one operand and a line of its own",
+    ],
+  ])("%j", (body, message) => {
+    for (const options of Object.values(SETS)) {
+      expect(
+        errorsOf(
+          "PROGRAM Main VAR a : WORD; b : WORD; c : WORD; r : WORD; END_VAR",
+          body,
+          "END_PROGRAM",
+          options,
+        ),
+      ).toEqual([message]);
+    }
   });
 });

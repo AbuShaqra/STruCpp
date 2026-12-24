@@ -127,10 +127,10 @@ const POU_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
 
 /**
  * The first token of an IL instruction line: an optional label ("name:") and
- * an IL operator keyword.
+ * an IL operator keyword or `&`, `&N`.
  */
 const IL_LINE_PATTERN = new RegExp(
-  `^\\s*(?:\\w+\\s*:\\s*)?(?:${[...IL_OPERATORS].join("|").replace("?", "\\?")})(?:\\s|\\(|$)`,
+  `^\\s*(?:\\w+\\s*:\\s*)?(?:&|(?:${[...IL_OPERATORS].join("|").replace("?", "\\?")})(?:\\s|\\(|$))`,
   "i",
 );
 
@@ -179,7 +179,8 @@ function pathEnd(text: string, at: number): number {
  * `:=` or `;` ends: `LD .k` and `LD [1, 2]` are instructions.
  */
 function startsStatement(text: string): boolean {
-  const head = /^\s*(?:\w+\s*:(?!=)\s*)?\w+\??/.exec(text)?.[0].length ?? 0;
+  const head =
+    /^\s*(?:\w+\s*:(?!=)\s*)?(?:\w+\??|&)/.exec(text)?.[0].length ?? 0;
   const next = head + text.slice(head).search(/\S/);
   if (next < head) return false;
   if (text[next] === "(") {

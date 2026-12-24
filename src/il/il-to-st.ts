@@ -79,12 +79,17 @@ function markOrigin(operand: string, line: number, column?: number): string {
   return `${ORIGIN_START}${at}${ORIGIN_LINE_END}${operand}${ORIGIN_END}`;
 }
 
+/** The operator of `instr` as the source writes it. */
+function writtenOperator(instr: ILInstruction): string {
+  return instr.written ?? instr.operator;
+}
+
 /**
  * The ST operator `op` of IL instruction `instr`, marked so that a diagnostic
  * of the operation goes to that instruction: at its operand, else its operator.
  */
 function markOperator(op: string, instr: ILInstruction): string {
-  const target = instr.operand ?? instr.operator;
+  const target = instr.operand ?? writtenOperator(instr);
   return `${ORIGIN_START}${instr.sourceLine}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
 }
 
@@ -333,7 +338,7 @@ class BlockConverter {
     }
     for (const { opening } of this.deferred) {
       this.error(
-        `The parenthesis of ${opening.operator} is never closed`,
+        `The parenthesis of ${writtenOperator(opening)} is never closed`,
         opening.sourceLine,
       );
     }
@@ -423,7 +428,7 @@ class BlockConverter {
     let inner = this.accumulator;
     if (inner === undefined) {
       this.error(
-        `The parenthesis of ${opened.opening.operator} holds no value`,
+        `The parenthesis of ${writtenOperator(opened.opening)} holds no value`,
         line,
       );
     }

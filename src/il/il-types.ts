@@ -131,6 +131,8 @@ export interface ILInstruction {
   label?: string | undefined;
   /** The IL operator */
   operator: ILOperator;
+  /** The operator as the source writes it, when that is a sign: `&`, `&N`. */
+  written?: string;
   /** Labels directly after `label`, on lines of their own. */
   moreLabels?: string[];
   /** Optional operand (variable name, literal, label name for jumps) */

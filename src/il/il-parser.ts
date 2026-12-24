@@ -71,7 +71,14 @@ const CALLS: ReadonlySet<ILOperator> = new Set<ILOperator>([
 ]);
 
 /** An IL operator, a function (`F`, `NS.F`) or a method (`fb.M`). */
-const OPERATOR_TOKEN = /^(ST\?|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?=$|[\s(])/i;
+const OPERATOR_TOKEN =
+  /^(ST\?(?=$|[\s(])|&N(?=$|[\s(])|&|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?=$|[\s(]))/i;
+
+/** The operators written as signs. */
+const SIGNS: ReadonlyMap<string, ILOperator> = new Map([
+  ["&", "AND"],
+  ["&N", "ANDN"],
+]);
 
 /** An instance: `f`, `s.f`, `fbs[i, 1]`, `p^`, `THIS^.f`. */
 const INSTANCE = /^[A-Za-z_]\w*(?:\s*\.\s*\w+|\s*\^|\s*\[.*\])*$/;
@@ -280,7 +287,8 @@ export function parseILBody(
 
     const tokenMatch = OPERATOR_TOKEN.exec(line);
     const token = tokenMatch?.[1] ?? "";
-    const known = IL_OPERATORS.has(token.toUpperCase());
+    const sign = SIGNS.get(token.toUpperCase());
+    const known = sign !== undefined || IL_OPERATORS.has(token.toUpperCase());
 
     // The operand of `AND(` on the line below it
     if (opened !== undefined && !labelMatch && !known) {
@@ -290,7 +298,14 @@ export function parseILBody(
       if (token === "" || rest === "" || rest.startsWith("(")) {
         if (unbalanced(line) !== undefined) {
           errorAt("Unbalanced parentheses in an IL operand");
-        } else if (isOperand(line, written.operator, "value", columnOf(line))) {
+        } else if (
+          isOperand(
+            line,
+            written.written ?? written.operator,
+            "value",
+            columnOf(line),
+          )
+        ) {
           written.operand = line;
           written.operandLine = sourceLine;
         }
@@ -306,8 +321,12 @@ export function parseILBody(
 
     // An identifier that is no operator is a function, which takes the
     // accumulator as its first argument: `BCD_TO_INT`, `LIMIT 4, 10`
-    const operator = known ? (token.toUpperCase() as ILOperator) : "FUNC_CALL";
+    const operator =
+      sign ?? (known ? (token.toUpperCase() as ILOperator) : "FUNC_CALL");
+    /** The operator as messages name it. */
+    const named = sign === undefined ? operator : token.toUpperCase();
     const instr: ILInstruction = { operator, operand: undefined, sourceLine };
+    if (sign !== undefined) instr.written = named;
     if (pending.length > 0) {
       instr.label = pending[0];
       if (pending.length > 1) instr.moreLabels = pending.slice(1);
@@ -424,7 +443,7 @@ export function parseILBody(
 
     if (rest === "") {
       errorAt(
-        `${operator} needs ${JUMPS.has(operator) ? "a label" : "an operand"}`,
+        `${named} needs ${JUMPS.has(operator) ? "a label" : "an operand"}`,
       );
       continue;
     }
@@ -432,7 +451,7 @@ export function parseILBody(
     if (balance !== undefined) {
       errorAt(
         balance === "open"
-          ? `The parenthesis in the operand of ${operator} is not closed on its line`
+          ? `The parenthesis in the operand of ${named} is not closed on its line`
           : `Unexpected closing parenthesis: write it on a line of its own`,
         rest,
       );
@@ -448,7 +467,7 @@ export function parseILBody(
       continue;
     }
     const use = READS.has(operator) ? "value" : "target";
-    if (isOperand(rest, operator, use, column)) instr.operand = rest;
+    if (isOperand(rest, named, use, column)) instr.operand = rest;
   }
 
   const declared = new Set(labels.map((l) => l.name.toUpperCase()));

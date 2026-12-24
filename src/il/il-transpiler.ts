@@ -308,7 +308,8 @@ function ilOperandOffset(line: string, operand: string): number {
   const code = line.toUpperCase();
   const label = /^\s*[A-Z_][A-Z0-9_]*\s*:(?!=)/.exec(code)?.[0].length ?? 0;
   const operator =
-    /^\s*[A-Z_][A-Z0-9_]*/.exec(code.slice(label))?.[0].length ?? 0;
+    /^\s*(?:&N(?![A-Z0-9_])|&|[A-Z_][A-Z0-9_]*)/.exec(code.slice(label))?.[0]
+      .length ?? 0;
   const word = /[A-Za-z0-9_]/;
   const want = operand.toUpperCase();
   const find = (from: number): number => {
