@@ -52,6 +52,12 @@ import {
 } from "./project-model.js";
 import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
+import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
+import {
+  globalConstantDeclaration,
+  globalConstantType,
+  normalizedGlobalConstants,
+} from "./global-constants.js";
 import {
   rewriteAmbiguousRefCalls,
   SemanticAnalyzer,
@@ -2232,6 +2238,8 @@ interface PipelineResult {
   warnings: CompileError[];
   allArchives: StlibArchive[];
   mergedOptions: CompileOptions;
+  /** The names of the global constants as given, where not in upper case (set once analysis ran). */
+  constantSpellings?: readonly string[];
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
   /** True when the resolved dialect has the feature fb_exit. */
@@ -2301,6 +2309,10 @@ function runPipeline(
 ): PipelineResult {
   const mergedOptions = { ...defaultOptions, ...options };
   validateCompileOptions(mergedOptions);
+  // A copy: the libraries' constants are added below
+  mergedOptions.globalConstants = normalizedGlobalConstants(
+    mergedOptions.globalConstants ?? {},
+  );
   const errors: CompileError[] = [];
   if (mergedOptions.libraries !== undefined) {
     const named = withRecordedCppNames(
@@ -3829,6 +3841,7 @@ function runPipeline(
         .archives,
       parseErrorsByFile.size > 0,
       mergedOptions.globalConstants,
+      stringDefaultLength,
     );
     projectModel = projectModelResult.model;
     for (const err of projectModelResult.errors) {
@@ -3896,16 +3909,10 @@ function runPipeline(
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.
+  const constants = mergedOptions.globalConstants;
   for (const archive of allArchives) {
-    if (archive.globalConstants) {
-      if (!mergedOptions.globalConstants) {
-        mergedOptions.globalConstants = {};
-      }
-      for (const [key, value] of Object.entries(archive.globalConstants)) {
-        if (!(key in mergedOptions.globalConstants)) {
-          mergedOptions.globalConstants[key] = value;
-        }
-      }
+    for (const [name, value] of Object.entries(archive.globalConstants ?? {})) {
+      constants[name.toUpperCase()] ??= value;
     }
   }
 
@@ -3934,25 +3941,19 @@ function runPipeline(
       settleLibraryAliases(tables);
     }
     // Register global constants in symbol tables
-    if (mergedOptions.globalConstants) {
+    if (Object.keys(constants).length > 0) {
       tables ??= new SymbolTables();
-      tables.globalConstants = mergedOptions.globalConstants;
-      for (const name of Object.keys(mergedOptions.globalConstants)) {
-        try {
-          tables.globalScope.define({
-            name,
-            kind: "constant",
-            declaration:
-              undefined as unknown as import("./frontend/ast.js").VarDeclaration,
-            type: {
-              typeKind: "elementary",
-              name: "ULINT",
-              sizeBits: 64,
-            } as import("./frontend/ast.js").ElementaryType,
-          });
-        } catch {
-          // Ignore duplicate
-        }
+      tables.globalConstants = constants;
+      for (const [name, value] of Object.entries(constants)) {
+        // A library's declaration of the name wins
+        if (tables.globalScope.lookupLocal(name) !== undefined) continue;
+        tables.globalScope.define({
+          name,
+          kind: "constant",
+          supplied: true,
+          declaration: globalConstantDeclaration(name, value),
+          type: ELEMENTARY_TYPES[globalConstantType(value)]!,
+        });
       }
     }
     if (tables !== undefined) {
@@ -4105,6 +4106,12 @@ function runPipeline(
     warnings,
     allArchives,
     mergedOptions,
+    constantSpellings: [
+      options.globalConstants,
+      ...allArchives.map((a) => a.globalConstants),
+    ].flatMap((given) =>
+      Object.keys(given ?? {}).filter((name) => name !== name.toUpperCase()),
+    ),
     fbInit,
     fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
@@ -4835,6 +4842,7 @@ function generateCode(
     pouIncludes: pipeline.mergedOptions.pouIncludes ?? [],
     isTestBuild: pipeline.mergedOptions.isTestBuild ?? false,
     globalConstants: pipeline.mergedOptions.globalConstants ?? {},
+    constantSpellings: pipeline.constantSpellings ?? [],
     ...(pipeline.mergedOptions.emitChunkMarkers
       ? { emitChunkMarkers: true }
       : {}),

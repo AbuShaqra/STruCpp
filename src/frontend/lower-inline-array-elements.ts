@@ -450,7 +450,24 @@ function resolvedText(name: string, depth = 0): string | undefined {
       : type.name;
   return element === undefined
     ? undefined
-    : `ARRAY[${dims.join(", ")}] OF ${element}`;
+    : `ARRAY[${dims.join(", ")}] OF ${levelsText(type.referenceChain ?? [type.referenceKind])}${element}`;
+}
+
+/** `POINTER TO ` and the like, one per reference level. */
+function levelsText(
+  chain: ReadonlyArray<TypeReference["referenceKind"]>,
+): string {
+  return chain
+    .map((level) =>
+      level === "pointer_to"
+        ? "POINTER TO "
+        : level === "ref_to"
+          ? "REF_TO "
+          : level === "reference_to"
+            ? "REFERENCE TO "
+            : "",
+    )
+    .join("");
 }
 
 /** The spelling messages give `name`: as written, unless two sites differ. */
@@ -502,13 +519,17 @@ function libraryWritten(
     : t.elementTypeName;
   if (element === undefined) return undefined;
   const dims = t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ");
-  return `ARRAY[${dims}] OF ${element}`;
+  const length =
+    t.elementMaxLength === undefined ? "" : `(${t.elementMaxLength})`;
+  return `ARRAY[${dims}] OF ${levelsText(t.elementReferenceChain ?? [])}${element}${length}`;
 }
 
 /** The shape a library archive records for an ARRAY alias. */
 export interface LibraryElementType {
   arrayDimensions?: ReadonlyArray<{ start: number; end: number }>;
   elementTypeName?: string;
+  elementReferenceChain?: ReadonlyArray<TypeReference["referenceKind"]>;
+  elementMaxLength?: number | string;
   /** The base type of a subrange. */
   baseType?: string;
 }
@@ -682,14 +703,26 @@ export function sameInlineElementTypes(
   a: string,
   b: string,
   types: readonly TypeDeclaration[],
+  /** The types `a` names, when another compile unit declares them. */
+  typesOfA: readonly TypeDeclaration[] = types,
 ): boolean {
-  if (a.toUpperCase() === b.toUpperCase()) return true;
+  if (typesOfA === types && a.toUpperCase() === b.toUpperCase()) return true;
+  return (
+    withInlineElementShapes(a, typesOfA) === withInlineElementShapes(b, types)
+  );
+}
+
+/** `name` in upper case, each hoisted element in it as its resolved shape. */
+function withInlineElementShapes(
+  name: string,
+  types: readonly TypeDeclaration[],
+): string {
   const byName = new Map(
     types
       .filter((t) => t.inlineElement !== undefined)
       .map((t) => [t.name.toUpperCase(), t.definition] as const),
   );
-  if (byName.size === 0) return false;
+  if (byName.size === 0) return name.toUpperCase();
   const shapeOf = (name: string, depth: number): string | undefined => {
     const def = byName.get(name.toUpperCase());
     if (def?.kind !== "ArrayDefinition" || depth > 32) return undefined;
@@ -744,12 +777,15 @@ export function sameInlineElementTypes(
     if (inner !== undefined) inner = element.toUpperCase();
     return inner === undefined ? undefined : `[${dims.join(",")}]${inner}`;
   };
-  const canonical = (name: string): string =>
-    name
-      .replace(
-        /__INLINE_ELEMENT_[0-9A-Fa-f]{8}(?:_\d+)?/g,
-        (found) => shapeOf(found, 0) ?? found.toUpperCase(),
-      )
-      .toUpperCase();
-  return canonical(a) === canonical(b);
+  return name
+    .replace(
+      /__INLINE_ELEMENT_[0-9A-Fa-f]{8}(?:_\d+)?/g,
+      (found) => shapeOf(found, 0) ?? found.toUpperCase(),
+    )
+    .toUpperCase();
+}
+
+/** Whether `name` is a TYPE hoisted from the element of an array of arrays. */
+export function isInlineElementName(name: string): boolean {
+  return /^__INLINE_ELEMENT_[0-9A-F]{8}(?:_\d+)?$/i.test(name);
 }

@@ -26,9 +26,13 @@ import type {
   VariableExpression,
   FunctionCallExpression,
 } from "./frontend/ast.js";
+import { createDefaultSourceSpan } from "./frontend/ast.js";
 import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
-import { sameInlineElementTypes } from "./frontend/lower-inline-array-elements.js";
+import {
+  isInlineElementName,
+  sameInlineElementTypes,
+} from "./frontend/lower-inline-array-elements.js";
 import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
 import type {
@@ -49,7 +53,10 @@ import {
   writtenTypeName,
   type TypeLookup,
 } from "./frontend/inline-type-text.js";
-import { buildLibraryTypeDefinition } from "./library/library-loader.js";
+import {
+  buildLibraryTypeDefinition,
+  libraryGlobalType,
+} from "./library/library-loader.js";
 
 /** Names no TYPE, FUNCTION_BLOCK or INTERFACE may take (CHAR and WCHAR are free in TwinCAT). */
 const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
@@ -105,6 +112,9 @@ export interface ProjectVarDeclaration {
   name: string;
   typeName: string;
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
+  /** Set when that length is the dialect's default, none written. */
+  defaultLength?: true;
+  elementDefaultLength?: true;
   /**
    * Declared initialiser, kept as the AST expression.
    *
@@ -152,6 +162,9 @@ export interface VarExternalDeclaration {
   name: string;
   typeName: string;
   maxLength?: number | string;
+  /** Set when that length is the dialect's default, none written. */
+  defaultLength?: true;
+  elementDefaultLength?: true;
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
   elementReferenceChain?: ReferenceKind[];
@@ -339,6 +352,12 @@ export function toProjectVarDeclaration(
     ...(decl.type.maxLength !== undefined
       ? { maxLength: decl.type.maxLength }
       : {}),
+    ...(decl.type.defaultLength === true
+      ? { defaultLength: true as const }
+      : {}),
+    ...(decl.type.elementDefaultLength === true
+      ? { elementDefaultLength: true as const }
+      : {}),
     // Carry inline-array metadata through so codegen can rebuild
     // Array1D<T, L, U> instead of falling through to mapVarTypeToCpp's
     // IEC_${name} branch (which produces IEC___INLINE_ARRAY_<T>).
@@ -436,6 +455,7 @@ interface ArrayShape {
   elementTypeName?: string;
   elementReferenceChain?: ReferenceKind[];
   elementMaxLength?: number | string;
+  elementDefaultLength?: true;
 }
 
 /** A CONFIGURATION global as a VAR_EXTERNAL is compared with it. */
@@ -443,6 +463,7 @@ interface ExternalTarget extends ArrayShape {
   typeName: string;
   configName: string;
   maxLength?: number | string;
+  defaultLength?: true;
   referenceKind?: string;
   referenceChain?: ReferenceKind[];
 }
@@ -537,18 +558,112 @@ function referenceLevelsDiffer(
 export function externalTypeMismatch(
   target: Omit<ExternalTarget, "configName">,
   ext: Omit<ExternalTarget, "configName">,
-  types: CompilationUnit["types"],
+  types: readonly TypeDeclaration[],
   typeOf: TypeLookup,
   constants: LengthConstants = new Map(),
+  /** The types of `target`, when another compile unit declares it. */
+  targetTypes: readonly TypeDeclaration[] = types,
 ): string | undefined {
   const agree =
-    sameTypeNames(target.typeName, ext.typeName, types, typeOf) &&
+    sameTypeNames(target.typeName, ext.typeName, types, typeOf, targetTypes) &&
     !referenceLevelsDiffer(target, ext) &&
     !stringLengthsDiffer(target, ext, constants) &&
     !arrayShapesDiffer(target, ext, constants);
   return agree
     ? undefined
     : `expected '${declaredTypeText(target, typeOf)}' but found '${declaredTypeText(ext, typeOf)}'`;
+}
+
+/** The TYPEs `archive` hoisted from its arrays of arrays, a plain STRING in them of length `plain`. */
+function libraryInlineElements(
+  archive: StlibArchive,
+  plain: number,
+): TypeDeclaration[] {
+  return archive.manifest.types
+    .filter((t) => isInlineElementName(t.name))
+    .map((t) => ({
+      kind: "TypeDeclaration",
+      sourceSpan: createDefaultSourceSpan(),
+      name: t.name,
+      inlineElement: t.name,
+      definition: buildLibraryTypeDefinition(t, plain),
+    }));
+}
+
+/**
+ * externalTypeMismatch of a VAR_EXTERNAL and a library's global. A plain STRING
+ * has the default length of the dialect that compiled it: two plain ones agree.
+ */
+export function libraryExternalMismatch(
+  entry: LibraryGlobalEntry,
+  archive: StlibArchive,
+  ext: Omit<ExternalTarget, "configName">,
+  unitTypes: readonly TypeDeclaration[],
+  typeOf: TypeLookup,
+  /** The length this compile gives a plain STRING. */
+  plainLength: number,
+  constants: LengthConstants = new Map(),
+): string | undefined {
+  const plain = archive.manifest.stringDefaultLength;
+  const type = libraryGlobalType(entry, plain);
+  const declaration: VarDeclaration = {
+    kind: "VarDeclaration",
+    sourceSpan: type.sourceSpan,
+    names: [entry.name],
+    type,
+  };
+  const target = toProjectVarDeclaration(entry.name, declaration, {
+    kind: "VarBlock",
+    sourceSpan: type.sourceSpan,
+    blockType: "VAR_GLOBAL",
+    isConstant: false,
+    isRetain: false,
+    isNonRetain: false,
+    declarations: [declaration],
+  });
+  const written = {
+    outer: ext.maxLength !== undefined && ext.defaultLength !== true,
+    element:
+      ext.elementMaxLength !== undefined && ext.elementDefaultLength !== true,
+  };
+  if (
+    !written.outer &&
+    (target.maxLength === undefined || target.defaultLength === true)
+  ) {
+    delete target.maxLength;
+    if (ext.maxLength !== undefined) target.maxLength = ext.maxLength;
+  }
+  if (
+    !written.element &&
+    (target.elementMaxLength === undefined ||
+      target.elementDefaultLength === true)
+  ) {
+    delete target.elementMaxLength;
+    if (ext.elementMaxLength !== undefined) {
+      target.elementMaxLength = ext.elementMaxLength;
+    }
+  }
+  let mismatch: string | undefined;
+  for (const length of new Set([
+    plain ?? IEC_DEFAULT_STRING_LENGTH,
+    plainLength,
+  ])) {
+    const own = libraryInlineElements(archive, length);
+    const lookup: TypeLookup = (name) =>
+      typeOf(name) ??
+      own.find((t) => t.name.toUpperCase() === name.toUpperCase());
+    const found = externalTypeMismatch(
+      target,
+      ext,
+      unitTypes,
+      lookup,
+      constants,
+      own,
+    );
+    if (found === undefined) return undefined;
+    mismatch ??= found;
+  }
+  return mismatch;
 }
 
 /** Two STRING/WSTRING declarations of different lengths, a supplied constant by its value (the same name agrees). */
@@ -580,8 +695,9 @@ function sameTypeNames(
   b: string,
   types: readonly TypeDeclaration[],
   typeOf: TypeLookup,
+  typesOfA: readonly TypeDeclaration[] = types,
 ): boolean {
-  if (sameInlineElementTypes(a, b, types)) return true;
+  if (sameInlineElementTypes(a, b, types, typesOfA)) return true;
   const range = subrangeText(a, typeOf);
   return range !== undefined && range === subrangeText(b, typeOf);
 }
@@ -738,7 +854,7 @@ export class ProjectModelBuilder {
   /** Globals of the loaded libraries, by upper-case name. */
   private libraryGlobals = new Map<
     string,
-    { entry: LibraryGlobalEntry; library: string }
+    { entry: LibraryGlobalEntry; archive: StlibArchive }
   >();
   private readonly lengthConstants: LengthConstants;
   /** Types of the loaded libraries, by upper-case name. */
@@ -759,7 +875,10 @@ export class ProjectModelBuilder {
     };
   };
 
-  constructor(globalConstants: Readonly<Record<string, number>> = {}) {
+  constructor(
+    globalConstants: Readonly<Record<string, number>> = {},
+    private readonly plainStringLength: number = IEC_DEFAULT_STRING_LENGTH,
+  ) {
     this.lengthConstants = new Map(
       Object.entries(globalConstants).map(([k, v]) => [k.toUpperCase(), v]),
     );
@@ -787,7 +906,7 @@ export class ProjectModelBuilder {
         if (!this.libraryGlobals.has(key)) {
           this.libraryGlobals.set(key, {
             entry,
-            library: archive.manifest.name,
+            archive,
           });
         }
       }
@@ -1948,47 +2067,44 @@ export class ProjectModelBuilder {
       this.lengthConstants,
     );
     if (mismatch === undefined) return false;
+    this.addExternalMismatch(ext, ownerLabel, mismatch);
+    return true;
+  }
+
+  private addExternalMismatch(
+    ext: VarExternalDeclaration,
+    ownerLabel: string,
+    mismatch: string,
+  ): void {
     this.addError(
       `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: ${mismatch}`,
       ext.sourceSpan?.startLine ?? 0,
       ext.sourceSpan?.startCol ?? 0,
       ext.sourceSpan?.file,
     );
-    return true;
   }
 
   /** Validate a VAR_EXTERNAL against a library's global of the name; it is not a project global. */
   private validateLibraryExternal(
-    libraryGlobal: { entry: LibraryGlobalEntry; library: string },
+    libraryGlobal: { entry: LibraryGlobalEntry; archive: StlibArchive },
     ext: VarExternalDeclaration,
     ownerLabel: string,
   ): void {
     const entry = libraryGlobal.entry;
-    const target: ExternalTarget = {
-      typeName: entry.type,
-      configName: libraryGlobal.library,
-      ...(entry.maxLength !== undefined ? { maxLength: entry.maxLength } : {}),
-      ...(entry.referenceKind !== undefined
-        ? { referenceKind: entry.referenceKind }
-        : {}),
-      ...(entry.referenceChain !== undefined
-        ? { referenceChain: entry.referenceChain }
-        : {}),
-      ...(entry.arrayDimensions !== undefined
-        ? { arrayDimensions: entry.arrayDimensions }
-        : {}),
-      ...(entry.elementTypeName !== undefined
-        ? { elementTypeName: entry.elementTypeName }
-        : {}),
-      ...(entry.elementReferenceChain !== undefined
-        ? { elementReferenceChain: entry.elementReferenceChain }
-        : {}),
-      ...(entry.elementMaxLength !== undefined
-        ? { elementMaxLength: entry.elementMaxLength }
-        : {}),
-    };
     const span = ext.sourceSpan;
-    if (this.reportExternalMismatch(target, ext, ownerLabel)) return;
+    const mismatch = libraryExternalMismatch(
+      entry,
+      libraryGlobal.archive,
+      ext,
+      this.unit?.types ?? [],
+      this.typeOf,
+      this.plainStringLength,
+      this.lengthConstants,
+    );
+    if (mismatch !== undefined) {
+      this.addExternalMismatch(ext, ownerLabel, mismatch);
+      return;
+    }
     if (entry.constant === true && ext.constant !== true) {
       this.addError(
         `VAR_EXTERNAL '${ext.name}' names the VAR_GLOBAL CONSTANT '${entry.name}': declare it VAR_EXTERNAL CONSTANT`,
@@ -2136,6 +2252,12 @@ export class ProjectModelBuilder {
       ...(decl.type.maxLength !== undefined
         ? { maxLength: decl.type.maxLength }
         : {}),
+      ...(decl.type.defaultLength === true
+        ? { defaultLength: true as const }
+        : {}),
+      ...(decl.type.elementDefaultLength === true
+        ? { elementDefaultLength: true as const }
+        : {}),
       ...(decl.type.arrayDimensions !== undefined
         ? { arrayDimensions: decl.type.arrayDimensions }
         : {}),
@@ -2204,7 +2326,9 @@ export function buildProjectModel(
   libraries: readonly StlibArchive[] = [],
   syntaxErrors = false,
   globalConstants: Readonly<Record<string, number>> = {},
+  /** The length the dialect gives a STRING written without one. */
+  plainStringLength: number = IEC_DEFAULT_STRING_LENGTH,
 ): ProjectModelResult {
-  const builder = new ProjectModelBuilder(globalConstants);
+  const builder = new ProjectModelBuilder(globalConstants, plainStringLength);
   return builder.build(ast, libraries, syntaxErrors);
 }

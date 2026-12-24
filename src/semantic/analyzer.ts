@@ -128,6 +128,7 @@ import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
 import {
   STD_FUNCTIONS_LIBRARY,
   type LibraryFBEntry,
+  type LibraryGlobalEntry,
   type StlibArchive,
 } from "../library/library-manifest.js";
 import { DuplicateSymbolError, Scope, SymbolTables } from "./symbol-table.js";
@@ -208,7 +209,11 @@ import {
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
-import { writtenTypeName } from "../frontend/inline-type-text.js";
+import {
+  type TypeLookup,
+  writtenTypeName,
+} from "../frontend/inline-type-text.js";
+import { defaultStringLength } from "./string-default-length.js";
 import { KEYWORD_SPECS } from "../dialect/keywords.js";
 import { SYNTAX_FEATURE_CHECKS } from "./syntax-feature-checks.js";
 import {
@@ -260,6 +265,7 @@ import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
 import {
   exactTimeLiteralNanoseconds,
   externalTypeMismatch,
+  libraryExternalMismatch,
   parseDateLiteralToDays,
   parseDtLiteralToNs,
   parseTodLiteralToNs,
@@ -15472,6 +15478,30 @@ export class SemanticAnalyzer {
     return scope;
   }
 
+  /** The library's global `name` names where the sources declare none of it. */
+  private libraryGlobalOf(
+    name: string,
+    sourceAst: CompilationUnit | undefined,
+  ): { entry: LibraryGlobalEntry; archive: StlibArchive } | undefined {
+    const upper = name.toUpperCase();
+    const own = [
+      ...(sourceAst?.globalVarBlocks ?? []),
+      ...(sourceAst?.configurations ?? []).flatMap((c) => c.varBlocks),
+    ].some((b) =>
+      b.declarations.some((d) =>
+        d.names.some((n) => n.toUpperCase() === upper),
+      ),
+    );
+    if (own) return undefined;
+    for (const archive of this.symbolTables.resolvedLibraries) {
+      const entry = archive.manifest.globals?.find(
+        (g) => g.name.toUpperCase() === upper,
+      );
+      if (entry !== undefined) return { entry, archive };
+    }
+    return undefined;
+  }
+
   /**
    * A VAR_EXTERNAL of a SETUP or TEST names a global of the sources, of its
    * type. The test code then names that global (see withoutExternals).
@@ -15502,12 +15532,26 @@ export class SemanticAnalyzer {
           } else if (setupNames.has(name.toUpperCase())) {
             problem = `VAR_EXTERNAL '${name}' in ${where} is hidden by the variable '${name}' of SETUP; rename that variable`;
           } else if (symbol.declaration?.type !== undefined) {
-            const mismatch = externalTypeMismatch(
-              toProjectVarDeclaration(name, symbol.declaration, block),
-              toProjectVarDeclaration(name, decl, block),
-              types,
-              (n) => this.symbolTables.lookupType(n)?.declaration,
-            );
+            const ext = toProjectVarDeclaration(name, decl, block);
+            const typeOf: TypeLookup = (n) =>
+              this.symbolTables.lookupType(n)?.declaration;
+            const library = this.libraryGlobalOf(name, sourceAst);
+            const mismatch =
+              library === undefined
+                ? externalTypeMismatch(
+                    toProjectVarDeclaration(name, symbol.declaration, block),
+                    ext,
+                    types,
+                    typeOf,
+                  )
+                : libraryExternalMismatch(
+                    library.entry,
+                    library.archive,
+                    ext,
+                    types,
+                    typeOf,
+                    defaultStringLength(this.features),
+                  );
             if (mismatch !== undefined) {
               problem = `Type mismatch for VAR_EXTERNAL '${name}' in ${where}: ${mismatch}`;
             }

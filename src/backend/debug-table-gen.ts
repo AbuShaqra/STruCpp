@@ -1777,6 +1777,8 @@ export function generateDebugTable(
   // reaches the underlying IEC storage the debugger reads/writes directly —
   // no configuration-instance prefix (see codegen.ts emitFileScopeGlobals,
   // iec_global.hpp).
+  // Qualified: the constants of debug_table.hpp would hide a global of their name
+  const globalNamespace = `::${getProjectNamespace(projectModel)}::`;
   const seenGlobals = new Set<string>();
   for (const config of ast.configurations) {
     for (const block of config.varBlocks) {
@@ -1790,7 +1792,7 @@ export function generateDebugTable(
           seenGlobals.add(key);
           visitTypeRef(
             key,
-            `${globalCppName(varName)}.value`,
+            `${globalNamespace}${globalCppName(varName)}.value`,
             decl.type,
             applyBlockFlags(0, block),
           );
@@ -1832,7 +1834,7 @@ export function generateDebugTable(
           inDecl(path, () =>
             visitTypeRef(
               path,
-              globalCppName(varName),
+              `${globalNamespace}${globalCppName(varName)}`,
               decl.type,
               applyBlockFlags(0, block),
             ),

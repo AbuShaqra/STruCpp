@@ -70,6 +70,7 @@ import {
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { globalConstantType } from "../global-constants.js";
 import {
   accessIndices,
   dividesMixedSigns,
@@ -737,6 +738,9 @@ export interface CodeGenOptions {
 
   /** Global constants injected as constexpr into the header preamble (before namespace) */
   globalConstants: Record<string, number>;
+
+  /** The names of `globalConstants` as given, where that is not upper case: inline C++ may use them. */
+  constantSpellings?: readonly string[];
 
   /** ST source filename for #line directives (default: "main.st") */
   fileName: string;
@@ -4465,6 +4469,19 @@ export class CodeGenerator {
     };
   }
 
+  /** The `constantSpellings` the inline C++ of the program or of a library names. */
+  private spellingsInlineCodeUses(): string[] {
+    const names = new Set(this.options.constantSpellings ?? []);
+    if (names.size === 0) return [];
+    const code = [
+      ...externalCodeLines(this.ast),
+      ...this.libraryEmissions.flatMap(({ archive }) =>
+        (archive.chunks ?? []).flatMap((c) => [c.header, c.cpp]),
+      ),
+    ].join("\n");
+    return [...names].filter((name) => new RegExp(`\\b${name}\\b`).test(code));
+  }
+
   /** Undefines the C macros the program and its libraries use as names (`INT_MAX`). */
   private undefineCMacros(): void {
     const used = new Set<string>();
@@ -4589,7 +4606,14 @@ export class CodeGenerator {
       this.emitHeader("");
       this.emitHeader("// Global constants");
       for (const [name, value] of globalConsts) {
-        this.emitHeader(`constexpr size_t ${name} = ${value};`);
+        this.emitHeader(
+          globalConstantType(value) === "DINT"
+            ? `constexpr int32_t ${name} = ${value};`
+            : `constexpr int64_t ${name} = ${value}LL;`,
+        );
+      }
+      for (const name of this.spellingsInlineCodeUses()) {
+        this.emitHeader(`constexpr auto ${name} = ${name.toUpperCase()};`);
       }
     }
 
@@ -30594,6 +30618,8 @@ export class CodeGenerator {
    */
   protected resolveVariableBaseName(name: string): string {
     const upper = name.toUpperCase();
+    const supplied = this.suppliedConstant(upper);
+    if (supplied !== undefined) return supplied;
     if (
       this.programExternals.has(upper) &&
       externalPointerName(name) !== name
@@ -30620,6 +30646,27 @@ export class CodeGenerator {
       return name;
     }
     return globalCppName(name);
+  }
+
+  /** The value of a constant given beside the sources, as a variable of its type; undefined for any other name. */
+  private suppliedConstant(upper: string): string | undefined {
+    const value = this.options.globalConstants[upper];
+    if (
+      value === undefined ||
+      this.currentScopeVarTypes.has(upper) ||
+      this.isCurrentFunctionResult(upper) ||
+      this.inheritedMemberTypeName(upper) !== undefined
+    ) {
+      return undefined;
+    }
+    const symbol = this._symbolTables?.globalScope.lookup(upper);
+    if (
+      symbol !== undefined &&
+      !(symbol.kind === "constant" && symbol.supplied === true)
+    ) {
+      return undefined;
+    }
+    return `static_cast<IEC_${globalConstantType(value)}>(::${upper})`;
   }
 
   /**

@@ -84,6 +84,7 @@ import {
   resolveDialect,
 } from "../dialect.js";
 import { isGlobalListName } from "../semantic/global-lists.js";
+import { globalConstantProblem } from "../global-constants.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import { nodeDialectIO } from "./dialect-io.js";
 import {
@@ -898,8 +899,8 @@ function checkDialect(options: CLIOptions): void {
 
 /**
  * Parse a `-D` value, `NAME` or `NAME=VALUE`. Every name is a conditional
- * pragma define (`''` for a bare name); a VALUE that parses as an integer
- * also defines a global constant. Returns a usage message for a bad name.
+ * pragma define (`''` for a bare name); an integer VALUE also defines a
+ * global constant. Returns a usage message for a bad name or value.
  */
 function parseDefine(
   input: string,
@@ -917,8 +918,10 @@ function parseDefine(
   }
   const text = input.substring(eqIdx + 1);
   pragmaDefines[name] = text;
-  const value = parseInt(text, 10);
-  if (!isNaN(value)) {
+  if (/^[+-]?\d+$/.test(text)) {
+    const value = Number(text);
+    const problem = globalConstantProblem(name, value);
+    if (problem !== undefined) return `-D ${input}: ${problem}`;
     defines[name] = value;
   }
   return undefined;
