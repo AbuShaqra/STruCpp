@@ -396,6 +396,17 @@ END_PROGRAM
     ]);
   });
 
+  it("refuses a REAL constant as a label of another type", () => {
+    const source = `VAR_GLOBAL CONSTANT KR : REAL := 1.5; END_VAR
+${program("CASE i OF KR: x := 1; END_CASE")}`;
+    expect(check(source, DEFAULT)).toEqual({
+      errors: [
+        "CASE label of type REAL does not match the selector of type INT",
+      ],
+      warnings: [],
+    });
+  });
+
   it("leaves labels of the type and arithmetic selectors alone", () => {
     expect(
       check(

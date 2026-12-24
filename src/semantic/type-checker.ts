@@ -40017,6 +40017,8 @@ export class TypeChecker {
       return;
     }
     const named = this.namedLabelValue(value, scope);
+    // A REAL constant, refused as a label of another type
+    if (named !== undefined && !Number.isSafeInteger(named)) return;
     const number =
       exactIntegerValue(value) ??
       (named === undefined
