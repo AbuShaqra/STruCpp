@@ -81,6 +81,7 @@ const EXPECTED_FEATURES = [
   "st_actions",
   "statement_labels",
   "strict_enumerations",
+  "string_byte_index",
   "string_default_80",
   "string_length_expressions",
   "string_reference_lengths",

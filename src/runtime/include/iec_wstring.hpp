@@ -526,6 +526,66 @@ inline IECWStringVar<MaxLen>& iec_var_at(IECWStringVar<MaxLen>& target) noexcept
 }
 
 
+/** The WORDs of a string, counted from 0 up to its declared length, its end mark included. */
+template<size_t MaxLen, bool Const>
+class IECWStringUnits {
+    using string_type = std::conditional_t<Const, const IECWString<MaxLen>, IECWString<MaxLen>>;
+    using unit_type = std::conditional_t<Const, const IECVar<WORD_t>, IECVar<WORD_t>>;
+    string_type* text_;
+
+public:
+    explicit IECWStringUnits(string_type& text) noexcept : text_(&text) {}
+    unit_type& at(int64_t index) const {
+        static_assert(sizeof(IECVar<WORD_t>) == sizeof(char16_t) && alignof(IECVar<WORD_t>) == alignof(char16_t),
+                      "a WORD must have the layout of a character");
+        if (index < 0 || static_cast<uint64_t>(index) > MaxLen) {
+            iec_string_index_fault();
+        }
+        return reinterpret_cast<unit_type&>(text_->data()[index]);
+    }
+};
+template<size_t MaxLen>
+inline IECWStringUnits<MaxLen, false> iec_string_units(IECWString<MaxLen>& text) noexcept {
+    return IECWStringUnits<MaxLen, false>(text);
+}
+template<size_t MaxLen>
+inline IECWStringUnits<MaxLen, true> iec_string_units(const IECWString<MaxLen>& text) noexcept {
+    return IECWStringUnits<MaxLen, true>(text);
+}
+template<size_t MaxLen>
+inline IECWStringUnits<MaxLen, false> iec_string_units(IECWStringVar<MaxLen>& text) noexcept {
+    return IECWStringUnits<MaxLen, false>(reinterpret_cast<IECWString<MaxLen>&>(text));
+}
+template<size_t MaxLen>
+inline IECWStringUnits<MaxLen, true> iec_string_units(const IECWStringVar<MaxLen>& text) noexcept {
+    return IECWStringUnits<MaxLen, true>(reinterpret_cast<const IECWString<MaxLen>&>(text));
+}
+/** The same of a string value (a shared string read, a PROPERTY), which it keeps. */
+template<size_t MaxLen>
+class IECWStringUnitsOf {
+    IECWString<MaxLen> text_;
+
+public:
+    explicit IECWStringUnitsOf(const IECWString<MaxLen>& text) noexcept : text_(text) {}
+    IECVar<WORD_t> at(int64_t index) const { return IECWStringUnits<MaxLen, true>(text_).at(index); }
+};
+template<size_t MaxLen>
+inline IECWStringUnitsOf<MaxLen> iec_string_units(IECWString<MaxLen>&& text) noexcept {
+    return IECWStringUnitsOf<MaxLen>(text);
+}
+template<size_t MaxLen>
+inline IECWStringUnitsOf<MaxLen> iec_string_units(const IECWString<MaxLen>&& text) noexcept {
+    return IECWStringUnitsOf<MaxLen>(text);
+}
+template<size_t MaxLen>
+inline IECWStringUnitsOf<MaxLen> iec_string_units(IECWStringVar<MaxLen>&& text) noexcept {
+    return IECWStringUnitsOf<MaxLen>(reinterpret_cast<const IECWString<MaxLen>&>(text));
+}
+template<size_t MaxLen>
+inline IECWStringUnitsOf<MaxLen> iec_string_units(const IECWStringVar<MaxLen>&& text) noexcept {
+    return IECWStringUnitsOf<MaxLen>(reinterpret_cast<const IECWString<MaxLen>&>(text));
+}
+
 using WSTRING_VAR = IECWStringVar<254>;
 
 /** `p^ := v` or `r := v`: up to its terminator only, as the variable behind the address may be a shorter one. */

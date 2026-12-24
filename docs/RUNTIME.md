@@ -267,7 +267,9 @@ debugger hosts a CHAR leaf is a `TAG_BYTE` leaf of 1 byte and a WCHAR leaf a
 and `uint16` wire formats. `IECStringVar::at(i)` and `IECWStringVar::at(i)`
 give the i-th character, 1-based, and raise the out-of-bounds error
 (`std::out_of_range`, or `iec_runtime_fault(IecFault::ArrayBounds)` without
-exceptions) outside the current length.
+exceptions) outside the current length. With the feature `string_byte_index`
+generated code indexes `iec_string_units(s)` instead: an `IEC_BYTE&` or
+`IEC_WORD&` of the text, from 0 to the declared length.
 
 ## String Types (`iec_string.hpp`, `iec_wstring.hpp`)
 

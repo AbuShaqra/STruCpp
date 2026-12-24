@@ -368,6 +368,48 @@ struct union_traits<IECWStringVar<N>, void>
     }
 };
 
+namespace detail {
+/** The type and number of the units of a string member: BYTEs or WORDs. */
+template<typename W> struct union_string_unit {};
+template<std::size_t N> struct union_string_unit<IECString<N>> {
+    using type = BYTE_t;
+    static constexpr std::size_t max = N;
+};
+template<std::size_t N> struct union_string_unit<IECStringVar<N>> : union_string_unit<IECString<N>> {};
+template<std::size_t N> struct union_string_unit<IECWString<N>> {
+    using type = WORD_t;
+    static constexpr std::size_t max = N;
+};
+template<std::size_t N> struct union_string_unit<IECWStringVar<N>> : union_string_unit<IECWString<N>> {};
+}  // namespace detail
+
+/** The units of a string member, counted from 0 up to its declared length. */
+template<typename U, std::size_t Max>
+class union_string_units {
+    unsigned char* bytes_;
+
+public:
+    explicit union_string_units(unsigned char* bytes) noexcept : bytes_(bytes) {}
+    union_scalar<IECVar<U>, union_at> at(int64_t index) const {
+        if (index < 0 || static_cast<uint64_t>(index) > Max) {
+            iec_string_index_fault();
+        }
+        return union_scalar<IECVar<U>, union_at>(bytes_ + static_cast<std::size_t>(index) * sizeof(U));
+    }
+};
+template<typename W, typename Loc, typename Unit = detail::union_string_unit<W>, typename U = typename Unit::type>
+inline union_string_units<U, Unit::max> iec_string_units(const union_scalar<W, Loc>& member) noexcept {
+    return union_string_units<U, Unit::max>(const_cast<unsigned char*>(member.union_addr()));
+}
+template<typename W, typename Loc, typename Unit = detail::union_string_unit<W>, typename U = typename Unit::type>
+inline union_string_units<U, Unit::max> iec_string_units(union_scalar<W, Loc>& member) noexcept {
+    return iec_string_units(static_cast<const union_scalar<W, Loc>&>(member));
+}
+template<typename W, typename Loc, typename Unit = detail::union_string_unit<W>, typename U = typename Unit::type>
+inline union_string_units<U, Unit::max> iec_string_units(union_scalar<W, Loc>&& member) noexcept {
+    return iec_string_units(static_cast<const union_scalar<W, Loc>&>(member));
+}
+
 /** Member declared through an alias of an elementary or enumeration type (plain T). */
 template<typename T>
 struct union_traits<T, std::enable_if_t<(std::is_arithmetic<T>::value &&

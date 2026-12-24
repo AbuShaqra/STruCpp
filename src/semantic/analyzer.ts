@@ -8022,6 +8022,63 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * The type whose bit the first numeric field of `steps` selects, through
+   * its indexes; undefined where a step is not known here.
+   */
+  private indexedBitBase(
+    declared: TypeReference,
+    steps: readonly AccessStep[],
+    ast: CompilationUnit,
+  ): string | undefined {
+    let name = declared.name;
+    let pointer = isPointerLevel(declared.referenceKind);
+    for (const step of steps) {
+      if (step.kind === "field" && /^\d+$/.test(step.name)) return name;
+      if (step.kind === "dereference" || (pointer && step.kind !== "field")) {
+        // `p^`, `p[i]`: the target
+        if (!pointer) return undefined;
+        pointer = false;
+      } else if (step.kind === "field") {
+        const field = resolveFieldDeclaration(name, step.name, ast)?.type;
+        if (field === undefined || pointer) return undefined;
+        name = field.name;
+        pointer = isPointerLevel(field.referenceKind);
+      } else {
+        const text = this.stringBaseName(name);
+        if (text !== undefined) {
+          if (!hasFeature(this.features, FEATURES.string_byte_index)) {
+            return undefined;
+          }
+          name = text === "STRING" ? "BYTE" : "WORD";
+        } else {
+          const element = resolveArrayElementType(name, ast);
+          if (element === undefined) return undefined;
+          name = element;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** STRING or WSTRING where `name` is one, through aliases. */
+  private stringBaseName(name: string): "STRING" | "WSTRING" | undefined {
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      if (upper === "STRING" || upper === "WSTRING") return upper;
+      const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        isPointerLevel(def.referenceKind)
+      ) {
+        return undefined;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /**
    * Check bit access bounds on a variable expression.
    * Detects patterns like `var.31` where 31 exceeds the bit width of var's type.
    */
@@ -8029,6 +8086,7 @@ export class SemanticAnalyzer {
     expr: {
       name: string;
       fieldAccess: string[];
+      accessChain?: AccessStep[];
       sourceSpan: { startLine: number; startCol: number; file?: string };
     },
     varTypeMap: Map<string, TypeReference>,
@@ -8036,6 +8094,7 @@ export class SemanticAnalyzer {
     hasSubscripts: boolean,
   ): void {
     if (expr.fieldAccess.length === 0) return;
+    const indexed = hasSubscripts ? expr.accessChain : undefined;
 
     // Find the first numeric field access (bit index)
     for (let i = 0; i < expr.fieldAccess.length; i++) {
@@ -8048,8 +8107,16 @@ export class SemanticAnalyzer {
       let typeName = varTypeMap.get(expr.name.toUpperCase())?.name;
       if (!typeName) return;
 
-      // If the variable has subscripts (array indexing), resolve to the element type
-      if (i === 0 && hasSubscripts) {
+      if (indexed !== undefined) {
+        typeName = this.indexedBitBase(
+          varTypeMap.get(expr.name.toUpperCase())!,
+          indexed,
+          ast,
+        );
+        if (typeName === undefined) return;
+      } else if (i === 0 && hasSubscripts) {
+        // If the variable has subscripts (array indexing), resolve to the element type
+
         const elemType = resolveArrayElementType(typeName, ast);
         if (elemType) {
           typeName = elemType;
@@ -8059,7 +8126,7 @@ export class SemanticAnalyzer {
       }
 
       // Walk intermediate fields to resolve the type
-      for (let j = 0; j < i; j++) {
+      for (let j = 0; j < i && indexed === undefined; j++) {
         const intermediateField = expr.fieldAccess[j]!;
         if (/^\d+$/.test(intermediateField)) return; // Earlier bit access — skip
         typeName = resolveFieldType(typeName, intermediateField, ast);
@@ -14475,4 +14542,9 @@ function testMemberOf(
     fb = tables.lookupFunctionBlockBase(fb);
   }
   return undefined;
+}
+
+/** A POINTER TO or REF_TO level: `p[i]` and `p^` reach its target. */
+function isPointerLevel(kind: string | undefined): boolean {
+  return kind === "pointer_to" || kind === "ref_to";
 }

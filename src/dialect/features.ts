@@ -462,6 +462,11 @@ export const FEATURES = Object.freeze(
       summary: "an inline enumeration as an ARRAY element type",
       constructs: ["An inline enumeration as the element type of an ARRAY"],
     },
+    string_byte_index: {
+      docs: "`s[i]` of a STRING is a BYTE and of a WSTRING a WORD, counted from 0 up to the declared length; without it, Ed. 3's CHAR or WCHAR, counted from 1 up to the current length",
+      summary: "a STRING index that counts from 0 and gives a BYTE or WORD",
+      constructs: ["A constant STRING index outside 0 to the declared length"],
+    },
     sizeof_bounds: {
       docs: "`SIZEOF(T)` of a type or a variable in the bounds of an `ARRAY` or a subrange and in the constants they use, `ARRAY[0..4 * SIZEOF(ST_A)]`",
       summary: "SIZEOF of a type in a constant bound",

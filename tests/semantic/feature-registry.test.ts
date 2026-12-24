@@ -96,6 +96,7 @@ const EXPECTED_FEATURE_IDS = [
   "signed_negation",
   "inline_subranges",
   "inline_enum_elements",
+  "string_byte_index",
   "sizeof_bounds",
   "string_length_expressions",
   "same_width_comparison",
