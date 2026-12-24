@@ -318,8 +318,8 @@ END_PROGRAM`,
     const A = library("RA", "FUNCTION F : INT F := 1; END_FUNCTION");
     const B = library(
       "RB",
-      `FUNCTION F : INT F := 2; END_FUNCTION
-FUNCTION_BLOCK FB_D EXTENDS FB_BASE END_FUNCTION_BLOCK`,
+      `TYPE F : STRUCT a : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB_D EXTENDS FB_BASE VAR v : F; END_VAR END_FUNCTION_BLOCK`,
       [S],
     );
     const r = renameClashingDeclarations(
@@ -343,8 +343,8 @@ FUNCTION_BLOCK FB_D EXTENDS FB_BASE END_FUNCTION_BLOCK`,
     const A = library("RA", "FUNCTION F : INT F := 1; END_FUNCTION");
     const B = library(
       "RB2",
-      `FUNCTION F : INT F := 2; END_FUNCTION
-FUNCTION_BLOCK FB_D EXTENDS FB_BASE END_FUNCTION_BLOCK`,
+      `TYPE F : STRUCT a : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB_D EXTENDS FB_BASE VAR v : F; END_VAR END_FUNCTION_BLOCK`,
       [S],
     );
     const r = renameClashingDeclarations(

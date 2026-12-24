@@ -164,9 +164,11 @@ import {
   clashRenameRefusal,
   clashRenameTakenBy,
   clashRenamedName,
+  declaredBeside,
   declaredNameOfEmitted,
   renameClashingDeclarations,
   respellClashRenames,
+  withRecordedCppNames,
   type ClashRenames,
 } from "./library/clash-renames.js";
 import { lowerAnyInputs } from "./semantic/any-inputs.js";
@@ -1047,6 +1049,8 @@ function renameNeededClashes(
   archives: StlibArchive[],
   blocked: ReadonlyMap<string, OverrideMismatch>,
   renames: ClashRenames,
+  /** A library is being compiled: its dependencies keep their declared names. */
+  keepNames: boolean,
 ): CompileError[] {
   // A rename can make a renamed chunk's dependencies needed: a few rounds
   for (let round = 0; round < 8; round++) {
@@ -1087,7 +1091,7 @@ function renameNeededClashes(
       }
     }
     if (more.size === 0) return [];
-    const renamed = renameClashingDeclarations(archives, more);
+    const renamed = renameClashingDeclarations(archives, more, keepNames);
     archives.splice(0, archives.length, ...renamed.archives);
     for (const [lib, names] of more) {
       for (const n of names) addClashRename(renames, lib, n);
@@ -1354,7 +1358,7 @@ function libraryShadowErrors(
     ? []
     : [...shake.missing].map(([library, { name, needer: by }]) =>
         libraryError(
-          `Library '${by}', which this program uses, needs '${name}' of library '${library}', which is not loaded: load '${library}' too`,
+          `Library '${by}', which this program uses, needs '${declaredBeside(name, library)}' of library '${library}', which is not loaded: load '${library}' too`,
         ),
       );
   return [
@@ -1951,10 +1955,14 @@ function runPipeline(
 ): PipelineResult {
   const mergedOptions = { ...defaultOptions, ...options };
   validateCompileOptions(mergedOptions);
-  if (mergedOptions.libraries !== undefined) {
-    mergedOptions.libraries = dedupeStlibArchives(mergedOptions.libraries);
-  }
   const errors: CompileError[] = [];
+  if (mergedOptions.libraries !== undefined) {
+    const named = withRecordedCppNames(
+      dedupeStlibArchives(mergedOptions.libraries),
+    );
+    mergedOptions.libraries = named.archives;
+    errors.push(...named.errors.map(libraryError));
+  }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
   let projectModel: import("./project-model.js").ProjectModel | undefined;
@@ -2577,7 +2585,6 @@ function runPipeline(
         mergedOptions.libraries ?? [],
         {
           namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
-          libraryCompile: mergedOptions.cppNamesAsDeclared === true,
           ...(siblingNamespacesForWarnings !== undefined
             ? { siblings: siblingNamespacesForWarnings }
             : {}),
@@ -2689,14 +2696,16 @@ function runPipeline(
         mergedOptions.libraries ?? [],
       );
     }
+    // A library's archive records the names other archives declare: only
+    // their C++ names change
+    const recordCppNames = mergedOptions.cppNamesAsDeclared === true;
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
       {
-        // A library compile renames nothing: its archive would record the renamed names
-        ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
+        clashRenames,
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
         warn: (message, span) =>
           warnings.push({
@@ -2725,6 +2734,7 @@ function runPipeline(
       const renamed = renameClashingDeclarations(
         mergedOptions.libraries ?? [],
         clashRenames,
+        recordCppNames,
       );
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
@@ -2733,7 +2743,6 @@ function runPipeline(
     for (let round = 0; round < 8; round++) {
       const hiddenTypes: ClashRenames = new Map();
       if (
-        mergedOptions.cppNamesAsDeclared === true ||
         !hasFeature(dialect.features, FEATURES.library_namespaces) ||
         namespaceErrors.length > 0 ||
         !addHiddenLibraryTypes(ast, mergedOptions.libraries ?? [], hiddenTypes)
@@ -2743,6 +2752,7 @@ function runPipeline(
       const renamed = renameClashingDeclarations(
         mergedOptions.libraries ?? [],
         hiddenTypes,
+        recordCppNames,
       );
       // One it cannot rename stays as before
       if (renamed.errors.length > 0) break;
@@ -3361,16 +3371,14 @@ function runPipeline(
   }
 
   // A name the program needs from two libraries: each but the first one's renamed
-  if (
-    hasFeature(dialect.features, FEATURES.library_namespaces) &&
-    mergedOptions.cppNamesAsDeclared !== true
-  ) {
+  if (hasFeature(dialect.features, FEATURES.library_namespaces)) {
     errors.push(
       ...renameNeededClashes(
         ast,
         allArchives,
         overridden.blocked,
         clashRenames,
+        mergedOptions.cppNamesAsDeclared === true,
       ),
     );
   }
@@ -3894,6 +3902,9 @@ function compileOnce(
     ...(pipeline.symbolTables ? { symbolTables: pipeline.symbolTables } : {}),
     ...(pipeline.allArchives.length > 0
       ? { resolvedLibraries: pipeline.allArchives }
+      : {}),
+    ...(pipeline.mergedOptions.cppNamesAsDeclared === true
+      ? { usedLibraries: pipeline.mergedOptions.libraries ?? [] }
       : {}),
     ...(pipeline.libraryReexports !== undefined
       ? { libraryReexports: pipeline.libraryReexports }

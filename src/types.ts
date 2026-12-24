@@ -375,6 +375,13 @@ export interface CompileResult {
   libraryReexports?: readonly import("./library/library-merged-declarations.js").LibraryReexport[];
 
   /**
+   * With cppNamesAsDeclared: the libraries as this compile named them. One
+   * whose declaration it uses beside an earlier library's of the name records
+   * a `cppName` for it (clash-renames.ts).
+   */
+  usedLibraries?: readonly import("./library/library-manifest.js").StlibArchive[];
+
+  /**
    * Per-project debugger pointer-table C++ source. Write to
    * `generated_debug.cpp` in the build directory. Consumed by
    * strucpp::debug::handle_*() at runtime. See debug-table-gen.ts.

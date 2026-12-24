@@ -87,9 +87,9 @@ describe("library constants: namespaces, shadowing and held values", () => {
     expect(run(program("a : ARRAY[0..LA.N] OF INT;"), two, ns).errors).toEqual(
       [],
     );
-    expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual([
-      "'lb.N' names the 'N' of library lb, but library la also declares 'N' and its one is used; a name two libraries declare cannot be qualified",
-    ]);
+    expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual(
+      [],
+    );
     expect(run(program("a : ARRAY[0..N] OF INT;"), two, ns).errors).toEqual([
       "The bounds of an ARRAY must be integer constants: 'N' is declared by more than one library, so it carries no value here",
     ]);
@@ -225,16 +225,14 @@ END_FUNCTION_BLOCK`,
     ]);
   });
 
-  it("NS.N in a bound hidden by a variable is named once, as in an expression", () => {
+  it("NS.N in a bound is the library's beside a variable of the name", () => {
     expect(
       run(
         program("N : INT := 7; a : ARRAY[0..LC.N] OF INT;"),
         [lib("lc", LC)],
         ns,
       ).errors,
-    ).toEqual([
-      "'lc.N' names the 'N' of library lc, which a declaration of the same name hides here",
-    ]);
+    ).toEqual([]);
   });
 
   it("a CASE label naming a variable that hides a library constant is no constant", () => {

@@ -2192,7 +2192,7 @@ END_PROGRAM
     }
   });
 
-  it("records the legacy archive loaded after a shared archive as a qualification limit", () => {
+  it("qualifies the INTERFACE of a legacy archive loaded after a shared archive", () => {
     const legacy = compileStlib(
       [
         {
@@ -2255,13 +2255,7 @@ VAR i : Nsl.I_Shared; END_VAR
 END_PROGRAM
 `;
     const r = compile(source, { libraries: sharedFirst, ...ON });
-    expect(r.success).toBe(false);
-    expect(
-      r.errors.some(
-        (e) =>
-          e.message.includes("also declares 'I_Shared' and its one is used") &&
-          e.message.includes("cannot be qualified"),
-      ),
-    ).toBe(true);
+    expect(errorsOf(r)).toEqual([]);
+    expect(r.headerCode).toMatch(/IEC_ITF<I_SHARED__LEGACY> I;/);
   });
 });

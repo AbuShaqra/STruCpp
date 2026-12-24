@@ -361,7 +361,7 @@ VAR N : INT := 7; a : ARRAY[0..LC.N] OF INT; END_VAR
 END_PROGRAM
 `;
     expect(diagnostics(source, {}, [stripped]).errors).toEqual([
-      "'LC.N' names the 'N' of library lc, which a declaration of the same name hides here",
+      "The bounds of an ARRAY must be integer constants: 'lc.N' is a library constant, which carries no value here",
     ]);
     expect(diagnostics(source, { features: [] }, [stripped]).errors).toEqual([
       "Qualifying 'N' by the namespace of library lc needs the feature library_namespaces",

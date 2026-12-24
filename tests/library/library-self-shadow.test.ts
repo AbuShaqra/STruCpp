@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * A library being compiled that declares its own copy of a dependency
- * archive's declaration: its own declaration wins inside the library, while a
- * program shadowing a used dependency chunk is still refused.
+ * archive's declaration: its own declaration wins inside the library. A program
+ * shadowing a used dependency chunk keeps the two apart, or is refused without
+ * library_namespaces.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -77,10 +78,9 @@ describe("library compile self-declaration shadowing", () => {
     ).toContainEqual({ library: "Dep", name: "F_USE" });
   });
 
-  it("still refuses a program that shadows a dependency chunk it uses", () => {
+  it("keeps a program's INTERFACE apart from the one a dependency chunk uses", () => {
     const dep = dependencyLibrary();
-    const program = compile(
-      `INTERFACE I_Base
+    const source = `INTERFACE I_Base
 METHOD M : INT
 END_METHOD
 END_INTERFACE
@@ -88,9 +88,11 @@ PROGRAM Main
 VAR r : INT; END_VAR
 r := F_Use();
 END_PROGRAM
-`,
-      { libraries: [dep], ...ON },
-    );
+`;
+    const both = compile(source, { libraries: [dep], ...ON });
+    expect(both.errors).toEqual([]);
+    expect(both.headerCode).toMatch(/class FB_BASE : public I_BASE__DEP/);
+    const program = compile(source, { libraries: [dep] });
     expect(program.success).toBe(false);
     expect(
       program.errors.some(
