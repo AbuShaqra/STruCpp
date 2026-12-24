@@ -120,7 +120,8 @@ function isSuperCallWithArguments(
     stmt.call.kind === "FunctionCallExpression" &&
     stmt.call.functionName === "SUPER" &&
     stmt.call.instance === undefined &&
-    stmt.call.arguments.length > 0
+    (stmt.call.arguments.length > 0 ||
+      (stmt.call.omittedArguments?.length ?? 0) > 0)
   );
 }
 
@@ -204,6 +205,15 @@ function lowerCall(
     } else {
       before.push(assignment(superMember(arg.name, arg.sourceSpan), arg.value));
     }
+  }
+  // `SUPER^(x := )`: only its name is checked
+  for (const arg of stmt.call.omittedArguments ?? []) {
+    if (arg.name === undefined || params.has(arg.name.toUpperCase())) continue;
+    refuse(
+      `The base '${fb.extends ?? ""}' of '${fb.name}' has no input or output named '${spelling(arg.name, arg.sourceSpan)}'`,
+      arg,
+    );
+    failed = true;
   }
   if (failed) return undefined;
   const call: FunctionCallStatement = {

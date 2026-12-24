@@ -346,9 +346,13 @@ function qualifyExpression(
   qualify(expr, owners[0]!);
 }
 
+/** The inline enumeration each rewritten bare member was given. */
+const qualifiedMembers = new WeakMap<VariableExpression, TypeDeclaration>();
+
 /** Rewrite a bare member to `Type.Member`. */
 function qualify(expr: VariableExpression, type: TypeDeclaration): void {
   const member = expr.name;
+  qualifiedMembers.set(expr, type);
   expr.name = type.name;
   expr.fieldAccess = [member];
   expr.accessChain = [{ kind: "field", name: member }];
@@ -774,22 +778,6 @@ function variableTypes(
   return into;
 }
 
-/** Visit every VariableExpression under `node`, whatever its kind. */
-function qualifyTree(node: unknown, ctx: QualifyContext): void {
-  if (node === null || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) qualifyTree(item, ctx);
-    return;
-  }
-  const record = node as Record<string, unknown>;
-  if (record.kind === "VariableExpression") {
-    qualifyExpression(record as unknown as VariableExpression, ctx);
-  }
-  for (const [key, value] of Object.entries(record)) {
-    if (key !== "sourceSpan") qualifyTree(value, ctx);
-  }
-}
-
 function globalEnumMembers(
   types: readonly TypeDeclaration[],
 ): Map<string, string[]> {
@@ -814,13 +802,14 @@ function qualifyBody(
   resolved?: WeakSet<VariableExpression>,
 ): void {
   if (local.size === 0) return;
-  qualifyTree(node, {
+  const ctx: QualifyContext = {
     local,
     variables,
     globalMembers,
     errors,
     ...(resolved !== undefined ? { resolved } : {}),
-  });
+  };
+  walkVariables(node, (v) => qualifyExpression(v, ctx));
 }
 
 /**
@@ -1114,4 +1103,73 @@ export function lowerTestInlineTypes(
     );
   });
   return errors;
+}
+
+/**
+ * Give each bare member lowerTestInlineTypes qualified to the declared
+ * enumeration of `unit` its target has, as in a POU: `e := B` with `e : E1`.
+ */
+export function settleTestInlineMembers(
+  testFile: TestFile,
+  unit: CompilationUnit,
+): void {
+  const inline = testFile.inlineTypes ?? [];
+  if (inline.length === 0) return;
+  const whole = { ...unit, types: [...unit.types, ...inline] };
+  const globals = variableTypes(unit.globalVarBlocks, new Map());
+  for (const config of unit.configurations) {
+    variableTypes(config.varBlocks, globals);
+  }
+  const setupBlocks = testFile.setup?.varBlocks ?? [];
+  const settle = (node: unknown, blocks: readonly VarBlock[]): void => {
+    const bare = new Map<VariableExpression, TypeDeclaration>();
+    walkVariables(node, (v) => {
+      const type = qualifiedMembers.get(v);
+      const member = v.fieldAccess[0];
+      if (type === undefined || v.name !== type.name || member === undefined) {
+        return;
+      }
+      bare.set(v, type);
+      v.name = member;
+      v.fieldAccess = [];
+      delete v.accessChain;
+    });
+    if (bare.size === 0) return;
+    const resolved = new WeakSet<VariableExpression>();
+    qualifyByTarget(node, {
+      unit: whole,
+      varTypes: variableTypes(blocks, new Map(globals)),
+      inlineEnums: new Map(inline.map((d) => [d.name.toUpperCase(), d])),
+      resolved,
+    });
+    for (const [v, type] of bare) {
+      if (!resolved.has(v) && isBare(v)) qualify(v, type);
+    }
+  };
+  settle([setupBlocks, testFile.setup?.body], setupBlocks);
+  settle(testFile.teardown?.body, setupBlocks);
+  for (const tc of testFile.testCases) {
+    settle([tc.varBlocks, tc.body], [...setupBlocks, ...tc.varBlocks]);
+  }
+}
+
+/** Visit every VariableExpression under `node`, whatever its kind. */
+function walkVariables(
+  node: unknown,
+  visit: (v: VariableExpression) => void,
+): void {
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkVariables(item, visit);
+    return;
+  }
+  const record = node as Record<string, unknown>;
+  if (record.kind === "VariableExpression") {
+    visit(record as unknown as VariableExpression);
+  }
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== "sourceSpan" && key !== "resolvedType") {
+      walkVariables(value, visit);
+    }
+  }
 }

@@ -21,6 +21,7 @@ import {
 import { getTypeBits } from "./type-utils.js";
 import type {
   AccessStep,
+  BinaryExpression,
   CompilationUnit,
   EnumDefinition,
   Expression,
@@ -28,6 +29,7 @@ import type {
   FunctionCallExpression,
   InlineElementScope,
   LiteralExpression,
+  UnaryExpression,
   SubrangeDefinition,
   TypeReference,
   VarBlock,
@@ -1761,6 +1763,60 @@ class BoundResolver {
   }
 
   /**
+   * The integer operands of the bit operations in `expr` (`K AND 3`,
+   * `SHL(K, 2)` of an INT K), which take ANY_BIT (Ed. 3 Tables 30 and 31),
+   * each with its refusal: the one a statement gives.
+   */
+  integerBitOperands(
+    expr: Expression,
+  ): Array<{ operand: Expression; message: string }> {
+    const found: Array<{ operand: Expression; message: string }> = [];
+    const check = (name: string, operand: Expression): void => {
+      let inner = operand;
+      while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      const nested =
+        (inner.kind === "BinaryExpression" && BITWISE.has(inner.operator)) ||
+        (inner.kind === "UnaryExpression" && inner.operator === "NOT");
+      const type = nested ? undefined : this.writtenType(operand);
+      const range = type === undefined ? undefined : valueRange(type);
+      if (type === undefined || range === undefined) return;
+      if (type in BIT_STRING_BITS) return;
+      const shift = !BITWISE.has(name) && name !== "NOT";
+      // SHL of an unsigned integer is accepted in statements too
+      if (shift && range.min === 0n) return;
+      const width = range.max.toString(2).length + (range.min < 0n ? 1 : 0);
+      const bits = Object.keys(BIT_STRING_BITS).find(
+        (b) => BIT_STRING_BITS[b] === width,
+      );
+      found.push({
+        operand,
+        message: shift
+          ? `${name} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not ${type}; convert it with ${type}_TO_${bits ?? "WORD"}`
+          : `${name} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${type}; convert it with ${type}_TO_WORD or the like`,
+      });
+    };
+    walkAST(expr, (node) => {
+      if (node.kind === "BinaryExpression") {
+        const { operator, left, right } = node as BinaryExpression;
+        if (!BITWISE.has(operator)) return;
+        check(operator, left);
+        check(operator, right);
+      } else if (node.kind === "UnaryExpression") {
+        const { operator, operand } = node as UnaryExpression;
+        if (operator === "NOT") check(operator, operand);
+      } else if (node.kind === "FunctionCallExpression") {
+        const call = this.standardCall(node as FunctionCallExpression);
+        const name = (node as FunctionCallExpression).functionName;
+        const upper = name.toUpperCase();
+        if (call?.args === undefined) return;
+        if (/^(SHL|SHR|ROL|ROR|NOT)$/.test(upper)) check(upper, call.args[0]!);
+        else if (BITWISE.has(upper)) call.args.forEach((a) => check(upper, a));
+      }
+    });
+    return found;
+  }
+
+  /**
    * The integer or bit-string type `expr` is written with, or its constant's;
    * undefined for an untyped number, UNKNOWN_TYPE where it is not known.
    */
@@ -2455,6 +2511,7 @@ class BoundResolver {
 }
 
 /** Bit-string widths: a constant of one holds an unsigned value. */
+const BITWISE: ReadonlySet<string> = new Set(["AND", "OR", "XOR"]);
 const BIT_STRING_BITS: Readonly<Record<string, number>> = {
   BYTE: 8,
   WORD: 16,
@@ -2827,6 +2884,11 @@ export function resolveArrayBounds(
               "warning",
             ),
       );
+    }
+    if (options.hiddenConstantIsError === true) {
+      for (const { operand, message } of resolver.integerBitOperands(expr)) {
+        errors.push(diagnostic(operand, message));
+      }
     }
     return result;
   };

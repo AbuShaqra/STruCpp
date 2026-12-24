@@ -21537,6 +21537,16 @@ export class TypeChecker {
       }
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
       const name = arg.name.toUpperCase();
+      const checked = this.errors.length;
+      for (const { type } of taken) {
+        if (this.errors.length > checked) break;
+        this.validateReferenceToArguments(
+          [{ name, type, inOut: false }],
+          [arg],
+          scope,
+        );
+      }
+      if (this.errors.length > checked) continue;
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
@@ -26868,6 +26878,16 @@ export class TypeChecker {
         return;
       }
       const source = this.declaredReferenceShape(value, scope);
+      if (
+        (source === undefined ||
+          this.aliasExpandedShape(source).chain[0] !== "reference_to") &&
+        this.namesProperty(value, scope, true)
+      ) {
+        fail(
+          `REFERENCE TO input '${input.name}' needs a variable to refer to, not the value a PROPERTY gives`,
+        );
+        return;
+      }
       if (!source) return;
       const mismatch = this.referenceBindingMismatch(target, source, value);
       if (mismatch !== undefined) fail(mismatch);

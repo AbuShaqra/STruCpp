@@ -43,6 +43,8 @@ export interface ConstantLookup {
   withoutNamespace: (value: Expression) => Expression;
   /** The value of an ARRAY index, where the caller reads it itself. */
   index?: (index: Expression) => bigint | undefined;
+  /** What a variable of enumeration `name` starts with, as `E.Member`; undefined for another type. */
+  enumDefault: (name: string, at: Expression) => Expression | undefined;
   /** The length of a STRING or WSTRING `type`, through aliases. */
   stringLength: (type: TypeReference) => number | undefined;
   /**
@@ -397,13 +399,20 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
     if (at.value !== undefined) {
       return { value: at.value, type: at.type, typeDefault };
     }
+    if (
+      at.type.arrayDimensions !== undefined ||
+      (at.type.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const first = lookup.enumDefault(at.type.name, path);
+    if (first !== undefined) {
+      return { value: first, type: at.type, typeDefault: true };
+    }
     // A TYPE's name may have its own default
-    const unset =
-      at.type.arrayDimensions === undefined &&
-      (at.type.referenceKind ?? "none") === "none" &&
-      !lookup.hasDefault(at.type.name)
-        ? defaultOf(lookup.elementary(at.type.name), path)
-        : undefined;
+    const unset = lookup.hasDefault(at.type.name)
+      ? undefined
+      : defaultOf(lookup.elementary(at.type.name), path);
     return unset === undefined
       ? undefined
       : { value: unset, type: at.type, typeDefault };
