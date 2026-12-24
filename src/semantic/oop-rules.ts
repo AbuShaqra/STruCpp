@@ -6,18 +6,12 @@
  */
 
 import type {
-  CaseStatement,
-  ForStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
-  FunctionCallStatement,
-  IfStatement,
   InterfaceDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
-  RepeatStatement,
   Statement,
-  WhileStatement,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
