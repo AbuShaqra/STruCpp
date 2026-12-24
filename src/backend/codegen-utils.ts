@@ -6,6 +6,7 @@
 
 import type {
   BinaryExpression,
+  FunctionCallExpression,
   ElementaryType,
   Expression,
   ParenthesizedExpression,
@@ -17,6 +18,7 @@ import {
   stringBodyBeforeNul,
   untypedIntegerConstant,
 } from "../literal-utils.js";
+import { isEnEnoArgument } from "../ast-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
 import {
   parseDateLiteralToDays,
@@ -70,7 +72,7 @@ export function mixedSignComparisonCpp(
   return undefined;
 }
 
-/** The operands of `expr`, cast to the type a division of mixed signs is computed in. */
+/** The operands of `expr`, cast to the type a product or division of mixed signs is computed in. */
 export function divisionOperands(
   expr: BinaryExpression,
   left: string,
@@ -244,6 +246,43 @@ export function stringLiteralValue(expr: Expression, cpp: string): string {
     return `IECWString<${capacity}>(${cpp})`;
   }
   return cpp;
+}
+
+/** Standard functions that return one of their inputs, and the first of those. */
+const SELECTED_INPUTS: ReadonlyMap<string, number> = new Map([
+  ["SEL", 1],
+  ["MUX", 1],
+  ["MAX", 0],
+  ["MIN", 0],
+  ["LIMIT", 0],
+  ["MOVE", 0],
+]);
+
+/**
+ * `cpp`, the call `expr` of a standard function, as a string value when it
+ * selects one of several STRING (or WSTRING) literals: in C++ the result is a
+ * pointer to characters, which the string functions do not take.
+ */
+export function selectedLiteralValue(
+  expr: FunctionCallExpression,
+  cpp: string,
+): string {
+  const first = SELECTED_INPUTS.get(expr.functionName.toUpperCase());
+  if (first === undefined) return cpp;
+  const inputs = expr.arguments.filter((a) => !isEnEnoArgument(a)).slice(first);
+  const literals = inputs.map(({ value }) => {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    return inner.kind === "LiteralExpression" ? inner : undefined;
+  });
+  const type = literals[0]?.literalType;
+  if (type !== "STRING" && type !== "WSTRING") return cpp;
+  let capacity = 254;
+  for (const literal of literals) {
+    if (literal?.literalType !== type) return cpp;
+    capacity = Math.max(capacity, literal.rawValue.length);
+  }
+  return `strucpp::${type === "STRING" ? "IECString" : "IECWString"}<${capacity}>(${cpp})`;
 }
 
 /**

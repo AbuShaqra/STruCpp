@@ -785,7 +785,7 @@ export function withoutParentheses(e: Expression): Expression {
   return inner;
 }
 
-/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
 export function dividesMixedSigns(expr: Expression): boolean {
   switch (expr.kind) {
     case "ParenthesizedExpression":

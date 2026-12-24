@@ -89,6 +89,7 @@ import type {
   SymbolTables,
 } from "../semantic/symbol-table.js";
 import { RUNTIME_TEXT_HELPERS } from "../semantic/runtime-functions.js";
+import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
@@ -204,6 +205,7 @@ import {
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
+  selectedLiteralValue,
   stringLiteralValue,
   namespaceScopeValue,
   parenthesizedCpp,
@@ -2335,7 +2337,11 @@ export class CodeGenerator {
     const vlaMatch = VLA_TYPE_NAME.exec(typeName);
     if (vlaMatch) {
       const ndims = vlaMatch[1];
-      const elemType = this.mapVarTypeToCpp(vlaMatch[2]!);
+      const element = vlaMatch[2]!;
+      // An INTERFACE element holds a nullable reference, as in a fixed ARRAY
+      const elemType = this.isInterfaceType(element)
+        ? `IEC_ITF<${element}>`
+        : this.mapVarTypeToCpp(element);
       return `ArrayView${ndims}D<${elemType}>`;
     }
     // Handle parameterized STRING(n) / WSTRING(n) / STRING(CONSTANT_NAME)
@@ -24427,9 +24433,12 @@ export class CodeGenerator {
       if (
         nameUpper === "DIVTIME" &&
         expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput)
+        !expr.arguments.some((a) => a.isOutput || isEnEnoArgument(a))
       ) {
-        return `iec_divtime(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+        const [a, b] = expr.arguments.map(({ value }) =>
+          this.runtimeHelperArgument(value, this.generateExpression(value)),
+        );
+        return `iec_divtime(${a}, ${b}, ${this.faultSite(expr)})`;
       }
       // DIV(a, b) of integers faults on a zero divisor, as `a / b` does
       if (nameUpper === "DIV" && expr.arguments.length === 2) {
@@ -24750,7 +24759,7 @@ export class CodeGenerator {
           expr.arguments.some((a) => a.value.integerAddress === true)
             ? "strucpp::mux_address"
             : stdFunc.cppName;
-        return `${selector}(${args.join(", ")})`;
+        return selectedLiteralValue(expr, `${selector}(${args.join(", ")})`);
       }
 
       // 2b. Typed truncation (TRUNC_INT, REAL_TRUNC_INT): runtime helpers of
@@ -24839,6 +24848,11 @@ export class CodeGenerator {
         ) {
           args[i] = `TO_STRING(${args[i]})`;
         }
+      });
+    }
+    if (calleeBlocks === undefined && RUNTIME_HELPERS.has(nameUpper)) {
+      expr.arguments.forEach(({ value }, i) => {
+        args[i] = this.runtimeHelperArgument(value, args[i]!);
       });
     }
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
@@ -24942,6 +24956,12 @@ export class CodeGenerator {
       }
       args[i] = `${this.mapTypeRefToCpp(type)}(${arg})`;
     }
+  }
+
+  /** `GT_TIME(LTIME#5s, t)`: a runtime helper's long form takes a value of its type, no raw number. */
+  private runtimeHelperArgument(value: Expression, cpp: string): string {
+    const base = this.temporalBase(value);
+    return isLongTemporal(base) ? `IEC_${base}(${cpp})` : cpp;
   }
 
   /**

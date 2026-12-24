@@ -108,6 +108,17 @@ export const IL_OPERATORS = new Set<string>([
   "PT",
 ]);
 
+/** An argument of a call: `name := value`, `name => value`, or a plain value. */
+export interface ILCallParam {
+  /** Undefined for an argument given by position, or one passed on as written */
+  name?: string;
+  value: string;
+  isOutput: boolean;
+  /** `NOT q => x` */
+  negated?: true;
+  sourceLine: number;
+}
+
 /** A single parsed IL instruction. */
 export interface ILInstruction {
   /** Optional label preceding this instruction (e.g., "loop_start") */
@@ -116,18 +127,14 @@ export interface ILInstruction {
   operator: ILOperator;
   /** Optional operand (variable name, literal, label name for jumps) */
   operand?: string | undefined;
-  /** For CAL: formal parameter assignments */
-  callParams?: Array<{
-    name: string;
-    value: string;
-    isOutput: boolean;
-    /** `NOT q => x` */
-    negated?: true;
-  }>;
+  /** For CAL and a formal function call: the arguments, each with its IL line */
+  callParams?: ILCallParam[];
   /** Opening parenthesis after operator: e.g., AND( */
   openParen?: boolean | undefined;
   /** For FUNC_CALL: the original function name (e.g., "BCD_TO_INT") */
   functionName?: string | undefined;
+  /** For FUNC_CALL: the operands, the inputs after the accumulator (`LIMIT 7, 9`) */
+  operands?: string[];
   /** Line number in the original IL source */
   sourceLine: number;
 }
