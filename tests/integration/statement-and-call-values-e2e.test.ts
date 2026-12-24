@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Values of statements and calls: EN and ENO a POU declares, the receiver of
+ * a METHOD call, positional arguments of a block, a getter's FOR loop, and
+ * names of types that stand where a variable must.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import type { CompileOptions, CompileResult } from "../../src/types.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const TWINCAT = (
+  JSON.parse(
+    fs.readFileSync(
+      new URL("../../dialects/twincat3.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
+
+const DIALECTS: ReadonlyArray<[string, Partial<CompileOptions>]> = [
+  ["default", {}],
+  ["iec-3", { dialect: "iec-3" }],
+  ["TwinCAT", { features: TWINCAT }],
+];
+
+function library(source: string): StlibArchive {
+  const built = compileStlib([{ fileName: "LA.st", source }], {
+    name: "LA",
+    version: "1.0.0",
+    namespace: "la",
+  });
+  expect(built.errors).toEqual([]);
+  return loadStlibArchive(
+    JSON.parse(JSON.stringify(built.archive)) as StlibArchive,
+  );
+}
+
+function build(
+  source: string,
+  options: Partial<CompileOptions> = {},
+): CompileResult {
+  return compile(source, { headerFileName: "generated.hpp", ...options });
+}
+
+const errorsOf = (
+  source: string,
+  options: Partial<CompileOptions> = {},
+): string[] => build(source, options).errors.map((e) => e.message);
+
+const main = (vars: string, body: string): string =>
+  `PROGRAM Main\nVAR ${vars} r : ARRAY[0..9] OF DINT; END_VAR\n${body}\nEND_PROGRAM\n`;
+
+interface Case {
+  name: string;
+  /** Compiled with the program, and once more as a library of its own. */
+  shared: string;
+  program: string;
+  expected: string;
+  /** Features of the default set that iec-3 has not. */
+  vendor?: true;
+}
+
+const CASES: Case[] = [
+  {
+    name: "a getter whose only store to a member is a FOR control variable",
+    vendor: true,
+    shared: `FUNCTION_BLOCK Loop
+VAR v : INT; END_VAR
+PROPERTY PUBLIC P : INT
+GET
+FOR v := 0 TO 5 DO IF v = 3 THEN P := v; RETURN; END_IF; END_FOR;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK LoopD EXTENDS Loop
+PROPERTY PUBLIC Q : INT
+GET
+FOR v := 4 TO 9 BY 2 DO Q := Q + v; END_FOR;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+`,
+    program: main("k : LoopD;", "r[0] := k.P; r[1] := k.Q;"),
+    expected: "3 18",
+  },
+  {
+    name: "ENO captured into a BOOL alias, an element, a bit and a member",
+    shared: `FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION
+FUNCTION_BLOCK Kb METHOD PUBLIC M : INT M := 2; END_METHOD END_FUNCTION_BLOCK
+TYPE St : STRUCT k : Kb; a : INT; END_STRUCT END_TYPE
+TYPE B2 : BOOL; END_TYPE
+`,
+    program: main(
+      "k : Kb; h : St; b : BOOL; c : B2; ba : ARRAY[0..1] OF BOOL; w : WORD; i : INT;",
+      `i := F(1, ENO => b); r[0] := BOOL_TO_DINT(b);
+k.M(ENO => c); r[1] := BOOL_TO_DINT(c);
+h.k(ENO => ba[1]); r[2] := BOOL_TO_DINT(ba[1]);
+k(ENO => w.3); r[3] := WORD_TO_DINT(w);
+r[4] := BOOL_TO_DINT(h.k.ENO);`,
+    ),
+    expected: "1 1 1 8 1",
+  },
+];
+
+describe("The name of a type or PROGRAM as a variable", () => {
+  const TYPES = `TYPE Al : INT; END_TYPE
+TYPE St : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE Ar : ARRAY[0..1] OF INT; END_TYPE
+TYPE En : (q1, q2); END_TYPE
+FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION
+FUNCTION_BLOCK Motor VAR_OUTPUT o : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Other END_PROGRAM
+`;
+  const type = (name: string, what = "variable"): string =>
+    `'${name}' names a type, not a ${what}`;
+  const block = (what: string): string =>
+    `'Motor' names a function block, not a ${what}`;
+
+  it.each([
+    ["Al := 1;", type("Al")],
+    ["St := 1;", type("St")],
+    ["En := q1;", type("En")],
+    ["Ar[0] := 1;", type("Ar")],
+    ["Motor := 1;", block("variable")],
+    ["Main := 1;", "'Main' names a PROGRAM, not a variable"],
+    ["Other := 1;", "'Other' names a PROGRAM, not a variable"],
+    ["FOR Al := 0 TO 3 DO x := 1; END_FOR;", type("Al")],
+    ["m(o => Motor);", block("variable")],
+    ["x := Main;", "'Main' names a PROGRAM, not a value"],
+    ["x := TO_INT(Motor);", block("value")],
+    ["x := F(Motor);", block("value")],
+    ["x := F(a := Al);", type("Al", "value")],
+    ["x := Ar[0];", type("Ar", "value")],
+    ["IF Motor THEN x := 1; END_IF;", block("value")],
+    ["CASE Al OF 1: x := 1; END_CASE;", type("Al", "value")],
+  ])("refuses %s", (body, message) => {
+    const source = TYPES + main("x : INT; m : Motor;", body);
+    for (const [, options] of DIALECTS) {
+      expect(errorsOf(source, options)).toEqual([message]);
+    }
+  });
+
+  it("refuses them in the block itself, its METHOD and of a library", () => {
+    expect(
+      errorsOf(`FUNCTION_BLOCK Kb
+METHOD PUBLIC Mx Kb := 1; END_METHOD
+Kb := 2;
+END_FUNCTION_BLOCK
+${main("k : Kb;", "k(); Kb();")}`),
+    ).toEqual([
+      "Cannot call 'Kb': it is a FUNCTION_BLOCK type, not a function or function block instance",
+      "'Kb' names a function block, not a variable",
+      "'Kb' names a function block, not a variable",
+    ]);
+    expect(
+      errorsOf(main("x : INT;", "Al := 1; x := TO_INT(Motor);"), {
+        libraries: [library(TYPES.replace(/PROGRAM.*\n/, ""))],
+      }),
+    ).toEqual([type("Al"), block("value")]);
+  });
+
+  it("takes a variable, a member and an enumeration value of the name", () => {
+    expect(
+      errorsOf(`${TYPES}TYPE Color : (Red, Lamp); END_TYPE
+TYPE Lamp : STRUCT a : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK Kb
+VAR St : INT; END_VAR
+METHOD PUBLIC M St := St + 1; END_METHOD
+END_FUNCTION_BLOCK
+${main("Al : INT; k : Kb; c : Color;", "Al := Al + 1; FOR Al := 0 TO 1 DO k.M(); END_FOR; c := Lamp; r[0] := SIZEOF(St);")}`),
+    ).toEqual([]);
+  });
+});
+
+describe("EN and ENO of a block that does not declare them", () => {
+  const POUS = `FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION
+FUNCTION_BLOCK Kb METHOD PUBLIC M : INT END_METHOD END_FUNCTION_BLOCK
+TYPE St : STRUCT k : Kb; a : INT; END_STRUCT END_TYPE
+`;
+  const VARS =
+    "k : Kb; h : St; ka : ARRAY[0..1] OF Kb; s : STRING; x : INT; b : BOOL;";
+
+  it.each([
+    ["k.EN := TRUE;", "Function block 'Kb' has no member 'EN'"],
+    ["b := h.k.EN;", "Function block 'Kb' has no member 'EN'"],
+    ["h.EN := TRUE;", "STRUCT 'St' has no member 'EN'"],
+    ["b := h.ENO;", "STRUCT 'St' has no member 'ENO'"],
+    ["b := x.ENO;", "A value of type 'INT' has no member 'ENO'"],
+    ...[
+      "k(ENO => s);",
+      "ka[1](ENO => s);",
+      "h.k(ENO => s);",
+      "k.M(ENO => s);",
+      "ka[0].M(ENO => s);",
+      "h.k.M(ENO => s);",
+      "x := F(1, ENO => s);",
+      "x := ABS(3, ENO => s);",
+    ].map((call) => [call, "Cannot assign BOOL to STRING"]),
+  ])("refuses %s", (body, message) => {
+    for (const [, options] of DIALECTS) {
+      expect(errorsOf(POUS + main(VARS, body!), options)).toEqual([message]);
+    }
+  });
+
+  it("refuses EN in an instance's initializer", () => {
+    expect(errorsOf(POUS + main("k : Kb := (EN := TRUE);", ""))).toEqual([
+      "Function block 'Kb' has no member 'EN'",
+    ]);
+  });
+});
+
+describe("Positional arguments of a block call", () => {
+  const BLOCK = `FUNCTION_BLOCK Kb
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_IN_OUT z : INT; END_VAR
+o := i; z := z + 1;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Kd EXTENDS Kb
+VAR_INPUT j : INT; END_VAR
+END_FUNCTION_BLOCK
+`;
+  const over = (name: string, block: string): string =>
+    `This positional argument is given to '${name}': VAR_OUTPUT 'o' of FUNCTION_BLOCK '${block}', declared before it, takes none; name the arguments`;
+  const warnings = (vars: string, body: string): string[] =>
+    build(BLOCK + main(vars, body)).warnings.map((w) => w.message);
+
+  it("warns where one passes over an output", () => {
+    const vars = "k : Kb; d : Kd; x : INT; y : INT;";
+    expect(warnings(vars, "k(3, y);")).toEqual([over("z", "Kb")]);
+    expect(warnings(vars, "d(3, y, 1);")).toEqual([over("z", "Kd")]);
+    expect(warnings(vars, "d(3, 1, z := y);")).toEqual([over("j", "Kd")]);
+  });
+
+  it("does not warn where none does", () => {
+    const vars = "k : Kb; x : INT; y : INT;";
+    expect(warnings(vars, "k(3, z := y, o => x);")).toEqual([]);
+    expect(warnings(vars, "k(i := 3, z := y);")).toEqual([]);
+  });
+});
+
+describe.skipIf(!hasGpp)("Statements and calls (g++)", () => {
+  let tempDir: string;
+  let pchPath: string;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-statements-"));
+    pchPath = createPCH(tempDir);
+  }, 120_000);
+  afterAll(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** What the first elements of `r` of PROGRAM Main hold after a cycle. */
+  const run = (r: CompileResult, testName: string, count: number): string => {
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName,
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  for (int i = 0; i < ${count}; i++) std::cout << p.R[i].get() << " ";
+}
+`,
+    }).trim();
+  };
+
+  describe.each(CASES.map((c, i) => ({ ...c, id: `c${i}` })))(
+    "$name",
+    ({ shared, program, expected, vendor, id }) => {
+      const count = expected.split(" ").length;
+      it("from the sources", () => {
+        expect(run(build(shared + program), `${id}s`, count)).toBe(expected);
+        if (vendor !== true) {
+          const iec = build(shared + program, { dialect: "iec-3" });
+          expect(run(iec, `${id}i`, count)).toBe(expected);
+        }
+      }, 60_000);
+      it("from a library", () => {
+        const r = build(program, { libraries: [library(shared)] });
+        expect(run(r, `${id}l`, count)).toBe(expected);
+      }, 60_000);
+    },
+  );
+});
