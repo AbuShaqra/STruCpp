@@ -4298,6 +4298,7 @@ export class CodeGenerator {
       ast.types,
       (name) =>
         this.knownFBTypes.has(name) ||
+        this.knownProgramTypes.has(name) ||
         (this.libraryTypeNames.has(name) &&
           !ownTypes.has(name) &&
           !this.earlyCapableLibraryTypes.has(name)),
@@ -4628,6 +4629,10 @@ export class CodeGenerator {
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
       structMembers: (t, def): string[] => this.fbExitStructMembers(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
+      programClass: (t): string | undefined =>
+        this.knownProgramTypes.has(t.toUpperCase())
+          ? `Program_${t}`
+          : undefined,
       libraryStruct: (t, library): LibraryStruct | undefined =>
         this.libraryStructOf(t, library),
       propertyName: (field, owner): string | undefined =>
@@ -21427,8 +21432,14 @@ export class CodeGenerator {
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
       // The pointer an address chain gives is unrelated to an ADR's in C++
+      // and two variables' addresses have no order there (`ADR(i) < ADR(a)`)
       if (
-        [expr.left, expr.right].some((e) => this.isAddressChain(e)) &&
+        [expr.left, expr.right].some(
+          (e) =>
+            this.isAddressChain(e) ||
+            (!["=", "<>"].includes(expr.operator) &&
+              this.isAdrCall(withoutParentheses(e))),
+        ) &&
         this.isAddressOperand(expr.left) &&
         this.isAddressOperand(expr.right)
       ) {
@@ -27828,7 +27839,10 @@ export class CodeGenerator {
         return undefined;
       }
       const targetName = this.fbAliasTarget(target.name);
-      return this.isFBType(targetName) ? targetName : undefined;
+      return this.isFBType(targetName) ||
+        this.knownProgramTypes.has(targetName.toUpperCase())
+        ? targetName
+        : undefined;
     }
     // `units[0](…)` on a file-level global array (not shadowed here)
     const globalArray = isElementCall
@@ -27871,12 +27885,13 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** The function block a user TYPE alias (chain) names, else `name`. */
+  /** The function block or PROGRAM a user TYPE alias (chain) names, else `name`. */
   private fbAliasTarget(name: string): string {
     let current = name;
     for (let depth = 0; depth < 16 && this.ast; depth++) {
       if (this.isFBType(current)) return current;
       const upper = current.toUpperCase();
+      if (this.knownProgramTypes.has(upper)) return current;
       const def: TypeDefinition | undefined =
         typeNamed(this.ast, upper)?.definition ??
         this._symbolTables?.lookupType(upper)?.declaration?.definition;

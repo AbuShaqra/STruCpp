@@ -281,13 +281,13 @@ describe("A FUNCTION input of a library's enumeration with a default", () => {
     ).toEqual(["'Fn' is missing required input: E"]);
   });
 
-  it("reports a global that hides the TYPE once", () => {
+  it("finds the TYPE beside a global of its name", () => {
     expect(
       messages(
         build(`VAR_GLOBAL E : E; END_VAR\n${main("", "")}`, [library(TYPES)])
           .errors,
       ),
-    ).toEqual(["Undefined type 'E' in VAR_GLOBAL"]);
+    ).toEqual([]);
   });
 });
 
