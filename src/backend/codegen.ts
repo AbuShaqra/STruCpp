@@ -249,12 +249,16 @@ import {
 } from "../semantic/calculation-type.js";
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
+import {
+  matchedParameters,
+  signatureParams,
+} from "../semantic/differing-signatures.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
 import { withLibraryMockHooks } from "./library-mock-hooks.js";
 import {
   adapterName,
-  inputTypes,
   planSignatures,
+  type AdaptedMember,
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
@@ -5606,30 +5610,16 @@ export class CodeGenerator {
         const result = wanted.returnType
           ? this.mapTypeRefToCpp(wanted.returnType)
           : "void";
-        const given = inputTypes(provided).map((t) => this.mapTypeRefToCpp(t));
-        let input = 0;
-        const args = wanted.varBlocks.flatMap((b) =>
-          b.blockType !== "VAR_INPUT" &&
-          b.blockType !== "VAR_IN_OUT" &&
-          b.blockType !== "VAR_OUTPUT"
-            ? []
-            : b.declarations.flatMap((d) =>
-                d.names.map((n) => {
-                  const param = this.paramCppName(
-                    n,
-                    d.type.name,
-                    collisionScope(owner.name, wanted.name),
-                  );
-                  return b.blockType === "VAR_INPUT"
-                    ? `static_cast<${given[input++]}>(${param})`
-                    : param;
-                }),
-              ),
+        const receiver = `static_cast<${fb.name}&>(*this)`;
+        const { args, temps } = this.adaptedArguments(
+          member,
+          owner.name,
+          receiver,
         );
         add(
           `${result} ${this.methodCppName(owner.name, wanted.name)}(${this.generateMethodParamList(wanted, owner.name)})`,
           "",
-          `return static_cast<${fb.name}&>(*this).${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
+          `${temps.map((t) => `${t} `).join("")}return ${receiver}.${this.methodCppName(from.name, provided.name)}(${args.join(", ")});`,
         );
       }
       this.hiddenTypeNames = saved;
@@ -5644,6 +5634,73 @@ export class CodeGenerator {
       }
     }
     this.emitHeader("");
+  }
+
+  /**
+   * What an adapter's METHOD hands to the block's: its own parameters
+   * converted, and for one it does not have the initial value or a temporary.
+   */
+  private adaptedArguments(
+    member: Extract<AdaptedMember, { kind: "method" }>,
+    owner: string,
+    receiver: string,
+  ): { args: string[]; temps: string[] } {
+    const { wanted, provided, from } = member;
+    const params = signatureParams(provided);
+    const matched = matchedParameters(params, signatureParams(wanted)) ?? [];
+    const temps: string[] = [];
+    const args = params.map((p, i): string | undefined => {
+      const w = matched[i];
+      if (w === undefined) return undefined;
+      const param = this.paramCppName(
+        w.name,
+        w.type.name,
+        collisionScope(owner, wanted.name),
+      );
+      return p.blockType === "VAR_INPUT"
+        ? `static_cast<${this.mapTypeRefToCpp(p.type)}>(${param})`
+        : param;
+    });
+    const values = new Map<string, string>();
+    const types = new Map<string, string>();
+    params.forEach((p, i) => {
+      const arg = args[i];
+      if (p.blockType !== "VAR_INPUT" || arg === undefined) return;
+      values.set(p.name.toUpperCase(), arg);
+      types.set(p.name.toUpperCase(), p.type.name);
+    });
+    const savedFrame = this.outputTempFrame;
+    const savedTemps = this.pendingCallTemps;
+    this.outputTempFrame = temps;
+    this.pendingCallTemps = temps;
+    try {
+      params.forEach((p, i) => {
+        if (args[i] !== undefined) return;
+        const upper = p.name.toUpperCase();
+        if (p.blockType !== "VAR_INPUT") {
+          args[i] = this.emitOutputTempVar(p.type);
+          return;
+        }
+        const code =
+          p.decl.initialValue === undefined
+            ? this.typeDefaultArgument(p.type)
+            : this.generateDefaultExpression(
+                p.decl,
+                p.type,
+                values,
+                upper,
+                this.defaultCallContext(from.name, receiver, temps),
+                types,
+              );
+        args[i] = code;
+        values.set(upper, code);
+        types.set(upper, p.type.name);
+      });
+    } finally {
+      this.outputTempFrame = savedFrame;
+      this.pendingCallTemps = savedTemps;
+    }
+    return { args: args.flatMap((a) => a ?? []), temps };
   }
 
   /** `using` lines for the members a base block provides beside an adapter's of their name. */

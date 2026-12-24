@@ -17,7 +17,11 @@ import {
   declarationNamed,
 } from "../frontend/declaration-index.js";
 import { internalToOtherLibrary } from "./group-internal.js";
-import { convertibleInSignature } from "./differing-signatures.js";
+import {
+  convertibleInSignature,
+  matchedParameters,
+  signatureParams,
+} from "./differing-signatures.js";
 import {
   checkStaticVariables,
   namesOfBlocks,
@@ -6090,8 +6094,10 @@ export class SemanticAnalyzer {
           if (m.fromAction !== true) fbMethodNames.add(name);
         }
         // And those of a library base, which the AST does not hold
-        const libraryInherited = this.libraryBaseMethodNames(fb, fbMap);
-        for (const name of libraryInherited ?? []) fbMethodNames.add(name);
+        const libraryInherited = this.libraryBaseMethods(fb, fbMap);
+        for (const m of libraryInherited ?? []) {
+          fbMethodNames.add(m.name.toUpperCase());
+        }
 
         for (const ifaceName of fb.implements) {
           // The interface's own methods and those of its EXTENDS bases
@@ -6110,6 +6116,7 @@ export class SemanticAnalyzer {
           this.validateInterfaceMethodSignatures(
             fb,
             parentMethods,
+            libraryInherited ?? [],
             [...seenIfaces].flatMap((n) => {
               const decl = ifaceDecls.get(n);
               return decl ? [decl] : [];
@@ -6564,6 +6571,8 @@ export class SemanticAnalyzer {
   private validateInterfaceMethodSignatures(
     fb: FunctionBlockDeclaration,
     parentMethods: ReadonlyMap<string, MethodDeclaration>,
+    /** Those of its library bases, which come after the parents. */
+    libraryMethods: readonly MethodDeclaration[],
     interfaces: readonly InterfaceDeclaration[],
   ): void {
     for (const iface of interfaces) {
@@ -6572,10 +6581,19 @@ export class SemanticAnalyzer {
         const method =
           fb.methods.find(
             (m) => m.fromAction !== true && m.name.toUpperCase() === upper,
-          ) ?? parentMethods.get(upper);
+          ) ??
+          parentMethods.get(upper) ??
+          libraryMethods.find((m) => m.name.toUpperCase() === upper);
         if (!method || method.fromAction === true) continue;
         const where = `Method '${method.name}' of FUNCTION_BLOCK '${fb.name}' does not match interface '${iface.name}'`;
-        const span = method.sourceSpan;
+        const own = signatureParams(method);
+        const want = signatureParams(required);
+        const inherited = !fb.methods.includes(method);
+        // A library's METHOD has no place in the sources
+        const span =
+          inherited && !parentMethods.has(upper)
+            ? fb.sourceSpan
+            : method.sourceSpan;
         const fail = (detail: string): void =>
           this.addError(
             `${where}: ${detail}`,
@@ -6583,8 +6601,6 @@ export class SemanticAnalyzer {
             span.startCol,
             span.file,
           );
-        const own = signatureParams(method);
-        const want = signatureParams(required);
         const ownRet = method.returnType
           ? this.signatureKey(method.returnType)
           : "";
@@ -6597,7 +6613,14 @@ export class SemanticAnalyzer {
           );
           continue;
         }
-        if (own.length !== want.length) {
+        // TwinCAT compares the number for the block's own METHOD only
+        const matched =
+          own.length === want.length ||
+          (inherited &&
+            hasFeature(this.features, FEATURES.differing_signatures))
+            ? matchedParameters(own, want)
+            : undefined;
+        if (matched === undefined) {
           fail(
             `it has ${own.length} parameter(s), the interface ${want.length}`,
           );
@@ -6605,7 +6628,16 @@ export class SemanticAnalyzer {
         }
         for (let i = 0; i < own.length; i++) {
           const a = own[i]!;
-          const b = want[i]!;
+          const b = matched[i];
+          if (b === undefined) {
+            this.addWarning(
+              `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is not in interface '${iface.name}': a call through the interface ${a.blockType === "VAR_INPUT" ? "passes its initial value" : "drops its value"}`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+            continue;
+          }
           const byRef = a.blockType !== "VAR_INPUT";
           if (byRef !== (b.blockType !== "VAR_INPUT")) {
             fail(
@@ -6619,9 +6651,7 @@ export class SemanticAnalyzer {
               this.parameterKey(b.blockType, b.type),
             ) &&
             // TwinCAT compares the inputs of the block's own METHOD only
-            (byRef ||
-              fb.methods.includes(method) ||
-              !this.mayDiffer(a.type, b.type))
+            (byRef || !inherited || !this.mayDiffer(a.type, b.type))
           ) {
             fail(
               `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, the interface's '${b.name}' is ${typeText(b.type)}`,
@@ -6646,18 +6676,10 @@ export class SemanticAnalyzer {
    * Returns a map of uppercase method name → nearest parent MethodDeclaration.
    */
   /**
-   * Upper-cased names of the methods `fb` inherits from library blocks in its
-   * EXTENDS chain; undefined when an archive does not list a library base's
-   * methods.
+   * The methods `fb` inherits from library blocks in its EXTENDS chain, the
+   * nearest block's first; undefined when an archive does not list a library
+   * base's methods.
    */
-  private libraryBaseMethodNames(
-    fb: FunctionBlockDeclaration,
-    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
-  ): string[] | undefined {
-    return this.libraryBaseMethods(fb, fbMap)?.map((m) => m.name.toUpperCase());
-  }
-
-  /** The methods of those library bases, the nearest block's first. */
   private libraryBaseMethods(
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
@@ -14483,29 +14505,6 @@ function indexExpressions(expr: VariableExpression): Expression[] {
         step.kind === "subscript" ? step.indices : [],
       )
     : expr.subscripts;
-}
-
-/** The parameters of a method the C++ signature carries, in order. */
-function signatureParams(
-  method: MethodDeclaration,
-): Array<{ name: string; type: TypeReference; blockType: string }> {
-  const out: Array<{ name: string; type: TypeReference; blockType: string }> =
-    [];
-  for (const block of method.varBlocks) {
-    if (
-      block.blockType !== "VAR_INPUT" &&
-      block.blockType !== "VAR_OUTPUT" &&
-      block.blockType !== "VAR_IN_OUT"
-    ) {
-      continue;
-    }
-    for (const decl of block.declarations) {
-      for (const name of decl.names) {
-        out.push({ name, type: decl.type, blockType: block.blockType });
-      }
-    }
-  }
-  return out;
 }
 
 /**
