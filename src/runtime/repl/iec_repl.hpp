@@ -65,7 +65,12 @@ struct VarDescriptor {
     VarTypeTag type;
     void* var_ptr;
     bool constant = false;  // A const object: `set` and `force` refuse it
+    size_t length = 0;      // The declared length of a STRING
 };
+
+/** n of a STRING(n) variable, for its descriptor. */
+template <typename S>
+constexpr size_t declared_length(const S&) { return detail::string_capacity<S>::value; }
 
 struct ProgramDescriptor {
     const char* name;
@@ -174,7 +179,9 @@ inline const char* var_type_name(VarTypeTag type) {
     }
 }
 
-inline std::string var_value_to_string(VarTypeTag type, void* ptr) {
+inline std::string var_value_to_string(const VarDescriptor& var) {
+    const VarTypeTag type = var.type;
+    void* const ptr = var.var_ptr;
     char buf[64];
     switch (type) {
         case VarTypeTag::BOOL:  return static_cast<IECVar<BOOL_t>*>(ptr)->get() ? "TRUE" : "FALSE";
@@ -209,12 +216,11 @@ inline std::string var_value_to_string(VarTypeTag type, void* ptr) {
             return r;
         }
         case VarTypeTag::STRING: {
-            // IECStringVar<N> starts with IECString<N> value_ whose layout is:
-            //   char data_[N+1]; uint16_t length_;  (data_ first, then length_)
-            // data_ is always null-terminated and starts at offset 0
-            // The bytes are Windows-1252; the console shows UTF-8.
-            const char* str_data = reinterpret_cast<const char*>(ptr);
-            const size_t n = std::strlen(str_data);
+            // The characters start the variable, up to a NUL or its declared length.
+            // They are Windows-1252; the console shows UTF-8.
+            const char* str_data = static_cast<const char*>(ptr);
+            const void* nul = std::memchr(str_data, 0, var.length);
+            const size_t n = nul ? static_cast<size_t>(static_cast<const char*>(nul) - str_data) : var.length;
             std::string utf8(n * 3, '\0');
             utf8.resize(cp1252::to_utf8(str_data, n,
                                         reinterpret_cast<uint8_t*>(&utf8[0]), utf8.size()));
@@ -228,7 +234,9 @@ inline bool var_is_forced(VarTypeTag, void* ptr) {
     return force::is_forced(ptr);
 }
 
-inline bool var_set_value(VarTypeTag type, void* ptr, const std::string& val) {
+inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
+    const VarTypeTag type = var.type;
+    void* const ptr = var.var_ptr;
     // A forced variable keeps its forced value; the write is dropped, as a
     // debugger soft write is.
     if (force::is_forced(ptr)) return true;
@@ -255,18 +263,9 @@ inline bool var_set_value(VarTypeTag type, void* ptr, const std::string& val) {
             case VarTypeTag::TIME:  static_cast<IECVar<TIME_t>*>(ptr)->set(TIME_t(static_cast<uint32_t>(std::stoll(val)))); return true;
             case VarTypeTag::LTIME: static_cast<IECVar<LTIME_t>*>(ptr)->set(static_cast<LTIME_t>(std::stoll(val))); return true;
             case VarTypeTag::STRING: {
-                // IECStringVar<N> → IECString<N> layout: char data_[N+1]; uint16_t length_;
-                // data_ is at offset 0, length_ follows after data_
-                // We don't know N at runtime, so we read current length to find its position
                 std::string s = val;
                 // Strip surrounding quotes if present
                 if (s.size() >= 2 && s.front() == '\'' && s.back() == '\'') s = s.substr(1, s.size() - 2);
-                // Read existing length to locate the length_ field (at offset N+1 from start)
-                // Use strlen on the null-terminated data_ to find current string end
-                char* data_ptr = reinterpret_cast<char*>(ptr);
-                // Find where length_ is stored: we need to know N (max capacity)
-                // Since data_[N] should be '\0' for a shorter string, scan for the capacity
-                // For safety, cap at 254 (default STRING max)
                 // Console input is UTF-8; the STRING stores Windows-1252 bytes.
                 std::string cp(s.size(), '\0');
                 size_t cp_len = 0;
@@ -274,9 +273,11 @@ inline bool var_set_value(VarTypeTag type, void* ptr, const std::string& val) {
                                        &cp[0], &cp_len)) {
                     return false;
                 }
-                uint16_t len = static_cast<uint16_t>(cp_len > 254 ? 254 : cp_len);
-                std::memcpy(data_ptr, cp.data(), len);
-                data_ptr[len] = '\0';
+                // Cut at the declared length, as an assignment is
+                const size_t len = std::min(cp_len, var.length);
+                char* const chars = static_cast<char*>(ptr);
+                std::memcpy(chars, cp.data(), len);
+                chars[len] = '\0';
                 return true;
             }
             default: return false;
@@ -411,7 +412,7 @@ inline std::string process_command(
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         bool forced = var_is_forced(var->type, var->var_ptr);
-        std::string val = var_value_to_string(var->type, var->var_ptr);
+        std::string val = var_value_to_string(*var);
         return std::string("OK: ") + pn + "." + vn + " : " +
             var_type_name(var->type) + " = " + val + (forced ? " [FORCED]" : "");
     }
@@ -432,8 +433,8 @@ inline std::string process_command(
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         const std::string refusal = write_refusal(*var, pn, vn);
         if (!refusal.empty()) return refusal;
-        if (var_set_value(var->type, var->var_ptr, val)) {
-            return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(var->type, var->var_ptr);
+        if (var_set_value(*var, val)) {
+            return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(*var);
         }
         return std::string("ERR: Invalid value for ") + var_type_name(var->type) + ": " + val;
     }
@@ -456,7 +457,7 @@ inline std::string process_command(
         if (!refusal.empty()) return refusal;
         const ForceResult forced = var_force_value(var->type, var->var_ptr, val);
         if (forced == ForceResult::Ok) {
-            return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(var->type, var->var_ptr);
+            return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(*var);
         }
         if (forced == ForceResult::TableFull) {
             return "ERR: Force table full (" + std::to_string(force::count()) +
@@ -475,7 +476,7 @@ inline std::string process_command(
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         var_unforce(var->type, var->var_ptr);
-        return std::string("OK: ") + pn + "." + vn + " unforced. Value: " + var_value_to_string(var->type, var->var_ptr);
+        return std::string("OK: ") + pn + "." + vn + " unforced. Value: " + var_value_to_string(*var);
     }
 
     // --- unforce_all ---
@@ -502,7 +503,7 @@ inline std::string process_command(
                 bool forced = var_is_forced(v.type, v.var_ptr);
                 result += std::string("\n") + programs[p].name + "." + v.name +
                     " : " + var_type_name(v.type) + " = " +
-                    var_value_to_string(v.type, v.var_ptr) +
+                    var_value_to_string(v) +
                     (forced ? " [FORCED]" : "");
             }
         }
@@ -518,7 +519,7 @@ inline std::string process_command(
                 if (var_is_forced(v.type, v.var_ptr)) {
                     result += std::string("\n") + programs[p].name + "." + v.name +
                         " : " + var_type_name(v.type) + " = " +
-                        var_value_to_string(v.type, v.var_ptr);
+                        var_value_to_string(v);
                 }
             }
         }
@@ -543,7 +544,7 @@ inline std::string process_command(
 // =============================================================================
 
 inline void print_var_line(ProgramDescriptor& prog, VarDescriptor& v) {
-    std::string val = var_value_to_string(v.type, v.var_ptr);
+    std::string val = var_value_to_string(v);
     bool forced = var_is_forced(v.type, v.var_ptr);
 
     // Format: "  Program.var : TYPE = value [FORCED]"

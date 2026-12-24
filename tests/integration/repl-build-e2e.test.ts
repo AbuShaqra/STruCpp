@@ -130,4 +130,31 @@ PROGRAM i WITH t : Main; END_RESOURCE END_CONFIGURATION`,
     expect(out).toContain(".S : STRING = 'hey'");
     expect(out).toMatch(/\.X : INT = 6\s/);
   });
+
+  it("cuts a text at the declared length of the STRING", () => {
+    const bin = build(
+      "strings",
+      `PROGRAM Main
+VAR s : STRING(5) := 'abc'; n : INT := 77; m : INT := 88; l : STRING(300); d : STRING; k : LINT; END_VAR
+k := LEN(l);
+END_PROGRAM`,
+    );
+    const long = "0123456789".repeat(31);
+    const out = run(
+      bin,
+      "set main.s 0123456789",
+      `set main.l ${long}`,
+      `set main.d ${long}`,
+      "run",
+      "vars",
+      "set main.s 'äö'",
+    );
+    expect(out).toContain("MAIN.S : STRING = '01234'");
+    expect(out).toMatch(/MAIN\.N : INT = 77\s/);
+    expect(out).toMatch(/MAIN\.M : INT = 88\s/);
+    expect(out).toContain(`MAIN.L : STRING = '${long.slice(0, 300)}'`);
+    expect(out).toContain(`MAIN.D : STRING = '${long.slice(0, 254)}'`);
+    expect(out).toMatch(/MAIN\.K : LINT = 300\s/);
+    expect(out).toContain("main.s = 'äö'");
+  });
 });

@@ -298,11 +298,22 @@ function emitVarDescriptors(
           collisions: collisionsIn(ast, prog.programType),
         });
         const address = `&${prog.instanceExpr}.${member}`;
-        lines.push(
+        const fields = [
+          `"${v.name}"`,
+          `VarTypeTag::${v.tag}`,
           v.isConstant
-            ? `    {"${v.name}", VarTypeTag::${v.tag}, const_cast<void*>(static_cast<const void*>(${address})), true},`
-            : `    {"${v.name}", VarTypeTag::${v.tag}, ${address}},`,
-        );
+            ? `const_cast<void*>(static_cast<const void*>(${address}))`
+            : address,
+        ];
+        if (v.isConstant || v.tag === "STRING") {
+          fields.push(String(v.isConstant));
+        }
+        if (v.tag === "STRING") {
+          fields.push(
+            `strucpp::declared_length(${prog.instanceExpr}.${member})`,
+          );
+        }
+        lines.push(`    {${fields.join(", ")}},`);
       }
       lines.push("};");
     } else {
