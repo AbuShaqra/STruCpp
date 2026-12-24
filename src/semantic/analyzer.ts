@@ -909,6 +909,7 @@ export class SemanticAnalyzer {
     this.warnIec3Forms(ast);
     this.validatePostfixEnumBases(ast);
     this.validateConfigurationGlobalsHoldNoFB(ast);
+    this.validateNoGlobalPrograms(ast);
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
     this.recordMemberNameCollisions(ast);
@@ -2422,6 +2423,34 @@ export class SemanticAnalyzer {
               decl.sourceSpan.file,
             );
           }
+        }
+      }
+    }
+  }
+
+  /**
+   * A VAR_GLOBAL cannot hold a PROGRAM by value: a program is instantiated in
+   * a RESOURCE. A pointer or reference to one is allowed.
+   */
+  private validateNoGlobalPrograms(ast: CompilationUnit): void {
+    const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
+    for (const block of [
+      ...ast.globalVarBlocks,
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+    ]) {
+      if (block.blockType !== "VAR_GLOBAL") continue;
+      for (const decl of block.declarations) {
+        const held = typeNamesHeldByValue(decl.type).find((n) =>
+          programs.has(n.toUpperCase()),
+        );
+        if (held === undefined) continue;
+        for (const name of decl.names) {
+          this.addError(
+            `VAR_GLOBAL '${name}' cannot hold the PROGRAM '${held}'; a PROGRAM is instantiated in a RESOURCE`,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
         }
       }
     }
@@ -9382,13 +9411,15 @@ export class SemanticAnalyzer {
       }
     }
 
-    // CONFIGURATION var blocks: only the dialect features are checked here
-    // (RESOURCE has no var blocks in this grammar). Their type names are
-    // resolved elsewhere, so the no-flag result is unchanged.
+    // The globals of a CONFIGURATION and of its RESOURCEs
     for (const config of ast.configurations) {
       for (const block of config.varBlocks) {
+        const context =
+          block.resourceName !== undefined
+            ? `RESOURCE '${block.resourceName}'`
+            : `CONFIGURATION '${config.name}'`;
         for (const decl of block.declarations) {
-          this.requireReferenceFeatures(decl.type);
+          this.validateSingleTypeReference(decl.type, context);
           this.requireInitialValueFeatures(decl);
         }
       }
@@ -10099,22 +10130,9 @@ export class SemanticAnalyzer {
         }
       });
     }
-    // A CONFIGURATION global's `SIZEOF(T)` measures the type, as a plain global's
+    const configurationScope = this.buildConfigurationScope(global, ast);
     for (const config of ast.configurations) {
-      for (const block of config.varBlocks) {
-        for (const decl of block.declarations) {
-          if (decl.initialValue === undefined) continue;
-          walkAST(decl.initialValue, (node) => {
-            if (node.kind === "FunctionCallExpression") {
-              this.settleSizeofTypeOperand(
-                node as FunctionCallExpression,
-                global,
-                {},
-              );
-            }
-          });
-        }
-      }
+      check(config.varBlocks, configurationScope, {});
     }
     for (const prog of ast.programs) {
       const scope = this.symbolTables.getProgramScope(prog.name);
@@ -12425,7 +12443,7 @@ export class SemanticAnalyzer {
       );
     }
     this.refuseTestAddressOperator(testFile, sourceSymbolTables);
-    const typeScope = this.buildTestConfigurationScope(
+    const typeScope = this.buildConfigurationScope(
       this.buildTestTypeScope(testFile),
       sourceAst,
     );
@@ -13693,15 +13711,16 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * The CONFIGURATION (and RESOURCE) VAR_GLOBALs of the sources, which a TEST,
-   * SETUP or TEARDOWN names as a top-level global; a test variable hides one.
+   * The CONFIGURATION (and RESOURCE) VAR_GLOBALs of the sources, which their
+   * initial values and a TEST, SETUP or TEARDOWN name as a top-level global; a
+   * test variable hides one.
    * One global per name across configurations, as codegen emits it.
    */
-  private buildTestConfigurationScope(
+  private buildConfigurationScope(
     parent: Scope,
     sourceAst: CompilationUnit | undefined,
   ): Scope {
-    const scope = new Scope("testConfiguration", parent);
+    const scope = new Scope("configuration", parent);
     for (const config of sourceAst?.configurations ?? []) {
       for (const block of config.varBlocks) {
         if (block.blockType !== "VAR_GLOBAL") continue;
