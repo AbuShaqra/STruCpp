@@ -217,17 +217,45 @@ describe("an untyped constant expression as a FOR bound", () => {
 });
 
 describe("a call of the own body through THIS", () => {
+  const RUN = `FUNCTION_BLOCK A VAR_INPUT a : INT; END_VAR VAR_OUTPUT q : INT; END_VAR VAR n : INT; END_VAR
+METHOD PUBLIC M : INT THIS^(a := 3, q => M); END_METHOD
+METHOD PUBLIC K : INT THIS^(4); K := q; END_METHOD
+METHOD PUBLIC E THIS^(); END_METHOD
+n := n + 1; q := n * 10 + a;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A SUPER^(); q := q + 1000; END_FUNCTION_BLOCK
+PROGRAM Main VAR x : A; b : B; R : ARRAY[0..3] OF DINT; END_VAR
+R[0] := x.M(); R[1] := x.K(); x.E(); R[2] := x.q; R[3] := b.M();
+END_PROGRAM`;
+  it.skipIf(!hasGpp)(
+    "runs the body of the instance, a derived block's too",
+    () => {
+      for (const options of [{}, TWINCAT]) {
+        expect(values(RUN, options)).toEqual([13, 24, 34, 1013]);
+      }
+      const standard = RUN.replace(/THIS\^/g, "THIS").replace(
+        "SUPER^",
+        "SUPER",
+      );
+      expect(values(standard, IEC3)).toEqual([13, 24, 34, 1013]);
+    },
+  );
+  it("needs bare_self_caret for the caret", () => {
+    expect(messages(RUN.replace("SUPER^();", ""), IEC3)).toEqual([
+      "THIS^ needs the feature bare_self_caret",
+      "THIS^ needs the feature bare_self_caret",
+      "THIS^ needs the feature bare_self_caret",
+    ]);
+  });
   const OUTSIDE = "THIS exists only in a FUNCTION_BLOCK, which has instances";
-  const OWN =
-    "A FUNCTION_BLOCK's own body cannot be called through THIS; put its statements in a METHOD and call that";
   it.each([
     ["PROGRAM Main THIS^(); END_PROGRAM", OUTSIDE],
     ["PROGRAM Main IF TRUE THEN THIS^(i := 3); END_IF; END_PROGRAM", OUTSIDE],
     ["PROGRAM Main THIS(); END_PROGRAM", OUTSIDE],
     ["FUNCTION F : INT THIS^(); F := 1; END_FUNCTION", OUTSIDE],
     [
-      "FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR METHOD PUBLIC M THIS^(i := 3); END_METHOD END_FUNCTION_BLOCK",
-      OWN,
+      "FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR METHOD PUBLIC M THIS(i := 'a'); END_METHOD END_FUNCTION_BLOCK",
+      "Cannot assign STRING to INT",
     ],
   ])("is refused with one message: %s", (source, message) => {
     for (const options of [{}, IEC3, TWINCAT]) {

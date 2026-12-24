@@ -612,8 +612,8 @@ This file is the summary; that file is the detail.
     members (seems intended) and `PRG(1, 2, 3)` of a PROGRAM with one input passes.
   - **6D rules of object orientation** (`oop-rules.ts`): `SUPER()` runs once and in the body only (`SUPER^()` is free), too many arguments, another parameter name in
     an OVERRIDE, and a METHOD and a PROPERTY of one name are errors; under `iec-3` OVERRIDE is required and a METHOD without a specifier is PROTECTED. New switch
-    `property_over_method`, TwinCAT only: a PROPERTY may hide an inherited METHOD. Open: `THIS^()` is a syntax error although TwinCAT takes it (a ruling on its
-    switch is needed); `k(4)` by position is taken in the TwinCAT set, where TwinCAT refuses it.
+    `property_over_method`, TwinCAT only: a PROPERTY may hide an inherited METHOD. Open: `k(4)` by position is taken in the TwinCAT set, where TwinCAT refuses it
+    (C0044, Probe145; a METHOD or FUNCTION called without one of its inputs that has no default is C0040 there, by name or by position).
   - **10A array and STRUCT values:** a member left out of an initializer keeps the default of its TYPE (`a : PT := (x := 5)`), in statements, constants and four
     dimensions too; every store into a subrange is checked. A UNION member starts at 0, also outside its subrange. Open: `ar : ARRAY[0..1] OF H := [(b := 1)]`, where
     a local hides the constant that H's default names, is refused ("Cannot assign INT to I"; the padding is set after `resolveGlobalListAccess` renamed the globals).
@@ -662,7 +662,7 @@ This file is the summary; that file is the detail.
   instance returned as an interface is an error now), 23B (IL: line ends, unused operands, deep nesting, pragmas), the outdated docs. Each branch's last commit message is its report. Reviews r1 and r2 of `a1981b65`: their findings are
   packages 24A and 24B (`FINDINGS-NEW.md` 145 to 161 on the branch `cloud-work`).
   Then 20D (values of constants, SEL/MUX/LIMIT of constants have a type, LDATE to LDT warns) and 22A (unbound REFERENCE TO in REF, a power in constant expressions, chained assignment through THIS, SUPER and calls, outputs into a PROPERTY
-  of a call result; `THIS^()` inside a block is refused, TwinCAT takes it: to decide). New messages: `i := SEL(b, 1.5, 2.5)` and an INT member in a UDINT ARRAY literal warn (errors under `iec-3`). Review r3 (composites, references,
+  of a call result; `THIS(...)` runs the block's own body in every set, as Ed. 3's grammar has it, `THIS^(...)` with `bare_self_caret`). New messages: `i := SEL(b, 1.5, 2.5)` and an INT member in a UDINT ARRAY literal warn (errors under `iec-3`). Review r3 (composites, references,
   calls) found no value worse than on `development`; its gaps and the leftovers of 20D, 22A and 23B are the packages 25A and 25B (`FINDINGS-NEW.md` 162 to 179).
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**

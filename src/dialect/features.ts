@@ -150,8 +150,8 @@ export const FEATURES = Object.freeze(
       constructs: ["ACTION"],
     },
     bare_self_caret: {
-      docs: "bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x`",
-      summary: "bare THIS^, and SUPER^(), SUPER^.M() and SUPER^.x",
+      docs: "bare `THIS^`, `THIS^()`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x`",
+      summary: "bare THIS^, THIS^(), and SUPER^(), SUPER^.M() and SUPER^.x",
       constructs: ["THIS^", "SUPER^"],
     },
     enum_dot_qualify: {

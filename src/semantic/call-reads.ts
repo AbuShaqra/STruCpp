@@ -1742,7 +1742,8 @@ export class CallReadTracer {
 
   private call(c: FunctionCallExpression, ctx: Context, unit: Unit): void {
     const parts = c.functionName.split(".").map((p) => p.toUpperCase());
-    if (c.instance !== undefined) {
+    const ownBody = parts[0] === "THIS" && parts.length === 1;
+    if (c.instance !== undefined && !ownBody) {
       // `units[0]()`: the element's FB body runs
       const r: Receiver =
         c.instance.kind === "VariableExpression"

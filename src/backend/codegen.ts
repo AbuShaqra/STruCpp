@@ -27990,6 +27990,14 @@ export class CodeGenerator {
     instance?: Expression,
   ): string | undefined {
     const isElementCall = instance !== undefined;
+    // `THIS(...)`: the own body
+    if (
+      instance?.kind === "VariableExpression" &&
+      instance.name === "THIS" &&
+      (instance.accessChain?.length ?? 0) === 0
+    ) {
+      return this.currentFBName;
+    }
     if (instance?.kind === "VariableExpression") {
       let reached = this.declaredStoreType(instance);
       if (reached === undefined) {

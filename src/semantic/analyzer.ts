@@ -13480,16 +13480,6 @@ export class SemanticAnalyzer {
       this.refuseCallee(call, "a PROPERTY");
       return;
     }
-    if (upper === "THIS" && this.isContextName(upper, ctx)) {
-      const span = call.sourceSpan;
-      this.addError(
-        "A FUNCTION_BLOCK's own body cannot be called through THIS; put its statements in a METHOD and call that",
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
-      return;
-    }
     if (this.isContextName(upper, ctx)) return;
     if (this.isOwnMethod(upper, ctx)) return;
     if (this.stdRegistry.isStandardFunction(upper)) return;

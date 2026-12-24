@@ -45282,6 +45282,10 @@ export class TypeChecker {
       if (t?.typeKind === "elementary") return (t as ElementaryType).name;
       const inst = expr.instance;
       if (inst.kind === "VariableExpression") {
+        // `THIS(...)`: the own body
+        if (inst.name === "THIS" && (inst.accessChain?.length ?? 0) === 0) {
+          return this.currentFBName;
+        }
         const owner = this.memberChainOwner(inst, scope);
         if (
           owner !== undefined &&

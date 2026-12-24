@@ -2734,7 +2734,10 @@ export class ASTBuilder {
     }
     if (children.thisBodyCallStatement) {
       const call = getFirstNode(children.thisBodyCallStatement)!;
-      const args = getFirstNode((call.children as CstChildren).argumentList);
+      const parts = call.children as CstChildren;
+      const args = getFirstNode(parts.argumentList);
+      // As `p^(args)`: `THIS` names the instance, `THIS^` is the vendor spelling
+      const caret = parts.Caret ? { bareCaret: true as const } : {};
       return {
         kind: "FunctionCallStatement",
         sourceSpan: nodeToSourceSpan(call),
@@ -2743,6 +2746,15 @@ export class ASTBuilder {
             kind: "FunctionCallExpression",
             sourceSpan: nodeToSourceSpan(call),
             functionName: "THIS",
+            instance: {
+              kind: "VariableExpression",
+              sourceSpan: nodeToSourceSpan(call),
+              name: "THIS",
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: true,
+              ...caret,
+            },
             arguments: this.buildArguments(args),
           },
           args,

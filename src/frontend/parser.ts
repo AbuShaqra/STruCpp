@@ -1850,7 +1850,7 @@ export class STParser extends CstParser {
     return this.LA(next).tokenType === tokens.LParen;
   }
 
-  /** `THIS^(args);`, `THIS(args);`: a call of the block's own body, which the analyzer refuses. */
+  /** `THIS^(args);`, `THIS(args);`: a call of the block's own body. */
   public thisBodyCallStatement = this.RULE("thisBodyCallStatement", () => {
     this.CONSUME(tokens.THIS);
     this.OPTION(() => this.CONSUME(tokens.Caret));
