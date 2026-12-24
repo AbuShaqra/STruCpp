@@ -239,6 +239,11 @@ const ED3_ELEMENTARY_NAMES = new Set([
   "WCHAR",
 ]);
 
+/** A CHAR or WCHAR literal, `CHAR#'a'`. */
+function isCharLabel(e: LiteralExpression): boolean {
+  return e.literalType === "CHAR" || e.literalType === "WCHAR";
+}
+
 /** Canonical name of an elementary operand type, or undefined. */
 function temporalName(t: IECType): string | undefined {
   return t.typeKind === "elementary"
@@ -39684,6 +39689,7 @@ export class TypeChecker {
   ): void {
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    delete stmt.overlappingLabels;
     for (const c of stmt.cases) {
       for (const label of c.labels) {
         // A range bound that is a variable lowers to runtime comparisons
@@ -39700,10 +39706,12 @@ export class TypeChecker {
           (label.end !== undefined && !this.isLiteralLabel(label.end));
         const lo =
           this.caseLabelValue(label.start, scope) ??
-          this.namedLabelValue(label.start, scope);
+          this.namedLabelValue(label.start, scope) ??
+          this.computedLabelValue(label.start);
         const hi = label.end
           ? (this.caseLabelValue(label.end, scope) ??
-            this.namedLabelValue(label.end, scope))
+            this.namedLabelValue(label.end, scope) ??
+            this.computedLabelValue(label.end))
           : lo;
         // An enumeration value compared numerically once a range is involved
         const num = (
@@ -39735,9 +39743,15 @@ export class TypeChecker {
           duplicate = over.length > 0;
           named ||= over.some((r) => r.named);
           ranges.push({ lo: l, hi: h, named });
-          text = l === h ? String(l) : `${l}..${h}`;
+          const shown = (e: Expression, v: number): string =>
+            e.kind === "LiteralExpression" && isCharLabel(e)
+              ? e.rawValue
+              : String(v);
+          text = shown(label.start, l);
+          if (label.end && l !== h) text += `..${shown(label.end, h)}`;
         }
         if (!duplicate) continue;
+        if (named) stmt.overlappingLabels = true;
         if (this.strict) {
           this.addStrictErrorAt(
             `Duplicate CASE label ${text}`,
@@ -39990,7 +40004,21 @@ export class TypeChecker {
   private isLiteralLabel(e: Expression): boolean {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
     if (e.kind === "UnaryExpression") e = e.operand;
-    return e.kind === "LiteralExpression";
+    return e.kind === "LiteralExpression" && !isCharLabel(e);
+  }
+
+  /** The value of a label `1 + 1`, or the code of a CHAR or WCHAR literal. */
+  private computedLabelValue(e: Expression): number | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.kind === "LiteralExpression" && isCharLabel(e)) {
+      const { units } = charLiteralUnits(e.rawValue);
+      return units.length === 1 ? units[0] : undefined;
+    }
+    if (e.kind !== "BinaryExpression") return undefined;
+    const value = this.constantIntegerValue(e);
+    return value === undefined || !Number.isSafeInteger(Number(value))
+      ? undefined
+      : Number(value);
   }
 
   /**

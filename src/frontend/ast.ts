@@ -875,6 +875,8 @@ export interface CaseStatement extends ASTNode {
   kind: "CaseStatement";
   unterminated?: UnterminatedEnd;
   selector: Expression;
+  /** Set by the type checker: two labels, not both integer literals, share a value; the first runs. */
+  overlappingLabels?: true;
   cases: CaseElement[];
   elseStatements: Statement[];
 }

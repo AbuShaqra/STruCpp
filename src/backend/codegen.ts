@@ -14484,9 +14484,10 @@ export class CodeGenerator {
    * Whether a range label of `stmt` has a bound that is no integer or
    * character literal (an enum value, a constant): `switch` cannot expand it.
    * So too a label naming a constant (`caseCompare`) or a library constant,
-   * which `case` cannot name.
+   * which `case` cannot name, and labels that share a value.
    */
   private caseNeedsComparisons(stmt: CaseStatement): boolean {
+    if (stmt.overlappingLabels === true) return true;
     const compare = (e: Expression | undefined): boolean => {
       if (e?.caseCompare === true) return true;
       while (e?.kind === "ParenthesizedExpression") e = e.expression;
