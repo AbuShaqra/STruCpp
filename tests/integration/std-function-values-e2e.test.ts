@@ -414,9 +414,14 @@ END_PROGRAM
 
 describe("division of a signed and an unsigned integer", () => {
   for (const [name, options] of SETS) {
-    it.skipIf(!hasGpp)(`goes by value for 32 bits (${name})`, () => {
+    // TwinCAT: signed in 32 bits, unsigned beside a negative constant
+    const [division, big] =
+      options.dialect === TWINCAT
+        ? ["0 1431655763 1431655763 1431655763", "-294967295 -3 0 0"]
+        : ["-3 -2 -2 -2", "4000000001 -3 3 -3"];
+    it.skipIf(!hasGpp)(`goes by sign for 32 bits (${name})`, () => {
       expect(run(DIVISION_PROGRAM, 26, options)).toEqual(
-        "-2 -1 -2 -1 -2 -2 0 -3 -2 -2 -2 -2 -2 -2 4000000001 -3 3 -3 -2 -1 -2 -1 -2 -2 1 2".split(
+        `-2 -1 -2 -1 -2 -2 0 ${division} -2 -2 -2 ${big} -2 -1 -2 -1 -2 -2 1 2`.split(
           " ",
         ),
       );
@@ -437,21 +442,28 @@ describe("division of a signed and an unsigned integer", () => {
     for (const [body, message] of [
       [
         "l := l / ul;",
-        "'/' mixes unsigned ULINT and signed LINT: divided as LINT, not by value; convert one of them",
+        "'/' mixes unsigned ULINT and signed LINT: the result is a LINT; convert one of them",
       ],
       [
         "l := MOD(l, ul);",
-        "MOD mixes unsigned ULINT and signed LINT: divided as LINT, not by value; convert one of them",
+        "MOD mixes unsigned ULINT and signed LINT: the result is a LINT; convert one of them",
       ],
       [
         "ul := ul / -1;",
-        "'/' mixes unsigned ULINT and a negative constant: divided as LINT, not by value; convert one of them",
+        "'/' mixes unsigned ULINT and a negative constant: the result is a LINT; convert one of them",
       ],
     ] as const) {
-      for (const options of [{}, { dialect: TWINCAT }]) {
+      for (const options of [{ dialect: undefined }, { dialect: TWINCAT }]) {
         expect(messages(SIGNS, body, options)).toEqual({
           errors: [],
-          warnings: [message],
+          warnings: [
+            options.dialect === undefined
+              ? message
+              : message.replace(
+                  "the result is a LINT",
+                  "divided as LINT, not by value",
+                ),
+          ],
         });
       }
       for (const options of [{ dialect: "iec-3" }, { strict: true }]) {

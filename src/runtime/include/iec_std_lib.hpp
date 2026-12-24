@@ -2347,6 +2347,33 @@ template<typename N, std::enable_if_t<std::is_arithmetic<N>::value, int> = 0>
 constexpr bool temporal_zero(N v) noexcept { return v == 0; }
 }  // namespace detail
 
+namespace detail {
+/** The magnitude of a signed 64-bit value. */
+constexpr uint64_t iec_magnitude(int64_t v) noexcept {
+    return v < 0 ? uint64_t(0) - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
+}
+constexpr int64_t iec_signed_as(uint64_t magnitude, bool negative) noexcept {
+    return static_cast<int64_t>(negative ? uint64_t(0) - magnitude : magnitude);
+}
+}  // namespace detail
+
+/** A 64-bit unsigned integer and a signed one, divided by value (not by 0): the quotient's low 64 bits. */
+constexpr int64_t iec_quotient(uint64_t a, int64_t b) noexcept {
+    return detail::iec_signed_as(a / detail::iec_magnitude(b), b < 0);
+}
+constexpr int64_t iec_quotient(int64_t a, uint64_t b) noexcept {
+    return detail::iec_signed_as(detail::iec_magnitude(a) / b, a < 0);
+}
+/** iec_quotient with a divisor that may be 0: a run-time fault. */
+inline int64_t iec_div(uint64_t a, int64_t b, iec_site site) {
+    if (b == 0) iec_site_fault(IecFault::DivideByZero, "Division by zero", site);
+    return iec_quotient(a, b);
+}
+inline int64_t iec_div(int64_t a, uint64_t b, iec_site site) {
+    if (b == 0) iec_site_fault(IecFault::DivideByZero, "Division by zero", site);
+    return iec_quotient(a, b);
+}
+
 /**
  * A TIME, DATE, TOD or DT `/` a number or a duration (DIV_TIME too): a zero
  * divisor is a run-time fault naming the POU, line and task, as for integers.
@@ -2403,6 +2430,14 @@ inline auto iec_divtime(const A& a, const B& b, iec_site site) -> decltype(DIVTI
 template<typename A, typename B>
 constexpr auto iec_mod(const A& a, const B& b) -> decltype(a % b) {
     return b == 0 || ::strucpp::iec_mod_minus_one(b + 0) ? decltype(a % b)(0) : a % b;
+}
+
+/** MOD of a 64-bit unsigned integer and a signed one by value: the sign of the first operand. */
+constexpr int64_t iec_mod(uint64_t a, int64_t b) noexcept {
+    return b == 0 ? 0 : static_cast<int64_t>(a % detail::iec_magnitude(b));
+}
+constexpr int64_t iec_mod(int64_t a, uint64_t b) noexcept {
+    return b == 0 ? 0 : detail::iec_signed_as(detail::iec_magnitude(a) % b, a < 0);
 }
 
 // =============================================================================

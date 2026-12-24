@@ -21578,8 +21578,15 @@ export class CodeGenerator {
       return `iec_div(${left}, ${right}, ${this.faultSite(expr)})`;
     }
 
+    if (expr.divideByValue !== undefined && expr.operator === "/") {
+      return `iec_quotient(${left}, ${right})`;
+    }
+
     // MOD by a divisor that may be 0 gives 0 (Table 29, note e)
-    if (expr.operator === "MOD" && !isNonZeroIntegerLiteral(expr.right)) {
+    if (
+      expr.operator === "MOD" &&
+      (expr.divideByValue !== undefined || !isNonZeroIntegerLiteral(expr.right))
+    ) {
       return `iec_mod(${left}, ${right})`;
     }
 
@@ -23549,7 +23556,12 @@ export class CodeGenerator {
         `static_cast<IEC_${rotated}>(static_cast<${rotated}_t>(${args[i]}))`;
       return;
     }
-    // Only an operator result is promoted; a call returns its own type
+    // Only an operator result is promoted; a call returns its own type. SHL of a
+    // narrow integer keeps the promoted width, the others work in its own.
+    const narrowInteger =
+      type === "USINT" ||
+      type === "UINT" ||
+      (upper === "SHR" && (type === "SINT" || type === "INT"));
     if (
       ![
         "BinaryExpression",
@@ -23557,7 +23569,8 @@ export class CodeGenerator {
         "ParenthesizedExpression",
       ].includes(arg.value.kind) ||
       type === undefined ||
-      !["BYTE", "WORD", "DWORD", "LWORD"].includes(type)
+      (!["BYTE", "WORD", "DWORD", "LWORD"].includes(type) &&
+        !(narrowInteger && upper !== "SHL"))
     ) {
       return;
     }

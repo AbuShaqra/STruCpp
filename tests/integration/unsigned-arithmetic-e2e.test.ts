@@ -46,8 +46,9 @@ describe.skipIf(!hasGpp)("arithmetic of narrow unsigned integers", () => {
 PROGRAM Main
 VAR u : UINT := 100; u3 : UINT := 300; m : UINT := 65535; us : USINT := 1; us3 : USINT := 3; w : WORD := 100;
 ud : UDINT := 50; udb : UDINT := 100; i : INT := -7; d : DINT := 3; x : REAL := 0.025; lr : LREAL; t : TIME;
-aa : ARRAY[-300..5] OF LINT; l : ARRAY[0..39] OF LINT; lx : LINT := 1; END_VAR
-VAR CONSTANT K : UINT := 300; Ki : INT := 300; END_VAR
+aa : ARRAY[-300..5] OF LINT; ul : ULINT := 10000000000000000000; ten : INT := 10; one : INT := 1; dw : DWORD;
+i8 : SINT := -8; u8 : USINT := 129; l : ARRAY[0..39] OF LINT; lx : LINT := 1; END_VAR
+VAR CONSTANT K : UINT := 300; Ki : INT := 300; Kt : INT := 10; END_VAR
 aa[-200] := 77;
 ${body}
 END_PROGRAM`,
@@ -161,6 +162,117 @@ int main() { strucpp::Program_MAIN p; p.run(); for (int i = 0; i < ${statements.
       ],
       options,
     );
+  });
+
+  const shifts: [string, string][] = [
+    ["@ := SHR(u - u3, 1);", "32668"],
+    ["@ := ROL(u - u3, 1);", "65137"],
+    ["@ := ROR(u - u3, 1);", "32668"],
+    ["@ := ROL(u8 + u8, 1);", "4"],
+    ["@ := SHR(INT#-32768 - one, 1);", "16383"],
+  ];
+  it("shifts and rotates a sum in the width of its type", () => {
+    check([...shifts, ["@ := SHL(u - u3, 1);", "-400"]], {});
+    check([...shifts, ["@ := SHL(u - u3, 1);", "4294966896"]], TWINCAT);
+  });
+
+  it("AND, OR and XOR with a signed operand are unsigned in the TwinCAT set", () => {
+    const cases = (values: string[]): [string, string][] =>
+      [
+        "@ := i8 OR u;",
+        "@ := i OR (u - u3);",
+        "@ := i8 OR u8;",
+        "@ := u OR -1;",
+        "@ := udb XOR i;",
+        "IF (u OR i) > 0 THEN @ := 1; END_IF",
+        "@ := (u OR i) + d;",
+        "@ := lx OR i;",
+      ].map((s, n) => [s, values[n]!]);
+    check(cases(["-4", "-7", "-7", "-1", "-99", "0", "0", "-7"]), {});
+    check(
+      cases([
+        "4294967292",
+        "4294967289",
+        "4294967289",
+        "4294967295",
+        "4294967197",
+        "1",
+        "0",
+        "-7",
+      ]),
+      TWINCAT,
+    );
+  });
+
+  it("computes UDINT with a signed integer by value, in 32 bits signed in the TwinCAT set", () => {
+    const both: [string, string][] = [
+      ["@ := ud + i * 10;", "-20"],
+      ["@ := i * 10 + ud;", "-20"],
+      ["@ := d - ud;", "-47"],
+      ["@ := ud * i;", "-350"],
+      ["@ := ud / i;", "-7"],
+      ["@ := d - ud MOD i;", "2"],
+      ["@ := SUB(d, ud);", "-47"],
+      ["lr := (ud + i * 10) * 0.5; @ := LREAL_TO_LINT(lr);", "-10"],
+    ];
+    check([...both, ["@ := (ud - udb) * i;", "-30064770722"]], {});
+    check(
+      [
+        ...both,
+        ["@ := (ud - udb) * i;", "350"],
+        ["dw := 16#80000010; dw := SHR(SHL(dw * one, 1), 1); @ := dw;", "16"],
+      ],
+      TWINCAT,
+    );
+  });
+
+  it("divides a ULINT by a signed integer by value, as LINT in the TwinCAT set", () => {
+    const cases = (values: string[]): [string, string][] =>
+      [
+        "ul := 10000000000000000000; ul := ul / ten; @ := ul;",
+        "ul := 10000000000000000000; @ := ul / INT#-10;",
+        "ul := 10000000000000000001; @ := ul MOD ten;",
+        "ul := 10000000000000000001; ul := ul / Kt; @ := ul;",
+        "ul := 3; @ := i / ul;",
+        "ul := 4; @ := i MOD ul;",
+      ].map((s, n) => [s, values[n]!]);
+    check(
+      cases([
+        "1000000000000000000",
+        "-1000000000000000000",
+        "1",
+        "1000000000000000000",
+        "-2",
+        "-3",
+      ]),
+      {},
+    );
+    check(
+      cases([
+        "-844674407370955161",
+        "844674407370955161",
+        "-5",
+        "-844674407370955161",
+        "-2",
+        "-3",
+      ]),
+      TWINCAT,
+    );
+  });
+
+  it("takes a constant that is not negative as a divisor of a ULINT under iec-3", () => {
+    const errors = (divisor: string): string[] =>
+      compile(
+        `PROGRAM Main VAR c : ULINT := 1000; n : INT := 10; END_VAR
+VAR CONSTANT K : INT := 10; M : INT := -10; END_VAR c := c / ${divisor}; END_PROGRAM`,
+        { dialect: "iec-3" },
+      ).errors.map((e) => e.message);
+    expect(errors("K")).toEqual([]);
+    for (const divisor of ["M", "n"]) {
+      expect(errors(divisor)).toEqual([
+        "'/' mixes unsigned ULINT and signed INT: the result is a LINT; convert one of them",
+      ]);
+    }
   });
 
   it("takes a product of mixed signs beside a REAL or a duration", () => {

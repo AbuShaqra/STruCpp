@@ -10212,6 +10212,7 @@ export class TypeChecker {
       ) {
         expr.computeAs = (type as ElementaryType).name.toUpperCase();
       }
+      this.markUnsignedBitwise(expr, leftType, rightType);
       const names = [leftType, rightType].map((t) =>
         t.typeKind === "elementary"
           ? this.aliasBase((t as ElementaryType).name)
@@ -46228,7 +46229,15 @@ export class TypeChecker {
     right: Expression,
   ): { unsigned: string; signed: string; at: Expression } | undefined {
     const pair = this.mixedSignPair(left, right);
-    if (pair !== undefined) return pair;
+    if (pair !== undefined) {
+      // `ul / K` of a constant K that is not negative: divided unsigned, by value
+      const known =
+        hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+        unparenthesized(pair.at).kind !== "VariableExpression"
+          ? undefined
+          : this.constantOrdinal(pair.at);
+      return typeof known === "number" && known >= 0 ? undefined : pair;
+    }
     for (const [constant, other] of [
       [left, right],
       [right, left],
@@ -46251,12 +46260,15 @@ export class TypeChecker {
    * a negative constant, which C++ divides unsigned: both are divided as
    * LINT, by value for 32 bits. LINT cannot hold every ULINT or LWORD: that
    * warns (an error under iec-3 and --strict), as the comparisons do.
-   * `*` of two such values is a LINT too, whichever stands first; its low
-   * 32 or 64 bits are those of the unsigned product, so nothing warns.
+   * `*` of two such values is a LINT too, whichever stands first, as are
+   * `+` and `-` of 32 bits; the low bits are those of the unsigned result,
+   * so nothing warns.
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.divideAs;
+    delete expr.divideByValue;
     this.markNarrowUnsigned(expr);
+    if (this.markSignedUdint(expr)) return;
     if (expr.operator === "*") {
       if (
         this.multipliesMixedSigns(expr.left, expr.right) ||
@@ -46267,11 +46279,74 @@ export class TypeChecker {
       }
       return;
     }
+    if (expr.operator === "+" || expr.operator === "-") {
+      // LINT holds every sum of 32 bits; one of 64 has the same low bits
+      const mixed = this.mixedSignPair(expr.left, expr.right, true);
+      if (
+        mixed?.signed.startsWith("signed ") === true &&
+        UNSIGNED_BITS[mixed.unsigned] === 32
+      ) {
+        expr.divideAs = "LINT";
+      }
+      return;
+    }
     if (expr.operator !== "/" && expr.operator !== "MOD") return;
     const pair = this.mixedSignDivisionPair(expr.left, expr.right);
     if (pair === undefined) return;
     expr.divideAs = "LINT";
+    if (
+      UNSIGNED_BITS[pair.unsigned]! >= 64 &&
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic)
+    ) {
+      expr.divideByValue = pair.at === expr.left ? "right" : "left";
+    }
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  /**
+   * `+ - * /` and MOD of a UDINT or DWORD and a signed integer of up to 32
+   * bits: 32 bits signed with the feature unsigned_arithmetic. An untyped
+   * constant leaves them unsigned, a negative one too.
+   */
+  private markSignedUdint(expr: BinaryExpression): boolean {
+    if (
+      !["+", "-", "*", "/", "MOD"].includes(expr.operator) ||
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic)
+    ) {
+      return false;
+    }
+    let wide = false;
+    let signed = false;
+    let constant = false;
+    for (const e of [expr.left, expr.right]) {
+      if (untypedIntegerConstant(e) !== undefined) {
+        constant = true;
+        continue;
+      }
+      const inner = unparenthesized(e);
+      const base =
+        e.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(e.resolvedType);
+      if (base === undefined) return false;
+      if (
+        inner.kind === "BinaryExpression" &&
+        inner.narrowUnsignedAs === "DINT"
+      ) {
+        signed = true;
+        continue;
+      }
+      const bits = SIGNED_BITS[base];
+      if ((bits ?? UNSIGNED_BITS[base]!) > 32) return false;
+      if (bits !== undefined) signed = true;
+      else if (UNSIGNED_BITS[base] === 32) wide = true;
+    }
+    if (!wide || (!signed && !constant)) return false;
+    // C++ would divide by the constant's own sign
+    const divides = expr.operator === "/" || expr.operator === "MOD";
+    if (signed) expr.narrowUnsignedAs = "DINT";
+    else if (divides) expr.narrowUnsignedAs = "UDINT";
+    return true;
   }
 
   /**
@@ -46316,6 +46391,43 @@ export class TypeChecker {
     if (variables > 0 && !compares) expr.narrowUnsignedAs = "UDINT";
   }
 
+  /** AND/OR/XOR of an unsigned operand of at most 32 bits and a signed one: an unsigned result (feature unsigned_arithmetic). */
+  private markUnsignedBitwise(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): void {
+    delete expr.narrowBitwise;
+    if (!hasFeature(this.features, FEATURES.unsigned_arithmetic)) return;
+    let widest = 0;
+    let signed = false;
+    for (const [e, t] of [
+      [expr.left, leftType],
+      [expr.right, rightType],
+    ] as const) {
+      const constant = untypedIntegerConstant(e)?.value;
+      if (constant !== undefined) {
+        if (constant < -2147483648n || constant > 4294967295n) return;
+        signed ||= constant < 0n;
+        continue;
+      }
+      const base = this.integerOrBitBase(t);
+      if (base === undefined) return;
+      const bits = SIGNED_BITS[base];
+      if (bits !== undefined && !isNarrowUnsigned(e)) {
+        if (bits > 32) return;
+        signed = true;
+        continue;
+      }
+      const width = bits ?? UNSIGNED_BITS[base]!;
+      if (width > 32) return;
+      widest = Math.max(widest, width);
+    }
+    if (!signed || widest === 0) return;
+    expr.computeAs = "UDINT";
+    if (widest <= 16) expr.narrowBitwise = true;
+  }
+
   /** `u * u2` of two 16-bit unsigned factors, which the DINT of narrow arithmetic does not hold. */
   private multipliesPastDint(left: Expression, right: Expression): boolean {
     let typed = false;
@@ -46353,7 +46465,10 @@ export class TypeChecker {
       return;
     }
     this.mixedSignDivisionReported.add(expr);
-    const message = `${name} mixes unsigned ${pair.unsigned} and ${pair.signed}: divided as LINT, not by value; convert one of them`;
+    const how = hasFeature(this.features, FEATURES.unsigned_arithmetic)
+      ? "divided as LINT, not by value"
+      : "the result is a LINT";
+    const message = `${name} mixes unsigned ${pair.unsigned} and ${pair.signed}: ${how}; convert one of them`;
     const at = pair.at.sourceSpan;
     if (this.strict || this.inOutErrors) {
       this.addError(message, at.startLine, at.startCol, at.file);
