@@ -8460,6 +8460,7 @@ export class SemanticAnalyzer {
    * FUNCTION call leaves out. The other call checks stay with the bodies.
    */
   private validateInitialValueCallCounts(ast: CompilationUnit): void {
+    // A TYPE's own default is checked at the declarations that take it, else here
     const visitValue = (
       value: Expression | undefined,
       varTypeMap: ReadonlyMap<string, TypeReference>,
@@ -8513,7 +8514,9 @@ export class SemanticAnalyzer {
       }
     }
     this.callOwner = {};
-    // A STRUCT field's default (a TYPE's own one is applied to its variables)
+    for (const type of this.untakenTypeDefaults(ast)) {
+      visitValue(type.defaultValue, new Map());
+    }
     for (const type of ast.types) {
       if (type.definition.kind !== "StructDefinition") continue;
       for (const field of type.definition.fields) {
@@ -11292,6 +11295,27 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * The types whose own default no declaration starts from: only the type
+   * itself can report it. An enumeration's is checked against its values.
+   */
+  private untakenTypeDefaults(ast: CompilationUnit): TypeDeclaration[] {
+    const types = ast.types.filter(
+      (t) =>
+        t.defaultValue !== undefined &&
+        t.defaultValue.kind !== "LiteralExpression" &&
+        t.definition.kind !== "EnumDefinition",
+    );
+    if (types.length === 0) return types;
+    const taken = new Set<Expression>();
+    walkAST(ast, (node) => {
+      if (node.kind !== "VarDeclaration") return;
+      const value = (node as VarDeclaration).initialValue;
+      if (value !== undefined) taken.add(value);
+    });
+    return types.filter((t) => !taken.has(t.defaultValue!));
+  }
+
+  /**
    * Initial values (`x : INT := zz;`) name only what their declaring scope
    * declares, inside structure initializers and array literals too. A STRUCT
    * field default that names a sibling field is not checked.
@@ -11341,6 +11365,15 @@ export class SemanticAnalyzer {
           this.refuseCallee(call, `a ${kind}`);
         }
       });
+    }
+    for (const type of this.untakenTypeDefaults(ast)) {
+      this.checkInitialValueNames(
+        type.defaultValue!,
+        global,
+        { typeDefault: true },
+        ast,
+        type.name,
+      );
     }
     const configurationScope = this.buildConfigurationScope(global, ast);
     for (const config of ast.configurations) {
