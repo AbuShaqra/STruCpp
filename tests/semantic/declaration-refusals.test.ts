@@ -680,14 +680,14 @@ describe("constant expressions in declarations", () => {
 describe("the sign of a negated unsigned integer", () => {
   const source =
     "PROGRAM Main VAR ud : UDINT := 5; l : LINT; END_VAR l := -ud; END_PROGRAM";
-  it("is signed with signed_negation only", () => {
+  it("is a DINT with signed_negation, by value without it", () => {
     const cpp = (options: Parameters<typeof compile>[1]): string => {
       const r = compile(source, options);
       expect(r.errors).toEqual([]);
       return r.cppCode;
     };
     expect(cpp({ features: FEATURES })).toContain("iec_neg<DINT_t>(UD)");
-    expect(cpp({ dialect: "iec-3" })).toContain("L = -UD;");
+    expect(cpp({ dialect: "iec-3" })).toContain("iec_neg<LINT_t>(UD)");
   });
 });
 

@@ -16337,11 +16337,9 @@ export class CodeGenerator {
     const base = this.elementaryAliasBase(this.baseTypeName(selector));
     const bits = INTEGER_BITS[base ?? ""];
     if (bits === undefined || e.kind === "VariableExpression") return base;
-    if (dividesMixedSigns(e)) return "LINT";
+    const signed = signedComputeType(e);
+    if (signed !== undefined) return signed;
     if (isNarrowUnsigned(e)) return "DINT";
-    if (e.kind === "BinaryExpression" && e.divideAs !== undefined) {
-      return e.divideAs;
-    }
     const computed = isOperation(e) ? this.wrappingComputeType(e) : undefined;
     if (computed !== undefined) return computed;
     if (bits < 32) return "DINT";
@@ -21499,7 +21497,8 @@ export class CodeGenerator {
 
   /**
    * `s.r`, `a[i]`, `f.r`, `rs.r`, `p^.r`: an access that ends in a REFERENCE TO
-   * member or element, from a variable of the scope or a global.
+   * member or element, from a variable of the scope, an inherited one, the
+   * POU's own result or a global.
    */
   private accessEndsInReference(expr: VariableExpression): boolean {
     const hasAccess =
@@ -21508,8 +21507,12 @@ export class CodeGenerator {
       (expr.accessChain?.length ?? 0) > 0;
     if (!hasAccess) return false;
     const upper = expr.name.toUpperCase();
-    let root =
+    let root: AccessType | undefined =
       this.currentScopeVarTypeRefs.get(upper) ??
+      (this.isCurrentFunctionResult(upper)
+        ? this.currentFunctionResult
+        : undefined) ??
+      this.inheritedMemberTypeRef(upper) ??
       this.globalDeclType(upper) ??
       this.libraryGlobalTypes.get(upper) ??
       this.namespaceGlobalTypeRef(upper);
@@ -23528,6 +23531,10 @@ export class CodeGenerator {
       case "-": {
         if (expr.signedNegation !== undefined) {
           return `strucpp::iec_neg<${expr.signedNegation}_t>(${operand})`;
+        }
+        // `-ud`: the value, as `-1 * ud` is
+        if (expr.signedAs === "LINT") {
+          return `strucpp::iec_neg<LINT_t>(${operand})`;
         }
         // Negating a variable wraps like `0 - x`; a literal stays as written
         const computed =
@@ -28500,14 +28507,21 @@ export class CodeGenerator {
             "reference_to";
       currentType = memberType(owner, field);
     }
-    // `po.ra[1].V`: an element of what the member refers to, no reference
+    // `po.ra[1].V`, `po.rp^.V`: an element of what the member refers to, no reference
     const chain = expr.accessChain ?? [];
-    if (chain[chain.length - 2]?.kind === "subscript")
+    const reached = chain[chain.length - 2]?.kind;
+    if (reached === "subscript" || reached === "dereference")
       trailingReference = false;
-    // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
+    // `p^.V`, `THIS^.p^.V`: a pointer on the way, not the `^` of THIS itself
+    const throughPointer = chain.some(
+      (st, i) =>
+        st.kind === "dereference" &&
+        (i > 0 || (nameUpper !== "THIS" && nameUpper !== "SUPER")),
+    );
+    // `arr[i].P`, `THIS.arr[i].P`, `pa^.P`: the owner through the steps, of a pointer alias too
     const hasSubscript =
       expr.accessChain?.some((st) => st.kind === "subscript") === true;
-    if (hasSubscript) {
+    if (hasSubscript || throughPointer) {
       const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain ?? []);
       currentType =
         trimmed === undefined
@@ -28519,12 +28533,6 @@ export class CodeGenerator {
             });
     }
 
-    // `THIS.p^.P`: the general form keeps the dereference
-    const hasStep =
-      hasSubscript || chain.some((st) => st.kind === "dereference");
-    if (chain[chain.length - 2]?.kind === "dereference")
-      trailingReference = false;
-
     if (!currentType) return undefined;
     const propName = this.resolvePropertyName(currentType, lastField);
     if (!propName) return undefined;
@@ -28535,7 +28543,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS" && !hasStep) {
+    if (nameUpper === "THIS" && !hasSubscript && !throughPointer) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -28567,7 +28575,12 @@ export class CodeGenerator {
       }
       objectCode =
         object === undefined ? "this->" : `${this.instanceObject(object, ct)}.`;
-    } else if (nameUpper === "SUPER" && this.currentFBExtends && !hasStep) {
+    } else if (
+      nameUpper === "SUPER" &&
+      this.currentFBExtends &&
+      !hasSubscript &&
+      !throughPointer
+    ) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -29197,7 +29210,7 @@ export class CodeGenerator {
       }
       if (
         reached !== undefined &&
-        (reached.referenceKind ?? "none") === "none" &&
+        ["none", "reference_to"].includes(reached.referenceKind ?? "none") &&
         reached.arrayDimensions === undefined
       ) {
         const targetName = this.fbAliasTarget(reached.name);
@@ -29220,34 +29233,20 @@ export class CodeGenerator {
       const rootUpper = instance.name.toUpperCase();
       const globalType = this.namespaceGlobalTypeRef(rootUpper);
       const program = this.reachedProgramNamed(rootUpper);
-      const base: TypeReference | undefined =
+      const instanceOf = (name: string | undefined): AccessType | undefined =>
+        name === undefined ? undefined : { name, referenceKind: "none" };
+      const base: AccessType | undefined =
         rootUpper === "THIS" && this.currentFBName !== undefined
-          ? {
-              kind: "TypeReference",
-              sourceSpan: instance.sourceSpan,
-              name: this.currentFBName,
-              isReference: false,
-              referenceKind: "none",
-            }
+          ? instanceOf(this.currentFBName)
           : rootUpper === "SUPER" && this.currentFBExtends !== undefined
-            ? {
-                kind: "TypeReference",
-                sourceSpan: instance.sourceSpan,
-                name: this.currentFBExtends,
-                isReference: false,
-                referenceKind: "none",
-              }
+            ? instanceOf(this.currentFBExtends)
             : (this.currentScopeVarTypeRefs.get(rootUpper) ??
+              (this.isCurrentFunctionResult(rootUpper)
+                ? this.currentFunctionResult
+                : undefined) ??
+              this.inheritedMemberTypeRef(rootUpper) ??
               globalType ??
-              (program !== undefined
-                ? {
-                    kind: "TypeReference",
-                    sourceSpan: instance.sourceSpan,
-                    name: program,
-                    isReference: false,
-                    referenceKind: "none",
-                  }
-                : undefined));
+              instanceOf(program));
       const target =
         base === undefined
           ? undefined
@@ -29493,6 +29492,10 @@ export class CodeGenerator {
     }
     let type =
       this.currentScopeVarTypes.get(rootUpper) ??
+      // `F.rm(...)`: a member of the POU's own result
+      (members.length > 0 && this.isCurrentFunctionResult(rootUpper)
+        ? this.currentFunctionResultType
+        : undefined) ??
       this.inheritedMemberTypeName(rootUpper) ??
       this.namespaceGlobalType(rootUpper) ??
       this.reachedProgramNamed(rootUpper);

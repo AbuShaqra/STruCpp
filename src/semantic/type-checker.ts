@@ -6659,7 +6659,7 @@ export class TypeChecker {
    * FUNCTION's value is graded by checkElementExpression.
    */
   private gradeInitializerElement(targetName: string, value: Expression): void {
-    const t = this.storedElementaryName(targetName);
+    const t = this.heldElementaryName(targetName);
     if (this.elementaryTypes[t] === undefined) return;
     const strictOrIec = this.strict || this.inOutErrors;
     const constant = untypedIntegerConstant(value);
@@ -6854,7 +6854,7 @@ export class TypeChecker {
       if (short === "DT" || short === "LDT") return "dt";
       return "number";
     };
-    const target = this.storedElementaryName(targetName);
+    const target = this.heldElementaryName(targetName);
     const targetKind = kindOf(target);
     if (targetKind === undefined || this.reportedCharValues.has(value)) return;
     // Typed without resolving the expression (that would retype it for
@@ -6900,7 +6900,7 @@ export class TypeChecker {
       }
     }
     if (valueName === undefined) return;
-    const source = this.storedElementaryName(valueName);
+    const source = this.heldElementaryName(valueName);
     const valueType = this.elementaryTypes[source];
     const valueKind = kindOf(source);
     if (valueType === undefined || valueKind === undefined) return;
@@ -18792,6 +18792,17 @@ export class TypeChecker {
         scope,
       );
       if (method) this.calledMethods.set(expr, method);
+      // As a value it has none, which checkMethodArgumentList reports
+      if (
+        expr.fbInstanceCall === true &&
+        object.kind === "VariableExpression" &&
+        this.statementCalls.has(expr)
+      ) {
+        const call = this.memberInstanceCall(expr, object);
+        this.statementCalls.add(call);
+        this.inferCallType(call, scope);
+        return undefined;
+      }
       const chainInputs =
         this.methodInputsOf(owner?.name, expr.methodName) ??
         (owner?.name !== undefined
@@ -20052,10 +20063,11 @@ export class TypeChecker {
       );
       return undefined;
     }
-    // `a.b.fb(args)`: invoking a function block instance held in a member
+    // `a.b.fb(args)`: invoking a function block instance held in a member, or one a REFERENCE TO member is bound to
     if (
       member !== undefined &&
-      member.type.referenceKind === "none" &&
+      (member.type.referenceKind === "none" ||
+        member.type.referenceKind === "reference_to") &&
       member.type.arrayDimensions === undefined &&
       (this.callTargetKind(member.type) === "fb" ||
         this.symbolTables.lookupFunctionBlock(member.type.name) !== undefined)
@@ -32512,6 +32524,33 @@ export class TypeChecker {
     });
   }
 
+  /** The base of the subrange `value` when that is wider than `target` and its bounds do not fit there. */
+  private cutSubrangeBase(
+    target: IECType,
+    value: IECType,
+  ): IECType | undefined {
+    if (target.typeKind !== "elementary" || value.typeKind !== "elementary") {
+      return undefined;
+    }
+    const name = (value as ElementaryType).name;
+    if (this.elementaryTypes[this.elementaryAliasName(name)] !== undefined) {
+      return undefined;
+    }
+    const into = this.subrangeAsBase((target as ElementaryType).name) ?? "";
+    const base = this.subrangeAsBase(name) ?? "";
+    const fits = integerTypeRange(into) ?? bitStringRange(into);
+    const bounds = subrangeBounds(
+      name,
+      (upper) => this.symbolTables.lookupType(upper)?.declaration,
+    );
+    return bounds !== undefined &&
+      fits !== undefined &&
+      (bounds.lo < fits.min || bounds.hi > fits.max) &&
+      isNarrowingConversion(into, base)
+      ? this.elementaryTypes[base]
+      : undefined;
+  }
+
   /** `value` passed to `input`: a constant outside its subrange is refused, a value C++ would cut is marked. */
   private checkSubrangeArgument(
     input: CallInput,
@@ -32897,8 +32936,11 @@ export class TypeChecker {
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
+    // `i := s`, s : DINT(0..100000): values past an INT are cut, as a DINT's are
+    valueType = this.cutSubrangeBase(targetType, valueType) ?? valueType;
     // A subrange takes values of its base: a duration, date or string into
-    // one is checked as into that base (C++ has no conversion), a REAL warned about
+    // one is checked as into that base (C++ has no conversion), a REAL or a
+    // wider integer warned about
     if (
       targetType.typeKind === "elementary" &&
       this.elementaryTypes[
@@ -32907,7 +32949,11 @@ export class TypeChecker {
       valueType.typeKind === "elementary" &&
       (_isTypeInCategory(valueType, "ANY_DATE") ||
         _isTypeInCategory(valueType, "ANY_STRING") ||
-        this.isRealTarget(valueType))
+        this.isRealTarget(valueType) ||
+        isNarrowingConversion(
+          this.subrangeAsBase((targetType as ElementaryType).name) ?? "",
+          this.elementaryAliasName((valueType as ElementaryType).name),
+        ))
     ) {
       const base =
         this.elementaryTypes[
@@ -41355,7 +41401,7 @@ export class TypeChecker {
   }
 
   /** The canonical elementary type an alias or subrange named `name` holds; `name` for any other type. */
-  private storedElementaryName(name: string): string {
+  private heldElementaryName(name: string): string {
     const elementary = this.elementaryAliasName(name);
     const base = this.subrangeBase(this.aliasBase(name));
     const kind = strictKind(base);
@@ -47393,6 +47439,31 @@ export class TypeChecker {
     }
   }
 
+  /** `a[i].fb(args)`, written as a method call, as the call of the instance `a[i].fb`: its arguments are checked alike. */
+  private memberInstanceCall(
+    call: MethodCallExpression,
+    object: VariableExpression,
+  ): FunctionCallExpression {
+    const steps: AccessStep[] =
+      object.accessChain ??
+      object.fieldAccess.map((name): AccessStep => ({ kind: "field", name }));
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: call.sourceSpan,
+      functionName: object.name,
+      arguments: call.arguments,
+      ...(call.omittedArguments !== undefined
+        ? { omittedArguments: call.omittedArguments }
+        : {}),
+      instance: {
+        ...object,
+        fieldAccess: [...object.fieldAccess, call.methodName],
+        accessChain: [...steps, { kind: "field", name: call.methodName }],
+        sourceSpan: call.sourceSpan,
+      },
+    };
+  }
+
   /** The FB type an instance call invokes: `fb(...)`, `arr[i](...)`, `s.f(...)`. */
   private calledFbType(
     expr: FunctionCallExpression,
@@ -49561,7 +49632,8 @@ export class TypeChecker {
   /**
    * The signed type of integer arithmetic whose operands are of 8 or 16
    * unsigned bits, or constants, and which may be below 0: computed by value
-   * (DINT, or LINT beside one) without the feature unsigned_arithmetic.
+   * (DINT, or LINT beside one) without the feature unsigned_arithmetic. So is
+   * `-` of 32 unsigned bits, as LINT.
    */
   private signedNarrowType(
     expr: BinaryExpression | UnaryExpression,
@@ -49592,7 +49664,17 @@ export class TypeChecker {
         e.resolvedType === undefined
           ? undefined
           : this.integerOrBitBase(e.resolvedType);
-      if ((UNSIGNED_BITS[base ?? ""] ?? 64) > 16) return undefined;
+      const bits = UNSIGNED_BITS[base ?? ""] ?? 64;
+      // `-ud` is `-1 * ud`: by value, unless the feature gives it a type
+      if (
+        expr.kind === "UnaryExpression" &&
+        bits === 32 &&
+        !hasFeature(this.features, FEATURES.signed_negation)
+      ) {
+        type = "LINT";
+      } else if (bits > 16) {
+        return undefined;
+      }
       narrow = true;
     }
     return narrow && below ? type : undefined;
@@ -52776,6 +52858,36 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * Arithmetic, written as an operator or a standard function, or ABS, MOVE or
+   * a selection of it: computed in 32 bits at least, past the type of narrower operands.
+   */
+  private computesPastOperands(expr: Expression): boolean {
+    const inner = unparenthesized(expr);
+    if (inner.kind === "BinaryExpression" || inner.kind === "UnaryExpression") {
+      return true;
+    }
+    if (inner.kind !== "FunctionCallExpression") return false;
+    const operands = this.realPowerOperands(inner);
+    if (operands === undefined) return false;
+    return (
+      ["ADD", "SUB", "MUL", "DIV"].includes(inner.functionName.toUpperCase()) ||
+      operands.some((e) => this.computesPastOperands(e))
+    );
+  }
+
+  /** The integer type a CASE selector is compared in: DINT for `i * 2` of an INT, else its own or LINT. */
+  private computedLabelType(selector: Expression): string | undefined {
+    if (dividesMixedSigns(selector)) return "LINT";
+    const type =
+      selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    return type !== undefined &&
+      (SIGNED_BITS[type] ?? 64) < 32 &&
+      this.computesPastOperands(selector)
+      ? "DINT"
+      : type;
+  }
+
   /** `CASE s OF INT#300:` of a SINT: the label or range bound is no value of the selector's type. */
   private warnLabelOutsideSelector(
     selector: Expression,
@@ -52783,12 +52895,20 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
-    // Arithmetic is computed in 32 bits, past its operands' type
-    const kind = unparenthesized(selector).kind;
-    if (kind === "BinaryExpression" || kind === "UnaryExpression") return;
+    const computes = this.computesPastOperands(selector);
+    // Codegen warns for a written-out operation in the type it is computed in
+    if (
+      computes &&
+      label.neverMatches !== true &&
+      unparenthesized(selector).kind !== "FunctionCallExpression"
+    ) {
+      return;
+    }
     const type =
       selector.resolvedType ?? this.accessedElementaryType(selector, scope);
-    const base = type && this.integerOrBitBase(type);
+    const base = computes
+      ? this.computedLabelType(selector)
+      : type && this.integerOrBitBase(type);
     if (base === undefined) return;
     const range = integerTypeRange(base) ?? bitStringRange(base);
     const inner = unparenthesized(value);
@@ -52865,9 +52985,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.same_width_comparison)) {
       label.sameWidth = true;
     }
-    const type = dividesMixedSigns(selector)
-      ? "LINT"
-      : selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    const type = this.computedLabelType(selector);
     const value = exactIntegerValue(label.start);
     const literal = unparenthesized(label.start);
     if (
@@ -55479,14 +55597,17 @@ export class TypeChecker {
       this.aliasBase((valueType as ElementaryType).name),
     );
     if (this.isUserTypeOfEd3Name(valueBase)) return;
-    if (this.elementaryTypes[valueBase] === undefined) return;
+    const passed =
+      this.elementaryTypes[valueBase] ??
+      this.cutSubrangeBase(target, valueType);
+    if (passed === undefined) return;
     // An untyped constant adapts as in the assignment; into a BOOL input it
     // gets no narrowing warning.
     const untypedConstant = this.untypedConstantKind(value) !== undefined;
     const strictMode = this.strict || this.inOutErrors;
     this.validateAssignment(
       target,
-      this.elementaryTypes[valueBase],
+      passed,
       { ...ARGUMENT_TARGET, sourceSpan: value.sourceSpan },
       value,
       {
