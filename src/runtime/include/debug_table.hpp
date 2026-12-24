@@ -126,6 +126,11 @@ constexpr uint8_t LEAF_FLAG_RETAIN = 1 << 1;
 // variable. Reads need no capacity, as the characters end at a NUL.
 constexpr uint8_t LEAF_FLAG_SIZED_STRING = 1 << 2;
 
+// STATIC marks a leaf that lies outside the program instance its array is of:
+// a VAR_STAT, one storage for all instances. Its force is applied by every
+// task, as a global's is.
+constexpr uint8_t LEAF_FLAG_STATIC = 1 << 3;
+
 // A TAG_BIT leaf carries its bit number (0..7, 0 the least significant bit of
 // the byte `ptr` addresses) in the three high bits of `flags`.
 constexpr uint8_t LEAF_BIT_SHIFT = 5;

@@ -1251,9 +1251,10 @@ function serializeMethodVariables(fb: FunctionBlockDeclaration): {
 } {
   const methodVariables = methodVariablesOf(fb)
     .filter(({ block }) => !block.isNonRetain)
-    .map(({ key, cppName, decl }) => ({
+    .map(({ key, cppName, decl, block }) => ({
       ...serializeVarType(key, decl.type),
       cppName,
+      ...(block.isConstant ? { readOnly: true as const } : {}),
     }));
   return methodVariables.length > 0 ? { methodVariables } : {};
 }

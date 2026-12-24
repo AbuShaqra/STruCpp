@@ -38,6 +38,7 @@ import { programsReachedByName } from "../semantic/program-access.js";
 import type {
   FunctionBlockSymbol,
   SymbolTables,
+  VariableSymbol,
 } from "../semantic/symbol-table.js";
 import { isElementaryType } from "../semantic/type-registry.js";
 import {
@@ -122,6 +123,9 @@ export const LEAF_FLAG_SIZED_STRING = 1 << 2;
 const REFERENCE_KIND_TEXT: Record<string, string> = {
   pointer_to: "a POINTER TO",
   ref_to: "a REF_TO",
+/** Mirrors LEAF_FLAG_STATIC in runtime/include/debug_table.hpp: a VAR_STAT, outside every program instance. */
+export const LEAF_FLAG_STATIC = 1 << 3;
+
   reference_to: "a REFERENCE TO",
   interface: "an interface reference",
 };
@@ -146,7 +150,14 @@ function arrayOfReferencesReason(kind: string): string {
  */
 function applyBlockFlags(
   inherited: number,
-  block: { isConstant: boolean; isRetain: boolean; isNonRetain: boolean },
+  block: {
+    isConstant: boolean;
+    isRetain: boolean;
+    isNonRetain: boolean;
+    isStatic?: true | undefined;
+  },
+ *
+ * A constant is never retained: its value is the declaration's.
 ): number {
   let flags = inherited;
   if (block.isConstant) flags |= LEAF_FLAG_READONLY;
@@ -156,6 +167,8 @@ function applyBlockFlags(
 }
 
 /**
+  if (block.isStatic === true) flags |= LEAF_FLAG_STATIC;
+  if (flags & LEAF_FLAG_READONLY) flags &= ~LEAF_FLAG_RETAIN;
  * Mirrors `strucpp::retain::HEADER_SIZE` in runtime/include/iec_retain.hpp.
  * Changing one without the other makes the editor's capacity gate disagree
  * with the firmware's own arithmetic.
@@ -209,6 +222,7 @@ function flagsLiteral(flags: number): string {
   return names.length > 0 ? names.join(" | ") : "0";
 }
 
+  if (flags & LEAF_FLAG_STATIC) names.push("LEAF_FLAG_STATIC");
 const TAG_NAME_BY_VALUE: Record<number, TagName> = Object.fromEntries(
   Object.entries(TAG).map(([k, v]) => [v, k as TagName]),
 ) as Record<number, TagName>;
@@ -1069,11 +1083,7 @@ export function generateDebugTable(
               `${path}.${seg}`,
               `${cppExpr}.${cpp}`,
               v.declaration.type,
-              applyBlockFlags(flags, {
-                isConstant: false,
-                isRetain: v.isRetain,
-                isNonRetain: v.isNonRetain === true,
-              }),
+              applyBlockFlags(flags, libraryBlockOf(v)),
             ),
           );
         }
@@ -1105,6 +1115,16 @@ export function generateDebugTable(
           if (
             instanceRetained &&
             fbSym.locals.length === 0 &&
+  /** The qualifiers of the section a library block's member is declared in. */
+  const libraryBlockOf = (
+    v: VariableSymbol,
+  ): Parameters<typeof applyBlockFlags>[1] => ({
+    isConstant: v.isReadOnly === true,
+    isRetain: v.isRetain,
+    isNonRetain: v.isNonRetain === true,
+    isStatic: v.isStatic,
+  });
+
             fbSym.localsRecorded !== true
           ) {
             // An archive whose manifest does not export locals. Retain still
@@ -1134,11 +1154,7 @@ export function generateDebugTable(
                 `${path}.${seg}`,
                 `${cppExpr}.${cpp}`,
                 v.declaration.type,
-                applyBlockFlags(flags, {
-                  isConstant: false,
-                  isRetain: v.isRetain,
-                  isNonRetain: v.isNonRetain === true,
-                }),
+                applyBlockFlags(flags, libraryBlockOf(v)),
               ),
             );
           }
