@@ -16,7 +16,7 @@
  * earlier instance's FB_init certainly stores all it reads (it reads that).
  * Under a CONFIGURATION the PROGRAM instances are created after the
  * globals, so a global's initial value reading what the FB_init of a
- * PROGRAM instance's member certainly stores reads it before as well.
+ * PROGRAM instance's member stores reads it before as well.
  */
 
 import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
@@ -258,6 +258,7 @@ export function staleFbInitReads(
     }
   }
   if (writers.length === 0) return out;
+  const enumMembers = enumMemberSets(ast);
   for (const item of all.order) {
     const upper = item.name.toUpperCase();
     const value = item.decl.initialValue;
@@ -268,24 +269,32 @@ export function staleFbInitReads(
     ) {
       continue;
     }
-    const valueReads = initialValueReads(item.decl, owner, enumMemberSets(ast));
-    for (const writer of writers) {
-      const stored = certainFbInitStores(ast, writer.decl, owner);
-      const hit = valueReads.find((r) =>
-        stored.some(
-          (w) => w.global === r.global && pathsOverlap(w.path, r.path),
-        ),
-      );
-      if (hit === undefined) continue;
-      out.push({
-        span: value.sourceSpan,
-        reader: item.name,
-        read: declared.get(hit.global) ?? hit.global,
-        writer: writer.label,
-        byFbInit: false,
-      });
-      break;
-    }
+    const valueReads = initialValueReads(item.decl, owner, enumMembers);
+    if (valueReads.length === 0) continue;
+    // The first writer certainly storing what is read, else one that may
+    const staleBy = (
+      matches: (w: GlobalAccess, r: GlobalAccess) => boolean,
+    ): { hit: GlobalAccess; writer: string } | undefined => {
+      for (const writer of writers) {
+        const stored = storesOf(writer.decl);
+        const hit = valueReads.find((r) => stored.some((w) => matches(w, r)));
+        if (hit !== undefined) return { hit, writer: writer.label };
+      }
+      return undefined;
+    };
+    const certain = staleBy(overlaps);
+    const found = certain ?? staleBy(maybeOverlaps);
+    if (found === undefined) continue;
+    out.push({
+      span: value.sourceSpan,
+      reader: item.name,
+      read: declared.get(found.hit.global) ?? found.hit.global,
+      writer: found.writer,
+      byFbInit: false,
+      ...(certain === undefined
+        ? { inexact: true as const, wildcard: true as const }
+        : {}),
+    });
   }
   return out;
 }

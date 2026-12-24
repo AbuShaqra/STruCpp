@@ -17863,10 +17863,21 @@ export class TypeChecker {
         libraryRead === undefined &&
         storedRead !== undefined
       ) {
-        stored = {
-          message: `The initial value of global '${item.name}' reads '${decls.get(storedRead.read)?.name ?? storedRead.read}' before the FB_init of '${decls.get(storedRead.writer)?.name ?? storedRead.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
-          span,
-        };
+        const read = decls.get(storedRead.read)?.name ?? storedRead.read;
+        const writer = decls.get(storedRead.writer)?.name ?? storedRead.writer;
+        if (storedRead.wildcard === true) {
+          this.addWarning(
+            `The initial value of global '${item.name}' reads '${read}' before the FB_init of '${writer}', which may store into it (an index is not constant): the value may be stale; assign '${item.name}' in a program instead`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+        } else {
+          stored = {
+            message: `The initial value of global '${item.name}' reads '${read}' before the FB_init of '${writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
+            span,
+          };
+        }
       }
       checks.push({ item, span, message, unknown, stored, candidates });
     }
@@ -18087,7 +18098,9 @@ export class TypeChecker {
             : hit.inexact === true
               ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
               : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
-        : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
+        : hit.wildcard
+          ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
+          : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
       // A read whose path is not known is only ever a warning
       if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {

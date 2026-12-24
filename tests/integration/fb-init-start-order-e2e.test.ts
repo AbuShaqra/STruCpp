@@ -205,3 +205,79 @@ ${MAIN}`,
     ).toBe("7");
   });
 });
+
+/** A CONFIGURATION global read as `value`; the FB_init of a PROGRAM's member runs `store`. */
+const configured = (value: string, store: string): string =>
+  `FUNCTION Ix : INT Ix := 1; END_FUNCTION
+TYPE T_Rec : STRUCT a : INT; b : ARRAY[0..2] OF INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB_S
+VAR_EXTERNAL arr : ARRAY[0..2] OF INT; recs : ARRAY[0..2] OF T_Rec; i : INT; END_VAR
+METHOD FB_init : BOOL
+${store}
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR s : FB_S; END_VAR END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL arr : ARRAY[0..2] OF INT; recs : ARRAY[0..2] OF T_Rec; i : INT := 1; k : INT := ${value}; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM Inst WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+const maybeStale = (read: string): string =>
+  `The initial value of global 'k' reads '${read}' before the FB_init of 'Inst.s', which may store into it (an index is not constant): the value may be stale; assign 'k' in a program instead`;
+
+describe("an initial value read before a PROGRAM member's FB_init stores", () => {
+  it.each([
+    ["a store with a call index", "arr[1]", "arr[Ix()] := 7;", "arr"],
+    ["a store with a variable index", "arr[1]", "arr[i] := 7;", "arr"],
+    ["a read with a variable index", "arr[i]", "arr[1] := 7;", "arr"],
+    ["a field of an element", "recs[1].a", "recs[Ix()].a := 7;", "recs"],
+  ])("warns that it may be stale: %s", (_name, value, store, read) => {
+    expect(diagnostics(configured(value, store))).toEqual({
+      errors: [],
+      warnings: [maybeStale(read)],
+    });
+  });
+
+  it.each([
+    ["another constant index", "arr[2]", "arr[1] := 7;"],
+    ["another field", "recs[1].a", "recs[Ix()].b[0] := 7;"],
+    ["the index variable", "i", "arr[i] := 7;"],
+  ])("says nothing of %s", (_name, value, store) => {
+    expect(diagnostics(configured(value, store))).toEqual({
+      errors: [],
+      warnings: [],
+    });
+  });
+
+  it("names the certain store where there is one too", () => {
+    expect(
+      diagnostics(configured("arr[1]", "arr[Ix()] := 7; arr[1] := 3;"))
+        .warnings,
+    ).toEqual([
+      "The initial value of global 'k' reads 'arr' before the FB_init of 'Inst.s' stores into it (the PROGRAM instances are created after the globals); assign 'k' in a program instead",
+    ]);
+  });
+
+  it("warns of a file-level global that a PROGRAM created with the globals needs", () => {
+    const source = `FUNCTION Ix : INT Ix := 1; END_FUNCTION
+FUNCTION_BLOCK FB_S
+METHOD FB_init : BOOL
+arr[Ix()] := 7;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL arr : ARRAY[0..2] OF INT; k : INT := arr[1]; s : FB_S; z : INT := Fp(); END_VAR
+FUNCTION Fp : INT Main(); Fp := 1; END_FUNCTION
+PROGRAM Main VAR q : INT := k; END_VAR q := 1; END_PROGRAM
+`;
+    expect(
+      diagnostics(source, { features: [...FEATURES, "+program_methods"] }),
+    ).toEqual({
+      errors: [],
+      warnings: [maybeStale("arr").replace("Inst.s", "s")],
+    });
+  });
+});

@@ -34,6 +34,7 @@ import {
   enumMemberSets,
   initialValueReads,
   isEnumLiteralReference,
+  pathsMaybeOverlap,
   pathsOverlap,
 } from "./fb-init-stores.js";
 
@@ -89,7 +90,15 @@ export interface GlobalOrder {
    * FB_init work of another stores into, where they cannot be created after
    * it: the global read and the instance storing it (feature fb_init).
    */
-  fbInitStoreReads: Map<string, { read: string; writer: string }>;
+  fbInitStoreReads: Map<string, FbInitStoreRead>;
+}
+
+/** A read of a global before the FB_init work of `writer` stores into it. */
+export interface FbInitStoreRead {
+  read: string;
+  writer: string;
+  /** The store or the read has a non-constant index: only possibly the same element. */
+  wildcard?: true;
 }
 
 /** Every global of a unit as one graph: a CONFIGURATION's are marked. */
@@ -458,7 +467,7 @@ export function orderGlobalBlocks(
     allInitWrites,
     needed: placing ? programNeeds(pous!, tracer, dependencies) : new Set(),
     programReads: placing ? allProgramReads(pous!, tracer) : new Set(),
-    provable: (reader, writer) => {
+    storeRead: (reader, writer) => {
       const stores = certainFbInitStores(
         pous!,
         byName.get(writer)!.decl,
@@ -469,12 +478,16 @@ export function orderGlobalBlocks(
         owner,
         enumMembers,
       );
-      const hit = reads.find((r) =>
-        stores.some(
-          (w) => w.global === r.global && pathsOverlap(w.path, r.path),
-        ),
-      );
-      return hit?.global;
+      const hitBy = (overlap: typeof pathsOverlap): string | undefined =>
+        reads.find((r) =>
+          stores.some((w) => w.global === r.global && overlap(w.path, r.path)),
+        )?.global;
+      const certain = hitBy(pathsOverlap);
+      if (certain !== undefined) return { read: certain, writer };
+      const possible = hitBy(pathsMaybeOverlap);
+      return possible === undefined
+        ? undefined
+        : { read: possible, writer, wildcard: true };
     },
   });
 
@@ -580,8 +593,8 @@ interface FbInitPlacement {
   needed: ReadonlySet<string>;
   /** The globals a PROGRAM instance's creation reads. */
   programReads: ReadonlySet<string>;
-  /** The global `reader`'s initial value reads where `writer`'s FB_init certainly stores, if any. */
-  provable: (reader: string, writer: string) => string | undefined;
+  /** What `reader`'s initial value reads where `writer`'s FB_init stores: certainly, else possibly. */
+  storeRead: (reader: string, writer: string) => FbInitStoreRead | undefined;
 }
 
 /**
@@ -590,12 +603,12 @@ interface FbInitPlacement {
  * that puts it after that FB_init: the instance itself stays before, no
  * PROGRAM instance needs the reader, and nothing else reads or stores what
  * the globals so moved store or are (moveSafe). A reader that cannot be
- * placed is refused only where the store provably reaches what its initial
- * value reads; any other one keeps its place.
+ * placed is refused where the store provably reaches what its initial value
+ * reads, warned of where an index leaves that open; any other keeps its place.
  */
 function placeFbInitReaders(p: FbInitPlacement): {
   late: Set<string>;
-  fbInitStoreReads: Map<string, { read: string; writer: string }>;
+  fbInitStoreReads: Map<string, FbInitStoreRead>;
 } {
   const { names, dependencies, initReads, uses } = p;
   // Each reader: the globals it reads that an FB_init stores, with the storer
@@ -637,14 +650,17 @@ function placeFbInitReaders(p: FbInitPlacement): {
     placed.add(reader);
     late = trial;
   }
-  const fbInitStoreReads = new Map<string, { read: string; writer: string }>();
+  const fbInitStoreReads = new Map<string, FbInitStoreRead>();
   for (const [reader, hits] of readers) {
     for (const h of hits) {
       if (late.has(reader) && !late.has(h.writer)) continue;
-      const read = p.provable(reader, h.writer);
-      if (read === undefined) continue;
-      fbInitStoreReads.set(reader, { read, writer: h.writer });
-      break;
+      const found = p.storeRead(reader, h.writer);
+      if (found === undefined) continue;
+      if (found.wildcard !== true) {
+        fbInitStoreReads.set(reader, found);
+        break;
+      }
+      if (!fbInitStoreReads.has(reader)) fbInitStoreReads.set(reader, found);
     }
   }
   return { late, fbInitStoreReads };
