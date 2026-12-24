@@ -142,6 +142,7 @@ import {
   fbInstanceAt,
   isConstantSymbol,
 } from "./symbol-table.js";
+import { typeAccumulators } from "./il-accumulators.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
@@ -1082,6 +1083,22 @@ export class SemanticAnalyzer {
     // Before type checking, so every later pass sees the unqualified form.
     this.resolveGlobalListAccess(ast);
     this.qualifyValuesNamedAsTypes(ast);
+    typeAccumulators(
+      ast,
+      this.symbolTables,
+      () => {
+        const checker = new TypeChecker(
+          this.symbolTables,
+          this.stdRegistry,
+          false,
+          this.features,
+        );
+        checker.useUnit(ast);
+        return checker;
+      },
+      (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+    );
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
     this.validateVendorFormFeatures(ast);
@@ -1408,6 +1425,8 @@ export class SemanticAnalyzer {
           decl.names.forEach((n, i) => {
             const upper = n.toUpperCase();
             if (upper === "EN" || upper === "ENO") return;
+            // Each block's IL body has its own state and accumulator
+            if (upper.startsWith("__IL_")) return;
             const from = inherited.get(upper);
             if (from === undefined) return;
             const at = decl.nameSpans?.[i] ?? decl.sourceSpan;

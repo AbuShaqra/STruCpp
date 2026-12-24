@@ -261,6 +261,7 @@ import {
   REFERABLE_ALIAS_BASES,
   enumBehindAlias,
 } from "../semantic/type-utils.js";
+import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
 import {
   arrayElementCppType,
   generateInitializerValue,
@@ -16228,6 +16229,14 @@ export class CodeGenerator {
         type === undefined
           ? undefined
           : canonicalElementaryName(this.elementaryAliasBase(type) ?? type);
+      // An IL accumulator's temporary that holds a calculation
+      if (
+        e.kind === "VariableExpression" &&
+        e.name.startsWith(ACCUMULATOR_PREFIX) &&
+        this.currentScopeVarTypes.get(e.name.toUpperCase()) !== base
+      ) {
+        calculates = true;
+      }
       return base === undefined ? undefined : INTEGER_TYPES[base];
     };
     const result = typeOf(value);
