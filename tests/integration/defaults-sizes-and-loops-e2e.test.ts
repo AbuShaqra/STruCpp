@@ -250,7 +250,7 @@ int main() {
     "l := 0 TO (ud - 2) + 1",
     "kl := 0 TO ul - 1",
     "l := 0 TO (ul - 1) / 2",
-    "kd := 0 TO u - u1",
+    "kl := 0 TO u - u1",
   ];
   const ENDING = [
     "ku := 0 TO u - 1",
@@ -259,6 +259,7 @@ int main() {
     "l := 0 TO i - ud - 1",
     "d := 0 TO MAX(ud, 1) - 1",
     "kd := 1 TO ud",
+    "kd := 0 TO u - u1",
   ];
 
   it.each(SETS)("is told where it may not end (%s)", (_s, o) => {
@@ -354,12 +355,19 @@ VAR c : ULINT := 10000000000000000000; r : ARRAY[0..4] OF ULINT; END_VAR
 r[0] := c / (KI * 2); r[1] := c / (KI + LI); r[2] := c / -KN; r[3] := c MOD (KI * 2 - 3); r[4] := DIV(c, KI * 2);
 END_PROGRAM`;
 
-  it.skipIf(!hasGpp).each(EVERY)("is divided by value (%s)", (_s, o) => {
-    expect(warningsOf(SOURCE, o)).toEqual([]);
-    expect(run(SOURCE, o)).toBe(
-      "500000000000000000 666666666666666666 1000000000000000000 14 500000000000000000",
-    );
+  it("is divided as LINT in the TwinCAT set, as TwinCAT does", () => {
+    expect(warningsOf(SOURCE, TC)).toHaveLength(5);
   });
+
+  it.skipIf(!hasGpp).each(EVERY.filter(([, o]) => o !== TC))(
+    "is divided by value (%s)",
+    (_s, o) => {
+      expect(warningsOf(SOURCE, o)).toEqual([]);
+      expect(run(SOURCE, o)).toBe(
+        "500000000000000000 666666666666666666 1000000000000000000 14 500000000000000000",
+      );
+    },
+  );
 
   it("is told where the divisor is negative or leaves its type", () => {
     for (const divisor of ["(KN + 5)", "(KD * 2)", "(KI * i)"]) {
@@ -368,12 +376,12 @@ END_PROGRAM`;
           "(KI * 2);",
           `${divisor};`,
         ),
-        TC,
+        DEFAULT,
       );
       expect([divisor, warnings]).toEqual([
         divisor,
         [
-          `'/' mixes unsigned ULINT and signed ${divisor.includes("KD") ? "DINT" : "INT"}: divided as LINT, not by value; convert one of them`,
+          `'/' mixes unsigned ULINT and signed ${divisor.includes("KD") ? "DINT" : "INT"}: the result is a LINT; convert one of them`,
         ],
       ]);
     }

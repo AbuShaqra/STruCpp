@@ -30647,12 +30647,12 @@ export class TypeChecker {
       );
     }
     // 32 bits compare by value with a signed variable, 64 bits as LINT; a
-    // narrower difference is a DINT, taken as unsigned beside 32 bits or more
+    // narrower difference is a DINT, taken as unsigned beside 64 bits
     if (bits === 32) return true;
     if (bits === 64) {
       return controlBits !== undefined || this.halvesDifference(e);
     }
-    return bits === 16 && controlBits !== undefined && controlBits >= 32;
+    return bits === 16 && controlBits === 64;
   }
 
   /** `(ul - 1) / 2`: below 0 the wrapped difference is divided unsigned, so it is large as a LINT too. */
