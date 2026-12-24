@@ -1373,6 +1373,12 @@ const INTEGER_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 
+/** Whether `expr` is computed by an operator, past its operands' type in C++. */
+function isOperation(expr: Expression): boolean {
+  const { kind } = withoutParentheses(expr);
+  return kind === "BinaryExpression" || kind === "UnaryExpression";
+}
+
 /** A type written by its name alone: no array, reference or pointer. */
 function isPlainType(type: TypeReference): boolean {
   return (
@@ -15769,10 +15775,7 @@ export class CodeGenerator {
     if (e.kind === "BinaryExpression" && e.divideAs !== undefined) {
       return e.divideAs;
     }
-    const computed =
-      e.kind === "BinaryExpression" || e.kind === "UnaryExpression"
-        ? this.wrappingComputeType(e)
-        : undefined;
+    const computed = isOperation(e) ? this.wrappingComputeType(e) : undefined;
     if (computed !== undefined) return computed;
     if (bits < 32) return "DINT";
     // `ud + 5000000000` is computed in 64 bits by C++
@@ -15800,8 +15803,9 @@ export class CodeGenerator {
 
   /**
    * The values of the selector a label of integer literals matches: none for
-   * one outside its type, a range as far as the type goes. Undefined for a
-   * label that is no literal, or a selector that is no integer.
+   * one outside its type; a range as far as the type of a computed selector
+   * goes, while one of a variable converts to its type. Undefined for a label
+   * that is no literal, or a selector that is no integer.
    */
   private labelValues(
     selector: Expression,
@@ -15820,7 +15824,10 @@ export class CodeGenerator {
         ? start
         : labelInSelectorType(label.end, to, type, sameWidth);
     if (start === undefined || end === undefined) return undefined;
-    if (start !== "outside" && end !== "outside") {
+    if (
+      (start !== "outside" && end !== "outside") ||
+      (label.end !== undefined && !isOperation(selector))
+    ) {
       return this.wrappedRange(from, to, type);
     }
     const { min, max } = integerTypeRange(type) ?? {
@@ -15836,10 +15843,8 @@ export class CodeGenerator {
     selector: Expression,
     label: CaseLabel,
   ): void {
-    const { kind } = withoutParentheses(selector);
-    if (kind !== "BinaryExpression" && kind !== "UnaryExpression") return;
     const type = this.caseSelectorType(selector);
-    if (type === undefined) return;
+    if (type === undefined || !isOperation(selector)) return;
     for (const bound of [label.start, label.end]) {
       const value = bound && exactIntegerValue(bound);
       if (
@@ -25279,6 +25284,18 @@ export class CodeGenerator {
             this.isAddressOperand(arg.value)
           ) {
             return this.addressAsInteger(from, generated);
+          }
+          // `REAL_TO_USINT(i)` of an INT: the argument becomes a REAL first
+          const source = this.elementaryAliasBase(this.baseTypeName(arg.value));
+          if (
+            (from === "REAL" || from === "LREAL") &&
+            INTEGER_BITS[source ?? ""] !== undefined
+          ) {
+            return this.scaleConversionArg(
+              `static_cast<${from}_t>(${generated})`,
+              from,
+              conversion.toType.toUpperCase(),
+            );
           }
           // `INT_TO_DINT(u)` of a UINT: the argument becomes an INT first
           if (this.wrapsIntoInput(arg.value, from)) {

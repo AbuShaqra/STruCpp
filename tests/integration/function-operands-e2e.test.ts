@@ -135,13 +135,12 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
           label("us + us", "4294967296", false),
           label("dw AND 16#0", "4294967296", false),
           label("d + 2", "4294967297", false),
-          label("ud7", "4294967296..4294967306", false),
           label("ud7 + u", "4294967296..4294967306", false),
-          label("ud7", "4294967303, 8..4294967303", false),
+          label("ud7 + u", "4294967303, 8..4294967303", false),
           label("ud7", "5..5000000000", true),
-          label("w", "256..300", false),
-          label("s", "INT#40..INT#300", false),
-          label("s", "INT#-300..INT#-90", true),
+          label("w + 100", "0..44", false),
+          label("w + 100", "256..300", true),
+          label("us + 5", "261..270", false),
           // Values the selector does take
           label("us - 1", "-1", true),
           label("w + 100", "300", true),
@@ -173,8 +172,8 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
           label("ud - 1", "-1", matches),
           label("big", "-1", matches),
           label("ul + 0", "-1", matches),
-          label("big", "-5..10", matches),
-          label("ud7", "-5..10", true),
+          label("big + u", "-5..10", matches),
+          label("ud7 + u", "-5..10", true),
         ],
         options,
       );
@@ -187,13 +186,13 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
       "INT",
       VARS,
       [
-        label("ud7", "-5..2, 4294967303", false),
+        label("ud7 + 0", "-5..2, 4294967303", false),
         [
-          "CASE ud7 OF -5..2: r := 3; 4294967303: r := 4; K: r := 1; -1..1: r := 5; ELSE r := 2; END_CASE;",
+          "CASE ud7 + 0 OF -5..2: r := 3; 4294967303: r := 4; K: r := 1; -1..1: r := 5; ELSE r := 2; END_CASE;",
           "1",
         ],
         [
-          "CASE ud7 OF 9..4000000000: r := 3; 4294967303: r := 4; 4294967296..4294967309: r := 5; ELSE r := 2; END_CASE;",
+          "CASE ud7 + 0 OF 9..4000000000: r := 3; 4294967303: r := 4; 4294967296..4294967309: r := 5; ELSE r := 2; END_CASE;",
           "2",
         ],
       ],
@@ -215,6 +214,41 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
       },
     );
   }, 60_000);
+
+  it.each(SETS)(
+    "REAL_TO_x and LREAL_TO_x of an integer convert the REAL of it (%s)",
+    (_, options) => {
+      run(
+        "LINT",
+        "i : INT := -5; k : INT := 300; ls : AL := -5; sub : SL := -3; big : DINT := 16777217; t : TIME; g : USINT := REAL_TO_USINT(300);",
+        [
+          ["r := REAL_TO_USINT(i);", "0"],
+          ["r := REAL_TO_USINT(k);", "255"],
+          ["r := REAL_TO_USINT(k + 1);", "255"],
+          ["r := REAL_TO_UDINT(i);", "0"],
+          ["r := LREAL_TO_SINT(k);", "127"],
+          ["r := LREAL_TO_USINT(300);", "255"],
+          ["r := REAL_TO_USINT(F(k));", "255"],
+          ["r := REAL_TO_USINT(ls) + REAL_TO_USINT(sub);", "0"],
+          ["r := g;", "255"],
+          ["r := REAL_TO_INT(i);", "-5"],
+          // A REAL has 24 bits, an LREAL 53
+          ["r := REAL_TO_DINT(big);", "16777216"],
+          ["r := LREAL_TO_DINT(big);", "16777217"],
+          ["t := REAL_TO_TIME(5); r := TIME_TO_DINT(t);", "5"],
+          // From an integer type the value still wraps
+          ["r := INT_TO_USINT(k);", "44"],
+        ],
+        options,
+        {
+          types:
+            "FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION",
+          library: "TYPE AL : INT; END_TYPE\nTYPE SL : INT(-10..10); END_TYPE",
+        },
+      );
+    },
+    60_000,
+  );
 });
 
 describe("CASE labels outside a computed selector's type", () => {
