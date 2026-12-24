@@ -36,6 +36,8 @@ export interface StdFunctionParam {
   constraint: TypeConstraint;
   specificType?: string;
   isByRef: boolean;
+  /** The only elementary types the argument may have; an untyped integer constant fits an integer or bit string one. */
+  types?: readonly string[];
 }
 
 /**
@@ -158,6 +160,11 @@ const LONG_TEMPORAL_ALIASES: ReadonlyMap<string, string> = new Map([
   ["LDATE_AND_TIME", "LDT"],
 ]);
 
+/** The bit strings that hold BCD digits, by width (IEC 61131-3 Ed. 3, Table 22). */
+const BCD_BIT_STRINGS = ["BYTE", "WORD", "DWORD", "LWORD"] as const;
+/** The unsigned integers BCD digits convert into and from, by width. */
+const UNSIGNED_INTEGERS = ["USINT", "UINT", "UDINT", "ULINT"] as const;
+
 // =============================================================================
 // Registry Class
 // =============================================================================
@@ -276,6 +283,8 @@ export class StdFunctionRegistry {
     this.registerBitwiseFunctions();
     this.registerBitshiftFunctions();
     this.registerConversionFunctions();
+    this.registerBcdFunctions();
+    this.registerValidityFunctions();
     this.registerStringFunctions();
     this.registerTimeFunctions();
     this.registerSystemFunctions();
@@ -677,6 +686,81 @@ export class StdFunctionRegistry {
         category: "conversion",
       });
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // BCD Conversions (Table 22) and Validity (Table 39)
+  // ---------------------------------------------------------------------------
+
+  /** Register a function of one value of the elementary types `types`. */
+  private registerOfTypes(
+    name: string,
+    types: readonly string[],
+    result: string,
+    category: "conversion" | "comparison",
+    constraint: Pick<StdFunctionParam, "constraint" | "specificType">,
+  ): void {
+    this.register({
+      name,
+      cppName: name,
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: result,
+      params: [{ name: "IN", ...constraint, types, isByRef: false }],
+      isVariadic: false,
+      isConversion: false,
+      category,
+    });
+  }
+
+  private registerBcdFunctions(): void {
+    // <bits>_BCD_TO_<uint>, BCD_TO_<uint>: a narrower bit string widens
+    for (const to of UNSIGNED_INTEGERS) {
+      this.registerOfTypes(`BCD_TO_${to}`, BCD_BIT_STRINGS, to, "conversion", {
+        constraint: "ANY_BIT",
+      });
+      BCD_BIT_STRINGS.forEach((from, i) =>
+        this.registerOfTypes(
+          `${from}_BCD_TO_${to}`,
+          BCD_BIT_STRINGS.slice(0, i + 1),
+          to,
+          "conversion",
+          { constraint: "specific", specificType: from },
+        ),
+      );
+    }
+    // <uint>_TO_BCD_<bits>, TO_BCD_<bits>
+    for (const to of BCD_BIT_STRINGS) {
+      this.registerOfTypes(
+        `TO_BCD_${to}`,
+        UNSIGNED_INTEGERS,
+        to,
+        "conversion",
+        { constraint: "ANY_INT" },
+      );
+      UNSIGNED_INTEGERS.forEach((from, i) =>
+        this.registerOfTypes(
+          `${from}_TO_BCD_${to}`,
+          UNSIGNED_INTEGERS.slice(0, i + 1),
+          to,
+          "conversion",
+          { constraint: "specific", specificType: from },
+        ),
+      );
+    }
+  }
+
+  private registerValidityFunctions(): void {
+    this.registerOfTypes("IS_VALID", ["REAL", "LREAL"], "BOOL", "comparison", {
+      constraint: "ANY_REAL",
+    });
+    this.registerOfTypes(
+      "IS_VALID_BCD",
+      BCD_BIT_STRINGS,
+      "BOOL",
+      "comparison",
+      { constraint: "ANY_BIT" },
+    );
   }
 
   // ---------------------------------------------------------------------------

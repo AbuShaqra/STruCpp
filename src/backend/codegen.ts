@@ -24318,6 +24318,15 @@ export class CodeGenerator {
     return tn === "REAL" || tn === "LREAL" ? `IEC_${tn}(${code})` : code;
   }
 
+  /** `code` as a value of the elementary type `arg` has in ST; an untyped integer constant stays as it is. */
+  private atElementaryType(code: string, arg: Expression | undefined): string {
+    if (arg === undefined || isUntypedIntegerConstant(arg)) return code;
+    const name = this.baseTypeName(arg);
+    return name !== undefined && ELEMENTARY_TYPES[name] !== undefined
+      ? `static_cast<${name}_t>(${code})`
+      : code;
+  }
+
   /**
    * A TRUNC of an LREAL the checker typed DINT (the feature trunc_dint):
    * lowered to TRUNC_DINT, as TRUNC itself returns LINT for an LREAL.
@@ -25324,6 +25333,9 @@ export class CodeGenerator {
               args[i] = `::strucpp::TO_LREAL(${args[i]})`;
             }
           });
+        }
+        if (stdFunc.params[0]?.types !== undefined && args.length > 0) {
+          args[0] = this.atElementaryType(args[0]!, expr.arguments[0]?.value);
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the

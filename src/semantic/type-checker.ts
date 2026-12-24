@@ -49491,6 +49491,10 @@ export class TypeChecker {
     if (this.refuseArrayArguments(expr, nameUpper, desc, scope)) return;
     if (this.refuseMixedPointerSelection(expr, nameUpper, scope)) return;
     if (this.refuseBoolArithmeticCall(expr, nameUpper, desc, scope)) return;
+    if (desc.params[0]?.types !== undefined) {
+      this.checkListedType(expr, nameUpper, desc.params[0], scope);
+      return;
+    }
     this.refuseIntegerBitwiseCall(expr, nameUpper);
     this.checkSignedShiftOperand(expr, nameUpper);
     this.checkBoolBesideNumber(expr, nameUpper);
@@ -49623,6 +49627,75 @@ export class TypeChecker {
         if (!canWiden) this.addError(message, startLine, startCol, file);
       }
     }
+  }
+
+  /** The one argument of a function that takes the elementary types `param.types` only. */
+  private checkListedType(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    param: { name: string; specificType?: string; types?: readonly string[] },
+    scope: Scope,
+  ): void {
+    const types = param.types;
+    const arg = stripEnEno([...expr.arguments]).find((a) => !a.isOutput);
+    if (types === undefined || arg === undefined) return;
+    const widest = types[types.length - 1]!;
+    const expected =
+      param.specificType ?? `${types.slice(0, -1).join(", ")} or ${widest}`;
+    const refuse = (got: string, hint = ""): void => {
+      const { startLine, startCol, file } = arg.value.sourceSpan;
+      this.addError(
+        `Argument '${param.name}' of '${nameUpper}' expects ${expected}, got ${got}${hint}`,
+        startLine,
+        startCol,
+        file,
+      );
+    };
+    const kind = this.uncomparableOperand(arg.value, scope);
+    if (kind !== undefined) {
+      refuse("array" in kind ? "an ARRAY" : kind.fb);
+      return;
+    }
+    const type = arg.value.resolvedType;
+    const struct = this.structValueName(arg.value, type, scope);
+    if (struct !== undefined) {
+      refuse(struct);
+      return;
+    }
+    if (this.isPointerValued(unparenthesized(arg.value), scope)) {
+      refuse("a pointer");
+      return;
+    }
+    const bits = this.elementaryTypes[widest]?.sizeBits ?? 0;
+    const maximum =
+      BIT_STRING_BITS[widest] !== undefined
+        ? (1n << BigInt(bits)) - 1n
+        : integerTypeRange(widest)?.max;
+    if (maximum !== undefined && isUntypedIntegerConstant(arg.value)) {
+      const value = this.constantIntegerValue(unparenthesized(arg.value));
+      if (value !== undefined && (value < 0n || value > maximum)) {
+        refuse(String(value));
+      }
+      return;
+    }
+    if (type === undefined || isGenericGroupType(type)) return;
+    const got = typeNameUtil(type);
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(got)),
+    ).toUpperCase();
+    if (types.includes(base)) return;
+    const to =
+      types.find(
+        (t) =>
+          (this.elementaryTypes[t]?.sizeBits ?? 0) >=
+          (this.elementaryTypes[base]?.sizeBits ?? 0),
+      ) ?? widest;
+    refuse(
+      got,
+      _isTypeInCategory(type, "ANY_NUM") || BIT_STRING_BITS[base] !== undefined
+        ? `; convert it with ${base}_TO_${to}`
+        : "",
+    );
   }
 
   /**
