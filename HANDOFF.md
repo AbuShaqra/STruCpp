@@ -675,6 +675,10 @@ This file is the summary; that file is the detail.
 - **24A merged (branch `wip/merge-clean`, not merged):** a named constant folds in its declared type (`foldIntegerConstant`, `namedLabelValue`, `BoundResolver.constant`); a FOR over a subrange refuses a constant start or end the body
   would see outside the range and checks each value at run time (the end may lie outside when no value does: `2 TO 10 BY 7` in 0..9); a TYPE's own default is checked without a variable of it. ATAN2 of integers: `realAtan2OfInteger`
   (LREAL; an error under `iec-3` and `--strict`, as SIN of an integer). Open: items 210 to 212 of FINDINGS-NEW.md (package 28A).
+- **24B merged (branch `wip/merge-clean`, not merged):** `{attribute 'qualified_only'}` covers the list's later blocks only with `named_global_lists` in a file of nothing but VAR_GLOBAL blocks; a call that omits an EN declared without an
+  initial value warns (`src/semantic/omitted-en.ts`); a global a base's PRIVATE variable has the name of is taken in the derived block; `1 + F(EN := …)` is refused whether or not F declares EN; an FB_init that reads a member block of a
+  later instance warns through a METHOD too; INTERVAL from a variable is said to be not supported. Open (package 29A): a library block's omitted EN has no warning, and a library's global under a base's PRIVATE name is still refused.
+- **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
   Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member

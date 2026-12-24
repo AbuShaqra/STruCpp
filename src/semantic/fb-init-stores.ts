@@ -17,6 +17,8 @@ import type {
   FunctionBlockDeclaration,
   FunctionCallExpression,
   Statement,
+  TypeDeclaration,
+  TypeReference,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -244,10 +246,154 @@ interface FbInitBody {
   members: Set<string>;
 }
 
-/** The stores the FB_init of the global instance `global` certainly makes into its own members. */
+/**
+ * The stores the FB_init of the global instance `global` certainly makes into
+ * its own members, and those of the blocks it holds on the way of `reads`.
+ */
 export function certainOwnStores(
   pous: CompilationUnit,
   decl: VarDeclaration,
+  global: string,
+  reads: readonly GlobalAccess[] = [],
+): GlobalAccess[] {
+  const out = ownMemberStores(pous, decl, global);
+  for (const { path } of reads) {
+    out.push(...heldBlockStores(pous, decl.type, global, path));
+  }
+  return out;
+}
+
+/** The variables the block or STRUCT `typeName` keeps, its bases' included. */
+function heldVariables(
+  pous: CompilationUnit,
+  typeName: string,
+): VarDeclaration[] {
+  const decls: VarDeclaration[] = [];
+  const seen = new Set<string>();
+  let name: string | undefined = typeName.toUpperCase();
+  while (name !== undefined && !seen.has(name)) {
+    seen.add(name);
+    const fb: FunctionBlockDeclaration | undefined = declarationNamed(
+      pous.functionBlocks,
+      name,
+    );
+    const type: TypeDeclaration | undefined = declarationNamed(
+      pous.types,
+      name,
+    );
+    if (fb !== undefined) {
+      decls.push(
+        ...fb.varBlocks
+          .filter((b) => MEMBER_BLOCKS.has(b.blockType) && b.isStatic !== true)
+          .flatMap((b) => b.declarations),
+      );
+      name = fb.extends?.toUpperCase();
+    } else if (type?.definition.kind === "StructDefinition") {
+      decls.push(...type.definition.fields);
+      name = type.extends?.name.toUpperCase();
+    } else {
+      break;
+    }
+  }
+  return decls;
+}
+
+/** The own stores of the blocks `path`, read from a value of `type`, leads through. */
+function heldBlockStores(
+  pous: CompilationUnit,
+  type: TypeReference,
+  global: string,
+  path: readonly string[],
+): GlobalAccess[] {
+  const out: GlobalAccess[] = [];
+  let current = resolvedAlias(pous, type);
+  /** The indices given of the array `current`. */
+  let indices = 0;
+  for (const [at, step] of path.entries()) {
+    if (current.referenceKind !== "none") break;
+    const array = arrayShape(pous, current);
+    if (!step.startsWith(".")) {
+      // The FB_init of every element runs
+      if (array === undefined) break;
+      if (++indices < array.dimensions) continue;
+      indices = 0;
+      current = resolvedAlias(pous, array.element);
+    } else {
+      if (array !== undefined) break;
+      const member = heldVariables(pous, current.name).find((d) =>
+        d.names.some((n) => `.${n.toUpperCase()}` === step),
+      );
+      if (member === undefined) break;
+      current = resolvedAlias(pous, member.type);
+    }
+    // A read that ends at the block itself is a call's object, not a value
+    if (at + 1 === path.length) break;
+    const prefix = path.slice(0, at + 1);
+    for (const store of ownMemberStores(pous, { type: current }, global)) {
+      const stored = [...prefix, ...store.path];
+      // Only what `path` reads: a call's object read would match any store
+      if (pathsOverlap(stored, path)) out.push({ global, path: stored });
+    }
+  }
+  return out;
+}
+
+/** The number of dimensions and the element of the array `type`; undefined for no array. */
+function arrayShape(
+  pous: CompilationUnit,
+  type: TypeReference,
+): { dimensions: number; element: TypeReference } | undefined {
+  if (type.arrayDimensions !== undefined) {
+    const { arrayDimensions, elementTypeName, elementReferenceChain, ...rest } =
+      type;
+    return {
+      dimensions: arrayDimensions.length,
+      element: {
+        ...rest,
+        name: elementTypeName ?? type.name,
+        referenceKind: elementReferenceChain?.[0] ?? "none",
+      },
+    };
+  }
+  const definition = declarationNamed(
+    pous.types,
+    type.name.toUpperCase(),
+  )?.definition;
+  return definition?.kind === "ArrayDefinition"
+    ? {
+        dimensions: definition.dimensions.length,
+        element: definition.elementType,
+      }
+    : undefined;
+}
+
+/** `type` with the aliases of the sources it is named by resolved. */
+function resolvedAlias(
+  pous: CompilationUnit,
+  type: TypeReference,
+): TypeReference {
+  let current = type;
+  for (let depth = 0; depth < 32; depth++) {
+    if (
+      current.arrayDimensions !== undefined ||
+      current.referenceKind !== "none"
+    ) {
+      break;
+    }
+    const definition = declarationNamed(
+      pous.types,
+      current.name.toUpperCase(),
+    )?.definition;
+    if (definition?.kind !== "TypeReference") break;
+    current = definition;
+  }
+  return current;
+}
+
+/** The stores the FB_init of `decl`'s own block certainly makes into its members. */
+function ownMemberStores(
+  pous: CompilationUnit,
+  decl: Pick<VarDeclaration, "type">,
   global: string,
 ): GlobalAccess[] {
   const out: GlobalAccess[] = [];
@@ -269,7 +415,7 @@ const MEMBER_BLOCKS = new Set(["VAR", "VAR_INPUT", "VAR_OUTPUT"]);
 /** The FB_init bodies of a single instance `decl`'s EXTENDS chain. */
 function fbInitBodies(
   pous: CompilationUnit,
-  decl: VarDeclaration,
+  decl: Pick<VarDeclaration, "type">,
   owner: ReadonlyMap<string, string>,
 ): FbInitBody[] {
   if (

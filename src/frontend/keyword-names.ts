@@ -53,6 +53,20 @@ const VAR_KEYWORDS: ReadonlySet<TokenType> = new Set([
   tokens.VAR_STAT,
 ]);
 
+/** Whether the NON_RETAIN at `i` qualifies a program instance: `PROGRAM NON_RETAIN P1 WITH T1 : Main`. */
+function qualifiesInstance(input: readonly IToken[], i: number): boolean {
+  const name = input[i + 1];
+  const after = input[i + 2];
+  return (
+    is(input[i - 1], tokens.PROGRAM) &&
+    name !== undefined &&
+    startsDeclaredName(name) &&
+    (is(after, tokens.WITH) ||
+      // `lbl: x := 1;` may start the body of a PROGRAM named NON_RETAIN
+      (is(after, tokens.Colon) && name.startLine === input[i]!.startLine))
+  );
+}
+
 /** What NON_RETAIN follows as a keyword, or an access modifier. */
 const VAR_BLOCKS: ReadonlySet<TokenType> = new Set([
   ...VAR_KEYWORDS,
@@ -394,7 +408,9 @@ export function keywordsAsNames(lexed: IToken[]): IToken[] {
         is(next, tokens.Colon) ||
         is(next, tokens.Assign) ||
         is(next, tokens.OutputAssign);
-      if (names || (member && !declares)) {
+      if (type === tokens.NON_RETAIN && qualifiesInstance(input, i)) {
+        isName = false;
+      } else if (names || (member && !declares)) {
         isName = true;
       } else if (declares) {
         isName =

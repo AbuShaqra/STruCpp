@@ -2638,6 +2638,7 @@ function runPipeline(
         qualifiedPragmas,
         sourceLines,
         parseResult.tokens,
+        hasFeature(dialect.features, FEATURES.named_global_lists),
       );
       dropAppliedPragmaWarnings(
         qualifiedPragmas,
@@ -2775,6 +2776,7 @@ function runPipeline(
                 qualifiedPragmas,
                 addlSourceLines,
                 addlParseResult.tokens,
+                hasFeature(dialect.features, FEATURES.named_global_lists),
               );
               dropAppliedPragmaWarnings(
                 qualifiedPragmas,
@@ -3606,6 +3608,7 @@ function runPipeline(
                 construct,
                 profilesWithFeature(dialect, FEATURES.standard_parameter_names),
               ),
+        warnings,
       ),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&

@@ -130,7 +130,7 @@ x := Fx(FALSE, 3); r[3] := x;
 x := Fx(EN := TRUE, 5, ENO => b, o => y); r[4] := x; r[5] := y + BOOL_TO_INT(b);
 x := 1 + Fx(FALSE, 3); r[6] := x;
 x := 1 + Fx(a := 3); r[7] := x;
-x := 1 + Fx(EN := z > 0, a := 3, ENO => b); r[8] := x; r[9] := BOOL_TO_DINT(b);`,
+x := 0; x := Fx(EN := z > 0, a := 3, ENO => b); r[8] := 1 + x; r[9] := BOOL_TO_DINT(b);`,
     ),
     expected: "9 0 0 9 5 11 1 4 1 0",
     vendor: true, // Positional arguments beside `o =>`: refused under iec-3

@@ -394,7 +394,7 @@ export const FEATURES = Object.freeze(
       constructs: ["External access to a default VAR member"],
     },
     qualified_only_attribute: {
-      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block, which hides the list's later blocks too",
+      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block; with `named_global_lists` it covers the list's later blocks too",
       summary:
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],

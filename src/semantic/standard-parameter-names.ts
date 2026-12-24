@@ -54,6 +54,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { FEATURES } from "../dialect.js";
 import { acceptedWith } from "./feature-hints.js";
+import { OmittedEnCalls } from "./omitted-en.js";
 import { lowerDeclaredEnEno } from "./declared-en-eno.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
@@ -159,10 +160,14 @@ interface Slot {
   name: string;
   output: boolean;
   boolInput: boolean;
+  /** Its declaration gives an initial value. */
+  initialized?: true;
 }
 
 /** The members of a declaration: every name it takes, its values and its methods' results and parameters. */
 interface Members {
+  /** The declaration's name. */
+  owner: string;
   /** Each METHOD's parameters in order, outputs included. */
   slots: ReadonlyMap<string, readonly Slot[]>;
   /** A PROGRAM's or block's own inputs and outputs. */
@@ -262,6 +267,7 @@ function declaredSlots(blocks: readonly VarBlock[]): Slot[] {
           name: name.toUpperCase(),
           output: b.blockType === "VAR_OUTPUT",
           boolInput: b.blockType === "VAR_INPUT" && isPlainBool(d.type),
+          ...(d.initialValue !== undefined ? { initialized: true } : {}),
         })),
       ),
     );
@@ -274,6 +280,7 @@ function librarySlots(
     name: p.name.toUpperCase(),
     output: p.direction === "output",
     boolInput: p.direction === "input" && isPlainBool(libraryVarType(p)),
+    ...(p.initialValue !== undefined ? { initialized: true } : {}),
   }));
 }
 
@@ -333,7 +340,13 @@ function membersOf(unit: Unit): Members {
         value(v.name, libraryVarType(v));
       }
       const own = (name: string, output: boolean, boolInput = false): void => {
-        ownSlots.push({ name: name.toUpperCase(), output, boolInput });
+        // An archive does not tell whether a block's input has an initial value
+        ownSlots.push({
+          name: name.toUpperCase(),
+          output,
+          boolInput,
+          initialized: true,
+        });
       };
       for (const v of unit.inputs) {
         own(v.name, false, isPlainBool(libraryVarType(v)));
@@ -352,7 +365,15 @@ function membersOf(unit: Unit): Members {
       );
     }
   }
-  return { names, values, methods, parameters, slots, ownSlots };
+  return {
+    owner: unit.name,
+    names,
+    values,
+    methods,
+    parameters,
+    slots,
+    ownSlots,
+  };
 }
 
 /** A type conversion, `TO_INT(x)` or `INT_TO_REAL(x)`. */
@@ -433,6 +454,8 @@ class StandardParameterNames {
    */
   private readonly otherMeanings = new Set<string>();
   private members = new Map<object, Members>();
+  /** The calls that leave out a declared EN; none with plain_en_eno. */
+  private readonly omittedEn = new OmittedEnCalls();
   /** Every PROPERTY name, collected when first asked for. */
   private properties: Set<string> | undefined;
   private readonly lookup: AccessLookup;
@@ -1532,6 +1555,83 @@ class StandardParameterNames {
     );
   }
 
+  /** The EN : BOOL input the block `type` or a base of it declares, and which of them. */
+  private declaredEn(type: string): { owner: string; slot: Slot } | undefined {
+    if (this.ast.plainEnEno === true) return undefined;
+    return this.find(type, (m) => {
+      const slot = m.ownSlots.find((s) => s.name === "EN" && s.boolInput);
+      return slot === undefined ? undefined : { owner: m.owner, slot };
+    });
+  }
+
+  /** Note whether a call of the instance `path` of `type` gives the EN its block declares. */
+  private noteInstanceEn(
+    args: readonly Argument[],
+    type: AccessType,
+    path: Expression | string,
+    span: SourceSpan,
+  ): void {
+    const block = this.value(type).name;
+    const en = this.declaredEn(block);
+    if (en === undefined) return;
+    // Arguments by place give every input
+    if (
+      args.some((a) => a.name === undefined || a.name.toUpperCase() === "EN")
+    ) {
+      this.omittedEn.give(en.owner, path);
+    } else if (en.slot.initialized !== true) {
+      this.omittedEn.callInstance(en.owner, path, block, span);
+    }
+  }
+
+  /** Note a METHOD call that leaves out the EN of `slots`; markCall marked its arguments. */
+  private noteMethodEn(
+    name: string,
+    args: readonly Argument[],
+    slots: readonly Slot[],
+    span: SourceSpan,
+  ): void {
+    if (this.ast.plainEnEno === true) return;
+    const en = slots.find((s) => s.name === "EN" && s.boolInput);
+    if (en === undefined || en.initialized === true) return;
+    if (args.some((a) => a.declaredEnEno === "EN")) return;
+    this.omittedEn.callMethod(name, span);
+  }
+
+  /** `b.EN` anywhere, or a store to a block's own EN: that instance's EN is given. */
+  private noteEnAccess(
+    expr: VariableExpression,
+    ctx: Context,
+    stored: boolean,
+  ): void {
+    if (this.ast.plainEnEno === true) return;
+    const last = expr.fieldAccess[expr.fieldAccess.length - 1];
+    if (last === undefined) {
+      if (
+        stored &&
+        ctx.block !== undefined &&
+        expr.name.toUpperCase() === "EN" &&
+        !ctx.locals.has("EN")
+      ) {
+        const en = this.declaredEn(ctx.block);
+        if (en !== undefined) this.omittedEn.give(en.owner, "THIS");
+      }
+      return;
+    }
+    if (last.toUpperCase() !== "EN") return;
+    const path: VariableExpression = {
+      ...expr,
+      fieldAccess: expr.fieldAccess.slice(0, -1),
+      ...(expr.accessChain !== undefined
+        ? { accessChain: expr.accessChain.slice(0, -1) }
+        : {}),
+    };
+    const type = this.typeOf(path, ctx);
+    const en =
+      type === undefined ? undefined : this.declaredEn(this.value(type).name);
+    if (en !== undefined) this.omittedEn.give(en.owner, path);
+  }
+
   /** The parameters of METHOD `name` of `owner`, outputs included. */
   private methodSlots(owner: string, name: string): readonly Slot[] {
     const upper = name.toUpperCase();
@@ -1542,7 +1642,7 @@ class StandardParameterNames {
   private calledSlots(
     call: FunctionCallExpression,
     ctx: Context,
-  ): readonly Slot[] {
+  ): { slots: readonly Slot[]; method?: string } {
     const name = call.functionName;
     const dot = name.lastIndexOf(".");
     const owner =
@@ -1550,9 +1650,12 @@ class StandardParameterNames {
         ? (ctx.block ?? ctx.program)
         : this.pathOwner(name.slice(0, dot), ctx, call);
     if (owner !== undefined && this.hasMethod(owner, name.slice(dot + 1))) {
-      return this.methodSlots(owner, name.slice(dot + 1));
+      const method = name.slice(dot + 1);
+      return { slots: this.methodSlots(owner, method), method };
     }
-    return dot < 0 ? (this.functionSlots.get(name.toUpperCase()) ?? []) : [];
+    return {
+      slots: dot < 0 ? (this.functionSlots.get(name.toUpperCase()) ?? []) : [],
+    };
   }
 
   private callArguments(call: FunctionCallExpression, ctx: Context): void {
@@ -1586,15 +1689,24 @@ class StandardParameterNames {
   }
 
   private markArguments(call: FunctionCallExpression, ctx: Context): void {
-    if (call.arguments.length === 0) return;
     const instance =
       call.instance !== undefined
         ? this.typeOf(call.instance, ctx)
         : this.pathType(call.functionName, ctx, call.globalDot !== undefined);
     if (instance !== undefined && !this.holdsData(instance)) {
       this.markInstanceCall(call.arguments, instance);
+      this.noteInstanceEn(
+        call.arguments,
+        instance,
+        call.instance ?? call.functionName,
+        call.sourceSpan,
+      );
     } else if (call.instance === undefined) {
-      this.markCall(call.arguments, this.calledSlots(call, ctx));
+      const { slots, method } = this.calledSlots(call, ctx);
+      this.markCall(call.arguments, slots);
+      if (method !== undefined) {
+        this.noteMethodEn(method, call.arguments, slots, call.sourceSpan);
+      }
     }
   }
 
@@ -1732,6 +1844,9 @@ class StandardParameterNames {
       case "AssignmentStatement": {
         const { target, value } = node as AssignmentStatement;
         this.expectVariable(target, ctx);
+        if (target.kind === "VariableExpression") {
+          this.noteEnAccess(target, ctx, true);
+        }
         if (this.mayNameParameter(ctx) && this.isBool(target, ctx) === true) {
           this.expectBool(value, ctx);
         }
@@ -1763,6 +1878,9 @@ class StandardParameterNames {
         this.methodArguments(node as MethodCallExpression, ctx);
         break;
       case "VariableExpression":
+        this.typeOf(node as Expression, ctx);
+        this.noteEnAccess(node as VariableExpression, ctx, false);
+        break;
       case "CallResultAccessExpression":
         this.typeOf(node as Expression, ctx);
         break;
@@ -1814,13 +1932,18 @@ class StandardParameterNames {
         this.member(block, this.declaredName(block, name) ?? name),
       );
       this.markInstanceCall(call.arguments, instance);
+      this.noteInstanceEn(
+        call.arguments,
+        instance,
+        call.methodName,
+        call.sourceSpan,
+      );
       this.renameAll(instance, call.arguments, call.arguments);
       return;
     }
-    this.markCall(
-      call.arguments,
-      this.methodSlots(value.name, call.methodName),
-    );
+    const slots = this.methodSlots(value.name, call.methodName);
+    this.markCall(call.arguments, slots);
+    this.noteMethodEn(call.methodName, call.arguments, slots, call.sourceSpan);
     this.expectParameters(
       call.arguments,
       ctx,
@@ -1858,7 +1981,13 @@ class StandardParameterNames {
     return this.errors.splice(0);
   }
 
+  /** The warnings of the calls lowered since the last time. */
+  takeWarnings(): CompileError[] {
+    return this.omittedEn.takeWarnings();
+  }
+
   lowerSources(): CompileError[] {
+    this.omittedEn.addDeclarations(this.ast);
     this.visit(this.ast, { locals: new Map() });
     return this.takeErrors();
   }
@@ -1871,6 +2000,12 @@ class StandardParameterNames {
     // Passes after this one may have added declarations
     this.members = new Map();
     const shared = this.scope(file.setup?.varBlocks ?? [], undefined);
+    for (const block of [
+      ...(file.setup?.varBlocks ?? []),
+      ...file.testCases.flatMap((test) => test.varBlocks),
+    ]) {
+      this.omittedEn.addDeclarations(block);
+    }
     this.visit(file.setup, shared);
     this.visit(file.teardown, shared);
     for (const test of file.testCases) {
@@ -1885,7 +2020,8 @@ const passes = new WeakMap<CompilationUnit, StandardParameterNames>();
 
 /**
  * Rewrite TwinCAT's parameter names of standard blocks and functions in `ast`.
- * Returns an error for each parameter given under both of its names.
+ * Returns an error for each parameter given under both of its names; adds a
+ * warning to `warnings` for each call that leaves out a declared EN.
  */
 export function lowerStandardParameterNames(
   ast: CompilationUnit,
@@ -1894,6 +2030,7 @@ export function lowerStandardParameterNames(
   constantNames: readonly string[] = [],
   repeatWarnings?: CompileError[],
   refusal?: ParameterNameRefusal,
+  warnings?: CompileError[],
 ): CompileError[] {
   const pass = new StandardParameterNames(
     ast,
@@ -1905,6 +2042,7 @@ export function lowerStandardParameterNames(
   );
   passes.set(ast, pass);
   const errors = pass.lowerSources();
+  warnings?.push(...pass.takeWarnings());
   lowerDeclaredEnEno(ast);
   return errors;
 }
@@ -1930,6 +2068,11 @@ export function lowerTestFileParameterNames(
   testFile: TestFile,
   ast: CompilationUnit | undefined,
   refusal?: ParameterNameRefusal,
+  warnings?: CompileError[],
 ): CompileError[] {
-  return (ast && passes.get(ast)?.lowerTestFile(testFile, refusal)) ?? [];
+  const pass = ast && passes.get(ast);
+  if (pass === undefined) return [];
+  const errors = pass.lowerTestFile(testFile, refusal);
+  warnings?.push(...pass.takeWarnings());
+  return errors;
 }
