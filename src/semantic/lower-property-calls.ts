@@ -13,9 +13,14 @@
 
 import type {
   AccessStep,
+  CallResultAccessExpression,
   CompilationUnit,
+  Expression,
   FunctionBlockDeclaration,
   FunctionCallStatement,
+  InterfaceDeclaration,
+  MethodCallExpression,
+  MethodDeclaration,
   PropertyDeclaration,
   Statement,
   TypeReference,
@@ -29,7 +34,9 @@ import {
 } from "../frontend/declaration-index.js";
 import type {
   LibraryFBEntry,
+  LibraryInterfaceEntry,
   LibraryManifest,
+  LibraryTypeEntry,
 } from "../library/library-manifest.js";
 import type { TestFile } from "../testing/test-model.js";
 import type { CompileError } from "../types.js";
@@ -83,6 +90,33 @@ const declared = (t: TypeReference): Declared => shaped(t.name, t);
 const ofLibrary = (t: RecordedType & { type: string }): Declared =>
   shaped(t.type, t);
 
+/** What the library TYPE `t` stands for; undefined for one that is no alias or ARRAY. */
+function aliasTarget(t: LibraryTypeEntry): Declared | undefined {
+  if (t.kind !== "alias") return undefined;
+  const shape = t.referenceShape ?? t.referenceArray;
+  if (shape !== undefined) return ofLibrary(shape);
+  for (const [name, kind] of [
+    [t.referenceTarget, "reference_to"],
+    [t.pointerTarget, "pointer_to"],
+    [t.refTarget, "ref_to"],
+  ] as const) {
+    if (name !== undefined) return { name, refs: [kind] };
+  }
+  if (t.elementTypeName !== undefined) {
+    return {
+      name: t.name,
+      refs: t.referenceKind !== undefined ? [t.referenceKind] : [],
+      element: {
+        name: t.elementTypeName,
+        refs: t.elementReferenceChain ?? [],
+      },
+    };
+  }
+  return t.baseType !== undefined && t.baseType !== t.name
+    ? { name: t.baseType, refs: [] }
+    : undefined;
+}
+
 function variableIn(
   blocks: readonly VarBlock[],
   upper: string,
@@ -107,14 +141,90 @@ const propertyIn = (
   return found && { ...declared(found.type), isProperty: true };
 };
 
+/** The block and variables the names of a body are looked up in. */
+interface BodyScope {
+  fb: FunctionBlockDeclaration | undefined;
+  /** The block or PROGRAM whose METHODs a bare call names. */
+  owner: string | undefined;
+  locals: readonly VarBlock[];
+}
+
+/** Where a path ends. */
+interface Walked {
+  at: Declared;
+  /** A PROPERTY giving an address is before the end. */
+  behind: boolean;
+  /** A PROPERTY is before the end. */
+  property: boolean;
+}
+
+const pathOf = (e: VariableExpression): AccessStep[] => [
+  { kind: "field", name: e.name },
+  ...(e.accessChain ?? [
+    ...(e.subscripts.length > 0
+      ? [{ kind: "subscript" as const, indices: e.subscripts }]
+      : []),
+    ...e.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ...(e.isDereference ? [{ kind: "dereference" as const }] : []),
+  ]),
+];
+
+const fieldNames = (steps: readonly AccessStep[]): string[] =>
+  steps.flatMap((s) => (s.kind === "field" ? [s.name] : []));
+
+/** `F().a.P` of the call `F().a.P(...)`, undefined for any other receiver. */
+function resultMember(
+  call: MethodCallExpression,
+): CallResultAccessExpression | undefined {
+  const { object } = call;
+  const member: AccessStep = { kind: "field", name: call.methodName };
+  if (object.kind === "CallResultAccessExpression") {
+    return {
+      ...object,
+      sourceSpan: call.sourceSpan,
+      accessChain: [...object.accessChain, member],
+    };
+  }
+  if (
+    object.kind !== "FunctionCallExpression" &&
+    object.kind !== "MethodCallExpression"
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "CallResultAccessExpression",
+    sourceSpan: call.sourceSpan,
+    call: object,
+    accessChain: [member],
+    selectorSpan: call.methodNameSpan ?? call.sourceSpan,
+  };
+}
+
 class PropertyCalls {
   constructor(
     private readonly unit: CompilationUnit,
     private readonly libraries: readonly LibraryManifest[],
     private readonly libraryBlock: LibraryBlockLookup,
-  ) {}
+  ) {
+    const aliases = new Map<string, Declared>();
+    for (const type of libraries.flatMap((l) => l.types)) {
+      const upper = type.name.toUpperCase();
+      const target = aliasTarget(type);
+      if (
+        target !== undefined &&
+        !aliases.has(upper) &&
+        blockNamed(unit, upper) === undefined
+      ) {
+        aliases.set(upper, target);
+      }
+    }
+    this.libraryAliases = aliases;
+  }
 
-  /** The type `t` stands for, through the aliases and ARRAY types of the sources. */
+  /** The alias and ARRAY types of the libraries, by upper-cased name; a block of the sources hides one. */
+  private readonly libraryAliases: ReadonlyMap<string, Declared>;
+
+  /** The type `t` stands for, through aliases and ARRAY types. */
   private through(t: Declared | undefined): Declared | undefined {
     let at = t;
     for (let i = 0; at !== undefined && i < 32; i++) {
@@ -123,7 +233,7 @@ class PropertyCalls {
         this.unit,
         at.name.toUpperCase(),
       )?.definition;
-      let next: Declared;
+      let next: Declared | undefined;
       if (definition?.kind === "TypeReference") {
         next = declared(definition);
       } else if (definition?.kind === "ArrayDefinition") {
@@ -132,9 +242,10 @@ class PropertyCalls {
           refs: [],
           element: declared(definition.elementType),
         };
-      } else {
-        return at;
+      } else if (definition === undefined) {
+        next = this.libraryAliases.get(at.name.toUpperCase());
       }
+      if (next === undefined) return at;
       at = {
         ...next,
         refs: [...at.refs, ...next.refs],
@@ -166,6 +277,67 @@ class PropertyCalls {
     // A PROGRAM a test declares an instance of
     const program = declarationNamed(this.unit.programs, owner.toUpperCase());
     if (program !== undefined) return variableIn(program.varBlocks, upper);
+    return this.inChain(
+      owner,
+      (own) =>
+        propertyIn(own.properties, upper) ??
+        (own.kind === "FunctionBlockDeclaration"
+          ? variableIn(own.varBlocks, upper)
+          : undefined),
+      (entry) => {
+        const property = (entry.properties ?? []).find(
+          (p) => p.name.toUpperCase() === upper && p.get === true,
+        );
+        if (property !== undefined) {
+          return { ...ofLibrary(property.type), isProperty: true };
+        }
+        const variable =
+          "inputs" in entry
+            ? [
+                ...entry.inputs,
+                ...entry.outputs,
+                ...entry.inouts,
+                ...(entry.locals ?? []),
+              ].find((v) => v.name.toUpperCase() === upper)
+            : undefined;
+        // A variable's entry is itself a LibraryVarType
+        return variable && ofLibrary(variable);
+      },
+    );
+  }
+
+  /** What METHOD `upper` of block, INTERFACE or PROGRAM `owner` (with its bases) returns. */
+  private methodResult(owner: string, upper: string): Declared | undefined {
+    const returned = (
+      methods: readonly MethodDeclaration[],
+    ): Declared | undefined => {
+      const type = declarationNamed(methods, upper)?.returnType;
+      return type && declared(type);
+    };
+    const program = declarationNamed(this.unit.programs, owner.toUpperCase());
+    if (program !== undefined) return returned(program.methods);
+    return this.inChain(
+      owner,
+      (own) => returned(own.methods),
+      (entry) => {
+        const type = entry.methods?.find(
+          (m) => m.name.toUpperCase() === upper,
+        )?.returnType;
+        return type && ofLibrary(type);
+      },
+    );
+  }
+
+  /** The first answer for the block or INTERFACE `owner` and, in turn, its bases. */
+  private inChain(
+    owner: string,
+    inSources: (
+      own: FunctionBlockDeclaration | InterfaceDeclaration,
+    ) => Declared | undefined,
+    inLibrary: (
+      entry: LibraryFBEntry | LibraryInterfaceEntry,
+    ) => Declared | undefined,
+  ): Declared | undefined {
     const seen = new Set<string>();
     const open = [owner.toUpperCase()];
     let library: string | undefined;
@@ -175,54 +347,125 @@ class PropertyCalls {
       seen.add(name);
       const fb = from === undefined ? blockNamed(this.unit, name) : undefined;
       if (fb !== undefined) {
-        const found =
-          propertyIn(fb.properties, upper) ?? variableIn(fb.varBlocks, upper);
+        const found = inSources(fb);
         if (found !== undefined) return found;
         if (fb.extends !== undefined) open.push(fb.extends.toUpperCase());
         continue;
       }
       const itf = declarationNamed(this.unit.interfaces, name);
       if (itf !== undefined) {
-        const found = propertyIn(itf.properties, upper);
+        const found = inSources(itf);
         if (found !== undefined) return found;
         open.push(...(itf.extends ?? []).map((e) => e.toUpperCase()));
         continue;
       }
       const block = this.libraryBlock(name, library, from);
-      if (block === undefined) {
-        const entry = this.libraries
+      const entry =
+        block ??
+        this.libraries
           .flatMap((l) => l.interfaces ?? [])
           .find((i) => i.name.toUpperCase() === name);
-        const of = entry?.properties?.find(
-          (p) => p.name.toUpperCase() === upper && p.get === true,
+      const found = entry && inLibrary(entry);
+      if (found !== undefined) return found;
+      if (block === undefined) {
+        open.push(
+          ...((entry as LibraryInterfaceEntry | undefined)?.extends ?? []).map(
+            (e) => e.toUpperCase(),
+          ),
         );
-        if (of !== undefined)
-          return { ...ofLibrary(of.type), isProperty: true };
-        open.push(...(entry?.extends ?? []).map((e) => e.toUpperCase()));
         continue;
-      }
-      const property = (block.properties ?? []).find(
-        (p) => p.name.toUpperCase() === upper && p.get === true,
-      );
-      const variable = [
-        ...block.inputs,
-        ...block.outputs,
-        ...block.inouts,
-        ...(block.locals ?? []),
-      ].find((v) => v.name.toUpperCase() === upper);
-      // A variable's entry is itself a LibraryVarType
-      const type = property?.type ?? variable;
-      if (type !== undefined) {
-        return {
-          ...ofLibrary(type),
-          ...(property !== undefined ? { isProperty: true as const } : {}),
-        };
       }
       library = block.library;
       from = name;
       if (block.extends !== undefined) open.push(block.extends.toUpperCase());
     }
     return undefined;
+  }
+
+  /** What FUNCTION `upper` returns; `library` names the one it is qualified by. */
+  private functionResult(
+    upper: string,
+    library: string | undefined,
+  ): Declared | undefined {
+    const own =
+      library === undefined
+        ? declarationNamed(this.unit.functions, upper)
+        : undefined;
+    if (own !== undefined) return declared(own.returnType);
+    for (const l of this.libraries) {
+      if (library !== undefined && l.name !== library) continue;
+      const entry = l.functions.find((f) => f.name.toUpperCase() === upper);
+      if (entry === undefined) continue;
+      const { returnReferenceChain, returnReferenceKind } = entry;
+      return ofLibrary({
+        ...entry.returnArray,
+        type: entry.returnType,
+        ...(returnReferenceKind !== undefined
+          ? { referenceKind: returnReferenceKind }
+          : {}),
+        ...(returnReferenceChain !== undefined
+          ? { referenceChain: returnReferenceChain }
+          : {}),
+      });
+    }
+    return undefined;
+  }
+
+  /** What `expr` is, for a call, an access on its result or a variable. */
+  private typeOf(expr: Expression, scope: BodyScope): Declared | undefined {
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.typeOf(expr.expression, scope);
+      case "VariableExpression":
+        return this.reached(pathOf(expr), scope, expr.globalDot !== undefined)
+          ?.at;
+      case "CallResultAccessExpression":
+        return this.walk(this.typeOf(expr.call, scope), expr.accessChain)?.at;
+      case "MethodCallExpression": {
+        const owner = this.instanceType(this.typeOf(expr.object, scope));
+        return owner === undefined
+          ? undefined
+          : this.through(
+              this.methodResult(owner, expr.methodName.toUpperCase()),
+            );
+      }
+      case "FunctionCallExpression": {
+        if (expr.instance !== undefined) return undefined;
+        const steps = expr.functionName.split(".");
+        const upper = steps.pop()!.toUpperCase();
+        if (steps.length === 0) {
+          return this.through(
+            (scope.owner !== undefined && expr.globalDot === undefined
+              ? this.methodResult(scope.owner, upper)
+              : undefined) ?? this.functionResult(upper, expr.namespaceLibrary),
+          );
+        }
+        const path = steps.map((name): AccessStep => ({ kind: "field", name }));
+        const isGlobal =
+          expr.globalDot !== undefined || expr.globalList !== undefined;
+        const owner =
+          steps.length === 1 &&
+          this.reached(path, scope, isGlobal) === undefined
+            ? declarationNamed(this.unit.programs, steps[0]!.toUpperCase())
+                ?.name
+            : this.instanceType(this.reached(path, scope, isGlobal)?.at);
+        return owner === undefined
+          ? undefined
+          : this.through(this.methodResult(owner, upper));
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** The block or INTERFACE a METHOD is called on for a value declared `t`. */
+  private instanceType(t: Declared | undefined): string | undefined {
+    return t !== undefined &&
+      t.element === undefined &&
+      (t.refs.length === 0 ||
+        (t.refs.length === 1 && t.refs[0] === "reference_to"))
+      ? t.name
+      : undefined;
   }
 
   private global(upper: string): Declared | undefined {
@@ -255,80 +498,42 @@ class PropertyCalls {
     return undefined;
   }
 
-  /** The block type a PROPERTY call of `stmt` reaches, with the PROPERTY as an expression. */
-  target(
-    stmt: FunctionCallStatement,
-    fb: FunctionBlockDeclaration | undefined,
-    locals: readonly VarBlock[],
-  ):
-    | { source: VariableExpression; type: string }
-    | { refusal: string }
-    | undefined {
-    const { call } = stmt;
-    let steps: AccessStep[];
-    const pathOf = (e: VariableExpression): AccessStep[] => [
-      { kind: "field", name: e.name },
-      ...(e.accessChain ?? [
-        ...(e.subscripts.length > 0
-          ? [{ kind: "subscript" as const, indices: e.subscripts }]
-          : []),
-        ...e.fieldAccess.map((name) => ({ kind: "field" as const, name })),
-        ...(e.isDereference ? [{ kind: "dereference" as const }] : []),
-      ]),
-    ];
-    // `f.Sv.a[1](...)`, `f.P^(...)`: the call on an element or a dereference
-    const instance =
-      call.kind === "FunctionCallExpression" ? call.instance : undefined;
-    if (call.kind === "MethodCallExpression") {
-      const { object } = call;
-      if (object.kind !== "VariableExpression") return undefined;
-      steps = [...pathOf(object), { kind: "field", name: call.methodName }];
-    } else if (instance?.kind === "VariableExpression") {
-      steps = pathOf(instance);
-    } else {
-      if (
-        call.instance !== undefined ||
-        call.globalList !== undefined ||
-        call.namespaceLibrary !== undefined
-      ) {
-        return undefined;
-      }
-      steps = call.functionName
-        .split(".")
-        .map((name): AccessStep => ({ kind: "field", name }));
-    }
+  /** What the variable path `steps` reaches; `isGlobal` when it names a global past the POU's own names. */
+  private reached(
+    steps: readonly AccessStep[],
+    scope: BodyScope,
+    isGlobal: boolean,
+  ): Walked | undefined {
     const [root, ...rest] = steps;
     if (root?.kind !== "field") return undefined;
     const upper = root.name.toUpperCase();
-    const { globalDot } =
-      call.kind === "MethodCallExpression"
-        ? (call.object as VariableExpression)
-        : instance?.kind === "VariableExpression"
-          ? instance
-          : call;
-    let at: Declared | undefined;
-    let walked = rest;
+    const { fb, locals } = scope;
     if (upper === "THIS" || upper === "SUPER") {
-      const owner = upper === "THIS" ? fb?.name : fb?.extends;
-      if (owner === undefined || rest.length === 0) return undefined;
-      at = { name: owner, refs: [], isSelf: true };
-    } else {
-      at =
-        (globalDot === undefined
-          ? (variableIn(locals, upper) ??
-            (fb !== undefined ? this.member(fb.name, upper) : undefined))
-          : undefined) ?? this.global(upper);
-      const [first, ...others] = rest;
-      if (at === undefined && first?.kind === "field") {
-        at = this.memberOfList(upper, first.name.toUpperCase());
-        walked = others;
-      }
+      const name = upper === "THIS" ? fb?.name : fb?.extends;
+      return name === undefined
+        ? undefined
+        : this.walk({ name, refs: [], isSelf: true }, rest);
     }
-    at = this.through(at);
-    // Whether a PROPERTY giving an address is behind the block called
+    const at =
+      (!isGlobal
+        ? (variableIn(locals, upper) ??
+          (fb !== undefined ? this.member(fb.name, upper) : undefined))
+        : undefined) ?? this.global(upper);
+    const [first, ...others] = rest;
+    return at === undefined && first?.kind === "field"
+      ? this.walk(this.memberOfList(upper, first.name.toUpperCase()), others)
+      : this.walk(at, rest);
+  }
+
+  /** What `steps` reach from a value declared `from`. */
+  private walk(
+    from: Declared | undefined,
+    steps: readonly AccessStep[],
+  ): Walked | undefined {
+    let at = this.through(from);
     let behind = false;
     let property = false;
-    for (const step of walked) {
+    for (const step of steps) {
       if (at === undefined) return undefined;
       property ||= at.isProperty === true;
       behind ||= at.isProperty === true && at.refs.length > 0;
@@ -356,14 +561,86 @@ class PropertyCalls {
       }
       at = this.through(at);
     }
+    return at === undefined ? undefined : { at, behind, property };
+  }
+
+  /** The block type a PROPERTY call of `stmt` reaches, with the PROPERTY as an expression. */
+  target(
+    stmt: FunctionCallStatement,
+    scope: BodyScope,
+  ):
+    | { source: VariableExpression | CallResultAccessExpression; type: string }
+    | { refusal: string }
+    | undefined {
+    const { call } = stmt;
+    // `f.Sv.a[1](...)`, `f.P^(...)`: the call on an element or a dereference
+    const instance =
+      call.kind === "FunctionCallExpression" ? call.instance : undefined;
+    let steps: AccessStep[];
+    let found: Walked | undefined;
+    let source: VariableExpression | CallResultAccessExpression;
+    if (
+      call.kind === "MethodCallExpression" &&
+      call.object.kind !== "VariableExpression"
+    ) {
+      // `f.M().P(...)`: the call on what another call returns
+      const access = resultMember(call);
+      if (access === undefined) return undefined;
+      source = access;
+      steps = access.accessChain;
+      found = this.walk(this.typeOf(access.call, scope), steps);
+    } else {
+      if (call.kind === "MethodCallExpression") {
+        steps = [
+          ...pathOf(call.object as VariableExpression),
+          { kind: "field", name: call.methodName },
+        ];
+      } else if (instance?.kind === "VariableExpression") {
+        steps = pathOf(instance);
+      } else {
+        if (
+          call.instance !== undefined ||
+          call.globalList !== undefined ||
+          call.namespaceLibrary !== undefined
+        ) {
+          return undefined;
+        }
+        steps = call.functionName
+          .split(".")
+          .map((name): AccessStep => ({ kind: "field", name }));
+      }
+      const [root, ...rest] = steps;
+      if (root?.kind !== "field") return undefined;
+      if (rest.length === 0 && /^(THIS|SUPER)$/i.test(root.name)) {
+        return undefined;
+      }
+      const { globalDot } =
+        call.kind === "MethodCallExpression"
+          ? (call.object as VariableExpression)
+          : instance?.kind === "VariableExpression"
+            ? instance
+            : call;
+      found = this.reached(steps, scope, globalDot !== undefined);
+      source = {
+        kind: "VariableExpression",
+        sourceSpan: call.sourceSpan,
+        name: root.name,
+        subscripts: [],
+        fieldAccess: fieldNames(rest),
+        isDereference: false,
+        ...(globalDot !== undefined ? { globalDot } : {}),
+        ...(rest.length > 0 ? { accessChain: rest } : {}),
+      };
+    }
+    if (found === undefined) return undefined;
+    const { at, behind, property } = found;
     // `f.Sr.c(...)`: a block in what the PROPERTY `Sr` refers to
     // `f.Sv.rc(...)`: the block a REFERENCE TO in the STRUCT a PROPERTY gives refers to
     const held =
-      at?.isProperty !== true &&
-      ((behind && at?.refs.length === 0) ||
-        (property && at?.refs.length === 1 && at.refs[0] === "reference_to"));
+      at.isProperty !== true &&
+      ((behind && at.refs.length === 0) ||
+        (property && at.refs.length === 1 && at.refs[0] === "reference_to"));
     if (
-      at === undefined ||
       at.isSelf === true ||
       !(
         held ||
@@ -378,26 +655,12 @@ class PropertyCalls {
     ) {
       return undefined;
     }
-    const plain = rest.filter((s) => s.kind === "field");
     if (at.isProperty === true && at.refs.length === 0) {
-      const path = [root.name, ...plain.map((s) => s.name)].join(".");
       return {
-        refusal: `'${path}' is a PROPERTY of type ${at.name}, a copy of the block: only a PROPERTY of type REFERENCE TO ${at.name} can be called`,
+        refusal: `'${fieldNames(steps).join(".")}' is a PROPERTY of type ${at.name}, a copy of the block: only a PROPERTY of type REFERENCE TO ${at.name} can be called`,
       };
     }
-    return {
-      type: at.name,
-      source: {
-        kind: "VariableExpression",
-        sourceSpan: call.sourceSpan,
-        name: root.name,
-        subscripts: [],
-        fieldAccess: plain.map((s) => s.name),
-        isDereference: false,
-        ...(globalDot !== undefined ? { globalDot } : {}),
-        ...(rest.length > 0 ? { accessChain: rest } : {}),
-      },
-    };
+    return { type: at.name, source };
   }
 
   /** Whether any PROPERTY could be called: the work is skipped for a unit without one. */
@@ -447,7 +710,7 @@ function bodyLowering(calls: PropertyCalls, errors: CompileError[]): LowerBody {
     if (body === undefined) return;
     rewriteStatementLists({ body }, (stmt) => {
       if (stmt.kind !== "FunctionCallStatement") return undefined;
-      const target = calls.target(stmt, fb, locals);
+      const target = calls.target(stmt, { fb, owner, locals });
       if (target === undefined) return undefined;
       const span = stmt.sourceSpan;
       if ("refusal" in target) {
