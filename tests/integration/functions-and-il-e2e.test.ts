@@ -350,3 +350,105 @@ END_PROGRAM
     }
   });
 });
+
+describeIfGpp("the date and time helpers of the runtime", () => {
+  const OPERANDS = `TYPE ATT : TIME; END_TYPE
+TYPE SR : INT(1..5); END_TYPE
+TYPE S : STRUCT t : TIME; END_STRUCT; END_TYPE
+VAR_GLOBAL g : TIME := T#9s; END_VAR
+FUNCTION_BLOCK TF
+VAR_OUTPUT q : TIME; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION FT : TIME
+FT := T#1s;
+END_FUNCTION
+PROGRAM Main
+VAR a : ATT := T#2s; s : S; k : SR := 2; d : DATE := D#2020-01-01; r : INT; p : REF_TO TIME; arr : ARRAY[0..1] OF TIME; t : TF; w : WORD := 3; ok : BOOL := LT_TIME(T#1s, T#2s); lt : LTIME; END_VAR
+p := REF(a);
+IF GT_TIME(a, s.t) AND GT_TIME(g, p^) AND GT_TIME(FT(), arr[1]) AND EQ_TIME(t.q, T#0s) AND GT_TIME(a + g, a) THEN r := 1; END_IF;
+d := ADD_DATE(d, k); d := ADD_DATE(d, w);
+IF d = D#2020-01-06 AND ok AND GT_TIME(SEL(TRUE, a, g), a) AND EQ_TIME(lt + LTIME#1s, LTIME#1s) THEN r := r + 10; END_IF;
+END_PROGRAM
+
+`;
+  const INITIAL = `TYPE ST : STRUCT q : BOOL := GT_TIME(T#5s, T#2s); END_STRUCT; END_TYPE
+VAR_GLOBAL gb : BOOL := GT_TIME(IN2 := T#5s, IN1 := T#2s); gl : LINT := TIME_TO_US(LTIME#5s); END_VAR
+PROGRAM Main
+VAR a : LINT := DATE_TO_DAYS(D#1970-01-05); st : ST; r, s : LINT; END_VAR
+r := a; IF st.q AND NOT gb THEN r := r + 10; END_IF; s := gl;
+END_PROGRAM
+`;
+  const OWN = `FUNCTION GT_TIME : INT
+VAR_INPUT a : INT; END_VAR
+GT_TIME := a + 1;
+END_FUNCTION
+FUNCTION_BLOCK TF
+VAR_INPUT IN : BOOL; PT : TIME; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR_OUTPUT o : INT; END_VAR
+METHOD ADD_DT : INT
+VAR_INPUT q : INT; END_VAR
+ADD_DT := q * 2;
+END_METHOD
+o := ADD_DT(q := 4) + GT_TIME(a := 1);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : INT; TIME_TO_US : TF; END_VAR
+TIME_TO_US(IN := TRUE, PT := T#1s);
+f(); r := f.o;
+END_PROGRAM
+`;
+  const NAMED = `PROGRAM Main
+VAR t : TIME := T#3s; lt : LTIME := LTIME#3s; d : DATE; o : TOD; x : DT := DT#2020-01-01-00:00:00;
+  lx : LDT := LDT#2020-01-01-00:00:00; r : INT; END_VAR
+IF GT_TIME(IN2 := t, IN1 := T#5s) THEN r := r + 1; END_IF;
+d := DATE_FROM_YMD(DAY := 3, YEAR := 2020, MONTH := 2);
+o := TOD_FROM_HMS(SECOND := 3, HOUR := 1, MINUTE := 2);
+IF d = D#2020-02-03 AND o = TOD#01:02:03 THEN r := r + 10; END_IF;
+IF GT_TIME(LTIME#5s, lt) AND LT_TIME(LTIME#1s, LTIME#2s) AND DIVTIME(IN2 := LTIME#2s, IN1 := LTIME#9s) = 4 THEN r := r + 100; END_IF;
+x := ADD_DT(x, t); lx := ADD_DT(IN2 := lt, IN1 := lx);
+IF x = DT#2020-01-01-00:00:03 AND lx = LDT#2020-01-01-00:00:03 AND DIFF_DT(x, DT#2020-01-01-00:00:00) = 3 THEN r := r + 1000; END_IF;
+END_PROGRAM
+`;
+  it.each(["default", "twincat"])("take their operands (%s)", (set) => {
+    expect(run(OPERANDS, ["R"], SETS[set])).toBe("11");
+    expect(run(INITIAL, ["R", "S"], SETS[set])).toBe("14 5000000");
+    expect(run(OWN, ["R"], SETS[set])).toBe("10");
+    expect(run(NAMED, ["R"], SETS[set])).toBe("1111");
+  });
+
+  it("name what they take", () => {
+    const refused = (call: string): string[] =>
+      errorsOf(`PROGRAM Main
+VAR t : TIME; lt : LTIME; d : DATE; x : DT; b : BOOL; r : LINT; END_VAR
+${call}
+END_PROGRAM
+`).map((m) => m.replace(/^3: /, ""));
+    expect(refused("x := ADD_DT(t, DT#2020-01-01-00:00:00);")).toEqual([
+      "Argument 'IN1' of 'ADD_DT' expects DT or LDT, got TIME",
+      "Argument 'IN2' of 'ADD_DT' expects TIME or ANY_INT, got DATE_AND_TIME",
+    ]);
+    expect(refused("b := GT_TIME(t, 5);")).toEqual([
+      "Argument 'IN2' of 'GT_TIME' expects TIME, got INT",
+    ]);
+    expect(refused("b := GT_TIME(lt, t);")).toEqual([
+      "Argument 'IN2' of 'GT_TIME' expects LTIME, got TIME",
+    ]);
+    expect(refused("b := GT_TIME(t);")).toEqual([
+      "'GT_TIME' takes IN1 : TIME, IN2 : TIME; 1 given",
+    ]);
+    expect(refused("b := GT_TIME(IN1 := t, FOO := t);")).toEqual([
+      "Function 'GT_TIME' has no parameter named 'FOO'",
+    ]);
+    expect(refused("r := TIME_TO_US(TRUE);")).toEqual([
+      "Argument 'IN' of 'TIME_TO_US' expects TIME or LTIME, got BOOL",
+    ]);
+    expect(refused("d := ADD_DATE(d, 'a');")).toEqual([
+      "Argument 'IN2' of 'ADD_DATE' expects ANY_INT, got STRING",
+    ]);
+    expect(refused("t := DIFF_DT(x, x);")).toEqual([
+      "Cannot assign LINT to TIME",
+    ]);
+  });
+});

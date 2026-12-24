@@ -41,6 +41,7 @@ import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { RUNTIME_HELPERS, runtimeHelperParams } from "./runtime-helpers.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
@@ -9018,6 +9019,95 @@ export class TypeChecker {
     };
   }
 
+  /** Runtime helper calls whose arguments were checked. */
+  private runtimeHelperChecked = new WeakSet<FunctionCallExpression>();
+
+  /**
+   * A call of a date or time helper of the runtime no declaration names
+   * (`GT_TIME(a, b)`): its arguments are checked, all of the length of the
+   * first one, as the C++ helper takes them. The type of its result.
+   */
+  private runtimeHelperCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    const helper = RUNTIME_HELPERS.get(nameUpper);
+    if (helper === undefined || !this.callsStandardName(expr, nameUpper)) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const names = args.map((a) => this.temporalArgumentName(a, scope));
+    const long = names[0] !== undefined && LONG_TYPES.has(names[0]);
+    const inForm = (kind: string): string =>
+      long ? (TABLE35_LONG[kind] ?? kind) : kind;
+    const result = this.elementaryTypes[inForm(helper.result)];
+    if (this.runtimeHelperChecked.has(expr)) return result;
+    this.runtimeHelperChecked.add(expr);
+    // Its names were refused when the arguments were bound
+    if (this.unboundStdFunctionCalls.has(expr)) return result;
+    const required = helper.inputs.filter((p) => p.optional !== true).length;
+    if (args.length < required || args.length > helper.inputs.length) {
+      const list = helper.inputs
+        .map(
+          (p) =>
+            `${p.name} : ${p.takes.map((k) => (k === "INTEGER" ? "ANY_INT" : k)).join(" or ")}`,
+        )
+        .join(", ");
+      const { startLine, startCol, file } = expr.sourceSpan;
+      this.addError(
+        `'${nameUpper}' takes ${list}; ${args.length} given`,
+        startLine,
+        startCol,
+        file,
+      );
+      return result;
+    }
+    args.forEach(({ value }, i) => {
+      const input = helper.inputs[i]!;
+      const given = names[i];
+      if (given === "unknown") return;
+      const base = given === undefined ? undefined : this.subrangeBase(given);
+      const integer =
+        base !== undefined &&
+        (INTEGER_STORAGE[base] !== undefined || base === "__XWORD");
+      const fits = input.takes.some((kind) =>
+        kind === "INTEGER"
+          ? integer
+          : i === 0
+            ? base === kind || base === TABLE35_LONG[kind]
+            : base === inForm(kind),
+      );
+      if (fits) return;
+      const expected = input.takes
+        .map((kind) =>
+          kind === "INTEGER"
+            ? "ANY_INT"
+            : i === 0
+              ? `${kind} or ${TABLE35_LONG[kind]!}`
+              : inForm(kind),
+        )
+        .join(" or ");
+      const { message } = this.wrongTable35Argument(
+        nameUpper,
+        input.name,
+        expected,
+        value,
+      );
+      const { startLine, startCol, file } = value.sourceSpan;
+      // C++ takes a BOOL and cuts a REAL
+      const converts =
+        input.takes.includes("INTEGER") &&
+        (base === "BOOL" || base === "REAL" || base === "LREAL");
+      if (converts && !this.strict && !this.inOutErrors) {
+        this.addWarning(message, startLine, startCol, file);
+      } else {
+        this.addError(message, startLine, startCol, file);
+      }
+    });
+    return result;
+  }
+
   /**
    * MUL_TIME, DIV_TIME, MUL_LTIME and DIV_LTIME (IEC 61131-3 Table 35, rows
    * 10 and 11): a duration by a number, built as `*` or `/`. DIV of two
@@ -15141,7 +15231,8 @@ export class TypeChecker {
     const temporal =
       this.temporalArithmeticCall(expr, nameUpper, scope) ??
       this.durationScalingCall(expr, nameUpper, scope) ??
-      this.concatDateTodCall(expr, nameUpper, scope);
+      this.concatDateTodCall(expr, nameUpper, scope) ??
+      this.runtimeHelperCall(expr, nameUpper, scope);
     if (temporal !== undefined) {
       expr.resolvedType = temporal;
       return temporal;
@@ -16467,6 +16558,9 @@ export class TypeChecker {
     }
     if (!params && this.symbolTables.lookupFunction(upper) === undefined) {
       params = this.stdRegistry.resolveTypedTrunc(upper)?.params;
+    }
+    if (!params && this.callsStandardName(expr, upper)) {
+      params = runtimeHelperParams(upper, expr.arguments);
     }
     if (!params) return;
     const binding = bindStdFunctionArguments(

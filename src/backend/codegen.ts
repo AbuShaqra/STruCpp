@@ -82,6 +82,7 @@ import type {
   FunctionBlockSymbol,
   SymbolTables,
 } from "../semantic/symbol-table.js";
+import { RUNTIME_HELPERS } from "../semantic/runtime-helpers.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
@@ -23307,9 +23308,12 @@ export class CodeGenerator {
       if (
         nameUpper === "DIVTIME" &&
         expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput)
+        !expr.arguments.some((a) => a.isOutput || isEnEnoArgument(a))
       ) {
-        return `iec_divtime(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+        const [a, b] = expr.arguments.map(({ value }) =>
+          this.runtimeHelperArgument(value, this.generateExpression(value)),
+        );
+        return `iec_divtime(${a}, ${b}, ${this.faultSite(expr)})`;
       }
       // DIV(a, b) of integers faults on a zero divisor, as `a / b` does
       if (nameUpper === "DIV" && expr.arguments.length === 2) {
@@ -23685,6 +23689,11 @@ export class CodeGenerator {
         ? this.tempInOutArgument(arg.value, param.type)
         : this.generateExpression(arg.value);
     });
+    if (calleeBlocks === undefined && RUNTIME_HELPERS.has(nameUpper)) {
+      expr.arguments.forEach(({ value }, i) => {
+        args[i] = this.runtimeHelperArgument(value, args[i]!);
+      });
+    }
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
     if (calleeBlocks)
@@ -23709,6 +23718,12 @@ export class CodeGenerator {
     }
 
     return `${expr.functionName}(${args.join(", ")})`;
+  }
+
+  /** `GT_TIME(LTIME#5s, t)`: a runtime helper's long form takes a value of its type, no raw number. */
+  private runtimeHelperArgument(value: Expression, cpp: string): string {
+    const base = this.temporalBase(value);
+    return isLongTemporal(base) ? `IEC_${base}(${cpp})` : cpp;
   }
 
   /**

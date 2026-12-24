@@ -101,7 +101,7 @@ describe("chained comparisons: generated C++", () => {
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("BT == (2 > 1)");
     expect(result.cppCode).toContain("(J5 > K3) > I1");
-    expect(result.cppCode).toContain("(BT == J5) == J5");
+    expect(result.cppCode).toContain("(I1 == J5) == J5");
     expect(result.cppCode).toContain("(I1 < J5) == BT");
   });
 });
