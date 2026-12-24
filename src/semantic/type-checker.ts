@@ -4821,6 +4821,11 @@ export class TypeChecker {
       );
     }
     const upper = type.name.toUpperCase();
+    const view = VLA_PARAM_NAME.exec(upper);
+    if (view !== null) {
+      const element = { name: view[2]!, referenceKind: "none" as const };
+      return Number(view[1]) + this.arrayLevels(element, depth + 1);
+    }
     const def =
       typeNamed(this.ast, upper)?.definition ??
       this.symbolTables.lookupType(upper)?.declaration?.definition;
@@ -31219,7 +31224,7 @@ export class TypeChecker {
     let throughDereference = false;
     const bare = unparenthesized(value);
     if (bare.kind === "FunctionCallExpression") {
-      arg = this.arrayCallResult(bare, scope);
+      arg = this.arrayCallResult(bare, scope) ?? this.selectedView(bare, scope);
     } else if (
       bare.kind === "VariableExpression" &&
       (bare.isDereference ||
@@ -31257,17 +31262,26 @@ export class TypeChecker {
       valueType.referenceKind ?? "none",
     ];
     if (levels.some((k) => k !== "none")) return false;
-    const actual = this.bindingShapeOf(valueType);
-    if (actual?.kind !== "array" || actual.dims === undefined) return false;
-    const describe = (shape: typeof expected): string =>
-      `ARRAY[${shape.dims!.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${describeReferenceShape({ chain: shape.chain, base: shape.base })}`;
+    const view = this.variableLengthShapeOf(valueType);
+    const actual = view ?? this.bindingShapeOf(valueType);
+    if (actual?.kind !== "array") return false;
+    if (view === undefined && actual.dims === undefined) return false;
+    const describe = (shape: typeof expected): string => {
+      const bounds =
+        shape.dims?.map((d) => `${d.start}..${d.end}`) ??
+        Array<string>(shape.rank).fill("*");
+      return `ARRAY[${bounds.join(", ")}] OF ${describeReferenceShape({ chain: shape.chain, base: shape.base })}`;
+    };
+    // The lengths of an ARRAY[*] are compared at run time
     const dims =
-      actual.dims.length === expected.dims.length &&
-      actual.dims.every(
-        (d, i) =>
-          d.start === expected.dims![i]!.start &&
-          d.end === expected.dims![i]!.end,
-      );
+      actual.dims === undefined
+        ? actual.rank === expected.rank
+        : actual.dims.length === expected.dims.length &&
+          actual.dims.every(
+            (d, i) =>
+              d.start === expected.dims![i]!.start &&
+              d.end === expected.dims![i]!.end,
+          );
     // A subrange element counts as its base type, as a scalar does
     const tBase = this.subrangeBase(expected.base);
     const vBase = this.subrangeBase(actual.base);
@@ -31359,7 +31373,11 @@ export class TypeChecker {
     const span = value.sourceSpan;
     if (error) {
       const message = `Cannot store ${describe(actual)} in ${into}${
-        dims ? "" : "; the bounds differ"
+        dims
+          ? ""
+          : view === undefined
+            ? "; the bounds differ"
+            : "; the number of dimensions differs"
       }`;
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
@@ -31674,6 +31692,47 @@ export class TypeChecker {
       return upper;
     }
     return upper;
+  }
+
+  /** The type of the ARRAY[*] a MOVE, SEL or MUX of only such parameters gives. */
+  private selectedView(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const name = call.functionName.toUpperCase();
+    const selects = name === "SEL" || name === "MUX";
+    if (!selects && name !== "MOVE") return undefined;
+    if (!this.isStandardFunctionName(name)) return undefined;
+    const types = stripEnEno([...call.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(selects ? 1 : 0)
+      .map((a) => this.accessedDeclaredType(unparenthesized(a.value), scope));
+    return types.every((t) => t !== undefined && this.isVariableLengthType(t))
+      ? types[0]
+      : undefined;
+  }
+
+  /** The rank and element of an `ARRAY[*]`, inline or a TYPE of one; undefined for any other type. */
+  private variableLengthShapeOf(
+    type: AccessType,
+  ): Extract<ArrayShape, { kind: "array" }> | undefined {
+    if (!this.isVariableLengthType(type)) return undefined;
+    const inline = this.bindingShapeOf(type);
+    if (inline !== undefined) {
+      return inline.kind === "array" ? inline : undefined;
+    }
+    const shape = this.arrayShapeOf(type);
+    const element = this.initializerElementType(this.bitAliasTarget(type));
+    if (shape === undefined || !("rank" in shape) || element === undefined) {
+      return undefined;
+    }
+    const kind = element.referenceKind ?? "none";
+    const chain = element.referenceChain ?? (kind === "none" ? [] : [kind]);
+    return {
+      kind: "array",
+      rank: shape.rank,
+      ...this.elementKey(chain, element.name),
+    };
   }
 
   /**
@@ -39730,6 +39789,36 @@ export class TypeChecker {
     return true;
   }
 
+  /** A SEL or MUX of an ARRAY[*] beside an ARRAY of another number of dimensions. True when refused. */
+  private refuseMixedRanks(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    values: readonly Expression[],
+    scope: Scope,
+  ): boolean {
+    const types = values.map((v) =>
+      this.accessedDeclaredType(unparenthesized(v), scope),
+    );
+    if (!types.some((t) => t !== undefined && this.isVariableLengthType(t))) {
+      return false;
+    }
+    const ranks = new Set<number>();
+    for (const type of types) {
+      const shape = type && this.arrayShapeOf(type);
+      if (shape !== undefined && "rank" in shape) ranks.add(shape.rank);
+    }
+    if (ranks.size < 2) return false;
+    const { startLine, startCol, file } = expr.sourceSpan;
+    this.addError(
+      `'${nameUpper}' mixes ARRAYs of ${[...ranks].join(" and ")} dimensions; a selection takes one type`,
+      startLine,
+      startCol,
+      file,
+    );
+    this.refusedSelections.add(expr);
+    return true;
+  }
+
   /** A SEL or MUX of a STRUCT beside another STRUCT type or a single value. True when refused. */
   private refuseStructSelection(
     expr: FunctionCallExpression,
@@ -39745,7 +39834,9 @@ export class TypeChecker {
     const structs = values.map((v) =>
       this.structValueName(v, v.resolvedType, scope),
     );
-    if (structs.every((name) => name === undefined)) return false;
+    if (structs.every((name) => name === undefined)) {
+      return this.refuseMixedRanks(expr, nameUpper, values, scope);
+    }
     const names = values.map((v, i) => {
       const struct = structs[i];
       if (struct !== undefined) return this.aliasTarget(struct).toUpperCase();

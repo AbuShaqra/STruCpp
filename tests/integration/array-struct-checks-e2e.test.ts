@@ -587,3 +587,66 @@ s := SEL(TRUE, s, F()); r[2] := s.a; p := REF(s0); s := SEL(TRUE, s, p^); r[3] :
     ).toBe("5 6 7 3 3");
   });
 });
+
+describe("an ARRAY[*] stored in a fixed ARRAY", () => {
+  const LENGTHS = "fault: Array lengths differ in a whole-array assignment";
+
+  it.skipIf(!hasGpp)("copies the elements in order", () => {
+    expect(
+      run(`TYPE A1 : ARRAY[0..1] OF INT; S1 : STRUCT f : A1; END_STRUCT; END_TYPE
+FUNCTION G : INT VAR_INPUT x : A1; END_VAR G := x[1]; END_FUNCTION
+FUNCTION_BLOCK H VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR VAR m : A1; END_VAR VAR_OUTPUT q : INT; END_VAR m := v; q := m[1]; END_FUNCTION_BLOCK
+FUNCTION Res : A1 VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR Res := v; END_FUNCTION
+FUNCTION Loc : INT VAR_INPUT v : ARRAY[*] OF INT; END_VAR VAR t : ARRAY[5..6] OF INT := v; s : S1; d : ARRAY[0..1] OF DINT; END_VAR
+s.f := v; d := v; Loc := t[6] + s.f[1] + DINT_TO_INT(d[1]); END_FUNCTION
+FUNCTION Arg : INT VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR Arg := G(v); END_FUNCTION
+FUNCTION Sel2 : INT VAR_IN_OUT v, w : ARRAY[*] OF INT; END_VAR VAR t : A1; END_VAR t := SEL(TRUE, v, w); Sel2 := t[1]; END_FUNCTION
+FUNCTION Two : INT VAR_IN_OUT v : ARRAY[*,*] OF INT; w : ARRAY[*,*,*] OF INT; END_VAR VAR t : ARRAY[1..2,1..2] OF INT; u : ARRAY[1..2,0..0,3..4] OF INT; END_VAR
+t := v; u := w; Two := t[2,1] * 10 + u[2,0,4]; END_FUNCTION
+PROGRAM Main
+VAR a : A1 := [3, 4]; c : A1 := [5, 6]; h : H; b : ARRAY[0..1,0..1] OF INT := [3, 4, 5, 6];
+  d : ARRAY[0..1,0..0,0..1] OF INT := [1, 2, 3, 4]; x : A1; r : ARRAY[0..5] OF DINT; END_VAR
+x := Res(a); r[0] := x[1]; h(v := a); r[1] := h.q; r[2] := Loc(a); r[3] := Arg(a); r[4] := Sel2(a, c); r[5] := Two(b, d);
+END_PROGRAM
+`),
+    ).toBe("4 4 12 4 6 54");
+  });
+
+  it.skipIf(!hasGpp)("of another length is a fault", () => {
+    const st = (
+      store: string,
+    ): string => `TYPE A1 : ARRAY[0..1] OF INT; END_TYPE
+FUNCTION G : INT VAR_INPUT x : A1; END_VAR G := x[1]; END_FUNCTION
+FUNCTION F : INT VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR VAR t : A1; END_VAR ${store} END_FUNCTION
+PROGRAM Main VAR a : ARRAY[0..2] OF INT; r : ARRAY[0..0] OF DINT; END_VAR r[0] := F(a); END_PROGRAM
+`;
+    expect(run(st("t := v;"))).toBe(LENGTHS);
+    expect(run(st("F := G(v);"))).toBe(LENGTHS);
+  });
+
+  it.skipIf(!hasGpp)("is checked against a subrange element", () => {
+    expect(
+      run(`TYPE SR : INT(0..5); END_TYPE
+FUNCTION F : INT VAR_IN_OUT v : ARRAY[*] OF INT; END_VAR VAR t : ARRAY[0..1] OF SR; END_VAR t := v; F := t[1]; END_FUNCTION
+PROGRAM Main VAR a : ARRAY[0..1] OF INT := [3, 9]; r : ARRAY[0..0] OF DINT; END_VAR r[0] := F(a); END_PROGRAM
+`),
+    ).toBe("fault: Value 9 outside 0..5 stored in T in F, line 2");
+  });
+
+  it("of another rank or element type is refused", () => {
+    expect(
+      refused(`TYPE S1 : STRUCT x : INT; END_STRUCT; END_TYPE
+FUNCTION G : INT VAR_INPUT x : ARRAY[0..1] OF STRING; END_VAR END_FUNCTION
+FUNCTION F : INT VAR_IN_OUT v : ARRAY[*] OF INT; w : ARRAY[*] OF S1; END_VAR
+VAR t : ARRAY[0..1,0..0] OF INT; u : ARRAY[0..1] OF INT; b : BOOL; END_VAR
+t := v; u := w; F := G(v); t := SEL(b, t, v); END_FUNCTION
+PROGRAM Main VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..1] OF S1; i : INT; END_VAR i := F(a, b); END_PROGRAM
+`),
+    ).toEqual([
+      "Cannot store ARRAY[*] OF INT in a variable of type ARRAY[0..1, 0..0] OF INT; the number of dimensions differs",
+      "Cannot store ARRAY[*] OF S1 in a variable of type ARRAY[0..1] OF INT",
+      "Cannot store ARRAY[*] OF INT in input 'x' of type ARRAY[0..1] OF STRING",
+      "'SEL' mixes ARRAYs of 2 and 1 dimensions; a selection takes one type",
+    ]);
+  });
+});
