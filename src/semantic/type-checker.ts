@@ -26356,8 +26356,11 @@ export class TypeChecker {
         value.name.toUpperCase() === "THIS" &&
         value.fieldAccess.length === 0 &&
         (value.accessChain === undefined || value.accessChain.length === 0);
-      if (!bareThis || this.currentFBName === undefined) return;
-      source = this.currentFBName;
+      source =
+        bareThis && this.currentFBName !== undefined
+          ? this.currentFBName
+          : this.instanceAfterCall(value);
+      if (source === undefined) return;
     } else if (valueType.typeKind === "reference") {
       const ref = valueType as ReferenceType;
       if (!ref.isImplicitDeref) {
@@ -26387,6 +26390,16 @@ export class TypeChecker {
       fail(mismatch);
       return;
     }
+    if (
+      this.isFbTypeName(this.aliasBase(source)) &&
+      this.lastResolvedScope !== undefined &&
+      this.givesInstanceCopy(value, this.lastResolvedScope)
+    ) {
+      fail(
+        ": the instance is a copy that ends with the statement; store it in a variable first",
+      );
+      return;
+    }
     // A CONSTANT instance is const in C++; a call through the interface could change it
     if (
       this.isFbTypeName(source) &&
@@ -26401,6 +26414,90 @@ export class TypeChecker {
         value.sourceSpan.file,
       );
     }
+  }
+
+  /** The block of `a.M().P`, a PROPERTY read on a call's result, which has no expression type. */
+  private instanceAfterCall(value: Expression): string | undefined {
+    const v = unparenthesized(value);
+    if (
+      v.kind !== "CallResultAccessExpression" ||
+      this.lastResolvedScope === undefined
+    ) {
+      return undefined;
+    }
+    const type = this.callResultAccessType(
+      v,
+      v.accessChain,
+      this.lastResolvedScope,
+      this.memberOrPropertyLookup,
+    );
+    const kind = type?.referenceKind ?? "none";
+    return type !== undefined &&
+      type.arrayDimensions === undefined &&
+      (kind === "none" || kind === "reference_to") &&
+      this.isFbTypeName(this.aliasBase(type.name))
+      ? type.name
+      : undefined;
+  }
+
+  /**
+   * `a.X()`, `a.P`, `F().fb`: an instance a call or a getter returns by value,
+   * or a member of one. False through a REFERENCE TO, a pointer or an interface.
+   */
+  private givesInstanceCopy(value: Expression, scope: Scope): boolean {
+    const v = unparenthesized(value);
+    if (v.kind === "VariableExpression") {
+      return this.copiedPropertyValue(v, scope, false, true) !== undefined;
+    }
+    /** Whether `type` is held by value, not reached through a reference. */
+    const byValue = (type: AccessType): boolean =>
+      (this.expandAccessAlias(type).referenceKind ?? "none") === "none" &&
+      !this.isInterfaceDeclType(type);
+    if (
+      v.kind === "FunctionCallExpression" ||
+      v.kind === "MethodCallExpression"
+    ) {
+      // `SEL(b, fb1, fb2)`: a standard function returns a copy too
+      if (
+        v.kind === "FunctionCallExpression" &&
+        this.isStandardFunctionCall(v, scope)
+      ) {
+        return true;
+      }
+      const result = this.declaredCallResult(v, scope);
+      return result !== undefined && byValue(result);
+    }
+    if (v.kind !== "CallResultAccessExpression") return false;
+    const result = this.declaredCallResult(v.call, scope);
+    let copy = result !== undefined && byValue(result);
+    for (const [index, step] of v.accessChain.entries()) {
+      if (step.kind === "dereference") {
+        copy = false;
+        continue;
+      }
+      const owner = this.callResultAccessType(
+        v,
+        v.accessChain.slice(0, index),
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      const reached = this.callResultAccessType(
+        v,
+        v.accessChain.slice(0, index + 1),
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      if (reached === undefined) return false;
+      if (!byValue(reached)) copy = false;
+      else if (
+        step.kind === "field" &&
+        owner !== undefined &&
+        this.fbPropertyType(this.aliasBase(owner.name), step.name) !== undefined
+      ) {
+        copy = true;
+      }
+    }
+    return copy;
   }
 
   /** FB `source` EXTENDS FB `target`, directly or through bases of this compile. */
