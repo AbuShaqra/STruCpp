@@ -13318,6 +13318,22 @@ export class TypeChecker {
     return bits !== undefined && v >= 0n && v < 1n << BigInt(bits);
   }
 
+  /** An untyped integer constant expression (`3 + 1`) whose value the integer type holds. */
+  private untypedConstantFits(type: IECType, value: Expression): boolean {
+    if (
+      type.typeKind !== "elementary" ||
+      this.untypedConstantKind(value) !== "INT"
+    ) {
+      return false;
+    }
+    const name = this.aliasBase((type as ElementaryType).name).toUpperCase();
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    const v = this.constantIntegerValue(value);
+    return (
+      v !== undefined && range !== undefined && v >= range.min && v <= range.max
+    );
+  }
+
   /** Values warnConstantOverflow has checked (an argument is checked by two routes). */
   private overflowChecked = new WeakSet<Expression>();
 
@@ -27965,6 +27981,7 @@ export class TypeChecker {
               (label === "step" ||
                 this.isUntypedNumericLiteral(bound) ||
                 this.selectsIntegerConstants(bound) ||
+                this.untypedConstantFits(ctrlType, bound) ||
                 _isAssignable(ctrlType, boundType))
             ) {
               continue;
