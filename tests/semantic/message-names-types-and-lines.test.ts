@@ -149,3 +149,76 @@ END_PROGRAM`),
     ]);
   });
 });
+
+describe("VAR_EXTERNAL type mismatch", () => {
+  const mismatch = (global: string, external: string): string[] =>
+    messagesOf(`VAR_GLOBAL g : ${global}; END_VAR
+PROGRAM I
+VAR_EXTERNAL g : ${external}; END_VAR
+END_PROGRAM`).map((m) => m.replace(/^.* in program 'I': /, ""));
+
+  it("names the reference level of a reference to an ARRAY", () => {
+    for (const kind of ["POINTER TO", "REFERENCE TO", "REF_TO"]) {
+      expect(
+        mismatch(`${kind} ARRAY[0..3] OF INT`, `${kind} ARRAY[0..2] OF INT`),
+      ).toEqual([
+        `expected '${kind} ARRAY[0..3] OF INT' but found '${kind} ARRAY[0..2] OF INT'`,
+      ]);
+    }
+  });
+
+  it("names every bound of an array of arrays", () => {
+    expect(
+      mismatch(
+        "ARRAY[0..3] OF ARRAY[0..1] OF INT",
+        "ARRAY[0..1] OF ARRAY[0..2] OF INT",
+      ),
+    ).toEqual([
+      "expected 'ARRAY[0..3] OF ARRAY[0..1] OF INT' but found 'ARRAY[0..1] OF ARRAY[0..2] OF INT'",
+    ]);
+    expect(
+      mismatch(
+        "ARRAY[0..1] OF POINTER TO ARRAY[0..1] OF INT",
+        "ARRAY[0..1] OF POINTER TO ARRAY[0..2] OF INT",
+      ),
+    ).toEqual([
+      "expected 'ARRAY[0..1] OF POINTER TO ARRAY[0..1] OF INT' but found 'ARRAY[0..1] OF POINTER TO ARRAY[0..2] OF INT'",
+    ]);
+  });
+
+  it("names a STRING's length and the ARRAY beside another type", () => {
+    expect(mismatch("STRING(10)", "INT")).toEqual([
+      "expected 'STRING(10)' but found 'INT'",
+    ]);
+    expect(mismatch("ARRAY[0..3] OF INT", "DINT")).toEqual([
+      "expected 'ARRAY[0..3] OF INT' but found 'DINT'",
+    ]);
+  });
+
+  it("accepts the same type", () => {
+    for (const t of [
+      "POINTER TO ARRAY[0..3] OF INT",
+      "ARRAY[0..3] OF ARRAY[0..1] OF INT",
+      "STRING(10)",
+    ]) {
+      expect(mismatch(t, t)).toEqual([]);
+    }
+  });
+
+  it("names them for the global of a CONFIGURATION", () => {
+    expect(
+      messagesOf(`PROGRAM Main
+VAR_EXTERNAL g : POINTER TO ARRAY[0..2] OF INT; END_VAR
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL g : POINTER TO ARRAY[0..3] OF INT; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM I1 WITH T1 : Main;
+END_RESOURCE
+END_CONFIGURATION`)[0],
+    ).toMatch(
+      /expected 'POINTER TO ARRAY\[0\.\.3\] OF INT' but found 'POINTER TO ARRAY\[0\.\.2\] OF INT'$/,
+    );
+  });
+});
