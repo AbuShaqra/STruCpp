@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Operands of standard functions and CASE selectors: a label outside the type a selector is computed in, and
+ * computed, aliased or constant arguments of the functions that take one type.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, compileStlib } from "../../src/index.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+type Options = NonNullable<Parameters<typeof compile>[1]>;
+
+const TWINCAT: Options = {
+  features: (
+    JSON.parse(
+      fs.readFileSync(
+        new URL("../../dialects/twincat3.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { features: string[] }
+  ).features.map((f) => `+${f.replace(/^\+/, "")}`),
+};
+const IEC3: Options = { dialect: "iec-3" };
+const SETS: ReadonlyArray<readonly [string, Options]> = [
+  ["default", {}],
+  ["TwinCAT", TWINCAT],
+  ["iec-3", IEC3],
+];
+
+const check = (source: string, options: Options = {}, library?: string) => {
+  const libraries = [];
+  if (library !== undefined) {
+    const lib = compileStlib([{ source: library, fileName: "l.st" }], {
+      name: "L",
+      version: "1.0.0",
+      namespace: "lns",
+      ...options,
+    });
+    expect(lib.errors.map((e) => e.message)).toEqual([]);
+    libraries.push(lib.archive);
+  }
+  const r = compile(source, {
+    headerFileName: "generated.hpp",
+    ...options,
+    ...(libraries.length > 0 ? { libraries } : {}),
+  });
+  return {
+    ...r,
+    messages: r.errors.map((e) => e.message),
+    warned: r.warnings.map((w) => w.message),
+  };
+};
+
+/** `[statement storing into r, expected value]`: `r` is copied to a variable of its own after each. */
+type Case = readonly [statement: string, expected: string];
+
+describe.skipIf(!hasGpp)("operands of functions and selectors (g++)", () => {
+  let tempDir: string;
+  let pchPath: string;
+  let count = 0;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-fo-"));
+    pchPath = createPCH(tempDir);
+  }, 120_000);
+  afterAll(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  /** Runs `cases` in one program whose result variable has the type `type`; the values as text. */
+  const run = (
+    type: string,
+    variables: string,
+    cases: ReadonlyArray<Case>,
+    options: Options = {},
+    { types = "", library }: { types?: string; library?: string } = {},
+  ): void => {
+    const names = cases.map((_, i) => `R${i}`);
+    const r = check(
+      `${types}
+PROGRAM Main
+VAR r : ${type}; ${names.map((n) => `${n} : ${type};`).join(" ")}
+${variables} END_VAR
+${cases.map(([statement], i) => `${statement} R${i} := r;`).join("\n")}
+END_PROGRAM
+`,
+      options,
+      library,
+    );
+    expect(r.messages).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: `fo_${count++}`,
+      mainCode: `#include <iostream>
+#include <iomanip>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  ${names.map((n) => `std::cout << std::setprecision(10) << +p.${n}.get() << "\\n";`).join("\n  ")}
+}
+`,
+    });
+    expect(
+      out
+        .trim()
+        .split("\n")
+        .map((value, i) => `${cases[i]![0]} -> ${value}`),
+    ).toEqual(cases.map(([s, e]) => `${s} -> ${e}`));
+  };
+
+  const VARS = `ud : UDINT; ud7 : UDINT := 7; big : UDINT := 4294967295; u : UINT; one : UINT := 1; us : USINT;
+ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE := 200; dw : DWORD := 16#FFFFFFFF;`;
+  const label = (selector: string, labels: string, matches: boolean): Case => [
+    `CASE ${selector} OF ${labels}: r := 1; ELSE r := 2; END_CASE;`,
+    matches ? "1" : "2",
+  ];
+
+  it.each(SETS)(
+    "a CASE label outside the selector's computed type never matches (%s)",
+    (_, options) => {
+      run(
+        "INT",
+        VARS,
+        [
+          label("ud + u", "4294967296", false),
+          label("ud * u", "-4294967296", false),
+          label("MUX(0, u, 7) * ud", "4294967296", false),
+          label("ud", "4294967296", false),
+          label("MAX(u, 3)", "4294967299", false),
+          label("us + us", "4294967296", false),
+          label("dw AND 16#0", "4294967296", false),
+          label("d + 2", "4294967297", false),
+          label("ud7", "4294967296..4294967306", false),
+          label("ud7 + u", "4294967296..4294967306", false),
+          label("ud7", "4294967303, 8..4294967303", false),
+          label("ud7", "5..5000000000", true),
+          label("w", "256..300", false),
+          label("s", "INT#40..INT#300", false),
+          label("s", "INT#-300..INT#-90", true),
+          // Values the selector does take
+          label("us - 1", "-1", true),
+          label("w + 100", "300", true),
+          label("ud + 5000000001", "5000000001", true),
+          label("ud + 4294967295", "4294967295", true),
+          label("ul - 1", "18446744073709551614", true),
+          label("d", "16#FFFFFFFF", true),
+          label("dw", "16#FFFFFFFF", true),
+          label("d * 1", "-1..0", true),
+        ],
+        options,
+      );
+    },
+    60_000,
+  );
+
+  it.each([
+    ["default", {}, false],
+    ["iec-3", IEC3, false],
+    // TwinCAT compares a constant of the selector's width bit by bit
+    ["TwinCAT", TWINCAT, true],
+  ] as ReadonlyArray<readonly [string, Options, boolean]>)(
+    "a negative CASE label of an unsigned selector (%s)",
+    (_, options, matches) => {
+      run(
+        "INT",
+        VARS,
+        [
+          label("ud - 1", "-1", matches),
+          label("big", "-1", matches),
+          label("ul + 0", "-1", matches),
+          label("big", "-5..10", matches),
+          label("ud7", "-5..10", true),
+        ],
+        options,
+      );
+    },
+    60_000,
+  );
+
+  it("drops the label in a CASE lowered to comparisons, and beside a library's types", () => {
+    run(
+      "INT",
+      VARS,
+      [
+        label("ud7", "-5..2, 4294967303", false),
+        [
+          "CASE ud7 OF -5..2: r := 3; 4294967303: r := 4; K: r := 1; -1..1: r := 5; ELSE r := 2; END_CASE;",
+          "1",
+        ],
+        [
+          "CASE ud7 OF 9..4000000000: r := 3; 4294967303: r := 4; 4294967296..4294967309: r := 5; ELSE r := 2; END_CASE;",
+          "2",
+        ],
+      ],
+      {},
+      { types: "VAR_GLOBAL CONSTANT K : UDINT := 7; END_VAR" },
+    );
+    run(
+      "INT",
+      "a : AU; b : SU;",
+      [
+        label("a", "4294967296", false),
+        label("b", "4294967296", false),
+        label("b + a", "4294967296", false),
+      ],
+      {},
+      {
+        library:
+          "TYPE AU : UDINT; END_TYPE\nTYPE SU : UDINT(0..4000000000); END_TYPE",
+      },
+    );
+  }, 60_000);
+});
+
+describe("CASE labels outside a computed selector's type", () => {
+  it("warns as for a variable", () => {
+    const r = check(`PROGRAM Main
+VAR ud : UDINT; r : INT; END_VAR
+CASE ud + 1 OF 4294967296: r := 1; 7..4294967300: r := 2; END_CASE;
+CASE ud OF -1: r := 1; END_CASE;
+END_PROGRAM
+`);
+    expect(r.messages).toEqual([]);
+    expect(r.warned.sort()).toEqual([
+      "CASE label -1 is outside UDINT, the type of the selector: it never matches",
+      "CASE label 4294967296 is outside UDINT, the type of the selector: it never matches",
+      "CASE range bound 4294967300 is outside UDINT, the type of the selector",
+    ]);
+  });
+});

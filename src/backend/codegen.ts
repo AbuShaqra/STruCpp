@@ -31,6 +31,7 @@ import type {
   RefAssignStatement,
   IfStatement,
   CaseElement,
+  CaseLabel,
   CaseStatement,
   ForStatement,
   WhileStatement,
@@ -67,6 +68,7 @@ import {
   stringBodyBeforeNul,
   exactIntegerLiteralValue,
   exactIntegerValue,
+  labelInSelectorType,
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
@@ -15681,7 +15683,7 @@ export class CodeGenerator {
     const switchLine = this.currentLine;
     // A label converts to the selector's type, as ST does; an unsigned
     // selector wraps a negative label instead of failing to narrow
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const selector = this.sharedReadsOnce(stmt.selector);
     this.emit(
       `${indent}switch (${this.narrowSigned(stmt.selector, selector)}) {`,
@@ -15697,6 +15699,7 @@ export class CodeGenerator {
       const caseLabelLine = this.currentLine;
       for (const label of caseElement.labels) {
         if (label.neverMatches === true) continue;
+        this.warnComputedLabelOutside(stmt.selector, label);
         if (label.end) {
           // Range: expand to individual case labels
           const startVal = this.evaluateLiteralInt(label.start);
@@ -15707,16 +15710,8 @@ export class CodeGenerator {
               this.emit(`${innerIndent}case static_cast<${chars.type}>(${i}):`);
             }
           } else if (startVal !== undefined && endVal !== undefined) {
-            // Each label converts to the selector's type, as ST does; a span
-            // wider than the type wraps onto the same values, emitted once
-            // (the unsigned NOT of an INT is compared in 32 bits: -8 is no 65528)
-            const labelType = this.caseRangeType(stmt.selector);
             let repeated: bigint | undefined;
-            for (const { from, to } of this.wrappedRange(
-              BigInt(startVal),
-              BigInt(endVal),
-              labelType,
-            )) {
+            for (const { from, to } of this.caseRangeValues(stmt, label)) {
               for (let value = from; value <= to; value++) {
                 if (emitted.has(value)) {
                   repeated ??= value;
@@ -15733,6 +15728,7 @@ export class CodeGenerator {
             }
           }
         } else {
+          if (this.labelValues(stmt.selector, label)?.length === 0) continue;
           const value = this.emittedLabelValue(label.start, selectorType);
           if (value !== undefined && emitted.has(value)) {
             this.warnRepeatedLabel(label.start, value);
@@ -15763,13 +15759,104 @@ export class CodeGenerator {
     );
   }
 
-  /** The type a CASE range converts to: the selector's (the unsigned NOT of an INT is compared in 32 bits). */
-  private caseRangeType(selector: Expression): string | undefined {
-    let e = selector;
-    while (e.kind === "ParenthesizedExpression") e = e.expression;
-    return e.unsignedNot !== undefined && (getTypeBits(e.unsignedNot) ?? 0) < 32
-      ? "DINT"
-      : this.baseTypeName(selector);
+  /** The type C++ holds a CASE selector in, which decides the constants a label can match. */
+  private caseSelectorType(selector: Expression): string | undefined {
+    const e = withoutParentheses(selector);
+    const base = this.elementaryAliasBase(this.baseTypeName(selector));
+    const bits = INTEGER_BITS[base ?? ""];
+    if (bits === undefined || e.kind === "VariableExpression") return base;
+    if (isNarrowUnsigned(e)) return "DINT";
+    if (e.kind === "BinaryExpression" && e.divideAs !== undefined) {
+      return e.divideAs;
+    }
+    const computed =
+      e.kind === "BinaryExpression" || e.kind === "UnaryExpression"
+        ? this.wrappingComputeType(e)
+        : undefined;
+    if (computed !== undefined) return computed;
+    if (bits < 32) return "DINT";
+    // `ud + 5000000000` is computed in 64 bits by C++
+    return bits === 32 && base !== "DINT" && this.holdsPast32Bits(e)
+      ? "LINT"
+      : base;
+  }
+
+  /** Whether an operand of the operation `e`, at any depth, is an integer literal past 32 bits. */
+  private holdsPast32Bits(e: Expression): boolean {
+    const pending = [e];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      if (next.kind === "ParenthesizedExpression") {
+        pending.push(next.expression);
+      } else if (next.kind === "UnaryExpression") {
+        pending.push(next.operand);
+      } else if (next.kind === "BinaryExpression") {
+        pending.push(next.left, next.right);
+      } else if ((exactIntegerValue(next) ?? 0n) > 0xffffffffn) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The values of the selector a label of integer literals matches: none for
+   * one outside its type, a range as far as the type goes. Undefined for a
+   * label that is no literal, or a selector that is no integer.
+   */
+  private labelValues(
+    selector: Expression,
+    label: CaseLabel,
+  ): CaseValues[] | undefined {
+    const type = this.caseSelectorType(selector);
+    const from = exactIntegerValue(label.start);
+    const to = label.end === undefined ? from : exactIntegerValue(label.end);
+    if (type === undefined || from === undefined || to === undefined) {
+      return undefined;
+    }
+    const sameWidth = label.sameWidth === true;
+    const start = labelInSelectorType(label.start, from, type, sameWidth);
+    const end =
+      label.end === undefined
+        ? start
+        : labelInSelectorType(label.end, to, type, sameWidth);
+    if (start === undefined || end === undefined) return undefined;
+    if (start !== "outside" && end !== "outside") {
+      return this.wrappedRange(from, to, type);
+    }
+    const { min, max } = integerTypeRange(type) ?? {
+      min: 0n,
+      max: (1n << BigInt(INTEGER_BITS[type] ?? 64)) - 1n,
+    };
+    const clipped = { from: from < min ? min : from, to: to > max ? max : to };
+    return clipped.from > clipped.to ? [] : [clipped];
+  }
+
+  /** A label no value of a computed selector equals: the type checker warns for the others. */
+  private warnComputedLabelOutside(
+    selector: Expression,
+    label: CaseLabel,
+  ): void {
+    const { kind } = withoutParentheses(selector);
+    if (kind !== "BinaryExpression" && kind !== "UnaryExpression") return;
+    const type = this.caseSelectorType(selector);
+    if (type === undefined) return;
+    for (const bound of [label.start, label.end]) {
+      const value = bound && exactIntegerValue(bound);
+      if (
+        bound === undefined ||
+        value === undefined ||
+        labelInSelectorType(bound, value, type, label.sameWidth === true) !==
+          "outside"
+      ) {
+        continue;
+      }
+      this.codegenWarnings.push({
+        message: `CASE ${label.end === undefined ? "label" : "range bound"} ${value} is outside ${type}, the type of the selector${label.end === undefined ? ": it never matches" : ""}`,
+        line: bound.sourceSpan.startLine,
+        column: bound.sourceSpan.startCol,
+        file: bound.sourceSpan.file,
+      });
+    }
   }
 
   /** The values `from` to `to` take in `typeName`, each once, as up to two ranges from `from` on. */
@@ -15794,27 +15881,27 @@ export class CodeGenerator {
   /** How many `case` labels the ranges of `stmt` expand to; a CHAR range has 256 at most and does not count. */
   private expandedCaseLabels(stmt: CaseStatement): bigint {
     let count = 0n;
-    for (const { start, end } of stmt.cases.flatMap((c) => c.labels)) {
-      if (end === undefined) continue;
-      for (const { from, to } of this.caseRangeValues(stmt, start, end)) {
+    for (const label of stmt.cases.flatMap((c) => c.labels)) {
+      if (label.end === undefined) continue;
+      for (const { from, to } of this.caseRangeValues(stmt, label)) {
         count += to - from + 1n;
       }
     }
     return count;
   }
 
-  /** The values the range label `start..end` of `stmt` matches; none for a CHAR range. */
-  private caseRangeValues(
-    stmt: CaseStatement,
-    start: Expression,
-    end: Expression,
-  ): CaseValues[] {
+  /** The values a range label of `stmt` matches; none for a CHAR range. */
+  private caseRangeValues(stmt: CaseStatement, label: CaseLabel): CaseValues[] {
+    const { start, end } = label;
+    if (end === undefined) return [];
     const chars = this.charLabelRange(start, end);
     if (chars !== undefined) {
       return chars.type === "WCHAR_t" && chars.from <= chars.to
         ? [{ from: BigInt(chars.from), to: BigInt(chars.to) }]
         : [];
     }
+    const values = this.labelValues(stmt.selector, label);
+    if (values !== undefined) return values;
     const from = this.evaluateLiteralInt(start);
     const to = this.evaluateLiteralInt(end);
     return from === undefined || to === undefined
@@ -15822,7 +15909,7 @@ export class CodeGenerator {
       : this.wrappedRange(
           BigInt(from),
           BigInt(to),
-          this.caseRangeType(stmt.selector),
+          this.caseSelectorType(stmt.selector),
         );
   }
 
@@ -15849,7 +15936,7 @@ export class CodeGenerator {
    * chain that compares the selector's number, as `switch` does.
    */
   private generateCaseAsNumberTests(stmt: CaseStatement, indent: string): void {
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const number = /^(ULINT|LWORD|__XWORD)$/.test(selectorType ?? "")
       ? "ULINT_t"
       : "LINT_t";
@@ -15873,9 +15960,12 @@ export class CodeGenerator {
     const literal = (value: bigint): string =>
       `static_cast<${number}>(${this.integerLiteralText(value)})`;
     this.generateCaseBranches(stmt, indent, (caseElement) =>
-      caseElement.labels.flatMap(({ start, end, neverMatches }) => {
-        if (neverMatches === true) return [];
+      caseElement.labels.flatMap((label) => {
+        const { start, end } = label;
+        if (label.neverMatches === true) return [];
+        this.warnComputedLabelOutside(stmt.selector, label);
         if (end === undefined) {
+          if (this.labelValues(stmt.selector, label)?.length === 0) return [];
           const value = this.emittedLabelValue(start, selectorType);
           if (value !== undefined) {
             if (repeats({ from: value, to: value }) !== undefined) {
@@ -15888,7 +15978,7 @@ export class CodeGenerator {
             `(${sel} == static_cast<${number}>(${this.caseLabelCpp(start, selectorType)}))`,
           ];
         }
-        const ranges = this.caseRangeValues(stmt, start, end);
+        const ranges = this.caseRangeValues(stmt, label);
         let repeated: bigint | undefined;
         for (const range of ranges) repeated ??= repeats(range);
         if (repeated !== undefined) this.warnRepeatedRange(start, repeated);
@@ -15944,7 +16034,7 @@ export class CodeGenerator {
   private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
     // A negated typed label converts to the selector's type here too
-    const selectorType = this.baseTypeName(stmt.selector);
+    const selectorType = this.caseSelectorType(stmt.selector);
     const switchLine = this.currentLine;
     this.emit(
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
@@ -15964,11 +16054,24 @@ export class CodeGenerator {
           ? this.binaryExpressionCpp(test, sel, value(e))
           : `${sel} ${operator} ${value(e)}`;
       const labels = caseElement.labels.filter((l) => l.neverMatches !== true);
-      return labels.map((label) =>
-        label.end
+      return labels.flatMap((label) => {
+        this.warnComputedLabelOutside(stmt.selector, label);
+        const tested =
+          label.startTest !== undefined || label.endTest !== undefined;
+        const values = tested
+          ? undefined
+          : this.labelValues(stmt.selector, label);
+        if (values?.length === 0) return [];
+        if (values !== undefined && label.end !== undefined) {
+          return values.map(
+            ({ from, to }) =>
+              `(${sel} >= ${this.integerLiteralText(from)} && ${sel} <= ${this.integerLiteralText(to)})`,
+          );
+        }
+        return label.end
           ? `(${compared(label.start, ">=", label.startTest)} && ${compared(label.end, "<=", label.endTest)})`
-          : `(${compared(label.start, "==", label.startTest)})`,
-      );
+          : `(${compared(label.start, "==", label.startTest)})`;
+      });
     });
   }
 
@@ -16512,6 +16615,7 @@ export class CodeGenerator {
 
   /** A decimal C++ integer literal, suffixed when it does not fit a signed 64-bit one. */
   private integerLiteralText(value: bigint): string {
+    if (value === -9223372036854775808n) return "(-9223372036854775807 - 1)";
     return value > 9223372036854775807n ? `${value}ULL` : String(value);
   }
 
@@ -22546,7 +22650,7 @@ export class CodeGenerator {
     return false;
   }
 
-  /** An elementary alias (`TYPE MyI : INT`, a subrange of one) followed to its base, upper-case. */
+  /** An elementary alias (`TYPE MyI : INT`, a subrange of one, a library's too) followed to its base, upper-case. */
   private elementaryAliasBase(name: string | undefined): string | undefined {
     let current = name?.toUpperCase();
     for (let i = 0; i < 16 && current !== undefined; i++) {
@@ -22561,7 +22665,10 @@ export class CodeGenerator {
       } else if (def?.kind === "SubrangeDefinition") {
         current = def.baseType.name.toUpperCase();
       } else {
-        return current;
+        const base: string | undefined =
+          decl === undefined ? this.libraryAliasBases.get(current) : undefined;
+        if (base === undefined || base === current) return current;
+        current = base;
       }
     }
     return current;

@@ -985,6 +985,8 @@ export interface CaseLabel extends ASTNode {
   endTest?: BinaryExpression;
   /** Set by the type checker on a constant past every value of the selector: no `case` is built for it. */
   neverMatches?: true;
+  /** Set by the type checker (feature same_width_comparison): a constant of the selector's width is its bit pattern. */
+  sameWidth?: true;
 }
 
 /**

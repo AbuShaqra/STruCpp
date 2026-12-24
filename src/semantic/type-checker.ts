@@ -219,6 +219,7 @@ import {
 } from "./library-overload.js";
 import {
   exactIntegerValue,
+  labelInSelectorType,
   charLiteralUnits,
   stringBodyBeforeNul,
   IEC_INTEGER_MAX,
@@ -50033,7 +50034,14 @@ export class TypeChecker {
     const never =
       label.neverMatches === true ||
       (label.end === undefined &&
-        (this.elementaryTypes[base]?.sizeBits ?? 64) < 32);
+        ((this.elementaryTypes[base]?.sizeBits ?? 64) < 32 ||
+          (exactIntegerValue(value) !== undefined &&
+            labelInSelectorType(
+              value,
+              number,
+              base,
+              label.sameWidth === true,
+            ) === "outside")));
     this.addWarning(
       `CASE ${label.end === undefined ? "label" : "range bound"} ${number} is outside ${base}, the type of the selector${never ? ": it never matches" : ""}`,
       value.sourceSpan.startLine,
@@ -50074,6 +50082,10 @@ export class TypeChecker {
    */
   private markLabelNeverMatches(selector: Expression, label: CaseLabel): void {
     delete label.neverMatches;
+    delete label.sameWidth;
+    if (hasFeature(this.features, FEATURES.same_width_comparison)) {
+      label.sameWidth = true;
+    }
     const type =
       selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
     const value = exactIntegerValue(label.start);
