@@ -4,14 +4,15 @@
  * Test files: a bare value an inline enumeration shares with a declared one
  * (of the sources or a library) is its target's, in assertions, mocks,
  * selections and PROPERTY stores, as in a POU. A test names a library's
- * declaration past another of its name.
+ * declaration past another of its name and passes a `__SYSTEM.AnyType` value.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { analyzeTestFile, compile } from "../../src/index.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
 import { hasGpp } from "./test-helpers.js";
 
 const ROOT = path.resolve(__dirname, "../..");
@@ -298,5 +299,67 @@ TEST 'a mock' MOCK s; s(); MOCK_VERIFY_CALLED(s); END_TEST`,
     );
     expect(output).toContain("Library lb (namespace 'lb') declares no 'NOPE'");
     expect(output).not.toContain("C++ compilation failed");
+  });
+});
+const DESCRIPTORS = `TYPE D : __SYSTEM.AnyType; SA : STRUCT d : __SYSTEM.AnyType; END_STRUCT END_TYPE
+FUNCTION FS : DINT VAR_INPUT a : __SYSTEM.AnyType; END_VAR FS := a.diSize; END_FUNCTION
+FUNCTION MK : __SYSTEM.AnyType VAR_INPUT v : ANY; END_VAR MK := v; END_FUNCTION
+FUNCTION_BLOCK FBS VAR_INPUT a : __SYSTEM.AnyType; END_VAR VAR_OUTPUT n : DINT; END_VAR
+METHOD PUBLIC M : __SYSTEM.AnyType VAR_INPUT v : ANY; END_VAR M := v; END_METHOD
+PROPERTY PUBLIC P : __SYSTEM.AnyType GET P := a; END_GET END_PROPERTY
+n := a.diSize;
+END_FUNCTION_BLOCK
+PROGRAM Main END_PROGRAM
+`;
+
+describe("a __SYSTEM.AnyType input in a test file", () => {
+  it.skipIf(!hasGpp)("takes every value of the type, as in a POU", () => {
+    const output = runTests(
+      DESCRIPTORS,
+      `TEST 'a' VAR i : INT; b : FBS; s : SA; ar : ARRAY[0..1] OF __SYSTEM.AnyType; dd : D; END_VAR
+dd := MK(i); ASSERT_EQ(FS(dd), 2); ASSERT_EQ(FS((dd)), 2);
+s.d := dd; ASSERT_EQ(FS(s.d), 2); ar[1] := dd; ASSERT_EQ(FS(ar[1]), 2);
+ASSERT_EQ(FS(MK(i)), 2); ASSERT_EQ(FS((MK(i))), 2);
+b(a := MK(i)); ASSERT_EQ(b.n, 2); b.a := MK(i); b(); ASSERT_EQ(b.n, 2);
+ASSERT_EQ(FS(b.M(i)), 2); ASSERT_EQ(FS(b.P), 2); ASSERT_EQ(FS(SEL(TRUE, dd, ar[1])), 2);
+END_TEST`,
+    );
+    expect(output).toContain("1 test, 1 passed, 0 failed");
+  });
+
+  it("refuses any other value, as in a POU", () => {
+    const calls = "d := FS(i); b(a := i); b(i); d := FS(5); d := FS(MK(5));";
+    const messages = (program: string, test?: string): string[] => {
+      const { errors, symbolTables, ast } = compile(program, {
+        features: FEATURES,
+        isTestBuild: true,
+      });
+      if (test === undefined) return errors.map((e) => e.message);
+      const { testFile } = parseTestFile(test, "t.st", { features: FEATURES });
+      return analyzeTestFile(testFile!, symbolTables!, ast).errors.map(
+        (e) => e.message,
+      );
+    };
+    const VARS = "VAR i : INT; d : DINT; b : FBS; END_VAR";
+    const refused =
+      "Cannot pass a value of type INT to input 'a', which takes a STRUCT";
+    const pou = messages(
+      DESCRIPTORS.replace(
+        "PROGRAM Main",
+        `PROGRAM Main ${VARS} ${calls.replace("d := FS(MK(5));", "")}`,
+      ),
+    );
+    expect(pou).toEqual([refused, refused, refused, refused]);
+    expect(
+      messages(
+        DESCRIPTORS,
+        `TEST 'a' ${VARS} ${calls.replace("d := FS(MK(5));", "")} END_TEST`,
+      ),
+    ).toEqual(pou);
+    expect(
+      messages(DESCRIPTORS, `TEST 'a' ${VARS} d := FS(MK(5)); END_TEST`),
+    ).toEqual([
+      "Argument 'v' of 'MK' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+    ]);
   });
 });
