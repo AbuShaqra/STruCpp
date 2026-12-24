@@ -40,7 +40,7 @@ import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
-import { buildProjectModel } from "./project-model.js";
+import { buildProjectModel, type ProjectModel } from "./project-model.js";
 import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
@@ -86,6 +86,7 @@ import type {
 } from "./frontend/ast.js";
 import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
+import { unlockedTaskRaces } from "./semantic/task-races.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import {
   inlineElementRefusal,
@@ -1936,6 +1937,27 @@ function withoutWarnings(
   return diagnostics.filter((d) => d.severity !== "warning");
 }
 
+/** A warning at each file-level global two tasks use at the same time without a lock. */
+function taskRaceWarnings(
+  ast: CompilationUnit,
+  projectModel: ProjectModel,
+): CompileError[] {
+  return unlockedTaskRaces(ast, projectModel).map(
+    ({ name, decl, writer, other, instance }) => {
+      const { startLine, startCol, file } = decl.sourceSpan;
+      return {
+        message: instance
+          ? `The tasks '${writer}' and '${other}' both run the function block instance '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`
+          : `The global '${name}' is stored by task '${writer}' and used by task '${other}': in a build with STRUCPP_THREADED only a CONFIGURATION global has a lock, so '${name}' can be read half written; declare it in the CONFIGURATION`,
+        line: startLine,
+        column: startCol,
+        severity: "warning" as const,
+        ...(file !== undefined && file !== "" ? { file } : {}),
+      };
+    },
+  );
+}
+
 /**
  * Run phases 1-5 of the compilation pipeline (parse → AST → project model →
  * library loading → semantic analysis).
@@ -3470,6 +3492,11 @@ function runPipeline(
   );
   dropEchoes(errors, earlierErrors, echoed, primaryFile, refusedNames);
   dropEchoes(warnings, semanticWarnings, echoed, primaryFile, refusedNames);
+
+  // Only a threaded build runs two tasks at once
+  if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
+    warnings.push(...taskRaceWarnings(ast, projectModel));
+  }
 
   // Annotate errors/warnings with POU + section context so programmatic
   // consumers (e.g. the OpenPLC Editor) can route diagnostics to the
