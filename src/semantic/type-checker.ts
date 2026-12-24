@@ -4423,10 +4423,10 @@ export class TypeChecker {
         this.checkElementExpression(type.name, value);
       }
       if (this.elementExpressions.has(value)) return;
-      if (nested && !typeDefault) {
+      if (graded && !typeDefault) {
         this.refuseElementOfOtherKind(type.name, value);
       }
-      if (nested) this.checkEnumElementAssignment(type.name, value);
+      if (graded) this.checkEnumElementAssignment(type.name, value);
       // An array or structure initializer's element: fit and real powers
       const elementType = this.resolveNamedType(type.name);
       this.warnConstantOverflow(elementType, value);
@@ -5016,6 +5016,7 @@ export class TypeChecker {
       return;
     }
     this.elementExpressions.add(value);
+    this.markRealStore(targetName, type, value, false);
     this.ltimeStores.add(value);
     this.validateAssignment(
       target,
@@ -5124,6 +5125,7 @@ export class TypeChecker {
     if (vName === undefined) return;
     const v = canonicalElementaryName(this.elementaryAliasName(vName));
     if (v === t || this.elementaryTypes[v] === undefined) return;
+    this.markRealStore(targetName, this.elementaryTypes[v], value, false);
     if (this.refuseSignedElement(t, v, value)) return;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
@@ -45006,6 +45008,8 @@ function isTemporalOrText(type: ElementaryType): boolean {
   return (
     _isTypeInCategory(type, "ANY_DATE") ||
     _isTypeInCategory(type, "ANY_STRING") ||
-    /^(L?TIME|W?CHAR|W?STRING)$/.test(type.name.toUpperCase())
+    /^(L?(TIME|DATE|TOD|DT|TIME_OF_DAY|DATE_AND_TIME)|W?(CHAR|STRING))$/i.test(
+      type.name,
+    )
   );
 }

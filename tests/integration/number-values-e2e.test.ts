@@ -12,7 +12,7 @@ import { compile } from "../../src/index.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const CONSTANTS = `VAR_GLOBAL CONSTANT
-  U1 : UINT := 1; U3 : UINT := 3; W1 : REAL := 1.1; IC : INT := 5; NC : INT := -5; TC : TIME := T#1s;
+  U1 : UINT := 1; U3 : UINT := 3; W1 : REAL := 1.1; IC : INT := 5; NC : INT := -5; BC : BOOL := TRUE; TC : TIME := T#1s;
 END_VAR
 `;
 
@@ -173,6 +173,24 @@ END_PROGRAM
       ),
     ).toEqual(["200", "200", "200", "400", "200"]);
   }, 120_000);
+
+  it("converts a value of another kind into an alias or TYPE as into an element", () => {
+    const { source, names } = places([["BOOL", "AND(BC, TRUE)"]]);
+    expect(run(source, names)).toEqual(Array<string>(9).fill("TRUE"));
+    expect(
+      run(
+        `${CONSTANTS}TYPE A : ULINT; D : ULINT := -W1; W : DWORD; E : DWORD := TOD#10:00:00 + TC; C : (red, green); END_TYPE
+PROGRAM Main VAR
+a : A := -W1; d : D; w : W := TC; x : W := TOD#10:00:00 + TC; y : E; e : W := red + 1;
+r0 : ULINT; r1 : ULINT; r2 : DWORD; r3 : DWORD; r4 : DWORD; r5 : DWORD;
+END_VAR
+r0 := a; r1 := d; r2 := w; r3 := x; r4 := y; r5 := e;
+END_PROGRAM
+`,
+        ["r0", "r1", "r2", "r3", "r4", "r5"],
+      ),
+    ).toEqual(["0", "0", "1000", "36001000", "36001000", "1"]);
+  }, 180_000);
 
   it("truncates and saturates a REAL stored in an integer", () => {
     const out = run(
