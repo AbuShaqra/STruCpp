@@ -17339,9 +17339,11 @@ export class TypeChecker {
     target: Expression,
     scope: Scope,
     rebinding = false,
-    wholeProperty = false,
+    /** The VAR_IN_OUT `target` is the argument of: the whole value is refused too. */
+    inOut?: string,
   ): void {
     if (target.kind !== "VariableExpression") return;
+    const wholeProperty = inOut !== undefined;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
     const steps = target.accessChain ?? [
       ...(target.subscripts.length > 0
@@ -17493,8 +17495,15 @@ export class TypeChecker {
       }
     }
     if (copyProperty === undefined || !inCopy) return;
+    const member =
+      steps.at(-1)?.kind !== "field"
+        ? steps.length > 0
+        : target.fieldAccess.at(-1)?.toUpperCase() !==
+          copyProperty.toUpperCase();
     this.addError(
-      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
+      inOut !== undefined
+        ? `VAR_IN_OUT '${inOut}' must be bound to a variable, not ${member ? "a member of " : ""}the value of PROPERTY '${copyProperty}': its getter returns a copy`
+        : `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
       target.sourceSpan.startLine,
       target.sourceSpan.startCol,
       target.sourceSpan.file,
@@ -28559,7 +28568,7 @@ export class TypeChecker {
       return;
     }
     if (this.hidesGlobalAsOwnProperty(value)) {
-      this.refuseStoreIntoPropertyValue(value, scope, true, true);
+      this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
       return;
     }
     const constant = this.writeTargetInfo(value, scope);
@@ -28568,7 +28577,7 @@ export class TypeChecker {
       return;
     }
     const errorsBefore = this.errors.length;
-    this.refuseStoreIntoPropertyValue(value, scope, true, true);
+    this.refuseStoreIntoPropertyValue(value, scope, true, input.name);
     if (this.errors.length > errorsBefore) return;
     const upper = value.name.toUpperCase();
     const sym =
