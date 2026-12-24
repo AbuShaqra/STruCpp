@@ -682,7 +682,9 @@ This file is the summary; that file is the detail.
   (LREAL; an error under `iec-3` and `--strict`, as SIN of an integer). Open: items 210 to 212 of FINDINGS-NEW.md (package 28A).
 - **24B merged (branch `wip/merge-clean`, not merged):** `{attribute 'qualified_only'}` covers the list's later blocks only with `named_global_lists` in a file of nothing but VAR_GLOBAL blocks; a call that omits an EN declared without an
   initial value warns (`src/semantic/omitted-en.ts`); a global a base's PRIVATE variable has the name of is taken in the derived block; `1 + F(EN := …)` is refused whether or not F declares EN; an FB_init that reads a member block of a
-  later instance warns through a METHOD too; INTERVAL from a variable is said to be not supported. Open (package 29A): a library block's omitted EN has no warning, and a library's global under a base's PRIVATE name is still refused.
+  later instance warns through a METHOD too; INTERVAL from a variable is said to be not supported. Open (package 29D): a library block's omitted EN has no warning, and a library's global under a base's PRIVATE name is still refused.
+- **28C merged (branch `wip/merge-clean`, not merged):** the CODESYS import reads declarations as text (`declaration-text.ts`) and ZIP entries by size and CRC-32 (`zip-reader.ts`; ZIP64 and encrypted files are refused); `parseV23Library` and
+  `parseV3Library` return `errors`. METHOD, PROPERTY, INTERFACE and ACTION objects are not imported, with a warning. `oscat-basic` has 562 objects now, with FT_Profile's body. Open: a promoted constant loses its type (28A); a V2.3 block named `Public` is refused.
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**

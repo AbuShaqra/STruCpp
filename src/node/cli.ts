@@ -1966,15 +1966,14 @@ async function importLibMode(options: CLIOptions): Promise<void> {
   }
   const importResult = await importCodesysLibraryFromBytes(libBytes);
 
+  for (const w of importResult.warnings) {
+    console.warn(`  warning: ${w}`);
+  }
   if (!importResult.success) {
     for (const err of importResult.errors) {
       console.error(`Error: ${err}`);
     }
     process.exit(1);
-  }
-
-  for (const w of importResult.warnings) {
-    console.warn(`  warning: ${w}`);
   }
 
   const { metadata } = importResult;
@@ -2033,6 +2032,9 @@ async function importLibMode(options: CLIOptions): Promise<void> {
     stlibOpts.globalConstants = mergedConstants;
   }
   const result = compileStlib(importResult.sources, stlibOpts);
+  const warnings = (result.warnings ?? []).map((w) =>
+    toDiagnostic(w, "warning"),
+  );
 
   if (!result.success) {
     console.error("\nLibrary compilation failed:\n");
@@ -2040,11 +2042,13 @@ async function importLibMode(options: CLIOptions): Promise<void> {
       result.errors.map((e) => toDiagnostic(e)),
       importResult.sources,
     );
+    printDiagnostics(warnings, importResult.sources, "warn");
     console.error(
       "Note: Extracted ST sources may need manual adjustments for compilation.",
     );
     process.exit(1);
   }
+  printDiagnostics(warnings, importResult.sources, "warn");
 
   const stlibPath = resolve(outputDir, `${options.libName}.stlib`);
   writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
