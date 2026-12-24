@@ -1276,16 +1276,20 @@ inline std::uintptr_t mem_address(std::nullptr_t, int) noexcept {
 
 /**
  * MEMCPY(dest, src, n) with a POINTER TO, REF_TO or address argument (`q`,
- * `ADR(x)`): each is taken as the address it holds. Two ULINTs take the
- * overload in iec_std_lib.hpp.
+ * `ADR(x)`): each is taken as the address it holds. Returns the destination
+ * address; a null address copies nothing and gives 0, as in MEMMOVE. Two
+ * ULINTs take the overload in iec_std_lib.hpp.
  */
 template<typename D, typename S,
          typename std::enable_if<!(std::is_same<D, IEC_ULINT>::value &&
                                    std::is_same<S, IEC_ULINT>::value), int>::type = 0>
 inline IEC_ULINT MEMCPY(const D& dest, const S& src, std::size_t n) {
     const std::uintptr_t d = detail::mem_address(dest, 0);
-    std::memcpy(reinterpret_cast<void*>(d),
-                reinterpret_cast<const void*>(detail::mem_address(src, 0)), n);
+    const std::uintptr_t s = detail::mem_address(src, 0);
+    if (d == 0 || s == 0) return IEC_ULINT(0);
+    if (n != 0) {
+        std::memcpy(reinterpret_cast<void*>(d), reinterpret_cast<const void*>(s), n);
+    }
     return IEC_ULINT(static_cast<ULINT_t>(d));
 }
 

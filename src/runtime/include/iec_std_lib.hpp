@@ -2700,11 +2700,15 @@ inline IEC_UDINT IEC_SIZEOF(const IEC_REFERENCE_TO<T>&) noexcept {
 /**
  * MEMCPY(dest, src, n) - Copies n bytes from src to dest.
  * CODESYS extension. Accepts uintptr_t addresses from ADR() for
- * pointer arithmetic compatibility.
+ * pointer arithmetic compatibility. A null address copies nothing and gives 0.
  */
 inline IEC_ULINT MEMCPY(IEC_ULINT dest, IEC_ULINT src, std::size_t n) {
-    std::memcpy(reinterpret_cast<void*>(static_cast<std::uintptr_t>(dest)),
-                reinterpret_cast<const void*>(static_cast<std::uintptr_t>(src)), n);
+    const std::uintptr_t d = static_cast<std::uintptr_t>(dest);
+    const std::uintptr_t s = static_cast<std::uintptr_t>(src);
+    if (d == 0 || s == 0) return IEC_ULINT(0);
+    if (n != 0) {
+        std::memcpy(reinterpret_cast<void*>(d), reinterpret_cast<const void*>(s), n);
+    }
     return dest;
 }
 
