@@ -201,6 +201,8 @@ export interface LibraryVarType {
   /** The declaring block was `VAR RETAIN`: retained in every instance, whether
    *  or not the instance itself was declared RETAIN. */
   retain?: true;
+  /** The declaring section is `NON_RETAIN`: left out of a RETAIN instance. Absent in older archives. */
+  nonRetain?: true;
   /** A BIT variable (`type` BOOL), which has no address. */
   bit?: true;
   /** The variable is a `VAR_STAT`, one for all instances. */

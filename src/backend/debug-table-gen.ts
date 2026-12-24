@@ -984,7 +984,11 @@ export function generateDebugTable(
               `${path}.${seg}`,
               `${cppExpr}.${cpp}`,
               v.declaration.type,
-              flags,
+              applyBlockFlags(flags, {
+                isConstant: false,
+                isRetain: v.isRetain,
+                isNonRetain: v.isNonRetain === true,
+              }),
             ),
           );
         }
@@ -1037,7 +1041,11 @@ export function generateDebugTable(
                 `${path}.${seg}`,
                 `${cppExpr}.${cpp}`,
                 v.declaration.type,
-                v.isRetain ? flags | LEAF_FLAG_RETAIN : flags,
+                applyBlockFlags(flags, {
+                  isConstant: false,
+                  isRetain: v.isRetain,
+                  isNonRetain: v.isNonRetain === true,
+                }),
               ),
             );
           }
