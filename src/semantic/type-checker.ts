@@ -3970,11 +3970,19 @@ export class TypeChecker {
     if (array && value === this.checkedListElement) return false;
     if (base.toUpperCase() === "__SYSTEM_ANYTYPE") return false;
     const block = !array && this.isFbTypeName(base);
-    const struct = !array && !block && this.isStructType(base);
+    const struct =
+      !array &&
+      !block &&
+      (this.isStructType(base) || this.isLibraryStructType(base));
     if (!array && !block && !struct) return false;
     const inner = unparenthesized(value);
     let message: string | undefined;
-    if (inner.kind === "ArrayLiteralExpression") {
+    if (
+      inner.kind === "StructInitializerExpression" &&
+      value.kind === "ParenthesizedExpression"
+    ) {
+      message = "(name := value, ...) takes no further parentheses";
+    } else if (inner.kind === "ArrayLiteralExpression") {
       if (!array) {
         message = `A list [...] initialises an ARRAY, not ${withArticle(base.toUpperCase())}: write (name := value, ...)`;
       }
@@ -13918,7 +13926,12 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
-    this.validateReferenceToArguments(inputs, expr.arguments, scope, binding);
+    this.validateReferenceToArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      scope,
+      binding,
+    );
     if (inputs === undefined) {
       this.refuseInterfaceReferenceArguments(
         pointerInputs,
