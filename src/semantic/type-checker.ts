@@ -8078,6 +8078,20 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    if (
+      expr.operator !== "=" &&
+      expr.operator !== "<>" &&
+      this.refuseInterfaceOperand(
+        expr,
+        [
+          [expr.left, leftType],
+          [expr.right, rightType],
+        ],
+        scope,
+      )
+    ) {
+      return undefined;
+    }
     // `w = NOT 16#00F0`: the NOT takes the other operand's type
     if (COMPARISON_OPS.has(expr.operator)) {
       if (this.typeNotFromExpected(expr.left, rightType)) {
@@ -12758,6 +12772,11 @@ export class TypeChecker {
     // `-r`, `NOT r`, `-p`: no operator on a REF_TO or a POINTER TO itself
     if (this.refuseReferenceArithmetic(expr, scope)) return undefined;
     if (this.refuseArrayOperand(expr.operator, [expr.operand], scope)) {
+      return undefined;
+    }
+    if (
+      this.refuseInterfaceOperand(expr, [[expr.operand, operandType]], scope)
+    ) {
       return undefined;
     }
 
@@ -26459,10 +26478,38 @@ export class TypeChecker {
     }
   }
 
+  /** Expressions whose interface operand was refused, reported once. */
+  private refusedInterfaceOperands = new WeakSet<Expression>();
+
+  /** `itf > itf2`, `itf + 1`, `NOT itf`: an interface has no operator but = and <>. True when refused. */
+  private refuseInterfaceOperand(
+    expr: BinaryExpression | UnaryExpression,
+    operands: ReadonlyArray<readonly [Expression, IECType | undefined]>,
+    scope: Scope,
+  ): boolean {
+    if (this.refusedInterfaceOperands.has(expr)) return true;
+    const itf = operands
+      .map(([operand, type]) =>
+        this.isPointerValued(operand, scope)
+          ? undefined
+          : this.interfaceTypeOf(type),
+      )
+      .find((name) => name !== undefined);
+    if (itf === undefined) return false;
+    this.refusedInterfaceOperands.add(expr);
+    this.addError(
+      `Operator '${expr.operator}' does not apply to interface ${itf}; an interface is only compared with = and <>`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
   /**
-   * `itf = x` / `itf <> x` compares the instance the interface refers to: `x`
-   * must be an instance of an implementing FB or an interface; a value of
-   * another kind, or an FB that does not implement it, is refused.
+   * `itf = x` / `itf <> x` compares the instances two interfaces refer to:
+   * `x` is NULL, `0` or an interface that is the same, a base or an extension
+   * of it. An instance, a value or an unrelated interface is refused.
    */
   private checkInterfaceComparison(
     expr: BinaryExpression,
@@ -26473,7 +26520,24 @@ export class TypeChecker {
     if (expr.operator !== "=" && expr.operator !== "<>") return;
     const leftItf = this.interfaceTypeOf(leftType);
     const rightItf = this.interfaceTypeOf(rightType);
-    if ((leftItf === undefined) === (rightItf === undefined)) return;
+    if (leftItf === undefined && rightItf === undefined) return;
+    if (leftItf !== undefined && rightItf !== undefined) {
+      if (
+        this.isPointerValued(expr.left, scope) ||
+        this.isPointerValued(expr.right, scope) ||
+        this.interfaceExtends(leftItf, rightItf) ||
+        this.interfaceExtends(rightItf, leftItf)
+      ) {
+        return;
+      }
+      this.addError(
+        `Cannot compare ${leftItf} with ${rightItf}: neither interface extends the other`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     const [target, other, otherType] =
       leftItf !== undefined
         ? [leftItf, expr.right, rightType]
@@ -26482,32 +26546,37 @@ export class TypeChecker {
     const own = leftItf !== undefined ? expr.left : expr.right;
     if (this.isPointerValued(own, scope)) return;
     if (isUntypedZero(other) || isNullLiteral(unparenthesized(other))) return;
-    const pointer = this.isPointerValued(other, scope);
-    if (pointer || otherType.typeKind === "reference") {
-      // `itf = p`: the pointer holds an address, `p^` is the instance
-      if (
-        !pointer &&
-        (otherType as ReferenceType).isImplicitDeref &&
-        !this.isReferenceItself(unparenthesized(other), scope)
-      ) {
-        return;
-      }
+    const fail = (what: string): void =>
       this.addError(
-        `Cannot compare ${target} with a pointer or an address; compare it with the instance`,
+        `Cannot compare ${target} with ${what}`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
-      return;
+    let compared = otherType;
+    const pointer = this.isPointerValued(other, scope);
+    if (pointer || otherType.typeKind === "reference") {
+      // A REFERENCE TO is what it refers to; a pointer holds an address
+      if (
+        pointer ||
+        !(otherType as ReferenceType).isImplicitDeref ||
+        this.isReferenceItself(unparenthesized(other), scope)
+      ) {
+        fail(
+          "a pointer or an address; compare it with another interface variable",
+        );
+        return;
+      }
+      compared = (otherType as ReferenceType).referencedType;
+      if (this.interfaceTypeOf(compared) !== undefined) return;
     }
-    const source = typeNameUtil(otherType);
+    const source = typeNameUtil(compared);
     const mismatch = this.interfaceMismatch(target, source);
     if (mismatch !== undefined) {
-      this.addError(
-        `Cannot compare ${target} with ${source}${mismatch}`,
-        expr.sourceSpan.startLine,
-        expr.sourceSpan.startCol,
-        expr.sourceSpan.file,
+      fail(`${source}${mismatch}`);
+    } else if (this.isFbTypeName(this.aliasBase(source))) {
+      fail(
+        `an instance of ${source}; store the instance in a variable of interface ${target} and compare that`,
       );
     }
   }
