@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * One name that a variable, a global, an enumeration value, a TYPE or a
+ * PROPERTY share, in the sources, in libraries and across both.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
+
+const FEATURES = (
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(__dirname, "../../dialects/twincat3.json"),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
+
+const library = (name: string, source: string): StlibArchive => {
+  const { archive, errors } = compileStlib([{ fileName: "l.st", source }], {
+    name,
+    version: "1.0.0",
+    namespace: name.toLowerCase(),
+    stNamespace: name,
+    features: FEATURES,
+  });
+  expect(errors).toEqual([]);
+  return archive;
+};
+
+const main = (before: string, vars: string, body: string): string =>
+  `${before} PROGRAM Main VAR r : ARRAY[0..3] OF DINT; ${vars} END_VAR ${body} END_PROGRAM`;
+
+const check = (
+  source: string,
+  libraries: StlibArchive[] = [],
+  options: { dialect?: string } = {},
+): { errors: string[]; warnings: string[] } => {
+  const { errors, warnings } = compile(source, {
+    libraries,
+    ...(options.dialect !== undefined
+      ? { dialect: options.dialect }
+      : { features: FEATURES }),
+  });
+  return {
+    errors: errors.map((e) => e.message),
+    warnings: warnings.map((w) => w.message),
+  };
+};
+
+const TYPES = `TYPE TE : (E1, E2); TA : ARRAY[0..1] OF TE; TS : STRUCT f : TE; END_STRUCT
+  TN : STRUCT a : TA; s : TS; END_STRUCT AL : TE; END_TYPE`;
+const BLOCK = `FUNCTION_BLOCK FB VAR E2 : BOOL; m : TE := E2; END_VAR VAR_INPUT i : TE; END_VAR
+  VAR_OUTPUT o : DINT; END_VAR
+  METHOD M : DINT VAR x : TE := E2; END_VAR M := TO_DINT(x); END_METHOD
+  o := TO_DINT(m) * 10 + TO_DINT(i); END_FUNCTION_BLOCK `;
+
+describe("the meaning of a shared name", () => {
+  it("iec-3 refuses an inline enumeration's value beside a variable", () => {
+    const { errors } = check(
+      main("", "Red : INT := 5; e : (Red, Blue) := Red;", "r[0] := 1;"),
+      [],
+      { dialect: "iec-3" },
+    );
+    expect(errors).toEqual([
+      "'Red' names both the variable 'Red' and a value of the enumeration it initializes; in an initial value it means the enumeration's value — rename the variable",
+    ]);
+  });
+
+  it("a variable of its own inline enumeration is not reported", () => {
+    expect(
+      check(main("", "Red : (Red, Blue) := Red;", "r[0] := 1;"), [], {
+        dialect: "iec-3",
+      }),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+});
+
+describe.skipIf(!hasGpp)("run", () => {
+  let dir = "";
+  let pch = "";
+  let id = 0;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-meanings-"));
+    pch = createPCH(dir);
+  });
+  afterAll(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const run = (
+    before: string,
+    vars: string,
+    body: string,
+    libraries: StlibArchive[] = [],
+  ): string => {
+    const result = compile(main(before, vars, body), {
+      features: FEATURES,
+      headerFileName: "generated.hpp",
+      libraries,
+    });
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir: dir,
+      pchPath: pch,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: `t${id++}`,
+      mainCode: `#include <iostream>\nint main() { strucpp::Program_MAIN p; p.run(); for (int i = 0; i < 4; i++) std::cout << (long long)p.R[i].get() << " "; }\n`,
+    }).trim();
+  };
+
+  describe.each(["sources", "library"])("enumeration of the %s", (from) => {
+    const inLibrary = from === "library";
+    const before = inLibrary ? "" : TYPES;
+    const libraries = (): StlibArchive[] =>
+      inLibrary ? [library("LT", TYPES)] : [];
+
+    it("a composite initial value takes the enumerator", () => {
+      expect(
+        run(
+          before,
+          "E2 : INT := 0; a : TA := [E2, E2]; s : TS := (f := E2); n : TN := (a := [2(E2)], s := (f := E2)); al1 : AL := SEL(FALSE, E2, E2);",
+          "r[0] := TO_DINT(a[1]); r[1] := TO_DINT(s.f); r[2] := TO_DINT(n.a[1]) * TO_DINT(n.s.f); r[3] := TO_DINT(al1);",
+          libraries(),
+        ),
+      ).toBe("1 1 1 1");
+    });
+
+    it("a member, a block input and a TYPE default beside a BOOL", () => {
+      expect(
+        run(
+          `${before} TYPE TD : STRUCT x : TE := E2; END_STRUCT END_TYPE ${BLOCK}`,
+          "E2 : BOOL; e : TE := E2; f : FB := (i := E2); t : TD;",
+          "f(); r[0] := TO_DINT(e); r[1] := f.o; r[2] := f.M(); r[3] := TO_DINT(t.x);",
+          libraries(),
+        ),
+      ).toBe("1 11 1 1");
+    });
+  });
+
+  it("a library's enumeration beside a file-level global", () => {
+    expect(
+      run(
+        "VAR_GLOBAL E2 : INT := 7; g : TE := E2; END_VAR",
+        "e : TE := E2; i : INT := E2;",
+        "r[0] := TO_DINT(g); r[1] := TO_DINT(e); r[2] := i; r[3] := E2;",
+        [library("LT", TYPES)],
+      ),
+    ).toBe("1 1 7 7");
+  });
+
+  it("a library's type keeps its enumeration beside one of the sources", () => {
+    expect(
+      run(
+        "TYPE TE : (E2, E3); END_TYPE",
+        "E2 : INT := 5; a : TA := [E2, E2]; b : ARRAY[0..1] OF TE := [E2, E2];",
+        "r[0] := TO_DINT(a[1]); r[1] := TO_DINT(b[1]);",
+        [library("LT", TYPES)],
+      ),
+    ).toBe("1 0 0 0");
+  });
+
+  it("an inline enumeration's value beside a variable", () => {
+    expect(
+      run(
+        `TYPE T : (A0, A1, Red); S : STRUCT i : (Blue, Red); END_STRUCT END_TYPE
+         FUNCTION F : DINT VAR Red : INT := 7; h : (Bl, Red) := Red; END_VAR F := TO_DINT(h); END_FUNCTION`,
+        "Red : INT := 5; e : (Red, Blue) := Red; s1 : S := (i := Red);",
+        "r[0] := TO_DINT(e); r[1] := TO_DINT(s1.i); r[2] := F(); r[3] := Red;",
+      ),
+    ).toBe("0 1 1 5");
+  });
+
+  it("an initial value in a test file", () => {
+    const { stdout } = runE2ETestPipeline({
+      sourceST:
+        "TYPE T : (A0, A1, Red); END_TYPE FUNCTION F : INT F := 1; END_FUNCTION",
+      testST: `SETUP VAR Red : INT := 5; e0 : (Red, Blue) := Red; END_VAR END_SETUP
+        TEST 'shared' VAR e : (Bl, Red) := Red; x : T := Red; END_VAR
+        ASSERT_EQ(TO_INT(e), 1); ASSERT_EQ(TO_INT(x), 2);
+        ASSERT_EQ(TO_INT(e0), 0); ASSERT_EQ(Red, 5); END_TEST`,
+      compileOptions: { features: FEATURES },
+      testFeatures: FEATURES,
+      passSourceAst: true,
+    });
+    expect(stdout).toContain("1 passed");
+  });
+});

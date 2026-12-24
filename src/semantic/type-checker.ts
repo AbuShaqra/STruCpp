@@ -17935,8 +17935,41 @@ export class TypeChecker {
    */
   private warnEnumNameClashes(ast: CompilationUnit): void {
     this.caseLabelClashes.clear();
+    for (const hit of enumNameClashes(ast, this.libraryNames())) {
+      if (hit.caseLabel) {
+        this.caseLabelClashes.set(hit.expression, hit);
+        continue;
+      }
+      if (hit.initialValue) {
+        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      }
+      if (hit.ownValue === true && hit.initialValue) continue;
+      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
+    }
+  }
+
+  /**
+   * The initial values of a test file (`unit`, whose PROGRAMs are its bodies)
+   * that name a variable and an enumerator, settled as in a POU.
+   */
+  settleTestInitialNames(unit: CompilationUnit): {
+    errors: CompileError[];
+    warnings: CompileError[];
+  } {
+    this.errors = [];
+    this.warnings = [];
+    for (const hit of enumNameClashes(unit, this.libraryNames(), true)) {
+      if (!hit.initialValue) continue;
+      hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      if (hit.ownValue !== true) this.reportEnumNameClash(hit, "initial");
+    }
+    return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** What the libraries declare, for `enumNameClashes`. */
+  private libraryNames(): LibraryNames {
     const global = this.symbolTables.globalScope;
-    const library: LibraryNames = {
+    return {
       valueOwner: (upper) => {
         const sym = global.lookup(upper);
         if (sym?.kind !== "enumValue" || !global.definedByLibrary(upper)) {
@@ -17949,6 +17982,10 @@ export class TypeChecker {
             : undefined;
         return { enumType: sym.enumType, member: member ?? sym.name };
       },
+      typeNamed: (upper) =>
+        global.definedByLibrary(upper)
+          ? this.symbolTables.lookupType(upper)?.declaration
+          : undefined,
       enumNamed: (upper) => {
         const type = this.symbolTables.lookupType(upper)?.resolvedType;
         return type?.typeKind === "enum" && global.definedByLibrary(upper)
@@ -17991,16 +18028,6 @@ export class TypeChecker {
         };
       },
     };
-    for (const hit of enumNameClashes(ast, library)) {
-      if (hit.caseLabel) {
-        this.caseLabelClashes.set(hit.expression, hit);
-        continue;
-      }
-      if (hit.initialValue) {
-        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
-      }
-      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
-    }
   }
 
   /** Bare CASE labels that are a variable and an enumerator, to settle with their selector. */
@@ -18047,6 +18074,13 @@ export class TypeChecker {
     const literals = hit.enumerators.map(
       (e) => `${spell(e.enumType)}#${spell(e.member)}`,
     );
+    if (meaning === "initial" && hit.enumerators[0]!.inline === true) {
+      this.addClashDiagnostic(
+        `'${name}' names both the variable '${variable}' and a value of the enumeration it initializes; in an initial value it means the enumeration's value — rename the variable`,
+        hit.span,
+      );
+      return;
+    }
     const both =
       literals.length === 1
         ? `the enumerator ${literals[0]!}`
@@ -18058,7 +18092,11 @@ export class TypeChecker {
         : meaning === "case"
           ? `${head}; in a CASE label it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
           : `${head}; it means the variable here — write ${literals.join(" or ")} for the enumerator, or rename the variable`;
-    const span = hit.span;
+    this.addClashDiagnostic(message, hit.span);
+  }
+
+  /** A warning, an error under iec-3 and --strict. */
+  private addClashDiagnostic(message: string, span: SourceSpan): void {
     if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
