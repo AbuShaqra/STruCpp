@@ -315,6 +315,54 @@ export function constantBound(
   return undefined;
 }
 
+/** The constant bounds and element type of a dependency's ARRAY TYPE. */
+function libraryArrayShape(
+  type: TypeReference,
+  dependencies: readonly StlibArchive[],
+): ReturnType<ConstantLookup["array"]> {
+  if (
+    type.arrayDimensions !== undefined ||
+    (type.referenceKind ?? "none") !== "none"
+  ) {
+    return undefined;
+  }
+  let name = type.name;
+  for (let depth = 0; depth < 32; depth++) {
+    const entry = dependencies
+      .map((d) => declarationNamed(d.manifest.types, name.toUpperCase()))
+      .find((t) => t !== undefined);
+    if (entry?.kind !== "alias") return undefined;
+    if (entry.arrayDimensions === undefined) {
+      if (entry.baseType === undefined) return undefined;
+      name = entry.baseType;
+      continue;
+    }
+    if (
+      entry.elementTypeName === undefined ||
+      (entry.elementReferenceChain?.length ?? 0) > 0
+    ) {
+      return undefined;
+    }
+    return {
+      bounds: entry.arrayDimensions.map(({ start, end }) => [
+        BigInt(start),
+        BigInt(end),
+      ]),
+      element: {
+        kind: "TypeReference",
+        sourceSpan: type.sourceSpan,
+        name: entry.elementTypeName,
+        isReference: false,
+        referenceKind: "none",
+        ...(entry.elementMaxLength !== undefined
+          ? { maxLength: entry.elementMaxLength }
+          : {}),
+      },
+    };
+  }
+  return undefined;
+}
+
 /** The declarations of `ast`, and the enumerations of its libraries, for withConstantValues. */
 export function constantLookupOf(
   ast: CompilationUnit,
@@ -325,7 +373,8 @@ export function constantLookupOf(
     global: (name) => globalDeclaration(name, ast),
     member: (type, name) =>
       memberDeclaration(type, name, ast, input.dependencies),
-    array: (type) => arrayShapeOf(type, ast),
+    array: (type) =>
+      arrayShapeOf(type, ast) ?? libraryArrayShape(type, input.dependencies),
     hasDefault: (name) => {
       let upper = name.toUpperCase();
       for (let depth = 0; depth < 32; depth++) {
