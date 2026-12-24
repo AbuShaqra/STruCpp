@@ -1183,7 +1183,6 @@ export class GlobalListResolver {
     span: SourceSpan,
     scope: GlobalListScope,
     call: boolean,
-    implied = false,
   ):
     | {
         list?: string;
@@ -1201,7 +1200,7 @@ export class GlobalListResolver {
       if (!scope.hidesGlobal(upper)) return { name: head, tookMember: false };
       for (const list of this.lists.lists.values()) {
         if (list.variables.get(upper)?.toUpperCase() !== upper) continue;
-        const name = this.target(list, head, span, scope, implied);
+        const name = this.target(list, head, span, scope, true);
         return name === undefined
           ? undefined
           : { list: list.name, name, tookMember: false };
@@ -1283,7 +1282,6 @@ export class GlobalListResolver {
         expr.sourceSpan,
         scope,
         false,
-        expr.impliedDot === true,
       );
       if (at === undefined) {
         this.refused.add(expr);
@@ -1347,14 +1345,7 @@ export class GlobalListResolver {
     const member = parts[1];
     if (expr.globalDot !== undefined) {
       if (expr.instance !== undefined) return;
-      const at = this.dotTarget(
-        head,
-        member,
-        expr.sourceSpan,
-        scope,
-        true,
-        expr.impliedDot === true,
-      );
+      const at = this.dotTarget(head, member, expr.sourceSpan, scope, true);
       if (at === undefined) {
         this.refused.add(expr);
         return;

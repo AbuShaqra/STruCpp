@@ -1138,8 +1138,6 @@ export interface FunctionCallExpression extends TypedNode {
   ownList?: string;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1346,8 +1344,6 @@ export interface VariableExpression extends TypedNode {
   enumValueOfTarget?: true;
   /** The leading dot (feature global_scope_operator): the name is a global's. */
   globalDot?: SourceSpan;
-  /** `globalDot` was not written: a TYPE's default names a global past a POU's own name. */
-  impliedDot?: true;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**
