@@ -2121,6 +2121,10 @@ inline T MOD(T a, T b) noexcept {
             std::is_floating_point<iec_underlying_type_t<T>>::value>{});
 }
 
+/** A REAL stored in an integer C++ holds without its wrapper (a TYPE alias): truncated and saturated. */
+template<typename T, typename V>
+constexpr T iec_real_store(const V& value) noexcept { return detail::iec_store_as<T>(iec_unwrap(value)); }
+
 /**
  * A store into a subrange variable: the value, or a run-time fault naming the
  * variable, the value and the range when it is outside `lo..hi`.
@@ -2144,9 +2148,36 @@ template<typename X, typename T>
 }
 }  // namespace detail
 
+namespace detail {
+/** The whole number a subrange check compares: a REAL is truncated first, as its store truncates it. */
+template<typename T, typename V, std::enable_if_t<!iec_real_into_int<V, T>::value, int> = 0>
+inline V subrange_value(V v, T, T, const char*, iec_site) noexcept { return v; }
+
+/** NaN and a REAL no 64-bit integer holds are outside every subrange. */
+template<typename T, typename V, std::enable_if_t<iec_real_into_int<V, T>::value, int> = 0>
+inline auto subrange_value(V v, T lo, T hi, const char* name, iec_site site)
+    -> std::conditional_t<std::is_signed<T>::value, long long, unsigned long long> {
+    using W = std::conditional_t<std::is_signed<T>::value, long long, unsigned long long>;
+    const double t = std::trunc(static_cast<double>(v));
+#ifndef STRUCPP_NO_BOUNDS_CHECK
+    if (!(t >= -9223372036854775808.0 && t < (std::is_signed<T>::value ? 9223372036854775808.0 : 18446744073709551616.0))) {
+        fault_text text;
+        text.add(t != t ? "Value NaN" : t < 0 ? "Value below -2^63" : std::is_signed<T>::value ? "Value above 2^63 - 1" : "Value above 2^64 - 1");
+        text.add(" outside ").add_number(lo).add("..").add_number(hi).add(" stored in ").add(name);
+        iec_raise_fault(IecFault::Subrange, text, site);
+    }
+    // Below 0 and unsigned: the check below cannot tell it once converted
+    if (!std::is_signed<T>::value && t < 0) subrange_fault(static_cast<long long>(t), lo, hi, name, site);
+#else
+    (void)lo; (void)hi; (void)name; (void)site;
+#endif
+    return iec_store_as<W>(t);
+}
+}  // namespace detail
+
 template<typename T, typename V>
 inline T iec_subrange_store(const V& value, T lo, T hi, const char* name, iec_site site) {
-    const auto v = iec_unwrap(value);
+    const auto v = detail::subrange_value<T>(iec_unwrap(value), lo, hi, name, site);
 #ifndef STRUCPP_NO_BOUNDS_CHECK
     if (detail::subrange_below(v, lo) || detail::subrange_below(hi, v)) {
         detail::subrange_fault(v, lo, hi, name, site);
@@ -2177,7 +2208,7 @@ inline void subrange_check_one(const E& elem, T lo, T hi, const char* name, iec_
 }
 template<typename E, typename T>
 inline void subrange_check_one(const E& elem, T lo, T hi, const char* name, iec_site site, std::false_type) {
-    const auto v = iec_unwrap(elem);
+    const auto v = subrange_value<T>(iec_unwrap(elem), lo, hi, name, site);
     if (subrange_below(v, lo) || subrange_below(hi, v)) {
         subrange_fault(v, lo, hi, name, site);
     }
@@ -2208,20 +2239,21 @@ inline const A& iec_subrange_store_each(const A& src, T lo, T hi, const char* na
 /**
  * Integer `/` whose divisor may be 0: a division by zero is a run-time fault
  * naming the POU, line and task; the minimum value / -1 wraps instead of trapping.
+ * The quotient is of the type C++ computes in: DINT for the narrow integers.
  */
 template<typename A, typename B>
-inline auto iec_div(const A& a, const B& b, iec_site site) -> decltype(a / b) {
-    using Result = decltype(a / b);
+inline auto iec_div(const A& a, const B& b, iec_site site)
+    -> decltype((iec_unwrap(a) + 0) / (iec_unwrap(b) + 0)) {
     const auto av = iec_unwrap(a) + 0;
     const auto bv = iec_unwrap(b) + 0;
     using C = decltype(av / bv);
     if (bv == 0) iec_site_fault(IecFault::DivideByZero, "Division by zero", site);
     if (::strucpp::iec_mod_minus_one(bv)) {
-        return Result(static_cast<C>(
+        return static_cast<C>(
             static_cast<std::make_unsigned_t<C>>(0) -
-            static_cast<std::make_unsigned_t<C>>(av)));
+            static_cast<std::make_unsigned_t<C>>(av));
     }
-    return a / b;
+    return av / bv;
 }
 
 namespace detail {

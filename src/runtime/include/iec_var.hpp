@@ -44,6 +44,7 @@
 #pragma once
 
 #include "iec_types.hpp"
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -145,6 +146,27 @@ constexpr auto iec_sub(T a, T b) noexcept { return a - b; }
 template<typename T, std::enable_if_t<!detail::iec_wrap_int<T>::value, int> = 0>
 constexpr auto iec_mul(T a, T b) noexcept { return a * b; }
 
+namespace detail {
+/** F is REAL or LREAL and T an integer or bit string other than BOOL. */
+template<typename F, typename T>
+struct iec_real_into_int : std::integral_constant<bool,
+    std::is_floating_point<F>::value && std::is_integral<T>::value &&
+    !std::is_same<T, bool>::value> {};
+
+/** A REAL stored in an integer: truncated toward zero, saturating at T's limits, NaN is 0. */
+template<typename T, typename F, std::enable_if_t<iec_real_into_int<F, T>::value, int> = 0>
+constexpr T iec_store_as(F v) noexcept {
+    return v != v ? T(0)
+        : static_cast<double>(v) >= static_cast<double>(std::numeric_limits<T>::max())
+            ? std::numeric_limits<T>::max()
+        : static_cast<double>(v) <= static_cast<double>(std::numeric_limits<T>::min())
+            ? std::numeric_limits<T>::min()
+            : static_cast<T>(v);
+}
+template<typename T, typename U, std::enable_if_t<!iec_real_into_int<U, T>::value, int> = 0>
+constexpr T iec_store_as(const U& v) noexcept { return static_cast<T>(v); }
+}  // namespace detail
+
 // Forward declaration for pointer-to-integer assignment
 template<typename T> class IEC_Ptr;
 
@@ -202,7 +224,11 @@ public:
     template<typename U, std::enable_if_t<
         std::is_convertible<U, T>::value && !std::is_same<U, T>::value, int> = 0>
     IECVar(const IECVar<U>& other) noexcept
-        : value_{static_cast<T>(other.get())} {}
+        : value_{detail::iec_store_as<T>(other.get())} {}
+
+    /** A REAL or LREAL value into an integer: truncated and saturated. */
+    template<typename F, std::enable_if_t<detail::iec_real_into_int<F, T>::value, int> = 0>
+    IECVar(F v) noexcept : value_{detail::iec_store_as<T>(v)} {}
 
     /** A 32-bit TIME, TOD, DT or DATE widened to its long form (an int64
      *  LTIME, LTOD, LDT or LDATE), in that form's unit. */
@@ -283,7 +309,14 @@ public:
     template<typename U, std::enable_if_t<
         std::is_convertible<U, T>::value && !std::is_same<U, T>::value, int> = 0>
     IECVar& operator=(const IECVar<U>& other) noexcept {
-        set(static_cast<T>(other.get()));
+        set(detail::iec_store_as<T>(other.get()));
+        return *this;
+    }
+
+    /** A REAL or LREAL value into an integer: truncated and saturated. */
+    template<typename F, std::enable_if_t<detail::iec_real_into_int<F, T>::value, int> = 0>
+    IECVar& operator=(F v) noexcept {
+        set(detail::iec_store_as<T>(v));
         return *this;
     }
 
@@ -371,7 +404,7 @@ public:
 
     // Prefix increment
     IECVar& operator++() noexcept {
-        set(get() + 1);
+        set(static_cast<T>(iec_add<T>(get(), static_cast<T>(1))));
         return *this;
     }
 
@@ -384,7 +417,7 @@ public:
 
     // Prefix decrement
     IECVar& operator--() noexcept {
-        set(get() - 1);
+        set(static_cast<T>(iec_sub<T>(get(), static_cast<T>(1))));
         return *this;
     }
 
