@@ -178,7 +178,7 @@ END_PROGRAM
     }
   });
 
-  it("refuses MAX of an interface variable address for a pointer input", () => {
+  it("refuses MAX of a block's address for a POINTER TO an INTERFACE input", () => {
     const base = `INTERFACE ITF END_INTERFACE
 FUNCTION_BLOCK FB IMPLEMENTS ITF END_FUNCTION_BLOCK
 FUNCTION F2 : INT
@@ -198,12 +198,12 @@ END_FUNCTION
       errors(
         `${base}PROGRAM MAIN
 VAR f : FB; itf : ITF; out : INT; END_VAR
-itf := f; out := F2(MAX(ADR(itf), ADR(itf)));
+itf := f; out := F2(MAX(ADR(itf), ADR(itf))); out := F2(MAX(ADR(f), ADR(f)));
 END_PROGRAM
 `,
       ),
     ).toEqual([
-      "ADR of a variable of interface ITF gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself",
+      "POINTER TO ITF points at a variable of INTERFACE ITF, not at a FB: store the block in such a variable and take its ADR",
     ]);
     expect(
       errors(

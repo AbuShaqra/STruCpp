@@ -111,7 +111,7 @@ describe.skipIf(!hasGpp)("runtime signatures — g++", () => {
       found.set(current, set);
     };
     const out = gppErrors(tempDir, "sigs.cpp", lines);
-    for (const line of out.split("\n")) {
+    for (const line of out.split(/\r?\n/)) {
       const e = /sigs\.cpp:(\d+):\d+: error: (.*)$/.exec(line);
       if (e) {
         current = byLine.get(Number(e[1]));
@@ -119,8 +119,8 @@ describe.skipIf(!hasGpp)("runtime signatures — g++", () => {
         if (f) add(f[1]!);
         continue;
       }
-      // g++ 15 numbers the candidates: `candidate 1: '...'`
-      const c = /note: candidate(?: \d+)?: '(.*)'$/.exec(line);
+      // g++ 15 numbers the candidates (`candidate 1: '...'`), 16 drops `note:`
+      const c = /\bcandidate(?: \d+)?: '(.*)'$/.exec(line);
       if (c) add(c[1]!);
     }
     const derived = Object.fromEntries(

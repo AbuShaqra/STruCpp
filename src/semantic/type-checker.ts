@@ -5535,6 +5535,16 @@ export class TypeChecker {
       case "NewExpression": {
         if (expr.arraySize) this.resolveExprType(expr.arraySize, scope);
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
+        const itf = this.interfaceNameOf(expr.allocationType.name);
+        if (itf !== undefined && !this.interfaceAddressReported.has(expr)) {
+          this.interfaceAddressReported.add(expr);
+          this.addError(
+            `__NEW cannot create an INTERFACE (${itf}): create a FUNCTION_BLOCK that implements it`,
+            expr.sourceSpan.startLine,
+            expr.sourceSpan.startCol,
+            expr.sourceSpan.file,
+          );
+        }
         const allocType =
           this.elementaryTypes[expr.allocationType.name.toUpperCase()];
         if (allocType) {
@@ -5978,56 +5988,129 @@ export class TypeChecker {
   private readonly interfaceAddressReported = new WeakSet<Expression>();
 
   /**
-   * `p := ADR(i)` into a POINTER TO, where `i` is an interface variable (a
-   * STRUCT field or array element too): a POINTER TO an interface points at
-   * the implementing instance, so the stored address of the variable is read
-   * as an instance and faults. An error. `r := REF(i)` into a REF_TO fails
-   * g++, an error too. True when it was refused.
+   * A POINTER TO an INTERFACE points at a variable of that INTERFACE, as in
+   * TwinCAT: `p := ADR(fb)`, a POINTER TO a block and ADR of another
+   * INTERFACE's variable are errors. `r := REF(i)` into a REF_TO, which
+   * points at an instance, is one too. True when it was refused.
    */
   private refuseInterfaceAddress(
     target: AccessType | undefined,
     value: Expression,
     scope: Scope,
   ): boolean {
-    const kind = target?.referenceKind ?? "none";
-    if (target === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
+    if (target === undefined || target.arrayDimensions !== undefined) {
       return false;
     }
-    // Only a pointer whose target is an interface (through aliases) reads an instance there
-    if (
-      (target.referenceChain?.length ?? 1) !== 1 ||
-      target.arrayDimensions !== undefined ||
-      this.interfaceNamed(this.aliasBase(target.name)) === undefined
-    ) {
-      return false;
-    }
+    // `TYPE PQ : POINTER TO IQ` too
+    const shape = this.aliasExpandedShape(
+      this.referenceShapeOfType(target) ?? { chain: [], base: target.name },
+    );
+    const kind = shape.chain[0];
+    const itf =
+      shape.chain.length === 1 && (kind === "pointer_to" || kind === "ref_to")
+        ? this.interfaceNameOf(shape.base)
+        : undefined;
+    if (itf === undefined) return false;
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
-    const adr =
-      v.kind === "FunctionCallExpression" &&
-      v.functionName.toUpperCase() === "ADR" &&
-      v.arguments.length === 1;
-    if (!adr && v.kind !== "RefExpression") return false;
-    const operand =
-      v.kind === "RefExpression"
-        ? v.operand
-        : (v as FunctionCallExpression).arguments[0]!.value;
-    const operandType = this.accessedType(operand, scope);
-    if (operandType === undefined || !this.isInterfaceDeclType(operandType)) {
-      return false;
-    }
+    const message =
+      kind === "pointer_to"
+        ? this.interfacePointerMismatch(itf, v, scope)
+        : this.interfaceReferenceMismatch(v, scope);
+    if (message === undefined) return false;
     if (this.interfaceAddressReported.has(v)) return true;
     this.interfaceAddressReported.add(v);
-    const name = operandType.name.toUpperCase();
     this.addError(
-      adr
-        ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
-        : `REF of a variable of interface ${name} cannot give a REF_TO: take REF of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+      message,
       v.sourceSpan.startLine,
       v.sourceSpan.startCol,
       v.sourceSpan.file,
     );
     return true;
+  }
+
+  /** Why a POINTER TO the INTERFACE `itf` cannot hold `value`, a block's or another INTERFACE's address. */
+  private interfacePointerMismatch(
+    itf: string,
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const adr =
+      value.kind === "FunctionCallExpression" &&
+      value.functionName.toUpperCase() === "ADR" &&
+      value.arguments.length === 1;
+    let given: string | undefined;
+    // `SEL(g, p, pf)`, `ADR(fb) + 8`: each pointer in it
+    const parts =
+      value.kind === "BinaryExpression" &&
+      (value.operator === "+" || value.operator === "-")
+        ? [value.left, value.right]
+        : value.kind === "FunctionCallExpression" &&
+            ["SEL", "MUX", "MAX", "MIN", "LIMIT"].includes(
+              value.functionName.toUpperCase(),
+            ) &&
+            this.findUserFunction(value.functionName) === undefined
+          ? value.arguments.filter((a) => !a.isOutput).map((a) => a.value)
+          : [];
+    for (const part of parts) {
+      const inner = this.interfacePointerMismatch(
+        itf,
+        unparenthesized(part),
+        scope,
+      );
+      if (inner !== undefined) return inner;
+    }
+    if (adr && this.isRefToPointee(value.arguments[0]!.value)) {
+      return `POINTER TO ${itf} points at a variable of INTERFACE ${itf}, not at the instance a REF_TO points at`;
+    }
+    if (adr) {
+      // `p := THIS` is built as ADR(THIS^)
+      const type = this.accessedDeclaredType(value.arguments[0]!.value, scope);
+      const plain =
+        type !== undefined &&
+        type.arrayDimensions === undefined &&
+        ["none", "reference_to"].includes(type.referenceKind ?? "none");
+      given = plain ? type.name : undefined;
+    } else if (value.kind === "NewExpression") {
+      given = value.allocationType.name;
+    } else if (isBareThis(value)) {
+      given = this.currentFBName;
+    } else {
+      const declared = this.declaredReferenceShape(value, scope);
+      const shape = declared && this.aliasExpandedShape(declared);
+      given = shape?.chain.join() === "pointer_to" ? shape.base : undefined;
+    }
+    if (given === undefined) return undefined;
+    const other = this.interfaceNameOf(given);
+    if (other !== undefined) {
+      // TwinCAT takes any other INTERFACE's; the C++ classes differ in layout
+      return other.toUpperCase() === itf.toUpperCase()
+        ? undefined
+        : `POINTER TO ${itf} points at a variable of INTERFACE ${itf}, not of INTERFACE ${other}`;
+    }
+    const base = this.aliasBase(given);
+    return this.isFbTypeName(base)
+      ? `POINTER TO ${itf} points at a variable of INTERFACE ${itf}, not at ${withArticle(base.toUpperCase())}: store the block in such a variable and take its ADR`
+      : undefined;
+  }
+
+  /** Why a REF_TO an INTERFACE cannot hold `value`, REF or ADR of an interface variable. */
+  private interfaceReferenceMismatch(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const adr =
+      value.kind === "FunctionCallExpression" &&
+      value.functionName.toUpperCase() === "ADR" &&
+      value.arguments.length === 1;
+    if (!adr && value.kind !== "RefExpression") return undefined;
+    const operand =
+      value.kind === "RefExpression"
+        ? value.operand
+        : value.arguments[0]!.value;
+    const type = this.accessedType(operand, scope);
+    if (type === undefined || !this.isInterfaceDeclType(type)) return undefined;
+    return `${adr ? "ADR" : "REF"} of a variable of interface ${type.name.toUpperCase()} cannot give a REF_TO: take REF of the FUNCTION_BLOCK instance, or use the interface variable itself`;
   }
 
   /**
@@ -6089,24 +6172,77 @@ export class TypeChecker {
       }
       return refused;
     }
-    return depth > 0 && this.refuseInterfaceAddress(type, value, scope);
+    return (
+      depth > 0 &&
+      (this.refuseInterfaceAddress(type, value, scope) ||
+        this.refuseInterfaceReference(type, value, scope))
+    );
   }
 
   /**
-   * `r REF= i` with `i` an interface variable: the reference binds the
-   * instance `i` refers to now (a fault when it is NULL), and a store through
-   * `r` does not change `i`. A warning, an error under --strict and iec-3.
+   * `value` (or the `x` of REF(x)) bound to `type`, a REFERENCE TO an
+   * INTERFACE, also through TYPE aliases: an error unless it is a variable of
+   * that INTERFACE. True when it was refused.
    */
-  private warnInterfaceRebind(source: Expression, scope: Scope): void {
-    const t = this.accessedType(source, scope);
-    if (t === undefined || !this.isInterfaceDeclType(t)) return;
-    const message = `REF= of a variable of interface ${t.name.toUpperCase()} binds the instance it refers to now, not the variable: a NULL one faults and a store through the reference leaves the variable unchanged; bind the FUNCTION_BLOCK instance instead`;
-    const span = source.sourceSpan;
-    if (this.strict || this.inOutErrors) {
-      this.addError(message, span.startLine, span.startCol, span.file);
-    } else {
-      this.addWarning(message, span.startLine, span.startCol, span.file);
+  private refuseInterfaceReference(
+    type: AccessType,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const declared = this.referenceShapeOfType(type) ?? {
+      chain: [],
+      base: type.name,
+    };
+    if (type.arrayDimensions !== undefined) return false;
+    const target = this.aliasExpandedShape(declared);
+    if (
+      target.chain.join() !== "reference_to" ||
+      this.interfaceNameOf(target.base) === undefined
+    ) {
+      return false;
     }
+    let source = unparenthesized(value);
+    if (source.kind === "RefExpression")
+      source = unparenthesized(source.operand);
+    if (source.kind !== "VariableExpression") return false;
+    const shape = this.declaredReferenceShape(source, scope);
+    const mismatch =
+      shape && this.referenceBindingMismatch(target, shape, source);
+    if (mismatch === undefined) return false;
+    if (this.interfaceAddressReported.has(source)) return true;
+    this.interfaceAddressReported.add(source);
+    this.addError(
+      mismatch,
+      source.sourceSpan.startLine,
+      source.sourceSpan.startCol,
+      source.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * `p REF= i` with `p` a REF_TO and `i` an interface variable: the REF_TO
+   * points at an implementing instance, not at a variable that refers to one.
+   */
+  private refuseInterfaceIntoRefTo(
+    stmt: RefAssignStatement,
+    scope: Scope,
+  ): void {
+    const t = this.accessedType(stmt.source, scope);
+    if (
+      t === undefined ||
+      !this.isInterfaceDeclType(t) ||
+      !this.refAssignsRefTo(stmt.target, scope)
+    ) {
+      return;
+    }
+    const span = stmt.source.sourceSpan;
+    this.addError(
+      `REF= of a variable of interface ${t.name.toUpperCase()} cannot give a REF_TO: bind the FUNCTION_BLOCK instance, or use the interface variable itself`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /** Reads already refused by {@link refuseConstantInterfaceProperty}. */
@@ -13676,6 +13812,14 @@ export class TypeChecker {
       binding,
     );
     this.validateReferenceToArguments(inputs, expr.arguments, scope, binding);
+    if (inputs === undefined) {
+      this.refuseInterfaceReferenceArguments(
+        pointerInputs,
+        expr.arguments,
+        scope,
+        binding,
+      );
+    }
     this.validateInOutArguments(
       inputs ?? this.stringInOutInputs(expr, scope),
       expr.arguments,
@@ -15237,6 +15381,16 @@ export class TypeChecker {
     owner: AccessType | undefined,
   ): MethodDeclaration | undefined {
     if (!owner || !this.ast) return undefined;
+    // `F().M()` with F : RQ and TYPE RQ : REFERENCE TO IQ
+    if (object.callResult === true && this.isReferenceToAlias(owner)) {
+      const { chain, base } = this.aliasExpandedShape({
+        chain: [],
+        base: owner.name,
+      });
+      if (chain.length === 1) {
+        owner = { ...owner, name: base, referenceKind: "reference_to" };
+      }
+    }
     // A TYPE naming a block or INTERFACE is that block or INTERFACE
     if (
       (owner.referenceKind === "none" ||
@@ -15954,7 +16108,14 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    return this.interfaceNamed(type.name)?.name;
+    const { chain, base } = this.aliasExpandedShape({
+      chain: [],
+      base: type.name,
+    });
+    return chain.length === 0 ||
+      (chain.join() === "reference_to" && type.referenceKind !== "reference_to")
+      ? this.interfaceNamed(this.aliasBase(base))?.name
+      : undefined;
   }
 
   /** `dest` points at FB `pointee` or a base of it, for `__QUERYPOINTER`. */
@@ -15999,9 +16160,11 @@ export class TypeChecker {
     }
     const source = unparenthesized(args[0]!.value);
     const block = this.queryInstanceBlock(source, scope);
+    const sourceType = this.queryAccessType(source, scope);
     if (
       block !== undefined ||
-      this.queryAccessType(source, scope)?.referenceKind === "reference_to"
+      sourceType?.referenceKind === "reference_to" ||
+      (sourceType !== undefined && this.isReferenceToAlias(sourceType))
     ) {
       expr.queryInstance = true;
     }
@@ -19181,6 +19344,12 @@ export class TypeChecker {
         if (!decl.initialValue) continue;
         if (this.refuseAnyInputInitializer(decl)) continue;
         if (
+          this.isReferenceToAlias(decl.type) &&
+          this.refuseInterfaceReference(decl.type, decl.initialValue, scope)
+        ) {
+          continue;
+        }
+        if (
           this.bindReferenceInitializer(
             decl,
             decl.type.referenceKind === "reference_to" ||
@@ -21207,6 +21376,13 @@ export class TypeChecker {
         arg.value = this.returnedReferenceTarget(arg.value, scope);
       }
       const valueType = this.resolveExprType(arg.value, scope);
+      if (
+        taken.some(({ type }) =>
+          this.refuseInterfaceReference(type, arg.value, scope),
+        )
+      ) {
+        continue;
+      }
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
       const name = arg.name.toUpperCase();
       for (const { method } of inits) {
@@ -22355,7 +22531,7 @@ export class TypeChecker {
         this.refuseStoreIntoPropertyValue(stmt.target, scope, true);
         this.resolveExprType(stmt.target, scope);
         this.resolveExprType(stmt.source, scope);
-        this.warnInterfaceRebind(stmt.source, scope);
+        this.refuseInterfaceIntoRefTo(stmt, scope);
         this.refuseBitMember(stmt.source, "REF= cannot bind to", scope);
         if (
           stmt.source.kind === "VariableExpression" &&
@@ -22375,8 +22551,9 @@ export class TypeChecker {
           // that cannot be resolved falls back to the variable holding it.
           const base =
             sym?.kind === "variable"
-              ? (sym.declaration as VarDeclaration | undefined)?.type
-              : undefined;
+              ? ((sym.declaration as VarDeclaration | undefined)?.type ??
+                this.resultVariableType(stmt.target.name))
+              : this.resultVariableType(stmt.target.name);
           const reached = this.isSelfMember(stmt.target)
             ? resolveAccessType(
                 { name: this.currentFBName!, referenceKind: "none" },
@@ -22412,10 +22589,21 @@ export class TypeChecker {
               stmt.source.sourceSpan.file,
             );
           }
-          const targetShape =
+          const writtenShape =
             declared && arrayBinding === undefined
               ? referenceShapeOf(declared)
               : undefined;
+          // An alias of several levels (`TYPE RP : REFERENCE TO POINTER TO INT`)
+          const aliased =
+            declared !== undefined &&
+            (declared.referenceKind ?? "none") === "none" &&
+            declared.arrayDimensions === undefined
+              ? this.aliasExpandedShape({ chain: [], base: declared.name })
+              : undefined;
+          const targetShape =
+            aliased !== undefined && aliased.chain.length > 0
+              ? aliased
+              : writtenShape;
           const sourceShape = this.declaredReferenceShape(stmt.source, scope);
           if (
             stmt.source.kind === "FunctionCallExpression" ||
@@ -22458,7 +22646,7 @@ export class TypeChecker {
             }
           }
           if (declared) {
-            const refKind = declared.referenceKind;
+            const refKind = aliased?.chain[0] ?? declared.referenceKind;
             if (refKind !== "ref_to" && refKind !== "reference_to") {
               this.addError(
                 `REF= requires a REF_TO or REFERENCE TO target; '${[stmt.target.name, ...stmt.target.fieldAccess].join(".")}' is not a reference`,
@@ -24877,8 +25065,51 @@ export class TypeChecker {
     );
   }
 
-  /** The STRUCT an alias of REFERENCE TO it reads and writes; any other type as is. */
-  private referencedStructType(type: IECType): IECType {
+  /**
+   * `p := REF(x)` into a REF_TO an INTERFACE takes an instance: not a
+   * REFERENCE TO an INTERFACE, nor an instance for a REF_TO REF_TO. True when
+   * the levels decide, so the instance's type is not to be checked.
+   */
+  private checksRefToInterface(target: Expression, value: Expression): boolean {
+    const scope = this.lastResolvedScope;
+    const source = unparenthesized(value);
+    if (scope === undefined || source.kind !== "RefExpression") return false;
+    const want = this.usedShapeOf(target, scope);
+    const have = this.usedShapeOf(source.operand, scope);
+    if (want?.chain[0] !== "ref_to" || have === undefined) return false;
+    const itf = this.interfaceNameOf(have.base);
+    const levels = have.chain.filter((k) => k !== "reference_to");
+    if (levels.length === want.chain.length - 1) {
+      if (itf === undefined) return false;
+      if (
+        levels.length > 0 &&
+        levels.join() === want.chain.slice(1).join() &&
+        itf === this.interfaceNameOf(want.base)
+      ) {
+        return true;
+      }
+    }
+    if (this.interfaceAddressReported.has(source)) return true;
+    this.interfaceAddressReported.add(source);
+    this.addError(
+      `Cannot assign REF of ${withArticle(describeReferenceShape(have))} to ${describeReferenceShape(want)}`,
+      source.sourceSpan.startLine,
+      source.sourceSpan.startCol,
+      source.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** The outermost level of `target` where it is a POINTER TO or REF_TO itself, not what one points at. */
+  private referenceLevelOf(target: Expression): ReferenceKind | undefined {
+    const scope = this.lastResolvedScope;
+    return scope === undefined
+      ? undefined
+      : this.usedShapeOf(target, scope)?.chain[0];
+  }
+
+  /** The STRUCT or INTERFACE an alias of REFERENCE TO it reads and writes; any other type as is. */
+  private referencedObjectType(type: IECType): IECType {
     if (type.typeKind !== "elementary") return type;
     const alias = this.referenceAliasTarget((type as ElementaryType).name);
     if (
@@ -24890,7 +25121,8 @@ export class TypeChecker {
     }
     const target = this.resolveNamedType(this.aliasBase(alias.target.name));
     return target.typeKind === "struct" ||
-      this.isStructType(typeNameUtil(target))
+      this.isStructType(typeNameUtil(target)) ||
+      this.interfaceTypeOf(target) !== undefined
       ? target
       : type;
   }
@@ -24935,9 +25167,22 @@ export class TypeChecker {
       }
     }
     if (this.isRealTarget(targetType)) this.markRealPowers(value);
-    const targetInterface = this.interfaceTypeOf(targetType);
+    // `p := x` into a POINTER TO an INTERFACE stores an address, no interface value
+    const targetInterface =
+      targetType === undefined || this.referenceLevelOf(target) === "pointer_to"
+        ? undefined
+        : this.interfaceTypeOf(this.referencedObjectType(targetType));
     if (targetInterface !== undefined) {
-      this.checkInterfaceValue(targetInterface, valueType, value);
+      // `r := REF(fb)` into a REF_TO an INTERFACE: the instance is what must implement it
+      const instance =
+        valueType?.typeKind === "reference" &&
+        !(valueType as ReferenceType).isImplicitDeref &&
+        this.referenceLevelOf(target) === "ref_to"
+          ? (valueType as ReferenceType).referencedType
+          : valueType;
+      if (!this.checksRefToInterface(target, value)) {
+        this.checkInterfaceValue(targetInterface, instance, value);
+      }
       return;
     }
     if (
@@ -24971,8 +25216,8 @@ export class TypeChecker {
         this.dereferencedStores.set(value, valueType);
     }
     if (!targetType || !valueType) return;
-    targetType = this.referencedStructType(targetType);
-    valueType = this.referencedStructType(valueType);
+    targetType = this.referencedObjectType(targetType);
+    valueType = this.referencedObjectType(valueType);
     // A POINTER TO takes any other, whatever they point to
     const pointerScope = this.lastResolvedScope;
     if (
@@ -26319,6 +26564,24 @@ export class TypeChecker {
     });
   }
 
+  /** A library call's inputs of a TYPE that is a REFERENCE TO an INTERFACE. */
+  private refuseInterfaceReferenceArguments(
+    inputs: CallInput[] | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+    binding?: Map<Argument, CallParameter>,
+  ): void {
+    if (!inputs) return;
+    stripEnEno([...args]).forEach((arg, i) => {
+      const input = arg.isOutput
+        ? undefined
+        : boundArgumentInput(inputs, arg, i, binding);
+      if (input && !input.inOut && this.isReferenceToAlias(input.type)) {
+        this.refuseInterfaceReference(input.type, arg.value, scope);
+      }
+    });
+  }
+
   /**
    * An argument bound to a REFERENCE TO input becomes what the input refers
    * to, so it must be a variable (not an expression or a constant) of exactly
@@ -26378,7 +26641,10 @@ export class TypeChecker {
         return;
       }
       const target = referenceShapeOf(input.type);
-      if (target?.chain[0] !== "reference_to") return;
+      if (target?.chain[0] !== "reference_to") {
+        this.refuseInterfaceReference(input.type, value, scope);
+        return;
+      }
       if (value.kind === "VariableExpression") {
         delete value.aliasReferenceBinding;
       }
@@ -26389,6 +26655,12 @@ export class TypeChecker {
           value.sourceSpan.startCol,
           value.sourceSpan.file,
         );
+      if (value.kind === "VariableExpression" && value.unionMember === true) {
+        fail(
+          `REFERENCE TO input '${input.name}': a reference to a UNION member is not supported yet`,
+        );
+        return;
+      }
       if (this.isLiteralReference(target, value)) return;
       if (value.kind !== "VariableExpression") {
         fail(
@@ -26621,6 +26893,16 @@ export class TypeChecker {
     };
   }
 
+  /** A plain shape of a FUNCTION_BLOCK type. */
+  private isBlockShape(shape: ReferenceShape): boolean {
+    return (
+      shape.chain.length === 0 &&
+      this.symbolTables.lookupFunctionBlock(
+        this.aliasBase(shape.base).toUpperCase(),
+      ) !== undefined
+    );
+  }
+
   /** FB type `derivedName` derives from FB type `baseName` through EXTENDS (TwinCAT). */
   private fbReferenceDerived(targetBase: string, sourceBase: string): boolean {
     const want = this.aliasBase(targetBase).toUpperCase();
@@ -26634,6 +26916,29 @@ export class TypeChecker {
       fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
+  }
+
+  /** `p^` with `p` a REF_TO: the instance it points at. */
+  private isRefToPointee(value: Expression): boolean {
+    const scope = this.lastResolvedScope;
+    const inner = unparenthesized(value);
+    if (
+      scope === undefined ||
+      inner.kind !== "VariableExpression" ||
+      !inner.isDereference
+    ) {
+      return false;
+    }
+    const steps = inner.accessChain ?? [];
+    if (steps.length > 0 && steps[steps.length - 1]!.kind !== "dereference") {
+      return false;
+    }
+    const pointer: VariableExpression = {
+      ...inner,
+      isDereference: steps.slice(0, -1).some((s) => s.kind === "dereference"),
+      ...(steps.length > 0 ? { accessChain: steps.slice(0, -1) } : {}),
+    };
+    return this.usedShapeOf(pointer, scope)?.chain[0] === "ref_to";
   }
 
   /**
@@ -26652,10 +26957,25 @@ export class TypeChecker {
       const expanded = this.aliasExpandedShape(source);
       if (expanded.chain[0] === "reference_to") source = expanded;
     }
+    if (target.chain.length === 0) target = this.aliasExpandedShape(target);
     // `REFERENCE TO POINTER TO INT` refers to a POINTER TO INT variable.
     const want = target.chain.slice(1);
     const have =
       source.chain[0] === "reference_to" ? source.chain.slice(1) : source.chain;
+    const itf =
+      target.chain.join() === "reference_to"
+        ? this.interfaceNameOf(target.base)
+        : undefined;
+    if (itf !== undefined) {
+      if (this.isRefToPointee(value)) {
+        return `REFERENCE TO ${itf} refers to a variable of INTERFACE ${itf}, not to the instance a REF_TO points at`;
+      }
+      // The variable is rebound by a store through the reference: its own type only
+      return have.length === 0 &&
+        this.interfaceNameOf(source.base)?.toUpperCase() === itf.toUpperCase()
+        ? undefined
+        : `REFERENCE TO ${itf} refers to a variable of INTERFACE ${itf}, not to ${withArticle(describeReferenceShape(source))}${this.isBlockShape(source) ? `: store the block in such a variable first` : ""}`;
+    }
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
     if (levelsOk) {
@@ -30690,12 +31010,13 @@ export class TypeChecker {
     ) {
       return;
     }
-    // An enumeration, STRUCT or UNION alias's variable is its base's C++ type
+    // An enumeration, STRUCT, UNION or INTERFACE alias's variable is its base's C++ type
     const base = this.aliasBase(alias);
     if (
       target.chain.length === 1 &&
       this.aliasBase(target.base) === base &&
-      this.isAliasCompositeBase(base)
+      (this.isAliasCompositeBase(base) ||
+        this.interfaceNamed(base) !== undefined)
     ) {
       return;
     }
@@ -31854,20 +32175,33 @@ export class TypeChecker {
     if (level !== "pointer_to" && level !== "ref_to") return;
     const levelText = level === "ref_to" ? "REF_TO" : "POINTER TO";
     const span = value.sourceSpan;
+    const itf =
+      level === "pointer_to" && target.chain.length === 1
+        ? this.interfaceNameOf(target.base)
+        : undefined;
+    for (const operand of itf === undefined ? [] : selected.addresses) {
+      // `operand` is what ADR takes
+      const type = this.accessedType(unparenthesized(operand), scope);
+      const name = type === undefined ? undefined : this.aliasBase(type.name);
+      if (name === undefined || !this.isFbTypeName(name)) continue;
+      this.addError(
+        `POINTER TO ${itf} points at a variable of INTERFACE ${itf}, not at ${withArticle(name.toUpperCase())}: store the block in such a variable and take its ADR`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      this.refusedSelections.add(selection);
+      return;
+    }
     // An ADR of an interface variable is the variable's wrapper address, not
-    // the implementing instance a pointer or REF_TO input refers to.
-    const targetInterface =
-      target.chain.length === 1 &&
-      this.interfaceNamed(this.aliasBase(target.base)) !== undefined;
-    if (targetInterface || level === "ref_to") {
+    // the implementing instance a REF_TO input refers to.
+    if (level === "ref_to") {
       for (const operand of selected.addresses) {
         const type = this.accessedType(unparenthesized(operand), scope);
         if (type === undefined || !this.isInterfaceDeclType(type)) continue;
         const name = type.name.toUpperCase();
         this.addError(
-          targetInterface
-            ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
-            : `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+          `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
           span.startLine,
           span.startCol,
           span.file,

@@ -578,10 +578,10 @@ describe('#line reset after each body', () => {
   it('with directives off, nothing changes', () => {
     const result = compileSample({ lineDirectives: false });
     expect(result.cppCode).toBe(
-      readFileSync(join(FIXTURES, 'sample.acc1af2.cpp.txt'), 'utf-8'),
+      readFileSync(join(FIXTURES, 'sample.acc1af2.cpp.txt'), 'utf-8').replaceAll('\r\n', '\n'),
     );
     expect(result.headerCode).toBe(
-      readFileSync(join(FIXTURES, 'sample.acc1af2.hpp.txt'), 'utf-8'),
+      readFileSync(join(FIXTURES, 'sample.acc1af2.hpp.txt'), 'utf-8').replaceAll('\r\n', '\n'),
     );
   });
 

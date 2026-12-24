@@ -250,15 +250,16 @@ END_PROGRAM
   });
 });
 
-describe("ADR of an interface variable inside an initializer", () => {
+describe("ADR of a block for a POINTER TO an INTERFACE inside an initializer", () => {
   const message =
-    "ADR of a variable of interface I gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself";
+    "POINTER TO I points at a variable of INTERFACE I, not at a FX: store the block in such a variable and take its ADR";
   const src = `INTERFACE I METHOD M : INT END_METHOD END_INTERFACE
 TYPE SP : STRUCT p : POINTER TO I; n : INT; pb : POINTER TO BYTE; END_STRUCT; END_TYPE
 TYPE SN : STRUCT s : SP; END_STRUCT; END_TYPE
-VAR_GLOBAL ggi : I; gs : SP := (p := ADR(ggi)); END_VAR
+FUNCTION_BLOCK FX IMPLEMENTS I METHOD M : INT M := 1; END_METHOD END_FUNCTION_BLOCK
+VAR_GLOBAL ggi : FX; gs : SP := (p := ADR(ggi)); END_VAR
 PROGRAM Main
-VAR gi : I; s : SP := (p := ADR(gi), n := 1); sn : SN := (s := (p := ADR(gi)));
+VAR gi : FX; s : SP := (p := ADR(gi), n := 1); sn : SN := (s := (p := ADR(gi)));
   sa : ARRAY[0..1] OF SP := [(p := ADR(gi)), (n := 2)]; ap : ARRAY[0..1] OF POINTER TO I := [ADR(gi), 0];
   ok : SP := (pb := ADR(gi), n := 3); END_VAR
 s.n := ok.n;
@@ -266,6 +267,7 @@ END_PROGRAM
 `;
   it("is refused in a STRUCT field, nested, in an array element and in a global", () => {
     expect(errorsOf(src)).toEqual(Array(5).fill(message));
+    expect(errorsOf(src.replace(/(gi) : FX;/g, "$1 : I;"))).toEqual([]);
   });
 });
 
