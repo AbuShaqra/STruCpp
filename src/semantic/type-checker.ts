@@ -588,6 +588,8 @@ interface CallInput {
   library?: boolean;
   /** A library's POINTER TO / REF_TO in-out left unchecked but for checkPointerInOut. */
   pointerInOutOnly?: boolean;
+  /** An input of a block or PROGRAM, which keeps its value after the call. */
+  kept?: true;
 }
 
 /** Standard functions that measure their argument without reading its value. */
@@ -33970,13 +33972,108 @@ export class TypeChecker {
       if (!input || input.inOut || !this.isInterfaceDeclType(input.type)) {
         return;
       }
+      // The binding's own input records do not say it
+      const kept = inputs.some(
+        (p) =>
+          p.kept === true && p.name.toUpperCase() === input.name.toUpperCase(),
+      );
+      const errors = this.errors.length;
       this.checkInterfaceValue(
         this.interfaceNameOf(input.type.name) ?? input.type.name,
         arg.value.resolvedType,
         arg.value,
-        true,
+        !kept,
       );
+      if (
+        errors === this.errors.length &&
+        this.storedInterfaceInput(input) &&
+        this.lastResolvedScope !== undefined &&
+        this.isInstanceValue(arg.value) &&
+        this.givesInstanceCopy(arg.value, this.lastResolvedScope)
+      ) {
+        const { startLine, startCol, file } = arg.value.sourceSpan;
+        this.addWarning(
+          `The instance given to '${input.name}' is a copy that ends with the statement, but the called code stores it: a use after the call reaches an instance that no longer exists. Store it in a variable first`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
     });
+  }
+
+  /** Whether `value` is a FUNCTION_BLOCK instance, not an interface. */
+  private isInstanceValue(value: Expression): boolean {
+    const type = value.resolvedType;
+    const name =
+      type === undefined ? this.instanceAfterCall(value) : typeNameUtil(type);
+    return name !== undefined && this.isFbTypeName(this.aliasBase(name));
+  }
+
+  /** The interface inputs a source FUNCTION or METHOD stores past its call: names by declared type. */
+  private storedInterfaceInputs?: Map<object, Set<string>>;
+
+  /** `kept := i;` in the callee of input `i`, into anything but its own locals and result. */
+  private storedInterfaceInput(input: CallInput): boolean {
+    if (this.storedInterfaceInputs === undefined) {
+      const stored = new Map<object, Set<string>>();
+      const pous = [
+        ...(this.ast?.functions ?? []),
+        ...(this.ast?.functionBlocks ?? []).flatMap((fb) => fb.methods),
+        ...(this.ast?.programs ?? []).flatMap((p) => p.methods),
+      ];
+      for (const pou of pous) this.collectStoredInputs(pou, stored);
+      this.storedInterfaceInputs = stored;
+    }
+    return (
+      this.storedInterfaceInputs
+        .get(input.type)
+        ?.has(input.name.toUpperCase()) === true
+    );
+  }
+
+  private collectStoredInputs(
+    pou: FunctionDeclaration | MethodDeclaration,
+    stored: Map<object, Set<string>>,
+  ): void {
+    const inputs = new Map<string, TypeReference>();
+    const ending = new Set([pou.name.toUpperCase()]);
+    for (const block of pou.varBlocks) {
+      const input = block.blockType === "VAR_INPUT";
+      const local =
+        (block.blockType === "VAR" || block.blockType === "VAR_TEMP") &&
+        block.isStatic !== true;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          const upper = name.toUpperCase();
+          if (input && this.isInterfaceDeclType(decl.type)) {
+            inputs.set(upper, decl.type);
+          }
+          if (input || local) ending.add(upper);
+        }
+      }
+    }
+    if (inputs.size === 0) return;
+    for (const statement of pou.body) {
+      walkAST(statement, (node) => {
+        if (node.kind !== "AssignmentStatement") return;
+        const { target, value } = node as AssignmentStatement;
+        const source = bareName(unparenthesized(value));
+        const type = source === undefined ? undefined : inputs.get(source);
+        if (
+          source === undefined ||
+          type === undefined ||
+          (target.kind === "VariableExpression" &&
+            !target.isDereference &&
+            ending.has(target.name.toUpperCase()))
+        ) {
+          return;
+        }
+        const names = stored.get(type) ?? new Set<string>();
+        names.add(source);
+        stored.set(type, names);
+      });
+    }
   }
 
   /**
@@ -38957,6 +39054,7 @@ export class TypeChecker {
               ...(b.blockType === "VAR_IN_OUT" && b.isConstant
                 ? { readOnly: true as const }
                 : {}),
+              kept: true as const,
             })),
           ),
         );
@@ -39014,6 +39112,7 @@ export class TypeChecker {
           libraryFb.stringLengthsRecorded !== true &&
           libraryFb.inOutLengthsRecovered !== true,
         library: true,
+        kept: true as const,
       })),
     );
   }
