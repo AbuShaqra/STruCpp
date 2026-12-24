@@ -62,6 +62,20 @@ export function isInputDefaultFunction(name: string): boolean {
   return name.toUpperCase().startsWith(PREFIX);
 }
 
+/**
+ * The variable whose value the FUNCTION or METHOD `pou` made for a default
+ * returns as it is: a result variable would evaluate its type's default too.
+ * Undefined for another POU, and for a default that binds a reference.
+ */
+export function inputDefaultValue(
+  pou: FunctionDeclaration | MethodDeclaration,
+): string | undefined {
+  return isInputDefaultFunction(pou.name) &&
+    pou.body[0]?.kind === "AssignmentStatement"
+    ? VALUE
+    : undefined;
+}
+
 /** An input whose default only the call can evaluate, if anything can. */
 export interface InstanceDefault {
   input: string;
