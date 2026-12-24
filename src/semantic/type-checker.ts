@@ -12940,6 +12940,21 @@ export class TypeChecker {
     return true;
   }
 
+  /** The STRING, WSTRING, date or duration type a unary operator does not take. */
+  private unaryRefusedType(
+    operator: UnaryExpression["operator"],
+    type: IECType | undefined,
+  ): string | undefined {
+    if (type?.typeKind !== "elementary") return undefined;
+    const kind = this.stringKindOf(type);
+    if (kind !== undefined) return kind;
+    if (operator !== "NOT") return undefined;
+    const name = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    );
+    return TEMPORAL_ANY_NAMES.has(name) ? name : undefined;
+  }
+
   /**
    * Infer type of a unary expression.
    */
@@ -12962,6 +12977,19 @@ export class TypeChecker {
     if (operandChar !== undefined) {
       this.addError(
         `Operator '${expr.operator}' does not apply to ${operandChar}`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return undefined;
+    }
+    const unsupported = this.unaryRefusedType(
+      expr.operator,
+      operandType ?? this.accessedElementaryType(expr.operand, scope),
+    );
+    if (unsupported !== undefined) {
+      this.addError(
+        `Operator '${expr.operator}' does not apply to ${unsupported}`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
