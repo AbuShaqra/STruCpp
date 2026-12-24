@@ -10,6 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile, compileLibraries } from "../../src/index.js";
+import { generateReplMain } from "../../src/backend/repl-main-gen.js";
 import type { CompileResult } from "../../src/types.js";
 import type { CompileLibrariesResult } from "../../src/library/library-compiler.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
@@ -20,6 +21,9 @@ const FEATURES = [
   "+qualified_only_attribute",
   "+string_length_expressions",
 ];
+
+const texts = (list: ReadonlyArray<{ message: string }> = []): string[] =>
+  list.map((e) => e.message);
 
 let tempDir = "";
 let pchPath = "";
@@ -53,8 +57,6 @@ describe("Lists and variables two libraries of a group both have", () => {
       ),
       { features },
     );
-  const texts = (list: ReadonlyArray<{ message: string }> = []): string[] =>
-    list.map((e) => e.message);
   /** `r[0]`, `r[1]`, ... after one cycle of `body` with the group's archives. */
   const run = (
     built: CompileLibrariesResult,
@@ -185,4 +187,108 @@ FUNCTION Fi${n} : INT inst(); Fi${n} := inst.o + inst.M(); FOR N := 1 TO 3 DO ; 
       expect.stringMatching(/^Global variable list 'GVL' is declared in both/),
     ]);
   });
+});
+
+describe("SINGLE of a TASK", () => {
+  const source = (properties: string): string => `VAR_GLOBAL
+  trig : BOOL := TRUE; w : INT; loc AT %IX0.1 : BOOL;
+END_VAR
+PROGRAM P
+VAR n : INT; END_VAR
+VAR_OUTPUT q : BOOL; END_VAR
+n := n + 1;
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL ct : BOOL; END_VAR
+RESOURCE R ON PLC
+TASK t1(${properties});
+TASK t2(INTERVAL := T#10ms, PRIORITY := 2);
+PROGRAM a WITH t1 : P;
+PROGRAM b WITH t2 : P;
+PROGRAM c : P;
+END_RESOURCE
+END_CONFIGURATION
+`;
+  /** The counts of a, b and c after two rounds over every task of the CONFIGURATION. */
+  const run = (result: CompileResult, name: string): string =>
+    compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: name,
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  strucpp::Configuration_C c;
+  auto* r = c.get_resources();
+  for (int round = 0; round < 2; round++)
+    for (size_t t = 0; t < r[0].task_count; t++)
+      for (size_t p = 0; p < r[0].tasks[t].program_count; p++) r[0].tasks[t].programs[p]->run();
+  std::cout << (int)c.A.N << " " << (int)c.B.N << " " << (int)c.C.N;
+}`,
+    }).trim();
+  const compiled = (properties: string): CompileResult =>
+    compile(source(properties), { headerFileName: "generated.hpp" });
+  const singles = (result: CompileResult): string[] =>
+    texts(result.warnings).filter((m) => m.includes("SINGLE"));
+  const NEVER =
+    "Task 't1' is not started by the rising edge of its SINGLE, which is not supported: its programs never run";
+
+  it.runIf(hasGpp)(
+    "does not run its programs in every cycle, nor one without a task",
+    () => {
+      const result = compiled("SINGLE := trig, PRIORITY := 1");
+      expect(texts(result.errors)).toEqual([]);
+      expect(singles(result)).toEqual([NEVER]);
+      expect(run(result, "single")).toBe("0 2 2");
+      const main = generateReplMain(result.ast!, result.projectModel!, {
+        headerFileName: "generated.hpp",
+        stSource: "",
+        cppCode: result.cppCode,
+        headerCode: result.headerCode,
+        lineMap: result.lineMap,
+        headerLineMap: result.headerLineMap,
+      });
+      expect(main).toMatch(/\{"A", .*"T1", true\},/);
+      expect(main).toMatch(/\{"B", .*"T2"\},/);
+    },
+    60000,
+  );
+
+  it.runIf(hasGpp)(
+    "leaves a task its INTERVAL",
+    () => {
+      const result = compiled("SINGLE := trig, INTERVAL := T#5ms");
+      expect(singles(result)).toEqual([
+        "Task 't1' is not started by the rising edge of its SINGLE, which is not supported: it runs by its INTERVAL only",
+      ]);
+      expect(run(result, "interval")).toBe("2 2 2");
+    },
+    60000,
+  );
+
+  it.each([
+    "ct",
+    "C.ct",
+    "b.q",
+    "loc",
+    "%IX0.0",
+    "(trig)",
+    "TRUE",
+    "TRUE, INTERVAL := T#5ms",
+  ])("takes %s", (value) => {
+    const result = compiled(`SINGLE := ${value}`);
+    expect(texts(result.errors)).toEqual([]);
+    expect(singles(result)).toEqual([NEVER]);
+  });
+
+  it.each(["w", "nope", "1", "NOT trig", "%IW0", "b.n", "T#1s"])(
+    "refuses %s",
+    (value) => {
+      expect(texts(compiled(`SINGLE := ${value}`).errors)).toEqual([
+        "Task 't1' SINGLE takes a constant, a global variable or a program output of type BOOL, or a direct address of a bit",
+      ]);
+    },
+  );
 });
