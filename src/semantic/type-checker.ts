@@ -27806,15 +27806,21 @@ export class TypeChecker {
    */
   private checkStatements(stmts: Statement[], scope: Scope): void {
     const outer = this.checkedBody;
+    const outerStatement = this.checkedStatement;
     this.checkedBody ??= stmts;
     try {
       for (const stmt of stmts) {
+        this.checkedStatement = stmt;
         this.checkStatement(stmt, scope);
       }
     } finally {
       this.checkedBody = outer;
+      this.checkedStatement = outerStatement;
     }
   }
+
+  /** The innermost statement being checked. */
+  private checkedStatement: Statement | undefined;
 
   /** The whole body whose statements are being checked. */
   private checkedBody: readonly Statement[] | undefined;
@@ -30497,6 +30503,8 @@ export class TypeChecker {
     loop: Statement,
     differences: readonly Expression[],
     scope: Scope,
+    /** For a statement that is no FOR: its expression with the differences. */
+    within?: Expression,
   ): boolean {
     const body = this.checkedBody;
     if (body === undefined) return false;
@@ -30512,12 +30520,13 @@ export class TypeChecker {
       storesArgument: (call, arg) => this.bindsInOut(call, arg, scope) === true,
       storesByName: (call, root) => this.callStoresName(call, root, scope),
     };
-    return differencesProven(body, loop, differences, queries, (e) => {
+    const initial = (e: Expression): Expression | undefined => {
       const name = bareName(e);
       return name === undefined
         ? undefined
         : this.declaredElementCount(name, body, scope);
-    });
+    };
+    return differencesProven(body, loop, differences, queries, initial, within);
   }
 
   /** Whether `arg` of `call` is given to a VAR_IN_OUT; undefined for a callee not known here. */
@@ -50000,7 +50009,7 @@ export class TypeChecker {
     return widest > 0 ? 16 : undefined;
   }
 
-  /** Offsets already reported by {@link warnUnsignedOffset}. */
+  /** Offsets {@link warnUnsignedOffset} has reported or found proven. */
   private unsignedOffsetReported = new WeakSet<Expression>();
 
   /** `p + (u - v)`: a 32-bit unsigned difference below 0 moves the 64-bit address up by about 4 GB. */
@@ -50015,6 +50024,17 @@ export class TypeChecker {
         continue;
       }
       this.unsignedOffsetReported.add(side);
+      if (
+        this.checkedStatement !== undefined &&
+        this.provenNotBelowZero(
+          this.checkedStatement,
+          this.wrappingDifferences(side).map((d) => d.at),
+          scope,
+          side,
+        )
+      ) {
+        continue;
+      }
       const { startLine, startCol, file } = side.sourceSpan;
       this.addWarning(
         "The offset of the address is an unsigned 32-bit difference: below 0 it wraps to a large number, not back; write 'p + a - b' without the parentheses",
