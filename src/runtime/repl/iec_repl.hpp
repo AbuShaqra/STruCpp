@@ -597,8 +597,19 @@ inline std::string process_command(
 // Colored Output Helpers
 // =============================================================================
 
+/** `text` with isocline's markup taken off: a `[` in it is shown, not read as a tag. */
+inline std::string plain(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        if (c == '[' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
 inline void print_var_line(ProgramDescriptor& prog, VarDescriptor& v) {
-    std::string val = var_value_to_string(v);
+    std::string val = plain(var_value_to_string(v));
     bool forced = var_is_forced(v.type, v.var_ptr);
 
     // Format: "  Program.var : TYPE = value [FORCED]"
@@ -990,14 +1001,14 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 std::string msg = result.substr(3);
                 if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
                 if (!msg.empty()) {
-                    ic_printf("[green]%s[/]\n", msg.c_str());
+                    ic_printf("[green]%s[/]\n", plain(msg).c_str());
                 }
             } else if (result.substr(0, 4) == "ERR:") {
                 std::string msg = result.substr(4);
                 if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
-                ic_printf("[red]%s[/]\n", msg.c_str());
+                ic_printf("[red]%s[/]\n", plain(msg).c_str());
             } else {
-                ic_println(result.c_str());
+                ic_println(plain(result).c_str());
             }
             continue;
         }
@@ -1080,11 +1091,11 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                                 cpp_text = cpp_text.substr(0, static_cast<size_t>(cpp_text_w - 1)) + "~";
                             }
                             ic_printf("[gray]%*d | [/]%s%s [gray]|[/] [gray]%*d | [/]%s\n",
-                                st_num_w, st_line_num, st_display.c_str(), st_pad.c_str(),
-                                cpp_num_w, cpp_start, cpp_text.c_str());
+                                st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str(),
+                                cpp_num_w, cpp_start, plain(cpp_text).c_str());
                         } else {
                             ic_printf("[gray]%*d | [/]%s%s [gray]|[/]\n",
-                                st_num_w, st_line_num, st_display.c_str(), st_pad.c_str());
+                                st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str());
                         }
 
                         // Additional C++ lines (blank ST side)
@@ -1095,7 +1106,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                             }
                             std::string blank_left(static_cast<size_t>(half), ' ');
                             ic_printf("%s [gray]|[/] [gray]%*d | [/]%s\n",
-                                blank_left.c_str(), cpp_num_w, cl, cpp_text.c_str());
+                                blank_left.c_str(), cpp_num_w, cl, plain(cpp_text).c_str());
                         }
                     } else {
                         // No C++ mapping — ST line only
@@ -1106,7 +1117,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                         int st_content_len = st_num_w + 3 + static_cast<int>(st_display.size());
                         std::string st_pad(static_cast<size_t>(std::max(0, half - st_content_len)), ' ');
                         ic_printf("[gray]%*d | [/]%s%s [gray]|[/]\n",
-                            st_num_w, st_line_num, st_display.c_str(), st_pad.c_str());
+                            st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str());
                     }
                 }
             } else {
@@ -1114,7 +1125,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 int num_width = 1;
                 { size_t n = to_line; while (n >= 10) { num_width++; n /= 10; } }
                 for (size_t i = from_line; i <= to_line && i <= source_lines.size(); ++i) {
-                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i, source_lines[i - 1].c_str());
+                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i, plain(source_lines[i - 1]).c_str());
                 }
             }
             continue;
@@ -1149,13 +1160,13 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             for (size_t i = 0; i < program_count; ++i) {
                 if (same_name(pn, programs[i].name)) { prog_idx = i; break; }
             }
-            if (prog_idx == SIZE_MAX) { ic_printf("[red]Unknown program: %s[/]\n", pn.c_str()); continue; }
+            if (prog_idx == SIZE_MAX) { ic_printf("[red]Unknown program: %s[/]\n", plain(pn).c_str()); continue; }
             // Find var index
             size_t var_idx = SIZE_MAX;
             for (size_t i = 0; i < programs[prog_idx].var_count; ++i) {
                 if (same_name(vn, programs[prog_idx].vars[i].name)) { var_idx = i; break; }
             }
-            if (var_idx == SIZE_MAX) { ic_printf("[red]Unknown variable: %s in %s[/]\n", vn.c_str(), pn.c_str()); continue; }
+            if (var_idx == SIZE_MAX) { ic_printf("[red]Unknown variable: %s in %s[/]\n", plain(vn).c_str(), pn.c_str()); continue; }
             // Check for duplicates
             bool dup = false;
             for (auto& wp : watch_list) {
@@ -1196,7 +1207,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 int num_width = 1;
                 { size_t n = source_lines.size(); while (n >= 10) { num_width++; n /= 10; } }
                 for (size_t i = 0; i < max_lines; ++i) {
-                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i + 1, source_lines[i].c_str());
+                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i + 1, plain(source_lines[i]).c_str());
                 }
                 if (source_lines.size() > 20) {
                     ic_printf("[gray]  ... (%zu more lines)[/]\n", source_lines.size() - 20);
@@ -1207,7 +1218,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             continue;
         }
 
-        ic_printf("[red]Unknown command: %s[/]. Type [b]help[/] for available commands.\n", cmd.c_str());
+        ic_printf("[red]Unknown command: %s[/]. Type [b]help[/] for available commands.\n", plain(cmd).c_str());
     }
 
     g_comp_state = nullptr;

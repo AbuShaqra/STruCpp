@@ -254,6 +254,37 @@ END_PROGRAM`,
       ]).toEqual([text, 2 * refused.filter((r) => r[1] === text).length]);
     }
     expect(count("Invalid value for INT: 70001")).toBe(1);
-    expect(out.join("\n")).toContain("main.i : INT = 7");
+    expect(count("main.i : INT = 7 [FORCED]")).toBe(1);
+  });
+
+  it("shows brackets and backslashes in a value and in the code as they are", () => {
+    const bin = build(
+      "brackets",
+      `PROGRAM Main
+VAR u : STRING := '[b]x[/] [red]\\\\[y]'; a : ARRAY[0..1] OF INT; b : INT; END_VAR
+b := a[1] + 1;
+END_PROGRAM`,
+    );
+    const text = "'[b]x[/] [red]\\\\[y]'";
+    const out = run(
+      bin,
+      "get main.u",
+      "vars",
+      "watch main.u",
+      "watch list",
+      "dashboard",
+      "set main.u [i]z",
+      "code 3 3",
+      "[b]nope",
+      "get main.[b]q",
+    );
+    expect(out).toContain(`main.u : STRING = ${text}`);
+    expect(
+      out.split(`MAIN.U : STRING = ${text}`).length - 1,
+    ).toBeGreaterThanOrEqual(3);
+    expect(out).toContain("main.u = '[i]z'");
+    expect(out.split("b := a[1] + 1;").length - 1).toBe(2);
+    expect(out).toContain("Unknown command: [b]nope");
+    expect(out).toContain("Unknown variable: [b]q in main");
   });
 });
