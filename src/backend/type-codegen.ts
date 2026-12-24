@@ -121,6 +121,8 @@ export interface TypeCodeGenOptions {
   interfaceClassOf?: ((typeName: string) => string | undefined) | undefined;
   /** Upper-cased names of library enumerations: a field of one gets its `IEC_` wrapper. */
   libraryEnumNames?: ReadonlySet<string> | undefined;
+  /** The library enumeration an upper-cased bare value belongs to, when no name of this unit is it. */
+  libraryEnumOfValue?: ((value: string) => string | undefined) | undefined;
   /** Whether a type name this unit does not declare is a library subrange, held as its raw number. */
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
   /** The C++ of a call or operator in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
@@ -1426,13 +1428,17 @@ export class TypeCodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     const enumEntry = this.enumMemberToType.get(nameUpper);
+    const enumName =
+      enumEntry === undefined
+        ? this.options.libraryEnumOfValue?.(nameUpper)
+        : enumEntry.typeName;
     if (
-      enumEntry?.typeName &&
+      enumName &&
       expr.fieldAccess.length === 0 &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true
     ) {
-      return `${enumEntry.typeName}::${expr.name}`;
+      return `${enumName}::${expr.name}`;
     }
 
     // Enum qualified access: TrafficState.RED → TrafficState::RED

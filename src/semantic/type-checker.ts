@@ -15689,9 +15689,13 @@ export class TypeChecker {
     if (!this.declaresAnyInputs() || isAnyArgument(stmt.value)) return;
     const target = stmt.target;
     if (target.kind !== "VariableExpression") return;
-    const constraint = this.storeTargetDeclaredType(
-      target,
-      scope,
+    // `SUPER.v := x`, `THIS^.v := x` or an inherited `v := x`
+    const own = this.selfAccessDeclaration(target)?.type;
+    const constraint = (
+      this.storeTargetDeclaredType(target, scope) ??
+      (own === undefined
+        ? undefined
+        : resolveAccessType(own, target, this.accessLookup))
     )?.anyConstraint;
     if (constraint === undefined) return;
     const text = this.chainText(target);
@@ -16863,7 +16867,11 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
-    this.validateInterfaceArguments(inputs, expr.arguments, binding);
+    this.validateInterfaceArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      binding,
+    );
     const pointerInputs =
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
     this.markPointerZeroArguments(pointerInputs, expr.arguments, binding);
@@ -16944,7 +16952,7 @@ export class TypeChecker {
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
-      this.refuseArrayConversion(expr, scope);
+      this.refuseCompositeConversion(expr, scope);
       this.checkMeaninglessConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
@@ -22790,14 +22798,32 @@ export class TypeChecker {
         .map((i) => i.name.toUpperCase()),
     );
     const known = new Set(visible.map((i) => i.name.toUpperCase()));
+    const declared = new Map(
+      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
+    );
+    // The libraries' globals no global of the sources hides
+    const globalScope = this.symbolTables.globalScope;
+    for (const symbol of globalScope.getAllSymbols()) {
+      const upper = symbol.name.toUpperCase();
+      if (
+        symbol.kind !== "variable" ||
+        symbol.isGlobal !== true ||
+        known.has(upper) ||
+        !globalScope.definedByLibrary(symbol.name)
+      ) {
+        continue;
+      }
+      known.add(upper);
+      const declaration = symbol.declaration as VarDeclaration | undefined;
+      if (declaration?.type !== undefined)
+        declared.set(upper, declaration.type);
+      if (declaration?.libraryConstant === true) constant.add(upper);
+    }
     // A name declared twice is reported as such; which one is read is moot
     const duplicated = new Set([
       ...duplicates,
       ...outer.map((i) => i.name.toUpperCase()).filter((n) => own.has(n)),
     ]);
-    const declared = new Map(
-      visible.map((i) => [i.name.toUpperCase(), i.decl.type] as const),
-    );
     for (const item of order) {
       const value = item.decl.initialValue;
       if (value === undefined || item.decl.names[0] !== item.name) continue;
@@ -22920,7 +22946,14 @@ export class TypeChecker {
     const shape = this.ast
       ? resolveArrayShapeByName(type.name, this.ast)
       : undefined;
-    return shape !== undefined && shape.dims.every((d) => d !== null);
+    if (shape !== undefined) return shape.dims.every((d) => d !== null);
+    const library = this.symbolTables.lookupType(type.name);
+    const def = library?.declaration?.definition;
+    return (
+      library?.resolvedType?.typeKind === "array" ||
+      def?.kind === "ArrayDefinition" ||
+      (def?.kind === "TypeReference" && (def.arrayDimensions?.length ?? 0) > 0)
+    );
   }
 
   /** Report each cycle of `ordered`, at its first global. */
@@ -29008,7 +29041,14 @@ export class TypeChecker {
     if (valueShape !== undefined) {
       const expanded = this.aliasExpandedShape(valueShape);
       if (expanded.chain.length > 0) {
-        if (this.sameReferenceShape(shape, expanded)) {
+        // An alias of STRING(n) is the string type of its length, on both sides
+        if (
+          this.sameReferenceShape(shape, expanded) ||
+          this.sameReferenceShape(
+            this.stringAliasResolved(shape),
+            this.stringAliasResolved(expanded),
+          )
+        ) {
           // `RFD` vs `REF_TO FDer` resolve to different names but one C++ type
           return declared!.chain.length === 0 || valueShape.chain.length === 0
             ? "alias"
@@ -33302,6 +33342,16 @@ export class TypeChecker {
             input.type.name.toUpperCase()
         ) {
           value.inOutInterfaceHold = input.type.name;
+          if (t !== undefined) {
+            const errorsBefore = this.errors.length;
+            this.checkInterfaceValue(
+              this.interfaceNameOf(input.type.name) ?? input.type.name,
+              t,
+              value,
+              true,
+            );
+            if (this.errors.length > errorsBefore) return;
+          }
         }
       }
     }
@@ -44033,7 +44083,7 @@ export class TypeChecker {
     return method === undefined ? undefined : { method, recorded };
   }
 
-  /** `inputs` with only its elementary (STRING included), library alias and REFERENCE TO in-outs marked; undefined without one. */
+  /** `inputs` with only its elementary (STRING included), interface, library alias and REFERENCE TO in-outs marked; undefined without one. */
   private onlyStringInOuts(
     inputs: CallInput[] | undefined,
   ): CallInput[] | undefined {
@@ -44054,6 +44104,7 @@ export class TypeChecker {
         isStringBase(upper) ||
         this.elementaryTypes[upper] !== undefined ||
         this.libraryAliasDefinition(upper) !== undefined ||
+        this.isInterfaceDeclType(input.type) ||
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
@@ -46324,8 +46375,11 @@ export class TypeChecker {
     return true;
   }
 
+  /** Conversions whose argument is refused as a STRUCT, block or ARRAY. */
+  private readonly refusedConversions = new WeakSet<FunctionCallExpression>();
+
   /** A STRUCT or FUNCTION_BLOCK instance given to a conversion (`TO_INT(s)`). True when refused. */
-  private refuseCompositeConversion(
+  private refuseConvertedInstance(
     expr: FunctionCallExpression,
     nameUpper: string,
     scope: Scope,
@@ -46345,13 +46399,15 @@ export class TypeChecker {
       return false;
     }
     const kind = this.uncomparableOperand(arg.value, scope);
-    // An ARRAY: refuseArrayConversion
+    // An ARRAY: refuseCompositeConversion
     const got =
       this.structValueName(arg.value, arg.value.resolvedType, scope) ??
       (kind !== undefined && "fb" in kind ? kind.fb : undefined);
     if (got === undefined) return false;
+    if (this.refusedConversions.has(expr)) return true;
     const { startLine, startCol, file } = arg.value.sourceSpan;
     const expected = conversion?.fromType ?? "ANY_ELEMENTARY";
+    this.refusedConversions.add(expr);
     this.addError(
       `Argument 'IN' of '${nameUpper}' expects ${expected}, got ${got}`,
       startLine,
@@ -47122,7 +47178,7 @@ export class TypeChecker {
 
     const nameUpper = expr.functionName.toUpperCase();
     if (this.refuseListArguments(expr, nameUpper, scope)) return;
-    if (this.refuseCompositeConversion(expr, nameUpper, scope)) return;
+    if (this.refuseConvertedInstance(expr, nameUpper, scope)) return;
     if (this.refuseStructSelection(expr, nameUpper, scope)) return;
     const desc =
       this.stdRegistry.lookup(nameUpper) ??
@@ -48699,10 +48755,41 @@ export class TypeChecker {
   }
 
   /**
-   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY: a conversion takes one
-   * value, and did not build. An error in every mode.
+   * What a value of `type` is, and what to write, where a conversion cannot
+   * take it: a STRUCT, an instance or an ANY input's descriptor.
    */
-  private refuseArrayConversion(
+  private compositeOperand(type: IECType | undefined): string | undefined {
+    if (type?.typeKind === "reference") {
+      const ref = type as ReferenceType;
+      return ref.isImplicitDeref
+        ? this.compositeOperand(ref.referencedType)
+        : undefined;
+    }
+    if (type === undefined || type.typeKind === "array") return undefined;
+    const name = typeNameUtil(type);
+    const target = this.aliasTarget(name);
+    if (target.toUpperCase() === "__SYSTEM_ANYTYPE") {
+      return "a __SYSTEM.AnyType, the descriptor an ANY input holds: a conversion takes one value; read it through the descriptor's pValue";
+    }
+    const library = this.symbolTables.lookupType(target)?.declaration;
+    if (
+      this.isStructType(target) ||
+      (typeNamed(this.ast, target.toUpperCase()) === undefined &&
+        library?.definition.kind === "StructDefinition")
+    ) {
+      return `of type ${name}: a conversion takes one value; convert a member`;
+    }
+    if (this.isFbTypeName(target) || this.interfaceTypeOf(type)) {
+      return `an instance of ${name}: a conversion takes one value; convert one it gives`;
+    }
+    return undefined;
+  }
+
+  /**
+   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY, a STRUCT, an instance or an
+   * ANY input's descriptor: a conversion takes one value. An error in every mode.
+   */
+  private refuseCompositeConversion(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
@@ -48727,6 +48814,21 @@ export class TypeChecker {
         (this.isEnumGlobalName(value, scope) &&
           this.enumOwning(value.name) !== undefined))
     ) {
+      return;
+    }
+    // A pointer's type may be named by its target: an address converts
+    const what = this.compositeOperand(
+      arg.value.resolvedType ?? this.resolveExprType(arg.value, scope),
+    );
+    if (what !== undefined && !this.yieldsAddress(arg.value, scope)) {
+      if (this.refusedConversions.has(expr)) return;
+      this.refusedConversions.add(expr);
+      this.addError(
+        `Argument 'IN' of '${upper}' is ${what}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
       return;
     }
     if (!this.isArrayValue(arg.value, scope)) return;
