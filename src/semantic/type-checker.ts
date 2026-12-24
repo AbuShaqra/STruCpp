@@ -4729,7 +4729,12 @@ export class TypeChecker {
         form !== undefined &&
         elementLevels > 0 &&
         rank <= 3 &&
-        list.elements.every((e) => e.kind === "ArrayLiteralExpression")
+        list.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+        list.elements.every(
+          (e) =>
+            e.kind === "ArrayLiteralExpression" ||
+            this.initializerLevels.get(e) === elementLevels,
+        )
       ) {
         list.elementsAreArrays = true;
       }
@@ -31033,7 +31038,11 @@ export class TypeChecker {
       arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      arg = this.accessedDeclaredType(bare, scope);
+      const sym = scope.lookup(bare.name);
+      arg =
+        sym?.kind === "constant"
+          ? resolveAccessType(sym.declaration.type, bare, this.accessLookup)
+          : this.accessedDeclaredType(bare, scope);
     }
     if (arg === undefined) return false;
     const valueType =

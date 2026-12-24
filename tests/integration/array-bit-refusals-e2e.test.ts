@@ -332,3 +332,61 @@ END_PROGRAM`),
     ).toEqual([4, 5, 6, 10, 11, 12].map((line) => `${line}: ${message}`));
   });
 });
+
+describe("a constant of the element's ARRAY type beside a list", () => {
+  const main = (
+    decl: string,
+  ): string => `TYPE T : ARRAY[0..1] OF INT; T3 : ARRAY[0..2] OF INT; END_TYPE
+VAR_GLOBAL CONSTANT KT : T := [4,5]; K3 : T3 := [1,2,3]; END_VAR
+PROGRAM Main
+VAR a : ${decl}; END_VAR
+END_PROGRAM`;
+
+  it("must be of that type, a single value is refused", () => {
+    const mixes =
+      "4: Initializer for 'a' mixes nested and flat values. Either give every element its own list, or write the whole array flat.";
+    const bounds =
+      "4: Cannot store ARRAY[0..2] OF INT in a variable of type ARRAY[0..1] OF INT; the bounds differ";
+    for (const [decl, message] of [
+      ["ARRAY[0..1] OF T := [3, [8,9]]", mixes],
+      ["ARRAY[0..1,0..1] OF INT := [KT, [8,9]]", mixes],
+      ["ARRAY[0..1] OF T := [K3, [8,9]]", bounds],
+      ["T := K3", bounds],
+      [
+        "ARRAY[0..1] OF T := [KT, [8,9], KT]",
+        "4: Initializer for 'a' has 3 entries but that dimension holds 2. The extra entries would be discarded.",
+      ],
+    ] as const) {
+      expect(errorsOf(main(decl)), decl).toEqual([message]);
+    }
+  });
+
+  it.skipIf(!hasGpp)("gives each element its own value", () => {
+    expect(
+      run(
+        "constant_beside_list",
+        `TYPE T : ARRAY[0..1] OF INT; TT : ARRAY[0..1] OF T; H : STRUCT m : ARRAY[0..1] OF T := [[1,2],[3,4]]; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT KT : T := [4,5]; KT2 : TT := [KT, [6,7]]; END_VAR
+FUNCTION F : INT
+VAR b : ARRAY[0..1] OF T := [KT, [8,9]]; END_VAR
+F := b[0][1] * 10 + b[1][0];
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR CONSTANT K1 : T := [1,2]; END_VAR
+VAR b : ARRAY[0..2] OF T := [[8,9], 2(K1)]; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : ARRAY[0..1] OF T := [KT, [8,9]]; c : ARRAY[0..1,0..1] OF T := [KT, [1,2], KT, [3,4]]; d : ARRAY[0..1] OF TT := [KT2, [KT,[1]]];
+e : ARRAY[0..1] OF ARRAY[0..1] OF INT := [[8,9], KT]; h1 : H := (m := [KT, [5,6]]); g : ARRAY[0..1,0..1] OF T := [[KT,[1,2]],[[3,4],KT]]; fbi : FB; x : INT; v : T := [7,7]; w : ARRAY[0..1] OF T := [v, [1]]; END_VAR
+x := F();
+END_PROGRAM`,
+        `strucpp::Program_MAIN p; p.run();
+std::cout<<p.X.get(); auto T=[](auto&t){std::cout<<" "<<t[0].get()<<","<<t[1].get();};
+T(p.B[0]);T(p.B[1]);std::cout<<" |";T(p.C(0,0));T(p.C(0,1));T(p.C(1,0));T(p.C(1,1));std::cout<<" |";T(p.D[0][0]);T(p.D[0][1]);T(p.D[1][0]);T(p.D[1][1]);std::cout<<" |";T(p.E[0]);T(p.E[1]);T(p.H1.M[0]);T(p.H1.M[1]);
+std::cout<<" |";T(p.G(0,0));T(p.G(0,1));T(p.G(1,0));T(p.G(1,1));std::cout<<" |";T(p.FBI.B[0]);T(p.FBI.B[1]);T(p.FBI.B[2]);T(p.W[0]);T(p.W[1]);std::cout<<"";`,
+      ),
+    ).toBe(
+      "58 4,5 8,9 | 4,5 1,2 4,5 3,4 | 4,5 6,7 4,5 1,0 | 8,9 4,5 4,5 5,6 | 4,5 1,2 3,4 4,5 | 8,9 1,2 1,2 7,7 1,0",
+    );
+  });
+});
