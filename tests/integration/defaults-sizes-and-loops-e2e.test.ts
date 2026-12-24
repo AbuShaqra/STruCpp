@@ -501,3 +501,48 @@ PROGRAM Main ${externals} VAR ${vars} END_VAR ; END_PROGRAM`;
     );
   }, 30_000);
 });
+
+describe("variables that are too large together", () => {
+  const big = "ARRAY[1..1500000000] OF BYTE";
+  const past = (name: string, size = "3.0"): string[] => [
+    `'${name}' does not fit: the variables of all programs and the globals take ${size} GB, and may take 2.1 GB at most together`,
+  ];
+  const instances = (programs: string): string =>
+    `CONFIGURATION C RESOURCE R1 ON PLC TASK t(INTERVAL := T#10ms, PRIORITY := 1); ${programs} END_RESOURCE END_CONFIGURATION
+PROGRAM Main VAR a : ${big}; END_VAR a[1] := 1; END_PROGRAM
+PROGRAM Other VAR b : ${big}; END_VAR b[1] := 1; END_PROGRAM`;
+
+  it.each(EVERY)("are refused at the first that does not fit (%s)", (_s, o) => {
+    expect(errorsOf(main(`a : ${big}; b : ${big};`, ";"), o)).toEqual(
+      past("b"),
+    );
+    expect(
+      errorsOf(
+        `VAR_GLOBAL g : ${big}; END_VAR\n${main(`a : ${big};`, ";")}`,
+        o,
+      ),
+    ).toEqual(past("a"));
+    expect(
+      errorsOf(
+        `FUNCTION_BLOCK F VAR s : ${big}; END_VAR END_FUNCTION_BLOCK\n` +
+          main("x, y : F;", ";"),
+        o,
+      ),
+    ).toEqual(past("y"));
+    expect(
+      errorsOf(
+        instances("PROGRAM P1 WITH t : Main; PROGRAM P2 WITH t : Main;"),
+        o,
+      ),
+    ).toEqual(past("a"));
+  });
+
+  it("are counted for the instances of the CONFIGURATION, and a VAR_STAT once", () => {
+    expect(errorsOf(instances("PROGRAM P1 WITH t : Main;"))).toEqual([]);
+    const stat = (size: number): string =>
+      `FUNCTION_BLOCK F VAR_STAT s : ARRAY[1..${size}] OF BYTE; END_VAR END_FUNCTION_BLOCK\n` +
+      main("a : ARRAY[1..1000000000] OF BYTE; x, y : F;", ";");
+    expect(errorsOf(stat(900000000), TC)).toEqual([]);
+    expect(errorsOf(stat(1200000000), TC)).toEqual(past("a", "2.2"));
+  });
+});
