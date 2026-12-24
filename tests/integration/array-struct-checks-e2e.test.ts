@@ -580,9 +580,9 @@ END_PROGRAM
     expect(
       refused(main("i := DINT_TO_INT(s); i := TO_INT(s); i := TO_INT(g);")),
     ).toEqual([
-      "Argument 'IN' of 'DINT_TO_INT' expects DINT, got S1",
-      "Argument 'IN' of 'TO_INT' expects ANY_ELEMENTARY, got S1",
-      "Argument 'IN' of 'TO_INT' expects ANY_ELEMENTARY, got G",
+      "Argument 'IN' of 'DINT_TO_INT' is of type S1: a conversion takes one value; convert a member",
+      "Argument 'IN' of 'TO_INT' is of type S1: a conversion takes one value; convert a member",
+      "Argument 'IN' of 'TO_INT' is an instance of G: a conversion takes one value; convert one it gives",
     ]);
   });
 

@@ -9845,8 +9845,8 @@ export class TypeChecker {
       this.thisOperandAsAddress(unparenthesized(expr.right));
     }
     if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
-      this.refuseOwnInstanceOperand(expr.left);
-      this.refuseOwnInstanceOperand(expr.right);
+      const left = this.refuseOwnInstanceOperand(expr.left);
+      if (this.refuseOwnInstanceOperand(expr.right) || left) return undefined;
     }
     if (STRICT_ARITHMETIC_OPS.has(expr.operator)) {
       this.settleNullOperand(expr.left);
@@ -21109,14 +21109,14 @@ export class TypeChecker {
   }
 
   /** `THIS + 1` without pointer_to: THIS is the instance, which no arithmetic takes. */
-  private refuseOwnInstanceOperand(operand: Expression): void {
+  private refuseOwnInstanceOperand(operand: Expression): boolean {
     const bare = unparenthesized(operand);
     if (
       hasFeature(this.features, FEATURES.pointer_to) ||
       this.currentFBName === undefined ||
       !isBareThis(bare)
     ) {
-      return;
+      return false;
     }
     const { startLine, startCol, file } = bare.sourceSpan;
     this.addError(
@@ -21128,6 +21128,7 @@ export class TypeChecker {
       startCol,
       file,
     );
+    return true;
   }
 
   /** The FUNCTION_BLOCK whose instance a call, or a member of its result, gives; a pointer to one is none. */
