@@ -287,4 +287,33 @@ END_PROGRAM`,
     expect(out).toContain("Unknown command: [b]nope");
     expect(out).toContain("Unknown variable: [b]q in main");
   });
+
+  it("runs no cycle for a count that is none", () => {
+    const bin = build(
+      "counts",
+      `PROGRAM Main
+VAR n : INT; END_VAR
+n := n + 1;
+END_PROGRAM`,
+    );
+    const bad = ["0", "-3", "abc", "2x", "1.5", "2 3", "99999999999"];
+    const out = run(
+      bin,
+      ...bad.map((n) => `run ${n}`),
+      "get main.n",
+      "run",
+      "run 2",
+      "step",
+      "get main.n",
+      "code abc",
+      "code 3  3",
+    );
+    expect(out.split("Usage: run [N], where N is 1 or more").length - 1).toBe(
+      bad.length,
+    );
+    expect(out).toMatch(/main\.n : INT = 0\s/);
+    expect(out).toMatch(/main\.n : INT = 4\s/);
+    expect(out).toContain("Usage: code [line] [end]");
+    expect(out.split("n := n + 1;").length - 1).toBe(1);
+  });
 });

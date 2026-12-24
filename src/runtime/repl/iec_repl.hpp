@@ -275,6 +275,11 @@ inline bool parse_integer(const std::string& text, T& out) {
     return true;
 }
 
+/** Reads a count or a line number of a command: a whole number from 1. */
+inline bool parse_count(const std::string& text, int& out) {
+    return parse_integer(text, out) && out >= 1;
+}
+
 inline float text_to_real(const char* text, char** end, float) { return std::strtof(text, end); }
 inline double text_to_real(const char* text, char** end, double) { return std::strtod(text, end); }
 
@@ -960,9 +965,9 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
         // --- run [N] / step ---
         if (cmd == "run" || cmd == "step") {
             int n = 1;
-            if (cmd == "run" && !args_str.empty()) {
-                n = std::atoi(args_str.c_str());
-                if (n < 1) n = 1;
+            if (cmd == "run" && !args_str.empty() && !parse_count(args_str, n)) {
+                ic_println("[red]Usage: run \\[N], where N is 1 or more[/]");
+                continue;
             }
             for (int c = 0; c < n; ++c) {
                 __CURRENT_TIME_NS += common_ticktime;
@@ -1023,20 +1028,24 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             size_t to_line = source_lines.size();
             if (!args_str.empty()) {
                 // Parse "line" or "line end"
-                size_t sp2 = args_str.find(' ');
-                if (sp2 == std::string::npos) {
-                    // Single arg: center ±7 lines around it
-                    int center = std::atoi(args_str.c_str());
-                    if (center < 1) center = 1;
-                    from_line = static_cast<size_t>(center > 7 ? center - 7 : 1);
-                    to_line = static_cast<size_t>(center) + 7;
-                    if (to_line > source_lines.size()) to_line = source_lines.size();
-                } else {
-                    from_line = static_cast<size_t>(std::atoi(args_str.substr(0, sp2).c_str()));
-                    to_line = static_cast<size_t>(std::atoi(args_str.substr(sp2 + 1).c_str()));
-                    if (from_line < 1) from_line = 1;
-                    if (to_line > source_lines.size()) to_line = source_lines.size();
+                const size_t sp2 = args_str.find(' ');
+                const size_t second = args_str.find_first_not_of(' ', sp2);
+                int first_line = 0;
+                int last_line = 0;
+                if (!parse_count(args_str.substr(0, sp2), first_line) ||
+                    (second != std::string::npos && !parse_count(args_str.substr(second), last_line))) {
+                    ic_println("[red]Usage: code \\[line] \\[end], both 1 or more[/]");
+                    continue;
                 }
+                if (second == std::string::npos) {
+                    // One line: with 7 lines around it
+                    from_line = static_cast<size_t>(first_line > 7 ? first_line - 7 : 1);
+                    to_line = static_cast<size_t>(first_line) + 7;
+                } else {
+                    from_line = static_cast<size_t>(first_line);
+                    to_line = static_cast<size_t>(last_line);
+                }
+                if (to_line > source_lines.size()) to_line = source_lines.size();
             }
 
             // Side-by-side display if C++ source and line map are available
