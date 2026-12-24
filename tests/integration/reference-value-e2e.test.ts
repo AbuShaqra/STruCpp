@@ -277,6 +277,56 @@ END_PROGRAM
 `,
     expected: "6 6 0 0 0 0 0 0",
   },
+  {
+    name: "an output captured into a member behind THIS or SUPER of another type",
+    sets: ALL,
+    source: `TYPE U : UINT; END_TYPE
+TYPE S : STRUCT f : INT; g : DINT; u : U; t : STRING(3); l : LDT; END_STRUCT; END_TYPE
+FUNCTION F VAR_OUTPUT a : INT; END_VAR a := 7; END_FUNCTION
+FUNCTION FU VAR_OUTPUT a : UINT; END_VAR a := 6; END_FUNCTION
+FUNCTION FT VAR_OUTPUT a : STRING; END_VAR a := 'abcdef'; END_FUNCTION
+FUNCTION FD VAR_OUTPUT a : DT; END_VAR a := DT#2020-01-01-0:0:0; END_FUNCTION
+FUNCTION_BLOCK K VAR_OUTPUT o : INT; END_VAR o := 9; END_FUNCTION_BLOCK
+FUNCTION_BLOCK B VAR s : S; t : ARRAY[1..2] OF DINT; d : DINT; END_VAR
+METHOD PUBLIC MO VAR_OUTPUT a : INT; END_VAR a := 3; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G EXTENDS B VAR k : K; ss : ARRAY[0..1] OF S; END_VAR
+METHOD PUBLIC M : DINT
+F(a => THIS.s.g); F(a => THIS.t[1]); FU(a => THIS.s.u); FT(a => THIS.s.t); FD(a => THIS.s.l);
+M := s.g + t[1] * 10 + s.u * 100 + LEN(s.t) * 1000;
+IF s.l <> LDT#2020-01-01-0:0:0 THEN M := 0; END_IF;
+END_METHOD
+METHOD PUBLIC N : DINT
+F(a => s.g); F(a => t[2]); F(a => THIS.d); THIS.MO(a => THIS.ss[1].g);
+N := s.g + t[2] * 10 + d * 100 + ss[1].g * 1000;
+END_METHOD
+METHOD PUBLIC O : DINT
+k(o => THIS.s.g); k(o => THIS.t[1]); O := s.g + t[1] * 10; F(a => SUPER.s.g); O := O + s.g * 100;
+END_METHOD
+END_FUNCTION_BLOCK
+${program(
+  "g : G;",
+  "r[0] := DINT_TO_INT(g.M()); r[1] := DINT_TO_INT(g.N()); r[2] := DINT_TO_INT(g.O());",
+)}`,
+    expected: "3677 3777 799 0 0 0 0 0",
+  },
+  {
+    name: "an output captured into a member reached by THIS^ or a REFERENCE TO member",
+    sets: ["twincat3"],
+    source: `TYPE S : STRUCT g : DINT; x : LREAL; END_STRUCT; END_TYPE
+TYPE SR : STRUCT rf : REFERENCE TO DINT; END_STRUCT; END_TYPE
+FUNCTION F VAR_OUTPUT a : INT; END_VAR a := 7; END_FUNCTION
+FUNCTION_BLOCK G VAR s : S; rf : REFERENCE TO DINT; d, e : DINT; sr : SR; p : POINTER TO DINT; END_VAR
+METHOD PUBLIC M : DINT
+rf REF= d; sr.rf REF= e;
+F(a => THIS^.s.g); F(a => THIS^.rf); F(a => THIS^.sr.rf); F(a => THIS^.s.x);
+M := s.g + d * 10 + e * 100 + LREAL_TO_DINT(s.x) * 1000;
+p := ADR(d); d := 0; F(a => THIS^.p^); IF d <> 7 THEN M := 0; END_IF;
+END_METHOD
+END_FUNCTION_BLOCK
+${program("g : G;", "r[0] := DINT_TO_INT(g.M());")}`,
+    expected: "7777 0 0 0 0 0 0 0",
+  },
 ];
 
 describe.skipIf(!hasGpp)("values reached through references", () => {

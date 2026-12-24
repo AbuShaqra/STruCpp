@@ -39638,34 +39638,22 @@ export class TypeChecker {
     scope: Scope,
   ): AccessType | undefined {
     const root = value.name.toUpperCase();
-    if (root === "THIS" || root === "SUPER") {
-      const field = value.fieldAccess[0];
-      if (
-        this.currentFBName === undefined ||
-        value.fieldAccess.length !== 1 ||
-        field === undefined ||
-        value.subscripts.length > 0 ||
-        value.accessChain?.some((s) => s.kind !== "field") === true
-      ) {
-        return undefined;
-      }
-      const owner =
-        root === "THIS"
-          ? this.currentFBName
-          : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
-      const name =
-        owner === undefined
-          ? undefined
-          : this.resolveFieldTypeAnywhere(this.aliasBase(owner), field);
-      return name === undefined ? undefined : { name, referenceKind: "none" };
-    }
-    const sym = scope.lookup(value.name);
+    const sym =
+      root === "THIS" || root === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : (scope.lookup(value.name) ?? this.selfAccessSymbol(value));
     if (sym?.kind !== "variable") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
-    const type = this.hasMemberAccess(value)
+    const reached = this.hasMemberAccess(value)
       ? resolveAccessType(declared.type, value, this.accessLookup)
       : declared.type;
+    // A REFERENCE TO member is its target
+    const type: AccessType | undefined =
+      reached?.referenceKind === "reference_to" &&
+      reached.referenceChain === undefined
+        ? { ...reached, referenceKind: "none" }
+        : reached;
     if (
       type === undefined ||
       type.arrayDimensions !== undefined ||
