@@ -117,6 +117,81 @@ END_PROGRAM
 `,
     expected: "2 3 5 3 7",
   },
+  {
+    name: "ARRAY members of STRUCT and block initializers",
+    shared: `${TYPES}TYPE T3 : ARRAY[0..2] OF D; END_TYPE
+TYPE H : STRUCT f : ARRAY[0..2] OF D; t : T3; m : ARRAY[0..1,0..1] OF D; END_STRUCT END_TYPE
+TYPE HA : ARRAY[0..1] OF H; END_TYPE
+TYPE HX : STRUCT h : H; hh : HA; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR_INPUT a : ARRAY[0..2] OF D; h : H; END_VAR
+VAR PUBLIC hh : HA; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FC EXTENDS FB
+END_FUNCTION_BLOCK
+`,
+    program: `TYPE H2 EXTENDS H : STRUCT z : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+TYPE W : STRUCT h : H := (f := [3]); hs : HA := [(t := [2])]; END_STRUCT END_TYPE
+VAR_GLOBAL gh : H := (f := [6]); END_VAR
+FUNCTION_BLOCK FD EXTENDS FB
+VAR PUBLIC z : ARRAY[0..1] OF D; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION F : DINT
+VAR h : H := (f := [5]); END_VAR
+F := h.f[1];
+END_FUNCTION
+PROGRAM Main
+VAR h : H := (f := [4]); x : HX := (h := (f := [1]), hh := [(f := [2], m := [[1],[2]])]); b : FB := (a := [8], hh := [(f := [4])]); c : FC := (a := [8]); d : FD := (a := [8], z := [4], h := (t := [2])); e : H2 := (f := [1], z := [2]); w : W;
+r : ARRAY[0..15] OF DINT; END_VAR
+r[0] := h.f[0]; r[1] := h.f[1]; r[2] := x.h.f[2]; r[3] := x.hh[0].f[1]; r[4] := x.hh[0].m[1,0]; r[5] := x.hh[0].m[0,1]; r[6] := b.a[1]; r[7] := b.hh[0].f[1]; r[8] := c.a[2];
+r[9] := d.a[1]; r[10] := d.h.t[1]; r[11] := e.f[1]; r[12] := w.h.f[1]; r[13] := w.hs[0].t[1]; r[14] := gh.f[1]; r[15] := F();
+END_PROGRAM
+`,
+    expected: "4 7 7 7 2 7 7 7 7 7 7 7 7 7 7 7",
+  },
+  {
+    name: "TYPE defaults that call a FUNCTION",
+    shared: `FUNCTION KF : INT
+KF := 4;
+END_FUNCTION
+FUNCTION KG : INT
+VAR_INPUT a : INT; END_VAR
+KG := a * 2;
+END_FUNCTION
+VAR_GLOBAL CONSTANT KC : INT := 5; END_VAR
+TYPE S : STRUCT a : INT; b : INT := 2; END_STRUCT END_TYPE
+TYPE TA : INT := KF(); END_TYPE
+TYPE TB : TA; END_TYPE
+TYPE TC : INT := KG(KC) + 1; END_TYPE
+TYPE TL : ARRAY[0..2] OF INT := [KF(), 2, KG(3)]; END_TYPE
+TYPE T2 : ARRAY[0..1,0..1] OF INT := [[KF(), 1], [KG(1), 3]]; END_TYPE
+TYPE TS : S := (a := KF()); END_TYPE
+TYPE TSA : ARRAY[0..1] OF S := [(a := KG(1))]; END_TYPE
+TYPE TR : INT(0..50) := KF(); END_TYPE
+VAR_GLOBAL lg : TA; END_VAR
+FUNCTION_BLOCK FB
+VAR PUBLIC m : TA; a : ARRAY[0..1] OF TA; END_VAR
+END_FUNCTION_BLOCK
+`,
+    program: `VAR_GLOBAL g : TA; ga : ARRAY[0..1] OF TA; END_VAR
+FUNCTION FR : TA
+;
+END_FUNCTION
+FUNCTION_BLOCK FC
+VAR PUBLIC m : TA; END_VAR
+METHOD M1 : INT
+VAR t : TC; END_VAR
+M1 := t;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR kf : INT := 1; x : TB; c : TC; l : TL; l2 : T2; st : TS; sa : TSA; q : TR; a : ARRAY[0..2] OF TA := [1]; b : FB; d : FC; r : ARRAY[0..17] OF DINT; END_VAR
+r[0] := x; r[1] := c; r[2] := l[0]; r[3] := l[2]; r[4] := l2[0,0]; r[5] := l2[1,0]; r[6] := st.a; r[7] := st.b; r[8] := sa[0].a; r[9] := q; r[10] := a[1];
+r[11] := g; r[12] := ga[1]; r[13] := FR(); r[14] := lg; r[15] := b.a[1]; r[16] := d.m; r[17] := d.M1();
+END_PROGRAM
+`,
+    expected: "4 11 4 6 4 2 4 2 2 4 4 4 4 4 4 4 4 11",
+  },
 ];
 
 const TEST_FILE = `SETUP
@@ -185,6 +260,25 @@ describe.skipIf(!hasGpp)("Initial value lists (g++)", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
+  /** What `r` of PROGRAM Main holds after a cycle. */
+  const run = (r: CompileResult, testName: string): string => {
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    return compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName,
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  for (auto& v : p.R) std::cout << v.get() << " ";
+}
+`,
+    }).trim();
+  };
+
   it.each(
     CASES.flatMap((c, i) => [
       { ...c, id: `c${i}s`, where: "the sources" },
@@ -197,25 +291,46 @@ describe.skipIf(!hasGpp)("Initial value lists (g++)", () => {
         where === "a library"
           ? build(program, [library(shared)])
           : build(shared + program);
-      expect(r.errors.map((e) => e.message)).toEqual([]);
-      const out = compileAndRunStandalone({
-        tempDir,
-        pchPath,
-        headerCode: r.headerCode,
-        cppCode: r.cppCode,
-        testName: id,
-        mainCode: `#include <iostream>
-int main() {
-  strucpp::Program_MAIN p;
-  p.run();
-  for (auto& v : p.R) std::cout << v.get() << " ";
-}
-`,
-      });
-      expect(out.trim()).toBe(expected);
+      expect(run(r, id)).toBe(expected);
     },
     180_000,
   );
+
+  it("starts a program's variables at a default two libraries away", () => {
+    const base = library(`FUNCTION KF : INT
+KF := 4;
+END_FUNCTION
+TYPE TA : INT := KF(); END_TYPE
+`);
+    const built = compileStlib(
+      [
+        {
+          fileName: "LB.st",
+          source: `TYPE TB : TA; END_TYPE
+TYPE TC : INT := KF() + 1; END_TYPE
+`,
+        },
+      ],
+      {
+        name: "LB",
+        version: "1.0.0",
+        namespace: "lb",
+        features: FEATURES,
+        dependencies: [base],
+      },
+    );
+    expect(built.errors).toEqual([]);
+    expect(built.warnings ?? []).toEqual([]);
+    const r = build(
+      `PROGRAM Main
+VAR a : TA; b : TB; c : TC; r : ARRAY[0..2] OF DINT; END_VAR
+r[0] := a; r[1] := b; r[2] := c;
+END_PROGRAM
+`,
+      [base, built.archive],
+    );
+    expect(run(r, "two")).toBe("4 4 5");
+  }, 180_000);
 
   it("completes the lists of a test file", () => {
     const r = runE2ETestPipeline({

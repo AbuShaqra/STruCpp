@@ -1714,7 +1714,8 @@ function buildLibraryManifest(
           // The default with its constants' values; a list as written, since a
           // consumer gives its other elements their default
           const asWritten =
-            t.defaultValue && writtenInitializer(t.defaultValue);
+            t.libraryDefault ??
+            (t.defaultValue && writtenInitializer(t.defaultValue));
           const defaultValue =
             asWritten &&
             withConstantValues(

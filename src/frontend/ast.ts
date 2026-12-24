@@ -502,6 +502,8 @@ export interface TypeDeclaration extends ASTNode {
    * `applyTypeDefaults` in the AST builder.
    */
   defaultValue?: Expression;
+  /** The default as a library's archive records it, where a FUNCTION made for it stands for a call. */
+  libraryDefault?: Expression;
   /** Base of `TYPE X EXTENDS Base : STRUCT`; needs the feature struct_extends. */
   extends?: TypeReference;
   /** The EXTENDS keyword of {@link extends}. */
