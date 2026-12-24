@@ -89,7 +89,13 @@
     "var_stat",
     "strict_enumerations",
     "dynamic_creation_attribute",
-    "word_counters"
+    "word_counters",
+    "chained_assignments",
+    "persistent_variables",
+    "address_words",
+    "standard_parameter_names",
+    "pou_header_semicolon",
+    "duration_unit_fractions"
   ],
   "semantics": {}
 }

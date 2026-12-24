@@ -71,6 +71,7 @@ import {
 import type {
   CompilationUnit,
   EnumType,
+  TestFile,
   FunctionCallExpression,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
@@ -115,6 +116,7 @@ import {
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
+import { resolveClauseAliases } from "./semantic/oop-clauses.js";
 import {
   isInputDefaultFunction,
   lowerInputDefaults,
@@ -536,6 +538,47 @@ interface ShadowConflict {
 }
 
 /**
+ * The upper-cased names a test file calls and uses as types; not a call of one
+ * of its own variables.
+ */
+function testFileUses(testFile: TestFile): {
+  calls: Set<string>;
+  types: Set<string>;
+} {
+  const calls = new Set<string>();
+  const types = new Set<string>();
+  const { setup, teardown, testCases } = testFile;
+  const namesOf = (blocks: readonly VarBlock[]): string[] =>
+    blocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    );
+  const shared = setup?.varBlocks ?? [];
+  const parts = [
+    { own: shared, body: [...(setup?.body ?? []), ...(teardown?.body ?? [])] },
+    ...testCases.map((tc) => ({ own: tc.varBlocks, body: tc.body })),
+  ];
+  for (const { own, body } of parts) {
+    const variables = new Set([...namesOf(shared), ...namesOf(own)]);
+    for (const root of [...own, ...body] as ASTNode[]) {
+      walkAST(root, (node) => {
+        if (node.kind === "FunctionCallExpression") {
+          const call = node as FunctionCallExpression;
+          const upper = call.functionName.toUpperCase();
+          if (!variables.has(upper)) calls.add(upper);
+        } else if (node.kind === "TypeReference") {
+          const type = node as TypeReference;
+          types.add(type.name.toUpperCase());
+          if (type.elementTypeName !== undefined) {
+            types.add(type.elementTypeName.toUpperCase());
+          }
+        }
+      });
+    }
+  }
+  return { calls, types };
+}
+
+/**
  * Tree-shake the archives from the names the user's AST references. A name
  * the user declares never seeds a library chunk; a reachable chunk that still
  * depends on one is reported as a conflict and left out.
@@ -547,6 +590,8 @@ function shakeLibraryChunks(
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
   /** Keep each library's global FB_init function (libraryGlobalsFbInitName) and what it needs. */
   fbInit = false,
+  /** Test files whose uses count as the program's. */
+  testFiles: readonly TestFile[] = [],
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
@@ -841,6 +886,10 @@ function shakeLibraryChunks(
   for (const block of ast.globalVarBlocks) walkWith(block, new Set());
   for (const action of ast.actions) walkWith(action, new Set());
   for (const t of ast.referenceArrayAliases ?? []) walkWith(t, new Set());
+  for (const uses of testFiles.map(testFileUses)) {
+    for (const name of uses.calls) referencedNames.add(name);
+    for (const name of uses.types) typeNames.add(name);
+  }
 
   // BFS through the chunk dep graph.
   const reachable = new Set<string>(); // keys: "<library>:<chunk>"
@@ -1360,6 +1409,7 @@ function libraryShadowErrors(
   compilingLibrary = false,
   /** The libraries' global instances run their FB_init. */
   fbInit = false,
+  testFiles: readonly TestFile[] = [],
 ): CompileError[] {
   const needer = compilingLibrary
     ? "the library being compiled needs"
@@ -1397,8 +1447,20 @@ function libraryShadowErrors(
     ...clashErrors,
     ...missingErrors,
     ...staleReexportErrors(archives),
-    ...libraryOverrideErrors(shake.overrideConflicts, archives),
-    ...libraryShadowErrorsOnly(ast, archives, compilingLibrary),
+    ...libraryOverrideErrors(
+      testFiles.length === 0 || blocked.size === 0
+        ? shake.overrideConflicts
+        : shakeLibraryChunks(
+            ast,
+            archives,
+            userDeclaredNames(ast, archives),
+            blocked,
+            fbInit,
+            testFiles,
+          ).overrideConflicts,
+      archives,
+    ),
+    ...libraryShadowErrorsOnly(ast, archives, compilingLibrary, testFiles),
   ];
 }
 
@@ -1457,6 +1519,7 @@ function libraryShadowErrorsOnly(
   archives: StlibArchive[],
   /** A library being compiled: its own declaration wins over a dependency's of the name. */
   compilingLibrary = false,
+  testFiles: readonly TestFile[] = [],
 ): CompileError[] {
   const shadowed = userDeclaredNames(ast, archives);
   if (shadowed.size === 0) return [];
@@ -1466,7 +1529,15 @@ function libraryShadowErrorsOnly(
   const errors: CompileError[] = [];
   const reported = new Set<string>();
   const declaredNames = libraryDeclaredCppNames(archives);
-  for (const c of shakeLibraryChunks(ast, archives, shadowed).conflicts) {
+  const { conflicts } = shakeLibraryChunks(
+    ast,
+    archives,
+    shadowed,
+    undefined,
+    undefined,
+    testFiles,
+  );
+  for (const c of conflicts) {
     // The name written in the sources, not a C++ name of its own
     const written = declaredNames.get(c.name.toUpperCase()) ?? c.name;
     const key = written.toUpperCase();
@@ -2995,6 +3066,29 @@ function runPipeline(
       }
       return undefined;
     };
+    // After the namespaces, before any pass follows an EXTENDS chain
+    resolveClauseAliases(
+      ast,
+      (upper) => {
+        for (const { manifest } of mergedOptions.libraries ?? []) {
+          const type = manifest.types.find(
+            (t) =>
+              t.name.toUpperCase() === upper ||
+              t.cppName?.toUpperCase() === upper,
+          );
+          if (type?.kind === "alias") return type.baseType;
+        }
+        return undefined;
+      },
+      (upper) =>
+        (mergedOptions.libraries ?? []).some(({ manifest }) =>
+          [...manifest.functionBlocks, ...(manifest.interfaces ?? [])].some(
+            (d) =>
+              d.name.toUpperCase() === upper ||
+              d.cppName?.toUpperCase() === upper,
+          ),
+        ),
+    );
     // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
     const loweringErrors = [
@@ -3060,6 +3154,16 @@ function runPipeline(
               dialect.features,
               FEATURES.named_global_lists,
             ),
+            ...(hasFeature(dialect.features, FEATURES.enum_integer_ops)
+              ? {}
+              : {
+                  enumOperationRefusal: (construct: string): string =>
+                    featureRefusalMessage(
+                      FEATURES.enum_integer_ops,
+                      construct,
+                      profilesWithFeature(dialect, FEATURES.enum_integer_ops),
+                    ),
+                }),
             ...(hasFeature(dialect.features, FEATURES.string_length_expressions)
               ? {}
               : {
@@ -3165,6 +3269,14 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.repeated_named_args)
           ? warnings
           : undefined,
+        hasFeature(dialect.features, FEATURES.standard_parameter_names)
+          ? undefined
+          : (construct): string =>
+              featureRefusalMessage(
+                FEATURES.standard_parameter_names,
+                construct,
+                profilesWithFeature(dialect, FEATURES.standard_parameter_names),
+              ),
       ),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&
@@ -3613,6 +3725,7 @@ function runPipeline(
       new Set(duplicateNames.map((d) => d.name.toUpperCase())),
       mergedOptions.cppNamesAsDeclared === true,
       hasFeature(dialect.features, FEATURES.fb_init),
+      mergedOptions.testFiles,
     ),
   );
   const primaryFile = mergedOptions.fileName ?? "main.st";

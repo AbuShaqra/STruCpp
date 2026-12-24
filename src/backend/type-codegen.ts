@@ -1264,6 +1264,10 @@ export class TypeCodeGenerator {
       case "ParenthesizedExpression":
         return parenthesizedCpp(expr, this.expressionToCpp(expr.expression));
       case "FunctionCallExpression":
+        if (expr.constantValue !== undefined) {
+          const constant = pastDintConstantCpp(expr, this.untypedConstants);
+          if (constant !== undefined) return constant;
+        }
         // `NOT (x)` is parsed as a call: it is the operator NOT on x
         {
           const notType = untypedNotTarget(expr);

@@ -46,7 +46,10 @@ FUNCTION_BLOCK B1 VAR x : INT; END_VAR END_FUNCTION_BLOCK
 it.each([
   ["K1", "AND takes bit strings or BOOL (ANY_BIT"],
   ["K2", "AND takes bit strings or BOOL (ANY_BIT"],
-  ["K3", "Operator 'AND' cannot be applied to the enumeration EA"],
+  [
+    "K3",
+    "'AND' on the enumeration value 'K3' in a constant needs the feature enum_integer_ops",
+  ],
   ["K4", undefined],
 ])("iec-3: a library's %s in ARRAY[0..K AND 4]", (name, message) => {
   const lib = library(

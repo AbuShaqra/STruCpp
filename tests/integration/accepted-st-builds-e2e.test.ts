@@ -90,7 +90,7 @@ ${main("x : S;")}`,
       refused("K", "a constant"),
     ]);
     expect(errors(type + main("x, y : T;"))).toEqual([
-      refused("K", "a constant"),
+      "Cannot call 'K': a value of type 'INT' is not a function block instance",
     ]);
   });
 

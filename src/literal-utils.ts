@@ -207,13 +207,20 @@ export function exactIntegerValue(expr: Expression): bigint | undefined {
 
 /**
  * The exact value of an untyped integer constant expression (untyped literals,
- * parentheses, unary +/- and + - * /, ** by a non-negative exponent), and
+ * a call the type checker gave a `constantValue`,
+ * parentheses, unary +/- and + - * / MOD, ** by a non-negative exponent), and
  * whether it or any part of it lies outside DINT. Undefined for anything else,
- * a division by 0, or a power outside 64 bits. With `realPowersExcluded`, a
+ * a division by 0, or a value outside 64 bits that a power gives. With `realPowersExcluded`, a
  * `**` the type checker marked as a real power (stored in a REAL or LREAL)
  * is not one.
  */
-export type UntypedIntegerValue = { value: bigint; pastDint: boolean };
+const MAX_POWER_BITS = 256;
+export type UntypedIntegerValue = {
+  value: bigint;
+  pastDint: boolean;
+  /** A power in it lies outside 64 bits. */
+  widePower?: boolean;
+};
 type UntypedIntegerMap = WeakMap<Expression, UntypedIntegerValue | null>;
 /** Per-compilation caches, one for each `realPowersExcluded` mode. */
 export interface UntypedIntegerCache {
@@ -234,6 +241,8 @@ export function untypedIntegerConstant(
         ? cache.excluded
         : cache.plain;
   const outside = (v: bigint): boolean => v > 2147483647n || v < -2147483648n;
+  const outside64 = (v: bigint): boolean =>
+    v > IEC_INTEGER_MAX || v < IEC_INTEGER_MIN;
   const literal = (e: Expression): Res => {
     if (e.kind !== "LiteralExpression") return undefined;
     if (e.literalType !== "INT" || (e.typePrefix ?? "") !== "") {
@@ -272,6 +281,11 @@ export function untypedIntegerConstant(
     if (top.phase === 0) {
       if (e.kind === "LiteralExpression") {
         pop(literal(e));
+      } else if (
+        e.kind === "FunctionCallExpression" &&
+        e.constantValue !== undefined
+      ) {
+        pop({ value: BigInt(e.constantValue), pastDint: true });
       } else if (e.kind === "ParenthesizedExpression") {
         if (e.foldedConstant === true) {
           // A named constant of a declared type
@@ -315,6 +329,7 @@ export function untypedIntegerConstant(
         continue;
       }
       let value: bigint;
+      let widePower = l.widePower === true || r.widePower === true;
       switch (e.operator) {
         case "+":
           value = l.value + r.value;
@@ -332,6 +347,13 @@ export function untypedIntegerConstant(
           }
           value = l.value / r.value;
           break;
+        case "MOD":
+          if (r.value === 0n) {
+            pop(undefined);
+            continue;
+          }
+          value = l.value % r.value;
+          break;
         case "**": {
           if (r.value < 0n) {
             pop(undefined);
@@ -340,23 +362,28 @@ export function untypedIntegerConstant(
           if (l.value >= -1n && l.value <= 1n) {
             value = r.value % 2n === 0n ? l.value * l.value : l.value;
             if (r.value === 0n) value = 1n;
-          } else if (r.value > 64n) {
+          } else if (r.value > BigInt(MAX_POWER_BITS)) {
             pop(undefined);
             continue;
           } else {
             value = l.value ** r.value;
           }
-          if (value > IEC_INTEGER_MAX || value < IEC_INTEGER_MIN) {
+          if (BigInt.asIntN(MAX_POWER_BITS, value) !== value) {
             pop(undefined);
             continue;
           }
+          widePower ||= outside64(value);
           break;
         }
         default:
           pop(undefined);
           continue;
       }
-      pop({ value, pastDint: l.pastDint || r.pastDint || outside(value) });
+      pop({
+        value,
+        pastDint: l.pastDint || r.pastDint || outside(value),
+        ...(widePower ? { widePower } : {}),
+      });
       continue;
     }
     // phase 3: parenthesized or unary operand ready
@@ -366,12 +393,14 @@ export function untypedIntegerConstant(
       pop(inner);
     } else if (e.kind === "UnaryExpression" && inner !== undefined) {
       const value = e.operator === "-" ? -inner.value : inner.value;
-      pop({ value, pastDint: inner.pastDint || outside(value) });
+      pop({ ...inner, value, pastDint: inner.pastDint || outside(value) });
     } else {
       pop(undefined);
     }
   }
-  return have ? result : undefined;
+  return result?.widePower === true && outside64(result.value)
+    ? undefined
+    : result;
 }
 
 /** The `$` escapes of Ed. 3 Table 6 that name one character. */

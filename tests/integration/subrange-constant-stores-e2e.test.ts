@@ -35,9 +35,9 @@ const TYPES = `TYPE E1 : INT (1 + 1..2 * 5); L1 : INT (2..10); P2 : INT (2..2 **
 END_TYPE
 `;
 
-/** The generated body of PROGRAM Main holding `body`. */
-const bodyOf = (body: string): string => {
-  const result = compile(
+/** PROGRAM Main holding `body`, compiled. */
+const main = (body: string): ReturnType<typeof compile> =>
+  compile(
     `${TYPES}FUNCTION FE : E1 VAR_INPUT v : INT; END_VAR FE := 1 + 2; END_FUNCTION
 PROGRAM Main
 VAR x : E1; y : L1; p : P2; b : BIG; zal : AL; s : ST; v : INT := 3;
@@ -46,6 +46,9 @@ ${body}
 END_PROGRAM`,
     { libraries: [library()] },
   );
+
+const bodyOf = (body: string): string => {
+  const result = main(body);
   expect(result.errors).toEqual([]);
   return result.cppCode;
 };
@@ -69,18 +72,20 @@ describe("a constant stored into a subrange (codegen)", () => {
     expect(cpp).not.toContain("iec_subrange_store(");
   });
 
+  it.each(["p := 17;", "x := v;", "x := v + 1;", "zlx := v;", "zlh := 5;"])(
+    "keeps the run-time check: %s",
+    (body) => {
+      expect(bodyOf(body)).toContain("iec_subrange_store(");
+    },
+  );
+
   it.each([
-    "x := 11;",
-    "x := 1 + 0;",
-    "y := 2 - 4;",
-    "p := 17;",
-    "x := v;",
-    "x := v + 1;",
-    "zlx := 5 * 4;",
-    "zlx := v;",
-    "zlh := 5;",
-  ])("keeps the run-time check: %s", (body) => {
-    expect(bodyOf(body)).toContain("iec_subrange_store(");
+    ["x := 11;", "The value 11 is outside the subrange 2..10 of 'x'"],
+    ["x := 1 + 0;", "The value 1 is outside the subrange 2..10 of 'x'"],
+    ["y := 2 - 4;", "The value -2 is outside the subrange 2..10 of 'y'"],
+    ["zlx := 5 * 4;", "The value 20 is outside the subrange 2..10 of 'zlx'"],
+  ])("is refused out of range: %s", (body, message) => {
+    expect(main(body).errors.map((e) => e.message)).toEqual([message]);
   });
 });
 
@@ -88,7 +93,7 @@ const PROGRAM = `${TYPES}PROGRAM Main
 VAR x : E1; b : BIG; l : LX; p : L1; v : INT := 11; END_VAR
 x := 1 + 3; b := 5000000000 + 1; l := 2 * 5; p := 2 ** 3;
 END_PROGRAM
-PROGRAM Bad1 VAR x : E1; END_VAR x := 2 * 6; END_PROGRAM
+PROGRAM Bad1 VAR x : E1; v : INT := 12; END_VAR x := v; END_PROGRAM
 PROGRAM Bad2 VAR l : LX; v : INT := 11; END_VAR l := v; END_PROGRAM`;
 
 const MAIN = `#include <iostream>

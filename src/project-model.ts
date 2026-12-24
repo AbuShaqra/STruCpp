@@ -1564,7 +1564,8 @@ export class ProjectModelBuilder {
         `Task '${task.name}' ${message}`,
         span.startLine,
         span.startCol,
-        span.file ?? task.sourceSpan.file,
+        // A property's own span names no file
+        task.sourceSpan.file,
       );
     /** The constant of `expr`, reported when it has none or is of another kind. */
     const constantOf = (

@@ -70,6 +70,7 @@ describe("TASK properties", () => {
         messages.map((m) => expect.stringContaining(m)),
       );
       expect(errors[0]?.line).toBe(14);
+      expect(errors[0]?.file).toBe("main.st");
     });
   }
 

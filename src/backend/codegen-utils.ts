@@ -84,43 +84,6 @@ export function divisionOperands(
       ];
 }
 
-/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
-export function dividesMixedSigns(expr: Expression): boolean {
-  switch (expr.kind) {
-    case "ParenthesizedExpression":
-      return dividesMixedSigns(expr.expression);
-    case "UnaryExpression":
-      return expr.operator !== "NOT" && dividesMixedSigns(expr.operand);
-    case "BinaryExpression":
-      return (
-        expr.divideAs !== undefined ||
-        (["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
-          (dividesMixedSigns(expr.left) || dividesMixedSigns(expr.right)))
-      );
-    case "FunctionCallExpression":
-      return (
-        expr.comparisonOperator !== undefined &&
-        dividesMixedSigns(expr.comparisonOperator)
-      );
-    default:
-      return false;
-  }
-}
-
-/** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
-export function isNegation(expr: Expression): boolean {
-  if (expr.kind === "ParenthesizedExpression") {
-    return isNegation(expr.expression);
-  }
-  if (expr.kind === "FunctionCallExpression") {
-    return (
-      expr.comparisonOperator !== undefined &&
-      isNegation(expr.comparisonOperator)
-    );
-  }
-  return expr.kind === "UnaryExpression" && expr.operator === "-";
-}
-
 /** True when `expr` is an unparenthesised comparison. */
 export function isComparisonExpr(expr: Expression): boolean {
   return expr.kind === "BinaryExpression" && isComparison(expr.operator);
