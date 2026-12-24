@@ -147,7 +147,7 @@ describe("the values of an enumeration", () => {
     ["(A, B := 1.5)", "'B'", "REAL"],
     ["(A, B := 1.0 + 1)", "'B'", "REAL"],
     ["(A := TRUE, B)", "'A'", "BOOL"],
-    ["(A := 1 > 0, B)", "'A'", "BOOL"],
+    ["(A := NOT TRUE, B)", "'A'", "BOOL"],
     ["(A := T#5ms)", "'A'", "TIME"],
     ["(A := 'a')", "'A'", "STRING"],
     ["(A := D#2020-01-01)", "'A'", "DATE"],
@@ -435,4 +435,139 @@ PROGRAM Main VAR e : E; ok : BOOL; END_VAR ok := EQ(e, B); END_PROGRAM
 `),
     ).toEqual(["Ambiguous enum member 'B' — qualify as 'E' or 'X'"]);
   });
+});
+
+describe("VAR_EXTERNAL of an enumeration or subrange written in place", () => {
+  const configuration = (globals: string): string => `CONFIGURATION Cfg
+VAR_GLOBAL ${globals} END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p WITH T1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "is the type of a global written alike (%s)",
+    (_name, options) => {
+      expect(
+        run(
+          `VAR_GLOBAL CONSTANT K : INT := 4; END_VAR
+TYPE S : INT(1..4); END_TYPE
+VAR_GLOBAL s : INT(1..K) := 2; e, f : (X1, Y1) := Y1; g : (Z1 := K, Z2) := Z2; n : S := 4; u : INT(1..4); END_VAR
+FUNCTION_BLOCK FB
+VAR_EXTERNAL e : (X1, Y1); s : INT(1..4); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : BOOL M := e = Y1; END_METHOD
+s := 3; e := X1; o := TO_INT(e) * 10 + s;
+END_FUNCTION_BLOCK
+FUNCTION FU : INT
+VAR_EXTERNAL e : (X1, Y1); END_VAR
+e := Y1; FU := TO_INT(e);
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL e, f : (X1, Y1); g : (Z1 := 4, Z2 := 5); s : INT(1..4); n : INT(1..4); u : S; END_VAR
+VAR fb1 : FB; r : ARRAY[0..6] OF INT; END_VAR
+fb1(); r[0] := fb1.o; r[1] := TO_INT(fb1.M()); r[2] := FU();
+CASE e OF X1: r[3] := 1; Y1: r[3] := 2; END_CASE
+r[4] := TO_INT(f); r[5] := TO_INT(g); r[6] := s * 100 + n * 10 + u;
+END_PROGRAM
+`,
+          [0, 1, 2, 3, 4, 5, 6].map((i) => `prog.R[${i}].get()`),
+          options,
+        ),
+      ).toBe("3 0 1 2 1 5 341");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "is the type of a CONFIGURATION's and a library's global (%s)",
+    (_name, options) => {
+      const result = compile(
+        `${configuration("s : INT(1..4) := 2; t : (red, green);")}PROGRAM Main
+VAR_EXTERNAL s : INT(1..4); t : (red, green); END_VAR
+s := 4;
+CASE t OF red: t := green; green: t := red; END_CASE
+END_PROGRAM
+`,
+        { headerFileName: "generated.hpp", ...options },
+      );
+      expect(result.errors).toEqual([]);
+      expect(
+        compileAndRunStandalone({
+          tempDir: dir,
+          pchPath,
+          headerCode: result.headerCode,
+          cppCode: result.cppCode,
+          testName: `enumdecl_${runs++}`,
+          mainCode: `int main() { return 0; }`,
+        }),
+      ).toBe("");
+      const libraries = [
+        library(
+          `TYPE S : INT(1..4); END_TYPE
+VAR_GLOBAL s : INT(1..4) := 2; t : (red, green) := green; n : S := 3; END_VAR`,
+          options,
+        ),
+      ];
+      expect(
+        run(
+          `PROGRAM Main
+VAR_EXTERNAL s : INT(1..4); t : (red, green); n : INT(1..4); END_VAR
+VAR r : INT; END_VAR
+r := s * 100 + TO_INT(t) * 10 + n;
+END_PROGRAM
+`,
+          ["prog.R.get()"],
+          { ...options, libraries },
+        ),
+      ).toBe("213");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "holds for the element of an ARRAY",
+    () => {
+      expect(
+        run(
+          `VAR_GLOBAL c : ARRAY[0..2] OF (X1, Y1); d : ARRAY[0..1] OF INT(2..4); END_VAR
+PROGRAM Main
+VAR_EXTERNAL c : ARRAY[0..2] OF (X1, Y1); d : ARRAY[0..1] OF INT(2..4); END_VAR
+VAR r : INT; END_VAR
+c[1] := Y1; r := TO_INT(c[1]) * 10 + d[1];
+END_PROGRAM
+`,
+          ["prog.R.get()"],
+          TWINCAT,
+        ),
+      ).toBe("12");
+    },
+    120_000,
+  );
+
+  it.each([
+    ["INT(1..4)", "INT(1..5)", "INT(1..4)", "INT(1..5)"],
+    ["INT(1..4)", "INT", "INT(1..4)", "INT"],
+    ["INT(1..4)", "DINT(1..4)", "INT(1..4)", "DINT(1..4)"],
+    ["(X1, Y1)", "(Y1, X1)", "(X1, Y1)", "(Y1, X1)"],
+    ["(X1, Y1)", "(X1, Y1 := 5)", "(X1, Y1)", "(X1, Y1 := 5)"],
+    ["(X1, Y1)", "INT", "(X1, Y1)", "INT"],
+    ["E", "(P1, P2)", "E", "(P1, P2)"],
+    ["A", "ARRAY[0..3] OF INT", "A", "ARRAY[0..3] OF INT"],
+  ])(
+    "refuses a global %s declared %s, as written",
+    (global, ext, want, got) => {
+      const types = "TYPE E : (P1, P2); A : ARRAY[0..3] OF INT; END_TYPE\n";
+      const main = `PROGRAM Main VAR_EXTERNAL c : ${ext}; END_VAR END_PROGRAM\n`;
+      const message = `Type mismatch for VAR_EXTERNAL 'c' in program 'Main': expected '${want}' but found '${got}'`;
+      expect(
+        errorsInEverySet(`${types}VAR_GLOBAL c : ${global}; END_VAR\n${main}`),
+      ).toEqual([message]);
+      expect(
+        errorsInEverySet(`${types}${configuration(`c : ${global};`)}${main}`),
+      ).toEqual([message]);
+    },
+  );
 });

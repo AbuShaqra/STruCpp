@@ -2381,8 +2381,9 @@ class BoundResolver {
       case "UnaryExpression":
         return this.nonIntegerType(expr.operand);
       case "BinaryExpression":
+        // A comparison is folded to 0 or 1
         return /^(=|<>|<|>|<=|>=)$/.test(expr.operator)
-          ? "BOOL"
+          ? undefined
           : (this.nonIntegerType(expr.left) ?? this.nonIntegerType(expr.right));
       case "VariableExpression": {
         if (this.ownValue(expr) === undefined) {

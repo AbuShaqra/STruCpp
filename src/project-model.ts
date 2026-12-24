@@ -31,9 +31,16 @@ import { ELEMENTARY_TYPES } from "./semantic/type-utils.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
 import type {
   LibraryGlobalEntry,
+  LibraryTypeEntry,
   StlibArchive,
 } from "./library/library-manifest.js";
 import { declarationNamed } from "./frontend/declaration-index.js";
+import {
+  subrangeText,
+  writtenTypeName,
+  type TypeLookup,
+} from "./frontend/inline-type-text.js";
+import { buildLibraryTypeDefinition } from "./library/library-loader.js";
 
 /** Names no TYPE, FUNCTION_BLOCK or INTERFACE may take (CHAR and WCHAR are free in TwinCAT). */
 const RESERVED_TYPE_NAMES: ReadonlySet<string> = new Set(
@@ -436,16 +443,19 @@ function referenceText(
 }
 
 /** An inline ARRAY type for a message. */
-function arrayTypeText(type: ArrayShape): string {
-  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${referenceText(type.elementReferenceChain)}${stringTypeText(elementOf(type))}`;
+function arrayTypeText(type: ArrayShape, typeOf: TypeLookup): string {
+  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${referenceText(type.elementReferenceChain)}${stringTypeText(elementOf(type), typeOf)}`;
 }
 
 /** The type of a global or a VAR_EXTERNAL, its reference levels included, for a message. */
-function declaredTypeText(type: Omit<ExternalTarget, "configName">): string {
+function declaredTypeText(
+  type: Omit<ExternalTarget, "configName">,
+  typeOf: TypeLookup,
+): string {
   const target =
     type.arrayDimensions !== undefined && type.elementTypeName !== undefined
-      ? arrayTypeText(type)
-      : stringTypeText(type);
+      ? arrayTypeText(type, typeOf)
+      : stringTypeText(type, typeOf);
   return referenceText(type.referenceChain, type.referenceKind) + target;
 }
 
@@ -476,13 +486,25 @@ function stringLengthsDiffer(
 }
 
 /** `STRING(n)` as declared, for a mismatch message. */
-function stringTypeText(decl: {
-  typeName: string;
-  maxLength?: number | string;
-}): string {
+function stringTypeText(
+  decl: { typeName: string; maxLength?: number | string },
+  typeOf: TypeLookup,
+): string {
   return decl.maxLength !== undefined
     ? `${decl.typeName}(${decl.maxLength})`
-    : decl.typeName;
+    : writtenTypeName(decl.typeName, typeOf);
+}
+
+/** Whether `a` and `b` name one type, or two subranges of one base and range. */
+function sameTypeNames(
+  a: string,
+  b: string,
+  types: readonly TypeDeclaration[],
+  typeOf: TypeLookup,
+): boolean {
+  if (sameInlineElementTypes(a, b, types)) return true;
+  const range = subrangeText(a, typeOf);
+  return range !== undefined && range === subrangeText(b, typeOf);
 }
 
 /** The types of a VAR_EXTERNAL and its global for a mismatch message, or undefined when they agree. */
@@ -490,17 +512,18 @@ function externalMismatch(
   target: Omit<ExternalTarget, "configName">,
   ext: Omit<ExternalTarget, "configName">,
   types: readonly TypeDeclaration[],
+  typeOf: TypeLookup,
   constants: LengthConstants,
 ): string | undefined {
   if (
-    sameInlineElementTypes(target.typeName, ext.typeName, types) &&
+    sameTypeNames(target.typeName, ext.typeName, types, typeOf) &&
     !referenceLevelsDiffer(target, ext) &&
     !stringLengthsDiffer(target, ext, constants) &&
     !arrayShapesDiffer(target, ext, constants)
   ) {
     return undefined;
   }
-  return `expected '${declaredTypeText(target)}' but found '${declaredTypeText(ext)}'`;
+  return `expected '${declaredTypeText(target, typeOf)}' but found '${declaredTypeText(ext, typeOf)}'`;
 }
 
 /**
@@ -669,6 +692,23 @@ export class ProjectModelBuilder {
     { entry: LibraryGlobalEntry; library: string }
   >();
   private readonly lengthConstants: LengthConstants;
+  /** Types of the loaded libraries, by upper-case name. */
+  private libraryTypes = new Map<string, LibraryTypeEntry>();
+  /** The declaration of a type of the sources, else of a library. */
+  private readonly typeOf: TypeLookup = (name) => {
+    const upper = name.toUpperCase();
+    const own = declarationNamed(this.unit?.types, upper);
+    if (own !== undefined) return own;
+    const entry = this.libraryTypes.get(upper);
+    if (entry === undefined) return undefined;
+    const { subrangeLow: low, subrangeHigh: high } = entry;
+    return {
+      definition: buildLibraryTypeDefinition(entry),
+      ...(low !== undefined
+        ? { librarySubrange: { low, ...(high !== undefined ? { high } : {}) } }
+        : {}),
+    };
+  };
 
   constructor(globalConstants: Readonly<Record<string, number>> = {}) {
     this.lengthConstants = new Map(
@@ -687,7 +727,12 @@ export class ProjectModelBuilder {
     this.errors = [];
     this.warnings = [];
     this.libraryGlobals = new Map();
+    this.libraryTypes = new Map();
     for (const archive of libraries) {
+      for (const type of archive.manifest.types) {
+        const key = type.name.toUpperCase();
+        if (!this.libraryTypes.has(key)) this.libraryTypes.set(key, type);
+      }
       for (const entry of archive.manifest.globals ?? []) {
         const key = entry.name.toUpperCase();
         if (!this.libraryGlobals.has(key)) {
@@ -1371,6 +1416,7 @@ export class ProjectModelBuilder {
       fileScope,
       ext,
       this.unit?.types ?? [],
+      this.typeOf,
       this.lengthConstants,
     );
     if (mismatch !== undefined) {
@@ -1418,6 +1464,7 @@ export class ProjectModelBuilder {
       target,
       ext,
       this.unit?.types ?? [],
+      this.typeOf,
       this.lengthConstants,
     );
     if (mismatch !== undefined) {
@@ -1552,6 +1599,7 @@ export class ProjectModelBuilder {
           globalVar,
           ext,
           this.unit?.types ?? [],
+          this.typeOf,
           this.lengthConstants,
         );
         if (mismatch !== undefined) {
