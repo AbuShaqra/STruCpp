@@ -320,6 +320,18 @@ describe.each(FORMATS)("CODESYS %s import keeps all text", (_name, build) => {
       namespace: "l",
     });
     expect(compiled.errors).toEqual([]);
+    const refused = compileStlib(r.sources.slice(2), {
+      name: "l",
+      version: "1.0.0",
+      namespace: "l",
+    });
+    expect(refused.errors).toHaveLength(1);
+    expect(refused.errors[0]).toMatchObject({
+      file: "Public.st",
+      suggestion: expect.stringContaining(
+        "`PUBLIC` is a keyword of IEC 61131-3",
+      ) as string,
+    });
   });
 
   it("a body without a declaration is named", async () => {

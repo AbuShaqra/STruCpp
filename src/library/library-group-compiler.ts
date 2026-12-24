@@ -99,6 +99,7 @@ function toGroupError(
     column: error.column,
   };
   if (error.file !== undefined) entry.file = error.file;
+  if (error.suggestion !== undefined) entry.suggestion = error.suggestion;
   if (error.library !== undefined) entry.library = error.library;
   else {
     const library = ownership?.ownerOfFile(error.file);

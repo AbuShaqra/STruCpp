@@ -228,6 +228,7 @@ function toDiagnostic(
     severity,
     ...(err.file ? { file: err.file } : {}),
     ...(err.library ? { library: err.library } : {}),
+    ...(err.suggestion !== undefined ? { suggestion: err.suggestion } : {}),
   };
 }
 
