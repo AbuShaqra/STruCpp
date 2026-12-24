@@ -385,3 +385,67 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("An address given to a conversion", () => {
+  const block = (body: string): string => `FUNCTION_BLOCK B
+VAR_OUTPUT o : ARRAY[0..9] OF LINT; END_VAR
+VAR p : POINTER TO B; q, q2 : POINTER TO INT; a : ARRAY[0..9] OF INT; n : INT := 4; l : LWORD; s, s2 : STRING; END_VAR
+METHOD PUBLIC M : LWORD M := TO_LWORD(THIS); END_METHOD
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR r : ARRAY[0..9] OF LINT; b1 : B; i : INT; END_VAR
+b1(); FOR i := 0 TO 9 DO r[i] := b1.o[i]; END_FOR; END_PROGRAM
+`;
+  for (const [set, dialect] of SETS) {
+    it.skipIf(!hasGpp)(`is its number (${set})`, () => {
+      const body = `p := THIS; q := ADR(a); q2 := ADR(a[3]); l := TO_LWORD(q);
+IF TO_LWORD(THIS) = TO_LWORD(p) AND M() = TO_LWORD(ADR(THIS)) AND TO_ULINT((THIS)) = TO_ULINT(p) THEN o[0] := 1; END_IF;
+o[1] := TO_LINT(TO_LWORD(q + 8)) - TO_LINT(l);
+o[2] := TO_LINT(TO_ULINT(q - 2)) - TO_LINT(l);
+o[3] := TO_LINT(TO_LWORD(2 + q)) - TO_LINT(l);
+o[4] := TO_LINT(TO_LWORD(q + n)) - TO_LINT(l);
+o[5] := TO_LINT(TO_LWORD((q + 8) - 2)) - TO_LINT(l);
+o[6] := TO_LINT(TO_LWORD(MOVE(q + 2))) - TO_LINT(l);
+o[7] := TO_LINT(q2 - q);
+s := TO_STRING(THIS); s2 := TO_STRING(p); IF s = s2 THEN o[8] := 1; END_IF;
+a[0] := 40; o[9] := TO_LINT(q^ + 2);`;
+      expect(run(build(block(body), [], dialect), 10)).toBe(
+        "1 8 -2 2 4 6 2 6 1 42",
+      );
+    });
+  }
+
+  it.skipIf(!hasGpp)("is its number whatever the pointer points at", () => {
+    const types = ["TIME", "DT", "REAL", "LREAL", "BOOL", "STRING"];
+    const each = (text: (i: number) => string): string =>
+      types.map((_, i) => text(i)).join(" ");
+    const source = `PROGRAM Main VAR r : ARRAY[0..5] OF INT; s, s2 : STRING;
+${types.map((t, i) => `v${i} : ${t}; p${i} : POINTER TO ${t};`).join(" ")} END_VAR
+${each(
+  (
+    i,
+  ) => `p${i} := ADR(v${i}); s := TO_STRING(p${i}); s2 := TO_STRING(TO_LWORD(ADR(v${i})));
+IF s = s2 THEN r[${i}] := 1; END_IF;
+r[${i}] := r[${i}] + ULINT_TO_INT(TO_ULINT(p${i} + 8) - TO_ULINT(p${i}));`,
+)}
+END_PROGRAM
+`;
+    expect(run(build(source), 6)).toBe("9 9 9 9 9 9");
+  });
+
+  it("warns where the type is too narrow, and refuses the instance", () => {
+    const narrow = build(block("n := TO_INT(q + 8); n := TO_INT(THIS);"));
+    expect(messages(narrow.errors)).toEqual([]);
+    expect(
+      messages(narrow.warnings).filter((m) => m.includes("keeps only part")),
+    ).toHaveLength(2);
+    expect(messages(build(block("l := TO_LWORD(THIS^);")).errors)).toEqual([
+      "Argument 'IN' of 'TO_LWORD' expects ANY_ELEMENTARY, got B",
+    ]);
+    const standard = `FUNCTION_BLOCK B VAR l : LWORD; END_VAR l := TO_LWORD(THIS); END_FUNCTION_BLOCK
+PROGRAM Main VAR b1 : B; END_VAR b1(); END_PROGRAM`;
+    expect(
+      build(standard, [], { dialect: "iec-3" }).errors.length,
+    ).toBeGreaterThan(0);
+  });
+});

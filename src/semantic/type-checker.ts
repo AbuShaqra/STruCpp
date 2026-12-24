@@ -16932,6 +16932,17 @@ export class TypeChecker {
         this.thisOperandAsAddress(unparenthesized(arg.value));
       }
     }
+    // `TO_LWORD(THIS)`: the address is converted, as `TO_LWORD(ADR(THIS))` does
+    if (
+      this.currentFBName !== undefined &&
+      /^(?:\w+_)?TO_\w+$/.test(selection) &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      for (const arg of expr.arguments) {
+        if (!arg.isOutput)
+          this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
     this.thisAsMemoryAddress(expr, scope);
     this.markReadOnlyConstantAddressArguments(expr, scope);
     // Resolve argument expressions
@@ -39547,7 +39558,9 @@ export class TypeChecker {
         (conversion &&
           (this.isReferenceItself(unparenthesized(arg.value), scope) ||
             this.isPointerAliasTarget(arg.value, scope) ||
-            this.isPointerResult(arg.value, scope)))
+            this.isPointerResult(arg.value, scope) ||
+            this.isPointerOffset(arg.value, scope) ||
+            this.isMovedPointer(arg.value, scope)))
       ) {
         arg.value.addressInto ??= "__XWORD";
       }
@@ -39562,6 +39575,37 @@ export class TypeChecker {
         kind === "MethodCallExpression" ||
         kind === "FunctionCallExpression") &&
       this.selectionPointerSignature(e, scope) !== undefined
+    );
+  }
+
+  /** `p + 8`, `8 + p`, `p - 2` of a POINTER TO: another address, not a difference of two. */
+  private isPointerOffset(e: Expression, scope: Scope): boolean {
+    const v = unparenthesized(e);
+    return (
+      v.kind === "BinaryExpression" &&
+      (v.operator === "+" || v.operator === "-") &&
+      !this.isAddressOffset(v) &&
+      this.isPointerValued(v, scope)
+    );
+  }
+
+  /** The standard `MOVE(p)` or `MOVE(p + 8)` of a POINTER TO or REF_TO. */
+  private isMovedPointer(e: Expression, scope: Scope): boolean {
+    const call = unparenthesized(e);
+    if (
+      call.kind !== "FunctionCallExpression" ||
+      call.functionName.toUpperCase() !== "MOVE" ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return false;
+    }
+    const moved = stripEnEno([...call.arguments]).find((a) => !a.isOutput);
+    return (
+      moved !== undefined &&
+      (this.isReferenceItself(unparenthesized(moved.value), scope) ||
+        this.isPointerAliasTarget(moved.value, scope) ||
+        this.isPointerOffset(moved.value, scope) ||
+        this.isMovedPointer(moved.value, scope))
     );
   }
 

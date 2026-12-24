@@ -24848,7 +24848,10 @@ export class CodeGenerator {
         (nameUpper === "TO_STRING" || nameUpper === "TO_WSTRING") &&
         expr.arguments.length === 1
       ) {
-        const from = this.temporalBase(expr.arguments[0]!.value);
+        const from =
+          expr.arguments[0]!.value.addressInto === undefined
+            ? this.temporalBase(expr.arguments[0]!.value)
+            : undefined;
         const text =
           from === undefined
             ? undefined
@@ -24877,6 +24880,10 @@ export class CodeGenerator {
       if (stdFunc) {
         const args = expr.arguments.map((arg, idx) => {
           let generated = this.generateExpression(arg.value);
+          // An address converts as its number, whatever the pointer points at
+          if (stdFunc.isConversion && arg.value.addressInto !== undefined) {
+            return generated;
+          }
           // SIZEOF of a REFERENCE TO reads no binding: the wrapper's type tells the size
           if (nameUpper === "SIZEOF") generated = this.refWrapper(generated);
           if (stdFunc.isConversion) {
