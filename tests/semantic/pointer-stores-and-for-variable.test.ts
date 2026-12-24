@@ -8,6 +8,8 @@
  * FOR control variable changed by a call in the body is reported.
  */
 import { describe, it, expect } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/index.js";
 
@@ -23,6 +25,13 @@ function run(
 
 const program = (vars: string, body: string, before = ""): string =>
   `PROGRAM Main VAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n${before}`;
+
+const TWINCAT = JSON.parse(
+  fs.readFileSync(
+    path.resolve(__dirname, "../../dialects/twincat3.json"),
+    "utf8",
+  ),
+) as { features: string[] };
 
 describe("a selected or returned pointer plus a number", () => {
   const VARS =
@@ -176,5 +185,84 @@ END_CONFIGURATION
         constants,
       ).errors.map((e) => e.split(": ")[0]),
     ).toEqual(["2:8", "3:6"]);
+  });
+});
+
+describe("a pointer a PROPERTY gives into a constant", () => {
+  const DECLS = `TYPE S : STRUCT v : INT; END_STRUCT END_TYPE
+VAR_GLOBAL gs : S; END_VAR
+FUNCTION_BLOCK K
+VAR s : S; END_VAR
+PROPERTY PT : POINTER TO S
+GET
+PT := ADR(s);
+END_GET
+END_PROPERTY
+PROPERTY PG : POINTER TO S
+GET
+PG := ADR(gs);
+END_GET
+END_PROPERTY
+PROPERTY PR : REF_TO S
+GET
+PR := REF(s);
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION Fn : INT VAR_INPUT p : POINTER TO S; END_VAR
+END_FUNCTION
+`;
+  const source = (body: string, vars = ""): string =>
+    program(
+      `r : INT; b : BOOL; gp : POINTER TO S; rr : REF_TO S; nk : K; ap : ARRAY[0..1] OF POINTER TO S; ${vars} END_VAR VAR CONSTANT kh : K := (s := (v := 1));`,
+      body,
+      DECLS,
+    );
+  const message =
+    "This pointer may point into the constant 'kh': a write through the copy would change it";
+
+  it.each([
+    ["gp := kh.PT;", 7],
+    ["ap[1] := kh.PT;", 10],
+    ["rr := kh.PR;", 7],
+    ["gp := SEL(b, nk.PT, kh.PT);", 21],
+    ["gp := kh.PT + 0;", 7],
+    ["r := Fn(kh.PT);", 9],
+    ["r := Fn(p := kh.PT);", 14],
+  ])("warns where it is copied, an error under --strict: %s", (stmt, col) => {
+    expect(run(source(stmt)).errors).toEqual([]);
+    expect(run(source(stmt)).warnings).toContain(`2:${col}: ${message}`);
+    expect(run(source(stmt), { strict: true }).errors).toContain(
+      `2:${col}: ${message}`,
+    );
+  });
+
+  it("warns in an initial value", () => {
+    const { warnings } = run(
+      program(
+        "gp : POINTER TO S := kh.PT; END_VAR VAR CONSTANT kh : K := (s := (v := 1));",
+        "gp^.v := 5;",
+        DECLS,
+      ),
+    );
+    expect(warnings.some((w) => w.endsWith(message))).toBe(true);
+  });
+
+  it("does not report a pointer to a variable, a read or a comparison", () => {
+    expect(
+      run(
+        source(
+          "gp := kh.PG;\ngp := nk.PT;\nr := kh.PT^.v;\nb := kh.PT = gp;\nr := Fn(nk.PT);",
+        ),
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("is accepted where ADR of a constant is", () => {
+    const { errors, warnings } = run(source("gp := kh.PT;"), {
+      features: TWINCAT.features,
+    });
+    expect(errors).toEqual([]);
+    expect(warnings.some((w) => w.endsWith(message))).toBe(false);
   });
 });

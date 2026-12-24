@@ -22917,6 +22917,7 @@ export class TypeChecker {
           break;
         }
         if (this.refusePointerForValue(stmt.target, stmt.value, scope)) break;
+        this.checkCopiedConstantPointer(stmt.value, scope);
         const pointerShape = this.declaredReferenceShape(stmt.target, scope);
         if (
           pointerShape !== undefined &&
@@ -29517,6 +29518,64 @@ export class TypeChecker {
     });
   }
 
+  /**
+   * `gp := kh.PT`: a pointer or REF_TO a PROPERTY gives into a constant, copied
+   * to one a write goes through unseen. A warning by default, an error under
+   * iec-3 and --strict; accepted where `ADR(kc)` is.
+   */
+  private checkCopiedConstantPointer(value: Expression, scope: Scope): void {
+    if (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.constant_addresses)
+    ) {
+      return;
+    }
+    const v = unparenthesized(value);
+    if (
+      v.kind === "FunctionCallExpression" &&
+      this.selectionResultAccessType(v, scope) !== undefined
+    ) {
+      for (const arg of stripEnEno(v.arguments).slice(1)) {
+        this.checkCopiedConstantPointer(arg.value, scope);
+      }
+      return;
+    }
+    if (v.kind === "BinaryExpression" && this.isPointerSum(v, scope)) {
+      this.checkCopiedConstantPointer(v.left, scope);
+      this.checkCopiedConstantPointer(v.right, scope);
+      return;
+    }
+    if (
+      v.kind !== "VariableExpression" ||
+      this.reportedConstantAddresses.has(v)
+    ) {
+      return;
+    }
+    const kind = this.outerReferenceKind(v, scope);
+    if (kind !== "pointer_to" && kind !== "ref_to") return;
+    const constant = this.constantStorage(
+      {
+        ...v,
+        isDereference: true,
+        accessChain: [
+          ...(v.accessChain ??
+            v.fieldAccess.map((name) => ({ kind: "field" as const, name }))),
+          { kind: "dereference" as const },
+        ],
+      },
+      scope,
+    );
+    if (constant === undefined) return;
+    this.reportedConstantAddresses.add(v);
+    const message = `This pointer may point into the constant '${constant}': a write through the copy would change it`;
+    const span = v.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
   /** Operands already refused (an initial value is walked more than once). */
   private readonly reportedConstantAddresses = new WeakSet<Expression>();
 
@@ -34681,6 +34740,7 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
+    this.checkCopiedConstantPointer(value, scope);
     const t = declaredTarget;
     if (t.arrayKey !== undefined && t.chain[0] === "ref_to") {
       this.validateRefToArrayValue(t, value, scope);
