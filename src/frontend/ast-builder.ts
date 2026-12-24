@@ -3055,7 +3055,7 @@ export class ASTBuilder {
   /**
    * Build a ForStatement from a CST node.
    */
-  buildForStatement(node: CstNode): ForStatement | Statement[] {
+  buildForStatement(node: CstNode): Statement | Statement[] {
     const children = node.children as CstChildren;
     const identifiers = getAllTokens(children.Identifier);
     const controlVariable = identifiers[0]?.image ?? "i";
@@ -3085,6 +3085,22 @@ export class ASTBuilder {
     const writtenStatements = stmtListNode
       ? getAllNodes((stmtListNode.children as CstChildren).statement).length
       : 0;
+
+    // A refused control variable (the parse error says so): a loop, for the checks of its body
+    if (children.memberSteps !== undefined || children.THIS !== undefined) {
+      return {
+        kind: "WhileStatement",
+        sourceSpan: nodeToSourceSpan(node),
+        condition: {
+          kind: "LiteralExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          literalType: "BOOL",
+          value: true,
+          rawValue: "TRUE",
+        },
+        body,
+      };
+    }
 
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
     const forStmt: ForStatement = {

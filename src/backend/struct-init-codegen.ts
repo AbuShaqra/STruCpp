@@ -490,6 +490,16 @@ function structInPlace(
       ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
       fieldName: element.name,
     };
+    // Onto the member as built: what the initializer leaves out keeps the member's own default
+    if (element.value.kind === "StructInitializerExpression") {
+      const body = structInPlace(
+        element.value,
+        memberStType,
+        emitter,
+        depth + 1,
+      );
+      return `[](auto& v${depth + 1}) { ${body} }(${member});`;
+    }
     if (runsSetter(element.value, memberStType, emitter)) {
       return valueInPlace(
         element.value,
@@ -513,7 +523,8 @@ function structInPlace(
   return assignments.filter((a) => a !== "").join(" ");
 }
 
-function withoutParens(value: Expression): Expression {
+/** `value` without its enclosing parentheses. */
+export function withoutParens(value: Expression): Expression {
   let e = value;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   return e;

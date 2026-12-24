@@ -109,6 +109,7 @@ import {
 import {
   completePartialInitializers,
   completeTestInitializer,
+  shareTypeShapes,
 } from "../frontend/type-defaults.js";
 import { isRuntimeCallable } from "./runtime-functions.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
@@ -769,6 +770,17 @@ const TEMPORAL_FRACTION_DIGITS: Readonly<
   LDATE_AND_TIME: ["LDT", 9, "a nanosecond"],
 };
 
+/** `diagnostics` without a message repeated at one place (`[100(-1)]`: each copy of the value has its own). */
+function oncePerPlace(diagnostics: readonly CompileError[]): CompileError[] {
+  const seen = new Set<string>();
+  return diagnostics.filter((d) => {
+    const key = `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /**
  * The start of the diagnostic for a TOD, DT, LTOD or LDT literal with a
  * non-zero digit below its type's resolution (`TOD#12:00:00.1234`,
@@ -1112,10 +1124,16 @@ export class SemanticAnalyzer {
       this.typeChecker.initializedMemberType(owner, member),
     );
     shareInheritedDefaults(ast);
+    this.typeChecker.storedLists.length = 0;
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
-    this.warnings.push(...typeResult.warnings);
+    this.warnings.push(...oncePerPlace(typeResult.warnings));
+    this.validateSubrangeInitialValues(
+      ast,
+      undefined,
+      this.typeChecker.storedLists,
+    );
   }
 
   /**
@@ -3722,6 +3740,9 @@ export class SemanticAnalyzer {
                 type: varType,
                 ...(block.blockType === "VAR_INPUT"
                   ? { isInput: true as const }
+                  : {}),
+                ...(block.blockType === "VAR_EXTERNAL"
+                  ? { isExternal: true as const }
                   : {}),
               });
             } else {
@@ -10759,6 +10780,8 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
     /** A test file's nodes, whose names are not looked up here; the unit without them. */
     testNodes?: readonly ASTNode[],
+    /** Lists statements and arguments store, checked instead of the initial values. */
+    stored?: TypeChecker["storedLists"],
   ): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
     const typeOf = (upper: string): TypeDeclaration | undefined =>
@@ -10783,14 +10806,14 @@ export class SemanticAnalyzer {
       if (range.hi < range.lo && v === range.lo) return;
       reported.add(value);
       this.addError(
-        `The initial value ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
+        `The ${stored === undefined ? "initial value" : "value"} ${v} of '${owner}' is outside its subrange ${range.lo}..${range.hi}`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
     };
     /** The element type of an ARRAY, inline or a TYPE through aliases. */
-    const elementOf = (type: TypeReference): TypeReference | undefined => {
+    const elementOf = (type: AccessType): AccessType | undefined => {
       let at = type;
       for (let i = 0; i < 32; i++) {
         if ((at.referenceKind ?? "none") !== "none") return undefined;
@@ -10798,7 +10821,7 @@ export class SemanticAnalyzer {
           return at.elementTypeName === undefined ||
             at.elementReferenceChain !== undefined
             ? undefined
-            : plain(at.elementTypeName, type);
+            : { name: at.elementTypeName, referenceKind: "none" };
         }
         const def = typeOf(at.name.toUpperCase())?.definition;
         if (def?.kind === "ArrayDefinition") return def.elementType;
@@ -10807,13 +10830,6 @@ export class SemanticAnalyzer {
       }
       return undefined;
     };
-    const plain = (name: string, at: ASTNode): TypeReference => ({
-      kind: "TypeReference",
-      sourceSpan: at.sourceSpan,
-      name,
-      isReference: false,
-      referenceKind: "none",
-    });
     /** The declared type of `field` of a STRUCT or FUNCTION_BLOCK, of the sources or a library. */
     const fieldOf = (
       owner: string,
@@ -10846,7 +10862,7 @@ export class SemanticAnalyzer {
     // Into STRUCT initialisers and ARRAY literals, nested ones included
     const checkValue = (
       written: Expression,
-      type: TypeReference,
+      type: AccessType,
       owner: string,
     ): void => {
       let value = written;
@@ -10889,6 +10905,13 @@ export class SemanticAnalyzer {
       });
     };
     const global = this.symbolTables.globalScope;
+    if (stored !== undefined) {
+      for (const { list, type, name, scope: at } of stored) {
+        scope = at;
+        checkValue(list, type, name);
+      }
+      return;
+    }
     if (testNodes !== undefined) {
       for (const node of testNodes) visit(node, undefined);
       return;
@@ -10896,7 +10919,11 @@ export class SemanticAnalyzer {
     scope = global;
     for (const type of ast.types) {
       if (type.defaultValue !== undefined) {
-        checkValue(type.defaultValue, plain(type.name, type), type.name);
+        checkValue(
+          type.defaultValue,
+          { name: type.name, referenceKind: "none" },
+          type.name,
+        );
       }
     }
     // Each POU's declarations with its scope, whose constants the values name
@@ -13771,6 +13798,11 @@ export class SemanticAnalyzer {
     let referenced = false;
     for (let depth = 0; depth < 32; depth++) {
       const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      // A subrange has the bits of its base
+      if (def?.kind === "SubrangeDefinition") {
+        upper = def.baseType.name.toUpperCase();
+        continue;
+      }
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }
@@ -14298,6 +14330,9 @@ export class SemanticAnalyzer {
             types: [...sourceAst.types, ...testFile.inlineTypes!],
           }
         : sourceAst;
+    if (ast !== sourceAst) {
+      shareTypeShapes(sourceAst, ast, testFile.inlineTypes ?? []);
+    }
     const check = (
       varBlocks: VarBlock[],
       body: readonly TestStatement[],
@@ -14321,6 +14356,7 @@ export class SemanticAnalyzer {
         this.testCaseLabels,
       );
       this.errors.push(...found.errors);
+      this.validateSubrangeInitialValues(ast, undefined, checker.storedLists);
       // The checks before this one report some of the same
       const at = (d: CompileError): string =>
         `${d.line}:${d.column}:${d.message}`;

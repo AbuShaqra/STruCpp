@@ -36,6 +36,7 @@ import type {
   MethodDeclaration,
   PropertyDeclaration,
   ReferenceKind,
+  StructElementInitializer,
   TypeReference,
   VarBlock,
   VarDeclaration,
@@ -47,39 +48,22 @@ import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 /** Guard against a cyclic alias chain (`TYPE A : B; B : A; END_TYPE`). */
 const MAX_ALIAS_DEPTH = 32;
 
-/** The declarations whose initial value is their type's. */
-const typeDefaults = new WeakSet<VarDeclaration>();
-
-/** Whether the initial value of `decl` is its type's, not one written with it. */
-export function hasTypeDefault(decl: VarDeclaration): boolean {
-  return typeDefaults.has(decl);
+/** What applyTypeDefaults is given of the library types, under the unit's own. */
+export interface LibraryTypeShapes {
+  /** The defaults and alias targets. */
+  defaults: ReadonlyMap<string, Expression>;
+  aliasTargets: ReadonlyMap<string, string>;
+  /** Library ARRAY types: elements per dimension and element type. */
+  arrays?: ReadonlyMap<string, ArrayShape>;
+  /** Library subrange types: their lower bound. */
+  subrangeLows?: ReadonlyMap<string, Expression>;
 }
 
-/**
- * Copy TYPE-level default values onto every declaration of those types that
- * lacks its own initialiser. Mutates `unit` in place.
- *
- * Idempotent: a declaration that already has an initialiser is never touched,
- * so running the pass again (for instance on a merged multi-file unit) is safe.
- */
-export function applyTypeDefaults(
+/** The types of `unit` and its libraries, as the passes here read them. */
+function typeShapesOf(
   unit: CompilationUnit,
-  /** The defaults and alias targets of library types, under the unit's own. */
-  library?: {
-    defaults: ReadonlyMap<string, Expression>;
-    aliasTargets: ReadonlyMap<string, string>;
-    /** Library ARRAY types: elements per dimension and element type. */
-    arrays?: ReadonlyMap<string, ArrayShape>;
-    /** Library subrange types: their lower bound. */
-    subrangeLows?: ReadonlyMap<string, Expression>;
-  },
-): void {
-  if (library !== undefined) {
-    libraryDefaultsOf.set(unit, {
-      defaults: library.defaults,
-      aliasTargets: library.aliasTargets,
-    });
-  }
+  library: LibraryTypeShapes | undefined,
+): TypeShapes {
   const defaults = new Map<string, Expression>(library?.defaults ?? []);
   /** Alias target of each type, for chains like `Celsius : Setpoint;`. */
   const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
@@ -115,6 +99,28 @@ export function applyTypeDefaults(
       if (low !== undefined) shapes.subrangeLows.set(key, low);
     }
   }
+  return shapes;
+}
+
+/**
+ * Copy TYPE-level default values onto every declaration of those types that
+ * lacks its own initialiser. Mutates `unit` in place.
+ *
+ * Idempotent: a declaration that already has an initialiser is never touched,
+ * so running the pass again (for instance on a merged multi-file unit) is safe.
+ */
+export function applyTypeDefaults(
+  unit: CompilationUnit,
+  library?: LibraryTypeShapes,
+): void {
+  if (library !== undefined) {
+    libraryDefaultsOf.set(unit, {
+      defaults: library.defaults,
+      aliasTargets: library.aliasTargets,
+    });
+  }
+  const shapes = typeShapesOf(unit, library);
+  const { defaults, aliasTargets } = shapes;
   if (
     defaults.size === 0 &&
     shapes.subrangeLows.size === 0 &&
@@ -123,15 +129,15 @@ export function applyTypeDefaults(
     return;
   }
 
+  inheritStructDefaults(unit, library, shapes);
+
   // STRUCT fields and globals, whose C++ storage starts at zero: a subrange
   // one starts at its lower bound (POU members and locals already do)
   const zeroStarting = new Set<VarDeclaration>();
-  const unionMembers = new Set<VarDeclaration>();
   for (const td of unit.types) {
     if (td.definition.kind === "StructDefinition") {
       for (const f of td.definition.fields) {
         zeroStarting.add(f);
-        if (td.definition.isUnion === true) unionMembers.add(f);
       }
     }
   }
@@ -160,6 +166,10 @@ export function applyTypeDefaults(
       return (
         block.blockType !== "VAR_EXTERNAL" && block.blockType !== "VAR_IN_OUT"
       );
+    }
+    // The members of a UNION share one storage: none has a default of its own
+    if (node.kind === "StructDefinition") {
+      return (node as StructDefinition).isUnion !== true;
     }
     // A FUNCTION, METHOD or PROPERTY result of an array type: no declaration holds it
     if (
@@ -222,14 +232,7 @@ export function applyTypeDefaults(
             (zeroStarting.has(decl) && decl.type.arrayDimensions === undefined
               ? subrangeLow(decl.type.name, shapes)
               : undefined));
-      // The storage of a UNION starts at 0 without one
-      const starts =
-        defaultValue === undefined ||
-        (unionMembers.has(decl) && exactIntegerValue(defaultValue) === 0n);
-      if (!starts) {
-        decl.initialValue = defaultValue;
-        typeDefaults.add(decl);
-      }
+      if (defaultValue) decl.initialValue = defaultValue;
     }
     return true;
   });
@@ -256,6 +259,253 @@ export function completePartialInitializers(
   partialInitializers.delete(unit);
   const shapes = unitShapes.get(unit);
   if (shapes !== undefined) completeStructInitializers(unit, shapes);
+}
+
+/**
+ * `v : J := (b := 1)` where the TYPE J has a default of its own: each member
+ * the initializer leaves out takes J's, everywhere one is written.
+ */
+export function inheritStructDefaults(
+  unit: CompilationUnit,
+  library?: LibraryTypeShapes,
+  shapes = typeShapesOf(unit, library),
+): void {
+  const written = new Map(
+    unit.types.flatMap((t) =>
+      t.defaultValue !== undefined
+        ? [[t.name.toUpperCase(), t.defaultValue] as const]
+        : [],
+    ),
+  );
+  const done = new Set<string>();
+  // `K : J := (b := 1)`: J's default is complete before K takes from it
+  const complete = (name: string): void => {
+    if (done.has(name)) return;
+    done.add(name);
+    const target = shapes.aliasTargets.get(name);
+    if (target !== undefined) complete(target);
+    const value = written.get(name);
+    if (value !== undefined) {
+      inheritDefaults(value, target ?? name, unit, shapes);
+    }
+  };
+  for (const t of unit.types) complete(t.name.toUpperCase());
+  walkAST(unit, (node) => {
+    if (node.kind !== "VarDeclaration") return;
+    const { type, initialValue } = node as VarDeclaration;
+    if (
+      initialValue === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.elementReferenceChain !== undefined
+    ) {
+      return;
+    }
+    inheritDefaults(
+      initialValue,
+      type.arrayDimensions !== undefined
+        ? (type.elementTypeName ?? type.name)
+        : type.name,
+      unit,
+      shapes,
+    );
+  });
+}
+
+/** The structures in `value`, of type `typeName` or a list of its elements, completed from their types' defaults. */
+function inheritDefaults(
+  value: Expression,
+  typeName: string,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName = (n) => n,
+): void {
+  if (value.kind === "ArrayLiteralExpression") {
+    let element = typeName;
+    for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+      const inner = namedArrayShape(element, shapes)?.element;
+      if (inner === undefined) break;
+      element = inner;
+    }
+    for (const e of value.elements) {
+      inheritDefaults(e, element, unit, shapes, unitName);
+    }
+    return;
+  }
+  if (value.kind !== "StructInitializerExpression" || value.whole === true) {
+    return;
+  }
+  const base = resolveDefault(typeName, shapes.defaults, shapes.aliasTargets);
+  const fields = memberFieldsOf(unit, unitName(typeName));
+  if (base !== undefined) {
+    inheritMembers(value, base, typeName, (n) =>
+      memberFieldsOf(unit, unitName(n)),
+    );
+  }
+  for (const el of value.elements) {
+    const type = memberNamed(fields, el.name)?.type;
+    if (
+      type === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.elementReferenceChain !== undefined
+    ) {
+      continue;
+    }
+    inheritDefaults(
+      el.value,
+      type.arrayDimensions !== undefined
+        ? (type.elementTypeName ?? type.name)
+        : type.name,
+      unit,
+      shapes,
+      unitName,
+    );
+  }
+}
+
+function memberNamed(
+  fields: readonly VarDeclaration[] | undefined,
+  name: string,
+): VarDeclaration | undefined {
+  const upper = name.toUpperCase();
+  return fields?.find((f) => f.names.some((n) => n.toUpperCase() === upper));
+}
+
+/** By a TYPE default that names a STRUCT variable, the members taken from it. */
+const variableMembers = new WeakMap<Expression, StructElementInitializer[]>();
+
+/** `J : S := KS`: the members of KS, each as `KS.m`. */
+function membersOfVariable(
+  from: VariableExpression,
+  fields: readonly VarDeclaration[],
+): StructElementInitializer[] {
+  const known = variableMembers.get(from);
+  if (known !== undefined) return known;
+  const { fieldAccess, accessChain, ...path } = from;
+  const steps =
+    accessChain ??
+    fieldAccess.map((name) => ({ kind: "field" as const, name }));
+  const members = fields.flatMap((f) =>
+    f.names.map((name) => ({
+      kind: "StructElementInitializer" as const,
+      sourceSpan: from.sourceSpan,
+      name,
+      value: {
+        ...path,
+        fieldAccess: [...fieldAccess, name],
+        accessChain: [...steps, { kind: "field" as const, name }],
+      },
+    })),
+  );
+  variableMembers.set(from, members);
+  return members;
+}
+
+/** The values declarations took from the variables the TYPE default `value` names. */
+export function takenFromVariables(value: Expression): Expression[] {
+  const taken: Expression[] = [];
+  walkAST(value, (node) => {
+    for (const { value: member } of variableMembers.get(node as Expression) ??
+      []) {
+      taken.push(member, ...takenFromVariables(member));
+    }
+  });
+  return taken;
+}
+
+/** The members initializers took from a TYPE's default. */
+const inheritedMembers = new WeakSet<StructElementInitializer>();
+
+/** `value` without the members it took from TYPE defaults; `value` itself where it took none. */
+export function withoutInheritedMembers(value: Expression): Expression {
+  if (value.kind === "ArrayLiteralExpression") {
+    const elements = value.elements.map(withoutInheritedMembers);
+    return elements.every((e, i) => e === value.elements[i])
+      ? value
+      : { ...value, elements };
+  }
+  if (value.kind !== "StructInitializerExpression") return value;
+  const elements = value.elements
+    .filter((el) => !inheritedMembers.has(el))
+    .map((el) => {
+      const own = withoutInheritedMembers(el.value);
+      return own === el.value ? el : { ...el, value: own };
+    });
+  return elements.length === value.elements.length &&
+    elements.every((el, i) => el === value.elements[i])
+    ? value
+    : { ...value, elements };
+}
+
+/** The members of `base` that `init` leaves out, also inside the structures both give. */
+function inheritMembers(
+  init: StructInitializerExpression,
+  base: Expression,
+  typeName: string,
+  fieldsOf: (typeName: string) => readonly VarDeclaration[] | undefined,
+): void {
+  let from = base;
+  while (from.kind === "ParenthesizedExpression") from = from.expression;
+  if (from === init || init.whole === true) return;
+  const fields = fieldsOf(typeName);
+  let members: StructElementInitializer[];
+  if (from.kind === "StructInitializerExpression") {
+    members = from.elements;
+  } else if (from.kind === "VariableExpression" && fields !== undefined) {
+    members = membersOfVariable(from, fields);
+  } else {
+    return;
+  }
+  const missing = members.filter((el) => {
+    const own = init.elements.find(
+      (e) => e.name.toUpperCase() === el.name.toUpperCase(),
+    );
+    if (own?.value.kind === "StructInitializerExpression") {
+      const type = memberNamed(fields, el.name)?.type.name ?? "";
+      inheritMembers(own.value, el.value, type, fieldsOf);
+    }
+    return own === undefined;
+  });
+  // In place: a constant's copies (struct-defaults) share the list
+  init.elements.unshift(...missing);
+  for (const el of missing) inheritedMembers.add(el);
+}
+
+/** Give `copy`, `unit` with the `inlineTypes` of a test file, what the passes here know of `unit`. */
+export function shareTypeShapes(
+  unit: CompilationUnit,
+  copy: CompilationUnit,
+  inlineTypes: readonly TypeDeclaration[],
+): void {
+  const known = unitShapes.get(unit);
+  if (known !== undefined) {
+    unitShapes.set(copy, withInlineArrays(known, inlineTypes));
+  }
+}
+
+/**
+ * Complete `list`, stored into an ARRAY of type `type` by a statement or an
+ * argument, as a declaration's list is: true when it takes a default.
+ */
+export function completeStoredList(
+  list: ArrayLiteralExpression,
+  type: ValueType,
+  unit: CompilationUnit,
+): boolean {
+  const shapes = unitShapes.get(unit);
+  if (shapes === undefined) return false;
+  const shape = valueArrayShape(type, shapes);
+  if (shape === undefined) return false;
+  completeArrayShape(list, shape, unit, shapes);
+  return takesDefault(list);
+}
+
+function takesDefault(value: Expression): boolean {
+  return (
+    value.kind === "ArrayLiteralExpression" &&
+    (value.fill === true ||
+      value.fillRest !== undefined ||
+      value.elements.some(takesDefault))
+  );
 }
 
 /** `[4]` as a STRUCT initializer's field (`(f := [4])`): the rest takes the element default. */
@@ -632,6 +882,14 @@ export function applyTestTypeDefaults(
         completePartial(decl.initialValue, shape, shapes, 0, true);
       }
       if (decl.initialValue !== undefined) {
+        const type = astTypeOf(decl.type);
+        inheritDefaults(
+          decl.initialValue,
+          type.elementTypeName ?? type.name,
+          unit,
+          shapes,
+          (name) => cppOf(name.toUpperCase()),
+        );
         completeValueInitializer(
           decl.initialValue,
           astTypeOf(decl.type),

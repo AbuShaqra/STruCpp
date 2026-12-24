@@ -41,7 +41,10 @@ import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { unspecifiedAccess } from "./oop-rules.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
-import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import {
+  arrayTypeDefaults,
+  completeStoredList,
+} from "../frontend/type-defaults.js";
 import {
   isRuntimeCallable,
   RUNTIME_TEXT_HELPERS,
@@ -110,6 +113,7 @@ import type {
   FunctionSymbol,
   SymbolTables,
   Scope,
+  ConstantSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
@@ -2282,7 +2286,13 @@ export class TypeChecker {
         this.resolveFieldTypeAnywhere(owner, step.name) ??
         this.numericPropertyType(owner, step.name);
       if (fieldType === undefined) {
-        this.reportUnknownMember(owner, step.name, expr, scope);
+        this.reportUnknownMember(
+          owner,
+          step.name,
+          expr,
+          scope,
+          step === steps[steps.length - 1],
+        );
         return;
       }
       type = fieldType;
@@ -4127,19 +4137,18 @@ export class TypeChecker {
     name: string,
     expr: VariableExpression | CallResultAccessExpression,
     scope: Scope,
-    /** On a call result: `name` is its last selector. */
-    lastOfCallResult = false,
+    /** `name` is the last selector: a bit may be selected by it. */
+    isLast: boolean,
   ): void {
     if (!this.ast || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
     const memberUpper = name.toUpperCase();
     if (memberUpper === "EN" || memberUpper === "ENO") return;
-    const upper = this.aliasBase(ownerName);
+    const upper = this.bitOwnerBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     if (this.refuseMethodVariable(upper, name, expr)) return;
     if (this.refuseUncalledMethod(upper, name, expr)) return;
     let what: string | undefined;
-    let variableBit = false;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
     } else if (
@@ -4147,46 +4156,28 @@ export class TypeChecker {
     ) {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
-      const selectsBit =
-        getBitAccessWidth(canonicalElementaryName(upper)) !== undefined;
-      const constant =
-        sym?.kind === "constant" ||
-        (sym?.kind === "variable" &&
-          this.namedConstant(
-            {
-              kind: "VariableExpression",
-              sourceSpan: expr.sourceSpan,
+      if (sym?.kind === "constant" || sym?.kind === "variable") {
+        const bits = getBitAccessWidth(canonicalElementaryName(upper));
+        if (isLast) {
+          if (bits === undefined) {
+            this.reportMemberOnce(
+              `Bit access is not valid on type ${ownerName}`,
               name,
-              subscripts: [],
-              fieldAccess: [],
-              isDereference: false,
-            },
-            scope,
-          ) !== undefined);
-      if (constant || (sym?.kind === "variable" && !selectsBit)) {
-        const last =
-          expr.kind === "VariableExpression"
-            ? expr.fieldAccess[expr.fieldAccess.length - 1]
-            : lastOfCallResult
-              ? name
-              : undefined;
-        if (selectsBit && last?.toUpperCase() === memberUpper) {
-          expr.namedBitIndex = true;
+              expr,
+            );
+          } else {
+            expr.namedBitIndex = true;
+            this.checkNamedBitIndex(ownerName, bits, name, sym, expr, scope);
+          }
+          return;
         }
-        return;
       }
-      if (sym?.kind === "variable") variableBit = true;
-      what = `A value of type '${upper}'`;
+      // A subrange by its own name
+      const shown = this.aliasBase(ownerName) === upper ? upper : ownerName;
+      what = `A value of type '${shown}'`;
     } else if (this.resolveNamedType(upper).typeKind === "enum") {
       this.refuseEnumVariableMember(upper, name, expr);
       return;
-    } else if (
-      subrangeBounds(
-        upper,
-        (n) => this.symbolTables.lookupType(n)?.declaration,
-      ) !== undefined
-    ) {
-      what = `A value of type '${ownerName}'`;
     } else if (this.isClosedStruct(upper)) {
       what = `STRUCT '${upper}'`;
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
@@ -4195,18 +4186,97 @@ export class TypeChecker {
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
+    this.reportMemberOnce(`${what} has no member '${name}'`, name, expr);
+  }
+
+  /** Report `message` about the member or bit `name` of `expr`, once however often it is visited. */
+  private reportMemberOnce(
+    message: string,
+    name: string,
+    expr: { sourceSpan: SourceSpan },
+  ): void {
     const span = expr.sourceSpan;
-    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${memberUpper}`;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${name.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return;
     this.unknownMemberReported.add(key);
-    this.addError(
-      variableBit
-        ? `'${name}' is a variable; the number of a bit is a constant`
-        : `${what} has no member '${name}'`,
-      span.startLine,
-      span.startCol,
-      span.file,
-    );
+    this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** The elementary type whose bits a value of `name` has: through aliases and subranges, a library's too; upper case. */
+  private bitOwnerBase(name: string): string {
+    return this.subrangeBase(this.aliasBase(name));
+  }
+
+  /**
+   * `w.K`: a bit is selected by an integer constant inside the value's width.
+   * A constant whose value is not known here is checked at run time.
+   */
+  private checkNamedBitIndex(
+    ownerName: string,
+    bits: number,
+    name: string,
+    found: ConstantSymbol | VariableSymbol,
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    delete expr.namedBitWidth;
+    // A VAR_EXTERNAL is the global it names, CONSTANT or not
+    const global =
+      found.isExternal === true
+        ? this.symbolTables.globalScope.lookup(name)
+        : undefined;
+    const sym =
+      global?.kind === "constant" || global?.kind === "variable"
+        ? global
+        : found;
+    if (sym.kind !== "constant" && sym.declaration?.libraryConstant !== true) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by the variable '${name}'`,
+        name,
+        expr,
+      );
+      return;
+    }
+    const type = sym.declaration.type;
+    const base = canonicalElementaryName(this.bitOwnerBase(type.name));
+    if (
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      base === "BOOL" ||
+      getBitAccessWidth(base) === undefined
+    ) {
+      this.reportMemberOnce(
+        `A bit is selected by a number or an integer constant, not by '${name}' of type ${type.name}`,
+        name,
+        expr,
+      );
+      return;
+    }
+    // A VAR_INPUT CONSTANT has the value its call gives it
+    const value =
+      sym.kind === "constant" && sym.isInput === true
+        ? undefined
+        : foldIntegerConstant(
+            {
+              kind: "VariableExpression",
+              sourceSpan: expr.sourceSpan,
+              name,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+            },
+            global === undefined ? scope : this.symbolTables.globalScope,
+            true,
+          );
+    if (value === undefined) {
+      expr.namedBitWidth = bits;
+    } else if (value < 0n || value >= BigInt(bits)) {
+      this.reportMemberOnce(
+        `Bit index ${value} is out of range for type ${ownerName} (0..${bits - 1})`,
+        name,
+        expr,
+      );
+    }
   }
 
   /** `a.M`, a METHOD or ACTION of the block or INTERFACE `owner` that is not called: no value and no target. */
@@ -5480,7 +5550,12 @@ export class TypeChecker {
         above === 0 &&
         form !== undefined &&
         elementLevels > 0 &&
-        list.elements.every((e) => e.kind === "ArrayLiteralExpression")
+        list.elements.some((e) => e.kind === "ArrayLiteralExpression") &&
+        list.elements.every(
+          (e) =>
+            e.kind === "ArrayLiteralExpression" ||
+            this.initializerLevels.get(e) === elementLevels,
+        )
       ) {
         list.elementsAreArrays = true;
       }
@@ -8093,9 +8168,14 @@ export class TypeChecker {
                   step.name,
                   expr,
                   scope,
+                  index === expr.accessChain.length - 1,
                 );
               }
-              currentType = undefined;
+              // A bit selected by a named constant (`w.K`)
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -8357,9 +8437,18 @@ export class TypeChecker {
               currentType = this.resolveNamedType(fieldType);
             } else {
               if (currentType?.typeKind !== "reference") {
-                this.reportUnknownMember(currentTypeName, field, expr, scope);
+                this.reportUnknownMember(
+                  currentTypeName,
+                  field,
+                  expr,
+                  scope,
+                  index === expr.fieldAccess.length - 1 && !expr.isDereference,
+                );
               }
-              currentType = undefined;
+              currentType =
+                expr.namedBitIndex === true
+                  ? ELEMENTARY_TYPES["BOOL"]
+                  : undefined;
               currentTypeName = undefined;
             }
           }
@@ -8800,7 +8889,7 @@ export class TypeChecker {
         return refuse("dereference", currentTypeName);
       if (/^\d+$/.test(step.name)) {
         const bits = getBitAccessWidth(
-          canonicalElementaryName(this.aliasBase(currentTypeName)),
+          canonicalElementaryName(this.bitOwnerBase(currentTypeName)),
         );
         if (bits === undefined) return refuse("bit", currentTypeName);
         if (Number(step.name) >= bits) {
@@ -8877,7 +8966,16 @@ export class TypeChecker {
       currentType = this.resolveNamedType(fieldType);
     }
     if (written) {
-      const stored = this.callResultAccessType(expr, steps, scope);
+      // A bit is stored into the value it belongs to
+      const last = steps[steps.length - 1];
+      const bit =
+        last?.kind === "field" &&
+        (/^\d+$/.test(last.name) || expr.namedBitIndex === true);
+      const stored = this.callResultAccessType(
+        expr,
+        bit ? steps.slice(0, -1) : steps,
+        scope,
+      );
       if (stored !== undefined) expr.storeType = stored;
     }
     // The last step itself is a pointer or reference
@@ -15543,7 +15641,13 @@ export class TypeChecker {
       return false;
     }
     const before = this.errors.length;
-    this.reportUnknownMember(ownerType.name, stripped.step.name, at, scope);
+    this.reportUnknownMember(
+      ownerType.name,
+      stripped.step.name,
+      at,
+      scope,
+      true,
+    );
     return this.errors.length > before;
   }
 
@@ -26472,6 +26576,12 @@ export class TypeChecker {
           ) {
             break;
           }
+          this.settleStoredList(
+            declared ?? this.resultAccessType(stmt.target),
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           this.checkStoredList(
             declared ?? this.resultAccessType(stmt.target),
             stmt.target,
@@ -30800,8 +30910,7 @@ export class TypeChecker {
     right: IECType | undefined,
     scope: Scope,
   ): void {
-    if (!COMPARISON_OPS.has(expr.operator)) return;
-    const ordered = expr.operator !== "=" && expr.operator !== "<>";
+    if (expr.operator !== "=" && expr.operator !== "<>") return;
     // A POINTER TO or REF_TO itself, a call's result too, compares the reference, not the STRUCT.
     const isAddress = (operand: Expression): boolean => {
       const value = unparenthesized(operand);
@@ -30852,19 +30961,20 @@ export class TypeChecker {
       return;
     }
     if (leftName === undefined || rightName === undefined) return;
-    const missing = ordered
-      ? undefined
-      : this.fieldMissingIn(leftName, rightName);
-    if (ordered || missing !== undefined) {
+    const isUnion = this.isUnionStorageType(leftName);
+    if (
+      hasFeature(this.features, FEATURES.struct_compare) &&
+      this.aliasTarget(leftName).toUpperCase() !==
+        this.aliasTarget(rightName).toUpperCase()
+    ) {
       this.addError(
-        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}${missing === undefined ? "" : `, which has no member '${missing}'`}; compare their members`,
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}: they are different STRUCT types; compare their members`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
       return;
     }
-    const isUnion = this.isUnionStorageType(leftName);
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
         ? "is a UNION"
@@ -30904,24 +31014,6 @@ export class TypeChecker {
       name = this.aliasTarget(elementType.name);
     }
     return name;
-  }
-
-  /** The first member of STRUCT `left` that STRUCT `right` lacks. */
-  private fieldMissingIn(left: string, right: string): string | undefined {
-    if (left.toUpperCase() === right.toUpperCase()) return undefined;
-    const fields = (name: string): string[] | undefined => {
-      const definition = (
-        typeNamed(this.ast, name.toUpperCase()) ??
-        this.symbolTables.lookupType(name)?.declaration
-      )?.definition;
-      return definition?.kind === "StructDefinition"
-        ? definition.fields.flatMap((f) => f.names)
-        : undefined;
-    };
-    const theirs = fields(right)?.map((f) => f.toUpperCase());
-    return theirs === undefined
-      ? undefined
-      : fields(left)?.find((f) => !theirs.includes(f.toUpperCase()));
   }
 
   /** What a STRUCT holds, at any depth, that has no comparison: an instance or a UNION. */
@@ -30976,7 +31068,9 @@ export class TypeChecker {
       const inner = unparenthesized(expr);
       if (inner.kind !== "VariableExpression") return undefined;
       const sym = scope.lookup(inner.name);
-      if (sym?.kind !== "variable") return undefined;
+      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
+        return undefined;
+      }
       const declared = sym.declaration as VarDeclaration | undefined;
       if (!declared) return undefined;
       const access = resolveAccessType(declared.type, inner, this.accessLookup);
@@ -32081,6 +32175,8 @@ export class TypeChecker {
     }
     const userArgs = stripEnEno([...args]);
     const bound = new Set<string>();
+    const variables: Array<{ input: CallInput; value: VariableExpression }> =
+      [];
     userArgs.forEach((arg, i) => {
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
@@ -32107,6 +32203,11 @@ export class TypeChecker {
         return;
       }
       this.validateInOutArgument(input, arg, scope);
+      if (arg.value.kind === "VariableExpression" && arg.inOutTemp !== true) {
+        this.warnOverlappingInOut(input, arg.value, variables, scope);
+        this.warnUnionNamedByCallee(input, arg.value, call, scope);
+        variables.push({ input, value: arg.value });
+      }
     });
     for (const arg of userArgs) {
       // `z => x` is refused as such
@@ -32122,6 +32223,172 @@ export class TypeChecker {
         call,
       );
     }
+  }
+
+  /**
+   * Two in/outs of a call on storage they share in a UNION: a member is copied
+   * in and back, so the later copy-back undoes a write through the other. Two
+   * in/outs of one type on the same member share the copy.
+   */
+  private warnOverlappingInOut(
+    input: CallInput,
+    value: VariableExpression,
+    earlier: ReadonlyArray<{ input: CallInput; value: VariableExpression }>,
+    scope: Scope,
+  ): void {
+    const other = earlier.find(
+      (e) =>
+        (value.unionMember === true || e.value.unionMember === true) &&
+        this.sharesUnionStorage(e, { input, value }, scope),
+    );
+    if (other === undefined) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${other.input.name}' and '${input.name}' are bound to the same storage of UNION variable '${value.name}'; a UNION member is passed by copy-in / copy-out, so a write through one of them can be lost`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** A member of a global UNION, copied for the call of a POU that names the same UNION itself. */
+  private warnUnionNamedByCallee(
+    input: CallInput,
+    value: VariableExpression,
+    call: { sourceSpan: SourceSpan },
+    scope: Scope,
+  ): void {
+    if (value.unionMember !== true || this.ast === undefined) return;
+    const root = scope.lookup(value.name);
+    if (
+      root?.kind !== "variable" ||
+      (root.isGlobal !== true && root.isExternal !== true)
+    ) {
+      return;
+    }
+    const callee = this.calleeOf(call as Expression, scope);
+    if (callee === undefined) return;
+    const upper = value.name.toUpperCase();
+    const own = callee.varBlocks.some(
+      (b) =>
+        b.blockType !== "VAR_EXTERNAL" &&
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+    );
+    if (own) return;
+    let named = false;
+    for (const statement of callee.body) {
+      walkAST(statement, (node) => {
+        named ||=
+          node.kind === "VariableExpression" &&
+          (node as VariableExpression).name.toUpperCase() === upper;
+      });
+    }
+    if (!named) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${input.name}' is bound to a member of the global UNION '${value.name}', which '${callee.name}' also uses by its name; the member is passed by copy-in / copy-out, so one of the two does not see the other's writes and can undo them`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** The FUNCTION, FUNCTION_BLOCK or METHOD of this unit that `call` runs. */
+  private calleeOf(
+    call: Expression,
+    scope: Scope,
+  ): { name: string; varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    if (this.ast === undefined) return undefined;
+    if (call.kind === "MethodCallExpression") {
+      const type = this.accessedDeclaredType(call.object, scope);
+      const block =
+        type === undefined
+          ? undefined
+          : blockNamed(this.ast, this.aliasBase(type.name));
+      return declarationNamed(block?.methods, call.methodName.toUpperCase());
+    }
+    if (call.kind !== "FunctionCallExpression") return undefined;
+    // `f.M()` of a variable f, else a FUNCTION or an instance
+    const [head = "", method] = call.functionName.split(".");
+    const sym = scope.lookup(head);
+    const type =
+      call.instance !== undefined
+        ? this.accessedDeclaredType(call.instance, scope)
+        : sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+    if (type !== undefined) {
+      const block = blockNamed(this.ast, this.aliasBase(type.name));
+      return method === undefined
+        ? block
+        : declarationNamed(block?.methods, method.toUpperCase());
+    }
+    return declarationNamed(
+      this.ast.functions,
+      call.functionName.toUpperCase(),
+    );
+  }
+
+  /** Whether two in/out arguments reach the same bytes of a UNION, by paths that are not one shared copy. */
+  private sharesUnionStorage(
+    a: { input: CallInput; value: VariableExpression },
+    b: { input: CallInput; value: VariableExpression },
+    scope: Scope,
+  ): boolean {
+    if (a.value.name.toUpperCase() !== b.value.name.toUpperCase()) return false;
+    const left = this.variableAccessSteps(a.value);
+    const right = this.variableAccessSteps(b.value);
+    const index = (e: Expression): string => {
+      const constant = exactIntegerValue(e);
+      return constant !== undefined
+        ? constant.toString()
+        : e.kind === "VariableExpression" &&
+            !this.hasMemberAccess(e) &&
+            e.subscripts.length === 0
+          ? e.name.toUpperCase()
+          : "?";
+    };
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      const l = left[i]!;
+      const r = right[i]!;
+      if (l.kind === "field" && r.kind === "field") {
+        if (l.name.toUpperCase() === r.name.toUpperCase()) continue;
+        // Two members share storage in a UNION only
+        const owner = this.accessedDeclaredType(
+          {
+            ...a.value,
+            fieldAccess: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+            subscripts: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "subscript" ? s.indices : [])),
+            accessChain: left.slice(0, i),
+          },
+          scope,
+        );
+        return (
+          owner !== undefined &&
+          this.isUnionStorageType(this.aliasBase(owner.name))
+        );
+      }
+      if (l.kind === "subscript" && r.kind === "subscript") {
+        const ls = l.indices.map(index);
+        const rs = r.indices.map(index);
+        const constants = [...ls, ...rs].every((t) => /^-?\d+$/.test(t));
+        if (ls.join() === rs.join() && !ls.includes("?")) continue;
+        return !constants;
+      }
+      if (l.kind !== r.kind) return true;
+    }
+    // One path: a single copy when both parameters have one type
+    return (
+      left.length !== right.length ||
+      a.input.type.name.toUpperCase() !== b.input.type.name.toUpperCase() ||
+      a.input.type.referenceKind !== b.input.type.referenceKind
+    );
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
@@ -32905,6 +33172,57 @@ export class TypeChecker {
     byTemp();
   }
 
+  /** The lists statements and arguments store, with their ARRAY type and the name of what takes them. */
+  readonly storedLists: Array<{
+    list: ArrayLiteralExpression;
+    type: AccessType;
+    name: string;
+    scope: Scope;
+  }> = [];
+
+  /**
+   * Give a list stored into an ARRAY of `type` the element defaults a
+   * declaration's list takes, once its shape was checked (refuseStoredList).
+   */
+  private settleStoredList(
+    type: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+    name: string,
+  ): void {
+    const list = unparenthesized(value);
+    if (
+      type === undefined ||
+      this.ast === undefined ||
+      this.listShapeCheck === undefined ||
+      list.kind !== "ArrayLiteralExpression" ||
+      list.storedAs !== undefined
+    ) {
+      return;
+    }
+    const target =
+      type.referenceKind === "reference_to" &&
+      (type.referenceChain?.length ?? 1) === 1
+        ? dereferenced(type)
+        : type;
+    if ((target.referenceKind ?? "none") !== "none") return;
+    const shape = this.bindingShapeOf(target);
+    if (shape?.kind !== "array" || shape.dims === undefined) return;
+    this.storedLists.push({ list, type: target, name, scope });
+    if (list.listForm === undefined) this.classifyLists(target, list, scope);
+    const sizes = shape.dims.map((d) => d.end - d.start + 1);
+    const room =
+      list.listForm === "rows"
+        ? (sizes[0] ?? 0)
+        : sizes.reduce((n, size) => n * size, 1);
+    if (
+      list.elements.length <= room &&
+      completeStoredList(list, target, this.ast)
+    ) {
+      list.storedAs = target;
+    }
+  }
+
   /** A list stored in a value of `type`, which is no ARRAY. True when it was refused. */
   private refuseListInto(type: AccessType, list: Expression): boolean {
     if (this.refuseUnfitSingle(type.name, list)) return true;
@@ -33075,7 +33393,14 @@ export class TypeChecker {
       );
     };
     list.elements.forEach(check);
-    if (list.fillRest !== undefined) check(list.fillRest);
+    // One default pads many lists: its own diagnostics once
+    if (
+      list.fillRest !== undefined &&
+      !this.checkedPadding.has(list.fillRest)
+    ) {
+      this.checkedPadding.add(list.fillRest);
+      check(list.fillRest);
+    }
   }
 
   /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
@@ -33085,6 +33410,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const literal = unparenthesized(value);
+    this.settleStoredList(input.type, value, scope, input.name);
     if (
       literal.kind === "ArrayLiteralExpression" &&
       (input.type.referenceKind ?? "none") === "none"
@@ -35666,7 +35992,11 @@ export class TypeChecker {
       arg = this.callResultAccessType(bare, bare.accessChain, scope);
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      arg = this.accessedDeclaredType(bare, scope);
+      const sym = scope.lookup(bare.name);
+      arg =
+        sym?.kind === "constant"
+          ? resolveAccessType(sym.declaration.type, bare, this.accessLookup)
+          : this.accessedDeclaredType(bare, scope);
     }
     if (arg === undefined) return false;
     const valueType =
@@ -47999,6 +48329,7 @@ export class TypeChecker {
         if (this.refuseStoredList(input.type, arg.value, input.name, scope)) {
           return;
         }
+        this.settleStoredList(input.type, arg.value, scope, input.name);
         this.checkStoredList(input.type, arg.value, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
@@ -49223,6 +49554,13 @@ function literalExtents(
     row = sizes;
   }
   return [list.elements.length, ...row!];
+}
+
+/** The variable a store names, with its members (`s.a`), for a message. */
+function storedName(target: Expression): string {
+  return target.kind === "VariableExpression"
+    ? [target.name, ...target.fieldAccess].join(".")
+    : "the target";
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */

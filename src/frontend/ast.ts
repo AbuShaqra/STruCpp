@@ -1282,6 +1282,8 @@ export interface CallResultAccessExpression extends TypedNode {
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the type checker on a `REF=` target: the REFERENCE TO property it sets. */
   reboundProperty?: string;
   /** The block or INTERFACE `reboundProperty` belongs to. */
@@ -1420,6 +1422,8 @@ export interface VariableExpression extends TypedNode {
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */
   namedBitIndex?: true;
+  /** Set with `namedBitIndex` when the constant's value is not known here: the bits the value has, checked at run time. */
+  namedBitWidth?: number;
   /** Set by the analyzer when a bare member of several enumerations is settled by the enum type it initialises or is assigned to: that enum's name. */
   enumType?: string;
   /** Set by the type checker on `s[i]`, a character of a STRING or WSTRING. */
@@ -1563,6 +1567,11 @@ export interface ArrayLiteralExpression extends TypedNode {
     type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
     sizes: number[];
   };
+  /**
+   * The ARRAY type a list in a statement or argument is stored into, set by the
+   * type checker when the list takes defaults of its elements' type.
+   */
+  storedAs?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**
@@ -1590,6 +1599,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
+  whole?: true;
 }
 
 // =============================================================================
