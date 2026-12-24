@@ -522,8 +522,8 @@ This file is the summary; that file is the detail.
   - **7C configurations:** `%QW2 := %IW6;` and `VAR AT %IW6 : INT;` work (`lower-direct-addresses.ts`), two TASKs or RESOURCEs of one name, initial values of
     VAR_EXTERNAL, bad addresses and unsupported forms are refused by name. Open: a located CONSTANT fails in g++ and its address is not checked.
   - **6A object orientation:** PRIVATE members are no longer virtual, the value of a PROPERTY is no target of REF=, REF or ADR, a setter checks its subrange, an
-    interface kept past its instance and a derived block copied into a base's VAR_INPUT warn. Open: `gp REF= gx` with a global REF_TO fails in g++.
-  - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`. Open: ARRAY[*] OF an interface fails in g++.
+    interface kept past its instance and a derived block copied into a base's VAR_INPUT warn.
+  - **6E assignment attempt:** `?=` (Ed. 3, every dialect) and IL `ST?`.
   - A library constant named like an enumeration value could be written and its address taken (since 1E); refused again as any constant.
   - **8B enumerations, declarations:** the values of an enumeration are checked (outside the base type, named twice, no integer), its base must be an integer type; TO_STRING,
     TO_TIME and dates take an enumeration by its number; EQ and NE of one enumeration work in every set; a VAR_EXTERNAL of an inline type agrees with its global; located
@@ -536,22 +536,20 @@ This file is the summary; that file is the detail.
     globals it reads.
   - **6C object-oriented forms that reached g++:** `itf = fb` and `=` of two unrelated interfaces are errors now (#587 had accepted the first), as is an inherited PROTECTED
     METHOD for an interface (not measured in TwinCAT). The address of a PROPERTY's value has one check, `refusePropertyStorage`, which asks `refusePropertyAddress` first.
-    Open: an interface input keeps a returned instance after the call (`h(it := FF()); h.R();` crashes: use after scope); a PRIVATE PROPERTY is taken for an
-    interface's; an ABSTRACT block inheriting a PRIVATE METHOD for its interface reaches g++; `c := t` with `TYPE TX : FX` is refused although correct; THIS and
-    ADR(v) into a POINTER TO an unrelated type give no warning.
+    Open: THIS and ADR(v) into a POINTER TO an unrelated type give no warning.
   - **3C names in libraries:** a library's INTERFACE and a global that two libraries or the sources declare too can be qualified (`LB.N`, before: refused), also in a
     library compile that uses a non-first library's declaration: such an archive has formatVersion 5. A bare `RESET` in a block extending CTU is the input where only
     a variable can stand. Left: a block with an inherited member named as a TYPE of its library is still refused beside another library's X.
   - **1C initial values:** calls in initializer lists are typed; ARRAY members are padded in every rank; a STRUCT field default may need a global or call a FUNCTION of
-    its library; a REFERENCE TO member or element of a list is bound. Open: ADR of an unbound REFERENCE TO (0 or an error: one TwinCAT measurement decides).
+    its library; a REFERENCE TO member or element of a list is bound.
   - **1G start-up order:** a library records which of its instances its code reads before their FB_init (rebuild libraries); a store with a variable index warns; with
-    `fb_init` off a library's FB_init warns. Left: FB_exit on `__DELETE` needs a switch of its own.
+    `fb_init` off a library's FB_init warns.
   - **11A function values:** `d / ud` and MOD of mixed signs are signed (`divideAs`), NEG is the unary minus, long durations wrap without undefined behaviour,
     MUX clamps a wide selector. `ABS(-u)` and ABS of such a division are signed in every set (measured), ABS of an unsigned difference is unsigned with `unsigned_abs`.
     TwinCAT divides `ud / -1` unsigned (0); here it goes by value. Open: `ud + d` and `ud * -1` into a LINT go by the operand order.
   - **9A strings:** LEN and FIND are signed, `s[i]` counts from 1 or 0 on every path, REAL and LREAL texts read back as the value, TO_STRING keeps more than 254.
   - **10B arrays and STRUCTs:** list literals, indices, defaults and operands of a wrong kind are refused by name (`refuseUnfitIndex`, `refuseStoredList`); an ARRAY[*] is
-    copied with a length check. Open: a parameter of a TYPE of an ARRAY[*] fails in g++ (package 2A has it), element lists written flat in 4 dimensions are refused.
+    copied with a length check.
   - **11B function checks:** conversions without a meaning, BOOL beside a number in MAX, a REAL selector and a third input of NE are errors; `**` chains go from the left;
     `NOT q => x` is taken, and refused in the TwinCAT set by `no_negated_outputs` (measured: "',' or ')' expected").
   - **16C vendor forms:** new switches `chained_assignments`, `persistent_variables`, `address_words` (REF_LINK, `__XWORD`), `standard_parameter_names` and
@@ -565,8 +563,7 @@ This file is the summary; that file is the detail.
   - **13B number checks:** AND, OR, XOR and NOT of a REAL, impossible dates (`D#2023-02-30`), duration units out of order or repeated and `REAL#` literals past
     their range are errors (units, dates and TOD measured in TwinCAT 4026.22); constant MOD and function calls are exact past DINT. A fraction before the last unit
     (`T#1.5h30m`) has the switch `duration_unit_fractions`, on in the default and TwinCAT sets, off under `iec-3`: TwinCAT adds the parts up (measured), Ed. 3 allows it in
-    the last unit only. Open: EXPT of two
-    integers is typed INT but gives an LREAL (`i MOD EXPT(2, 3)` fails in g++), `MAX(x, 100000 * 100000)` into a LINT wraps without a message.
+    the last unit only.
   - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
     outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors.
     A PROPERTY an ABSTRACT block leaves open is an error at that block, as in TwinCAT (C0087, measured); only a library's block may still leave it to a derived one.
@@ -576,6 +573,95 @@ This file is the summary; that file is the detail.
   - **Speed:** `refuseInterfaceOperand` (from an earlier package) walked the left operand at each operator, so `compiler-size-limits-e2e` ran over 20 minutes and
     held up every full run; it asks the operand's type first now (27 s). A check called per operator must not walk its operand.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
+  - **2 missing checks:** addresses of another ARRAY, STRUCT or block type, wrong index counts on library members and behind pointers are errors; a TYPE of an
+    ARRAY[*] works as a parameter (`lower-variable-length-types.ts`); an inherited METHOD with more parameters than the INTERFACE's needs `differing_signatures`.
+    Open, failing in g++: `q := ADR(a)` with a of an alias type and q a REF_TO, `p[0]^[1]` of an ARRAY OF POINTER TO an ARRAY[*] type, `REF(b.nope)` in a global's
+    initial value. Outside the TwinCAT set a global named like its library block (`fb1 : FB1`) is refused; a VAR_OUTPUT for an INTERFACE's VAR_IN_OUT is accepted.
+  - **1A calls and in-outs:** a call through a CONSTANT block's in-out, or of a CONSTANT program instance, is refused; with `EN := FALSE` an in-out's index is not
+    evaluated; a REF_TO goes into a POINTER TO in-out by copy, an enumeration of the same storage by reference (TwinCAT set), both with a warning; a VAR_TEMP gets
+    its initial value at the call only. An in-out whose value cannot be copied back is an error, for library FUNCTIONs too.
+  - **12A pointer safety:** ADR and SIZEOF of an ARRAY[*] are those of the bound array (SIZEOF not measured in TwinCAT); a `__NEW` length below 1 gives NULL with a
+    warning; MEMCPY with NULL copies nothing; an address of a local kept in a global or an output warns (`escaping-addresses.ts`). `ADR(F)` of a FUNCTION stays
+    allowed, `REF(F)` is refused. Open: a variable of an alias of BOOL is a raw C++ bool, so after MEMSET with 254 BOOL_TO_INT gives 254 (`generateTypeAlias`,
+    `type-codegen.ts`; older archives hold the alias); no warning when the local's address goes into an integer or a block's input.
+  - **17A library values:** a library's FUNCTION named like a standard one runs when the arguments fit it (`MAX(i, j)` with a library's MAX of REALs, with a
+    narrowing warning); OSCAT is marked `overloadsStandard` in its `library.json`; constants of a second library and lists in TYPE defaults keep their values.
+    Rebuild libraries. Open: `ATAN2(i, j)` of integers fails in g++ and `ATAN2(Y := y, X := x)` is refused, both without OSCAT.
+  - **5B run-time checks:** a call locks only the shared globals the called METHOD, ACTION or body uses; constant expressions stored into a subrange are checked when
+    compiled; recursive bodies have exact effects. Open: a VAR_INPUT ARRAY OF a subrange is checked whole at every call (`emitSubrangeInputChecks`, `codegen.ts`;
+    leaving it out needs a check at every call site). Under `iec-3`, `bodyStoresTo` (`iec3-rules.ts`) caches by declaration, so with `VAR i, j : INT` the FOR over j
+    gets the answer for i.
+  - **7A configurations:** FOR may count in a CONFIGURATION global, not in a PROPERTY; an inherited VAR_EXTERNAL works, `THIS^.g` of one is refused; INTERVAL and
+    PRIORITY take constant expressions; threaded builds warn of a STRING, STRUCT or ARRAY two tasks share (`task-races.ts`; not through pointers, nor for library
+    globals). RETAIN globals and VAR_INST of libraries are retained: rebuild them; stored RETAIN values are refused once. Open: a library's TIME constant as INTERVAL
+    is refused (the archive has integers only); `FOR b.P := 1 TO 3`, which TwinCAT compiles, is refused.
+  - **9B string checks:** `F.n` and `F[i]` of a FUNCTION's own result are typed; TO_WSTRING takes numbers, dates and WSTRING; an enumeration may have CHAR or WCHAR
+    as its base; `''` is no CHAR and `UPPER` no FUNCTION (UPPERCASE is one). With `string_byte_index` (TwinCAT set) `F[1] := 'X'` is refused: the element is a BYTE.
+    Open: `E : CHAR (A := K)` with a CHAR constant K is refused by name.
+  - **12B pointer checks:** a declaration `q : REF_TO INT := REF(x)` works in every POU; indices behind `^`, REAL steps of a pointer and a variable named as its
+    FUNCTION are errors. Open: a REF_TO member in a STRUCT's initializer takes only NULL or 0, `(q := REF(x))` is refused.
+  - **16B dialect checks:** `/* */` comments (nested) and `BOOL R_EDGE` / `F_EDGE` inputs work in every dialect, an edge input without an initial value; `REF= 0` in
+    a declaration has `reference_zero`; a library built with more features than the program can be used; a refusal names the feature that allows the form in a
+    `note:` (`feature-hints.ts`). Open: END_GET and END_SET are refused as names in every set.
+  - **14B calls and statements:** a FUNCTION needs no result type (an older compiler refuses such an archive); `=>` on an input and `fb.M(1)` that leaves out an
+    input without an initial value are errors in every set; named and positional arguments mixed, a REAL FOR bound and a FOR body that alters `a[0]` its end reads
+    are errors under `iec-3` and `--strict`. Open: `lab: ;` written twice gives no warning; ENO in a FUNCTION that does not declare it is undeclared; `F(a := 1)`
+    without b is refused under `iec-3` too (whether Ed. 3 gives b its initial value was not looked up).
+  - **15B test framework, checks:** MOCK takes elements and pointers (`MOCK a[1]`, `MOCK p^`) and stands at any depth of a body; VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT
+    and VAR_GLOBAL in a TEST or SETUP are errors; unknown options, `-O2` in one word too, and `--test` without a TEST stop the run. Open: a TEST may reach PRIVATE
+    members (seems intended) and `PRG(1, 2, 3)` of a PROGRAM with one input passes.
+  - **6D rules of object orientation** (`oop-rules.ts`): `SUPER()` runs once and in the body only (`SUPER^()` is free), too many arguments, another parameter name in
+    an OVERRIDE, and a METHOD and a PROPERTY of one name are errors; under `iec-3` OVERRIDE is required and a METHOD without a specifier is PROTECTED. New switch
+    `property_over_method`, TwinCAT only: a PROPERTY may hide an inherited METHOD. Open: `THIS^()` is a syntax error although TwinCAT takes it (a ruling on its
+    switch is needed); `k(4)` by position is taken in the TwinCAT set, where TwinCAT refuses it.
+  - **10A array and STRUCT values:** a member left out of an initializer keeps the default of its TYPE (`a : PT := (x := 5)`), in statements, constants and four
+    dimensions too; every store into a subrange is checked. A UNION member starts at 0, also outside its subrange. Open: `ar : ARRAY[0..1] OF H := [(b := 1)]`, where
+    a local hides the constant that H's default names, is refused ("Cannot assign INT to I"; the padding is set after `resolveGlobalListAccess` renamed the globals).
+  - **10C array and STRUCT refusals:** `w.v` with a variable v, `ARRAY[*, 0..1]` and `=` of two STRUCT types, a base and its derived one too (not measured), are
+    errors. Open: `w.K` with a constant is accepted under `iec-3`, which does not have the form (needs a switch); `i := b.2` of a BYTE's bit into an INT gives no
+    message.
+  - **14A EN and ENO:** a declared EN or ENO is the POU's own parameter, and a call with EN FALSE skips the body: a block with `EN : BOOL` and no `:= TRUE` does not
+    run for `k()`. New switch `plain_en_eno`, TwinCAT only: the body always runs and only it sets ENO. A positional argument that passes over a VAR_OUTPUT warns, for
+    blocks of the sources only (an archive does not keep the order of the sections). A name of a type as a target is an error.
+  - **13A number values:** elements, STRUCT and TYPE defaults are typed as a statement is; a REAL stored in an integer is cut and saturates (`1E9` into an INT is
+    32767); a negative constant into an unsigned element warns that it wraps. Open, failing in g++: `SEL(b, 1, 2)` into an enumeration, TIME, DATE or STRING,
+    `LIMIT(1.5, 2.0, 3.0)` into an enumeration, `f : CO := (IC)` with a constant in parentheses as an enumeration field's default. Wrong values without a word:
+    `MAX(l, 9223372036854775808)` with a LINT, `LDATE_TO_LDT(LDATE#9999-12-31)`.
+  - **16A dialect values:** `trunc_dint`, `unsigned_not` and `signed_negation` hold in initial values, bounds and constants too, so without `signed_negation`
+    `ARRAY[-U..2]` of a UDINT U is refused; access and argument checks reach elements of lists. Open: `x : INT := F1()` without F1's input runs with 0; `[f.o, 1]`
+    with a DINT output into an ARRAY OF INT gives no narrowing warning; `FR([ar1, ar2])` into an `ARRAY[*] OF AR`, AR an ARRAY type, is refused.
+  - **17B library checks:** the archive records a global's list, so `GVL.a` and `LA.GVL.a` work (`named_global_lists`, `library_namespaces`); a library may name
+    itself; interface inputs, STRING lengths and operands of conversions are checked. Rebuild libraries for the lists. Open, failing in g++: an ARRAY OF an interface
+    given to one interface, or an ARRAY OF blocks to an ARRAY OF interfaces; `VAR_GLOBAL pg : INT := gb.M()` with a library's gb; `TO_LWORD(p + 8)`. A positional
+    call of a library block that declares VAR_IN_OUT before VAR_INPUT is refused.
+  - **18B functions and IL:** `CAL b(5)`, `F 2, 3` and `F(a := 1)` in IL; the date and time helpers check their arguments (`runtime-helpers.ts`); UDINT times DINT
+    counts as LINT; ARRAY[*] OF an interface works; `p REF= x` with a global REF_TO is refused, with one of the POU accepted. A BOOL beside a number in `+` or `>`
+    warns, an error under `iec-3` and `--strict`. Open: `ud + d` goes by its first operand (4294967292, `d + ud` is -4), `ud * -1` is unsigned. In IL, wrong values:
+    a second `ST` computes the expression again, the accumulator is lost at a jump; a body that starts with `F(a := 1)` is read as ST.
+  - **19A values and g++:** EXPT of two integers is the integer `**`; ADR of an unbound REFERENCE TO is NULL, also in an initial value (measured), while REF of it
+    still faults; a FOR end past 2**63 or with a comparison counts right; an IL call whose result is dropped runs. Open: `x := MAX(x, 10000000000)` into a DINT
+    stores 1410065408 without a message; `ARRAY[0..2**2]` is refused; `FOR u := 0 TO 9223372036854775807 + 1` of a ULINT warns of an INT although it runs right.
+  - **19B returned interfaces and libraries:** an interface that may refer to an instance returned by value is refused (`q := Same(Mk())`, `returned-instances.ts`;
+    not through an override called by its base); a call of an undeclared name such as F, R or T is an error; RETAIN inside a library's block is retained. Rebuild
+    libraries (`resultRefersTo`). Open: a FUNCTION that returns its own local block as an interface only warns, then crashes; `DREF(1)` fails in g++.
+  - **20A FB_exit:** new switches, both TwinCAT only: `fb_exit` (`__DELETE` runs FB_exit of the block, then of the instances it holds, then of its base;
+    `fb-exit.ts`) and `no_new_user_type_arrays` (no `__NEW(T, n)` of a block, STRUCT or UNION; an enumeration and an ARRAY type are taken). Rebuild libraries
+    (`fbExit`). Not measured: the order of VAR_INST instances. `SUPER^.FB_exit(...)` in an FB_exit runs the base's body twice, without a warning.
+  - **20C tasks, lists and CLI:** SINGLE of a TASK is taken with a warning; a task with only SINGLE, or without INTERVAL, never runs. Two libraries of a group may
+    have a list of one name; an option without its value exits 2. Open: a qualified-only library global is still reached by its internal name (`LIB0__a`);
+    `--decompile-lib` writes two sources of one file name over each other; "is missing required input" gives the name in capitals.
+  - **20E generated values:** a PROPERTY can only be the first target of `a := b := x`, in every set; a STRUCT default may name another field, wherever declared (an
+    error under `iec-3` and `--strict`), and a constant of the name wins. To decide: `s : S := (k := 5)` with `d : INT := k * 2` gives d from k's own default. Open:
+    `x := THIS^.a := 4` is a syntax error; an initializer still runs the FUNCTION in the default it replaces.
+  - **20F valid programs refused:** a block's own METHOD goes before a PROGRAM of the name; subranges and aliases beside dates, in SEL and MUX, and derived types for
+    a VAR_IN_OUT REFERENCE TO their base are taken (a REFERENCE TO D variable is not, on purpose). Open: a getter `PP := THIS` for a POINTER TO, and `o => b.Me().PD`
+    with a PROPERTY of a call's result, fail in g++; `f.kp[1] := 5`, kp a PROPERTY giving a pointer, is refused as read-only.
+  - **Tests left failing between packages (run on `39c88a3d`):** `array-struct-checks-e2e` "are not converted" expects the text from before 17B's "a conversion takes
+    one value"; `generated-values-e2e` "is refused in arithmetic without pointer_to" gets a second error for `THIS + 1`, "Operator '+' does not apply to B" (19A
+    beside 20E).
+  - **Docs these packages owe** (the jobs left `docs/` alone): `IEC_COMPLIANCE.md` (UPPER and LOWER do not exist, FUNCTION without a result, `/* */`, edge inputs),
+    `RUNTIME.md` (UPPER, LOWER), `CLI.md` (unknown options), `TESTING.md` (mocked elements, allowed sections), `DIALECTS.md` (a library FUNCTION named like a
+    standard one, `chained_assignments` with a PROPERTY).
 - **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
   `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that
   very declaration is an error (TwinCAT C0263, measured: a derived type does not inherit it, an alias counts as its target, an ARRAY type and elementary types need none).
@@ -585,6 +671,8 @@ This file is the summary; that file is the detail.
   POINTER TO of a base ran the base's body for a derived instance, a silent wrong value in every dialect. `operator()` of a block that is not FINAL is now
   virtual (`codegen.ts`, "Execute function block"), as Ed. 3 6.6.7.2.9 rule 4 says and TwinCAT does (measured in its machine code). A library compiled
   before this keeps the base's body until it is rebuilt.
+  Known consequence: every block that is not FINAL has a virtual table now, one without METHODs too. MEMSET over such an instance clears it, and the
+  next body call through a base (VAR_IN_OUT, reference, pointer) crashes; `d()` on the instance itself still runs. The warning at the MEMSET stays.
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, not merged):** with `same_width_comparison` (TwinCAT
   set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string compare and return the signed type of the widest, 32 bits at least, a typed
   constant (`INT#5`) counting as a variable; an unsigned one beside an untyped negative constant compares as unsigned (`MAX(ud, -1)` is 4294967295)
@@ -2810,6 +2898,14 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Full gates may use more than 2 workers (user ruling, 2026-12-23; it replaces the 2-worker cap of 2026-12-16).** Watch the load:
   `--maxWorkers=4` under `memory-cap.mjs` reached ~260% CPU (that script caps memory only) and the host throttled; a
   reviewer's test run must not overlap a gate.
+- **CLI tests run `dist/`** (2026-12-24). A `tsc` or `npm run build` beside them replaces the files they start, and they fail at random. Build first,
+  then test; never both at once in one worktree.
+- **After a merge the bundled libraries in `libs/` are stale** (2026-12-24). g++ then reports names that do not match, such as `TRIM__L_` against
+  `TRIM__L`. Run `npm run build` before looking for a fault in the merge.
+- **A cloud run that waits about two hours for a container dies** (2026-12-24) with `Sandbox allocation failed`
+  in its log and must be started again.
+- **In the TwinCAT set, errors in a block no PROGRAM uses are only warnings** (`unused_declarations`), so a test of a refusal passes no error and looks
+  like a missing check. Use the block from the PROGRAM in such a test.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
