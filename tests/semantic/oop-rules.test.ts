@@ -6,9 +6,11 @@
  */
 import { describe, expect, it } from "vitest";
 import * as fs from "fs";
+import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
+import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 
 const TWINCAT = JSON.parse(
@@ -17,6 +19,8 @@ const TWINCAT = JSON.parse(
     "utf-8",
   ),
 ) as DialectProfile;
+
+const TIMERS = discoverStlibs(path.resolve(__dirname, "../../libs"));
 
 type Options = NonNullable<Parameters<typeof compile>[1]>;
 const IEC: Options = { dialect: "iec-3" };
@@ -476,6 +480,62 @@ ${main("y : FB;")}`;
     ]);
     expect(errorsOf(own("Y"), with_)).toEqual([
       "PROPERTY 'Y' of FUNCTION_BLOCK 'FB' has the name of METHOD 'Y' it inherits from 'FA'; rename one of them",
+    ]);
+  });
+});
+
+describe.each(ALL)("positional arguments of a block (%s)", (_name, options) => {
+  const source = (body: string): string => `
+TYPE S1 : STRUCT f : FB; END_STRUCT END_TYPE
+FUNCTION_BLOCK BASE
+VAR_INPUT a : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS BASE
+VAR_IN_OUT b : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK NONE
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK HOLDER
+VAR_OUTPUT f : BASE; END_VAR
+VAR n : INT; END_VAR
+THIS.f(${body.startsWith("THIS") ? "1, 2" : "1"});
+END_FUNCTION_BLOCK
+${main(
+  "z : FB; n0 : NONE; t : TON; r : INT; s : S1; k : ARRAY[0..1] OF BASE; h : HOLDER; p : REF_TO BASE;",
+  body.replace(/^THIS.*/, ""),
+)}`;
+  const withTimers: Options = { ...options, libraries: TIMERS };
+  const refusal = (name: string, takes: number, got: number): string =>
+    `FUNCTION_BLOCK '${name}' takes ${takes} argument${takes === 1 ? "" : "s"}, got ${got}`;
+
+  it.each([
+    "z(1, r);",
+    "z(a := 1, r);",
+    "z(1, b := r, o => r);",
+    "t(TRUE, T#1s);",
+    "n0();",
+    "k[0](1);",
+    "p^(1);",
+    "s.f(1, r);",
+  ])("as many as it has inputs: %s", (body) => {
+    expect(errorsOf(source(body), withTimers)).toEqual([]);
+  });
+
+  it.each([
+    ["z(1, r, 3);", "FB", 2, 3],
+    ["z(a := 1, r, 3);", "FB", 2, 3],
+    ["z(1, r, 3, o => r);", "FB", 2, 3],
+    ["n0(1);", "NONE", 0, 1],
+    ["t(TRUE, T#1s, 3);", "TON", 2, 3],
+    ["k[0](1, 2);", "BASE", 1, 2],
+    ["p^(1, 2);", "BASE", 1, 2],
+    ["s.f(1, r, 3);", "FB", 2, 3],
+    ["h.f(1, 2);", "BASE", 1, 2],
+    ["THIS.f(1, 2);", "BASE", 1, 2],
+  ] as const)("not more: %s", (body, name, takes, got) => {
+    expect(errorsOf(source(body), withTimers)).toEqual([
+      refusal(name, takes, got),
     ]);
   });
 });

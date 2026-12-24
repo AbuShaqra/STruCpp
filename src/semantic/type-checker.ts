@@ -36555,6 +36555,39 @@ export class TypeChecker {
     );
   }
 
+  /** A call of block `fbType` with more positional arguments than inputs and in-outs are left for. */
+  private refuseExtraFbArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    fbType: string | undefined,
+  ): void {
+    if (fbType === undefined) return;
+    const name = this.aliasBase(fbType);
+    // A block with a base that is not known may inherit inputs
+    let block = this.symbolTables.lookupFunctionBlock(name);
+    const declared = block?.name ?? name;
+    for (let depth = 0; block !== undefined; depth++) {
+      if (block.declaration?.extends === undefined) break;
+      block = this.symbolTables.lookupFunctionBlockBase(block);
+      if (depth > 32) return;
+    }
+    if (block === undefined) return;
+    const names = (this.fbPositionalParameters(name) ?? []).map((p) =>
+      p.name.toUpperCase(),
+    );
+    const args = stripEnEno([...call.arguments]).filter((a) => !a.isOutput);
+    const claimed = claimedArgumentSlots(args, call.omittedArguments);
+    const taken = names.filter((n) => claimed.has(n)).length;
+    const positional = args.filter((a) => a.name === undefined);
+    const extra = positional[names.length - taken];
+    if (extra === undefined) return;
+    this.addError(
+      `FUNCTION_BLOCK '${declared}' takes ${names.length} argument${names.length === 1 ? "" : "s"}, got ${taken + positional.length}`,
+      extra.sourceSpan.startLine,
+      extra.sourceSpan.startCol,
+      extra.sourceSpan.file,
+    );
+  }
+
   /**
    * An FB call's `o => v` follows the rules of the assignment `v := o`, as a
    * FUNCTION's output does (checkOutputBindings): its refusals, its narrowing
@@ -36564,6 +36597,9 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
+    if (expr.arguments.some((a) => a.name === undefined)) {
+      this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
+    }
     const hasOutput = expr.arguments.some((a) => a.isOutput);
     const allArgs = this.withOmittedArguments(
       expr.arguments,
@@ -36850,7 +36886,9 @@ export class TypeChecker {
       this.aliasBase(ownerType),
       expr.methodName,
     );
-    if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
+    if (fbType === undefined) return;
+    this.refuseExtraFbArguments(expr, fbType);
+    if (!this.isFunctionBlockName(fbType)) return;
     this.refuseNamedOutputInputs(
       new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
       expr.arguments,
