@@ -257,6 +257,7 @@ import {
   exactIntegerLiteralValue,
   integerTypeRange,
   untypedIntegerConstant,
+  type UntypedIntegerCache,
 } from "../literal-utils.js";
 import {
   isUntypedIntegerConstant,
@@ -47369,21 +47370,15 @@ export class TypeChecker {
   /** Divisions already reported by {@link reportMixedSignDivision}. */
   private mixedSignDivisionReported = new WeakSet<Expression>();
 
-  /** Operations {@link untypedConstant} found to be no constant. */
-  private noConstants = new WeakSet<Expression>();
+  /** The operators {@link untypedConstant} has seen, whose operands were typed before. */
+  private untypedConstants: UntypedIntegerCache = {
+    plain: new WeakMap(),
+    excluded: new WeakMap(),
+  };
 
   /** The value of an untyped integer constant; a chain of operators is not walked again at each of them. */
   private untypedConstant(e: Expression): bigint | undefined {
-    if (this.noConstants.has(e)) return undefined;
-    const value =
-      e.kind === "BinaryExpression" &&
-      (this.noConstants.has(e.left) || this.noConstants.has(e.right))
-        ? undefined
-        : untypedIntegerConstant(e)?.value;
-    if (value === undefined && e.kind !== "FunctionCallExpression") {
-      this.noConstants.add(e);
-    }
-    return value;
+    return untypedIntegerConstant(e, false, this.untypedConstants)?.value;
   }
 
   /** {@link mixedSignPair} of a `/` or MOD, a negative constant expression (`(1 - 8) / ud`) included. */
