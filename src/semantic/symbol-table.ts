@@ -3813,6 +3813,11 @@ export class Scope {
     return symbol !== undefined && this.librarySymbols.has(symbol);
   }
 
+  /** Whether a library registered `symbol` here. */
+  isLibrarySymbol(symbol: AnySymbol): boolean {
+    return this.librarySymbols.has(symbol);
+  }
+
   /** The library whose symbol `name` is bound to; undefined for none. */
   definingLibrary(name: string): string | undefined {
     const symbol = this.symbols.get(name.toUpperCase());
@@ -4132,7 +4137,14 @@ export class SymbolTables {
         ...sym.inouts,
         ...sym.locals,
       ]) {
-        if (!scope.hasLocal(v.name)) scope.define(v);
+        if (scope.hasLocal(v.name)) continue;
+        // An archive's member carries its type's name only
+        const type = this.lookupLibraryType(v.declaration?.type?.name);
+        scope.define(
+          type?.resolvedType === undefined
+            ? v
+            : { ...v, type: type.resolvedType },
+        );
       }
       if (depth < 32) {
         // The base in the library the archive records, not one of the name.
@@ -4288,6 +4300,14 @@ export class SymbolTables {
   lookupType(name: string): TypeSymbol | undefined {
     const symbol = this.globalScope.lookupTypeLike(name);
     return symbol?.kind === "type" ? symbol : undefined;
+  }
+
+  /** The TYPE of `name` when a loaded library declares it. */
+  private lookupLibraryType(name: string | undefined): TypeSymbol | undefined {
+    const symbol = name === undefined ? undefined : this.lookupType(name);
+    return symbol !== undefined && this.globalScope.isLibrarySymbol(symbol)
+      ? symbol
+      : undefined;
   }
 
   /**

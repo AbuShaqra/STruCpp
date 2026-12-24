@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: enumerations and subranges as members, copies, addresses and initial
+ * values, from the sources and from libraries. Built with g++ and run.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+const TWINCAT = (
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(__dirname, "../../dialects/twincat3.json"),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features;
+
+type Set3 = "default" | "iec-3" | "twincat";
+const options = (set: Set3): { dialect?: string; features?: string[] } =>
+  set === "default"
+    ? {}
+    : set === "iec-3"
+      ? { dialect: "iec-3" }
+      : { dialect: "iec-3", features: TWINCAT };
+
+const library = (
+  name: string,
+  source: string,
+  set: Set3,
+  dependencies: StlibArchive[] = [],
+): StlibArchive => {
+  const lib = compileStlib([{ source, fileName: `${name}.st` }], {
+    name,
+    version: "1.0.0",
+    namespace: name,
+    dependencies,
+    ...options(set),
+  });
+  expect(lib.errors).toEqual([]);
+  return lib.archive;
+};
+
+const build = (
+  source: string,
+  set: Set3 = "default",
+  libraries: StlibArchive[] = [],
+): ReturnType<typeof compile> =>
+  compile(source, {
+    headerFileName: "generated.hpp",
+    libraries,
+    ...options(set),
+  });
+
+const errorsOf = (
+  source: string,
+  set: Set3 = "default",
+  libraries: StlibArchive[] = [],
+): string =>
+  build(source, set, libraries)
+    .errors.map((e) => e.message)
+    .join("\n");
+
+let tempDir: string;
+let pchPath: string;
+let count = 0;
+beforeAll(() => {
+  if (!hasGpp) return;
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-enumvalues-"));
+  pchPath = createPCH(tempDir);
+});
+afterAll(() => {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+/** The value of Main's `r` after one scan, or the message of its fault. */
+const run = (
+  source: string,
+  set: Set3 = "default",
+  libraries: StlibArchive[] = [],
+): string => {
+  const result = build(source, set, libraries);
+  expect(result.errors).toEqual([]);
+  return compileAndRunStandalone({
+    tempDir,
+    pchPath,
+    headerCode: result.headerCode,
+    cppCode: result.cppCode,
+    testName: `enum_values_${count++}`,
+    mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  try { strucpp::Program_MAIN p; p.run(); std::cout << (long long)p.R.get(); }
+  catch (const std::exception& e) { std::cout << "fault: " << e.what(); }
+  return 0;
+}
+`,
+  });
+};
+
+const BASE = `TYPE E : (Aa, Bb, Cc); END_TYPE
+TYPE AE : E; END_TYPE
+TYPE ST : STRUCT q : INT; k : E; END_STRUCT END_TYPE
+FUNCTION FE : INT VAR_INPUT x : E; END_VAR FE := TO_INT(x); END_FUNCTION
+FUNCTION_BLOCK B
+VAR_INPUT mi : E; END_VAR
+VAR_OUTPUT m : E := Bb; a : AE := Bb; s : ST; il : (Aut, Man); END_VAR
+VAR ml : E; END_VAR
+END_FUNCTION_BLOCK
+`;
+const derived = (body: string, members = ""): string => `
+FUNCTION_BLOCK D EXTENDS B
+VAR_OUTPUT r : INT; END_VAR
+VAR ev : E; w : ARRAY[0..2] OF INT := [10, 20, 30]; END_VAR
+${members}
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; r : INT; END_VAR d(); r := d.r; END_PROGRAM`;
+
+describe("an enumeration inherited from a library block", () => {
+  const RUNS: Array<[string, string, string, string]> = [
+    ["assigned", "", "m := E#Cc; r := TO_INT(m);", "2"],
+    ["input and VAR", "", "mi := Cc; ml := mi; r := TO_INT(ml);", "2"],
+    ["read", "", "ev := m; r := TO_INT(ev);", "1"],
+    ["of an alias", "", "a := Cc; ev := a; m := a; r := TO_INT(m);", "2"],
+    ["in CASE", "", "CASE m OF Aa: r := 1; Bb: r := 2; END_CASE", "2"],
+    ["as an argument", "", "r := FE(m);", "1"],
+    ["as an index and integer", "", "m := 2; r := w[m] + m;", "32"],
+    ["inline", "", "il := Man; r := TO_INT(il);", "1"],
+    [
+      "in a METHOD",
+      "METHOD PUBLIC M1 : INT m := Cc; M1 := FE(m); END_METHOD",
+      "r := M1();",
+      "2",
+    ],
+    ["in an ACTION", "ACTION A1 m := Cc; r := FE(m); END_ACTION", "A1();", "2"],
+  ];
+  it.skipIf(!hasGpp).each(RUNS)("%s", (_name, members, body, value) => {
+    const la = library("LA", BASE, "default");
+    expect(run(derived(body, members), "default", [la])).toBe(value);
+  });
+
+  it.skipIf(!hasGpp)("through a second library's block", () => {
+    const la = library("LA", BASE, "twincat");
+    const lb = library(
+      "LB",
+      "FUNCTION_BLOCK C1 EXTENDS B VAR_OUTPUT c : INT; END_VAR m := Cc; c := FE(m); END_FUNCTION_BLOCK",
+      "twincat",
+      [la],
+    );
+    const source = `FUNCTION_BLOCK D EXTENDS C1 SUPER^(); m := Bb; c := c * 10 + FE(m); END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; r : INT; END_VAR d(); r := d.c; END_PROGRAM`;
+    expect(run(source, "twincat", [la, lb])).toBe("21");
+  });
+
+  it.skipIf(!hasGpp)("beside a TYPE of its name in the sources", () => {
+    const la = library("LA", BASE, "twincat");
+    const source = `TYPE E : (Qq, Zz); END_TYPE
+FUNCTION_BLOCK D EXTENDS B VAR_OUTPUT r : INT; END_VAR VAR e2 : E; END_VAR
+m := Cc; e2 := Zz; r := TO_INT(m) * 10 + TO_INT(e2);
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; r : INT; END_VAR d(); r := d.r; END_PROGRAM`;
+    expect(run(source, "twincat", [la])).toBe("21");
+  });
+
+  it.each(["default", "iec-3", "twincat"] as const)(
+    "refuses another type, %s",
+    (set) => {
+      const la = library("LA", BASE, set);
+      const errors = errorsOf(derived("m := 1.5; s := 4;"), set, [la]);
+      expect(errors).toMatch(/Cannot assign (L?REAL|1\.5) to E/);
+      expect(errors).toContain("Cannot assign INT to ST");
+    },
+  );
+});
