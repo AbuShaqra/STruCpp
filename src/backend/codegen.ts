@@ -16836,7 +16836,7 @@ export class CodeGenerator {
       case "RefExpression":
         return `strucpp::REF(${this.addressedOperand(expr.operand, "REF", expr)})`;
       case "DrefExpression":
-        return `${this.generateExpression(expr.operand)}.deref()`;
+        return `(*strucpp::iec_deref(${this.generateExpression(expr.operand)}, ${this.faultSite(expr)}))`;
       case "NewExpression": {
         const cppType = this.allocatedCppType(expr.allocationType);
         const start =

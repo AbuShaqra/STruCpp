@@ -70,6 +70,7 @@ import type {
   CaseStatement,
   ForStatement,
   DeleteStatement,
+  DrefExpression,
   Expression,
   BinaryExpression,
   CaseLabel,
@@ -3569,6 +3570,10 @@ export class TypeChecker {
           expr.literalType === "BOOL"
           ? "scalar"
           : undefined;
+      }
+      if (expr.kind === "DrefExpression") {
+        const read = this.drefTarget(expr);
+        return read && kind(read);
       }
       if (expr.kind !== "VariableExpression" || !this.ast) return undefined;
       const sym = scope.lookup(expr.name);
@@ -7282,13 +7287,9 @@ export class TypeChecker {
         return undefined;
       }
       case "DrefExpression": {
-        const operandType = this.resolveExprType(expr.operand, scope);
-        if (operandType?.typeKind === "reference") {
-          const derefType = (operandType as ReferenceType).referencedType;
-          expr.resolvedType = derefType;
-          return derefType;
-        }
-        return undefined;
+        const target = this.drefTargetType(expr, scope);
+        if (target !== undefined) expr.resolvedType = target;
+        return target;
       }
       case "NewExpression": {
         if (expr.arraySize) {
@@ -9729,6 +9730,108 @@ export class TypeChecker {
       (def !== undefined && !unknown) ||
       this.symbolTables.lookupFunctionBlock(base) !== undefined;
     return known ? type.name : undefined;
+  }
+
+  /** What `DREF(p)` and `DREF(ADR(x))` read: `p^` and `x`; undefined for another operand. */
+  private drefTarget(expr: DrefExpression): Expression | undefined {
+    const operand = unparenthesized(expr.operand);
+    if (operand.kind === "VariableExpression") {
+      const steps = operand.accessChain ?? [
+        ...(operand.subscripts.length > 0
+          ? [{ kind: "subscript" as const, indices: operand.subscripts }]
+          : []),
+        ...operand.fieldAccess.map((name) => ({
+          kind: "field" as const,
+          name,
+        })),
+      ];
+      const read: VariableExpression = { ...operand };
+      delete read.resolvedType;
+      return {
+        ...read,
+        accessChain: [...steps, { kind: "dereference" }],
+        isDereference: true,
+      };
+    }
+    return addressSource(
+      operand,
+      (name) => this.findUserFunction(name) !== undefined,
+      this.isPointerRead,
+    )?.operand;
+  }
+
+  /** DREF calls that give an address, with its kind (`pointer_to`, `ref_to`). */
+  private readonly drefAddressKinds = new WeakMap<Expression, string>();
+
+  /** DREF calls whose operand was refused. */
+  private readonly refusedDrefs = new WeakSet<DrefExpression>();
+
+  /**
+   * The type `DREF(x)` gives: what the POINTER TO or REF_TO x points to. An
+   * operand that is no address is refused, as `x^` is.
+   */
+  private drefTargetType(
+    expr: DrefExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const operand = unparenthesized(expr.operand);
+    const operandType = this.resolveExprType(expr.operand, scope);
+    const declared =
+      operand.kind === "VariableExpression"
+        ? this.declaredReferenceShape(operand, scope)
+        : undefined;
+    const shape =
+      declared !== undefined && declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    const implicit = shape?.chain[0] === "reference_to";
+    const levels = implicit ? shape.chain.slice(1) : (shape?.chain ?? []);
+    if (shape !== undefined && levels.length > 0) {
+      // `DREF(pp)` is an address itself, as `pp^` is
+      if (levels.length > 1) {
+        this.pointerAddressReads.add(expr);
+        this.drefAddressKinds.set(expr, levels[1]!);
+      }
+      return levels.length > 1
+        ? this.referenceShapeType({ ...shape, chain: levels.slice(1) })
+        : this.resolveNamedType(shape.base);
+    }
+    if (operandType?.typeKind === "reference" && !implicit) {
+      return (operandType as ReferenceType).referencedType;
+    }
+    if (
+      this.isAddressValue(expr.operand, scope) ||
+      this.isPointerValued(expr.operand, scope)
+    ) {
+      // `DREF(ADR(x))`, `DREF(p + 2)`, `DREF(__NEW(T))`
+      const from = this.drefTarget(expr);
+      if (from !== undefined) return this.resolveExprType(from, scope);
+      const { chain, canonicalBase } = this.pointerOperandInfo(operand, scope);
+      return chain.length === 1
+        ? this.resolveNamedType(canonicalBase)
+        : undefined;
+    }
+    const instance = this.uncomparableOperand(expr.operand, scope);
+    const shown = implicit
+      ? "a REFERENCE TO, dereferenced implicitly"
+      : operand.kind === "LiteralExpression" && operand.literalType === "NULL"
+        ? "NULL"
+        : instance !== undefined
+          ? "fb" in instance
+            ? `an instance of ${instance.fb}`
+            : "an ARRAY"
+          : operandType !== undefined
+            ? typeNameUtil(operandType)
+            : shape?.base;
+    if (shown === undefined || this.refusedDrefs.has(expr)) return undefined;
+    this.refusedDrefs.add(expr);
+    this.addError(
+      `DREF takes a POINTER TO or REF_TO; its argument is ${shown}`,
+      operand.sourceSpan.startLine,
+      operand.sourceSpan.startCol,
+      operand.sourceSpan.file,
+    );
+    return undefined;
   }
 
   /** Variables already checked by refuseReferenceToCaret. */
@@ -20648,7 +20751,9 @@ export class TypeChecker {
   /**
    * An interface that outlives the call (the result, an output or in/out, a
    * member, a global) given an instance of the FUNCTION or METHOD, which ends
-   * with the call. Addresses and references: warnEscapingAddresses.
+   * with the call. The result and an output exist for the caller to use, so
+   * there it is an error, unless a later statement of the body replaces it.
+   * Addresses and references: warnEscapingAddresses.
    */
   private warnOutlivingInstances(
     varBlocks: readonly VarBlock[],
@@ -20657,6 +20762,11 @@ export class TypeChecker {
   ): void {
     const locals = new Map<string, VarDeclaration>();
     const parameters = new Set<string>();
+    const given = new Set<string>(
+      this.currentReturn === undefined
+        ? []
+        : [this.currentReturn.name.toUpperCase()],
+    );
     for (const block of varBlocks) {
       const ends =
         block.isStatic !== true &&
@@ -20665,13 +20775,26 @@ export class TypeChecker {
         for (const name of decl.names) {
           if (ends) locals.set(name.toUpperCase(), decl);
           else parameters.add(name.toUpperCase());
+          if (block.blockType === "VAR_OUTPUT") given.add(name.toUpperCase());
         }
       }
     }
     if (locals.size === 0) return;
     const isLocal = (name: string): boolean =>
       locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
-    const check = (target: Expression, written: Expression): void => {
+    let returns = false;
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (node.kind === "ReturnStatement") returns = true;
+      });
+    }
+    const holders = this.localInstanceHolders(varBlocks, body, scope, isLocal);
+    const check = (
+      target: Expression,
+      written: Expression,
+      /** The statement of the body the store is, or lies in. */
+      at: number,
+    ): void => {
       const source = unparenthesized(written);
       if (
         target.kind !== "VariableExpression" ||
@@ -20685,6 +20808,25 @@ export class TypeChecker {
       const span = source.sourceSpan;
       const path = [source.name, ...source.fieldAccess].join(".");
       const holder = [target.name, ...target.fieldAccess].join(".");
+      const plain = (e: Expression): boolean =>
+        e.kind === "VariableExpression" &&
+        e.name.toUpperCase() === target.name.toUpperCase() &&
+        !this.hasMemberAccess(e);
+      const replaced =
+        !returns &&
+        plain(target) &&
+        body
+          .slice(at + 1)
+          .some((s) => s.kind === "AssignmentStatement" && plain(s.target));
+      if (given.has(target.name.toUpperCase()) && !replaced) {
+        this.addError(
+          `'${holder}' cannot refer to '${path}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
       this.addWarning(
         `'${holder}' outlives this call but now refers to '${path}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`,
         span.startLine,
@@ -20692,19 +20834,97 @@ export class TypeChecker {
         span.file,
       );
     };
-    for (const statement of body) {
+    body.forEach((statement, at) => {
       walkAST(statement, (node) => {
         if (node.kind !== "AssignmentStatement") return;
         const { target, value } = node as AssignmentStatement;
-        if (
+        const held = unparenthesized(value);
+        const instance =
+          held.kind === "VariableExpression" && !this.hasMemberAccess(held)
+            ? holders.get(held.name.toUpperCase())
+            : undefined;
+        if (instance !== undefined && this.holdsInterface(target, scope)) {
+          check(target, instance, at);
+        } else if (
           value.kind !== "RefExpression" &&
           this.uncomparableOperand(value, scope) !== undefined &&
           this.holdsInterface(target, scope)
         ) {
-          check(target, value);
+          check(target, value, at);
+        }
+      });
+    });
+  }
+
+  /**
+   * The local interface variables that only ever refer to instances of the
+   * call, each with one of them: every value stored is such an instance, and
+   * no call gets the variable, which could give it another.
+   */
+  private localInstanceHolders(
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    scope: Scope,
+    isLocal: (name: string) => boolean,
+  ): Map<string, VariableExpression> {
+    const candidates = new Set<string>();
+    for (const block of varBlocks) {
+      if (block.isStatic === true) continue;
+      if (block.blockType !== "VAR" && block.blockType !== "VAR_TEMP") continue;
+      for (const decl of block.declarations) {
+        const start = decl.initialValue && unparenthesized(decl.initialValue);
+        const empty =
+          start === undefined ||
+          (start.kind === "LiteralExpression" &&
+            (start.literalType === "NULL" || start.value === 0));
+        if (!empty || !this.isInterfaceDeclType(decl.type)) continue;
+        for (const name of decl.names) candidates.add(name.toUpperCase());
+      }
+    }
+    const holders = new Map<string, VariableExpression>();
+    if (candidates.size === 0) return holders;
+    const plain = (e: Expression): string | undefined => {
+      const v = unparenthesized(e);
+      return v.kind === "VariableExpression" && !this.hasMemberAccess(v)
+        ? v.name.toUpperCase()
+        : undefined;
+    };
+    const drop = (e: Expression): void => {
+      const name = plain(e);
+      if (name !== undefined) candidates.delete(name);
+    };
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const arg of call.arguments) drop(arg.value);
+        } else if (node.kind === "RefExpression") {
+          drop((node as RefExpression).operand);
+        } else if (node.kind === "RefAssignStatement") {
+          drop((node as RefAssignStatement).target);
+          drop((node as RefAssignStatement).source);
+        } else if (node.kind === "AssignmentStatement") {
+          const { target, value } = node as AssignmentStatement;
+          const name = plain(target);
+          if (name === undefined || !candidates.has(name)) return;
+          const source = unparenthesized(value);
+          if (
+            source.kind === "VariableExpression" &&
+            isLocal(source.name) &&
+            this.uncomparableOperand(source, scope) !== undefined &&
+            this.liesInVariable(source, scope)
+          ) {
+            holders.set(name, source);
+          } else {
+            candidates.delete(name);
+          }
         }
       });
     }
+    return new Map([...holders].filter(([name]) => candidates.has(name)));
   }
 
   /** Whether `target` is an interface variable, a result of one included. */
@@ -21371,6 +21591,10 @@ export class TypeChecker {
   ): { fb: string } | { array: true } | undefined {
     const e = unparenthesized(operand);
     if (e.kind === "ArrayLiteralExpression") return { array: true };
+    if (e.kind === "DrefExpression") {
+      const target = this.drefTarget(e);
+      return target && this.uncomparableOperand(target, scope);
+    }
     if (
       this.currentFBName !== undefined &&
       e.kind === "VariableExpression" &&
@@ -25426,6 +25650,9 @@ export class TypeChecker {
       type = this.callResultAccessType(v, v.accessChain, scope);
       if (type !== undefined) type = this.expandAccessAlias(type);
       kind = type?.referenceKind;
+    } else if (v.kind === "DrefExpression") {
+      this.resolveExprType(v, scope);
+      kind = this.drefAddressKinds.get(v);
     } else if (this.isPointerSum(v, scope)) {
       // `lw := p + 2` into an alias of a 64-bit integer
       if (
@@ -36816,11 +37043,16 @@ export class TypeChecker {
       const before =
         i === 0
           ? type
-          : resolveAccessType(
+          : (resolveAccessType(
               type,
               { ...expr, accessChain },
               this.accessLookup,
-            );
+            ) ??
+            resolveAccessType(
+              type,
+              { ...expr, accessChain },
+              this.memberOrPropertyLookup,
+            ));
       if (before === undefined) return false;
       const why = this.unfitIndexText(before, step.indices.length);
       if (why === undefined) continue;
@@ -50166,6 +50398,14 @@ export class TypeChecker {
     ) {
       return;
     }
+    const nameOf = (type: IECType | undefined): string | undefined =>
+      type?.typeKind === "elementary"
+        ? canonicalElementaryName(
+            this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+          ).toUpperCase()
+        : undefined;
+    // First, by the types alone: kindOf evaluates a whole constant chain
+    if (nameOf(leftType) !== "BOOL" && nameOf(rightType) !== "BOOL") return;
     const kindOf = (
       operand: Expression,
       type: IECType | undefined,
@@ -50186,9 +50426,7 @@ export class TypeChecker {
         if (value === undefined || (compares && (value === 0n || value === 1n)))
           return undefined;
       }
-      return canonicalElementaryName(
-        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
-      ).toUpperCase();
+      return nameOf(type);
     };
     const left = kindOf(expr.left, leftType);
     const right = kindOf(expr.right, rightType);

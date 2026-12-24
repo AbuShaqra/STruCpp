@@ -7569,6 +7569,13 @@ export class SemanticAnalyzer {
             );
             continue;
           }
+          this.checkReadOnlyInOut(
+            a,
+            b,
+            `method '${method.name}' of FUNCTION_BLOCK '${fb.name}'`,
+            `interface '${iface.name}'`,
+            span,
+          );
           if (a.name.toUpperCase() !== b.name.toUpperCase()) {
             this.addWarning(
               `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is named '${b.name}' in interface '${iface.name}': a call with named arguments through the FB differs from one through the interface`,
@@ -7681,6 +7688,13 @@ export class SemanticAnalyzer {
     }
     own.forEach((p, i) => {
       const { name } = base[i]!;
+      this.checkReadOnlyInOut(
+        p,
+        base[i]!,
+        `method '${method.name}' of FUNCTION_BLOCK '${fbName}'`,
+        `the method of '${parentFBName}' it overrides`,
+        span,
+      );
       if (p.name.toUpperCase() === name.toUpperCase()) return;
       this.addError(
         `Parameter ${i + 1} '${p.name}' of method '${method.name}' in '${fbName}' is named '${name}' in the method of '${parentFBName}' it overrides`,
@@ -7689,6 +7703,32 @@ export class SemanticAnalyzer {
         span.file,
       );
     });
+  }
+
+  /**
+   * A VAR_IN_OUT standing for a VAR_IN_OUT CONSTANT may store into what a
+   * caller passes to be read only: a warning, an error under iec-3 and --strict.
+   */
+  private checkReadOnlyInOut(
+    own: SignatureParam,
+    declared: SignatureParam,
+    method: string,
+    other: string,
+    span: SourceSpan,
+  ): void {
+    if (
+      own.blockType !== "VAR_IN_OUT" ||
+      own.readOnly === true ||
+      declared.readOnly !== true
+    ) {
+      return;
+    }
+    const message = `Parameter '${own.name}' of ${method} is VAR_IN_OUT, but VAR_IN_OUT CONSTANT in ${other}: the method may store into a variable a caller passes to be read only; declare it VAR_IN_OUT CONSTANT`;
+    if (this.iec3Rules || this.options.strict === true) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
   }
 
   /** Two METHOD parameters of one kind and one type. */
