@@ -29182,7 +29182,8 @@ export class TypeChecker {
 
   /**
    * Marks each integer `**` whose result is stored in the integer or bit-string
-   * `target` (through parentheses, unary +/- and integer arithmetic) with an
+   * `target` (through parentheses, unary +/-, integer arithmetic and the
+   * functions of realPowerOperands) with an
    * integer exponent: it is an exact integer power,
    * computed in the wider of `target` and its own type (narrower than 32 bits
    * in DINT), so it wraps only at the target's width.
@@ -29235,6 +29236,10 @@ export class TypeChecker {
         } else if (["+", "-", "*", "/", "MOD"].includes(value.operator)) {
           stack.push(value.right, value.left);
         }
+      } else if (value.kind === "FunctionCallExpression") {
+        // `MAX(l, l ** 2)` gives one of its inputs
+        if (integer(value))
+          stack.push(...(this.realPowerOperands(value) ?? []));
       }
     }
   }
@@ -29267,12 +29272,20 @@ export class TypeChecker {
   /** Whether markIntegerPowers may meet a `**` in an expression, by expression. */
   private powerHolders = new WeakMap<Expression, boolean>();
 
-  /** Whether `expr` holds a `**` under parentheses and operators only. */
+  /** Whether `expr` holds a `**` under parentheses, operators and the functions of realPowerOperands only. */
   private holdsPower(expr: Expression): boolean {
     if (expr.kind === "ParenthesizedExpression") {
       return this.holdsPower(expr.expression);
     }
     if (expr.kind === "UnaryExpression") return this.holdsPower(expr.operand);
+    if (expr.kind === "FunctionCallExpression") {
+      const known = this.powerHolders.get(expr);
+      if (known !== undefined) return known;
+      const held =
+        this.realPowerOperands(expr)?.some((e) => this.holdsPower(e)) === true;
+      this.powerHolders.set(expr, held);
+      return held;
+    }
     if (expr.kind !== "BinaryExpression") return false;
     const chain: BinaryExpression[] = [];
     let first: Expression = expr;

@@ -56,7 +56,7 @@ wide : Wide; wideLocal : LINT := 5000000000 - DINT#3 - DINT#1;
 ud3 : UDINT := 3; ud0 : UDINT; ul3 : ULINT := 3; dw0 : DWORD; w0 : WORD; u0 : UINT;
 d3 : DINT := 3; d1 : DINT := 1; i2 : INT := 2; ud5 : UDINT := 5;
 us1 : USINT := 1; us3 : USINT := 3; u5 : UINT := 5; us0 : USINT; l3 : LINT := 3; l1 : LINT := 1;
-sn : SINT := -127; us254 : USINT := 254; s1 : SINT := 1;`;
+sn : SINT := -127; us254 : USINT := 254; s1 : SINT := 1; l10 : LINT := 10;`;
 
 type Case = readonly [expression: string, value: number];
 
@@ -419,6 +419,33 @@ END_PROGRAM`,
       TWINCAT,
     );
   });
+
+  it.each(SETS)(
+    "an integer power inside a selection stays an integer, %s set",
+    (_, opts) => {
+      check(
+        "LINT",
+        [
+          ["MAX(l10, l10 ** 2) MOD 7", 2],
+          ["MIN(l10, l10 ** 2) MOD 7", 3],
+          ["LIMIT(0, l10 ** 2, 50) MOD 7", 1],
+          ["SEL(TRUE, l10, l10 ** 2) MOD 7", 2],
+          ["MUX(1, l10, l10 ** 2) MOD 7", 2],
+          ["ABS(l10 ** 2) MOD 7", 2],
+          ["MOVE(l10 ** 2) MOD 7", 2],
+          ["1007 MOD MAX(l10, l10 ** 2)", 7],
+          ["MAX(l10, MIN(l10 ** 2, 60)) MOD 7", 4],
+          ["MAX(l10, l10 ** 2, l10 ** 3) MOD 7", 6],
+          ["MAX(l10, EXPT(l10, 2)) MOD 7", 2],
+          ["MAX(k, k ** 2) MOD j", 1],
+          ["MAX(l10, l10 ** 2) - l10", 90],
+          ["MAX(k, (k + 297) ** 5)", 2430000000000],
+        ["MUX(2, k, k, (k + 297) ** 5)", 2430000000000],
+        ],
+        opts,
+      );
+    },
+  );
 
   it("negates a whole bitwise argument, and subtracts a whole ULINT one", () => {
     check(

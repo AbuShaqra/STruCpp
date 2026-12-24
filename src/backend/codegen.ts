@@ -2674,6 +2674,18 @@ export class CodeGenerator {
     return value;
   }
 
+  /** `type` of `e`, or the wider integer type a `**` in it is computed in. */
+  private powerWidened(
+    e: Expression,
+    type: string | undefined,
+  ): string | undefined {
+    const power = this.widenedPowerType(e);
+    return power !== undefined &&
+      (INTEGER_BITS[power] ?? 0) > (INTEGER_BITS[type ?? ""] ?? 64)
+      ? power
+      : type;
+  }
+
   /** The wider of two results of {@link widenedPowerType}. */
   private widerPowerType(
     l: string | undefined,
@@ -24015,7 +24027,7 @@ export class CodeGenerator {
       )?.toUpperCase();
       return t !== undefined && this.isBareLiteral(a.value)
         ? this.literalHoldingType(a.value, t)
-        : t;
+        : this.powerWidened(a.value, t);
     });
     if (
       types.length < 2 ||
