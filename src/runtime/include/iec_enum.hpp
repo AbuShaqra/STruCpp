@@ -275,6 +275,35 @@ inline E LIMIT(const T& mn, const T& in, const T& mx) noexcept {
     return MIN(MAX(static_cast<E>(in), static_cast<E>(mn)), static_cast<E>(mx));
 }
 
+/** EQ and NE of one enumeration's values, variables and values mixed (IEC 61131-3 Ed. 3, Table 38). */
+template<typename A, typename B,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B>::type>
+inline IEC_BOOL EQ(const A& a, const B& b) noexcept {
+    return IEC_BOOL(static_cast<E>(a) == static_cast<E>(b));
+}
+template<typename A, typename B,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B>::type>
+inline IEC_BOOL NE(const A& a, const B& b) noexcept {
+    return IEC_BOOL(static_cast<E>(a) != static_cast<E>(b));
+}
+/** Three or more: each adjacent pair, as for elementary values. */
+template<typename A, typename B, typename C, typename... R,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B, C, R...>::type>
+inline IEC_BOOL EQ(const A& a, const B& b, const C& c, const R&... rest) noexcept {
+    if (!(static_cast<E>(a) == static_cast<E>(b))) return IEC_BOOL(false);
+    return EQ(b, c, rest...);
+}
+template<typename A, typename B, typename C, typename... R,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B, C, R...>::type>
+inline IEC_BOOL NE(const A& a, const B& b, const C& c, const R&... rest) noexcept {
+    if (!(static_cast<E>(a) != static_cast<E>(b))) return IEC_BOOL(false);
+    return NE(b, c, rest...);
+}
+
 #ifndef __AVR__
 // Stream output for IEC_ENUM_Var — outputs underlying integer value
 template<typename EnumType>

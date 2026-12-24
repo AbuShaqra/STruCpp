@@ -11670,27 +11670,67 @@ export class TypeChecker {
       const type = arg.value.resolvedType;
       if (type?.typeKind !== "enum") continue;
       if (oneEnum && values.includes(arg)) continue;
-      const base = this.enumBaseElementary(type);
-      if (base === undefined) continue;
-      // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base
-      const wide =
-        (base.sizeBits ?? 64) < 32 &&
-        this.keepEnumArithmeticWide(arg.value, "operand");
-      arg.value = {
-        kind: "FunctionCallExpression",
-        sourceSpan: arg.value.sourceSpan,
-        functionName: wide ? "TO_DINT" : `TO_${base.name.toUpperCase()}`,
-        arguments: [
-          {
-            kind: "Argument",
-            sourceSpan: arg.value.sourceSpan,
-            value: arg.value,
-            isOutput: false,
-          },
-        ],
-      };
-      this.resolveExprType(arg.value, scope);
+      this.enumArgumentAsNumber(arg, type, scope);
     }
+  }
+
+  /** Make the argument `arg` of the enumeration `type` the number it is stored as, `TO_INT(e)`. */
+  private enumArgumentAsNumber(
+    arg: Argument,
+    type: IECType,
+    scope: Scope,
+  ): void {
+    const base = this.enumBaseElementary(type);
+    if (base === undefined) return;
+    // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base
+    const wide =
+      (base.sizeBits ?? 64) < 32 &&
+      this.keepEnumArithmeticWide(arg.value, "operand");
+    arg.value = {
+      kind: "FunctionCallExpression",
+      sourceSpan: arg.value.sourceSpan,
+      functionName: wide ? "TO_DINT" : `TO_${base.name.toUpperCase()}`,
+      arguments: [
+        {
+          kind: "Argument",
+          sourceSpan: arg.value.sourceSpan,
+          value: arg.value,
+          isOutput: false,
+        },
+      ],
+    };
+    this.resolveExprType(arg.value, scope);
+  }
+
+  /**
+   * `TO_STRING(e)`, `INT_TO_TIME(e)`: an enumeration converted to a string,
+   * a character, a time or a date is converted by its number. The C++
+   * conversions to numbers and bit strings take the enumeration itself.
+   */
+  private enumConversionAsNumber(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const arg = stripEnEno([...expr.arguments])[0];
+    const type = arg?.value.resolvedType;
+    if (arg === undefined || arg.isOutput || type?.typeKind !== "enum") return;
+    const upper = expr.functionName.toUpperCase();
+    const to =
+      this.stdRegistry?.resolveConversion(upper)?.toType ??
+      /^TO_(\w+)$/.exec(upper)?.[1];
+    const target =
+      to === undefined
+        ? undefined
+        : this.elementaryTypes[canonicalElementaryName(to)];
+    if (
+      target === undefined ||
+      _isTypeInCategory(target, "ANY_NUM") ||
+      _isTypeInCategory(target, "ANY_BIT") ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return;
+    }
+    this.enumArgumentAsNumber(arg, type, scope);
   }
 
   /**
@@ -14080,6 +14120,7 @@ export class TypeChecker {
       this.readReturnedReferences(expr.arguments, valueInputs, scope);
     }
     this.enumArgumentsAsNumbers(expr, scope);
+    this.enumConversionAsNumber(expr, scope);
     const callParams = this.callParameters(expr, scope);
     const callBinding =
       callParams === undefined
@@ -38751,8 +38792,33 @@ export class TypeChecker {
    */
   /** MAX, MIN or LIMIT whose every input is a value of one enumeration. */
   private sameEnumOrdering(expr: FunctionCallExpression): boolean {
-    const upper = expr.functionName.toUpperCase();
-    if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") return false;
+    return (
+      /^(MAX|MIN|LIMIT)$/i.test(expr.functionName) &&
+      this.argumentsOfOneEnum(expr)
+    );
+  }
+
+  /**
+   * Whether `expr` is EQ or NE of one enumeration's values (IEC 61131-3 Ed. 3,
+   * Table 38). A REFERENCE TO is its target's value, a POINTER TO none.
+   */
+  private enumEquality(expr: FunctionCallExpression): boolean {
+    const scope = this.lastResolvedScope;
+    return (
+      /^(EQ|NE)$/i.test(expr.functionName) &&
+      this.argumentsOfOneEnum(expr) &&
+      (scope === undefined ||
+        stripEnEno(expr.arguments).every((a) => {
+          const { chain } = this.pointerOperandInfo(a.value, scope);
+          return (
+            chain.length === 0 ||
+            (chain.length === 1 && chain[0] === "reference_to")
+          );
+        }))
+    );
+  }
+
+  private argumentsOfOneEnum(expr: FunctionCallExpression): boolean {
     const args = stripEnEno(expr.arguments);
     if (args.length < 2 || args.some((a) => a.isOutput)) return false;
     const names = args.map((a) =>
@@ -38883,7 +38949,8 @@ export class TypeChecker {
   ): boolean {
     if (
       !POINTER_OPERAND_FUNCTIONS.has(nameUpper) ||
-      !this.isStandardFunctionName(nameUpper)
+      !this.isStandardFunctionName(nameUpper) ||
+      this.enumEquality(expr)
     ) {
       return false;
     }
@@ -39810,6 +39877,10 @@ export class TypeChecker {
   ): boolean {
     const known = this.enumOrderingChecked.get(expr);
     if (known !== undefined) return known;
+    if (this.enumEquality(expr)) {
+      this.enumOrderingChecked.set(expr, false);
+      return false;
+    }
     // Outside iec-3 and --strict a vendor form: values of one enumeration,
     // ordered by their values
     if (
@@ -39820,7 +39891,12 @@ export class TypeChecker {
       this.enumOrderingChecked.set(expr, false);
       return false;
     }
-    let refused = false;
+    // `EQ(e, B)` with B a value of two enumerations: that is the error reported
+    let refused =
+      /^(EQ|NE)$/i.test(expr.functionName) &&
+      stripEnEno(expr.arguments).some(
+        (a) => a.value.resolvedType === undefined,
+      );
     stripEnEno(expr.arguments).forEach((arg, i) => {
       const param = params[i];
       const argType = arg.value.resolvedType;

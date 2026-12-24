@@ -13,7 +13,12 @@ import type { CompileOptions } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 const profile = JSON.parse(
   fs.readFileSync(
@@ -295,5 +300,139 @@ describe("a subrange of a subrange", () => {
         }),
       ).toEqual(["The bound 0 of a subrange is outside S (1..5)"]);
     }
+  });
+});
+
+describe("an enumeration in conversions and in EQ and NE", () => {
+  const TYPES = `TYPE E : (A, B, C := 7); F : LINT (L := 9000000000); G : BYTE (H := 200);
+X : (P, Q); S : STRUCT m : E; END_STRUCT END_TYPE
+`;
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "converts the number to a STRING, a TIME and a date (%s)",
+    (_name, options) => {
+      const libraries = [
+        library(
+          `TYPE LE : (LA0, LA1); END_TYPE
+FUNCTION LF : STRING VAR_INPUT e : LE; END_VAR LF := TO_STRING(e); END_FUNCTION`,
+          options,
+        ),
+      ];
+      expect(
+        run(
+          `${TYPES}PROGRAM Main
+VAR e : E := C; f : F; g : G; r : ARRAY[0..7] OF STRING; t : TIME; lt : LTIME; d : DT;
+w : ARRAY[0..1] OF E := [B, C]; le : LE := LA1; END_VAR
+r[0] := TO_STRING(e); r[1] := INT_TO_STRING(e); r[2] := TO_STRING(f);
+r[3] := TO_STRING(g); r[4] := CONCAT('x', TO_STRING(w[0])); r[5] := TO_STRING(E#C);
+r[6] := TO_STRING(le); r[7] := LF(le);
+t := TO_TIME(e); lt := TO_LTIME(f); d := TO_DT(e);
+END_PROGRAM
+`,
+          [
+            ...[0, 1, 2, 3, 4, 5, 6, 7].map(
+              (i) => `prog.R[${i}].get().c_str()`,
+            ),
+            "prog.T.get().raw",
+            "prog.LT.get()",
+            "prog.D.get().raw",
+          ],
+          { ...options, libraries },
+        ),
+      ).toBe("7 7 9000000000 200 x1 7 1 1 7 9000000000 7");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp).each(SETS)(
+    "compares values of one enumeration (%s)",
+    (_name, options) => {
+      expect(
+        run(
+          `${TYPES}FUNCTION FE : E VAR_INPUT i : E; END_VAR FE := i; END_FUNCTION
+FUNCTION FI : BOOL VAR_IN_OUT io : E; END_VAR FI := EQ(io, B); END_FUNCTION
+PROGRAM Main
+VAR e : E := B; s : S; g : (I1, I2); w : ARRAY[0..1] OF E := [B, C]; r : ARRAY[0..7] OF BOOL; END_VAR
+r[0] := EQ(e, w[0]); r[1] := NE(e, C); r[2] := EQ(s.m, A); r[3] := NE(FE(C), w[1]);
+r[4] := EQ(B, e, w[0]); r[5] := EQ(IN1 := e, IN2 := E#A); r[6] := FI(e); r[7] := NE(g, I1);
+END_PROGRAM
+`,
+          [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `prog.R[${i}].get()`),
+          options,
+        ),
+      ).toBe("1 1 1 0 1 0 1 0");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "takes a reference, a pointer's target and a sum",
+    () => {
+      expect(
+        run(
+          `${TYPES}PROGRAM Main
+VAR e : E := B; p : POINTER TO E; q : REFERENCE TO E; r1, r2, r3 : BOOL; r4 : STRING; END_VAR
+p := ADR(e); q REF= e;
+r1 := EQ(p^, B); r2 := NE(q, C); r3 := EQ(p^, q); r4 := TO_STRING(e + B);
+END_PROGRAM
+`,
+          [
+            "prog.R1.get()",
+            "prog.R2.get()",
+            "prog.R3.get()",
+            "prog.R4.get().c_str()",
+          ],
+          TWINCAT,
+        ),
+      ).toBe("1 1 1 2");
+    },
+    120_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "works in a test file",
+    () => {
+      const { stdout, exitCode } = runE2ETestPipeline({
+        sourceST: `${TYPES}PROGRAM Main VAR e : E := C; END_VAR END_PROGRAM\n`,
+        testST: `TEST 'enumeration'
+VAR m : Main; e : E := E#B; s : STRING; g : (T1, T2) := T2; END_VAR
+m();
+s := TO_STRING(m.e);
+ASSERT_EQ(s, '7');
+ASSERT_TRUE(EQ(e, E#B));
+ASSERT_TRUE(NE(m.e, e));
+s := TO_STRING(e);
+ASSERT_EQ(s, '1');
+END_TEST
+`,
+        passSourceAst: true,
+      });
+      expect(stdout).toContain("1 passed");
+      expect(exitCode).toBe(0);
+    },
+    120_000,
+  );
+
+  it.each(["EQ(e, x)", "EQ(e, 1)", "NE(1, e)", "GT(e, B)", "LE(e, e)"])(
+    "refuses %s",
+    (call) => {
+      const errors = errorsInEverySet(
+        `${TYPES}PROGRAM Main
+VAR e : E; x : X; ok : BOOL; END_VAR
+ok := ${call};
+END_PROGRAM
+`,
+      );
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("an enumeration is not ANY_ELEMENTARY");
+    },
+  );
+
+  it("reports only the ambiguity of a value two enumerations have", () => {
+    expect(
+      errorsInEverySet(`TYPE E : (A, B); X : (B, Q); END_TYPE
+PROGRAM Main VAR e : E; ok : BOOL; END_VAR ok := EQ(e, B); END_PROGRAM
+`),
+    ).toEqual(["Ambiguous enum member 'B' — qualify as 'E' or 'X'"]);
   });
 });
