@@ -31,6 +31,7 @@ import {
 import { compile } from "../index.js";
 import {
   globalConstantValues,
+  signRules,
   localConstantValue,
   type RecordedConstant,
 } from "../semantic/array-bounds.js";
@@ -1572,6 +1573,7 @@ function buildLibraryManifest(
         defaultStringLength(input.features),
       ),
       input.dependencies,
+      signRules(input.features),
     );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
@@ -3179,6 +3181,7 @@ export function compileLibraries(
       defaultStringLength(dialect.features),
     ),
     usedLibraries,
+    signRules(dialect.features),
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];

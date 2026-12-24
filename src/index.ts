@@ -103,6 +103,7 @@ import {
   libraryEnumValueTable,
   recordOf,
   resolveArrayBounds,
+  signRules,
 } from "./semantic/array-bounds.js";
 import {
   dynamicCreationPragmas,
@@ -3234,6 +3235,7 @@ function runPipeline(
               mergedOptions.libraries ?? [],
               defaultStringLength(dialect.features),
             ),
+            signs: signRules(dialect.features, mergedOptions.strict === true),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
                 Object.keys(a.globalConstants ?? {}).map((k) =>
