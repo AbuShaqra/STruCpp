@@ -79,6 +79,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  mayLeaveSubrangeBase,
   signedComputeType,
   getChildren,
   isEnArgument,
@@ -17798,6 +17799,13 @@ export class CodeGenerator {
           ? (value.resolvedType as ElementaryType).name
           : undefined;
     if (from === undefined) return true;
+    const into = canonicalElementaryName(this.elementaryThroughAliases(base));
+    if (
+      typeof value !== "string" &&
+      mayLeaveSubrangeBase(value, into, (call) => this.passedOperands(call))
+    ) {
+      return true;
+    }
     if (this.subrangeName({ name: from }) === name) return false;
     const source = this.subrangeTypeOf({ name: from })?.definition;
     return !everyValueFits(
@@ -17806,7 +17814,7 @@ export class CodeGenerator {
           source?.kind === "SubrangeDefinition" ? source.baseType.name : from,
         ),
       ),
-      canonicalElementaryName(this.elementaryThroughAliases(base)),
+      into,
     );
   }
 

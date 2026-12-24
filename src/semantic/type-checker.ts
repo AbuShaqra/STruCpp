@@ -192,6 +192,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  mayLeaveSubrangeBase,
   signedComputeType,
   isEnEnoArgument,
   isEnoArgument,
@@ -32557,12 +32558,11 @@ export class TypeChecker {
     const from = canonicalElementaryName(
       this.subrangeBase(this.aliasBase((valueType as ElementaryType).name)),
     );
+    const base = canonicalElementaryName(this.subrangeBase(subrange));
     return (
       strictKind(from) !== undefined &&
-      !everyValueFits(
-        from,
-        canonicalElementaryName(this.subrangeBase(subrange)),
-      )
+      (!everyValueFits(from, base) ||
+        mayLeaveSubrangeBase(value, base, (call) => this.passedValues(call)))
     );
   }
 
@@ -48972,6 +48972,18 @@ export class TypeChecker {
     }
     const all = stripEnEno([...expr.arguments]);
     return (selects ? selectedInputs(all) : all).map((a) => a.value);
+  }
+
+  /** The arguments a standard selection, MOVE or ABS gives back in their own C++ type. */
+  private passedValues(call: FunctionCallExpression): Expression[] {
+    const selected = this.selectedValues(call);
+    if (selected !== undefined) return selected;
+    return call.functionName.toUpperCase() !== "ABS" ||
+      call.instance !== undefined ||
+      this.findUserFunction("ABS") ||
+      this.ownMethod("ABS")
+      ? []
+      : stripEnEno([...call.arguments]).map((a) => a.value);
   }
 
   /** Arguments that {@link markComputedSelection} marked: the call keeps its checked type. */

@@ -1075,6 +1075,49 @@ export function isNarrowUnsigned(expr: Expression): boolean {
   );
 }
 
+/**
+ * Whether C++ computes `expr` in a type past its checked one, so that its
+ * value may lie outside that type (`us - 254`, `MIN(us - 254, us)`).
+ * `passed` gives the arguments a standard selection, MOVE or ABS hands on.
+ */
+export function computedPastItsType(
+  expr: Expression,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): boolean {
+  const stack = [expr];
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    const e = withoutParentheses(next);
+    if (e.kind === "UnaryExpression") {
+      if (e.operator !== "NOT") return true;
+    } else if (e.kind === "BinaryExpression") {
+      if (["+", "-", "*", "/", "MOD", "**"].includes(e.operator)) return true;
+      if (["AND", "OR", "XOR"].includes(e.operator)) {
+        stack.push(e.left, e.right);
+      }
+    } else if (e.kind === "FunctionCallExpression") {
+      if (e.comparisonOperator !== undefined) stack.push(e.comparisonOperator);
+      else stack.push(...passed(e));
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the value of `expr` may leave the base type `base` of the subrange
+ * it is given to, though its checked type fits. A number of 32 unsigned bits
+ * (feature unsigned_arithmetic) is cut to a signed base as an assignment cuts it.
+ */
+export function mayLeaveSubrangeBase(
+  expr: Expression,
+  base: string,
+  passed: (call: FunctionCallExpression) => readonly Expression[],
+): boolean {
+  return (
+    !(isNarrowUnsigned(expr) && /^[SDL]?INT$/.test(base)) &&
+    computedPastItsType(expr, passed)
+  );
+}
+
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
 export function isNegation(expr: Expression): boolean {
   if (expr.kind === "ParenthesizedExpression") {
