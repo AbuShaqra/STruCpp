@@ -86,9 +86,9 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { refuseCircularExtends } from "./circular-extends.js";
 import {
-  refuseSuperWithoutBase,
-  refuseRepeatedMembers,
   refuseClauseKinds,
+  refuseRepeatedMembers,
+  refuseSuperWithoutBase,
   type ClauseKind,
 } from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";

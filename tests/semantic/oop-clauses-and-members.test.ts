@@ -378,3 +378,51 @@ END_FUNCTION_BLOCK
     }
   });
 });
+
+describe("an alias in EXTENDS and IMPLEMENTS", () => {
+  const block = (head: string, member: string): string =>
+    `FUNCTION_BLOCK ${head}\n${member}\nEND_METHOD\nEND_FUNCTION_BLOCK\n`;
+  const M = "METHOD PUBLIC M : INT\nM := 1;";
+  const ALIAS = "TYPE TA : FA; TB : TA; TI : I; END_TYPE\n";
+  const CASES: Array<[string, string, string]> = [
+    [
+      "an ABSTRACT METHOD",
+      `${block("ABSTRACT FA", "METHOD PUBLIC ABSTRACT M : INT")}FUNCTION_BLOCK FB EXTENDS TA\nEND_FUNCTION_BLOCK\n`,
+      "FUNCTION_BLOCK 'FB' does not provide the ABSTRACT method 'M' of 'FA'; declare 'FB' ABSTRACT or give it one",
+    ],
+    [
+      "a FINAL block",
+      `${block("FINAL FA", M)}FUNCTION_BLOCK FB EXTENDS TA\nEND_FUNCTION_BLOCK\n`,
+      "Cannot extend FINAL FUNCTION_BLOCK 'FA'.",
+    ],
+    [
+      "a FINAL METHOD",
+      block("FA", M.replace("PUBLIC", "PUBLIC FINAL")) +
+        block("FB EXTENDS TB", M),
+      "Cannot override FINAL method 'M' from 'FA'.",
+    ],
+    [
+      "a PRIVATE METHOD",
+      block("FA", M.replace("PUBLIC", "PRIVATE")) +
+        block("FB EXTENDS TA", "METHOD PUBLIC G : INT\nG := SUPER.M();"),
+      "Cannot call PRIVATE method 'M' of 'FA' from outside 'FA'.",
+    ],
+    [
+      "an INTERFACE's METHOD",
+      `${block("FA", M)}FUNCTION_BLOCK FB IMPLEMENTS TI\nEND_FUNCTION_BLOCK\n`,
+      "FUNCTION_BLOCK 'FB' implements 'I' but does not provide method 'M'.",
+    ],
+    [
+      "a circle",
+      `${block("FA EXTENDS TB", M)}FUNCTION_BLOCK FB EXTENDS FA\nEND_FUNCTION_BLOCK\n`,
+      "Circular EXTENDS in FUNCTION_BLOCK 'FA': FA EXTENDS FA",
+    ],
+  ];
+  for (const [set, options] of SETS) {
+    it.each(CASES)(`${set}: is followed to %s`, (_, blocks, message) => {
+      expect(
+        errorsOf(ITF + ALIAS + blocks + program("x : FB;"), options),
+      ).toEqual([message]);
+    });
+  }
+});

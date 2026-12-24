@@ -6,6 +6,7 @@
  */
 import { walkAST } from "../ast-utils.js";
 import type {
+  CompilationUnit,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   InterfaceDeclaration,
@@ -16,6 +17,65 @@ import type {
 import type { SourceSpan } from "../types.js";
 
 type Report = (message: string, span: SourceSpan) => void;
+
+/**
+ * Write the FUNCTION_BLOCK or INTERFACE a TYPE alias stands for into the
+ * EXTENDS and IMPLEMENTS clauses naming the alias, so every later pass finds
+ * the base. `libraryAlias` gives what a library's alias names, by its
+ * upper-case name. An alias of anything else stays as written.
+ */
+export function resolveClauseAliases(
+  ast: CompilationUnit,
+  libraryAlias: (upper: string) => string | undefined,
+  isLibraryPou: (upper: string) => boolean,
+): void {
+  const pous = new Map(
+    [...ast.functionBlocks, ...ast.interfaces].map((d) => [
+      d.name.toUpperCase(),
+      d.name,
+    ]),
+  );
+  const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+  const resolve = (written: string): string => {
+    let name = written;
+    const seen = new Set<string>();
+    for (;;) {
+      const upper = name.toUpperCase();
+      if (pous.has(upper)) return seen.size === 0 ? written : name;
+      if (seen.has(upper)) return written;
+      seen.add(upper);
+      const type = types.get(upper);
+      if (type !== undefined) {
+        const def = type.definition;
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none"
+        ) {
+          return written;
+        }
+        name = def.name;
+        continue;
+      }
+      const target = libraryAlias(upper);
+      if (target === undefined) return isLibraryPou(upper) ? name : written;
+      // A name of the sources hides the library's own
+      if (pous.has(target.toUpperCase()) || types.has(target.toUpperCase())) {
+        return written;
+      }
+      name = target;
+    }
+  };
+  for (const fb of ast.functionBlocks) {
+    if (fb.extends !== undefined) fb.extends = resolve(fb.extends);
+    if (fb.implements !== undefined) {
+      fb.implements = fb.implements.map(resolve);
+    }
+  }
+  for (const itf of ast.interfaces) {
+    if (itf.extends !== undefined) itf.extends = itf.extends.map(resolve);
+  }
+}
 
 /** What a name in a clause is, as a message says it. */
 export type ClauseKind =
