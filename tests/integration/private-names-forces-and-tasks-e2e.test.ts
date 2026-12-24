@@ -183,6 +183,134 @@ describe("a library's own namespace without the feature", () => {
   });
 });
 
+describe("a block two tasks reach in a threaded build", () => {
+  const libraries = [
+    JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../libs/iec-standard-fb.stlib"),
+        "utf-8",
+      ),
+    ) as StlibArchive,
+    library(
+      "LT",
+      `FUNCTION_BLOCK Base
+VAR n : INT; END_VAR
+METHOD Rd : INT Rd := n; END_METHOD
+METHOD Wr n := 1; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Lb EXTENDS Base
+METHOD Own n := 2; END_METHOD
+END_FUNCTION_BLOCK`,
+    ),
+  ];
+  const locals =
+    "VAR l : TON; r : Runs; rm : RunsM; ro : RunsO; ou : Outer; h : HasM; x : INT; ll : Lb; END_VAR";
+  const races = (first: string, second: string, threaded = true): string[] => {
+    const r = build(
+      `TYPE SB : STRUCT b : TON; v : Lb; END_STRUCT; END_TYPE
+FUNCTION_BLOCK Own
+VAR k : INT; END_VAR
+METHOD M k := k + 1; END_METHOD
+k := k + 1;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Runs VAR_IN_OUT z : TON; END_VAR z(); END_FUNCTION_BLOCK
+FUNCTION_BLOCK RunsM
+VAR_IN_OUT z : TON; END_VAR
+METHOD Sub z(); END_METHOD
+Sub();
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK RunsO VAR_IN_OUT z : Own; END_VAR z(); END_FUNCTION_BLOCK
+FUNCTION_BLOCK Outer
+VAR_IN_OUT z : TON; END_VAR
+VAR r : Runs; END_VAR
+r(z := z);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK HasM
+METHOD Go VAR_IN_OUT z : TON; END_VAR z(); END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Der EXTENDS Lb
+METHOD Via Wr(); END_METHOD
+METHOD ViaSuper SUPER.Wr(); END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT i : INT; END_VAR
+VAR_IN_OUT z : TON; END_VAR
+z(); F := i;
+END_FUNCTION
+FUNCTION FL : INT VAR_IN_OUT z : Lb; END_VAR z.Wr(); END_FUNCTION
+FUNCTION FA : INT VAR_IN_OUT z : ARRAY[0..2] OF TON; END_VAR z[1](); END_FUNCTION
+FUNCTION FR : INT VAR_IN_OUT z : TON; END_VAR FR := BOOL_TO_INT(z.Q); END_FUNCTION
+VAR_GLOBAL
+  t, u : TON; ta : ARRAY[0..2] OF TON; s : SB; v, w : Lb; d : Der; o : Own;
+END_VAR
+PROGRAM P1
+${locals}
+${first}
+END_PROGRAM
+PROGRAM P2
+${locals}
+${second}
+END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK t1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#20ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : P1;
+PROGRAM p2 WITH t2 : P2;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      libraries,
+      { threaded },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    return r.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+  };
+  const instance = (name: string): string =>
+    `The tasks 't1' and 't2' both run the function block instance '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`;
+  const held = (name: string): string =>
+    `The tasks 't1' and 't2' both run a function block instance held in '${name}': in a build with STRUCPP_THREADED no lock serializes them; run it in one task`;
+
+  it.each([
+    ["v.Wr();", "v.Wr();", instance("v")],
+    ["v.Own();", "v.Own();", instance("v")],
+    ["s.v.Wr();", "s.v.Wr();", held("s")],
+    ["d.Wr();", "d.Wr();", instance("d")],
+    ["d.Via();", "d.Via();", instance("d")],
+    ["d.ViaSuper();", "d.ViaSuper();", instance("d")],
+    ["r(z := t);", "t();", instance("t")],
+    ["r(z := t);", "r(z := t);", instance("t")],
+    ["r(z := s.b);", "s.b();", held("s")],
+    ["r(z := ta[1]);", "ta[1]();", held("ta")],
+    ["rm(z := t);", "t();", instance("t")],
+    ["ro(z := o);", "o();", instance("o")],
+    ["ou(z := t);", "t();", instance("t")],
+    ["h.Go(z := t);", "t();", instance("t")],
+    ["x := F(1, t);", "t();", instance("t")],
+    ["x := FL(v);", "v.Wr();", instance("v")],
+    ["x := FA(ta);", "ta[1]();", held("ta")],
+  ])("warns about %s beside %s", (first, second, message) => {
+    expect(races(first, second)).toEqual([message]);
+    expect(races(first, second, false)).toEqual([]);
+  });
+
+  it.each([
+    ["v.Rd();", "v.Rd();"],
+    ["v.Wr();", "w.Wr();"],
+    ["v.Wr();", "v.Rd();"],
+    ["ll.Wr();", "ll.Wr();"],
+    ["r(z := u);", "t();"],
+    ["r(z := l);", "l();"],
+    ["r(z := ta[1]);", "ta[0]();"],
+    ["x := FA(ta);", "ta[2]();"],
+    ["x := FR(t);", "t();"],
+  ])("does not warn about %s beside %s", (first, second) => {
+    expect(races(first, second)).toEqual([]);
+  });
+});
+
 let tempDir = "";
 let pchPath = "";
 let count = 0;

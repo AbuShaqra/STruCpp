@@ -108,6 +108,7 @@ import type {
   RefAssignStatement,
 } from "./frontend/ast.js";
 import { createDefaultSourceSpan } from "./frontend/ast.js";
+import { declarationNamed } from "./frontend/declaration-index.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerVariableLengthTypes } from "./frontend/lower-variable-length-types.js";
 import { unlockedTaskRaces } from "./semantic/task-races.js";
@@ -2372,15 +2373,36 @@ function withoutWarnings(
   return diagnostics.filter((d) => d.severity !== "warning");
 }
 
+/** FUNCTION_BLOCK `name` of a library; as the base of `fromBlock` of `fromLibrary`, that block's own. */
+type LibraryBlockLookup = (
+  name: string,
+  fromLibrary?: string,
+  fromBlock?: string,
+) => (LibraryFBEntry & { library: string }) | undefined;
+
 /** A warning at each file-level global or VAR_STAT two tasks use at the same time without a lock. */
 function taskRaceWarnings(
   ast: CompilationUnit,
   projectModel: ProjectModel,
   symbolTables: SymbolTables | undefined,
+  libraryBlock: LibraryBlockLookup,
 ): CompileError[] {
-  const isLibraryBlock = (upper: string): boolean =>
-    symbolTables?.lookupFunctionBlock(upper) !== undefined;
-  return unlockedTaskRaces(ast, projectModel, isLibraryBlock).map(
+  const storesInstance = (block: string, method: string): boolean => {
+    let entry = libraryBlock(block);
+    for (let depth = 0; entry !== undefined && depth < 32; depth++) {
+      const found = declarationNamed(entry.methods, method);
+      if (found !== undefined) return found.effects?.instance === true;
+      if (entry.extends === undefined) return false;
+      entry = libraryBlock(entry.extends, entry.library, entry.name);
+    }
+    return false;
+  };
+  const libraryBlocks = {
+    isBlock: (upper: string): boolean =>
+      symbolTables?.lookupFunctionBlock(upper) !== undefined,
+    storesInstance,
+  };
+  return unlockedTaskRaces(ast, projectModel, libraryBlocks).map(
     ({ name, decl, writer, other, kind }) => {
       const { startLine, startCol, file } = decl.sourceSpan;
       const tasks = `The tasks '${writer}' and '${other}' both`;
@@ -2436,6 +2458,7 @@ function runPipeline(
   }
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
+  let libraryBlockNamed: LibraryBlockLookup = () => undefined;
   let projectModel: import("./project-model.js").ProjectModel | undefined;
   let symbolTables: SymbolTables | undefined;
   const allArchives: StlibArchive[] = [];
@@ -3504,6 +3527,7 @@ function runPipeline(
       }
       return undefined;
     };
+    libraryBlockNamed = libraryFbFor;
     // After the namespaces, before any pass follows an EXTENDS chain
     resolveClauseAliases(
       ast,
@@ -4215,7 +4239,9 @@ function runPipeline(
 
   // Only a threaded build runs two tasks at once
   if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
-    warnings.push(...taskRaceWarnings(ast, projectModel, symbolTables));
+    warnings.push(
+      ...taskRaceWarnings(ast, projectModel, symbolTables, libraryBlockNamed),
+    );
   }
 
   // Annotate errors/warnings with POU + section context so programmatic
