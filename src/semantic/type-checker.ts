@@ -28243,12 +28243,86 @@ export class TypeChecker {
     }
   }
 
+  /** `type` with a TYPE alias of a REFERENCE TO written out; any other type as it is. */
+  private writtenReferenceTo(type: AccessType): AccessType {
+    const expanded = this.expandAccessAlias(type);
+    return expanded.referenceKind === "reference_to" ? expanded : type;
+  }
+
+  /**
+   * A VAR_IN_OUT REFERENCE TO an ARRAY, inline or named: an array of its
+   * bounds and elements is referred to, a REFERENCE TO one is aliased, anything
+   * else is refused, as an array given to a REF_TO or POINTER TO ARRAY is. False when the
+   * argument is not decided here.
+   */
+  private checkReferenceToArrayInOut(
+    input: CallInput,
+    argType: AccessType,
+    arg: Argument,
+    value: VariableExpression,
+  ): boolean {
+    const type = this.expandAccessAlias(input.type);
+    const level = accessLevels(type).join();
+    if (!["reference_to", "ref_to", "pointer_to"].includes(level)) return false;
+    const array = (type: AccessType): string | undefined => {
+      const target: AccessType = { ...type, referenceKind: "none" };
+      delete target.referenceChain;
+      return this.arrayIdentity(target)?.storage;
+    };
+    const expected = array(type);
+    if (expected === undefined) return false;
+    const given = accessLevels(this.expandAccessAlias(argType));
+    const actual = array(argType);
+    // A pointer or REF_TO in-out takes one, compared elsewhere; never the ARRAY itself
+    if (
+      level !== "reference_to" &&
+      (given.length > 0 || actual === undefined)
+    ) {
+      return false;
+    }
+    if (
+      level === "reference_to" &&
+      actual !== undefined &&
+      (given.length === 0 || given.join() === "reference_to") &&
+      this.rawSubranges(actual) === this.rawSubranges(expected)
+    ) {
+      if (given.length === 0) arg.inOutBindsTarget = true;
+      else value.inOutReference = true;
+      return true;
+    }
+    const text = (type: AccessType): string => {
+      const target: AccessType = { ...type, referenceKind: "none" };
+      delete target.referenceChain;
+      return [
+        ...accessLevels(type).map((k) => REFERENCE_LEVEL_TEXT[k] ?? k),
+        type.arrayDimensions === undefined
+          ? type.name.toUpperCase()
+          : (this.arrayStorageKeyFromType(target) ?? type.name),
+      ].join(" ");
+    };
+    this.addError(
+      `VAR_IN_OUT '${input.name}' of type ${text(input.type)} cannot refer to a variable of type ${text(argType)}${
+        level === "reference_to"
+          ? ""
+          : `; pass a variable set with ${level === "ref_to" ? "REF" : "ADR"}(...)`
+      }`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
   /** One argument bound to an in-out (see validateInOutArguments). */
   private validateInOutArgument(
-    input: CallInput,
+    declaredInput: CallInput,
     arg: Argument,
     scope: Scope,
   ): void {
+    const input: CallInput = {
+      ...declaredInput,
+      type: this.writtenReferenceTo(declaredInput.type),
+    };
     delete arg.inOutCopy;
     delete arg.inOutBindsTarget;
     let value = arg.value;
@@ -28269,7 +28343,11 @@ export class TypeChecker {
         }
       }
     }
-    if (input.readOnly === true) {
+    // A REFERENCE TO is bound, not copied: the callee alone is read-only
+    if (
+      input.readOnly === true &&
+      input.type.referenceKind !== "reference_to"
+    ) {
       this.validateReadOnlyInOutArgument(input, arg, scope);
       return;
     }
@@ -28378,10 +28456,11 @@ export class TypeChecker {
       }
     }
     if (declaredType === undefined) return;
-    const argType = this.hasMemberAccess(value)
+    const accessed = this.hasMemberAccess(value)
       ? resolveAccessType(declaredType, value, this.memberOrPropertyLookup)
       : declaredType;
-    if (!argType) return;
+    if (!accessed) return;
+    const argType = this.writtenReferenceTo(accessed);
     // A REFERENCE TO is judged by the enumeration it refers to
     const enumArgType: AccessType =
       argType.referenceKind === "reference_to" &&
@@ -28424,6 +28503,7 @@ export class TypeChecker {
       );
       return;
     }
+    if (this.checkReferenceToArrayInOut(input, argType, arg, value)) return;
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
       input.type,

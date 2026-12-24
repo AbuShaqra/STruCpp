@@ -9006,58 +9006,6 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]` (or a TYPE alias of one): the in-out is the reference already, so it is refused. */
-  private refuseInOutReferenceArray(
-    block: VarBlock,
-    typeRef: TypeReference,
-    context: string,
-  ): void {
-    if (block.blockType !== "VAR_IN_OUT") return;
-    if (
-      (typeRef.arrayDimensions !== undefined ||
-        (typeRef.referenceKind ?? "none") !== "none") &&
-      typeRef.misplacedReferenceArray === true
-    ) {
-      return;
-    }
-    const arrayRefKind = (
-      t: TypeReference,
-    ): "reference_to" | "ref_to" | undefined =>
-      t.referenceKind === "reference_to" && t.arrayDimensions !== undefined
-        ? "reference_to"
-        : t.referenceKind === "ref_to" && t.arrayDimensions !== undefined
-          ? "ref_to"
-          : undefined;
-    let kind = arrayRefKind(typeRef);
-    if (kind === undefined && (typeRef.referenceKind ?? "none") === "none") {
-      let upper = typeRef.name.toUpperCase();
-      const seen = new Set<string>();
-      for (let depth = 0; depth < 32; depth++) {
-        if (seen.has(upper)) break;
-        seen.add(upper);
-        const def =
-          this.symbolTables.lookupType(upper)?.declaration?.definition;
-        if (def?.kind !== "TypeReference") break;
-        const resolved = arrayRefKind(def);
-        if (resolved !== undefined) {
-          kind = resolved;
-          break;
-        }
-        if ((def.referenceKind ?? "none") !== "none") break;
-        upper = def.name.toUpperCase();
-      }
-    }
-    if (kind === undefined) return;
-    const text =
-      kind === "reference_to" ? "REFERENCE TO ARRAY" : "REF_TO ARRAY";
-    this.addError(
-      `A VAR_IN_OUT cannot be a ${text} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
-      typeRef.sourceSpan.startLine,
-      typeRef.sourceSpan.startCol,
-      typeRef.sourceSpan.file,
-    );
-  }
-
   /** POINTER TO and REFERENCE TO are dialect features: refuse them where the feature is off. */
   private requireReferenceFeatures(typeRef: TypeReference): void {
     // `pvalue` of `__SYSTEM.AnyType` is the runtime's, in every dialect
@@ -9236,7 +9184,6 @@ export class SemanticAnalyzer {
         for (const decl of block.declarations) {
           this.validateSingleTypeReference(decl.type, context);
           this.requireInitialValueFeatures(decl);
-          this.refuseInOutReferenceArray(block, decl.type, context);
         }
       }
     };

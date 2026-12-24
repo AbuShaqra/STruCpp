@@ -13457,7 +13457,7 @@ export class CodeGenerator {
       if ((param.blockType === "VAR_IN_OUT" && !arg.isOutput) || viewOutput) {
         const sized = this.sizedStringLength(param.type);
         if (
-          param.type.referenceKind === "reference_to" &&
+          this.isReferenceToParameter(param.type) &&
           (arg.inOutCopy === true || arg.inOutBindsTarget === true)
         ) {
           // A REFERENCE TO in-out: a reference temporary (see inOutCopy)
@@ -23141,6 +23141,15 @@ export class CodeGenerator {
     return `auto ${name} = ${this.generateExpression(value)};`;
   }
 
+  /** A REFERENCE TO, or a TYPE alias of one. */
+  private isReferenceToParameter(type: TypeShape | undefined): boolean {
+    if (type === undefined) return false;
+    return (type.referenceKind ?? "none") === "none"
+      ? type.arrayDimensions === undefined &&
+          this.isReferenceToAliasName(type.name)
+      : type.referenceKind === "reference_to";
+  }
+
   /** A temporary copy of an expression passed to a library or read-only VAR_IN_OUT. */
   private tempInOutArgument(value: Expression, type: TypeReference): string {
     if (VLA_TYPE_NAME.test(type.name) && this.pendingCallTemps !== undefined) {
@@ -25978,7 +25987,7 @@ export class CodeGenerator {
       } else if (
         kind === "ref" &&
         byCopy(binding) &&
-        this.fbInOutType(fbTypeName, param)?.referenceKind === "reference_to"
+        this.isReferenceToParameter(this.inOutTypeRef(fbTypeName, param))
       ) {
         // A REFERENCE TO in-out: a reference bound to the variable, or to a
         // copy of it of the reference's target type

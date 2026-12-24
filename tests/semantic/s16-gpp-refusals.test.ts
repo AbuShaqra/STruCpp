@@ -505,13 +505,15 @@ END_FUNCTION_BLOCK`),
     ]);
   });
 
-  it("an inline VAR_IN_OUT REFERENCE TO ARRAY stays refused (pinned)", () => {
+  it("a VAR_IN_OUT REFERENCE TO ARRAY given an array of other bounds", () => {
     expect(
       errors(`FUNCTION G : INT
 VAR_IN_OUT a : REFERENCE TO ARRAY[0..2] OF INT; END_VAR
-END_FUNCTION`),
+G := a[0];
+END_FUNCTION
+${program("i : INT; x : ARRAY[0..1] OF INT; y : ARRAY[0..2] OF INT;", "i := G(y);\ni := G(x);")}`),
     ).toEqual([
-      "A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+      "VAR_IN_OUT 'a' of type REFERENCE TO ARRAY[0..2] OF INT cannot refer to a variable of type ARRAY[0..1] OF INT",
     ]);
   });
 });

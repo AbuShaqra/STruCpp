@@ -348,7 +348,110 @@ END_FUNCTION_BLOCK
   },
 ];
 
+/** One program for a VAR_IN_OUT of `type`, read and written through `caret`. */
+const inOutLibrary = (
+  type: string,
+  caret: string,
+): string => `TYPE AR : ARRAY[0..1] OF INT; END_TYPE
+TYPE RA : REFERENCE TO ARRAY[0..1] OF INT; RN : REFERENCE TO AR; END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT a : ${type}; END_VAR
+a${caret}[1] := a${caret}[0] + 1; F := a${caret}[1];
+END_FUNCTION
+FUNCTION G : INT
+VAR_IN_OUT a : ${type}; END_VAR
+VAR_INPUT q : ${type}; END_VAR
+${caret === "" ? "a REF= q;" : "a := q;"} G := a${caret}[1];
+END_FUNCTION
+FUNCTION H : INT
+VAR_IN_OUT a : ${type}; END_VAR
+H := F(a := a);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_IN_OUT a : ${type}; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+a${caret}[0] := a${caret}[0] + 1; o := a${caret}[0];
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FM
+METHOD M : INT
+VAR_IN_OUT a : ${type}; END_VAR
+a${caret}[0] := a${caret}[0] * 2; M := a${caret}[0];
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+const REFERENCE_IN_OUTS: Case[] = [
+  ...["REFERENCE TO ARRAY[0..1] OF INT", "REFERENCE TO AR", "RA", "RN"].map(
+    (type) => ({
+      name: `VAR_IN_OUT ${type}`,
+      archived: true,
+      library: inOutLibrary(type, ""),
+      declarations: `x : ARRAY[0..1] OF INT := [4, 5]; y : AR := [6, 7]; z, w : ${type}; b : FB; m : FM; bs : ARRAY[0..1] OF FB; g : ARRAY[0..1] OF ARRAY[0..1] OF INT;`,
+      body: `z REF= x; w REF= y; r[0] := F(a := z); r[1] := x[1]; r[2] := G(a := z, q := w); r[3] := z[0]; r[4] := x[0];
+b(a := z); r[5] := b.o; r[6] := y[0]; r[7] := m.M(z); r[8] := H(z); r[9] := y[1];
+r[10] := F(x); r[11] := F(y); b(a := x); r[12] := x[0]; r[13] := m.M(x); bs[1](a := x); r[14] := x[0]; r[15] := F(g[1]); r[16] := g[1][1];`,
+      expected: "5 5 7 6 4 7 7 14 15 15 5 15 5 10 11 1 1",
+    }),
+  ),
+  ...["REF_TO ARRAY[0..1] OF INT", "REF_TO AR"].map((type) => ({
+    name: `VAR_IN_OUT ${type}`,
+    archived: true,
+    library: inOutLibrary(type, "^"),
+    declarations: `x : AR := [4, 5]; y : AR := [6, 7]; z, w : ${type}; b : FB; m : FM;`,
+    body: `z := REF(x); w := REF(y); r[0] := F(a := z); r[1] := x[1]; r[2] := G(a := z, q := w); r[3] := z^[0]; r[4] := x[0];
+b(a := z); r[5] := b.o; r[6] := y[0]; r[7] := m.M(z); r[8] := H(z); r[9] := y[1];`,
+    expected: "5 5 7 6 4 7 7 14 15 15",
+  })),
+  {
+    name: "VAR_IN_OUT of an alias of REFERENCE TO INT or a STRUCT, and a CONSTANT one",
+    archived: true,
+    library: `TYPE S : STRUCT a : INT; END_STRUCT; RI : REFERENCE TO INT; RS : REFERENCE TO S; END_TYPE
+FUNCTION FI : INT
+VAR_IN_OUT a : RI; END_VAR
+a := a + 1; FI := a;
+END_FUNCTION
+FUNCTION FS : INT
+VAR_IN_OUT a : RS; END_VAR
+a.a := a.a + 1; FS := a.a;
+END_FUNCTION
+FUNCTION FC : INT
+VAR_IN_OUT CONSTANT a : REFERENCE TO ARRAY[0..1] OF INT; b : REFERENCE TO INT; END_VAR
+FC := a[1] * 10 + b;
+END_FUNCTION
+FUNCTION_BLOCK BI
+VAR_IN_OUT a : REFERENCE TO INT; END_VAR
+a := a + 1;
+END_FUNCTION_BLOCK
+`,
+    declarations:
+      "x : INT := 3; z : RI; q : S; w : RS; a : ARRAY[0..1] OF INT := [1, 2]; ra : REFERENCE TO ARRAY[0..1] OF INT; b : BI;",
+    body: `z REF= x; w REF= q; ra REF= a; r[0] := FI(z); r[1] := FI(x); r[2] := FS(q); r[3] := FS(w); r[4] := FC(a, x); r[5] := FC(ra, z); b(a := x); r[6] := x; b(a := z); r[7] := x;`,
+    expected: "4 5 1 2 25 25 6 7",
+  },
+  {
+    name: "a shared global, a member and a dereferenced array bound to a VAR_IN_OUT REFERENCE TO ARRAY",
+    library: `TYPE S : STRUCT a : ARRAY[0..1] OF INT; r : REFERENCE TO ARRAY[0..1] OF INT; END_STRUCT END_TYPE
+VAR_GLOBAL ga : ARRAY[0..1] OF INT := [10, 11]; gr : REFERENCE TO ARRAY[0..1] OF INT; END_VAR
+FUNCTION F : INT
+VAR_IN_OUT a : REFERENCE TO ARRAY[0..1] OF INT; END_VAR
+a[1] := a[1] + 1; F := a[1];
+END_FUNCTION
+FUNCTION L : INT
+VAR_IN_OUT a : REFERENCE TO ARRAY[0..1] OF INT; END_VAR
+VAR b : ARRAY[0..1] OF INT := [5, 6]; i : INT; END_VAR
+FOR i := 0 TO 1 DO L := L + a[i]; END_FOR
+a := b;
+END_FUNCTION
+`,
+    declarations:
+      "s : S; x : ARRAY[0..1] OF INT := [1, 2]; p : POINTER TO ARRAY[0..1] OF INT;",
+    body: `s.r REF= x; gr REF= ga; r[0] := F(s.a); r[1] := F(s.r); r[2] := x[1]; r[3] := F(ga); r[4] := F(gr); r[5] := ga[1]; r[6] := L(x); r[7] := x[1]; p := ADR(x); r[8] := F(p^); r[9] := x[1];`,
+    expected: "1 3 3 12 13 13 4 6 7 7",
+  },
+];
+
 const CASES: Case[] = [
+  ...REFERENCE_IN_OUTS,
   ...VIEWED_LISTS,
   ...FOR_POINTER_ALIAS,
   ...ADDRESS_SUMS,
@@ -500,6 +603,61 @@ ${statement}
 END_PROGRAM
 `),
     ).toEqual([message]);
+  });
+
+  it.each([
+    ["i := F(x3);", "REFERENCE TO ARRAY[0..1] OF INT", "ARRAY[0..2] OF INT"],
+    ["i := F(xd);", "REFERENCE TO ARRAY[0..1] OF INT", "ARRAY[0..1] OF DINT"],
+    ["i := F(i);", "REFERENCE TO ARRAY[0..1] OF INT", "INT"],
+    ["i := F(xm);", "REFERENCE TO ARRAY[0..1] OF INT", "ARRAY[0..1] OF MI"],
+    [
+      "i := F(r3);",
+      "REFERENCE TO ARRAY[0..1] OF INT",
+      "REFERENCE TO ARRAY[0..2] OF INT",
+    ],
+    [
+      "i := F(p);",
+      "REFERENCE TO ARRAY[0..1] OF INT",
+      "POINTER TO ARRAY[0..1] OF INT",
+    ],
+    ["i := N(x3);", "REFERENCE TO AR", "ARRAY[0..2] OF INT"],
+    [
+      "i := R(x);",
+      "REF_TO ARRAY[0..1] OF INT",
+      "AR; pass a variable set with REF(...)",
+    ],
+    [
+      "i := P(x);",
+      "POINTER TO ARRAY[0..1] OF INT",
+      "AR; pass a variable set with ADR(...)",
+    ],
+  ])("refuses the in-out argument in %s", (statement, parameter, argument) => {
+    expect(
+      diagnostics(`TYPE MI : INT; AR : ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT a : REFERENCE TO ARRAY[0..1] OF INT; END_VAR
+F := a[0];
+END_FUNCTION
+FUNCTION N : INT
+VAR_IN_OUT a : REFERENCE TO AR; END_VAR
+N := a[0];
+END_FUNCTION
+FUNCTION R : INT
+VAR_IN_OUT a : REF_TO ARRAY[0..1] OF INT; END_VAR
+R := a^[0];
+END_FUNCTION
+FUNCTION P : INT
+VAR_IN_OUT a : POINTER TO ARRAY[0..1] OF INT; END_VAR
+P := a^[0];
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; x : AR; x3 : ARRAY[0..2] OF INT; xd : ARRAY[0..1] OF DINT; xm : ARRAY[0..1] OF MI; r3 : REFERENCE TO ARRAY[0..2] OF INT; p : POINTER TO ARRAY[0..1] OF INT; END_VAR
+${statement}
+END_PROGRAM
+`),
+    ).toEqual([
+      `VAR_IN_OUT 'a' of type ${parameter} cannot refer to a variable of type ${argument}`,
+    ]);
   });
 
   it("refuses a returned character bound to a VAR_IN_OUT", () => {

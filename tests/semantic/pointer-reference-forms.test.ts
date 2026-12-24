@@ -379,7 +379,7 @@ END_PROGRAM
     ]);
   });
 
-  it("refuses REFERENCE TO ARRAY[*] and a VAR_IN_OUT REFERENCE TO ARRAY", () => {
+  it("refuses REFERENCE TO ARRAY[*] and takes a VAR_IN_OUT REFERENCE TO ARRAY", () => {
     expect(
       messages(`FUNCTION F : INT
 VAR_INPUT ra : REFERENCE TO ARRAY[*] OF INT; END_VAR
@@ -392,7 +392,6 @@ END_FUNCTION
 `),
     ).toEqual([
       "2: REFERENCE TO ARRAY[*] is not supported in FUNCTION 'F'; declare a VAR_IN_OUT ARRAY[*] instead",
-      "6: A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
     ]);
   });
 });
