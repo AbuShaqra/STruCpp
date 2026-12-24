@@ -356,7 +356,7 @@ export function constantMemberAt(
 }
 
 /**
- * The FUNCTION_BLOCK instance `expr` names, when its whole path resolves to
+ * The FUNCTION_BLOCK or PROGRAM instance `expr` names, when its whole path resolves to
  * one: the path as written (`kfb`, `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`,
  * `s.fa[..].kc`), and whether it is, or lies in, a constant with no
  * dereference or REFERENCE TO after it. Calling such an instance changes it.
@@ -368,7 +368,7 @@ export function fbInstanceAt(
   ownFb: string | undefined,
   internals = false,
   ast?: CompilationUnit,
-): { path: string; constant: boolean } | undefined {
+): { path: string; constant: boolean; program?: true } | undefined {
   const walked = walkConstantPath(
     expr,
     scope,
@@ -383,11 +383,14 @@ export function fbInstanceAt(
   );
   if (walked === undefined) return undefined;
   const end = walked.end;
+  const program = end.scope !== undefined && tables.isProgramScope(end.scope);
   return end.libraryFb === true ||
+    program ||
     (end.scope !== undefined && tables.isFBScope(end.scope))
     ? {
         path: walked.path,
         constant: walked.reference !== true && walked.constant !== undefined,
+        ...(program ? { program } : {}),
       }
     : undefined;
 }
@@ -4205,6 +4208,11 @@ export class SymbolTables {
   /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
   isFBScope(scope: Scope): boolean {
     return [...this.fbScopes.values()].includes(scope);
+  }
+
+  /** Whether `scope` is a PROGRAM's own scope. */
+  isProgramScope(scope: Scope): boolean {
+    return [...this.programScopes.values()].includes(scope);
   }
 
   /** The FUNCTION_BLOCK whose own scope is `scope`, when it is one. */

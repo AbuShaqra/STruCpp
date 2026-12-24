@@ -126,8 +126,9 @@ describe("S20 item 66: a value given to a VAR_IN_OUT POINTER TO or REF_TO", () =
     expect(r.cppCode).toContain("F.IO.bind(S.P);");
     expect(r.cppCode).toContain("N = FN(PD);");
     expect(r.cppCode).toContain("N = H_.M(PD);");
-    // Unchanged: copy-in / copy-out, as before
+    // An address held in another C++ type: copy-in / copy-out
     expect(r.warnings.map((w) => w.message)).toEqual([
+      "VAR_IN_OUT 'io' of type POINTER TO FBX is bound to a variable of type POINTER TO FBD; it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'io' of type POINTER TO DINT is bound to a variable of type REF_TO DINT; it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'io' of type POINTER TO DINT is bound to a variable of type LWORD; it is passed by copy-in / copy-out, not by reference",
     ]);

@@ -157,7 +157,7 @@ END_PROGRAM
     ).toEqual([]);
   });
 
-  it("accepts a call through a VAR_IN_OUT FB member of a constant", () => {
+  it("refuses a call through a VAR_IN_OUT FB member as that access, not as a constant's", () => {
     expect(
       errors(`FUNCTION_BLOCK C
 VAR_INPUT i : INT; END_VAR
@@ -172,7 +172,9 @@ kb.bio();
 END_FUNCTION_BLOCK
 PROGRAM MAIN VAR g : G; END_VAR g(); END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual([
+      "'bio' is a VAR_IN_OUT of FUNCTION_BLOCK 'B'; from outside it is bound in the call, not accessed through the instance",
+    ]);
   });
 
   it("takes a METHOD's PROPERTY before a global constant of its name", () => {
