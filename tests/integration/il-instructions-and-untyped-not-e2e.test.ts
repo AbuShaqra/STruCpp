@@ -182,7 +182,45 @@ const SUPER_CASES: Case[] = (
   want: { r },
 }));
 
-const CASES: Case[] = [...NOT_CASES, ...LITERAL_CASES, ...SUPER_CASES];
+/** IL bodies beside ACTIONs. */
+const ACTION_CASES: Case[] = (
+  [
+    [
+      "before the body",
+      "ACTION Act:\no := o + x;\nEND_ACTION\nLD x\nCAL Act()\nADD o\nST o",
+      12,
+    ],
+    [
+      "after the body",
+      "LD x\nCAL Act()\nADD o\nST o\nACTION Act:\no := o + x;\nEND_ACTION",
+      12,
+    ],
+    [
+      "around a body with a jump, behind a METHOD",
+      "METHOD PUBLIC M : INT VAR y : INT; END_VAR y := 5; M := y; END_METHOD\nACTION Act: o := o + x; END_ACTION\nLD x\nCAL Act()\nCAL Bct()\nGT 100\nJMPC L\nLD o\nADD x\nST o\nL:\nACTION Bct: o := o + M(); END_ACTION",
+      17,
+    ],
+    [
+      "without a body",
+      "ACTION Act: o := 3; END_ACTION\nACTION Bct: o := 4; END_ACTION",
+      0,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r], i) => ({
+  name: `an ACTION ${name}`,
+  before: `FUNCTION_BLOCK Ac${i} VAR_INPUT x : INT; END_VAR VAR_OUTPUT o : INT; END_VAR\n${body}\nEND_FUNCTION_BLOCK\n`,
+  vars: `a : Ac${i}; r : INT;`,
+  body: "a(x := 6); r := a.o;",
+  want: { r },
+  sets: ["default", "TwinCAT"],
+}));
+
+const CASES: Case[] = [
+  ...NOT_CASES,
+  ...LITERAL_CASES,
+  ...SUPER_CASES,
+  ...ACTION_CASES,
+];
 
 const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
 IF CLK THEN q := q + 1; END_IF; z := 100;
@@ -291,5 +329,25 @@ describe("refused", () => {
         ),
       ).toEqual([expect.stringMatching(message)]);
     }
+  });
+
+  it("ACTIONs after an IL body keep their places", () => {
+    const program = (body: string, options?: Options): string[] =>
+      errorsOf(
+        "PROGRAM Main VAR r : INT; END_VAR",
+        body,
+        "END_PROGRAM",
+        options,
+      );
+    expect(
+      program(
+        "LD 5\nST r\nACTION Act:\nr := 1;\nEND_ACTION\nACTION Bct:\nr := zz;\nEND_ACTION",
+      ),
+    ).toEqual(["7:6 Undeclared variable 'zz'"]);
+    expect(
+      program("LD zz\nST r\nACTION Act:\nLD 1\nST r\nEND_ACTION"),
+    ).toContain(
+      "4:1 IL (Instruction List) is not supported in an ACTION: write its body in ST",
+    );
   });
 });

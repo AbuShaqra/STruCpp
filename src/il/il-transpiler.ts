@@ -198,7 +198,8 @@ function ilPragmas(
     .filter(({ start }) =>
       regions.some(
         (r) =>
-          start >= r.startOffset + r.headerText.length && start < r.endOffset,
+          start >= r.startOffset + r.headerText.length &&
+          start < r.startOffset + r.headerText.length + r.bodyText.length,
       ),
     )
     .map(({ start, end, external }) => {

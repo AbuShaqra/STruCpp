@@ -354,21 +354,64 @@ const POU_HEADER = new RegExp(
     "(?:\\s*;)?",
 );
 
-/** The offset after the header of the upper-cased, masked POU `pou`. */
-function headerEnd(pou: string): number {
-  // The variable sections are optional; the METHODs and PROPERTYs come before the body
-  const last = [...pou.matchAll(/\bEND_(?:VAR|METHOD|PROPERTY)\b/g)].at(-1);
-  return last !== undefined
-    ? last.index + last[0].length
-    : (POU_HEADER.exec(pou)?.[0].length ?? pou.length);
+/** The declarations of a POU before its body, and the ACTIONs, which may also follow it. */
+const POU_PARTS: ReadonlyArray<{ open: RegExp; close: RegExp }> = [
+  { open: /\bMETHOD\b/g, close: /\bEND_METHOD\b/g },
+  { open: /\bPROPERTY\b/g, close: /\bEND_PROPERTY\b/g },
+  { open: /\bACTION\b/g, close: /\bEND_ACTION\b/g },
+  { open: /\bVAR(?:_[A-Z_]+)?\b/g, close: /\bEND_VAR\b/g },
+];
+
+/** Where the body of the upper-cased, masked POU `pou` lies. */
+function bodyRange(pou: string): { start: number; end: number } {
+  const parts: Array<{ start: number; end: number; action: boolean }> = [];
+  for (const { open, close } of POU_PARTS) {
+    const openings = [...pou.matchAll(open)].map((m) => m.index);
+    let from = 0;
+    for (const m of pou.matchAll(close)) {
+      let start: number | undefined;
+      while (from < openings.length && openings[from]! < m.index) {
+        start ??= openings[from];
+        from++;
+      }
+      parts.push({
+        start: start ?? m.index,
+        end: m.index + m[0].length,
+        action: m[0] === "END_ACTION",
+      });
+    }
+  }
+  // Without the sections inside a METHOD, PROPERTY or ACTION
+  let covered = 0;
+  const outer = parts
+    .sort((a, b) => a.start - b.start || b.end - a.end)
+    .filter((p) => {
+      if (p.end <= covered) return false;
+      covered = p.end;
+      return true;
+    });
+  const header = POU_HEADER.exec(pou)?.[0].length ?? pou.length;
+  const after = (i: number): number => outer[i]?.end ?? header;
+  let last = outer.length - 1;
+  let end = pou.length;
+  const isEmpty = (from: number, to: number): boolean =>
+    /^[\s;]*$/.test(pou.slice(from, to));
+  while (last >= 0 && outer[last]!.action && isEmpty(after(last), end)) {
+    end = outer[last]!.start;
+    last--;
+  }
+  // Only declarations: the ACTIONs belong to them
+  return isEmpty(after(last), end)
+    ? { start: after(outer.length - 1), end: pou.length }
+    : { start: after(last), end };
 }
 
 /**
  * Extract POU regions from a source file.
  *
- * Each region includes the header (POU keyword through last END_VAR, if any),
- * the body (executable code), and the closing keyword. The body is
- * tested for IL vs ST.
+ * Each region includes the header (the POU keyword through the declarations
+ * before the body), the body (executable code), and the ACTIONs after it with
+ * the closing keyword. The body is tested for IL vs ST.
  */
 export function extractPOURegions(source: string): ExtractPOURegionsResult {
   const regions: POURegion[] = [];
@@ -410,15 +453,17 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
       }
 
       // The body starts after the header's line, or in it
-      let bodyStart = headerEnd(upperMasked.substring(pouStart, closeStart));
+      const range = bodyRange(upperMasked.substring(pouStart, closeStart));
+      let bodyStart = range.start;
+      const bodyEnd = pouStart + range.end;
       bodyStart +=
         /^[^\S\n]*\n?/.exec(
-          masked.substring(pouStart + bodyStart, closeStart),
+          masked.substring(pouStart + bodyStart, bodyEnd),
         )?.[0].length ?? 0;
 
       const headerText = source.substring(pouStart, pouStart + bodyStart);
-      const bodyText = uncommented.substring(pouStart + bodyStart, closeStart);
-      const closingText = source.substring(closeStart, closeEnd);
+      const bodyText = uncommented.substring(pouStart + bodyStart, bodyEnd);
+      const closingText = source.substring(bodyEnd, closeEnd);
       const bodyStartLine = lineAt(pouStart + bodyStart);
 
       regions.push({

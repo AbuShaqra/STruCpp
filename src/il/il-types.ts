@@ -164,11 +164,11 @@ export interface POURegion {
   startOffset: number;
   /** End offset (byte index after END_*) */
   endOffset: number;
-  /** The POU header text (from POU keyword through the last END_VAR) */
+  /** The POU header text (from the POU keyword through the declarations before the body) */
   headerText: string;
-  /** The body text (between last END_VAR and closing keyword) */
+  /** The body text, its comments as spaces */
   bodyText: string;
-  /** The closing keyword text (END_FUNCTION_BLOCK, END_PROGRAM, etc.) */
+  /** The ACTIONs after the body, and the closing keyword (END_PROGRAM, etc.) */
   closingText: string;
   /** Start line of the body in the original source (1-based) */
   bodyStartLine: number;
