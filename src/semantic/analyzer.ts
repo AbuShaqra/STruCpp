@@ -11295,6 +11295,23 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * `value` names a file's global variable list (`LA.K`): kept as written
+   * without the feature named_global_lists, a library's own name.
+   */
+  private namesGlobalList(value: Expression, ast: CompilationUnit): boolean {
+    const lists = new Set(
+      ast.globalVarBlocks.map((b) => b.globalListName?.toUpperCase()),
+    );
+    let found = false;
+    walkAST(value, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const { name, fieldAccess } = node as VariableExpression;
+      found ||= fieldAccess.length > 0 && lists.has(name.toUpperCase());
+    });
+    return found;
+  }
+
+  /**
    * The types whose own default no declaration starts from: only the type
    * itself can report it. An enumeration's is checked against its values.
    */
@@ -11368,6 +11385,7 @@ export class SemanticAnalyzer {
     }
     const configurationScope = this.buildConfigurationScope(global, ast);
     for (const type of this.untakenTypeDefaults(ast)) {
+      if (this.namesGlobalList(type.defaultValue!, ast)) continue;
       this.checkInitialValueNames(
         type.defaultValue!,
         configurationScope,

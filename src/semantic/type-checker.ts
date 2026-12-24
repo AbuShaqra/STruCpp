@@ -31834,9 +31834,11 @@ export class TypeChecker {
     const from = ["INT", "DINT", "LINT"].find(
       (t) => wide <= integerTypeRange(t)!.max,
     );
+    // One past LINT beside a signed value has the warning of the mixed operands
+    if (from === undefined) return;
     this.wrapWarned.add(value);
     this.addWarning(
-      `Implicit narrowing conversion from ${from ?? "ULINT"} to ${name}`,
+      `Implicit narrowing conversion from ${from} to ${name}`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
