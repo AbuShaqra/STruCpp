@@ -20,10 +20,12 @@
 
 #include "iec_types.hpp"
 #include "iec_var.hpp"
+#include "iec_enum.hpp"
 #include "iec_force.hpp"
 #include "iec_std_lib.hpp"
 #include "isocline.h"
 #include <string>
+#include <type_traits>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -62,13 +64,28 @@ enum class VarTypeTag {
 // Variable and Program Descriptors
 // =============================================================================
 
+/** An enumerator: its name and its value, sign-extended to 64 bits. */
+struct EnumMember {
+    const char* name;
+    uint64_t value;
+};
+
 struct VarDescriptor {
     const char* name;
     VarTypeTag type;
     void* var_ptr;
     bool constant = false;  // A const object: `set` and `force` refuse it
     size_t length = 0;      // The declared length of a STRING
+    const EnumMember* members = nullptr;  // The enumerators of an enumeration
+    size_t member_count = 0;
+    bool ranged = false;    // A subrange, from `low` to `high` (sign-extended)
+    uint64_t low = 0;
+    uint64_t high = 0;
 };
+
+/** The C++ enumeration a variable of an enumeration type holds. */
+template <typename Var>
+using enum_type_of = typename detail::iec_enum_of<typename std::remove_cv<Var>::type>::type;
 
 /** n of a STRING(n) variable, for its descriptor. */
 template <typename S>
@@ -181,7 +198,42 @@ inline const char* var_type_name(VarTypeTag type) {
     }
 }
 
-inline std::string var_value_to_string(const VarDescriptor& var) {
+/** Calls `use` with a zero of the integer or bit-string type `type`; false for any other type. */
+template <typename Use>
+inline bool with_integer_type(VarTypeTag type, Use use) {
+    switch (type) {
+        case VarTypeTag::SINT:  return use(SINT_t{});
+        case VarTypeTag::INT:   return use(INT_t{});
+        case VarTypeTag::DINT:  return use(DINT_t{});
+        case VarTypeTag::LINT:  return use(LINT_t{});
+        case VarTypeTag::USINT: return use(USINT_t{});
+        case VarTypeTag::UINT:  return use(UINT_t{});
+        case VarTypeTag::UDINT: return use(UDINT_t{});
+        case VarTypeTag::ULINT: return use(ULINT_t{});
+        case VarTypeTag::BYTE:  return use(BYTE_t{});
+        case VarTypeTag::WORD:  return use(WORD_t{});
+        case VarTypeTag::DWORD: return use(DWORD_t{});
+        case VarTypeTag::LWORD: return use(LWORD_t{});
+        default: return false;
+    }
+}
+
+/** The enumerator an enumeration variable holds; null for a value none has. */
+inline const EnumMember* current_member(const VarDescriptor& var) {
+    const EnumMember* found = nullptr;
+    with_integer_type(var.type, [&](auto zero) {
+        using V = decltype(zero);
+        const V value = static_cast<IECVar<V>*>(var.var_ptr)->get();
+        for (size_t i = 0; i < var.member_count && !found; ++i) {
+            if (static_cast<V>(var.members[i].value) == value) found = &var.members[i];
+        }
+        return true;
+    });
+    return found;
+}
+
+/** The text of a variable's value; an enumeration's is dressed by var_value_to_string. */
+inline std::string stored_value_to_string(const VarDescriptor& var) {
     const VarTypeTag type = var.type;
     void* const ptr = var.var_ptr;
     char buf[64];
@@ -230,6 +282,13 @@ inline std::string var_value_to_string(const VarDescriptor& var) {
         }
         default: return "<?>";
     }
+}
+
+/** The text of a variable's value: `NAME (number)` for an enumerator. */
+inline std::string var_value_to_string(const VarDescriptor& var) {
+    const std::string stored = stored_value_to_string(var);
+    const EnumMember* member = var.member_count > 0 ? current_member(var) : nullptr;
+    return member ? std::string(member->name) + " (" + stored + ")" : stored;
 }
 
 inline bool var_is_forced(VarTypeTag, void* ptr) {
@@ -308,18 +367,6 @@ inline bool with_parsed_value(VarTypeTag type, const std::string& text, Use use)
             use(static_cast<BOOL_t>(on));
             return true;
         }
-        case VarTypeTag::SINT:  return integer(SINT_t{});
-        case VarTypeTag::INT:   return integer(INT_t{});
-        case VarTypeTag::DINT:  return integer(DINT_t{});
-        case VarTypeTag::LINT:  return integer(LINT_t{});
-        case VarTypeTag::USINT: return integer(USINT_t{});
-        case VarTypeTag::UINT:  return integer(UINT_t{});
-        case VarTypeTag::UDINT: return integer(UDINT_t{});
-        case VarTypeTag::ULINT: return integer(ULINT_t{});
-        case VarTypeTag::BYTE:  return integer(BYTE_t{});
-        case VarTypeTag::WORD:  return integer(WORD_t{});
-        case VarTypeTag::DWORD: return integer(DWORD_t{});
-        case VarTypeTag::LWORD: return integer(LWORD_t{});
         case VarTypeTag::LTIME: return integer(LTIME_t{});
         case VarTypeTag::REAL:  return real(REAL_t{});
         case VarTypeTag::LREAL: return real(LREAL_t{});
@@ -329,8 +376,47 @@ inline bool with_parsed_value(VarTypeTag type, const std::string& text, Use use)
             use(TIME_t(ms));
             return true;
         }
-        default: return false;
+        default: return with_integer_type(type, integer);
     }
+}
+
+/** Whether two ST names are one: their case (A to Z) does not matter. */
+inline bool same_name(const std::string& a, const char* b) {
+    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; };
+    if (a.size() != std::strlen(b)) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (upper(a[i]) != upper(b[i])) return false;
+    }
+    return true;
+}
+
+/** Whether a value lies in the variable's subrange, if it is of one. */
+template <typename T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+inline bool in_subrange(const VarDescriptor& var, T value) {
+    return !var.ranged || (value >= static_cast<T>(var.low) && value <= static_cast<T>(var.high));
+}
+template <typename T, typename std::enable_if<!std::is_integral<T>::value, int>::type = 0>
+inline bool in_subrange(const VarDescriptor&, const T&) { return true; }
+
+/**
+ * Reads `text` as a value of the variable (no STRING) and hands it to `use`:
+ * an enumerator's name, or a value of the type it is stored as.
+ */
+template <typename Use>
+inline bool with_var_value(const VarDescriptor& var, const std::string& text, Use use) {
+    for (size_t i = 0; i < var.member_count; ++i) {
+        if (!same_name(text, var.members[i].name)) continue;
+        return with_integer_type(var.type, [&](auto zero) {
+            use(static_cast<decltype(zero)>(var.members[i].value));
+            return true;
+        });
+    }
+    bool held = true;
+    const bool read = with_parsed_value(var.type, text, [&](auto value) {
+        held = in_subrange(var, value);
+        if (held) use(value);
+    });
+    return read && held;
 }
 
 /** The bytes of a STRING typed in the REPL, its quotes taken off; false when Windows-1252 lacks a character. */
@@ -354,7 +440,7 @@ inline bool parse_string(std::string text, std::string& out) {
 inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
     const bool forced = force::is_forced(var.var_ptr);
     if (var.type != VarTypeTag::STRING) {
-        return with_parsed_value(var.type, val, [&](auto value) {
+        return with_var_value(var, val, [&](auto value) {
             if (!forced) static_cast<IECVar<decltype(value)>*>(var.var_ptr)->set(value);
         });
     }
@@ -370,15 +456,23 @@ inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
 }
 
 /** Outcome of var_force_value(). */
-enum class ForceResult { Ok, InvalidValue, TableFull };
+enum class ForceResult { Ok, InvalidValue, TableFull, TooLong };
 
 /** Record the value typed as `val` as the variable's forced value (force table). */
 inline ForceResult var_force_value(const VarDescriptor& var, const std::string& val) {
     force::Status status = force::Status::Ok;
-    const bool valid = with_parsed_value(var.type, val, [&](auto value) {
-        status = force::set(var.var_ptr, &value, sizeof(value));
-    });
-    if (!valid) return ForceResult::InvalidValue;
+    if (var.type == VarTypeTag::STRING) {
+        std::string text;
+        if (!parse_string(val, text)) return ForceResult::InvalidValue;
+        // Cut at the declared length, as an assignment is; the NUL is forced too
+        if (text.size() > var.length) text.resize(var.length);
+        if (text.size() >= STRUCPP_FORCE_STRING_BYTES) return ForceResult::TooLong;
+        status = force::set(var.var_ptr, text.c_str(), static_cast<uint16_t>(text.size() + 1));
+    } else if (!with_var_value(var, val, [&](auto value) {
+                   status = force::set(var.var_ptr, &value, sizeof(value));
+               })) {
+        return ForceResult::InvalidValue;
+    }
     return status == force::Status::Ok ? ForceResult::Ok : ForceResult::TableFull;
 }
 
@@ -389,16 +483,6 @@ inline void var_unforce(VarTypeTag, void* ptr) {
 // =============================================================================
 // Lookup Helpers
 // =============================================================================
-
-/** Whether two ST names are one: their case (A to Z) does not matter. */
-inline bool same_name(const std::string& a, const char* b) {
-    const auto upper = [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; };
-    if (a.size() != std::strlen(b)) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (upper(a[i]) != upper(b[i])) return false;
-    }
-    return true;
-}
 
 inline ProgramDescriptor* find_program(ProgramDescriptor* programs, size_t count, const std::string& name) {
     for (size_t i = 0; i < count; ++i) {
@@ -432,6 +516,20 @@ inline std::string write_refusal(const VarDescriptor& var, const std::string& pr
         return "ERR: " + prog + "." + name + " cannot be written: the REPL writes only the elementary types it shows";
     }
     return "";
+}
+
+/** The answer to a value the variable cannot take; names the bounds of a subrange. */
+inline std::string invalid_value(const VarDescriptor& var, const std::string& text) {
+    std::string type = var_type_name(var.type);
+    if (var.ranged) {
+        with_integer_type(var.type, [&](auto zero) {
+            using V = decltype(zero);
+            type += "(" + std::to_string(static_cast<V>(var.low)) + ".." +
+                    std::to_string(static_cast<V>(var.high)) + ")";
+            return true;
+        });
+    }
+    return "ERR: Invalid value for " + type + ": " + text;
 }
 
 // =============================================================================
@@ -495,7 +593,7 @@ inline std::string process_command(
         if (var_set_value(*var, val)) {
             return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(*var);
         }
-        return std::string("ERR: Invalid value for ") + var_type_name(var->type) + ": " + val;
+        return invalid_value(*var, val);
     }
 
     // --- force <program>.<var> <value> ---
@@ -522,7 +620,11 @@ inline std::string process_command(
             return "ERR: Force table full (" + std::to_string(force::count()) +
                    " variables forced); unforce one first";
         }
-        return std::string("ERR: Invalid value for ") + var_type_name(var->type) + ": " + val;
+        if (forced == ForceResult::TooLong) {
+            return "ERR: The text is too long to force: at most " +
+                   std::to_string(STRUCPP_FORCE_STRING_BYTES - 1) + " characters";
+        }
+        return invalid_value(*var, val);
     }
 
     // --- unforce <program>.<var> ---

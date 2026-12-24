@@ -2456,6 +2456,7 @@ async function main(): Promise<void> {
       headerCode: result.headerCode,
       lineMap: result.lineMap,
       headerLineMap: result.headerLineMap,
+      ...(result.symbolTables ? { symbolTables: result.symbolTables } : {}),
     });
     writeFileSync(mainCppPath, mainCppCode, "utf-8");
     console.log(`REPL main written to ${mainCppPath}`);
