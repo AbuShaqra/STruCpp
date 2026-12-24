@@ -4485,6 +4485,8 @@ export class CodeGenerator {
             this.enumTypeMembers.has(n) && this.libraryEnumTypeNames.has(n),
         ),
       ),
+      libraryEnumOfValue: (value): string | undefined =>
+        this.enumMemberToType.get(value)?.typeName ?? undefined,
       beforeStruct: (def): string[] =>
         def.fields.flatMap((f) => this.defaultPrototype(f.initialValue) ?? []),
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),

@@ -3267,7 +3267,14 @@ function runPipeline(
       lowerPlatformTypes(ast, (name) => libraryTypes.has(name));
     }
     // A library alias TYPE's default, onto this compile's declarations of it
-    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
+    const libraryDefaults = libraryTypeDefaults(mergedOptions.libraries ?? []);
+    // A global of the sources hides a library TYPE of its name
+    for (const block of ast.globalVarBlocks) {
+      for (const name of block.declarations.flatMap((d) => d.names)) {
+        libraryDefaults.defaults.delete(name.toUpperCase());
+      }
+    }
+    applyTypeDefaults(ast, libraryDefaults);
     loweringErrors.push(
       ...lowerBitType(
         ast,
@@ -3721,6 +3728,23 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
         subrangeLows.set(key, {
           ...integerLiteralExpression(low),
           withinSubrange: true,
+        });
+      }
+      // An enumeration's own default, `E#member`
+      if (
+        t.kind === "enum" &&
+        typeof t.defaultMember === "string" &&
+        !defaults.has(key)
+      ) {
+        defaults.set(key, {
+          kind: "VariableExpression",
+          sourceSpan: createDefaultSourceSpan(),
+          name: key === t.name.toUpperCase() ? t.name : (t.cppName ?? t.name),
+          subscripts: [],
+          fieldAccess: [t.defaultMember],
+          isDereference: false,
+          accessChain: [{ kind: "field", name: t.defaultMember }],
+          typedLiteral: true,
         });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)

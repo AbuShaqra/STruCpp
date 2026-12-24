@@ -180,3 +180,133 @@ r[6] := Fio(ok); r[7] := Fio(iw); r[8] := Fio(q[1]); r[9] := Fio(s.i); r[10] := 
     60000,
   );
 });
+
+describe("Values of a library's enumerations as defaults", () => {
+  const LIBRARY = `TYPE En : (E1, E2); Eo : (O1, O2); Eb : INT (V1 := 5, V2 := 6); END_TYPE\n`;
+  const TYPES = `TYPE D : STRUCT m : En := O2; a : ARRAY[0..1] OF En := [O2, O1]; b : En := V2; END_STRUCT; END_TYPE\n`;
+
+  it("refuses a value of another enumeration in a STRUCT field", () => {
+    for (const dialect of [{}, STANDARD]) {
+      expect(
+        messages(
+          build(TYPES + main("d : D;", ""), [library(LIBRARY)], dialect).errors,
+        ),
+      ).toEqual([
+        "Cannot assign Eo to En",
+        "Cannot assign Eo to En",
+        "Cannot assign Eo to En",
+        "Cannot assign Eb to En",
+      ]);
+    }
+  });
+
+  it.runIf(hasGpp)(
+    "converts it where the TwinCAT set only warns",
+    () => {
+      const program = main(
+        "d : D; r : ARRAY[0..2] OF INT;",
+        "r[0] := TO_INT(d.m); r[1] := TO_INT(d.a[0]); r[2] := TO_INT(d.b);",
+      );
+      const first = library(LIBRARY, TWINCAT);
+      const direct = build(TYPES + program, [first], TWINCAT);
+      expect(messages(direct.warnings)).toContain(
+        "Implicit conversion from one enumeration type (EO) to another (EN)",
+      );
+      expect(run(direct, 3)).toBe("1 1 6");
+      const second = library(TYPES, TWINCAT, "LB", [first]);
+      expect(run(build(program, [first, second], TWINCAT), 3)).toBe("1 1 6");
+    },
+    60000,
+  );
+
+  it.runIf(hasGpp)(
+    "takes a value as the default of an integer field",
+    () => {
+      const result = build(
+        `TYPE D : STRUCT m : INT := O2; n : DINT := V2; END_STRUCT; END_TYPE\n${main(
+          "d : D; r : ARRAY[0..1] OF INT;",
+          "r[0] := d.m; r[1] := TO_INT(d.n);",
+        )}`,
+        [library(LIBRARY)],
+      );
+      expect(run(result, 2)).toBe("1 6");
+    },
+    60000,
+  );
+});
+
+describe("A FUNCTION input of a library's enumeration with a default", () => {
+  const TYPES = `TYPE E : (P1, P2, P3) := P2; Eb : DINT (Q1 := 4, Q2 := 9) := Q2; Al : E; Am : E := P3; Max : (X1, X2) := X2; Nd : (N1, N2); END_TYPE\n`;
+  const input = (name: string, type: string, value = "e"): string =>
+    `FUNCTION ${name} : INT VAR_INPUT e : ${type}; END_VAR ${name} := TO_INT(${value}); END_FUNCTION\n`;
+  const FUNCTIONS =
+    input("Fe", "E") +
+    input("Fb", "Eb") +
+    input("Fa", "Al") +
+    input("Fm", "Am") +
+    input("Fr", "ARRAY[0..1] OF E", "e[1]") +
+    input("Fx", "Max");
+  const PROGRAM = main(
+    "r : ARRAY[0..6] OF INT;",
+    "r[0] := Fe(); r[1] := Fb(); r[2] := Fa(); r[3] := Fm(); r[4] := Fr(); r[5] := Fx(); r[6] := Fe(P3);",
+  );
+
+  it.runIf(hasGpp)(
+    "can be left out, wherever the FUNCTION is declared",
+    () => {
+      const types = library(TYPES);
+      const functions = library(FUNCTIONS, {}, "LB", [types]);
+      const expected = "1 9 1 2 1 1 2";
+      expect(run(build(PROGRAM, [types, functions]), 7)).toBe(expected);
+      expect(run(build(FUNCTIONS + PROGRAM, [types]), 7)).toBe(expected);
+      expect(run(build(PROGRAM, [library(TYPES + FUNCTIONS)]), 7)).toBe(
+        expected,
+      );
+    },
+    60000,
+  );
+
+  it("stays required for an enumeration without a default", () => {
+    expect(
+      messages(
+        build(input("Fn", "Nd") + main("r : INT;", "r := Fn();"), [
+          library(TYPES),
+        ]).errors,
+      ),
+    ).toEqual(["'Fn' is missing required input: E"]);
+  });
+
+  it("reports a global that hides the TYPE once", () => {
+    expect(
+      messages(
+        build(`VAR_GLOBAL E : E; END_VAR\n${main("", "")}`, [library(TYPES)])
+          .errors,
+      ),
+    ).toEqual(["Undefined type 'E' in VAR_GLOBAL"]);
+  });
+});
+
+describe("A library enumeration named like a bundled block", () => {
+  it.runIf(hasGpp).each(["SR", "Ton"])(
+    "is meant by %s#value",
+    (name) => {
+      const bundled = loadStlibArchive(
+        JSON.parse(
+          fs.readFileSync(
+            new URL("../../libs/iec-standard-fb.stlib", import.meta.url),
+            "utf8",
+          ),
+        ) as StlibArchive,
+      );
+      const own = library(`TYPE ${name} : (Za, Zb); END_TYPE
+FUNCTION U : INT VAR v : ${name}; END_VAR v := ${name}#Zb; U := TO_INT(v); END_FUNCTION
+`);
+      const result = build(main("r : ARRAY[0..0] OF INT;", "r[0] := U();"), [
+        own,
+        bundled,
+      ]);
+      expect(run(result, 1)).toBe("1");
+    },
+    60000,
+  );
+});
