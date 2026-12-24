@@ -188,6 +188,7 @@ import {
   translateIECString,
 } from "./codegen-utils.js";
 import {
+  externalPointerName,
   mangledMemberName,
   memberFunctionNamesByFB,
   collisionScope,
@@ -5363,7 +5364,7 @@ export class CodeGenerator {
       this.emitHeader("    // External variables (pointers to shared globals)");
       for (const ext of fbExternals) {
         this.emitHeader(
-          `    GlobalVar<${ext.cppType}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${ext.cppType}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -6274,7 +6275,9 @@ export class CodeGenerator {
       }
     }
     if (hasExternals) {
-      members.push(...this.collectFBExternals(fb).map((e) => e.name));
+      members.push(
+        ...this.collectFBExternals(fb).map((e) => externalPointerName(e.name)),
+      );
     }
     members.push(...this.collectVarInstMembers(fb).map((m) => m.mangledName));
     if (
@@ -7334,7 +7337,9 @@ export class CodeGenerator {
         ? getProjectNamespace(this.projectModel)
         : "strucpp";
       for (const e of externalDecls) {
-        fbInits.push(`${e.name}(&${ns}::${globalCppName(e.name)})`);
+        fbInits.push(
+          `${externalPointerName(e.name)}(&${ns}::${globalCppName(e.name)})`,
+        );
       }
       // The members are declared after the variables: initial values reach the globals.
       this.externalPointerOf = new Map(
@@ -7660,7 +7665,7 @@ export class CodeGenerator {
             : "strucpp";
           for (const e of externalDecls) {
             this.emit(
-              `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
+              `    GlobalVar<${e.cppType}>* const ${externalPointerName(e.name)} = &${ns}::${globalCppName(e.name)};`,
             );
           }
         }
@@ -7899,7 +7904,7 @@ export class CodeGenerator {
         // the access sites (see compositeExternals), because correct locked
         // field / element / call codegen is a follow-up phase.
         this.emitHeader(
-          `    GlobalVar<${extTypes[i]!}>* ${ext.name} = nullptr;`,
+          `    GlobalVar<${extTypes[i]!}>* ${externalPointerName(ext.name)} = nullptr;`,
         );
       }
     }
@@ -7925,7 +7930,7 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emitHeader(`    explicit ${className}(${params});`);
@@ -8036,7 +8041,7 @@ export class CodeGenerator {
           const cppType = this.mapTypeRefToCpp(
             this.byRefParamTypeRef(this.projectVarToTypeRef(ext)),
           );
-          return `GlobalVar<${cppType}>* ${ext.name}_ref`;
+          return `GlobalVar<${cppType}>* ${externalPointerName(ext.name)}_ref`;
         })
         .join(", ");
       this.emit(`Program_${prog.name}::Program_${prog.name}(${params})`);
@@ -8063,7 +8068,8 @@ export class CodeGenerator {
       // External globals: bind the pointer member to the canonical GlobalVar<V>
       // passed by the configuration. Identical in both builds.
       const extInits = prog.varExternal.map(
-        (ext) => `${ext.name}(${ext.name}_ref)`,
+        ({ name }) =>
+          `${externalPointerName(name)}(${externalPointerName(name)}_ref)`,
       );
       const combined = [...inits, ...extInits];
       if (combined.length > 0) {
@@ -11368,7 +11374,7 @@ export class CodeGenerator {
     ) {
       const tmp = `__gbv_${this.tempVarCounter++}`;
       const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
-      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${target.name}->with_lock([&](decltype(${target.name}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${this.externalPointer(target.name)}->with_lock([&](decltype(${this.externalPointer(target.name)}->read())* __glk){ __glk->set(static_cast<decltype(__glk->get())>(${stored})); }); }`;
     }
     // An index that calls (`arr[IDX()].P.2`) is evaluated once: the object is bound first
     const once = this.indexCalls(baseVar);
@@ -17256,7 +17262,7 @@ export class CodeGenerator {
     value: string,
   ): string {
     if (!this.isLockedSharedReference(target.name.toUpperCase())) {
-      return `${target.name}->write(${value});`;
+      return `${this.externalPointer(target.name)}->write(${value});`;
     }
     const checked = this.refTarget(
       this.sharedReferenceBinding(target.name),
@@ -27776,6 +27782,12 @@ export class CodeGenerator {
    */
   protected resolveVariableBaseName(name: string): string {
     const upper = name.toUpperCase();
+    if (
+      this.programExternals.has(upper) &&
+      externalPointerName(name) !== name
+    ) {
+      return externalPointerName(name);
+    }
     if (
       this.isGlobalHiddenByMemberFunction(upper) ||
       this.isGlobalHiddenByRenamedMember(upper)
