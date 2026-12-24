@@ -525,4 +525,21 @@ END_PROGRAM
       );
     }
   });
+
+  it("fills a library function's unbound ANY input as a source one's", () => {
+    const callee = (name: string): string => `FUNCTION ${name} : INT
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+VAR_INPUT v : ANY_INT; END_VAR
+q := a + 1; ${name} := a;
+END_FUNCTION
+`;
+    const source = `${callee("OwnF")}PROGRAM Main
+VAR x : INT; o : ARRAY[0..3] OF DINT; END_VAR
+o[0] := OwnF(1, x); o[1] := x;
+o[2] := LibF(5, x); o[3] := x;
+END_PROGRAM
+`;
+    expect(run(source, 4, { lib: callee("LibF") })).toBe("1 2 5 6");
+  });
 });

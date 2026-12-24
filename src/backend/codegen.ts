@@ -233,7 +233,11 @@ import {
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
-import { TYPE_CLASS_NAME } from "../semantic/any-inputs.js";
+import {
+  ANY_TYPE_NAME,
+  isGenericInputType,
+  TYPE_CLASS_NAME,
+} from "../semantic/any-inputs.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
 import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
@@ -23737,6 +23741,10 @@ export class CodeGenerator {
    * enum, array, alias, pointer or reference).
    */
   private typeDefaultArgument(type: TypeReference): string {
+    // A library's ANY input keeps its generic name in the archive
+    if (type.referenceKind === "none" && isGenericInputType(type.name)) {
+      return `${ANY_TYPE_NAME}()`;
+    }
     const elementary =
       type.referenceKind === "none" ? this.getTypeDefaultValue(type.name) : "";
     return elementary !== "" ? elementary : `${this.mapTypeRefToCpp(type)}()`;
