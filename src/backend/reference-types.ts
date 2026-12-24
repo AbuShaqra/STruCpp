@@ -30,18 +30,23 @@ export function wrapReferenceLevel(kind: string, elemType: string): string {
  * `IEC_Ptr<IEC_REF_TO<INT_t>>`. With `heldRaw` (a subrange, whose variable C++
  * holds as its raw number), an innermost REFERENCE TO or REF_TO reaches it
  * through `IEC_RAW`: `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, `IEC_REF_TO<IEC_RAW<SRT>>`.
+ * An innermost REFERENCE TO an INTERFACE, of class `interfaceClass`, refers to
+ * the interface variable: `IEC_REFERENCE_TO<IEC_ITF<IQ>>`.
  */
 export function wrapReferenceChain(
   chain: readonly string[],
   elemType: string,
   heldRaw = false,
+  interfaceClass?: string,
 ): string {
+  const innermost = chain[chain.length - 1];
   let result =
-    heldRaw &&
-    (chain[chain.length - 1] === "reference_to" ||
-      chain[chain.length - 1] === "ref_to")
-      ? `IEC_RAW<${elemType}>`
-      : elemType;
+    interfaceClass !== undefined &&
+    (innermost === "reference_to" || innermost === "pointer_to")
+      ? `IEC_ITF<${interfaceClass}>`
+      : heldRaw && (innermost === "reference_to" || innermost === "ref_to")
+        ? `IEC_RAW<${elemType}>`
+        : elemType;
   for (let i = chain.length - 1; i >= 0; i--) {
     result = wrapReferenceLevel(chain[i]!, result);
   }

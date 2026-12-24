@@ -14,6 +14,7 @@
  * emitted into the final `generated.hpp` / `generated.cpp`.
  */
 
+import { externalCodeLines, inlineCMacros } from "../backend/c-macros.js";
 import { walkAST } from "../ast-utils.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type {
@@ -1090,16 +1091,19 @@ export function buildChunks(
     }
   }
 
+  const inline = externalCodeLines(ast);
   const chunks: LibraryChunk[] = [];
   for (const key of orderedKeys) {
     const headerSlice = headerExtraction.slices.get(key);
     const cppSlice = cppExtraction.slices.get(key);
     const slice = headerSlice ?? cppSlice!;
+    const macros = inlineCMacros(cppSlice?.text ?? "", inline);
     chunks.push({
       name: slice.name,
       kind: slice.kind,
       header: headerSlice?.text ?? "",
       cpp: cppSlice?.text ?? "",
+      ...(macros.length > 0 ? { inlineMacros: macros } : {}),
       deps: computeChunkDeps(
         slice.kind,
         slice.name,
@@ -1397,6 +1401,7 @@ export function buildGroupChunks(
     };
   }
 
+  const inline = externalCodeLines(ast);
   for (const key of orderedKeys) {
     const headerSlice = headerExtraction.slices.get(key);
     const cppSlice = cppExtraction.slices.get(key);
@@ -1429,11 +1434,13 @@ export function buildGroupChunks(
         ? undefined
         : fbInitGlobalsByLibrary?.get(fbInitLibrary);
     const list = chunksByLibrary.get(library) ?? [];
+    const macros = inlineCMacros(cppSlice?.text ?? "", inline);
     list.push({
       name: slice.name,
       kind: slice.kind,
       header: headerSlice?.text ?? "",
       cpp: cppSlice?.text ?? "",
+      ...(macros.length > 0 ? { inlineMacros: macros } : {}),
       deps: computeChunkDeps(
         slice.kind,
         slice.name,

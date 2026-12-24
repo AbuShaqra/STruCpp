@@ -7,6 +7,7 @@
  * Produces readable, debuggable C++ that maintains line correspondence with ST source.
  */
 
+import { collectCMacros, externalCodeLines } from "./c-macros.js";
 import { INTEGER_RANGES } from "../semantic/integer-ranges.js";
 import { UNION_HELPER_GUARD } from "./union-codegen.js";
 import {
@@ -3060,6 +3061,7 @@ export class CodeGenerator {
                 })
               : this.rawReferencedType(typeRef.elementTypeName),
             this.heldAsSubrange(typeRef.elementTypeName),
+            this.interfaceTargetName(typeRef.elementTypeName),
           )
         : elementLength !== undefined
           ? this.typeCodeGen.mapStructFieldTypeToCpp(
@@ -3083,6 +3085,7 @@ export class CodeGenerator {
         typeRef.elementReferenceChain,
         this.rawReferencedType(elem!),
         this.heldAsSubrange(elem!),
+        this.interfaceTargetName(elem!),
       );
       baseType = `ArrayView${ndims}D<${elemCpp}>`;
     } else if (
@@ -3124,6 +3127,9 @@ export class CodeGenerator {
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
         !typeRef.arrayDimensions && this.heldAsSubrange(typeRef.name),
+        typeRef.arrayDimensions
+          ? undefined
+          : this.interfaceTargetName(typeRef.name),
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -4089,6 +4095,7 @@ export class CodeGenerator {
     ) {
       this.headerOutput[this.nullMacroLine] = "#undef NULL";
     }
+    this.undefineCMacros();
 
     const eol = this.options.lineEnding;
     // `#line` resets are placeholders until here: each output numbers and
@@ -4137,6 +4144,39 @@ export class CodeGenerator {
       warnings: this.codegenWarnings,
       errors: this.codegenErrors,
     };
+  }
+
+  /** Undefines the C macros the program and its libraries use as names (`INT_MAX`). */
+  private undefineCMacros(): void {
+    const used = new Set<string>();
+    // Inline C++ means the macro, unless the program declares the name itself
+    const inline = externalCodeLines(this.ast);
+    for (const { archive } of this.libraryEmissions) {
+      for (const chunk of archive.chunks ?? []) {
+        if (chunk.inlineMacros === undefined) continue;
+        for (const line of chunk.cpp.split("\n")) inline.add(line.trim());
+      }
+    }
+    collectCMacros(this.headerOutput, used, inline);
+    for (const lines of this.outputFiles.values()) {
+      collectCMacros(lines, used, inline);
+    }
+    for (const { archive } of this.libraryEmissions) {
+      for (const chunk of archive.chunks ?? []) {
+        const named = new Set<string>();
+        collectCMacros(chunk.cpp.split("\n"), named);
+        for (const macro of chunk.inlineMacros ?? []) named.delete(macro);
+        for (const macro of named) used.add(macro);
+      }
+    }
+    if (used.size === 0) return;
+    const added = [...used].sort().map((name) => `#undef ${name}`);
+    this.headerOutput.splice(this.nullMacroLine + 1, 0, ...added);
+    // Everything mapped to the program comes after the undefined names
+    for (const entry of this.headerLineMap.values()) {
+      entry.cppStartLine += added.length;
+      entry.cppEndLine += added.length;
+    }
   }
 
   /**
@@ -6108,7 +6148,8 @@ export class CodeGenerator {
 
   /** The instance `objectCode` of type `type` designates: the one an interface refers to. */
   private instanceObject(objectCode: string, type: string | undefined): string {
-    return type !== undefined && this.isInterfaceType(type)
+    const owner = this.methodOwnerTypeName(type);
+    return owner !== undefined && this.isInterfaceType(owner)
       ? `itf_ref(${objectCode})`
       : objectCode;
   }
@@ -14086,8 +14127,8 @@ export class CodeGenerator {
   private aliasReferenceKind(name: string): string | undefined {
     let upper = name.toUpperCase();
     for (let depth = 0; depth < 16; depth++) {
-      const def = typeNamed(this.ast, upper)?.definition;
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+      const def = this.typeAliasDefinition(upper);
+      if (def === undefined || def.arrayDimensions !== undefined) {
         return undefined;
       }
       if ((def.referenceKind ?? "none") !== "none") return def.referenceKind;
@@ -15572,7 +15613,8 @@ export class CodeGenerator {
       if (
         def === undefined ||
         def.arrayDimensions !== undefined ||
-        (def.referenceKind ?? "none") !== "none"
+        !["none", "reference_to"].includes(def.referenceKind ?? "none") ||
+        (def.referenceChain?.length ?? 1) > 1
       ) {
         return current;
       }
@@ -20211,8 +20253,11 @@ export class CodeGenerator {
       }
     }
     return (
-      declared?.arrayDimensions === undefined &&
-      declared?.referenceKind === "reference_to"
+      declared !== undefined &&
+      declared.arrayDimensions === undefined &&
+      (declared.referenceKind === "reference_to" ||
+        ((declared.referenceKind ?? "none") === "none" &&
+          this.aliasReferenceKind(declared.name) === "reference_to"))
     );
   }
 

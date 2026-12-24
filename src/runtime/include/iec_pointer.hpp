@@ -1676,6 +1676,8 @@ public:
 /** The source of a query: an interface variable, a reference to one, or a function block instance. */
 template<typename I>
 inline IEC_ITF<I> query_source(const IEC_ITF<I>& source) noexcept { return source; }
+template<typename I>
+inline IEC_ITF<I> query_source(IEC_ITF<I>& source) noexcept { return source; }
 template<typename T>
 inline IEC_ITF<T> query_source(T& instance) noexcept {
     return IEC_ITF<T>(instance);
@@ -1770,6 +1772,11 @@ template<typename I>
 inline I& itf_ref(IEC_ITF<I>& p) { return p.deref(); }
 template<typename I>
 inline I& itf_ref(const IEC_ITF<I>& p) { return p.deref(); }
+/** Through a REFERENCE TO an interface variable, the instance that variable refers to. */
+template<typename I>
+inline I& itf_ref(const IEC_REFERENCE_TO<IEC_ITF<I>>& r) { return r.target().deref(); }
+template<typename I>
+inline I& itf_ref(IEC_REFERENCE_TO<IEC_ITF<I>>& r) { return r.target().deref(); }
 template<typename T>
 inline T& itf_ref(T& obj) noexcept { return obj; }
 

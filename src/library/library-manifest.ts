@@ -668,6 +668,8 @@ export interface LibraryChunk {
    *  archive's `manifest.name`. The codegen treats these as edges
    *  in the chunk-reachability graph. */
   deps: LibraryChunkDep[];
+  /** The C macros only the chunk's `{external ...}` code names, which it needs defined. */
+  inlineMacros?: string[];
   /** A copy of this library's chunk of the same name (see `reexportedFrom`), used only when that library is not loaded. */
   copyOf?: string;
 }

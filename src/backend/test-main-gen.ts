@@ -12,6 +12,7 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
+import { collectCMacros } from "./c-macros.js";
 import type { SourceSpan } from "../types.js";
 import { globalCppName, withGlobalCppNames } from "./global-naming.js";
 import {
@@ -340,6 +341,7 @@ function emitTestMain(
   lines.push(`#include "${options.headerFileName}"`);
   lines.push('#include "iec_test.hpp"');
   lines.push("#include <cstring>");
+  const afterIncludes = lines.length;
   lines.push("");
   lines.push("using namespace strucpp;");
   lines.push("");
@@ -568,6 +570,14 @@ function emitTestMain(
     );
   }
 
+  // A test's own names may be C macros too (`INT_MAX`)
+  const macros = new Set<string>();
+  collectCMacros(lines, macros);
+  lines.splice(
+    afterIncludes,
+    0,
+    ...[...macros].sort().map((name) => `#undef ${name}`),
+  );
   return lines.join("\n");
 }
 

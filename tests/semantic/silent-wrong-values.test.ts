@@ -58,7 +58,7 @@ END_PROGRAM
 `;
 
 const ADR_MESSAGE =
-  "ADR of a variable of interface I gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself";
+  "POINTER TO I points at a variable of INTERFACE I, not at a FX: store the block in such a variable and take its ADR";
 
 describe("ADR / REF of an interface variable", () => {
   it.each([
@@ -69,18 +69,27 @@ describe("ADR / REF of an interface variable", () => {
     ["an argument", "r := G(ADR(gi));"],
     ["a named argument", "r := G(p := ADR(gi));"],
     ["in parentheses", "pgi := (ADR(gi));"],
-  ])("refuses ADR into a POINTER TO in every mode: %s", (_, body) => {
-    for (const [, options] of MODES) {
-      expect(errorsOf(program("", body), options)).toEqual([ADR_MESSAGE]);
-    }
-  });
+  ])(
+    "ADR into a POINTER TO the INTERFACE, a block's refused: %s",
+    (_, body) => {
+      for (const [, options] of MODES) {
+        expect(errorsOf(program("", body), options)).toEqual([]);
+        expect(
+          errorsOf(
+            program("", body.replace(/ADR\([^)]*\)/, "ADR(fx)")),
+            options,
+          ),
+        ).toEqual([ADR_MESSAGE]);
+      }
+    },
+  );
 
-  it("refuses an ADR initial value, local and global", () => {
-    expect(errorsOf(program("pl : POINTER TO I := ADR(gi);", ""))).toEqual([
+  it("refuses ADR of a block as initial value, local and global", () => {
+    expect(errorsOf(program("pl : POINTER TO I := ADR(fx);", ""))).toEqual([
       ADR_MESSAGE,
     ]);
     expect(
-      errorsOf(`${ITF}VAR_GLOBAL gg : I; pg : POINTER TO I := ADR(gg); END_VAR
+      errorsOf(`${ITF}VAR_GLOBAL gg : FX; pg : POINTER TO I := ADR(gg); END_VAR
 PROGRAM Main
 VAR_EXTERNAL pg : POINTER TO I; END_VAR
 VAR r : INT; END_VAR
@@ -96,22 +105,29 @@ END_PROGRAM
     ]);
   });
 
-  it("warns for REF= of an interface variable by default, refuses it under --strict", () => {
+  it("binds a REFERENCE TO to the interface variable, a REF_TO only to an instance", () => {
     const src = program("", "gi := fx; rgi REF= gi; r := rgi.M();");
-    const message =
-      "REF= of a variable of interface I binds the instance it refers to now, not the variable: a NULL one faults and a store through the reference leaves the variable unchanged; bind the FUNCTION_BLOCK instance instead";
-    expect(errorsOf(src)).toEqual([]);
-    expect(warningsOf(src)).toEqual([message]);
-    expect(errorsOf(src, { strict: true })).toEqual([message]);
+    for (const [, options] of MODES) {
+      expect(errorsOf(src, options)).toEqual([]);
+      expect(errorsOf(program("", "rgi REF= fx;"), options)).toEqual([
+        "REFERENCE TO I refers to a variable of INTERFACE I, not to a FX: store the block in such a variable first",
+      ]);
+      expect(errorsOf(program("", "rr REF= gi;"), options)).toEqual([
+        "REF= of a variable of interface I cannot give a REF_TO: bind the FUNCTION_BLOCK instance, or use the interface variable itself",
+      ]);
+    }
+    expect(warningsOf(src)).toEqual([]);
   });
 
-  it("refuses ADR into a POINTER TO an alias of the interface, a parameter too", () => {
+  it("refuses ADR of a block into a POINTER TO an alias of the interface, a parameter too", () => {
     const src = `${ITF}TYPE IA : I; END_TYPE
 FUNCTION GA : INT VAR_INPUT p : POINTER TO IA; END_VAR GA := 1; END_FUNCTION
 PROGRAM Main
-VAR gi : I; pa : POINTER TO IA; r : INT; END_VAR
+VAR gi : IA; fx : FX; pa : POINTER TO IA; r : INT; END_VAR
 pa := ADR(gi);
 r := GA(ADR(gi));
+pa := ADR(fx);
+r := GA(ADR(fx));
 END_PROGRAM
 `;
     expect(errorsOf(src)).toEqual([ADR_MESSAGE, ADR_MESSAGE]);
@@ -131,12 +147,12 @@ END_PROGRAM
     }
   });
 
-  it("keeps a pointer or reference at the instance, ADR into an integer and MEMCPY of the slot", () => {
+  it("keeps a pointer or reference at the variable, ADR into an integer and MEMCPY of the slot", () => {
     for (const [, options] of MODES) {
       const src = program(
         "gi2 : I; u : ULINT;",
-        `pgi := ADR(fx); r := pgi^.M(); rgi REF= fx; r := rgi.M();
-gi := fx; lw := ADR(gi); u := MEMCPY(ADR(gi2), ADR(gi), SIZEOF(gi));`,
+        `gi := fx; pgi := ADR(gi); r := pgi^.M(); rgi REF= gi; r := rgi.M();
+ lw := ADR(gi); u := MEMCPY(ADR(gi2), ADR(gi), SIZEOF(gi));`,
       );
       expect(errorsOf(src, options)).toEqual([]);
     }

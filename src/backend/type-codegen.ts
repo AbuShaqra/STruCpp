@@ -758,6 +758,7 @@ export class TypeCodeGenerator {
           type.referenceChain ?? [type.referenceKind],
           rawType,
           !type.arrayDimensions && this.isSubrangeType(type.name),
+          type.arrayDimensions ? undefined : this.interfaceClass(type.name),
         )
       : cppType;
   }
@@ -1090,6 +1091,7 @@ export class TypeCodeGenerator {
         def.referenceChain ?? [def.referenceKind],
         rawType,
         !def.arrayDimensions && this.isSubrangeType(def.name),
+        def.arrayDimensions ? undefined : this.interfaceClass(def.name),
       );
     }
     this.emit(`using ${name} = ${cppType};`);
@@ -1114,8 +1116,16 @@ export class TypeCodeGenerator {
             ...(maxLength !== undefined ? { maxLength } : {}),
           }),
           this.isSubrangeType(typeName),
+          this.interfaceClass(typeName),
         )
       : this.mapStructFieldTypeToCpp(typeName, maxLength);
+  }
+
+  /** The class of the INTERFACE a type name or alias names, else undefined. */
+  private interfaceClass(name: string): string | undefined {
+    return this.options.isInterfaceType?.(name) === true
+      ? (this.options.interfaceClassOf?.(name) ?? name)
+      : undefined;
   }
 
   /**
