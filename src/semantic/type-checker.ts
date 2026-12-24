@@ -31533,7 +31533,9 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     return (
       this.isLibraryStructType(upper) ||
-      this.isEnumerationTypeName(upper) ||
+      // With conversions one enumeration's variable may stand for another's
+      (!hasFeature(this.features, FEATURES.enum_conversions) &&
+        this.isEnumerationTypeName(upper)) ||
       typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined
