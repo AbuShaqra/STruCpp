@@ -8,7 +8,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
+import {
+  compile,
+  compileLibraries,
+  compileStlib,
+  type CompileOptions,
+} from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 import { TWINCAT_PROFILE } from "../support/twincat-profile.js";
@@ -225,5 +230,79 @@ G(r); GO(o => r); END_PROGRAM`;
         "Cannot assign POINTER TO INT to POINTER TO REAL: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type",
       ]);
     }
+  });
+});
+
+describe("`LA.g` in a POU with a local g, in a group of libraries", () => {
+  const LA = `TYPE STA : STRUCT x : INT := 4; a : ARRAY[0..1] OF INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FBA VAR_OUTPUT q : INT := 6; END_VAR METHOD M : INT M := 8; END_METHOD q := q + 1; END_FUNCTION_BLOCK
+VAR_GLOBAL g : INT := 1; s : STA; gfb : FBA; END_VAR
+FUNCTION Fown : INT VAR g : INT := 50; END_VAR Fown := LA.g; END_FUNCTION`;
+  const LB = `FUNCTION Fb : INT VAR g : INT; END_VAR g := 5; Fb := LA.g; END_FUNCTION
+FUNCTION_BLOCK FBB VAR_INPUT g : INT; END_VAR VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT VAR g : INT; END_VAR g := 7; M := LA.g; END_METHOD
+q := LA.g; LA.g := LA.g + 1;
+END_FUNCTION_BLOCK
+FUNCTION Fc : INT Fc := LA.g; END_FUNCTION
+FUNCTION Fd : INT VAR s : INT; gfb : INT; END_VAR LA.s.a[1] := 3; LA.gfb(); Fd := LA.s.x + LA.s.a[1] + LA.gfb.q + LA.gfb.M(); END_FUNCTION`;
+  /** `other`: the file name of LA, which names its global list. */
+  const group = (options: Options, la: string, lb = "LB", source = LB) =>
+    compileLibraries(
+      {
+        libraries: [
+          { name: "LA", files: [`${la}.st`] },
+          { name: "LB", files: [`b/${lb}.st`] },
+        ],
+      },
+      [
+        { library: "LA", fileName: `${la}.st`, source: LA },
+        { library: "LB", fileName: `b/${lb}.st`, source },
+      ],
+      options,
+    );
+  const NAMESPACES: Options = { features: ["+library_namespaces"] };
+  const WITH: Array<[string, Options]> = [
+    ["the default set with library_namespaces", NAMESPACES],
+    ["the TwinCAT set", TWINCAT_PROFILE],
+  ];
+
+  it
+    .skipIf(!hasGpp)
+    .each(
+      WITH.flatMap(([set, options]) =>
+        ["LA", "other"].map((file) => [file, set, options] as const),
+      ),
+    )("reaches the global of a file %s.st in %s", (file, _, options) => {
+    const { archives, errors } = group(options, file);
+    expect(errors).toEqual([]);
+    expect(
+      run(
+        `PROGRAM Main VAR w : ARRAY[1..7] OF INT; f : FBB; END_VAR
+w[1] := Fb(); f(g := 9); w[2] := f.q; w[3] := f.M(); w[4] := Fc(); w[5] := g; w[6] := Fd(); w[7] := Fown();
+END_PROGRAM`,
+        7,
+        options,
+        archives,
+      ),
+    ).toBe("1 1 2 2 2 22 2");
+  });
+
+  it("is refused where two libraries have a list of the name", () => {
+    const own = `VAR_GLOBAL own : INT; END_VAR\n${LB}`;
+    for (const [, options] of WITH) {
+      const found = group(options, "other", "other", own).errors;
+      expect(found.length).toBeGreaterThan(0);
+      for (const e of found) {
+        expect(e.message).toMatch(
+          /^'LA\.\w+' names the '\w+' of library LA, which a declaration of the same name hides here$/,
+        );
+      }
+    }
+  });
+
+  it("still needs library_namespaces", () => {
+    expect(group({}, "LA").errors.map((e) => e.message)).toContain(
+      "Global variable list access 'LA.g' needs the feature named_global_lists",
+    );
   });
 });
