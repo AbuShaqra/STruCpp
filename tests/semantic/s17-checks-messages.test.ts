@@ -331,7 +331,7 @@ END_PROGRAM
     ).toEqual({ errors: [], warnings: [] });
   });
 
-  it("stays ambiguous when two libraries declare it", () => {
+  it("is the first library's, with a warning, when two declare it", () => {
     const a = library("VAR_GLOBAL CONSTANT KN : INT := 4; END_VAR", "lka");
     const b = library("VAR_GLOBAL CONSTANT KN : INT := 5; END_VAR", "lkb");
     expect(
@@ -342,10 +342,13 @@ END_PROGRAM
 `,
         {},
         [a, b],
-      ).errors,
-    ).toEqual([
-      "The bounds of an ARRAY must be integer constants: 'kn' is declared by more than one library, so it carries no value here",
-    ]);
+      ),
+    ).toEqual({
+      errors: [],
+      warnings: [
+        "'kn' is ambiguous: the libraries 'lka' and 'lkb' declare it, and the bare name takes the declaration of 'lka', the first loaded. Write LKA.KN to name it explicitly",
+      ],
+    });
   });
 
   it("refused as NS.N with no recorded value is reported once", () => {

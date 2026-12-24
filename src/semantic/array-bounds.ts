@@ -109,8 +109,8 @@ function shiftRotateCall<S>(
 }
 
 /**
- * A value, or the name that is no constant with a value (`shared`: a library constant
- * the bare name cannot pick, as several libraries declare it).
+ * A value, or the name that is no constant with a value (`shared`: a name several
+ * libraries declare, the first of them as no constant with a value).
  */
 type Evaluated =
   /** `exact`: the integer where its double is another. */
@@ -160,11 +160,11 @@ const RECORDED_PARTS = 65536;
  * when that one is no constant.
  */
 export interface LibraryConstant extends RecordedConstant {
-  /** More than one library declares the name: a bare reference takes no value. */
+  /** More than one library declares the name: a bare reference takes the first one's value. */
   shared: boolean;
   /** Some library records a value for a constant of this name. */
   recorded: boolean;
-  /** The declared type of a constant one library declares, an alias or subrange as its base type. */
+  /** The declared type of that declaration, an alias or subrange as its base type. */
   type?: string;
   /** That type is an enumeration. */
   enumeration?: true;
@@ -268,7 +268,9 @@ export function libraryConstantTable(
       ...first.get(name),
       shared: (declaredBy.get(name)?.size ?? 0) > 1,
       recorded: recorded.has(name),
-      ...(declaredBy.get(name)?.size === 1 ? standsFor(types.get(name)!) : {}),
+      ...((first.get(name) ?? null) !== null
+        ? standsFor(types.get(name)!)
+        : {}),
     });
   }
   return out;
@@ -1378,18 +1380,17 @@ class BoundResolver {
 
   /**
    * A library constant's recorded value. A bare name several libraries
-   * declare has none (`shared` when one of them records a value).
+   * declare is the first one's (`shared` when only another records a value).
    */
   private libraryConstant(upper: string, qualified: boolean): Evaluated {
     const entry = this.library.get(upper);
     if (entry === undefined) return { unknown: upper };
-    if (entry.shared && !qualified) {
-      return entry.recorded
+    const result = recordedInteger(entry);
+    if (result === undefined) {
+      return entry.shared && entry.recorded && !qualified
         ? { unknown: upper, shared: true }
         : { unknown: upper };
     }
-    const result = recordedInteger(entry);
-    if (result === undefined) return { unknown: upper };
     this.usedLibrary = true;
     return result;
   }
@@ -2022,8 +2023,7 @@ class BoundResolver {
         (this.globals.has(head) && !this.hiddenInternalNames.has(head)) ||
         this.globalListNames.has(head) ||
         this.enumNames.has(head) ||
-        this.bareMembers.has(head) ||
-        this.library.get(head)?.shared === true
+        this.bareMembers.has(head)
       ) {
         return undefined;
       }

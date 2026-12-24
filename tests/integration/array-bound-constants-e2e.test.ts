@@ -242,6 +242,38 @@ describe("the constants a library's archive records", () => {
   });
 });
 
+describe("a constant two libraries declare", () => {
+  const constant = "VAR_GLOBAL CONSTANT CN : INT := 3; END_VAR";
+  const warning =
+    "'CN' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare name takes the declaration of 'LA', the first loaded. Write LA.CN to name it explicitly";
+
+  it.each([
+    "a0 : ARRAY[0..CN] OF INT;",
+    "s : STRING(CN);",
+    "s : STRING(CN + 1);",
+    "s : ARRAY[0..1] OF STRING(CN);",
+    "s : INT(0..CN);",
+    "s : (Aa := CN, Bb);",
+  ])("warns once and takes the first one's: %s", (vars) => {
+    const r = build(`PROGRAM Main VAR ${vars} END_VAR END_PROGRAM`, [
+      library("LA", constant),
+      library("LB", constant.replace("3", "6")),
+    ]);
+    expect(messages(r)).toEqual([]);
+    expect(r.warnings.map((w) => w.message)).toEqual([warning]);
+  });
+
+  it("is refused where the first one is a variable", () => {
+    const r = build(program(["0..CN"]), [
+      library("LA", constant.replace("CONSTANT ", "")),
+      library("LB", constant),
+    ]);
+    expect(messages(r)).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'CN' is declared by more than one library, so it carries no value here",
+    ]);
+  });
+});
+
 describe.skipIf(!hasGpp)("constants in ARRAY bounds (g++)", () => {
   let tempDir = "";
   let pchPath = "";
@@ -303,6 +335,22 @@ int main() {
     expect(run(r, "library_values", dims.length)).toEqual(
       dims.map(([, high]) => high),
     );
+  });
+
+  it("takes the first of two libraries' constants of a name", () => {
+    const constants = (n: number): string =>
+      `VAR_GLOBAL CONSTANT CN : INT := ${n}; KE : ARRAY[0..1] OF INT := [${n + 1}, 0]; END_VAR`;
+    const r = build(
+      `PROGRAM Main
+VAR a : ARRAY[0..CN] OF INT; b : ARRAY[0..KE[0]] OF INT;
+  s : STRING(CN) := 'abcdefgh'; r : ARRAY[0..9] OF DINT;
+END_VAR
+r[0] := UPPER_BOUND(a, 1); r[1] := UPPER_BOUND(b, 1); r[2] := LEN(s); r[3] := CN;
+END_PROGRAM
+`,
+      [library("LA", constants(3)), library("LB", constants(6))],
+    );
+    expect(run(r, "first_library", 4)).toEqual([3, 4, 3, 3]);
   });
 
   it("takes them through a further library, a base block and an enumeration", () => {
