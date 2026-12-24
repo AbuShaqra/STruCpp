@@ -23473,8 +23473,8 @@ export class CodeGenerator {
       }
     });
 
-    // A subrange variable is no IECVar<T> to the one-type templates: it is
-    // passed as its base type
+    // A variable of a subrange or an alias is no IECVar<T> to the one-type
+    // templates: it is passed as its base type
     if (!mixedOverloads && name !== "EXPT") {
       argExprs.forEach((a, i) => {
         if (isEnEnoArgument(a) || args[i] === undefined) return;
@@ -23486,7 +23486,9 @@ export class CodeGenerator {
           INTEGER_RANGES[type] !== undefined &&
           a.value.addressInto === undefined &&
           a.value.selectAs === undefined &&
-          this.heldAsSubrange(declared)
+          (INTEGER_RANGES[type] !== undefined
+            ? this.heldAsSubrange(declared) || declared !== type
+            : getTypeCategory(type) !== undefined && declared !== type)
         ) {
           args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
         }
