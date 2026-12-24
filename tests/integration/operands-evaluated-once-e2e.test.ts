@@ -116,4 +116,28 @@ END_PROGRAM
       ).toEqual(CASES.map(([, expected]) => expected));
     });
   });
+
+  it("counts a FOR by the code of a character and the raw value of a long time", () => {
+    const loops = (["v", "s1.u"] as const).flatMap((target, i) =>
+      ["c TO 230", "225 TO c", "1 TO 500 BY c", "t TO 68", "64 TO t"].map(
+        (header, j) =>
+          `n := 0; FOR ${target} := ${header} DO n := n + 1; END_FOR r${i}${j} := n;`,
+      ),
+    );
+    const names = [0, 1].flatMap((i) =>
+      [0, 1, 2, 3, 4].map((j) => `r${i}${j}`),
+    );
+    expect(
+      values(
+        `TYPE S : STRUCT u : INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR s1 : S; v, n : INT; c : CHAR := CHAR#'ä'; t : LTIME := LTIME#66NS; ${names.join(", ")} : INT; END_VAR
+${loops.join("\n")}
+END_PROGRAM
+`,
+        names,
+        "twincat",
+      ),
+    ).toBe("3 4 3 3 3 3 4 3 3 3");
+  });
 });
