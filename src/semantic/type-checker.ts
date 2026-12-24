@@ -35689,8 +35689,7 @@ export class TypeChecker {
     }
     const variable = sym?.kind === "variable" ? sym : undefined;
     const declaredType =
-      (variable?.declaration as VarDeclaration | undefined)?.type ??
-      this.undeclaredRootType(value, scope);
+      variable?.declaration?.type ?? this.undeclaredRootType(value, scope);
     if (
       variable?.isInput === true &&
       !variable.isGlobal &&
