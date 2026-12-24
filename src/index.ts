@@ -1530,6 +1530,50 @@ function staleReexportErrors(
 }
 
 /**
+ * A warning for each library in use whose own value of a global constant is not
+ * the one this build has: `given`, else that of the first library with the name.
+ */
+function constantValueWarnings(
+  given: Readonly<Record<string, number>>,
+  archives: readonly StlibArchive[],
+  shake: () => Pick<ReturnType<typeof shakeLibraryChunks>, "byLibrary">,
+): CompileError[] {
+  const used = new Map<string, { value: number; from: string }>();
+  for (const [name, value] of Object.entries(given)) {
+    used.set(name.toUpperCase(), { value, from: "given for this build (-D)" });
+  }
+  const differing: Array<{ library: string; message: string }> = [];
+  for (const { manifest, globalConstants } of archives) {
+    for (const [name, value] of Object.entries(globalConstants ?? {})) {
+      const first = used.get(name.toUpperCase());
+      if (first === undefined) {
+        used.set(name.toUpperCase(), {
+          value,
+          from: `of library '${manifest.name}'`,
+        });
+      } else if (first.value !== value) {
+        differing.push({
+          library: manifest.name,
+          message:
+            `Library '${manifest.name}' was compiled with the constant ${name} = ${value}, but its code gets ` +
+            `the value ${first.value} ${first.from}, while its array bounds and lengths keep ${value}: use one value for all`,
+        });
+      }
+    }
+  }
+  if (differing.length === 0) return [];
+  const { byLibrary } = shake();
+  return differing
+    .filter(({ library }) => (byLibrary.get(library)?.size ?? 0) > 0)
+    .map(({ message }) => ({
+      message,
+      line: 0,
+      column: 0,
+      severity: "warning",
+    }));
+}
+
+/**
  * Errors for library chunks the program needs but a user declaration shadows:
  * both would be emitted under one C++ name.
  */
@@ -3896,6 +3940,10 @@ function runPipeline(
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.
+  const givenConstants = mergedOptions.globalConstants ?? {};
+  if (mergedOptions.globalConstants !== undefined) {
+    mergedOptions.globalConstants = { ...givenConstants };
+  }
   for (const archive of allArchives) {
     if (archive.globalConstants) {
       if (!mergedOptions.globalConstants) {
@@ -4058,6 +4106,18 @@ function runPipeline(
   )) {
     (found.severity === "warning" ? warnings : errors).push(found);
   }
+  warnings.push(
+    ...constantValueWarnings(givenConstants, allArchives, () =>
+      shakeLibraryChunks(
+        ast,
+        allArchives,
+        userDeclaredNames(ast, allArchives),
+        overridden.blocked,
+        hasFeature(dialect.features, FEATURES.fb_init),
+        mergedOptions.testFiles,
+      ),
+    ),
+  );
   const primaryFile = mergedOptions.fileName ?? "main.st";
   const refusedNames = refusedNameDeclarations(
     ast,

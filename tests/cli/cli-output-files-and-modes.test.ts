@@ -275,3 +275,52 @@ describe("-D NAME=VALUE", () => {
     expect(p.read("o3.hpp")).not.toMatch(/constexpr \w+ N =/);
   });
 });
+
+describe("two values of one -D constant", () => {
+  const libraries = async () => {
+    const p = project({
+      "l.st": "FUNCTION L : INT L := N; END_FUNCTION",
+      "k.st": "FUNCTION K : INT K := N; END_FUNCTION",
+      "both.st": "PROGRAM M VAR i : INT; END_VAR i := L() + K(); END_PROGRAM",
+      "one.st": "PROGRAM M VAR i : INT; END_VAR i := L(); END_PROGRAM",
+    });
+    for (const [file, name, value] of [
+      ["l.st", "a", 4],
+      ["k.st", "b", 6],
+    ] as const) {
+      const r = await p.run(
+        ...["--compile-lib", file, "--lib-name", name],
+        ...["-o", "o", "-D", `N=${value}`],
+      );
+      expect(r.status, r.err).toBe(0);
+    }
+    return p;
+  };
+
+  it("names both libraries", async () => {
+    const p = await libraries();
+    const r = await p.run("both.st", "-L", "o");
+    expect(r.status, r.err).toBe(0);
+    expect(r.err).toContain(
+      "Library 'b' was compiled with the constant N = 6, but its code gets the value 4 of library 'a'",
+    );
+    expect((await p.run("both.st", "-L", "o", "--check")).err).toContain(
+      "Library 'b' was compiled with the constant N = 6",
+    );
+  });
+
+  it("names the program's own value, and only libraries in use", async () => {
+    const p = await libraries();
+    const r = await p.run("one.st", "-L", "o", "-D", "N=9");
+    expect(r.err).toContain(
+      "Library 'a' was compiled with the constant N = 4, but its code gets the value 9 given for this build (-D)",
+    );
+    expect(r.err).not.toContain("Library 'b'");
+    expect((await p.run("one.st", "-L", "o")).err).not.toContain(
+      "was compiled with",
+    );
+    expect((await p.run("one.st", "-L", "o", "-D", "N=4")).err).not.toContain(
+      "was compiled with",
+    );
+  });
+});
