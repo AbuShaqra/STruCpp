@@ -267,7 +267,11 @@ import {
 } from "../literal-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
 import { loneCrAsLf } from "../frontend/source-scanner.js";
-import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import {
+  foldIntegerConstant,
+  foldStoredConstant,
+  subrangeBounds,
+} from "./subrange-values.js";
 import {
   exactTimeLiteralNanoseconds,
   externalTypeMismatch,
@@ -4670,6 +4674,69 @@ export class SemanticAnalyzer {
         ? inputsOf(library.parameters.flatMap(symbolVarBlock))
         : undefined;
     };
+    const checkArgs = (
+      args: Argument[],
+      inputs: ReturnType<typeof inputsOf> | undefined,
+    ): void => {
+      if (inputs === undefined) return;
+      const userArgs = stripEnEno(args);
+      const claimed = new Set(
+        userArgs.flatMap((a) =>
+          a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
+        ),
+      );
+      const free =
+        inputs.positional === false
+          ? []
+          : inputs.filter((_, i) => !claimed.has(inputs.names![i]!));
+      let position = 0;
+      for (const arg of userArgs) {
+        if (arg.isOutput) continue;
+        const type =
+          arg.name === undefined
+            ? inputs.positional === false
+              ? undefined
+              : free[position++]
+            : inputs[inputs.names!.indexOf(arg.name.toUpperCase())];
+        check(arg.value, type);
+      }
+    };
+    /** The arguments of the calls in `root`: a statement or an initial value. */
+    const checkCalls = (
+      root: ASTNode,
+      scope: NameScope<TypeReference>,
+      ownMethod?: (name: string) => MethodDeclaration | undefined,
+    ): void => {
+      walkAST(root, (node) => {
+        if (node.kind === "MethodCallExpression") {
+          const call = node as MethodCallExpression;
+          checkArgs(
+            call.arguments,
+            memberCallInputs(pathType(call.object, scope), call.methodName),
+          );
+        } else if (node.kind === "FunctionCallExpression") {
+          const call = node as FunctionCallExpression;
+          checkArgs(call.arguments, callInputs(call, scope, ownMethod));
+        }
+      });
+    };
+    const checkInitialCalls = (
+      blocks: readonly VarBlock[],
+      scope: NameScope<TypeReference>,
+      ownMethod?: (name: string) => MethodDeclaration | undefined,
+    ): void => {
+      for (const { declarations } of blocks) {
+        for (const { initialValue } of declarations) {
+          if (initialValue !== undefined) {
+            checkCalls(initialValue, scope, ownMethod);
+          }
+        }
+      }
+    };
+    checkInitialCalls(ast.globalVarBlocks, globals);
+    for (const config of ast.configurations) {
+      checkInitialCalls(config.varBlocks, globals);
+    }
     /**
      * Check `own`'s initial values and `body`, with `outer` (inherited and
      * owning-POU variables, outermost first) and `result` (a FUNCTION or
@@ -4698,52 +4765,15 @@ export class SemanticAnalyzer {
         scope.set(result.name.toUpperCase(), result.type);
       }
       addDecls(own, scope);
-      const checkArgs = (
-        args: Argument[],
-        inputs: ReturnType<typeof inputsOf> | undefined,
-      ): void => {
-        if (inputs === undefined) return;
-        const userArgs = stripEnEno(args);
-        const claimed = new Set(
-          userArgs.flatMap((a) =>
-            a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
-          ),
-        );
-        const free =
-          inputs.positional === false
-            ? []
-            : inputs.filter((_, i) => !claimed.has(inputs.names![i]!));
-        let position = 0;
-        for (const arg of userArgs) {
-          if (arg.isOutput) continue;
-          const type =
-            arg.name === undefined
-              ? inputs.positional === false
-                ? undefined
-                : free[position++]
-              : inputs[inputs.names!.indexOf(arg.name.toUpperCase())];
-          check(arg.value, type);
-        }
-      };
+      checkInitialCalls(own, scope, ownMethod);
       for (const stmt of body) {
         walkAST(stmt as ASTNode, (node) => {
           if (node.kind === "AssignmentStatement") {
             const a = node as AssignmentStatement;
             check(a.value, pathType(a.target, scope));
-            return;
           }
-          if (node.kind === "MethodCallExpression") {
-            const call = node as MethodCallExpression;
-            checkArgs(
-              call.arguments,
-              memberCallInputs(pathType(call.object, scope), call.methodName),
-            );
-            return;
-          }
-          if (node.kind !== "FunctionCallExpression") return;
-          const call = node as FunctionCallExpression;
-          checkArgs(call.arguments, callInputs(call, scope, ownMethod));
         });
+        checkCalls(stmt as ASTNode, scope, ownMethod);
       }
     };
     /** A METHOD of `pou` (and, for an FB, of its bases) by upper-cased name. */
@@ -11219,10 +11249,12 @@ export class SemanticAnalyzer {
       if (reported.has(value)) return;
       const range = subrangeBounds(typeName, typeOf);
       if (range === undefined) return;
-      const v = foldIntegerConstant(value, scope, true);
+      const whole = foldIntegerConstant(value, scope, true);
+      const v = whole ?? foldStoredConstant(value, scope);
       if (v === undefined) return;
       if (v >= range.lo && v <= range.hi) {
-        value.withinSubrange = true;
+        // A REAL is still converted by its check
+        if (whole !== undefined) value.withinSubrange = true;
         return;
       }
       // The start value of an empty subrange, which is reported itself
@@ -11365,7 +11397,8 @@ export class SemanticAnalyzer {
     for (const fn of ast.functions) {
       visit(fn, this.symbolTables.getFunctionScope(fn.name));
     }
-    for (const config of ast.configurations) visit(config, undefined);
+    const configured = this.buildConfigurationScope(global, ast);
+    for (const config of ast.configurations) visit(config, configured);
     visit(ast, global);
   }
 

@@ -106,8 +106,10 @@ export interface TypeCodeGenOptions {
    *  back to "anything that is not elementary", all a bare TypeCodeGenerator
    *  can tell from a list of type declarations. */
   isUserDefinedType: (typeName: string) => boolean;
+  /** `code` of a value this generator writes itself, checked against the subrange of its place. */
+  checkedValue?: (value: Expression, code: string) => string;
   /** Lines to put before a STRUCT: what its fields' defaults call. */
-  beforeStruct?: (def: StructDefinition) => string[];
+  beforeStruct?: (def: StructDefinition, typeName: string) => string[];
   /** Lines to put after STRUCT `typeName`. */
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
   /** Member functions of STRUCT `typeName`, after its fields. */
@@ -682,7 +684,8 @@ export class TypeCodeGenerator {
             this.emit(line);
           }
         } else {
-          for (const line of this.options.beforeStruct?.(def) ?? []) {
+          for (const line of this.options.beforeStruct?.(def, type.name) ??
+            []) {
             this.emit(line);
           }
           this.generateStructType(type.name, def);
@@ -1295,7 +1298,8 @@ export class TypeCodeGenerator {
     ) {
       inner = inner.expression;
     }
-    return this.options.valueToCpp !== undefined &&
+    if (
+      this.options.valueToCpp !== undefined &&
       inner.integerAddress !== true &&
       (value.kind === "LiteralExpression" ||
         value.kind === "BinaryExpression" ||
@@ -1306,8 +1310,11 @@ export class TypeCodeGenerator {
         (value.kind === "VariableExpression" &&
           (value.namedBitIndex === true ||
             /^\d+$/.test(value.fieldAccess.at(-1) ?? ""))))
-      ? this.options.valueToCpp(value)
-      : this.expressionToCpp(value);
+    ) {
+      return this.options.valueToCpp(value);
+    }
+    const code = this.expressionToCpp(value);
+    return this.options.checkedValue?.(value, code) ?? code;
   }
 
   /**
