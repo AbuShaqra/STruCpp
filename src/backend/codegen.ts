@@ -18174,6 +18174,20 @@ export class CodeGenerator {
     }
   }
 
+  /** `gs.r`, a REFERENCE TO member or element of a shared global itself: its binding is read under the global's lock. */
+  private externalReferenceMember(
+    operand: VariableExpression,
+  ): MemberReferenceSplit | undefined {
+    if (
+      operand.isDereference ||
+      !this.programExternals.has(operand.name.toUpperCase())
+    ) {
+      return undefined;
+    }
+    const split = this.sharedMemberReference(operand, true);
+    return split?.rest.length === 0 ? split : undefined;
+  }
+
   /** The variable `upper` of the scope is of an enumeration (or alias) that has a value `upper`. */
   private isVariableOfItsEnum(upper: string): boolean {
     return this.namesValueOfOwnEnum(
@@ -18216,7 +18230,9 @@ export class CodeGenerator {
       this.initializerDepth === 0 &&
       operand.kind === "VariableExpression"
     ) {
-      const split = this.sharedMemberReference(operand);
+      const split =
+        this.sharedMemberReference(operand) ??
+        this.externalReferenceMember(operand);
       if (split !== undefined) {
         if (split.rest.length > 0) {
           // A field through a member reference (`s.r.x`): the same unlocked
@@ -18309,7 +18325,13 @@ export class CodeGenerator {
         what === "REF_LINK" ||
         what === "REFERENCE TO argument"
         ? this.aliasVarBound(operand, rendered)
-        : rendered;
+        : this.initializerDepth === 0 && this.accessEndsInReference(operand)
+          ? this.refTarget(
+              rendered,
+              [operand.name, ...operand.fieldAccess].join("."),
+              operand,
+            )
+          : rendered;
     }
     // A REFERENCE TO that may be bound into a shared global: its address is
     // the global's storage without the global's lock, as the global's own is
@@ -18866,6 +18888,8 @@ export class CodeGenerator {
    */
   private sharedMemberReference(
     expr: VariableExpression,
+    /** Also a reference of a shared global that no shared global is bound into. */
+    unshared = false,
   ): MemberReferenceSplit | undefined {
     const selfProperty =
       expr.typedLiteral === true ? undefined : this.selfPropertyAccess(expr);
@@ -18874,7 +18898,8 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      (!this.scopeMayHaveSharedReferences() &&
+      (!unshared &&
+        !this.scopeMayHaveSharedReferences() &&
         !(
           this.programExternals.has(upper) &&
           sharedReferencesExist(this.sharedReferences)
@@ -19016,7 +19041,8 @@ export class CodeGenerator {
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
     const result = { ...split, rest: steps.slice(last + 1) };
-    return this.splitMayBindShared(result) ||
+    return unshared ||
+      this.splitMayBindShared(result) ||
       (usesProperty && this.scopeMayHaveSharedReferences())
       ? result
       : undefined;
