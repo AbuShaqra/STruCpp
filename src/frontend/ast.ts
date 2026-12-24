@@ -1376,6 +1376,16 @@ export interface CallResultAccessExpression extends TypedNode {
   accessChain: AccessStep[];
   /** Set by the type checker: `f()^` of an elementary target bound to an output or VAR_IN_OUT (iec_var_at). */
   inOutPointee?: true | "value";
+  /** Set by the type checker: the selectors end in a REFERENCE TO, and what it refers to is bound. */
+  referredTarget?: true;
+  /** Set by the type checker: the selectors name a variable, or their refusal is reported. */
+  settledTarget?: true;
+  /** Set by the type checker where a reference is bound to it: the declared type of the variable. */
+  boundType?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
+  /** Set with `boundType`: the variable is what a POINTER TO points to. */
+  boundPointee?: true;
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  boundAs?: string;
   /** Set by the type checker on a store's target: its declared type, for a subrange check. */
   storeType?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
   /** Where the first selector's `.` or `[` is written; a refusal is reported there. */
@@ -1390,6 +1400,8 @@ export interface CallResultAccessExpression extends TypedNode {
   reboundPropertyOwner?: string;
   /** The PROPERTY is reached through a REFERENCE TO member or PROPERTY of the result. */
   reboundThroughReference?: true;
+  /** Set by the type checker on a store into a bit of a PROPERTY's value: the PROPERTY, whose holder is `referred` to. */
+  bitProperty?: { name: string; owner: string; referred?: true };
 }
 
 /**

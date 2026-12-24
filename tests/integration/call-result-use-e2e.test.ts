@@ -37,6 +37,7 @@ METHOD PUBLIC Me : I_X Me := THIS^; END_METHOD
 METHOD PUBLIC Num : INT Num := v; END_METHOD
 METHOD PUBLIC Rf : REFERENCE TO FB_X Rf REF= THIS^; END_METHOD
 METHOD PUBLIC Ri : REFERENCE TO INT Ri REF= v; END_METHOD
+METHOD PUBLIC Pf : POINTER TO FB_X Pf := ADR(THIS^); END_METHOD
 METHOD PUBLIC Vs : S1 Vs := s1; Vs.it := THIS^; Vs.p := ADR(v); Vs.r REF= v; END_METHOD
 PROPERTY PUBLIC PR : REFERENCE TO INT GET PR REF= v; END_GET END_PROPERTY
 PROPERTY PUBLIC PRS : REFERENCE TO S2 GET PRS REF= s2; END_GET END_PROPERTY
@@ -46,6 +47,7 @@ PROPERTY PUBLIC PP : POINTER TO S2 GET PP := ADR(s2); END_GET END_PROPERTY
 PROPERTY PUBLIC PRF : REFERENCE TO FB_X GET PRF REF= THIS^; END_GET END_PROPERTY
 PROPERTY PUBLIC PV : INT GET PV := v; END_GET SET v := PV; END_SET END_PROPERTY
 PROPERTY PUBLIC PVs : S1 GET PVs := s1; PVs.it := THIS^; PVs.p := ADR(v); PVs.r REF= v; END_GET END_PROPERTY
+PROPERTY PUBLIC PRO : INT GET PRO := v; END_GET END_PROPERTY
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_B
 VAR
@@ -64,10 +66,38 @@ FUNCTION FVT : INT VAR_IN_OUT x : ARRAY[*] OF STRING; END_VAR x[0] := 'hey'; FVT
 FUNCTION FIF : INT VAR_IN_OUT x : FB_X; END_VAR x.v := x.v + 1; FIF := x.v; END_FUNCTION
 FUNCTION FRR : INT VAR_INPUT x : REFERENCE TO INT; END_VAR x := x + 1; FRR := x; END_FUNCTION
 FUNCTION OUTP VAR_OUTPUT o : INT; END_VAR o := 5; END_FUNCTION
+TYPE MI : INT; SR : INT(0..100); EN : (E1, E2, E3); END_TYPE
+FUNCTION_BLOCK FB_T
+VAR PUBLIC mi : MI := 4; sr : SR := 5; en : EN := E2; g : FB_X; END_VAR
+METHOD PUBLIC Rf : REFERENCE TO FB_T Rf REF= THIS^; END_METHOD
+METHOD PUBLIC Pm : POINTER TO MI Pm := ADR(mi); END_METHOD
+METHOD PUBLIC Pe : POINTER TO EN Pe := ADR(en); END_METHOD
+METHOD PUBLIC Vb : FB_X Vb := g; END_METHOD
+PROPERTY PUBLIC PRM : REFERENCE TO MI GET PRM REF= mi; END_GET END_PROPERTY
+PROPERTY PUBLIC PRR : REFERENCE TO SR GET PRR REF= sr; END_GET END_PROPERTY
+PROPERTY PUBLIC PRE : REFERENCE TO EN GET PRE REF= en; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION FMI : INT VAR_IN_OUT x : MI; END_VAR x := x + 1; FMI := x; END_FUNCTION
+FUNCTION FSR : INT VAR_IN_OUT x : SR; END_VAR x := x + 1; FSR := x; END_FUNCTION
+FUNCTION FEN : INT VAR_IN_OUT x : EN; END_VAR x := E3; FEN := 1; END_FUNCTION
+FUNCTION FRM : INT VAR_INPUT x : REFERENCE TO MI; END_VAR x := x + 1; FRM := x; END_FUNCTION
+FUNCTION FRE : INT VAR_INPUT x : REFERENCE TO EN; END_VAR x := E3; FRE := 1; END_FUNCTION
+FUNCTION FRA : INT VAR_INPUT x : REFERENCE TO ARRAY[0..3] OF INT; END_VAR x[2] := 9; FRA := x[2]; END_FUNCTION
+FUNCTION_BLOCK FB_O
+VAR_INPUT ri : REFERENCE TO INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_IN_OUT io : INT; END_VAR
+METHOD PUBLIC MO : INT VAR_OUTPUT o : INT; END_VAR o := 6; MO := 1; END_METHOD
+o := 6; io := io + 1; ri := ri + 10;
+END_FUNCTION_BLOCK
+FUNCTION FNR : REFERENCE TO INT VAR_INPUT a : REFERENCE TO INT; END_VAR FNR REF= a; END_FUNCTION
 `;
 
 /** Statements that leave their result in `r`, and that result. */
 type Case = [code: string, result: number];
+
+/** What a case beside those of an inherited member declares. */
+const OWN = "h : FB_T; fo : FB_O; x2 : INT; rt : REF_TO INT;";
 
 /** A block per case, holding what it inherits from `base`. */
 const program = (cases: Case[], base: string, own = ""): string =>
@@ -172,5 +202,143 @@ int main() {
         libraries: [library.archive],
       });
     });
+  });
+
+  describe("a REFERENCE TO PROPERTY or member behind a call", () => {
+    const CASES: Case[] = [
+      // VAR_IN_OUT
+      ["r := FIO(f.Me().PR);", 8],
+      ["r := FIO(f.Rf().PR);", 8],
+      ["r := FIO(f.Vs().it.PR);", 8],
+      ["r := FIO(f.Vs().r);", 8],
+      ["r := FIO(f.Pf()^.PR);", 8],
+      ["r := FIO(f.Rf().PRS.n);", 5],
+      ["r := FIO(f.Rf().PRA[2]);", 4],
+      ["r := FIO(f.Rf().PP^.n);", 5],
+      ["r := FIS(f.Rf().PRS);", 5],
+      ["r := FIA(f.Rf().PRA);", 4],
+      ["r := FIV(f.Rf().PRA);", 4],
+      ["r := FIF(f.Rf().PRF);", 8],
+      ["r := FMI(h.Rf().PRM);", 5],
+      ["r := FIO(h.Rf().PRM);", 5],
+      ["r := FSR(h.Rf().PRR);", 6],
+      ["r := FEN(h.Rf().PRE); r := h.en;", 2],
+      // REFERENCE TO input
+      ["r := FRR(f.Me().PR);", 8],
+      ["r := FRR(f.Rf().v);", 8],
+      ["r := FRR(f.Vs().p^);", 8],
+      ["r := FRR(f.Rf().PRS.n);", 5],
+      ["r := FRR(h.Rf().mi);", 5],
+      ["r := FRM(h.Rf().PRM);", 5],
+      ["r := FRM(h.Pm()^);", 5],
+      ["r := FRE(h.Rf().PRE); r := h.en;", 2],
+      ["r := FRE(h.Pe()^); r := h.en;", 2],
+      ["r := FRA(f.Rf().PRA); r := f.va[2];", 9],
+      // ADR, REF and REF=
+      ["p := ADR(f.Me().PR); r := p^;", 7],
+      ["p := ADR(f.Rf().PR); r := p^;", 7],
+      ["p := ADR(f.Rf().PRS.n); r := p^;", 4],
+      ["rt := REF(f.Me().PR); r := rt^;", 7],
+      ["rt := REF(f.Vs().p^); r := rt^;", 7],
+      ["q REF= f.Me().PR; r := q;", 7],
+      ["q REF= f.Vs().r; r := q;", 7],
+      ["q REF= f.Vs().p^; q := 9; r := f.v;", 9],
+      ["q REF= h.Pm()^; r := q;", 4],
+      ["q REF= h.Rf().mi; r := q;", 4],
+      // Outputs
+      ["OUTP(o => f.Me().PR); r := f.v;", 5],
+      ["OUTP(o => f.Rf().PR); r := f.v;", 5],
+      ["OUTP(o => f.Vs().r); r := f.v;", 5],
+      ["OUTP(o => f.Me().PV); r := f.v;", 5],
+      ["fo(io := f.Me().PR, ri := x, o => f.Rf().PR); r := f.v + x;", 16],
+      ["fo(io := x, ri := f.Vs().it.PR, o => x2); r := f.v;", 17],
+      // Stores
+      ["f.Vs().it.PV := 9; r := f.v;", 9],
+      ["f.Vs().it.PR := 9; r := f.v;", 9],
+      ["f.Vs().r := 9; r := f.v;", 9],
+      ["f.PVs.it.PV := 9; r := f.v;", 9],
+      ["f.Rf().PVs.it.PV := 9; r := f.v;", 9],
+      ["f.Rf().PVs.p^ := 9; r := f.v;", 9],
+      ["f.Me().PV.3 := TRUE; r := f.v;", 15],
+      ["f.Rf().PRF.PV.3 := TRUE; r := f.v;", 15],
+      ["f.Vs().it.PV.0 := FALSE; r := f.v;", 6],
+      // Reads
+      ["r := LEN(f.Rf().PRT) + ABS(f.Me().PR);", 10],
+    ];
+
+    it("is the variable it refers to", () => {
+      run(CASES, BLOCK + FUNCTIONS + program(CASES, "FB_B", OWN));
+    });
+  });
+});
+
+describe("a call result that is a copy", () => {
+  const messages = (code: string): string[] =>
+    compile(BLOCK + FUNCTIONS + program([[code, 0]], "FB_B", OWN), {
+      ...TWINCAT_PROFILE,
+    }).errors.map((e) => e.message);
+  const TEMPORARY = (what: string): string =>
+    `A call result cannot be ${what}: it is a temporary value; assign the result to a variable first`;
+  const GIVES = (what: string, property: string): string =>
+    `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`;
+  const MEMBER =
+    "Cannot store into a member of the value of PROPERTY 'PVs': its getter returns a copy; assign the whole property instead";
+
+  it.each([
+    ["q REF= f.Rf().PV;", GIVES("A reference", "PV")],
+    ["q REF= f.Me().PV;", GIVES("A reference", "PV")],
+    ["q REF= f.Rf().PVs.n;", GIVES("A reference", "PVs")],
+    ["rt := REF(f.Me().PV);", GIVES("A reference", "PV")],
+    ["p := ADR(f.Rf().PV);", GIVES("ADR()", "PV")],
+    ["p := ADR(f.Rf().PVs.n);", GIVES("ADR()", "PVs")],
+    [
+      "p := ADR(f.Vs().n);",
+      "ADR() requires a variable reference, not an expression",
+    ],
+    ["r := FRR(f.Rf().PV);", GIVES("REFERENCE TO input 'x'", "PV")],
+    [
+      "r := FRR(f.Rf().txt);",
+      "REFERENCE TO INT cannot refer to a STRING(80) variable",
+    ],
+    [
+      "q REF= f.Rf().txt;",
+      "REFERENCE TO INT cannot refer to a STRING(80) variable",
+    ],
+    [
+      "r := FIO(f.Rf().PVs.n);",
+      "VAR_IN_OUT 'x' must be bound to a variable, not the value of PROPERTY 'PVs': its getter returns a copy",
+    ],
+    ["f.Rf().PVs.n := 9;", MEMBER],
+    ["OUTP(o => f.Rf().PVs.n);", MEMBER],
+    ["OUTP(o => f.Vs().n);", TEMPORARY("written")],
+    ["f.Vs().n := 9;", TEMPORARY("written")],
+    ["f.Vs().it := f;", TEMPORARY("written")],
+    ["f.Vs().r REF= x;", TEMPORARY("written")],
+    ["f.Me() := fa[1];", TEMPORARY("written")],
+    // The PROPERTY refers into the block returned by value
+    ["q REF= h.Vb().PR;", TEMPORARY("bound to a reference")],
+    ["h.Vb().PR := 3;", TEMPORARY("written")],
+    ["f.Rf().PRO.3 := TRUE;", "Property 'PRO' of 'FB_X' has no SET accessor"],
+    ["OUTP(o => f.Num());", "'o' output must be bound to a variable"],
+  ])("is refused in %s", (code, message) => {
+    expect(messages(code)).toEqual([message]);
+  });
+
+  it("is refused in an initial value", () => {
+    const errors = (member: string): string[] =>
+      compile(
+        `${BLOCK}FUNCTION_BLOCK FB_I VAR g : FB_X; ${member} END_VAR END_FUNCTION_BLOCK`,
+        TWINCAT_PROFILE,
+      ).errors.map((e) => e.message);
+    expect(errors("p : POINTER TO INT := ADR(g.Rf().PR);")).toEqual([]);
+    expect(errors("p : POINTER TO INT := ADR(g.Rf().PV);")).toEqual([
+      GIVES("ADR()", "PV"),
+    ]);
+    expect(errors("p : POINTER TO INT := ADR(g.Vs().n);")).toEqual([
+      "ADR() requires a variable reference, not an expression",
+    ]);
+    expect(errors("q : REFERENCE TO INT REF= g.Rf().PV;")).toEqual([
+      GIVES("A reference", "PV"),
+    ]);
   });
 });

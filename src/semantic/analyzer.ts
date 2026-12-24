@@ -8931,6 +8931,7 @@ export class SemanticAnalyzer {
       // `FP()^`, `F().p^.x`, or a REFERENCE TO result dereferenced implicitly
       (expr.kind === "CallResultAccessExpression" &&
         (expr.implicitReference === true ||
+          expr.settledTarget === true ||
           expr.accessChain.some((step) => step.kind === "dereference"))) ||
       (expr.kind === "ParenthesizedExpression" &&
         this.isLValue(expr.expression))
