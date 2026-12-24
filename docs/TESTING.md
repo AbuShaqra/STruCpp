@@ -108,6 +108,8 @@ read and written, without the feature `program_methods`. `MAIN` is one instance 
 project's own code reaches by name (`program_methods`), or, when no POU names `MAIN`, one the test program
 declares. Its state carries from one test to the next, as a global's does (below). A VAR_EXTERNAL of the program
 is refused (name the global itself), also through a test variable of its type (`p.g` of `p : MAIN`).
+Each member has its declared type: `MAIN.k := 'a'` with `k : INT` is refused, as is a call of what the program does not have
+(`MAIN.nope()`, `p.nope()`).
 
 A body names a global by its name, wherever the sources declare it: a global variable list, a top-level
 `VAR_GLOBAL`, or a `VAR_GLOBAL` inside a CONFIGURATION or RESOURCE. A CONFIGURATION global is the one instance the
@@ -117,7 +119,8 @@ of the name hides it. A CONSTANT global is not written ("Cannot assign to CONSTA
 
 ## Test File Syntax
 
-A test file contains an optional SETUP block, an optional TEARDOWN block, and one or more TEST blocks.
+A test file contains an optional SETUP block, an optional TEARDOWN block, and one or more TEST blocks. The blocks stand in any
+order; a second SETUP or TEARDOWN is refused.
 
 ### SETUP / TEARDOWN
 
@@ -143,6 +146,10 @@ SETUP and TEST declare their variables in `VAR` blocks, `VAR CONSTANT` included.
 PERSISTENT (the feature `persistent_variables`) and `VAR_STAT` (the feature `var_stat`) are accepted too. A `VAR_EXTERNAL` must name a global of
 the sources and is that global (`VAR_EXTERNAL 'gx' in TEST 'x' has no matching VAR_GLOBAL declaration`); naming the global directly needs no
 declaration. TEARDOWN has no variables of its own: it uses SETUP's.
+
+An ARRAY bound, a STRING length or a subrange bound in these sections may name a constant of the sources: a top-level
+`VAR_GLOBAL CONSTANT`, or one inside a CONFIGURATION or RESOURCE (`a : ARRAY[0..c1] OF INT`). A constant that the TEST or SETUP
+declares under that name hides it.
 
 Refused, each with a message of its own:
 
