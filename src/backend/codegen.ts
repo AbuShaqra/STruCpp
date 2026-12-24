@@ -17,6 +17,9 @@ import {
 } from "../frontend/declaration-index.js";
 import type {
   ElementaryType,
+  IECType,
+  ArrayType,
+  StructType,
   ReferenceType,
   CompilationUnit,
   FunctionBlockDeclaration,
@@ -139,6 +142,7 @@ import {
   sharedReferencePathMayBind,
   sharedReferencePathMayLeadTo,
   sharedReferenceScopeHasPaths,
+  sharedReferencesExist,
   type SharedReferenceAnalysis,
   type SharedReferenceLibrary,
 } from "./shared-references.js";
@@ -314,6 +318,17 @@ interface MemberReferenceSplit {
   rest: AccessStep[];
   target: string;
   outer?: MemberReferenceSplit;
+}
+
+/**
+ * Member references whose binding a statement reads once: the one `key`
+ * names (memberReferenceKey), or, with `uses`, the elements `key` names by
+ * indices only known when they are used (memberReferenceShape).
+ */
+interface RepeatedMemberReference {
+  key: string;
+  split: MemberReferenceSplit;
+  uses?: number;
 }
 
 /** By upper-cased name, the members a constructor's body stores the initial values of, in order. */
@@ -17327,7 +17342,11 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      !this.scopeMayHaveSharedReferences() ||
+      (!this.scopeMayHaveSharedReferences() &&
+        !(
+          this.programExternals.has(upper) &&
+          sharedReferencesExist(this.sharedReferences)
+        )) ||
       this.isCurrentFunctionResult(upper) ||
       (viaReference &&
         !this.isLockedSharedReference(upper) &&
@@ -17489,13 +17508,7 @@ export class CodeGenerator {
    */
   private memberReferenceKey(split: MemberReferenceSplit): string | undefined {
     const prefix = split.prefix;
-    if (
-      split.outer === undefined &&
-      (!this.programExternals.has(prefix.name.toUpperCase()) ||
-        this.accessSteps(prefix).length === 0)
-    ) {
-      return undefined;
-    }
+    if (!this.readsBindingUnderLock(split)) return undefined;
     let calls = false;
     for (const st of this.accessSteps(prefix)) {
       if (st.kind !== "subscript") continue;
@@ -17522,6 +17535,130 @@ export class CodeGenerator {
             ? v.toUpperCase()
             : v,
     );
+  }
+
+  /** Whether reading the binding of `split` takes a shared global's lock. */
+  private readsBindingUnderLock(split: MemberReferenceSplit): boolean {
+    return (
+      split.outer !== undefined ||
+      (this.programExternals.has(split.prefix.name.toUpperCase()) &&
+        this.accessSteps(split.prefix).length > 0)
+    );
+  }
+
+  /** The indices on the way to the reference `split.prefix` names, in order. */
+  private memberReferenceIndices(split: MemberReferenceSplit): Expression[] {
+    return this.accessSteps(split.prefix).flatMap((st) =>
+      st.kind === "subscript" ? st.indices : [],
+    );
+  }
+
+  /** The reference `split.prefix` names without its index values (`GS.ARR[1].R`: one index). */
+  private memberReferenceShape(split: MemberReferenceSplit): string {
+    const steps = this.accessSteps(split.prefix).map((st) =>
+      st.kind === "field"
+        ? `.${st.name.toUpperCase()}`
+        : st.kind === "subscript"
+          ? `[${st.indices.length}]`
+          : "^",
+    );
+    return `${split.prefix.name.toUpperCase()}${steps.join("")}`;
+  }
+
+  /** Whether an index of `a` and the same one of `b` are different integer literals. */
+  private namesOtherElement(
+    a: MemberReferenceSplit,
+    b: MemberReferenceSplit,
+  ): boolean {
+    const literal = (e: Expression): string | undefined =>
+      e.kind === "LiteralExpression" && typeof e.value === "number"
+        ? String(e.value)
+        : undefined;
+    const other = this.memberReferenceIndices(b).map(literal);
+    return this.memberReferenceIndices(a).some((ix, i) => {
+      const value = literal(ix);
+      return (
+        value !== undefined && other[i] !== undefined && value !== other[i]
+      );
+    });
+  }
+
+  /**
+   * Whether a call or PROPERTY in `root` may bind a reference again: a later
+   * use in the same statement then reads the new binding.
+   */
+  private mayRebindReferences(root: Statement | Expression): boolean {
+    let found = false;
+    walkAST(root, (node) => {
+      const e = node as Expression;
+      if (e.kind === "VariableExpression") {
+        found ||= this.propertyAccessEffects(e)?.writes === true;
+      } else if (
+        e.kind === "FunctionCallExpression" ||
+        e.kind === "MethodCallExpression"
+      ) {
+        const key = this.lockCallee(
+          e,
+          (upper) => this.currentScopeVarTypes.get(upper),
+          this.currentLockOwner(),
+        );
+        found ||= key !== undefined && this.calleeRebindsReferences(key);
+      }
+      return found ? false : undefined;
+    });
+    return found;
+  }
+
+  /** Whether assigning a variable of `type` may copy references inside it; true for an unknown type. */
+  private copiesReferences(type: IECType | undefined): boolean {
+    switch (type?.typeKind) {
+      case "elementary":
+      case "enum":
+        return false;
+      case "reference":
+        return this.copiesReferences((type as ReferenceType).referencedType);
+      case "array":
+        return this.copiesReferences((type as ArrayType).elementType);
+      case "struct":
+        return this.holdsLockedReference({
+          name: (type as StructType).name,
+          referenceKind: "none",
+        });
+      default:
+        return true;
+    }
+  }
+
+  /**
+   * Whether the callable `root` (see lockCallee), or one it calls, contains a
+   * REF=, a REF() or a copy of a variable that may hold references.
+   */
+  private calleeRebindsReferences(root: string): boolean {
+    const seen = new Set<string>();
+    const pending = [root];
+    while (pending.length > 0) {
+      const key = pending.pop()!;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const pou = key === "*" ? undefined : this.lockPou(key);
+      if (pou === undefined) return true;
+      let found = false;
+      for (const stmt of pou.bodies.flatMap((b) => b.body)) {
+        walkAST(stmt, (n) => {
+          if (n.kind === "RefAssignStatement" || n.kind === "RefExpression") {
+            found = true;
+          } else if (n.kind === "AssignmentStatement") {
+            found ||= this.copiesReferences(
+              (n as AssignmentStatement).target.resolvedType,
+            );
+          }
+          return found ? false : undefined;
+        });
+        if (found) return true;
+      }
+      pending.push(...this.directCalleeGlobals(key).callees);
+    }
+    return false;
   }
 
   /** `expr`'s root with only `steps` after it. */
@@ -17556,6 +17693,15 @@ export class CodeGenerator {
     const hoisted =
       key === undefined ? undefined : this.memberReferenceBindings.get(key);
     if (hoisted !== undefined) return hoisted;
+    const memo = this.readsBindingUnderLock(split)
+      ? this.memberReferenceBindings.get(this.memberReferenceShape(split))
+      : undefined;
+    if (memo !== undefined) {
+      const indices = this.memberReferenceIndices(split).map((ix) =>
+        this.generateExpression(ix),
+      );
+      return `${memo}(${indices.join(", ")})`;
+    }
     if (split.outer !== undefined) {
       return this.memberReferenceRead(split.prefix, split.outer);
     }
@@ -17595,10 +17741,10 @@ export class CodeGenerator {
    */
   private memberReferencesReadTwice(
     stmt: Statement | Expression,
-  ): Array<{ key: string; split: MemberReferenceSplit }> {
-    const counts = new Map<
+  ): RepeatedMemberReference[] {
+    const shapes = new Map<
       string,
-      { split: MemberReferenceSplit; n: number }
+      Array<{ key: string | undefined; split: MemberReferenceSplit }>
     >();
     walkAST(stmt, (node) => {
       const e = node as Expression;
@@ -17606,31 +17752,72 @@ export class CodeGenerator {
       const split = this.sharedMemberReference(e);
       if (split === undefined) return;
       for (const level of this.memberReferenceLevels(split)) {
-        const key = this.memberReferenceKey(level);
-        if (key === undefined) continue;
-        const seen = counts.get(key) ?? { split: level, n: 0 };
-        seen.n++;
-        counts.set(key, seen);
+        if (!this.readsBindingUnderLock(level)) continue;
+        const shape = this.memberReferenceShape(level);
+        const uses = shapes.get(shape) ?? [];
+        uses.push({ key: this.memberReferenceKey(level), split: level });
+        shapes.set(shape, uses);
       }
     });
-    return [...counts.entries()]
-      .filter(([, c]) => c.n > 1)
-      .map(([key, c]) => ({ key, split: c.split }));
+    let rebinds: boolean | undefined;
+    return [...shapes].flatMap(([shape, uses]) => {
+      // `gs.arr[F()].r`, `gs.arr[i].r` and `gs.arr[0].r`: maybe one element
+      const mayMeet = uses.some((a, i) =>
+        uses
+          .slice(i + 1)
+          .some(
+            (b) =>
+              (a.key === undefined || a.key !== b.key) &&
+              !this.namesOtherElement(a.split, b.split),
+          ),
+      );
+      if (mayMeet && !(rebinds ??= this.mayRebindReferences(stmt))) {
+        return [{ key: shape, split: uses[0]!.split, uses: uses.length }];
+      }
+      const byKey = new Map<string, MemberReferenceSplit[]>();
+      for (const { key, split } of uses) {
+        if (key === undefined) continue;
+        byKey.set(key, [...(byKey.get(key) ?? []), split]);
+      }
+      return [...byKey]
+        .filter(([, splits]) => splits.length > 1)
+        .map(([key, splits]) => ({ key, split: splits[0]! }));
+    });
   }
 
   /**
    * Reads the bindings of `members` (memberReferencesReadTwice) into
-   * temporaries, in order, and records them; the declarations to emit.
+   * temporaries, in order, and records them; the declarations to emit. One
+   * with `uses` becomes a function of its indices (`iec_bindings`).
    */
-  private hoistMemberReferences(
-    members: Array<{ key: string; split: MemberReferenceSplit }>,
-  ): string[] {
-    return members.map(({ key, split }) => {
+  private hoistMemberReferences(members: RepeatedMemberReference[]): string[] {
+    return members.map(({ key, split, uses }) => {
       const tmp = `__grb_${this.tempVarCounter++}`;
-      const code = this.memberReferenceBinding(split);
+      const code =
+        uses === undefined
+          ? this.memberReferenceBinding(split)
+          : this.bindingsByIndex(split, uses);
       this.memberReferenceBindings.set(key, tmp);
       return `auto ${tmp} = ${code};`;
     });
+  }
+
+  /** The bindings of the elements `split` names by their indices, each read at its first use. */
+  private bindingsByIndex(split: MemberReferenceSplit, uses: number): string {
+    const indices = this.memberReferenceIndices(split);
+    const outer = indices.map((ix) => this.argumentSnapshots.get(ix));
+    const names = indices.map(() => `__gix_${this.tempVarCounter++}`);
+    indices.forEach((ix, i) => this.argumentSnapshots.set(ix, names[i]!));
+    try {
+      const params = names.map((name) => `int64_t ${name}`).join(", ");
+      return `strucpp::iec_bindings<${uses}, ${names.length}>([&](${params}) { return ${this.memberReferenceBinding(split)}; })`;
+    } finally {
+      indices.forEach((ix, i) => {
+        const saved = outer[i];
+        if (saved === undefined) this.argumentSnapshots.delete(ix);
+        else this.argumentSnapshots.set(ix, saved);
+      });
+    }
   }
 
   /** `split.rest` rendered on `(*__glk)`, the reference's target. */
@@ -18051,18 +18238,22 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    const owner =
-      this.currentProgramName !== undefined
-        ? `P:${this.currentProgramName.toUpperCase()}`
-        : this.currentFBName !== undefined
-          ? `B:${this.currentFBName.toUpperCase()}`
-          : undefined;
     const key = this.lockCallee(
       node,
       (upper) => this.currentScopeVarTypes.get(upper),
-      owner,
+      this.currentLockOwner(),
     );
     return key === undefined ? undefined : this.calleeGlobals(key);
+  }
+
+  /** The block or PROGRAM being generated, whose METHODs a bare name calls (see lockCallee). */
+  private currentLockOwner(): string | undefined {
+    if (this.currentProgramName !== undefined) {
+      return `P:${this.currentProgramName.toUpperCase()}`;
+    }
+    return this.currentFBName !== undefined
+      ? `B:${this.currentFBName.toUpperCase()}`
+      : undefined;
   }
 
   /**
@@ -18260,6 +18451,7 @@ export class CodeGenerator {
           ? programReferenceScope(key.slice(2))
           : GLOBAL_REFERENCE_SCOPE;
     const scopeShared = this.scopeMayHaveSharedReferences(scopeKey);
+    const unitShared = sharedReferencesExist(this.sharedReferences);
     for (const { blocks, body } of pou.bodies) {
       const types = new Map<string, string>();
       for (const block of [...pou.varBlocks, ...blocks]) {
@@ -18280,7 +18472,7 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-              if (holdsRef && scopeShared) result.globals.add("*");
+              if (holdsRef && unitShared) result.globals.add("*");
             } else if (
               (lockedRef && this.referencePathMayBindShared(upper, scopeKey)) ||
               (holdsRef && scopeShared)
