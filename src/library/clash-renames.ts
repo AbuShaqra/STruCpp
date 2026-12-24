@@ -758,12 +758,9 @@ function applyRenamings(
 }
 
 /**
- * The archives with the C++ names of their declarations and those the other
- * archives' chunks name them by made one. A declaration another archive names
- * `X__NS`, but its own emits as `X`, is emitted as `X__NS`: the dependent was
- * compiled beside another library's `X`. One its own archive emits under any
- * other name than the dependent's (`X__NS` for `X`, `X__L` for `X__NS`) is
- * renamed in the dependent: that was compiled with another build of it.
+ * The archives with one C++ name for each declaration and its uses in other
+ * archives. An `X` that another archive names `X__NS` is emitted as `X__NS`;
+ * any other name its own archive does not emit is replaced where it is used.
  */
 export function withRecordedCppNames(archives: readonly StlibArchive[]): {
   archives: StlibArchive[];

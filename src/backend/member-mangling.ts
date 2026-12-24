@@ -497,9 +497,8 @@ export function collisionsIn(
 
 /**
  * Adds to `renamedMethods` each METHOD, declared or inherited, whose class uses
- * the user type of its name: the member function would hide the type there. One
- * another library declares keeps its name, and is added to `hidingMethods`: the
- * class names the type past it.
+ * the user type of its name, which it would hide. One another library declares
+ * goes to `hidingMethods` and keeps its name: the class names the type past it.
  */
 function renameMethodsHidingTypes(
   ast: CompilationUnit,

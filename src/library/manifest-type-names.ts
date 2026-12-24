@@ -25,9 +25,8 @@ const EMBEDDED_NAME = /^(__INLINE_ARRAY_|__VLA_\d+D_)(.+)$/i;
 
 /**
  * Upper-case name in `ast` → name in the manifest of each type of
- * `dependencies`: its declared one, or its C++ name of its own. A type whose
- * declared name the library or a second dependency declares too is `X__NS`,
- * which alone tells it apart, also where the dependency emits it as `X`.
+ * `dependencies`: the declared or C++ name, or `X__NS` where the library or a
+ * second dependency declares `X` too.
  */
 function dependencyTypeNames(
   manifest: LibraryManifest,

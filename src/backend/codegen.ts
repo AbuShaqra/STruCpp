@@ -232,6 +232,7 @@ import {
   collisionsIn,
   needsMemberMangling,
   shadowingNamesOf,
+  typeShadowingMemberNames,
   declaredTypeNamesOf,
   varInstMemberName,
 } from "./member-mangling.js";
@@ -18936,6 +18937,24 @@ export class CodeGenerator {
     return this.shadowingNamesCache.of(owner);
   }
 
+  private shadowingNamesInCppCache:
+    | { ast: CompilationUnit; names: ReadonlySet<string> }
+    | undefined;
+
+  /** The unit's names that hide a type by the C++ name it is emitted under. */
+  private shadowingNamesInCpp(): ReadonlySet<string> | undefined {
+    if (!this.ast) return undefined;
+    if (this.shadowingNamesInCppCache?.ast !== this.ast) {
+      const unit = { ...this.ast };
+      delete unit.declaredTypeNames;
+      this.shadowingNamesInCppCache = {
+        ast: this.ast,
+        names: typeShadowingMemberNames(unit),
+      };
+    }
+    return this.shadowingNamesInCppCache.names;
+  }
+
   /** {@link declaredTypeNamesOf} the unit, computed once per AST. */
   private declaredTypeNameCache:
     | { ast: CompilationUnit; of: (typeName: string) => string }
@@ -28082,8 +28101,13 @@ export class CodeGenerator {
               ? stackCollisions?.has(name.toUpperCase()) === true
               : needsMemberMangling(name, decl.type.name, {
                   isUserDefinedType: (t) => this.isUserDefinedType(t),
-                  shadowingNames: this.shadowingNames(),
-                  declaredTypeName: this.declaredTypeName(),
+                  // A VAR_EXTERNAL has its global's name, which follows C++ names
+                  ...(block.blockType === "VAR_EXTERNAL"
+                    ? { shadowingNames: this.shadowingNamesInCpp() }
+                    : {
+                        shadowingNames: this.shadowingNames(),
+                        declaredTypeName: this.declaredTypeName(),
+                      }),
                   collisions:
                     block.blockType === "VAR_EXTERNAL"
                       ? undefined
