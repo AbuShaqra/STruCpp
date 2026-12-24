@@ -31699,10 +31699,21 @@ export class TypeChecker {
       (paramKey !== undefined &&
         boundKey !== undefined &&
         paramKey !== boundKey) ||
-      this.defaultStringIntoSized(param, bound)
+      this.defaultStringIntoSized(param, bound) ||
+      this.stringAliasDiffers(param, bound)
     ) {
       arg.inOutCopy = true;
     }
+  }
+
+  /** One of two strings is of a TYPE alias, which holds its value directly, and the other is not or has another length. */
+  private stringAliasDiffers(a: AccessType, b: AccessType): boolean {
+    const x = this.stringCapacity(a);
+    const y = this.stringCapacity(b);
+    if (x === undefined || y === undefined || x.kind !== y.kind) return false;
+    const plain = (t: AccessType): boolean => isStringBase(t.name);
+    if (plain(a) && plain(b)) return false;
+    return plain(a) !== plain(b) || x.max !== y.max;
   }
 
   /** Keep on `target` the casts of the enumeration `output` captured into it; true when there are any. */

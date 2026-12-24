@@ -477,4 +477,52 @@ END_PROGRAM
       "1 10 1 10 1 1 7 7",
     );
   });
+
+  it("captures a STRING output into a string of any length or alias", () => {
+    const types = `TYPE
+  T254 : STRING(254); T10 : STRING(10); T80 : STRING(80); TS : STRING;
+END_TYPE
+`;
+    const strings = [
+      "STRING",
+      "STRING(254)",
+      "STRING(80)",
+      "T254",
+      "T10",
+      "TS",
+    ];
+    const callees = (prefix: string): string =>
+      strings
+        .map(
+          (type, i) => `FUNCTION ${prefix}${i} : INT
+VAR_OUTPUT a : ${type}; END_VAR
+a := 'hello'; ${prefix}${i} := 1;
+END_FUNCTION
+`,
+        )
+        .join("");
+    const targets = [...strings, "STRING(3)"];
+    const calls = targets.flatMap((_, t) =>
+      strings.flatMap((_s, i) => [
+        `v${t} := ''; Own${i}(a => v${t}); n := n + LEN(v${t});`,
+        `e${t}[1] := ''; n := n + Lib${i}(a => e${t}[1]); n := n + LEN(e${t}[1]);`,
+      ]),
+    );
+    const source = `${callees("Own")}PROGRAM Main
+VAR
+${targets.map((type, t) => `  v${t} : ${type}; e${t} : ARRAY[0..1] OF ${type};`).join("\n")}
+  n : DINT; o : ARRAY[0..0] OF DINT;
+END_VAR
+${calls.join("\n")}
+o[0] := n;
+END_PROGRAM
+`;
+    // Six targets hold 'hello', one 'hel'; each library call adds its result, 1
+    const expected = 6 * 6 * (5 + 6) + 6 * (3 + 4);
+    for (const set of [{}, { twincat: true }] as const) {
+      expect(run(source, 1, { lib: types + callees("Lib"), ...set })).toBe(
+        String(expected),
+      );
+    }
+  });
 });

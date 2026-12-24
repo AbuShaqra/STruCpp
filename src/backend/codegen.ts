@@ -1221,22 +1221,6 @@ const INTEGER_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 
-/** A STRING or WSTRING parameter with no length (254), not an array or reference. */
-function isPlainString(type: {
-  name: string;
-  maxLength?: number | string;
-  arrayDimensions?: unknown;
-  referenceKind?: string;
-}): boolean {
-  const upper = type.name.toUpperCase();
-  return (
-    (upper === "STRING" || upper === "WSTRING") &&
-    type.maxLength === undefined &&
-    type.arrayDimensions === undefined &&
-    (type.referenceKind ?? "none") === "none"
-  );
-}
-
 /** The long form of a date or time (Ed. 3 implicit conversion). */
 const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   TIME: "LTIME",
@@ -13393,7 +13377,7 @@ export class CodeGenerator {
           b.declarations.some(
             (d) =>
               this.sizedStringLength(d.type) !== undefined ||
-              isPlainString(d.type) ||
+              this.isPlainString(d.type) ||
               this.arrayStringElementLength(d.type) !== undefined ||
               this.vlaStringElementCpp(d.type) !== undefined,
           ),
@@ -13454,7 +13438,7 @@ export class CodeGenerator {
       // A STRING of another length bound to a plain STRING (254) parameter
       // of a library POU, which keeps its own default: copied.
       const otherLength =
-        isPlainString(param.type) &&
+        this.isPlainString(param.type) &&
         !isCompositeGlobal(value) &&
         !isUnionMember(value) &&
         !rendersBound(value) &&
@@ -13660,6 +13644,21 @@ export class CodeGenerator {
     return String(length).toUpperCase();
   }
 
+  /** A STRING or WSTRING of the default length, written (`STRING(254)`) or not; no array or reference. */
+  private isPlainString(type: {
+    name: string;
+    maxLength?: number | string;
+    arrayDimensions?: unknown;
+    referenceKind?: string;
+  }): boolean {
+    return (
+      /^W?STRING$/i.test(type.name) &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      this.sizedStringLength(type) === undefined
+    );
+  }
+
   /**
    * The declaration blocks of a library FUNCTION `call` invokes, when it has
    * a STRING(n) output or in/out (its archive records the length).
@@ -13697,7 +13696,7 @@ export class CodeGenerator {
     const stringParam = byReference.some((b) =>
       b.declarations.some(
         (d) =>
-          isPlainString(d.type) ||
+          this.isPlainString(d.type) ||
           this.arrayStringElementLength(d.type) !== undefined ||
           this.vlaStringElementCpp(d.type) !== undefined,
       ),
