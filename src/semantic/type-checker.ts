@@ -46792,7 +46792,7 @@ export class TypeChecker {
     return (
       this.commonInterface(candidates) ??
       this.longTemporalOf(candidates) ??
-      this.realBesideInteger(values) ??
+      this.widestReal(values) ??
       this.widestInteger(values)
     );
   }
@@ -46806,7 +46806,7 @@ export class TypeChecker {
     const types = args.map((a) => a.value.resolvedType);
     return types.every((t): t is IECType => t !== undefined)
       ? (this.longTemporalOf(types) ??
-          this.realBesideInteger(args) ??
+          this.widestReal(args) ??
           this.widestInteger(args))
       : undefined;
   }
@@ -46846,24 +46846,27 @@ export class TypeChecker {
     return this.elementaryTypes[holder ?? (narrow ? "DINT" : "")];
   }
 
-  /** REAL or LREAL where numbers of real and of integer types are selected from; undefined for any other mix. */
-  private realBesideInteger(args: readonly Argument[]): IECType | undefined {
+  /** REAL or LREAL where numbers of several types, one of them real, are selected from; undefined for any other mix. */
+  private widestReal(args: readonly Argument[]): IECType | undefined {
     const inputs = args.map((a) => ({
       type: this.numberBaseOf(a.value.resolvedType!),
       constant: this.untypedConstantKind(a.value) !== undefined,
     }));
     const isReal = (t: IECType): boolean => _isTypeInCategory(t, "ANY_REAL");
+    const reals = inputs.filter((i) => isReal(i.type));
+    const typed = reals.filter((i) => !i.constant);
+    const mixed =
+      inputs.some((i) => this.integerBaseOf(i.type) !== undefined) ||
+      new Set(typed.map((i) => typeNameUtil(i.type).toUpperCase())).size > 1;
     if (
-      !inputs.some((i) => isReal(i.type)) ||
-      !inputs.some((i) => this.integerBaseOf(i.type) !== undefined) ||
+      reals.length === 0 ||
+      !mixed ||
       !inputs.every(
         (i) => isReal(i.type) || this.integerBaseOf(i.type) !== undefined,
       )
     ) {
       return undefined;
     }
-    const reals = inputs.filter((i) => isReal(i.type));
-    const typed = reals.filter((i) => !i.constant);
     return (typed.length > 0 ? typed : reals)
       .map((i) => i.type)
       .reduce((a, b) => getCommonType(a, b) ?? a);
@@ -51394,18 +51397,20 @@ export class TypeChecker {
           (a) => this.untypedConstantKind(a) === undefined,
         );
         if (typed.length === 0) return expr.resolvedType;
-        // AND/OR/XOR of typed arguments of different types: the type they combine to
-        if (
-          ["AND", "OR", "XOR"].includes(expr.functionName.toUpperCase()) &&
-          new Set(
-            typed.map((a) =>
-              a.resolvedType ? typeNameUtil(a.resolvedType).toUpperCase() : "",
-            ),
-          ).size > 1
-        ) {
-          return expr.resolvedType;
-        }
-        const other = this.strictExprType(typed[0]!);
+        // Typed arguments of different types: the one that holds all others,
+        // else the type they combine to
+        const types = typed.map((a) => this.strictExprType(a));
+        const nameOf = (type: IECType | undefined): string =>
+          type?.typeKind === "elementary"
+            ? this.elementaryAliasName((type as ElementaryType).name)
+            : "";
+        const other = types.find((t) =>
+          types.every(
+            (o) =>
+              nameOf(o) === nameOf(t) ||
+              strictIsExactWidening(nameOf(o), nameOf(t)),
+          ),
+        );
         if (other?.typeKind !== "elementary") return expr.resolvedType;
         const kind = strictKind((other as ElementaryType).name);
         const adapts = args.every((a) => {

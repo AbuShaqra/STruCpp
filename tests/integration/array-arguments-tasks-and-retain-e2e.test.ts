@@ -437,3 +437,51 @@ END_CONFIGURATION
     ]);
   });
 });
+
+describe("a selection wider than its target", () => {
+  const program = (statement: string): string => `PROGRAM Main
+VAR
+  x : DINT; l : LINT; i : INT; b : BOOL; r : REAL; lr : LREAL; s : SINT;
+  w : WORD; dw : DWORD;
+END_VAR
+${statement}
+END_PROGRAM
+`;
+  it.each([
+    ["x := x + l;", "LINT", "DINT"],
+    ["x := MAX(x, l);", "LINT", "DINT"],
+    ["x := MAX(l, x);", "LINT", "DINT"],
+    ["x := MIN(x, l);", "LINT", "DINT"],
+    ["x := LIMIT(x, l, x);", "LINT", "DINT"],
+    ["x := SEL(b, x, l);", "LINT", "DINT"],
+    ["x := MUX(i, x, l);", "LINT", "DINT"],
+    ["x := ADD(x, l);", "LINT", "DINT"],
+    ["x := (1 + MAX(x, l));", "LINT", "DINT"],
+    ["w := SEL(b, w, dw);", "DWORD", "WORD"],
+    ["r := MAX(r, lr);", "LREAL", "REAL"],
+    ["r := SEL(b, r, lr);", "LREAL", "REAL"],
+    ["r := LIMIT(r, lr, r);", "LREAL", "REAL"],
+  ])("is an error under strict: %s", (statement, from, to) => {
+    expect(errorsOf(program(statement), { strict: true })).toEqual([
+      `Implicit conversion from ${from} to ${to} is not allowed; use ${from}_TO_${to}`,
+    ]);
+    expect(errorsOf(program(statement))).toEqual([]);
+    expect(warningsOf(program(statement))).toEqual([
+      `Implicit narrowing conversion from ${from} to ${to}`,
+    ]);
+  });
+  it.each([
+    "l := MAX(x, l);",
+    "s := MAX(s, s + 1);",
+    "i := MAX(i, s + 1);",
+    "i := LIMIT(0, i, 100);",
+    "x := MUX(i, s, i, x);",
+    "lr := MAX(r, lr);",
+    "r := MAX(r, 1.5);",
+    "r := MAX(r, i);",
+  ])("accepts %s", (statement) => {
+    const result = compile(program(statement), { strict: true });
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+});
