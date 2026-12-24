@@ -517,6 +517,77 @@ function isTestKeyword(input: readonly IToken[], i: number): boolean {
   return !named || (is(next, tokens.Semicolon) && !is(before, tokens.Colon));
 }
 
+/** What the first operand of a call of the test syntax is. */
+function firstOperand(type: TokenType): string {
+  if (type === tokens.ADVANCE_TIME) return "the time to advance by";
+  if (type === tokens.MOCK_VERIFY_CALLED) return "the mocked instance";
+  if (type === tokens.MOCK_VERIFY_CALL_COUNT) {
+    return "the mocked instance and a count";
+  }
+  if (type === tokens.ASSERT_TRUE || type === tokens.ASSERT_FALSE) {
+    return "a condition";
+  }
+  return type === tokens.ASSERT_NEAR
+    ? "two values and a tolerance"
+    : "two values";
+}
+
+/** A statement of the test syntax without what has to follow its first word. */
+export interface UnfinishedTestStatement {
+  message: string;
+  token: IToken;
+  /** Offset of the statement's first word. */
+  start: number;
+}
+
+/**
+ * The first statement of the test syntax in `input`, the tokens
+ * {@link testWordsAsNames} gave, that lacks its name, `(` or operands: the
+ * grammar's alternatives look further ahead, and would blame its first word.
+ */
+export function unfinishedTestStatement(
+  input: readonly IToken[],
+): UnfinishedTestStatement | undefined {
+  for (let i = 0; i < input.length; i++) {
+    const word = input[i]!;
+    const type = word.tokenType;
+    const next = input[i + 1];
+    const found =
+      next === undefined ? "the end of the file" : `\`${next.image}\``;
+    if (type === tokens.MOCK || type === tokens.MOCK_FUNCTION) {
+      if (
+        is(next, tokens.Identifier) ||
+        (next !== undefined &&
+          tokens.CONTEXTUAL_KEYWORDS.includes(next.tokenType))
+      ) {
+        continue;
+      }
+      const what = type === tokens.MOCK ? "an instance" : "a FUNCTION";
+      return {
+        message: `Expected the name of ${what} after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (!TEST_CALLS.has(type)) continue;
+    if (!is(next, tokens.LParen)) {
+      return {
+        message: `Expected \`(\` after \`${word.image}\`, found ${found}`,
+        token: next ?? word,
+        start: word.startOffset,
+      };
+    }
+    if (is(input[i + 2], tokens.RParen)) {
+      return {
+        message: `\`${word.image}\` needs ${firstOperand(type)} between its parentheses`,
+        token: word,
+        start: word.startOffset,
+      };
+    }
+  }
+  return undefined;
+}
+
 const TEST_WORDS: ReadonlySet<TokenType> = new Set([
   ...TEST_BLOCK_STARTS,
   ...TEST_BLOCK_ENDS,

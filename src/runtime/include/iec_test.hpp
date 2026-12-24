@@ -99,6 +99,69 @@ inline std::string to_display_string(const IECVar<IecTemporal32<K>>& value) {
 inline std::string to_display_string(const bool& value) {
     return value ? "TRUE" : "FALSE";
 }
+inline std::string to_display_string(const IECVar<bool>& value) {
+    return to_display_string(static_cast<bool>(value.get()));
+}
+
+inline std::string float_text(double value, int digits) {
+    char text[40];
+    snprintf(text, sizeof(text), "%.*g", digits, value);
+    return text;
+}
+
+// REAL and LREAL: the shortest text, of 6 digits or more, that reads back as the value
+inline std::string to_display_string(const float& value) {
+    int digits = 6;
+    while (digits < 9 && std::strtof(float_text(value, digits).c_str(), nullptr) != value) ++digits;
+    return float_text(value, digits);
+}
+inline std::string to_display_string(const double& value) {
+    int digits = 6;
+    while (digits < 17 && std::strtod(float_text(value, digits).c_str(), nullptr) != value) ++digits;
+    return float_text(value, digits);
+}
+inline std::string to_display_string(const IECVar<float>& value) {
+    return to_display_string(static_cast<float>(value.get()));
+}
+inline std::string to_display_string(const IECVar<double>& value) {
+    return to_display_string(static_cast<double>(value.get()));
+}
+
+/** A REAL with the digits of an LREAL, beside an LREAL of the same shorter text. */
+inline std::string exact_display_string(const float& value) {
+    return to_display_string(static_cast<double>(value));
+}
+inline std::string exact_display_string(const IECVar<float>& value) {
+    return exact_display_string(static_cast<float>(value.get()));
+}
+template<typename T>
+inline std::string exact_display_string(const T& value) { return to_display_string(value); }
+
+/** An LTIME, LDATE, LTOD or LDT, which C++ holds as a plain 64-bit integer. */
+enum class LongTemporal { LTIME, LDATE, LTOD, LDT };
+template<LongTemporal K>
+struct ShownTemporal { int64_t value; };
+template<LongTemporal K, typename T>
+inline ShownTemporal<K> shown_temporal(const T& value) { return {static_cast<int64_t>(value)}; }
+template<LongTemporal K>
+inline std::string to_display_string(const ShownTemporal<K>& shown) {
+    if constexpr (K == LongTemporal::LTIME) return iec_duration_text(shown.value, "LTIME#").c_str();
+    else if constexpr (K == LongTemporal::LDATE) return iec_date_text(shown.value, "LDATE#").c_str();
+    else if constexpr (K == LongTemporal::LTOD) return iec_tod_text(shown.value, "LTOD#").c_str();
+    else return iec_dt_text(shown.value, "LDT#").c_str();
+}
+
+/** A value of an enumeration and what names it (NULL for a value without a name). */
+struct ShownEnum { int64_t value; const char* (*name)(int64_t); };
+template<typename T>
+inline int64_t enum_number(const T& value) {
+    if constexpr (std::is_enum<T>::value || std::is_arithmetic<T>::value) return static_cast<int64_t>(value);
+    else return enum_number(value.get());
+}
+inline std::string to_display_string(const ShownEnum& shown) {
+    const char* name = shown.name(shown.value);
+    return name ? std::string(name) : std::to_string(shown.value);
+}
 
 /** STRING text (Windows-1252 bytes) as UTF-8, for the console and JSON. */
 inline std::string cp1252_display(const char* value) {
@@ -324,6 +387,10 @@ struct TestContext {
         if (holds) return true;
         std::string actual_str = to_display_string(actual);
         std::string other_str = to_display_string(other);
+        if (actual_str == other_str) {
+            actual_str = exact_display_string(actual);
+            other_str = exact_display_string(other);
+        }
         std::string detail = std::string(actual_expr) + relation + other_str + ", got " + actual_str;
         record_failure(kind, detail, line, msg, other_str, actual_str);
         return false;
@@ -385,6 +452,10 @@ struct TestContext {
             <= static_cast<double>(tolerance)) return true;
         std::string actual_str = to_display_string(actual);
         std::string expected_str = to_display_string(expected);
+        if (actual_str == expected_str) {
+            actual_str = exact_display_string(actual);
+            expected_str = exact_display_string(expected);
+        }
         std::string tolerance_str = to_display_string(tolerance);
         std::string detail = std::string(actual_expr) + " expected " + expected_str +
                              " +/- " + tolerance_str + ", got " + actual_str;

@@ -41,11 +41,13 @@ import type {
   VarDeclaration,
   Statement,
   Expression,
+  MockStatement,
   TypeDeclaration,
   VariableExpression,
   FunctionCallExpression,
   BinaryExpression,
 } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
 import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
@@ -678,9 +680,11 @@ function collectMockedFunctions(
   names: Set<string>,
 ): void {
   for (const stmt of body) {
-    if (stmt.kind === "MockFunctionStatement") {
-      names.add(stmt.functionName);
-    }
+    walkAST(stmt, (node) => {
+      if (node.kind === "MockFunctionStatement") {
+        names.add((node as MockFunctionStatement).functionName);
+      }
+    });
   }
 }
 
@@ -695,8 +699,6 @@ class TestFunctionGenerator {
   private indent = "    ";
   /** What a top-level RETURN returns: `" true"` in a TEST body, nothing in SETUP or TEARDOWN. */
   private returnValueCpp = " true";
-  /** Names of variables from SETUP block (need s. prefix for mock paths) */
-  private setupVarNames: Set<string> | undefined;
   /** The test file's parsed text, by line: spells an assertion's operands as written. */
   private readonly sourceLines: readonly string[] | undefined;
 
@@ -768,7 +770,7 @@ class TestFunctionGenerator {
                   cppType,
                   decl.type.name,
                 )}`
-              : "";
+              : this.testCodegen.uninitializedStart(decl.type);
           const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
           for (const name of decl.names) {
             const cppName = this.testCodegen.setupDeclarationName(name);
@@ -927,7 +929,7 @@ class TestFunctionGenerator {
         `${this.indent}if (!__set_up) { s.teardown(ctx); return false; }`,
       );
       // Track setup var names so we prefix accesses with s.
-      this.setupVarNames = new Set<string>();
+      const setupVarNames = new Set<string>();
       // A TEST variable named like a SETUP variable hides it in the test
       const own = new Set(
         tc.varBlocks.flatMap((b) =>
@@ -938,14 +940,13 @@ class TestFunctionGenerator {
         for (const varBlock of setup.varBlocks) {
           for (const decl of varBlock.declarations) {
             for (const name of decl.names) {
-              if (!own.has(name.toUpperCase())) this.setupVarNames.add(name);
+              if (!own.has(name.toUpperCase())) setupVarNames.add(name);
             }
           }
         }
       }
-      this.testCodegen.setSetupVars(this.setupVarNames);
+      this.testCodegen.setSetupVars(setupVarNames);
     } else {
-      this.setupVarNames = undefined;
       this.testCodegen.clearSetupVars();
     }
 
@@ -1059,19 +1060,21 @@ class TestFunctionGenerator {
           )};`,
         );
       } else {
-        lines.push(`${this.indent}${cppType} ${cppName};`);
+        lines.push(
+          `${this.indent}${cppType} ${cppName}${this.testCodegen.uninitializedStart(decl.type)};`,
+        );
       }
     }
   }
 
   private generateTestStatement(lines: string[], stmt: TestStatement): void {
-    // An ASSERT_* nested in IF, a loop or CASE is checked as a top-level one.
-    this.testCodegen.setAssertEmitter((nested, indent) => {
+    // One nested in IF, a loop or CASE is emitted as a top-level one.
+    this.testCodegen.setTestStatementEmitter((nested, indent) => {
       const out: string[] = [];
       const saved = this.indent;
       this.indent = indent;
       try {
-        this.generateAssertCall(out, nested);
+        this.generateTestSyntax(out, nested);
       } finally {
         this.indent = saved;
       }
@@ -1085,20 +1088,11 @@ class TestFunctionGenerator {
     };
     switch (stmt.kind) {
       case "AssertCall":
-        this.generateAssertCall(lines, stmt);
-        declareTemps();
-        break;
       case "MockFBStatement":
-        this.generateMockFB(lines, stmt);
-        break;
       case "MockFunctionStatement":
-        this.generateMockFunction(lines, stmt);
-        break;
       case "MockVerifyCalledStatement":
-        this.generateMockVerifyCalled(lines, stmt);
-        break;
       case "MockVerifyCallCountStatement":
-        this.generateMockVerifyCallCount(lines, stmt);
+        this.generateTestSyntax(lines, stmt);
         declareTemps();
         break;
       case "ReturnStatement":
@@ -1127,15 +1121,39 @@ class TestFunctionGenerator {
     }
   }
 
+  /** An assertion or a mock statement, at any depth of a block. */
+  private generateTestSyntax(
+    lines: string[],
+    stmt: AssertCall | MockStatement,
+  ): void {
+    switch (stmt.kind) {
+      case "AssertCall":
+        this.generateAssertCall(lines, stmt);
+        break;
+      case "MockFBStatement":
+        this.generateMockFB(lines, stmt);
+        break;
+      case "MockFunctionStatement":
+        this.generateMockFunction(lines, stmt);
+        break;
+      case "MockVerifyCalledStatement":
+        this.generateMockVerifyCalled(lines, stmt);
+        break;
+      case "MockVerifyCallCountStatement":
+        this.generateMockVerifyCallCount(lines, stmt);
+        break;
+    }
+  }
+
   // ===========================================================================
   // Mock statement generation
   // ===========================================================================
 
   private generateMockFB(lines: string[], stmt: MockFBStatement): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK", stmt);
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
-    lines.push(`${this.indent}${path}.__mocked_ = true;`);
+    this.checkMockTarget("MOCK", stmt);
+    const member = (name: string): string =>
+      this.testCodegen.emitMockMember(stmt.instance, name);
+    lines.push(`${this.indent}${member("__mocked_")} = true;`);
   }
 
   private generateMockFunction(
@@ -1179,12 +1197,12 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCalledStatement,
   ): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALLED", stmt);
+    this.checkMockTarget("MOCK_VERIFY_CALLED", stmt);
     const line = stmt.sourceSpan.startLine;
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
+    const member = (name: string): string =>
+      this.testCodegen.emitMockMember(stmt.instance, name);
     lines.push(
-      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_true(${member("__mock_state_")}.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenInstance(stmt))})", ${line})) return false;`,
     );
   }
 
@@ -1192,36 +1210,28 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCallCountStatement,
   ): void {
-    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALL_COUNT", stmt);
+    this.checkMockTarget("MOCK_VERIFY_CALL_COUNT", stmt);
     const line = stmt.sourceSpan.startLine;
-    const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
-    const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
+    const member = (name: string): string =>
+      this.testCodegen.emitMockMember(stmt.instance, name);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_call_count(${path}.__mock_state_.call_count, static_cast<int>(${expected}), "${escapeString(this.writtenPath(stmt.instancePath, stmt))}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_call_count(${member("__mock_state_")}.call_count, static_cast<int>(${expected}), "${escapeString(this.writtenInstance(stmt))}", ${line})) return false;`,
     );
   }
 
   /** Refuse a mock statement on a library FB instance that cannot take the hooks. */
   private checkMockTarget(
-    path: string[],
     what: string,
-    stmt: { sourceSpan: SourceSpan },
+    stmt: Exclude<MockStatement, MockFunctionStatement>,
   ): void {
-    this.testCodegen.checkMockTarget(path, {
+    this.testCodegen.checkMockTarget(stmt.instance, stmt.instancePath, {
       what,
-      written: this.writtenPath(path, stmt),
+      written: this.writtenInstance(stmt),
       line: stmt.sourceSpan.startLine,
       column: stmt.sourceSpan.startCol,
       file: stmt.sourceSpan.file,
     });
-  }
-
-  /**
-   * Resolve SETUP prefix for a variable name.
-   */
-  private resolveSetupPrefix(name: string): string {
-    return this.setupVarNames && this.setupVarNames.has(name) ? "s." : "";
   }
 
   // ===========================================================================
@@ -1282,14 +1292,17 @@ class TestFunctionGenerator {
       values[0]!,
       values[1]!,
     );
+    const shown = values.map((value, i) =>
+      this.testCodegen.shownOperand(args[i]!, value, args[1 - i]),
+    );
     if (structs) {
       const text = `${this.expressionToString(args[0]!)} ${relation.operator} ${this.expressionToString(args[1]!)}`;
       push(`assert_true(${holds}, "${escapeString(text)}"`);
     } else if (assertType === "ASSERT_NEQ") {
-      push(`assert_differs(${holds}, ${values[0]}, ${texts[0]}`);
+      push(`assert_differs(${holds}, ${shown[0]}, ${texts[0]}`);
     } else {
       push(
-        `assert_compared(${holds}, ${values.join(", ")}, "${assertType}", "${relation.text}", ${texts[0]}`,
+        `assert_compared(${holds}, ${shown.join(", ")}, "${assertType}", "${relation.text}", ${texts[0]}`,
       );
     }
   }
@@ -1302,22 +1315,15 @@ class TestFunctionGenerator {
     return this.writtenText(expr) ?? this.rebuiltText(expr);
   }
 
-  /** An instance path as written in `stmt`, else joined from the AST's upper-case names. */
-  private writtenPath(
-    path: readonly string[],
-    stmt: { sourceSpan: SourceSpan },
-  ): string {
-    const joined = path.join(".");
-    const text = this.writtenText(stmt);
-    if (text === undefined) return joined;
-    const pattern = path
-      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-      .join("\\s*\\.\\s*");
-    const found = new RegExp(
-      `(?<![A-Za-z0-9_])${pattern}(?![A-Za-z0-9_])`,
-      "i",
-    ).exec(text);
-    return found === null ? joined : found[0].replace(/\s+/g, "");
+  /** The instance a mock statement names, as written, without its spaces. */
+  private writtenInstance(stmt: {
+    instance: Expression;
+    instancePath: readonly string[];
+  }): string {
+    return (
+      this.writtenText(stmt.instance)?.replace(/\s*([.,^[\]])\s*/g, "$1") ??
+      stmt.instancePath.join(".")
+    );
   }
 
   /** The text of `node` as written in the test file, comments dropped and whitespace runs as one space. */

@@ -2658,6 +2658,14 @@ export class ASTBuilder {
     if (children.assertCall) {
       return this.buildAssertCall(getFirstNode(children.assertCall)!);
     }
+    if (children.mockStatement) {
+      return this.buildMockStatement(getFirstNode(children.mockStatement)!);
+    }
+    if (children.mockVerifyStatement) {
+      return this.buildMockVerifyStatement(
+        getFirstNode(children.mockVerifyStatement)!,
+      );
+    }
     if (children.advanceTimeStatement) {
       return this.buildAdvanceTimeStatement(
         getFirstNode(children.advanceTimeStatement)!,
@@ -5597,12 +5605,22 @@ export class ASTBuilder {
     };
   }
 
-  /**
-   * Extract a qualified identifier path (Identifier.Identifier...) from a qualifiedIdentifier CST node.
-   */
-  private buildQualifiedIdentifier(cst: CstNode): string[] {
-    const children = cst.children as CstChildren;
-    return getAllTokens(children.Identifier).map((t) => t.image);
+  /** The instance a mock statement names, and its path (`[]` for a subscript, `^` for a dereference). */
+  private buildMockedInstance(children: CstChildren): {
+    instance: import("./ast.js").VariableExpression;
+    instancePath: string[];
+  } {
+    const instance = this.buildVariableExpression(
+      getFirstNode(children.variable)!,
+    );
+    const steps = (instance.accessChain ?? []).map((step) =>
+      step.kind === "field"
+        ? step.name
+        : step.kind === "subscript"
+          ? "[]"
+          : "^",
+    );
+    return { instance, instancePath: [instance.name, ...steps] };
   }
 
   /**
@@ -5632,11 +5650,9 @@ export class ASTBuilder {
     }
 
     // MOCK instance.path ;
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockFBStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }
@@ -5653,28 +5669,22 @@ export class ASTBuilder {
 
     // MOCK_VERIFY_CALL_COUNT(instance.path, count)
     if (children.MOCK_VERIFY_CALL_COUNT) {
-      const qidNode = getFirstNode(children.qualifiedIdentifier);
-      const instancePath = qidNode
-        ? this.buildQualifiedIdentifier(qidNode)
-        : [];
       const exprNode = getFirstNode(children.expression);
       const expectedCount = exprNode
         ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(cst))
         : this.createDummyLiteral(cst);
       return {
         kind: "MockVerifyCallCountStatement",
-        instancePath,
+        ...this.buildMockedInstance(children),
         expectedCount,
         sourceSpan: nodeToSourceSpan(cst),
       };
     }
 
     // MOCK_VERIFY_CALLED(instance.path)
-    const qidNode = getFirstNode(children.qualifiedIdentifier);
-    const instancePath = qidNode ? this.buildQualifiedIdentifier(qidNode) : [];
     return {
       kind: "MockVerifyCalledStatement",
-      instancePath,
+      ...this.buildMockedInstance(children),
       sourceSpan: nodeToSourceSpan(cst),
     };
   }

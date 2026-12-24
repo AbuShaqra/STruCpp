@@ -59,6 +59,7 @@ import type {
   Visibility,
   ASTNode,
   AssertCall,
+  MockStatement,
   StructInitializerExpression,
 } from "../frontend/ast.js";
 import {
@@ -1331,7 +1332,7 @@ interface ActionReceiver {
  * C++ code generator for IEC 61131-3 programs.
  */
 export class CodeGenerator {
-  private options: CodeGenOptions;
+  protected options: CodeGenOptions;
 
   /**
    * One emit bucket per output .cpp file. The codegen splits POU
@@ -10019,8 +10020,12 @@ export class CodeGenerator {
         break;
       }
       case "AssertCall":
+      case "MockFBStatement":
+      case "MockFunctionStatement":
+      case "MockVerifyCalledStatement":
+      case "MockVerifyCallCountStatement":
         // Only in test files: emitted by the test generator, nested ones too
-        for (const line of this.assertEmitter?.(stmt, indent) ?? []) {
+        for (const line of this.testStatementEmitter?.(stmt, indent) ?? []) {
           this.emit(line);
         }
         break;
@@ -15240,9 +15245,9 @@ export class CodeGenerator {
    */
   /** When set, a RETURN returns this C++ value: `true` in a TEST body, which passes. */
   protected returnValueOverride: string | undefined;
-  /** Test files: the C++ lines of an ASSERT_* met inside IF, a loop or CASE. */
-  protected assertEmitter:
-    | ((stmt: AssertCall, indent: string) => string[])
+  /** Test files: the C++ lines of an assertion or a mock statement met inside IF, a loop or CASE. */
+  protected testStatementEmitter:
+    | ((stmt: AssertCall | MockStatement, indent: string) => string[])
     | undefined;
 
   private generateReturnStatement(indent: string): void {
@@ -19892,7 +19897,7 @@ export class CodeGenerator {
   }
 
   /** {@link stringAliasBase}, stopping at a POINTER TO or REFERENCE TO alias (no text). */
-  private comparedAliasBase(name: string): string {
+  protected comparedAliasBase(name: string): string {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
@@ -25505,7 +25510,7 @@ export class CodeGenerator {
    * type is the raw value type, which a member or local declared without an
    * initializer leaves indeterminate. Empty for every other type.
    */
-  private scalarTypeInit(type: {
+  protected scalarTypeInit(type: {
     name: string;
     referenceKind?: string;
     arrayDimensions?: unknown;

@@ -113,7 +113,16 @@ END_TEST
 
 describe("words of the test syntax in an unfinished test file", () => {
   it.each([
-    ["TEST 'a' MOCK; END_TEST", "Expected `Identifier`, found `;`"],
+    [
+      "TEST 'a' MOCK; END_TEST",
+      "Expected the name of an instance after `MOCK`, found `;`",
+    ],
+    ["TEST 'a' ADVANCE_TIME(); END_TEST", "`ADVANCE_TIME` needs the time"],
+    [
+      "TEST 'a' IF TRUE THEN ASSERT_EQ 1, 2; END_IF; END_TEST",
+      "Expected `(` after `ASSERT_EQ`, found `1`",
+    ],
+    ["TEST 'a' VAR b1 : INT; END_VAR b1 b1; END_TEST", "identifier `b1`"],
     [
       "TEST 'a' VAR x : INT; END_VAR x := 1\nEND_TEST",
       "Expected `Semicolon`, found `END_TEST`",
@@ -127,4 +136,130 @@ describe("words of the test syntax in an unfinished test file", () => {
     expect(r.status).toBe(1);
     expect(r.err).toContain(message);
   });
+});
+
+describe.skipIf(!hasGpp)("mock statements", () => {
+  it("stand inside IF, CASE and loops", async () => {
+    const r = await test(
+      `${SENSOR}FUNCTION Fu : INT Fu := 1; END_FUNCTION
+`,
+      `TEST 'a' VAR f : Sn; k : INT; END_VAR
+FOR k := 1 TO 3 DO IF k = 2 THEN MOCK f; END_IF; f(); END_FOR;
+CASE k OF 4: MOCK_FUNCTION Fu RETURNS k; MOCK_VERIFY_CALLED(f); END_CASE;
+WHILE k > 0 DO MOCK_VERIFY_CALL_COUNT(f, 2); k := 0; END_WHILE;
+ASSERT_EQ(Fu(), 4);
+END_TEST
+TEST 'b' ASSERT_EQ(Fu(), 1); END_TEST
+TEST 'c' VAR f : Sn; END_VAR IF TRUE THEN MOCK_VERIFY_CALLED(f); END_IF; END_TEST
+`,
+    );
+    expect(r.out).toContain("[PASS] a");
+    expect(r.out).toContain("[PASS] b");
+    expect(r.out).toContain("MOCK_VERIFY_CALLED(f) expected TRUE, got FALSE");
+  }, 120000);
+
+  it("name an element of an ARRAY, and a path through one", async () => {
+    const r = await test(
+      `${SENSOR}FUNCTION_BLOCK C VAR ar : ARRAY[0..1] OF Sn; s2 : Sn; END_VAR ar[0](); ar[1](); s2(); END_FUNCTION_BLOCK
+PROGRAM M VAR fa : Sn; fr : ARRAY[0..1] OF Sn; END_VAR fa(); fr[0](); fr[1](); END_PROGRAM
+`,
+      `SETUP VAR sa : ARRAY[0..1] OF Sn; i : INT := 1; END_VAR MOCK sa[i]; END_SETUP
+TEST 'a' VAR c1 : C; cs : ARRAY[1..2] OF C; m1 : M; END_VAR
+MOCK c1.ar[1]; MOCK cs[2].s2; MOCK cs[2].ar[0]; MOCK m1.fr[1];
+c1(); cs[1](); cs[2](); m1(); sa[0](); sa[1]();
+ASSERT_EQ(c1.ar[1].v, 7); ASSERT_EQ(c1.ar[0].v, 1);
+ASSERT_EQ(cs[2].s2.v, 7); ASSERT_EQ(cs[1].s2.v, 1);
+ASSERT_EQ(cs[2].ar[0].v, 7); ASSERT_EQ(cs[2].ar[1].v, 1);
+ASSERT_EQ(sa[0].v, 1); ASSERT_EQ(sa[1].v, 7);
+MOCK_VERIFY_CALLED(sa[1]); MOCK_VERIFY_CALL_COUNT(cs[2].s2, 1); MOCK_VERIFY_CALLED(m1.fr[1]);
+END_TEST
+TEST 'b' VAR f : ARRAY[0..1] OF Sn; END_VAR MOCK_VERIFY_CALLED(f [ 1 ]); END_TEST
+`,
+    );
+    expect(r.out).toContain("[PASS] a");
+    expect(r.out).toContain("MOCK_VERIFY_CALLED(f[1]) expected TRUE");
+  }, 120000);
+
+  it("refuse what is no instance of a FUNCTION_BLOCK", async () => {
+    const r = await test(
+      `FUNCTION_BLOCK Sn VAR_OUTPUT v : INT; END_VAR METHOD PUBLIC Me : INT Me := 1; END_METHOD END_FUNCTION_BLOCK
+PROGRAM M VAR fa : Sn; END_VAR fa(); END_PROGRAM
+`,
+      `TEST 'a' VAR i : INT; a : ARRAY[0..2] OF Sn; b : ARRAY[0..2] OF INT; p : REF_TO Sn; f : Sn; m1 : M; t : TON; END_VAR
+MOCK f; MOCK t;
+MOCK i;
+IF TRUE THEN MOCK a; END_IF;
+MOCK b[1];
+MOCK p;
+MOCK m1;
+MOCK Sn;
+MOCK f.Me;
+MOCK_VERIFY_CALLED(f.v);
+END_TEST
+`,
+    );
+    expect(r.status).toBe(1);
+    const lines = [
+      ...r.err.matchAll(/^t\.st:(\d+):\d+: error: \S+ takes an/gm),
+    ];
+    expect(lines.map((m) => Number(m[1]))).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+});
+
+describe.skipIf(!hasGpp)("values of a test", () => {
+  it("are shown in a failure as their type writes them", async () => {
+    const r = await test(
+      `TYPE E : (ea, Eb := 5); E3 : E; LT : LTIME; END_TYPE
+FUNCTION_BLOCK B VAR_OUTPUT k : (red, Green); END_VAR END_FUNCTION_BLOCK
+`,
+      `TEST 'a' VAR r : REAL := 0.1; END_VAR ASSERT_EQ(r, REAL#0.10000001); END_TEST
+TEST 'b' VAR r : REAL := 0.3; END_VAR ASSERT_EQ(r, 0.3); END_TEST
+TEST 'c' VAR r : REAL := 16777216.0; END_VAR ASSERT_EQ(r, 16777217.5); END_TEST
+TEST 'd' VAR r : LREAL := 0.1; END_VAR ASSERT_EQ(r + 0.2, 0.3); END_TEST
+TEST 'e' VAR r : REAL := 0.3; END_VAR ASSERT_NEAR(r, 0.3, 0); END_TEST
+TEST 'f' VAR b : BOOL; END_VAR ASSERT_EQ(b, TRUE); END_TEST
+TEST 'g' VAR a : LTIME := LTIME#1s; END_VAR ASSERT_EQ(a, LTIME#2s3ns); END_TEST
+TEST 'h' VAR a : LDATE := LDATE#2020-01-01; END_VAR ASSERT_EQ(a, LDATE#2020-01-02); END_TEST
+TEST 'i' VAR a : LTOD := LTOD#11:00:00; END_VAR ASSERT_EQ(a, LTOD#12:00:00); END_TEST
+TEST 'j' VAR a : LDT := LDT#2020-01-01-12:00:00; END_VAR ASSERT_GT(a, LDT#2020-01-01-13:00:00); END_TEST
+TEST 'k' VAR e : E := Eb; END_VAR ASSERT_EQ(e, ea); END_TEST
+TEST 'l' VAR e : E3; END_VAR ASSERT_NEQ(e, ea); END_TEST
+TEST 'm' VAR e : (One, two); END_VAR ASSERT_EQ(e, two); END_TEST
+TEST 'n' VAR b1 : B; END_VAR ASSERT_EQ(b1.k, Green); END_TEST
+TEST 'o' VAR l : LT; END_VAR ASSERT_EQ(l, LTIME#5ms); END_TEST
+`,
+    );
+    const shown = [...r.out.matchAll(/ASSERT_\w+ failed: (.*)/g)];
+    expect(shown.map((m) => m[1])).toEqual([
+      "r expected 0.10000001, got 0.1",
+      "r expected 0.3, got 0.30000001192092896",
+      "r expected 16777217.5, got 16777216",
+      "r + 0.2 expected 0.3, got 0.30000000000000004",
+      "r expected 0.3 +/- 0, got 0.30000001192092896",
+      "b expected TRUE, got FALSE",
+      "a expected LTIME#2s3ns, got LTIME#1s",
+      "a expected LDATE#2020-01-02, got LDATE#2020-01-01",
+      "a expected LTOD#12:00:00, got LTOD#11:00:00",
+      "a expected > LDT#2020-01-01-13:00:00, got LDT#2020-01-01-12:00:00",
+      "e expected ea, got Eb",
+      "e should not equal ea",
+      "e expected two, got One",
+      "b1.k expected Green, got red",
+      "l expected LTIME#5ms, got LTIME#0ms",
+    ]);
+  }, 120000);
+
+  it("start from the default of an alias or a subrange", async () => {
+    const r = await test(
+      `TYPE E : (ea, Eb := 5); E3 : E; LT : LTIME; SB : INT(3..10); END_TYPE
+`,
+      `SETUP VAR se : E3; sl : LT; ss : SB; END_VAR END_SETUP
+TEST 'a' VAR e : E3; l : LT; s : SB; q : INT(2..5); END_VAR
+ASSERT_EQ(se, ea); ASSERT_EQ(sl, LTIME#0s); ASSERT_EQ(ss, 3);
+ASSERT_EQ(e, ea); ASSERT_EQ(l, LTIME#0s); ASSERT_EQ(s, 3); ASSERT_EQ(q, 2);
+END_TEST
+`,
+    );
+    expect(r.out + r.err).toContain("1 test, 1 passed, 0 failed");
+  }, 120000);
 });

@@ -21,6 +21,7 @@ import {
   defaultStringLength,
   lowerDefaultStringLength,
 } from "../semantic/string-default-length.js";
+import { respellDiagnostics } from "../semantic/declared-spellings.js";
 import type { TestFile } from "./test-model.js";
 import type { CompileError, CompileOptions, SourceSpan } from "../types.js";
 import { tokenizeTest } from "../frontend/lexer.js";
@@ -139,6 +140,7 @@ export function parseTestFile(
         pragmaHint,
       ),
     );
+    respellDiagnostics(errors, undefined, new Map([[fileName, text]]));
     return { errors };
   }
 

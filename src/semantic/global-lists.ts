@@ -989,9 +989,29 @@ export class GlobalListResolver {
       case "AdvanceTimeStatement":
         stmt.duration = ex(stmt.duration);
         break;
+      case "MockFunctionStatement":
+        stmt.returnValue = ex(stmt.returnValue);
+        break;
+      case "MockVerifyCallCountStatement":
+        stmt.expectedCount = ex(stmt.expectedCount);
+        stmt.instance = this.rewriteMocked(stmt.instance, scope);
+        break;
+      case "MockFBStatement":
+      case "MockVerifyCalledStatement":
+        stmt.instance = this.rewriteMocked(stmt.instance, scope);
+        break;
       default:
         break;
     }
+  }
+
+  /** The instance a mock statement names: a global of a list is a variable too. */
+  private rewriteMocked(
+    instance: VariableExpression,
+    scope: GlobalListScope,
+  ): VariableExpression {
+    const out = this.rewriteExpression(instance, scope);
+    return out.kind === "VariableExpression" ? out : instance;
   }
 
   /** Rewrite the children of `expr`, then `expr` itself; returns its replacement. */

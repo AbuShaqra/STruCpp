@@ -1733,6 +1733,75 @@ export class TypeChecker {
     );
   }
 
+  /** MOCK and MOCK_VERIFY_* name an instance of a FUNCTION_BLOCK. */
+  private checkMockedInstance(
+    instance: VariableExpression,
+    what: string,
+    scope: Scope,
+  ): void {
+    const before = this.errors.length;
+    const type = this.resolveExprType(instance, scope);
+    if (this.errors.length > before) return;
+    const chain = this.declaredReferenceShape(instance, scope)?.chain ?? [];
+    let found: string;
+    if (type === undefined) {
+      const what = this.mockedWithoutValue(instance, scope);
+      if (what === undefined) return;
+      found = what;
+    } else if (chain.some((kind) => kind !== "reference_to")) {
+      found = "a pointer or reference to one: dereference it with '^'";
+    } else if (type.typeKind === "array") {
+      found = "an ARRAY";
+    } else if (
+      (type.typeKind === "elementary" || type.typeKind === "functionBlock") &&
+      this.symbolTables.lookupFunctionBlock(
+        this.aliasBase(typeNameUtil(type)),
+      ) !== undefined
+    ) {
+      return;
+    } else {
+      found = typeNameUtil(type).replace(/^__INLINE_ARRAY_.*$/, "an ARRAY");
+    }
+    const at = instance.sourceSpan;
+    this.addError(
+      `${what} takes an instance of a FUNCTION_BLOCK, not ${found}`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
+  }
+
+  /** What a mock statement names that has no value: a METHOD, a type or a PROGRAM. */
+  private mockedWithoutValue(
+    instance: VariableExpression,
+    scope: Scope,
+  ): string | undefined {
+    const steps = instance.accessChain ?? [];
+    const last = steps[steps.length - 1];
+    if (last === undefined) {
+      const kind = scope.lookup(instance.name)?.kind;
+      if (kind === "program") return `PROGRAM ${instance.name}`;
+      return kind === "type" || kind === "functionBlock"
+        ? "the name of a type"
+        : undefined;
+    }
+    if (last.kind !== "field") return undefined;
+    const owner = this.resolveExprType(
+      {
+        ...instance,
+        fieldAccess: instance.fieldAccess.slice(0, -1),
+        accessChain: steps.slice(0, -1),
+      },
+      scope,
+    );
+    if (owner === undefined) return undefined;
+    const block = this.aliasBase(typeNameUtil(owner));
+    return this.findMethodDeclaration(block, last.name) !== undefined ||
+      this.libraryMethodOf(block, last.name) !== undefined
+      ? `the METHOD '${last.name}'`
+      : undefined;
+  }
+
   /** The value a mocked FUNCTION returns: checked as the FUNCTION's own store of its result. */
   private checkMockedResult(mock: MockFunctionStatement, scope: Scope): void {
     const upper = mock.functionName.toUpperCase();
@@ -23856,7 +23925,7 @@ export class TypeChecker {
 
   private checkStatementKind(stmt: Statement, scope: Scope): void {
     if (this.testBody) {
-      const test = stmt as TestStatement;
+      const test = stmt;
       switch (test.kind) {
         case "AssertCall":
           this.checkAssertion(test, scope);
@@ -23872,7 +23941,18 @@ export class TypeChecker {
         case "MockFunctionStatement":
           this.checkMockedResult(test, scope);
           return;
+        case "MockFBStatement":
+          this.checkMockedInstance(test.instance, "MOCK", scope);
+          return;
+        case "MockVerifyCalledStatement":
+          this.checkMockedInstance(test.instance, "MOCK_VERIFY_CALLED", scope);
+          return;
         case "MockVerifyCallCountStatement":
+          this.checkMockedInstance(
+            test.instance,
+            "MOCK_VERIFY_CALL_COUNT",
+            scope,
+          );
           this.resolveExprType(test.expectedCount, scope);
           this.refuseTestValue(
             test.expectedCount,
@@ -44298,6 +44378,10 @@ const STATEMENT_KINDS: ReadonlySet<string> = new Set<Statement["kind"]>([
   "DeleteStatement",
   "AssertCall",
   "AdvanceTimeStatement",
+  "MockFBStatement",
+  "MockFunctionStatement",
+  "MockVerifyCalledStatement",
+  "MockVerifyCallCountStatement",
 ]);
 
 const isStatementNode = (node: unknown): boolean =>

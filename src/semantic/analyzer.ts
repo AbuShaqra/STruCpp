@@ -52,7 +52,7 @@ import type {
   LiteralExpression,
   MethodCallExpression,
   MethodDeclaration,
-  MockFunctionStatement,
+  MockFBStatement,
   NewExpression,
   PropertyDeclaration,
   TypeDeclaration,
@@ -249,6 +249,7 @@ import {
 } from "./located-addresses.js";
 import {
   respellDiagnostics,
+  testInlineEnumerators,
   spellingsOf,
   testFileSpellings,
 } from "./declared-spellings.js";
@@ -8591,6 +8592,10 @@ export class SemanticAnalyzer {
         walk(stmt.duration);
       } else if (stmt.kind === "AssertCall") {
         for (const arg of stmt.args) walk(arg);
+      } else if (stmt.kind === "MockFunctionStatement") {
+        walk(stmt.returnValue);
+      } else if (stmt.kind === "MockVerifyCallCountStatement") {
+        walk(stmt.expectedCount);
       } else if (stmt.kind === "CaseStatement") {
         for (const element of stmt.cases) {
           for (const label of element.labels) {
@@ -11257,6 +11262,17 @@ export class SemanticAnalyzer {
         case "AdvanceTimeStatement":
           this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
           break;
+        case "MockFunctionStatement":
+          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
+          break;
+        case "MockVerifyCallCountStatement":
+          this.checkExpressionForUndeclaredVars(stmt.instance, scope, ctx);
+          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
+          break;
+        case "MockFBStatement":
+        case "MockVerifyCalledStatement":
+          this.checkExpressionForUndeclaredVars(stmt.instance, scope, ctx);
+          break;
         case "ForStatement":
           if (!this.listRefused.has(stmt)) {
             this.checkNameDeclared(
@@ -12473,15 +12489,7 @@ export class SemanticAnalyzer {
     for (const tc of testFile.testCases) {
       varBlockNames(tc.varBlocks, testDeclaredNames);
     }
-    for (const typeDecl of testFile.inlineTypes ?? []) {
-      if (typeDecl.definition.kind !== "EnumDefinition") continue;
-      for (const member of typeDecl.definition.members) {
-        testDeclaredNames.push({
-          name: member.name,
-          span: member.sourceSpan,
-        });
-      }
-    }
+    testDeclaredNames.push(...testInlineEnumerators(testFile));
     this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
     this.qualifiedOnlyInternalNames.clear();
@@ -12694,7 +12702,7 @@ export class SemanticAnalyzer {
       );
       this.walkTestStatementsForUndeclaredVars(testFile.setup.body, setupScope);
       this.validateStatementsForConstantAssignment(
-        testFile.setup.body as Statement[],
+        testFile.setup.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.setup.body, setupScope);
@@ -12709,7 +12717,7 @@ export class SemanticAnalyzer {
         setupScope,
       );
       this.validateStatementsForConstantAssignment(
-        testFile.teardown.body as Statement[],
+        testFile.teardown.body,
         setupScope,
       );
       this.refuseConstantInstanceCalls(testFile.teardown.body, setupScope);
@@ -12836,10 +12844,7 @@ export class SemanticAnalyzer {
       this.checkTestInitialValueNames(tc.varBlocks, testScope, sourceAst);
       this.walkTestStatementsForUndeclaredVars(tc.body, testScope);
       // A CONSTANT global, of a list or a CONFIGURATION, is not written
-      this.validateStatementsForConstantAssignment(
-        tc.body as Statement[],
-        testScope,
-      );
+      this.validateStatementsForConstantAssignment(tc.body, testScope);
       this.refuseConstantInstanceCalls(tc.body, testScope);
       this.refuseTestConstantExternals(tc.varBlocks, sourceAst);
       this.checkTestMemberAccess(
@@ -13037,7 +13042,7 @@ export class SemanticAnalyzer {
     ): void => {
       const s = listScope(scope);
       resolver.rewriteDeclarations(blocks, s);
-      resolver.rewriteStatements(body as Statement[], s);
+      resolver.rewriteStatements(body, s);
     };
     if (testFile.setup) {
       rewrite(testFile.setup.varBlocks, testFile.setup.body, setupScope);
@@ -13537,11 +13542,28 @@ export class SemanticAnalyzer {
     inherited: readonly TestStatement[] = [],
   ): void {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
-    const mocked = [...inherited, ...stmts].flatMap((stmt) =>
-      stmt.kind === "MockFBStatement"
-        ? [stmt.instancePath.map((p) => p.toUpperCase())]
-        : [],
-    );
+    const mocked: string[][] = [];
+    // What a mock statement names is no access to a member
+    const named = new Set<ASTNode>();
+    walkRoots([...inherited, ...stmts], (node) => {
+      if (
+        node.kind !== "MockFBStatement" &&
+        node.kind !== "MockVerifyCalledStatement" &&
+        node.kind !== "MockVerifyCallCountStatement"
+      ) {
+        return;
+      }
+      const mock = node as MockFBStatement;
+      named.add(mock.instance);
+      if (mock.kind === "MockFBStatement") {
+        // A dereferenced step is no name of its own on the path
+        mocked.push(
+          mock.instancePath
+            .filter((p) => p !== "^")
+            .map((p) => p.toUpperCase()),
+        );
+      }
+    });
     const onMockPath = (path: string[]): boolean =>
       mocked.some(
         (m) =>
@@ -13557,11 +13579,8 @@ export class SemanticAnalyzer {
           return [stmt.returnValue];
         case "MockVerifyCallCountStatement":
           return [stmt.expectedCount];
-        case "MockFBStatement":
-        case "MockVerifyCalledStatement":
-          return [];
         default:
-          return [stmt as ASTNode];
+          return [stmt];
       }
     });
     const writes = new Set<Expression>();
@@ -13632,7 +13651,7 @@ export class SemanticAnalyzer {
     };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
+        if (node.kind !== "VariableExpression" || named.has(node)) return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
         const steps =
@@ -13664,7 +13683,6 @@ export class SemanticAnalyzer {
           }
           if (refs > 0) return;
           if (step.kind === "subscript") {
-            // An element is no instance a MOCK names
             if (sourceAst === undefined) return;
             let next = shape.element;
             if (next === undefined) {
@@ -14232,55 +14250,12 @@ export class SemanticAnalyzer {
       : this.resolveVarType(name);
   }
 
-  /**
-   * Walk test statements checking for undeclared variable usage.
-   * Handles test-specific statement kinds (AssertCall, AdvanceTime, Mock*).
-   */
+  /** Walk test statements checking for undeclared variable usage. */
   private walkTestStatementsForUndeclaredVars(
     stmts: TestStatement[],
     scope: Scope,
   ): void {
-    const ctx: UndeclaredVarContext = { checkContinue: true };
-    for (const stmt of stmts) {
-      switch (stmt.kind) {
-        case "AssertCall":
-          this.checkAssertCall(stmt, scope, ctx);
-          break;
-        case "AdvanceTimeStatement":
-          this.checkExpressionForUndeclaredVars(stmt.duration, scope, ctx);
-          break;
-        case "MockFunctionStatement":
-          this.validateMockFunction(stmt);
-          this.checkExpressionForUndeclaredVars(stmt.returnValue, scope, ctx);
-          break;
-        case "MockVerifyCallCountStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          this.checkExpressionForUndeclaredVars(stmt.expectedCount, scope, ctx);
-          break;
-        case "MockFBStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          break;
-        case "MockVerifyCalledStatement":
-          this.validateMockInstancePath(
-            stmt.instancePath,
-            stmt.sourceSpan,
-            scope,
-          );
-          break;
-        default:
-          // Regular Statement — delegate to existing walker
-          this.walkStatementsForUndeclaredVars([stmt as Statement], scope, ctx);
-          break;
-      }
-    }
+    this.walkStatementsForUndeclaredVars(stmts, scope, { checkContinue: true });
   }
 
   /**
@@ -14333,42 +14308,6 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Validate MOCK_FUNCTION target exists in global scope or std function registry.
-   */
-  private validateMockFunction(stmt: MockFunctionStatement): void {
-    const name = stmt.functionName.toUpperCase();
-    const inGlobal = this.symbolTables.globalScope.lookup(name);
-    const inStd = this.stdRegistry.isStandardFunction(name);
-    if (!inGlobal && !inStd) {
-      this.addWarning(
-        `Unknown function '${stmt.functionName}' in MOCK_FUNCTION statement`,
-        stmt.sourceSpan.startLine,
-        stmt.sourceSpan.startCol,
-      );
-    }
-  }
-
-  /**
-   * Validate that the first segment of a MOCK/MOCK_VERIFY instance path is a declared variable.
-   */
-  private validateMockInstancePath(
-    instancePath: string[],
-    span: SourceSpan,
-    scope: Scope,
-  ): void {
-    if (instancePath.length === 0) return;
-    const rootName = instancePath[0]!.toUpperCase();
-    const found = scope.lookup(rootName);
-    if (!found) {
-      this.addWarning(
-        `Unknown variable '${instancePath[0]}' in MOCK statement`,
-        span.startLine,
-        span.startCol,
-      );
-    }
-  }
-
-  /**
    * Add a warning message.
    * Used in Phase 3+ for semantic validation warnings.
    */
@@ -14404,7 +14343,7 @@ function walkRoots(
 }
 
 /** The values a statement of a test file only takes. */
-function testStatementValues(stmt: Statement | TestStatement): Expression[] {
+function testStatementValues(stmt: Statement): Expression[] {
   switch (stmt.kind) {
     case "AssertCall":
       return stmt.args;
