@@ -8078,28 +8078,34 @@ export class TypeChecker {
       return undefined;
     }
     return this.selectedPointerType(
-      stripEnEno([...call.arguments]).slice(1),
+      stripEnEno([...call.arguments])
+        .slice(1)
+        .filter((arg) => !arg.isOutput)
+        .map((arg) => arg.value),
       scope,
     );
   }
 
   /** The pointer or REF_TO type SEL/MUX `inputs` select (a REF_TO input's first). */
   private selectedPointerType(
-    inputs: readonly Argument[],
+    inputs: readonly Expression[],
     scope: Scope,
   ): AccessType | undefined {
     const userAdr = this.findUserFunction("ADR") !== undefined;
     let pointer: AccessType | undefined;
-    for (const arg of inputs) {
-      if (arg.isOutput || isAdrCall(arg.value, userAdr)) continue;
+    for (const value of inputs) {
+      if (isAdrCall(value, userAdr)) continue;
       if (
-        unparenthesized(arg.value).kind !== "RefExpression" &&
-        this.selectionPointerSignature(arg.value, scope) === undefined
+        unparenthesized(value).kind !== "RefExpression" &&
+        this.selectionPointerSignature(value, scope) === undefined
       ) {
         continue;
       }
-      let type = this.selectionAccessType(arg.value, scope);
+      let type =
+        this.selectionAccessType(value, scope) ??
+        this.selectionResultAccessType(unparenthesized(value), scope);
       if (type === undefined) continue;
+      type = this.expandAccessAlias(type);
       // A REFERENCE TO a pointer is used as the pointer
       const levels = accessLevels(type);
       if (levels[0] === "reference_to" && levels.length > 1) {
@@ -12098,6 +12104,14 @@ export class TypeChecker {
       const type = arg.value.resolvedType;
       if (type?.typeKind !== "enum") continue;
       if (oneEnum && values.includes(arg)) continue;
+      // A POINTER TO or REF_TO the enumeration is an address, not its value
+      const inner = unparenthesized(arg.value);
+      if (
+        this.isRefToValue(inner, scope) ||
+        this.isPointerToValue(inner, scope)
+      ) {
+        continue;
+      }
       const base = this.enumBaseElementary(type);
       if (base === undefined) continue;
       // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base
@@ -39659,7 +39673,10 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     // `SEL(g, p, ADR(x))`: typed as `p` is, by its target, whatever the order
-    const selected = this.selectedPointerType(values, scope);
+    const selected = this.selectedPointerType(
+      values.filter((a) => !a.isOutput).map((a) => a.value),
+      scope,
+    );
     if (selected !== undefined && accessLevels(selected).length === 1) {
       const target = this.resolveNamedType(selected.name);
       if (target !== undefined) return target;
@@ -40718,7 +40735,16 @@ export class TypeChecker {
             this.selectionAddressSignature(v, scope, true)
           )?.startsWith("POINTER TO ") === true,
       );
-    if (!address) return;
+    if (!address) {
+      const type = this.selectedPointerType(values, scope);
+      if (type === undefined || accessLevels(type)[0] !== "ref_to") return;
+      for (const v of values) {
+        if (!isNullLiteral(v)) continue;
+        (unparenthesized(v) as LiteralExpression).nullOf =
+          this.expandAccessAlias(type);
+      }
+      return;
+    }
     for (const v of values) {
       if (!isNullLiteral(v)) continue;
       const literal = unparenthesized(v) as LiteralExpression;
@@ -40757,7 +40783,12 @@ export class TypeChecker {
       return true;
     }
     // Declared types where every input has one, else the expression shapes
-    const exact = values.map((v) => this.selectionKey(v, scope));
+    const isReferenceNull = (v: Expression): boolean =>
+      isNullLiteral(v) &&
+      (unparenthesized(v) as LiteralExpression).nullOf !== undefined;
+    const exact = values
+      .filter((v) => !isReferenceNull(v))
+      .map((v) => this.selectionKey(v, scope));
     const legacy = exact.every((k) => k !== undefined) ? undefined : true;
     const pointerSignatures = values.map((v) =>
       this.selectionPointerSignature(v, scope, legacy),
@@ -40779,6 +40810,7 @@ export class TypeChecker {
       (value, i) =>
         nested[i] ??
         pointerSignatures[i] ??
+        (isReferenceNull(value) ? first : undefined) ??
         (first.startsWith("POINTER TO ") && this.selectsAsAddress(value, scope)
           ? first
           : undefined) ??

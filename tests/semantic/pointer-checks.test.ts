@@ -222,6 +222,19 @@ p := REF(a);
 r := p^[1];
 END_PROGRAM`,
   },
+  {
+    name: "refuses NULL beside references of two types and beside an integer",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: [
+      "3: 'MUX' mixes REF_TO INT and REF_TO REAL and REF_TO INT; a selection takes one type",
+      "4: 'SEL' mixes REF_TO INT and INT; a selection takes one type",
+    ],
+    source: `PROGRAM Main
+VAR p : REF_TO INT; q : REF_TO REAL; g : BOOL; END_VAR
+p := MUX(1, p, q, NULL);
+p := SEL(g, p, 5);
+END_PROGRAM`,
+  },
 ];
 
 describe("pointer and reference refusals", () => {

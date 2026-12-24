@@ -611,6 +611,80 @@ q := ADR(w); q^ := b.M(); IF w = b.P THEN r := 1; END_IF; w := 0; q^ := b.P; IF 
 END_PROGRAM
 `,
   },
+  {
+    name: "selects a REF_TO beside NULL",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+PROGRAM Main
+VAR p,q : REF_TO INT; x : INT := 7; r : INT; g : BOOL; END_VAR
+p := REF(x); q := SEL(g, p, NULL); r := q^; q := SEL(TRUE, p, NULL); IF q <> NULL THEN r := 0; END_IF;
+q := SEL(g, NULL, p); IF q <> NULL THEN r := 0; END_IF; q := SEL(TRUE, NULL, p); IF q <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "takes NULL among the inputs of MUX",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+PROGRAM Main
+VAR p,q : REF_TO INT; x : INT := 7; r : INT; k : INT := 1; END_VAR
+p := REF(x); q := MUX(k, NULL, p); r := q^; q := MUX(0, NULL, p); IF q <> NULL THEN r := 0; END_IF; q := MUX(2, p, p, NULL); IF q <> NULL THEN r := 0; END_IF; q := MUX(2, NULL, NULL, p); IF q <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "selects by named inputs",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+PROGRAM Main
+VAR p,q : REF_TO INT; x : INT := 7; r : INT; g : BOOL; END_VAR
+p := REF(x); q := SEL(G := g, IN0 := p, IN1 := NULL); r := q^; q := SEL(G := NOT g, IN0 := NULL, IN1 := REF(x)); IF q <> p THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "nests selections with NULL",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+PROGRAM Main
+VAR p,q : REF_TO INT; x : INT := 7; r : INT; g : BOOL; END_VAR
+p := REF(x); q := SEL(g, SEL(g, p, NULL), NULL); r := q^; q := SEL(g, (NULL), SEL(g, NULL, p)); IF q <> NULL THEN r := 0; END_IF; IF SEL(g, p, NULL) = NULL THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "selects REF, a returned REF_TO and passes the selection",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+FUNCTION F : REF_TO INT VAR_IN_OUT x : INT; END_VAR F := REF(x); END_FUNCTION
+FUNCTION G : INT VAR_INPUT p : REF_TO INT; END_VAR IF p = NULL THEN G := 0; ELSE G := p^; END_IF; END_FUNCTION
+PROGRAM Main
+VAR q : REF_TO INT; x : INT := 7; r : INT; g : BOOL; END_VAR
+q := SEL(g, REF(x), NULL); r := q^; q := SEL(g, F(x), NULL); IF q^ <> 7 THEN r := 0; END_IF; IF G(SEL(g, q, NULL)) <> 7 THEN r := 0; END_IF; IF G(SEL(NOT g, q, NULL)) <> 0 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "selects references to every kind of type beside NULL",
+    options: [DEFAULT, IEC3, TWINCAT],
+    result: "7",
+    source: `
+TYPE S : STRUCT a : INT; p : REF_TO INT; END_STRUCT; E : (A, B); A2 : ARRAY[0..1] OF INT; LP : REF_TO INT; SR : INT(0..9); END_TYPE
+FUNCTION_BLOCK FB VAR_INPUT i : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : S; ps : REF_TO S; e : E; pe : REF_TO E; a : A2; pa : REF_TO A2; l : LP; f : FB; pf : REF_TO FB; st : STRING; pst : REF_TO STRING; sr : SR; psr : REF_TO SR; ae : ARRAY[0..1] OF REF_TO INT; pl : REF_TO LREAL; pp : REF_TO REF_TO INT; x : INT := 7; r : INT; g : BOOL; END_VAR
+ps := SEL(g, REF(s), NULL); pe := SEL(g, REF(e), NULL); pe := SEL(g, pe, NULL); pa := SEL(g, REF(a), NULL); pa := SEL(g, pa, NULL); ps := SEL(g, ps, NULL);
+l := SEL(g, REF(x), NULL); l := SEL(g, l, NULL); pf := SEL(g, REF(f), NULL); pf := SEL(g, pf, NULL); pst := SEL(g, REF(st), NULL); pst := SEL(g, pst, NULL); psr := SEL(g, REF(sr), NULL); psr := SEL(g, psr, NULL);
+ae[1] := l; ae[0] := SEL(g, ae[1], NULL); s.p := SEL(g, ae[0], NULL); s.p := SEL(g, s.p, NULL); l := SEL(g, ps^.p, NULL); pp := SEL(g, REF(l), NULL); pp := SEL(g, pp, NULL); l := SEL(g, pp^, NULL);
+r := l^;
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {

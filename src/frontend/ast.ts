@@ -1407,6 +1407,8 @@ export interface LiteralExpression extends TypedNode {
   typePrefix?: string;
   /** Set by the type checker: a `0` stored in an interface (feature interface_zero), emitted as NULL. */
   asNull?: boolean;
+  /** Set by the type checker: the REF_TO type a NULL has beside one in SEL or MUX. */
+  nullOf?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**

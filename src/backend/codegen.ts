@@ -15990,7 +15990,9 @@ export class CodeGenerator {
       case "LDATE_AND_TIME":
         return temporalLiteralCpp(expr.literalType, String(expr.value))!;
       case "NULL":
-        return "IEC_NULL";
+        return expr.nullOf === undefined
+          ? "IEC_NULL"
+          : `${this.mapTypeRefToCpp(expr.nullOf)}(IEC_NULL)`;
       default:
         return String(expr.value);
     }
