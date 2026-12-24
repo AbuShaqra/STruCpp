@@ -4422,7 +4422,6 @@ export class SemanticAnalyzer {
       depth === 0 &&
       elementArray !== undefined &&
       shape.dims.length > 1 &&
-      shape.dims.length <= 3 &&
       literal.listForm === "flat" &&
       literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
     ) {

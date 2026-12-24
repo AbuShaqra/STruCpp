@@ -1469,6 +1469,11 @@ export interface ArrayLiteralExpression extends TypedNode {
    * themselves arrays (not the rows of a multi-dimensional array).
    */
   elementsAreArrays?: true;
+  /**
+   * Set on the lists of an ARRAY of four dimensions or more, which C++ holds
+   * as nested one-dimensional arrays: the dimensions from this list down.
+   */
+  nestedRank?: number;
   /** Written as `[]`; needs feature empty_array_literals. */
   emptyLiteral?: true;
   /**

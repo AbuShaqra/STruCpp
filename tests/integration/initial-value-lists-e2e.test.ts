@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Initial values and type defaults: lists of ARRAYs of any rank, of library
+ * types and of test files, and what they are padded with.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import type { CompileResult } from "../../src/types.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+const FEATURES = (
+  JSON.parse(
+    fs.readFileSync(
+      new URL("../../dialects/twincat3.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features.map((f) => `+${f.replace(/^\+/, "")}`);
+
+const RANK_4 = "ARRAY[0..1,0..1,0..1,0..1]";
+
+const TYPES = `TYPE D : INT := 7; END_TYPE
+TYPE SR : INT(2..9); END_TYPE
+TYPE TA : ARRAY[0..1] OF D; END_TYPE
+TYPE P : STRUCT w : INT := 3; f : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+`;
+
+interface Case {
+  name: string;
+  /** Compiled with the program, and once more as a library of its own. */
+  shared: string;
+  program: string;
+  expected: string;
+}
+
+const CASES: readonly Case[] = [
+  {
+    name: "four dimensions, padded with the element's default",
+    shared: `${TYPES}TYPE T4 : ${RANK_4} OF D; END_TYPE
+TYPE T4I : ${RANK_4} OF D := [1]; END_TYPE
+`,
+    program: `PROGRAM Main
+VAR a : ${RANK_4} OF D := [1]; b : T4 := [2]; c : T4I; d : T4; e : ${RANK_4} OF SR := [5]; f : ${RANK_4} OF D := [[[[1],[2]]],[[[3]]]];
+r : ARRAY[0..12] OF DINT; END_VAR
+r[0] := a[0,0,0,0]; r[1] := a[0,0,0,1]; r[2] := a[1,1,1,1]; r[3] := b[0,0,0,1]; r[4] := c[0,0,0,0]; r[5] := c[1,1,1,1]; r[6] := d[0,1,0,0];
+r[7] := e[1,1,1,1]; r[8] := f[0,0,0,0]; r[9] := f[0,0,0,1]; r[10] := f[0,0,1,0]; r[11] := f[1,0,0,0]; r[12] := f[1,1,1,1];
+END_PROGRAM
+`,
+    expected: "1 7 7 7 1 7 7 2 1 7 2 3 7",
+  },
+  {
+    name: "short rows of four and five dimensions without a default",
+    shared: TYPES,
+    program: `PROGRAM Main
+VAR a : ${RANK_4} OF INT := [[[[1],[2]]],[[[3]]]]; b : ARRAY[0..1,0..0,0..1,0..1,1..2] OF INT := [[[[[1],[2,3]]]],[[[[4]]]]]; c : ${RANK_4} OF P := [[[[(f := [1])],[(w := 5)]]],[[[(w := 6)]]]];
+r : ARRAY[0..9] OF DINT; END_VAR
+r[0] := a[0,0,0,0]; r[1] := a[0,0,0,1]; r[2] := a[0,0,1,0]; r[3] := a[1,0,0,0]; r[4] := b[0,0,0,1,2]; r[5] := b[1,0,0,0,1];
+r[6] := c[0,0,0,0].w; r[7] := c[0,0,1,0].w; r[8] := c[1,0,0,0].w; r[9] := c[1,1,1,1].f[1];
+END_PROGRAM
+`,
+    expected: "1 0 2 3 3 4 3 5 6 7",
+  },
+  {
+    name: "four dimensions of arrays",
+    shared: TYPES,
+    program: `PROGRAM Main
+VAR a : ${RANK_4} OF TA := [[1],[2,3]]; b : ${RANK_4} OF TA := [[[[[1]],[[2,3]]]]]; r : ARRAY[0..6] OF DINT; END_VAR
+r[0] := a[0,0,0,0][0]; r[1] := a[0,0,0,0][1]; r[2] := a[0,0,0,1][1]; r[3] := a[1,1,1,1][1]; r[4] := b[0,0,0,0][1]; r[5] := b[0,0,1,0][1]; r[6] := b[1,1,1,1][0];
+END_PROGRAM
+`,
+    expected: "1 7 3 7 7 3 7",
+  },
+  {
+    name: "four dimensions in members, constants, FUNCTIONs and METHODs",
+    shared: `${TYPES}TYPE H : STRUCT q : ${RANK_4} OF D := [4]; z : ${RANK_4} OF D; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : ${RANK_4} OF D := [[[[1]]],[[[2]]]]; END_VAR
+VAR_GLOBAL g : ${RANK_4} OF D := [1, 2]; END_VAR
+FUNCTION F : DINT
+VAR a : ${RANK_4} OF D := [1]; END_VAR
+F := a[0,0,0,0] * 10 + a[1,0,0,0];
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR PUBLIC q : ${RANK_4} OF D := [[[[5]]]]; END_VAR
+METHOD M : DINT
+VAR a : ${RANK_4} OF D := [[[[2]]]]; END_VAR
+M := a[0,0,0,0] * 10 + a[1,0,0,0];
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+    program: `PROGRAM Main
+VAR x : INT := K[1,0,0,0]; y : INT := K[1,1,1,1]; h : H; b : FB; r : ARRAY[0..8] OF DINT; END_VAR
+r[0] := x; r[1] := y; r[2] := g[0,0,0,1]; r[3] := g[1,0,0,1]; r[4] := F(); r[5] := b.M(); r[6] := b.q[1,1,1,1]; r[7] := h.q[0,0,0,1]; r[8] := h.z[1,1,1,1];
+END_PROGRAM
+`,
+    expected: "2 7 2 7 17 27 7 7 7",
+  },
+  {
+    name: "rows of one STRUCT each",
+    shared: TYPES,
+    program: `PROGRAM Main
+VAR v : P := (w := 5); i : INT := 6; a : ARRAY[0..1,0..1] OF P := [[(w := 1)],[(w := 2)]]; b : ARRAY[0..1,0..1] OF P := [[v],[v]]; c : ARRAY[0..1,0..1] OF INT := [[i],[i + 1]];
+r : ARRAY[0..4] OF DINT; END_VAR
+r[0] := a[1,0].w; r[1] := a[1,1].w; r[2] := b[1,0].w; r[3] := b[0,1].w; r[4] := c[1,0];
+END_PROGRAM
+`,
+    expected: "2 3 5 3 7",
+  },
+];
+
+function library(source: string): StlibArchive {
+  const built = compileStlib([{ fileName: "LA.st", source }], {
+    name: "LA",
+    version: "1.0.0",
+    namespace: "la",
+    features: FEATURES,
+  });
+  expect(built.errors).toEqual([]);
+  return loadStlibArchive(
+    JSON.parse(JSON.stringify(built.archive)) as StlibArchive,
+  );
+}
+
+function build(source: string, libraries: StlibArchive[] = []): CompileResult {
+  return compile(source, {
+    features: FEATURES,
+    headerFileName: "generated.hpp",
+    libraries,
+  });
+}
+
+const errorsOf = (source: string): string[] =>
+  build(source).errors.map((e) => e.message);
+
+describe("Initial value lists that do not fit", () => {
+  it("refuses too many values and unfinished nesting in four dimensions", () => {
+    const errors = errorsOf(`${TYPES}PROGRAM Main
+VAR a : ${RANK_4} OF D := [[[[1,2,3]]]]; b : ${RANK_4} OF D := [[1],[2]]; END_VAR
+END_PROGRAM
+`);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toMatch(/'a' has 3 values but the array holds 2/);
+    expect(errors[1]).toMatch(/'b' stops nesting at level 2/);
+  });
+});
+
+describe.skipIf(!hasGpp)("Initial value lists (g++)", () => {
+  let tempDir: string;
+  let pchPath: string;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-lists-"));
+    pchPath = createPCH(tempDir);
+  }, 120_000);
+  afterAll(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.each(
+    CASES.flatMap((c, i) => [
+      { ...c, id: `c${i}s`, where: "the sources" },
+      { ...c, id: `c${i}l`, where: "a library" },
+    ]),
+  )(
+    "$name, types from $where",
+    ({ shared, program, expected, id, where }) => {
+      const r =
+        where === "a library"
+          ? build(program, [library(shared)])
+          : build(shared + program);
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      const out = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: id,
+        mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  for (auto& v : p.R) std::cout << v.get() << " ";
+}
+`,
+      });
+      expect(out.trim()).toBe(expected);
+    },
+    180_000,
+  );
+});

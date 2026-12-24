@@ -915,8 +915,7 @@ function subrangeLow(
 
 /**
  * `{fill}`: every element of an array of `shape` at its element default.
- * Undefined when the element has none, or for more than three dimensions
- * (those nest arrays of arrays).
+ * Undefined when the element has none.
  */
 function arrayFill(
   shape: ArrayShape,
@@ -924,7 +923,6 @@ function arrayFill(
   span: VarDeclaration["sourceSpan"],
   depth = 0,
 ): ArrayLiteralExpression | undefined {
-  if (shape.dims.length > 3) return undefined;
   const element = elementDefault(shape.element, shapes, span, depth);
   if (element === undefined) return undefined;
   return {
@@ -932,6 +930,7 @@ function arrayFill(
     sourceSpan: span,
     elements: [element],
     fill: true,
+    ...(shape.dims.length > 3 ? { nestedRank: shape.dims.length } : {}),
     ...(element.kind === "ArrayLiteralExpression"
       ? { elementsAreArrays: true as const }
       : {}),
@@ -956,7 +955,6 @@ function completePartial(
     lit.fill === true ||
     lit.fillRest !== undefined ||
     lit.elements.length === 0 ||
-    shape.dims.length > 3 ||
     depth > MAX_ALIAS_DEPTH
   ) {
     return;
@@ -989,6 +987,7 @@ function completePartial(
     const out = flattenRows(lit, shape.dims, element);
     if (out === undefined) return;
     writtenRows.set(lit, lit.elements);
+    if (rank > 3) lit.nestedRank = rank;
     lit.elements = out;
     lit.listForm = "flat";
     if (inner !== undefined) lit.elementsAreArrays = true;

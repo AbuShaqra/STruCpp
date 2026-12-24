@@ -4601,17 +4601,17 @@ export class TypeChecker {
         if (own !== undefined) this.initializerLevels.set(e, own);
         if (element) this.classifyLists(element, e, scope);
       }
-      // A container of four dimensions or more is nested ones, built row by row
+      if (rank > 3 && form === "rows") list.nestedRank = above + 1;
       if (
         above === 0 &&
         form !== undefined &&
         elementLevels > 0 &&
-        rank <= 3 &&
         list.elements.every((e) => e.kind === "ArrayLiteralExpression")
       ) {
         list.elementsAreArrays = true;
       }
     };
+    if (rank > 3) value.nestedRank = rank;
     visit(value, form === "rows" ? rank - 1 : 0);
   }
 
