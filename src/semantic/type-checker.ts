@@ -33733,9 +33733,9 @@ export class TypeChecker {
    * A VAR_IN_OUT POINTER TO T or REF_TO T given a value, not an address: a
    * REFERENCE TO or a variable of a known type that is no address-width
    * integer (its value would be copied into the pointer), or a pointer to
-   * another known type that is not derived from T. Refused; a REF_TO in-out
-   * given a reference or pointer is left to validateReferenceValue. Returns
-   * true when it refused the argument.
+   * another known type, one derived from T included. Refused; a REF_TO in-out
+   * given another reference or pointer is left to validateReferenceValue.
+   * Returns true when it refused the argument.
    */
   private checkPointerInOut(
     input: CallInput,
@@ -33773,14 +33773,21 @@ export class TypeChecker {
       }
       what = `of type ${argType.name.toUpperCase()}`;
     } else if (kind === "ref_to") {
-      return false;
+      // A derived block's REF_TO is assignable, but the callee may store a base's
+      if (
+        argKind !== "ref_to" ||
+        this.aliasBase(target) === argBase ||
+        !this.fbReferenceDerived(target, argType.name)
+      ) {
+        return false;
+      }
+      what = `a REF_TO ${argType.name.toUpperCase()}`;
     } else if (argKind === "reference_to") {
       if (addressFit(argBase, this.ast?.types ?? []) === "wide") return false;
       what = `a REFERENCE TO ${argType.name.toUpperCase()}`;
     } else if (
       canonicalElementaryName(this.aliasBase(target)) ===
-        canonicalElementaryName(argBase) ||
-      this.fbReferenceDerived(target, argType.name)
+      canonicalElementaryName(argBase)
     ) {
       return false;
     } else {
@@ -33936,6 +33943,11 @@ export class TypeChecker {
     return refuse();
   }
 
+  /** Two names of one block; true too where either is unknown. A pointer in-out takes no derived one: the callee may store the base's address. */
+  private isSameBlock(a: string, b: string): boolean {
+    return this.isBlockOrBase(a, b) && this.isBlockOrBase(b, a);
+  }
+
   /** Block `arg` is block `param`, by any of its names, or derives from it. */
   private isBlockOrBase(param: string, arg: string): boolean {
     if (this.fbReferenceDerived(param, arg)) return true;
@@ -33996,18 +34008,18 @@ export class TypeChecker {
       (p.chain.length === 1 &&
         target.kind === "block" &&
         given.kind === "block" &&
-        this.isBlockOrBase(target.name, given.name))
+        this.isSameBlock(target.name, given.name))
     );
   }
 
-  /** Two pointers to different composite types, or to an ARRAY and another value. */
+  /** Two pointers to different composite types, a derived block included, or to an ARRAY and another value. */
   private pointeesDiffer(param: AccessType, arg: AccessType): boolean {
     const p = this.pointeeOf(param);
     const a = this.pointeeOf(arg);
     if (p.kind === undefined || a.kind === undefined) return false;
     if (p.kind === "array" || a.kind === "array") return p.kind !== a.kind;
     if (p.kind === "block" && a.kind === "block") {
-      return !this.isBlockOrBase(p.name, a.name);
+      return !this.isSameBlock(p.name, a.name);
     }
     const composite = (k: InOutValueKind): boolean =>
       k === "block" || k === "struct";
@@ -34016,7 +34028,7 @@ export class TypeChecker {
 
   /**
    * The two type names when a POINTER TO in-out is given an address held in
-   * another C++ type (an LWORD, a pointer to a derived block): it is copied.
+   * another C++ type (an LWORD, a REF_TO): it is copied.
    */
   private pointerInOutCopy(
     param: AccessType,
@@ -34031,11 +34043,7 @@ export class TypeChecker {
     }
     const kind = this.inOutValueKind(arg);
     if (kind !== "integer" && !this.isReferenceToPointee(param, arg)) {
-      if (kind !== "pointer") return undefined;
-      const [p, a] = [this.pointeeOf(param), this.pointeeOf(arg)];
-      if (p.kind !== "block" || a.kind !== "block" || p.name === a.name) {
-        return undefined;
-      }
+      return undefined;
     }
     return {
       param: this.inOutTypeText(param).toUpperCase(),
