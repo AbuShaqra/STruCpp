@@ -265,6 +265,20 @@ function emitTestMain(
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
             wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
             lowerWhenDisabled: true,
+            globalLists: {
+              enabled: hasFeature(
+                dialect?.features,
+                FEATURES.named_global_lists,
+              ),
+              featureMessage: (construct) =>
+                featureRefusalMessage(
+                  FEATURES.named_global_lists,
+                  construct,
+                  dialect
+                    ? profilesWithFeature(dialect, FEATURES.named_global_lists)
+                    : [],
+                ),
+            },
             featureMessage: (construct) =>
               featureRefusalMessage(
                 FEATURES.library_namespaces,

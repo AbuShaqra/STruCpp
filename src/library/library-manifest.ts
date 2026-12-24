@@ -557,6 +557,10 @@ export interface LibraryGlobalEntry {
   elementMaxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
+  /** The global variable list that declares it, which qualifies it (`LIST.x`); absent in older archives. */
+  list?: string;
+  /** Its name in that list, when `name` is not it (`LIST__X`). */
+  listVariable?: string;
   /**
    * An integer CONSTANT's value, when its initial value folds to one (a
    * consumer's ARRAY bounds, subranges and CASE labels may name it); absent

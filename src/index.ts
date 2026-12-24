@@ -148,6 +148,9 @@ import {
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
+  stNamespaceOfName,
+  type SiblingEmittedName,
+  type SiblingLibraryNamespace,
 } from "./semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -2769,31 +2772,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
-    const siblingEmittedNames =
-      groupSharedPlan === undefined
-        ? undefined
-        : new Map(
-            [...groupSharedPlan.byLibrary].map(([library, entries]) => {
-              const names = new Map<
-                string,
-                { types?: string; values?: string; functions?: string }
-              >();
-              for (const [upper, plan] of entries) {
-                names.set(upper, {
-                  ...(plan.types !== undefined
-                    ? { types: plan.types.emittedName }
-                    : {}),
-                  ...(plan.globals !== undefined
-                    ? { values: plan.globals.emittedName }
-                    : {}),
-                  ...(plan.functions !== undefined
-                    ? { functions: plan.functions.emittedName }
-                    : {}),
-                });
-              }
-              return [library, names] as const;
-            }),
-          );
+    const siblingEmittedNames = plannedEmittedNames(groupSharedPlan);
     const siblingNamespaces =
       groupMetadata === undefined
         ? undefined
@@ -2802,6 +2781,18 @@ function runPipeline(
             groupMetadata,
             siblingEmittedNames,
           );
+    // One library alone: its own names may be written `NS.X` too
+    const ownNamespace =
+      groupMetadata === undefined &&
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined
+        ? ownLibraryNamespace(
+            ast,
+            mergedOptions.libraryName,
+            mergedOptions.libraryStNamespace,
+            sourcesByFile,
+          )
+        : undefined;
     // Before `NS.X` is lowered: a bare name is still the library's own
     if (
       groupMetadata !== undefined &&
@@ -2826,6 +2817,12 @@ function runPipeline(
         sourcesByFile,
         mergedOptions.libraries ?? [],
       );
+      const emitted = plannedEmittedNames(groupSharedPlan)?.get(
+        mergedOptions.libraryName.toUpperCase(),
+      );
+      if (ownNamespace !== undefined && emitted !== undefined) {
+        ownNamespace.emittedNames = emitted;
+      }
     }
     // A library's archive records the names other archives declare: only
     // their C++ names change
@@ -2866,6 +2863,16 @@ function runPipeline(
             construct,
             profilesWithFeature(dialect, FEATURES.library_namespaces),
           ),
+        globalLists: {
+          enabled: hasFeature(dialect.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            featureRefusalMessage(
+              FEATURES.named_global_lists,
+              construct,
+              profilesWithFeature(dialect, FEATURES.named_global_lists),
+            ),
+        },
+        ...(ownNamespace !== undefined ? { own: ownNamespace } : {}),
         ...(siblingNamespaces !== undefined
           ? { siblings: siblingNamespaces }
           : {}),
@@ -3685,6 +3692,49 @@ function runPipeline(
  * console.log(result.lineMap);
  * ```
  */
+/** The C++ names `plan` gives shared declarations, by upper-cased library and name. */
+function plannedEmittedNames(
+  plan: SharedDeclarationPlan | undefined,
+): Map<string, Map<string, SiblingEmittedName>> | undefined {
+  if (plan === undefined) return undefined;
+  return new Map(
+    [...plan.byLibrary].map(([library, entries]) => [
+      library,
+      new Map(
+        [...entries].map(([upper, { types, globals, functions }]) => [
+          upper,
+          {
+            ...(types !== undefined ? { types: types.emittedName } : {}),
+            ...(globals !== undefined ? { values: globals.emittedName } : {}),
+            ...(functions !== undefined
+              ? { functions: functions.emittedName }
+              : {}),
+          },
+        ]),
+      ),
+    ]),
+  );
+}
+
+/** The namespace of the one library `ast` is compiled as. */
+function ownLibraryNamespace(
+  ast: CompilationUnit,
+  name: string,
+  stNamespace: string | undefined,
+  sources: ReadonlyMap<string, string>,
+): SiblingLibraryNamespace | undefined {
+  const namespace = stNamespace ?? stNamespaceOfName(name);
+  return buildSiblingLibraryNamespaces(ast, {
+    libraries: [
+      { name, version: "", namespace, stNamespace: namespace, files: [] },
+    ],
+    sourceOwners: [...sources.keys()].map((fileName) => ({
+      fileName,
+      library: name,
+    })),
+  })[0];
+}
+
 /** A warning for each PROGRAM and CONFIGURATION of a library's sources: its archive names neither. */
 function unexportedDeclarationWarnings(ast: CompilationUnit): CompileError[] {
   const warning = (message: string, span: SourceSpan): CompileError => ({

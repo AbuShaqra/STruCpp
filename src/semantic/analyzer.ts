@@ -1818,12 +1818,22 @@ export class SemanticAnalyzer {
 
   /** Show `LIST.NAME` in place of the internal name of a list-qualified global. */
   private displayGlobalListNames(diags: CompileError[]): void {
-    if (this.globalListDisplayNames.size === 0) return;
+    if (diags.length === 0) return;
+    const names = new Map<string, string>();
+    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
+      if (sym.kind === "variable" && sym.libraryListName !== undefined) {
+        names.set(sym.name.toUpperCase(), sym.libraryListName);
+      }
+    }
+    for (const [name, shown] of this.globalListDisplayNames) {
+      names.set(name, shown);
+    }
+    if (names.size === 0) return;
     for (const d of diags) {
       if (this.verbatimDiagnostics.has(d)) continue;
       d.message = d.message.replace(
         /\w+/g,
-        (m) => this.globalListDisplayNames.get(m.toUpperCase()) ?? m,
+        (m) => names.get(m.toUpperCase()) ?? m,
       );
     }
   }
@@ -12813,6 +12823,11 @@ export class SemanticAnalyzer {
         wordCounters: hasFeature(this.features, FEATURES.word_counters),
         featureMessage: (construct) =>
           this.featureMessage(FEATURES.library_namespaces, construct),
+        globalLists: {
+          enabled: hasFeature(this.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            this.featureMessage(FEATURES.named_global_lists, construct),
+        },
         lowerWhenDisabled: true,
         compiled: sourceSymbolTables.clashRenames,
       },

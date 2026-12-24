@@ -62,6 +62,7 @@ import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import { isGlobalListName } from "../semantic/global-lists.js";
 import {
   RUNTIME_NAMESPACE_NAMES,
   wrapperNameIsTaken,
@@ -2009,6 +2010,8 @@ function buildLibraryManifest(
                 : name);
             const cppName =
               emittedName !== originalName ? { cppName: emittedName } : {};
+            const listVariable =
+              decl.listRenames?.[name.toUpperCase()] ?? originalName;
             return tagCategory(
               {
                 name: originalName,
@@ -2036,6 +2039,16 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
+                ...(block.globalListName !== undefined &&
+                isGlobalListName(block.globalListName)
+                  ? {
+                      list: block.globalListName,
+                      ...(listVariable.toUpperCase() !==
+                      originalName.toUpperCase()
+                        ? { listVariable }
+                        : {}),
+                    }
+                  : {}),
                 ...value,
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
                   ? {
@@ -2507,6 +2520,7 @@ export function compileLibrary(
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
     libraryName: options.name,
+    libraryStNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;

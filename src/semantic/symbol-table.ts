@@ -106,6 +106,8 @@ export interface VariableSymbol extends BaseSymbol {
   libraryFbInit?: true;
   /** That FB_init work changes nothing that is read of the instance. */
   libraryFbInitUnread?: true;
+  /** A library's global whose name is `LIST__X`: `LIST.X`, as messages show it. */
+  libraryListName?: string;
   /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
   isInOutConstant?: true;
 }

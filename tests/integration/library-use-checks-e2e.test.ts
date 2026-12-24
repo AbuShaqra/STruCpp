@@ -13,7 +13,12 @@ import type { CompileOptions, CompileResult } from "../../src/types.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+import {
+  compileAndRunStandalone,
+  createPCH,
+  hasGpp,
+  runE2ETestPipeline,
+} from "./test-helpers.js";
 
 type Dialect = Pick<CompileOptions, "features" | "dialect">;
 
@@ -624,6 +629,283 @@ describe("SUPER^(...) with an ANY input", () => {
     ]);
     expect(of("SUPER^(x := w + 1);")[0]).toMatch(
       /^Argument 'x' of 'SUPER' is no variable/,
+    );
+  });
+});
+
+describe("A library's global variable list", () => {
+  const QUALIFIED = "{attribute 'qualified_only'} ";
+  const sources = (mark: string): Source[] => [
+    {
+      fileName: "blocks.st",
+      source: `TYPE S : STRUCT a : INT := 3; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B VAR_INPUT i : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT M := 9; END_METHOD
+o := i + 1;
+END_FUNCTION_BLOCK
+FUNCTION Fq : INT Fq := GVL.a; END_FUNCTION
+`,
+    },
+    {
+      fileName: "GVL.st",
+      source: `${mark}VAR_GLOBAL a : INT := 4; s : S; q : ARRAY[0..2] OF INT := [1, 2, 3]; b : B; END_VAR\n`,
+    },
+    {
+      fileName: "GC.st",
+      source: `${mark}VAR_GLOBAL CONSTANT N : INT := 2; END_VAR\n`,
+    },
+  ];
+  const list = (mark: string, name: string, vars: string): StlibArchive =>
+    library(
+      [
+        {
+          fileName: "GVL.st",
+          source: `${mark}VAR_GLOBAL ${vars} END_VAR\n`,
+        },
+      ],
+      TWINCAT,
+      name,
+    );
+
+  it.runIf(hasGpp).each([
+    ["qualified_only", QUALIFIED],
+    ["plain", ""],
+  ])(
+    "qualifies its variables, %s",
+    (_what, mark) => {
+      const program = `TYPE T : STRUCT k : INT := GC.N; END_STRUCT; END_TYPE
+VAR_GLOBAL pg : INT := GVL.a; END_VAR
+FUNCTION_BLOCK F VAR a : INT := 1; END_VAR VAR_OUTPUT o : INT; END_VAR
+o := GVL.a * 10 + a;
+END_FUNCTION_BLOCK
+${main(
+  "x : ARRAY[0..GC.N] OF INT; y : INT := LA.GVL.s.a; t : T; f : F; p : REF_TO INT; r : ARRAY[0..12] OF INT;",
+  `r[0] := GVL.a; r[1] := LA.GVL.q[2]; r[2] := pg; r[3] := y; r[4] := t.k; r[5] := TO_INT(UPPER_BOUND(x, 1));
+f(); r[6] := f.o; GVL.b(i := 5); r[7] := GVL.b.o; LA.GVL.b(i := 6, o => r[8]); r[9] := LA.GVL.b.M();
+p := REF(GVL.a); p^ := 7; r[10] := Fq(); GVL.a := 8; r[11] := Fq();
+CASE r[5] OF GC.N: r[12] := 11; END_CASE;`,
+)}`;
+      const result = build(program, [library(sources(mark), TWINCAT)], TWINCAT);
+      expect(run(result, 13)).toBe("4 3 4 3 2 2 41 6 7 9 7 8 11");
+    },
+    60000,
+  );
+
+  // A local `a` renames the library's in C++: every other use follows
+  it.runIf(hasGpp)(
+    "leaves the bare names beside a local of the name",
+    () => {
+      const result = build(
+        `FUNCTION_BLOCK F VAR a, s, b, N : INT := 1; END_VAR VAR_OUTPUT o : INT; END_VAR
+o := GVL.a * 10 + a + GVL.s.a + GC.N + LA.GVL.b.o;
+END_FUNCTION_BLOCK
+FUNCTION Fx : INT
+VAR_EXTERNAL a : INT; END_VAR
+Fx := a;
+END_FUNCTION
+${main(
+  "f : F; x : ARRAY[0..N] OF INT; y : INT := a; p : REF_TO INT; r : ARRAY[0..9] OF INT;",
+  `f(); r[0] := f.o; r[1] := a; r[2] := s.a; b(i := 5); r[3] := b.o; r[4] := b.M(); r[5] := TO_INT(UPPER_BOUND(x, 1)); r[6] := y;
+p := REF(a); p^ := 7; r[7] := Fq(); FOR a := 1 TO 3 DO r[8] := r[8] + a; END_FOR; r[9] := Fx();`,
+)}`,
+        [library(sources(""), TWINCAT)],
+        TWINCAT,
+      );
+      expect(run(result, 10)).toBe("46 4 3 6 9 2 4 7 6 4");
+    },
+    60000,
+  );
+
+  it.runIf(hasGpp)(
+    "is told apart from another library's of its name",
+    () => {
+      const first = list(QUALIFIED, "LA", "a : INT := 4;");
+      const second = list(QUALIFIED, "LB", "a : INT := 40; only : INT := 6;");
+      const program = (value: string): CompileResult =>
+        build(
+          main("r : ARRAY[0..0] OF INT;", `r[0] := ${value};`),
+          [first, second],
+          TWINCAT,
+        );
+      expect(run(program("LA.GVL.a + LB.GVL.a + GVL.only"), 1)).toBe("50");
+      expect(messages(program("GVL.a").errors)).toEqual([
+        "'GVL.a' is in the global variable lists 'GVL' of the libraries LA and LB; qualify it as LA.GVL.A or LB.GVL.A",
+      ]);
+    },
+    60000,
+  );
+
+  it.runIf(hasGpp)(
+    "gives way to the sources' names",
+    () => {
+      const libraries = [
+        library(
+          [
+            {
+              fileName: "GVL.st",
+              source: `${QUALIFIED}VAR_GLOBAL a : INT := 4; END_VAR\n`,
+            },
+          ],
+          TWINCAT,
+        ),
+      ];
+      const result = build(
+        `TYPE S : STRUCT a : INT := 3; END_STRUCT; END_TYPE\n${main(
+          "GVL : S; r : ARRAY[0..1] OF INT;",
+          "r[0] := GVL.a; r[1] := LA.GVL.a;",
+        )}`,
+        libraries,
+        TWINCAT,
+      );
+      expect(run(result, 2)).toBe("3 4");
+    },
+    60000,
+  );
+
+  it("reports what the list does not hold, once", () => {
+    const libraries = [library(sources(QUALIFIED), TWINCAT)];
+    const of = (body: string): string[] =>
+      messages(build(main("r : INT;", body), libraries, TWINCAT).errors);
+    const unknown =
+      "'ZZ' is not a variable of global variable list 'GVL' of library LA";
+    expect(of("r := GVL.zz;")).toEqual([unknown]);
+    expect(of("r := LA.GVL.zz;")).toEqual([unknown]);
+    expect(of("GVL.zz();")).toEqual([unknown]);
+    expect(of("LA.GVL.zz();")).toEqual([unknown]);
+    expect(of("GC.N := 3;")).toEqual([
+      "Cannot assign to CONSTANT variable 'GC.N'",
+    ]);
+  });
+
+  it("needs the features the sources' lists and namespaces need", () => {
+    const libraries = [
+      library([
+        { fileName: "GVL.st", source: "VAR_GLOBAL a : INT := 4; END_VAR\n" },
+      ]),
+    ];
+    const of = (value: string, features: string[] = []): string[] =>
+      messages(
+        build(main("r : INT;", `r := ${value};`), libraries, { features })
+          .errors,
+      );
+    const lists =
+      /^Global variable list access 'GVL\.a' needs the feature named_global_lists/;
+    const spaces =
+      /^Qualifying 'GVL' by the namespace of library LA needs the feature library_namespaces/;
+    expect(of("a")).toEqual([]);
+    expect(of("GVL.a")).toEqual([expect.stringMatching(lists)]);
+    expect(of("GVL.a", ["+named_global_lists"])).toEqual([]);
+    expect(of("LA.GVL.a", ["+named_global_lists"])).toEqual([
+      expect.stringMatching(spaces),
+    ]);
+    expect(of("LA.GVL.a", ["+library_namespaces"])).toEqual([
+      expect.stringMatching(lists),
+    ]);
+  });
+
+  it.runIf(hasGpp)(
+    "is reached from a test file",
+    () => {
+      const output = runE2ETestPipeline({
+        sourceST: main("r : INT;", "r := GVL.a;"),
+        testST: `TEST 'lists'
+VAR m : Main; x : INT := GVL.a; END_VAR
+m(); ASSERT_EQ(m.r, 4); ASSERT_EQ(LA.GVL.a, 4); ASSERT_EQ(x, 4);
+GVL.a := 5; m(); ASSERT_EQ(m.r, 5);
+END_TEST
+`,
+        compileOptions: {
+          ...TWINCAT,
+          libraries: [library(sources(QUALIFIED), TWINCAT)],
+        },
+        testFeatures: TWINCAT.features!,
+        passSourceAst: true,
+      });
+      expect(output.stdout).toMatch(/1 passed, 0 failed/);
+    },
+    120000,
+  );
+});
+
+describe("A library's own namespace", () => {
+  const BASE = `INTERFACE It METHOD M : INT END_METHOD END_INTERFACE
+TYPE T : STRUCT a : INT := 1; END_STRUCT; E : (e1, e2, e3); Al : LA.T; En : STRUCT x : LA.E := LA.E.e3; END_STRUCT; END_TYPE
+VAR_GLOBAL g : INT := 3; END_VAR
+VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+FUNCTION_BLOCK Bb IMPLEMENTS LA.It VAR_OUTPUT o : INT; END_VAR METHOD PUBLIC M : INT M := 5; END_METHOD o := 6; END_FUNCTION_BLOCK
+FUNCTION_BLOCK Bd EXTENDS LA.Bb END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT x : LA.T; END_VAR F := x.a + LA.g; END_FUNCTION
+`;
+  const zed = (vars: string, body: string): string =>
+    `FUNCTION Zed : INT VAR ${vars} END_VAR ${body} END_FUNCTION\n`;
+  const PROGRAM = main("r : ARRAY[0..0] OF INT;", "r[0] := Zed();");
+
+  // A list named like the library is no declaration that hides the namespace
+  it.runIf(hasGpp).each(["LA.st", "own.st"])(
+    "qualifies its declarations, sources in %s",
+    (fileName) => {
+      const own = (rest: string): StlibArchive =>
+        library([{ fileName, source: BASE + rest }], TWINCAT);
+      for (const [vars, body, expected] of [
+        ["t : LA.T;", "t.a := 4; Zed := LA.F(t);", "7"],
+        [
+          "b : LA.Bd; i : LA.It; x : ARRAY[0..LA.K] OF LA.E; n : LA.En;",
+          "i := b; x[LA.K] := LA.E#e2; LA.g := LA.g + 1; Zed := i.M() + TO_INT(x[2]) + LA.g + TO_INT(n.x);",
+          "12",
+        ],
+        ["g : INT := 50;", "Zed := LA.g + g;", "53"],
+        ["LA : T;", "LA.a := 9; Zed := LA.a;", "9"],
+      ] as const) {
+        const result = build(PROGRAM, [own(zed(vars, body))], TWINCAT);
+        expect(run(result, 1)).toBe(expected);
+      }
+    },
+    120000,
+  );
+
+  it.runIf(hasGpp)(
+    "reaches its own beside a dependency's of the name",
+    () => {
+      const first = library(
+        "TYPE T : STRUCT q : INT := 100; END_STRUCT; END_TYPE\nFUNCTION F : INT F := 10; END_FUNCTION\n",
+        TWINCAT,
+      );
+      const second = library(
+        `TYPE T : STRUCT a : INT := 1; END_STRUCT; END_TYPE
+FUNCTION F : INT F := 2; END_FUNCTION
+${zed("x : LB.T; y : LA.T;", "Zed := x.a + LB.F() + LA.F() + y.q;")}`,
+        TWINCAT,
+        "LB",
+        [first],
+      );
+      expect(run(build(PROGRAM, [first, second], TWINCAT), 1)).toBe("113");
+    },
+    60000,
+  );
+
+  it("reports what the library does not declare", () => {
+    const of = (source: string, dialect: Dialect = TWINCAT): string[] =>
+      messages(buildLibrary(source, dialect).errors);
+    expect(of(BASE + zed("", "Zed := LA.nope;"))).toEqual([
+      "Library LA (namespace 'LA') declares no 'NOPE'",
+    ]);
+    expect(of(BASE + zed("x : LA.Nope;", "Zed := 1;"))).toEqual([
+      "Library LA (namespace 'LA') declares no 'NOPE'",
+    ]);
+  });
+
+  it("needs the feature library_namespaces", () => {
+    const errors = messages(
+      buildLibrary([
+        {
+          fileName: "own.st",
+          source: `FUNCTION F : INT F := 1; END_FUNCTION\n${zed("", "Zed := LA.F();")}`,
+        },
+      ]).errors,
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(
+      /^Qualifying 'F' by the namespace of library LA needs the feature library_namespaces/,
     );
   });
 });

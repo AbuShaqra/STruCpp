@@ -1286,6 +1286,9 @@ export function registerLibrarySymbols(
       ...(g.fbInitUnread === true
         ? { libraryFbInitUnread: true as const }
         : {}),
+      ...(g.list !== undefined && g.listVariable !== undefined
+        ? { libraryListName: `${g.list}.${g.listVariable}` }
+        : {}),
     } as AnySymbol;
     try {
       defineLibraryDeclaration(symbolTables, manifest.name, g, globalSymbol);
