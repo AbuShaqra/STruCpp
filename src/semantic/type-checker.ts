@@ -3882,6 +3882,7 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
+          this.typeTemporalCalls(t.defaultValue);
           this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
           this.checkEnumElementAssignment(t.name, t.defaultValue);
         }
@@ -3986,6 +3987,62 @@ export class TypeChecker {
       this.typingInitializer = false;
     }
   }
+
+  /**
+   * Check and type the standard function calls of dates and times in an
+   * initial value no statement check types (a default, an initializer's
+   * element), so they are built as in a statement.
+   */
+  private typeTemporalCalls(value: Expression): void {
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const temporal = (node: ASTNode): boolean => {
+      if (node.kind === "LiteralExpression") {
+        const { literalType } = node as LiteralExpression;
+        return TEMPORAL_ANY_NAMES.has(canonicalElementaryName(literalType));
+      }
+      const type =
+        node.kind === "VariableExpression"
+          ? this.knownOperandType(node as VariableExpression, scope)
+          : undefined;
+      return (
+        type?.typeKind === "elementary" &&
+        TEMPORAL_ANY_NAMES.has(
+          canonicalElementaryName(
+            this.aliasBase((type as ElementaryType).name),
+          ),
+        )
+      );
+    };
+    const isConversion = (name: string): boolean =>
+      this.stdRegistry?.resolveConversion(name.toUpperCase()) !== undefined ||
+      this.stdRegistry?.lookup(name.toUpperCase())?.isConversion === true;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const call = node as FunctionCallExpression;
+      if (
+        call.resolvedType !== undefined ||
+        this.temporalCallsTyped.has(call) ||
+        !this.isStandardFunctionCall(call, scope) ||
+        isConversion(call.functionName)
+      ) {
+        return;
+      }
+      let found = false;
+      walkAST(call, (inner) => {
+        found ||= temporal(inner);
+      });
+      if (!found) return;
+      walkAST(call, (inner) => {
+        if (inner.kind === "FunctionCallExpression") {
+          this.temporalCallsTyped.add(inner as FunctionCallExpression);
+        }
+      });
+      this.resolveExprType(call, scope);
+    });
+  }
+
+  /** The calls {@link typeTemporalCalls} has typed or refused. */
+  private temporalCallsTyped = new WeakSet<FunctionCallExpression>();
 
   /** Set while an initial value is only given its types: `--strict` errors are for the checks. */
   private typingInitializer = false;
@@ -4339,6 +4396,7 @@ export class TypeChecker {
       }
       // A scalar TYPE's own default copied in is checked (and converted) once, as that default
       if (nested && !this.scalarTypeDefaults.has(value)) {
+        this.typeTemporalCalls(value);
         this.refuseElementOfOtherKind(type.name, value);
       }
       if (nested) this.checkEnumElementAssignment(type.name, value);

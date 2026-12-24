@@ -268,3 +268,65 @@ describe.skipIf(!hasGpp)("long date and time literals", () => {
     });
   }
 });
+
+const INITIAL_PROGRAM = `
+VAR_GLOBAL CONSTANT K : TIME := T#4s; N : INT := 2; END_VAR
+TYPE
+  S : STRUCT
+    a : TIME := ADD(T#1s, T#2s); b : TIME := MUL(K, N); c : TOD := ADD_TOD_TIME(TOD#01:00:00, T#2s);
+    d : LTIME := ADD(T#1s, T#2s); e : LTIME := MAX(LTIME#1s, LTIME#2s); f : TIME := SEL(TRUE, T#1s, SUB(K, T#1s));
+    g : DINT := TIME_TO_DINT(DIV(T#3s, 2));
+  END_STRUCT;
+  D : TIME := MUL(T#1s, 3);
+END_TYPE
+FUNCTION_BLOCK F
+VAR_INPUT p : TIME; END_VAR
+VAR_OUTPUT o : TIME; END_VAR
+METHOD PUBLIC M : TIME VAR a : ARRAY[0..1] OF TIME := [2(MUL(T#1s, 2))]; END_VAR M := a[1]; END_METHOD
+o := p;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  r : ARRAY[1..12] OF LINT; q : S; v : D; w : S := (a := SUB(T#3s, T#1s));
+  a : ARRAY[0..2] OF TIME := [2(ADD(T#1s, T#2s)), DIV(T#1s, 4)]; f : F := (p := ADD(T#5s, T#2s));
+END_VAR
+r[1] := TIME_TO_LINT(q.a); r[2] := TIME_TO_LINT(q.b); r[3] := TOD_TO_LINT(q.c);
+r[4] := LTIME_TO_LINT(q.d); r[5] := LTIME_TO_LINT(q.e); r[6] := TIME_TO_LINT(q.f);
+r[7] := q.g; r[8] := TIME_TO_LINT(v); r[9] := TIME_TO_LINT(w.a);
+r[10] := TIME_TO_LINT(a[1] + a[2]); f(); r[11] := TIME_TO_LINT(f.o); r[12] := TIME_TO_LINT(f.M());
+END_PROGRAM
+`;
+
+describe("duration arithmetic functions in initial values", () => {
+  for (const [name, options] of SETS) {
+    it.skipIf(!hasGpp)(`gives a statement's values (${name})`, () => {
+      expect(run(INITIAL_PROGRAM, 12, options)).toEqual([
+        "3000",
+        "8000",
+        "3602000",
+        "3000000000",
+        "2000000000",
+        "3000",
+        "1500",
+        "3000",
+        "2000",
+        "3250",
+        "7000",
+        "2000",
+      ]);
+    });
+  }
+
+  it("refuses wrong arguments there", () => {
+    const errors = (type: string): string[] =>
+      compile(`TYPE ${type} END_TYPE\nPROGRAM Main END_PROGRAM\n`).errors.map(
+        (e) => e.message,
+      );
+    expect(errors("S : STRUCT a : TIME := ADD(T#1s, 5); END_STRUCT;")).toEqual([
+      "'ADD' has no IEC 61131-3 Table 35 row for TIME and INT; with a date or time it takes TIME + TIME, TOD + TIME or DT + TIME (or their long forms)",
+    ]);
+    expect(errors("D : TIME := ADD_TIME(T#1s);")).toEqual([
+      "'ADD_TIME' takes two inputs, IN1 : TIME and IN2 : TIME (IEC 61131-3 Table 35)",
+    ]);
+  });
+});
