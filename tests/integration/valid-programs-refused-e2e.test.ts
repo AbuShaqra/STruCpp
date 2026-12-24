@@ -395,3 +395,51 @@ ${main(vars, body)}`,
     ]);
   });
 });
+
+describe("an instance a call gives", () => {
+  const TYPES = `FUNCTION_BLOCK F1 VAR_INPUT a : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK F2 END_FUNCTION_BLOCK
+TYPE HO : STRUCT v : F1; w : F2; ar : ARRAY[0..1] OF F1; END_STRUCT; AF : F1; END_TYPE
+FUNCTION FF : F1 VAR_INPUT i : INT; END_VAR FF.a := i; END_FUNCTION
+FUNCTION FH : HO VAR_INPUT i : INT; END_VAR FH.v.a := i; FH.ar[1].a := i + 1; END_FUNCTION
+FUNCTION_BLOCK FM METHOD PUBLIC M : F1 M.a := 6; END_METHOD END_FUNCTION_BLOCK
+`;
+  const VARS = "o : F1; al : AF; m1 : FM; b : BOOL; r, q : INT;";
+
+  it.skipIf(!hasGpp).each(VENDOR)("is selected (%s)", (set) => {
+    const body =
+      "o := SEL(b, FF(8), o); r := o.a; o := MUX(0, m1.M(), al); q := o.a;";
+    expect(run(["R", "Q"], `${TYPES}${main(VARS, body)}`, set)).toBe("8 6");
+  });
+
+  it.skipIf(!hasGpp)("is selected as a member of the result", () => {
+    const body =
+      "o := SEL(b, FH(1).v, o); r := o.a; o := SEL(b, FH(3).ar[1], al); q := o.a;";
+    expect(run(["R", "Q"], `${TYPES}${main(VARS, body)}`, "twincat3")).toBe(
+      "1 4",
+    );
+  });
+
+  it("is refused in a comparison, a mixed selection and a conversion", () => {
+    const errors = (body: string, set: SetName = "twincat3"): string[] =>
+      errorsOf(`${TYPES}${main(VARS, body)}`, set);
+    expect(errors("b := FF(8) = o;", "default")).toEqual([
+      "'FF()' is an instance of FUNCTION_BLOCK 'F1', which = cannot compare",
+    ]);
+    expect(errors("b := FH(1).v = o;")).toEqual([
+      "'FH().V' is an instance of FUNCTION_BLOCK 'F1', which = cannot compare",
+    ]);
+    expect(errors("b := FH(1).ar = FH(1).ar;")).toEqual([
+      "'FH().AR' is an ARRAY, which = cannot compare; compare its elements",
+    ]);
+    expect(errors("o := SEL(b, FH(1).w, o);")).toEqual([
+      "'SEL' mixes F2 and F1; a selection of an instance takes instances of its FUNCTION_BLOCK only",
+    ]);
+    expect(errors("r := TO_INT(FH(1).v);")).toEqual([
+      "Argument 'IN' of 'TO_INT' expects ANY_ELEMENTARY, got F1",
+    ]);
+    const off = errors("o := SEL(b, FH(1).v, o);", "default");
+    expect(off).toHaveLength(1);
+    expect(off[0]).toContain("needs the feature call_result_access");
+  });
+});

@@ -20335,9 +20335,30 @@ export class TypeChecker {
     Object.assign(node, call);
   }
 
+  /** The FUNCTION_BLOCK whose instance a call, or a member of its result, gives; a pointer to one is none. */
+  private instanceOfResult(
+    e: Expression,
+    scope: Scope,
+  ): { fb: string } | undefined {
+    if (this.isPointerResult(e, scope) || this.isReferenceItself(e, scope)) {
+      return undefined;
+    }
+    let type = e.resolvedType;
+    if (type?.typeKind === "reference") {
+      if (!(type as ReferenceType).isImplicitDeref) return undefined;
+      type = (type as ReferenceType).referencedType;
+    }
+    if (type?.typeKind === "functionBlock") {
+      return { fb: (type as FunctionBlockType).name };
+    }
+    if (type?.typeKind !== "elementary") return undefined;
+    const name = this.aliasBase((type as ElementaryType).name);
+    return this.isFbTypeName(name) ? { fb: name } : undefined;
+  }
+
   /**
    * What a compared operand is that no comparison takes: an instance of a
-   * FUNCTION_BLOCK (`o`, `THIS` where it stays one, `THIS.o`) or an ARRAY.
+   * FUNCTION_BLOCK (`o`, `THIS` where it stays one, `THIS.o`, `F().o`) or an ARRAY.
    */
   private uncomparableOperand(
     operand: Expression,
@@ -20359,7 +20380,21 @@ export class TypeChecker {
         (result.arrayDimensions !== undefined ||
           this.isArrayTypeName(this.aliasBase(result.name)))
         ? { array: true }
-        : undefined;
+        : this.instanceOfResult(e, scope);
+    }
+    if (e.kind === "CallResultAccessExpression") {
+      const reached = this.callResultAccessType(
+        e,
+        e.accessChain,
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      return reached !== undefined &&
+        accessLevels(reached).every((k) => k === "reference_to") &&
+        (reached.arrayDimensions !== undefined ||
+          this.isArrayTypeName(this.aliasBase(reached.name)))
+        ? { array: true }
+        : this.instanceOfResult(e, scope);
     }
     if (e.kind !== "VariableExpression" || this.isPointerValued(e, scope)) {
       return undefined;
@@ -20453,7 +20488,12 @@ export class TypeChecker {
       message = `'${text(operand)}' is an instance of FUNCTION_BLOCK '${kind.fb}', which ${functionName ?? operator} cannot compare`;
       if (
         hasFeature(this.features, FEATURES.pointer_to) &&
-        operands.length === 2
+        operands.length === 2 &&
+        // The instance a call gives has no address to compare
+        operands.every(
+          (o) =>
+            !/^(Function|Method)Call|^CallResult/.test(unparenthesized(o).kind),
+        )
       ) {
         const [l, r] = operands.map((o, i) => {
           const k = kinds[i];
@@ -45599,6 +45639,16 @@ export class TypeChecker {
     );
     const first = blocks.find((b) => b !== undefined);
     if (first === undefined || blocks.every((b) => b === first)) return false;
+    // Without the feature a member of a call result is refused itself
+    if (
+      !hasFeature(this.features, FEATURES.call_result_access) &&
+      values.some(
+        (v) => unparenthesized(v).kind === "CallResultAccessExpression",
+      )
+    ) {
+      this.refusedSelections.add(expr);
+      return true;
+    }
     const signatures = values.map((v, i) => {
       const k = kinds[i];
       if (k !== undefined && "fb" in k) return k.fb;
