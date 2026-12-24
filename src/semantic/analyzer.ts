@@ -4565,6 +4565,8 @@ export class SemanticAnalyzer {
     let currentTypeName: string | undefined = declared.name;
     let currentShape =
       resolveArrayShape(declared, ast) ?? this.libraryArrayShape(declared.name);
+    // Behind an address the type checker goes on (checkSubscriptsBehindAddress)
+    if (this.typeChecker.namesAddress(declared)) return;
 
     for (const step of chain) {
       if (step.kind === "subscript") {
@@ -4581,6 +4583,12 @@ export class SemanticAnalyzer {
           );
           return;
         }
+        if (
+          currentShape.elementIsReference === true ||
+          this.typeChecker.namesAddress({ name: currentShape.elementTypeName })
+        ) {
+          return;
+        }
         currentTypeName = currentShape.elementTypeName;
         currentShape = currentTypeName
           ? (resolveArrayShapeByName(currentTypeName, ast) ??
@@ -4594,6 +4602,7 @@ export class SemanticAnalyzer {
           ast,
         );
         if (fieldDecl !== undefined) {
+          if (this.typeChecker.namesAddress(fieldDecl.type)) return;
           currentTypeName = fieldDecl.type.name;
           currentShape =
             resolveArrayShape(fieldDecl.type, ast) ??
@@ -4607,7 +4616,6 @@ export class SemanticAnalyzer {
             this.libraryArrayShape(fieldType);
         }
       } else {
-        // Dereference — pointer semantics are out of scope for this check.
         return;
       }
     }

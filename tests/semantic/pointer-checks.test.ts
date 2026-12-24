@@ -176,6 +176,52 @@ IF p + 1.5 = p THEN r := 1; END_IF;
 FOR p := ADR(x) TO ADR(x) BY 1.5 DO r := 1; END_FOR;
 END_PROGRAM`,
   },
+  {
+    name: "refuses a wrong number of indices behind an address",
+    options: [DEFAULT, TWINCAT],
+    errors: [
+      "10: 'p^' has 2 dimensions but is indexed with 1 index.",
+      "11: 'pp^^' has 2 dimensions but is indexed with 1 index.",
+      "12: 's1.p^' has 2 dimensions but is indexed with 1 index.",
+      "13: 'e[...]^' has 2 dimensions but is indexed with 1 index.",
+      "14: 'ps^.m' has 2 dimensions but is indexed with 1 index.",
+      "15: 'a1^' has 1 dimension but is indexed with 2 indices.",
+      "16: 'f.p^' has 2 dimensions but is indexed with 1 index.",
+      "17: 'p[...]' has 2 dimensions but is indexed with 1 index.",
+      "18: 'pi^' is no ARRAY (INT) and takes no index",
+      "5: 'p^' has 2 dimensions but is indexed with 1 index.",
+    ],
+    source: `TYPE A2 : ARRAY[0..1, 0..1] OF INT; LP : POINTER TO A2; S : STRUCT p : REF_TO A2; m : A2; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB
+VAR_OUTPUT p : POINTER TO ARRAY[0..1, 0..1] OF INT; END_VAR
+METHOD PUBLIC M : INT
+M := p^[0];
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : LP; pp : POINTER TO LP; ps : POINTER TO S; s1 : S; e : ARRAY[0..1] OF REF_TO A2; a1 : POINTER TO ARRAY[0..1] OF INT; pi : POINTER TO INT; f : FB; r : INT; END_VAR
+r := p^[1];
+r := pp^^[1];
+s1.p^[1] := 3;
+r := e[1]^[0];
+r := ps^.m[1];
+r := a1^[0, 1];
+r := f.p^[1];
+r := p[0][1];
+r := pi^[1];
+END_PROGRAM`,
+  },
+  {
+    name: "refuses a wrong number of indices behind a REF_TO",
+    options: [DEFAULT, IEC3, TWINCAT],
+    errors: ["5: 'p^' has 2 dimensions but is indexed with 1 index."],
+    source: `TYPE A2 : ARRAY[0..1, 0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR a : A2; p : REF_TO A2; r : INT; END_VAR
+p := REF(a);
+r := p^[1];
+END_PROGRAM`,
+  },
 ];
 
 describe("pointer and reference refusals", () => {

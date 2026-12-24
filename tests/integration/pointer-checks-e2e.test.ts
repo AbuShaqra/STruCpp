@@ -387,6 +387,55 @@ IF d = 6 AND l > 5.4 AND l < 5.6 THEN r := p^ + 1; END_IF;
 END_PROGRAM
 `,
   },
+  {
+    name: "indexes arrays behind addresses",
+    options: [DEFAULT, TWINCAT],
+    result: "21",
+    source: `
+TYPE A2 : ARRAY[0..1, 0..1] OF INT; AA : ARRAY[0..1] OF ARRAY[0..2] OF INT; LP : POINTER TO A2; S : STRUCT p : LP; aa : AA; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR a : A2 := [1,2,3,4]; aa : AA; p : LP; q : POINTER TO AA; s : S; ps : POINTER TO S; pi : POINTER TO INT; pe : POINTER TO POINTER TO INT; arr : ARRAY[0..1] OF POINTER TO A2; r : INT; END_VAR
+p := ADR(a); q := ADR(aa); s.p := p; ps := ADR(s); pi := ADR(a); pe := ADR(pi); arr[1] := p;
+q^[1][2] := 5; ps^.aa[1][2] := 6;
+r := p^[1,1] + s.p^[1,0] + ps^.p^[0,1] + pi[1] + pe^[2] + arr[1]^[0,0] + ps^.aa[1][2];
+END_PROGRAM
+`,
+  },
+  {
+    name: "indexes an ARRAY of two dimensions behind p[0]",
+    options: [DEFAULT, TWINCAT],
+    result: "9",
+    source: `
+TYPE A2 : ARRAY[0..1, 0..1] OF INT; LP : POINTER TO A2; S : STRUCT p : LP; q : POINTER TO A2; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR a : A2 := [1,2,3,4]; p : LP; q : POINTER TO A2; s : S; e : ARRAY[0..1] OF LP; r : INT; END_VAR
+p := ADR(a); q := p; s.p := p; s.q := p; e[1] := p; r := p[0][0,1] + q[0][0,1] + s.p[0][0,0] + s.q[0][0,0] + e[1][0][1,0];
+END_PROGRAM
+`,
+  },
+  {
+    name: "indexes strings, in-outs and references beside addresses",
+    options: [DEFAULT, TWINCAT],
+    result: "5",
+    source: `
+FUNCTION F : INT VAR_IN_OUT a : ARRAY[*] OF INT; b : ARRAY[*, *] OF INT; END_VAR VAR p : REFERENCE TO INT; END_VAR F := a[1] + b[1,0]; END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT := [1,2]; b : ARRAY[0..1,0..1] OF INT := [1,2,3,4]; f : REFERENCE TO ARRAY[0..1,0..1] OF INT; ps : POINTER TO STRING; s : STRING := 'abc'; r : INT; END_VAR
+f REF= b; r := F(a, f); ps := ADR(s); IF ps^[1] = 0 THEN r := 1; END_IF; IF f[1,1] <> 4 THEN r := 0; END_IF;
+END_PROGRAM
+`,
+  },
+  {
+    name: "indexes an inline ARRAY of two dimensions behind p[0]",
+    options: [DEFAULT, TWINCAT],
+    result: "5",
+    source: `
+PROGRAM Main
+VAR a : ARRAY[0..1, 0..1] OF INT := [1,2,3,4]; p : POINTER TO ARRAY[0..1, 0..1] OF INT; q : ARRAY[0..1] OF POINTER TO ARRAY[0..1, 0..1] OF INT; r : INT; END_VAR
+p := ADR(a); q[1] := p; r := p[0][0,1] + q[1][0][1,0];
+END_PROGRAM
+`,
+  },
 ];
 
 describe.skipIf(!hasGpp)("pointers and references", () => {

@@ -6801,6 +6801,7 @@ export class TypeChecker {
   ): IECType | undefined {
     this.refuseInheritedPrivateProperty(expr, scope);
     this.refuseEnumValueSelection(expr, scope);
+    this.checkSubscriptsBehindAddress(expr, scope);
     // `E#a` names the enumeration E, also beside a variable named `e`
     if (expr.typedLiteral === true && expr.fieldAccess.length === 1) {
       const enumType = this.symbolTables.lookupType(expr.name)?.resolvedType;
@@ -7448,6 +7449,82 @@ export class TypeChecker {
     return currentType;
   }
 
+  /** Whether `type` is, through aliases, a POINTER TO or REF_TO. */
+  namesAddress(
+    type: Pick<AccessType, "name"> &
+      Partial<Pick<AccessType, "referenceKind" | "referenceChain">>,
+  ): boolean {
+    const own = type.referenceChain?.[0] ?? type.referenceKind ?? "none";
+    const outer =
+      own !== "none"
+        ? own
+        : this.aliasExpandedShape({ chain: [], base: type.name }).chain[0];
+    return outer === "pointer_to" || outer === "ref_to";
+  }
+
+  /**
+   * The subscripts of `expr` behind an address (`p^[1]`, `s.p^.m[1]`, `p[0][1]`):
+   * an ARRAY takes one index per dimension, a value none. Before the address
+   * the analyzer checks them.
+   */
+  private checkSubscriptsBehindAddress(
+    expr: VariableExpression | CallResultAccessExpression,
+    scope: Scope,
+  ): void {
+    const chain = expr.accessChain ?? [];
+    let behind = false;
+    for (const [i, step] of chain.entries()) {
+      if (step.kind === "dereference") behind = true;
+      if (step.kind !== "subscript") continue;
+      const steps = chain.slice(0, i);
+      let type =
+        expr.kind === "CallResultAccessExpression"
+          ? this.callResultAccessType(expr, steps, scope)
+          : this.accessedDeclaredType({ ...expr, accessChain: steps }, scope);
+      if (type === undefined) return;
+      if (this.namesAddress(type)) {
+        behind = true;
+        continue;
+      }
+      if (!behind) continue;
+      if (type.referenceKind === "reference_to") type = dereferenced(type);
+      const array = this.arrayShapeOf(type);
+      if (array === undefined) return;
+      const count = step.indices.length;
+      let message: string | undefined;
+      const path = `'${this.chainText({
+        name:
+          expr.kind === "VariableExpression"
+            ? expr.name
+            : this.callText(expr.call),
+        accessChain: steps,
+        fieldAccess: [],
+        subscripts: [],
+      })}'`;
+      if ("rank" in array) {
+        if (array.rank !== count) {
+          message =
+            `${path} has ${array.rank} dimension${array.rank === 1 ? "" : "s"} but is indexed with ` +
+            `${count} ${count === 1 ? "index" : "indices"}.`;
+        }
+      } else if (
+        !isStringBase(this.aliasBase(array.refused).toUpperCase()) &&
+        (this.elementaryTypes[this.aliasBase(array.refused).toUpperCase()] !==
+          undefined ||
+          typeNamed(this.ast, array.refused.toUpperCase()) !== undefined)
+      ) {
+        message = `${path} is no ARRAY (${array.refused}) and takes no index`;
+      }
+      if (message === undefined) continue;
+      const span = expr.sourceSpan;
+      const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:subscript`;
+      if (this.unknownMemberReported.has(key)) return;
+      this.unknownMemberReported.add(key);
+      this.addError(message, span.startLine, span.startCol, span.file);
+      return;
+    }
+  }
+
   /** `p[i]`: the target of `pointer`, as `p^`, marked on the step; its type. */
   private enterPointerElement(
     step: Extract<AccessStep, { kind: "subscript" }>,
@@ -7515,6 +7592,7 @@ export class TypeChecker {
         this.refuseEnumIndex(idx, scope);
       }
     }
+    this.checkSubscriptsBehindAddress(expr, scope);
     const written = this.writeTargets.has(expr);
     // After `^` the selectors name the memory the result points to, not the temporary.
     const throughPointer =
@@ -16767,7 +16845,12 @@ export class TypeChecker {
   }
 
   /** `a.b[...].c^` as written, for messages. */
-  private chainText(object: VariableExpression): string {
+  private chainText(
+    object: Pick<
+      VariableExpression,
+      "name" | "accessChain" | "fieldAccess" | "subscripts"
+    >,
+  ): string {
     const steps = object.accessChain ?? [
       ...(object.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: object.subscripts }]
