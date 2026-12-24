@@ -52048,6 +52048,36 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * Arithmetic, written as an operator or a standard function, or ABS, MOVE or
+   * a selection of it: computed in 32 bits at least, past the type of narrower operands.
+   */
+  private computesPastOperands(expr: Expression): boolean {
+    const inner = unparenthesized(expr);
+    if (inner.kind === "BinaryExpression" || inner.kind === "UnaryExpression") {
+      return true;
+    }
+    if (inner.kind !== "FunctionCallExpression") return false;
+    const operands = this.realPowerOperands(inner);
+    if (operands === undefined) return false;
+    return (
+      ["ADD", "SUB", "MUL", "DIV"].includes(inner.functionName.toUpperCase()) ||
+      operands.some((e) => this.computesPastOperands(e))
+    );
+  }
+
+  /** The integer type a CASE selector is compared in: DINT for `i * 2` of an INT, else its own or LINT. */
+  private computedLabelType(selector: Expression): string | undefined {
+    if (dividesMixedSigns(selector)) return "LINT";
+    const type =
+      selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    return type !== undefined &&
+      (SIGNED_BITS[type] ?? 64) < 32 &&
+      this.computesPastOperands(selector)
+      ? "DINT"
+      : type;
+  }
+
   /** `CASE s OF INT#300:` of a SINT: the label or range bound is no value of the selector's type. */
   private warnLabelOutsideSelector(
     selector: Expression,
@@ -52055,12 +52085,20 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
-    // Arithmetic is computed in 32 bits, past its operands' type
-    const kind = unparenthesized(selector).kind;
-    if (kind === "BinaryExpression" || kind === "UnaryExpression") return;
+    const computes = this.computesPastOperands(selector);
+    // Codegen warns for a written-out operation in the type it is computed in
+    if (
+      computes &&
+      label.neverMatches !== true &&
+      unparenthesized(selector).kind !== "FunctionCallExpression"
+    ) {
+      return;
+    }
     const type =
       selector.resolvedType ?? this.accessedElementaryType(selector, scope);
-    const base = type && this.integerOrBitBase(type);
+    const base = computes
+      ? this.computedLabelType(selector)
+      : type && this.integerOrBitBase(type);
     if (base === undefined) return;
     const range = integerTypeRange(base) ?? bitStringRange(base);
     const inner = unparenthesized(value);
@@ -52138,9 +52176,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.same_width_comparison)) {
       label.sameWidth = true;
     }
-    const type = dividesMixedSigns(selector)
-      ? "LINT"
-      : selector.resolvedType && this.integerOrBitBase(selector.resolvedType);
+    const type = this.computedLabelType(selector);
     const value = exactIntegerValue(label.start);
     const literal = unparenthesized(label.start);
     if (

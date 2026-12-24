@@ -247,4 +247,48 @@ END_PROGRAM`,
       "'rm' is a FUNCTION_BLOCK instance: its call has no value",
     ]);
   });
+
+  it.each([DEFAULT, TC, IEC])(
+    "a CASE label past a computed selector's operands is taken, %s set",
+    (_, opts) => {
+      const source = `TYPE A1 : INT; END_TYPE
+PROGRAM Main
+VAR i : INT := 20000; a : A1 := 20000; si : SINT := 100; r : DINT; END_VAR
+CASE i * 2 OF 40000: r := 1; ELSE r := 2; END_CASE;
+CASE si + si OF 1, 200: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE (a * 2) OF 16#9C40: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE ADD(i, i) OF 40000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE MAX(i * 2, 0) OF 40000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE i * 2 OF 0..9, DINT#40000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE i * 2 OF -25536: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+END_PROGRAM`;
+      expect(run(source, opts)).toBe("1111112");
+      expect(compile(source, opts).warnings).toEqual([]);
+    },
+  );
+
+  it.each([DEFAULT, TC, IEC])(
+    "a CASE label no value of the selector equals warns, %s set",
+    (_, opts) => {
+      const source = `PROGRAM Main
+VAR i : INT := 20000; r : INT; END_VAR
+CASE i OF 40000: r := 1; ELSE r := 2; END_CASE;
+CASE MAX(i, 3) OF 40000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE i * 2 OF 5000000000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+CASE ADD(i, i) OF 5000000000: r := r * 10 + 1; ELSE r := r * 10 + 2; END_CASE;
+END_PROGRAM`;
+      expect(run(source, opts)).toBe("2222");
+      const warnings = compile(source, opts).warnings.map(
+        (w) => `${w.line} ${w.message}`,
+      );
+      const never = (line: number, label: string, type: string): string =>
+        `${line} CASE label ${label} is outside ${type}, the type of the selector: it never matches`;
+      expect(warnings.sort()).toEqual([
+        never(3, "40000", "INT"),
+        never(4, "40000", "INT"),
+        never(5, "5000000000", "DINT"),
+        never(6, "5000000000", "DINT"),
+      ]);
+    },
+  );
 });
