@@ -1087,6 +1087,8 @@ export interface UnaryExpression extends TypedNode {
  */
 export interface FunctionCallExpression extends TypedNode {
   kind: "FunctionCallExpression";
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  boundAs?: string;
   functionName: string;
   arguments: Argument[];
   /** Named arguments written without values (`X := ,`), kept for name checks. */
@@ -1175,6 +1177,8 @@ export type VendorOperator =
  */
 export interface MethodCallExpression extends TypedNode {
   kind: "MethodCallExpression";
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  boundAs?: string;
   object: Expression; // The expression to call the method on
   methodName: string;
   arguments: Argument[];
@@ -1294,6 +1298,8 @@ export type AccessStep =
  */
 export interface VariableExpression extends TypedNode {
   kind: "VariableExpression";
+  /** Set by the type checker: bound to a REFERENCE TO this enumeration or integer of the same base type. */
+  boundAs?: string;
   name: string;
   subscripts: Expression[];
   fieldAccess: string[];

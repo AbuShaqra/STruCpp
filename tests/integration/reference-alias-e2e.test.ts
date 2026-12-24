@@ -22,7 +22,7 @@ const FEATURES = (
   ) as { features: string[] }
 ).features.map((f) => `+${f.replace(/^\+/, "")}`);
 
-const TYPES = `TYPE SR : INT(1..10); E1 : (Ea, Eb, Ec); E2 : (Ex, Ey); RI : REFERENCE TO INT; RB : REFERENCE TO BOOL;
+const TYPES = `TYPE SR : INT(1..10); E1 : (Ea, Eb, Ec); E2 : (Ex, Ey) DINT; RI : REFERENCE TO INT; RB : REFERENCE TO BOOL;
   RS : REFERENCE TO STRING; RSR : REFERENCE TO SR; RE : REFERENCE TO E1; RP : REFERENCE TO POINTER TO INT; PI : POINTER TO INT; RT : REF_TO INT; END_TYPE
 FUNCTION FI : INT VAR_INPUT x : RI; END_VAR FI := x; x := x + 1; END_FUNCTION
 FUNCTION FS : INT VAR_INPUT x : RS; END_VAR FS := LEN(x); END_FUNCTION

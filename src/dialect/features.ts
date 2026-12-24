@@ -320,9 +320,9 @@ export const FEATURES = Object.freeze(
       constructs: ["Error in a declaration no PROGRAM uses"],
     },
     enum_conversions: {
-      docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments, captured outputs and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`)",
+      docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, inputs, captured outputs, `CASE` labels; a REFERENCE TO one bound to a variable of another or an integer of the same base type; operators also combine two of different base types, giving an integer (with `enum_integer_ops`)",
       summary:
-        "a value of one enumeration used as another whose base type is no narrower, in assignments, inputs, captured outputs, CASE labels and arithmetic",
+        "a value of one enumeration used as another whose base type is no narrower, in assignments, inputs, captured outputs, CASE labels and arithmetic, or bound to its REFERENCE TO when the base types are the same",
       constructs: [
         "Enumeration value of another enumeration whose base type is no wider",
       ],
