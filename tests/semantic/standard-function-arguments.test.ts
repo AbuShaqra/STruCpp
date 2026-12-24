@@ -138,3 +138,164 @@ describe("arguments in initial values", () => {
     ]);
   });
 });
+
+/** `r := <expression>` for a result of the given type. */
+const call = (
+  expression: string,
+  type: string,
+  options: Partial<CompileOptions> = {},
+): { errors: string[]; warnings: string[] } =>
+  messages(`res := ${expression};`, options, `res : ${type};`);
+
+describe("shift counts, selectors, lengths and positions", () => {
+  it.each([
+    ["SHL(w, b)", "WORD", "Argument 'N' of 'SHL' expects ANY_INT, got BOOL"],
+    [
+      "ROR(w, i > 3)",
+      "WORD",
+      "Argument 'N' of 'ROR' expects ANY_INT, got BOOL",
+    ],
+    ["SHR(w, 1.5)", "WORD", "Argument 'N' of 'SHR' expects ANY_INT, got REAL"],
+    ["ROL(w, re)", "WORD", "Argument 'N' of 'ROL' expects ANY_INT, got REAL"],
+    ["MUX(b, 1, 2)", "INT", "Argument 'K' of 'MUX' expects ANY_INT, got BOOL"],
+    [
+      "MUX(K := re, IN0 := 1, IN1 := 2)",
+      "INT",
+      "Argument 'K' of 'MUX' expects ANY_INT, got REAL",
+    ],
+    [
+      "LEFT(s, b)",
+      "STRING",
+      "Argument 'L' of 'LEFT' expects ANY_INT, got BOOL",
+    ],
+    [
+      "MID(s, 2, b)",
+      "STRING",
+      "Argument 'P' of 'MID' expects ANY_INT, got BOOL",
+    ],
+  ])("refuses %s in every set", (expression, type, text) => {
+    for (const options of [{}, IEC, TC]) {
+      expect(call(expression, type, options).errors).toEqual([
+        expect.stringContaining(text),
+      ]);
+    }
+  });
+
+  it("takes every integer type as a shift count, and a bit string but under --strict", () => {
+    expect(call("SHL(w, d)", "WORD")).toEqual(CLEAN);
+    expect(call("ROL(w, LINT#3)", "WORD", STRICT)).toEqual(CLEAN);
+    expect(call("SHL(w, yb)", "WORD", IEC)).toEqual(CLEAN);
+    expect(call("SHL(w, yb)", "WORD", STRICT).errors).toEqual([
+      "Implicit conversion from BYTE to INT is not allowed; use BYTE_TO_INT",
+    ]);
+  });
+
+  it("warns of a REAL string length, an error under iec-3", () => {
+    const { errors, warnings } = call("LEFT(s, re)", "STRING");
+    expect(errors).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(call("LEFT(s, re)", "STRING", IEC).errors).toHaveLength(1);
+  });
+
+  it.each([
+    ["SHL(w, -1)", "SHL by the negative count -1"],
+    ["ROL(w, INT#-2)", "ROL by the negative count -2"],
+  ])("warns of %s, an error under iec-3 and --strict", (expression, text) => {
+    for (const options of [{}, TC]) {
+      const { errors, warnings } = call(expression, "WORD", options);
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual([expect.stringContaining(text)]);
+    }
+    for (const options of [IEC, STRICT]) {
+      expect(call(expression, "WORD", options).errors).toEqual([
+        expect.stringContaining(text),
+      ]);
+    }
+  });
+
+  it("sees the negative count of a constant and in a STRUCT default", () => {
+    const shifted = messages(
+      "w := SHL(w, down);",
+      {},
+      "",
+      "VAR_GLOBAL CONSTANT down : INT := -3; END_VAR",
+    );
+    expect(shifted.warnings).toEqual([
+      expect.stringContaining("SHL by the negative count -3"),
+    ]);
+    expect(
+      messages(
+        "",
+        IEC,
+        "x : Rec;",
+        "TYPE Rec : STRUCT f : WORD := SHL(WORD#1, -1); END_STRUCT; END_TYPE",
+      ).errors,
+    ).toHaveLength(1);
+  });
+});
+
+describe("BOOL beside a number", () => {
+  it.each([
+    ["MAX(b, i)", "INT", "MAX"],
+    ["MIN(b, re)", "REAL", "MIN"],
+    ["MAX(b, 4)", "INT", "MAX"],
+    ["MAX(i, d, i > 3)", "DINT", "MAX"],
+    ["LIMIT(b, i, i)", "INT", "LIMIT"],
+  ])("refuses %s in every set", (expression, type, name) => {
+    for (const options of [{}, IEC, TC]) {
+      expect(call(expression, type, options).errors).toEqual([
+        expect.stringContaining(
+          `The inputs of '${name}' are of one type, and a BOOL is no `,
+        ),
+      ]);
+    }
+    expect(call(expression, type, STRICT).errors[0]).toMatch(
+      /^Implicit conversion from BOOL to (INT|REAL) is not allowed/,
+    );
+  });
+
+  it.each([
+    ["SEL(b, b, i)", "INT"],
+    ["MUX(1, b, 3)", "INT"],
+    ["GT(b, i)", "BOOL"],
+    ["EQ(i, b)", "BOOL"],
+  ])("warns of %s, an error under iec-3", (expression, type) => {
+    for (const options of [{}, TC]) {
+      const { errors, warnings } = call(expression, type, options);
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual([expect.stringContaining("a BOOL is no INT")]);
+    }
+    expect(call(expression, type, IEC).errors).toHaveLength(1);
+  });
+
+  it("takes 0, 1 and a bit string beside a BOOL", () => {
+    expect(call("MAX(b, 1)", "BOOL")).toEqual(CLEAN);
+    expect(call("EQ(b, 0)", "BOOL", IEC)).toEqual(CLEAN);
+    expect(call("SEL(b, b, 0)", "BOOL")).toEqual(CLEAN);
+    expect(call("MAX(b, yb)", "BYTE")).toEqual(CLEAN);
+  });
+});
+
+describe("ABS of a bit string, NE of three inputs", () => {
+  it("warns of ABS(BYTE), an error under iec-3 and --strict, taken with unsigned_abs", () => {
+    const text = "Argument 'IN' of 'ABS' expects ANY_NUM, got BYTE";
+    expect(call("ABS(yb)", "BYTE")).toEqual({
+      errors: [],
+      warnings: [expect.stringContaining(text)],
+    });
+    expect(call("ABS(yb)", "BYTE", TC)).toEqual(CLEAN);
+    for (const options of [IEC, STRICT]) {
+      expect(call("ABS(yb)", "BYTE", options).errors).toEqual([
+        expect.stringContaining(text),
+      ]);
+    }
+  });
+
+  it("refuses a third input of NE, which is not extensible", () => {
+    expect(call("NE(1, 2, 1)", "BOOL").errors).toEqual([
+      "'NE' requires 2 argument(s), got 3",
+    ]);
+    expect(call("NE(1, 2)", "BOOL")).toEqual(CLEAN);
+    expect(call("EQ(1, 2, 1)", "BOOL")).toEqual(CLEAN);
+  });
+});
