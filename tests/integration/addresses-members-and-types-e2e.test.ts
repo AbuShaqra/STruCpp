@@ -277,7 +277,7 @@ FUNCTION F : W F.q := 40; END_FUNCTION`,
     expect(warningsOf(source)).toBe(
       `${text} (here in the FUNCTION's own result, which reaches it as it is)`,
     );
-    expect(errorsOf(source, "iec-3")).toBe(text);
+    expect(errorsOf(source, "iec-3")).toBe("");
     if (hasGpp) expect(run(source)).toBe("40");
   });
 

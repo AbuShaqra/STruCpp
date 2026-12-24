@@ -3881,10 +3881,8 @@ export class TypeChecker {
       );
       return true;
     }
-    // `F.q := 1` into the block FUNCTION F returns compiled before too
+    // A FUNCTION fills the block it returns (`F.q := 1`): only a warning
     if (
-      !this.strict &&
-      !this.inOutErrors &&
       owner.kind !== "inout" &&
       owner.kind !== "external" &&
       this.isOwnFunctionResultMember(expr as Expression)
