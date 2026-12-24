@@ -89,6 +89,7 @@ import {
   collisionsIn,
   memberFunctionNamesByFB,
   typeShadowingMemberNames,
+  declaredTypeNamesOf,
   userDefinedTypeNames,
   methodVariablesOf,
 } from "../backend/member-mangling.js";
@@ -631,6 +632,22 @@ function writtenStringLengths(typeRef: TypeReference): {
   };
 }
 
+/** The upper-case name and C++ name of each TYPE, FUNCTION_BLOCK and INTERFACE of `dependencies`. */
+function dependencyTypeNames(
+  dependencies: readonly StlibArchive[],
+): Set<string> {
+  return new Set(
+    dependencies.flatMap(({ manifest: m }) =>
+      [...m.types, ...m.functionBlocks, ...(m.interfaces ?? [])].flatMap(
+        ({ name, cppName = name }) => [
+          name.toUpperCase(),
+          cppName.toUpperCase(),
+        ],
+      ),
+    ),
+  );
+}
+
 /** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
 function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
   return ast.types.filter((t) => t.systemType !== true);
@@ -642,7 +659,8 @@ function archiveFormatVersion(
   chunks: LibraryChunk[],
   dependencies: readonly StlibArchive[],
 ): StlibArchive["formatVersion"] {
-  if (recordedCppRenames([{ chunks }], dependencies).size > 0) return 5;
+  if (recordedCppRenames([{ chunks, manifest }], dependencies).size > 0)
+    return 5;
   if (manifest.types.some((t) => t.fields?.some((f) => f.bit === true))) {
     return 4;
   }
@@ -1572,18 +1590,25 @@ function buildLibraryManifest(
   // Mangling inputs, computed once against this compilation unit. Members are
   // named as emitted, against the C++ names of renamed types.
   const userTypes = userDefinedTypeNames(ast);
-  const shadowingNames = typeShadowingMemberNames(input.emittedAst);
+  const shadowingNames = typeShadowingMemberNames(
+    input.emittedAst,
+    input.identity.name,
+  );
+  const declaredTypeName = declaredTypeNamesOf(input.emittedAst);
   const memberFunctions = memberFunctionNamesByFB(input.emittedAst);
+  const libraryTypes = dependencyTypeNames(input.dependencies);
   const cppTypeName = (n: string): string =>
     input.renamed.get(n.toUpperCase()) ?? n;
+  const isUserDefinedType = (n: string): boolean =>
+    userTypes.has(n.toUpperCase()) || libraryTypes.has(n.toUpperCase());
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
-    isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+    isUserDefinedType,
     memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
     shadowingNames,
     collisions: collisionsIn(input.emittedAst, fb.name),
-    ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+    declaredTypeName,
   });
 
   const declaredParameterName = (name: string): string =>
@@ -1777,10 +1802,10 @@ function buildLibraryManifest(
                 if (decl.type.bit === true) field.bit = true;
                 // Renamed as its STRUCT declares it (a member named like a type)
                 const cppName = mangledMemberName(name, decl.type.name, {
-                  isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+                  isUserDefinedType,
                   shadowingNames,
                   collisions: collisionsIn(input.emittedAst, t.name),
-                  ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+                  declaredTypeName,
                 });
                 if (cppName !== name) field.cppName = cppName;
                 return field;

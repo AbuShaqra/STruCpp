@@ -114,8 +114,12 @@ export interface TypeCodeGenOptions {
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
   /** Member functions of STRUCT `typeName`, after its fields. */
   structMembers?: (typeName: string, def: StructDefinition) => string[];
-  /** Member names that hide a user type of their scope (member-mangling.ts). */
-  shadowingNames?: ReadonlySet<string> | undefined;
+  /** The field names of a STRUCT that hide a user type of their scope (member-mangling.ts). */
+  shadowingNames?:
+    | ((structName: string | undefined) => ReadonlySet<string> | undefined)
+    | undefined;
+  /** The name of a type a field's is compared with (member-mangling.ts). */
+  declaredTypeName?: ((typeName: string) => string) | undefined;
   /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
   collisionsOf?:
     | ((structName: string) => ReadonlySet<string> | undefined)
@@ -848,7 +852,8 @@ export class TypeCodeGenerator {
   ): string {
     return mangledMemberName(fieldName, type.name, {
       isUserDefinedType: this.options.isUserDefinedType,
-      shadowingNames: this.options.shadowingNames,
+      shadowingNames: this.options.shadowingNames?.(owner),
+      declaredTypeName: this.options.declaredTypeName,
       collisions:
         owner !== undefined ? this.options.collisionsOf?.(owner) : undefined,
     });

@@ -232,6 +232,10 @@ export interface CompilationUnit extends ASTNode {
   memberNameCollisions?: Record<string, string[]>;
   /** Set by the analyzer: per upper-cased block, the METHODs whose written name a renamed member takes (member-mangling.ts). */
   methodNameCollisions?: Record<string, string[]>;
+  /** Set by the analyzer: per upper-cased block or INTERFACE, the METHODs of another library that hide a type it uses (member-mangling.ts). */
+  methodsHidingTypes?: Record<string, string[]>;
+  /** In a library compile: upper-case C++ name of a TYPE, block or INTERFACE → its declared name, where they differ. */
+  declaredTypeNames?: ReadonlyMap<string, string>;
   /** Labels written before a bare `;` statement, which produced no statement node. */
   orphanStatementLabels?: SourceSpan[];
   /** The feature plain_en_eno: a declared EN or ENO has no effect on a call. */

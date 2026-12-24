@@ -155,20 +155,19 @@ END_PROGRAM
     expect(run(source, 4, { libraries: [lib] })).toBe("1 7 8 8");
   });
 
-  it("is refused where a library's METHOD would hide a type used here", () => {
+  it("is used in a block whose library base has a METHOD of its name", () => {
     const lib = library(
       "FUNCTION_BLOCK LF METHOD PUBLIC A : INT A := 1; END_METHOD END_FUNCTION_BLOCK\n",
     );
-    const source = (vars: string): string => `TYPE A : INT; END_TYPE
-FUNCTION_BLOCK G EXTENDS LF ${vars} END_FUNCTION_BLOCK
-PROGRAM Main VAR g1 : G; n : A; END_VAR n := g1.A(); END_PROGRAM
+    const source = `TYPE A : STRUCT q : INT := 5; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G EXTENDS LF VAR z : A; END_VAR
+METHOD PUBLIC M : INT VAR t : A; END_VAR t := z; M := t.q + A(); END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR r : ARRAY[0..1] OF DINT; g1 : G; END_VAR
+r[0] := g1.A(); r[1] := g1.M();
+END_PROGRAM
 `;
-    expect(
-      errorsOf(source("VAR z : A; END_VAR"), { libraries: [lib] }),
-    ).toEqual([
-      "METHOD 'A' of library 'LF' hides the type of its name, which 'G' uses, in C++; rename the type, or use it outside 'G'",
-    ]);
-    expect(errorsOf(source(""), { libraries: [lib] })).toEqual([]);
+    expect(run(source, 2, { libraries: [lib] })).toBe("1 6");
   });
 });
 

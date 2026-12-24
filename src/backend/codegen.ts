@@ -232,10 +232,13 @@ import {
   externalPointerName,
   mangledMemberName,
   memberFunctionNamesByFB,
+  typesPastMethods,
   collisionScope,
   collisionsIn,
   needsMemberMangling,
+  shadowingNamesOf,
   typeShadowingMemberNames,
+  declaredTypeNamesOf,
   varInstMemberName,
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
@@ -4728,7 +4731,8 @@ export class CodeGenerator {
       // Struct fields must mangle by the same rule as everything else that
       // names them, and only codegen knows the FB / program type names.
       isUserDefinedType: (t) => this.isUserDefinedType(t),
-      shadowingNames: this.shadowingNames(),
+      shadowingNames: (name) => this.shadowingNames(name),
+      declaredTypeName: this.declaredTypeName(),
       collisionsOf: (name): ReadonlySet<string> | undefined =>
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
@@ -5685,9 +5689,29 @@ export class CodeGenerator {
     const saved = this.hiddenTypeNames;
     this.hiddenTypeNames = this.inheritedMemberNames(fb);
     try {
-      emit();
+      this.withTypesPastMethods(fb.name, emit);
     } finally {
       this.hiddenTypeNames = saved;
+    }
+  }
+
+  /**
+   * Run `emit`, the class or bodies of `owner`, and spell each type a METHOD of
+   * another library hides there `::strucpp::NAME` in what it emitted.
+   */
+  private withTypesPastMethods(owner: string, emit: () => void): void {
+    const hiding = this.ast?.methodsHidingTypes?.[owner.toUpperCase()];
+    const names = new Set(hiding ?? []);
+    const buffers = [this.headerOutput, this.output].map((lines) => ({
+      lines,
+      start: lines.length,
+    }));
+    emit();
+    if (names.size === 0) return;
+    for (const { lines, start } of buffers) {
+      for (let i = start; i < lines.length; i++) {
+        lines[i] = typesPastMethods(lines[i]!, names);
+      }
     }
   }
 
@@ -6615,6 +6639,12 @@ export class CodeGenerator {
   private generateInterfaceHeaderDeclaration(
     iface: InterfaceDeclaration,
   ): void {
+    this.withTypesPastMethods(iface.name, () =>
+      this.generateInterfaceHeaderBody(iface),
+    );
+  }
+
+  private generateInterfaceHeaderBody(iface: InterfaceDeclaration): void {
     const extendsClause =
       iface.extends && iface.extends.length > 0
         ? ` : ${distinctNames(iface.extends)
@@ -19544,20 +19574,59 @@ export class CodeGenerator {
     );
   }
 
-  /** {@link typeShadowingMemberNames} of the unit, computed once per AST. */
+  /** {@link shadowingNamesOf} of the unit, computed once per AST. */
   private shadowingNamesCache:
-    | { ast: CompilationUnit; names: Set<string> }
+    | { ast: CompilationUnit; of: ReturnType<typeof shadowingNamesOf> }
     | undefined;
 
-  private shadowingNames(): Set<string> | undefined {
+  /** The names that hide a type in the scope of `owner`, by default the POU being generated. */
+  private shadowingNames(
+    owner = this.currentFBName ??
+      this.currentProgramName ??
+      this.currentFunctionName,
+  ): ReadonlySet<string> | undefined {
     if (!this.ast) return undefined;
     if (this.shadowingNamesCache?.ast !== this.ast) {
       this.shadowingNamesCache = {
         ast: this.ast,
-        names: typeShadowingMemberNames(this.ast),
+        of: shadowingNamesOf(this.ast),
       };
     }
-    return this.shadowingNamesCache.names;
+    return this.shadowingNamesCache.of(owner);
+  }
+
+  private shadowingNamesInCppCache:
+    | { ast: CompilationUnit; names: ReadonlySet<string> }
+    | undefined;
+
+  /** The unit's names that hide a type by the C++ name it is emitted under. */
+  private shadowingNamesInCpp(): ReadonlySet<string> | undefined {
+    if (!this.ast) return undefined;
+    if (this.shadowingNamesInCppCache?.ast !== this.ast) {
+      const unit = { ...this.ast };
+      delete unit.declaredTypeNames;
+      this.shadowingNamesInCppCache = {
+        ast: this.ast,
+        names: typeShadowingMemberNames(unit),
+      };
+    }
+    return this.shadowingNamesInCppCache.names;
+  }
+
+  /** {@link declaredTypeNamesOf} the unit, computed once per AST. */
+  private declaredTypeNameCache:
+    | { ast: CompilationUnit; of: (typeName: string) => string }
+    | undefined;
+
+  private declaredTypeName(): (typeName: string) => string {
+    if (!this.ast) return (name) => name;
+    if (this.declaredTypeNameCache?.ast !== this.ast) {
+      this.declaredTypeNameCache = {
+        ast: this.ast,
+        of: declaredTypeNamesOf(this.ast),
+      };
+    }
+    return this.declaredTypeNameCache.of;
   }
 
   /** A local's C++ name: renamed as the body names it (see enterScope). */
@@ -28835,7 +28904,13 @@ export class CodeGenerator {
               ? stackCollisions?.has(name.toUpperCase()) === true
               : needsMemberMangling(name, decl.type.name, {
                   isUserDefinedType: (t) => this.isUserDefinedType(t),
-                  shadowingNames: this.shadowingNames(),
+                  // A VAR_EXTERNAL has its global's name, which follows C++ names
+                  ...(block.blockType === "VAR_EXTERNAL"
+                    ? { shadowingNames: this.shadowingNamesInCpp() }
+                    : {
+                        shadowingNames: this.shadowingNames(),
+                        declaredTypeName: this.declaredTypeName(),
+                      }),
                   collisions:
                     block.blockType === "VAR_EXTERNAL"
                       ? undefined
@@ -30854,7 +30929,8 @@ export class CodeGenerator {
       if (fb !== undefined) {
         const ctx = {
           isUserDefinedType: (t: string): boolean => this.isUserDefinedType(t),
-          shadowingNames: this.shadowingNames(),
+          shadowingNames: this.shadowingNames(fb.name),
+          declaredTypeName: this.declaredTypeName(),
           memberFunctions: this.memberFunctionNamesOf(fb.name),
           collisions: collisionsIn(ast, fb.name),
         };
@@ -30994,17 +31070,17 @@ export class CodeGenerator {
   ): string {
     // Declaring a member of the FB currently being generated, so the interface
     // methods in scope are that FB's.
+    const owner =
+      scope ??
+      this.memberScope ??
+      this.currentFBName ??
+      this.currentProgramName;
     const mangled = mangledMemberName(name, stTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
-      shadowingNames: this.shadowingNames(),
+      shadowingNames: this.shadowingNames(owner),
+      declaredTypeName: this.declaredTypeName(),
       memberFunctions: this.currentFBInterfaceMethods,
-      collisions: collisionsIn(
-        this.ast,
-        scope ??
-          this.memberScope ??
-          this.currentFBName ??
-          this.currentProgramName,
-      ),
+      collisions: collisionsIn(this.ast, owner),
     });
     if (mangled !== name) {
       this.memberMangledNames.set(name.toUpperCase(), mangled);
@@ -31300,7 +31376,8 @@ export class CodeGenerator {
         !this.isOwnStructType(parentTypeName));
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
-      shadowingNames: ofLibrary ? undefined : this.shadowingNames(),
+      shadowingNames: ofLibrary ? undefined : this.shadowingNames(owner),
+      declaredTypeName: ofLibrary ? undefined : this.declaredTypeName(),
       memberFunctions:
         owner !== undefined
           ? this.fbInterfaceMethodNames.get(owner.toUpperCase())

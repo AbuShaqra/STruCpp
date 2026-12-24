@@ -1394,6 +1394,7 @@ export class SemanticAnalyzer {
   private recordMemberNameCollisions(ast: CompilationUnit): void {
     const isUserDefinedType = this.userDefinedTypeTest(ast);
     const renamedMethods = new Map<string, Set<string>>();
+    const hidingMethods = new Map<string, Set<string>>();
     const collisions = memberNameCollisions(
       ast,
       isUserDefinedType,
@@ -1425,7 +1426,15 @@ export class SemanticAnalyzer {
         };
       },
       renamedMethods,
+      hidingMethods,
     );
+    if (hidingMethods.size > 0) {
+      ast.methodsHidingTypes = Object.fromEntries(
+        [...hidingMethods].map(([owner, names]) => [owner, [...names]]),
+      );
+    } else {
+      delete ast.methodsHidingTypes;
+    }
     if (renamedMethods.size > 0) {
       ast.methodNameCollisions = Object.fromEntries(
         [...renamedMethods].map(([owner, names]) => [owner, [...names]]),
