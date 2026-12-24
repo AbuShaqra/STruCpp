@@ -464,6 +464,7 @@ export function runE2ETestPipeline(
     ...(result.symbolTables ? { symbolTables: result.symbolTables } : {}),
     libraryArchives: result.resolvedLibraries,
     fbInit: opts.compileOptions?.features?.includes('+fb_init') === true,
+    fbExit: opts.compileOptions?.features?.includes('+fb_exit') === true,
   });
 
   // 5. Write to temp dir and compile

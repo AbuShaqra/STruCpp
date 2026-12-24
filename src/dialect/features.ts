@@ -584,6 +584,11 @@ export const FEATURES = Object.freeze(
         "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT, UNION or enumeration",
       constructs: ["__NEW(T, n) of a user-defined type"],
     },
+    fb_exit: {
+      docs: "a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called",
+      summary: "FB_exit of a FUNCTION_BLOCK runs when __DELETE frees it",
+      constructs: ["FB_exit"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

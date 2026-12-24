@@ -238,6 +238,7 @@ export function buildLibraryTypeDefinition(
       kind: "StructDefinition",
       ...(t.kind === "union" ? { isUnion: true as const } : {}),
       ...(typeof t.fbInit === "boolean" ? { libraryFbInit: t.fbInit } : {}),
+      ...(t.fbExit === true ? { libraryFbExit: true as const } : {}),
       sourceSpan: createDefaultSourceSpan(),
       fields: t.fields.map((f) => {
         // ARRAY and reference shapes too (archives that record them)
@@ -1227,6 +1228,10 @@ export function registerLibrarySymbols(
           (m) => m.name.toUpperCase() === "FB_INIT" && m.isAbstract !== true,
         )
           ? { fbInitMethod: true as const }
+          : {}),
+        ...(fb.fbExit === true ? { fbExit: true as const } : {}),
+        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_EXIT")
+          ? { fbExitMethod: true as const }
           : {}),
         // A C++ or Python body (`implementation`) has no ST start-up work
         ...(fb.implementation === undefined &&

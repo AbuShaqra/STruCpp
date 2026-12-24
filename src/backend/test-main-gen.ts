@@ -142,6 +142,8 @@ export interface TestMainGenOptions {
   ast?: CompilationUnit;
   /** Feature fb_init is on: a SETUP instance's FB_init runs in setup(). */
   fbInit?: boolean;
+  /** Feature fb_exit: `__DELETE` in the test file runs FB_exit. */
+  fbExit?: boolean;
   /** Resolved library archives (stdlib + user) — used to register FB types */
   libraryArchives?: StlibArchive[];
   /** The source analysis' symbol tables: a library base resolves in its archive's library. */
@@ -330,6 +332,7 @@ function emitTestMain(
     options.pous,
     {
       fbInit: options.fbInit === true,
+      fbExit: options.fbExit === true,
       spellings: (upper) => nameSpelling(spelling, upper),
     },
     options.symbolTables,

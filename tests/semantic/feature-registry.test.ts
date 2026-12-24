@@ -116,6 +116,7 @@ const EXPECTED_FEATURE_IDS = [
   "no_negated_outputs",
   "plain_en_eno",
   "no_new_user_type_arrays",
+  "fb_exit",
 ];
 
 const DEFAULT_FEATURE_IDS = [

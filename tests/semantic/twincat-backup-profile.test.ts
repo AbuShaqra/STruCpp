@@ -42,6 +42,7 @@ const EXPECTED_FEATURES = [
   "enum_conversions",
   "enum_dot_qualify",
   "enum_integer_ops",
+  "fb_exit",
   "fb_init",
   "fb_input_read",
   "fb_property",

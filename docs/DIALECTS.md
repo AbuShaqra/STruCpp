@@ -196,6 +196,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `no_negated_outputs`          | no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does                                                                                                                                                                                                                                                                                        |
 | `plain_en_eno`                | an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran                                                                                                                                                                                                            |
 | `no_new_user_type_arrays`     | no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT, UNION or enumeration `T`, of the sources or a library, an alias or an ARRAY of one included: TwinCAT creates arrays of elementary types only. Without the feature `n` objects are created                                                                                                                                                                                                    |
+| `fb_exit`                     | a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called                                                                                                                                               |
 
 ### Query operators
 
@@ -942,10 +943,7 @@ END_PROGRAM
 - With the feature off, init arguments are refused at `(` (see Refusals), and every FB_init of a
   FUNCTION_BLOCK gets the warning `FB_init is not run unless the feature fb_init is on` at its name. The
   method is still compiled as an ordinary method; only the warning is new.
-- A METHOD named FB_exit is never called: this compiler does not tear an instance down (no online change,
-  no program stop). With the feature on or off, each FB_exit of a FUNCTION_BLOCK gets the warning
-  `FB_exit of 'FB' is never called: an instance is not torn down` at its name; it is still compiled as
-  an ordinary method and may be called explicitly.
+- A METHOD named FB_exit does not belong to `fb_init`: see [FB_exit](#fb_exit).
 - FB_init's inputs are the two BOOL flags `bInitRetains` and `bInCopyCode` plus the VAR_INPUTs it
   declares. A flag it does not declare is declared for it (a BOOL VAR_INPUT before its own); a declared
   flag must be a BOOL VAR_INPUT: `'BINITRETAINS' of FB_init must be a BOOL VAR_INPUT`. Both flags are
@@ -1084,6 +1082,33 @@ vtable is the same as without methods. It sees the program's VARs and reaches it
 which is in the default set and off in `iec-3` (Ed. 3 has actions only in SFC). An action is lowered to a
 parameterless method of its owner that is exempt from `program_methods`, and the same inside-the-program rule
 applies to a program's actions.
+
+### FB_exit
+
+With `fb_exit`, in the TwinCAT set only, `__DELETE(p)` runs the METHOD FB_exit of the object before it frees it and sets `p` to
+NULL, as TwinCAT does. IEC 61131-3 has no such method.
+
+- **When.** `p` is not NULL and the declared type of `p^` has an FB_exit: its own, an inherited one, or that of an instance it
+  holds. The call is virtual: a derived block behind a POINTER TO its base runs its own. Where the declared type has none, the
+  object is only freed, whatever block it is. An ABSTRACT FB_exit counts, and a STRUCT or an ARRAY TYPE holding blocks does too.
+- **Order.** For one instance: the body of its FB_exit, then the FB_exit of each instance it holds itself (in declaration order,
+  the elements of an ARRAY, the fields of a STRUCT, `VAR_INST` variables last), then the same of its base block. The base's runs
+  without `SUPER^.FB_exit(...)`; written out, that is one more ordinary call. A `VAR_STAT` instance belongs to all instances
+  and is left out.
+- **Nothing else tears an instance down**: not the end of a FUNCTION, METHOD or program, nor `VAR_TEMP`. Each FB_exit gets the warning
+  `FB_exit of 'FB' runs only when __DELETE frees an instance: no other instance is torn down`.
+- FB_exit takes the BOOL input `bInCopyCode`, which is FALSE, or nothing, and returns BOOL or nothing; anything else is an error
+  (`FB_exit has no input but bInCopyCode, and __DELETE has no value for 'x'`). `fb.FB_exit(FALSE)` is an ordinary METHOD call
+  and runs that body only.
+- `__DELETE` of what `__NEW(FB_A, n)` created (without `no_new_user_type_arrays`) runs the FB_exit of the first object only, with a
+  warning at the `__NEW`: the pointer does not tell how many there are.
+- **Libraries.** A library compiled with the feature records its blocks and STRUCTs with such work (manifest `fbExit`). For one that
+  has an FB_exit and does not record it (an older compiler, or the feature off), `__DELETE` does not call it and there is a warning:
+  `__DELETE of 'FB_L' leaves out an FB_exit: the library does not record the METHOD FB_exit of 'FB_L'; rebuild the library with
+  this compiler and the feature fb_exit`. A `__DELETE` in the library's own code does as the library was compiled.
+- Without the feature FB_exit is never called, with the warning `FB_exit of 'FB' is never called: an instance is not torn down` at
+  its name, and for a library's block `FB_exit of library FUNCTION_BLOCK 'FB_L' is not run by __DELETE unless the feature
+  fb_exit is on`. It stays an ordinary METHOD.
 
 ### A program reached by name
 
