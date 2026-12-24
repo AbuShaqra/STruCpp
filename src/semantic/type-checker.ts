@@ -1551,6 +1551,22 @@ const ASSERTED_COMPARISONS: Partial<
   ASSERT_LE: "<=",
 };
 
+/** `REF(value)`. */
+function refTo(value: Expression): Expression {
+  return {
+    kind: "RefExpression",
+    sourceSpan: value.sourceSpan,
+    operand: value,
+  };
+}
+
+/** The value of a REFERENCE TO in an initializer: a variable `x` binds as `REF(x)`. */
+function boundVariable(value: Expression): Expression {
+  return value.kind === "VariableExpression" && value.typedLiteral !== true
+    ? refTo(value)
+    : value;
+}
+
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
   SINT: 8,
@@ -4189,6 +4205,9 @@ export class TypeChecker {
             visit(e, above - 1);
             return;
           }
+          if (element !== undefined && this.isReferenceToType(element)) {
+            e = list.elements[i] = boundVariable(e);
+          }
           this.arrayElementDepth++;
           this.checkedListElement = e;
           this.checkInitializerElements(
@@ -4336,6 +4355,23 @@ export class TypeChecker {
           span.file,
         );
         continue;
+      }
+      const memberType =
+        field?.type ??
+        this.libraryMemberDeclaredType(upper, el.name) ??
+        this.libraryStructFieldType(upper, el.name);
+      if (memberType !== undefined && this.isReferenceToType(memberType)) {
+        el.value = boundVariable(el.value);
+        const { kind, sourceSpan: at } = el.value;
+        if (kind !== "RefExpression" && !isNullLiteral(el.value)) {
+          this.addError(
+            `Element '${el.name}' of ${upper} is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+          continue;
+        }
       }
       if (field) {
         if (this.refuseReferenceToElement(upper, field, el)) continue;
@@ -19894,9 +19930,8 @@ export class TypeChecker {
   }
 
   /**
-   * A structure initializer element for a REFERENCE TO member other than
-   * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
-   * bind it. True when refused.
+   * A structure initializer element for a REF_TO member other than 0, or a
+   * REF(x) a REFERENCE TO member cannot be bound to. True when refused.
    */
   private refuseReferenceToElement(
     owner: string,
@@ -19933,16 +19968,7 @@ export class TypeChecker {
       );
       return this.errors.length > errors;
     }
-    if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
-      return false;
-    }
-    this.addError(
-      `Element '${el.name}' of ${owner} is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
-    );
-    return true;
+    return false;
   }
 
   /**
@@ -19975,11 +20001,7 @@ export class TypeChecker {
       (decl.refAssign === true ||
         (value.kind === "VariableExpression" && value.typedLiteral !== true))
     ) {
-      decl.initialValue = {
-        kind: "RefExpression",
-        sourceSpan: value.sourceSpan,
-        operand: value,
-      };
+      decl.initialValue = refTo(value);
     }
     return false;
   }
@@ -20104,6 +20126,13 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /** A REFERENCE TO, written so or through a TYPE alias. */
+  private isReferenceToType(type: AccessType): boolean {
+    return (
+      type.referenceKind === "reference_to" || this.isReferenceToAlias(type)
+    );
   }
 
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
