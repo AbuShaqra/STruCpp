@@ -260,6 +260,18 @@ r := y * 10 + g;`,
     expected: "11112",
     options: [iec(), DEFAULT, TC],
   },
+  {
+    name: "METHODs without a result named as a global and as a TYPE",
+    source: `VAR_GLOBAL M : INT; END_VAR
+TYPE E : (A, B); END_TYPE
+FUNCTION_BLOCK K
+METHOD PUBLIC M M := 5; END_METHOD
+METHOD PUBLIC E VAR x : E; END_VAR x := E#A; END_METHOD
+END_FUNCTION_BLOCK
+${main("r : INT; k : K;", "k.M(); k.E(); r := M;")}`,
+    expected: "5",
+    options: [DEFAULT, iec()],
+  },
 ];
 
 describe.skipIf(!hasGpp)("dialect checks: programs that run", () => {

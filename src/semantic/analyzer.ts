@@ -2227,6 +2227,9 @@ export class SemanticAnalyzer {
         ),
       );
       if (declared) return;
+      // The name of a global, a TYPE or an enumeration value is that one's
+      const global = this.symbolTables.globalScope.lookup(upper);
+      if (global !== undefined && global.kind !== "function") return;
       for (const statement of pou.body) {
         walkAST(statement, (node) => {
           if (node.kind !== "VariableExpression") return;
