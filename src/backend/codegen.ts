@@ -11294,7 +11294,11 @@ export class CodeGenerator {
     declared.forEach(declare);
     if (names.length === 0) return false;
     const copies = names.map((n) => `__out_${n} = ${n};`).join(" ");
-    this.emit(`    const strucpp::on_return __copy_out([&] { ${copies} });`);
+    // C++14 has no deduction of a class template's argument
+    this.emit(`    const auto __copy = [&] { ${copies} };`);
+    this.emit(
+      "    const strucpp::on_return<decltype(__copy)> __copy_out(__copy);",
+    );
     return true;
   }
 
