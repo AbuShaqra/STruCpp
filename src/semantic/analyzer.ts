@@ -2406,19 +2406,23 @@ export class SemanticAnalyzer {
    */
   private validateNoGlobalPrograms(ast: CompilationUnit): void {
     const programs = new Set(ast.programs.map((p) => p.name.toUpperCase()));
+    const held = typesHoldingFunctionBlocks(ast.types, (n) => programs.has(n));
     for (const block of [
       ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),
     ]) {
       if (block.blockType !== "VAR_GLOBAL") continue;
       for (const decl of block.declarations) {
-        const held = typeNamesHeldByValue(decl.type).find((n) =>
-          programs.has(n.toUpperCase()),
+        const type = typeNamesHeldByValue(decl.type).find(
+          (n) => programs.has(n.toUpperCase()) || held.has(n.toUpperCase()),
         );
-        if (held === undefined) continue;
+        if (type === undefined) continue;
+        const what = programs.has(type.toUpperCase())
+          ? `the PROGRAM '${type}'`
+          : `the type '${type}', which holds a PROGRAM`;
         for (const name of decl.names) {
           this.addError(
-            `VAR_GLOBAL '${name}' cannot hold the PROGRAM '${held}'; a PROGRAM is instantiated in a RESOURCE`,
+            `VAR_GLOBAL '${name}' cannot hold ${what}; a PROGRAM is instantiated in a RESOURCE`,
             decl.sourceSpan.startLine,
             decl.sourceSpan.startCol,
             decl.sourceSpan.file,
@@ -10517,8 +10521,8 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type or
-   * FUNCTION_BLOCK that holds itself by value (not through a POINTER TO or
+   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type,
+   * FUNCTION_BLOCK or PROGRAM that holds itself by value (not through a POINTER TO or
    * REFERENCE TO), has no size: one error per cycle, at the first of its types
    * declared. A cycle of EXTENDS alone is refuseCircularExtends's.
    */
@@ -10530,13 +10534,17 @@ export class SemanticAnalyzer {
         .map((t) => [t.name.toUpperCase(), t]),
     );
     const blocks = new Map(
-      ast.functionBlocks
+      [...ast.functionBlocks, ...ast.programs]
         .filter((fb) => !types.has(fb.name.toUpperCase()))
         .map((fb) => [fb.name.toUpperCase(), fb]),
     );
     const declared = (
       name: string,
-    ): TypeDeclaration | FunctionBlockDeclaration | undefined =>
+    ):
+      | TypeDeclaration
+      | FunctionBlockDeclaration
+      | ProgramDeclaration
+      | undefined =>
       types.get(name) ?? blocks.get(name);
     const held = (type: {
       name: string;
@@ -10576,7 +10584,8 @@ export class SemanticAnalyzer {
             .filter((b) => kinds.includes(b.blockType) && b.isStatic !== true)
             .flatMap((b) => heldBy(b.declarations));
         return [
-          ...(fb.extends !== undefined
+          ...(fb.kind === "FunctionBlockDeclaration" &&
+          fb.extends !== undefined
             ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
             : []),
           ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),
@@ -10637,10 +10646,11 @@ export class SemanticAnalyzer {
                 `${c.via === "" ? " -> " : c.via === " EXTENDS" ? " EXTENDS " : c.via + " -> "}${declared(c.type)!.name}`,
             )
             .join("");
-          const holder = declared(cycle[0]!.type)!.name;
+          const top = declared(cycle[0]!.type)!;
+          const holder = top.name;
           this.addError(
             blocks.has(cycle[0]!.type)
-              ? `FUNCTION_BLOCK '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+              ? `${top.kind === "ProgramDeclaration" ? "PROGRAM" : "FUNCTION_BLOCK"} '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
               : `TYPE '${holder}' holds itself (${holder}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
@@ -10667,7 +10677,8 @@ export class SemanticAnalyzer {
    */
   private validateStructDefaultSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.lookupFunctionBlock(name) !== undefined;
+      this.symbolTables.lookupFunctionBlock(name) !== undefined ||
+      this.symbolTables.lookupProgram(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     const typesByName = new Map(
       ast.types.map((t) => [t.name.toUpperCase(), t]),
@@ -10735,7 +10746,8 @@ export class SemanticAnalyzer {
    */
   private validateGlobalSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.lookupFunctionBlock(name) !== undefined;
+      this.symbolTables.lookupFunctionBlock(name) !== undefined ||
+      this.symbolTables.lookupProgram(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     // An INTERFACE is measured as its reference, which needs no class
     const unitTypes = new Set([

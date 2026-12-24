@@ -129,6 +129,8 @@ export interface TypeCodeGenOptions {
   callType?: ((call: FunctionCallExpression) => string | undefined) | undefined;
   /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
   structCppName?: ((typeName: string) => string | undefined) | undefined;
+  /** The C++ class of a PROGRAM a type names; undefined for another type. */
+  programClass?: ((typeName: string) => string | undefined) | undefined;
   /** The PROPERTY `field` of block `owner`, as declared; undefined when it names none. */
   propertyName?:
     | ((field: string, owner: string | undefined) => string | undefined)
@@ -1155,7 +1157,7 @@ export class TypeCodeGenerator {
       return IEC_TO_CPP_TYPE[upperName] ?? `${upperName}_t`;
     }
 
-    return typeName;
+    return this.options.programClass?.(typeName) ?? typeName;
   }
 
   /**
@@ -1208,8 +1210,8 @@ export class TypeCodeGenerator {
       return `IEC_ITF<${typeName}>`;
     }
 
-    // Composite types (struct, array, FB) → bare name
-    return typeName;
+    // Composite types (struct, array, FB) → bare name, but for a PROGRAM's class
+    return this.options.programClass?.(typeName) ?? typeName;
   }
 
   /** Casts the type checker attached to an expression (enumeration conversions). */

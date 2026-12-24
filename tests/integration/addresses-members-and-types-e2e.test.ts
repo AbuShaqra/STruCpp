@@ -472,3 +472,72 @@ FUNCTION_BLOCK F EXTENDS B IMPLEMENTS I END_FUNCTION_BLOCK`,
     );
   });
 });
+
+describe("a TYPE that holds a PROGRAM", () => {
+  const PB = `PROGRAM PB VAR_INPUT i : INT := 2; END_VAR VAR_OUTPUT o : INT; END_VAR o := i * 2; END_PROGRAM`;
+
+  it.skipIf(!hasGpp)("as a member, an alias, an element and in a block", () => {
+    const source = program(
+      "s1 : S; b1 : B; a : AP; ar : AR; ss : ARRAY[0..1] OF S2;",
+      `s1.p(); r := s1.p.o; b1(); r := r + b1.o; a(i := 100); r := r + a.o;
+ar[1](i := 1000); r := r + ar[1].o; ss[1].s.q[1](i := 5000); r := r + ss[1].s.q[1].o;`,
+      `TYPE S2 : STRUCT s : S; END_STRUCT END_TYPE
+TYPE S : STRUCT p : PB; q : AR; END_STRUCT END_TYPE
+TYPE AP : PB; END_TYPE
+TYPE AR : ARRAY[0..1] OF PB; END_TYPE
+${PB}
+FUNCTION_BLOCK B VAR s2 : S; END_VAR VAR_OUTPUT o : INT; END_VAR
+s2.p(i := 7); o := s2.p.o; END_FUNCTION_BLOCK`,
+    );
+    for (const set of ["default", "iec-3", "twincat"] as const) {
+      expect(run(source, set)).toBe("12218");
+    }
+  });
+
+  it.skipIf(!hasGpp)("behind a pointer and with a VAR_EXTERNAL", () => {
+    const source = program(
+      "s1 : S; h : H; b : PG;",
+      "s1.p(); h.p := REF(b); h.p^.o := 3; r := s1.p.o * 10 + b.o;",
+      `VAR_GLOBAL g : INT := 6; END_VAR
+PROGRAM PG VAR_EXTERNAL g : INT; END_VAR VAR_OUTPUT o : INT; END_VAR o := g; END_PROGRAM
+TYPE S : STRUCT p : PG; END_STRUCT END_TYPE
+TYPE RP : REF_TO PG; END_TYPE
+TYPE H : STRUCT p : RP; END_STRUCT END_TYPE`,
+    );
+    expect(run(source)).toBe("63");
+  });
+
+  it("is refused in a VAR_GLOBAL, as the PROGRAM itself is", () => {
+    const source = program(
+      "",
+      "",
+      `${PB}
+TYPE S : STRUCT p : PB; END_STRUCT END_TYPE
+VAR_GLOBAL s1 : S; END_VAR`,
+    );
+    expect(errorsOf(source)).toBe(
+      "VAR_GLOBAL 's1' cannot hold the type 'S', which holds a PROGRAM; a PROGRAM is instantiated in a RESOURCE",
+    );
+  });
+
+  it("is refused where a PROGRAM holds itself", () => {
+    expect(
+      errorsOf(program("", "", "PROGRAM PB VAR p : PB; END_VAR END_PROGRAM")),
+    ).toMatch(/^PROGRAM 'PB' holds an instance of itself /);
+    expect(
+      errorsOf(
+        program(
+          "",
+          "",
+          `TYPE S : STRUCT p : PB; END_STRUCT END_TYPE
+PROGRAM PB VAR s1 : S; END_VAR END_PROGRAM`,
+        ),
+      ),
+    ).toMatch(/^TYPE 'S' holds itself /);
+    expect(
+      errorsOf(
+        program("", "", "PROGRAM PB VAR q : REF_TO PB; END_VAR END_PROGRAM"),
+      ),
+    ).toBe("");
+  });
+});
