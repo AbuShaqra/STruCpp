@@ -335,6 +335,21 @@ END_PROGRAM`;
     expect(run(globals + main)).toBe("1 1 0 1 0 1");
     expect(run(main, {}, globals)).toBe("1 1 0 1 0 1");
   });
+
+  it("are no enumeration values named like a library's global", () => {
+    expect(
+      run(
+        `TYPE M : (OFF, SETUP); END_TYPE
+PROGRAM Main VAR r : ARRAY[0..1] OF DINT; m : M := SETUP; END_VAR
+r[0] := BOOL_TO_DINT(m = SETUP); r[1] := BOOL_TO_DINT(SETUP <> m);
+END_PROGRAM`,
+        {},
+        `TYPE LS : STRUCT a : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL SETUP : LS := (a := 5); END_VAR
+FUNCTION_BLOCK FL VAR_OUTPUT o : INT; END_VAR o := SETUP.a; END_FUNCTION_BLOCK`,
+      ),
+    ).toBe("1 0");
+  });
 });
 
 describe("A REFERENCE TO POINTER TO", () => {

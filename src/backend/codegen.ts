@@ -2864,6 +2864,8 @@ export class CodeGenerator {
     const isAddress = (kind: string | undefined): boolean =>
       kind === "pointer_to" || kind === "ref_to";
     if (isAddress(this.refAssignTargetKind(e))) return true;
+    // An enumeration value may have the name of a library's global
+    if (e.enumType !== undefined) return false;
     // Also a file-level global, a result or a library's
     const declared = this.declaredStoreType(e);
     if (declared === undefined || declared.arrayDimensions !== undefined) {
@@ -22403,6 +22405,10 @@ export class CodeGenerator {
       if (this.comparedFieldsOf(rt.name) !== undefined) return rt.name;
     }
     if (expr.kind !== "VariableExpression") return undefined;
+    // An enumeration value may have the name of a library's global
+    if (expr.enumType !== undefined || rt?.typeKind === "enum") {
+      return undefined;
+    }
     const hasAccess =
       expr.subscripts.length > 0 ||
       expr.fieldAccess.length > 0 ||
