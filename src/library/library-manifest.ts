@@ -42,6 +42,12 @@ export interface LibraryFunctionEntry {
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
+  /**
+   * The global instances with FB_init work (upper-case names, this library's
+   * or a dependency's) that calling it reads, through the code it calls too.
+   * Optional, no format bump: absent when there is none.
+   */
+  fbInitReads?: string[];
   /** Return type name (concrete IEC type or generic — see above) */
   returnType: string;
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
@@ -360,6 +366,12 @@ export interface LibraryFBEntry {
    * absent when there is none.
    */
   fbInitReads?: string[];
+  /**
+   * What its code reads of those instances, as `LibraryFunctionEntry.fbInitReads`,
+   * inherited code included: by METHOD name, `GET P` / `SET P`, `()` for its
+   * body and `__NEW` for its start-up FB_init work (upper-case keys).
+   */
+  fbInitCodeReads?: Record<string, string[]>;
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -560,6 +572,8 @@ export interface LibraryGlobalEntry {
    * and on an older archive.
    */
   fbInit?: true;
+  /** That work changes nothing that is read of the instance. Absent in older archives. */
+  fbInitUnread?: true;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }

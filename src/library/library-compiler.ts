@@ -7,6 +7,7 @@
  * Libraries expose their functions, FBs, and types for use by other compilations.
  */
 
+import { CODE_KEYS } from "../semantic/call-reads.js";
 import { typeSizeOptions } from "../semantic/type-sizes.js";
 import { typeNamed, declarationNamed } from "../frontend/declaration-index.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
@@ -1408,7 +1409,10 @@ interface LibraryManifestBuildInput {
   /** AST as emitted (C++ names after runtime-collision renaming). */
   emittedAst: CompilationUnit;
   renamed: ReadonlyMap<string, string>;
-  result: Pick<CompileResult, "pouEffects" | "fbInitBlocks" | "fbInitGlobals">;
+  result: Pick<
+    CompileResult,
+    "pouEffects" | "fbInitBlocks" | "fbInitCodeReads" | "fbInitGlobals"
+  >;
   chunks: readonly LibraryChunk[];
   dependencies: readonly StlibArchive[];
   sources: ReadonlyArray<{
@@ -1562,6 +1566,7 @@ function buildLibraryManifest(
                   input.result.pouEffects,
                   fn.name.toUpperCase(),
                 ),
+                ...functionFbInitReads(input.result.fbInitCodeReads, fn.name),
                 parameters: fn.varBlocks.flatMap((block) => {
                   const direction = parameterDirection(block.blockType);
                   // VAR / VAR_TEMP are the function's locals, not parameters.
@@ -1618,6 +1623,10 @@ function buildLibraryManifest(
                   properties: fb.properties.map(serializeProperty),
                   ...serializeTemps(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                  ...blockFbInitCodeReads(
+                    input.result.fbInitCodeReads,
+                    fb.name,
+                  ),
                   ...(fb.isFinal ? { isFinal: true as const } : {}),
                   ...(fb.isAbstract ? { isAbstract: true as const } : {}),
                   ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
@@ -2029,7 +2038,12 @@ function buildLibraryManifest(
                 ...(block.isConstant ? { constant: true } : {}),
                 ...value,
                 ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
-                  ? { fbInit: true as const }
+                  ? {
+                      fbInit: true as const,
+                      ...(decl.fbInitUnread === true
+                        ? { fbInitUnread: true as const }
+                        : {}),
+                    }
                   : {}),
               },
               catByName,
@@ -2736,6 +2750,24 @@ function fbInitFields(
     ...(block?.members === true ? { fbInitMembers: true as const } : {}),
     ...(block?.reads !== undefined ? { fbInitReads: [...block.reads] } : {}),
   };
+}
+
+/** The manifest's `fbInitReads` of FUNCTION `name`. */
+function functionFbInitReads(
+  reads: CompileResult["fbInitCodeReads"],
+  name: string,
+): Pick<LibraryFunctionEntry, "fbInitReads"> {
+  const found = reads?.get(name.toUpperCase())?.[CODE_KEYS.body];
+  return found === undefined ? {} : { fbInitReads: found };
+}
+
+/** The manifest's `fbInitCodeReads` of FUNCTION_BLOCK `name`. */
+function blockFbInitCodeReads(
+  reads: CompileResult["fbInitCodeReads"],
+  name: string,
+): Pick<LibraryFBEntry, "fbInitCodeReads"> {
+  const found = reads?.get(name.toUpperCase());
+  return found === undefined ? {} : { fbInitCodeReads: found };
 }
 
 /** The `effects` of a manifest entry from the compile's analysis of `key`. */

@@ -4120,6 +4120,9 @@ function compileOnce(
     ...(codeResult.fbInitBlocks !== undefined
       ? { fbInitBlocks: codeResult.fbInitBlocks }
       : {}),
+    ...(codeResult.fbInitCodeReads !== undefined
+      ? { fbInitCodeReads: codeResult.fbInitCodeReads }
+      : {}),
     ...(codeResult.fbInitGlobals !== undefined
       ? { fbInitGlobals: codeResult.fbInitGlobals }
       : {}),

@@ -27,13 +27,14 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import { CallReadTracer } from "./call-reads.js";
+import { CallReadTracer, type LibraryCodeReads } from "./call-reads.js";
 import { programsReachedByName } from "./program-access.js";
 import {
   certainFbInitStores,
   enumMemberSets,
   initialValueReads,
   isEnumLiteralReference,
+  pathsMaybeOverlap,
   pathsOverlap,
 } from "./fb-init-stores.js";
 
@@ -72,6 +73,8 @@ export interface GlobalOrder {
   reads: Map<string, string[]>;
   /** What creating each global reads (upper-case), without its FB_init arguments. */
   creationReads: Map<string, string[]>;
+  /** The library global instances with FB_init work that code each global's creation runs reads (upper-case). */
+  libraryReads: Map<string, string[]>;
   /** What each global's FB_init arguments read (upper-case), without address operands. */
   initArgumentReads: Map<string, string[]>;
   /** The globals each global's FB_init arguments name, address operands included (upper-case). */
@@ -89,7 +92,15 @@ export interface GlobalOrder {
    * FB_init work of another stores into, where they cannot be created after
    * it: the global read and the instance storing it (feature fb_init).
    */
-  fbInitStoreReads: Map<string, { read: string; writer: string }>;
+  fbInitStoreReads: Map<string, FbInitStoreRead>;
+}
+
+/** A read of a global before the FB_init work of `writer` stores into it. */
+export interface FbInitStoreRead {
+  read: string;
+  writer: string;
+  /** The store or the read has a non-constant index: only possibly the same element. */
+  wildcard?: true;
 }
 
 /** Every global of a unit as one graph: a CONFIGURATION's are marked. */
@@ -210,6 +221,8 @@ export function orderAllGlobals(
   ast: CompilationUnit,
   /** Feature fb_init: a global reading what an FB_init stores is created after it (fbInitStoreReads). */
   fbInit = false,
+  /** What library code reads (GlobalOrder.libraryReads). */
+  library?: LibraryCodeReads,
 ): AllGlobalsOrder {
   const taken = new Set<string>();
   const configurationOf = new Map<string, ConfigurationDeclaration>();
@@ -238,6 +251,8 @@ export function orderAllGlobals(
       blocks,
       ast,
       fbInit ? new Set(configurationOf.keys()) : undefined,
+      undefined,
+      library,
     ),
     configurationOf,
   };
@@ -276,6 +291,7 @@ export function orderGlobalBlocks(
   configured?: ReadonlySet<string>,
   /** Enumeration type names → members, for `E.M` literals beside globals. */
   givenEnumMembers?: ReadonlyMap<string, ReadonlySet<string>>,
+  library?: LibraryCodeReads,
 ): GlobalOrder {
   const items: GlobalItem[] = [];
   // Every name a global is reached by (its own, its list aliases) → the global.
@@ -316,6 +332,8 @@ export function orderGlobalBlocks(
           pous,
           owner,
           new Map(items.map((i) => [i.name.toUpperCase(), i.decl])),
+          configured !== undefined,
+          library,
         );
   const enumMembers =
     givenEnumMembers ??
@@ -330,6 +348,7 @@ export function orderGlobalBlocks(
   const dependencies = new Map<string, string[]>();
   const readsOf = new Map<string, string[]>();
   const creationReads = new Map<string, string[]>();
+  const libraryReads = new Map<string, string[]>();
   const initArgumentReads = new Map<string, string[]>();
   const initArgumentGlobals = new Map<string, string[]>();
   const unresolved = new Map<string, { node: ASTNode; reason: string }>();
@@ -348,9 +367,9 @@ export function orderGlobalBlocks(
       // Code reading the global itself while creating it is a cycle
       const reads = tracer.globalReads(item.decl, self);
       readsOf.set(self, [...reads.globals]);
-      creationReads.set(self, [
-        ...tracer.globalReads(item.decl, self, "creation").globals,
-      ]);
+      const creation = tracer.globalReads(item.decl, self, "creation");
+      creationReads.set(self, [...creation.globals]);
+      libraryReads.set(self, [...(creation.library ?? [])]);
       initArgumentReads.set(self, [
         ...tracer.globalReads(item.decl, self, "arguments").globals,
       ]);
@@ -457,7 +476,7 @@ export function orderGlobalBlocks(
     allInitWrites,
     needed: placing ? programNeeds(pous!, tracer, dependencies) : new Set(),
     programReads: placing ? allProgramReads(pous!, tracer) : new Set(),
-    provable: (reader, writer) => {
+    storeRead: (reader, writer) => {
       const stores = certainFbInitStores(
         pous!,
         byName.get(writer)!.decl,
@@ -468,12 +487,16 @@ export function orderGlobalBlocks(
         owner,
         enumMembers,
       );
-      const hit = reads.find((r) =>
-        stores.some(
-          (w) => w.global === r.global && pathsOverlap(w.path, r.path),
-        ),
-      );
-      return hit?.global;
+      const hitBy = (overlap: typeof pathsOverlap): string | undefined =>
+        reads.find((r) =>
+          stores.some((w) => w.global === r.global && overlap(w.path, r.path)),
+        )?.global;
+      const certain = hitBy(pathsOverlap);
+      if (certain !== undefined) return { read: certain, writer };
+      const possible = hitBy(pathsMaybeOverlap);
+      return possible === undefined
+        ? undefined
+        : { read: possible, writer, wildcard: true };
     },
   });
 
@@ -507,6 +530,7 @@ export function orderGlobalBlocks(
     unresolved,
     reads: readsOf,
     creationReads,
+    libraryReads,
     initArgumentReads,
     initArgumentGlobals,
     fbInitReads: new Map(
@@ -579,8 +603,8 @@ interface FbInitPlacement {
   needed: ReadonlySet<string>;
   /** The globals a PROGRAM instance's creation reads. */
   programReads: ReadonlySet<string>;
-  /** The global `reader`'s initial value reads where `writer`'s FB_init certainly stores, if any. */
-  provable: (reader: string, writer: string) => string | undefined;
+  /** What `reader`'s initial value reads where `writer`'s FB_init stores: certainly, else possibly. */
+  storeRead: (reader: string, writer: string) => FbInitStoreRead | undefined;
 }
 
 /**
@@ -589,12 +613,12 @@ interface FbInitPlacement {
  * that puts it after that FB_init: the instance itself stays before, no
  * PROGRAM instance needs the reader, and nothing else reads or stores what
  * the globals so moved store or are (moveSafe). A reader that cannot be
- * placed is refused only where the store provably reaches what its initial
- * value reads; any other one keeps its place.
+ * placed is refused where the store provably reaches what its initial value
+ * reads, warned of where an index leaves that open; any other keeps its place.
  */
 function placeFbInitReaders(p: FbInitPlacement): {
   late: Set<string>;
-  fbInitStoreReads: Map<string, { read: string; writer: string }>;
+  fbInitStoreReads: Map<string, FbInitStoreRead>;
 } {
   const { names, dependencies, initReads, uses } = p;
   // Each reader: the globals it reads that an FB_init stores, with the storer
@@ -636,14 +660,17 @@ function placeFbInitReaders(p: FbInitPlacement): {
     placed.add(reader);
     late = trial;
   }
-  const fbInitStoreReads = new Map<string, { read: string; writer: string }>();
+  const fbInitStoreReads = new Map<string, FbInitStoreRead>();
   for (const [reader, hits] of readers) {
     for (const h of hits) {
       if (late.has(reader) && !late.has(h.writer)) continue;
-      const read = p.provable(reader, h.writer);
-      if (read === undefined) continue;
-      fbInitStoreReads.set(reader, { read, writer: h.writer });
-      break;
+      const found = p.storeRead(reader, h.writer);
+      if (found === undefined) continue;
+      if (found.wildcard !== true) {
+        fbInitStoreReads.set(reader, found);
+        break;
+      }
+      if (!fbInitStoreReads.has(reader)) fbInitStoreReads.set(reader, found);
     }
   }
   return { late, fbInitStoreReads };

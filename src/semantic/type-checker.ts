@@ -212,6 +212,7 @@ import {
   ownFbInit,
   storedInstance,
   symbolTableCreationBlock,
+  symbolTableCodeReads,
   symbolTableFbInitLookup,
 } from "./fb-init.js";
 import {
@@ -17920,6 +17921,7 @@ export class TypeChecker {
     const all = orderAllGlobals(
       ast,
       hasFeature(this.features, FEATURES.fb_init),
+      symbolTableCodeReads(this.symbolTables),
     );
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
@@ -18903,7 +18905,20 @@ export class TypeChecker {
     };
     const libraryBlock = symbolTableCreationBlock(this.symbolTables);
     const libraryType = symbolTableFbInitLookup(this.symbolTables).type;
-    for (const item of all.order) delete item.decl.fbInitBeforeGlobals;
+    for (const { decl, name } of all.order) {
+      delete decl.fbInitBeforeGlobals;
+      delete decl.fbInitUnread;
+      // An initial value may be set at start-up only (fbInitBeforeGlobals)
+      if (decl.initialValue !== undefined) continue;
+      const stored = plan.storedInstance(decl.type);
+      if (
+        stored !== undefined &&
+        plan.needs(stored.name) &&
+        changes(name.toUpperCase()) === false
+      ) {
+        decl.fbInitUnread = true;
+      }
+    }
     // The order the FB_init work needs before a later creation: creation
     // dependencies and what each FB_init's arguments and body need created.
     const edges = new Map<string, Set<string>>();
@@ -19001,10 +19016,21 @@ export class TypeChecker {
         libraryRead === undefined &&
         storedRead !== undefined
       ) {
-        stored = {
-          message: `The initial value of global '${item.name}' reads '${decls.get(storedRead.read)?.name ?? storedRead.read}' before the FB_init of '${decls.get(storedRead.writer)?.name ?? storedRead.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
-          span,
-        };
+        const read = decls.get(storedRead.read)?.name ?? storedRead.read;
+        const writer = decls.get(storedRead.writer)?.name ?? storedRead.writer;
+        if (storedRead.wildcard === true) {
+          this.addWarning(
+            `The initial value of global '${item.name}' reads '${read}' before the FB_init of '${writer}', which may store into it (an index is not constant): the value may be stale; assign '${item.name}' in a program instead`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+        } else {
+          stored = {
+            message: `The initial value of global '${item.name}' reads '${read}' before the FB_init of '${writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
+            span,
+          };
+        }
       }
       checks.push({ item, span, message, unknown, stored, candidates });
     }
@@ -19023,6 +19049,7 @@ export class TypeChecker {
       }
       return false;
     };
+    const staged = new Set<string>();
     for (const check of checks) {
       if (check.message !== undefined || check.candidates.length === 0)
         continue;
@@ -19042,9 +19069,34 @@ export class TypeChecker {
       }
       if (check.message === undefined && accepted.length > 0) {
         check.item.decl.fbInitBeforeGlobals = accepted;
+        staged.add(upper);
       } else {
         for (const [from, to] of added) edges.get(from)?.delete(to);
       }
+    }
+    // Created after a segment's FB_init work, which the libraries' runs before
+    const afterLibraries = (upper: string, seen: Set<string>): boolean => {
+      if (staged.has(upper)) return true;
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      return (all.dependencies.get(upper) ?? []).some((d) =>
+        afterLibraries(d, seen),
+      );
+    };
+    for (const check of checks) {
+      if (check.message !== undefined) continue;
+      const { name } = check.item;
+      const upper = name.toUpperCase();
+      const read = all.libraryReads.get(upper)?.[0];
+      if (
+        read === undefined ||
+        all.programUsers.has(upper) ||
+        afterLibraries(upper, new Set())
+      ) {
+        continue;
+      }
+      const symbol = this.symbolTables.globalScope.lookup(read);
+      check.message = `The initial value of global '${name}' reads '${symbol?.name ?? read}' before its FB_init runs (after the globals of the program are created); assign '${name}' in a program instead`;
     }
     for (const check of checks) {
       const { span, message, unknown, stored } = check;
@@ -19263,7 +19315,9 @@ export class TypeChecker {
             : hit.inexact === true
               ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
               : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
-        : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
+        : hit.wildcard
+          ? `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', which may store into it (an index is not constant): the value may be stale; assign '${hit.reader}' in a program instead`
+          : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
       // A read whose path is not known is only ever a warning
       if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {
@@ -20330,7 +20384,7 @@ export class TypeChecker {
     }
     // FB members with FB_init work of their own change as a whole
     for (const fb of chain) {
-      for (const decl of plan.memberDeclarations(fb)) {
+      for (const decl of plan.storedDeclarations(fb)) {
         const stored = plan.storedInstance(decl.type);
         if (stored !== undefined && plan.needs(stored.name)) {
           for (const n of decl.names) written.add(n.toUpperCase());

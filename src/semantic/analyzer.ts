@@ -168,6 +168,8 @@ import {
   validateEmptyInitParentheses,
   validateFbInitArguments,
   validateTestFbInitArguments,
+  warnLibraryFbInitOff,
+  warnTestLibraryFbInitOff,
 } from "./fb-init.js";
 import {
   DEFAULT_FEATURES,
@@ -904,6 +906,10 @@ export class SemanticAnalyzer {
           this.addError(message, span.startLine, span.startCol, span.file),
         (message, span) =>
           this.addWarning(message, span.startLine, span.startCol, span.file),
+      );
+    } else {
+      warnLibraryFbInitOff(ast, this.symbolTables, (message, span) =>
+        this.addWarning(message, span.startLine, span.startCol, span.file),
       );
     }
     if (this.options.strict === true) this.validateReservedNames(ast);
@@ -14267,6 +14273,16 @@ export class SemanticAnalyzer {
       for (const root of [...blocks, ...statements]) {
         refuseNewArguments(root, (construct, span) =>
           this.requireFeature(FEATURES.fb_init, construct, span),
+        );
+      }
+      if (sourceAst !== undefined) {
+        warnTestLibraryFbInitOff(
+          sourceAst,
+          blocks,
+          statements,
+          this.symbolTables,
+          (message, span) =>
+            this.addWarning(message, span.startLine, span.startCol, span.file),
         );
       }
       return;

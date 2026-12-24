@@ -104,6 +104,8 @@ export interface VariableSymbol extends BaseSymbol {
   access?: "PUBLIC" | "PRIVATE";
   /** A library's global instance whose FB_init the program's start-up runs (manifest `fbInit`). */
   libraryFbInit?: true;
+  /** That FB_init work changes nothing that is read of the instance. */
+  libraryFbInitUnread?: true;
   /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
   isInOutConstant?: true;
 }
@@ -131,6 +133,8 @@ export interface FunctionSymbol extends BaseSymbol {
   parameters: VariableSymbol[];
   /** Name of the library this function came from, set only by `registerLibrarySymbols`. */
   libraryName?: string;
+  /** A library function: the global instances with FB_init work calling it reads (manifest `fbInitReads`). */
+  fbInitReads?: readonly string[];
   /** A library function whose parameters carry their POINTER TO, REF_TO and ARRAY shapes. */
   parameterShapes?: true;
   /** A library function whose archive records every written STRING length. */
@@ -180,6 +184,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   fbInit?: true;
   /** A library FB whose C++ class runs its members' FB_init (manifest `fbInitMembers`). */
   fbInitMembers?: true;
+  /** A library FB: what each of its code reads (manifest `fbInitCodeReads`). */
+  fbInitCodeReads?: Readonly<Record<string, readonly string[]>>;
   /** A library FB whose archive lists a METHOD named FB_init, recorded or not. */
   fbInitMethod?: true;
   /** A library FB whose archive lists no methods or no locals (older archives): its FB_init work is not known. */
