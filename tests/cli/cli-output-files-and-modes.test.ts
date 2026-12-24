@@ -7,6 +7,7 @@
 import { describe, it, expect, afterAll, vi } from "vitest";
 import { execFile, spawnSync } from "child_process";
 import {
+  copyFileSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -444,5 +445,53 @@ describe("the archive a library compile writes", () => {
     );
     expect(r.status).toBe(1);
     expect(p.list()).toEqual(["f.st"]);
+  });
+});
+
+describe("two libraries of one name", () => {
+  const twoLibraries = async (second: string) => {
+    const p = project({
+      "o.st": "FUNCTION F : INT F := 1; END_FUNCTION",
+      "p.st": second,
+      "s.st": "PROGRAM M VAR i : INT; END_VAR i := F(); END_PROGRAM",
+      "t.st": "TEST 'a' ASSERT_EQ(F(), 1); END_TEST",
+    });
+    await each(["o", "p"], async (name) => {
+      const lib = ["--compile-lib", `${name}.st`, "--lib-name", "a"];
+      const r = await p.run(...lib, "-o", name, "--no-source");
+      expect(r.status, r.err).toBe(0);
+    });
+    return p;
+  };
+  const libraries = ["-L", "o", "-L", "p"];
+
+  it("are a warning with both paths when they differ", async () => {
+    const p = await twoLibraries("FUNCTION G : INT G := 2; END_FUNCTION");
+    const text = `Two different libraries are named 'a': ${join(p.dir, "o/a.stlib")} is loaded, ${join(p.dir, "p/a.stlib")} is not`;
+    const [compiled, checked, library] = await Promise.all([
+      p.run("s.st", ...libraries),
+      p.run("s.st", ...libraries, "--check", "--json"),
+      p.run(
+        ...["--compile-lib", "s.st", "--lib-name", "b", "-o", "b"],
+        ...libraries,
+      ),
+    ]);
+    expect(compiled.status, compiled.err).toBe(0);
+    expect(compiled.err).toContain(text);
+    const report = JSON.parse(checked.out) as {
+      diagnostics: Array<{ severity: string; message: string }>;
+    };
+    expect(report.diagnostics).toEqual([
+      expect.objectContaining({ severity: "warning", message: text }),
+    ]);
+    expect(library.err).toContain(text);
+  });
+
+  it("are one library without a word when they are copies", async () => {
+    const p = await twoLibraries("FUNCTION G : INT G := 2; END_FUNCTION");
+    copyFileSync(join(p.dir, "o/a.stlib"), join(p.dir, "p/a.stlib"));
+    const r = await p.run("s.st", ...libraries);
+    expect(r.status, r.err).toBe(0);
+    expect(r.err).toBe("");
   });
 });

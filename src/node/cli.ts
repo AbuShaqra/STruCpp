@@ -95,6 +95,7 @@ import {
   discoverStlibs,
   discoverStlibsFromPaths,
   loadStlibFromFile,
+  type DroppedStlib,
 } from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
 import { defineValue } from "./define-value.js";
@@ -1094,18 +1095,59 @@ function getEffectiveLibraryPaths(options: CLIOptions): string[] {
   return paths;
 }
 
-/** The libraries of a compile or test run; `fail` ends it when a folder or archive cannot be read. */
+/** The warning for an archive left out for another one of its name. */
+function droppedLibraryWarning({
+  name,
+  kept,
+  dropped,
+}: DroppedStlib): CompileError {
+  return {
+    message: `Two different libraries are named '${name}': ${kept} is loaded, ${dropped} is not`,
+    line: 0,
+    column: 0,
+    severity: "warning",
+  };
+}
+
+/**
+ * The libraries of a compile, check or test run, with a warning in `warnings` for each
+ * left out for one of its name; `fail` ends the run when a folder or archive cannot be read.
+ */
 function loadLibraries(
   options: CLIOptions,
+  warnings: CompileError[],
   fail: (message: string) => never,
 ): StlibArchive[] | undefined {
   const paths = getEffectiveLibraryPaths(options);
   if (paths.length === 0) return undefined;
   try {
-    return discoverStlibsFromPaths(paths);
+    return discoverStlibsFromPaths(paths, (d) =>
+      warnings.push(droppedLibraryWarning(d)),
+    );
   } catch (e) {
     return fail(`Error: ${e instanceof Error ? e.message : String(e)}`);
   }
+}
+
+/**
+ * The libraries a library compile may use: those of the `-L` folders. One that
+ * cannot be read, or is left out for another of its name, is a warning.
+ */
+function loadDependencies(options: CLIOptions): StlibArchive[] {
+  const readable = options.libraryPaths.filter((libPath) => {
+    try {
+      discoverStlibs(libPath);
+      return true;
+    } catch (e) {
+      console.error(
+        `Warning: Could not load libraries from ${libPath}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return false;
+    }
+  });
+  return discoverStlibsFromPaths(readable, (d) =>
+    console.error(`Warning: ${droppedLibraryWarning(d).message}`),
+  );
 }
 
 /**
@@ -1307,17 +1349,7 @@ function compileLibraryMode(options: CLIOptions): void {
   // Load dependency libraries from explicit -L paths only.
   // Unlike normal compilation, library compilation should not auto-add
   // bundled system libraries as dependencies — only user-specified paths.
-  const dependencies: import("../library/library-manifest.js").StlibArchive[] =
-    [];
-  for (const libPath of options.libraryPaths) {
-    try {
-      dependencies.push(...discoverStlibs(libPath));
-    } catch (e) {
-      console.error(
-        `Warning: Could not load libraries from ${libPath}: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-  }
+  const dependencies = loadDependencies(options);
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
     name: libName,
@@ -1415,16 +1447,7 @@ function readLibraryGroup(
     }
   }
 
-  const dependencies: StlibArchive[] = [];
-  for (const libPath of options.libraryPaths) {
-    try {
-      dependencies.push(...discoverStlibs(libPath));
-    } catch (e) {
-      console.error(
-        `Warning: Could not load libraries from ${libPath}: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-  }
+  const dependencies = loadDependencies(options);
 
   const compileOptions: CompileLibrariesOptions = {
     noSource: options.noSource,
@@ -1539,7 +1562,8 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     }
   }
 
-  const libraries = loadLibraries(options, (message) =>
+  const libraryWarnings: CompileError[] = [];
+  const libraries = loadLibraries(options, libraryWarnings, (message) =>
     failTestMode(options, message),
   );
   const compileOptions: Partial<CompileOptions> = {
@@ -1584,6 +1608,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
 
   const result = compile(source, compileOptions);
   result.errors = withDefaultLibraryNotes(result.errors, options);
+  result.warnings.unshift(...libraryWarnings);
   const sourceDiagSources = [
     { fileName: names[0]!, source },
     ...additionalSources,
@@ -2076,18 +2101,7 @@ async function importLibMode(options: CLIOptions): Promise<void> {
   const libNamespace =
     options.libNamespace ?? libName.replace(/[^a-zA-Z0-9_]/g, "_");
 
-  // Load dependency libraries from explicit -L paths only
-  const dependencies: import("../library/library-manifest.js").StlibArchive[] =
-    [];
-  for (const libPath of options.libraryPaths) {
-    try {
-      dependencies.push(...discoverStlibs(libPath));
-    } catch (e) {
-      console.error(
-        `Warning: Could not load libraries from ${libPath}: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-  }
+  const dependencies = loadDependencies(options);
 
   console.log(
     `\nCompiling library "${libName}" from ${importResult.sources.length} extracted source(s)...`,
@@ -2301,16 +2315,21 @@ function checkMode(options: CLIOptions): never {
         .slice(1)
         .map((src, i) => withGlobalListName(options, files[i + 1]!, src));
     }
-    const libPaths = getEffectiveLibraryPaths(options);
-    if (libPaths.length > 0) {
-      analyzeOptions.libraries = discoverStlibsFromPaths(libPaths);
-    }
+    const libraryWarnings: CompileError[] = [];
+    const libraries = loadLibraries(options, libraryWarnings, (message) => {
+      throw new Error(message.replace(/^Error: /, ""));
+    });
+    if (libraries !== undefined) analyzeOptions.libraries = libraries;
     if (Object.keys(options.defines).length > 0) {
       analyzeOptions.globalConstants = options.defines;
     }
     const result = analyze(sources[0]!.source, analyzeOptions);
     diags = sortForCheck(
-      [...withDefaultLibraryNotes(result.errors, options), ...result.warnings],
+      [
+        ...withDefaultLibraryNotes(result.errors, options),
+        ...libraryWarnings,
+        ...result.warnings,
+      ],
       files,
     );
   } catch (e) {
@@ -2448,7 +2467,8 @@ async function main(): Promise<void> {
     }
   }
 
-  const libraries = loadLibraries(options, (message) => {
+  const libraryWarnings: CompileError[] = [];
+  const libraries = loadLibraries(options, libraryWarnings, (message) => {
     console.error(message);
     process.exit(1);
   });
@@ -2484,6 +2504,7 @@ async function main(): Promise<void> {
 
   const result = compile(source, compileOptions);
   result.errors = withDefaultLibraryNotes(result.errors, options);
+  result.warnings.unshift(...libraryWarnings);
 
   const diagSources: DiagnosticSource[] = [
     { fileName: names[0]!, source },

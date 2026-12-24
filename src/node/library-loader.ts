@@ -88,10 +88,10 @@ export function loadStlibFromFile(path: string): StlibArchive {
   return loadStlibFromString(raw, path);
 }
 
-/**
- * Discover and load all `.stlib` archives in a directory (non-recursive).
- */
-export function discoverStlibs(dirPath: string): StlibArchive[] {
+/** Each `.stlib` archive in a directory (non-recursive) with its path. */
+function stlibFiles(
+  dirPath: string,
+): Array<{ path: string; archive: StlibArchive }> {
   const resolvedDir = resolve(dirPath);
   let entries: string[];
   try {
@@ -101,22 +101,49 @@ export function discoverStlibs(dirPath: string): StlibArchive[] {
       `Cannot read library directory: ${resolvedDir}: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
+  return entries
+    .filter((entry) => entry.endsWith(".stlib"))
+    .map((entry) => {
+      const path = join(resolvedDir, entry);
+      return { path, archive: loadStlibFromFile(path) };
+    });
+}
 
-  const archives: StlibArchive[] = [];
-  for (const entry of entries) {
-    if (entry.endsWith(".stlib")) {
-      archives.push(loadStlibFromFile(join(resolvedDir, entry)));
-    }
-  }
-  return archives;
+/**
+ * Discover and load all `.stlib` archives in a directory (non-recursive).
+ */
+export function discoverStlibs(dirPath: string): StlibArchive[] {
+  return stlibFiles(dirPath).map(({ archive }) => archive);
+}
+
+/** An archive left out for an earlier one of the same library name and other content. */
+export interface DroppedStlib {
+  name: string;
+  /** The path of the archive that is loaded. */
+  kept: string;
+  dropped: string;
 }
 
 /**
  * Discover `.stlib` archives in `dirPaths` in order, a library name already
  * found earlier left out, so a library present in two folders loads once.
+ * `onDropped` is told of each one left out that is not a copy of the one loaded.
  */
 export function discoverStlibsFromPaths(
   dirPaths: readonly string[],
+  onDropped?: (dropped: DroppedStlib) => void,
 ): StlibArchive[] {
-  return dedupeStlibArchives(dirPaths.flatMap((dir) => discoverStlibs(dir)));
+  const found = dirPaths.flatMap(stlibFiles);
+  if (onDropped !== undefined) {
+    const first = new Map<string, (typeof found)[number]>();
+    for (const file of found) {
+      const { name } = file.archive.manifest;
+      const kept = first.get(name);
+      if (kept === undefined) first.set(name, file);
+      else if (JSON.stringify(kept.archive) !== JSON.stringify(file.archive)) {
+        onDropped({ name, kept: kept.path, dropped: file.path });
+      }
+    }
+  }
+  return dedupeStlibArchives(found.map(({ archive }) => archive));
 }
