@@ -22,6 +22,6 @@ END_PROGRAM`,
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("(A) | (B)");
-    expect(r.cppCode).toContain("(C) & (!B)");
+    expect(r.cppCode).toContain("(C) & (!(B))");
   });
 });
