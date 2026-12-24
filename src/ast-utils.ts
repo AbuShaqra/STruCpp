@@ -112,6 +112,19 @@ export function holdsCall(root: ASTNode): boolean {
 }
 
 /**
+ * `expr` and the binary expressions down its left operands, innermost first.
+ * `a + b + c ...` nests as deep as it has terms, so a pass folds this list in
+ * a loop instead of calling itself for each left operand.
+ */
+export function leftChain(expr: BinaryExpression): BinaryExpression[] {
+  const chain = [expr];
+  for (let e = expr.left; e.kind === "BinaryExpression"; e = e.left) {
+    chain.push(e);
+  }
+  return chain.reverse();
+}
+
+/**
  * Recursively walk an AST subtree, calling visitor for each node.
  * If visitor returns false, children of that node are skipped.
  */

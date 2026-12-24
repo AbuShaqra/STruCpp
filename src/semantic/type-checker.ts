@@ -1572,6 +1572,16 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
   LINT: 64,
 };
 
+/** What pointerOperandInfo tells of an operand. */
+interface PointerOperandInfo {
+  pointerish: boolean;
+  allowedRefToElementary: boolean;
+  signature: string | undefined;
+  targetSignature: string | undefined;
+  chain: ReferenceKind[];
+  canonicalBase: string;
+}
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   /**
@@ -8342,7 +8352,11 @@ export class TypeChecker {
         [expr.left, leftType],
         [expr.right, rightType],
       ] as const) {
-        if (t?.typeKind === "elementary" && this.isIntegerType(t)) {
+        if (
+          this.holdsPower(side) &&
+          t?.typeKind === "elementary" &&
+          this.isIntegerType(t)
+        ) {
           this.markIntegerPowers(
             side,
             this.aliasBase((t as ElementaryType).name).toUpperCase(),
@@ -9938,13 +9952,26 @@ export class TypeChecker {
 
   /** `p + 2`, `2 + p - n`: a POINTER TO moved by a number. */
   private isPointerSum(e: Expression, scope: Scope): boolean {
-    if (e.kind !== "BinaryExpression") return false;
-    const pointer = (operand: Expression): boolean => {
-      const v = unparenthesized(operand);
-      return this.isPointerToValue(v, scope) || this.isPointerSum(v, scope);
-    };
-    if (e.operator === "+") return pointer(e.left) !== pointer(e.right);
-    return e.operator === "-" && pointer(e.left) && !pointer(e.right);
+    // Up the left operands in a loop: a chain nests as deep as it has terms
+    const sums: BinaryExpression[] = [];
+    let first = e;
+    while (
+      first.kind === "BinaryExpression" &&
+      (first.operator === "+" || first.operator === "-")
+    ) {
+      sums.push(first);
+      first = unparenthesized(first.left);
+    }
+    let pointer = this.isPointerToValue(first, scope);
+    let moved = false;
+    for (const sum of sums.reverse()) {
+      const v = unparenthesized(sum.right);
+      const other =
+        this.isPointerToValue(v, scope) || this.isPointerSum(v, scope);
+      moved = sum.operator === "+" ? pointer !== other : pointer && !other;
+      pointer = moved || (sum !== e && this.isPointerToValue(sum, scope));
+    }
+    return moved;
   }
 
   /** The outer level of `e`'s declared reference shape, through aliases and a REFERENCE TO. */
@@ -24130,6 +24157,30 @@ export class TypeChecker {
     }
   }
 
+  /** Whether markIntegerPowers may meet a `**` in an expression, by expression. */
+  private powerHolders = new WeakMap<Expression, boolean>();
+
+  /** Whether `expr` holds a `**` under parentheses and operators only. */
+  private holdsPower(expr: Expression): boolean {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.holdsPower(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression") return this.holdsPower(expr.operand);
+    if (expr.kind !== "BinaryExpression") return false;
+    const chain: BinaryExpression[] = [];
+    let first: Expression = expr;
+    while (first.kind === "BinaryExpression" && !this.powerHolders.has(first)) {
+      chain.push(first);
+      first = first.left;
+    }
+    let held = this.powerHolders.get(first) ?? this.holdsPower(first);
+    for (const e of chain.reverse()) {
+      held ||= e.operator === "**" || this.holdsPower(e.right);
+      this.powerHolders.set(e, held);
+    }
+    return held;
+  }
+
   /** `type` is BYTE, WORD, DWORD or LWORD (an alias of one too): an integer `**` stored there is exact too. */
   private isBitStringTarget(type: IECType): boolean {
     if (type.typeKind !== "elementary") return false;
@@ -32560,9 +32611,17 @@ export class TypeChecker {
    * A REFERENCE TO is read as its target, so it is not one.
    */
   private isPointerValued(e: Expression, scope: Scope): boolean {
-    const v = unparenthesized(e);
-    const info = this.pointerOperandInfo(v, scope);
-    if (info.pointerish && info.chain[0] !== "reference_to") return true;
+    let v = unparenthesized(e);
+    // Down the left operands in a loop, each one's info taken once
+    const known = new Map<Expression, PointerOperandInfo>();
+    for (;;) {
+      const info = this.pointerOperandInfo(v, scope, known);
+      if (info.pointerish && info.chain[0] !== "reference_to") return true;
+      if (v.kind !== "BinaryExpression") break;
+      if (!POINTER_ARITHMETIC_OPS.has(v.operator)) return false;
+      if (this.isPointerValued(v.right, scope)) return true;
+      v = unparenthesized(v.left);
+    }
     const pointer = (t: AccessType | undefined): boolean => {
       const kind = t?.referenceChain?.[0] ?? t?.referenceKind ?? "none";
       return kind === "pointer_to" || kind === "ref_to";
@@ -32584,12 +32643,6 @@ export class TypeChecker {
           pointer(resolveAccessType(declared, v, this.memberOrPropertyLookup))
         );
       }
-      case "BinaryExpression":
-        return (
-          POINTER_ARITHMETIC_OPS.has(v.operator) &&
-          (this.isPointerValued(v.left, scope) ||
-            this.isPointerValued(v.right, scope))
-        );
       default:
         return false;
     }
@@ -38771,34 +38824,39 @@ export class TypeChecker {
   private pointerOperandInfo(
     value: Expression,
     scope: Scope,
-  ): {
-    pointerish: boolean;
-    allowedRefToElementary: boolean;
-    signature: string | undefined;
-    targetSignature: string | undefined;
-    chain: ReferenceKind[];
-    canonicalBase: string;
-  } {
-    let inner = value;
-    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
-    // A pointer offset (`p + 2`) is still the pointer's C++ type
-    if (
-      inner.kind === "BinaryExpression" &&
-      (inner.operator === "+" || inner.operator === "-")
+    known?: Map<Expression, PointerOperandInfo>,
+  ): PointerOperandInfo {
+    // Up the left operands in a loop: a chain nests as deep as it has terms
+    const sums: BinaryExpression[] = [];
+    let first = unparenthesized(value);
+    while (
+      first.kind === "BinaryExpression" &&
+      (first.operator === "+" || first.operator === "-") &&
+      known?.has(first) !== true
     ) {
-      const left = this.pointerOperandInfo(inner.left, scope);
-      const right = this.pointerOperandInfo(inner.right, scope);
+      sums.push(first);
+      first = unparenthesized(first.left);
+    }
+    let left = known?.get(first) ?? this.plainOperandInfo(first, scope);
+    // A pointer offset (`p + 2`) is still the pointer's C++ type
+    for (const sum of sums.reverse()) {
+      const right = this.pointerOperandInfo(sum.right, scope);
       const lp = left.pointerish || left.chain.length > 0;
       const rp = right.pointerish || right.chain.length > 0;
-      if (inner.operator === "+") {
-        if (lp) return left;
-        if (rp) return right;
-      } else {
-        // `p - n` offsets a pointer; `p - q` is a byte count
-        if (lp && !rp) return left;
-        if (rp && !lp) return right;
+      // `p - n` offsets a pointer; `p - q` is a byte count
+      if (!lp || (rp && sum.operator === "-")) {
+        left = rp && !lp ? right : this.plainOperandInfo(sum, scope);
       }
+      known?.set(sum, left);
     }
+    return left;
+  }
+
+  /** pointerOperandInfo of an operand that is no pointer offset, by its own type. */
+  private plainOperandInfo(
+    inner: Expression,
+    scope: Scope,
+  ): PointerOperandInfo {
     const type = inner.resolvedType;
     const shape = this.declaredReferenceShape(inner, scope);
     let chain = shape?.chain ?? [];
@@ -42759,26 +42817,34 @@ function containsDereference(root: unknown): boolean {
  * recorded in `copies`), anything else (a Map, a resolved type's class
  * instance) is shared; `resolvedType` and `sourceSpan` are shared too.
  */
-function cloneAstNode(node: unknown, copies: Map<object, object>): unknown {
-  if (typeof node !== "object" || node === null) return node;
-  const known = copies.get(node);
-  if (known !== undefined) return known;
-  if (Array.isArray(node)) {
-    const out: unknown[] = [];
+function cloneAstNode(root: unknown, copies: Map<object, object>): unknown {
+  const pending: object[] = [];
+  // The copy of `node`, filled in by the loop below
+  const copyOf = (node: unknown): unknown => {
+    if (typeof node !== "object" || node === null) return node;
+    const known = copies.get(node);
+    if (known !== undefined) return known;
+    const list = Array.isArray(node);
+    if (!list && Object.getPrototypeOf(node) !== Object.prototype) return node;
+    const out: object = list ? [] : {};
     copies.set(node, out);
-    for (const item of node as unknown[]) out.push(cloneAstNode(item, copies));
+    pending.push(node);
     return out;
+  };
+  const copy = copyOf(root);
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (Array.isArray(node)) {
+      const out = copies.get(node) as unknown[];
+      for (const item of node as unknown[]) out.push(copyOf(item));
+      continue;
+    }
+    const out = copies.get(node) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(node)) {
+      out[key] =
+        key === "resolvedType" || key === "sourceSpan" ? value : copyOf(value);
+    }
   }
-  if (Object.getPrototypeOf(node) !== Object.prototype) return node;
-  const out: Record<string, unknown> = {};
-  copies.set(node, out);
-  for (const [key, value] of Object.entries(node)) {
-    out[key] =
-      key === "resolvedType" || key === "sourceSpan"
-        ? value
-        : cloneAstNode(value, copies);
-  }
-  return out;
+  return copy;
 }
 
 /**

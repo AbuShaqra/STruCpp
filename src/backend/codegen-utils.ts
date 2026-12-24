@@ -132,16 +132,24 @@ export function isBoolLogic(
   expr: Expression,
   baseType: (e: Expression) => string | undefined,
 ): boolean {
-  return (
-    expr.kind === "BinaryExpression" &&
-    (expr.operator === "AND" ||
-      expr.operator === "AND_THEN" ||
-      expr.operator === "OR" ||
-      expr.operator === "OR_ELSE" ||
-      expr.operator === "XOR") &&
-    isBoolValued(expr.left, baseType) &&
-    isBoolValued(expr.right, baseType)
-  );
+  const logic = (e: Expression): e is BinaryExpression =>
+    e.kind === "BinaryExpression" &&
+    (e.operator === "AND" ||
+      e.operator === "AND_THEN" ||
+      e.operator === "OR" ||
+      e.operator === "OR_ELSE" ||
+      e.operator === "XOR");
+  if (!logic(expr)) return false;
+  // Down the left operands in a loop: a chain nests as deep as it has terms
+  let node: BinaryExpression = expr;
+  while (isBoolValued(node.right, baseType)) {
+    let left = node.left;
+    while (left.kind === "ParenthesizedExpression") left = left.expression;
+    if (!logic(left)) return isBoolValued(left, baseType);
+    if (baseType(left) === "BOOL") return true;
+    node = left;
+  }
+  return false;
 }
 
 /** True for an integer literal other than 0 and -1, such as the `7` of `x MOD 7`. */

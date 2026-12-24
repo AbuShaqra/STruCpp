@@ -5,12 +5,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parse, parser } from '../../src/frontend/parser.js';
+import { getParser, parse } from '../../src/frontend/parser.js';
 
 describe('STParser', () => {
   describe('initialization', () => {
     it('should create a valid parser', () => {
-      expect(parser).toBeDefined();
+      expect(getParser()).toBeDefined();
     });
   });
 

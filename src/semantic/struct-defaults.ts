@@ -11,7 +11,7 @@
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
-import { walkAST } from "../ast-utils.js";
+import { leftChain, walkAST } from "../ast-utils.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
@@ -447,12 +447,14 @@ class Folder {
         return { ...expr, expression: this.fold(expr.expression, field) };
       case "UnaryExpression":
         return { ...expr, operand: this.fold(expr.operand, field) };
-      case "BinaryExpression":
-        return {
-          ...expr,
-          left: this.fold(expr.left, field),
-          right: this.fold(expr.right, field),
-        };
+      case "BinaryExpression": {
+        const chain = leftChain(expr);
+        let left = this.fold(chain[0]!.left, field);
+        for (const e of chain) {
+          left = { ...e, left, right: this.fold(e.right, field) };
+        }
+        return left;
+      }
       case "FunctionCallExpression": {
         const size = this.sizeOfConstant(expr);
         if (size !== undefined) return size;

@@ -28,7 +28,9 @@ import {
   stringBodyBeforeNul,
   untypedIntegerConstant,
   exactIntegerValue,
+  type UntypedIntegerCache,
 } from "../literal-utils.js";
+import { leftChain } from "../ast-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
@@ -274,6 +276,13 @@ const INTEGER_NAMES: ReadonlySet<string> = new Set([
 function isBitStringName(name: string): boolean {
   const upper = name.toUpperCase();
   return getTypeCategory(upper) === "BIT" && upper !== "BOOL";
+}
+
+/** What operandTypes tells of the operands of an arithmetic expression. */
+interface OperandTypes {
+  typed: boolean;
+  integers: boolean;
+  wide: boolean;
 }
 
 /**
@@ -1234,7 +1243,10 @@ export class TypeCodeGenerator {
       case "VariableExpression":
         return this.variableToCpp(expr);
       case "BinaryExpression":
-        return pastDintConstantCpp(expr) ?? this.binaryExprToCpp(expr);
+        return (
+          pastDintConstantCpp(expr, this.untypedConstants) ??
+          this.binaryExprToCpp(expr)
+        );
       case "UnaryExpression":
         return pastDintConstantCpp(expr) ?? this.unaryExprToCpp(expr);
       case "ParenthesizedExpression":
@@ -1407,14 +1419,39 @@ export class TypeCodeGenerator {
     return result;
   }
 
+  /** Folded untyped integer constants of this emission. */
+  private untypedConstants: UntypedIntegerCache = {
+    plain: new WeakMap(),
+    excluded: new WeakMap(),
+  };
+
   private binaryExprToCpp(expr: BinaryExpression): string {
-    const left = this.expressionToCpp(expr.left);
-    const right = this.expressionToCpp(expr.right);
+    const chain = leftChain(expr);
+    let code = this.expressionToCpp(chain[0]!.left);
+    for (const e of chain) {
+      const folded =
+        e === expr ? undefined : pastDintConstantCpp(e, this.untypedConstants);
+      code =
+        folded ?? this.binaryNodeToCpp(e, code, this.expressionToCpp(e.right));
+      // The caller casts the whole
+      if (e !== expr) code = this.enumCastsToCpp(e, code);
+    }
+    return code;
+  }
+
+  /** C++ for `expr` with its operands already emitted as `left` and `right`. */
+  private binaryNodeToCpp(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // An integer power stored in a REAL or LREAL (markRealPowers); else a
     // constant integer power is its exact value
     if (expr.operator === "**") {
       const exact =
-        expr.realPower === true ? undefined : untypedIntegerConstant(expr);
+        expr.realPower === true
+          ? undefined
+          : untypedIntegerConstant(expr, false, this.untypedConstants);
       return exact !== undefined
         ? formatIntegerLiteral(exact.value.toString(), Number(exact.value))
         : `std::pow(static_cast<double>(${left}), static_cast<double>(${right}))`;
@@ -1521,45 +1558,74 @@ export class TypeCodeGenerator {
     return `${left} ${cppOp} ${right}`;
   }
 
+  /** operandTypes of the binary expressions met. */
+  private operandTypesCache = new WeakMap<Expression, OperandTypes>();
+
+  /** The operands of the arithmetic of `e`: one typed, all integers, one of 64 bits. */
+  private operandTypes(e: Expression): OperandTypes {
+    // `2000000000 * 2` beside a typed operand: wide by its own value
+    const constant = untypedIntegerConstant(e, false, this.untypedConstants);
+    if (constant !== undefined) {
+      const { value } = constant;
+      return {
+        typed: false,
+        integers: true,
+        wide: value > 2147483647n || value < -2147483648n,
+      };
+    }
+    if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
+      return this.operandTypes(e.expression);
+    }
+    if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
+      return this.operandTypes(e.operand);
+    }
+    const arithmetic = (b: Expression): b is BinaryExpression =>
+      b.kind === "BinaryExpression" &&
+      ["+", "-", "*", "/", "MOD"].includes(b.operator);
+    if (arithmetic(e)) {
+      const chain = [e];
+      let first = e.left;
+      while (
+        arithmetic(first) &&
+        !this.operandTypesCache.has(first) &&
+        untypedIntegerConstant(first, false, this.untypedConstants) ===
+          undefined
+      ) {
+        chain.push(first);
+        first = first.left;
+      }
+      let types = this.operandTypesCache.get(first) ?? this.operandTypes(first);
+      for (const b of chain.reverse()) {
+        const right = this.operandTypes(b.right);
+        types = {
+          typed: types.typed || right.typed,
+          integers: types.integers && right.integers,
+          wide: types.wide || right.wide,
+        };
+        this.operandTypesCache.set(b, types);
+      }
+      return types;
+    }
+    const base =
+      this.enumOperandBase(e) ??
+      this.elementaryBase(e) ??
+      (e.kind === "FunctionCallExpression"
+        ? this.options.callType?.(e)
+        : undefined) ??
+      "";
+    return {
+      typed: true,
+      integers: WRAPPING_COMPUTE_TYPE[base] !== undefined,
+      wide: base === "LINT",
+    };
+  }
+
   /**
    * The type +, - and * of integers with a typed operand are computed in, as in
    * a body; undefined for literals only, which C++ computes as written.
    */
   private computeType(expr: Expression): string | undefined {
-    let typed = false;
-    let integers = true;
-    let wide = false;
-    const visit = (e: Expression): void => {
-      // `2000000000 * 2` beside a typed operand: wide by its own value
-      const constant = untypedIntegerConstant(e)?.value;
-      if (constant !== undefined) {
-        wide ||= constant > 2147483647n || constant < -2147483648n;
-        return;
-      }
-      if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
-        visit(e.expression);
-      } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
-        visit(e.operand);
-      } else if (
-        e.kind === "BinaryExpression" &&
-        ["+", "-", "*", "/", "MOD"].includes(e.operator)
-      ) {
-        visit(e.left);
-        visit(e.right);
-      } else {
-        const base =
-          this.enumOperandBase(e) ??
-          this.elementaryBase(e) ??
-          (e.kind === "FunctionCallExpression"
-            ? this.options.callType?.(e)
-            : undefined) ??
-          "";
-        typed = true;
-        if (WRAPPING_COMPUTE_TYPE[base] === undefined) integers = false;
-        wide ||= base === "LINT";
-      }
-    };
-    visit(expr);
+    const { typed, integers, wide } = this.operandTypes(expr);
     if (!integers || !typed) return undefined;
     return wide ? "LINT" : "DINT";
   }

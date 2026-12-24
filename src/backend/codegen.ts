@@ -30,6 +30,7 @@ import type {
   AssignmentStatement,
   RefAssignStatement,
   IfStatement,
+  CaseElement,
   CaseStatement,
   ForStatement,
   WhileStatement,
@@ -299,6 +300,15 @@ const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
 
 /** An argument passed to a call by copy-in / copy-out; `cppType` types its
  *  temporary when that differs from the argument's own type. */
+/** The `case` labels a `switch` lists for the ranges of one CASE; past that they are compared by their bounds. */
+const MAX_EXPANDED_CASE_LABELS = 1024n;
+
+/** Values a CASE label matches, both bounds among them. */
+interface CaseValues {
+  from: bigint;
+  to: bigint;
+}
+
 /** What a call may change or read beyond its arguments' values (see callEffects). */
 interface CallEffects {
   /** Upper-case root names of the variables it binds by reference. */
@@ -343,6 +353,12 @@ interface LateValuesPou {
   properties?: ReadonlyArray<
     Pick<PropertyDeclaration, "name" | "getter" | "getterMethod">
   >;
+}
+
+/** A body bodyEffects has to analyse, under its key in the cache. */
+interface CalledBody {
+  cacheKey: string;
+  walk: () => BodyEffects;
 }
 
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
@@ -1481,6 +1497,9 @@ export class CodeGenerator {
   private deferredCopyIns: string[] = [];
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
+
+  /** While bodyEffects walks a body: the bodies it calls that are not analysed yet. */
+  private calledBodies: CalledBody[] | undefined;
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
   private implementingPousCache = new Map<string, string[] | undefined>();
   private derivedBlockNames: ReadonlyMap<string, string[]> | undefined;
@@ -1957,12 +1976,12 @@ export class CodeGenerator {
     late: ReadonlySet<string>,
   ): void {
     const named = new Set<string>();
-    const collect = (node: unknown): void => {
-      if (node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-        node.forEach(collect);
-        return;
-      }
+    const pending: unknown[] = ast.types
+      .filter((t) => !late.has(t.name))
+      .map((t) => t.definition);
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (node === null || typeof node !== "object") continue;
       for (const [key, value] of Object.entries(node)) {
         if (
           (key === "name" || key === "elementTypeName") &&
@@ -1970,12 +1989,9 @@ export class CodeGenerator {
         ) {
           named.add(value.toUpperCase());
         } else if (key !== "sourceSpan") {
-          collect(value);
+          pending.push(value);
         }
       }
-    };
-    for (const t of ast.types) {
-      if (!late.has(t.name)) collect(t.definition);
     }
     if (named.size === 0) return;
     const chunks = new Map<string, LibraryChunk>();
@@ -2531,6 +2547,19 @@ export class CodeGenerator {
   private fitsDint(expr: Expression): boolean {
     const cached = this.fitsDintCache.get(expr);
     if (cached !== undefined) return cached;
+    // The left operands of a chain first, innermost outwards
+    const chain: Expression[] = [];
+    let first = expr;
+    while (
+      first.kind === "BinaryExpression" &&
+      !this.fitsDintCache.has(first)
+    ) {
+      chain.push(first);
+      first = first.left;
+    }
+    for (const e of chain.reverse()) {
+      this.fitsDintCache.set(e, this.fitsDintUncached(e));
+    }
     const value = this.fitsDintUncached(expr);
     this.fitsDintCache.set(expr, value);
     return value;
@@ -11507,6 +11536,27 @@ export class CodeGenerator {
       set.add(n);
       ordered.push(n);
     };
+    // Every node after its parent, and the place of each one's parent
+    const nodes: ASTNode[] = [];
+    const places = new Map<ASTNode, number>();
+    const parentPlaces: number[] = [];
+    for (const start of parent.keys()) {
+      const path: ASTNode[] = [];
+      let n: ASTNode | undefined = start;
+      for (; n !== undefined && !places.has(n); n = parent.get(n)) path.push(n);
+      for (const p of path.reverse()) {
+        const owner = parent.get(p);
+        parentPlaces.push(owner === undefined ? -1 : places.get(owner)!);
+        places.set(p, nodes.length);
+        nodes.push(p);
+      }
+    }
+    const readers = [...vars, ...calls].map((x) => ({
+      x,
+      place: places.get(x)!,
+      reads: effects.get(x)?.reads === true,
+      name: x.kind === "VariableExpression" ? x.name.toUpperCase() : undefined,
+    }));
     const target =
       stmt.kind === "AssignmentStatement" ? stmt.target : undefined;
     // The statement computes the target's indices, and its value, one by one
@@ -11516,20 +11566,23 @@ export class CodeGenerator {
     for (const w of calls) {
       const e = effects.get(w)!;
       if (!e.writes && e.bound.size === 0) continue;
-      const wChain = chain(w);
-      const wSet = new Set(wChain);
-      for (const x of [...vars, ...calls]) {
-        if (wSet.has(x)) continue;
-        const xChain = chain(x);
-        // Inside w: evaluated before w's call
-        if (xChain.includes(w)) continue;
+      // The innermost node each one shares with w
+      const wPlace = places.get(w)!;
+      const shared = new Int32Array(nodes.length).fill(-1);
+      for (let p = wPlace; p >= 0; p = parentPlaces[p]!) shared[p] = p;
+      for (let p = 0; p < shared.length; p++) {
+        if (shared[p] === -1 && parentPlaces[p]! >= 0) {
+          shared[p] = shared[parentPlaces[p]!]!;
+        }
+      }
+      for (const { x, place, reads, name } of readers) {
         const hit =
-          (x.kind === "VariableExpression" &&
-            (e.writes || e.bound.has(x.name.toUpperCase()))) ||
-          effects.get(x)?.reads === true;
+          reads || (name !== undefined && (e.writes || e.bound.has(name)));
         if (!hit) continue;
-        const xSet = new Set(xChain);
-        const lca = wChain.find((n) => xSet.has(n));
+        const met = shared[place]!;
+        // Around w, or inside it: evaluated before w's call
+        if (met === place || met === wPlace) continue;
+        const lca = nodes[met];
         let ok = false;
         if (lca?.kind === "BinaryExpression") {
           mark(lca as Expression, this.sequencedBinaries);
@@ -11562,7 +11615,9 @@ export class CodeGenerator {
           ok = true;
         }
         note(w, ok);
-        for (const n of xChain) note(copyOwner.get(n), ok);
+        if (copyOwner.size > 0) {
+          for (const n of chain(x)) note(copyOwner.get(n), ok);
+        }
       }
     }
     // In the right operand of AND_THEN or OR_ELSE, which may not run
@@ -12730,19 +12785,50 @@ export class CodeGenerator {
     members: readonly VarBlock[],
     pou: { name: string; program: boolean } | undefined,
   ): BodyEffects {
-    const cached = this.functionEffectsCache.get(cacheKey);
-    if (cached !== undefined) return cached;
-    // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(cacheKey, {
-      reads: true,
-      writes: true,
-      instance: true,
-    });
-    const result = this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
-      this.walkBodyEffects(name, varBlocks, body, members),
-    );
-    this.functionEffectsCache.set(cacheKey, result);
-    return result;
+    const known = this.functionEffectsCache.get(cacheKey);
+    if (known !== undefined) return known;
+    const unknown: BodyEffects = { reads: true, writes: true, instance: true };
+    const root = {
+      cacheKey,
+      walk: () =>
+        this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
+          this.walkBodyEffects(name, varBlocks, body, members),
+        ),
+    };
+    // Called from a body being walked: analysed first, then that body again
+    if (this.calledBodies !== undefined) {
+      this.calledBodies.push(root);
+      return unknown;
+    }
+    const stack = [root];
+    const started = new Set<CalledBody>();
+    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+      if (!started.has(top)) {
+        // Another caller had it analysed meanwhile
+        if (this.functionEffectsCache.has(top.cacheKey)) {
+          stack.pop();
+          continue;
+        }
+        started.add(top);
+        // Recursion: assume the worst while the body is walked
+        this.functionEffectsCache.set(top.cacheKey, unknown);
+      }
+      const called: CalledBody[] = [];
+      this.calledBodies = called;
+      let result: BodyEffects;
+      try {
+        result = top.walk();
+      } finally {
+        this.calledBodies = undefined;
+      }
+      if (called.length === 0) {
+        this.functionEffectsCache.set(top.cacheKey, result);
+        stack.pop();
+      } else {
+        for (const c of called.reverse()) stack.push(c);
+      }
+    }
+    return this.functionEffectsCache.get(cacheKey) ?? unknown;
   }
 
   /** The analysis of bodyEffects, in the body's scope. */
@@ -14398,6 +14484,10 @@ export class CodeGenerator {
       this.generateCaseAsComparisons(stmt, indent);
       return;
     }
+    if (this.expandedCaseLabels(stmt) > MAX_EXPANDED_CASE_LABELS) {
+      this.generateCaseAsNumberTests(stmt, indent);
+      return;
+    }
     const switchLine = this.currentLine;
     // A label converts to the selector's type, as ST does; an unsigned
     // selector wraps a negative label instead of failing to narrow
@@ -14426,49 +14516,32 @@ export class CodeGenerator {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
             // (the unsigned NOT of an INT is compared in 32 bits: -8 is no 65528)
-            let selector = stmt.selector;
-            while (selector.kind === "ParenthesizedExpression") {
-              selector = selector.expression;
-            }
-            const labelType =
-              selector.unsignedNot !== undefined &&
-              (getTypeBits(selector.unsignedNot) ?? 0) < 32
-                ? "DINT"
-                : selectorType;
-            const repeated = new Set<bigint>();
-            const addedHere = new Set<bigint>();
-            for (let i = startVal; i <= endVal; i++) {
-              const value = this.wrapIntegerToType(BigInt(i), labelType);
-              if (emitted.has(value)) {
-                // A value this same range wrapped onto is no other label's
-                if (!addedHere.has(value)) repeated.add(value);
-                continue;
+            const labelType = this.caseRangeType(stmt.selector);
+            let repeated: bigint | undefined;
+            for (const { from, to } of this.wrappedRange(
+              BigInt(startVal),
+              BigInt(endVal),
+              labelType,
+            )) {
+              for (let value = from; value <= to; value++) {
+                if (emitted.has(value)) {
+                  repeated ??= value;
+                  continue;
+                }
+                emitted.add(value);
+                this.emit(
+                  `${innerIndent}case ${this.integerLiteralText(value)}:`,
+                );
               }
-              emitted.add(value);
-              addedHere.add(value);
-              this.emit(
-                `${innerIndent}case ${this.integerLiteralText(value)}:`,
-              );
             }
-            if (repeated.size > 0) {
-              const first = repeated.values().next().value as bigint;
-              this.codegenWarnings.push({
-                message: `The CASE range repeats a value of another label, ${this.integerLiteralText(first)} among them: its statements for it never run`,
-                line: label.start.sourceSpan.startLine,
-                column: label.start.sourceSpan.startCol,
-                file: label.start.sourceSpan.file,
-              });
+            if (repeated !== undefined) {
+              this.warnRepeatedRange(label.start, repeated);
             }
           }
         } else {
           const value = this.emittedLabelValue(label.start, selectorType);
           if (value !== undefined && emitted.has(value)) {
-            this.codegenWarnings.push({
-              message: `The CASE label ${value} repeats a value of another label: its statements never run`,
-              line: label.start.sourceSpan.startLine,
-              column: label.start.sourceSpan.startCol,
-              file: label.start.sourceSpan.file,
-            });
+            this.warnRepeatedLabel(label.start, value);
             continue;
           }
           if (value !== undefined) emitted.add(value);
@@ -14490,6 +14563,143 @@ export class CodeGenerator {
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /** The type a CASE range converts to: the selector's (the unsigned NOT of an INT is compared in 32 bits). */
+  private caseRangeType(selector: Expression): string | undefined {
+    let e = selector;
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    return e.unsignedNot !== undefined && (getTypeBits(e.unsignedNot) ?? 0) < 32
+      ? "DINT"
+      : this.baseTypeName(selector);
+  }
+
+  /** The values `from` to `to` take in `typeName`, each once, as up to two ranges from `from` on. */
+  private wrappedRange(
+    from: bigint,
+    to: bigint,
+    typeName: string | undefined,
+  ): CaseValues[] {
+    if (to < from) return [];
+    const first = this.wrapIntegerToType(from, typeName);
+    const last = this.wrapIntegerToType(to, typeName);
+    if (last - first === to - from) return [{ from: first, to: last }];
+    // Past the type's end, it goes on at its other end
+    const bits = BigInt(INTEGER_BITS[typeName?.toUpperCase() ?? ""] ?? 64);
+    const min = integerTypeRange(typeName?.toUpperCase() ?? "")?.min ?? 0n;
+    const max = min + (1n << bits) - 1n;
+    const all = to - from > max - min;
+    const rest = { from: min, to: all ? first - 1n : last };
+    return [{ from: first, to: max }, ...(rest.to < rest.from ? [] : [rest])];
+  }
+
+  /** How many `case` labels the ranges of `stmt` expand to; a CHAR range has 256 at most and does not count. */
+  private expandedCaseLabels(stmt: CaseStatement): bigint {
+    let count = 0n;
+    for (const { start, end } of stmt.cases.flatMap((c) => c.labels)) {
+      if (end === undefined) continue;
+      for (const { from, to } of this.caseRangeValues(stmt, start, end)) {
+        count += to - from + 1n;
+      }
+    }
+    return count;
+  }
+
+  /** The values the range label `start..end` of `stmt` matches; none for a CHAR range. */
+  private caseRangeValues(
+    stmt: CaseStatement,
+    start: Expression,
+    end: Expression,
+  ): CaseValues[] {
+    const chars = this.charLabelRange(start, end);
+    if (chars !== undefined) {
+      return chars.type === "WCHAR_t" && chars.from <= chars.to
+        ? [{ from: BigInt(chars.from), to: BigInt(chars.to) }]
+        : [];
+    }
+    const from = this.evaluateLiteralInt(start);
+    const to = this.evaluateLiteralInt(end);
+    return from === undefined || to === undefined
+      ? []
+      : this.wrappedRange(
+          BigInt(from),
+          BigInt(to),
+          this.caseRangeType(stmt.selector),
+        );
+  }
+
+  private warnRepeatedRange(at: Expression, value: bigint): void {
+    this.codegenWarnings.push({
+      message: `The CASE range repeats a value of another label, ${this.integerLiteralText(value)} among them: its statements for it never run`,
+      line: at.sourceSpan.startLine,
+      column: at.sourceSpan.startCol,
+      file: at.sourceSpan.file,
+    });
+  }
+
+  private warnRepeatedLabel(at: Expression, value: bigint): void {
+    this.codegenWarnings.push({
+      message: `The CASE label ${value} repeats a value of another label: its statements never run`,
+      line: at.sourceSpan.startLine,
+      column: at.sourceSpan.startCol,
+      file: at.sourceSpan.file,
+    });
+  }
+
+  /**
+   * A CASE whose ranges hold too many values to list in a `switch`, as an `if`
+   * chain that compares the selector's number, as `switch` does.
+   */
+  private generateCaseAsNumberTests(stmt: CaseStatement, indent: string): void {
+    const selectorType = this.baseTypeName(stmt.selector);
+    const number = /^(ULINT|LWORD|__XWORD)$/.test(selectorType ?? "")
+      ? "ULINT_t"
+      : "LINT_t";
+    const sel = `__case_sel_${this.caseSelectorCounter++}`;
+    const switchLine = this.currentLine;
+    this.emit(
+      `${indent}{ const auto ${sel} = static_cast<${number}>(${this.sharedReadsOnce(stmt.selector)});`,
+    );
+    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    // The first label that has a value takes it
+    const taken: CaseValues[] = [];
+    const repeats = ({ from, to }: CaseValues): bigint | undefined => {
+      let first: bigint | undefined;
+      for (const t of taken) {
+        const at = t.from > from ? t.from : from;
+        if (at > t.to || at > to) continue;
+        if (first === undefined || at < first) first = at;
+      }
+      return first;
+    };
+    const literal = (value: bigint): string =>
+      `static_cast<${number}>(${this.integerLiteralText(value)})`;
+    this.generateCaseBranches(stmt, indent, (caseElement) =>
+      caseElement.labels.flatMap(({ start, end }) => {
+        if (end === undefined) {
+          const value = this.emittedLabelValue(start, selectorType);
+          if (value !== undefined) {
+            if (repeats({ from: value, to: value }) !== undefined) {
+              this.warnRepeatedLabel(start, value);
+              return [];
+            }
+            taken.push({ from: value, to: value });
+          }
+          return [
+            `(${sel} == static_cast<${number}>(${this.caseLabelCpp(start, selectorType)}))`,
+          ];
+        }
+        const ranges = this.caseRangeValues(stmt, start, end);
+        let repeated: bigint | undefined;
+        for (const range of ranges) repeated ??= repeats(range);
+        if (repeated !== undefined) this.warnRepeatedRange(start, repeated);
+        taken.push(...ranges);
+        return ranges.map(
+          ({ from, to }) =>
+            `(${sel} >= ${literal(from)} && ${sel} <= ${literal(to)})`,
+        );
+      }),
+    );
   }
 
   /** A branch of a `switch`: in braces where it declares variables, which a later label may not jump past. */
@@ -14533,8 +14743,6 @@ export class CodeGenerator {
    */
   private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
-    const innerIndent = indent + this.options.indent;
-    const bodyIndent = innerIndent + this.options.indent;
     // A negated typed label converts to the selector's type here too
     const selectorType = this.baseTypeName(stmt.selector);
     const switchLine = this.currentLine;
@@ -14542,10 +14750,7 @@ export class CodeGenerator {
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
     );
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
-    let first = true;
-    for (const caseElement of stmt.cases) {
-      this.emitLineDirective(caseElement.sourceSpan.startLine);
-      const caseLabelLine = this.currentLine;
+    this.generateCaseBranches(stmt, indent, (caseElement) => {
       const value = (e: Expression): string => {
         const cpp = this.caseLabelCpp(e, selectorType);
         return e.kind === "BinaryExpression" ? `(${cpp})` : cpp;
@@ -14558,13 +14763,29 @@ export class CodeGenerator {
         test !== undefined
           ? this.binaryExpressionCpp(test, sel, value(e))
           : `${sel} ${operator} ${value(e)}`;
-      const tests = caseElement.labels.map((label) =>
+      return caseElement.labels.map((label) =>
         label.end
           ? `(${compared(label.start, ">=", label.startTest)} && ${compared(label.end, "<=", label.endTest)})`
           : `(${compared(label.start, "==", label.startTest)})`,
       );
+    });
+  }
+
+  /** The branches of a CASE as an `if` chain, in the block its selector opened, which it closes. */
+  private generateCaseBranches(
+    stmt: CaseStatement,
+    indent: string,
+    testsOf: (caseElement: CaseElement) => string[],
+  ): void {
+    const innerIndent = indent + this.options.indent;
+    const bodyIndent = innerIndent + this.options.indent;
+    let first = true;
+    for (const caseElement of stmt.cases) {
+      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      const caseLabelLine = this.currentLine;
+      const tests = testsOf(caseElement);
       this.emit(
-        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
+        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ") || "false"}) {`,
       );
       first = false;
       this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
@@ -14835,11 +15056,13 @@ export class CodeGenerator {
     if (/^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) return undefined;
     let calculates = false;
     // An untyped constant is its value until an operand gives it a type
+    const constantOf = (e: Expression): bigint | undefined =>
+      untypedIntegerConstant(e, false, this.untypedConstantCache)?.value;
     const typeOf = (e: Expression): IntegerType | bigint | undefined => {
       if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
         return typeOf(e.expression);
       }
-      const constant = untypedIntegerConstant(e)?.value;
+      const constant = constantOf(e);
       if (constant !== undefined) return constant;
       if (e.kind === "UnaryExpression" && e.operator === "-") {
         const operand = typeOf(e.operand);
@@ -14851,12 +15074,22 @@ export class CodeGenerator {
           ? operand
           : { bits: operand.bits * 2, signed: true };
       }
-      if (
-        e.kind === "BinaryExpression" &&
-        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(e.operator)
-      ) {
-        if (!["AND", "OR", "XOR"].includes(e.operator)) calculates = true;
-        return commonIntegerType([typeOf(e.left), typeOf(e.right)]);
+      const calculated = (b: Expression): b is BinaryExpression =>
+        b.kind === "BinaryExpression" &&
+        ["+", "-", "*", "/", "MOD", "AND", "OR", "XOR"].includes(b.operator);
+      if (calculated(e)) {
+        const chain = [e];
+        let first = e.left;
+        while (calculated(first) && constantOf(first) === undefined) {
+          chain.push(first);
+          first = first.left;
+        }
+        let left = typeOf(first);
+        for (const b of chain.reverse()) {
+          if (!["AND", "OR", "XOR"].includes(b.operator)) calculates = true;
+          left = commonIntegerType([left, typeOf(b.right)]);
+        }
+        return left;
       }
       if (
         e.kind === "FunctionCallExpression" &&

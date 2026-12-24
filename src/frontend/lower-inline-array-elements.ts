@@ -20,7 +20,9 @@
  * or `FUNCTION F : UINT(0..3)` (feature inline_subranges), goes the same way.
  */
 
+import { leftChain } from "../ast-utils.js";
 import type {
+  BinaryExpression,
   ArrayDefinition,
   CompilationUnit,
   Expression,
@@ -297,6 +299,12 @@ function visit(node: unknown, walk: Walk): void {
   const record = node as Record<string, unknown>;
   const outer = walk.scope;
   const kind = String(record["kind"]);
+  if (kind === "BinaryExpression") {
+    const chain = leftChain(node as BinaryExpression);
+    visit(chain[0]!.left, walk);
+    for (const e of chain) visit(e.right, walk);
+    return;
+  }
   const name = String(record["name"]);
   if (POUS.has(kind)) walk.scope = { pou: name };
   else if (kind === "ConfigurationDeclaration") {

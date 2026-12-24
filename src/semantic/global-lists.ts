@@ -29,6 +29,7 @@
  * method name, THIS/SUPER), that wins and nothing is rewritten.
  */
 
+import { leftChain } from "../ast-utils.js";
 import type {
   ArrayDefinition,
   SubrangeDefinition,
@@ -1045,10 +1046,12 @@ export class GlobalListResolver {
         }
         return expr;
       }
-      case "BinaryExpression":
-        expr.left = ex(expr.left);
-        expr.right = ex(expr.right);
+      case "BinaryExpression": {
+        const chain = leftChain(expr);
+        chain[0]!.left = ex(chain[0]!.left);
+        for (const e of chain) e.right = ex(e.right);
         return expr;
+      }
       case "UnaryExpression":
         expr.operand = ex(expr.operand);
         return expr;
