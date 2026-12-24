@@ -104,6 +104,64 @@ ${program("x : FB;", "r := x.G();")}`,
   });
 });
 
+describe("a member declared twice", () => {
+  const METHODS = `METHOD PUBLIC P : INT
+P := 1;
+END_METHOD
+METHOD PUBLIC p : INT
+p := 2;
+END_METHOD
+`;
+  const PROTOTYPES = `INTERFACE I
+METHOD M : INT
+END_METHOD
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+`;
+  for (const [set, options] of SETS) {
+    it(`${set}: refuses a second METHOD in a block and an INTERFACE`, () => {
+      const errors = errorsOf(
+        `FUNCTION_BLOCK FA\n${METHODS}END_FUNCTION_BLOCK\n${PROTOTYPES}${program("x : FA; i : I;")}`,
+        options,
+      );
+      expect(errors).toHaveLength(2);
+      expect(errors).toContain("METHOD 'M' is defined twice in INTERFACE 'I'");
+      expect(
+        errors.some((e) =>
+          /^METHOD '[Pp]' is defined twice in FUNCTION_BLOCK 'FA'$/.test(e),
+        ),
+      ).toBe(true);
+    });
+  }
+
+  it("refuses a second PROPERTY, a PROGRAM's second METHOD and a library's", () => {
+    const get = (body: string): string =>
+      `PROPERTY P : INT\nGET\n${body}\nEND_GET\nEND_PROPERTY\n`;
+    expect(
+      errorsOf(
+        `FUNCTION_BLOCK FA\n${get("P := 1;").repeat(2)}END_FUNCTION_BLOCK\n${program("x : FA;")}`,
+        IN_TWINCAT,
+      ),
+    ).toEqual(["PROPERTY 'P' is defined twice in FUNCTION_BLOCK 'FA'"]);
+    expect(
+      errorsOf(
+        `INTERFACE I\n${get("").repeat(2)}END_INTERFACE\n${program("i : I;")}`,
+        IN_TWINCAT,
+      ),
+    ).toEqual(["PROPERTY 'P' is defined twice in INTERFACE 'I'"]);
+    expect(
+      errorsOf(
+        `PROGRAM Main\nVAR r : INT; END_VAR\n${METHODS.replace(/p(?= :)/g, "P")}r := P();\nEND_PROGRAM\n`,
+        IN_TWINCAT,
+      ),
+    ).toEqual(["METHOD 'P' is defined twice in PROGRAM 'Main'"]);
+    expect(libraryErrors(PROTOTYPES)).toEqual([
+      "METHOD 'M' is defined twice in INTERFACE 'I'",
+    ]);
+  });
+});
+
 describe("the signature of an OVERRIDE", () => {
   const base = (sections: string, result = ""): string => `FUNCTION_BLOCK FA
 METHOD PUBLIC M${result}

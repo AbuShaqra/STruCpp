@@ -85,7 +85,10 @@ import {
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { refuseCircularExtends } from "./circular-extends.js";
-import { refuseSuperWithoutBase } from "./oop-clauses.js";
+import {
+  refuseSuperWithoutBase,
+  refuseRepeatedMembers,
+} from "./oop-clauses.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
   declaredPouNames,
@@ -6020,9 +6023,14 @@ export class SemanticAnalyzer {
 
     const refuse = (message: string, span: SourceSpan): void =>
       this.addError(message, span.startLine, span.startCol, span.file);
+    for (const iface of ast.interfaces) {
+      if (iface.library !== undefined) continue;
+      refuseRepeatedMembers(iface, "INTERFACE", refuse);
+    }
 
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
+      refuseRepeatedMembers(prog, "PROGRAM", refuse);
       for (const method of prog.methods) {
         const modifier = method.isAbstract
           ? "ABSTRACT"
@@ -6040,6 +6048,7 @@ export class SemanticAnalyzer {
     }
 
     for (const fb of ast.functionBlocks) {
+      refuseRepeatedMembers(fb, "FUNCTION_BLOCK", refuse);
       refuseSuperWithoutBase(fb, refuse);
 
       // ABSTRACT + FINAL on same FB is contradictory
