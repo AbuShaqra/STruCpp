@@ -12,6 +12,7 @@ import { recordedEnumNumbers } from "./constant-lookup.js";
 import type {
   LibraryGlobalEntry,
   LibraryManifest,
+  LibraryUse,
   LibraryTypeEntry,
   LibraryFunctionEntry,
   LibraryFBEntry,
@@ -1761,6 +1762,31 @@ function recoverParameters(manifest: LibraryManifest, chunks: unknown[]): void {
   }
 }
 
+/** The well-formed entries of an archive's `uses`; one of a later compiler's making is left out. */
+function loadedUses(value: unknown): LibraryUse[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const isCount = (n: unknown): boolean =>
+    n === undefined || (Number.isInteger(n) && Number(n) >= 0);
+  return value.filter((use: unknown): use is LibraryUse => {
+    if (typeof use !== "object" || use === null) return false;
+    const u = use as Record<string, unknown>;
+    return (
+      typeof u.library === "string" &&
+      typeof u.name === "string" &&
+      typeof u.digest === "string" &&
+      ["type", "functionBlock", "interface", "function", "global"].includes(
+        String(u.kind),
+      ) &&
+      (u.values === undefined || u.values === true) &&
+      isCount(u.inputs) &&
+      isCount(u.outputs) &&
+      (u.members === undefined ||
+        (Array.isArray(u.members) &&
+          u.members.every((m) => typeof m === "string")))
+    );
+  });
+}
+
 /**
  * Load a `.stlib` archive from a parsed JSON object.
  * Validates the archive structure including formatVersion, manifest, headerCode,
@@ -1840,6 +1866,9 @@ export function loadStlibArchive(json: unknown): StlibArchive {
       source: string;
     }>;
   }
+
+  const uses = loadedUses(obj.uses);
+  if (uses !== undefined) archive.uses = uses;
 
   // Optional globalConstants
   if (

@@ -82,7 +82,8 @@ import {
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
-import { dedupeStlibArchives } from "./library-base.js";
+import { dependenciesOf } from "./own-library-references.js";
+import { usesOf } from "./used-declarations.js";
 import { recordedCppRenames } from "./clash-renames.js";
 import {
   mangledMemberName,
@@ -2593,7 +2594,10 @@ export function compileLibrary(
       ],
     };
   }
-  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
+  const dependencies = dependenciesOf(
+    [options.name],
+    options.dependencies ?? [],
+  );
 
   // Native (C/C++, Python) sources are transported, not compiled: their ST
   // header yields a manifest entry and their body rides in `sources`. Only
@@ -2798,12 +2802,18 @@ export function compileLibrary(
     };
   }
 
+  const uses = usesOf(
+    { formatVersion: 1, manifest: builtManifest, chunks, dependencies: [] },
+    usedLibraries,
+    emitted.constantReads?.get(options.name.toUpperCase()),
+  );
   return {
     success: true,
     manifest: builtManifest,
     headerCode: cleanHeader,
     cppCode: cleanCpp,
     chunks,
+    ...(uses.length > 0 ? { uses } : {}),
     errors: [],
     warnings,
   };
@@ -2994,19 +3004,24 @@ export function compileStlib(
   // strip that used to operate on the library-wide blob is no longer
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
+  const dependencies = dependenciesOf(
+    [options.name],
+    options.dependencies ?? [],
+  );
   const archive: StlibCompileResult["archive"] = {
     formatVersion: archiveFormatVersion(
       manifest,
       libResult.chunks ?? [],
-      dedupeStlibArchives(options.dependencies ?? []),
+      dependencies,
     ),
     manifest,
     chunks: libResult.chunks ?? [],
-    dependencies: dedupeStlibArchives(options.dependencies ?? []).map((d) => ({
+    dependencies: dependencies.map((d) => ({
       name: d.manifest.name,
       version: d.manifest.version,
     })),
   };
+  if (libResult.uses !== undefined) archive.uses = libResult.uses;
   // `noSource` is closed-source distribution: drop the ST, whose symbols are
   // already compiled into `chunks` and usable without it.
   //
@@ -3119,6 +3134,17 @@ function deriveGroupDependencies(
   });
 }
 
+/** The archives a compile of the group of `sources` may use. */
+function groupDependencies(
+  sources: readonly LibraryGroupSourceFile[],
+  options: CompileLibrariesOptions,
+): StlibArchive[] {
+  return dependenciesOf(
+    [...new Set(sources.map((s) => s.library))],
+    options.dependencies ?? [],
+  );
+}
+
 /**
  * Parse and analyse a library group as {@link compileLibraries} does, without
  * generating C++ or building archives.
@@ -3130,6 +3156,9 @@ export function checkLibraries(
 ): Omit<CompileLibrariesResult, "archives"> {
   const { success, errors, warnings } = compileLibraryGroup(manifest, sources, {
     ...options,
+    ...(options.dependencies !== undefined
+      ? { dependencies: groupDependencies(sources, options) }
+      : {}),
     analyzeOnly: true,
   });
   return { success, errors, warnings };
@@ -3143,9 +3172,10 @@ export function checkLibraries(
 export function compileLibraries(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  options: CompileLibrariesOptions = {},
+  given: CompileLibrariesOptions = {},
 ): CompileLibrariesResult {
-  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
+  const dependencies = groupDependencies(sources, given);
+  const options = given.dependencies ? { ...given, dependencies } : given;
   const initial = compileLibraryGroup(manifest, sources, options);
   const initialWarnings = initial.warnings;
   if (initial.manifest === undefined || !initial.success) {
@@ -3364,6 +3394,14 @@ export function compileLibraries(
         archive.dependencies.push(version);
       }
     }
+  }
+  for (const archive of archives) {
+    const uses = usesOf(
+      archive,
+      [...archives, ...usedLibraries],
+      emittedResult.constantReads?.get(archive.manifest.name.toUpperCase()),
+    );
+    if (uses.length > 0) archive.uses = uses;
   }
   if (
     manifestErrors.length > 0 ||

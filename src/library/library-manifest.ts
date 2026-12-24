@@ -798,10 +798,29 @@ export interface LibraryCompileResult {
    *  incrementally. When non-empty, concatenating chunks in array
    *  order reproduces `headerCode` / `cppCode`. */
   chunks?: LibraryChunk[];
+  /** The declarations of its dependencies the library was compiled with. */
+  uses?: LibraryUse[];
   /** Compilation errors */
   errors: LibraryCompileError[];
   /** Source warnings of the compile (absent when it did not run) */
   warnings?: LibraryCompileError[];
+}
+
+/** A declaration of another library an archive was compiled with (`used-declarations.ts`). */
+export interface LibraryUse {
+  library: string;
+  /** Upper-cased declared name. */
+  name: string;
+  kind: "type" | "functionBlock" | "interface" | "function" | "global";
+  /** A constant expression read it: its values and their order count too. */
+  values?: true;
+  /** How many inputs and outputs a block had. */
+  inputs?: number;
+  outputs?: number;
+  /** The members it had, upper-cased: what is added beside them is no change. */
+  members?: readonly string[];
+  /** The digest of the declaration, reduced to those parts. */
+  digest: string;
 }
 
 /**
@@ -814,6 +833,13 @@ export interface LibraryCompileResult {
  * retired in Phase 4 of the function-level tree-shaking work.
  */
 export interface StlibArchive {
+  /**
+   * The declarations of its dependencies the library was compiled with; absent
+   * where there are none, or in an archive of an earlier compiler.
+   */
+  uses?: LibraryUse[];
+  /** Those of `uses` the loaded libraries declare otherwise, or no longer. In memory only. */
+  staleUses?: ReadonlyArray<{ name: string; library: string; missing?: true }>;
   /** Set on a loaded archive: upper-cased name of a declaration it exports → the loaded library that declares it. */
   reexports?: Readonly<Record<string, string>>;
   /** Its declarations of another library that the loaded one declares differently. In memory only. */

@@ -48,6 +48,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { clashRenamedName } from "./clash-renames.js";
 import { listQualifiedName } from "../semantic/global-lists.js";
 import { libraryStNamespace } from "../semantic/library-namespaces.js";
 import {
@@ -365,7 +366,7 @@ export function planSharedDeclarationNames(
 }
 
 /** Upper-cased top-level names `manifest` declares. */
-function manifestNames(manifest: LibraryManifest): Set<string> {
+export function manifestNames(manifest: LibraryManifest): Set<string> {
   return new Set(
     [
       ...manifest.functions,
@@ -410,8 +411,21 @@ export function separateFromDependencies(
   const theirs: LibraryDeclarationOwner[] = [];
   for (const { manifest, ...archive } of dependencies) {
     const ns = libraryStNamespace({ manifest, ...archive }).toUpperCase();
+    // Built with an earlier `name`, it calls that one's X `X__NAME` beside its own
+    const usedHere = new Set(
+      archive.chunks.flatMap((c) =>
+        c.deps
+          .filter((d) => d.library.toUpperCase() === name.toUpperCase())
+          .map((d) => d.name.toUpperCase()),
+      ),
+    );
     for (const upper of manifestNames(manifest)) {
-      if (!written.has(`${ns}.${upper}`)) continue;
+      if (
+        !written.has(`${ns}.${upper}`) &&
+        !usedHere.has(clashRenamedName(upper, name))
+      ) {
+        continue;
+      }
       theirs.push(foreignDeclaration(upper, manifest.name));
     }
   }
@@ -675,6 +689,20 @@ export function applySharedDeclarationNames(
       ];
     };
     const own = ctx.library?.toUpperCase() ?? "";
+    const spaceOf = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
+    if (
+      options.namespaces === true &&
+      spaceOf !== undefined &&
+      listVariables.get(spaceOf)?.has(first) === true &&
+      (own === spaceOf || listVariables.get(own)?.has(first) !== true)
+    ) {
+      // A list named like its library: `LA.g` is lowered as the library's g
+      if (third === undefined) return undefined;
+      if (second === first) return path.slice(1);
+      return listVariables.get(spaceOf)?.has(second) === true
+        ? resolved(spaceOf, second, 2)
+        : undefined;
+    }
     if (listVariables.get(own)?.has(first) === true) {
       return resolved(own, first, 1);
     }
@@ -697,8 +725,7 @@ export function applySharedDeclarationNames(
       );
     }
     if (options.namespaces !== true || third === undefined) return undefined;
-    const library = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
-    return library === undefined ? undefined : resolved(library, second, 2);
+    return spaceOf === undefined ? undefined : resolved(spaceOf, second, 2);
   };
   const stNamespaces = new Map(
     metadata.libraries.map((l) => [
