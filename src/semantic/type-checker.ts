@@ -29427,12 +29427,20 @@ export class TypeChecker {
       return;
     }
     if (leftName === undefined || rightName === undefined) return;
-    const missing = ordered
-      ? undefined
-      : this.fieldMissingIn(leftName, rightName);
-    if (ordered || missing !== undefined) {
+    const twoTypes =
+      this.aliasTarget(leftName).toUpperCase() !==
+      this.aliasTarget(rightName).toUpperCase();
+    if (ordered || twoTypes) {
+      const missing = ordered
+        ? undefined
+        : this.fieldMissingIn(leftName, rightName);
+      const why = ordered
+        ? ""
+        : missing === undefined
+          ? ", a different STRUCT type"
+          : `, which has no member '${missing}'`;
       this.addError(
-        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}${missing === undefined ? "" : `, which has no member '${missing}'`}; compare their members`,
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}${why}; compare their members`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
