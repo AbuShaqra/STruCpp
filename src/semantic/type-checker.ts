@@ -14273,7 +14273,7 @@ export class TypeChecker {
             this.selectedInputsType(selectedInputs(userArgs), scope) ??
             returnType;
         } else if (desc && nameUpper === "LIMIT") {
-          returnType = this.limitedIntegerType(userArgs, scope) ?? returnType;
+          returnType = this.selectedInputsType(userArgs, scope) ?? returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
           returnType = this.bitwiseCallType(userArgs) ?? returnType;
@@ -14355,7 +14355,7 @@ export class TypeChecker {
           }
         }
         if (nameUpper === "LIMIT") {
-          const limited = this.limitedIntegerType(
+          const limited = this.selectedInputsType(
             stripEnEno(expr.arguments),
             scope,
           );
@@ -29967,7 +29967,10 @@ export class TypeChecker {
       for (const a of args) this.adaptCharLiteral(a.value, charType);
       if (this.charSelectionType(expr) !== charType) {
         this.checkCharStdArguments(expr);
-        return false;
+        // One error for arguments of two kinds
+        if (!args.some((a) => this.reportedCharValues.has(a.value))) {
+          return false;
+        }
       }
       expr.resolvedType = this.elementaryTypes[charType]!;
       return true;
@@ -37783,10 +37786,6 @@ export class TypeChecker {
   }
 
   /**
-   * The type of the inputs SEL or MUX selects from: the one type of its typed
-   * inputs (untyped constants adapt); else undefined (left generic).
-   */
-  /**
    * The string kind SEL, MUX, MOVE, MIN, MAX or LIMIT returns when every input
    * it selects from is a STRING, or every one a WSTRING; undefined otherwise.
    */
@@ -37805,14 +37804,10 @@ export class TypeChecker {
     return kinds.size === 1 ? kind : undefined;
   }
 
-  private limitedIntegerType(
-    values: Argument[],
-    scope: Scope,
-  ): IECType | undefined {
-    const type = this.selectedInputsType(values, scope);
-    return type !== undefined && this.isIntegerType(type) ? type : undefined;
-  }
-
+  /**
+   * The type of the inputs SEL, MUX or LIMIT selects from: the one type of its
+   * typed inputs (untyped constants adapt); else undefined (left generic).
+   */
   private selectedInputsType(
     values: Argument[],
     scope: Scope,
@@ -37824,7 +37819,14 @@ export class TypeChecker {
       if (target !== undefined) return target;
     }
     const types = values.map((a) => a.value.resolvedType);
-    // Strings and characters keep their own rules (checkCharStdArguments)
+    const kind = this.stringKindOf(types[0]);
+    if (
+      kind !== undefined &&
+      types.every((t) => this.stringKindOf(t) === kind)
+    ) {
+      return this.elementaryTypes[kind];
+    }
+    // Other strings and characters keep their own rules (checkCharStdArguments)
     if (
       types.some(
         (t) =>
