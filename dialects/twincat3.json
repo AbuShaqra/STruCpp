@@ -108,7 +108,9 @@
     "task_without_priority",
     "for_any_variable",
     "derived_pointer_inouts",
-    "no_positional_block_arguments"
+    "no_positional_block_arguments",
+    "bit_conversions_by_value",
+    "no_first_falling_edge"
   ],
   "semantics": {}
 }

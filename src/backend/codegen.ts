@@ -328,6 +328,7 @@ import {
   valuesStoredLate,
 } from "./initial-value-order.js";
 import { orderedInputs } from "../library/block-parameter-order.js";
+import { bitConversionOf } from "../semantic/bit-conversions.js";
 
 // =============================================================================
 // Located Variable Support
@@ -5706,6 +5707,11 @@ export class CodeGenerator {
     const classLine = this.currentHeaderLine;
     this.emitHeader(`class ${fb.name}${finalSpec}${inheritance} {`);
     this.emitHeader("public:");
+    for (const { name, alias } of fb.globalAliases ?? []) {
+      this.emitHeader(
+        `    static inline auto& ${alias} = ::strucpp::${globalCppName(name)};`,
+      );
+    }
     this.recordHeaderLineMapping(fb.sourceSpan, classLine);
 
     // Member names in this FB — used to detect a member that shadows the type
@@ -25525,6 +25531,14 @@ export class CodeGenerator {
         );
         if (text !== undefined) return text;
       }
+      const bits = bitConversionOf(expr, expr.arguments[0]?.value, (e) =>
+        this.isAddressOperand(e) ? undefined : this.baseTypeName(e),
+      );
+      const bitCopy =
+        bits && `strucpp::iec_copy_bits<${bits.to}_t, ${bits.from}_t>`;
+      if (bitCopy !== undefined && conversion === undefined) {
+        return `${bitCopy}(${this.generateExpression(expr.arguments[0]!.value)})`;
+      }
       if (conversion) {
         const args = expr.arguments.map((arg, idx) => {
           const generated = this.bitConversionArg(
@@ -25604,7 +25618,7 @@ export class CodeGenerator {
             ? `static_cast<${from}_t>(${scaled})`
             : scaled;
         });
-        return `${conversion.cppName}(${args.join(", ")})`;
+        return `${bitCopy ?? conversion.cppName}(${args.join(", ")})`;
       }
 
       // `TO_STRING(t)` of a date/time value: its canonical IEC literal text

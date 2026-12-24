@@ -72,6 +72,8 @@ import {
   profilesWithFeature,
 } from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
+import { bundledForms } from "../library/bundled-forms.js";
+import { markTestFileBitConversions } from "../semantic/bit-conversions.js";
 import type { CompileError } from "../types.js";
 
 /** The operator each comparing assertion stands for, and how its message words it. */
@@ -263,13 +265,19 @@ function emitTestMain(
     for (const tf of testFiles) {
       if (tf.libraryNamespacesLowered !== true) {
         const dialect = tf.dialect;
+        if (
+          dialect !== undefined &&
+          !hasFeature(dialect.features, FEATURES.bit_conversions_by_value)
+        ) {
+          markTestFileBitConversions(tf);
+        }
         const errors = lowerTestFileLibraryNamespaces(
           tf,
           options.ast,
           options.libraryArchives ?? [],
           {
             enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
-            wordCounters: hasFeature(dialect?.features, FEATURES.word_counters),
+            bundledForms: bundledForms(dialect?.features),
             lowerWhenDisabled: true,
             globalLists: {
               enabled: hasFeature(

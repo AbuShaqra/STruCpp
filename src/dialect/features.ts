@@ -610,6 +610,21 @@ export const FEATURES = Object.freeze(
       summary: "a string literal that runs over a line end",
       constructs: ["A string literal over a line end"],
     },
+    bit_conversions_by_value: {
+      docs: "`REAL_TO_DWORD`, `DWORD_TO_REAL`, `LREAL_TO_LWORD` and `LWORD_TO_LREAL`, also written `TO_DWORD(r)` and so on, convert the value, as TwinCAT does: `REAL_TO_DWORD(1.0)` is 1; without the feature they copy the bits, as in IEC 61131-3 Table 24: 16#3F800000 ([below](#bit_conversions_by_value))",
+      summary: "REAL_TO_DWORD and the like convert the value, not the bits",
+      constructs: [
+        "REAL_TO_DWORD",
+        "DWORD_TO_REAL",
+        "LREAL_TO_LWORD",
+        "LWORD_TO_LREAL",
+      ],
+    },
+    no_first_falling_edge: {
+      docs: "`F_TRIG` and an `F_EDGE` input see no falling edge in the first call: `F_TRIG` starts with `M` TRUE, as in TwinCAT; without the feature `M` starts at FALSE, as in IEC 61131-3, so a first call with `CLK` FALSE sets `Q` ([below](#no_first_falling_edge))",
+      summary: "F_TRIG and F_EDGE see no edge in the first call",
+      constructs: ["F_TRIG", "F_EDGE"],
+    },
     empty_constructs: {
       docs: "a `CASE` without a label, with or without an `ELSE`, and a `STRUCT` without a field; IEC 61131-3 asks for at least one of each",
       summary: "a CASE without a label and a STRUCT without a field",

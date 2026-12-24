@@ -105,7 +105,9 @@ int main() {
 }
 `,
       });
-      expect(stdout).toBe("129 129 1 129 129");
+      // DWORD_TO_REAL copies the bits under iec-3 (Table 24)
+      const real = label === "iec-3" ? "1.80768e-43" : "129";
+      expect(stdout).toBe(`129 129 1 129 ${real}`);
     });
   }
 });

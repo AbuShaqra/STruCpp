@@ -294,6 +294,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   dynamicCreation?: true;
   /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
   libraryBaseMembers?: { methods: string[]; properties: string[] };
+  /** Set by the analyzer: globals it names though a base has a PRIVATE member of the name, each by an `alias` its class declares. */
+  globalAliases?: Array<{ name: string; alias: string }>;
 }
 
 /**
@@ -1251,6 +1253,8 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
+  /** Set without the feature bit_conversions_by_value: a conversion of Table 24, which copies the bits where its argument is a REAL, LREAL, DWORD or LWORD (bit-conversions.ts). */
+  copiesBits?: true;
   /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
   unsignedAbs?: "UDINT" | "ULINT";
   /** Set on a conversion (feature unsigned_arithmetic): a computed unsigned argument is cut to its own type for a REAL, STRING or BOOL too. */

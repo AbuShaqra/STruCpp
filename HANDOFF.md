@@ -718,6 +718,12 @@ This file is the summary; that file is the detail.
   - 31D: a REAL stored through an alias, a pointer or a list saturates as in a plain store; a default holds what its constant holds after its own store.
   - 32A: `--dialect iec-3` with the TwinCAT features is not the TwinCAT set: tests take `tests/support/twincat-profile.ts`. A ULINT divided by a named signed constant that is not negative goes by value,
     in the TwinCAT set as LINT with a warning (TwinCAT 4026.29, Probe153: `ul / kt`, `ul MOD kt`, `ul / (kt * 2)`; only the literal `ul / 10` stays unsigned).
+- **29D and 33A merged (branch `wip/merge-clean`, not merged):** what they left is package 40C.
+  - 29D: switches `bit_conversions_by_value` (REAL_TO_DWORD and the like convert the value; without it they copy the bits, Table 24) and `no_first_falling_edge` (F_TRIG starts with M TRUE), both in the default and the TwinCAT set.
+    A library keeps the form it was compiled with. The names in the default of an unused TYPE are checked; impossible dates in CONCAT_DATE and the like warn (`calendar-parts.ts`).
+  - 33A: `TO_TIME(p)` of a pointer and RETAIN with CONSTANT in a FUNCTION_BLOCK are errors; MAX(r, lr) of a REAL and an LREAL is an LREAL, with a warning for a REAL target. A captured force holds its variable until its instance takes it over.
+- **Two inline enumerations of a POU with a common value name (TwinCAT 4026.29, Probe154):** TwinCAT takes the number of the enumeration declared last, also for a variable of the other; we take the variable's own. Item 359: a warning.
+- **Hunt 20 is read up to finding 9:** packages 40A and 40B. Hunts 23 (trees the compiler builds) and 24 (IL) are running.
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.
 - **Two private projects built with TwinCAT 4024.79 (copies, 2026-12-24):** the errors our check gives for the PLC code of the one that builds there come from the declarations the toolkit passes, not from the compiler: a constant list of a

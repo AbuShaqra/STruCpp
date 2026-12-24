@@ -13,7 +13,9 @@ import type {
   LibraryMethodEntry,
   LibraryVarType,
 } from "./library-manifest.js";
+import type { CstNode } from "chevrotain";
 import type {
+  CompilationUnit,
   Expression,
   FunctionDeclaration,
   InterfaceDeclaration,
@@ -21,9 +23,17 @@ import type {
   TypeReference,
 } from "../frontend/ast.js";
 import { parse } from "../frontend/parser.js";
-import { buildAST } from "../frontend/ast-builder.js";
+import { buildAST as buildParsed } from "../frontend/ast-builder.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
 import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
+import { readArchivedConversions } from "../semantic/bit-conversions.js";
+
+/** The declarations of an archive's text. */
+function buildAST(cst: CstNode): CompilationUnit {
+  const unit = buildParsed(cst);
+  readArchivedConversions(unit);
+  return unit;
+}
 
 const REFERENCE_SPELLING = {
   pointer_to: "POINTER TO ",

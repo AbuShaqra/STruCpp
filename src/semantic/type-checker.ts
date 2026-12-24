@@ -223,6 +223,7 @@ import {
   STD_FUNCTIONS_LIBRARY,
   YIELDING_FUNCTIONS_LIBRARY,
 } from "../library/library-manifest.js";
+import { calendarParts, impossibleParts } from "./calendar-parts.js";
 import {
   libraryOverloadFor,
   standardOverQualified,
@@ -4764,8 +4765,74 @@ export class TypeChecker {
   }
 
   /**
-   * Check every declaration's structure initializers. A type-level default
-   * (`TYPE T : ST := (...)`) is not: g++ only sees it once a variable uses it.
+   * Check the list or structure that is the default of a TYPE no declaration
+   * takes, as the initial value of a variable of that TYPE.
+   */
+  private checkUntakenTypeDefaults(ast: CompilationUnit): void {
+    const untaken = new Map<Expression, TypeDeclaration>();
+    for (const t of ast.types) {
+      if (
+        t.defaultValue?.kind === "ArrayLiteralExpression" ||
+        t.defaultValue?.kind === "StructInitializerExpression"
+      ) {
+        untaken.set(t.defaultValue, t);
+      }
+    }
+    if (untaken.size === 0) return;
+    walkAST(ast, (node) => {
+      if (node.kind !== "VarDeclaration") return;
+      const { initialValue } = node as VarDeclaration;
+      if (initialValue !== undefined) untaken.delete(initialValue);
+    });
+    const scope = this.configurationGlobalScope(
+      ast.configurations.flatMap((c) => c.varBlocks),
+    );
+    const key = (d: CompileError): string =>
+      `${d.file ?? ""}:${d.line}:${d.column}:${d.message}`;
+    // A TYPE whose copy was changed for a declaration is reported there already
+    const reported = new Set([...this.errors, ...this.warnings].map(key));
+    const isNew = (d: CompileError): boolean => !reported.has(key(d));
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    for (const [value, t] of untaken) {
+      const decl: VarDeclaration = {
+        kind: "VarDeclaration",
+        sourceSpan: value.sourceSpan,
+        names: [t.name],
+        type: {
+          kind: "TypeReference",
+          sourceSpan: value.sourceSpan,
+          name: t.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        initialValue: value,
+      };
+      this.withInitializerScope(scope, () =>
+        this.checkDeclaredElements(decl, undefined, false),
+      );
+      this.checkVarBlocks(
+        [
+          {
+            kind: "VarBlock",
+            sourceSpan: value.sourceSpan,
+            blockType: "VAR_GLOBAL",
+            isConstant: false,
+            isRetain: false,
+            isNonRetain: false,
+            declarations: [decl],
+          },
+        ],
+        scope,
+      );
+    }
+    this.errors.push(...this.errors.splice(errors).filter(isNew));
+    this.warnings.push(...this.warnings.splice(warnings).filter(isNew));
+  }
+
+  /**
+   * Check every declaration's structure initializers, and the TYPE defaults no
+   * declaration takes.
    */
   private checkAllInitializerElements(ast: CompilationUnit): void {
     // A type's own default has its own check and message.
@@ -4895,6 +4962,7 @@ export class TypeChecker {
       }
     }
     visit(ast, undefined);
+    this.checkUntakenTypeDefaults(ast);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
       if (t.defaultValue) {
@@ -13148,10 +13216,48 @@ export class TypeChecker {
     });
   }
 
-  private negativeCountsWarned = new WeakSet<Expression>();
+  private impossibleDatesWarned = new WeakSet<FunctionCallExpression>();
 
-  /** `LEFT(s, -1)`: a negative constant length or position, which the runtime takes as 0. */
-  private warnNegativeStringCounts(expr: FunctionCallExpression): void {
+  /** `CONCAT_DATE(2023, 2, 29)`: constant parts that name no date or time of day (calendar-parts.ts). */
+  private warnImpossibleDate(expr: FunctionCallExpression, scope: Scope): void {
+    const parts = calendarParts(expr.functionName);
+    if (
+      parts === undefined ||
+      expr.instance !== undefined ||
+      this.impossibleDatesWarned.has(expr) ||
+      this.findUserFunction(expr.functionName) ||
+      this.ownMethod(expr.functionName) !== undefined ||
+      this.symbolTables.lookupFunction(expr.functionName)?.libraryName !==
+        YIELDING_FUNCTIONS_LIBRARY
+    ) {
+      return;
+    }
+    const given = new Map<string, Expression>();
+    stripEnEno(expr.arguments).forEach((arg, i) => {
+      const part = arg.name?.toUpperCase() ?? parts[i];
+      if (part !== undefined && !arg.isOutput) given.set(part, arg.value);
+    });
+    const values = new Map<string, bigint>();
+    for (const [part, value] of given) {
+      const constant =
+        this.constantIntegerValue(value) ?? foldIntegerConstant(value, scope);
+      if (constant !== undefined) values.set(part, constant);
+    }
+    const found = impossibleParts(expr.functionName, values);
+    if (found.length > 0) this.impossibleDatesWarned.add(expr);
+    for (const { part, message } of found) {
+      const { startLine, startCol, file } = given.get(part)!.sourceSpan;
+      this.addWarning(message, startLine, startCol, file);
+    }
+  }
+
+  private stringCountsWarned = new WeakSet<Expression>();
+
+  /**
+   * `LEFT(s, -1)`: a negative constant length or position, which the runtime
+   * takes as 0; and `MID(s, 2, 0)`: no character has the position 0.
+   */
+  private warnStringCounts(expr: FunctionCallExpression, scope: Scope): void {
     const name = expr.functionName.toUpperCase();
     const desc = this.stdRegistry?.lookup(name);
     if (
@@ -13166,15 +13272,24 @@ export class TypeChecker {
       const param = desc.params[i];
       if (
         param?.specificType !== "INT" ||
-        this.negativeCountsWarned.has(arg.value)
+        this.stringCountsWarned.has(arg.value)
       ) {
         return;
       }
-      const value = this.constantIntegerValue(arg.value);
-      if (value === undefined || value >= 0n) return;
-      this.negativeCountsWarned.add(arg.value);
+      const value =
+        this.constantIntegerValue(arg.value) ??
+        foldIntegerConstant(arg.value, scope);
+      // INSERT at 0 puts the text in front
+      const noCharacter =
+        value === 0n &&
+        param.name === "P" &&
+        (name === "MID" || name === "DELETE" || name === "REPLACE");
+      if (value === undefined || (value >= 0n && !noCharacter)) return;
+      this.stringCountsWarned.add(arg.value);
       this.addWarning(
-        `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
+        noCharacter
+          ? `P of ${name} is 0, but the first character has the position 1: ${name === "MID" ? "the result is empty" : `${name} starts at the first character, as with 1`}`
+          : `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -17704,7 +17819,8 @@ export class TypeChecker {
     this.checkStringStdArguments(expr, scope);
     // Refused: it has no type a second message could name
     if (this.mixedTextCalls.has(expr)) return undefined;
-    this.warnNegativeStringCounts(expr);
+    this.warnStringCounts(expr, scope);
+    this.warnImpossibleDate(expr, scope);
     this.checkStringPairArguments(expr, scope);
     const helped = this.runtimeTextCall(expr, scope);
     if (helped !== undefined) return helped;

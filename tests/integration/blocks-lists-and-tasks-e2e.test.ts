@@ -209,6 +209,88 @@ END_FUNCTION_BLOCK
     expect(messages(FB("") + main(CALLS), TWINCAT).warnings).toEqual([]);
   });
 
+  const LIBRARY = {
+    name: "enlib",
+    version: "1.0.0",
+    namespace: "enlib",
+  };
+  const libraryOf = (source: string, options: Partial<CompileOptions> = {}) => {
+    const lib = compileStlib([{ fileName: "lib.st", source }], {
+      ...LIBRARY,
+      ...options,
+    });
+    expect(lib.errors).toEqual([]);
+    return lib.archive;
+  };
+
+  it.each([
+    ["compiled in the default set", {}],
+    ["compiled in the TwinCAT set", TWINCAT],
+  ])("warns for a library's block %s", (_what, options) => {
+    const libraries = [libraryOf(FB(""), options)];
+    expect(messages(main("b1(a := 7);"), { libraries }).warnings).toEqual([
+      omitted("'B'"),
+    ]);
+    expect(
+      messages(main("d1(a := 7);", "d1 : D;"), { libraries }).warnings,
+    ).toEqual([omitted("'D'")]);
+    const own = "FUNCTION_BLOCK E EXTENDS B\nEND_FUNCTION_BLOCK\n";
+    expect(
+      messages(own + main("e1(a := 7);", "e1 : E;"), { libraries }).warnings,
+    ).toEqual([omitted("'E'")]);
+    expect(
+      messages(main("b1(a := 7);"), { ...TWINCAT, libraries }).warnings,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["a default of TRUE", FB(" := TRUE"), "b1(a := 7);", undefined],
+    ["a default of FALSE", FB(" := FALSE"), "b1(a := 7);", undefined],
+    ["EN passed", FB(""), "b1(EN := TRUE, a := 7);", undefined],
+    ["EN stored before", FB(""), "b1.EN := TRUE; b1(a := 7);", undefined],
+    [
+      "EN stored by a METHOD of the library's block",
+      FB("", "METHOD PUBLIC On\nEN := TRUE;\nEND_METHOD"),
+      "b1.On(); b1(a := 7);",
+      undefined,
+    ],
+    [
+      "EN stored by the library's FUNCTION",
+      `${FB("")}FUNCTION TurnOn : BOOL\nVAR_IN_OUT x : B; END_VAR\nx.EN := TRUE;\nEND_FUNCTION\n`,
+      "TurnOn(b1); b1(a := 7);",
+      undefined,
+    ],
+    [
+      "EN given to a member of the library's block",
+      `${FB("")}FUNCTION_BLOCK U\nVAR_OUTPUT inner : B; END_VAR\ninner(EN := TRUE);\nEND_FUNCTION_BLOCK\n`,
+      "u1(); u1.inner(a := 7);",
+      "u1 : U;",
+    ],
+    [
+      "EN in the default of the library's TYPE",
+      `${FB("")}TYPE T : B := (EN := TRUE); END_TYPE\n`,
+      "t1(a := 7);",
+      "t1 : T;",
+    ],
+  ])(
+    "does not warn for a library's block with %s",
+    (_what, source, body, vars) => {
+      const { errors, warnings } = messages(main(body, vars), {
+        libraries: [libraryOf(source)],
+      });
+      expect(errors).toEqual([]);
+      expect(warnings.filter((w) => w.includes("does not run"))).toEqual([]);
+    },
+  );
+
+  it("does not warn for the block of an older archive", () => {
+    const archive = libraryOf(FB(""));
+    for (const fb of archive.manifest.functionBlocks) delete fb.initialInputs;
+    expect(
+      messages(main("b1(a := 7);"), { libraries: [archive] }).warnings,
+    ).toEqual([]);
+  });
+
   it("warns in a METHOD of a library, and of one", () => {
     const lib = compileStlib(
       [

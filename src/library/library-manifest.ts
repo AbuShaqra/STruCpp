@@ -306,6 +306,8 @@ export interface LibraryFBEntry {
   sourceFile?: string;
   /** Input variables */
   inputs: LibraryVarType[];
+  /** The inputs whose declaration gives an initial value, possibly none. Absent in older archives, which do not tell. */
+  initialInputs?: string[];
   /** Output variables */
   outputs: LibraryVarType[];
   /** In-out variables */
@@ -668,6 +670,13 @@ export interface LibraryManifest {
   globals?: LibraryGlobalEntry[];
   /** Exported INTERFACEs; absent in older archives, whose interfaces a consumer does not see. */
   interfaces?: LibraryInterfaceEntry[];
+  /**
+   * The instances of a block with an input EN whose EN the library's own code
+   * gives: a program's call that leaves it out keeps that EN. `block` is `*`
+   * for any block, `instance` `THIS` for any instance. Absent without any and
+   * in older archives.
+   */
+  givenEn?: Array<{ block: string; instance: string }>;
   /** C++ headers to include */
   headers: string[];
   /** Whether this is a built-in C++ runtime library */

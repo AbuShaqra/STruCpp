@@ -895,6 +895,9 @@ function computeChunkDeps(
           isBlock,
           enumMembers,
         );
+        for (const global of fb.globalAliases ?? []) {
+          referenced.variables.add(global.name.toUpperCase());
+        }
       } else {
         const prog = ast.programs.find((p) => `Program_${p.name}` === name);
         if (prog !== undefined) {

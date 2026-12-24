@@ -64,6 +64,7 @@ import {
   type ConstantLookup,
 } from "../library/constant-values.js";
 import { acceptedWith } from "./feature-hints.js";
+import { bitConversionOf, bitsOfReal, realOfBits } from "./bit-conversions.js";
 import { platformTypeTarget } from "./platform-types.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import {
@@ -1676,6 +1677,8 @@ class BoundResolver {
           }
           return standard.fold(args);
         }
+        const bits = this.bitCopy(expr);
+        if (bits !== undefined) return this.copiedBits(bits, depth);
         const conv = this.conversionCall(expr);
         if (conv === undefined) return this.truncated(expr);
         const value =
@@ -2526,7 +2529,9 @@ class BoundResolver {
         if (args === undefined) {
           return /^X?SIZEOF$/.test(name)
             ? undefined
-            : (this.conversionCall(expr)?.target ?? UNKNOWN_TYPE);
+            : (this.bitCopy(expr)?.to ??
+                this.conversionCall(expr)?.target ??
+                UNKNOWN_TYPE);
         }
         if (/^(SHL|SHR|ROL|ROR)$/.test(name)) return this.writtenType(args[0]!);
         // MUX's selector gives no type
@@ -2807,7 +2812,6 @@ class BoundResolver {
     }
   }
 
-  /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
   /** The value `read` gives outside every POU. */
   private inGlobalScope(read: () => Evaluated): number | undefined {
     const { locals } = this;
@@ -2934,9 +2938,10 @@ class BoundResolver {
     };
   }
 
-  private conversionCall(
+  /** The one argument of `expr`, a call by a conversion's name that names no other function here. */
+  private convertedArgument(
     expr: FunctionCallExpression,
-  ): { target: string; arg: Expression; lreal: boolean } | undefined {
+  ): Expression | undefined {
     if (expr.instance !== undefined || expr.libraryFunction !== undefined) {
       return undefined;
     }
@@ -2950,6 +2955,57 @@ class BoundResolver {
     ) {
       return undefined;
     }
+    return args[0]!.value;
+  }
+
+  /** The types a call copies the bits between, and its argument (bit-conversions.ts). */
+  private bitCopy(
+    expr: FunctionCallExpression,
+  ): { from: string; to: string; arg: Expression } | undefined {
+    if (expr.copiesBits !== true) return undefined;
+    const arg = this.convertedArgument(expr);
+    const types = bitConversionOf(expr, arg, (e) => this.numberType(e));
+    return arg === undefined || types === undefined
+      ? undefined
+      : { ...types, arg };
+  }
+
+  /** The type of a constant or literal written with one, through a sign; undefined when not known. */
+  private numberType(expr: Expression): string | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.numberType(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression") return this.numberType(expr.operand);
+    if (expr.kind === "LiteralExpression") return expr.typePrefix;
+    if (expr.kind === "FunctionCallExpression") {
+      return this.bitCopy(expr)?.to ?? this.conversionCall(expr)?.target;
+    }
+    const type =
+      expr.kind === "VariableExpression"
+        ? this.constantRoot(expr)?.root.type.name
+        : undefined;
+    return type === undefined ? undefined : this.baseType(type);
+  }
+
+  /** The DWORD or LWORD with the bits of the constant `arg`, a REAL or LREAL. */
+  private copiedBits(
+    { to, arg }: { to: string; arg: Expression },
+    depth = 0,
+  ): bigint | undefined {
+    if (to.endsWith("REAL")) return undefined;
+    const whole = this.exact(arg, depth + 1);
+    const value =
+      this.realValue(arg) ?? (whole === undefined ? undefined : Number(whole));
+    return value === undefined ? undefined : bitsOfReal(value, to);
+  }
+
+  /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
+  private conversionCall(
+    expr: FunctionCallExpression,
+  ): { target: string; arg: Expression; lreal: boolean } | undefined {
+    const arg = this.convertedArgument(expr);
+    if (arg === undefined) return undefined;
+    const name = expr.functionName.toUpperCase();
     let target: string | undefined;
     const sep = name.lastIndexOf("_TO_");
     if (sep >= 0) {
@@ -2958,8 +3014,7 @@ class BoundResolver {
       if (
         (INTEGER_CONVERSION_TYPES.has(from) ||
           (/^L?REAL$/.test(from) &&
-            this.rounded(args[0]!.value, undefined, from === "LREAL") !==
-              undefined)) &&
+            this.rounded(arg, undefined, from === "LREAL") !== undefined)) &&
         INTEGER_CONVERSION_TYPES.has(to)
       ) {
         target = to;
@@ -2974,7 +3029,7 @@ class BoundResolver {
       ? undefined
       : {
           target,
-          arg: args[0]!.value,
+          arg,
           lreal: name.startsWith("LREAL_TO_"),
         };
   }
@@ -3227,6 +3282,14 @@ class BoundResolver {
         this.evaluating.delete(initial);
       }
     }
+    if (expr.kind === "FunctionCallExpression") {
+      const bits = this.bitCopy(expr);
+      const from =
+        bits?.to.endsWith("REAL") === true ? this.exact(bits.arg) : undefined;
+      return bits === undefined || from === undefined
+        ? undefined
+        : realOfBits(from, bits.to);
+    }
     if (expr.kind !== "LiteralExpression" || expr.literalType !== "REAL") {
       return undefined;
     }
@@ -3281,6 +3344,13 @@ class BoundResolver {
           const value = standard.fold(args);
           return value !== undefined && Number.isSafeInteger(Number(value))
             ? { value: Number(value) }
+            : { unknown: `${expr.functionName}(...)` };
+        }
+        const bits = this.bitCopy(expr);
+        if (bits !== undefined) {
+          const copied = this.copiedBits(bits);
+          return copied !== undefined && Number.isSafeInteger(Number(copied))
+            ? { value: Number(copied) }
             : { unknown: `${expr.functionName}(...)` };
         }
         const conv = this.conversionCall(expr);

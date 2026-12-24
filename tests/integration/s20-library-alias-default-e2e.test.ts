@@ -179,7 +179,10 @@ describe.skipIf(!hasGpp)("S20 item 102: a library alias type's default", () => {
       "--feature",
       "+struct_extends",
     ]);
-    expect(built.stderr).toBe("");
+    // T4 stores an LTIME in a TIME: the warning a variable of it gets
+    expect(built.stderr.match(/(?:warning|error): .*/g)).toEqual([
+      "warning: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+    ]);
     expect(built.status).toBe(0);
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));

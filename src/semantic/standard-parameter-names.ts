@@ -49,12 +49,12 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "../library/library-manifest.js";
-import { WORD_COUNTER_SUFFIX } from "../library/word-counters.js";
+import { WORD_COUNTER_SUFFIX } from "../library/bundled-forms.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { FEATURES } from "../dialect.js";
 import { acceptedWith } from "./feature-hints.js";
-import { OmittedEnCalls } from "./omitted-en.js";
+import { type GivenEn, OmittedEnCalls } from "./omitted-en.js";
 import { lowerDeclaredEnEno } from "./declared-en-eno.js";
 import { declaredBeside } from "../library/clash-renames.js";
 import {
@@ -339,19 +339,25 @@ function membersOf(unit: Unit): Members {
       ]) {
         value(v.name, libraryVarType(v));
       }
-      const own = (name: string, output: boolean, boolInput = false): void => {
-        // An archive does not tell whether a block's input has an initial value
-        ownSlots.push({
-          name: name.toUpperCase(),
-          output,
-          boolInput,
-          initialized: true,
-        });
-      };
+      // An older archive does not tell which inputs have an initial value
+      const recorded = unit.initialInputs !== undefined;
+      const initial = new Set(unit.initialInputs?.map((n) => n.toUpperCase()));
       for (const v of unit.inputs) {
-        own(v.name, false, isPlainBool(libraryVarType(v)));
+        const name = v.name.toUpperCase();
+        ownSlots.push({
+          name,
+          output: false,
+          boolInput: isPlainBool(libraryVarType(v)),
+          ...(!recorded || initial.has(name) ? { initialized: true } : {}),
+        });
       }
-      for (const v of unit.outputs) own(v.name, true);
+      for (const v of unit.outputs) {
+        ownSlots.push({
+          name: v.name.toUpperCase(),
+          output: true,
+          boolInput: false,
+        });
+      }
     }
     for (const p of unit.properties ?? []) {
       value(p.name, libraryVarType(p.type));
@@ -454,7 +460,7 @@ class StandardParameterNames {
    */
   private readonly otherMeanings = new Set<string>();
   private members = new Map<object, Members>();
-  /** The calls that leave out a declared EN; none with plain_en_eno. */
+  /** The calls that leave out a declared EN, reported without plain_en_eno. */
   private readonly omittedEn = new OmittedEnCalls();
   /** Every PROPERTY name, collected when first asked for. */
   private properties: Set<string> | undefined;
@@ -529,6 +535,9 @@ class StandardParameterNames {
   }
 
   private addLibrary(manifest: StlibArchive["manifest"]): void {
+    for (const given of manifest.givenEn ?? []) {
+      this.omittedEn.giveByLibrary(given);
+    }
     const library = manifest.name.toUpperCase();
     for (const t of manifest.types) {
       const upper = t.name.toUpperCase();
@@ -1557,7 +1566,6 @@ class StandardParameterNames {
 
   /** The EN : BOOL input the block `type` or a base of it declares, and which of them. */
   private declaredEn(type: string): { owner: string; slot: Slot } | undefined {
-    if (this.ast.plainEnEno === true) return undefined;
     return this.find(type, (m) => {
       const slot = m.ownSlots.find((s) => s.name === "EN" && s.boolInput);
       return slot === undefined ? undefined : { owner: m.owner, slot };
@@ -1591,7 +1599,6 @@ class StandardParameterNames {
     slots: readonly Slot[],
     span: SourceSpan,
   ): void {
-    if (this.ast.plainEnEno === true) return;
     const en = slots.find((s) => s.name === "EN" && s.boolInput);
     if (en === undefined || en.initialized === true) return;
     if (args.some((a) => a.declaredEnEno === "EN")) return;
@@ -1604,7 +1611,6 @@ class StandardParameterNames {
     ctx: Context,
     stored: boolean,
   ): void {
-    if (this.ast.plainEnEno === true) return;
     const last = expr.fieldAccess[expr.fieldAccess.length - 1];
     if (last === undefined) {
       if (
@@ -1983,7 +1989,12 @@ class StandardParameterNames {
 
   /** The warnings of the calls lowered since the last time. */
   takeWarnings(): CompileError[] {
-    return this.omittedEn.takeWarnings();
+    const warnings = this.omittedEn.takeWarnings();
+    return this.ast.plainEnEno === true ? [] : warnings;
+  }
+
+  givenEn(): GivenEn[] {
+    return this.omittedEn.givenEn();
   }
 
   lowerSources(): CompileError[] {
@@ -2045,6 +2056,11 @@ export function lowerStandardParameterNames(
   warnings?.push(...pass.takeWarnings());
   lowerDeclaredEnEno(ast);
   return errors;
+}
+
+/** The instances whose EN the sources of `ast` give, once lowered. */
+export function givenEnOf(ast: CompilationUnit): GivenEn[] {
+  return passes.get(ast)?.givenEn() ?? [];
 }
 
 /** Take out the arguments and structure elements a later one of the same name overrides, once they are checked. */

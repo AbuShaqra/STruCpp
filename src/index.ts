@@ -231,6 +231,8 @@ import {
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
 import { namedBitConstant, walkAST } from "./ast-utils.js";
+import { bundledForms } from "./library/bundled-forms.js";
+import { markBitConversions } from "./semantic/bit-conversions.js";
 import {
   buildLibraryTypeDefinition,
   dedupeStlibArchives,
@@ -995,6 +997,11 @@ function shakeLibraryChunks(
   for (const c of ast.configurations) walkWith(c, new Set());
   for (const block of ast.globalVarBlocks) walkWith(block, new Set());
   for (const action of ast.actions) walkWith(action, new Set());
+  for (const fb of ast.functionBlocks) {
+    for (const { name } of fb.globalAliases ?? []) {
+      variableNames.add(name.toUpperCase());
+    }
+  }
   for (const t of ast.referenceArrayAliases ?? []) walkWith(t, new Set());
   for (const uses of testFiles.map(testFileUses)) {
     for (const name of uses.calls) referencedNames.add(name);
@@ -3148,6 +3155,10 @@ function runPipeline(
     if (mergedOptions.cppNamesAsDeclared === true) {
       warnings.push(...unexportedDeclarationWarnings(ast));
     }
+    // Before a library's defaults join, which convert as their library does
+    if (!hasFeature(dialect.features, FEATURES.bit_conversions_by_value)) {
+      markBitConversions([ast]);
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
       const primaryName = mergedOptions.fileName ?? "main.st";
@@ -3333,7 +3344,7 @@ function runPipeline(
         clashRenames,
         ...(renamedAnyway !== undefined ? { renamedAnyway } : {}),
         enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
-        wordCounters: hasFeature(dialect.features, FEATURES.word_counters),
+        bundledForms: bundledForms(dialect.features),
         warn: (message, span) =>
           warnings.push({
             message,
@@ -3621,6 +3632,8 @@ function runPipeline(
                 Array<ReadonlyArray<{ type: string; direction: string }>>
               >();
               for (const archive of mergedOptions.libraries ?? []) {
+                // The list of the standard functions themselves
+                if (archive.manifest.name === STD_FUNCTIONS_LIBRARY) continue;
                 for (const fn of archive.manifest.functions ?? []) {
                   const name = fn.name.toUpperCase();
                   const list = map.get(name) ?? [];
@@ -3684,7 +3697,11 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.action_override),
         libraryFbFor,
       ),
-      ...lowerEdgeInputs(ast, libraryFbFor),
+      ...lowerEdgeInputs(
+        ast,
+        libraryFbFor,
+        !hasFeature(dialect.features, FEATURES.no_first_falling_edge),
+      ),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(
         ast,
@@ -3706,7 +3723,11 @@ function runPipeline(
       ),
       // Before any pass reads what the statements of a body store
       ...(hasFeature(dialect.features, FEATURES.for_any_variable)
-        ? writeOutPropertyLoops(ast, libraryFbFor)
+        ? writeOutPropertyLoops(
+            ast,
+            (mergedOptions.libraries ?? []).map((l) => l.manifest),
+            libraryFbFor,
+          )
         : []),
       // Before the accessors are lowered: one with a call gets a variable
       ...(hasFeature(dialect.features, FEATURES.reference_to) &&
