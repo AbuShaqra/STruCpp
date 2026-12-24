@@ -275,4 +275,28 @@ END_PROGRAM`,
     expect(text("abc", "N + 0").warnings).toEqual([]);
     expect(text("abcd").warnings[0]).toContain("longer than STRING(3)");
   });
+
+  it("the default of an ARRAY or STRUCT type no variable has", () => {
+    const types = (text: string, variables = ""): string[] =>
+      check(`TYPE ${text} END_TYPE
+PROGRAM Main VAR n : INT; ${variables} END_VAR n := 1; END_PROGRAM`).errors;
+    const T3 = "T3 : ARRAY[0..1] OF INT := [1, 2, 3];";
+    const message = (name: string): string =>
+      `Initializer for '${name}' has 3 values but the array holds 2. The extra values would be discarded.`;
+    expect(types(T3)).toEqual([message("T3")]);
+    expect(types(T3, "v : T3;")).toEqual([message("v")]);
+    expect(types("T3 : ARRAY[0..1] OF INT; T4 : T3 := [3(1)];")).toEqual([
+      message("T4"),
+    ]);
+    expect(
+      types(
+        "ST : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT; S2 : ST := (a := [1, 2, 3]);",
+      ),
+    ).toEqual([message("S2.a")]);
+    expect(
+      types(
+        "A2 : ARRAY[0..1, 0..1] OF INT := [1, 2, 3, 4]; A3 : ARRAY[0..2] OF INT := [1];",
+      ),
+    ).toEqual([]);
+  });
 });

@@ -4774,6 +4774,25 @@ export class SemanticAnalyzer {
       if (typeDecl.definition.kind !== "StructDefinition") continue;
       for (const field of ownFields(typeDecl.definition)) visit(field);
     }
+    // A TYPE's own default, unless a variable that takes it was reported there
+    const place = (e: {
+      line: number;
+      column: number;
+      file?: string;
+    }): string => `${e.file ?? ""}:${e.line}:${e.column}`;
+    const seen = new Set(this.errors.map(place));
+    for (const typeDecl of ast.types) {
+      if (typeDecl.defaultValue === undefined) continue;
+      const before = this.errors.length;
+      this.checkValueShape(
+        { name: typeDecl.name, referenceKind: "none" },
+        typeDecl.defaultValue,
+        typeDecl.name,
+        ast,
+      );
+      const found = this.errors.splice(before);
+      this.errors.push(...found.filter((e) => !seen.has(place(e))));
+    }
   }
 
   /**
