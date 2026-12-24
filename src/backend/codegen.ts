@@ -1065,6 +1065,9 @@ const COMPUTED_ARGUMENT_KINDS: ReadonlySet<string> = new Set([
   "CallResultAccessExpression",
 ]);
 
+/** Standard functions of one deduced bit string type. */
+const BIT_LOGIC_FUNCTIONS: ReadonlySet<string> = new Set(["AND", "OR", "XOR"]);
+
 /** Standard functions whose runtime overloads take arguments of different types, at any count. */
 const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "LIMIT",
@@ -2953,6 +2956,7 @@ export class CodeGenerator {
     let net = 0;
     let proto: string | undefined;
     let xwordNet = 0;
+    let real = false;
     interface Frame {
       e: Expression;
       sign: number;
@@ -3011,7 +3015,14 @@ export class CodeGenerator {
         ) {
           xwordNet += f.sign;
         }
-        parts.push(`strucpp::iec_byte_offset(${this.generateExpression(e)})`);
+        const code = this.generateExpression(e);
+        // `(p - q) + 1.5`: a REAL joins a number, it moves no address
+        if (this.isRealValued(e)) {
+          real = true;
+          parts.push(`(${code})`);
+        } else {
+          parts.push(`strucpp::iec_byte_offset(${code})`);
+        }
         stack.pop();
       }
     }
@@ -3020,6 +3031,7 @@ export class CodeGenerator {
       // decltype: the address is not evaluated a second time
       return `reinterpret_cast<decltype(${proto})>(${total})`;
     }
+    if (real) return `(${total})`;
     // `xw - ADR(y)`: an __XWORD address balances the ADR terms
     if (net === 0 || net + xwordNet === 0) {
       return `static_cast<std::intptr_t>(${total})`;
@@ -3029,6 +3041,16 @@ export class CodeGenerator {
       return `static_cast<std::uintptr_t>(${total})`;
     }
     return undefined;
+  }
+
+  /** `e` was typed REAL or LREAL. */
+  private isRealValued(e: Expression): boolean {
+    const t = e.resolvedType;
+    const name =
+      t === undefined
+        ? undefined
+        : this.elementaryAliasBase(typeNameUtil(t).toUpperCase());
+    return name === "REAL" || name === "LREAL";
   }
 
   /** A + / - chain that adrArithmetic computes as an address. */
@@ -6373,7 +6395,7 @@ export class CodeGenerator {
    * These become name-mangled class members: __MethodName__varName
    */
   /**
-   * The REFERENCE TO and POINTER TO members of an FB, when one of them is bound
+   * The REFERENCE TO, REF_TO and POINTER TO members of an FB, when one of them is bound
    * by its initial value to a member of the same instance (`REF(y)`,
    * `ADR(arr[1])`): a copy rebinds each one that points into the original to
    * the same place in the copy. Empty when none is so bound.
@@ -6409,7 +6431,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         const kind = decl.type.referenceKind ?? "none";
-        // A pointer or reference at any level, or an ARRAY OF POINTER TO.
+        // A pointer or reference at any level, or an ARRAY of them.
         const levels = [
           kind,
           ...this.aliasReferenceLevels(decl.type.name),
@@ -6418,10 +6440,7 @@ export class CodeGenerator {
             ? (decl.type.elementReferenceChain ?? [])
             : []),
         ];
-        if (
-          !levels.includes("reference_to") &&
-          !levels.includes("pointer_to")
-        ) {
+        if (levels.every((level) => level === "none")) {
           continue;
         }
         const value = decl.initialValue;
@@ -16190,7 +16209,9 @@ export class CodeGenerator {
       case "LDATE_AND_TIME":
         return temporalLiteralCpp(expr.literalType, String(expr.value))!;
       case "NULL":
-        return "IEC_NULL";
+        return expr.nullOf === undefined
+          ? "IEC_NULL"
+          : `${this.mapTypeRefToCpp(expr.nullOf)}(IEC_NULL)`;
       default:
         return String(expr.value);
     }
@@ -17585,9 +17606,9 @@ export class CodeGenerator {
       target === undefined
         ? "pointer_to"
         : (target.referenceChain?.[0] ??
-          target.referenceKind ??
-          this.aliasReferenceKind(target.name) ??
-          "none");
+          ((target.referenceKind ?? "none") !== "none"
+            ? target.referenceKind
+            : this.aliasReferenceKind(target.name)));
     if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
     if (pointee === undefined) return true;
@@ -22735,6 +22756,21 @@ export class CodeGenerator {
           args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
         }
       }
+    }
+
+    // A comparison, a bit and an operator yield a raw bool, a variable an
+    // IECVar<bool>: AND, OR and XOR take all of them as IEC_BOOL.
+    if (dominant === "BOOL" && BIT_LOGIC_FUNCTIONS.has(name)) {
+      for (let i = 0; i < args.length && i < argExprs.length; i++) {
+        if (
+          argTypes[i] === "BOOL" &&
+          !isEnEnoArgument(argExprs[i]!) &&
+          !args[i]!.startsWith("static_cast<IEC_BOOL>(")
+        ) {
+          args[i] = `static_cast<IEC_BOOL>(${args[i]})`;
+        }
+      }
+      return;
     }
 
     // A computed integer is a raw C++ number: beside a variable (an IECVar<T>)

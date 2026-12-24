@@ -831,6 +831,19 @@ inline void rebind_own_member(IEC_REFERENCE_TO<T>& ref,
         reinterpret_cast<char*>(self) + (bound - from)));
 }
 
+/** The same for a REF_TO. */
+template<typename T, typename Owner>
+inline void rebind_own_member(IEC_REF_TO<T>& ref, const IEC_REF_TO<T>& src,
+                              Owner* self, const Owner* other) noexcept {
+    using pointer_type = typename IEC_REF_TO<T>::pointer_type;
+    if (src.is_null()) return;
+    const char* bound = reinterpret_cast<const char*>(src.get());
+    const char* from = reinterpret_cast<const char*>(other);
+    if (bound < from || bound >= from + sizeof(Owner)) return;
+    ref = IEC_REF_TO<T>(reinterpret_cast<pointer_type>(
+        reinterpret_cast<char*>(self) + (bound - from)));
+}
+
 /**
  * A function-block VAR_IN_OUT member: a non-owning reference to the caller's
  * variable, bound by every call that maps the parameter (IEC 61131-3 Ed. 3
