@@ -12,6 +12,7 @@ import { IL_OPERATORS } from "./il-types.js";
 import type { CustomPatternMatcherFunc, TokenType } from "chevrotain";
 import { blockCommentEnd } from "../frontend/block-comments.js";
 import { ExternalPragma, Pragma } from "../frontend/lexer.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 
 export interface ExtractPOURegionsResult {
   regions: POURegion[];
@@ -23,11 +24,6 @@ export interface PragmaRange {
   end: number;
   /** `{external ...}`: C++ code. */
   external: boolean;
-}
-
-/** `source` with its lone CR line ends as LF: the same offsets and lines. */
-export function withLineFeeds(source: string): string {
-  return source.replace(/\r(?!\n)/g, "\n");
 }
 
 /**
@@ -64,7 +60,7 @@ function mask(
   strings: boolean,
   pragmas: PragmaRange[] = [],
 ): string {
-  const text = withLineFeeds(source);
+  const text = loneCrAsLf(source);
   const out: string[] = new Array<string>(text.length);
   let i = 0;
   const blankTo = (stop: number): void => {

@@ -14,7 +14,16 @@ import type { IToken } from "chevrotain";
 import type { CompileError } from "../types.js";
 import { suggestionForParseError } from "./parser-error-message-provider.js";
 import {
+  FEATURES,
+  featureRefusalMessage,
+  hasFeature,
+  profilesWithFeature,
+  type ResolvedDialect,
+} from "../dialect.js";
+import {
   isConditionalPragma,
+  isOpenEnded,
+  multilineLiterals,
   pragmaSourceText,
   shortPragmaText,
 } from "./lexer.js";
@@ -130,6 +139,41 @@ export function toCompileErrors(
     }
     return entry;
   });
+}
+
+/**
+ * The literals over a line end among `tokens`, refused without the feature
+ * multiline_strings. From an open quote or comment on, which `parseErrors`
+ * report, the literals pair wrongly and are left out.
+ */
+export function multilineLiteralErrors(
+  tokens: readonly IToken[],
+  parseErrors: readonly CompileError[],
+  dialect: ResolvedDialect,
+  file?: string,
+): CompileError[] {
+  const feature = FEATURES.multiline_strings;
+  if (hasFeature(dialect.features, feature)) return [];
+  const open = parseErrors.filter((e) => isOpenEnded(e.message));
+  const message = `${featureRefusalMessage(
+    feature,
+    "A string literal over a line end",
+    profilesWithFeature(dialect, feature),
+  )}; write $N for a line end inside a literal`;
+  return multilineLiterals(tokens)
+    .map((t) => ({
+      message,
+      line: t.startLine ?? 0,
+      column: t.startColumn ?? 0,
+      severity: "error" as const,
+      ...(file !== undefined ? { file } : {}),
+    }))
+    .filter(
+      (e) =>
+        !open.some(
+          (o) => o.line < e.line || (o.line === e.line && o.column <= e.column),
+        ),
+    );
 }
 
 /**

@@ -4524,6 +4524,7 @@ export function parse(
   return {
     cst,
     errors: [
+      ...tokens.missingQuoteErrors(lexResult, parser.errors),
       ...lexResult.errors,
       ...(tooDeep ?? [
         ...withFeatureNames(parser, named, options),
@@ -4586,6 +4587,7 @@ export function parseTestSource(
   return {
     cst,
     errors: [
+      ...tokens.missingQuoteErrors(lexResult, testParser.errors),
       ...lexResult.errors,
       ...(tooDeep ?? [...parserErrors, ...testParser.refusals]),
     ],

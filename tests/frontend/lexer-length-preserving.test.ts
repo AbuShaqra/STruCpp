@@ -325,8 +325,8 @@ describe("two-pass positions (recheck 5)", () => {
     const errs = checked(
       "PROGRAM P\rVAR x : INT; END_VAR\rx := xä + q1;\rx := q2;\rEND_PROGRAM\r",
     );
-    expect(errs).toContain("3:11: Undeclared variable 'Q1'");
-    expect(errs).toContain("4:6: Undeclared variable 'Q2'");
+    expect(errs).toContain("3:11: Undeclared variable 'q1'");
+    expect(errs).toContain("4:6: Undeclared variable 'q2'");
   });
 
   it("places a second-pass lexer error in the source (#2)", () => {

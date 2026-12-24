@@ -21,7 +21,7 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import { blockCommentEnd } from "../frontend/block-comments.js";
+import { blanked, replaceStretches } from "../frontend/source-scanner.js";
 import { allTokens, tokenize } from "../frontend/lexer.js";
 import { respellWordCounters } from "../library/word-counters.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
@@ -787,56 +787,9 @@ function writtenBefore(
     : undefined;
 }
 
-/** `text` with comments and quoted strings blanked, keeping UTF-16 offsets and line breaks. */
+/** `text` with comments, pragmas and quoted strings blanked, keeping UTF-16 offsets and line breaks. */
 function maskCommentsAndStrings(text: string): string {
-  const chars = text.split("");
-  const blank = (from: number, to: number): void => {
-    for (let i = from; i < to && i < chars.length; i++) {
-      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
-    }
-  };
-  let i = 0;
-  while (i < text.length) {
-    if (text.startsWith("//", i)) {
-      let end = i + 2;
-      while (end < text.length && text[end] !== "\n" && text[end] !== "\r") {
-        end++;
-      }
-      blank(i, end);
-      i = end;
-      continue;
-    }
-    const commentEnd = blockCommentEnd(text, i);
-    if (commentEnd !== undefined) {
-      const end = commentEnd < 0 ? text.length : commentEnd;
-      blank(i, end);
-      i = end;
-      continue;
-    }
-    if (text[i] === "'" || text[i] === '"') {
-      const quote = text[i]!;
-      const start = i++;
-      while (i < text.length) {
-        if (text[i] === "$") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === quote) {
-          if (text[i + 1] === quote) {
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        i++;
-      }
-      blank(start, i);
-      continue;
-    }
-    i++;
-  }
-  return chars.join("");
+  return replaceStretches(text, (_kind, written) => blanked(written));
 }
 
 /** The identifier runs of path-like expressions on `line`, with their start offsets. */

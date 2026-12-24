@@ -8,12 +8,8 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import {
-  extractPOURegions,
-  maskComments,
-  pragmasOf,
-  withLineFeeds,
-} from "./il-detector.js";
+import { extractPOURegions, maskComments, pragmasOf } from "./il-detector.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
@@ -158,7 +154,7 @@ function ilPragmas(
   source: string,
   regions: readonly POURegion[],
 ): Array<{ text: string; line: number; column: number; external: boolean }> {
-  const text = withLineFeeds(source);
+  const text = loneCrAsLf(source);
   return pragmasOf(source)
     .filter(({ start }) =>
       regions.some(

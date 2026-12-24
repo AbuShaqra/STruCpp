@@ -389,7 +389,7 @@ With no `--dialect` and no `--dialect-file` the compiler runs with the default f
 `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`,
 `fb_input_read`, `default_var_external_access`, `qualified_only_attribute`, `var_in_out_constant`,
 `chained_assignments`, `persistent_variables`, `address_words`, `standard_parameter_names`,
-`pou_header_semicolon` and `duration_unit_fractions`
+`pou_header_semicolon`, `duration_unit_fractions`, `multiline_strings` and `empty_constructs`
 (its behaviour before profiles plus the default vendor syntax). The full
 feature registry is in [DIALECT_FEATURES.md](DIALECT_FEATURES.md). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,

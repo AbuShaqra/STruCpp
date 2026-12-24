@@ -8,6 +8,7 @@
  */
 
 import { declarationsRenamed } from "../frontend/declaration-index.js";
+import { replaceStretches } from "../frontend/source-scanner.js";
 import type {
   ASTNode,
   CompilationUnit,
@@ -397,10 +398,10 @@ export function separateFromDependencies(
       library: name,
     })),
   };
-  const text = [...sources.values()]
-    .join("\n")
-    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
-    .toUpperCase();
+  const text = replaceStretches(
+    [...sources.values()].join("\n"),
+    () => " ",
+  ).toUpperCase();
   const written = new Set(
     [...text.matchAll(/([A-Z_]\w*)\s*\.\s*(?=([A-Z_]\w*))/g)].map(
       (m) => `${m[1]}.${m[2]}`,

@@ -12,6 +12,7 @@ import type {
   AssignmentStatement,
   BinaryExpression,
   CallResultAccessExpression,
+  CaseStatement,
   EnumDefinition,
   FunctionBlockDeclaration,
   FunctionCallExpression,
@@ -19,6 +20,7 @@ import type {
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  StructDefinition,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -151,6 +153,21 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
       return span === undefined
         ? undefined
         : { construct: `';' after the header of a ${header}`, span };
+    },
+  },
+  {
+    feature: FEATURES.empty_constructs,
+    match: (node) => {
+      if (node.kind === "CaseStatement") {
+        return (node as CaseStatement).cases.length === 0
+          ? { construct: "CASE without a label", span: node.sourceSpan }
+          : undefined;
+      }
+      if (node.kind !== "StructDefinition") return undefined;
+      const struct = node as StructDefinition;
+      return struct.fields.length === 0 && struct.isUnion !== true
+        ? { construct: "STRUCT without a field", span: node.sourceSpan }
+        : undefined;
     },
   },
   {

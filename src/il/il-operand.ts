@@ -63,7 +63,7 @@ function syntaxError(
   if (refused !== undefined) {
     const offset = Math.min(refused.offset - prefix.length, text.length);
     return {
-      message: refused.message.startsWith("unexpected character")
+      message: /^unexpected character/i.test(refused.message)
         ? unexpected(text.slice(offset, offset + 1), operator)
         : refused.message,
       offset,

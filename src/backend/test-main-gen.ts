@@ -53,7 +53,7 @@ import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
-import { blockCommentEnd } from "../frontend/block-comments.js";
+import { replaceStretches } from "../frontend/source-scanner.js";
 import { declaredPouNames } from "./pou-naming.js";
 import {
   nameSpelling,
@@ -1413,37 +1413,11 @@ class TestFunctionGenerator {
   }
 }
 
-/**
- * `text` with its ST comments (block comments, nested as the lexer nests
- * them, and `//` to the end of the line) replaced by a space; string literals
- * are kept whole.
- */
+/** `text` with a space for each of its ST comments and pragmas. */
 function withoutComments(text: string): string {
-  let out = "";
-  let i = 0;
-  while (i < text.length) {
-    const c = text[i]!;
-    const two = text.slice(i, i + 2);
-    if (c === "'" || c === '"') {
-      // A literal up to its closing quote; `$` escapes the next character
-      let j = i + 1;
-      while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
-      out += text.slice(i, j + 1);
-      i = j + 1;
-    } else if (blockCommentEnd(text, i) !== undefined) {
-      const end = blockCommentEnd(text, i)!;
-      i = end < 0 ? text.length : end;
-      out += " ";
-    } else if (two === "//") {
-      const end = text.indexOf("\n", i);
-      i = end < 0 ? text.length : end;
-      out += " ";
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  return out;
+  return replaceStretches(text, (kind) =>
+    kind === "literal" ? undefined : " ",
+  );
 }
 
 /**

@@ -9,7 +9,10 @@
  */
 
 import { parseTestSource } from "../frontend/parser.js";
-import { toCompileErrors } from "../frontend/parse-errors.js";
+import {
+  multilineLiteralErrors,
+  toCompileErrors,
+} from "../frontend/parse-errors.js";
 import { buildTestAST } from "../frontend/ast-builder.js";
 import {
   inlineElementRefusal,
@@ -26,6 +29,7 @@ import type { TestFile } from "./test-model.js";
 import type { CompileError, CompileOptions, SourceSpan } from "../types.js";
 import { misplacedEdges } from "../semantic/lower-edge-inputs.js";
 import { tokenizeTest } from "../frontend/lexer.js";
+import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { markGlobalScopeDots } from "../frontend/global-scope-operator.js";
 import { literalUnderscoreErrors } from "../semantic/iec3-rules.js";
 import {
@@ -141,7 +145,11 @@ export function parseTestFile(
         pragmaHint,
       ),
     );
-    respellDiagnostics(errors, undefined, new Map([[fileName, text]]));
+    respellDiagnostics(
+      errors,
+      undefined,
+      new Map([[fileName, loneCrAsLf(text)]]),
+    );
     return { errors };
   }
 
@@ -179,6 +187,9 @@ export function parseTestFile(
         ...testFile.testCases.flatMap((tc) => tc.varBlocks),
       ]),
     );
+    errors.push(
+      ...multilineLiteralErrors(parseResult.tokens, [], dialect, fileName),
+    );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));
     if (hasFeature(dialect.features, FEATURES.platform_types)) {
@@ -188,7 +199,7 @@ export function parseTestFile(
       lowerDefaultStringLength(testFile, defaultStringLength(dialect.features));
     }
     testFile.dialect = dialect;
-    testFile.source = text;
+    testFile.source = loneCrAsLf(text);
     // From the parser's tokens: declarations (STRING lengths, ARRAY bounds) included
     testFile.literalUnderscoreErrors = literalUnderscoreErrors(
       text,

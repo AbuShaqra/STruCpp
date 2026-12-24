@@ -38,9 +38,12 @@ import {
 } from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
 import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
-import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
+import {
+  multilineLiteralErrors,
+  toCompileErrors,
+  pragmaWarnings,
+} from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
-import { withLineFeeds } from "./il/il-detector.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import {
   buildProjectModel,
@@ -275,6 +278,7 @@ import {
   shortPragmaText,
   tokenize,
 } from "./frontend/lexer.js";
+import { loneCrAsLf } from "./frontend/source-scanner.js";
 import {
   applyConditionalPragmas,
   conditionalPragmaHint,
@@ -1847,7 +1851,7 @@ function prepareFile(
     onlyIlErrors: pragmaErrors === 0,
     blankedLines,
     operandOrigins,
-    ...(ilResult.hasIL ? { ilText: withLineFeeds(beforeIl) } : {}),
+    ...(ilResult.hasIL ? { ilText: loneCrAsLf(beforeIl) } : {}),
   };
 }
 
@@ -2481,25 +2485,23 @@ function runPipeline(
     caseElseAnywhere: hasFeature(dialect.features, FEATURES.case_else_anywhere),
   };
   const parseResult = parseSource(effectiveSource, parseOptions);
+  /** The text for the passes that find a line by its LF. */
+  const sourceLines = loneCrAsLf(effectiveSource);
   const implicitPragmas = implicitParameterPragmas(
     parseResult.pragmas,
-    effectiveSource,
+    sourceLines,
     mergedOptions.fileName ?? "main.st",
   );
   /** File name → the text the parser read, for spellings the AST upper-cases. */
   const sourcesByFile = new Map<string, string>([
-    [mergedOptions.fileName ?? "main.st", effectiveSource],
+    [mergedOptions.fileName ?? "main.st", sourceLines],
   ]);
   /** File name → the parser's tokens of that text, so no check lexes it again. */
   const tokensByFile = new Map<string, readonly IToken[]>([
     [mergedOptions.fileName ?? "main.st", parseResult.tokens],
   ]);
   warnings.push(
-    ...pragmaWarnings(
-      parseResult.pragmas,
-      effectiveSource,
-      mergedOptions.fileName,
-    ),
+    ...pragmaWarnings(parseResult.pragmas, sourceLines, mergedOptions.fileName),
   );
   /** Mark the enumerations a file declares strict. */
   const applyStrictEnums = (
@@ -2583,6 +2585,14 @@ function runPipeline(
     addParseErrors(mergedOptions.fileName ?? "main.st", parseErrors);
     // Both modes go on with the CST Chevrotain recovered.
   }
+  errors.push(
+    ...multilineLiteralErrors(
+      parseResult.tokens,
+      parseErrorsByFile.get(mergedOptions.fileName ?? "main.st") ?? [],
+      dialect,
+      mergedOptions.fileName,
+    ),
+  );
 
   // Phase 2: Build AST from CST (supports multi-file via additionalSources)
   if (!parseResult.cst) {
@@ -2620,13 +2630,13 @@ function runPipeline(
     if (qualifiedOnlyEnabled) {
       const qualifiedPragmas = qualifiedOnlyPragmas(
         parseResult.pragmas,
-        effectiveSource,
+        sourceLines,
         primaryFileName,
       );
       const applied = markQualifiedOnly(
         primaryAst,
         qualifiedPragmas,
-        effectiveSource,
+        sourceLines,
         parseResult.tokens,
       );
       dropAppliedPragmaWarnings(
@@ -2638,21 +2648,21 @@ function runPipeline(
     applyStrictEnums(
       primaryAst,
       parseResult,
-      effectiveSource,
+      sourceLines,
       primaryFileName,
       mergedOptions.fileName,
     );
     applyLinkAlways(
       primaryAst,
       parseResult,
-      effectiveSource,
+      sourceLines,
       primaryFileName,
       mergedOptions.fileName,
     );
     applyDynamicCreation(
       primaryAst,
       parseResult,
-      effectiveSource,
+      sourceLines,
       primaryFileName,
       mergedOptions.fileName,
     );
@@ -2708,19 +2718,20 @@ function runPipeline(
         errors.push(...prepared.labelErrors);
 
         const addlParseResult = parseSource(effectiveAddlSource, parseOptions);
+        const addlSourceLines = loneCrAsLf(effectiveAddlSource);
         implicitPragmas.push(
           ...implicitParameterPragmas(
             addlParseResult.pragmas,
-            effectiveAddlSource,
+            addlSourceLines,
             addlSource.fileName,
           ),
         );
-        sourcesByFile.set(addlSource.fileName, effectiveAddlSource);
+        sourcesByFile.set(addlSource.fileName, addlSourceLines);
         tokensByFile.set(addlSource.fileName, addlParseResult.tokens);
         warnings.push(
           ...pragmaWarnings(
             addlParseResult.pragmas,
-            effectiveAddlSource,
+            addlSourceLines,
             addlSource.fileName,
           ),
         );
@@ -2735,6 +2746,14 @@ function runPipeline(
           addParseErrors(addlSource.fileName, parseErrors);
           // Built from the CST Chevrotain recovered, in both modes.
         }
+        errors.push(
+          ...multilineLiteralErrors(
+            addlParseResult.tokens,
+            parseErrorsByFile.get(addlSource.fileName) ?? [],
+            dialect,
+            addlSource.fileName,
+          ),
+        );
         if (addlParseResult.cst) {
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
@@ -2748,13 +2767,13 @@ function runPipeline(
             if (qualifiedOnlyEnabled) {
               const qualifiedPragmas = qualifiedOnlyPragmas(
                 addlParseResult.pragmas,
-                effectiveAddlSource,
+                addlSourceLines,
                 addlSource.fileName,
               );
               const applied = markQualifiedOnly(
                 addlAst,
                 qualifiedPragmas,
-                effectiveAddlSource,
+                addlSourceLines,
                 addlParseResult.tokens,
               );
               dropAppliedPragmaWarnings(
@@ -2766,21 +2785,21 @@ function runPipeline(
             applyStrictEnums(
               addlAst,
               addlParseResult,
-              effectiveAddlSource,
+              addlSourceLines,
               addlSource.fileName,
               addlSource.fileName,
             );
             applyLinkAlways(
               addlAst,
               addlParseResult,
-              effectiveAddlSource,
+              addlSourceLines,
               addlSource.fileName,
               addlSource.fileName,
             );
             applyDynamicCreation(
               addlAst,
               addlParseResult,
-              effectiveAddlSource,
+              addlSourceLines,
               addlSource.fileName,
               addlSource.fileName,
             );
