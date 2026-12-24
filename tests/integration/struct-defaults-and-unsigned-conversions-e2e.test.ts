@@ -300,3 +300,30 @@ END_PROGRAM`,
     ).toBe("-2 65535 70001");
   });
 });
+
+describe("a ULINT divided by a named signed constant", () => {
+  const text = (
+    value: number,
+  ): string => `VAR_GLOBAL CONSTANT KI : INT := ${value}; END_VAR
+PROGRAM Main VAR CONSTANT KD : DINT := 10; END_VAR
+VAR c : ULINT := ULINT#10000000000000000003; w : LWORD := 16#FFFFFFFFFFFFFFFF; r1, r2, r3, r4 : ULINT; r5 : LWORD; END_VAR
+r1 := c / KI; r2 := c MOD KI; r3 := c / KD; r4 := DIV(c, KI); r5 := w / KI;
+END_PROGRAM`;
+
+  it.skipIf(!hasGpp)("goes by value without a message", () => {
+    for (const options of [DEFAULT, IEC, TWINCAT]) {
+      expect(compile(text(10), options).warnings).toEqual([]);
+      expect(run(text(10), 5, options)).toBe(
+        "1000000000000000000 3 1000000000000000000 1000000000000000000 1844674407370955161",
+      );
+    }
+  });
+
+  it("still warns for a negative one", () => {
+    expect(
+      compile(text(-10), TWINCAT).warnings.map((w) => w.message),
+    ).toContain(
+      "'/' mixes unsigned ULINT and signed INT: divided as LINT, not by value; convert one of them",
+    );
+  });
+});
