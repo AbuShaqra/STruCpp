@@ -19,6 +19,7 @@ import {
   CompileOptions,
   CompileResult,
   CompileError,
+  SourceSpan,
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
@@ -2677,6 +2678,9 @@ function runPipeline(
         stringDefaultLength,
       );
     }
+    if (mergedOptions.cppNamesAsDeclared === true) {
+      warnings.push(...unexportedDeclarationWarnings(ast));
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
       const spelling = iec3IdentifierErrors(
@@ -3681,6 +3685,31 @@ function runPipeline(
  * console.log(result.lineMap);
  * ```
  */
+/** A warning for each PROGRAM and CONFIGURATION of a library's sources: its archive names neither. */
+function unexportedDeclarationWarnings(ast: CompilationUnit): CompileError[] {
+  const warning = (message: string, span: SourceSpan): CompileError => ({
+    message,
+    line: span.startLine,
+    column: span.startCol,
+    file: span.file,
+    severity: "warning",
+  });
+  return [
+    ...ast.programs.map((p) =>
+      warning(
+        `PROGRAM '${p.name}' is not exported by the library: a program that uses the library cannot name it; write it as a FUNCTION_BLOCK, or declare it in the program`,
+        p.sourceSpan,
+      ),
+    ),
+    ...ast.configurations.map((c) =>
+      warning(
+        `CONFIGURATION '${c.name}' is left out of the library, with its tasks and global variables: the program that uses the library declares its own`,
+        c.sourceSpan,
+      ),
+    ),
+  ];
+}
+
 /** The defaults and alias targets the library archives record for their alias TYPEs. */
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
