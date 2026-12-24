@@ -191,17 +191,13 @@ describe("a dereferenced POINTER TO STRING", () => {
 describe("a number stored into a dereferenced CHAR", () => {
   const vars = "c : CHAR; p : POINTER TO CHAR; b : BYTE;";
 
-  it("warns by default and is an error under --strict", () => {
-    expect(run("", vars, "p^ := 65;\np^ := b;")).toEqual({
-      errors: [],
-      warnings: [
+  it("is an error in every mode", () => {
+    for (const options of [{}, { strict: true }]) {
+      expect(run("", vars, "p^ := 65;\np^ := b;", options).errors).toEqual([
         "1: Cannot assign INT to CHAR",
         "2: Cannot assign BYTE to CHAR",
-      ],
-    });
-    expect(run("", vars, "p^ := 65;", { strict: true }).errors).toEqual([
-      "1: Cannot assign INT to CHAR",
-    ]);
+      ]);
+    }
   });
 
   it("accepts a character", () => {

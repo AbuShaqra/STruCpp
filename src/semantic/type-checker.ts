@@ -485,14 +485,24 @@ const DEFAULT_STRING_LENGTH = 254;
 
 /**
  * Whether two STRING / WSTRING targets are known to differ in length. A length
- * named by a constant is only compared with the same name.
+ * named by a constant with no value in `constants` is never judged.
  */
-function stringLengthsDiffer(a: ReferenceShape, b: ReferenceShape): boolean {
+function stringLengthsDiffer(
+  a: ReferenceShape,
+  b: ReferenceShape,
+  constants: Readonly<Record<string, number>> = {},
+): boolean {
   if (a.lengthUnknown === true || b.lengthUnknown === true) return false;
-  const la = a.length ?? DEFAULT_STRING_LENGTH;
-  const lb = b.length ?? DEFAULT_STRING_LENGTH;
-  if (typeof la === "number" && typeof lb === "number") return la !== lb;
-  return false;
+  const value = (length: number | string | undefined): number | undefined => {
+    if (typeof length !== "string") return length ?? DEFAULT_STRING_LENGTH;
+    const upper = length.toUpperCase();
+    return Object.entries(constants).find(
+      ([name]) => name.toUpperCase() === upper,
+    )?.[1];
+  };
+  const la = value(a.length);
+  const lb = value(b.length);
+  return la !== undefined && lb !== undefined && la !== lb;
 }
 
 /** Whether a type name is STRING or WSTRING. */
@@ -9384,8 +9394,8 @@ export class TypeChecker {
     }
     const valueType = value.resolvedType;
     const valueChar = this.charTypeOf(valueType);
-    // `p^ := 65`: a number into a CHAR. C++ converts it, so a warning by
-    // default and an error under iec-3 and --strict, as a CHAR variable refuses.
+    // `p^ := 65`: a number into a CHAR, refused as for a CHAR variable. One
+    // read through a pointer (`p^ := q^`) stays a warning by default.
     if (
       valueType?.typeKind === "elementary" &&
       valueChar === undefined &&
@@ -9396,7 +9406,11 @@ export class TypeChecker {
       this.reportedCharValues.add(value);
       const message = `Cannot assign ${typeNameUtil(valueType)} to ${charType}`;
       const span = value.sourceSpan;
-      if (this.strict || this.inOutErrors) {
+      if (
+        this.strict ||
+        this.inOutErrors ||
+        !this.reachesThroughDereference(unparenthesized(value))
+      ) {
         this.addError(message, span.startLine, span.startCol, span.file);
       } else {
         this.addWarning(message, span.startLine, span.startCol, span.file);
@@ -20176,7 +20190,7 @@ export class TypeChecker {
       target.chain.length === value.chain.length &&
       target.chain.every((kind, i) => kind === value.chain[i]) &&
       sameBase &&
-      !stringLengthsDiffer(target, value)
+      !stringLengthsDiffer(target, value, this.symbolTables.globalConstants)
     );
   }
 
@@ -22920,6 +22934,7 @@ export class TypeChecker {
           break;
         }
         if (this.refusePointerForValue(stmt.target, stmt.value, scope)) break;
+        this.checkCopiedConstantPointer(stmt.value, scope);
         const pointerShape = this.declaredReferenceShape(stmt.target, scope);
         if (
           pointerShape !== undefined &&
@@ -27699,7 +27714,10 @@ export class TypeChecker {
       ) {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
-        if (isStringBase(t.base) && stringLengthsDiffer(t, v)) {
+        if (
+          isStringBase(t.base) &&
+          stringLengthsDiffer(t, v, this.symbolTables.globalConstants)
+        ) {
           // Characters up to a terminator at any length: seen as the reference's own
           if (
             target.chain.length === 1 &&
@@ -29517,6 +29535,64 @@ export class TypeChecker {
         this.refuseConstantAddressArgument(call, scope);
       }
     });
+  }
+
+  /**
+   * `gp := kh.PT`: a pointer or REF_TO a PROPERTY gives into a constant, copied
+   * to one a write goes through unseen. A warning by default, an error under
+   * iec-3 and --strict; accepted where `ADR(kc)` is.
+   */
+  private checkCopiedConstantPointer(value: Expression, scope: Scope): void {
+    if (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.constant_addresses)
+    ) {
+      return;
+    }
+    const v = unparenthesized(value);
+    if (
+      v.kind === "FunctionCallExpression" &&
+      this.selectionResultAccessType(v, scope) !== undefined
+    ) {
+      for (const arg of stripEnEno(v.arguments).slice(1)) {
+        this.checkCopiedConstantPointer(arg.value, scope);
+      }
+      return;
+    }
+    if (v.kind === "BinaryExpression" && this.isPointerSum(v, scope)) {
+      this.checkCopiedConstantPointer(v.left, scope);
+      this.checkCopiedConstantPointer(v.right, scope);
+      return;
+    }
+    if (
+      v.kind !== "VariableExpression" ||
+      this.reportedConstantAddresses.has(v)
+    ) {
+      return;
+    }
+    const kind = this.outerReferenceKind(v, scope);
+    if (kind !== "pointer_to" && kind !== "ref_to") return;
+    const constant = this.constantStorage(
+      {
+        ...v,
+        isDereference: true,
+        accessChain: [
+          ...(v.accessChain ??
+            v.fieldAccess.map((name) => ({ kind: "field" as const, name }))),
+          { kind: "dereference" as const },
+        ],
+      },
+      scope,
+    );
+    if (constant === undefined) return;
+    this.reportedConstantAddresses.add(v);
+    const message = `This pointer may point into the constant '${constant}': a write through the copy would change it`;
+    const span = v.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
   }
 
   /** Operands already refused (an initial value is walked more than once). */
@@ -32061,7 +32137,10 @@ export class TypeChecker {
         }
         result =
           (isAddressOf(cur) && !this.isUserAdrCall(cur)) ||
-          this.isReferenceItself(cur, scope);
+          this.isReferenceItself(cur, scope) ||
+          // The pointer a call returns or SEL, MUX selects
+          (cur.kind !== "VariableExpression" &&
+            this.isPointerResult(cur, scope));
         this.addressValueCache.set(cur, { scope, value: result });
         stack.pop();
         continue;
@@ -32288,7 +32367,11 @@ export class TypeChecker {
     } else {
       related = ka.exact === kb.exact;
     }
-    if (related && !stringLengthsDiffer(a, b)) return false;
+    if (
+      related &&
+      !stringLengthsDiffer(a, b, this.symbolTables.globalConstants)
+    )
+      return false;
     this.addError(
       `Cannot compare ${describeReferenceShape(a)} with ${describeReferenceShape(b)}: the targets are unrelated types`,
       expr.sourceSpan.startLine,
@@ -34676,6 +34759,7 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
+    this.checkCopiedConstantPointer(value, scope);
     const t = declaredTarget;
     if (t.arrayKey !== undefined && t.chain[0] === "ref_to") {
       this.validateRefToArrayValue(t, value, scope);
@@ -34824,7 +34908,11 @@ export class TypeChecker {
       (enumeration(t.base) !== undefined &&
         enumeration(t.base) === enumeration(v.base)) ||
       this.fbReferenceDerived(t.base, v.base);
-    return sameLevels && sameBase && !stringLengthsDiffer(t, v) ? undefined : v;
+    return sameLevels &&
+      sameBase &&
+      !stringLengthsDiffer(t, v, this.symbolTables.globalConstants)
+      ? undefined
+      : v;
   }
 
   /**

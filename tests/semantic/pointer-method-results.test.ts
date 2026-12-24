@@ -73,16 +73,14 @@ describe("a METHOD or PROPERTY giving a POINTER TO", () => {
     "t := h.P;",
     "t := g.P;",
     "k := TK(g.GetP()) + TK(h.P);",
+    "t := h.GetP() + 2;",
+    "t := h.GetP() - 2;",
+    "t := h.P + 2;",
   ])("accepts %s", (statement) => {
     expect(errors(statement)).toEqual([]);
   });
 
-  it.each([
-    "t := h.GetI();",
-    "t := g.GetI();",
-    "t := h.GetP() + 2;",
-    "t := h.GetP() - 2;",
-  ])("refuses %s", (statement) => {
+  it.each(["t := h.GetI();", "t := g.GetI();"])("refuses %s", (statement) => {
     expect(errors(statement)).toEqual([REFUSED]);
   });
 
