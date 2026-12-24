@@ -312,3 +312,86 @@ END_FUNCTION_BLOCK
     expect(errors(body)).toEqual(plain);
   });
 });
+
+describe("a VAR_IN_OUT of a REFERENCE TO", () => {
+  const BLOCKS = `FUNCTION_BLOCK S VAR_INPUT a : INT; END_VAR METHOD PUBLIC W : INT W := 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS S METHOD PUBLIC OVERRIDE W : INT W := 2; END_METHOD END_FUNCTION_BLOCK
+TYPE AS1 : S; AD : D; END_TYPE
+`;
+  const STRUCTS = `TYPE S : STRUCT a : INT; END_STRUCT; D EXTENDS S : STRUCT b : INT; END_STRUCT; AS1 : S; AD : D; END_TYPE
+`;
+  const PARAMETERS =
+    "VAR_INPUT i : INT; END_VAR VAR_IN_OUT p : REFERENCE TO S; END_VAR";
+  const pous = (body: string): string =>
+    `FUNCTION F : INT ${PARAMETERS} ${body} END_FUNCTION
+FUNCTION_BLOCK FX ${PARAMETERS} ${body} END_FUNCTION_BLOCK
+FUNCTION_BLOCK FM METHOD PUBLIC M : INT ${PARAMETERS} ${body} END_METHOD END_FUNCTION_BLOCK
+`;
+  const program = (type: string): string =>
+    `VAR_GLOBAL ge : ${type}; END_VAR
+PROGRAM Main
+VAR_EXTERNAL ge : ${type}; END_VAR
+VAR y : ${type}; ar : ARRAY[0..2] OF ${type}; j : INT := 1; x1 : FX; m1 : FM; r, q, w : INT; END_VAR
+y.a := 10; F(i := 1, p := y); x1(i := 1, p := y); m1.M(i := 1, p := y); r := y.a;
+ar[1].a := 20; F(i := 1, p := ar[j]); x1(i := 1, p := ar[j]); m1.M(i := 1, p := ar[j]); q := ar[1].a;
+ge.a := 30; F(i := 1, p := ge); x1(i := 1, p := ge); m1.M(i := 1, p := ge); w := ge.a;
+END_PROGRAM
+`;
+
+  it.skipIf(!hasGpp).each([
+    ["AS1", "13 23 33"],
+    ["D", "16 26 36"],
+    ["AD", "16 26 36"],
+  ])("takes a block of type %s", (type, expected) => {
+    const source = `${BLOCKS}${pous("p.a := p.a + p.W();")}${program(type)}`;
+    for (const set of VENDOR) {
+      expect(run(["R", "Q", "W"], source, set)).toBe(expected);
+    }
+  });
+
+  it.skipIf(!hasGpp).each(["AS1", "D", "AD"])(
+    "takes a STRUCT of type %s",
+    (type) => {
+      const source = `${STRUCTS}${pous("p.a := p.a + 5;")}${program(type)}`;
+      expect(run(["R", "Q", "W"], source, "twincat3")).toBe("25 35 45");
+    },
+  );
+
+  it.skipIf(!hasGpp)("rebinds a REFERENCE TO an alias", () => {
+    const source = `${BLOCKS}VAR_GLOBAL g2 : S; END_VAR
+FUNCTION F : INT VAR_IN_OUT p : REFERENCE TO S; END_VAR VAR_EXTERNAL g2 : S; END_VAR p.a := 7; p REF= g2; END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g2 : S; END_VAR
+VAR y : AS1; rr : REFERENCE TO AS1; r, q : INT; END_VAR
+g2.a := 3; rr REF= y; F(rr); r := rr.a; q := y.a;
+END_PROGRAM
+`;
+    expect(run(["R", "Q"], source)).toBe("3 7");
+  });
+
+  it("refuses a base, an unrelated type and a REFERENCE TO a derived block", () => {
+    const errors = (
+      types: string,
+      target: string,
+      vars: string,
+      body: string,
+    ) =>
+      errorsOf(
+        `${types}FUNCTION F : INT VAR_IN_OUT p : REFERENCE TO ${target}; END_VAR END_FUNCTION
+${main(vars, body)}`,
+        "twincat3",
+      );
+    expect(errors(BLOCKS, "D", "y : S;", "F(y);")).toEqual([
+      "VAR_IN_OUT 'p' of type REFERENCE TO D cannot be bound to 'y', of type S: it refers only to a D",
+    ]);
+    expect(errors(STRUCTS, "D", "y : S;", "F(y);")).toEqual([
+      "VAR_IN_OUT 'p' of type REFERENCE TO D cannot refer to a variable of type S",
+    ]);
+    // A callee's REF= could make it refer to a base instance
+    expect(
+      errors(BLOCKS, "S", "y : D; r : REFERENCE TO D;", "r REF= y; F(r);"),
+    ).toEqual([
+      "VAR_IN_OUT 'p' of type REFERENCE TO S cannot be bound to 'r', of type REFERENCE TO D: it refers only to a S",
+    ]);
+  });
+});

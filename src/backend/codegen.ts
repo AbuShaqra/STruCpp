@@ -11844,7 +11844,7 @@ export class CodeGenerator {
         this.lastFieldBitIndex(arg) === undefined
       ) {
         return {
-          declaration: `${cppType} ${tmp}(${this.generateLvalue(arg)});`,
+          declaration: `${cppType} ${tmp}(${this.boundAsTarget(arg, this.generateLvalue(arg))});`,
           copyOut: "",
         };
       }
@@ -28307,7 +28307,7 @@ export class CodeGenerator {
           this.lastFieldBitIndex(value) === undefined
         ) {
           this.emit(
-            `${indent}${refType} ${tmp}(${this.generateLvalue(value)});`,
+            `${indent}${refType} ${tmp}(${this.boundAsTarget(value, this.generateLvalue(value))});`,
           );
         } else {
           held.push(...this.holdIndices(value, indent));

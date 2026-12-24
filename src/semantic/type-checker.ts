@@ -32725,6 +32725,7 @@ export class TypeChecker {
     if (value.kind === "VariableExpression") {
       delete value.inOutInterfaceHold;
       delete value.inOutReference;
+      delete value.boundAs;
       // An interface in-out given anything not known to be that interface's
       // variable (an instance by any path, THIS^, another interface): the
       // C++ binds the variable itself, or a temporary referring to the instance
@@ -32945,9 +32946,18 @@ export class TypeChecker {
       (argType.referenceKind ?? "none") === "none" &&
       input.type.arrayDimensions === undefined &&
       argType.arrayDimensions === undefined &&
-      input.type.name.toUpperCase() === argType.name.toUpperCase() &&
+      (input.type.name.toUpperCase() === argType.name.toUpperCase() ||
+        this.sameComposite(input.type.name, argType.name) ||
+        this.derivedComposite(argType.name, input.type.name)) &&
       (input.type.maxLength ?? "") === (argType.maxLength ?? "")
     ) {
+      // A derived STRUCT starts with the base's members, but is no C++ base
+      const copy = this.structBaseCopy(input.type.name, argType.name);
+      if (copy !== undefined) {
+        value.boundAs = this.aliasBase(input.type.name);
+        value.structCopyFrom = copy.from;
+        value.structCopyTo = copy.to;
+      }
       arg.inOutBindsTarget = true;
       return;
     }
@@ -33601,9 +33611,9 @@ export class TypeChecker {
 
   /**
    * A VAR_IN_OUT REFERENCE TO T given a reference or a pointer: a REFERENCE TO
-   * T is aliased (the callee's REF= rebinds it); a POINTER TO or REF_TO, or a
-   * FUNCTION_BLOCK or STRUCT of another type (a derived one included), is
-   * refused. Returns true when it decided the argument.
+   * T is aliased (the callee's REF= rebinds it); a POINTER TO or REF_TO, a
+   * FUNCTION_BLOCK or STRUCT of another type, or a REFERENCE TO a derived one
+   * is refused. Returns true when it decided the argument.
    */
   private checkReferenceInOut(
     input: CallInput,
@@ -33636,7 +33646,8 @@ export class TypeChecker {
     if (
       kind === "reference_to" &&
       single(argType) &&
-      argTarget === target &&
+      (argTarget === target ||
+        this.sameComposite(input.type.name, argType.name)) &&
       (input.type.maxLength ?? "") === (argType.maxLength ?? "")
     ) {
       // The parameter refers to the argument's reference itself
@@ -33656,6 +33667,25 @@ export class TypeChecker {
       );
     }
     return false;
+  }
+
+  /** Whether two names are one STRUCT or FUNCTION_BLOCK through TYPE aliases. */
+  private sameComposite(a: string, b: string): boolean {
+    const base = this.aliasBase(a);
+    return (
+      base === this.aliasBase(b) &&
+      (this.isFbTypeName(base) || this.isStructType(base))
+    );
+  }
+
+  /** Whether the STRUCT or FUNCTION_BLOCK `derived` extends `base`, aliases followed. */
+  private derivedComposite(derived: string, base: string): boolean {
+    const from = this.aliasBase(derived);
+    const to = this.aliasBase(base);
+    if (from === to) return false;
+    return this.isFbTypeName(from) && this.isFbTypeName(to)
+      ? this.fbReferenceDerived(to, from)
+      : this.structExtendsAny(from, to) && !this.sharesBitStorage(from, to);
   }
 
   /** The type checks of a library's in-out not otherwise checked: a variable argument only. */
