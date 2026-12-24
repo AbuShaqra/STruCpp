@@ -27557,8 +27557,12 @@ export class TypeChecker {
         // with a scalar type — fall through to the error report.
         // Otherwise, skip validation for user-defined types we can't
         // fully resolve.
-        const tIsFbOrStruct = this.isKnownCompositeType(tDisplay);
-        const vIsFbOrStruct = this.isKnownCompositeType(vDisplay);
+        const tIsFbOrStruct = this.isKnownCompositeType(
+          this.aliasTarget(tDisplay),
+        );
+        const vIsFbOrStruct = this.isKnownCompositeType(
+          this.aliasTarget(vDisplay),
+        );
         if (!tIsFbOrStruct && !vIsFbOrStruct) {
           if (
             !this.elementaryTypes[tName] ||
@@ -28479,6 +28483,7 @@ export class TypeChecker {
     // Also a library's STRUCT (`cm := MATH` of a CONSTANTS_MATH global)
     return (
       this.isStructType(target) ||
+      this.isFbTypeName(target) ||
       this.symbolTables.lookupType(target)?.resolvedType?.typeKind === "struct"
     );
   }
