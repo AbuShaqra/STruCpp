@@ -284,7 +284,7 @@ import {
   conditionalPragmaHint,
   sourcePrepFor,
   validatePragmaDefines,
-  withPragmaHint,
+  addPragmaHint,
   type SourcePrep,
 } from "./frontend/conditional-pragmas.js";
 
@@ -2408,7 +2408,7 @@ function runPipeline(
     prepared: ReturnType<typeof prepareFile>,
     file: string,
   ): CompileError[] => {
-    const own = withPragmaHint(prepared.errors, pragmaHint).filter(
+    const own = addPragmaHint(prepared.errors, pragmaHint).filter(
       (e) => unused?.skippedErrors.has(errorKey(file, e)) !== true,
     );
     if (own.length > 0 && goesOnAfter(prepared)) {
@@ -2580,7 +2580,7 @@ function runPipeline(
       ilOrigins,
       mergedOptions.fileName ?? "main.st",
     );
-    errors.push(...withPragmaHint(parseErrors, pragmaHint));
+    errors.push(...addPragmaHint(parseErrors, pragmaHint));
     recovered = true;
     addParseErrors(mergedOptions.fileName ?? "main.st", parseErrors);
     // Both modes go on with the CST Chevrotain recovered.
@@ -2741,7 +2741,7 @@ function runPipeline(
             addlSource.fileName,
           );
           moveToIlOperands(parseErrors, ilOrigins, primaryFileName);
-          errors.push(...withPragmaHint(parseErrors, pragmaHint));
+          errors.push(...addPragmaHint(parseErrors, pragmaHint));
           recovered = true;
           addParseErrors(addlSource.fileName, parseErrors);
           // Built from the CST Chevrotain recovered, in both modes.
@@ -5057,7 +5057,7 @@ export function parse(source: string): {
   const parseResult = parseSource(source);
   if (parseResult.errors.length > 0) {
     errors.push(
-      ...withPragmaHint(
+      ...addPragmaHint(
         toCompileErrors(parseResult.errors),
         conditionalPragmaHint(resolveDialect({})),
       ),

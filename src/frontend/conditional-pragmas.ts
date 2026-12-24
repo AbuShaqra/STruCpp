@@ -127,7 +127,7 @@ export function conditionalPragmaHint(dialect: ResolvedDialect): string {
 }
 
 /** Append `hint` to every conditional-pragma refusal in `errors`. */
-export function withPragmaHint(
+export function addPragmaHint(
   errors: CompileError[],
   hint: string,
 ): CompileError[] {
