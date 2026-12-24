@@ -571,7 +571,8 @@ This file is the summary; that file is the detail.
     their range are errors; constant MOD and function calls are exact past DINT. The order of units rests on Beckhoff's help, not measured. Open: EXPT of two
     integers is typed INT but gives an LREAL (`i MOD EXPT(2, 3)` fails in g++), `MAX(x, 100000 * 100000)` into a LINT wraps without a message.
   - **6B object orientation:** SUPER without a base, members declared twice, a wrong kind of type or an alias in EXTENDS/IMPLEMENTS, an OVERRIDE with other
-    outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors. Merged before the worker's final report.
+    outputs, an ABSTRACT block that misses an interface's METHOD and a METHOD named without a call are clear errors. Open:
+    TwinCAT is not measured for a PROPERTY an ABSTRACT block leaves open (accepted there, asked of the first derived block that is not ABSTRACT).
   - **Speed:** `refuseInterfaceOperand` (from an earlier package) walked the left operand at each operator, so `compiler-size-limits-e2e` ran over 20 minutes and
     held up every full run; it asks the operand's type first now (27 s). A check called per operator must not walk its operand.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
