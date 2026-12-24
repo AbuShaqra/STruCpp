@@ -122,9 +122,14 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
     afterAll(() => {
       if (dir !== "") fs.rmSync(dir, { recursive: true, force: true });
     });
-    const run = (name: string, vars: string, body: string): string => {
+    const run = (
+      name: string,
+      vars: string,
+      body: string,
+      before = "",
+    ): string => {
       const result = build(
-        `PROGRAM Main VAR r : ARRAY[0..3] OF DINT; ${vars} END_VAR ${body} END_PROGRAM`,
+        `${before}PROGRAM Main VAR r : ARRAY[0..3] OF DINT; ${vars} END_VAR ${body} END_PROGRAM`,
       );
       expect(result.errors.map((e) => e.message)).toEqual([]);
       return compileAndRunStandalone({
