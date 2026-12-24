@@ -208,6 +208,21 @@ export function parseILBody(
   let pending: string[] = [];
   /** An `OP(` without an operand on its line. */
   let opened: ILInstruction | undefined;
+  /** The `OP(` not closed yet, each with the labels and jumps found in it. */
+  const groups: Array<{ opening: string; misplaced: ILParseError[] }> = [];
+  const closeGroup = (sourceLine: number): void => {
+    instructions.push({ kind: "closeParen", sourceLine });
+    errors.push(...(groups.pop()?.misplaced ?? []));
+  };
+  /** `what` at a place no jump may lead to or from: between `OP(` and its `)`. */
+  const refuseInGroup = (what: string, line: number, column: number): void => {
+    const group = groups[groups.length - 1];
+    group?.misplaced.push({
+      message: `${what} cannot stand between '${group.opening}(' and its ')'`,
+      line,
+      column,
+    });
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const sourceLine = startLine + i;
@@ -262,7 +277,7 @@ export function parseILBody(
 
     // Check for closing paren line: ")"
     if (line === ")") {
-      instructions.push({ kind: "closeParen", sourceLine });
+      closeGroup(sourceLine);
       opened = undefined;
       continue;
     }
@@ -279,6 +294,7 @@ export function parseILBody(
         line: sourceLine,
         column: fullLine.search(/\S/) + 1,
       });
+      refuseInGroup(`Label '${name}'`, sourceLine, fullLine.search(/\S/) + 1);
       pending.push(name);
       hasControlFlow = true;
       line = line.substring(labelMatch[0].length);
@@ -332,7 +348,10 @@ export function parseILBody(
       if (pending.length > 1) instr.moreLabels = pending.slice(1);
       pending = [];
     }
-    if (JUMPS.has(operator) || RETURNS.has(operator)) hasControlFlow = true;
+    if (JUMPS.has(operator) || RETURNS.has(operator)) {
+      hasControlFlow = true;
+      refuseInGroup(operator, sourceLine, columnOf(line));
+    }
     // Kept also after an error, so that the labels stay where they are
     instructions.push(instr);
 
@@ -429,6 +448,7 @@ export function parseILBody(
       const close = closingParen(rest, 0);
       if (close < 0) {
         instr.openParen = true;
+        groups.push({ opening: named, misplaced: [] });
         rest = rest.slice(1).trim();
         if (rest === "") {
           opened = instr;
@@ -456,7 +476,7 @@ export function parseILBody(
         rest,
       );
       if (balance === "close") {
-        instructions.push({ kind: "closeParen", sourceLine });
+        closeGroup(sourceLine);
       }
       continue;
     }

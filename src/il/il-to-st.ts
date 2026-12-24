@@ -187,16 +187,7 @@ export function convertILToST(
   const lines = new SourcedLines();
   const names = new Temporaries();
   if (hasControlFlow) {
-    if (!refuseParentheses(elements, errors)) {
-      return { stBody: "", errors };
-    }
-    convertWithStateMachine(
-      elements.filter((e): e is ILInstruction => !("kind" in e)),
-      endLabels,
-      lines,
-      names,
-      errors,
-    );
+    convertWithStateMachine(elements, endLabels, lines, names, errors);
   } else {
     new BlockConverter(lines, names, errors, "  ").run(elements, false);
   }
@@ -641,33 +632,12 @@ class BlockConverter {
 interface BasicBlock {
   id: number;
   labels: string[];
-  instructions: ILInstruction[];
-}
-
-/**
- * Reject parenthesized expressions when control flow is also present: a
- * deferred operation does not survive a basic-block boundary.
- */
-function refuseParentheses(
-  elements: readonly ILElement[],
-  errors: ILConvertError[],
-): boolean {
-  const found = elements.find((e) => "kind" in e || e.openParen === true);
-  if (found === undefined) return true;
-  errors.push({
-    message:
-      "Parenthesized expressions are not supported in IL bodies that " +
-      "also use control flow (JMP/JMPC/RET/CAL/...). Rewrite the " +
-      "expression without parentheses or split the POU.",
-    line: found.sourceLine,
-    column: 1,
-  });
-  return false;
+  instructions: ILElement[];
 }
 
 /** The blocks of a body: one starts at each label and after each jump or return. */
 function basicBlocks(
-  instructions: readonly ILInstruction[],
+  instructions: readonly ILElement[],
   endLabels: readonly string[],
 ): BasicBlock[] {
   const blocks: BasicBlock[] = [];
@@ -678,6 +648,10 @@ function basicBlocks(
   };
   let current = start();
   for (const instr of instructions) {
+    if (instr.kind === "closeParen") {
+      current.instructions.push(instr);
+      continue;
+    }
     if (instr.label !== undefined) {
       const labels = [instr.label, ...(instr.moreLabels ?? [])];
       if (current.instructions.length > 0) current = start(labels);
@@ -693,7 +667,7 @@ function basicBlocks(
 }
 
 function convertWithStateMachine(
-  instructions: readonly ILInstruction[],
+  instructions: readonly ILElement[],
   endLabels: readonly string[],
   lines: SourcedLines,
   names: Temporaries,
@@ -709,8 +683,10 @@ function convertWithStateMachine(
       }
     }
   }
-  const lastOf = (block: BasicBlock): ILInstruction | undefined =>
-    block.instructions[block.instructions.length - 1];
+  const lastOf = (block: BasicBlock): ILInstruction | undefined => {
+    const last = block.instructions[block.instructions.length - 1];
+    return last?.kind === "closeParen" ? undefined : last;
+  };
   const targetOf = (instr: ILInstruction): number =>
     byLabel.get(instr.operand?.toUpperCase() ?? "") ?? exitId;
   const successors = blocks.map((block): number[] => {
@@ -740,6 +716,7 @@ function convertWithStateMachine(
         startsEmpty &&
         block.id === 0 &&
         i === 0 &&
+        instr.kind !== "closeParen" &&
         instr.operator === "FUNC_CALL"
           ? "replaces"
           : accumulatorUse(instr),
@@ -829,7 +806,8 @@ function convertWithStateMachine(
     let left = converter.run(block.instructions, later);
 
     // The transition at the block's last instruction (its jump or return)
-    lines.at = last?.sourceLine ?? 0;
+    lines.at =
+      block.instructions[block.instructions.length - 1]?.sourceLine ?? 0;
     if (later && left !== undefined) {
       const kept = entryOf(successors[block.id]!.find((s) => reads[s])!)!;
       // The condition keeps its own type beside a number the label is reached with

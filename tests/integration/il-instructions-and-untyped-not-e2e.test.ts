@@ -235,12 +235,51 @@ const SIGN_CASES: Case[] = (
   want: { r },
 }));
 
+/** Parentheses in bodies with labels, jumps and returns. */
+const PARENTHESIS_CASES: Case[] = (
+  [
+    [
+      "before a jump",
+      "LD a\nMUL( b\nADD 1\n)\nST r\nGT 50\nJMPC L\nLD r\nJMP E\nL:\nLD 0\nE: ST r",
+      9,
+    ],
+    [
+      "in a loop",
+      "T: LD i\nADD 1\nST i\nMUL( b\nADD 1\n)\nADD( r\nMUL 1\n)\nST r\nLD i\nLT 5\nJMPC T",
+      45,
+    ],
+    [
+      "nested, before a jump on their value",
+      "LD x\nAND( a\nGT( b\nADD 0\n)\n)\nJMPCN E\nLD 7\nST r\nE:",
+      7,
+    ],
+    [
+      "on a value carried to a label",
+      "LD a\nJMP L\nL: ADD( b\nMUL 2\n)\nJMP M\nM: MUL 2\nST r",
+      14,
+    ],
+    ["before RETC", "LD a\nMUL( a\n)\nST r\nGT( b\n)\nRETC\nLD 0\nST r", 9],
+    ["with a store inside", "LD a\nADD( b\nST a\nMUL 4\n)\nJMP E\nE: ST r", 11],
+    [
+      "with a CAL inside",
+      "LD a\nADD( b\nCAL cl(CLK := x)\n)\nJMP E\nE: ADD cl.q\nST r",
+      6,
+    ],
+  ] as Array<[string, string, number]>
+).map(([name, body, r]) => ({
+  name: `parentheses ${name}`,
+  vars: "a : INT := 3; b : INT := 2; r : INT; i : INT; x : BOOL := TRUE;",
+  body,
+  want: { r },
+}));
+
 const CASES: Case[] = [
   ...NOT_CASES,
   ...LITERAL_CASES,
   ...SUPER_CASES,
   ...ACTION_CASES,
   ...SIGN_CASES,
+  ...PARENTHESIS_CASES,
 ];
 
 const DECLARATIONS = `FUNCTION_BLOCK Cl VAR_INPUT CLK : BOOL; END_VAR VAR_OUTPUT q : INT; z : INT; END_VAR
@@ -374,6 +413,24 @@ describe("refused", () => {
 
   it.each([
     ["LD a\n&N\nST r", "2:1 &N needs an operand"],
+    [
+      "LD a\nOR( b\nL: AND c\n)\nST r",
+      "3:1 Label 'L' cannot stand between 'OR(' and its ')'",
+    ],
+    [
+      "LD a\nOR( b\nL:\n)\nST r",
+      "3:1 Label 'L' cannot stand between 'OR(' and its ')'",
+    ],
+    [
+      "LD a\nOR( b\n&( 3\nJMP E\n)\n)\nST r\nE:",
+      "4:1 JMP cannot stand between '&(' and its ')'",
+    ],
+    ["LD a\nOR( b\nRET\n)", "3:1 RET cannot stand between 'OR(' and its ')'"],
+    [
+      "LD a\nOR( b\nJMP E\nE: ST r",
+      "2:1 The parenthesis of OR is never closed",
+    ],
+    ["LD a\nJMP E\nE: OR b\n)\nST r", "4:1 Unexpected closing parenthesis"],
     ["LD a\n&( b\nST r", "2:1 The parenthesis of & is never closed"],
     ["LD a\n&N a\n& zz\nST r", "3:3 Undeclared variable 'zz'"],
     [
