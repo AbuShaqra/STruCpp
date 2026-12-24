@@ -249,3 +249,37 @@ END_FUNCTION_BLOCK`)
     ).toEqual(["11", "4", "8"]);
   });
 });
+
+describe("a UNION or STRUCT OVERLAP member of a type with its own default", () => {
+  const types = (open: string, close: string): string =>
+    `TYPE SR : INT(3..5); D : INT := 4; P : STRUCT a : SR; END_STRUCT;
+U : ${open} r : SR; l : INT; d1 : D; ar : ARRAY[0..1] OF SR; p1 : P; ad : ARRAY[0..1] OF D; ${close}; END_TYPE`;
+  const main = `
+PROGRAM Main
+VAR u1 : U; h : ARRAY[0..1] OF U; x : INT; y : INT; END_VAR
+x := u1.l; u1.l := 4; y := u1.r; h[1].d1 := 7;
+END_PROGRAM`;
+
+  it("still refuses a written initial value", () => {
+    expect(
+      errorsOf(
+        "TYPE SR : INT(3..5);\nU : STRUCT OVERLAP\nr : SR := 4; l : INT; END_STRUCT; END_TYPE",
+      ),
+    ).toEqual([
+      "3: Member 'r' of STRUCT OVERLAP 'U' has an initial value: an overlapped structure cannot be initialized explicitly",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("starts at zero, as every member does", () => {
+    const body = `strucpp::Program_MAIN p; p.run();
+    std::cout << p.X.get() << " " << p.Y.get() << " " << p.H[1].L.get();`;
+    expect(
+      run("overlap", types("STRUCT OVERLAP", "END_STRUCT") + main, body),
+    ).toBe("0 4 7");
+    expect(
+      run("union", types("UNION", "END_UNION") + main, body, {
+        features: ["union"],
+      }),
+    ).toBe("0 4 7");
+  });
+});

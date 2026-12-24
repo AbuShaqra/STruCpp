@@ -152,6 +152,10 @@ export function applyTypeDefaults(
         block.blockType !== "VAR_EXTERNAL" && block.blockType !== "VAR_IN_OUT"
       );
     }
+    // The members of a UNION share one storage: none has a default of its own
+    if (node.kind === "StructDefinition") {
+      return (node as StructDefinition).isUnion !== true;
+    }
     // A FUNCTION, METHOD or PROPERTY result of an array type: no declaration holds it
     if (
       node.kind === "FunctionDeclaration" ||
