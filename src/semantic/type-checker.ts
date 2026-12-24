@@ -10144,6 +10144,14 @@ export class TypeChecker {
     if (COMPARISON_OPS.has(expr.operator)) {
       this.checkMixedSignComparison(expr);
     }
+    delete expr.addressArithmetic;
+    delete expr.xwordNumberBalance;
+    if (
+      (expr.operator === "+" || expr.operator === "-") &&
+      [expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))
+    ) {
+      expr.addressArithmetic = true;
+    }
     this.checkMixedSignDivision(expr);
     if (expr.operator === "/" || expr.operator === "MOD") {
       const found = this.constantPastLint(expr.left, expr.right);
@@ -10158,14 +10166,6 @@ export class TypeChecker {
     }
     if (["+", "-", "*"].includes(expr.operator)) {
       this.warnConstantWrapsInLint([expr.left, expr.right]);
-    }
-    delete expr.addressArithmetic;
-    delete expr.xwordNumberBalance;
-    if (
-      (expr.operator === "+" || expr.operator === "-") &&
-      [expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))
-    ) {
-      expr.addressArithmetic = true;
     }
 
     if (["AND", "OR", "XOR", "AND_THEN", "OR_ELSE"].includes(expr.operator)) {
@@ -46916,6 +46916,8 @@ export class TypeChecker {
       this.constantOperands(value) ||
       // Signed there as well
       isNegation(value) ||
+      (value.kind === "BinaryExpression" &&
+        value.narrowUnsignedAs === "DINT") ||
       dividesMixedSigns(value)
     ) {
       return;
@@ -47196,6 +47198,11 @@ export class TypeChecker {
   private checkMixedSignDivision(expr: BinaryExpression): void {
     delete expr.divideAs;
     delete expr.divideByValue;
+    // An address and an offset, whose types may be the target's and UDINT
+    if (expr.addressArithmetic === true) {
+      delete expr.narrowUnsignedAs;
+      return;
+    }
     this.markNarrowUnsigned(expr);
     if (this.markSignedUdint(expr)) return;
     if (expr.operator === "*") {

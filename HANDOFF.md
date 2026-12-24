@@ -664,6 +664,9 @@ This file is the summary; that file is the detail.
   Then 20D (values of constants, SEL/MUX/LIMIT of constants have a type, LDATE to LDT warns) and 22A (unbound REFERENCE TO in REF, a power in constant expressions, chained assignment through THIS, SUPER and calls, outputs into a PROPERTY
   of a call result; `THIS(...)` runs the block's own body in every set, as Ed. 3's grammar has it, `THIS^(...)` with `bare_self_caret`). New messages: `i := SEL(b, 1.5, 2.5)` and an INT member in a UDINT ARRAY literal warn (errors under `iec-3`). Review r3 (composites, references,
   calls) found no value worse than on `development`; its gaps and the leftovers of 20D, 22A and 23B are the packages 25A and 25B (`FINDINGS-NEW.md` 162 to 179).
+- **ABS and mixed signs (Probe146):** in the TwinCAT set `ABS(ud * d)` is the absolute value of the signed 32-bit result, whichever operand stands first; a pointer plus or minus an offset is never part of the number rules (`addressArithmetic`).
+- **Merged after 22A:** 22B (`REF` in SEL and MUX of ARRAYs, exact enumeration values past 2^53, a source declaration standing in for an absent library's: a warning) and 23C (deeply nested expressions in milliseconds, one syntax error per place).
+  Open from them: a library's enumeration past 2^53 is recorded without its members; `a := SEL(TRUE, FA(), 'abc')` gives two errors.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
   Generic inputs (Probe134, 15 cases): ANY_BIT takes BOOL and BYTE to LWORD, ANY_DATE takes TIME and TOD, ANY_INT and ANY_NUM take WORD, `THIS` for an ANY input is refused and `THIS^` taken, a member

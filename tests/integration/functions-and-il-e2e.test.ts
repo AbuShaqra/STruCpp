@@ -319,9 +319,13 @@ n := ud * d; r[15] := n;
 FOR k := 0 TO 15 DO IF r[k] = -21 THEN ok := ok + 1; END_IF; END_FOR;
 IF ABS(ud * d) = 21 AND ABS(d * ud) = 21 THEN ok := ok + 100; END_IF;
 IF big * DINT#2 = 8000000000 AND DINT#2 * big = 8000000000 THEN ok := ok + 1000; END_IF;
+l := big * DINT#2; IF l = -589934592 THEN l := DINT#2 * big; IF l = -589934592 THEN ok := ok + 2000; END_IF; END_IF;
 END_PROGRAM
 `;
-    expect(run(src, ["OK"], SETS[set])).toBe("1116");
+    // TwinCAT computes the product in 32 bits
+    expect(run(src, ["OK"], SETS[set])).toBe(
+      set === "twincat" ? "2116" : "1116",
+    );
   });
 });
 
