@@ -3684,6 +3684,16 @@ export class TypeChecker {
         return;
       }
       what = `A value of type '${upper}'`;
+    } else if (this.resolveNamedType(upper).typeKind === "enum") {
+      this.refuseEnumVariableMember(upper, name, expr);
+      return;
+    } else if (
+      subrangeBounds(
+        upper,
+        (n) => this.symbolTables.lookupType(n)?.declaration,
+      ) !== undefined
+    ) {
+      what = `A value of type '${ownerName}'`;
     } else if (this.isClosedStruct(upper)) {
       what = `STRUCT '${upper}'`;
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
@@ -3702,6 +3712,35 @@ export class TypeChecker {
     this.unknownMemberReported.add(key);
     this.addError(
       `${what} has no member '${name}'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** `x.Bb` of a variable `x` of an enumeration: a value belongs to the type, not to its variables. */
+  private refuseEnumVariableMember(
+    enumName: string,
+    member: string,
+    expr: VariableExpression | CallResultAccessExpression,
+  ): void {
+    const type = this.symbolTables.lookupType(enumName);
+    const isValue =
+      type?.resolvedType?.typeKind === "enum" &&
+      (type.resolvedType as EnumType).values.some(
+        (v) => v.toUpperCase() === member.toUpperCase(),
+      );
+    const inline = type?.declaration?.inline !== undefined;
+    const name = type?.declaration?.name ?? enumName;
+    const span = expr.sourceSpan;
+    const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${member.toUpperCase()}`;
+    if (this.unknownMemberReported.has(key)) return;
+    this.unknownMemberReported.add(key);
+    this.addError(
+      `A variable of ${inline ? "an enumeration" : `the enumeration '${name}'`} has no member '${member}'` +
+        (isValue
+          ? `: write ${inline ? member : `${name}#${member}`} for the value`
+          : ""),
       span.startLine,
       span.startCol,
       span.file,
@@ -13832,7 +13871,11 @@ export class TypeChecker {
     const first = steps[0];
     // `Foo#p1` of an enumeration Foo, also beside a value Foo of another one
     if (
-      (sym === undefined || sym.kind === "type" || sym.kind === "enumValue") &&
+      (sym === undefined ||
+        sym.kind === "type" ||
+        sym.kind === "enumValue" ||
+        // A variable of an enumeration has no members of its own
+        (sym.kind === "variable" && sym.type?.typeKind === "enum")) &&
       type?.typeKind === "enum" &&
       first?.kind === "field" &&
       (type as EnumType).values.some(

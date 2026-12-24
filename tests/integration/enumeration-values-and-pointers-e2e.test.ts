@@ -212,6 +212,55 @@ describe.skipIf(!hasGpp)("arithmetic on a POINTER TO an enumeration", () => {
   });
 });
 
+describe("a value reached through a variable of the enumeration", () => {
+  const TYPES = `TYPE E : (Aa, Bb, Cc); END_TYPE
+TYPE AE : E; END_TYPE
+TYPE ST : STRUCT f : E; END_STRUCT END_TYPE
+`;
+  const main = (vars: string, body: string): string =>
+    `PROGRAM Main VAR r : INT; ${vars} END_VAR ${body} END_PROGRAM`;
+  const REFUSED: Array<[string, string]> = [
+    ["x : E;", "x.Bb := Cc;"],
+    ["x : E;", "r := TO_INT(x.Bb);"],
+    ["x : AE;", "r := TO_INT(x.Bb);"],
+    ["x : ST;", "r := TO_INT(x.f.Bb);"],
+    ["x : ARRAY[0..1] OF E;", "x[0].Bb := Cc;"],
+    ["x : E; p : POINTER TO E;", "p := ADR(x); r := TO_INT(p^.Bb);"],
+    ["x : E; y : E := x.Bb;", ""],
+  ];
+  it.each(REFUSED)("%s %s", (vars, body) => {
+    const message =
+      "A variable of the enumeration 'E' has no member 'Bb': write E#";
+    expect(errorsOf(TYPES + main(vars, body))).toContain(message);
+    const la = library("LA", TYPES, "twincat");
+    expect(errorsOf(main(vars, body), "twincat", [la])).toContain(message);
+  });
+
+  it("names no value for another member, nor the type of an inline one", () => {
+    expect(errorsOf(TYPES + main("x : E;", "x.Zz := Cc;"))).toBe(
+      "A variable of the enumeration 'E' has no member 'Zz'",
+    );
+    expect(errorsOf(main("x : (Q1, Q2);", "x := x.Q2;"))).toBe(
+      "A variable of an enumeration has no member 'Q2': write Q2 for the value",
+    );
+    expect(
+      errorsOf(`TYPE S : INT(1..5); END_TYPE\n${main("x : S;", "r := x.q;")}`),
+    ).toBe("A value of type 'S' has no member 'q'");
+  });
+
+  it("refuses a store into a value beside a variable of the type's name", () => {
+    expect(errorsOf(TYPES + main("e : E;", "e.Aa := Bb;"))).toBe(
+      "'e.Aa' is an enumeration value and cannot be assigned",
+    );
+  });
+
+  it.skipIf(!hasGpp)("reads that value", () => {
+    expect(run(TYPES + main("e : E;", "e := E.Bb; r := TO_INT(E.Cc);"))).toBe(
+      "2",
+    );
+  });
+});
+
 const RANGES = `TYPE S : INT(1..5); END_TYPE
 TYPE AS : S; END_TYPE
 TYPE ST : STRUCT s : S; q : INT; END_STRUCT END_TYPE
