@@ -12,7 +12,7 @@
  *
  * Options:
  *   -o, --output <file>       Output file path or directory
- *   -d, --debug               Enable debug mode
+ *   -d, --debug               Mark empty bodies and the set-up of tasks by C++ comments
  *   --strict                  Reject code that strict IEC compilers (matiec) reject
  *   --dialect <id>            Compile under a dialect profile (built-in: iec-3)
  *   --dialect-file <path>     Load a dialect profile file (repeatable)
@@ -26,10 +26,10 @@
  *   --json                    With --check or --test: print one JSON report on stdout
  *   --list-tests              List the TEST cases of --test files (no g++, no run)
  *   --test-timeout <seconds>  Longest time the tests of --test may run together
- *   --no-line-mapping         Disable line mapping
+ *   --no-line-mapping         Leave out the ST-to-C++ line map of --build
  *   --line-directives         Include #line directives
- *   --source-comments         Include ST source as comments
- *   -O, --optimize <level>    Optimization level (0, 1, 2)
+ *   --source-comments         No effect, accepted for compatibility
+ *   -O, --optimize <level>    0, 1 or 2: no effect, accepted for compatibility
  *   --build                   Compile to executable binary with interactive REPL
  *   --gpp <path>              Custom g++ path (default: g++)
  *   --cc <path>               Custom C compiler path (default: cc)
@@ -733,7 +733,8 @@ Usage:
 
 Options:
   -o, --output <file>       Output file path (default: <input>.cpp)
-  -d, --debug               Enable debug mode
+  -d, --debug               Mark empty bodies and the set-up of tasks by
+                            comments in the C++
   --strict                  Reject code that strict IEC compilers (matiec)
                             reject: implicit conversions, BOOL/bit-string
                             arithmetic, reserved names, duplicate CASE labels...
@@ -756,10 +757,11 @@ Options:
   --list-tests              List the TEST cases of --test files (no g++, no run)
   --test-timeout <seconds>  Longest time the tests of --test may run together
                             (default: ${DEFAULT_TEST_TIMEOUT}; 0: no limit)
-  --no-line-mapping         Disable line mapping
+  --no-line-mapping         Leave out the ST-to-C++ line map of --build
   --line-directives         Include #line directives in output
-  --source-comments         Include ST source as comments
-  -O, --optimize <level>    Optimization level (0, 1, 2)
+  --source-comments         No effect: accepted for compatibility
+  -O, --optimize <level>    0, 1 or 2; no effect: accepted for compatibility.
+                            Optimize with --cxx-flags
   --build                   Compile to executable with interactive REPL
   --gpp <path>              Custom g++ path (default: g++)
   --cc <path>               Custom C compiler path (default: cc)
@@ -2239,6 +2241,14 @@ function checkMode(options: CLIOptions): never {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const options = parseArgs(args);
+  if (options.optimizationLevel > 0) {
+    console.error(
+      "Note: -O has no effect on the generated C++; optimize with --cxx-flags",
+    );
+  }
+  if (options.sourceComments) {
+    console.error("Note: --source-comments has no effect");
+  }
 
   if (options.showVersion) {
     console.log(`STruC++ version ${getVersion()}`);
