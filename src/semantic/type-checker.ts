@@ -21538,7 +21538,9 @@ export class TypeChecker {
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
       const name = arg.name.toUpperCase();
       const checked = this.errors.length;
-      for (const { type } of taken) {
+      // `r := REF(g)` binds `g`, as in a REFERENCE TO's initial value
+      const binds = unparenthesized(arg.value).kind === "RefExpression";
+      for (const { type } of binds ? [] : taken) {
         if (this.errors.length > checked) break;
         this.validateReferenceToArguments(
           [{ name, type, inOut: false }],
