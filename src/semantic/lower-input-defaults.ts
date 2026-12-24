@@ -268,12 +268,30 @@ class InputDefaults {
   private lowerFieldDefaults(type: TypeDeclaration): void {
     const def = type.definition;
     if (def.kind !== "StructDefinition" || def.isUnion === true) return;
+    const written = new Map(
+      def.fields.flatMap((f) =>
+        f.names.map((n) => [n.toUpperCase(), { ...f }] as const),
+      ),
+    );
+    /** The fields a default reads before they are set, each a variable of the FUNCTION. */
+    const copies = (names: readonly string[]): Copied[] =>
+      names.flatMap((name) => {
+        const decl = written.get(name);
+        return decl === undefined
+          ? []
+          : {
+              blockType: "VAR" as const,
+              isConstant: false,
+              decl: { ...structuredClone(decl), names: [name] },
+            };
+      });
     for (const field of ownFields(def)) {
       const value = field.initialValue;
       if (
         value === undefined ||
         (value.kind !== "RefExpression" &&
           field.defaultNeedsGlobals !== true &&
+          field.defaultReadsFields === undefined &&
           !this.needsGlobals(value))
       ) {
         continue;
@@ -281,7 +299,7 @@ class InputDefaults {
       field.initialValue = this.hoistValue(
         field,
         value,
-        { copies: [], params: [] },
+        { copies: copies(field.defaultReadsFields ?? []), params: [] },
         type.name,
         [
           ...(this.library !== undefined ? [this.library] : []),

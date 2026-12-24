@@ -29,14 +29,13 @@ describe("STRUCT field defaults naming globals", () => {
       it("folds CONSTANT globals declared before or after the type", () => {
         const before = compile(
           program(`VAR_GLOBAL CONSTANT K : INT := 4; END_VAR
-TYPE ST : STRUCT a : INT := K * 2; b : INT := a; END_STRUCT END_TYPE`),
+TYPE ST : STRUCT a : INT := K * 2; END_STRUCT END_TYPE`),
           { ...options, headerFileName: "generated.hpp" },
         );
         expect(before.errors).toEqual([]);
         expect(before.headerCode).toContain(
           "IEC_INT A = strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(4), 2});",
         );
-        expect(before.headerCode).toContain("IEC_INT B = A;");
         const after = compile(
           program(`TYPE ST : STRUCT a : INT := K + J; END_STRUCT END_TYPE
 VAR_GLOBAL CONSTANT K : INT := J * 2; J : INT := 3; END_VAR`),
@@ -46,6 +45,23 @@ VAR_GLOBAL CONSTANT K : INT := J * 2; J : INT := 3; END_VAR`),
         expect(after.headerCode).toContain(
           "IEC_INT A = strucpp::iec_add<DINT_t>({static_cast<IEC_INT>(strucpp::iec_mul<DINT_t>({static_cast<IEC_INT>(3), 2})), static_cast<IEC_INT>(3)});",
         );
+      });
+
+      it("reads another field where a default need not be constant", () => {
+        const result = compile(
+          program(
+            `TYPE ST : STRUCT a : INT := 8; b : INT := a; END_STRUCT END_TYPE`,
+          ),
+          { ...options, headerFileName: "generated.hpp" },
+        );
+        if (label === "no dialect") {
+          expect(result.errors).toEqual([]);
+          expect(result.headerCode).toContain("IEC_INT B = A;");
+          return;
+        }
+        expect(result.errors.map((e) => e.message)).toEqual([
+          "The default of STRUCT field 'ST.b' must be a constant expression: 'a' is a field of the STRUCT, not a constant",
+        ]);
       });
 
       it("refuses a global variable", () => {

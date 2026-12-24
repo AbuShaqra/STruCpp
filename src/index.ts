@@ -3295,6 +3295,7 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           defaultStringLength(dialect.features),
         ),
+        iec3Rules || mergedOptions.strict === true,
       ),
       ...lowerActions(
         ast,
