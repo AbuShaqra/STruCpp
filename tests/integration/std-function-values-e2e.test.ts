@@ -417,7 +417,7 @@ describe("division of a signed and an unsigned integer", () => {
     // TwinCAT: signed in 32 bits, unsigned beside a negative constant
     const [division, big] =
       options.dialect === TWINCAT
-        ? ["0 1431655763 1431655763 1431655763", "-294967295 -3 0 0"]
+        ? ["0 1431655763 1431655763 1431655763", "-294967295 -3 0 4294967291"]
         : ["-3 -2 -2 -2", "4000000001 -3 3 -3"];
     it.skipIf(!hasGpp)(`goes by sign for 32 bits (${name})`, () => {
       expect(run(DIVISION_PROGRAM, 26, options)).toEqual(
