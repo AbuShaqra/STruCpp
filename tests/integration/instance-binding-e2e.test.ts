@@ -449,3 +449,22 @@ PROGRAM Main VAR b1 : B; END_VAR b1(); END_PROGRAM`;
     ).toBeGreaterThan(0);
   });
 });
+
+describe("A parameter of a TYPE of an ARRAY[*]", () => {
+  const TYPES = `TYPE TV : ARRAY[*] OF INT; TA : TV; T2 : ARRAY[*, *] OF INT; END_TYPE
+FUNCTION F : INT VAR_IN_OUT q : TV; END_VAR F := q[LOWER_BOUND(q, 1)]; q[LOWER_BOUND(q, 1)] := 50; END_FUNCTION
+FUNCTION Fi : INT VAR_INPUT q : TA; END_VAR Fi := q[UPPER_BOUND(q, 1)]; END_FUNCTION
+FUNCTION Fn : INT VAR_IN_OUT q : TA; END_VAR Fn := F(q); END_FUNCTION
+FUNCTION Fm : INT VAR_IN_OUT q : T2; END_VAR Fm := q[LOWER_BOUND(q, 1), UPPER_BOUND(q, 2)]; END_FUNCTION
+FUNCTION_BLOCK B VAR_IN_OUT q : TV; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT VAR_IN_OUT z : TV; END_VAR M := z[LOWER_BOUND(z, 1) + 1]; END_METHOD
+o := q[UPPER_BOUND(q, 1)]; END_FUNCTION_BLOCK
+`;
+  const MAIN = `PROGRAM Main VAR r : ARRAY[0..5] OF INT; a : ARRAY[2..4] OF INT := [1, 2, 3]; m : ARRAY[0..1, 2..3] OF INT := [1, 2, 3, 4]; b1 : B; END_VAR
+r[0] := F(a); r[1] := Fn(a); r[2] := Fi(a); r[3] := Fm(m); b1(q := a); r[4] := b1.o; r[5] := b1.M(a); END_PROGRAM
+`;
+  it.skipIf(!hasGpp)("takes an ARRAY of any bounds", () => {
+    expect(run(build(TYPES + MAIN), 6)).toBe("1 50 3 2 3 2");
+    expect(run(build(MAIN, [library(TYPES)]), 6)).toBe("1 50 3 2 3 2");
+  });
+});
