@@ -37,11 +37,21 @@ describe("CHAR and WCHAR", () => {
         expect(r.errors).toEqual([]);
         expect(withoutSites(r.headerCode)).toContain("IEC_CHAR C;");
         expect(withoutSites(r.headerCode)).toContain("IEC_WCHAR W;");
-        expect(withoutSites(r.cppCode)).toContain("C = static_cast<CHAR_t>(65);");
-        expect(withoutSites(r.cppCode)).toContain("C = static_cast<CHAR_t>(128);");
-        expect(withoutSites(r.cppCode)).toContain("C = static_cast<CHAR_t>(39);");
-        expect(withoutSites(r.cppCode)).toContain("W = static_cast<WCHAR_t>(9731);");
-        expect(withoutSites(r.cppCode)).toContain("W = static_cast<WCHAR_t>(8364);");
+        expect(withoutSites(r.cppCode)).toContain(
+          "C = static_cast<CHAR_t>(65);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "C = static_cast<CHAR_t>(128);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "C = static_cast<CHAR_t>(39);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "W = static_cast<WCHAR_t>(9731);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "W = static_cast<WCHAR_t>(8364);",
+        );
       });
 
       it("refuses a literal of other than one character, or a CHAR CP1252 lacks", () => {
@@ -122,8 +132,12 @@ describe("CHAR and WCHAR", () => {
           options,
         );
         expect(r.errors).toEqual([]);
-        expect(withoutSites(r.cppCode)).toContain("C = static_cast<CHAR_t>(65);");
-        expect(withoutSites(r.cppCode)).toContain("W = static_cast<WCHAR_t>(65);");
+        expect(withoutSites(r.cppCode)).toContain(
+          "C = static_cast<CHAR_t>(65);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "W = static_cast<WCHAR_t>(65);",
+        );
         expect(errors("c := 'AB';", options)).toEqual([
           "Cannot assign STRING to CHAR",
         ]);
@@ -135,8 +149,12 @@ describe("CHAR and WCHAR", () => {
           options,
         );
         expect(r.errors).toEqual([]);
-        expect(withoutSites(r.cppCode)).toContain("W = static_cast<WCHAR_t>(88);");
-        expect(withoutSites(r.cppCode)).toContain("C = static_cast<CHAR_t>(65);");
+        expect(withoutSites(r.cppCode)).toContain(
+          "W = static_cast<WCHAR_t>(88);",
+        );
+        expect(withoutSites(r.cppCode)).toContain(
+          "C = static_cast<CHAR_t>(65);",
+        );
         expect(errors("c := CHAR#16#141;", options)).toEqual([
           "CHAR#16#141 is past the CHAR range",
         ]);
@@ -194,7 +212,9 @@ END_PROGRAM
         expect(withoutSites(r.cppCode)).toContain(
           "{static_cast<CHAR_t>(120), static_cast<CHAR_t>(121)}",
         );
-        expect(withoutSites(r.cppCode)).toContain("FIN(static_cast<CHAR_t>(68))");
+        expect(withoutSites(r.cppCode)).toContain(
+          "FIN(static_cast<CHAR_t>(68))",
+        );
         expect(withoutSites(r.cppCode)).toContain("static_cast<CHAR_t>(65)");
       });
 
@@ -227,9 +247,13 @@ END_PROGRAM
         );
         expect(r.errors).toEqual([]);
         for (const code of [97, 98, 99]) {
-          expect(withoutSites(r.cppCode)).toContain(`case static_cast<CHAR_t>(${code}):`);
+          expect(withoutSites(r.cppCode)).toContain(
+            `case static_cast<CHAR_t>(${code}):`,
+          );
         }
-        expect(withoutSites(r.cppCode)).toContain("case static_cast<WCHAR_t>(121):");
+        expect(withoutSites(r.cppCode)).toContain(
+          "case static_cast<WCHAR_t>(121):",
+        );
       });
 
       it("takes no EN or ENO of a nested CHAR call as an operand", () => {

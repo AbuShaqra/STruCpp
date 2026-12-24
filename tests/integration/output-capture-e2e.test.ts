@@ -123,7 +123,11 @@ int main() {
       expect(errors).toEqual([
         "Cannot assign to CONSTANT variable 'K'",
         // A member FB's LTIME output into a TIME is converted: a warning by default
-        ...(label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"]),
+        ...(label === "no dialect"
+          ? []
+          : [
+              "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+            ]),
         "Cannot assign to CONSTANT variable 'K'",
         ...(strict
           ? [
@@ -173,7 +177,11 @@ int main() {
       );
       // Converted through a copy: a warning by default
       expect(r.errors.map((e) => e.message)).toEqual(
-        label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"],
+        label === "no dialect"
+          ? []
+          : [
+              "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+            ],
       );
     });
   }

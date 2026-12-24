@@ -32,9 +32,10 @@ END_FUNCTION_BLOCK
 `;
 
 function errorsOf(source: string, options: Options): string[] {
-  return compile(source, { headerFileName: "generated.hpp", ...options }).errors.map(
-    (e) => e.message,
-  );
+  return compile(source, {
+    headerFileName: "generated.hpp",
+    ...options,
+  }).errors.map((e) => e.message);
 }
 
 describe("a derived STRUCT is copied into its base STRUCT", () => {
@@ -55,8 +56,14 @@ END_PROGRAM
 `,
         { headerFileName: "generated.hpp", ...options },
       );
-      expect(r.errors.map((e) => e.message), label).toEqual([]);
-      expect(r.warnings.map((e) => e.message), label).toEqual([]);
+      expect(
+        r.errors.map((e) => e.message),
+        label,
+      ).toEqual([]);
+      expect(
+        r.warnings.map((e) => e.message),
+        label,
+      ).toEqual([]);
       expect(r.cppCode).toMatch(/\.A1 = __sbc_src\d+\.A1/);
       expect(r.cppCode).toMatch(/\.B1 = __sbc_src\d+\.B1/);
     });
@@ -76,7 +83,10 @@ END_PROGRAM
 `,
         { headerFileName: "generated.hpp", ...options },
       );
-      expect(r.errors.map((e) => e.message), label).toEqual([]);
+      expect(
+        r.errors.map((e) => e.message),
+        label,
+      ).toEqual([]);
       expect(r.cppCode).toMatch(/__sbc_src\d+/);
     });
 

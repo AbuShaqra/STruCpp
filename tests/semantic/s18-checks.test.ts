@@ -366,7 +366,9 @@ describe("C7: one diagnostic for a temporal logical operand", () => {
     );
     expect(
       r.errors.filter(
-        (e) => e.message === "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
+        (e) =>
+          e.message ===
+          "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
       ),
     ).toHaveLength(1);
   });
