@@ -10505,6 +10505,8 @@ export class TypeChecker {
         );
         return undefined;
       }
+      this.markDereferencedChar(expr.left, scope);
+      this.markDereferencedChar(expr.right, scope);
       const derefChar = this.charTypeOf(accessed);
       if (derefChar !== undefined) {
         const adapted = this.adaptCharLiteral(other, derefChar);
@@ -11312,6 +11314,7 @@ export class TypeChecker {
     if (charType === undefined) return;
     for (const arg of args) {
       this.adaptCharLiteral(arg.value, charType);
+      if (scope) this.markDereferencedChar(arg.value, scope);
       const t = arg.value.resolvedType;
       if (
         t !== undefined &&
@@ -12093,6 +12096,17 @@ export class TypeChecker {
       value.sourceSpan.startCol,
       value.sourceSpan.file,
     );
+  }
+
+  /** Keep on a compared `p^` that it is a CHAR: it has no expression type for the C++ to go by. */
+  private markDereferencedChar(value: Expression, scope: Scope): void {
+    delete value.dereferencedChar;
+    if (
+      value.resolvedType === undefined &&
+      this.charTypeOf(this.accessedElementaryType(value, scope)) === "CHAR"
+    ) {
+      value.dereferencedChar = true;
+    }
   }
 
   /**
@@ -35844,8 +35858,8 @@ export class TypeChecker {
         : declaredType;
     if (!accessed) return;
     const argType = this.writtenReferenceTo(accessed);
-    // A REFERENCE TO is judged by the enumeration it refers to
-    const enumArgType: AccessType =
+    // A plain in-out given a REFERENCE TO binds, and is judged by, what it refers to
+    const boundType: AccessType =
       argType.referenceKind === "reference_to" &&
       argType.referenceChain === undefined &&
       (input.type.referenceKind ?? "none") === "none"
@@ -35865,13 +35879,13 @@ export class TypeChecker {
     ) {
       return;
     }
-    const enumMismatch = this.differentEnumAssignment(input.type, enumArgType);
+    const enumMismatch = this.differentEnumAssignment(input.type, boundType);
     if (enumMismatch !== undefined) {
-      const base = this.sameBaseEnums(input.type, enumArgType);
+      const base = this.sameBaseEnums(input.type, boundType);
       if (base !== undefined) {
         value.inOutEnum = { base, ...enumMismatch };
         if (
-          this.sharesInOutStorage(input.type, enumArgType) &&
+          this.sharesInOutStorage(input.type, boundType) &&
           this.bindsAliasValue(
             value,
             variable?.isExternal === true,
@@ -35985,39 +35999,51 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
-    const mismatch =
+    const differs =
       this.inOutTypeMismatch(
         input.type,
-        argType,
+        boundType,
         input.fromLibrary === true,
         // A member or a library global may be a library's unrecorded STRING(n).
         this.hasMemberAccess(value) ||
           this.symbolTables.globalScope.definedByLibrary(value.name),
       ) ?? this.pointerInOutCopy(input.type, argType);
-    if (mismatch === undefined) {
+    if (differs === undefined) {
       this.markInOutPointee(value, argType);
+      if (
+        (boundType !== argType || this.endsWithDereference(value)) &&
+        this.isValueAlias(input.type.name)
+      ) {
+        // The in-out is the alias's plain value, a reference or REF_TO gives its variable
+        arg.inOutCopy = true;
+        arg.inOutAliasBase = true;
+      }
       return;
     }
+    const mismatch = {
+      param: differs.param,
+      arg: this.inOutTypeText(argType).toUpperCase(),
+    };
     // STRING and STRING of two default lengths (80 and 254): copied, unremarked
-    if (defaultStringsOnly(input.type, argType)) {
+    if (defaultStringsOnly(input.type, boundType)) {
       arg.inOutCopy = true;
       return;
     }
     if (
-      this.isAliasOfItsArgument(input.type, argType) &&
+      this.isAliasOfItsArgument(input.type, boundType) &&
       this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
     ) {
       // A TYPE alias in-out given a variable of its base type: one C++ value type
       this.inOutDiagnostic(
         `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
-        `${mismatch.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
+        `${differs.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
         value,
       );
       arg.inOutCopy = true;
       arg.inOutAliasBase = true;
       return;
     }
-    if (this.hasNoCopy(input.type, enumArgType)) {
+    if (this.hasNoCopy(input.type, boundType)) {
       this.addError(
         `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
         value.sourceSpan.startLine,
@@ -36027,11 +36053,11 @@ export class TypeChecker {
       return;
     }
     // An integer variable bound to an enumeration in/out, or the reverse
-    const mixed = this.integerEnumBase(input.type, enumArgType);
+    const mixed = this.integerEnumBase(input.type, boundType);
     if (mixed !== undefined) {
       value.inOutEnum = mixed;
       if (
-        this.sharesInOutStorage(input.type, enumArgType) &&
+        this.sharesInOutStorage(input.type, boundType) &&
         this.bindsAliasValue(value, variable?.isExternal === true, declaredType)
       ) {
         arg.inOutSameStorage = true;
@@ -36045,6 +36071,14 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /** Whether `name` is a TYPE alias of an elementary type or string, whose variables C++ holds as plain values. */
+  private isValueAlias(name: string): boolean {
+    const base = this.aliasBase(name).toUpperCase();
+    return (
+      base !== name.toUpperCase() && this.elementaryTypes[base] !== undefined
+    );
   }
 
   /**
@@ -40503,34 +40537,22 @@ export class TypeChecker {
     scope: Scope,
   ): AccessType | undefined {
     const root = value.name.toUpperCase();
-    if (root === "THIS" || root === "SUPER") {
-      const field = value.fieldAccess[0];
-      if (
-        this.currentFBName === undefined ||
-        value.fieldAccess.length !== 1 ||
-        field === undefined ||
-        value.subscripts.length > 0 ||
-        value.accessChain?.some((s) => s.kind !== "field") === true
-      ) {
-        return undefined;
-      }
-      const owner =
-        root === "THIS"
-          ? this.currentFBName
-          : blockNamed(this.ast, this.currentFBName.toUpperCase())?.extends;
-      const name =
-        owner === undefined
-          ? undefined
-          : this.resolveFieldTypeAnywhere(this.aliasBase(owner), field);
-      return name === undefined ? undefined : { name, referenceKind: "none" };
-    }
-    const sym = scope.lookup(value.name);
+    const sym =
+      root === "THIS" || root === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : (scope.lookup(value.name) ?? this.selfAccessSymbol(value));
     if (sym?.kind !== "variable") return undefined;
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
-    const type = this.hasMemberAccess(value)
+    const reached = this.hasMemberAccess(value)
       ? resolveAccessType(declared.type, value, this.accessLookup)
       : declared.type;
+    // A REFERENCE TO member is its target
+    const type: AccessType | undefined =
+      reached?.referenceKind === "reference_to" &&
+      reached.referenceChain === undefined
+        ? { ...reached, referenceKind: "none" }
+        : reached;
     if (
       type === undefined ||
       type.arrayDimensions !== undefined ||
