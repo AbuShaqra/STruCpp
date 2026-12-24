@@ -28,6 +28,7 @@ AR : ARRAY[0..1] OF INT; RAR : REFERENCE TO AR; AI : INT; EN : (Aa, Bb, Cc); REN
 FUNCTION GI : INT VAR_INPUT x : RI; END_VAR GI := x; END_FUNCTION
 FUNCTION GB : INT VAR_INPUT x : RB; END_VAR GB := BOOL_TO_INT(x); END_FUNCTION
 FUNCTION OE : INT VAR_OUTPUT a : EN; END_VAR a := Bb; END_FUNCTION
+FUNCTION GA : INT VAR_INPUT x : RAR; END_VAR GA := x[1]; END_FUNCTION
 FUNCTION_BLOCK FH VAR_INPUT s : RST; END_VAR END_FUNCTION_BLOCK
 `;
 
@@ -121,6 +122,17 @@ describe.each(["sources", "library"])("types of the %s", (from) => {
           "h.s REF= e; h.i REF= j; r[0] := h.s.a; r[1] := h.i; h.s.a := 8; f(s := e); r[2] := f.s.a; h.i := 9; r[3] := j;",
         ),
       ).toBe("5 7 8 9");
+    });
+
+    it("an alias of a reference to an ARRAY as argument, constants as field defaults", () => {
+      expect(
+        run(
+          "arrays",
+          "a : AR := [1, 2]; z : RAR; h : HK;",
+          "z REF= a; r[0] := GR(z); r[1] := h.d.a; r[2] := h.l[1].a;",
+          "FUNCTION GR : INT VAR_INPUT x : RAR; END_VAR GR := GA(x); END_FUNCTION VAR_GLOBAL CONSTANT K : ST := (a := 3); K2 : ST := (a := 4); END_VAR TYPE HK : STRUCT d : ST := K; l : ARRAY[0..1] OF ST := [K, K2]; END_STRUCT END_TYPE ",
+        ),
+      ).toBe("2 3 4 0");
     });
 
     it("declarations, aliases of aliases, bits and enumeration outputs", () => {
