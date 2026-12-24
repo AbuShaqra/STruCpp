@@ -177,8 +177,20 @@ describe("parse errors near the new forms read as before", () => {
       "r REF= THIS^;",
       ["3:8: THIS exists only in a FUNCTION_BLOCK, which has instances"],
     ],
-    ["x := F(1).;", ["3:10: Expected `Semicolon`, found `.`."]],
-    ["x := F().[1];", ["3:9: Expected `Semicolon`, found `.`."]],
+    [
+      "x := F(1).;",
+      [
+        "3:10: Expected `Semicolon`, found `.`.",
+        "3:6: Undeclared function 'F'",
+      ],
+    ],
+    [
+      "x := F().[1];",
+      [
+        "3:9: Expected `Semicolon`, found `.`.",
+        "3:6: Undeclared function 'F'",
+      ],
+    ],
     [
       "IF := 1;",
       ["3:4: Unexpected `:=` after `IF` while parsing an expression."],

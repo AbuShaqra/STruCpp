@@ -38,7 +38,10 @@ import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
-import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import {
+  isRuntimeCallable,
+  RUNTIME_TEXT_HELPERS,
+} from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
@@ -1051,6 +1054,14 @@ function adrThroughDereference(value: Expression): boolean {
       (inner.accessChain?.some((step) => step.kind === "dereference") ?? false))
   );
 }
+
+/** The string inputs of the functions that join or search strings (CONCAT: all of its inputs). */
+const STRING_PAIR_FUNCTIONS: ReadonlyMap<string, number> = new Map([
+  ["CONCAT", Infinity],
+  ["INSERT", 2],
+  ["REPLACE", 2],
+  ["FIND", 2],
+]);
 
 /** Standard functions comparing or selecting their arguments, by leading arguments to skip. */
 const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
@@ -4791,7 +4802,7 @@ export class TypeChecker {
         this.symbolTables.lookupFunction(name) !== undefined ||
         this.stdRegistry?.isStandardFunction(name) === true ||
         // The list also holds template parameters of the headers (R, T), no functions
-        (name.length > 2 && RUNTIME_CALLABLE_NAMES.has(name.toUpperCase())) ||
+        (name.length > 2 && isRuntimeCallable(name.toUpperCase())) ||
         TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
         // A system operator's name has its own message
         vendorOperatorNamed(name.toUpperCase()) !== undefined)
@@ -10555,6 +10566,98 @@ export class TypeChecker {
   }
 
   /**
+   * A call of a runtime text helper no declaration names (`TRIM(s)`): its
+   * one argument is checked. The type of its result, where it has one.
+   */
+  private runtimeTextCall(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const name = expr.functionName.toUpperCase();
+    const helper = RUNTIME_TEXT_HELPERS.get(name);
+    if (
+      helper === undefined ||
+      expr.instance !== undefined ||
+      this.findUserFunction(name) !== undefined ||
+      this.symbolTables.lookupFunction(name) !== undefined ||
+      this.ownMethod(name) ||
+      this.calledInstance(name, scope)
+    ) {
+      return undefined;
+    }
+    const fail = (message: string, at: Expression): void =>
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    const [arg, ...more] = expr.arguments;
+    if (arg === undefined || more.length > 0) {
+      fail(`'${name}' takes 1 argument, not ${expr.arguments.length}`, expr);
+      return undefined;
+    }
+    const type =
+      arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+    const kind = this.stringKindOf(type);
+    const fits =
+      type === undefined ||
+      isGenericGroupType(type) ||
+      (helper.input === "STRING"
+        ? kind === "STRING"
+        : kind === undefined && !_isTypeInCategory(type, "ANY_DATE"));
+    if (!fits) {
+      fail(
+        `Argument of '${name}' expects ${helper.input}, got ${typeNameUtil(type)}`,
+        arg.value,
+      );
+    }
+    if (helper.result === undefined) return undefined;
+    const result = this.elementaryTypes[helper.result]!;
+    expr.resolvedType = result;
+    return result;
+  }
+
+  /**
+   * CONCAT, INSERT, REPLACE and FIND take strings of one type: a STRING
+   * beside a WSTRING is refused, as there is no implicit conversion. Any
+   * other argument is judged by the parameter's own ANY_STRING.
+   */
+  private checkStringPairArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const count = STRING_PAIR_FUNCTIONS.get(name);
+    if (
+      count === undefined ||
+      expr.instance !== undefined ||
+      this.ownMethod(name) ||
+      !this.isStdCharFunction(name)
+    ) {
+      return;
+    }
+    let first: "STRING" | "WSTRING" | undefined;
+    stripEnEno([...expr.arguments]).forEach((arg, i) => {
+      const isString =
+        arg.name !== undefined ? /^IN\d*$/i.test(arg.name) : i < count;
+      if (arg.isOutput || !isString) return;
+      const type =
+        arg.value.resolvedType ?? this.accessedElementaryType(arg.value, scope);
+      const kind = this.stringKindOf(type);
+      if (kind === undefined) return;
+      first ??= kind;
+      if (kind === first) return;
+      this.addError(
+        `Argument of '${name}' is ${kind} where the others are ${first}; convert one with STRING_TO_WSTRING or WSTRING_TO_STRING`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+  }
+
+  /**
    * An integer constant expression (`200 * 200`) whose value is outside the
    * integer or bit-string type it is stored in wraps at run time: a warning
    * under --strict, and also by default (iec-3 too) for an untyped one,
@@ -14279,6 +14382,9 @@ export class TypeChecker {
     }
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
+    this.checkStringPairArguments(expr, scope);
+    const helped = this.runtimeTextCall(expr, scope);
+    if (helped !== undefined) return helped;
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
