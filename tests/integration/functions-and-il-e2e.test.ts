@@ -10,6 +10,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { compile, type CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
@@ -450,5 +451,242 @@ END_PROGRAM
     expect(refused("t := DIFF_DT(x, x);")).toEqual([
       "Cannot assign LINT to TIME",
     ]);
+  });
+});
+
+describe("REF= with a REF_TO that is a global", () => {
+  const message = (line: number, name: string): string =>
+    `${line}: REF= binds a REFERENCE TO; '${name}' is a REF_TO: assign it with ':= REF(...)'`;
+
+  it("refuses the global, its member, element and alias, and a PROPERTY", () => {
+    const src = `TYPE T : STRUCT p : REF_TO INT; END_STRUCT; END_TYPE
+TYPE RI : REF_TO INT; END_TYPE
+VAR_GLOBAL gp : REF_TO INT; g : T; ga : ARRAY[0..1] OF REF_TO INT; gr : RI; gx : INT; END_VAR
+FUNCTION_BLOCK FB
+VAR p : REF_TO INT; END_VAR
+PROPERTY PUBLIC Q : REF_TO INT
+GET Q := p; END_GET
+SET p := Q; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+gp REF= gx;
+g.p REF= gx;
+ga[1] REF= gx;
+gr REF= gx;
+f.Q REF= gx;
+END_PROGRAM
+`;
+    const expected = [
+      message(13, "gp"),
+      message(14, "g.p"),
+      message(15, "ga[...]"),
+      message(16, "gr"),
+      message(17, "f.Q"),
+    ];
+    expect(errorsOf(src)).toEqual(expected);
+    expect(errorsOf(src, SETS.twincat)).toEqual(expected);
+  });
+
+  (hasGpp ? it : it.skip)(
+    "keeps a REFERENCE TO and a REF_TO of the POU",
+    () => {
+      const src = `VAR_GLOBAL p : REF_TO INT; q : REFERENCE TO INT; gx : INT := 4; pp : REF_TO INT; END_VAR
+FUNCTION_BLOCK FB
+VAR p : REF_TO INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M
+VAR p : REF_TO INT; x : INT := 3; END_VAR
+p REF= x; THIS.p REF= gx; pp := REF(gx);
+END_METHOD
+M(); q REF= gx;
+o := p^ * 10 + q;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : INT; END_VAR
+f(); r := f.o;
+END_PROGRAM
+`;
+      expect(run(src, ["R"])).toBe("44");
+    },
+  );
+});
+
+describeIfGpp("an ARRAY[*] OF an INTERFACE", () => {
+  const LIBRARY = `INTERFACE I
+METHOD M : INT
+VAR_INPUT k : INT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION F : INT
+VAR_IN_OUT a : ARRAY[*] OF I; END_VAR
+VAR i : DINT; x : I; END_VAR
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO F := F * 10 + a[i].M(1); END_FOR;
+x := a[1]; a[2] := x;
+IF a[1] = a[2] AND a[1] <> NULL THEN F := F * 10 + a[2].M(k := 1); END_IF;
+END_FUNCTION
+FUNCTION G : INT
+VAR_IN_OUT a : ARRAY[*, *] OF I; END_VAR
+G := a[0, 1].M(2) + a[1, 0].M(2);
+END_FUNCTION
+FUNCTION_BLOCK FC
+VAR_IN_OUT a : ARRAY[*] OF I; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC Q : INT
+VAR_IN_OUT b : ARRAY[*] OF I; END_VAR
+Q := b[1].M(0);
+END_METHOD
+o := a[1].M(0);
+END_FUNCTION_BLOCK
+`;
+  const PROGRAM = `FUNCTION_BLOCK FB IMPLEMENTS I
+VAR v : INT := 4; END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT k : INT; END_VAR
+M := v; v := v + k;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x, y : FB; t : ARRAY[1..2] OF I; u : ARRAY[0..1, 0..1] OF I; c : FC; r, s, q : INT; END_VAR
+t[1] := x; t[2] := y; u[0,1] := x; u[1,0] := y;
+r := F(t);
+s := G(u);
+c(a := t); q := c.o * 10 + c.Q(b := t);
+END_PROGRAM
+`;
+  it.each(Object.keys(SETS))("is bound and called (%s)", (set) => {
+    expect(run(LIBRARY + PROGRAM, ["R", "S", "Q"], SETS[set])).toBe(
+      "445 11 88",
+    );
+  });
+  it("is bound to a library's FUNCTION and block", () => {
+    const lib = compileStlib([{ source: LIBRARY, fileName: "lib.st" }], {
+      name: "itflib",
+      version: "1.0.0",
+      namespace: "itflib",
+    });
+    expect(lib.errors.map((e) => e.message)).toEqual([]);
+    expect(run(PROGRAM, ["R", "S", "Q"], { libraries: [lib.archive] })).toBe(
+      "445 11 88",
+    );
+  });
+});
+
+describe("a constant argument outside the subrange of its input", () => {
+  const SRC = `TYPE S : INT(1..5); END_TYPE
+TYPE SA : S; END_TYPE
+INTERFACE I
+METHOD M : INT
+VAR_INPUT a : S; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION FI : INT
+VAR_INPUT a : S; b : INT(2..3) := 2; END_VAR
+FI := a;
+END_FUNCTION
+FUNCTION_BLOCK FB IMPLEMENTS I
+VAR_INPUT a : SA; b : INT(2..3); END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT a : S; END_VAR
+M := a;
+END_METHOD
+METHOD PUBLIC Q : INT
+Q := M(9);
+Q := THIS.M(9);
+Q := FI(1, 9);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR CONSTANT k : INT := 9; END_VAR
+VAR r : INT; f : FB; g : ARRAY[0..1] OF FB; x : I; END_VAR
+r := FI(a := 9);
+r := FI(1, b := 7);
+r := FI(1 + 7);
+r := FI(k);
+r := FI(-1);
+f(a := 9, b := 8);
+g[1](a := 9);
+r := f.M(9);
+r := x.M(a := 9);
+r := g[0].M(9);
+r := FI(FI(9));
+END_PROGRAM
+`;
+  const OK = `TYPE S : INT(1..5); END_TYPE
+FUNCTION FI : INT
+VAR_INPUT a : S; p : REF_TO S; END_VAR
+VAR_IN_OUT q : S; END_VAR
+FI := a;
+END_FUNCTION
+PROGRAM Main
+VAR r : INT; i : INT := 4; s : S := 2; END_VAR
+r := FI(5, REF(s), s) + FI(a := i, p := NULL, q := s) + FI(1, 0, s);
+END_PROGRAM
+`;
+  const outside = (line: number, v: number, name = "a", range = "1..5") =>
+    `${line}: The value ${v} is outside the subrange ${range} of input '${name}'`;
+
+  it("is an error for a FUNCTION, a block and a METHOD", () => {
+    const expected = [
+      outside(27, 9),
+      outside(28, 7, "b", "2..3"),
+      outside(29, 8),
+      outside(30, 9),
+      outside(31, -1),
+      outside(32, 9),
+      outside(32, 8, "b", "2..3"),
+      outside(33, 9),
+      outside(34, 9),
+      outside(35, 9),
+      outside(36, 9),
+      outside(37, 9),
+      outside(19, 9),
+      outside(20, 9),
+      outside(21, 9, "b", "2..3"),
+    ];
+    for (const set of Object.values(SETS)) {
+      expect(errorsOf(SRC, set)).toEqual(expected);
+    }
+  });
+  it("is an error for a library's FUNCTION and block", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE S : INT(1..5); END_TYPE
+FUNCTION FI : INT
+VAR_INPUT a : S; END_VAR
+FI := a;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT a : S; END_VAR
+METHOD PUBLIC M : INT
+VAR_INPUT a : S; END_VAR
+M := a;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+          fileName: "lib.st",
+        },
+      ],
+      { name: "sublib", version: "1.0.0", namespace: "sublib" },
+    );
+    expect(lib.errors.map((e) => e.message)).toEqual([]);
+    const src = `PROGRAM Main
+VAR f : FB; r : INT; END_VAR
+r := FI(9);
+f(a := 9);
+r := f.M(9);
+r := FI(5) + f.M(1);
+END_PROGRAM
+`;
+    expect(errorsOf(src, { libraries: [lib.archive] })).toEqual([
+      outside(3, 9),
+      outside(4, 9),
+      outside(5, 9),
+    ]);
+  });
+  (hasGpp ? it : it.skip)("takes one inside it", () => {
+    expect(run(OK, ["R"])).toBe("10");
   });
 });

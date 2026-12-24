@@ -2288,7 +2288,11 @@ export class CodeGenerator {
     const vlaMatch = VLA_TYPE_NAME.exec(typeName);
     if (vlaMatch) {
       const ndims = vlaMatch[1];
-      const elemType = this.mapVarTypeToCpp(vlaMatch[2]!);
+      const element = vlaMatch[2]!;
+      // An INTERFACE element holds a nullable reference, as in a fixed ARRAY
+      const elemType = this.isInterfaceType(element)
+        ? `IEC_ITF<${element}>`
+        : this.mapVarTypeToCpp(element);
       return `ArrayView${ndims}D<${elemType}>`;
     }
     // Handle parameterized STRING(n) / WSTRING(n) / STRING(CONSTANT_NAME)
