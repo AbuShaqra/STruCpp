@@ -9,7 +9,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile, compileLibraries } from "../../src/index.js";
+import {
+  analyze,
+  compile,
+  compileLibraries,
+  compileStlib,
+} from "../../src/index.js";
 import { generateReplMain } from "../../src/backend/repl-main-gen.js";
 import type { CompileResult } from "../../src/types.js";
 import type { CompileLibrariesResult } from "../../src/library/library-compiler.js";
@@ -291,4 +296,67 @@ int main() {
       ]);
     },
   );
+});
+
+describe("A library member in a message", () => {
+  const block = (name: string, spell: (s: string) => string): string =>
+    `FUNCTION_BLOCK ${name}
+VAR_INPUT ${spell("iVal")} : INT; END_VAR
+VAR_OUTPUT ${spell("qVal")} : INT; END_VAR
+METHOD PUBLIC mPub : INT mPub := 1; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F${name} : INT VAR_INPUT ${spell("aArg")} : INT; END_VAR F${name} := 1; END_FUNCTION
+`;
+  const library = (name: string, source: string, noSource: boolean) => {
+    const built = compileStlib([{ source, fileName: `${name}.st` }], {
+      name,
+      version: "1.0.0",
+      namespace: name,
+      noSource,
+    });
+    expect(texts(built.errors)).toEqual([]);
+    return built.archive;
+  };
+
+  // The other library, or the other block of the file, spells each name otherwise
+  it.each([
+    ["with sources", false],
+    ["without sources", true],
+  ])("is spelled as its own library does, %s", (_what, noSource) => {
+    const { errors, warnings } = analyze(
+      `PROGRAM Main
+VAR f : FbOne; g : FbTwo; i : INT; END_VAR
+f.qVal := 3;
+g.QVal := 3;
+f(iVal => i);
+i := f.mPub;
+i := FFbOne();
+END_PROGRAM
+`,
+      {
+        libraries: [
+          library(
+            "One",
+            block("FbOne", (s) => s),
+            noSource,
+          ),
+          library(
+            "Two",
+            block("FbTwo", (s) => s[0]!.toUpperCase() + s.slice(1)),
+            noSource,
+          ),
+        ],
+      },
+    );
+    const all = texts([...errors, ...warnings]);
+    for (const part of [
+      "'qVal' is a VAR_OUTPUT of FUNCTION_BLOCK 'FbOne'",
+      "'QVal' is a VAR_OUTPUT of FUNCTION_BLOCK 'FbTwo'",
+      "'iVal' is no VAR_OUTPUT",
+      "call it with 'mPub(...)'",
+      "'FFbOne' is missing required input: aArg",
+    ]) {
+      expect(all).toContainEqual(expect.stringContaining(part));
+    }
+  });
 });

@@ -2712,6 +2712,20 @@ function runPipeline(
             ? [a.manifest.spellings]
             : [],
         ),
+        (mergedOptions.libraries ?? []).map((a) => ({
+          pous: new Set(
+            [
+              ...a.manifest.functions,
+              ...a.manifest.functionBlocks,
+              ...a.manifest.types,
+              ...(a.manifest.interfaces ?? []),
+            ].map((d) => d.name.toUpperCase()),
+          ),
+          sources: (a.sources ?? []).map((source) => source.source),
+          ...(a.manifest.spellings !== undefined
+            ? { recorded: a.manifest.spellings }
+            : {}),
+        })),
       );
     }
     if (groupMetadata !== undefined) {
