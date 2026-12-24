@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { analyzeTestFile, compile, parseTestFile } from "../../src/index.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 type Options = Parameters<typeof compile>[1];
@@ -261,6 +261,26 @@ PROGRAM Main VAR CONSTANT LC : LDATE := (LD#1600-01-01); END_VAR VAR a : LDT := 
     ]) {
       expect(warned(value), value).toEqual([]);
     }
+  });
+});
+
+describe("a TEST's FUNCTION call without a required input", () => {
+  it("is an error in a VAR's initial value", () => {
+    const pou = compile(
+      "FUNCTION F1 : INT VAR_INPUT a : INT; END_VAR F1 := a; END_FUNCTION",
+    );
+    const { testFile } = parseTestFile(
+      "TEST 'c'\nVAR r : INT := F1();\nq : INT := F1(zz := 1); END_VAR\nr := F1(4);\nASSERT_EQ(r, F1(a := 2));\nEND_TEST\n",
+      "t.st",
+    );
+    expect(
+      analyzeTestFile(testFile!, pou.symbolTables!, pou.ast)
+        .errors.map((e) => `${e.line}: ${e.message}`)
+        .sort(),
+    ).toEqual([
+      "2: 'F1' is missing required input: A",
+      "3: Function 'F1' has no parameter named 'ZZ'",
+    ]);
   });
 });
 
