@@ -1674,6 +1674,24 @@ export class ProjectModelBuilder {
   }
 
   /**
+   * The global variable, program output or direct address `expr` names, where
+   * an INTERVAL may read one (Ed. 3, Data_Source); undefined for anything else.
+   */
+  private durationVariable(
+    expr: Expression,
+    typeOf: (expr: Expression) => string | undefined,
+  ): string | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.durationVariable(expr.expression, typeOf);
+    }
+    if (expr.kind !== "VariableExpression") return undefined;
+    const type = typeOf(expr);
+    return type === "TIME" || type === "LTIME" || expr.name.startsWith("%")
+      ? [expr.name, ...expr.fieldAccess].join(".")
+      : undefined;
+  }
+
+  /**
    * Process a task declaration.
    */
   private processTask(
@@ -1700,7 +1718,16 @@ export class ProjectModelBuilder {
       type: string,
     ): bigint | undefined => {
       const found = foldTaskConstant(expr, lookup);
-      if (found === undefined && expr.kind !== "LiteralExpression") {
+      const variable =
+        found === undefined && property === "INTERVAL"
+          ? this.durationVariable(expr, eventType)
+          : undefined;
+      if (variable !== undefined) {
+        refuse(
+          `INTERVAL from the variable '${variable}' is not supported; give it a literal, a CONSTANT global, or a calculation of them`,
+          expr.sourceSpan,
+        );
+      } else if (found === undefined && expr.kind !== "LiteralExpression") {
         refuse(
           `${property} must be a constant expression of type ${type}: a literal, a CONSTANT global, or a calculation of them`,
           expr.sourceSpan,
