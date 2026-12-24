@@ -595,8 +595,14 @@ function arrayInPlace(
     const rows =
       isArrayLiteralOf(literal) && literal.elementsAreArrays !== true;
     const elementType = emitter.arrayElementTypeName(stTypeName);
-    const each = (from: number, e: Expression): string =>
-      `strucpp::iec_each_from(${target}, ${from}, [](auto& v${depth + 1}) { ${valueInPlace(e, `v${depth + 1}`, elementType, emitter, depth + 2, context)} });`;
+    // Four dimensions or more given flat: numbered through the nested arrays
+    const nested = path.length === 0 && !rows ? literal.nestedRank : undefined;
+    const each = (from: number, e: Expression, to?: number): string => {
+      const setter = `[](auto& v${depth + 1}) { ${valueInPlace(e, `v${depth + 1}`, elementType, emitter, depth + 2, context)} }`;
+      return nested === undefined
+        ? `strucpp::iec_each_from(${target}, ${from}, ${setter});`
+        : `strucpp::iec_each_nested<${nested}>(${target}, ${from}, ${to ?? "static_cast<size_t>(-1)"}, ${setter});`;
+    };
     if (literal.fill === true && literal.elements.length === 1) {
       statements.push(each(0, literal.elements[0]!));
       return;
@@ -605,6 +611,10 @@ function arrayInPlace(
       const row = withoutParens(e);
       if (rows && row.kind === "ArrayLiteralExpression") {
         visit(row, [...path, i]);
+        return;
+      }
+      if (nested !== undefined) {
+        statements.push(each(i, e, i + 1));
         return;
       }
       const slot = `strucpp::iec_array_at(${target}, ${[...path, i].join(", ")})`;

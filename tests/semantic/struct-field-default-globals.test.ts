@@ -100,7 +100,7 @@ TYPE ST : STRUCT i : INT; r : REFERENCE TO INT := ${value}; END_STRUCT END_TYPE`
       "REFERENCE TO INT cannot refer to a DINT variable",
     ]);
     expect(field("K")).toEqual([
-      "REFERENCE TO 'R' cannot be bound to the constant 'K'",
+      "REFERENCE TO 'r' cannot be bound to the constant 'K'",
     ]);
   });
 

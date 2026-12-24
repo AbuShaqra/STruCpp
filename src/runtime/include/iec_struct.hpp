@@ -84,10 +84,42 @@ inline auto iec_array_at(A& a, size_t i, size_t j, size_t k) -> decltype((void)A
     return a.data()[(i * A::dim2 + j) * A::dim3 + k];
 }
 
+/** The same of four dimensions or more: nested one-dimensional arrays, one index each. */
+template <typename A, typename... Rest>
+inline auto& iec_nested_at(A& a, size_t i, Rest... rest) {
+    if constexpr (sizeof...(Rest) == 0) {
+        return a.data()[i];
+    } else {
+        return iec_nested_at(a.data()[i], rest...);
+    }
+}
+template <typename A, typename... Rest>
+inline auto& iec_array_at(A& a, size_t i, size_t j, size_t k, size_t l, Rest... rest) {
+    return iec_nested_at(a, i, j, k, l, rest...);
+}
+
 /** `setter` on each element of an array from number `from` on. */
 template <typename A, typename Setter>
 inline void iec_each_from(A& a, size_t from, Setter&& setter) {
     for (auto it = a.begin() + static_cast<std::ptrdiff_t>(from); it < a.end(); ++it) setter(*it);
+}
+
+/** `setter` on the elements of `Rank` nested arrays, in storage order, numbered `from` up to `to`. */
+template <int Rank, typename A, typename Setter>
+inline void iec_each_nested(A& a, size_t from, size_t to, Setter&& setter, size_t& at) {
+    for (auto& element : a) {
+        if constexpr (Rank > 1) {
+            iec_each_nested<Rank - 1>(element, from, to, setter, at);
+        } else {
+            if (at >= from && at < to) setter(element);
+            ++at;
+        }
+    }
+}
+template <int Rank, typename A, typename Setter>
+inline void iec_each_nested(A& a, size_t from, size_t to, Setter&& setter) {
+    size_t at = 0;
+    iec_each_nested<Rank>(a, from, to, setter, at);
 }
 
 /**

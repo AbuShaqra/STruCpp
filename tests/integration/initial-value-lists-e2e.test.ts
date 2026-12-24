@@ -108,6 +108,27 @@ END_PROGRAM
     expected: "2 7 2 7 17 27 7 7 7",
   },
   {
+    name: "four dimensions and more of blocks set through a PROPERTY",
+    shared: `FUNCTION_BLOCK K
+VAR PUBLIC h : INT; END_VAR
+PROPERTY PUBLIC P : INT
+GET
+P := h;
+END_GET
+SET
+h := P * 2;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+`,
+    program: `PROGRAM Main
+VAR a : ${RANK_4} OF K := [(P := 4), (P := 5)]; b : ${RANK_4} OF K := [[[[(P := 4)],[(P := 5)]]]]; c : ARRAY[0..1,0..1,0..1,0..1,0..1] OF K := [[[[[(P := 6)],[(P := 7)]]]]]; r : ARRAY[0..6] OF DINT; END_VAR
+r[0] := a[0,0,0,0].h; r[1] := a[0,0,0,1].h; r[2] := a[1,1,1,1].h; r[3] := b[0,0,0,0].h; r[4] := b[0,0,1,0].h; r[5] := c[0,0,0,0,0].h; r[6] := c[0,0,0,1,0].h;
+END_PROGRAM
+`,
+    expected: "8 10 0 8 10 12 14",
+  },
+  {
     name: "rows of one STRUCT each",
     shared: TYPES,
     program: `PROGRAM Main
