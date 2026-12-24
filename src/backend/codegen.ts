@@ -160,7 +160,11 @@ import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
 } from "../library/library-methods.js";
-import { buildLibraryTypeDefinition } from "../library/library-loader.js";
+import type { RetainedLibraryGlobal } from "./debug-table-gen.js";
+import {
+  buildLibraryTypeDefinition,
+  libraryGlobalType,
+} from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
   headerBoundValue,
@@ -209,6 +213,7 @@ import {
   collisionsIn,
   needsMemberMangling,
   typeShadowingMemberNames,
+  varInstMemberName,
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
@@ -1017,6 +1022,9 @@ export interface CodeGenResult {
 
   /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
   libraryGlobalsFbInitLibraries?: string[];
+
+  /** The RETAIN globals of the libraries this program emits, for its retain table. */
+  retainedLibraryGlobals?: RetainedLibraryGlobal[];
 
   /** Warnings emitted during code generation */
   warnings: Array<{
@@ -4276,6 +4284,17 @@ export class CodeGenerator {
             ],
           }
         : {}),
+      retainedLibraryGlobals: this.libraryEmissions.flatMap(
+        ({ archive: { manifest }, reachable }) =>
+          (manifest.globals ?? [])
+            .filter((g) => g.retain === true && reachable.has(g.name))
+            .map((g) => ({
+              library: manifest.name,
+              name: g.name,
+              cppName: g.cppName ?? g.name,
+              type: libraryGlobalType(g, manifest.stringDefaultLength),
+            })),
+      ),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -5305,6 +5324,22 @@ export class CodeGenerator {
       }
     }
     return externals;
+  }
+
+  /** The VAR_EXTERNAL blocks of the source bases of block `fbName`, the furthest base's first. */
+  private inheritedExternalBlocks(fbName: string | undefined): VarBlock[] {
+    const blocks: VarBlock[] = [];
+    const seen = new Set<string>();
+    let base = blockNamed(this.ast, fbName?.toUpperCase())?.extends;
+    while (base !== undefined && !seen.has(base.toUpperCase())) {
+      seen.add(base.toUpperCase());
+      const fb = blockNamed(this.ast, base.toUpperCase());
+      blocks.unshift(
+        ...(fb?.varBlocks ?? []).filter((b) => b.blockType === "VAR_EXTERNAL"),
+      );
+      base = fb?.extends;
+    }
+    return blocks;
   }
 
   /** Upper-case names of the registered archives' VAR_GLOBALs. */
@@ -6676,7 +6711,7 @@ export class CodeGenerator {
       for (const { name: upper } of ordered) {
         const { name, decl } = byName.get(upper)!;
         const cppType = this.mapTypeRefToCpp(decl.type);
-        const mangledName = `__${method.name}__${name}`;
+        const mangledName = varInstMemberName(method.name, name);
         const { initialValue } = decl;
         let value: string | undefined;
         if (initialValue !== undefined) {
@@ -6720,7 +6755,7 @@ export class CodeGenerator {
         for (const name of decl.names) {
           this.varInstMangledNames.set(
             name.toUpperCase(),
-            `__${method.name}__${name}`,
+            varInstMemberName(method.name, name),
           );
         }
       }
@@ -7013,7 +7048,6 @@ export class CodeGenerator {
         method.name,
       ),
     );
-
     const restoreExternals = this.enterMethodExternals(method);
     const outputs = this.emitLocalsAndOutputs(method.varBlocks);
     this.emitSubrangeInputChecks(method.varBlocks);
@@ -7544,11 +7578,16 @@ export class CodeGenerator {
     // to go through the GlobalVar pointer (g->read()/write()/with_lock), exactly
     // like a PROGRAM. Set for the whole implementation, cleared at the end.
     const externalDecls = this.collectFBExternals(fb);
-    this.programExternals = new Set(
-      externalDecls.map((e) => e.name.toUpperCase()),
-    );
+    // An inherited VAR_EXTERNAL is the base's pointer member
+    const reached = [
+      ...externalDecls,
+      ...this.collectFBExternals({
+        varBlocks: this.inheritedExternalBlocks(fb.name),
+      }),
+    ];
+    this.programExternals = new Set(reached.map((e) => e.name.toUpperCase()));
     this.compositeExternals = new Set(
-      externalDecls
+      reached
         .filter((e) => !isElementaryType(e.typeName))
         .map((e) => e.name.toUpperCase()),
     );
@@ -7734,7 +7773,7 @@ export class CodeGenerator {
       this.nameVarInst(method);
       for (const decl of declared) {
         for (const name of decl.names) {
-          const member = `__${method.name}__${name}`;
+          const member = varInstMemberName(method.name, name);
           for (const line of this.fbInitInstanceLines(decl, member)) {
             this.emit(`    ${line}`);
           }
@@ -13330,7 +13369,7 @@ export class CodeGenerator {
         locals.get(upper)?.referenceKind === "reference_to"
       );
     };
-    const nonLocal = (v: VariableExpression): boolean => {
+    const nonLocal = (v: { name: string }): boolean => {
       const upper = v.name.toUpperCase();
       return !locals.has(upper) && upper !== key;
     };
@@ -13402,6 +13441,17 @@ export class CodeGenerator {
             ) {
               result.writes = true;
             }
+          }
+        } else if (n.kind === "ForStatement") {
+          // The loop stores its control variable and reads it back
+          const upper = (n as ForStatement).controlVariable.toUpperCase();
+          if (intoInstance(upper)) result.instance = true;
+          else if (
+            nonLocal({ name: upper }) ||
+            locals.get(upper)?.referenceKind === "reference_to"
+          ) {
+            result.reads = true;
+            result.writes = true;
           }
         } else if (n.kind === "VariableExpression") {
           const v = n as VariableExpression;
@@ -15249,10 +15299,29 @@ export class CodeGenerator {
       compareAs !== undefined
         ? `static_cast<${compareAs}_t>(${now}) ${operator} static_cast<${compareAs}_t>(${end})`
         : `${now} ${operator} ${end}`;
-    const advance = (by: string): string =>
-      enumBase !== undefined
-        ? `${varName} = ${this.enumCasts(`${now} + ${by}`, enumBase, undefined, enumType)}`
+    const shared =
+      varName !== `${this.currentFunctionName}_result` &&
+      (this.programExternals.has(variable.name.toUpperCase()) ||
+        this.isLockedLocalReferenceStore(variable));
+    const advance = (by: string): string => {
+      if (enumBase !== undefined) {
+        const next = this.enumCasts(
+          `${now} + ${by}`,
+          enumBase,
+          undefined,
+          enumType,
+        );
+        return shared
+          ? this.sharedControlStore(variable, next)
+          : `${varName} = ${next}`;
+      }
+      return shared
+        ? this.sharedControlStore(variable, now, by)
         : `${varName} += ${by}`;
+    };
+    const begin = shared
+      ? this.sharedControlStore(variable, start)
+      : `${varName} = ${start}`;
     if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
@@ -15264,21 +15333,21 @@ export class CodeGenerator {
       if (stepSign === undefined && this.isSignedInteger(stmt.step)) {
         // The sign is known at run time only
         this.emit(
-          `${indent}for (${varName} = ${start}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; static_cast<LINT_t>(${stepExpr}) >= 0 ? ${reaches("<=")} : ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else if (stepSign !== undefined && stepSign < 0) {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches(">=")}; ${advance(stepExpr)}) {`,
         );
       } else {
         this.emit(
-          `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
+          `${indent}for (${begin}; ${reaches("<=")}; ${advance(stepExpr)}) {`,
         );
       }
     } else {
       // Default step is 1, ascending
       this.emit(
-        `${indent}for (${varName} = ${start}; ${reaches("<=")}; ${enumBase !== undefined ? advance("1") : `${varName}++`}) {`,
+        `${indent}for (${begin}; ${reaches("<=")}; ${enumBase !== undefined || shared ? advance("1") : `${varName}++`}) {`,
       );
     }
     this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
@@ -15295,6 +15364,35 @@ export class CodeGenerator {
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /**
+   * The store of a FOR loop's control variable that lives in a shared global,
+   * as one C++ expression: `value`, plus `by` if given, calculated before the
+   * global's lock is taken.
+   */
+  private sharedControlStore(
+    variable: VariableExpression,
+    value: string,
+    by?: string,
+  ): string {
+    const upper = variable.name.toUpperCase();
+    const tmp = `__fcv_${this.tempVarCounter++}`;
+    const store =
+      this.compositeExternals.has(upper) ||
+      this.isLockedLocalReferenceStore(variable)
+        ? this.compositeGlobalStore(variable, tmp)
+        : this.externalScalarStore(variable, tmp);
+    // Through a reference the value read is the plain C++ number
+    const control = this.controlTypeName(variable.name);
+    const base =
+      control === undefined ? undefined : this.elementaryAliasBase(control);
+    const type =
+      this.isLockedSharedReference(upper) && base !== undefined
+        ? `IEC_${canonicalElementaryName(base)}`
+        : "auto";
+    const step = by === undefined ? "" : `${tmp} += ${by}; `;
+    return `[&]() { ${type} ${tmp} = ${value}; ${step}${store} }()`;
   }
 
   /** Whether `value` has a signed integer type. */
@@ -25977,6 +26075,10 @@ export class CodeGenerator {
     /** The collision scope of `stackBlocks` (collisionScope, member-mangling.ts). */
     stackScope?: string,
   ): void {
+    varBlocks = [
+      ...this.inheritedExternalBlocks(this.currentFBName),
+      ...varBlocks,
+    ];
     const memberCollisions = collisionsIn(
       this.ast,
       this.currentFBName ?? this.currentProgramName,
@@ -26067,6 +26169,8 @@ export class CodeGenerator {
               name.toUpperCase(),
               decl.type.referenceKind,
             );
+          } else {
+            this.currentScopeVarRefKinds.delete(name.toUpperCase());
           }
           // The shared rule: a name colliding with a user type or a member
           // function of the class (see member-mangling.ts).

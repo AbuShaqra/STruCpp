@@ -35,9 +35,6 @@ END_METHOD
 METHOD PUBLIC Via : DINT
 Via := Other();
 END_METHOD
-METHOD PUBLIC ViaThis : DINT
-ViaThis := THIS.g2.a;
-END_METHOD
 METHOD PUBLIC Prop : DINT
 Prop := P;
 END_METHOD
@@ -67,6 +64,9 @@ Inherited := Cheap();
 END_METHOD
 METHOD PUBLIC InheritedG : DINT
 InheritedG := Other();
+END_METHOD
+METHOD PUBLIC Direct : DINT
+Direct := g2.a;
 END_METHOD
 METHOD PUBLIC Up : DINT
 Up := SUPER.Virt();
@@ -123,16 +123,11 @@ PROGRAM ib WITH T2 : PB;
 END_RESOURCE
 END_CONFIGURATION`;
 
-/** SOURCE without a METHOD that names g2 in a way g++ refuses. */
-const withoutMethod = (source: string, name: string): string =>
-  source.replace(new RegExp(`METHOD PUBLIC ${name} [^]*?END_METHOD\\n`), "");
-
 const build = (
   call: string,
   index = "F()",
-  source = SOURCE,
 ): { headerCode: string; cppCode: string } => {
-  const result = compile(source.replace("CALL", call).replace("INDEX", index), {
+  const result = compile(SOURCE.replace("CALL", call).replace("INDEX", index), {
     headerFileName: "generated.hpp",
   });
   expect(result.errors).toEqual([]);
@@ -154,12 +149,12 @@ describe("an index calling a METHOD (codegen)", () => {
   it.each([
     "o.Other()",
     "o.Via()",
-    "o.ViaThis()",
     "o.Prop()",
     "o.Default()",
     "s.Virt()",
     "s.InheritedG()",
     "s.Other()",
+    "s.Direct()",
     "r.Reads()",
     // A block deriving from Obj overrides it
     "o.Virt()",
@@ -202,14 +197,10 @@ describe.skipIf(!hasGpp)("an index calling a METHOD (threaded run)", () => {
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  it.each(["o.Cheap()", "o.Virt()", "o.Prop()"])(
+  it.each(["o.Cheap()", "o.Virt()", "o.Prop()", "s.Direct()"])(
     "does not deadlock two tasks: %s",
     (call) => {
-      const r = build(
-        call,
-        "F()",
-        withoutMethod(withoutMethod(SOURCE, "ViaThis"), "Hidden"),
-      );
+      const r = build(call);
       fs.writeFileSync(path.join(dir, "generated.hpp"), r.headerCode);
       fs.writeFileSync(path.join(dir, "main.cpp"), MAIN);
       fs.writeFileSync(path.join(dir, "generated.cpp"), r.cppCode);

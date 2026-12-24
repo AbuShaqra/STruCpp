@@ -154,6 +154,7 @@ import {
   orderConfigurationGlobals,
   orderGlobals,
 } from "./global-order.js";
+import { enumMemberSets, isEnumLiteralReference } from "./fb-init-stores.js";
 import { staleFbInitReads } from "./fb-init-order.js";
 import {
   enumNameClashes,
@@ -597,6 +598,14 @@ const MEASURING_FUNCTIONS = new Set([
   "LOWER_BOUND",
   "SIZEOF",
   "XSIZEOF",
+]);
+
+/** Functions whose argument is measured or addressed, not read. */
+const UNREAD_ARGUMENT_FUNCTIONS = new Set([
+  ...MEASURING_FUNCTIONS,
+  "ADR",
+  "REF",
+  "__ISVALIDREF",
 ]);
 
 /** A bare variable name (no index, member or dereference), upper-cased. */
@@ -3479,12 +3488,21 @@ export class TypeChecker {
       (owner.access === "PRIVATE"
         ? context.toUpperCase() === ownerUpper
         : this.fbLineage(context).has(ownerUpper));
-    if (inside) return true;
+    if (inside && owner.kind !== "external") return true;
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${member.toUpperCase()}`;
     if (this.unknownMemberReported.has(key)) return false;
     this.unknownMemberReported.add(key);
     const fb = `FUNCTION_BLOCK '${owner.name}'`;
+    if (inside) {
+      this.addError(
+        `'${member}' is a VAR_EXTERNAL of ${fb}: a global, not a member of an instance; write '${member}' alone`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return false;
+    }
     const message = {
       internal:
         owner.access === "PRIVATE"
@@ -18147,6 +18165,7 @@ export class TypeChecker {
     if (hasFeature(this.features, FEATURES.fb_init)) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
+    this.refuseGlobalSelfReads(ast, all, later);
     if (this.strict || this.inOutErrors) {
       const topLevel = orderGlobals(ast);
       for (const [ordered, outer] of [
@@ -18290,6 +18309,53 @@ export class TypeChecker {
       }
     }
     return true;
+  }
+
+  /**
+   * A global whose initial value reads it by name: its storage is not set yet.
+   * Its address, size and bounds are known, and a read through code is a cycle.
+   */
+  private refuseGlobalSelfReads(
+    ast: CompilationUnit,
+    { order, cycles }: GlobalOrder,
+    errors: Array<{ message: string; span: SourceSpan }>,
+  ): void {
+    const enumMembers = enumMemberSets(ast);
+    for (const { decl, name } of order) {
+      const self = name.toUpperCase();
+      if (
+        decl.initialValue === undefined ||
+        cycles.some((c) => c.length === 1 && c[0] === self)
+      ) {
+        continue;
+      }
+      let at: SourceSpan | undefined;
+      walkAST(decl.initialValue, (node) => {
+        if (at !== undefined) return false;
+        if (node.kind === "FunctionCallExpression") {
+          const callee = (node as FunctionCallExpression).functionName;
+          return UNREAD_ARGUMENT_FUNCTIONS.has(callee.toUpperCase()) &&
+            this.findUserFunction(callee) === undefined
+            ? false
+            : undefined;
+        }
+        if (node.kind !== "VariableExpression") return undefined;
+        const v = node as VariableExpression;
+        if (
+          v.name.toUpperCase() === self &&
+          !isEnumLiteralReference(v, enumMembers)
+        ) {
+          at = v.sourceSpan;
+        }
+        return undefined;
+      });
+      if (at !== undefined) {
+        errors.push({
+          message: `The initial value of global '${name}' reads '${name}' itself, which has no value yet`,
+          span: at,
+        });
+      }
+    }
   }
 
   /**
@@ -24829,6 +24895,7 @@ export class TypeChecker {
           : undefined;
         // Validate control variable type
         const controlSym = scope.lookup(stmt.controlVariable);
+        this.refusePropertyAsControl(stmt, controlSym);
         if (controlSym?.kind !== "variable") {
           this.refuseEnumValueAsVariable(
             {
@@ -25702,6 +25769,31 @@ export class TypeChecker {
         }
       });
     }
+  }
+
+  /** A PROPERTY of the enclosing block as a FOR control variable: it has no storage to count in. */
+  private refusePropertyAsControl(
+    stmt: ForStatement,
+    symbol: ReturnType<Scope["lookup"]>,
+  ): void {
+    const name = stmt.controlVariable;
+    if (
+      this.currentFBName === undefined ||
+      name.toUpperCase() === this.currentPropertyName ||
+      (symbol !== undefined &&
+        symbol !== this.symbolTables.globalScope.lookup(name)) ||
+      this.resultVariableType(name) !== undefined ||
+      this.fbPropertyDeclaration(this.currentFBName, name) === undefined
+    ) {
+      return;
+    }
+    const at = this.nameLocator?.(name, stmt.sourceSpan);
+    this.addError(
+      `FOR control variable '${at?.spelling ?? name}' is a PROPERTY, not a variable; count in a variable and assign it to the PROPERTY in the loop`,
+      stmt.sourceSpan.startLine,
+      stmt.sourceSpan.startCol,
+      stmt.sourceSpan.file,
+    );
   }
 
   /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */
