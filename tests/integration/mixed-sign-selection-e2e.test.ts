@@ -23,7 +23,7 @@ const FEATURES = (
 const TYPES =
   "TYPE ES : SINT (e0 := 0, e7 := 7); AU : UDINT; SU : UDINT(0..50); END_TYPE\n";
 const VARS =
-  "d : DINT := -1; d2 : DINT := 9; ud : UDINT := 1; l : LINT := -5; ul : ULINT := 3; i : INT := -2; u : UINT := 100; u3 : UINT := 300; dw : DWORD := 4; e : ES := ES.e7; au : AU := 6; su : SU := 6; q : LINT;";
+  "d : DINT := -1; d2 : DINT := 9; ud : UDINT := 1; ud2 : UDINT := 2; w : WORD := 16#FFF0; b : BYTE := 16#F0; s1 : SINT := -3; l : LINT := -5; ul : ULINT := 3; i : INT := -2; u : UINT := 100; u3 : UINT := 300; dw : DWORD := 4; e : ES := ES.e7; au : AU := 6; su : SU := 6; q : LINT; lr : LREAL;";
 const source = (body: string) =>
   `${TYPES}PROGRAM Main VAR r : ARRAY[0..3] OF DINT; ${VARS} END_VAR ${body} END_PROGRAM`;
 const warnings = (body: string, features?: string[]) =>
@@ -45,6 +45,26 @@ describe("messages", () => {
     expect(warnings("q := MAX(d, ud);")).toEqual([
       "MAX compares UDINT and DINT as unsigned: a negative value counts as a large UDINT; convert one of them",
     ]);
+  });
+
+  it("warns beside constants, not where the value is right", () => {
+    expect(warnings("q := MAX(ud, INT#5);", FEATURES)).toEqual([
+      "MAX mixes UDINT and INT: compared as DINT, not by value; convert one of them",
+    ]);
+    expect(warnings("q := MAX(ul, -1);", FEATURES)).toEqual([
+      "MAX mixes ULINT and a negative constant: compared as ULINT, not by value; convert one of them",
+    ]);
+    for (const body of [
+      "q := MAX(ud, 5);",
+      "q := MAX(w, i);",
+      "q := MAX(i, w);",
+      "lr := MIN(d, ud, lr);",
+    ]) {
+      expect(warnings(body, FEATURES)).toEqual([]);
+    }
+    expect(warnings("lr := MIN(d, ud, lr);")).toEqual([]);
+    expect(warnings("q := MAX(ud, INT#5);")).toEqual([]);
+    expect(warnings("q := MAX(DINT#-1, ud);")).toHaveLength(1);
   });
 
   it("refuses the mix under iec-3", () => {
@@ -105,8 +125,33 @@ describe.skipIf(!hasGpp)("values", () => {
     ],
     [
       "ABS",
-      "q := ABS(u - u3); r[0] := TO_INT(q); q := ABS(d); r[1] := TO_INT(q); q := ABS(u); r[2] := TO_INT(q); q := ABS(-ud); r[3] := TO_INT(q);",
-      "-200 1 100 1",
+      "q := ABS(u - u3); r[0] := SEL(q = 4294967096, 0, 1); q := ABS(d); r[1] := TO_INT(q); q := ABS(u); r[2] := TO_INT(q); q := ABS(ud - ud2); r[3] := SEL(q = 4294967295, 0, 1);",
+      "1 1 100 1",
+    ],
+    [
+      "a constant without a type beside an unsigned number",
+      "ud := 4000000000; q := MAX(ud, -1); r[0] := SEL(q = 4294967295, 0, 1); q := MAX(u, -1); r[1] := SEL(q = 4294967295, 0, 1); q := MIN(2 - 3, ud); r[2] := SEL(q = 4000000000, 0, 1); q := LIMIT(-5, ud, 100); r[3] := TO_INT(q);",
+      "1 1 1 100",
+    ],
+    [
+      "a constant with a type",
+      "ud := 4000000000; q := MAX(ud, INT#5); r[0] := TO_DINT(q); q := MIN(ud, INT#5); r[1] := TO_DINT(q); q := LIMIT(DINT#0, ud, DINT#100); r[2] := TO_DINT(q); q := MAX(DINT#-1, UDINT#1); r[3] := TO_DINT(q);",
+      "5 -294967296 0 1",
+    ],
+    [
+      "WORD and BYTE beside a signed number",
+      "q := MAX(w, i); r[0] := TO_DINT(q); q := MAX(i, w); r[1] := TO_DINT(q); q := MIN(w, i, i); r[2] := TO_DINT(q); q := MAX(b, s1); r[3] := TO_DINT(q);",
+      "65520 65520 -2 240",
+    ],
+    [
+      "a constant wider than 32 bits, and a REAL",
+      "q := MAX(d, ud, 5000000000); r[0] := SEL(q = 5000000000, 0, 1); q := MIN(d, ud, 5000000000); r[1] := TO_INT(q); r[2] := TO_INT(MAX(d, ud, REAL#7.0)); r[3] := TO_INT(MIN(d, ud, REAL#7.0));",
+      "1 -1 7 -1",
+    ],
+    [
+      "CASE of a sum with NOT of an enumeration",
+      "CASE (NOT e) + 0 OF -8: r[0] := 1; 248: r[0] := 2; END_CASE CASE (NOT e) + 1 OF -7: r[1] := 1; 249: r[1] := 2; END_CASE CASE (NOT e) OR ES.e0 OF -8: r[2] := 1; 248: r[2] := 2; END_CASE",
+      "2 2 2 0",
     ],
     [
       "CASE NOT of an enumeration",
@@ -115,6 +160,33 @@ describe.skipIf(!hasGpp)("values", () => {
     ],
   ])("%s, in the TwinCAT set", (name, body, expected) => {
     expect(run(`tc ${name.replace(/\W/g, "")}`, body, FEATURES)).toBe(expected);
+  });
+
+  it("takes ABS of an unsigned difference by value in the default set", () => {
+    expect(
+      run(
+        "abs default",
+        "q := ABS(u - u3); r[0] := TO_INT(q); q := ABS(ud - ud2); r[1] := SEL(ABS(u - u3) > 150, 0, 1); r[2] := TO_INT(ABS(UINT#5 - UINT#8));",
+      ),
+    ).toBe("200 1 3 0");
+  });
+
+  it("holds a wide constant beside mixed signs in the default set", () => {
+    expect(
+      run(
+        "wide default",
+        "q := MAX(d2, d2, 5000000000); r[0] := SEL(q = 5000000000, 0, 1);",
+      ),
+    ).toBe("1 0 0 0");
+  });
+
+  it("orders the values of one enumeration", () => {
+    expect(
+      run(
+        "one enumeration",
+        "r[0] := TO_INT(MAX(e, ES#e0, e)); r[1] := TO_INT(MIN(ES#e7, e, ES#e0)); r[2] := TO_INT(MAX(MAX(e, e), e, ES#e0));",
+      ),
+    ).toBe("7 0 7 0");
   });
 
   it("takes three arguments of mixed types", () => {

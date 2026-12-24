@@ -21501,16 +21501,14 @@ export class CodeGenerator {
     if (!allSame && name !== "EXPT") return;
     // Only these have runtime overloads taking arguments of different types
     const mixedOverloads =
-      MIXED_TYPE_STD_FUNCTIONS.has(name) ||
-      ((name === "MAX" || name === "MIN") &&
-        stripEnEno([...argExprs]).length === 2);
+      MIXED_TYPE_STD_FUNCTIONS.has(name) || name === "MAX" || name === "MIN";
 
     // Infer types for all arguments; a generic result left unrefined (ANY)
     // names no C++ type.
     const argTypes: (string | undefined)[] = argExprs.map((a) => {
       // An address lowered to its integer value takes that type
       if (a.value.addressInto !== undefined) return a.value.addressInto;
-      if (a.value.signedAs !== undefined) return a.value.signedAs;
+      if (a.value.selectAs !== undefined) return a.value.selectAs;
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
       const t = this.inferExprType(a.value);
@@ -21524,7 +21522,7 @@ export class CodeGenerator {
 
     // A lowered address is a raw integer: as the IECVar its type names, T deduces
     argExprs.forEach((a, i) => {
-      const signed = a.value.signedAs;
+      const signed = a.value.selectAs;
       if (signed !== undefined && args[i] !== undefined) {
         args[i] =
           `static_cast<${this.iecValueType(signed)}>(static_cast<${signed}_t>(${args[i]}))`;
@@ -22654,12 +22652,8 @@ export class CodeGenerator {
         // code, and EN/ENO of a nested call not taken as operands.
         const charCall = this.charStdCall(stdFunc, expr, args);
         if (charCall !== undefined) return charCall;
-        // An unsigned number is its own absolute value, a difference computed wide too
-        if (nameUpper === "ABS" && args.length === 1) {
-          const type = this.baseTypeName(expr.arguments[0]!.value);
-          if (type !== undefined && /^U(S|D|L)?INT$/.test(type)) {
-            return `(${args[0]!})`;
-          }
+        if (expr.unsignedAbs !== undefined) {
+          return `static_cast<${expr.unsignedAbs}_t>(${args[0]!})`;
         }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
         if (nameUpper === "MUX") this.widenMuxInputs(args, expr);

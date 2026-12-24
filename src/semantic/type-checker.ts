@@ -11470,12 +11470,40 @@ export class TypeChecker {
     return this.elementaryTypes[expr.unsignedNot];
   }
 
+  /** The type of `(NOT e) + 0`, which holds the unsigned number of the NOT. */
+  private computedUnsignedNot(expr: Expression): IECType | undefined {
+    if (expr.kind !== "BinaryExpression" || expr.enumResultCast === undefined) {
+      return undefined;
+    }
+    const find = (e: Expression): string | undefined => {
+      const inner = unparenthesized(e);
+      if (inner.unsignedNot !== undefined) return inner.unsignedNot;
+      return inner.kind === "BinaryExpression"
+        ? (find(inner.left) ?? find(inner.right))
+        : undefined;
+    };
+    const not = find(expr);
+    if (not === undefined) return undefined;
+    const bits = UNSIGNED_BITS[not] ?? 64;
+    return this.elementaryTypes[
+      bits < 32 ? "DINT" : bits === 32 ? "UDINT" : "ULINT"
+    ];
+  }
+
   /**
    * The type of a CASE selector: NOT of an enumeration is the unsigned number
    * of its base type's width (feature unsigned_not), not the enumeration.
    */
   private unsignedNotSelector(selector: Expression): IECType | undefined {
     const not = unparenthesized(selector);
+    const computed = this.computedUnsignedNot(not);
+    if (computed !== undefined) {
+      delete not.enumResultCast;
+      delete not.enumResultBase;
+      not.resolvedType = computed;
+      selector.resolvedType = computed;
+      return computed;
+    }
     if (not.unsignedNot === undefined || not.enumResultCast === undefined) {
       return selector.resolvedType;
     }
@@ -14164,6 +14192,7 @@ export class TypeChecker {
     this.checkBoundCall(expr, scope, false);
 
     this.checkMixedSignSelection(expr);
+    this.markUnsignedAbs(expr);
     this.checkMixedSignCompareCall(expr);
 
     // SEL / MUX of values of one enumeration yield that enumeration.
@@ -37781,27 +37810,23 @@ export class TypeChecker {
       return;
     }
     const args = stripEnEno([...expr.arguments]).map((a) => a.value);
-    const signedAs = this.markSignedSelection(args);
-    const nameOf = (e: Expression): string | undefined => {
-      const t = e.resolvedType;
-      return t?.typeKind === "elementary"
-        ? this.aliasBase(typeNameUtil(t)).toUpperCase()
-        : undefined;
-    };
-    const constant = (e: Expression): boolean => {
+    const comparedAs = this.markSelectionType(args);
+    // Beside a REAL all are compared as REAL
+    if (args.some((e) => /^L?REAL$/.test(this.elementaryBase(e) ?? ""))) return;
+    const nameOf = (e: Expression): string | undefined =>
+      this.elementaryBase(e);
+    const constant = (e: Expression): boolean => this.untypedInteger(e);
+    const negative = (e: Expression): boolean =>
+      (this.constantIntegerValue(e) ?? 0n) < 0n;
+    // `INT#5` is the same number in either type
+    const harmless = (e: Expression): boolean => {
       const inner = unparenthesized(e);
       return (
-        inner.kind === "LiteralExpression" ||
-        (inner.kind === "UnaryExpression" &&
-          unparenthesized(inner.operand).kind === "LiteralExpression")
-      );
-    };
-    const negative = (e: Expression): boolean => {
-      const inner = unparenthesized(e);
-      return (
-        inner.kind === "UnaryExpression" &&
-        inner.operator === "-" &&
-        unparenthesized(inner.operand).kind === "LiteralExpression"
+        comparedAs === undefined &&
+        (inner.kind === "LiteralExpression" ||
+          (inner.kind === "UnaryExpression" &&
+            unparenthesized(inner.operand).kind === "LiteralExpression")) &&
+        !negative(e)
       );
     };
     const first = args
@@ -37817,7 +37842,10 @@ export class TypeChecker {
         (o): o is { e: Expression; i: number; n: string } =>
           o.n !== undefined &&
           UNSIGNED_BITS[o.n] !== undefined &&
-          (UNSIGNED_BITS[o.n]! >= 32 || BIT_STRING_NAMES.has(o.n)),
+          (UNSIGNED_BITS[o.n]! >= 32 ||
+            (comparedAs === undefined
+              ? BIT_STRING_NAMES.has(o.n)
+              : comparedAs.startsWith("U"))),
       )
       .sort((a, b) => UNSIGNED_BITS[b.n]! - UNSIGNED_BITS[a.n]!)[0];
     if (first === undefined) return;
@@ -37825,13 +37853,19 @@ export class TypeChecker {
     const bits = UNSIGNED_BITS[unsigned]!;
     for (const [i, e] of args.entries()) {
       if (constant(e)) {
-        if (!negative(e) || bits < 64) continue;
+        if (!negative(e)) continue;
+        if (
+          comparedAs === undefined ? bits < 64 : !comparedAs.startsWith("U")
+        ) {
+          continue;
+        }
       } else {
         const n = nameOf(e);
         if (n === undefined || SIGNED_BITS[n] === undefined) continue;
-        if (SIGNED_BITS[n] > bits) continue;
+        if (SIGNED_BITS[n] > bits || harmless(e)) continue;
         // Of one width, the first operand's type is the one compared in: a signed one before a bit string
         if (
+          comparedAs === undefined &&
           SIGNED_BITS[n] === bits &&
           BIT_STRING_NAMES.has(unsigned) &&
           i < first.i
@@ -37839,13 +37873,17 @@ export class TypeChecker {
           continue;
         }
       }
-      const signedName = constant(e) ? "negative constant" : nameOf(e)!;
+      const signedName = constant(e) ? "a negative constant" : nameOf(e)!;
       const message =
-        signedAs !== undefined
-          ? `${upper} mixes ${unsigned} and ${signedName}: compared as ${signedAs}, not by value; convert one of them`
+        comparedAs !== undefined
+          ? `${upper} mixes ${unsigned} and ${signedName}: compared as ${comparedAs}, not by value; convert one of them`
           : `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
       const at = e.sourceSpan;
-      if (constant(e) || this.strict || this.inOutErrors) {
+      if (
+        (constant(e) && comparedAs === undefined) ||
+        this.strict ||
+        this.inOutErrors
+      ) {
         this.addError(message, at.startLine, at.startCol, at.file);
       } else {
         this.addWarning(message, at.startLine, at.startCol, at.file);
@@ -37855,12 +37893,13 @@ export class TypeChecker {
   }
 
   /**
-   * MAX, MIN or LIMIT of signed integers and unsigned ones (or bit strings) of
-   * 32 bits or more: all are taken in the signed type of the widest (feature
-   * same_width_comparison), which is the result's type.
+   * MAX, MIN or LIMIT of integers and bit strings of different signs, or of an
+   * unsigned one and an untyped negative constant: the type all are compared
+   * in (feature same_width_comparison), which is the result's type. Signed
+   * beside a signed operand, else unsigned; 32 bits at least.
    */
-  private markSignedSelection(args: Expression[]): "DINT" | "LINT" | undefined {
-    for (const e of args) delete e.signedAs;
+  private markSelectionType(args: Expression[]): Expression["selectAs"] {
+    for (const e of args) delete e.selectAs;
     if (
       this.strict ||
       !hasFeature(this.features, FEATURES.same_width_comparison)
@@ -37869,30 +37908,101 @@ export class TypeChecker {
     }
     let signed = false;
     let unsigned = false;
+    let mixes = false;
+    let negative = false;
     let bits = 32;
-    const variables: Expression[] = [];
+    let pastDint = false;
     for (const e of args) {
       if (e.resolvedType === undefined) return undefined;
-      if (isUntypedIntegerConstant(e)) continue;
+      if (this.untypedInteger(e)) {
+        const value = this.constantIntegerValue(e);
+        if (value === undefined) continue;
+        if (value < 0n) negative = true;
+        if (value < -2147483648n || value > 4294967295n) bits = 64;
+        else if (value > 2147483647n) pastDint = true;
+        continue;
+      }
       const base = this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return undefined;
       const width = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
       if (width === undefined) return undefined;
       if (SIGNED_BITS[base] !== undefined) signed = true;
-      else if (width >= 32) unsigned = true;
+      else {
+        unsigned = true;
+        if (width >= 32 || BIT_STRING_NAMES.has(base)) mixes = true;
+      }
       bits = Math.max(bits, width);
-      variables.push(e);
     }
-    if (!signed || !unsigned) return undefined;
-    const type = bits > 32 ? "LINT" : "DINT";
-    for (const e of variables) e.signedAs = type;
+    if (!unsigned || !(signed ? mixes : negative)) return undefined;
+    if (signed && pastDint) bits = 64;
+    const type = `${signed ? "" : "U"}${bits > 32 ? "LINT" : "DINT"}` as const;
+    for (const e of args) e.selectAs = type;
     return type;
   }
 
-  /** The result type of a call whose arguments {@link markSignedSelection} marked. */
+  /** Mark ABS of a computed unsigned integer, which TwinCAT leaves as it is. */
+  private markUnsignedAbs(expr: FunctionCallExpression): void {
+    delete expr.unsignedAbs;
+    if (
+      expr.functionName.toUpperCase() !== "ABS" ||
+      !hasFeature(this.features, FEATURES.unsigned_abs) ||
+      expr.instance ||
+      this.findUserFunction("ABS") ||
+      this.ownMethod("ABS")
+    ) {
+      return;
+    }
+    const args = stripEnEno([...expr.arguments]);
+    const value =
+      args.length === 1 ? unparenthesized(args[0]!.value) : undefined;
+    if (
+      value?.resolvedType === undefined ||
+      (value.kind !== "BinaryExpression" && value.kind !== "UnaryExpression") ||
+      this.constantOperands(value)
+    ) {
+      return;
+    }
+    const base = this.integerOrBitBase(value.resolvedType) ?? "";
+    if (/^U(?:S|D|L)?INT$/.test(base)) {
+      expr.unsignedAbs = base === "ULINT" ? "ULINT" : "UDINT";
+    }
+  }
+
+  /** Whether every operand of `e` is a constant. */
+  private constantOperands(e: Expression): boolean {
+    const stack = [e];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const inner = unparenthesized(next);
+      if (inner.kind === "BinaryExpression")
+        stack.push(inner.left, inner.right);
+      else if (inner.kind === "UnaryExpression") stack.push(inner.operand);
+      else if (this.constantOrdinal(inner) === undefined) return false;
+    }
+    return true;
+  }
+
+  /** The elementary type of `e`, through aliases and subranges. */
+  private elementaryBase(e: Expression): string | undefined {
+    const t = e.resolvedType;
+    return t?.typeKind === "elementary"
+      ? this.aliasBase(typeNameUtil(t)).toUpperCase()
+      : undefined;
+  }
+
+  /** An integer constant without a type of its own, `-1` and `2 - 3` among them. */
+  private untypedInteger(e: Expression): boolean {
+    if (isUntypedIntegerConstant(e)) return true;
+    return (
+      !(e.kind === "ParenthesizedExpression" && e.foldedConstant === true) &&
+      this.untypedConstantKind(e) !== undefined &&
+      this.constantIntegerValue(e) !== undefined
+    );
+  }
+
+  /** The result type of a call whose arguments {@link markSelectionType} marked. */
   private signedSelectionType(args: readonly Argument[]): IECType | undefined {
-    const type = args.find((a) => a.value.signedAs !== undefined)?.value
-      .signedAs;
+    const type = args.find((a) => a.value.selectAs !== undefined)?.value
+      .selectAs;
     return type === undefined ? undefined : this.elementaryTypes[type];
   }
 

@@ -2451,7 +2451,8 @@ inline auto MAX(T first, T second, U third, Args... rest) noexcept {
 // First two arguments of different types: all are compared in their common type
 template<typename T, typename V, typename U, typename... Args,
     std::enable_if_t<!std::is_same<std::decay_t<T>, std::decay_t<V>>::value, int> = 0,
-    enable_if_not_all_str<T, V, U, Args...> = 0>
+    enable_if_not_all_str<T, V, U, Args...> = 0,
+    std::enable_if_t<!detail::iec_one_enum<T, V>::value, int> = 0>
 inline auto MAX(T first, V second, U third, Args... rest) noexcept
     -> std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
         decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...> {
@@ -2482,7 +2483,8 @@ inline auto MIN(T first, T second, U third, Args... rest) noexcept {
 // First two arguments of different types: all are compared in their common type
 template<typename T, typename V, typename U, typename... Args,
     std::enable_if_t<!std::is_same<std::decay_t<T>, std::decay_t<V>>::value, int> = 0,
-    enable_if_not_all_str<T, V, U, Args...> = 0>
+    enable_if_not_all_str<T, V, U, Args...> = 0,
+    std::enable_if_t<!detail::iec_one_enum<T, V>::value, int> = 0>
 inline auto MIN(T first, V second, U third, Args... rest) noexcept
     -> std::common_type_t<decltype(iec_unwrap(first)), decltype(iec_unwrap(second)),
         decltype(iec_unwrap(third)), decltype(iec_unwrap(rest))...> {
