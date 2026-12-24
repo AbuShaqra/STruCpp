@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * What the interface a FUNCTION or METHOD returns may refer to: the instance
+ * What the interface a FUNCTION, METHOD or PROPERTY gives may refer to: the instance
  * given to one of its interface inputs, or its own instance or a member of it.
  * A caller that gives an instance returned by value, which ends with the call,
  * is left with an interface that reaches nothing.
@@ -14,8 +14,8 @@ import type {
   CompilationUnit,
   Expression,
   FunctionBlockDeclaration,
-  FunctionDeclaration,
   MethodDeclaration,
+  Statement,
   TypeReference,
   VarBlock,
 } from "../frontend/ast.js";
@@ -34,7 +34,14 @@ export interface ReturnedInstanceLookup {
   implementsInterface: (block: string, itf: string) => boolean;
 }
 
-type Pou = FunctionDeclaration | MethodDeclaration;
+/** A FUNCTION, a METHOD or the GET of a PROPERTY. */
+interface Pou {
+  kind: "FunctionDeclaration" | "MethodDeclaration";
+  name: string;
+  returnType?: TypeReference;
+  varBlocks: VarBlock[];
+  body: Statement[];
+}
 
 const PARAMETER_BLOCKS = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]);
 
@@ -66,7 +73,7 @@ function argumentsOf(
   });
 }
 
-/** Records `resultRefersTo` on the result type of each FUNCTION and METHOD that returns an interface. */
+/** Records `resultRefersTo` on the result type of each FUNCTION, METHOD and PROPERTY that gives an interface. */
 export function markReturnedInstances(
   ast: CompilationUnit,
   lookup: ReturnedInstanceLookup,
@@ -97,8 +104,20 @@ export function markReturnedInstances(
         .filter((d) => lookup.isBlock(d.type))
         .flatMap((d) => d.names.map((n) => n.toUpperCase())),
     );
-    for (const pou of fb.methods) {
-      pous.push({ pou, methods: chain.flatMap((b) => b.methods), members });
+    const methods = chain.flatMap((b) => b.methods);
+    for (const pou of fb.methods) pous.push({ pou, methods, members });
+    for (const { name, type, getter, getterMethod } of fb.properties) {
+      if (getter === undefined) continue;
+      // The METHOD that holds the body of a GET
+      const holder = declarationNamed(fb.methods, getterMethod?.toUpperCase());
+      const pou: Pou = {
+        kind: "MethodDeclaration",
+        name,
+        returnType: type,
+        varBlocks: holder?.varBlocks ?? [],
+        body: holder?.body ?? getter,
+      };
+      pous.push({ pou, methods, members });
     }
   }
   const returning = pous.filter(

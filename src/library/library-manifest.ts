@@ -257,6 +257,8 @@ export interface LibraryPropertyEntry {
   name: string;
   /** Property type (its `name` is the property's). */
   type: LibraryVarType;
+  /** As in `LibraryMethodEntry`, for GET. */
+  resultRefersTo?: string[];
   /** The property has a GET accessor. */
   get?: true;
   /** The property has a SET accessor. */

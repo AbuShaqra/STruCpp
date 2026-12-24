@@ -354,6 +354,8 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK Holder
 VAR part : F; END_VAR
 METHOD PUBLIC G : I1 G := part; END_METHOD
+PROPERTY PUBLIC Part2 : I1 GET Part2 := part; END_GET END_PROPERTY
+PROPERTY PUBLIC Part3 : I1 GET VAR x : I1; END_VAR x := part; Part3 := x; END_GET END_PROPERTY
 END_FUNCTION_BLOCK
 FUNCTION FF : F END_FUNCTION
 FUNCTION FH : Holder END_FUNCTION
@@ -389,6 +391,22 @@ FUNCTION Use : INT VAR_INPUT it : I1; END_VAR Use := it.R(); END_FUNCTION
       errorsOf(main(VARS, body), { libraries: [library(BLOCKS)] }),
     ).toEqual([message]);
   });
+
+  it.each(["q := FH().Part2;", "q := FH().Part3;", "r := Use(FH().Part2);"])(
+    "refuses the PROPERTY of a returned block: %s",
+    (body) => {
+      const on = { features: ["+call_result_access"] };
+      expect(errorsOf(BLOCKS + main(VARS, body), on)).toEqual([ENDED]);
+      expect(
+        errorsOf(main(VARS, body), { ...on, libraries: [library(BLOCKS)] }),
+      ).toEqual([ENDED]);
+      const kept = main(
+        VARS,
+        "q := h1.Part2; q := h1.Part3; r := FH().Part2.R();",
+      );
+      expect(errorsOf(BLOCKS + kept, on)).toEqual([]);
+    },
+  );
 
   it.skipIf(!hasGpp)("runs the calls whose instance lives on", () => {
     const body = `q := Same(f1); r := q.R(); q := Later(it := q); r := r + q.R();

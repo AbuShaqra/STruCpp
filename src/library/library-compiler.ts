@@ -1181,6 +1181,7 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
     name: prop.name,
     type: serializeVarType(prop.name, prop.type),
+    ...resultReferences(prop.type),
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
     ...manifestVisibility(prop),

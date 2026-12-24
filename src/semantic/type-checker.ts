@@ -28745,6 +28745,13 @@ export class TypeChecker {
       this.checkInterfaceZero(target, value);
       return;
     }
+    if (
+      this.lastResolvedScope !== undefined &&
+      this.refersToEndedInstance(value, this.lastResolvedScope)
+    ) {
+      this.refuseEndedInstance(value);
+      return;
+    }
     // `i := c.P`: binding a CONSTANT instance's interface property
     if (value.kind === "VariableExpression" && this.lastResolvedScope) {
       this.refuseConstantInterfaceProperty(value, this.lastResolvedScope);
@@ -28788,13 +28795,6 @@ export class TypeChecker {
     const mismatch = this.interfaceMismatch(target, source);
     if (mismatch !== undefined) {
       fail(mismatch);
-      return;
-    }
-    if (
-      this.lastResolvedScope !== undefined &&
-      this.refersToEndedInstance(value, this.lastResolvedScope)
-    ) {
-      this.refuseEndedInstance(value);
       return;
     }
     if (
@@ -35393,6 +35393,9 @@ export class TypeChecker {
   /** `FF().Me()`: an interface to an instance returned by value, or a member of it, which the call returns as THIS. */
   private refersToEndedInstance(value: Expression, scope: Scope): boolean {
     const v = unparenthesized(value);
+    if (v.kind === "CallResultAccessExpression") {
+      return this.givesEndedProperty(v, scope);
+    }
     if (v.kind !== "MethodCallExpression") return false;
     if (
       this.declaredCallResult(v, scope)?.resultRefersTo?.includes(
@@ -35405,6 +35408,42 @@ export class TypeChecker {
     return (
       this.refersToEndedInstance(object, scope) ||
       (this.isInstanceValue(object) && this.givesInstanceCopy(object, scope))
+    );
+  }
+
+  /** `F().P`: an interface to the instance the call returns, or a member of it, which the PROPERTY gives. */
+  private givesEndedProperty(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    const steps = value.accessChain;
+    const last = steps.at(-1);
+    if (last?.kind !== "field") return false;
+    const before = steps.slice(0, -1);
+    const owner =
+      before.length === 0
+        ? this.declaredCallResult(value.call, scope)
+        : this.callResultAccessType(
+            value,
+            before,
+            scope,
+            this.memberOrPropertyLookup,
+          );
+    if (
+      owner === undefined ||
+      this.fbPropertyType(
+        this.aliasBase(owner.name),
+        last.name,
+      )?.resultRefersTo?.includes(OWN_INSTANCE) !== true
+    ) {
+      return false;
+    }
+    const holder: Expression =
+      before.length === 0 ? value.call : { ...value, accessChain: before };
+    return (
+      this.refersToEndedInstance(holder, scope) ||
+      (this.isFbTypeName(this.aliasBase(owner.name)) &&
+        this.givesInstanceCopy(holder, scope))
     );
   }
 

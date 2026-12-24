@@ -1124,7 +1124,12 @@ export function registerLibrarySymbols(
             kind: "PropertyDeclaration" as const,
             sourceSpan: createDefaultSourceSpan(),
             name: p.name,
-            type: makeTypeRef(p.type, manifest.stringDefaultLength),
+            type: {
+              ...makeTypeRef(p.type, manifest.stringDefaultLength),
+              ...(Array.isArray(p.resultRefersTo)
+                ? { resultRefersTo: p.resultRefersTo }
+                : {}),
+            },
             visibility: p.visibility ?? ("PUBLIC" as const),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
