@@ -485,6 +485,14 @@ function withOwnNames(
   return names;
 }
 
+/** Whether `SIZEOF(X)` measures the library's own global X, the type X being another library's. */
+function measuresOwnGlobal(entry: NamePlan | undefined): boolean {
+  return (
+    entry?.globals !== undefined &&
+    entry.types?.library !== entry.globals.library
+  );
+}
+
 /** Rewrite a type-like name in `map`, including an inline-array prefix. */
 function mappedTypeName(
   map: ReadonlyMap<string, NamePlan> | undefined,
@@ -1131,7 +1139,7 @@ export function applySharedDeclarationNames(
               !arg.isDereference &&
               (arg.accessChain?.length ?? 0) === 0 &&
               !shadow.has(arg.name.toUpperCase()) &&
-              map.get(arg.name.toUpperCase())?.globals === undefined
+              !measuresOwnGlobal(map.get(arg.name.toUpperCase()))
             ) {
               arg.name = mappedTypeName(map, arg.name);
             }

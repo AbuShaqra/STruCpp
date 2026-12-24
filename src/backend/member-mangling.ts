@@ -687,6 +687,8 @@ export function memberNameCollisions(
     cpp: string;
     scope?: string;
     methodOf?: string;
+    /** A VAR_EXTERNAL: its global is reached by its qualified name. */
+    external?: true;
   };
   const cppOf = (
     scope: string,
@@ -770,7 +772,7 @@ export function memberNameCollisions(
       varBlocks
         .filter((b) => b.blockType === "VAR_EXTERNAL")
         .flatMap((b) => b.declarations.flatMap((d) => d.names)),
-    );
+    ).map((e) => ({ ...e, external: true as const }));
   const isMember = (t: string): boolean => t !== "VAR_EXTERNAL";
   const isLocal = (t: string): boolean =>
     t !== "VAR_EXTERNAL" &&
@@ -870,6 +872,7 @@ export function memberNameCollisions(
               ? o
               : undefined;
         if (plain?.scope === undefined) {
+          if (e.external === true || o.external === true) continue;
           const moved = [e, o].find(
             (x) => x.scope !== undefined && x.cpp !== x.written,
           );
