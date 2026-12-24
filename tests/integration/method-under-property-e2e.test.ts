@@ -130,6 +130,32 @@ describe("method_under_property", () => {
     expect(messages[0]).not.toMatch(/HIDDEN_IN/i);
   });
 
+  it.each([
+    ["VAR_INPUT k", "VAR Reset : INT; END_VAR VAR_INPUT k"],
+    ["VAR_INPUT k : INT;", "VAR_INPUT k : INT; Reset : INT;"],
+  ])("refuses a variable of the METHOD's name in it (%s)", (from, to) => {
+    expect(errorsOf(BASE + DERIVED.replace(from, to), TWINCAT)).toContain(
+      "Symbol 'Reset' already defined in scope 'FB_B.Reset'",
+    );
+  });
+
+  it("names the METHODs of blocks with similar names as declared", () => {
+    const more = `FUNCTION_BLOCK FB_B2 EXTENDS FB_A
+METHOD PUBLIC Reset : INT
+Reset[1] := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+    const messages = errorsOf(
+      BASE +
+        more +
+        DERIVED.replace("VAR b : FB_B;", "VAR b2 : FB_B2; b : FB_B;"),
+      TWINCAT,
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/'RESET'/i);
+  });
+
   it("keeps the refusal of both in one block", () => {
     expect(
       errorsOf(
@@ -222,6 +248,35 @@ int main() {
 
   it("reads the PROPERTY everywhere", () => {
     expect(run(BASE + DERIVED, TWINCAT, "sources")).toBe("7 77 4 4 33");
+  });
+
+  it("takes a METHOD whose body uses its result, and inline types", () => {
+    const source = DERIVED.replace(
+      /METHOD PUBLIC Reset : DINT[\s\S]*?END_METHOD/,
+      `METHOD PUBLIC Reset : I_G
+VAR e : (aa, bb); q : INT(0..4); i : INT; END_VAR
+i := Reset.Go();
+END_METHOD`,
+    );
+    const itf = `INTERFACE I_G
+METHOD Go : INT
+END_METHOD
+END_INTERFACE
+`;
+    const result = compileWith(itf + BASE + source, TWINCAT);
+    expect(result.cppCode + result.headerCode).not.toMatch(/HIDDEN_IN/i);
+    expect(run(itf + BASE + source, TWINCAT, "result")).toBe("7 77 4 4 33");
+  });
+
+  it("does the same for an ACTION", () => {
+    const source = DERIVED.replace(
+      /METHOD PUBLIC Reset : DINT[\s\S]*?END_METHOD/,
+      "ACTION Reset: o := Reset; END_ACTION",
+    ).replace(/METHOD PUBLIC Reset : BOOL[\s\S]*?END_METHOD/, "");
+    expect(run(BASE + source, TWINCAT, "action")).toBe("7 77 4 4 33");
+    expect(
+      errorsOf(BASE + source.replace("i := c;", "i := c; b.Reset();"), TWINCAT),
+    ).toEqual(["Function block 'FB_B' has no method 'Reset'"]);
   });
 
   it("does so over the PROPERTY of a library block", () => {

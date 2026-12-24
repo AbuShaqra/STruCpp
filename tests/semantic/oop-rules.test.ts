@@ -431,28 +431,24 @@ ${main("y : FA;")}`,
     ]);
   });
 
-  it("is refused for a base's PROPERTY and an ACTION", () => {
-    expect(errorsOf(derived("PROPERTY", "ACTION"), options)).toEqual([
-      "ACTION 'X' of FUNCTION_BLOCK 'FB' has the name of PROPERTY 'X' it inherits from 'FA'; rename one of them",
-    ]);
-  });
-
   // method_under_property makes it a warning
-  it("is refused or a warning for a base's PROPERTY and a METHOD", () => {
-    const source = derived("PROPERTY", "METHOD");
-    const what =
-      "METHOD 'X' of FUNCTION_BLOCK 'FB' has the name of PROPERTY 'X' it inherits from 'FA'";
-    if (options === TC) {
-      expect(errorsOf(source, options)).toEqual([]);
-      expect(warningsOf(source, options)).toContain(
-        `${what}, which hides it, so it cannot be called; rename one of them`,
-      );
-    } else {
-      expect(errorsOf(source, options)).toEqual([
-        `${what}; rename one of them`,
-      ]);
-    }
-  });
+  it.each(["METHOD", "ACTION"])(
+    "is refused or a warning for a base's PROPERTY and a %s",
+    (own) => {
+      const source = derived("PROPERTY", own);
+      const what = `${own} 'X' of FUNCTION_BLOCK 'FB' has the name of PROPERTY 'X' it inherits from 'FA'`;
+      if (options === TC) {
+        expect(errorsOf(source, options)).toEqual([]);
+        expect(warningsOf(source, options)).toContain(
+          `${what}, which hides it, so it cannot be called; rename one of them`,
+        );
+      } else {
+        expect(errorsOf(source, options)).toEqual([
+          `${what}; rename one of them`,
+        ]);
+      }
+    },
+  );
 
   // property_over_method makes it a warning
   const hides = options === TC;

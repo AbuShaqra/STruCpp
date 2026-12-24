@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A METHOD named like a PROPERTY its block inherits (feature
+ * A METHOD or ACTION named like a PROPERTY its block inherits (feature
  * method_under_property): the name stays the PROPERTY, and nothing can call
  * the METHOD. It gets a name of its own while the program is checked, so that
  * its body is checked as any other, and is left out of what is generated.
@@ -10,6 +10,7 @@
 import type {
   CompilationUnit,
   ForStatement,
+  FunctionCallExpression,
   FunctionBlockDeclaration,
   MethodDeclaration,
   VariableExpression,
@@ -79,7 +80,16 @@ function inheritedProperty(
 /** Give `method` the name `name`, with its result where its body names it. */
 function renameMethod(method: MethodDeclaration, name: string): void {
   const upper = method.name.toUpperCase();
-  for (const statement of method.body) {
+  // A variable of the METHOD's name still clashes with it
+  for (const block of method.varBlocks) {
+    for (const declaration of block.declarations) {
+      declaration.names = declaration.names.map((n) =>
+        n.toUpperCase() === upper ? name : n,
+      );
+    }
+  }
+  // In an ACTION the name is the PROPERTY
+  for (const statement of method.fromAction === true ? [] : method.body) {
     walkAST(statement, (node) => {
       if (node.kind === "VariableExpression") {
         const variable = node as VariableExpression;
@@ -95,6 +105,12 @@ function renameMethod(method: MethodDeclaration, name: string): void {
         if (loop.controlVariable.toUpperCase() === upper) {
           loop.controlVariable = name;
         }
+      } else if (node.kind === "FunctionCallExpression") {
+        // `Reset.Go()`: a call through the result
+        const call = node as FunctionCallExpression;
+        if (call.functionName.toUpperCase().startsWith(`${upper}.`)) {
+          call.functionName = name + call.functionName.slice(upper.length);
+        }
       }
     });
   }
@@ -106,7 +122,7 @@ export class HiddenMethods {
   private readonly hidden: HiddenMethod[] = [];
 
   constructor(
-    ast: CompilationUnit,
+    private readonly ast: CompilationUnit,
     libraryBlock: LibraryBlockLookup,
     warnings: CompileError[],
   ) {
@@ -115,7 +131,6 @@ export class HiddenMethods {
         const upper = method.name.toUpperCase();
         if (
           upper === "" ||
-          method.fromAction === true ||
           method.fromAccessor === true ||
           method.isAbstract ||
           declarationNamed(block.properties, upper) !== undefined
@@ -128,7 +143,7 @@ export class HiddenMethods {
         }
         const at = method.sourceSpan;
         warnings.push({
-          message: `METHOD '${method.name}' of FUNCTION_BLOCK '${block.name}' has the name of PROPERTY '${from.name}' it inherits from '${from.block}', which hides it, so it cannot be called; rename one of them`,
+          message: `${method.fromAction === true ? "ACTION" : "METHOD"} '${method.name}' of FUNCTION_BLOCK '${block.name}' has the name of PROPERTY '${from.name}' it inherits from '${from.block}', which hides it, so it cannot be called; rename one of them`,
           line: at.startLine,
           column: at.startCol,
           severity: "warning",
@@ -145,9 +160,18 @@ export class HiddenMethods {
     if (this.hidden.length === 0) return;
     for (const { block, method } of this.hidden) {
       block.methods = block.methods.filter((m) => m !== method);
+      // The TYPEs written inline in its declarations
+      const upper = method.name.toUpperCase();
+      this.ast.types = this.ast.types.filter(
+        (t) => !t.name.toUpperCase().includes(upper),
+      );
     }
+    // The longest first: one block's name can begin another's
+    const byLength = [...this.hidden].sort(
+      (a, b) => b.method.name.length - a.method.name.length,
+    );
     for (const problem of problems.flat()) {
-      for (const { method, declared } of this.hidden) {
+      for (const { method, declared } of byLength) {
         const internal = new RegExp(method.name, "gi");
         problem.message = problem.message.replace(internal, () => declared);
         if (problem.suggestion !== undefined) {
