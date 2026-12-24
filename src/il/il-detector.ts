@@ -35,12 +35,12 @@ export function maskCommentsAndStrings(source: string): string {
   return mask(source, true);
 }
 
-/** Replace every block comment with same-length spaces; strings and line comments stay. */
-export function maskBlockComments(source: string): string {
+/** Replace every comment with same-length spaces; strings stay. */
+export function maskComments(source: string): string {
   return mask(source, false);
 }
 
-function mask(source: string, everything: boolean): string {
+function mask(source: string, strings: boolean): string {
   const out: string[] = new Array<string>(source.length);
   let i = 0;
   while (i < source.length) {
@@ -58,7 +58,7 @@ function mask(source: string, everything: boolean): string {
     if (c === "/" && c2 === "/") {
       const nl = source.indexOf("\n", i);
       const stop = nl < 0 ? source.length : nl;
-      for (let k = i; k < stop; k++) out[k] = everything ? " " : source[k]!;
+      for (let k = i; k < stop; k++) out[k] = " ";
       i = stop;
       continue;
     }
@@ -73,7 +73,7 @@ function mask(source: string, everything: boolean): string {
         if (ch === quote) break;
       }
       for (let k = start; k < i; k++) {
-        out[k] = everything && source[k] !== "\n" ? " " : source[k]!;
+        out[k] = strings && source[k] !== "\n" ? " " : source[k]!;
       }
       continue;
     }
@@ -105,9 +105,8 @@ const POU_PAIRS: Array<{ open: RegExp; close: RegExp; closeText: string }> = [
 ];
 
 /**
- * Regex pattern matching the first token of an IL instruction line.
- * An IL line starts with an optional label ("name:") followed by an
- * IL operator keyword, or is just a label, or is a closing paren ")".
+ * The first token of an IL instruction line: an optional label ("name:") and
+ * an IL operator keyword.
  */
 const IL_LINE_PATTERN = new RegExp(
   `^\\s*(?:\\w+\\s*:\\s*)?(?:${[...IL_OPERATORS].join("|").replace("?", "\\?")})(?:\\s|\\(|$)`,
@@ -120,16 +119,37 @@ const LABEL_ONLY_PATTERN = /^\s*\w+\s*:\s*$/;
 /** Matches a closing paren line. */
 const CLOSE_PAREN_PATTERN = /^\s*\)\s*$/;
 
+/** The offset of the `)` that closes the `(` at `open`, strings skipped; -1 without one. */
+export function closingParen(text: string, open: number): number {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== undefined) {
+      // `$` escapes the character after it
+      if (c === "$") i++;
+      else if (c === quote) quote = undefined;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
 /**
- * Strip IL/ST comments from a line for detection purposes.
- * Removes inline (* ... *) comments and trailing // comments. Multi-line
- * (* ... *) comment tracking across lines is handled by the caller.
+ * Whether `text`, which starts at a line matching the IL pattern, is an ST
+ * statement on an instance or variable named like the operator: `r(` ... `);`
+ * over any number of lines, or `s` followed by `:=` or an access.
  */
-function stripLineComment(line: string): string {
-  return line
-    .replace(/\(\*.*?\*\)/g, "")
-    .replace(/\/\/.*$/, "")
-    .trim();
+function startsStatement(text: string): boolean {
+  const head = /^\s*(?:\w+\s*:(?!=)\s*)?\w+\??/.exec(text)?.[0].length ?? 0;
+  const next = head + text.slice(head).search(/\S/);
+  if (next < head) return false;
+  if (text[next] === "(") {
+    const close = closingParen(text, next);
+    return close >= 0 && /^\s*;/.test(text.slice(close + 1));
+  }
+  return /^(?::=|\?=|REF=|\.|\[|\^|;)/i.test(text.slice(next));
 }
 
 /**
@@ -140,50 +160,24 @@ function stripLineComment(line: string): string {
  * - Otherwise it's ST.
  */
 export function isILBody(bodyText: string): boolean {
-  const lines = bodyText.split("\n");
-  let inComment = false;
+  const body = maskCommentsAndStrings(bodyText);
   let sawLabelOnly = false;
+  let offset = 0;
 
-  for (const rawLine of lines) {
-    // Track multi-line comments
-    let line = rawLine;
-    if (inComment) {
-      const endIdx = line.indexOf("*)");
-      if (endIdx >= 0) {
-        line = line.substring(endIdx + 2);
-        inComment = false;
-      } else {
-        continue;
-      }
-    }
-
-    // Strip single-line comments
-    line = stripLineComment(line);
-
-    // Check for opening multi-line comment without close
-    const openIdx = line.indexOf("(*");
-    if (openIdx >= 0 && line.indexOf("*)", openIdx) < 0) {
-      line = line.substring(0, openIdx).trim();
-      inComment = true;
-    }
-
+  for (const rawLine of body.split("\n")) {
+    const lineStart = offset;
+    offset += rawLine.length + 1;
+    const line = rawLine.trim();
     if (line.length === 0) continue;
 
-    // ST uses `:=` for assignment; IL does not — except inside CAL formal
-    // parameter lists (`CAL fb(IN := TRUE)`), where `:=` is part of an IL
-    // construct. Disambiguate: a `:=` *before* any opening paren means
-    // top-level assignment (ST). A `:=` *after* the opening paren is the
-    // CAL-param form (IL). This catches `s := 'foo';` even though `S` is
-    // also a single-letter IL operator.
+    // `:=` before any opening paren is an assignment (ST); after it, a named
+    // parameter of a call, which IL has too (`CAL fb(IN := TRUE)`).
     const colEqIdx = line.indexOf(":=");
     if (/^[^(]*\?=/.test(line)) return false;
     const parenIdx = line.indexOf("(");
     if (colEqIdx >= 0 && (parenIdx < 0 || colEqIdx < parenIdx)) return false;
 
-    // ST statements end with semicolons; IL does not. Catch ST function
-    // calls like `func();` or `r();` here, before the IL operator pattern
-    // — otherwise single-letter operators (S, R) would false-match the
-    // identifier in `<func>(...)`.
+    // ST statements end with semicolons; IL has none.
     if (line.endsWith(";")) return false;
 
     // A label-only line is IL or ST: `start:` may introduce an ST statement
@@ -193,18 +187,15 @@ export function isILBody(bodyText: string): boolean {
       continue;
     }
 
-    // Check for IL operator pattern.
-    if (IL_LINE_PATTERN.test(line)) return true;
-    if (CLOSE_PAREN_PATTERN.test(line)) return true;
-
-    // No IL pattern, no semicolon — assume ST.
-    return false;
+    if (IL_LINE_PATTERN.test(line)) {
+      return !startsStatement(body.slice(lineStart));
+    }
+    return CLOSE_PAREN_PATTERN.test(line);
   }
 
-  // A label-only body is IL (its label has no ST statement to introduce).
-  if (sawLabelOnly) return true;
-  // Empty body — treat as ST
-  return false;
+  // A label-only body is IL (its label has no ST statement to introduce);
+  // an empty one is treated as ST.
+  return sawLabelOnly;
 }
 
 /** The 1-based line of an offset in `source`. */
@@ -240,7 +231,7 @@ export function extractPOURegions(source: string): ExtractPOURegionsResult {
   // or string literals can't trigger false positives. Offsets are preserved
   // because masking replaces ranges with same-length whitespace.
   const masked = maskCommentsAndStrings(source);
-  const uncommented = maskBlockComments(source);
+  const uncommented = maskComments(source);
   const upperMasked = masked.toUpperCase();
 
   const lineAt = lineCounter(source);

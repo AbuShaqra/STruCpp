@@ -213,6 +213,7 @@ import {
   stringBodyBeforeNul,
 } from "../literal-utils.js";
 import type { NameLocator } from "./iec3-rules.js";
+import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
 import {
   vendorOperatorArgumentError,
   vendorOperatorFeature,
@@ -1889,6 +1890,14 @@ interface PointerOperandInfo {
   targetSignature: string | undefined;
   chain: ReferenceKind[];
   canonicalBase: string;
+}
+
+/** What a variable is declared as to hold the value of an expression. */
+export interface HeldType {
+  type: AccessType;
+  inferred: IECType | undefined;
+  /** The value of an operation or a literal, no variable's or call's. */
+  calculated: boolean;
 }
 
 export class TypeChecker {
@@ -7814,6 +7823,10 @@ export class TypeChecker {
     expr: VariableExpression,
     scope: Scope,
   ): IECType | undefined {
+    if (expr.name.startsWith(ACCUMULATOR_PREFIX)) {
+      const held = this.declaredVariable(expr, scope)?.calculatedAs;
+      if (held !== undefined) return held;
+    }
     this.refuseInheritedPrivateProperty(expr, scope);
     this.refuseEnumValueSelection(expr, scope);
     this.checkSubscriptsBehindAddress(expr, scope);
@@ -11604,6 +11617,71 @@ export class TypeChecker {
   ): TypeReference | undefined {
     const symbol = scope.lookup(e.name);
     return symbol?.kind === "variable" ? symbol.declaration?.type : undefined;
+  }
+
+  /** The declaration of the variable `e` names. */
+  private declaredVariable(
+    e: VariableExpression,
+    scope: Scope,
+  ): VarDeclaration | undefined {
+    const symbol = scope.lookup(e.name);
+    return symbol?.kind === "variable" ? symbol.declaration : undefined;
+  }
+
+  /** The type under the aliases and subranges `name` stands for, upper-cased. */
+  private valueBase(name: string): string {
+    let upper = this.aliasBase(name);
+    for (let depth = 0; depth < 32; depth++) {
+      const def =
+        typeNamed(this.ast, upper)?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def?.kind !== "SubrangeDefinition") break;
+      upper = this.aliasBase(def.baseType.name);
+    }
+    return upper;
+  }
+
+  /**
+   * The type of a variable that holds the value of `expr`, in the body of
+   * block `fbName`: a variable's and a call's as declared, any other value's
+   * as inferred. `expr` is annotated and its errors are dropped: pass a copy.
+   */
+  heldType(
+    expr: Expression,
+    scope: Scope,
+    fbName: string | undefined,
+  ): HeldType | undefined {
+    this.currentFBName = fbName;
+    try {
+      const inferred = this.resolveExprType(expr, scope);
+      const value = unparenthesized(expr);
+      let declared =
+        this.accessedDeclaredType(value, scope) ??
+        this.callResultType(value, scope);
+      if (declared?.referenceKind === "reference_to") {
+        declared = dereferenced(declared);
+      }
+      if (declared !== undefined && !/^ANY(_|$)/i.test(declared.name)) {
+        return { type: declared, inferred, calculated: false };
+      }
+      if (inferred === undefined || isGenericGroupType(inferred)) {
+        return undefined;
+      }
+      const type = this.accessTypeFromIECType(inferred);
+      // The value of a subrange or alias past an operation is its base type's
+      return {
+        type:
+          inferred.typeKind === "elementary" &&
+          type.referenceKind === "none" &&
+          type.arrayDimensions === undefined
+            ? { ...type, name: this.valueBase(type.name) }
+            : type,
+        inferred,
+        calculated: true,
+      };
+    } finally {
+      this.currentFBName = undefined;
+    }
   }
 
   /** A + / - chain's address terms: count, signed net, first address, and net sign of other __XWORD terms. */

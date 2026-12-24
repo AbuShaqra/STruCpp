@@ -8,6 +8,7 @@
  * of the project structure, including VAR_GLOBAL and VAR_EXTERNAL resolution.
  */
 
+import { ACCUMULATOR_PREFIX } from "./il/il-to-st.js";
 import type {
   ReferenceKind,
   CompilationUnit,
@@ -358,6 +359,28 @@ export function toProjectVarDeclaration(
       ? { referenceChain: decl.type.referenceChain }
       : {}),
   };
+}
+
+/**
+ * Give the accumulator temporaries of IL PROGRAMs in `model` the types the
+ * analysis found (semantic/il-accumulators.ts): the model is built before it.
+ */
+export function updateAccumulatorTypes(
+  model: ProjectModel,
+  ast: CompilationUnit,
+): void {
+  for (const prog of ast.programs) {
+    const held = model.programs.get(prog.name.toUpperCase())?.varDeclarations;
+    if (held === undefined) continue;
+    for (const block of prog.varBlocks) {
+      for (const decl of block.declarations) {
+        const name = decl.names[0] ?? "";
+        if (!name.startsWith(ACCUMULATOR_PREFIX)) continue;
+        const at = held.findIndex((v) => v.name === name);
+        if (at >= 0) held[at] = toProjectVarDeclaration(name, decl, block);
+      }
+    }
+  }
 }
 
 /**

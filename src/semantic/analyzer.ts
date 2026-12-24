@@ -137,6 +137,7 @@ import {
   fbInstanceAt,
   isConstantSymbol,
 } from "./symbol-table.js";
+import { typeAccumulators } from "./il-accumulators.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
@@ -1049,6 +1050,22 @@ export class SemanticAnalyzer {
     // Before type checking, so every later pass sees the unqualified form.
     this.resolveGlobalListAccess(ast);
     this.qualifyValuesNamedAsTypes(ast);
+    typeAccumulators(
+      ast,
+      this.symbolTables,
+      () => {
+        const checker = new TypeChecker(
+          this.symbolTables,
+          this.stdRegistry,
+          false,
+          this.features,
+        );
+        checker.useUnit(ast);
+        return checker;
+      },
+      (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+    );
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
     this.validateVendorFormFeatures(ast);

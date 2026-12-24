@@ -467,6 +467,11 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /**
+   * A temporary of an IL accumulator that holds a calculation of this type:
+   * `type` is wider, as the C++ calculates (semantic/il-accumulators.ts).
+   */
+  calculatedAs?: ElementaryType;
   /** `x : BOOL R_EDGE`: the block reads the input's edge (lower-edge-inputs.ts). */
   edge?: { kind: "R_EDGE" | "F_EDGE"; span: SourceSpan };
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
