@@ -719,17 +719,31 @@ export class STParser extends CstParser {
    * alias that reaches a real compile is still an error, and says so.
    */
   public varDeclaration = this.RULE("varDeclaration", () => {
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.identifierOrKeyword),
+    // A direct variable without a name: `AT %IW6 : INT;`
+    let unnamed = false;
+    this.OPTION4({
+      GATE: () =>
+        this.LA(1).tokenType === tokens.AT &&
+        this.LA(2).tokenType === tokens.DirectAddress,
+      DEF: (): void => {
+        this.CONSUME3(tokens.AT);
+        this.CONSUME3(tokens.DirectAddress);
+        unnamed = true;
+      },
     });
-    this.OPTION(() => {
-      this.CONSUME(tokens.AT);
-      this.OR2([
-        { ALT: () => this.CONSUME(tokens.DirectAddress) },
-        { ALT: () => this.CONSUME(tokens.Identifier) },
-      ]);
-    });
+    if (this.RECORDING_PHASE || !unnamed) {
+      this.AT_LEAST_ONE_SEP({
+        SEP: tokens.Comma,
+        DEF: () => this.SUBRULE(this.identifierOrKeyword),
+      });
+      this.OPTION(() => {
+        this.CONSUME(tokens.AT);
+        this.OR2([
+          { ALT: () => this.CONSUME(tokens.DirectAddress) },
+          { ALT: () => this.CONSUME(tokens.Identifier) },
+        ]);
+      });
+    }
     this.CONSUME(tokens.Colon);
     // Optional POINTER TO prefix (for POINTER TO ARRAY[...] OF REAL etc.)
     this.OPTION5(() => {
@@ -1447,15 +1461,70 @@ export class STParser extends CstParser {
     () => {
       this.CONSUME(tokens.CONFIGURATION);
       this.CONSUME(tokens.Identifier);
-      this.MANY(() => {
-        this.OR([
-          { ALT: () => this.SUBRULE(this.varBlock) },
-          { ALT: () => this.SUBRULE(this.resourceDeclaration) },
-        ]);
+      this.MANY({
+        GATE: (): boolean =>
+          this.LA(1).tokenType !== tokens.Identifier ||
+          this.isWord(this.LA(1), "VAR_ACCESS") ||
+          this.isWord(this.LA(1), "VAR_CONFIG"),
+        DEF: (): void => {
+          this.OR([
+            { ALT: (): CstNode => this.SUBRULE(this.varBlock) },
+            { ALT: (): CstNode => this.SUBRULE(this.resourceDeclaration) },
+            // Parsed so the project model refuses them by name
+            { ALT: (): CstNode => this.SUBRULE(this.taskDeclaration) },
+            { ALT: (): CstNode => this.SUBRULE(this.programInstance) },
+            {
+              GATE: (): boolean => this.isWord(this.LA(1), "VAR_ACCESS"),
+              ALT: (): CstNode => this.SUBRULE(this.accessVarBlock),
+            },
+            {
+              GATE: (): boolean => this.isWord(this.LA(1), "VAR_CONFIG"),
+              ALT: (): CstNode => this.SUBRULE(this.configVarBlock),
+            },
+          ]);
+        },
       });
       this.CONSUME(tokens.END_CONFIGURATION);
     },
   );
+
+  /** `VAR_ACCESS name : R.p.x : INT READ_WRITE; END_VAR` (not supported). */
+  public accessVarBlock = this.RULE("accessVarBlock", () => {
+    this.CONSUME(tokens.Identifier); // VAR_ACCESS
+    this.MANY(() => {
+      this.CONSUME2(tokens.Identifier);
+      this.CONSUME(tokens.Colon);
+      this.SUBRULE(this.variable);
+      this.CONSUME2(tokens.Colon);
+      this.SUBRULE(this.dataType);
+      this.OPTION(() => this.CONSUME3(tokens.Identifier)); // READ_ONLY, READ_WRITE
+      this.CONSUME(tokens.Semicolon);
+    });
+    this.CONSUME(tokens.END_VAR);
+  });
+
+  /** `VAR_CONFIG R.p.x AT %IW2 : INT := 5; END_VAR` (not supported). */
+  public configVarBlock = this.RULE("configVarBlock", () => {
+    this.CONSUME(tokens.Identifier); // VAR_CONFIG
+    this.MANY(() => {
+      this.SUBRULE(this.variable);
+      this.OPTION(() => {
+        this.CONSUME(tokens.AT);
+        this.CONSUME(tokens.DirectAddress);
+      });
+      this.CONSUME(tokens.Colon);
+      this.OR([
+        { ALT: (): CstNode => this.SUBRULE(this.arrayType) },
+        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+      ]);
+      this.OPTION2(() => {
+        this.CONSUME(tokens.Assign);
+        this.SUBRULE(this.initializerExpression);
+      });
+      this.CONSUME(tokens.Semicolon);
+    });
+    this.CONSUME(tokens.END_VAR);
+  });
 
   /**
    * RESOURCE declaration
@@ -1499,6 +1568,13 @@ export class STParser extends CstParser {
    */
   public programInstance = this.RULE("programInstance", () => {
     this.CONSUME(tokens.PROGRAM);
+    // RETAIN and the list after the type are refused by the project model
+    this.OPTION2(() => {
+      this.OR([
+        { ALT: (): IToken => this.CONSUME(tokens.RETAIN) },
+        { ALT: (): IToken => this.CONSUME(tokens.NON_RETAIN) },
+      ]);
+    });
     this.CONSUME(tokens.Identifier);
     this.OPTION(() => {
       this.CONSUME(tokens.WITH);
@@ -1506,7 +1582,34 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.Colon);
     this.CONSUME3(tokens.Identifier);
+    this.OPTION3(() => this.SUBRULE(this.programElements));
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /** `(x := a, y => b, fb1 WITH T2)` after the type of a program instance. */
+  public programElements = this.RULE("programElements", () => {
+    this.CONSUME(tokens.LParen);
+    this.MANY_SEP({
+      SEP: tokens.Comma,
+      DEF: (): void => {
+        this.OR([
+          {
+            GATE: (): boolean => this.LA(2).tokenType === tokens.WITH,
+            ALT: (): void => {
+              this.CONSUME(tokens.Identifier);
+              this.CONSUME(tokens.WITH);
+              this.CONSUME2(tokens.Identifier);
+            },
+          },
+          {
+            ALT: (): void => {
+              this.SUBRULE(this.argument);
+            },
+          },
+        ]);
+      },
+    });
+    this.CONSUME(tokens.RParen);
   });
 
   // ==========================================================================
@@ -1827,6 +1930,7 @@ export class STParser extends CstParser {
     if (
       first !== tokens.THIS &&
       first !== tokens.SUPER &&
+      first !== tokens.DirectAddress &&
       !this.isIdentifierToken(first) &&
       !this.isIdentifierOrKeywordToken(first)
     ) {
@@ -3542,10 +3646,22 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Variable reference (with optional array subscripts and field access)
+   * Variable reference (with optional array subscripts and field access), by
+   * name or by direct address (`%IW6`)
    */
   public variable = this.RULE("variable", () => {
-    this.SUBRULE(this.identifierOrKeyword);
+    this.OR2([
+      {
+        ALT: (): void => {
+          this.SUBRULE(this.identifierOrKeyword);
+        },
+      },
+      {
+        ALT: (): void => {
+          this.CONSUME(tokens.DirectAddress);
+        },
+      },
+    ]);
     this.MANY(() => {
       this.OR([
         {

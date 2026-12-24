@@ -1732,13 +1732,67 @@ export class ASTBuilder {
       }
     }
 
+    const unsupported = this.unsupportedConfigurationForms(children);
     return {
       kind: "ConfigurationDeclaration",
       sourceSpan: nodeToSourceSpan(node),
       name,
       varBlocks,
       resources,
+      ...(unsupported.length > 0 ? { unsupported } : {}),
     };
+  }
+
+  /** The forms of a CONFIGURATION (6.8.1) that parse and have no implementation. */
+  private unsupportedConfigurationForms(
+    children: CstChildren,
+  ): NonNullable<ConfigurationDeclaration["unsupported"]> {
+    const found: NonNullable<ConfigurationDeclaration["unsupported"]> = [];
+    const refuse = (node: CstNode, message: string): void => {
+      found.push({ message, sourceSpan: nodeToSourceSpan(node) });
+    };
+    for (const node of getAllNodes(children.accessVarBlock)) {
+      refuse(node, "VAR_ACCESS is not supported");
+    }
+    for (const node of getAllNodes(children.configVarBlock)) {
+      refuse(
+        node,
+        "VAR_CONFIG is not supported; give a variable its location and initial value where it is declared",
+      );
+    }
+    const direct = [
+      ...getAllNodes(children.taskDeclaration),
+      ...getAllNodes(children.programInstance),
+    ][0];
+    if (direct !== undefined) {
+      refuse(
+        direct,
+        "A TASK or PROGRAM directly in a CONFIGURATION is not supported; declare it in a RESOURCE",
+      );
+    }
+    const instances = getAllNodes(children.resourceDeclaration).flatMap(
+      (resource) =>
+        getAllNodes((resource.children as CstChildren).programInstance),
+    );
+    for (const instance of instances) {
+      const parts = instance.children as CstChildren;
+      const name = getAllTokens(parts.Identifier)[0]?.image ?? "";
+      if (parts.RETAIN !== undefined || parts.NON_RETAIN !== undefined) {
+        const word = parts.RETAIN !== undefined ? "RETAIN" : "NON_RETAIN";
+        refuse(
+          instance,
+          `${word} of program instance '${name}' is not supported; declare the variables of the PROGRAM ${word}`,
+        );
+      }
+      const elements = getFirstNode(parts.programElements);
+      if (elements !== undefined) {
+        refuse(
+          elements,
+          `The connections of program instance '${name}' are not supported; connect the PROGRAM by VAR_EXTERNAL`,
+        );
+      }
+    }
+    return found;
   }
 
   /**
@@ -2097,6 +2151,17 @@ export class ASTBuilder {
           }
         }
       }
+    }
+
+    // `AT %IW6 : INT;`: the address is its name, until lowerDirectAddresses
+    if (
+      names.length === 0 &&
+      addressKind === "direct" &&
+      address &&
+      addressSpan
+    ) {
+      names.push(address.toUpperCase());
+      nameSpans.push(addressSpan);
     }
 
     // Init arguments of an FB instance (feature fb_init)
@@ -4167,20 +4232,23 @@ export class ASTBuilder {
    */
   buildVariableExpression(node: CstNode): VariableExpression {
     const children = node.children as CstChildren;
-    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors
+    // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors.
+    // A direct address (`%IW6`) is the name itself, and every node a field accessor.
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
-    const name = idOrKwNodes[0]
-      ? getIdentifierOrKeywordImage(idOrKwNodes[0])
-      : "";
+    const direct = getFirstToken(children.DirectAddress);
+    const firstField = direct !== undefined ? 0 : 1;
+    const name =
+      direct?.image.toUpperCase() ??
+      (idOrKwNodes[0] ? getIdentifierOrKeywordImage(idOrKwNodes[0]) : "");
 
     // Check for dereference operator (^)
     const isDereference = !!children.Caret;
 
-    // Get additional field access from identifierOrKeyword nodes (index 1+)
+    // Get additional field access from the other identifierOrKeyword nodes
     // Also include IntegerLiteral tokens for bit access (var.0, var.31)
     const allIntLiterals = getAllTokens(children.IntegerLiteral);
     const fieldAccess: string[] = [];
-    for (let i = 1; i < idOrKwNodes.length; i++) {
+    for (let i = firstField; i < idOrKwNodes.length; i++) {
       const node = idOrKwNodes[i];
       if (node) fieldAccess.push(getIdentifierOrKeywordImage(node));
     }
@@ -4198,7 +4266,7 @@ export class ASTBuilder {
 
     // Build ordered access chain by sorting markers by source position.
     // This preserves the interleaving of field accesses, subscripts, and dereferences.
-    const accessChain = this.buildAccessChain(children);
+    const accessChain = this.buildAccessChain(children, firstField);
 
     const varExpr: VariableExpression = {
       kind: "VariableExpression",

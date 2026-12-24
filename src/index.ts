@@ -112,6 +112,7 @@ import {
   strictEnumPragmas,
 } from "./semantic/qualified-only.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
+import { lowerDirectAddresses } from "./semantic/lower-direct-addresses.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import {
   isInputDefaultFunction,
@@ -2944,6 +2945,17 @@ function runPipeline(
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
     const loweringErrors = [
       ...namespaceErrors,
+      // Before the operators, which look up the variable an argument names
+      ...lowerDirectAddresses(ast, (address, span) => {
+        if (!iec3Rules) return;
+        warnings.push({
+          message: `The direct address ${address} in a body is deprecated in IEC 61131-3 Ed. 3; declare a variable AT ${address} and use its name`,
+          line: span.startLine,
+          column: span.startCol,
+          severity: "warning",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+      }),
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
       ...lowerAnyInputs(
         ast,
