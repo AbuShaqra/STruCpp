@@ -7,6 +7,7 @@
  * Builds symbol tables, performs type checking, and validates IEC semantics.
  */
 
+import { retainedAddresses, retainKeyword } from "./retained-addresses.js";
 import type { SubrangeDefinition } from "../frontend/ast.js";
 import { canonicalElementaryName } from "./type-utils.js";
 import { INTEGER_RANGES } from "./integer-ranges.js";
@@ -3910,6 +3911,10 @@ export class SemanticAnalyzer {
     // An integer division or MOD by the constant 0
     this.validateConstantZeroDivisors([ast]);
 
+    for (const { message, span } of retainedAddresses(ast, this.symbolTables)) {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
 
@@ -6321,7 +6326,7 @@ export class SemanticAnalyzer {
     // no single intent left to validate the rest against. ------------------
     if (block.isRetain && block.isConstant) {
       this.addError(
-        "Variable cannot be both RETAIN and CONSTANT",
+        `Variable cannot be both ${retainKeyword(block)} and CONSTANT`,
         block.sourceSpan.startLine,
         block.sourceSpan.startCol,
         block.sourceSpan.file,
@@ -6331,7 +6336,7 @@ export class SemanticAnalyzer {
 
     if (block.isNonRetain && block.isRetain) {
       this.addError(
-        "Variable cannot be both RETAIN and NON_RETAIN",
+        `Variable cannot be both ${retainKeyword(block)} and NON_RETAIN`,
         block.sourceSpan.startLine,
         block.sourceSpan.startCol,
         block.sourceSpan.file,
@@ -6409,7 +6414,7 @@ export class SemanticAnalyzer {
           // owning FB's, and a method-level RETAIN reported against the FB
           // name reads as a lie — RETAIN on the FB's own VAR is legal. The
           // source span points at the offending block.
-          "RETAIN is not allowed in a FUNCTION or METHOD: there is no instance, so the variables have nothing to retain",
+          `${retainKeyword(block)} is not allowed in a FUNCTION or METHOD: there is no instance, so the variables have nothing to retain`,
           block.sourceSpan.startLine,
           block.sourceSpan.startCol,
           block.sourceSpan.file,
@@ -6434,7 +6439,7 @@ export class SemanticAnalyzer {
 
       if (invalidRetainTypes.includes(blockType)) {
         this.addError(
-          `${blockType} cannot be RETAIN`,
+          `${blockType} cannot be ${retainKeyword(block)}`,
           block.sourceSpan.startLine,
           block.sourceSpan.startCol,
           block.sourceSpan.file,

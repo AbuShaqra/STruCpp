@@ -597,6 +597,9 @@ export function generateDebugTable(
   const addLeaf = (
     path: string,
     cppExpr: string,
+  /** Said of a retained variable that holds an address. */
+  const notKept = (): string =>
+    (leafFlags & LEAF_FLAG_RETAIN) !== 0 ? " RETAIN does not keep it." : "";
     iecName: string,
     flags: number,
     /** A STRING / WSTRING leaf's capacity when it is not 254 (LEAF_FLAG_SIZED_STRING). */
@@ -1252,7 +1255,7 @@ export function generateDebugTable(
         path,
         reason:
           `${REFERENCE_KIND_TEXT[typeRef.referenceKind] ?? "reference"} holds an ` +
-          `address, which the debugger cannot show or write.`,
+          `address, which the debugger cannot show or write.${notKept()}`,
       });
       return;
     }
@@ -1263,7 +1266,10 @@ export function generateDebugTable(
         typeRef.elementReferenceChain?.[0] ??
         aliasReferenceKind(typeRef.elementTypeName);
       if (elementKind !== undefined) {
-        skip({ path, reason: arrayOfReferencesReason(elementKind) });
+        skip({
+          path,
+          reason: arrayOfReferencesReason(elementKind) + notKept(),
+        });
         return;
       }
       const elementLength = {
@@ -1345,7 +1351,7 @@ export function generateDebugTable(
         path,
         reason:
           `${REFERENCE_KIND_TEXT.interface} (${typeRef.name}) holds an ` +
-          `address, which the debugger cannot show or write.`,
+          `address, which the debugger cannot show or write.${notKept()}`,
       });
       return;
     }
@@ -1394,7 +1400,10 @@ export function generateDebugTable(
             ? ownKind
             : aliasReferenceKind(def.elementType.name);
         if (elementKind !== undefined) {
-          skip({ path, reason: arrayOfReferencesReason(elementKind) });
+          skip({
+            path,
+            reason: arrayOfReferencesReason(elementKind) + notKept(),
+          });
           return;
         }
         // TYPE MyArr: ARRAY[0..9] OF INT; END_TYPE
