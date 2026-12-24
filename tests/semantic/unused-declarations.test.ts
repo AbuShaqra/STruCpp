@@ -125,13 +125,8 @@ describe("errors in declarations no PROGRAM uses", () => {
     expect(r.warnings).toEqual([UNDECLARED + note("FUNCTION_BLOCK 'A'")]);
   });
 
-  it("changes nothing without a PROGRAM, or for a syntax error", () => {
+  it("changes nothing without a PROGRAM", () => {
     expect(check(A).errors).toEqual([UNDECLARED]);
-    expect(
-      check(
-        `FUNCTION_BLOCK A\nVAR i : INT; END_VAR\ni := ;\nEND_FUNCTION_BLOCK\n${program()}`,
-      ).errors,
-    ).not.toEqual([]);
   });
 
   it("takes no declaration for unused where a syntax error may hide its use", () => {
