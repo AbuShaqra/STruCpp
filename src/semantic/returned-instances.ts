@@ -31,6 +31,7 @@ export interface ReturnedInstanceLookup {
   libraryFunction: (
     name: string,
   ) => { result: TypeReference; parameters: string[] } | undefined;
+  implementsInterface: (block: string, itf: string) => boolean;
 }
 
 type Pou = FunctionDeclaration | MethodDeclaration;
@@ -115,6 +116,23 @@ export function markReturnedInstances(
         type.resultRefersTo = names;
         changed = true;
       }
+    }
+  }
+  // Called through an INTERFACE: what the METHOD of any block that implements it returns
+  for (const itf of ast.interfaces) {
+    if (itf.library !== undefined) continue;
+    for (const { name, returnType } of itf.methods) {
+      if (returnType === undefined || !lookup.isInterface(returnType)) continue;
+      const names = new Set<string>();
+      for (const fb of ast.functionBlocks) {
+        const refersTo = declarationNamed(fb.methods, name.toUpperCase())
+          ?.returnType?.resultRefersTo;
+        if (refersTo && lookup.implementsInterface(fb.name, itf.name)) {
+          refersTo.forEach((n) => names.add(n));
+        }
+      }
+      if (names.size > 0) returnType.resultRefersTo = [...names].sort();
+      else delete returnType.resultRefersTo;
     }
   }
 }

@@ -35325,6 +35325,8 @@ export class TypeChecker {
               parameters: fn.parameters.map((p) => p.name),
             };
       },
+      implementsInterface: (block, itf) =>
+        this.interfaceMismatch(itf, block) === undefined,
     });
   }
 
