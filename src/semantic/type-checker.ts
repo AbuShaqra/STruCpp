@@ -185,6 +185,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  signedComputeType,
   isEnEnoArgument,
   isEnoArgument,
   isNegation,
@@ -14121,6 +14122,11 @@ export class TypeChecker {
     type: IECType,
   ): IECType | undefined {
     delete expr.signedNegation;
+    delete expr.signedAs;
+    if (expr.operator === "-") {
+      const signed = this.signedNarrowType(expr);
+      if (signed !== undefined) expr.signedAs = signed;
+    }
     if (
       expr.operator !== "-" ||
       !hasFeature(this.features, FEATURES.signed_negation) ||
@@ -17586,6 +17592,7 @@ export class TypeChecker {
     this.checkBoundCall(expr, scope, false);
 
     this.checkMixedSignSelection(expr);
+    this.markComputedSelection(expr);
     this.markUnsignedAbs(expr);
     this.checkMixedSignCompareCall(expr);
     this.checkLintConstantCall(expr);
@@ -46898,7 +46905,10 @@ export class TypeChecker {
    * beside a signed operand, else unsigned; 32 bits at least.
    */
   private markSelectionType(args: Expression[]): Expression["selectAs"] {
-    for (const e of args) delete e.selectAs;
+    for (const e of args) {
+      delete e.selectAs;
+      this.computedSelections.delete(e);
+    }
     if (
       this.strict ||
       !hasFeature(this.features, FEATURES.same_width_comparison)
@@ -46922,9 +46932,8 @@ export class TypeChecker {
         continue;
       }
       // A division of mixed signs is signed
-      const base = dividesMixedSigns(e)
-        ? "LINT"
-        : this.integerOrBitBase(e.resolvedType);
+      const base =
+        signedComputeType(e) ?? this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return undefined;
       const width = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
       if (width === undefined) return undefined;
@@ -46940,6 +46949,95 @@ export class TypeChecker {
     const type = `${signed ? "" : "U"}${bits > 32 ? "LINT" : "DINT"}` as const;
     for (const e of args) e.selectAs = type;
     return type;
+  }
+
+  /** Arguments that {@link markComputedSelection} marked: the call keeps its checked type. */
+  private computedSelections = new WeakSet<Expression>();
+
+  /**
+   * SEL, MUX, MAX, MIN or LIMIT of `us - 5` and other integers: the inputs are
+   * taken in a signed type that holds all of them, so that a negative one
+   * keeps its value. No type holds a ULINT too: that warns.
+   */
+  private markComputedSelection(expr: FunctionCallExpression): void {
+    delete expr.signedAs;
+    const upper = expr.functionName.toUpperCase();
+    const selects = upper === "SEL" || upper === "MUX";
+    if (
+      (!selects &&
+        upper !== "MAX" &&
+        upper !== "MIN" &&
+        upper !== "LIMIT" &&
+        upper !== "MOVE") ||
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return;
+    }
+    const all = stripEnEno([...expr.arguments]);
+    const args = (selects ? selectedInputs(all) : all).map((a) => a.value);
+    if (selects) for (const e of args) delete e.selectAs;
+    if (args.some((e) => e.selectAs !== undefined)) return;
+    const computed = args.find((e) => signedComputeType(e) !== undefined);
+    if (computed === undefined) return;
+    if (upper === "MOVE") {
+      expr.signedAs = signedComputeType(computed)!;
+      return;
+    }
+    let type: "DINT" | "LINT" = "DINT";
+    for (const e of args) {
+      const signed = signedComputeType(e);
+      if (signed !== undefined) {
+        if (signed === "LINT") type = "LINT";
+        continue;
+      }
+      if (this.untypedInteger(e)) {
+        const value = this.constantIntegerValue(e) ?? 0n;
+        if (value > IEC_LINT_MAX) return;
+        if (value < -2147483648n || value > 2147483647n) type = "LINT";
+        continue;
+      }
+      const base =
+        e.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(e.resolvedType);
+      if (base === undefined) return;
+      const unsigned = UNSIGNED_BITS[base];
+      if (unsigned === 64) {
+        this.warnComputedSelection(expr, base, computed);
+        return;
+      }
+      // With unsigned_arithmetic both are 32 bits signed
+      if (
+        unsigned === 32 &&
+        hasFeature(this.features, FEATURES.unsigned_arithmetic)
+      ) {
+        continue;
+      }
+      if (unsigned === 32 || SIGNED_BITS[base] === 64) type = "LINT";
+    }
+    for (const e of args) {
+      e.selectAs = type;
+      this.computedSelections.add(e);
+    }
+    expr.signedAs = type;
+  }
+
+  private warnComputedSelection(
+    expr: FunctionCallExpression,
+    unsigned: string,
+    computed: Expression,
+  ): void {
+    if (this.mixedSignCompareReported.has(expr)) return;
+    this.mixedSignCompareReported.add(expr);
+    const at = computed.sourceSpan;
+    this.addWarning(
+      `${expr.functionName.toUpperCase()} takes a computed value that may be negative as ${unsigned}, where it counts as a large number; convert one of them`,
+      at.startLine,
+      at.startCol,
+      at.file,
+    );
   }
 
   /** Mark ABS of a computed unsigned integer, which TwinCAT leaves as it is. */
@@ -47008,8 +47106,10 @@ export class TypeChecker {
 
   /** The result type of a call whose arguments {@link markSelectionType} marked. */
   private signedSelectionType(args: readonly Argument[]): IECType | undefined {
-    const type = args.find((a) => a.value.selectAs !== undefined)?.value
-      .selectAs;
+    const type = args.find(
+      (a) =>
+        a.value.selectAs !== undefined && !this.computedSelections.has(a.value),
+    )?.value.selectAs;
     return type === undefined ? undefined : this.elementaryTypes[type];
   }
 
@@ -47020,7 +47120,15 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     delete stmt.compareAs;
-    if (!hasFeature(this.features, FEATURES.same_width_comparison)) return;
+    if (!hasFeature(this.features, FEATURES.same_width_comparison)) {
+      if (
+        UNSIGNED_BITS[this.integerOrBitBase(control) ?? ""] === 32 &&
+        signedComputeType(stmt.end) !== undefined
+      ) {
+        stmt.compareAs = "LINT";
+      }
+      return;
+    }
     const variable: VariableExpression = {
       kind: "VariableExpression",
       sourceSpan: stmt.sourceSpan,
@@ -47066,10 +47174,51 @@ export class TypeChecker {
      * negative constant too, and a typed literal as a variable.
      */
     sameWidth = false,
-  ): { unsigned: string; signed: string; at: Expression } | undefined {
+  ): MixedSignPair | undefined {
+    return this.typedSignPair(a, b, sameWidth) ?? this.computedSignPair(a, b);
+  }
+
+  /** `us - 5` and a UDINT: a signed number in C++ that was checked as unsigned beside a type as wide or wider. */
+  private computedSignPair(
+    a: Expression,
+    b: Expression,
+  ): MixedSignPair | undefined {
+    for (const [one, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const signed = signedComputeType(other);
+      const type = one.resolvedType;
+      if (
+        signed === undefined ||
+        type === undefined ||
+        signedComputeType(one) !== undefined ||
+        this.untypedInteger(one)
+      ) {
+        continue;
+      }
+      const unsigned = this.integerOrBitBase(type) ?? "";
+      if ((UNSIGNED_BITS[unsigned] ?? 0) < SIGNED_BITS[signed]!) continue;
+      return {
+        unsigned,
+        signed: `signed ${signed}`,
+        at: other,
+        computed: true,
+      };
+    }
+    return undefined;
+  }
+
+  /** {@link mixedSignPair} by the operands' checked types. */
+  private typedSignPair(
+    a: Expression,
+    b: Expression,
+    sameWidth: boolean,
+  ): MixedSignPair | undefined {
     const nameOf = (e: Expression): string | undefined => {
       const t = e.resolvedType;
-      if (sameWidth && dividesMixedSigns(e)) return "LINT";
+      const computed = sameWidth ? signedComputeType(e) : undefined;
+      if (computed !== undefined) return computed;
       if (t?.typeKind === "elementary") {
         return this.subrangeAsBase(typeNameUtil(t))?.toUpperCase();
       }
@@ -47191,7 +47340,9 @@ export class TypeChecker {
       expr.compareAs = sameWidthType(pair);
     } else if (wide) expr.compareAs = "LINT";
     else expr.compareByValue = pair.at === expr.left ? "right" : "left";
-    if (this.mixedSignCompareReported.has(expr)) return;
+    if (pair.computed === true || this.mixedSignCompareReported.has(expr)) {
+      return;
+    }
     this.mixedSignCompareReported.add(expr);
     const message = `'${expr.operator}' mixes unsigned ${pair.unsigned} and ${pair.signed}: compared ${sameWidth ? `as ${expr.compareAs}, not by value` : `by value${wide ? " as LINT" : ""}`}; convert one of them`;
     const at = pair.at.sourceSpan;
@@ -47209,7 +47360,7 @@ export class TypeChecker {
   private mixedSignDivisionPair(
     left: Expression,
     right: Expression,
-  ): { unsigned: string; signed: string; at: Expression } | undefined {
+  ): MixedSignPair | undefined {
     const pair = this.mixedSignPair(left, right);
     if (pair !== undefined) {
       // `ul / K` of a constant K that is not negative: divided unsigned, by value
@@ -47247,6 +47398,19 @@ export class TypeChecker {
    * so nothing warns.
    */
   private checkMixedSignDivision(expr: BinaryExpression): void {
+    delete expr.signedAs;
+    this.markMixedSignArithmetic(expr);
+    if (
+      expr.addressArithmetic === true ||
+      !["+", "-", "*", "/", "MOD"].includes(expr.operator)
+    ) {
+      return;
+    }
+    const signed = this.signedNarrowType(expr);
+    if (signed !== undefined) expr.signedAs = signed;
+  }
+
+  private markMixedSignArithmetic(expr: BinaryExpression): void {
     delete expr.divideAs;
     delete expr.divideByValue;
     // An address and an offset, whose types may be the target's and UDINT
@@ -47261,6 +47425,13 @@ export class TypeChecker {
     }
     this.markNarrowUnsigned(expr);
     if (this.markSignedUdint(expr)) return;
+    if (
+      ["+", "-", "*"].includes(expr.operator) &&
+      this.joinsNegativeConstant(expr.left, expr.right)
+    ) {
+      expr.divideAs = "LINT";
+      return;
+    }
     if (expr.operator === "*") {
       if (
         this.multipliesMixedSigns(expr.left, expr.right) ||
@@ -47293,6 +47464,59 @@ export class TypeChecker {
       expr.divideByValue = pair.at === expr.left ? "right" : "left";
     }
     this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  /** `-1 + ud`: a UDINT or DWORD and an untyped negative constant. */
+  private joinsNegativeConstant(left: Expression, right: Expression): boolean {
+    const pair = this.mixedSignDivisionPair(left, right);
+    return (
+      pair !== undefined &&
+      UNSIGNED_BITS[pair.unsigned] === 32 &&
+      (untypedIntegerConstant(pair.at)?.value ?? 0n) < 0n
+    );
+  }
+
+  /**
+   * The signed type of integer arithmetic whose operands are of 8 or 16
+   * unsigned bits, or constants, and which may be below 0: computed by value
+   * (DINT, or LINT beside one) without the feature unsigned_arithmetic.
+   */
+  private signedNarrowType(
+    expr: BinaryExpression | UnaryExpression,
+  ): "DINT" | "LINT" | undefined {
+    if (
+      hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+      dividesMixedSigns(expr)
+    ) {
+      return undefined;
+    }
+    let type: "DINT" | "LINT" = "DINT";
+    let narrow = false;
+    let below = expr.operator === "-";
+    const operands =
+      expr.kind === "UnaryExpression"
+        ? [expr.operand]
+        : [expr.left, expr.right];
+    for (const e of operands) {
+      const constant = untypedIntegerConstant(e)?.value;
+      if (constant !== undefined) {
+        below ||= constant < 0n;
+        continue;
+      }
+      const signed = signedComputeType(e);
+      if (signed !== undefined) {
+        if (signed === "LINT") type = signed;
+        narrow = below = true;
+        continue;
+      }
+      const base =
+        e.resolvedType === undefined
+          ? undefined
+          : this.integerOrBitBase(e.resolvedType);
+      if ((UNSIGNED_BITS[base ?? ""] ?? 64) > 16) return undefined;
+      narrow = true;
+    }
+    return narrow && below ? type : undefined;
   }
 
   /** `d - 5000000000`: `+ - * /` or MOD of an integer and an untyped constant past its 32 bits, computed as LINT. */
@@ -47345,21 +47569,17 @@ export class TypeChecker {
     let signed = false;
     let constant = false;
     for (const e of [expr.left, expr.right]) {
-      if (dividesMixedSigns(e)) return false;
+      if (signedComputeType(e) === "LINT") return false;
       if (untypedIntegerConstant(e) !== undefined) {
         constant = true;
         continue;
       }
-      const inner = unparenthesized(e);
       const base =
         e.resolvedType === undefined
           ? undefined
           : this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return false;
-      if (
-        inner.kind === "BinaryExpression" &&
-        inner.narrowUnsignedAs === "DINT"
-      ) {
+      if (signedComputeType(e) !== undefined) {
         signed = true;
         continue;
       }
@@ -47392,32 +47612,49 @@ export class TypeChecker {
     }
     const operands = [expr.left, expr.right];
     // 64 bits already: `5000000000 - u - u2`
-    if (operands.some(dividesMixedSigns)) return;
+    if (operands.some((e) => signedComputeType(e) === "LINT")) return;
     const marked = operands.map(isNarrowUnsigned);
-    if (!marked.includes(true) && !["-", "*"].includes(expr.operator)) return;
+    const computed = marked.includes(true);
+    if (compares && !computed) return;
     let variables = 0;
+    let unsigned = computed;
+    let signed = false;
     for (const [i, e] of operands.entries()) {
       if (marked[i] === true) {
         variables++;
         continue;
       }
       if (untypedIntegerConstant(e) !== undefined) continue;
+      // `us - s - us2` stays signed
+      if (signedComputeType(e) !== undefined) {
+        unsigned = signed = true;
+        continue;
+      }
       const base =
         e.resolvedType === undefined
           ? undefined
           : this.integerOrBitBase(e.resolvedType);
       if (base === undefined) return;
-      const signed = SIGNED_BITS[base];
-      if (signed !== undefined) {
-        if (signed > 32 || !marked.includes(true)) return;
-        if (compares) expr.compareAs = "DINT";
-        else expr.narrowUnsignedAs = "DINT";
-        return;
+      const bits = SIGNED_BITS[base];
+      if (bits !== undefined) {
+        if (bits > 32) return;
+        signed = true;
+        continue;
       }
       if (compares || UNSIGNED_BITS[base]! > 16) return;
+      unsigned = true;
       if (this.constantOrdinal(e) === undefined) variables++;
     }
-    if (variables > 0 && !compares) expr.narrowUnsignedAs = "UDINT";
+    if (signed) {
+      if (compares) expr.compareAs = "DINT";
+      else if (unsigned) expr.narrowUnsignedAs = "DINT";
+    } else if (
+      variables > 0 &&
+      !compares &&
+      (computed || expr.operator === "-" || expr.operator === "*")
+    ) {
+      expr.narrowUnsignedAs = "UDINT";
+    }
   }
 
   /** AND/OR/XOR of an unsigned operand of at most 32 bits and a signed one: an unsigned result (feature unsigned_arithmetic). */
@@ -47486,9 +47723,10 @@ export class TypeChecker {
   private reportMixedSignDivision(
     expr: Expression,
     name: string,
-    pair: { unsigned: string; signed: string; at: Expression },
+    pair: MixedSignPair,
   ): void {
     if (
+      pair.computed === true ||
       UNSIGNED_BITS[pair.unsigned]! < 64 ||
       this.mixedSignDivisionReported.has(expr)
     ) {
@@ -47616,6 +47854,7 @@ export class TypeChecker {
         this.warnConstantPastLint(expr, upper, found, "compared by value");
         return;
       }
+      if (pair.computed === true) continue;
       if (this.mixedSignCompareReported.has(expr)) return;
       this.mixedSignCompareReported.add(expr);
       const message = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value; convert one of them`;
@@ -51460,7 +51699,13 @@ export class TypeChecker {
       (types.size === 0 ? integerLiteral : INTEGER_STORAGE[only] !== undefined);
     const values = args.map((a) => a.value);
     const widens = values.some((value) =>
-      values.some((other) => this.takesWideConstant(value, other)),
+      values.some(
+        (other) =>
+          this.takesWideConstant(value, other) ||
+          (["+", "-", "*"].includes(operator) &&
+            !hasFeature(this.features, FEATURES.unsigned_arithmetic) &&
+            this.joinsNegativeConstant(value, other)),
+      ),
     );
     if (
       !mixedDivision &&
@@ -53163,6 +53408,15 @@ function storedName(target: Expression): string {
   return target.kind === "VariableExpression"
     ? [target.name, ...target.fieldAccess].join(".")
     : "the target";
+}
+
+/** An unsigned operand and a signed one no wider: the unsigned type, the other's description and node. */
+interface MixedSignPair {
+  unsigned: string;
+  signed: string;
+  at: Expression;
+  /** The signed one was checked as unsigned (`us - 5`): computed by value without a report. */
+  computed?: true;
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */

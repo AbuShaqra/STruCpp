@@ -834,6 +834,29 @@ export function dividesMixedSigns(expr: Expression): boolean {
   }
 }
 
+/** The signed type an integer operation has in C++, whatever unsigned type it was checked as. */
+export function signedComputeType(
+  expr: Expression,
+): "DINT" | "LINT" | undefined {
+  if (dividesMixedSigns(expr)) return "LINT";
+  const inner = withoutParentheses(expr);
+  if (inner.signedAs !== undefined) return inner.signedAs;
+  switch (inner.kind) {
+    case "BinaryExpression":
+      return inner.narrowUnsignedAs === "DINT" ? "DINT" : undefined;
+    case "UnaryExpression":
+      return inner.operator === "NOT"
+        ? undefined
+        : signedComputeType(inner.operand);
+    case "FunctionCallExpression":
+      return inner.comparisonOperator === undefined
+        ? undefined
+        : signedComputeType(inner.comparisonOperator);
+    default:
+      return undefined;
+  }
+}
+
 /** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
 export function isNarrowUnsigned(expr: Expression): boolean {
   const inner = withoutParentheses(expr);

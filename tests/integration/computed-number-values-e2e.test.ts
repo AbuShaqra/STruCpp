@@ -29,6 +29,10 @@ const IEC3: Options = { dialect: "iec-3" };
 const DECLARATIONS = `
 TYPE Grouped : STRUCT f : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_STRUCT; END_TYPE
 TYPE Wide : STRUCT f : LINT := 5000000000 - DINT#3 - DINT#1; END_STRUCT; END_TYPE
+TYPE Alias : USINT; END_TYPE
+TYPE SignedDefaults : STRUCT
+f : LINT := UDINT#3 * -1; g : BOOL := USINT#1 - USINT#3 < UDINT#0; h : LINT := MIN(USINT#1 - USINT#3, UDINT#0);
+END_STRUCT; END_TYPE
 VAR_GLOBAL CONSTANT GroupedConst : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_VAR
 FUNCTION Product : LREAL
 VAR_INPUT a : LREAL; b : REAL; END_VAR
@@ -47,6 +51,7 @@ const VARIABLES = `
 y : LREAL := 3.0; x : REAL := 2.0; k : INT := 3; j : INT := 4; t : TIME := T#2s;
 d : DINT := -3; ul : ULINT := 7; w1 : WORD := 16#FF; w3 : WORD := 16#0F;
 grouped : Grouped; local : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); sc : Scaler;
+alias1 : Alias := 1; signedDefaults : SignedDefaults; ulz : ULINT;
 wide : Wide; wideLocal : LINT := 5000000000 - DINT#3 - DINT#1;
 ud3 : UDINT := 3; ud0 : UDINT; ul3 : ULINT := 3; dw0 : DWORD; w0 : WORD; u0 : UINT;
 d3 : DINT := 3; d1 : DINT := 1; i2 : INT := 2; ud5 : UDINT := 5;
@@ -283,6 +288,137 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.R.get(); }`,
       expect(out.trim()).toBe("1");
     },
   );
+
+  it.each([SETS[0], SETS[2]])(
+    "a narrow unsigned difference below 0 is a signed value, %s set",
+    (_, opts) => {
+      const compared = check(
+        "BOOL",
+        [
+          ["us1 - us3 < ud0", 1],
+          ["ud0 > us1 - us3", 1],
+          ["us1 - us3 < ulz", 1],
+          ["(us1 - us3) * 2 < ud0", 1],
+          ["-us1 < ud0", 1],
+          ["alias1 - us3 < ud0", 1],
+          ["LT(us1 - us3, u0)", 1],
+          ["LT(us1 - us3, ud0)", 1],
+          ["LT(u0 - 5, ud0)", 1],
+          ["GE(us1 - us3, u0)", 0],
+          ["MIN(us1 - us3, u0) < ud0", 1],
+          ["signedDefaults.g", 1],
+          ["us1 + us3 > ud0", 1],
+        ],
+        opts,
+      );
+      expect(compared).toEqual([]);
+      check(
+        "LINT",
+        [
+          ["MAX(us1 - us3, u0)", 0],
+          ["MIN(us1 - us3, u0)", -2],
+          ["MUX(0, us1 - us3, u0)", -2],
+          ["MUX(0, us1 - us3, ud0)", -2],
+          ["SEL(FALSE, us1 - us3, ud0)", -2],
+          ["LIMIT(us1 - us3, us1, u5)", 1],
+          ["MAX(us1 - us3, ud0)", 0],
+          ["MIN(ud0, us1 - us3)", -2],
+          ["(us1 - us3) + ud0", -2],
+          ["ud3 * (us1 - us3)", -6],
+          ["(us1 - us3) / ud3", 0],
+          ["(us1 - us3) MOD ud3", -2],
+          ["ud3 / (us1 - us3)", -1],
+          ["MUL(us1 - us3, ud3)", -6],
+          ["signedDefaults.f", -3],
+          ["signedDefaults.h", -2],
+        ],
+        opts,
+      );
+    },
+  );
+
+  it.each([SETS[0], SETS[2]])(
+    "a UDINT beside an untyped negative constant is computed by value, %s set",
+    (_, opts) => {
+      check(
+        "LINT",
+        [
+          ["-1 + ud0", -1],
+          ["ud0 + -1", -1],
+          ["ud3 * -1", -3],
+          ["-1 * ud3", -3],
+          ["-5 - ud3", -8],
+          ["-5 + ud0 - 1", -6],
+          ["ud3 * (1 - 3)", -6],
+          ["LIMIT(0, -1 + ud0, 9)", 0],
+          ["(-1 + ud0) / 2", 0],
+          ["MUL(ud3, -1)", -3],
+          ["ADD(-1, ud0)", -1],
+          ["SUB(-5, ud3)", -8],
+          ["ud0 - 1", 4294967295],
+        ],
+        opts,
+      );
+    },
+  );
+
+  it("a narrow unsigned difference beside a ULINT warns", () => {
+    const warnings = check(
+      "LINT",
+      [["ULINT_TO_LINT(MAX(us3 - us1, ul3))", 3]],
+      {},
+    );
+    expect(warnings).toContain(
+      "MAX takes a computed value that may be negative as ULINT, where it counts as a large number; convert one of them",
+    );
+  });
+
+  it("a result of such a selection keeps the checked type", () => {
+    const { errors } = compile(
+      `PROGRAM Main
+VAR a, b : USINT; u : UINT; END_VAR
+u := MAX(a - b, u);
+END_PROGRAM`,
+      IEC3,
+    );
+    expect(errors).toEqual([]);
+  });
+
+  it("arithmetic with a signed operand stays signed in the TwinCAT set", () => {
+    check(
+      "LINT",
+      [
+        ["us0 - sn - us254", -127],
+        ["us0 - sn MOD s1 - us254", -254],
+        ["MOVE(us0) + sn - us254", -381],
+        ["MOVE(us0 + sn) - us3", -130],
+        ["us0 - sn - us254 - us254", -381],
+        ["us254 * (us0 - sn - us254)", -32258],
+        ["(us0 - sn - us254) / us3", -42],
+        ["(us0 - sn - us254) MOD us3", -1],
+        ["us0 + sn - 5", -132],
+        ["us0 + sn - ud5", -132],
+        ["-(us0 - sn) - us254", -381],
+        ["SUB(us0 + sn, us254)", -381],
+        ["MAX(us0 - sn - us254, 0)", 0],
+        ["MIN(us0 + sn, us3) - us3", -130],
+        ["us0 + sn + 5000000000 - us254", 4999999619],
+        ["us1 - us3", 4294967294],
+        ["us1 - us3 - us3", 4294967291],
+      ],
+      TWINCAT,
+    );
+    check(
+      "BOOL",
+      [
+        ["us0 - sn - us254 < 0", 1],
+        ["us0 - sn - us254 < u5", 1],
+        ["us0 + sn < ud5", 1],
+        ["us1 - us3 < 0", 0],
+      ],
+      TWINCAT,
+    );
+  });
 
   it("negates a whole bitwise argument, and subtracts a whole ULINT one", () => {
     check(

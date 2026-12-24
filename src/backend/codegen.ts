@@ -75,6 +75,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  signedComputeType,
   getChildren,
   isEnArgument,
   isEnEnoArgument,
@@ -23985,6 +23986,19 @@ export class CodeGenerator {
     if (!fits) args[index] = `strucpp::iec_mux_selector(${args[index]})`;
   }
 
+  /** The inputs of SEL or MUX, cast to the signed type the checker gave them. */
+  private castSelectedInputs(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    expr.arguments.forEach(({ value }, i) => {
+      if (value.selectAs !== undefined && args[i] !== undefined) {
+        args[i] =
+          `static_cast<${this.iecValueType(value.selectAs)}>(static_cast<${value.selectAs}_t>(${args[i]}))`;
+      }
+    });
+  }
+
   /**
    * MUX inputs of integer types of different widths, each passed at the
    * widest: the runtime takes the first two inputs' type for the result.
@@ -23993,6 +24007,7 @@ export class CodeGenerator {
     const all = expr.arguments;
     if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
     if (all.some((a) => a.value.integerAddress === true)) return;
+    if (all.some((a) => a.value.selectAs !== undefined)) return;
     // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
     const types = all.slice(1).map((a) => {
       const t = (
@@ -24077,6 +24092,10 @@ export class CodeGenerator {
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
       if (dividesMixedSigns(a.value)) return "LINT";
+      if (COMPARISON_STD_FUNCTIONS.has(name)) {
+        const signed = signedComputeType(a.value);
+        if (signed !== undefined) return signed;
+      }
       const t = this.inferExprType(a.value);
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
@@ -25360,6 +25379,9 @@ export class CodeGenerator {
           }
         }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
+        if (nameUpper === "SEL" || nameUpper === "MUX") {
+          this.castSelectedInputs(args, expr);
+        }
         if (nameUpper === "MUX") {
           this.clampMuxSelector(args, expr);
           this.widenMuxInputs(args, expr);
