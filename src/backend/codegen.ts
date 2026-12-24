@@ -3092,6 +3092,14 @@ export class CodeGenerator {
     );
   }
 
+  /** What `__NEW(T)` creates: the C++ type a POINTER TO T points to. */
+  private allocatedCppType(type: TypeReference): string {
+    if (type.referenceKind !== "none") return this.mapTypeRefToCpp(type);
+    return type.maxLength !== undefined
+      ? this.typeCodeGen.mapTypeRefToCpp(type)
+      : this.typeCodeGen.mapTypeToCpp(type.name);
+  }
+
   /** Upper-cased names that hide a type of the name where C++ is being generated. */
   private hiddenTypeNames: Set<string> = new Set();
 
@@ -15580,7 +15588,7 @@ export class CodeGenerator {
       case "DrefExpression":
         return `${this.generateExpression(expr.operand)}.deref()`;
       case "NewExpression": {
-        const cppType = this.typeCodeGen.mapTypeToCpp(expr.allocationType.name);
+        const cppType = this.allocatedCppType(expr.allocationType);
         const start =
           expr.init !== undefined
             ? this.fbInitInstanceLines(expr.init, "__o")
@@ -22949,6 +22957,14 @@ export class CodeGenerator {
         const args = expr.arguments.map((arg) =>
           this.addressedOperand(arg.value, "ADR", expr),
         );
+        const operand = expr.arguments[0]?.value;
+        // An ARRAY[*]'s address is its array's, not the view's
+        if (operand !== undefined && this.isArrayView(operand)) {
+          return `${args[0]!}.data()`;
+        }
+        if (expr.functionAddress === true) {
+          return `strucpp::iec_code_address(&(${args[0]!}))`;
+        }
         return `&(${args[0] ?? ""})`;
       }
 
@@ -26606,6 +26622,17 @@ export class CodeGenerator {
           ));
     const vla = name === undefined ? null : VLA_TYPE_NAME.exec(name);
     return vla !== null && /^W?STRING$/i.test(vla[2]!);
+  }
+
+  /** `value` is an ARRAY[*] parameter as a whole. */
+  private isArrayView(value: Expression): boolean {
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const type = this.declaredStoreType(value);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      VLA_TYPE_NAME.test(type.name)
+    );
   }
 
   /** `value` is a variable (or member) of a fixed-size array type, not an ARRAY[*] view. */

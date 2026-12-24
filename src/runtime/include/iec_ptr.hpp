@@ -382,6 +382,15 @@ IEC_Ptr<T> operator+(std::ptrdiff_t n, IEC_Ptr<T> p) noexcept { return p + n; }
 // `ADR(a) - ADR(b)` the bytes between them. The code generator works on the
 // address as an integer and converts the total back.
 
+/** What `ADR(F)` of a FUNCTION points to: its code, which holds no value. */
+struct iec_code {};
+
+/** The address of a FUNCTION as an object pointer, which every address target takes. */
+template<typename R, typename... A>
+inline iec_code* iec_code_address(R (*function)(A...)) noexcept {
+    return reinterpret_cast<iec_code*>(function);
+}
+
 /** An address, as a count of bytes. */
 template<typename T>
 inline std::uintptr_t iec_byte_addr(T* p) noexcept {

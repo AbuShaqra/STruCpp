@@ -2679,6 +2679,20 @@ inline IEC_UDINT IEC_SIZEOF(const T&) noexcept {
     return static_cast<IEC_UDINT>(sizeof(T));
 }
 
+/** An ARRAY[*] is as large as the array it is bound to. */
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView1D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView2D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView3D<T>& v) noexcept {
+    return static_cast<IEC_UDINT>(static_cast<UDINT_t>(v.size() * sizeof(T)));
+}
+
 /** SIZEOF of a type name: the size IEC_SIZEOF gives a value of `T`, with no value built. */
 template<typename T>
 struct iec_size_of_type {

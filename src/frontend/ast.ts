@@ -1140,6 +1140,8 @@ export interface FunctionCallExpression extends TypedNode {
   vendorOperator?: VendorOperator;
   /** Set by the type checker: a `__QUERYPOINTER` whose pointee is no function block binds the instance's address. */
   queryPointerAddress?: true;
+  /** Set by the type checker: `ADR(F)` of a FUNCTION, the address of its code. */
+  functionAddress?: true;
   /** Set by the type checker: a query whose source is a FUNCTION_BLOCK instance or a REFERENCE TO an interface. */
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */

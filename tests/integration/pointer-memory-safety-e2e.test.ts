@@ -174,5 +174,118 @@ END_PROGRAM`,
     }
   });
 
+  describe("__NEW of a type that is a pointer or has a length", () => {
+    for (const [set, options] of SETS) {
+      it(`creates room for the whole value (${set})`, () => {
+        const source = `PROGRAM Main
+VAR pp, pq : POINTER TO POINTER TO INT; p3 : POINTER TO POINTER TO POINTER TO INT; pr : POINTER TO REF_TO INT; ps : POINTER TO STRING(300); x : INT := 4; r1, r2, r3, r4, r5 : INT; END_VAR
+pp := __NEW(POINTER TO INT); pp^ := __NEW(INT); pp^^ := 5; r1 := pp^^;
+pq := __NEW(POINTER TO INT, 3); pq[2] := ADR(x); r2 := pq[2]^;
+p3 := __NEW(POINTER TO POINTER TO INT); p3^ := pp; r3 := p3^^^;
+pr := __NEW(REF_TO INT); pr^ := REF(x); r4 := pr^^;
+ps := __NEW(STRING(300)); ps^ := 'abc'; r5 := LEN(ps^);
+END_PROGRAM`;
+        expect(run(source, ["r1", "r2", "r3", "r4", "r5"], options)).toBe(
+          "5 4 5 4 3",
+        );
+        const { cppCode } = compile(source, options);
+        expect(cppCode).toContain("iec_new<IEC_Ptr<INT_t>>()");
+        expect(cppCode).toContain("iec_new_array<IEC_Ptr<INT_t>>(3)");
+        expect(cppCode).toContain("iec_new<IEC_Ptr<IEC_Ptr<INT_t>>>()");
+        expect(cppCode).toContain("iec_new<IECString<300>>()");
+      });
+    }
+
+    it("creates pointers to blocks and interfaces, no instance", () => {
+      const stdout = run(
+        `INTERFACE I METHOD M : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK ABSTRACT FA VAR x : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA IMPLEMENTS I METHOD M : INT M := x + 3; END_METHOD END_FUNCTION_BLOCK
+FUNCTION FF : POINTER TO POINTER TO INT FF := __NEW(POINTER TO INT); END_FUNCTION
+VAR_GLOBAL gp : POINTER TO POINTER TO INT := __NEW(POINTER TO INT); END_VAR
+PROGRAM Main
+VAR p : POINTER TO POINTER TO FA; q : POINTER TO POINTER TO I; i1 : I; f : FB; r1, r2, r3 : INT; r0 : BOOL; w : POINTER TO POINTER TO INT; END_VAR
+VAR_EXTERNAL gp : POINTER TO POINTER TO INT; END_VAR
+p := __NEW(POINTER TO FA); r0 := p^ = NULL; p^ := ADR(f); r1 := p^^.x;
+i1 := f; q := __NEW(POINTER TO I); q^ := ADR(i1); r2 := q^^.M();
+w := FF(); w^ := ADR(r1); gp^ := w^; r3 := gp^^;
+END_PROGRAM`,
+        ["r0", "r1", "r2", "r3"],
+      );
+      expect(stdout).toBe("1 5 8 5");
+    });
+  });
+
+  describe("the address and size of an ARRAY[*] parameter", () => {
+    for (const [set, options] of SETS) {
+      it(`are those of the array it is bound to (${set})`, () => {
+        const stdout = run(
+          `TYPE ST : STRUCT a : INT; b : DINT; END_STRUCT END_TYPE
+FUNCTION Clr : UDINT
+VAR_IN_OUT x : ARRAY[*] OF INT; END_VAR
+VAR p : POINTER TO INT; END_VAR
+MEMSET(ADR(x), 0, SIZEOF(x) - 2);
+p := ADR(x); p[1] := 3;
+Clr := SIZEOF(x);
+END_FUNCTION
+FUNCTION Two : UDINT
+VAR_IN_OUT x : ARRAY[*, *] OF ST; END_VAR
+VAR p : POINTER TO ST; END_VAR
+p := ADR(x) + SIZEOF(x[1, 1]); p^.b := 7; Two := SIZEOF(x);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_IN_OUT x : ARRAY[*, *, *] OF INT; END_VAR
+VAR_OUTPUT n : UDINT; same : BOOL; END_VAR
+METHOD PUBLIC M : UDINT
+VAR_IN_OUT y : ARRAY[*] OF LREAL; END_VAR
+VAR lp : POINTER TO LREAL; END_VAR
+lp := ADR(y); lp^ := 2.0; M := SIZEOF(y);
+END_METHOD
+n := SIZEOF(x); same := ADR(x) = ADR(x[LOWER_BOUND(x, 1), 0, 0]);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : ARRAY[0..99] OF INT := [100(7)]; b : ARRAY[1..2, 1..3] OF ST; c : ARRAY[1..2, 0..3, 0..4] OF INT; l : ARRAY[1..4] OF LREAL;
+  r0, r1, r98, r99 : INT; s : DINT; n1, n2, n3, n4 : UDINT; same : BOOL; v : LREAL; f : FB; END_VAR
+n1 := Clr(a); r0 := a[0]; r1 := a[1]; r98 := a[98]; r99 := a[99];
+n2 := Two(b); s := b[1, 2].b;
+f(x := c); n3 := f.n; same := f.same;
+n4 := f.M(y := l); v := l[1];
+END_PROGRAM`,
+          ["n1", "r0", "r1", "r98", "r99", "n2", "s", "n3", "same", "n4", "v"],
+          options,
+        );
+        expect(stdout).toBe("200 0 3 0 7 48 7 80 1 32 2");
+      });
+    }
+
+    it("are NULL and 0 before the first call of the block", () => {
+      const stdout = run(
+        `FUNCTION_BLOCK FB
+VAR_IN_OUT x : ARRAY[*] OF INT; END_VAR
+METHOD PUBLIC M : UDINT
+VAR p : POINTER TO INT; END_VAR
+p := ADR(x); M := SIZEOF(x); IF p <> NULL THEN M := 1; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR r : UDINT := 9; f : FB; END_VAR r := f.M(); END_PROGRAM`,
+        ["r"],
+      );
+      expect(stdout).toBe("0");
+    });
+  });
+
+  it("gives the address of a FUNCTION to every address target", () => {
+    const stdout = run(
+      `FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION
+FUNCTION G : INT VAR_INPUT w : LWORD; END_VAR IF w <> 0 THEN G := 1; END_IF END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO INT := ADR(F); q : POINTER TO BYTE; w : LWORD; r : INT; same : BOOL; END_VAR
+q := ADR(F); w := ADR(F); r := G(ADR(F)); same := p = q AND q = ADR(F) AND w <> 0;
+END_PROGRAM`,
+      ["r", "same"],
+    );
+    expect(stdout).toBe("1 1");
+  });
+
   //CASES
 });

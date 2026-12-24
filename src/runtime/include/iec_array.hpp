@@ -770,6 +770,10 @@ public:
         return data_[index - lower_];
     }
 
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return upper_ - lower_ + 1; }
+
     static constexpr int rank = 1;
     int64_t lower_bound(int = 1) const noexcept { return lower_; }
     int64_t upper_bound(int = 1) const noexcept { return upper_; }
@@ -852,6 +856,10 @@ public:
         return data_[(i - lower1_) * dim2_ + (j - lower2_)];
     }
 
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return (upper1_ - lower1_ + 1) * dim2_; }
+
     static constexpr int rank = 2;
     int64_t lower_bound(int dim) const noexcept { return dim == 1 ? lower1_ : lower2_; }
     int64_t upper_bound(int dim) const noexcept { return dim == 1 ? upper1_ : upper2_; }
@@ -919,6 +927,10 @@ public:
         check(i, j, k);
         return data_[offset(i, j, k)];
     }
+
+    /** The viewed array's first element, null while unbound, and how many it has. */
+    T* data() const noexcept { return data_; }
+    int64_t size() const noexcept { return (upper1_ - lower1_ + 1) * dim2_ * dim3_; }
 
     static constexpr int rank = 3;
     int64_t lower_bound(int dim) const noexcept {

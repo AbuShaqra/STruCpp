@@ -9226,6 +9226,17 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The types `__NEW` creates under `roots`. */
+  private validateCreatedTypes(roots: readonly ASTNode[]): void {
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind !== "NewExpression") return;
+        const { allocationType } = node as NewExpression;
+        this.validateSingleTypeReference(allocationType, "__NEW");
+      });
+    }
+  }
+
   /**
    * Validate all type references in the AST.
    * Walks variable declarations, return types, EXTENDS/IMPLEMENTS clauses,
@@ -9382,6 +9393,8 @@ export class SemanticAnalyzer {
         this.requireInitialValueFeatures(decl);
       }
     }
+
+    this.validateCreatedTypes([ast]);
 
     // CONFIGURATION var blocks: only the dialect features are checked here
     // (RESOURCE has no var blocks in this grammar). Their type names are
@@ -12451,6 +12464,13 @@ export class SemanticAnalyzer {
         sourceTypes,
       );
     }
+    const { setup, teardown, testCases } = testFile;
+    this.validateCreatedTypes([
+      ...[setup, ...testCases].flatMap((part) => part?.varBlocks ?? []),
+      ...([setup, teardown, ...testCases].flatMap(
+        (part) => part?.body ?? [],
+      ) as ASTNode[]),
+    ]);
     this.validateTestFbInitArguments(testFile, sourceAst);
     if (sourceAst !== undefined) {
       this.refuseTestAbstractInstances(testFile, sourceAst);

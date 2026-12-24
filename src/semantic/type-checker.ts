@@ -993,6 +993,18 @@ function referenceShapeOf(type: AccessType): ReferenceShape | undefined {
   };
 }
 
+/** The refusal of `REF(a)`, `a` an ARRAY, into a REF_TO of something else. */
+function arrayReferenceMismatch(target: ReferenceShape): string {
+  return `Cannot assign a REF_TO of an ARRAY to ${describeReferenceShape(target)}: a REF_TO of an ARRAY is not a REF_TO of its element`;
+}
+
+/** What `__NEW(T)` gives: a POINTER TO T, whatever levels T has itself. */
+function createdPointerShape(value: NewExpression): ReferenceShape {
+  const type = value.allocationType;
+  const created = referenceShapeOf(type) ?? { chain: [], base: type.name };
+  return { ...created, chain: ["pointer_to", ...created.chain] };
+}
+
 /**
  * An ARRAY element as `refuseArrayArguments` keys it: type name, reference
  * levels and, for a STRING or WSTRING, its length (254 when none is
@@ -5712,6 +5724,12 @@ export class TypeChecker {
           return undefined;
         }
         const operandType = this.resolveExprType(expr.operand, scope);
+        if (
+          !this.referenceToInitializers.has(expr) &&
+          this.refuseNoAddress(expr.operand, "REF()", scope)
+        ) {
+          return undefined;
+        }
         if (this.refuseStringElement(expr.operand, "REF() cannot take")) {
           return undefined;
         }
@@ -5767,10 +5785,17 @@ export class TypeChecker {
         return undefined;
       }
       case "NewExpression": {
-        if (expr.arraySize) this.resolveExprType(expr.arraySize, scope);
+        if (expr.arraySize) {
+          this.resolveExprType(expr.arraySize, scope);
+          this.checkNewLength(expr.arraySize, scope);
+        }
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
         this.checkDynamicCreation(expr);
-        const itf = this.interfaceNameOf(expr.allocationType.name);
+        const allocated = referenceShapeOf(expr.allocationType);
+        const plain = (allocated?.chain.length ?? 0) === 0;
+        const itf = plain
+          ? this.interfaceNameOf(expr.allocationType.name)
+          : undefined;
         if (itf !== undefined && !this.interfaceAddressReported.has(expr)) {
           this.interfaceAddressReported.add(expr);
           this.addError(
@@ -5780,8 +5805,11 @@ export class TypeChecker {
             expr.sourceSpan.file,
           );
         }
+        if (this.refuseNewReference(expr)) return undefined;
         const allocType =
-          this.elementaryTypes[expr.allocationType.name.toUpperCase()];
+          allocated !== undefined && !plain
+            ? this.referenceShapeType(allocated)
+            : this.elementaryTypes[expr.allocationType.name.toUpperCase()];
         if (allocType) {
           const refType: ReferenceType = {
             typeKind: "reference",
@@ -6307,7 +6335,8 @@ export class TypeChecker {
         ["none", "reference_to"].includes(type.referenceKind ?? "none");
       given = plain ? type.name : undefined;
     } else if (value.kind === "NewExpression") {
-      given = value.allocationType.name;
+      const created = this.aliasExpandedShape(createdPointerShape(value));
+      given = created.chain.length === 1 ? created.base : undefined;
     } else if (isBareThis(value)) {
       given = this.currentFBName;
     } else {
@@ -11805,6 +11834,48 @@ export class TypeChecker {
     }
   }
 
+  /** `__NEW` arguments already reported: an expression is typed more than once. */
+  private readonly reportedNewArguments = new WeakSet<Expression>();
+
+  /** `__NEW(REFERENCE TO T)`: a reference is no value a pointer can point to. True when refused. */
+  private refuseNewReference(expr: NewExpression): boolean {
+    const shape = referenceShapeOf(expr.allocationType);
+    if (
+      shape === undefined ||
+      this.aliasExpandedShape(shape).chain[0] !== "reference_to"
+    ) {
+      return false;
+    }
+    if (!this.reportedNewArguments.has(expr)) {
+      this.reportedNewArguments.add(expr);
+      const span = expr.allocationType.sourceSpan;
+      this.addError(
+        "__NEW cannot create a REFERENCE TO: create the variable it is bound to",
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+    return true;
+  }
+
+  /** The length of `__NEW(T, n)`: an integer, and a constant one at least 1. */
+  private checkNewLength(length: Expression, scope: Scope): void {
+    if (this.refuseNoInteger(length, "The length of __NEW", scope)) return;
+    if (this.reportedNewArguments.has(length)) return;
+    const value =
+      this.constantIntegerValue(length) ??
+      this.foldIntegerConstant(length, scope, 0);
+    if (value === undefined || value >= 1n) return;
+    this.reportedNewArguments.add(length);
+    this.addWarning(
+      `The length of __NEW is ${value}: nothing is created and the result is NULL`,
+      length.sourceSpan.startLine,
+      length.sourceSpan.startCol,
+      length.sourceSpan.file,
+    );
+  }
+
   private readonly dynamicCreationReported = new WeakSet<NewExpression>();
 
   /** `__NEW(T)` of a type of the sources whose declaration lacks `enable_dynamic_creation`. */
@@ -14077,6 +14148,17 @@ export class TypeChecker {
       addressed?.kind === "VariableExpression"
     ) {
       this.refuseEnumValueAsVariable(addressed, scope, true);
+    }
+    if (
+      addressed !== undefined &&
+      ["ADR", "REF_LINK"].includes(expr.functionName.toUpperCase()) &&
+      this.findUserFunction(expr.functionName) === undefined
+    ) {
+      const what = `${expr.functionName.toUpperCase()}()`;
+      this.resolveExprType(addressed, scope);
+      if (!this.refuseNoAddress(addressed, what, scope)) {
+        this.markFunctionAddress(expr, addressed, scope);
+      }
     }
     // A bare value of a library enumeration an input's type is: its value
     // there, before the argument is typed (`LF(Blue)` beside a user `Blue`)
@@ -20734,6 +20816,137 @@ export class TypeChecker {
     return true;
   }
 
+  /** Operands of ADR and REF without an address, reported once. */
+  private readonly noAddressReported = new WeakSet<Expression>();
+
+  /**
+   * `ADR(w.3)`, `REF(INT)`, `ADR(f.M)`: a bit, a type, a PROGRAM, a METHOD or an
+   * ACTION is no variable and has no address `what` can take. A FUNCTION has
+   * one, which ADR gives. True when refused.
+   */
+  private refuseNoAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const e = unparenthesized(operand);
+    if (
+      e.kind !== "VariableExpression" &&
+      e.kind !== "CallResultAccessExpression"
+    ) {
+      return false;
+    }
+    if (this.noAddressReported.has(e)) return true;
+    const steps =
+      e.kind === "VariableExpression"
+        ? this.variableAccessSteps(e)
+        : e.accessChain;
+    const last = steps[steps.length - 1];
+    const bit =
+      (last?.kind === "field" && /^\d+$/.test(last.name)) ||
+      (e.kind === "VariableExpression" && e.namedBitIndex === true);
+    const reason = bit
+      ? "cannot take a bit of a variable: a bit has no address of its own; copy it to a BOOL variable first"
+      : e.kind === "VariableExpression"
+        ? this.namedWithoutAddress(e, steps, scope)
+        : undefined;
+    if (reason === undefined) return false;
+    this.noAddressReported.add(e);
+    this.addError(
+      `${what} ${reason}`,
+      e.sourceSpan.startLine,
+      e.sourceSpan.startCol,
+      e.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** `operand` is an ARRAY[*] parameter as a whole. */
+  private isArrayView(operand: Expression, scope: Scope): boolean {
+    const type = this.accessedDeclaredType(unparenthesized(operand), scope);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      this.isVariableLengthType(type)
+    );
+  }
+
+  /** `ADR(F)`: marks the call when F is a FUNCTION outside its own body. */
+  private markFunctionAddress(
+    call: FunctionCallExpression,
+    operand: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      operand.kind === "VariableExpression" &&
+      this.variableAccessSteps(operand).length === 0 &&
+      this.resultVariableType(operand.name) === undefined &&
+      scope.lookup(operand.name)?.kind === "function"
+    ) {
+      call.functionAddress = true;
+    }
+  }
+
+  /** Why the type, PROGRAM, METHOD or ACTION `e` names has no address; undefined for anything else. */
+  private namedWithoutAddress(
+    e: VariableExpression,
+    steps: readonly AccessStep[],
+    scope: Scope,
+  ): string | undefined {
+    if (this.accessedDeclaredType(e, scope) !== undefined) return undefined;
+    const last = steps[steps.length - 1];
+    if (last === undefined) {
+      if (this.resultVariableType(e.name) !== undefined) return undefined;
+      const upper = e.name.toUpperCase();
+      const kind = scope.lookup(e.name)?.kind;
+      if (kind === "program") {
+        return `cannot take the PROGRAM ${upper}: take the address of one of its variables`;
+      }
+      if (
+        (kind === undefined || kind === "function") &&
+        this.findUserFunction(e.name) === undefined &&
+        this.stdRegistry?.isStandardFunction(e.name) === true
+      ) {
+        return `needs a variable, and ${upper} is a standard function`;
+      }
+      return kind === "type" ||
+        kind === "functionBlock" ||
+        (kind === undefined && this.elementaryTypes[upper] !== undefined)
+        ? `needs a variable, and ${upper} is a type: declare a variable of it`
+        : undefined;
+    }
+    if (last.kind !== "field") return undefined;
+    const before = steps.slice(0, -1);
+    const owner = this.accessedDeclaredType(
+      {
+        ...e,
+        subscripts: [],
+        fieldAccess: before.flatMap((s) =>
+          s.kind === "field" ? [s.name] : [],
+        ),
+        isDereference: false,
+        accessChain: before,
+      },
+      scope,
+    );
+    if (
+      owner === undefined ||
+      (owner.referenceKind !== undefined &&
+        owner.referenceKind !== "none" &&
+        owner.referenceKind !== "reference_to") ||
+      owner.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const block = this.blockThroughAliases(owner.name) ?? owner.name;
+    const found = this.lookupChainMethod(block, last.name);
+    return found === "action" ||
+      typeof found === "object" ||
+      this.libraryChainHasMethod(block, last.name)
+      ? `needs a variable, and ${this.chainText(e)} is a METHOD or ACTION`
+      : undefined;
+  }
+
   /** `REF(x)` of a REFERENCE TO initial value: a constant `x` is refused as a REF= source. */
   private readonly referenceToInitializers = new WeakSet<Expression>();
 
@@ -20930,7 +21143,10 @@ export class TypeChecker {
     }
     const span = source.node.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}`;
-    if (source.operand?.kind !== "VariableExpression") {
+    if (
+      source.operand === undefined ||
+      unparenthesized(source.operand).kind !== "VariableExpression"
+    ) {
       if (fit !== undefined && !this.addressStoresReported.has(key)) {
         this.addressStoresReported.add(key);
         this.addError(
@@ -24889,6 +25105,15 @@ export class TypeChecker {
                 this.memberOrPropertyLookup,
               )
             : (this.plainValueType(operand, scope) ?? declared?.type);
+        if (this.isArrayView(operand, scope)) {
+          this.addError(
+            arrayReferenceMismatch(shape),
+            value.sourceSpan.startLine,
+            value.sourceSpan.startCol,
+            value.sourceSpan.file,
+          );
+          return true;
+        }
         const array =
           type === undefined ? undefined : this.declaredArrayName(type);
         if (array !== undefined && type !== undefined) {
@@ -24905,7 +25130,7 @@ export class TypeChecker {
             // A source or element array keeps the existing REF message
             if (sourceOperand) return false;
             this.addError(
-              `Cannot assign a REF_TO of an ARRAY to ${describeReferenceShape(shape)}: a REF_TO of an ARRAY is not a REF_TO of its element`,
+              arrayReferenceMismatch(shape),
               value.sourceSpan.startLine,
               value.sourceSpan.startCol,
               value.sourceSpan.file,
@@ -27880,6 +28105,12 @@ export class TypeChecker {
     if (given === undefined) return undefined;
     const declared = behindAlias(given);
     const kind = declared.referenceKind ?? "none";
+    if (kind === "none" && this.isVariableLengthType(declared)) {
+      return {
+        message:
+          "An ARRAY[*] cannot be bound to a REFERENCE TO: its bounds are known in the call only; bind an element of it",
+      };
+    }
     const have =
       kind === "none" || kind === "reference_to"
         ? this.knownArrayShape(declared)
@@ -35195,6 +35426,19 @@ export class TypeChecker {
         adrOperand = source.operand;
       }
     }
+    if (
+      adrOperand !== undefined &&
+      t.chain[0] === "ref_to" &&
+      this.isArrayView(adrOperand, scope)
+    ) {
+      this.addError(
+        arrayReferenceMismatch(t),
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
     const adrShape =
       adrOperand === undefined
@@ -35204,7 +35448,7 @@ export class TypeChecker {
           : this.declaredReferenceShape(adrOperand, scope);
     const declaredValue: ReferenceShape | undefined =
       inner.kind === "NewExpression"
-        ? { chain: ["pointer_to"], base: inner.allocationType.name }
+        ? createdPointerShape(inner)
         : adrShape !== undefined
           ? { ...adrShape, chain: ["ref_to", ...adrShape.chain] }
           : this.declaredReferenceShape(value, scope);
@@ -38665,7 +38909,16 @@ export class TypeChecker {
 
   /** An enumeration value, an address or a value of no integer type as an array index. */
   private refuseEnumIndex(index: Expression, scope: Scope): void {
-    if (this.checkedEnumIndices.has(index)) return;
+    this.refuseNoInteger(index, "Array index", scope);
+  }
+
+  /** The same for `index` used as `what`. True when refused here. */
+  private refuseNoInteger(
+    index: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    if (this.checkedEnumIndices.has(index)) return false;
     this.checkedEnumIndices.add(index);
     if (isNullLiteral(index)) {
       this.settleNullOperand(index);
@@ -38686,24 +38939,24 @@ export class TypeChecker {
       this.isAddressValue(index, scope);
     if (refTo || pointer) {
       this.addError(
-        "Array index must be an integer, got an address; convert it explicitly",
+        `${what} must be an integer, got an address; convert it explicitly`,
         index.sourceSpan.startLine,
         index.sourceSpan.startCol,
         index.sourceSpan.file,
       );
-      return;
+      return true;
     }
     const noIndex = this.noIndexName(type, inner, scope);
     if (noIndex !== undefined) {
       this.addError(
-        `Array index must be an integer, got ${noIndex}`,
+        `${what} must be an integer, got ${noIndex}`,
         index.sourceSpan.startLine,
         index.sourceSpan.startCol,
         index.sourceSpan.file,
       );
-      return;
+      return true;
     }
-    if (type?.typeKind !== "enum") return;
+    if (type?.typeKind !== "enum") return false;
     if (!this.strict && hasFeature(this.features, FEATURES.enum_integer_ops)) {
       const baseName = this.enumBaseName(type);
       const base = this.enumBaseElementary(type);
@@ -38715,15 +38968,16 @@ export class TypeChecker {
         index.enumBaseCast = baseName.toUpperCase();
         index.enumBaseFrom = typeNameUtil(type).toUpperCase();
         this.keepEnumArithmeticWide(index, "operand");
-        return;
+        return false;
       }
     }
     this.addError(
-      `Array index must be an integer, got ${typeNameUtil(type)}`,
+      `${what} must be an integer, got ${typeNameUtil(type)}`,
       index.sourceSpan.startLine,
       index.sourceSpan.startCol,
       index.sourceSpan.file,
     );
+    return true;
   }
 
   /**
