@@ -94,6 +94,37 @@ export function unionStoredTypes(
   return stored;
 }
 
+/**
+ * Upper-case names of the STRUCTs and UNIONs of `byName` whose values `type`
+ * stores, each after the ones it holds.
+ */
+export function typesStoredBy(
+  type: TypeDeclaration,
+  byName: ReadonlyMap<string, TypeDeclaration>,
+): string[] {
+  const own = type.name.toUpperCase();
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const visitRef = (ref: TypeReference): void => {
+    if ((ref.referenceKind ?? "none") !== "none") return;
+    if (ref.arrayDimensions && ref.elementReferenceChain) return;
+    visit((ref.arrayDimensions ? ref.elementTypeName : ref.name) ?? "");
+  };
+  const visit = (name: string): void => {
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return;
+    seen.add(upper);
+    const def = byName.get(upper)?.definition;
+    if (def?.kind === "StructDefinition") {
+      for (const f of def.fields) visitRef(f.type);
+      if (upper !== own) out.push(upper);
+    } else if (def?.kind === "ArrayDefinition") visitRef(def.elementType);
+    else if (def?.kind === "TypeReference") visitRef(def);
+  };
+  visit(own);
+  return out;
+}
+
 /** A library STRUCT whose values a UNION of this compile stores. */
 export interface LibraryStruct {
   /** Its name in C++. */
