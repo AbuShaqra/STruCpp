@@ -253,13 +253,15 @@ export function heldConstant(
         }
       : value;
   }
-  const signed = {
+  const unsignedOf = {
     BYTE: "USINT",
     WORD: "UINT",
     DWORD: "UDINT",
     LWORD: "ULINT",
   };
-  const range = integerTypeRange(signed[type as keyof typeof signed] ?? type);
+  const range = integerTypeRange(
+    unsignedOf[type as keyof typeof unsignedOf] ?? type,
+  );
   if (range === undefined) return value;
   let held = integerOf(value);
   if (held !== undefined) {
