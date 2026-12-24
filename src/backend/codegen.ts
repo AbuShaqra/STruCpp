@@ -11909,7 +11909,7 @@ export class CodeGenerator {
           !a.isOutput &&
           (a.inOutCopy === true || arg.value.unionMember === true),
       );
-    if (!inOut || holdsCall(arg.value)) return false;
+    if (!inOut || this.runsCode(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
       "__$1",
@@ -12057,7 +12057,7 @@ export class CodeGenerator {
     tmp: string,
     shared: Map<string, string>,
   ): string | undefined {
-    if (type === undefined || holdsCall(value)) return undefined;
+    if (type === undefined || this.runsCode(value)) return undefined;
     const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
     const earlier = shared.get(key);
     if (earlier === undefined) shared.set(key, tmp);
@@ -14792,7 +14792,34 @@ export class CodeGenerator {
     const result = `__gio_${this.tempVarCounter++}`;
     const call = generate();
     for (const arg of args) this.globalInOutTemps.delete(arg.value);
+    if (this.givesNoValue(expr)) {
+      return `[&]{ ${copyIns.join(" ")} ${call}; ${copyOuts.join(" ")} }()`;
+    }
     return `[&]{ ${copyIns.join(" ")} auto ${result} = ${call}; ${copyOuts.join(" ")} return ${result}; }()`;
+  }
+
+  /** Whether `expr` calls a FUNCTION or METHOD whose C++ call gives nothing. */
+  private givesNoValue(expr: Expression): boolean {
+    if (
+      expr.kind !== "FunctionCallExpression" &&
+      expr.kind !== "MethodCallExpression"
+    ) {
+      return false;
+    }
+    const called = this.calledMethod(expr);
+    if (called !== undefined) {
+      const method = this.findMethodDeclaration(called.owner, called.name);
+      return (
+        method !== undefined &&
+        method.returnType === undefined &&
+        this.methodOutputParam(method) === undefined
+      );
+    }
+    if (expr.kind === "MethodCallExpression") return false;
+    const func =
+      declarationNamed(this.ast?.functions, expr.functionName.toUpperCase()) ??
+      this.libraryFunctionDeclaration(expr.functionName);
+    return func !== undefined && func.returnType === undefined;
   }
 
   /**

@@ -184,4 +184,30 @@ FUNCTION Y : DATE VAR_IN_OUT c : INT; END_VAR c := c + 1; IF c = 1 THEN Y := D#2
       ),
     ).toEqual([...one, ...one, ...one]);
   });
+
+  it.each(OOP)("copies two in/outs of unlike elements apart: %s", (set) => {
+    const list = (["P", "PS.i", "M()"] as const).flatMap((ix) =>
+      [
+        `z@ := F2(x := a@[c@.${ix}], y := a@[c@.${ix}]);`,
+        `b@(x := a@[c@.${ix}], y := a@[c@.${ix}]);`,
+        `b@.M2(x := a@[c@.${ix}], y := a@[c@.${ix}]);`,
+        `FV(x := a@[c@.${ix}], y := a@[c@.${ix}]);`,
+        `F2(x := s@[c@.${ix}].i, y := s@[c@.${ix}].i); a@[0] := s@[0].i; a@[1] := s@[1].i;`,
+      ].map((step) => [step, "a@[0]", "a@[1]", "a@[2]"] as const),
+    );
+    expect(
+      steps(
+        `${BLOCKS}TYPE S : STRUCT i : INT; END_STRUCT END_TYPE
+FUNCTION F2 : INT VAR_IN_OUT x, y : DINT; END_VAR x := 1; y := 2; END_FUNCTION
+FUNCTION FV VAR_IN_OUT x, y : DINT; END_VAR x := 1; y := 2; END_FUNCTION
+FUNCTION_BLOCK B2 VAR_IN_OUT x, y : DINT; END_VAR
+METHOD PUBLIC M2 VAR_IN_OUT x, y : DINT; END_VAR x := 1; y := 2; END_METHOD
+x := 1; y := 2; END_FUNCTION_BLOCK
+`,
+        "a@ : ARRAY[0..5] OF INT; s@ : ARRAY[0..5] OF S; c@ : C; z@ : INT; b@ : B2;",
+        list,
+        set,
+      ),
+    ).toEqual(Array(15).fill("1 2 0"));
+  });
 });
