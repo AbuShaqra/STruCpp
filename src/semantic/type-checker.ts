@@ -3784,17 +3784,12 @@ export class TypeChecker {
           return;
         }
       }
-      what = `A value of type '${upper}'`;
+      // A subrange by its own name
+      const shown = this.aliasBase(ownerName) === upper ? upper : ownerName;
+      what = `A value of type '${shown}'`;
     } else if (this.resolveNamedType(upper).typeKind === "enum") {
       this.refuseEnumVariableMember(upper, name, expr);
       return;
-    } else if (
-      subrangeBounds(
-        upper,
-        (n) => this.symbolTables.lookupType(n)?.declaration,
-      ) !== undefined
-    ) {
-      what = `A value of type '${ownerName}'`;
     } else if (this.isClosedStruct(upper)) {
       what = `STRUCT '${upper}'`;
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
