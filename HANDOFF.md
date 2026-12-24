@@ -688,6 +688,11 @@ This file is the summary; that file is the detail.
   later instance warns through a METHOD too; INTERVAL from a variable is said to be not supported. Open (package 29D): a library block's omitted EN has no warning, and a library's global under a base's PRIVATE name is still refused.
 - **28C merged (branch `wip/merge-clean`, not merged):** the CODESYS import reads declarations as text (`declaration-text.ts`) and ZIP entries by size and CRC-32 (`zip-reader.ts`; ZIP64 and encrypted files are refused); `parseV23Library` and
   `parseV3Library` return `errors`. METHOD, PROPERTY, INTERFACE and ACTION objects are not imported, with a warning. `oscat-basic` has 562 objects now, with FT_Profile's body. Open: a promoted constant loses its type (28A); a V2.3 block named `Public` is refused.
+- **29A merged (branch `wip/merge-clean`, not merged):** INSERT and REPLACE cut the end at the longest length, also of a WSTRING; STRING_TO_* read the text of a literal (`16#FF`, `1_000`) and nothing else, so 'inf' and 'nan' give 0;
+  a number past a date's range no longer overflows; LEN and FIND stop at 32767, with a warning at each longer STRING. A type prefix (`INT#5`) is still not read by the number conversions.
+- **27A merged (branch `wip/merge-clean`, not merged):** the REPL shows pointers and constants read-only, reads numbers whole with their range, runs tasks due together by PRIORITY; a TASK with INTERVAL T#0s is not started (its TaskInstance has
+  no programs, for a host too). `CompileResult.lineMap` and `headerLineMap` hold the first source's lines only. Open (package 31E): `force` of a STRING, and variables of an alias or enumeration type.
+- **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
 - **Local test runs are limited (the user, 2026-12-24):** at most two vitest processes at a time on the user's machine, larger groups go to the cloud containers.
 - **Measured and left as it is (TwinCAT 4026.22, 2026-12-24):**
