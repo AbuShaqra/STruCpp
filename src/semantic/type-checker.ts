@@ -9783,9 +9783,9 @@ export class TypeChecker {
   }
 
   /**
-   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer or REF_TO
-   * has its declared type (the library declares ANY), a REF_TO input's when
-   * there is one, whatever the input order. Undefined for ADR-only or refused.
+   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer or REF_TO, or
+   * a MOVE of one, has its declared type (the library declares ANY), a REF_TO
+   * input's when there is one. Undefined for ADR-only or refused.
    */
   private selectionResultAccessType(
     call: Expression,
@@ -9796,7 +9796,7 @@ export class TypeChecker {
     }
     const name = call.functionName.toUpperCase();
     if (
-      (name !== "SEL" && name !== "MUX") ||
+      (name !== "SEL" && name !== "MUX" && name !== "MOVE") ||
       !this.isStandardFunctionName(name) ||
       this.refusedSelections.has(call)
     ) {
@@ -9804,11 +9804,23 @@ export class TypeChecker {
     }
     return this.selectedPointerType(
       stripEnEno([...call.arguments])
-        .slice(1)
+        .slice(name === "MOVE" ? 0 : 1)
         .filter((arg) => !arg.isOutput)
         .map((arg) => arg.value),
       scope,
     );
+  }
+
+  /** The pointer type of `p + 8`, `8 + p` or `p - 2`: that of its pointer. */
+  private offsetPointerType(
+    value: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const inner = unparenthesized(value);
+    return inner.kind === "BinaryExpression" &&
+      this.isPointerOffset(inner, scope)
+      ? this.selectedPointerType([inner.left, inner.right], scope)
+      : undefined;
   }
 
   /** The pointer or REF_TO type SEL/MUX `inputs` select (a REF_TO input's first). */
@@ -9828,7 +9840,8 @@ export class TypeChecker {
       }
       let type =
         this.selectionAccessType(value, scope) ??
-        this.selectionResultAccessType(unparenthesized(value), scope);
+        this.selectionResultAccessType(unparenthesized(value), scope) ??
+        this.offsetPointerType(value, scope);
       if (type === undefined) continue;
       type = this.expandAccessAlias(type);
       // A REFERENCE TO a pointer is used as the pointer

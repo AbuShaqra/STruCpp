@@ -300,3 +300,65 @@ END_PROGRAM`;
     ).toEqual([expect.stringMatching(/'LEN' expects ANY_STRING/)]);
   });
 });
+
+describe("MOVE of a pointer", () => {
+  const TYPES = `TYPE S1 : STRUCT v : INT := 7; END_STRUCT; PS : POINTER TO S1; PT : PS; RS : REF_TO S1; PI : POINTER TO INT;
+H : STRUCT m : PS; e : ARRAY[0..1] OF POINTER TO S1; END_STRUCT; END_TYPE
+`;
+
+  it.skipIf(!hasGpp)(
+    "is stored in the same pointer type of another name",
+    () => {
+      const source = `${TYPES}
+FUNCTION F : PS VAR_INPUT x : POINTER TO S1; END_VAR F := MOVE(x); END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT x : POINTER TO S1; END_VAR VAR_OUTPUT q : INT; END_VAR VAR z : PS; END_VAR
+METHOD PUBLIC M : PS M := MOVE(x); END_METHOD
+z := MOVE(x); q := z^.v;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR s : ARRAY[0..1] OF S1; p : PS; q : POINTER TO S1; t : PT; h1 : H; f1 : FB; i : INT := 3; pi1 : PI; pi2 : POINTER TO INT; r : ARRAY[0..19] OF INT; END_VAR
+s[1].v := 8; p := ADR(s[0]); q := MOVE(p); r[0] := q^.v;
+q := ADR(s[1]); p := MOVE(q); r[1] := p^.v;
+t := MOVE(p); r[2] := t^.v; q := MOVE(t); t := MOVE(MOVE((q))); r[3] := t^.v;
+pi1 := ADR(i); pi2 := MOVE(pi1); r[4] := pi2^; pi1 := MOVE(pi2); r[5] := pi1^;
+h1.e[1] := MOVE(p); h1.m := MOVE(h1.e[1]); q := MOVE(EN := TRUE, IN := h1.m); r[6] := q^.v;
+q := F(MOVE(p)); r[7] := q^.v; f1(x := MOVE(p)); r[8] := f1.q; q := MOVE(f1.M()); r[9] := q^.v;
+p := ADR(s[0]); q := MOVE(p + SIZEOF(S1)); r[10] := q^.v; q := MOVE(q - SIZEOF(S1)); r[11] := q^.v;
+q := SEL(TRUE, p, p + SIZEOF(S1)); r[12] := q^.v;
+END_PROGRAM`;
+      const expected = [7, 8, 8, 8, 3, 3, 8, 8, 8, 8, 8, 7, 8];
+      for (const options of [DEFAULT, TWINCAT]) {
+        expect(run(source, expected.length, options)).toEqual(expected);
+      }
+    },
+  );
+
+  it.skipIf(!hasGpp)(
+    "is stored in the same REF_TO type of another name",
+    () => {
+      const source = `TYPE S1 : STRUCT v : INT := 7; END_STRUCT; RS : REF_TO S1; END_TYPE
+PROGRAM Main
+VAR s : S1; a : RS; b : REF_TO S1; r : ARRAY[0..1] OF INT; END_VAR
+a := REF(s); b := MOVE(a); r[0] := b^.v; a := NULL; a := MOVE(b); r[1] := a^.v;
+END_PROGRAM`;
+      for (const options of [DEFAULT, TWINCAT, IEC3]) {
+        expect(run(source, 2, options)).toEqual([7, 7]);
+      }
+    },
+  );
+
+  it.each([
+    ["b := MOVE(a);", /^Cannot assign REF_TO S1 to REF_TO INT/],
+    ["a := MOVE(p);", /^Cannot assign POINTER TO S1 to REF_TO S1/],
+    ["p := MOVE(a);", /^Cannot assign REF_TO S1 to POINTER TO S1/],
+  ])("is refused as the pointer itself is: %s", (body, message) => {
+    const source = `${TYPES}PROGRAM Main
+VAR a : RS; b : REF_TO INT; p : PS; END_VAR
+${body}
+END_PROGRAM`;
+    expect(errorsOf(source, DEFAULT)).toEqual([expect.stringMatching(message)]);
+    expect(errorsOf(source.replace(/MOVE\((\w)\)/, "$1"), DEFAULT)).toEqual([
+      expect.stringMatching(message),
+    ]);
+  });
+});
