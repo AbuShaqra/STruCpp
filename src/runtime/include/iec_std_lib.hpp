@@ -2095,6 +2095,53 @@ inline T NEG(T value) noexcept {
     return T(iec_neg<V>(iec_unwrap(value)));
 }
 
+// Integers of different C++ types, as a computed operand and a variable have
+// (`unsigned int`, IEC_LINT): all are taken in their common type. Only for calls
+// the one-type templates do not take.
+namespace detail {
+template<typename... T>
+struct all_integers : std::true_type {};
+template<typename T, typename... Rest>
+struct all_integers<T, Rest...> : std::integral_constant<bool,
+    std::is_integral<iec_underlying_type_t<T>>::value &&
+    !std::is_same<iec_underlying_type_t<T>, bool>::value &&
+    all_integers<Rest...>::value> {};
+template<typename... T>
+struct all_raw : std::true_type {};
+template<typename T, typename... Rest>
+struct all_raw<T, Rest...> : std::integral_constant<bool,
+    std::is_same<T, iec_underlying_type_t<T>>::value && all_raw<Rest...>::value> {};
+template<bool Applies, typename... T>
+struct common_integer {};
+template<typename... T>
+struct common_integer<true, T...> {
+    using raw = std::common_type_t<iec_underlying_type_t<T>...>;
+    using type = std::conditional_t<all_raw<T...>::value, raw, IECVar<raw>>;
+};
+template<typename A, typename B, typename... Rest>
+using common_integer_t = typename common_integer<
+    !std::is_same<A, B>::value && all_integers<A, B, Rest...>::value, A, B, Rest...>::type;
+template<typename To, typename From>
+inline To as_common_integer(From value) noexcept {
+    return To(static_cast<iec_underlying_type_t<To>>(iec_unwrap(value)));
+}
+}  // namespace detail
+
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> ADD(A a, B b, Rest... rest) noexcept;
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> MUL(A a, B b, Rest... rest) noexcept;
+template<typename A, typename B>
+inline detail::common_integer_t<A, B> SUB(A a, B b) noexcept;
+template<typename A, typename B>
+inline detail::common_integer_t<A, B> MOD(A a, B b) noexcept;
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> AND(A a, B b, Rest... rest) noexcept;
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> OR(A a, B b, Rest... rest) noexcept;
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> XOR(A a, B b, Rest... rest) noexcept;
+
 /**
  * ADD - Addition (variadic)
  * Input: ANY_NUM, Output: ANY_NUM (same type)
@@ -2580,6 +2627,48 @@ template<typename T, typename... Args,
     std::enable_if_t<is_any_int_v<T> && !is_any_bit_v<T>, int> = 0>
 inline T XOR(T first, T second, Args... rest) noexcept {
     return XOR(XOR(first, second), rest...);
+}
+
+// The integers of different types declared before ADD
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> ADD(A a, B b, Rest... rest) noexcept {
+    using T = detail::common_integer_t<A, B, Rest...>;
+    return ADD(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b),
+        detail::as_common_integer<T>(rest)...);
+}
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> MUL(A a, B b, Rest... rest) noexcept {
+    using T = detail::common_integer_t<A, B, Rest...>;
+    return MUL(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b),
+        detail::as_common_integer<T>(rest)...);
+}
+template<typename A, typename B>
+inline detail::common_integer_t<A, B> SUB(A a, B b) noexcept {
+    using T = detail::common_integer_t<A, B>;
+    return SUB(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b));
+}
+template<typename A, typename B>
+inline detail::common_integer_t<A, B> MOD(A a, B b) noexcept {
+    using T = detail::common_integer_t<A, B>;
+    return MOD(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b));
+}
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> AND(A a, B b, Rest... rest) noexcept {
+    using T = detail::common_integer_t<A, B, Rest...>;
+    return AND(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b),
+        detail::as_common_integer<T>(rest)...);
+}
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> OR(A a, B b, Rest... rest) noexcept {
+    using T = detail::common_integer_t<A, B, Rest...>;
+    return OR(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b),
+        detail::as_common_integer<T>(rest)...);
+}
+template<typename A, typename B, typename... Rest>
+inline detail::common_integer_t<A, B, Rest...> XOR(A a, B b, Rest... rest) noexcept {
+    using T = detail::common_integer_t<A, B, Rest...>;
+    return XOR(detail::as_common_integer<T>(a), detail::as_common_integer<T>(b),
+        detail::as_common_integer<T>(rest)...);
 }
 
 // =============================================================================
