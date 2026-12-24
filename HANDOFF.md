@@ -665,6 +665,8 @@ This file is the summary; that file is the detail.
   of a call result; `THIS(...)` runs the block's own body in every set, as Ed. 3's grammar has it, `THIS^(...)` with `bare_self_caret`). New messages: `i := SEL(b, 1.5, 2.5)` and an INT member in a UDINT ARRAY literal warn (errors under `iec-3`). Review r3 (composites, references,
   calls) found no value worse than on `development`; its gaps and the leftovers of 20D, 22A and 23B are the packages 25A and 25B (`FINDINGS-NEW.md` 162 to 179).
 - **ABS and mixed signs (Probe146):** in the TwinCAT set `ABS(ud * d)` is the absolute value of the signed 32-bit result, whichever operand stands first; a pointer plus or minus an offset is never part of the number rules (`addressArithmetic`).
+- **An interface result given an instance of the call** (review r4, finding 1): an error only where nothing that can run after the store may replace it (`src/semantic/store-fate.ts`, by the statement lists; a loop counts whole,
+  the other branches of an IF or CASE do not); where a later statement may replace it, a warning, because whether it always does cannot be told.
 - **Measured in TwinCAT 4026.22 (Probe147), no change here yet:** a FOR takes a member, an element, `p^` and a PROPERTY as its control variable, and a VAR_IN_OUT `POINTER TO` a base
   block takes a POINTER TO a derived one; ours refuses both (package 26A, each a switch of the TwinCAT set). `x.P[1] := v` through a PROPERTY of type POINTER TO is refused there (C0018, C0185;
   `x.P^ := v` is taken), as ours does: leave that refusal.

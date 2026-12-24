@@ -262,6 +262,7 @@ import {
   untypedNotTarget,
 } from "./untyped-not.js";
 import { foldIntegerConstant, subrangeBounds } from "./subrange-values.js";
+import { fateOfStore } from "./store-fate.js";
 import {
   inputOrderKnown,
   orderedInputs,
@@ -20799,7 +20800,7 @@ export class TypeChecker {
    * An interface that outlives the call (the result, an output or in/out, a
    * member, a global) given an instance of the FUNCTION or METHOD, which ends
    * with the call. The result and an output exist for the caller to use, so
-   * there it is an error, unless a later statement of the body replaces it.
+   * there it is an error, unless a later statement of the body may replace it.
    * Addresses and references: warnEscapingAddresses.
    */
   private warnOutlivingInstances(
@@ -20829,18 +20830,11 @@ export class TypeChecker {
     if (locals.size === 0) return;
     const isLocal = (name: string): boolean =>
       locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
-    let returns = false;
-    for (const statement of body) {
-      walkAST(statement, (node) => {
-        if (node.kind === "ReturnStatement") returns = true;
-      });
-    }
     const holders = this.localInstanceHolders(varBlocks, body, scope, isLocal);
     const check = (
       target: Expression,
       written: Expression,
-      /** The statement of the body the store is, or lies in. */
-      at: number,
+      store: AssignmentStatement,
     ): void => {
       const source = unparenthesized(written);
       if (
@@ -20860,11 +20854,19 @@ export class TypeChecker {
         e.name.toUpperCase() === target.name.toUpperCase() &&
         !this.hasMemberAccess(e);
       const replaced =
-        !returns &&
         plain(target) &&
-        body
-          .slice(at + 1)
-          .some((s) => s.kind === "AssignmentStatement" && plain(s.target));
+        fateOfStore(
+          body,
+          store,
+          (node) =>
+            (node.kind === "AssignmentStatement" &&
+              plain((node as AssignmentStatement).target)) ||
+            ((node.kind === "FunctionCallExpression" ||
+              node.kind === "MethodCallExpression") &&
+              (
+                node as FunctionCallExpression | MethodCallExpression
+              ).arguments.some((arg) => plain(unparenthesized(arg.value)))),
+        ) === "replaced";
       if (given.has(target.name.toUpperCase()) && !replaced) {
         this.addError(
           `'${holder}' cannot refer to '${path}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`,
@@ -20881,26 +20883,27 @@ export class TypeChecker {
         span.file,
       );
     };
-    body.forEach((statement, at) => {
+    for (const statement of body) {
       walkAST(statement, (node) => {
         if (node.kind !== "AssignmentStatement") return;
-        const { target, value } = node as AssignmentStatement;
+        const store = node as AssignmentStatement;
+        const { target, value } = store;
         const held = unparenthesized(value);
         const instance =
           held.kind === "VariableExpression" && !this.hasMemberAccess(held)
             ? holders.get(held.name.toUpperCase())
             : undefined;
         if (instance !== undefined && this.holdsInterface(target, scope)) {
-          check(target, instance, at);
+          check(target, instance, store);
         } else if (
           value.kind !== "RefExpression" &&
           this.uncomparableOperand(value, scope) !== undefined &&
           this.holdsInterface(target, scope)
         ) {
-          check(target, value, at);
+          check(target, value, store);
         }
       });
-    });
+    }
   }
 
   /**
