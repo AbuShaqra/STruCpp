@@ -24139,6 +24139,28 @@ export class CodeGenerator {
     argExprs: FunctionCallExpression["arguments"],
     stdFunc: { name: string; params: Array<{ constraint: string }> },
   ): void {
+    // A long date or time constant is a raw int64: a selection of two has no type
+    if (/^(SEL|MUX)$/i.test(stdFunc.name)) {
+      argExprs.forEach((a, i) => {
+        const value = withoutParentheses(a.value);
+        if (
+          args[i] === undefined ||
+          isEnEnoArgument(a) ||
+          ![
+            "LiteralExpression",
+            "UnaryExpression",
+            "BinaryExpression",
+          ].includes(value.kind)
+        ) {
+          return;
+        }
+        const type = this.temporalBase(value);
+        if (type !== undefined && isLongTemporal(type)) {
+          args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
+        }
+      });
+    }
+
     // Only harmonize when all params share the same generic constraint
     if (stdFunc.params.length === 0) return;
     const firstConstraint = stdFunc.params[0]!.constraint;

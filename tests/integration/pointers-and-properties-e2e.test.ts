@@ -430,3 +430,32 @@ END_PROGRAM`).map((m) => m.replace("'rp^'", "'p^'")),
     expect(refused("rp")).toHaveLength(10);
   });
 });
+
+describe.skipIf(!hasGpp)("Selections of long date and time constants", () => {
+  it.each([
+    ["LTIME", "LTIME#1s", "LTIME#2s", "LTIME#3s"],
+    ["LDATE", "LDATE#2024-01-01", "LDATE#2024-01-02", "LDATE#2024-01-03"],
+    ["LTOD", "LTOD#1:0:0", "LTOD#2:0:0", "LTOD#3:0:0"],
+    [
+      "LDT",
+      "LDT#2024-01-01-0:0:0",
+      "LDT#2024-01-02-0:0:0",
+      "LDT#2024-01-03-0:0:0",
+    ],
+  ])("are compared and selected among as %s", (type, a, b, c) => {
+    const one = `SEL(b, ${a}, ${c})`;
+    const two = `SEL(b, ${b}, ${a})`;
+    expect(
+      run(
+        `PROGRAM Main
+VAR r : ARRAY[0..7] OF DINT; b : BOOL; x : ${type}; v : ${type} := ${c}; END_VAR
+x := MAX(${one}, ${two}); r[0] := BOOL_TO_DINT(x = ${b}); x := MIN(${one}, ${two}); r[1] := BOOL_TO_DINT(x = ${a});
+r[2] := BOOL_TO_DINT(MUX(1, ${one}, ${two}) = ${b}); r[3] := BOOL_TO_DINT(LT(${one}, ${c}) AND GT(${c}, ${two}));
+r[4] := BOOL_TO_DINT(LIMIT(${one}, ${c}, ${two}) = ${b}); r[5] := BOOL_TO_DINT(MAX((${one}), v) = ${c});
+r[6] := BOOL_TO_DINT(SEL(b, ${one}, ${two}) = ${a}); r[7] := BOOL_TO_DINT(MAX(MUX(0, ${a}, ${b}), ${two}, ${one}) = ${b});
+END_PROGRAM`,
+        IEC3,
+      ),
+    ).toBe("1 1 1 1 1 1 1 1");
+  });
+});
