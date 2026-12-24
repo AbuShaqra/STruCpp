@@ -5402,8 +5402,7 @@ export class TypeChecker {
         this.findUserFunction(name) !== undefined ||
         this.symbolTables.lookupFunction(name) !== undefined ||
         this.stdRegistry?.isStandardFunction(name) === true ||
-        // The list also holds template parameters of the headers (R, T), no functions
-        (name.length > 2 && RUNTIME_CALLABLE_NAMES.has(name.toUpperCase())) ||
+        RUNTIME_CALLABLE_NAMES.has(name.toUpperCase()) ||
         TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
         // A system operator's name has its own message
         vendorOperatorNamed(name.toUpperCase()) !== undefined)
