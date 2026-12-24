@@ -100,6 +100,8 @@ export interface TypeCodeGenOptions {
    *  back to "anything that is not elementary", all a bare TypeCodeGenerator
    *  can tell from a list of type declarations. */
   isUserDefinedType: (typeName: string) => boolean;
+  /** Lines to put before a STRUCT: what its fields' defaults call. */
+  beforeStruct?: (def: StructDefinition) => string[];
   /** Lines to put after STRUCT `typeName`. */
   afterStruct?: (typeName: string, def: StructDefinition) => string[];
   /** Member names that hide a user type of their scope (member-mangling.ts). */
@@ -627,6 +629,9 @@ export class TypeCodeGenerator {
             this.emit(line);
           }
         } else {
+          for (const line of this.options.beforeStruct?.(def) ?? []) {
+            this.emit(line);
+          }
           this.generateStructType(type.name, def);
         }
         // Struct fields already contain IECVar leaves — identity alias

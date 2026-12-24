@@ -145,6 +145,7 @@ import {
   LIBRARY_STRUCT,
   LIBRARY_STRUCT_RENAMED,
   ownFields,
+  shareInheritedDefaults,
 } from "./struct-extends.js";
 import {
   isUnionDefinition,
@@ -966,6 +967,7 @@ export class SemanticAnalyzer {
     completePartialInitializers(ast, (owner, member) =>
       this.typeChecker.initializedMemberType(owner, member),
     );
+    shareInheritedDefaults(ast);
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);

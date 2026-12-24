@@ -85,6 +85,7 @@ import type {
   ProgramDeclaration,
   PropertyDeclaration,
   Statement,
+  StructDefinition,
   VarBlock,
   UnterminatedEnd,
   VarDeclaration,
@@ -3735,6 +3736,11 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (isField && this.isReferenceToType(decl.type)) {
+      // checkStructReferenceDefaults checks what it is bound to
+      decl.initialValue = boundVariable(decl.initialValue);
+      return;
+    }
     const fieldKind = isField ? this.structReferenceFieldKind(decl) : "none";
     const fieldDefaultRefused =
       isField &&
@@ -5837,16 +5843,22 @@ export class TypeChecker {
    * Type the elements of a list that hold a call (`[f().m, g(1)]`): its
    * arguments are checked, and their code depends on what it returns.
    */
-  private resolveListedCalls(value: Expression, scope: Scope): void {
+  private resolveListedCalls(
+    value: Expression,
+    scope: Scope,
+    listed = false,
+  ): void {
     if (value.kind === "ArrayLiteralExpression") {
-      for (const e of value.elements) this.resolveListedCalls(e, scope);
+      for (const e of value.elements) this.resolveListedCalls(e, scope, true);
       if (value.fillRest !== undefined) {
-        this.resolveListedCalls(value.fillRest, scope);
+        this.resolveListedCalls(value.fillRest, scope, true);
       }
       return;
     }
     if (value.kind === "StructInitializerExpression") {
-      for (const e of value.elements) this.resolveListedCalls(e.value, scope);
+      for (const e of value.elements) {
+        this.resolveListedCalls(e.value, scope, true);
+      }
       return;
     }
     if (value.resolvedType !== undefined) return;
@@ -5855,7 +5867,7 @@ export class TypeChecker {
       calls ||=
         node.kind === "CallResultAccessExpression" ||
         node.kind === "MethodCallExpression" ||
-        node.kind === "FunctionCallExpression";
+        (listed && node.kind === "FunctionCallExpression");
       return calls ? false : undefined;
     });
     if (calls) this.resolveExprType(value, scope);
@@ -19535,10 +19547,44 @@ export class TypeChecker {
     );
   }
 
+  /** `r : REFERENCE TO T := g` in a STRUCT, g a global: checked as a declaration's. False for any other default. */
+  private bindsFieldToGlobal(
+    struct: StructDefinition,
+    field: VarDeclaration,
+  ): boolean {
+    const value = field.initialValue;
+    if (
+      value?.kind !== "RefExpression" ||
+      struct.isUnion === true ||
+      !this.isReferenceToType(field.type)
+    ) {
+      return false;
+    }
+    const operand = unparenthesized(value.operand);
+    if (operand.kind !== "VariableExpression") return false;
+    const upper = operand.name.toUpperCase();
+    const kind = this.symbolTables.globalScope.lookup(upper)?.kind;
+    if (
+      (kind !== "variable" && kind !== "constant") ||
+      (operand.globalDot === undefined &&
+        struct.fields.some((f) =>
+          f.names.some((n) => n.toUpperCase() === upper),
+        ))
+    ) {
+      return false;
+    }
+    this.checkReferenceToInitializer(
+      field,
+      value,
+      this.symbolTables.globalScope,
+    );
+    return true;
+  }
+
   /**
    * A POINTER TO, REF_TO or REFERENCE TO field of a STRUCT takes no address
-   * or reference as its default: the type is created before any variable, and a copy of the
-   * STRUCT would keep the address of the instance it was copied from.
+   * or reference as its default: a copy of the STRUCT would keep the address of
+   * the instance it was copied from. A REFERENCE TO may be bound to a global.
    */
   private checkStructReferenceDefaults(ast: CompilationUnit): void {
     for (const type of ast.types) {
@@ -19571,8 +19617,12 @@ export class TypeChecker {
         ) {
           continue;
         }
+        if (this.bindsFieldToGlobal(type.definition, field)) continue;
+        const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
         this.addError(
-          `${spelled} initializers are not supported in a STRUCT; assign '${type.name.toUpperCase()}.${(field.names[0] ?? "").toUpperCase()}' in the body instead`,
+          this.isReferenceToType(field.type) && type.definition.isUnion !== true
+            ? `REFERENCE TO '${name}' is bound by its default only to a global variable; assign '${name}' in the body instead`
+            : `${spelled} initializers are not supported in a STRUCT; assign '${name}' in the body instead`,
           value.sourceSpan.startLine,
           value.sourceSpan.startCol,
           value.sourceSpan.file,
@@ -25346,7 +25396,8 @@ export class TypeChecker {
           return true;
         }
       }
-      const resultType = inner.resolvedType;
+      const resultType =
+        declared === undefined ? inner.resolvedType : undefined;
       if (
         resultType?.typeKind === "elementary" &&
         INTEGER_STORAGE[

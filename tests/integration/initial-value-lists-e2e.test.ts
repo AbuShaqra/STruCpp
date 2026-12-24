@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * Initial values and type defaults: lists of ARRAYs of any rank, of library
- * types and of test files, and what they are padded with.
+ * types and of test files, what they are padded with, REFERENCE TO members
+ * and elements, and STRUCT field defaults that need the globals.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
@@ -217,6 +218,91 @@ END_PROGRAM
 `,
     expected: "463 3 4 3 5 5 3",
   },
+  {
+    name: "REFERENCE TO members and elements bound to a variable",
+    shared: `TYPE RI : REFERENCE TO INT; END_TYPE
+TYPE S : STRUCT x : REFERENCE TO INT; y : RI; k : INT := 5; END_STRUCT END_TYPE
+TYPE T : STRUCT s : S; a : ARRAY[0..1] OF S; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR_INPUT x : REFERENCE TO INT; y : RI; END_VAR
+END_FUNCTION_BLOCK
+`,
+    program: `VAR_GLOBAL g : INT := 1; gs : S := (x := g, y := g); gp : POINTER TO INT := ADR(gs.x); END_VAR
+FUNCTION F : INT
+VAR i : INT := 2; s : S := (x := i, y := i); END_VAR
+s.x := s.x + 1; F := i * 10 + s.y;
+END_FUNCTION
+FUNCTION_BLOCK K
+VAR PUBLIC i : INT := 6; a : ARRAY[0..1] OF INT := [3, 4]; s : S := (x := a[1]); END_VAR
+METHOD PUBLIC MM : INT
+VAR m : INT := 7; t : S := (x := m, y := i); END_VAR
+t.x := 8; MM := m * 10 + t.y;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR i : INT := 4; s : S := (x := i, y := i); t : T := (s := (x := i), a := [(y := i)]); b : FB := (x := i, y := REF(i)); c : K; a : ARRAY[0..1] OF REFERENCE TO INT := [i, REF(i)]; e : ARRAY[0..1] OF RI := [i, i]; r : ARRAY[0..12] OF DINT; END_VAR
+i := 9; g := 11;
+r[0] := s.x; r[1] := s.y; r[2] := t.s.x; r[3] := t.a[0].y; r[4] := b.x; r[5] := b.y; r[6] := gs.x + gs.y; r[7] := gp^; r[8] := F(); r[9] := c.s.x; r[10] := c.MM(); r[11] := a[0] + a[1]; r[12] := e[1];
+END_PROGRAM
+`,
+    expected: "9 9 9 9 9 9 22 11 33 4 86 18 9",
+  },
+  {
+    name: "STRUCT fields of TYPEs whose default reads a global or calls",
+    shared: `FUNCTION_BLOCK L
+VAR_OUTPUT q : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION KF : INT
+KF := 4;
+END_FUNCTION
+VAR_GLOBAL lg : L; n : INT := 3; END_VAR
+TYPE TI : INT := lg.q; END_TYPE
+TYPE TN : INT := n; END_TYPE
+TYPE TK : INT := KF(); END_TYPE
+TYPE TL : ARRAY[0..1] OF INT := [n, 8]; END_TYPE
+TYPE H : STRUCT f : TI; a : ARRAY[0..1] OF TN; k : TK; l : TL; p : ARRAY[0..1] OF TN := [1]; n : INT := 5; END_STRUCT END_TYPE
+TYPE H2 EXTENDS H : STRUCT z : TN; END_STRUCT END_TYPE
+TYPE T : STRUCT h : H; hh : ARRAY[0..1] OF H; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR PUBLIC h : H; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR h : H; END_VAR
+F := h.f + h.l[1];
+END_FUNCTION
+`,
+    program: `TYPE U : STRUCT h : H; t : TI; END_STRUCT END_TYPE
+VAR_GLOBAL gh : H; gi : INT := gh.f + 1; END_VAR
+PROGRAM Main
+VAR h : H; t : T; h2 : H2; b : FB; u : U; hp : H := (f := 1); r : ARRAY[0..17] OF DINT; END_VAR
+r[0] := h.f; r[1] := h.a[1]; r[2] := h.k; r[3] := h.l[0]; r[4] := h.l[1]; r[5] := h.p[0]; r[6] := h.p[1]; r[7] := h.n; r[8] := t.hh[1].f; r[9] := h2.p[1]; r[10] := h2.z;
+r[11] := b.h.k; r[12] := u.h.f; r[13] := u.t; r[14] := gi; r[15] := hp.f; r[16] := hp.k; r[17] := F();
+END_PROGRAM
+`,
+    expected: "7 3 4 3 8 1 3 5 7 3 3 4 7 7 8 1 4 15",
+  },
+  {
+    name: "STRUCT field defaults that bind a REFERENCE TO",
+    shared: `TYPE P : STRUCT v : INT := 3; END_STRUCT END_TYPE
+FUNCTION_BLOCK FQ
+VAR_OUTPUT q : INT := 13; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL g : INT := 6; gp : P; ga : ARRAY[0..2] OF INT := [1,2,3]; gf : FQ; gs : STRING := 'abc'; END_VAR
+TYPE RI : REFERENCE TO INT; END_TYPE
+TYPE S : STRUCT x : REFERENCE TO INT := REF(g); y : REFERENCE TO INT := g; z : REFERENCE TO INT REF= ga[1]; w : RI := g; p : REFERENCE TO P := gp; a : REFERENCE TO ARRAY[0..2] OF INT := ga;
+f : REFERENCE TO FQ := gf; m : REFERENCE TO INT := gp.v; s : REFERENCE TO STRING := gs; k : INT := 5; END_STRUCT END_TYPE
+TYPE T : STRUCT s : S; ss : ARRAY[0..1] OF S; END_STRUCT END_TYPE
+`,
+    program: `VAR_GLOBAL mine : INT := 77; qs : S; qp : POINTER TO INT := ADR(qs.x); END_VAR
+PROGRAM Main
+VAR s : S; t : T; o : S := (x := mine); r : ARRAY[0..14] OF DINT; END_VAR
+g := 9; gp.v := 8; ga[1] := 12; ga[2] := 5; mine := 78;
+r[0] := s.x; r[1] := s.y; r[2] := s.z; r[3] := s.w; r[4] := s.p.v; r[5] := s.a[2]; r[6] := s.f.q; r[7] := s.m; r[8] := LEN(s.s); r[9] := s.k;
+r[10] := t.ss[1].x; r[11] := o.x; r[12] := o.y; r[13] := qs.z; r[14] := qp^;
+END_PROGRAM
+`,
+    expected: "9 9 12 9 8 5 13 8 3 5 9 78 9 12 9",
+  },
 ];
 
 const TEST_FILE = `SETUP
@@ -235,6 +321,11 @@ END_TEST
 TEST 'four dimensions'
 VAR a : ${RANK_4} OF D := [1]; b : ${RANK_4} OF D := [[[[1]],[[2]]]]; c : ${RANK_4} OF INT := [[[[1]],[[2]]]]; d : ${RANK_4} OF D; END_VAR
 ASSERT_EQ(a[0,0,0,1], 7); ASSERT_EQ(b[0,1,0,0], 2); ASSERT_EQ(b[0,1,0,1], 7); ASSERT_EQ(c[0,1,0,0], 2); ASSERT_EQ(d[1,1,1,1], 7);
+END_TEST
+TEST 'references and defaults that need the globals'
+VAR i : INT := 4; a : R := (x := i); b : R; END_VAR
+i := 9; g := 11;
+ASSERT_EQ(a.x, 9); ASSERT_EQ(b.x, 11); ASSERT_EQ(b.n, 6);
 END_TEST
 `;
 
@@ -271,6 +362,52 @@ END_PROGRAM
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatch(/'a' has 3 values but the array holds 2/);
     expect(errors[1]).toMatch(/'b' stops nesting at level 2/);
+  });
+});
+
+describe("REFERENCE TO members in an initializer", () => {
+  const TYPES_R = `TYPE RI : REFERENCE TO INT; END_TYPE
+TYPE S : STRUCT x : REFERENCE TO INT; y : RI; END_STRUCT END_TYPE
+`;
+  const only = (member: string): string =>
+    `Element '${member}' of S is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)`;
+
+  it.each([
+    ["the sources", TYPES_R, []],
+    ["a library", "", [TYPES_R]],
+  ] as const)(
+    "refuses what cannot be bound, types from %s",
+    (_w, own, libs) => {
+      const of = (value: string): string[] =>
+        build(
+          `${own}PROGRAM Main
+VAR d : DINT; v : S := (${value}); END_VAR
+END_PROGRAM
+`,
+          libs.map(library),
+        ).errors.map((e) => e.message);
+      expect(of("x := 5")).toEqual([only("x")]);
+      expect(of("y := 5")).toEqual([only("y")]);
+      expect(of("x := d + 1")).toEqual([only("x")]);
+      for (const value of ["x := d", "y := d"]) {
+        expect(of(value)).toEqual([
+          "REFERENCE TO INT cannot refer to a DINT variable",
+        ]);
+      }
+    },
+  );
+
+  it("reports a global whose STRUCT's default reads it back", () => {
+    expect(
+      errorsOf(`TYPE TI : INT := lg; END_TYPE
+TYPE H : STRUCT f : TI; END_STRUCT END_TYPE
+VAR_GLOBAL gh : H; lg : INT := gh.f; END_VAR
+PROGRAM Main
+END_PROGRAM
+`),
+    ).toEqual([
+      "The initial values of the globals 'gh' and 'lg' depend on each other (gh -> lg -> gh)",
+    ]);
   });
 });
 
@@ -421,7 +558,10 @@ END_PROGRAM
 
   it("completes the lists of a test file", () => {
     const r = runE2ETestPipeline({
-      sourceST: `${TYPES}PROGRAM Main
+      sourceST: `${TYPES}VAR_GLOBAL g : INT := 6; END_VAR
+TYPE TN : INT := g; END_TYPE
+TYPE R : STRUCT x : REFERENCE TO INT := g; n : TN; END_STRUCT END_TYPE
+PROGRAM Main
 END_PROGRAM
 `,
       testST: TEST_FILE,
@@ -429,7 +569,7 @@ END_PROGRAM
       tempDirPrefix: "strucpp-lists-test-",
       passSourceAst: true,
     });
-    expect(r.stdout).toContain("3 passed, 0 failed");
+    expect(r.stdout).toContain("4 passed, 0 failed");
     expect(r.exitCode).toBe(0);
   }, 180_000);
 });

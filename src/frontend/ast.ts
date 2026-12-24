@@ -430,6 +430,8 @@ export interface VarDeclaration extends ASTNode {
   initialValue?: Expression;
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
+  /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
+  defaultNeedsGlobals?: true;
   /** Set by lower-input-defaults.ts on a FUNCTION input whose default reads another input: no caller can evaluate it. */
   defaultAtCall?: true;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */

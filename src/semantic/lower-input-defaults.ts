@@ -12,6 +12,9 @@
  * as ST text, which cannot say everything. The FUNCTION is evaluated where the
  * input is declared, and is part of the library that declares it.
  *
+ * So is a STRUCT field's default that reads a global, calls a FUNCTION or binds
+ * a REFERENCE TO: the STRUCT's C++ stands before every variable's.
+ *
  * Runs on the analysed tree, before code generation. A default of literals and
  * standard functions stays as it is, as does one that reads what only the call
  * has: a variable or METHOD of the instance, another parameter.
@@ -47,6 +50,7 @@ import type { SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
+import { ownFields, shareInheritedDefaults } from "./struct-extends.js";
 import type { SymbolTables } from "./symbol-table.js";
 
 const PREFIX = "__DEF_";
@@ -205,6 +209,7 @@ function usedName(use: Use): string {
 class InputDefaults {
   private readonly taken: Set<string>;
   private readonly made: FunctionDeclaration[] = [];
+  private typeDefaults: Set<Expression> | undefined;
   /** FUNCTION made → the POU whose input it is for, as a fault names it. */
   readonly pous = new Map<string, string>();
   /** Inputs whose default reads the instance or another input, left as they are. */
@@ -231,7 +236,75 @@ class InputDefaults {
     if (this.library !== undefined) {
       for (const type of this.ast.types) this.lowerTypeDefault(type);
     }
+    for (const type of this.ast.types) this.lowerFieldDefaults(type);
+    shareInheritedDefaults(this.ast);
     this.ast.functions.push(...this.made);
+  }
+
+  /** The STRUCT field defaults that need the globals: each the call of a FUNCTION made for it. */
+  private lowerFieldDefaults(type: TypeDeclaration): void {
+    const def = type.definition;
+    if (def.kind !== "StructDefinition" || def.isUnion === true) return;
+    for (const field of ownFields(def)) {
+      const value = field.initialValue;
+      if (
+        value === undefined ||
+        (value.kind !== "RefExpression" &&
+          field.defaultNeedsGlobals !== true &&
+          !this.needsGlobals(value))
+      ) {
+        continue;
+      }
+      field.initialValue = this.hoistValue(
+        field,
+        value,
+        { copies: [], params: [] },
+        type.name,
+        [
+          ...(this.library !== undefined ? [this.library] : []),
+          type.name,
+          field.names[0] ?? "",
+        ],
+      );
+    }
+  }
+
+  /** Whether a field default holds, as padding, a TYPE's default that reads a global or calls a FUNCTION. */
+  private needsGlobals(value: Expression, inTypeDefault = false): boolean {
+    this.typeDefaults ??= new Set(
+      this.ast.types.flatMap((t) => t.defaultValue ?? []),
+    );
+    const own = inTypeDefault || this.typeDefaults.has(value);
+    if (value.kind === "ArrayLiteralExpression") {
+      return (
+        value.elements.some((e) => this.needsGlobals(e, own)) ||
+        (value.fillRest !== undefined && this.needsGlobals(value.fillRest, own))
+      );
+    }
+    if (value.kind === "StructInitializerExpression") {
+      return value.elements.some((e) => this.needsGlobals(e.value, own));
+    }
+    return (
+      own &&
+      (callsDeclared(value) ||
+        usesIn(value).some(
+          (use) => use.kind === "VariableExpression" && this.readsVariable(use),
+        ))
+    );
+  }
+
+  /** Whether `use`, in a TYPE's default, reads a global that is no constant. */
+  private readsVariable(use: VariableExpression): boolean {
+    const upper = use.name.toUpperCase();
+    if (this.namesEnumeration(use, upper)) return false;
+    for (const blocks of [
+      this.ast.globalVarBlocks,
+      ...this.ast.configurations.map((c) => c.varBlocks),
+    ]) {
+      const found = declaredIn(blocks, upper);
+      if (found !== undefined) return !found.block.isConstant;
+    }
+    return this.tables?.globalScope.lookup(upper)?.kind === "variable";
   }
 
   /**

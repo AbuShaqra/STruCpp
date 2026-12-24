@@ -60,7 +60,7 @@ VAR_GLOBAL G : INT := 5; END_VAR`),
         ]);
       });
 
-      it("refuses a REF_TO or REFERENCE TO default, keeps REF_TO := NULL", () => {
+      it("refuses a REF_TO default, keeps REF_TO := NULL", () => {
         expect(
           errors(
             program(`VAR_GLOBAL G : INT; END_VAR
@@ -82,15 +82,25 @@ TYPE ST : STRUCT r : REF_TO INT := REF(G); END_STRUCT END_TYPE`),
     });
   }
 
-  it("refuses a REFERENCE TO default", () => {
-    expect(
+  it("binds a REFERENCE TO default only to a global variable", () => {
+    const field = (value: string): string[] =>
       errors(
-        program(`VAR_GLOBAL G : INT; END_VAR
-TYPE ST : STRUCT r : REFERENCE TO INT := REF(G); END_STRUCT END_TYPE`),
+        program(`VAR_GLOBAL G : INT; D : DINT; END_VAR
+VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
+TYPE ST : STRUCT i : INT; r : REFERENCE TO INT := ${value}; END_STRUCT END_TYPE`),
         {},
-      ),
-    ).toEqual([
-      "REFERENCE TO initializers are not supported in a STRUCT; assign 'ST.r' in the body instead",
+      );
+    const refused =
+      "REFERENCE TO 'ST.r' is bound by its default only to a global variable; assign 'ST.r' in the body instead";
+    expect(field("REF(G)")).toEqual([]);
+    expect(field("G")).toEqual([]);
+    expect(field("i")).toEqual([refused]);
+    expect(field("5")).toEqual([refused]);
+    expect(field("D")).toEqual([
+      "REFERENCE TO INT cannot refer to a DINT variable",
+    ]);
+    expect(field("K")).toEqual([
+      "REFERENCE TO 'R' cannot be bound to the constant 'K'",
     ]);
   });
 
