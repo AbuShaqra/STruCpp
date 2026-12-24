@@ -507,6 +507,15 @@ This file is the summary; that file is the detail.
   used without its lock (documented). Found: `MAX(gs.r, gs.r)` and `ABS(gs.r)` of such a member fail in g++ when nothing binds it into a shared global.
   1F: in test files a value two enumerations share is taken from its target (`lower-inline-types.ts`), `LB.F` past another F compiles, an AnyType value is
   passed as in a POU, and `ADVANCE_TIME` warns of every BOOL expression.
+  - **1D ARRAY bounds:** library types and constants in a bound (`constantValue` in the manifest also for ARRAY, STRUCT, BOOL and 64-bit
+    constants), a library base's VAR_INPUT CONSTANT, the first library's constant with a warning when two have it; a bound past 2^53 is
+    refused when no double holds it. Libraries must be rebuilt to record the new constants.
+  - **1E names with several meanings:** a name that is an enumeration value and something else is settled by its use; a library's TYPE beside
+    a global or enumeration value in any load order; `NS.F` refused where the standard F would run; OR, AND, XOR of different enumerations.
+  - **3D refusals:** ACTION arguments through a member chain, array element, pointer or call result; a block behind a PROPERTY of a call's
+    result; POINTER, VAR_STAT, VAR_INST and PERSISTENT as names; syntax errors in declarations no PROGRAM reaches are warnings
+    (`src/semantic/unparsed-declarations.ts`, with `unused_declarations`).
+  - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
 - **Block bodies are bound dynamically (2026-12-24, branch `fix/cloud-packages`, not merged):** `p()` through a VAR_IN_OUT, REF_TO, REFERENCE TO or
   POINTER TO of a base ran the base's body for a derived instance, a silent wrong value in every dialect. `operator()` of a block that is not FINAL is now
   virtual (`codegen.ts`, "Execute function block"), as Ed. 3 6.6.7.2.9 rule 4 says and TwinCAT does (measured in its machine code). A library compiled
