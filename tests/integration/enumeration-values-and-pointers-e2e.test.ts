@@ -351,6 +351,36 @@ describe("a store outside a subrange", () => {
     }
   });
 
+  it("refuses an ARRAY OF INT output or in/out bound to an ARRAY OF a subrange", () => {
+    const arrays = `TYPE SA : INT(1..5); END_TYPE
+FUNCTION FOA : INT VAR_OUTPUT o : ARRAY[0..1] OF INT; END_VAR o[1] := 40; FOA := 1; END_FUNCTION
+FUNCTION FIA : INT VAR_IN_OUT o : ARRAY[0..1] OF INT; END_VAR o[1] := 40; FIA := 1; END_FUNCTION
+FUNCTION FIS : INT VAR_IN_OUT o : ARRAY[0..1] OF SA; END_VAR FIS := o[1]; END_FUNCTION
+`;
+    const la = library("LA", arrays, "default");
+    for (const [element, call, message] of [
+      [
+        "SA",
+        "FOA(o => w)",
+        "OF INT cannot be bound to a variable of type ARRAY[0..1] OF SA",
+      ],
+      [
+        "SA",
+        "FIA(o := w)",
+        "OF INT cannot be bound to a variable of type ARRAY[0..1] OF SA",
+      ],
+      [
+        "INT",
+        "FIS(o := w)",
+        "OF SA cannot be bound to a variable of type ARRAY[0..1] OF INT",
+      ],
+    ] as const) {
+      const source = ranged(`w : ARRAY[0..1] OF ${element};`, `r := ${call};`);
+      expect(errorsOf(arrays + source)).toContain(message);
+      expect(errorsOf(source, "default", [la])).toContain(message);
+    }
+  });
+
   it("refuses it under iec-3, and one of an expression-bounded subrange", () => {
     const source = `TYPE XR : INT(1 + 1..2 * 5); END_TYPE\n`;
     expect(errorsOf(source + ranged("x : XR := 11;", ""), "iec-3")).toBe(

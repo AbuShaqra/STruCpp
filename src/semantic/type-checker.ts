@@ -30634,6 +30634,7 @@ export class TypeChecker {
               : shape.dims.map((d) => `${d.start}..${d.end}`).join(", ")
           }] OF ${describeReferenceShape({ chain: shape.chain, base: shape.base })}`;
     let refused = actual.kind === "scalar";
+    let rangeLost = false;
     if (actual.kind === "array") {
       const dims =
         expected.dims === undefined
@@ -30662,11 +30663,34 @@ export class TypeChecker {
               storage(actual.base) === storage(expected.base)
             ? "storage"
             : "other";
+      // A library's subrange comes to its base type above, but the callee's
+      // stores are not checked against its range
+      const range = (type: AccessType): string => {
+        const bounds = subrangeBounds(
+          this.initializerElementType(type)?.name,
+          (upper) => this.symbolTables.lookupType(upper)?.declaration,
+        );
+        return bounds === undefined ? "" : `${bounds.lo}..${bounds.hi}`;
+      };
+      if (
+        !view &&
+        range(arg) !== range(param) &&
+        (inOut || range(arg) !== "")
+      ) {
+        rangeLost = true;
+        const elementName = (type: AccessType): string | undefined =>
+          range(type) === ""
+            ? undefined
+            : this.initializerElementType(type)?.name;
+        actual.base = elementName(arg) ?? actual.base;
+        expected.base = elementName(param) ?? expected.base;
+      }
       // Where the scalar binding of the pair is an error, so is the array's.
       const modeRefuses = !view && (this.strict || (inOut && this.inOutErrors));
       refused =
         !dims ||
         elements === "other" ||
+        rangeLost ||
         (elements === "storage" && modeRefuses);
     }
     if (!refused) return;
