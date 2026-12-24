@@ -273,3 +273,106 @@ describe.each(["sources", "library"])("recursive types of the %s", (from) => {
     ).toBe("5");
   });
 });
+
+describe.each(["sources", "library"])("addresses, types of the %s", (from) => {
+  const COMPOSITES = `TYPE AR : ARRAY[0..1] OF INT; ST : STRUCT a : INT; END_STRUCT; EN : (e1, e2); PI : POINTER TO INT; RAR : REFERENCE TO AR; END_TYPE
+FUNCTION_BLOCK FB VAR_INPUT v : INT; END_VAR END_FUNCTION_BLOCK
+`;
+  it.each(["ARRAY[0..1] OF INT", "ARRAY[0..1] OF ST", "AR", "ST", "EN", "FB"])(
+    "an address is not assigned to a REFERENCE TO %s",
+    (type) => {
+      for (const op of type === "EN" ? ["REF"] : ["REF", "ADR"]) {
+        expect(
+          errorsOf(
+            from,
+            main(`a : ${type}; x : REFERENCE TO ${type};`, `x := ${op}(a);`),
+            COMPOSITES,
+          ),
+        ).toEqual([
+          `'x' is a REFERENCE TO: assigning ${op}() to it writes the address into what it refers to; rebind it with REF=`,
+        ]);
+      }
+    },
+  );
+
+  it("nor to an alias of one, nor a REF to a reference to a pointer", () => {
+    for (const body of ["x := REF(a);", "x := ADR(a);"]) {
+      expect(
+        errorsOf(from, main("a : AR; x : RAR;", body), COMPOSITES),
+      ).toHaveLength(1);
+    }
+    expect(
+      errorsOf(
+        from,
+        main("a : INT; x : REFERENCE TO PI;", "x := REF(a);"),
+        COMPOSITES,
+      ),
+    ).toEqual([
+      "Cannot assign REF_TO INT to POINTER TO INT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ]);
+  });
+
+  it.skipIf(!hasGpp)("a value, or an address for a pointer, is", () => {
+    expect(
+      run(
+        from,
+        main(
+          "a : AR := [1, 2]; b : AR; x : REFERENCE TO AR; i : INT := 40; p : PI; y : REFERENCE TO PI;",
+          "x REF= b; x := a; y REF= p; y := ADR(i); r := b[1] + p^;",
+        ),
+        COMPOSITES,
+      ),
+    ).toBe("42");
+  });
+
+  const PROPERTIES = `TYPE ST : STRUCT m : INT; END_STRUCT; END_TYPE
+INTERFACE I PROPERTY kf : INT GET END_GET END_PROPERTY PROPERTY kr : REFERENCE TO INT GET END_GET END_PROPERTY
+PROPERTY kp : POINTER TO INT GET END_GET END_PROPERTY PROPERTY ks : ST GET END_GET END_PROPERTY END_INTERFACE
+FUNCTION_BLOCK F IMPLEMENTS I VAR v : INT := 7; s : ST; END_VAR
+PROPERTY PUBLIC kf : INT GET kf := v; END_GET END_PROPERTY PROPERTY PUBLIC kr : REFERENCE TO INT GET kr REF= v; END_GET END_PROPERTY
+PROPERTY PUBLIC kp : POINTER TO INT GET kp := ADR(v); END_GET END_PROPERTY PROPERTY PUBLIC ks : ST GET ks := s; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+  const VARS =
+    "f : F; i : I; a : ARRAY[0..1] OF F; p : POINTER TO INT; q : REF_TO INT; l : LWORD;";
+  const refused = (op: string): string =>
+    `${op}() cannot take the value a PROPERTY gives, which is no variable: assign it to a variable first`;
+
+  it.each(["f.kf", "i.kf", "a[1].kf", "f.ks.m", "i.ks.m", "i.kp"])(
+    "the value of the PROPERTY %s has none",
+    (value) => {
+      const errors = (body: string): string[] =>
+        errorsOf(from, main(VARS, `i := f; ${body}`), PROPERTIES);
+      expect(errors(`l := ADR(${value});`)).toEqual([refused("ADR")]);
+      if (value === "i.kp") return;
+      expect(errors(`p := ADR(${value});`)).toEqual([refused("ADR")]);
+      expect(errors(`q := REF(${value});`)).toEqual([refused("REF")]);
+    },
+  );
+
+  it("nor in the block itself", () => {
+    for (const value of ["kf", "THIS^.kf", "ks.m"]) {
+      expect(
+        errorsOf(
+          from,
+          `FUNCTION_BLOCK D EXTENDS F METHOD PUBLIC X VAR p : POINTER TO INT; END_VAR p := ADR(${value}); END_METHOD END_FUNCTION_BLOCK ` +
+            main("d : D;", "d.X();"),
+          PROPERTIES,
+        ),
+      ).toEqual([refused("ADR")]);
+    }
+  });
+
+  it.skipIf(!hasGpp)("what a PROPERTY refers or points to has", () => {
+    expect(
+      run(
+        from,
+        main(
+          VARS,
+          "i := f; p := ADR(i.kr); q := REF(f.kr); r := p^ + q^; p := ADR(i.kp^); r := r + p^;",
+        ),
+        PROPERTIES,
+      ),
+    ).toBe("21");
+  });
+});

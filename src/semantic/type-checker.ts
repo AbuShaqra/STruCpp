@@ -5712,6 +5712,9 @@ export class TypeChecker {
           return undefined;
         }
         if (!this.referenceToInitializers.has(expr)) {
+          if (this.refusePropertyValueAddress(expr.operand, "REF()", scope)) {
+            return undefined;
+          }
           this.refuseConstantAddress(expr.operand, "REF()", scope);
         }
         if (operandType) {
@@ -21082,6 +21085,25 @@ export class TypeChecker {
     return true;
   }
 
+  /** Whether the REFERENCE TO `target` refers to an ARRAY, a STRUCT, a function block or an enumeration. */
+  private refersToComposite(target: VariableExpression, scope: Scope): boolean {
+    const declared = this.declaredReferenceShape(target, scope);
+    if (declared === undefined) return false;
+    const { chain, base, arrayKey } = this.aliasExpandedShape(declared);
+    if (chain.length !== 1) return false;
+    return (
+      arrayKey !== undefined ||
+      this.arrayStorageIdentityFromType({
+        name: base,
+        referenceKind: "none",
+      }) !== undefined ||
+      this.compositeTypeKind(this.aliasBase(base)) !== undefined ||
+      this.symbolTables.lookupFunctionBlock(this.aliasBase(base)) !==
+        undefined ||
+      this.isEnumerationTypeName(this.aliasBase(base))
+    );
+  }
+
   /** The type name an assignment stores into: resolved, the result, a variable access or a property. */
   /**
    * `r := REF(g)` / `r := ADR(g)` into a REFERENCE TO: the assignment would
@@ -21096,10 +21118,13 @@ export class TypeChecker {
     // Only into an elementary referent no address fits (a 64-bit integer
     // or a pointer takes it: checkAddressStore)
     const referent = this.storeTargetDeclaredType(target, scope)?.name;
-    const fit =
-      referent === undefined ? undefined : this.addressFitOf(referent);
-    if (fit === undefined || fit === "wide") return false;
-    if (target.kind !== "VariableExpression") return false;
+    if (referent === undefined || target.kind !== "VariableExpression") {
+      return false;
+    }
+    const fit = this.addressFitOf(referent);
+    const composite =
+      fit === undefined && this.refersToComposite(target, scope);
+    if (!composite && (fit === undefined || fit === "wide")) return false;
     const source = addressSource(
       value,
       (name) => this.findUserFunction(name) !== undefined,
@@ -21110,7 +21135,7 @@ export class TypeChecker {
     // A POINTER TO or REF_TO variable's value: an address as well
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
-    if (what === undefined && v.kind === "VariableExpression") {
+    if (what === undefined && !composite && v.kind === "VariableExpression") {
       const declared = this.declaredVariableType(v, scope);
       const type =
         declared === undefined
@@ -22939,11 +22964,15 @@ export class TypeChecker {
         this.validateInOutMemberWrite(stmt.target, scope);
         // An address stored in an integer, also through a dereference (a
         // POINTER TO or reference target takes it whole).
-        const targetChain =
-          this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+        const declaredTarget = this.declaredReferenceShape(stmt.target, scope);
+        const targetChain = declaredTarget?.chain ?? [];
+        const boundChain =
+          declaredTarget !== undefined && targetChain.length === 0
+            ? this.aliasExpandedShape(declaredTarget).chain
+            : targetChain;
         if (
-          targetChain.length === 1 &&
-          targetChain[0] === "reference_to" &&
+          boundChain.length === 1 &&
+          boundChain[0] === "reference_to" &&
           !this.reachesThroughDereference(stmt.target) &&
           this.refuseAddressIntoReference(stmt.target, stmt.value, scope)
         ) {
@@ -27318,6 +27347,68 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `ADR(f.P)`, `REF(itf.S.m)`: the value a PROPERTY gives, or a part of it,
+   * is a temporary with no address. True when refused.
+   */
+  private refusePropertyValueAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const value = unparenthesized(operand);
+    if (value.kind !== "VariableExpression") return false;
+    const steps: AccessStep[] =
+      value.accessChain ??
+      value.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+    const upTo = (count: number): VariableExpression => {
+      if (count === steps.length) return value;
+      const chain = steps.slice(0, count);
+      const prefix: VariableExpression = {
+        ...value,
+        accessChain: chain,
+        fieldAccess: chain.flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+        subscripts: chain.flatMap((s) =>
+          s.kind === "subscript" ? s.indices : [],
+        ),
+        isDereference: chain.at(-1)?.kind === "dereference",
+      };
+      delete prefix.resolvedType;
+      return prefix;
+    };
+    const levelOf = (e: VariableExpression): ReferenceKind | undefined => {
+      const shape = this.declaredReferenceShape(e, scope);
+      return shape && this.aliasExpandedShape(shape).chain[0];
+    };
+    for (let i = 0; i <= steps.length; i++) {
+      const owner = upTo(i);
+      const shape = this.declaredReferenceShape(owner, scope);
+      if (!this.givesPropertyValue(owner, shape, scope)) continue;
+      // A later dereference or REFERENCE TO member leads out of the value
+      const leaves = steps
+        .slice(i)
+        .some(
+          (step, k) =>
+            step.kind === "dereference" ||
+            (step.kind === "subscript" &&
+              levelOf(upTo(i + k)) === "pointer_to") ||
+            levelOf(upTo(i + k + 1)) === "reference_to",
+        );
+      if (leaves) return false;
+      if (!this.reportedConstantAddresses.has(value)) {
+        this.reportedConstantAddresses.add(value);
+        this.addError(
+          `${what} cannot take the value a PROPERTY gives, which is no variable: assign it to a variable first`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
   /** `p.S.x`: a member of the STRUCT a PROPERTY gives by value. */
   private givesPropertyMember(
     value: VariableExpression,
@@ -29572,7 +29663,7 @@ export class TypeChecker {
     });
   }
 
-  /** Operands already refused (an initial value is walked more than once). */
+  /** Operands already refused (an expression is walked more than once). */
   private readonly reportedConstantAddresses = new WeakSet<Expression>();
 
   /** Report `operand` of `what` (`ADR()`, `REF()`) when it names a constant. */
@@ -29622,7 +29713,9 @@ export class TypeChecker {
         );
         return;
       }
-      this.refuseBitMember(taken, `${name}() cannot take`, scope);
+      if (!this.refuseBitMember(taken, `${name}() cannot take`, scope)) {
+        this.refusePropertyValueAddress(taken, `${name}()`, scope);
+      }
       return;
     }
     const inputs =
@@ -33472,10 +33565,15 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const declared = this.declaredReferenceShape(target, scope);
-    const shape =
-      declared !== undefined && declared.chain.length === 0
+    let shape =
+      declared !== undefined &&
+      (declared.chain.length === 0 || declared.chain[0] === "reference_to")
         ? this.aliasExpandedShape(declared)
         : declared;
+    // A store through a REFERENCE TO a pointer lands in that pointer
+    if (shape?.chain[0] === "reference_to") {
+      shape = { ...shape, chain: shape.chain.slice(1) };
+    }
     if (shape?.chain[0] !== "pointer_to") return false;
     // One error for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
