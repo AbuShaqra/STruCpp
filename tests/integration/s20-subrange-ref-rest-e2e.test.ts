@@ -194,7 +194,7 @@ END_PROGRAM
         [library()],
       ),
     ).toEqual([
-      "3:9: binding a REFERENCE TO INT to a variable of alias type 'LSRT' is not supported yet",
+      "3:9: REFERENCE TO INT cannot refer to a LSRT variable: writes through the reference would not be checked against the subrange",
     ]);
   });
 

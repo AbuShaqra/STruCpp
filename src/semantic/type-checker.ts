@@ -4073,6 +4073,11 @@ export class TypeChecker {
         ? scope.lookup(value.name)
         : undefined;
     if (sym?.kind === "enumValue") return sym.enumType.toUpperCase();
+    const valueOf =
+      sym !== undefined && value.kind === "VariableExpression"
+        ? this.enumValueType(value, sym)
+        : undefined;
+    if (valueOf !== undefined) return typeNameUtil(valueOf).toUpperCase();
     const type =
       sym?.kind === "constant"
         ? (sym.declaration as VarDeclaration | undefined)?.type
@@ -8837,6 +8842,13 @@ export class TypeChecker {
     );
   }
 
+  /** The integer type of a bit operation's operand, also a subrange's. */
+  private bitOperandInteger(t: IECType): string | undefined {
+    if (t.typeKind !== "elementary") return undefined;
+    const base = this.subrangeAsBase((t as ElementaryType).name)!;
+    return /^U?(SINT|INT|DINT|LINT)$/.test(base) ? base : undefined;
+  }
+
   /**
    * AND, OR or XOR of a date or time operand (`t AND 16#F0`): no C++ operator
    * takes it. Refused at the operator, naming the operands, instead of letting
@@ -8908,15 +8920,15 @@ export class TypeChecker {
       // and an inner AND/OR/XOR was refused at its own operand already
       let inner: Expression = operand;
       while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      const base = this.bitOperandInteger(type);
       if (
-        !this.isIntegerType(type) ||
+        base === undefined ||
         this.isUntypedBitConstant(operand) ||
         (inner.kind === "BinaryExpression" &&
           ["AND", "OR", "XOR"].includes(inner.operator))
       ) {
         continue;
       }
-      const base = this.aliasBase(typeNameUtil(type));
       this.addError(
         `${expr.operator} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
         operand.sourceSpan.startLine,
@@ -8979,7 +8991,10 @@ export class TypeChecker {
     }
     const type = arg?.value.resolvedType;
     if (arg === undefined || type?.typeKind !== "elementary") return;
-    const base = this.aliasBase((type as ElementaryType).name).toUpperCase();
+    const base =
+      this.strict || this.inOutErrors
+        ? (this.bitOperandInteger(type) ?? "")
+        : this.aliasBase((type as ElementaryType).name).toUpperCase();
     const bits = SIGNED_SHIFT_BIT_STRING[base];
     if (bits === undefined || this.isUntypedBitConstant(arg.value)) return;
     this.signedShiftChecked.add(expr);
@@ -9119,9 +9134,9 @@ export class TypeChecker {
       // An inner AND/OR/XOR/NOT was refused at its own operand already
       let inner: Expression = arg.value;
       while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      const base = type && this.bitOperandInteger(type);
       if (
-        !type ||
-        !this.isIntegerType(type) ||
+        base === undefined ||
         this.isUntypedBitConstant(arg.value) ||
         (inner.kind === "BinaryExpression" &&
           ["AND", "OR", "XOR"].includes(inner.operator)) ||
@@ -9133,7 +9148,6 @@ export class TypeChecker {
       ) {
         continue;
       }
-      const base = this.aliasBase(typeNameUtil(type));
       this.addError(
         `${nameUpper} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
         arg.value.sourceSpan.startLine,
@@ -12750,12 +12764,12 @@ export class TypeChecker {
       type =
         this.unsignedNotType(expr, expr.operand, operandType) ?? operandType;
       // Table 31: NOT on a typed integer is refused under iec-3 and --strict
+      const base = this.bitOperandInteger(operandType);
       if (
         (this.strict || this.inOutErrors) &&
-        this.isIntegerType(operandType) &&
+        base !== undefined &&
         !isUntypedIntegerConstant(expr.operand)
       ) {
-        const base = this.aliasBase(typeNameUtil(operandType));
         this.addError(
           `NOT takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${base}; convert it with ${base}_TO_WORD or the like`,
           expr.operand.sourceSpan.startLine,
@@ -26973,7 +26987,10 @@ export class TypeChecker {
         return;
       }
       const source = this.declaredReferenceShape(value, scope);
-      if (this.givesPropertyValue(value, source, scope)) {
+      if (
+        this.givesPropertyValue(value, source, scope) ||
+        this.givesPropertyMember(value, source, scope)
+      ) {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not the value a PROPERTY gives`,
         );
@@ -26999,21 +27016,73 @@ export class TypeChecker {
     }
     const root = value.name.toUpperCase();
     const own = this.currentFBName;
-    let given = shape;
-    if (own !== undefined && (bare || root === "THIS" || root === "SUPER")) {
-      const owner = root === "SUPER" ? this.fbExtends(own) : own;
-      const name = bare ? value.name : value.fieldAccess[0];
-      const type =
-        owner !== undefined && name !== undefined
-          ? this.fbPropertyType(owner, name)
-          : undefined;
-      if (type === undefined) return false;
-      given = referenceShapeOf(type) ?? { chain: [], base: type.name };
-    }
+    const given =
+      own !== undefined && (bare || root === "THIS" || root === "SUPER")
+        ? (this.ownPropertyShape(value) ?? shape)
+        : shape;
     return (
       given !== undefined &&
       this.aliasExpandedShape(given).chain[0] !== "reference_to"
     );
+  }
+
+  /** `p.S.x`: a member of the STRUCT a PROPERTY gives by value. */
+  private givesPropertyMember(
+    value: VariableExpression,
+    shape: ReferenceShape | undefined,
+    scope: Scope,
+  ): boolean {
+    const steps = value.accessChain ?? [];
+    if (steps.length === 0 || steps.some((s) => s.kind !== "field")) {
+      return false;
+    }
+    const owner: VariableExpression = {
+      ...value,
+      accessChain: steps.slice(0, -1),
+      fieldAccess: value.fieldAccess.slice(0, -1),
+    };
+    delete owner.resolvedType;
+    const given =
+      this.declaredReferenceShape(owner, scope) ?? this.ownPropertyShape(owner);
+    if (given === undefined) return false;
+    const base = this.aliasBase(given.base);
+    if (!this.isStructType(base) && !this.isLibraryStructType(base)) {
+      return false;
+    }
+    // A member that is itself a reference or pointer leads out of the value
+    const type = this.initializedMemberType(base, value.fieldAccess.at(-1)!);
+    const member =
+      shape ?? (type === undefined ? undefined : referenceShapeOf(type));
+    if (
+      member !== undefined &&
+      this.aliasExpandedShape(member).chain.length > 0
+    ) {
+      return false;
+    }
+    return (
+      this.givesPropertyValue(owner, given, scope) ||
+      this.givesPropertyMember(owner, given, scope)
+    );
+  }
+
+  /** The type of the enclosing block's PROPERTY `value` names, bare or through THIS^ or SUPER^. */
+  private ownPropertyShape(
+    value: VariableExpression,
+  ): ReferenceShape | undefined {
+    const own = this.currentFBName;
+    if (own === undefined || value.fieldAccess.length > 1) return undefined;
+    const root = value.name.toUpperCase();
+    const through = root === "THIS" || root === "SUPER";
+    const name = through ? value.fieldAccess[0] : value.name;
+    if (name === undefined || through !== (value.fieldAccess.length === 1)) {
+      return undefined;
+    }
+    const owner = root === "SUPER" ? this.fbExtends(own) : own;
+    const type =
+      owner === undefined ? undefined : this.fbPropertyType(owner, name);
+    return type === undefined
+      ? undefined
+      : (referenceShapeOf(type) ?? { chain: [], base: type.name });
   }
 
   /** `f : FB := (Cfg := k)`: SET of a REFERENCE TO property gets a reference to `k`. */
@@ -27308,6 +27377,15 @@ export class TypeChecker {
     value: Expression,
   ): string | undefined {
     if (target.chain.length === 0) target = this.aliasExpandedShape(target);
+    // `REFERENCE TO PAR`, PAR a POINTER TO, refers to such a pointer
+    if (target.chain.join() === "reference_to") {
+      const expanded = this.aliasExpandedShape(target);
+      if (expanded.chain[1] === "pointer_to") target = expanded;
+    }
+    if (source.chain.join() === "reference_to") {
+      const expanded = this.aliasExpandedShape(source);
+      if (expanded.chain[1] === "pointer_to") source = expanded;
+    }
     // A TYPE alias of REFERENCE TO refers on, as the inline spelling does
     if (source.chain.length === 0) {
       const expanded = this.aliasExpandedShape(source);
@@ -27336,16 +27414,22 @@ export class TypeChecker {
     const levelsOk =
       have.length === want.length && have.every((k, i) => k === want[i]);
     if (levelsOk) {
+      // A library's subrange is recorded as an alias of its base
+      const sameRange =
+        this.subrangeThroughAliases(target.base) ===
+        this.subrangeThroughAliases(source.base);
       if (
-        !this.isReferableType(target.base) ||
-        !this.isReferableType(source.base)
+        sameRange &&
+        (!this.isReferableType(target.base) ||
+          !this.isReferableType(source.base))
       ) {
         return undefined;
       }
       if (
-        canonicalElementaryName(this.aliasBase(target.base)) ===
+        sameRange &&
+        (canonicalElementaryName(this.aliasBase(target.base)) ===
           canonicalElementaryName(this.aliasBase(source.base)) ||
-        this.fbReferenceDerived(target.base, source.base)
+          this.fbReferenceDerived(target.base, source.base))
       ) {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
@@ -27369,7 +27453,7 @@ export class TypeChecker {
         return undefined;
       }
     }
-    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(this.aliasBase(source.base)) : ""}${this.selfPointerHint(value, "THIS^")}`;
+    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(source.base) : ""}${this.selfPointerHint(value, "THIS^")}`;
   }
 
   /**
@@ -31449,9 +31533,7 @@ export class TypeChecker {
 
   /** Why a variable of declared type `name` cannot back a REFERENCE TO of another name. */
   private referenceMismatchReason(name: string): string {
-    const upper = name.toUpperCase();
-    const def = typeNamed(this.ast, upper)?.definition;
-    if (def?.kind === "SubrangeDefinition") {
+    if (this.subrangeThroughAliases(name) !== undefined) {
       return ": writes through the reference would not be checked against the subrange";
     }
     return "";
@@ -31462,6 +31544,10 @@ export class TypeChecker {
     if (this.isExactlyKnownType(name)) return true;
     const upper = name.toUpperCase();
     return (
+      this.isLibraryStructType(upper) ||
+      // With conversions one enumeration's variable may stand for another's
+      (!hasFeature(this.features, FEATURES.enum_conversions) &&
+        this.isEnumerationTypeName(upper)) ||
       typeNamed(this.ast, upper) !== undefined ||
       // A library alias whose archive records its base (`TS : STRING(20)`)
       this.libraryAliasDefinition(upper) !== undefined

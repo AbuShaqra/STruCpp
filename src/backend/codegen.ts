@@ -16824,6 +16824,13 @@ export class CodeGenerator {
     bound: string,
   ): string {
     if (
+      operand !== undefined &&
+      !bound.startsWith("strucpp::iec_pointee_var(") &&
+      this.pointeeOfWrapper(operand)
+    ) {
+      return `strucpp::iec_pointee_var(${bound})`;
+    }
+    if (
       operand?.kind === "VariableExpression" &&
       operand.stringElement === true
     ) {
@@ -27607,7 +27614,17 @@ export class CodeGenerator {
     ) {
       // `p : POINTER TO T := ADR(x);` and `r : REF_TO T := REF(x);` bind
       // the pointer or reference as it is created.
-      const value = decl.initialValue;
+      const given = decl.initialValue;
+      // `x : RAI REF= a`, RAI an alias of a REFERENCE TO an ARRAY
+      const value: Expression | undefined =
+        decl.referenceKind === "reference_to" &&
+        given?.kind === "VariableExpression"
+          ? {
+              kind: "RefExpression",
+              operand: given,
+              sourceSpan: given.sourceSpan,
+            }
+          : given;
       const binds =
         (decl.referenceKind === "pointer_to" &&
           (value?.integerAddress === true ||

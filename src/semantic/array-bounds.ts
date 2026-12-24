@@ -1780,6 +1780,16 @@ class BoundResolver {
           !/^(\+|-|\*|\/|MOD|\*\*)$/i.test(inner.operator)) ||
         (inner.kind === "UnaryExpression" && inner.operator === "NOT");
       const type = nested ? undefined : this.writtenType(operand);
+      if (
+        type !== undefined &&
+        typeNamed(this.ast, type)?.definition.kind === "EnumDefinition"
+      ) {
+        found.push({
+          operand,
+          message: `Operator '${name}' cannot be applied to the enumeration ${type}; convert it first, for example with TO_INT`,
+        });
+        return;
+      }
       const range = type === undefined ? undefined : valueRange(type);
       if (type === undefined || range === undefined) return;
       if (type in BIT_STRING_BITS) return;
