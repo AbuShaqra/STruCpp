@@ -6,6 +6,7 @@
  * tasks reach, and an address converted to a text or BOOL.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -192,6 +193,123 @@ beforeAll(() => {
 });
 afterAll(() => {
   if (tempDir !== "") fs.rmSync(tempDir, { recursive: true, force: true });
+});
+
+describe.skipIf(!hasGpp)("a debugger's force on a CONFIGURATION global", () => {
+  const buildAndRun = (
+    files: Record<string, string>,
+    flags: string[],
+  ): string => {
+    const dir = fs.mkdtempSync(path.join(tempDir, "force-"));
+    for (const [name, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, name), text);
+    }
+    const sources = Object.keys(files).filter((n) => n.endsWith(".cpp"));
+    execFileSync(
+      "g++",
+      [
+        ...["-O0", "-pthread", "-Wall", "-Werror", ...flags],
+        ...["-I", path.resolve(__dirname, "../../src/runtime/include")],
+        ...sources,
+        ...["-o", "main"],
+      ],
+      { cwd: dir, stdio: "pipe" },
+    );
+    return execFileSync(path.join(dir, "main"), { encoding: "utf8" });
+  };
+
+  it("takes the global's lock, also for a member, an element and a STRING", () => {
+    const r = build(
+      `TYPE R : STRUCT a : INT; b : INT; END_STRUCT; END_TYPE
+PROGRAM P
+VAR_EXTERNAL c : INT; s : STRING[20]; q : R; a : ARRAY[0..2] OF INT; END_VAR
+VAR own : INT; END_VAR
+c := c + 1; s := 'program'; q.b := q.b + 1; a[1] := a[1] + 1; own := own + 1;
+END_PROGRAM
+CONFIGURATION C0
+VAR_GLOBAL c : INT; s : STRING[20]; q : R; a : ARRAY[0..2] OF INT; END_VAR
+RESOURCE R0 ON PLC
+TASK t0(INTERVAL := T#20ms, PRIORITY := 0);
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+PROGRAM I WITH t0 : P;
+PROGRAM J WITH t1 : P;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      [],
+      { threaded: true },
+    );
+    expect(r.errors).toEqual([]);
+    const out = buildAndRun(
+      {
+        "generated.hpp": r.headerCode,
+        "generated.cpp": r.cppCode,
+        "main.cpp": `#include "generated.hpp"
+#include <cstdio>
+#include <cstring>
+#include <thread>
+using namespace strucpp;
+Configuration_C0 g_config;
+template <typename G>
+static void capture(G& global, void* p, const void* value, unsigned size) {
+  int held = 0;
+  {
+    std::lock_guard<std::recursive_mutex> own(global.mutex());
+    std::thread([&] { held = strucpp_force_capture(p, size); }).join();
+  }
+  std::memcpy(p, value, size);
+  const int status = strucpp_force_capture(p, size);
+  const int again = strucpp_force_capture(p, size);
+  auto& t = force::detail::table();
+  const auto* s = force::detail::find_in(t.scalars, p);
+  const auto* w = force::detail::find_in(t.strings, p);
+  const bool lock = (s != nullptr ? s->lock : w->lock) == &global.mutex();
+  const int flags = s != nullptr ? s->flags : w->flags;
+  std::printf("%d %d %d %d %d|", held, status, again, lock, flags);
+}
+int main() {
+  const int16_t v = 100;
+  auto& q = strucpp::Q.value; auto& a = strucpp::A.value;
+  capture(strucpp::C, &strucpp::C.value, &v, 2);
+  capture(strucpp::Q, &q.B, &v, 2);
+  capture(strucpp::A, &a[1], &v, 2);
+  capture(strucpp::S, &strucpp::S.value, "forced", 7);
+  strucpp_force_capture(&g_config.I.OWN, 2);
+  const auto* own = force::detail::find_in(force::detail::table().scalars, &g_config.I.OWN);
+  std::printf("%d %d|", own->lock == nullptr, (int)own->flags);
+  g_config.I.run(); g_config.J.run();
+  std::printf("%d %d %d %.6s", (int)strucpp::C.value, (int)q.B, (int)a[1], (const char*)&strucpp::S.value);
+}
+`,
+      },
+      ["-std=c++17", "-DSTRUCPP_THREADED"],
+    );
+    expect(out).toBe("5 0 0 1 1|".repeat(4) + "1 2|100 100 100 forced");
+  });
+
+  it("forgets a shared global that no longer exists", () => {
+    const main = `#include "iec_global.hpp"
+#include <cstdio>
+using namespace strucpp;
+int main() {
+  auto& t = force::detail::table();
+  GlobalVar<IEC_INT> a;
+  {
+    GlobalVar<IEC_INT>* b = new GlobalVar<IEC_INT>(3);
+    GlobalVar<IEC_INT> c;
+    const bool found = force::detail::shared_lock_of(t, &b->value) == &b->mutex();
+    const void* at = &b->value;
+    delete b;
+    std::printf("%d %d %d ", found, force::detail::shared_lock_of(t, at) == nullptr,
+                force::detail::shared_lock_of(t, &c.value) == &c.mutex());
+  }
+  std::printf("%d %d", force::detail::shared_lock_of(t, &a.value) == &a.mutex(), t.shared->next == nullptr);
+}
+`;
+    expect(
+      buildAndRun({ "main.cpp": main }, ["-std=c++14", "-DSTRUCPP_THREADED"]),
+    ).toBe("1 1 1 1 1");
+  });
 });
 
 function run(
