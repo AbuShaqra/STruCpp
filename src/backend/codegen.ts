@@ -24477,7 +24477,12 @@ export class CodeGenerator {
         if (expr.functionAddress === true) {
           return `strucpp::iec_code_address(&(${args[0]!}))`;
         }
-        return `&(${args[0] ?? ""})`;
+        const address = args[0] ?? "";
+        // An unbound REFERENCE TO has the address NULL; only its value faults
+        const reference = this.refWrapper(address);
+        return address.startsWith("strucpp::iec_ref(") && reference !== address
+          ? `strucpp::iec_ref_address(${reference})`
+          : `&(${address})`;
       }
 
       // 0a. REF_LINK(x) → REF(x) — callable form of the REF() reference operator
