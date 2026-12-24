@@ -19,6 +19,7 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { leftChain, walkAST } from "../ast-utils.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
+  ArrayLiteralExpression,
   ASTNode,
   CompilationUnit,
   Expression,
@@ -49,11 +50,12 @@ import {
   type ConstantLookup,
   constantPathType,
   constantPathValue,
+  heldConstant,
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
 import { ownFields } from "./struct-extends.js";
-import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
+import { ELEMENTARY_TYPES, resolveArrayShape, typeName } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -569,6 +571,9 @@ class Folder {
         return {
           ...expr,
           elements: expr.elements.map((e) => this.fold(e, field)),
+          ...(expr.fillRest !== undefined
+            ? { fillRest: this.fold(expr.fillRest, field) }
+            : {}),
         };
       case "StructInitializerExpression":
         return {
@@ -682,6 +687,25 @@ class Folder {
       : this.memberOfConstant({ ...at, name, fieldAccess: [] });
   }
 
+  /** `value`, given to constant `name`, as its declared type holds it. */
+  private heldBy(name: string, value: Expression): Expression {
+    if (this.unit === undefined) return value;
+    const lookup = this.constantsOf(this.unit);
+    const type = lookup.global(name)?.type;
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return value;
+    }
+    const base = numberTypeOf(this.unit, type.name, this.libraries);
+    return base === undefined
+      ? value
+      : (heldConstant(value, typeName(base), lookup.stringLength(type)) ??
+          value);
+  }
+
   /** The folded value of global `name`; undefined when it is no constant. */
   private constant(
     name: string,
@@ -693,7 +717,7 @@ class Folder {
       if (entry === null) return this.unsetConstant(name, at);
       if (this.evaluating.has(name)) return undefined;
       this.evaluating.add(name);
-      const folded = this.fold(entry, field);
+      const folded = this.heldBy(name, this.fold(entry, field));
       this.evaluating.delete(name);
       return this.typedConstant(folded, this.globals.types.get(name), at);
     }
@@ -1104,7 +1128,47 @@ export function foldStructFieldDefaults(
     }
     errors.push(...order.settle(constantsOnly));
   }
+  paddingFolds.set(unit, () => foldPadding(unit, typeDefaults, folderFor));
   return errors;
+}
+
+/** For each unit foldStructFieldDefaults ran on, the same for the padding its lists get later. */
+const paddingFolds = new WeakMap<CompilationUnit, () => void>();
+
+/**
+ * Fold the global constants in the element defaults that complete the lists of
+ * a STRUCT's field defaults (completePartialInitializers): the STRUCT stands
+ * before the constants in C++.
+ */
+export function foldStructPadding(unit: CompilationUnit): void {
+  paddingFolds.get(unit)?.();
+  paddingFolds.delete(unit);
+}
+
+function foldPadding(
+  unit: CompilationUnit,
+  typeDefaults: ReadonlySet<Expression>,
+  folderFor: (errors: CompileError[]) => Folder,
+): void {
+  /** A TYPE's default folded; one that needs a global variable stays, and is given later. */
+  const folded = (value: Expression): Expression => {
+    if (!isTypeDefault(value, typeDefaults)) return value;
+    const refused: CompileError[] = [];
+    const result = folderFor(refused).fold(value, "");
+    return refused.length > 0 ? value : result;
+  };
+  for (const type of unit.types) {
+    if (type.definition.kind !== "StructDefinition") continue;
+    for (const { initialValue } of type.definition.fields) {
+      if (initialValue === undefined) continue;
+      walkAST(initialValue, (node) => {
+        if (node.kind !== "ArrayLiteralExpression") return;
+        const list = node as ArrayLiteralExpression;
+        list.elements = list.elements.map(folded);
+        if (list.fillRest !== undefined) list.fillRest = folded(list.fillRest);
+      });
+    }
+  }
 }
 
 /** The fields the defaults of one STRUCT read, and the order their values are needed in. */

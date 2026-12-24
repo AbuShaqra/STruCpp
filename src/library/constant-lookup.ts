@@ -315,6 +315,9 @@ export function arrayElementType(
             name: current.elementTypeName,
             isReference: false,
             referenceKind: "none",
+            ...(current.elementMaxLength !== undefined
+              ? { maxLength: current.elementMaxLength }
+              : {}),
           };
     }
     const def = typeNamed(ast, current.name)?.definition;
@@ -480,6 +483,31 @@ export function constantBound(
   return undefined;
 }
 
+/** What a dependency's alias `name` ends at, and the string length met first on the way. */
+function libraryAliasEnd(
+  name: string,
+  dependencies: readonly StlibArchive[],
+): { base: string; maxLength?: number } {
+  let base = name.toUpperCase();
+  let maxLength: number | undefined;
+  for (let depth = 0; depth < 32; depth++) {
+    const bare = base.slice(base.lastIndexOf(".") + 1);
+    const entry = dependencies
+      .map((d) => declarationNamed(d.manifest.types, bare))
+      .find((t) => t !== undefined);
+    if (
+      entry?.kind !== "alias" ||
+      entry.baseType === undefined ||
+      entry.arrayDimensions !== undefined
+    ) {
+      break;
+    }
+    if (typeof entry.maxLength === "number") maxLength ??= entry.maxLength;
+    base = entry.baseType.toUpperCase();
+  }
+  return { base, ...(maxLength !== undefined ? { maxLength } : {}) };
+}
+
 /** The constant bounds and element type of a dependency's ARRAY TYPE. */
 function libraryArrayShape(
   type: TypeReference,
@@ -581,8 +609,11 @@ export function constantLookupOf(
     elementary: (name) => {
       const upper = aliasElementary(name, ast);
       const def = typeNamed(ast, upper)?.definition;
-      return def?.kind === "SubrangeDefinition"
-        ? aliasElementary(def.baseType.name, ast)
+      if (def?.kind === "SubrangeDefinition") {
+        return aliasElementary(def.baseType.name, ast);
+      }
+      return def === undefined
+        ? libraryAliasEnd(upper, input.dependencies).base
         : upper;
     },
     withoutNamespace,
@@ -605,7 +636,10 @@ export function constantLookupOf(
           ast,
           current.name,
         )?.definition;
-        current = def?.kind === "TypeReference" ? def : undefined;
+        if (def === undefined) {
+          return libraryAliasEnd(current.name, input.dependencies).maxLength;
+        }
+        current = def.kind === "TypeReference" ? def : undefined;
       }
       return undefined;
     },

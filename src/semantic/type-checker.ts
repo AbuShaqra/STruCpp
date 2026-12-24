@@ -893,6 +893,14 @@ interface ArgumentAssignment {
   warnOnly: (targetName: string, valueName: string) => boolean;
 }
 
+/** Where validateAssignment's value is stored (markUnwrappedStore). */
+interface StorePlace {
+  /** The declared type's name. */
+  name: string;
+  /** What a pointer reaches: C++ holds it without a wrapper. */
+  behindPointer?: boolean;
+}
+
 const TEMPORAL_32 = new Set(["TIME", "DATE", "TOD", "DT"]);
 const WIDE_INTEGERS = new Set(["LINT", "LTIME", "LDATE", "LTOD", "LDT"]);
 
@@ -6556,7 +6564,7 @@ export class TypeChecker {
    * or bit string and a CHAR into a STRING become the conversion
    * (`LTIME_TO_DINT`, `CHAR_TO_STRING`): a warning by default, an error under
    * iec-3 and --strict, as the assignment is there. A number into a DATE is
-   * rounded down to whole days (said so); a TYPE default keeps it unconverted.
+   * rounded down to whole days (said so).
    * A date and time kind's short form into its long one is converted silently,
    * the long form into the short one refused (LTIME into TIME has its own rule).
    */
@@ -6712,10 +6720,8 @@ export class TypeChecker {
       }
     }
     const conversion = `${from}_TO_${to}`;
-    // A number's conversion to a DATE keeps whole days (said so); a TYPE
-    // default keeps its raw value, as it did
+    // A number's conversion to a DATE keeps whole days (said so)
     const toDate = valueKind === "number" && targetKind === "date";
-    const rawDate = toDate && typeDefault;
     if (this.stdRegistry?.resolveConversion(conversion) === undefined) {
       refuse(
         `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
@@ -6727,13 +6733,13 @@ export class TypeChecker {
         ? to === "LTIME"
           ? "An integer cannot be used as LTIME; write an LTIME literal such as LTIME#100ms"
           : `An integer cannot be used as ${targetName.toUpperCase()}; write a TIME literal such as T#100ms`
-        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}${toDate && !rawDate ? " (the value is rounded down to whole days)" : ""}`;
+        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}${toDate ? " (the value is rounded down to whole days)" : ""}`;
     if (this.strict || this.inOutErrors) {
       refuse(message);
       return;
     }
     this.addWarning(message, span.startLine, span.startCol, span.file);
-    if (!rawDate) this.convertInPlace(value, conversion, target);
+    this.convertInPlace(value, conversion, target);
   }
 
   /**
@@ -17623,7 +17629,9 @@ export class TypeChecker {
       this.dottedMethodInputs(expr.functionName, scope);
     const binding = this.argumentBinding(expr, scope);
     this.adaptCharArguments(
-      inputs ?? this.anyCallInputs(expr, scope),
+      inputs ??
+        this.anyCallInputs(expr, scope) ??
+        this.libraryShapedFunctionInputs(expr, scope),
       expr.arguments,
       binding,
     );
@@ -20026,6 +20034,8 @@ export class TypeChecker {
                 isDereference: false,
               },
               value,
+              undefined,
+              { name: decl.type.name },
             );
           }
           if (
@@ -27123,6 +27133,8 @@ export class TypeChecker {
           valueType,
           { ...ARGUMENT_TARGET, sourceSpan: arg.sourceSpan },
           arg.value,
+          undefined,
+          { name: input.type.name },
         );
       }
     }
@@ -28367,6 +28379,8 @@ export class TypeChecker {
             valueType ?? reached,
             stmt.target,
             stmt.value,
+            undefined,
+            this.storePlaceOf(stmt.target, valueType ?? reached, scope),
           );
         }
         if (reached !== undefined) {
@@ -31642,11 +31656,13 @@ export class TypeChecker {
     valueType: IECType | undefined,
     value: Expression,
     isArgument: boolean,
+    /** Stored through a pointer: an elementary type has no wrapper there either. */
+    behindPointer = false,
   ): void {
     if (
       name === undefined ||
       valueType?.typeKind !== "elementary" ||
-      this.elementaryTypes[name.toUpperCase()] !== undefined
+      (!behindPointer && this.elementaryTypes[name.toUpperCase()] !== undefined)
     ) {
       return;
     }
@@ -31680,12 +31696,65 @@ export class TypeChecker {
     }
   }
 
+  /** Whether C++ may hold a store of `type` without the wrapper that converts it (markUnwrappedStore). */
+  private mayNeedStoreMark(type: IECType | undefined): boolean {
+    if (type?.typeKind !== "elementary") return false;
+    const base = canonicalElementaryName(
+      this.aliasBase((type as ElementaryType).name),
+    );
+    return strictKind(base) === "real" || LONG_TEMPORAL_OF[base] !== undefined;
+  }
+
+  /** What a store into `target` lands in, by its declared type name: a library's alias resolves to its base. */
+  private storePlaceOf(
+    target: Expression,
+    valueType: IECType | undefined,
+    scope: Scope,
+  ): StorePlace | undefined {
+    if (!this.mayNeedStoreMark(valueType)) return undefined;
+    let declared =
+      this.storeTargetDeclaredType(target, scope) ??
+      this.accessedDeclaredType(target, scope);
+    if (declared === undefined) return undefined;
+    // `r := x`, r a REFERENCE TO: into what it refers to
+    if (
+      declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+    ) {
+      declared = { name: declared.name, referenceKind: "none" };
+    }
+    if (
+      declared.arrayDimensions !== undefined ||
+      (declared.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const chain =
+      target.kind === "VariableExpression" ||
+      target.kind === "CallResultAccessExpression"
+        ? target.accessChain
+        : undefined;
+    const last = chain?.[chain.length - 1];
+    return {
+      name: declared.name,
+      behindPointer:
+        last !== undefined
+          ? last.kind === "dereference"
+          : target.kind === "VariableExpression" &&
+            target.isDereference &&
+            target.fieldAccess.length === 0 &&
+            target.subscripts.length === 0,
+    };
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
     target: Expression,
     value: Expression,
     argument?: ArgumentAssignment,
+    /** The declared type stored into, where `target` does not name it. */
+    place?: StorePlace,
   ): void {
     // An alias of REFERENCE TO an enumeration takes its values
     const referenced = targetType && this.referencedType(targetType);
@@ -31699,7 +31768,8 @@ export class TypeChecker {
     }
     if (argument === undefined) {
       this.markUnwrappedStore(
-        this.resultTargetType(target)?.name ??
+        place?.name ??
+          this.resultTargetType(target)?.name ??
           this.ownPropertyType(target)?.name ??
           (targetType?.typeKind === "elementary"
             ? (targetType as ElementaryType).name
@@ -31707,6 +31777,7 @@ export class TypeChecker {
         valueType,
         value,
         false,
+        place?.behindPointer,
       );
     }
     // `w := NOT 16#00F0`: NOT of an untyped constant takes the target's type
@@ -34761,7 +34832,9 @@ export class TypeChecker {
       isDereference: false,
       resolvedType: targetType,
     };
-    this.validateAssignment(targetType, valueType, target, value);
+    this.validateAssignment(targetType, valueType, target, value, undefined, {
+      name: input.type.name,
+    });
   }
 
   /** `f.GetP()^.a`, or `f.GetR().a` of a REFERENCE TO result: a variable, not a temporary. */
@@ -35703,6 +35776,8 @@ export class TypeChecker {
           resolvedType: elementType,
         },
         e,
+        undefined,
+        { name: element.name },
       );
     };
     list.elements.forEach(check);
@@ -35864,7 +35939,9 @@ export class TypeChecker {
           isDereference: false,
           resolvedType: targetType,
         };
-        this.validateAssignment(targetType, valueType, target, e);
+        this.validateAssignment(targetType, valueType, target, e, undefined, {
+          name: element.name,
+        });
       };
       let elements: Expression[] = lst.elements;
       if (sizes !== undefined) {

@@ -12125,7 +12125,18 @@ export class CodeGenerator {
     const value =
       from !== undefined && to !== undefined
         ? this.structBaseCopyExpression(tmp, from, to)
-        : this.capturedValue(arg, copyArg.negated ? `!${tmp}` : tmp);
+        : this.realIntoRawInteger(
+            arg,
+            cppType.replace(/^IEC_/, ""),
+            this.shortIntoLong(
+              arg,
+              canonicalElementaryName(
+                this.elementaryThroughAliases(cppType.replace(/^IEC_/, "")),
+              ),
+              this.capturedValue(arg, copyArg.negated ? `!${tmp}` : tmp),
+              true,
+            ),
+          );
     return {
       declaration: `${cppType} ${tmp};`,
       copyOut: `${this.propertySetterCall(write, value)};`,
@@ -12245,7 +12256,14 @@ export class CodeGenerator {
             : copyArg.negated === true
               ? `!${v}`
               : v;
-    const outRaw = outOf(tmp);
+    const outRaw =
+      cppType === undefined
+        ? outOf(tmp)
+        : this.realIntoRawInteger(
+            arg,
+            cppType.replace(/^IEC_/, ""),
+            outOf(tmp),
+          );
     const out = capture
       ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
       : this.subrangeCopyOut(copyArg, this.inOutEnumCast(arg, outRaw, false));
@@ -21997,6 +22015,42 @@ export class CodeGenerator {
       : this.shortIntoLongAlias(type, from, code);
   }
 
+  /**
+   * An output or in/out of type `from` copied into an integer or bit string
+   * C++ holds without its wrapper (an alias, what a pointer reaches): a REAL
+   * is truncated and saturated as in an assignment. A subrange checks its own.
+   */
+  private realIntoRawInteger(
+    target: Expression,
+    from: string,
+    code: string,
+  ): string {
+    // capturedValue has converted it
+    if (target.realCapture !== undefined) return code;
+    const kind = canonicalElementaryName(this.elementaryThroughAliases(from));
+    if (kind !== "REAL" && kind !== "LREAL") return code;
+    if (
+      target.kind === "VariableExpression" &&
+      this.lastFieldBitIndex(target) !== undefined
+    ) {
+      return code;
+    }
+    const type = this.declaredStoreType(target);
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      this.subrangeName(type) !== undefined
+    ) {
+      return code;
+    }
+    const base = canonicalElementaryName(
+      this.elementaryThroughAliases(type.name),
+    );
+    return base !== "BOOL" && INTEGER_TYPES[base] !== undefined
+      ? `strucpp::iec_real_store<${base}_t>(${code})`
+      : code;
+  }
+
   /** `code` of the 32-bit type `from` for a value of `type`, where that is an alias of the long form. */
   private shortIntoLongAlias(
     type: {
@@ -29276,6 +29330,7 @@ export class CodeGenerator {
               source,
               true,
             );
+            source = this.realIntoRawInteger(arg.value, out.name, source);
           }
           if (arg.negated === true) source = `!${source}`;
           this.emitCaptureToLvalue(
