@@ -23021,18 +23021,8 @@ export class CodeGenerator {
    */
   private literalHoldingType(expr: Expression, dominant: string): string {
     const range = INTEGER_RANGES[dominant];
-    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    if (
-      range === undefined ||
-      inner.kind !== "LiteralExpression" ||
-      inner.literalType !== "INT"
-    ) {
-      return dominant;
-    }
-    const raw = exactIntegerLiteralValue(inner.rawValue);
-    if (raw === undefined) return dominant;
-    const value =
-      expr.kind === "UnaryExpression" && expr.operator === "-" ? -raw : raw;
+    const value = this.bareIntegerValue(expr);
+    if (range === undefined || value === undefined) return dominant;
     const [min, max] = range;
     if (value >= min && value <= max) return dominant;
     const holds = (t: string): boolean => {
@@ -23042,10 +23032,32 @@ export class CodeGenerator {
     return ["DINT", "LINT"].find(holds) ?? dominant;
   }
 
-  /** Returns true if expr is a bare literal (no typePrefix), possibly negated */
+  /** The value of a bare integer literal, possibly negated, or of a constant folded past DINT. */
+  private bareIntegerValue(expr: Expression): bigint | undefined {
+    const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
+    if (inner.kind === "LiteralExpression") {
+      if (inner.literalType !== "INT") return undefined;
+      const raw = exactIntegerLiteralValue(inner.rawValue);
+      return raw !== undefined &&
+        expr.kind === "UnaryExpression" &&
+        expr.operator === "-"
+        ? -raw
+        : raw;
+    }
+    return this.pastDintConstant(expr) === undefined
+      ? undefined
+      : untypedIntegerConstant(expr, true, this.untypedConstantCache)?.value;
+  }
+
+  /**
+   * Whether `expr` is a bare literal (no typePrefix), possibly negated, or an
+   * untyped integer constant emitted as one (`100000 * 100000`)
+   */
   private isBareLiteral(expr: Expression): boolean {
     const inner = expr.kind === "UnaryExpression" ? expr.operand : expr;
-    return inner.kind === "LiteralExpression" && !inner.typePrefix;
+    return inner.kind === "LiteralExpression"
+      ? !inner.typePrefix
+      : this.pastDintConstant(expr) !== undefined;
   }
 
   /** A STRING or WSTRING literal wider than the default 254, in parentheses too. */
@@ -23520,7 +23532,8 @@ export class CodeGenerator {
       if (
         expr.kind === "LiteralExpression" ||
         (expr.kind === "UnaryExpression" &&
-          expr.operand.kind === "LiteralExpression")
+          expr.operand.kind === "LiteralExpression") ||
+        this.isBareLiteral(expr)
       ) {
         literalIndices.push(i);
       } else {
@@ -23613,8 +23626,9 @@ export class CodeGenerator {
         if (
           COMPARISON_STD_FUNCTIONS.has(name) &&
           (fit === "ULINT" || fit === "LWORD") &&
-          expr.kind === "UnaryExpression" &&
-          expr.operator === "-"
+          (expr.kind === "UnaryExpression"
+            ? expr.operator === "-"
+            : (this.bareIntegerValue(expr) ?? 0n) < 0n)
         ) {
           fit = "LINT";
         }

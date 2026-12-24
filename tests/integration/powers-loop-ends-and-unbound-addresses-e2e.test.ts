@@ -172,6 +172,58 @@ FOR w := 0 TO six OR three BY 2 DO r[6] := r[6] + 1; END_FOR;`,
     expected: "2 1 2 2 3 6 4",
     only: ["default", "TwinCAT"],
   },
+  {
+    name: "EXPT of two integers as `**`",
+    shared: `TYPE S : STRUCT a : INT := EXPT(2, 3); u : UDINT := EXPT(2, 3); x : LREAL := EXPT(2, -1); END_STRUCT; END_TYPE
+FUNCTION F : UDINT VAR_INPUT u : UDINT; w : WORD; END_VAR
+F := EXPT(u, 2) + WORD_TO_UDINT(w OR EXPT(2, 3));
+END_FUNCTION
+FUNCTION G : LREAL VAR_INPUT x : LREAL; END_VAR G := x * 100.0; END_FUNCTION
+`,
+    program: main(
+      "i : INT := 13; two : INT := 2; u : UDINT := EXPT(2, 4); s : S;",
+      `r[0] := i MOD EXPT(2, 3);
+r[1] := UDINT_TO_DINT(F(3, 1));
+r[2] := UDINT_TO_DINT(u) + s.a + UDINT_TO_DINT(s.u);
+u := EXPT(2, 3); r[3] := UDINT_TO_DINT(u);
+r[4] := (EXPT(two, 3)) MOD 3 - EXPT(IN2 := 2, IN1 := two);
+CASE EXPT(two, 2) OF 4: r[5] := 1; END_CASE;
+r[6] := LREAL_TO_DINT(G(EXPT(two, -1)) + G(s.x));
+r[7] := i MOD EXPT(two, 3);`,
+    ),
+    expected: "5 18 32 8 -2 1 100 5",
+  },
+  {
+    name: "a power in a list and as the selector of a CASE",
+    shared: `TYPE A2 : ARRAY[0..1] OF INT := [2 ** 3, EXPT(3, 2)]; S : STRUCT f : INT; b : ARRAY[0..1] OF INT := [2 ** 4, 1]; END_STRUCT; END_TYPE
+`,
+    program: main(
+      "a : A2; b : ARRAY[0..1] OF INT := [EXPT(2, 3), 2 ** 2]; s : S := (f := 2 ** 5); x : ARRAY[0..1] OF LREAL := [2 ** -1, 1]; i : INT := 2;",
+      `r[0] := a[0] + a[1]; r[1] := b[0] + b[1]; r[2] := s.f + s.b[0];
+r[3] := LREAL_TO_DINT(x[0] * 100.0);
+CASE i ** 2 OF 4: r[4] := 1; END_CASE;`,
+    ),
+    expected: "17 12 48 50 1",
+  },
+  {
+    name: "a constant past DINT in a standard function",
+    shared: `TYPE S : STRUCT f : LINT := MUL(100000, 100000); g : LINT := ADD(4000000000, 6000000000); a : ARRAY[0..1] OF LINT := [MUL(100000, 100000), 1]; END_STRUCT; END_TYPE
+FUNCTION F : LINT VAR_INPUT l : LINT; END_VAR F := l / 100000; END_FUNCTION
+`,
+    program: main(
+      "x : DINT := 1; s : S; a : ARRAY[0..1] OF LINT := [MUL(100000, 100000), 1]; k : INT := 1; u : UDINT := 1;",
+      `r[0] := LINT_TO_DINT(F(MAX(x, 100000 * 100000)));
+r[1] := LINT_TO_DINT(F(MIN(x, -100000 * 100000)));
+r[2] := LINT_TO_DINT(F(LIMIT(100000 * 100000, x, 100000 * 100001)));
+r[3] := LINT_TO_DINT(F(MUX(k, x, 100000 * 100000)));
+r[4] := LINT_TO_DINT(F(s.f)); r[5] := LINT_TO_DINT(F(s.g));
+r[6] := LINT_TO_DINT(F(s.a[0])); r[7] := LINT_TO_DINT(F(a[0]));
+IF LT(x, 100000 * 100000) AND GT(100000 * 100000, x) AND NOT EQ(1410065408, 100000 * 100000) THEN r[8] := 1; END_IF;
+u := MAX(u, 2000000000 * 2); r[9] := UDINT_TO_DINT(u / 100000);`,
+    ),
+    expected:
+      "100000 -100000 100000 100000 100000 100000 100000 100000 1 40000",
+  },
 ];
 
 describe.skipIf(!hasGpp)("Powers, loop ends and addresses (g++)", () => {
