@@ -270,6 +270,33 @@ int main() {
       run(CASES, BLOCK + FUNCTIONS + program(CASES, "FB_B", OWN));
     });
   });
+
+  describe("a call as the source of REF= and of REF", () => {
+    const CASES: Case[] = [
+      ["q REF= THIS^.Me().PR; r := q;", 7],
+      ["q REF= THIS.Me().PR; r := q;", 7],
+      ["q REF= THIS^.Rf().va[2]; r := q;", 3],
+      ["q REF= THIS^.Vs().p^; r := q;", 7],
+      ["q REF= THIS^.g.Me().PR; r := q;", 7],
+      ["q REF= THIS^.Ri(); r := q;", 7],
+      ["q REF= THIS^.v; r := q;", 7],
+      ["q REF= SUPER^.Me().PR; r := q;", 7],
+      ["THIS^.q REF= g.Me().PR; r := q;", 7],
+      ["THIS^.q REF= THIS^.Me().Me().PR; r := q;", 7],
+      ["THIS^.q REF= SUPER^.Me().PR; r := q;", 7],
+      ["THIS^.q REF= g.Ri(); r := q;", 7],
+      ["THIS^.q REF= Ri(); r := q;", 7],
+      ["THIS^.q REF= (v); r := q;", 7],
+      ["SUPER^.s1.r REF= g.Me().PR; r := s1.r;", 7],
+      ["rt := REF(THIS^.Me().PR); r := rt^;", 7],
+      ["rt := REF(SUPER^.Rf().v); r := rt^;", 7],
+    ];
+
+    it("may start with THIS or SUPER and go on after the call", () => {
+      const own = `g : FB_X; ${OWN}`;
+      run(CASES, BLOCK + FUNCTIONS + program(CASES, "FB_X", own));
+    });
+  });
 });
 
 describe("a call result that is a copy", () => {
@@ -288,6 +315,7 @@ describe("a call result that is a copy", () => {
     ["q REF= f.Rf().PV;", GIVES("A reference", "PV")],
     ["q REF= f.Me().PV;", GIVES("A reference", "PV")],
     ["q REF= f.Rf().PVs.n;", GIVES("A reference", "PVs")],
+    ["q REF= THIS^.f.Me().PV;", GIVES("A reference", "PV")],
     ["rt := REF(f.Me().PV);", GIVES("A reference", "PV")],
     ["p := ADR(f.Rf().PV);", GIVES("ADR()", "PV")],
     ["p := ADR(f.Rf().PVs.n);", GIVES("ADR()", "PVs")],

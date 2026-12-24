@@ -2783,17 +2783,27 @@ export class STParser extends CstParser {
    */
   /**
    * The source of `REF=`: a variable, or `THIS^` / `THIS.x` (the own instance
-   * or one of its members), or a constant the type checker judges.
+   * or one of its members), a call and its selectors (`F().a`), which the type
+   * checker judges, or a constant, which it judges too.
    * `idx` is the caller's next free SUBRULE index.
    */
   private refSource(idx: 1 | 2): void {
     let viaThis = false;
+    this.option(20, {
+      GATE: (): boolean =>
+        this.isCallResultOperandAhead() || this.isCallSourceAhead(),
+      DEF: (): void => {
+        this.SUBRULE(this.callResultTarget);
+        viaThis = true;
+      },
+    });
     const constant = {
       GATE: (): boolean =>
-        this.LA(1).tokenType === tokens.IntegerLiteral ||
-        this.LA(1).tokenType === tokens.TypedLiteral ||
-        this.LA(1).tokenType === tokens.Minus ||
-        this.LA(1).tokenType === tokens.LParen,
+        !viaThis &&
+        (this.LA(1).tokenType === tokens.IntegerLiteral ||
+          this.LA(1).tokenType === tokens.TypedLiteral ||
+          this.LA(1).tokenType === tokens.Minus ||
+          this.LA(1).tokenType === tokens.LParen),
       DEF: (): void => {
         if (idx === 1) this.SUBRULE8(this.expression);
         else this.SUBRULE9(this.expression);
@@ -2803,7 +2813,7 @@ export class STParser extends CstParser {
     if (idx === 1) this.OPTION7(constant);
     else this.OPTION6(constant);
     const self = {
-      GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
+      GATE: (): boolean => !viaThis && this.LA(1).tokenType === tokens.THIS,
       DEF: (): void => {
         if (idx === 1) this.SUBRULE(this.thisAccess);
         else this.SUBRULE2(this.thisAccess);
@@ -2813,16 +2823,6 @@ export class STParser extends CstParser {
     // A source other than THIS keeps the variable's own parse errors
     if (idx === 1) this.OPTION9(self);
     else this.OPTION8(self);
-    // `THIS.r REF= SUPER^.x`; a REF= statement reads it as a call source
-    if (idx === 1) {
-      this.option(20, {
-        GATE: (): boolean => !viaThis && this.isSuperAhead(),
-        DEF: (): void => {
-          this.SUBRULE(this.superAccess);
-          viaThis = true;
-        },
-      });
-    }
     if (this.RECORDING_PHASE || !viaThis) {
       if (idx === 1) this.SUBRULE(this.variable);
       else this.SUBRULE2(this.variable);
@@ -3083,18 +3083,7 @@ export class STParser extends CstParser {
   public refAssignStatement = this.RULE("refAssignStatement", () => {
     this.SUBRULE(this.variable);
     this.CONSUME(tokens.RefAssign);
-    // `r REF= F().a;`: parsed so the type checker refuses it (a temporary).
-    // Any other source parses as before, its errors included.
-    let callResult = false;
-    this.OPTION({
-      GATE: (): boolean =>
-        this.isCallResultOperandAhead() || this.isCallSourceAhead(),
-      DEF: (): void => {
-        this.SUBRULE(this.callResultTarget);
-        callResult = true;
-      },
-    });
-    if (this.RECORDING_PHASE || !callResult) this.refSource(2);
+    this.refSource(2);
     this.CONSUME(tokens.Semicolon);
   });
 
@@ -3964,7 +3953,13 @@ export class STParser extends CstParser {
 
   /** A call followed by `.` or `[` before the `)` or `;` that ends this operand. */
   private isCallResultOperandAhead(): boolean {
-    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
+    if (
+      !this.isIdentifierToken(this.LA(1).tokenType) &&
+      this.LA(1).tokenType !== tokens.THIS &&
+      !this.isSuperAhead()
+    ) {
+      return false;
+    }
     let depth = 0;
     let callClosed = false;
     for (let i = 1; i <= 200; i++) {
