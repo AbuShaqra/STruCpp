@@ -675,6 +675,20 @@ export function applySharedDeclarationNames(
       ];
     };
     const own = ctx.library?.toUpperCase() ?? "";
+    const spaceOf = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
+    if (
+      options.namespaces === true &&
+      spaceOf !== undefined &&
+      listVariables.get(spaceOf)?.has(first) === true &&
+      (own === spaceOf || listVariables.get(own)?.has(first) !== true)
+    ) {
+      // A list named like its library: `LA.g` is lowered as the library's g
+      if (third === undefined) return undefined;
+      if (second === first) return path.slice(1);
+      return listVariables.get(spaceOf)?.has(second) === true
+        ? resolved(spaceOf, second, 2)
+        : undefined;
+    }
     if (listVariables.get(own)?.has(first) === true) {
       return resolved(own, first, 1);
     }
@@ -697,8 +711,7 @@ export function applySharedDeclarationNames(
       );
     }
     if (options.namespaces !== true || third === undefined) return undefined;
-    const library = [...namespaceOf].find(([, ns]) => ns === first)?.[0];
-    return library === undefined ? undefined : resolved(library, second, 2);
+    return spaceOf === undefined ? undefined : resolved(spaceOf, second, 2);
   };
   const stNamespaces = new Map(
     metadata.libraries.map((l) => [
