@@ -42,6 +42,8 @@ export interface TypedNode extends ASTNode {
   computedOnce?: number;
   /** Set by the type checker on a POINTER TO read through a call or PROPERTY in a + / - chain. */
   pointerTerm?: true;
+  /** Set by the type checker on an untyped REAL constant in the list of an integer or bit string ARRAY. */
+  realIntoInteger?: true;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /**

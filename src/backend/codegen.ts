@@ -15292,6 +15292,10 @@ export class CodeGenerator {
     expr: Expression,
     code: string,
   ): string {
+    // Braces refuse a C++ double for an integer; the wrapper converts as an assignment does
+    if (expr.realIntoInteger === true) {
+      code = `static_cast<IEC_LREAL>(${code})`;
+    }
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||

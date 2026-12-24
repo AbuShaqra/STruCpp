@@ -4609,7 +4609,10 @@ export class TypeChecker {
         }
         const own = this.valueLevels(e, scope);
         if (own !== undefined) this.initializerLevels.set(e, own);
-        if (element) this.classifyLists(element, e, scope);
+        if (element) {
+          this.markRealElement(element, e);
+          this.classifyLists(element, e, scope);
+        }
       }
       // A container of four dimensions or more is nested ones, built row by row
       if (
@@ -4623,6 +4626,33 @@ export class TypeChecker {
       }
     };
     visit(value, form === "rows" ? rank - 1 : 0);
+  }
+
+  /** Mark an untyped REAL constant given for a list's integer or bit string `element`. */
+  private markRealElement(element: AccessType, value: Expression): void {
+    if (element.referenceKind !== "none") return;
+    const kind = strictKind(this.subrangeBase(this.aliasBase(element.name)));
+    if (
+      (kind === "int" || kind === "bit") &&
+      this.untypedConstantKind(value) === "REAL"
+    ) {
+      value.realIntoInteger = true;
+    }
+  }
+
+  /** markRealElement for every value of a list a statement or a call gives for `type`. */
+  private markRealElements(
+    type: AccessType,
+    list: ArrayLiteralExpression,
+  ): void {
+    const element = this.initializerElementType(type);
+    if (element === undefined) return;
+    const nested =
+      this.bindingShapeOf(element)?.kind === "array" ? element : type;
+    for (const e of list.elements) {
+      if (e.kind === "ArrayLiteralExpression") this.markRealElements(nested, e);
+      else this.markRealElement(element, e);
+    }
   }
 
   /** The array levels of the value `expr` has: 0 for no ARRAY, undefined when its type is not known here. */
@@ -30503,6 +30533,9 @@ export class TypeChecker {
     if ((targetType.referenceKind ?? "none") !== "none") return false;
     const expected = this.bindingShapeOf(targetType);
     if (expected?.kind !== "array" || expected.dims === undefined) return false;
+    if (value.kind === "ArrayLiteralExpression") {
+      this.markRealElements(targetType, value);
+    }
     let arg: AccessType | undefined;
     // A whole ARRAY a pointer or reference reaches must be the target's type
     let throughDereference = false;
