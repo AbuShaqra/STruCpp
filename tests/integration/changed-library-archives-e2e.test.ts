@@ -183,4 +183,41 @@ Fb := LA.g * 10 + UPPER_BOUND(a, 1); END_FUNCTION\n`,
       ]);
     });
   });
+
+  describe("a TYPE two libraries declare alike", () => {
+    const H = "TYPE H : DINT := 3; END_TYPE\n";
+    const FB = `FUNCTION Fb : INT VAR h : H; END_VAR Fb := DINT_TO_INT(h); END_FUNCTION\n`;
+
+    it.each([
+      ["without namespaces", []],
+      ["with namespaces", NAMESPACES],
+    ])("is the same after its library is compiled alone %s", (_, features) => {
+      const [, LB] = group({ LA: H, LB: H + FB }, features);
+      const LA = library("LA", H, [], features);
+      const main = program("r := Fb();");
+      expect(run(main, [LA, LB!], features)).toBe(3);
+      expect(run(main, [LB!, LA], features)).toBe(3);
+    });
+
+    it("is the same where a field is named like a TYPE", () => {
+      const both = `TYPE E : (P1, P2) := P2; S : STRUCT e : E; n : INT := 4; END_STRUCT; END_TYPE\n`;
+      const [, LB] = group({
+        LA: both,
+        LB: `${both}FUNCTION Fb : INT VAR s : S; END_VAR Fb := s.n; END_FUNCTION\n`,
+      });
+      const LA = library("LA", both);
+      const main = program("r := s.n;", "s : LA.S;");
+      expect(messages(main, [LA, LB!])).toEqual([]);
+    });
+
+    it("is refused where its library declares another now", () => {
+      const [, LB] = group({ LA: H, LB: H + FB });
+      for (const now of ["DINT := 4", "INT := 3"]) {
+        const LA = library("LA", `TYPE H : ${now}; END_TYPE\n`);
+        expect(messages(program("r := Fb();"), [LA, LB!])).toEqual([
+          "Library 'LB' was compiled with 'H' of library 'LA', which declares it differently now: recompile 'LB'",
+        ]);
+      }
+    });
+  });
 });

@@ -6,7 +6,18 @@
  * the library its archive records (`libraryBaseLibraries`).
  */
 
-import type { LibraryFBEntry, StlibArchive } from "./library-manifest.js";
+import {
+  declarationText,
+  declaredNamesOf,
+  withDeclaredNames,
+  type ManifestDeclaration,
+} from "./declaration-digest.js";
+import type {
+  LibraryFBEntry,
+  LibraryInterfaceEntry,
+  LibraryTypeEntry,
+  StlibArchive,
+} from "./library-manifest.js";
 
 /**
  * `archives` with any library name already seen left out, the first kept.
@@ -26,27 +37,58 @@ export function dedupeStlibArchives(
   return withReexportsResolved(result);
 }
 
-type Exported = { name: string; cppName?: string; reexportedFrom?: string };
+/** The declaration `d` of a manifest's `types` or `interfaces`. */
+function exportedDeclaration(
+  d: LibraryTypeEntry | LibraryInterfaceEntry,
+): ManifestDeclaration {
+  return "kind" in d
+    ? { kind: "type", entry: d }
+    : { kind: "interface", entry: d };
+}
 
-/** Whether `copy`, exported by `archive`, is not what `owner` declares as `theirs` now, by their C++. */
+/** The C++ of `d` of `archive` with every name as declared, and what its manifest says of it. */
+function exportedText(
+  archive: StlibArchive,
+  d: LibraryTypeEntry | LibraryInterfaceEntry,
+): { header: string; declared: string } | undefined {
+  const name = (d.cppName ?? d.name).toUpperCase();
+  const chunk = archive.chunks.find(
+    (c) => c.kind === "type" && c.name.toUpperCase() === name,
+  );
+  if (chunk === undefined) return undefined;
+  const members = new Map<string, string>();
+  const named: ReadonlyArray<{ name: string; cppName?: string }> =
+    "kind" in d ? (d.fields ?? []) : d.methods;
+  for (const m of named) {
+    if (m.cppName !== undefined) {
+      members.set(m.cppName.toUpperCase(), m.name.toUpperCase());
+    }
+  }
+  return {
+    header: withDeclaredNames(
+      chunk.header.trim(),
+      declaredNamesOf(archive),
+      members,
+    ),
+    declared: declarationText(archive, exportedDeclaration(d), true),
+  };
+}
+
+/** Whether `copy`, exported by `archive`, is not what `owner` declares as `theirs` now; what they were compiled with does not matter. */
 function differs(
   archive: StlibArchive,
-  copy: Exported,
+  copy: LibraryTypeEntry | LibraryInterfaceEntry,
   owner: StlibArchive | undefined,
-  theirs: Exported | undefined,
+  theirs: LibraryTypeEntry | LibraryInterfaceEntry | undefined,
 ): boolean {
-  const header = (
-    from: StlibArchive | undefined,
-    d: Exported | undefined,
-  ): string | undefined => {
-    const name = (d?.cppName ?? d?.name)?.toUpperCase();
-    return from?.chunks.find(
-      (c) => c.kind === "type" && c.name.toUpperCase() === name,
-    )?.header;
-  };
-  const a = header(archive, copy);
-  const b = header(owner, theirs);
-  return a !== undefined && b !== undefined && a.trim() !== b.trim();
+  if (owner === undefined || theirs === undefined) return false;
+  const a = exportedText(archive, copy);
+  const b = exportedText(owner, theirs);
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    (a.header !== b.header || a.declared !== b.declared)
+  );
 }
 
 /**
@@ -66,7 +108,10 @@ function withReexportsResolved(archives: StlibArchive[]): StlibArchive[] {
   const key = (library: string, name: string): string =>
     `${library}:${name.toUpperCase()}`;
   const byName = new Map(archives.map((a) => [a.manifest.name, a]));
-  const exported = (library: string, name: string): Exported | undefined => {
+  const exported = (
+    library: string,
+    name: string,
+  ): LibraryTypeEntry | LibraryInterfaceEntry | undefined => {
     const m = byName.get(library)?.manifest;
     const upper = name.toUpperCase();
     return [...(m?.types ?? []), ...(m?.interfaces ?? [])].find(
@@ -94,7 +139,7 @@ function withReexportsResolved(archives: StlibArchive[]): StlibArchive[] {
     const m = archive.manifest;
     const reexports: Record<string, string> = {};
     const stale: Array<{ name: string; library: string }> = [];
-    const keep = <T extends { name: string; reexportedFrom?: string }>(
+    const keep = <T extends LibraryTypeEntry | LibraryInterfaceEntry>(
       entries: readonly T[],
     ): T[] =>
       entries.flatMap((entry) => {
