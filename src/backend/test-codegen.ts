@@ -631,7 +631,7 @@ export class TestCodeGenerator extends CodeGenerator {
           isDereference: false,
         });
         const spelled =
-          this.options.spellings?.(member.toUpperCase()) ?? member;
+          this.options.spellings?.(member.toUpperCase(), name) ?? member;
         return `if (e == strucpp::enum_number(${enumerator})) return "${spelled}";`;
       });
       return `strucpp::ShownEnum{strucpp::enum_number(${value}), [](int64_t e) -> const char* { ${names.join(" ")} return nullptr; }}`;

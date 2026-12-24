@@ -824,6 +824,21 @@ interface SignatureMismatch {
   sectionOnly?: true;
 }
 
+/** Where `e` is reported. */
+function placeOf(e: CompileError): string {
+  return `${e.file ?? ""}:${e.line}:${e.column}`;
+}
+
+/** The line and METHOD of a refused non-public call, which two checks report at different columns. */
+function hiddenCallOf(e: CompileError): string | undefined {
+  const call = /^Cannot call (?:PRIVATE|PROTECTED) method '[^']*'/.exec(
+    e.message,
+  )?.[0];
+  return call === undefined
+    ? undefined
+    : `${e.file ?? ""}:${e.line}:${call.toUpperCase()}`;
+}
+
 /** The declaration block a library's variable or parameter `symbol` stands in. */
 function symbolVarBlock(symbol: VariableSymbol): VarBlock[] {
   if (symbol.declaration?.type === undefined) return [];
@@ -982,17 +997,7 @@ export class SemanticAnalyzer {
 
     this.dropFollowUpErrors();
     this.dropRepeatedErrors();
-    // A FOR control variable alteration the type check reports as an error
-    // has no Ed. 3 warning beside it
-    const sites = this.typeChecker.forAlterationSites;
-    if (sites.size > 0) {
-      this.warnings = this.warnings.filter(
-        (w) =>
-          !w.message.startsWith(
-            "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
-          ) || !sites.has(`${w.file ?? ""}:${w.line}:${w.column}`),
-      );
-    }
+    this.dropForAlterationWarnings(this.typeChecker.forAlterationSites);
     this.displayGlobalListNames(this.errors);
     this.displayGlobalListNames(this.warnings);
     displayInternalTypeNames(this.errors);
@@ -1208,12 +1213,20 @@ export class SemanticAnalyzer {
    * elsewhere or in another POU, keeps it.
    */
   private dropFollowUpErrors(): void {
-    const followUps = this.typeChecker.followUpErrors;
-    if (followUps.size === 0) return;
-    const others = this.errors.filter((e) => !followUps.has(e));
-    const at = (e: CompileError): string =>
-      `${e.file ?? ""}:${e.line}:${e.column}`;
-    const places = new Set(others.map(at));
+    this.errors = this.withoutFollowUps(
+      this.errors,
+      this.typeChecker.followUpErrors,
+    );
+  }
+
+  /** `found` without those of `followUps` that follow from an error of `found` or of this analysis. */
+  private withoutFollowUps(
+    found: CompileError[],
+    followUps: TypeChecker["followUpErrors"],
+  ): CompileError[] {
+    if (followUps.size === 0) return found;
+    const others = [...this.errors, ...found].filter((e) => !followUps.has(e));
+    const places = new Set(others.map(placeOf));
     const undefinedTypes = new Set(
       others
         .map((e) => {
@@ -1224,9 +1237,9 @@ export class SemanticAnalyzer {
         })
         .filter((k): k is string => k !== undefined),
     );
-    this.errors = this.errors.filter((e) => {
+    return found.filter((e) => {
       if (!followUps.has(e)) return true;
-      if (places.has(at(e))) return false;
+      if (places.has(placeOf(e))) return false;
       const cause = followUps.get(e);
       return (
         cause === undefined ||
@@ -1235,6 +1248,20 @@ export class SemanticAnalyzer {
         )
       );
     });
+  }
+
+  /**
+   * A FOR control variable alteration the type check reports as an error, at
+   * one of `sites`, has no Ed. 3 warning beside it.
+   */
+  private dropForAlterationWarnings(sites: ReadonlySet<string>): void {
+    if (sites.size === 0) return;
+    this.warnings = this.warnings.filter(
+      (w) =>
+        !w.message.startsWith(
+          "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
+        ) || !sites.has(placeOf(w)),
+    );
   }
 
   /** Two passes may find the same error (`ADR(3)`): it is reported once. */
@@ -14285,12 +14312,14 @@ export class SemanticAnalyzer {
       );
     }
 
-    if (
-      sourceAst !== undefined &&
-      this.errors.length === 0 &&
-      systemNameErrors.length === 0
-    ) {
-      this.checkTestBodies(testFile, typeScope, sourceAst);
+    if (sourceAst !== undefined) {
+      const places = new Set(
+        [...this.errors, ...systemNameErrors].flatMap((e) => {
+          const call = hiddenCallOf(e);
+          return call === undefined ? [placeOf(e)] : [placeOf(e), call];
+        }),
+      );
+      this.checkTestBodies(testFile, typeScope, sourceAst, places);
     }
 
     this.testTypeNames.clear();
@@ -14852,6 +14881,8 @@ export class SemanticAnalyzer {
     testFile: TestFile,
     typeScope: Scope,
     sourceAst: CompilationUnit,
+    /** The places of the errors found before: another there follows from it. */
+    places: ReadonlySet<string>,
   ): void {
     const setupScope = this.buildTestScope(
       testFile.setup?.varBlocks ?? [],
@@ -14891,7 +14922,12 @@ export class SemanticAnalyzer {
         ast,
         this.testCaseLabels,
       );
-      this.errors.push(...found.errors);
+      this.errors.push(
+        ...this.withoutFollowUps(found.errors, checker.followUpErrors).filter(
+          (e) => !places.has(placeOf(e)) && !places.has(hiddenCallOf(e) ?? ""),
+        ),
+      );
+      this.dropForAlterationWarnings(checker.forAlterationSites);
       this.validateSubrangeInitialValues(ast, undefined, checker.storedLists);
       // The checks before this one report some of the same
       const at = (d: CompileError): string =>

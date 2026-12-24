@@ -362,3 +362,114 @@ VAR_OUTPUT Q : BOOL; ET : TIME; END_VAR Q := IN; END_FUNCTION_BLOCK\n`;
     TIMEOUT,
   );
 });
+
+describe.concurrent("messages of a test file", () => {
+  const SOURCE = `TYPE E : (q1, q2); END_TYPE
+FUNCTION_BLOCK FD VAR_OUTPUT e : E := q2; x : INT; END_VAR
+METHOD M : INT M := 1; END_METHOD
+ACTION Act: x := 1; END_ACTION
+END_FUNCTION_BLOCK
+PROGRAM P VAR e : E := q2; t : LTIME := LTIME#1s; d : LDATE; b : FD; a : ARRAY[0..1] OF E := [q2, q2]; END_VAR ; END_PROGRAM
+`;
+
+  it.skipIf(!hasGpp)(
+    "show the members of a PROGRAM by their type",
+    async () => {
+      const { text } = await test(
+        SOURCE,
+        `TEST '1' ASSERT_EQ(P.e, q1); END_TEST
+TEST '2' ASSERT_EQ(P.t, LTIME#2s); END_TEST
+TEST '3' ASSERT_EQ(P.d, LDATE#2020-01-01); END_TEST
+TEST '4' ASSERT_EQ(P.b.e, q1); END_TEST
+TEST '5' ASSERT_EQ(P.a[0], q1); END_TEST`,
+      );
+      expect(text).toContain("P.e expected q1, got q2");
+      expect(text).toContain("P.t expected LTIME#2s, got LTIME#1s");
+      expect(text).toContain(
+        "P.d expected LDATE#2020-01-01, got LDATE#1970-01-01",
+      );
+      expect(text).toContain("P.b.e expected q1, got q2");
+      expect(text).toContain("P.a[0] expected q1, got q2");
+    },
+    TIMEOUT,
+  );
+
+  it.skipIf(!hasGpp)(
+    "spell a library enumeration's values as its library does",
+    async () => {
+      const cwd = folder({
+        "l.st": `TYPE LE : (q1, q2); END_TYPE\nFUNCTION LF : LE LF := q2; END_FUNCTION`,
+        "s.st": "FUNCTION F : INT F := 1; END_FUNCTION",
+        "t.st": "TEST 'a' ASSERT_EQ(LF(), q1); END_TEST",
+      });
+      await cli(cwd, "--compile-lib l.st -o o --lib-name a".split(" "));
+      const { text } = await cli(cwd, "s.st --test t.st -L o".split(" "));
+      expect(text).toContain("LF() expected q1, got q2");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "give the errors in one round",
+    async () => {
+      const { text } = await test(
+        SOURCE,
+        `TEST 'a' VAR i : INT; END_VAR
+ASSERT_TRUE(i);
+zz := 1;
+i := 'b';
+i := zz.y;
+EXIT;
+CONTINUE;
+END_TEST`,
+      );
+      const at = [...text.matchAll(/t\.st:(\d+):\d+: error/g)].map((m) => m[1]);
+      expect(at.sort()).toEqual(["2", "3", "4", "5", "6", "7"]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "ask for the call of a METHOD or ACTION without parentheses",
+    async () => {
+      const { text } = await test(
+        SOURCE,
+        `SETUP VAR g : FD; END_VAR g.Act; END_SETUP
+TEST 'a' VAR f : FD; END_VAR f.M; f.x; f.M; END_TEST`,
+      );
+      expect(text).toContain("t.st:1:27: error: 'Act' is an ACTION of 'FD'");
+      const call = "error: 'M' is a METHOD of 'FD', not a variable: call it";
+      expect(text).toContain(`t.st:2:30: ${call}`);
+      expect(text).toContain(`t.st:2:40: ${call}`);
+      expect(text).toContain("t.st:2:38: error: Unexpected `;`");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "say that MOCK_FUNCTION takes no METHOD",
+    async () => {
+      const { text } = await test(
+        SOURCE,
+        `TEST 'a' VAR b : FD; END_VAR MOCK_FUNCTION b.M RETURNS 1; END_TEST`,
+      );
+      expect(text).toContain(
+        "MOCK_FUNCTION takes the name of a FUNCTION, not a path: a METHOD cannot be mocked",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "write an enumeration's value as it is declared",
+    async () => {
+      const { text } = await test(
+        SOURCE,
+        `TEST 'a' VAR x : E; q1 : INT; END_VAR q1 := q1 + 1; x := x.q2; END_TEST`,
+      );
+      expect(text).toContain("write E#q1 for the enumerator");
+      expect(text).toContain("write E#q2 for the value");
+    },
+    TIMEOUT,
+  );
+});

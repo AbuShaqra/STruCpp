@@ -122,7 +122,9 @@ function memberSpelling(
       sources.map(sourceIdentifierSpellings),
       (upper) => upper === member,
     ).get(member);
-    return any ?? recorded?.[member];
+    const spelling = any ?? recorded?.[member];
+    // Another library may declare the name too (a TYPE LE, the FUNCTION LE)
+    if (spelling !== undefined) return spelling;
   }
   return undefined;
 }
@@ -1046,6 +1048,16 @@ export function respellDiagnostics(
     const arrays = context !== undefined ? arrayTypeParts(d.message) : [];
     if (arrays.length > 0) {
       d.message = withBareSpellings(d.message, arrays, { get: declaredOf });
+    }
+    // `E#Q1`, a value to write, stands outside quotes
+    if (context !== undefined) {
+      d.message = d.message.replace(
+        /\b([A-Z_][A-Z0-9_]*)#([A-Z_][A-Z0-9_]*)\b/g,
+        (whole: string, type: string, value: string) =>
+          ELEMENTARY_TYPES[type] !== undefined
+            ? whole
+            : `${declaredOf(type) ?? type}#${declaredOf(value) ?? value}`,
+      );
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;

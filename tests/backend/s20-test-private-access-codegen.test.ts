@@ -101,7 +101,7 @@ describe("S20 item 56: MAIN.x in a test main", () => {
     expect(code).toContain("__test_program_MAIN.FA._X = 1;");
     expect(code).toContain("__test_program_MAIN.FA.PRIV()");
     // `p : MAIN` stays an instance of its own
-    expect(code).toContain("Program_MAIN P;");
+    expect(code).toContain("Program_MAIN& P = *__own_P;");
     expect(code).not.toContain("__program_MAIN");
   });
 

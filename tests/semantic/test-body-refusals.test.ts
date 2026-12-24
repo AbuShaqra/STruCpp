@@ -192,7 +192,10 @@ VAR p : POINTER TO FBI; END_VAR
 p := __NEW(FBI(zz := 5));
 END_TEST
 `,
-    ["'FBI' has no FB_init input 'ZZ'"],
+    [
+      "'FBI' has no FB_init input 'ZZ'",
+      "__NEW of FUNCTION_BLOCK 'FBI' needs {attribute 'enable_dynamic_creation'} before its declaration",
+    ],
   ],
   [
     "new int",
@@ -214,7 +217,10 @@ VAR p : POINTER TO FA; END_VAR
 p := __NEW(FA);
 END_TEST
 `,
-    ["Cannot instantiate ABSTRACT FUNCTION_BLOCK 'FA'."],
+    [
+      "Cannot instantiate ABSTRACT FUNCTION_BLOCK 'FA'.",
+      "__NEW of FUNCTION_BLOCK 'FA' needs {attribute 'enable_dynamic_creation'} before its declaration",
+    ],
   ],
   [
     "abs var",
@@ -234,7 +240,11 @@ VAR m : Mid; s : Log;
 END_VAR m := s; ASSERT_EQ(Add(c := 1), 3);
 END_TEST
 `,
-    ["Function 'Add' has no parameter named 'c'"],
+    [
+      "Function 'Add' has no parameter named 'c'",
+      "Cannot assign Log to Mid",
+      "'Add' is missing required inputs: A, B",
+    ],
   ],
   [
     "case 6",
@@ -594,6 +604,7 @@ describe("refused test bodies", () => {
       "TEST 'x'\nVAR p : POINTER TO FB_X; END_VAR\np := __NEW(FB_X(a := 1));\nEND_TEST\n";
     expect(analyzed(source, test, [...FEATURES, "-fb_init"]).errors).toEqual([
       expect.stringContaining("The init argument list of __NEW(FB_X) needs"),
+      expect.stringContaining("needs {attribute 'enable_dynamic_creation'}"),
     ]);
   });
 

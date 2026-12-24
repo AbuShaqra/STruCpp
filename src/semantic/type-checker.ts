@@ -8524,13 +8524,15 @@ export class TypeChecker {
     const enumValueType = this.enumValueType(expr, symbol);
     if (enumValueType) return enumValueType;
 
-    // `PRG_A.x`: a member of the program's one instance (feature program_methods)
+    // `PRG_A.x`: a member of the program's one instance (feature
+    // program_methods, and any test body)
     if (
       symbol.kind !== "variable" &&
       symbol.kind !== "constant" &&
       !(
         symbol.kind === "program" &&
-        hasFeature(this.features, FEATURES.program_methods) &&
+        (this.wholeTestBody ||
+          hasFeature(this.features, FEATURES.program_methods)) &&
         (expr.accessChain?.[0]?.kind === "field" ||
           (expr.accessChain === undefined && expr.fieldAccess.length > 0))
       )

@@ -134,7 +134,7 @@ END_TEST
       ast: r.ast!,
     });
     expect(main).toContain("Program_PRG_A& A = __program_PRG_A;");
-    expect(main).toContain("Program_MAIN M;");
+    expect(main).toContain("Program_MAIN& M = *__own_M;");
   });
 
   it("leaves a program nobody reaches as it was", () => {

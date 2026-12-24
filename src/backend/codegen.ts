@@ -776,7 +776,7 @@ export interface CodeGenOptions {
   faultSiteNames?: ReadonlyMap<string, string>;
 
   /** Declared spelling of an upper-cased name, for a runtime fault's path. */
-  spellings?: (upper: string) => string | undefined;
+  spellings?: (upper: string, owner?: string) => string | undefined;
 }
 
 /**
