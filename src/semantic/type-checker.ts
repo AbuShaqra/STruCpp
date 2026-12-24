@@ -21664,13 +21664,6 @@ export class TypeChecker {
   ): IECType | undefined {
     const { type } = decl;
     if (
-      !this.writtenInDeclaration(decl, value) &&
-      (unparenthesized(value).kind !== "VariableExpression" ||
-        this.resolveExprType(value, scope)?.typeKind !== "enum")
-    ) {
-      return undefined;
-    }
-    if (
       (type.referenceKind ?? "none") !== "none" ||
       type.arrayDimensions !== undefined ||
       this.isUserTypeOfEd3Name(type.name)
@@ -21678,12 +21671,21 @@ export class TypeChecker {
       return undefined;
     }
     const subrange = this.subrangeThroughAliases(type.name.toUpperCase());
-    const base = this.aliasBase(
+    const name = this.aliasBase(
       subrange !== undefined ? this.subrangeBase(subrange) : type.name,
     );
-    return this.isUserTypeOfEd3Name(base)
+    const base = this.isUserTypeOfEd3Name(name)
       ? undefined
-      : this.elementaryTypes[canonicalElementaryName(base).toUpperCase()];
+      : this.elementaryTypes[canonicalElementaryName(name).toUpperCase()];
+    if (
+      base === undefined ||
+      this.writtenInDeclaration(decl, value) ||
+      (unparenthesized(value).kind === "VariableExpression" &&
+        this.resolveExprType(value, scope)?.typeKind === "enum")
+    ) {
+      return base;
+    }
+    return undefined;
   }
 
   /** A value declared as the pointer `shape`. */
