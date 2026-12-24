@@ -1081,10 +1081,172 @@ END_PROGRAM
   },
 ];
 
+/** TYPE defaults with lists, whose elements have a default of their own. */
+const LISTS: Case[] = [
+  {
+    name: "nested lists of a type with a default",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : INT := 5; T : STRUCT a : ARRAY[0..1] OF E; END_STRUCT; TT : ARRAY[0..1] OF T := [(a := [1, 2]), (a := [3, 4])];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : TT; r : INT; END_VAR
+r := a[0].a[0]*10+a[1].a[1];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "14",
+  },
+  {
+    name: "nested lists of an enumeration with a default",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2, P3) := P2; T : STRUCT a : ARRAY[0..1] OF E; END_STRUCT; TT : ARRAY[0..1] OF T := [(a := [P1, P3]), (a := [P3, P1])];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : TT; r : INT; END_VAR
+r := TO_INT(a[0].a[0])*10+TO_INT(a[1].a[0]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "2",
+  },
+  {
+    name: "an ARRAY of another library's enumeration",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : (P1, P2, P3);
+END_TYPE
+`,
+      LB: `
+TYPE A : ARRAY[0..1] OF E := [E#P3, E#P2];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : A; r : INT; END_VAR
+r := TO_INT(a[0])*10+TO_INT(a[1]);
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "21",
+  },
+  {
+    name: "an element and a member of another library's constants",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE S : STRUCT m : INT; END_STRUCT;
+END_TYPE
+VAR_GLOBAL CONSTANT KA : ARRAY[0..1] OF INT := [3, 4]; KS : S := (m := 5); END_VAR
+`,
+      LB: `
+TYPE A : INT := KA[1]; B : INT := KS.m;
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : A; b : B; r : INT; END_VAR
+r := a*10+b;
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "45",
+  },
+  {
+    name: "nested lists that leave out elements",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : INT := 5; T : STRUCT a : ARRAY[0..2] OF E; END_STRUCT; TT : ARRAY[0..1] OF T := [(a := [1, 2]), (a := [3])];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : TT; r : INT; END_VAR
+r := a[0].a[2]*100+a[1].a[0]*10+a[1].a[2];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "535",
+  },
+  {
+    name: "nested lists with repeat counts",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : INT := 5; T : STRUCT a : ARRAY[0..2] OF E; END_STRUCT; TT : ARRAY[0..1] OF T := [2((a := [2(1), 2]))]; U : T := (a := [2(7)]);
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR a : TT; u : U; r : INT; END_VAR
+r := a[1].a[1]*1000+a[1].a[2]*100+u.a[1]*10+u.a[2];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "1275",
+  },
+  {
+    name: "lists of structures in structures",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : INT := 5; I : STRUCT a : ARRAY[0..1] OF E; END_STRUCT; T : STRUCT i : I; j : ARRAY[0..1] OF I; END_STRUCT; U : T := (i := (a := [1]), j := [(a := [2, 3])]);
+END_TYPE
+`,
+      LB: `
+TYPE V : ARRAY[0..1] OF T := [(j := [(a := [7]), (a := [8, 9])])];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR u : U; v : V; r, s : INT; END_VAR
+r := u.i.a[0]*1000 + u.i.a[1]*100 + u.j[0].a[1]*10 + u.j[1].a[1]; s := v[0].j[1].a[1]*1000 + v[0].j[0].a[1]*100 + v[0].i.a[0]*10 + v[1].j[0].a[0];
+END_PROGRAM
+`,
+    results: ["r", "s"],
+    expected: "1535 9555",
+  },
+  {
+    name: "rows of an ARRAY of two dimensions",
+    sets: ["default", "twincat", "iec-3"],
+    libraries: {
+      LA: `
+TYPE E : INT := 5; T : STRUCT a : ARRAY[0..1, 0..1] OF E; END_STRUCT; U : T := (a := [[1, 2], [3]]); W : ARRAY[0..1, 0..1] OF E := [[1, 2], [3]];
+END_TYPE
+`,
+    },
+    program: `
+PROGRAM Main
+VAR u : U; w : W; r : INT; END_VAR
+r := u.a[0,1]*1000+u.a[1,0]*100+u.a[1,1]*10+w[1,1];
+END_PROGRAM
+`,
+    results: ["r"],
+    expected: "2355",
+  },
+];
+
 const GROUPS: Array<[string, Case[]]> = [
   ["A constant of another library in a TYPE's default", LIBRARY_CONSTANTS],
   ["A TYPE's default where its constant's name is hidden", HIDDEN_CONSTANTS],
   ["A library's FUNCTION named like a standard one", STANDARD_NAMES],
+  ["A TYPE's default holding lists", LISTS],
 ];
 
 function optionsOf(set: DialectSet): {
