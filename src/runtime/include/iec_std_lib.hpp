@@ -474,6 +474,85 @@ STRUCPP_TYPED_TRUNC(UDINT)
 STRUCPP_TYPED_TRUNC(ULINT)
 #undef STRUCPP_TYPED_TRUNC
 
+namespace detail {
+/** Whether every hexadecimal digit of `v` is a decimal one. */
+inline bool iec_bcd_valid(uint64_t v) noexcept {
+    for (; v != 0u; v >>= 4) {
+        if ((v & 0xFu) > 9u) return false;
+    }
+    return true;
+}
+/** The number whose decimal digits are the hexadecimal ones of `v`; 0 when one is no decimal digit. */
+inline uint64_t iec_from_bcd(uint64_t v) noexcept {
+    uint64_t result = 0u;
+    for (uint64_t weight = 1u; v != 0u; v >>= 4, weight *= 10u) {
+        const uint64_t digit = v & 0xFu;
+        if (digit > 9u) return 0u;
+        result += digit * weight;
+    }
+    return result;
+}
+/** The low decimal digits of `v`, as many as the bit string Bits holds, one per 4 bits. */
+template<typename Bits>
+inline Bits iec_to_bcd(uint64_t v) noexcept {
+    uint64_t result = 0u;
+    for (unsigned shift = 0u; shift < sizeof(Bits) * 8u; shift += 4u, v /= 10u) {
+        result |= (v % 10u) << shift;
+    }
+    return static_cast<Bits>(result);
+}
+}  // namespace detail
+
+/**
+ * BCD conversions (IEC 61131-3 Ed. 3, Table 22) between BYTE, WORD, DWORD, LWORD
+ * and USINT, UINT, UDINT, ULINT. An invalid digit gives 0; a number too large
+ * for the integer keeps its low bits, for the bit string its low digits.
+ */
+#define STRUCPP_BCD_PAIR(BITS, UINTEGER)                                            \
+    template<typename T>                                                            \
+    inline IEC_##UINTEGER BITS##_BCD_TO_##UINTEGER(T value) noexcept {              \
+        return IEC_##UINTEGER(static_cast<UINTEGER##_t>(                            \
+            detail::iec_from_bcd(static_cast<BITS##_t>(iec_unwrap(value)))));       \
+    }                                                                               \
+    template<typename T>                                                            \
+    inline IEC_##BITS UINTEGER##_TO_BCD_##BITS(T value) noexcept {                  \
+        return IEC_##BITS(detail::iec_to_bcd<BITS##_t>(                             \
+            static_cast<UINTEGER##_t>(iec_unwrap(value))));                         \
+    }
+#define STRUCPP_BCD_OF(BITS, UINTEGER)                                              \
+    STRUCPP_BCD_PAIR(BITS, USINT)                                                   \
+    STRUCPP_BCD_PAIR(BITS, UINT)                                                    \
+    STRUCPP_BCD_PAIR(BITS, UDINT)                                                   \
+    STRUCPP_BCD_PAIR(BITS, ULINT)                                                   \
+    template<typename T>                                                            \
+    inline IEC_##BITS TO_BCD_##BITS(T value) noexcept {                             \
+        return IEC_##BITS(detail::iec_to_bcd<BITS##_t>(                             \
+            static_cast<uint64_t>(iec_unwrap(value))));                             \
+    }                                                                               \
+    template<typename T>                                                            \
+    inline IEC_##UINTEGER BCD_TO_##UINTEGER(T value) noexcept {                     \
+        return IEC_##UINTEGER(static_cast<UINTEGER##_t>(                            \
+            detail::iec_from_bcd(static_cast<uint64_t>(iec_unwrap(value)))));       \
+    }
+STRUCPP_BCD_OF(BYTE, USINT)
+STRUCPP_BCD_OF(WORD, UINT)
+STRUCPP_BCD_OF(DWORD, UDINT)
+STRUCPP_BCD_OF(LWORD, ULINT)
+#undef STRUCPP_BCD_OF
+#undef STRUCPP_BCD_PAIR
+
+/** IS_VALID_BCD (Table 39): every digit of the BYTE, WORD, DWORD or LWORD is 0 to 9. */
+template<typename T>
+inline IEC_BOOL IS_VALID_BCD(T value) noexcept {
+    return IEC_BOOL(detail::iec_bcd_valid(static_cast<uint64_t>(iec_unwrap(value))));
+}
+
+/** IS_VALID (Table 39): the REAL or LREAL is neither NaN nor infinite. */
+template<typename T, enable_if_any_real<T> = 0>
+inline IEC_BOOL IS_VALID(T value) noexcept {
+    return IEC_BOOL(std::isfinite(iec_unwrap(value)));
+}
+
 /**
  * ROUND - Round to nearest integer
  * Input: ANY_REAL, Output: ANY_REAL
@@ -2780,6 +2859,70 @@ template<typename T>
 inline T MOVE(T value) noexcept {
     return value;
 }
+
+namespace detail {
+/** Whether the target stores the most significant byte first. */
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+constexpr bool iec_host_big_endian = true;
+#else
+constexpr bool iec_host_big_endian = false;
+#endif
+
+/** Reverse the bytes of a one-value argument. */
+template<typename T, std::enable_if_t<std::is_integral<T>::value, int> = 0>
+inline void iec_swap_bytes(T& value) noexcept {
+    const uint64_t from = static_cast<uint64_t>(value);
+    uint64_t to = 0u;
+    for (unsigned i = 0u; i < sizeof(T); ++i) {
+        to = (to << 8) | ((from >> (8u * i)) & 0xFFu);
+    }
+    value = static_cast<T>(to);
+}
+template<int K>
+inline void iec_swap_bytes(IecTemporal32<K>& value) noexcept {
+    iec_swap_bytes(value.raw);
+}
+template<typename T>
+inline void iec_swap_bytes(IECVar<T>& value) noexcept {
+    T raw = value.get();
+    iec_swap_bytes(raw);
+    value.set(raw);
+}
+/** Reverse the bytes of each element of an ARRAY, nested ones too. */
+template<typename A>
+inline auto iec_swap_bytes(A& array) noexcept -> decltype(array.begin(), array.data(), void()) {
+    for (auto& element : array) iec_swap_bytes(element);
+}
+
+/** `value` with `swap` run on it when the byte order Big is not the target's. */
+template<bool Big, typename V, typename Swap>
+inline V iec_in_byte_order(V value, Swap swap) noexcept {
+    if (Big != iec_host_big_endian) swap(value);
+    return value;
+}
+}  // namespace detail
+
+/**
+ * The byte order functions (IEC 61131-3 Ed. 3, Table 37). Input and output
+ * are of one type: an integer, a bit string, CHAR, WCHAR, a date or time or an
+ * ARRAY of them; each value has its own bytes reversed. For a type that holds
+ * a STRUCT the generated code passes `swap`, which reverses its members.
+ */
+#define STRUCPP_BYTE_ORDER(NAME, BIG)                                               \
+    template<typename V, typename Swap>                                             \
+    inline V NAME(V value, Swap swap) noexcept {                                    \
+        return detail::iec_in_byte_order<BIG>(value, swap);                         \
+    }                                                                               \
+    template<typename V>                                                            \
+    inline V NAME(V value) noexcept {                                               \
+        return detail::iec_in_byte_order<BIG>(                                      \
+            value, [](V& v) { detail::iec_swap_bytes(v); });                        \
+    }
+STRUCPP_BYTE_ORDER(TO_BIG_ENDIAN, true)
+STRUCPP_BYTE_ORDER(FROM_BIG_ENDIAN, true)
+STRUCPP_BYTE_ORDER(TO_LITTLE_ENDIAN, false)
+STRUCPP_BYTE_ORDER(FROM_LITTLE_ENDIAN, false)
+#undef STRUCPP_BYTE_ORDER
 
 // =============================================================================
 // Scan-Cycle Time (CODESYS/MatIEC-compatible)

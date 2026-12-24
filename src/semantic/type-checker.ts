@@ -133,7 +133,10 @@ import {
   isInOutConstantSymbol,
 } from "./symbol-table.js";
 import type { StdFunctionRegistry } from "./std-function-registry.js";
-import { conversionFunctionFor } from "./std-function-registry.js";
+import {
+  BYTE_ORDER_FUNCTIONS,
+  conversionFunctionFor,
+} from "./std-function-registry.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import {
   ELEMENTARY_TYPES,
@@ -3577,14 +3580,15 @@ export class TypeChecker {
           ? "scalar"
           : undefined;
       }
-      // The standard MOVE returns its argument
+      // The standard MOVE and the byte orders return a value of their argument's type
       if (
         expr.kind === "FunctionCallExpression" &&
         expr.instance === undefined &&
-        expr.functionName.toUpperCase() === "MOVE" &&
-        !this.findUserFunction("MOVE") &&
-        !this.ownMethod("MOVE") &&
-        this.isStandardMove(scope)
+        (/^MOVE$/i.test(expr.functionName) ||
+          BYTE_ORDER_FUNCTIONS.has(expr.functionName.toUpperCase())) &&
+        !this.findUserFunction(expr.functionName) &&
+        !this.ownMethod(expr.functionName) &&
+        this.namesStandardFunction(expr.functionName, scope)
       ) {
         const args = stripEnEno(expr.arguments);
         return args.length === 1 && args[0]!.isOutput !== true
@@ -5947,8 +5951,13 @@ export class TypeChecker {
     if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
       return fn.returnType?.typeKind === "elementary" ? 0 : undefined;
     }
-    // SEL, MUX and MOVE pass on a value, which may be an ARRAY
-    if (name === "SEL" || name === "MUX" || name === "MOVE") {
+    // SEL, MUX, MOVE and the byte orders pass on a value, which may be an ARRAY
+    if (
+      name === "SEL" ||
+      name === "MUX" ||
+      name === "MOVE" ||
+      BYTE_ORDER_FUNCTIONS.has(name)
+    ) {
       const last = stripEnEno([...call.arguments]).at(-1);
       return last === undefined
         ? undefined
@@ -19110,7 +19119,8 @@ export class TypeChecker {
     // A conversion's or ANY_* input's argument needs an elementary value
     const conversion =
       desc === undefined ||
-      desc.name.toUpperCase().startsWith("TO_") ||
+      (desc.name.toUpperCase().startsWith("TO_") &&
+        !BYTE_ORDER_FUNCTIONS.has(upper)) ||
       this.stdRegistry.resolveConversion(upper) !== undefined;
     const inputs = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
     inputs.forEach((arg, i) => {
@@ -38481,6 +38491,33 @@ export class TypeChecker {
     return depth < 32 && this.elementArraysDiffer(xBase, yBase, depth + 1);
   }
 
+  /** The ARRAY the standard MOVE or a byte order function passes on; undefined for any other call or value. */
+  private passedArray(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    const name = call.functionName.toUpperCase();
+    if (
+      (name !== "MOVE" && !BYTE_ORDER_FUNCTIONS.has(name)) ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return undefined;
+    }
+    const type = this.wholeValueType(call, scope);
+    if (type === undefined || this.isVariableLengthType(type)) return undefined;
+    const levels = accessLevels(type);
+    if (levels.some((level) => level !== "reference_to")) return undefined;
+    const plain = { ...type };
+    delete plain.referenceChain;
+    return {
+      ...plain,
+      kind: "TypeReference",
+      sourceSpan: call.sourceSpan,
+      isReference: false,
+      referenceKind: "none",
+    };
+  }
+
   /**
    * The declared result of the FUNCTION `value` calls, when it is an ARRAY
    * (inline or an ARRAY type) with no reference level; undefined otherwise.
@@ -38499,8 +38536,9 @@ export class TypeChecker {
         )?.returnType;
       } else {
         const sym = scope.lookup(value.functionName);
-        if (sym?.kind !== "function") return undefined;
-        result = sym.declaration.returnType;
+        result =
+          this.passedArray(value, scope) ??
+          (sym?.kind === "function" ? sym.declaration.returnType : undefined);
       }
     } else if (value.kind === "MethodCallExpression") {
       result = this.methodCallReturnType(value, scope);
@@ -43908,9 +43946,9 @@ export class TypeChecker {
     );
   }
 
-  /** Whether `MOVE` names the standard function here: no symbol, or the bundled standard one. */
-  private isStandardMove(scope: Scope): boolean {
-    const sym = scope.lookup("MOVE");
+  /** Whether `name` names the standard function here: no symbol, or the bundled standard one. */
+  private namesStandardFunction(name: string, scope: Scope): boolean {
+    const sym = scope.lookup(name);
     return (
       sym === undefined ||
       (sym.kind === "function" && sym.libraryName === STD_FUNCTIONS_LIBRARY)
@@ -49051,11 +49089,12 @@ export class TypeChecker {
       // `SEL(g, a, b)`, `MOVE(a)`: what it selects from
       if (
         v.kind === "FunctionCallExpression" &&
-        ["SEL", "MUX", "MOVE"].includes(v.functionName.toUpperCase()) &&
+        (["SEL", "MUX", "MOVE"].includes(v.functionName.toUpperCase()) ||
+          BYTE_ORDER_FUNCTIONS.has(v.functionName.toUpperCase())) &&
         this.isStandardFunctionCall(v, scope)
       ) {
         const inputs = stripEnEno([...v.arguments]).filter((a) => !a.isOutput);
-        const from = v.functionName.toUpperCase() === "MOVE" ? 0 : 1;
+        const from = /^(SEL|MUX)$/i.test(v.functionName) ? 1 : 0;
         const inner = inputs
           .slice(from)
           .map((a) => shape(unparenthesized(a.value)));
@@ -49698,6 +49737,10 @@ export class TypeChecker {
     if (!desc) return; // User-defined or unknown — skip constraint checking
     // Already refused: the arguments are in no parameter order.
     if (this.unboundStdFunctionCalls.has(expr)) return;
+    if (BYTE_ORDER_FUNCTIONS.has(nameUpper)) {
+      this.checkByteOrderArgument(expr, nameUpper, scope);
+      return;
+    }
     this.widenFunctionCompareConstants(expr, nameUpper);
     this.refuseEnumOrderingArguments(expr, desc.params);
     if (this.refusePointerOperandArguments(expr, nameUpper, desc, scope))
@@ -49707,6 +49750,10 @@ export class TypeChecker {
     if (this.refuseArrayArguments(expr, nameUpper, desc, scope)) return;
     if (this.refuseMixedPointerSelection(expr, nameUpper, scope)) return;
     if (this.refuseBoolArithmeticCall(expr, nameUpper, desc, scope)) return;
+    if (desc.params[0]?.types !== undefined) {
+      this.checkListedType(expr, nameUpper, desc.params[0], scope);
+      return;
+    }
     this.refuseIntegerBitwiseCall(expr, nameUpper);
     this.checkSignedShiftOperand(expr, nameUpper);
     this.checkBoolBesideNumber(expr, nameUpper);
@@ -49839,6 +49886,231 @@ export class TypeChecker {
         if (!canWiden) this.addError(message, startLine, startCol, file);
       }
     }
+  }
+
+  /** The argument of TO_BIG_ENDIAN and the like: values whose bytes may stand in another order. */
+  private checkByteOrderArgument(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): void {
+    const arg = stripEnEno([...expr.arguments]).find((a) => !a.isOutput);
+    if (arg === undefined) return;
+    const value = unparenthesized(arg.value);
+    const { startLine, startCol, file } = arg.value.sourceSpan;
+    if (this.untypedConstantKind(value) === "INT") {
+      this.addError(
+        `'${nameUpper}' of an untyped constant: its size is not known; write its type (WORD#16#1234)`,
+        startLine,
+        startCol,
+        file,
+      );
+      return;
+    }
+    const type = this.wholeValueType(value, scope);
+    let got: string | undefined;
+    if (
+      this.isPointerValued(value, scope) ||
+      this.yieldsAddress(value, scope)
+    ) {
+      got = "a pointer";
+    } else if (type !== undefined) {
+      const levels = accessLevels(type);
+      got = this.byteOrderObstacle(
+        levels[0] === "reference_to"
+          ? {
+              ...type,
+              referenceKind: levels[1] ?? "none",
+              referenceChain: levels.slice(1),
+            }
+          : type,
+      );
+    } else if (value.resolvedType !== undefined) {
+      const whole = this.uncomparableOperand(value, scope);
+      got =
+        whole !== undefined && "fb" in whole
+          ? whole.fb
+          : isGenericGroupType(value.resolvedType)
+            ? undefined
+            : this.byteOrderObstacle({
+                name: typeNameUtil(value.resolvedType),
+                referenceKind: "none",
+              });
+    }
+    if (got === undefined) return;
+    this.addError(
+      `Argument 'IN' of '${nameUpper}' expects an integer, a bit string, CHAR, WCHAR, a date or time, or an ARRAY or STRUCT of them, got ${got}`,
+      startLine,
+      startCol,
+      file,
+    );
+  }
+
+  /** The declared type of a whole value: of a variable, a call's result or the argument MOVE, SEL and the like pass on. */
+  private wholeValueType(
+    value: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const v = unparenthesized(value);
+    if (v.kind === "FunctionCallExpression") {
+      const name = v.functionName.toUpperCase();
+      const passes = BYTE_ORDER_FUNCTIONS.has(name) || name === "MOVE";
+      if (
+        (passes || name === "SEL" || name === "MUX") &&
+        this.isStandardFunctionCall(v, scope)
+      ) {
+        const inputs = stripEnEno([...v.arguments]).filter((a) => !a.isOutput);
+        const input = inputs[passes ? 0 : 1];
+        return input && this.wholeValueType(input.value, scope);
+      }
+      return this.declaredCallResult(v, scope);
+    }
+    if (v.kind === "MethodCallExpression") {
+      return this.declaredCallResult(v, scope);
+    }
+    if (v.kind === "CallResultAccessExpression") {
+      return this.callResultAccessType(
+        v,
+        v.accessChain,
+        scope,
+        this.memberOrPropertyLookup,
+      );
+    }
+    return this.accessedDeclaredType(v, scope);
+  }
+
+  /** What `type` is or holds whose bytes have no other order (`S1, whose member 'a' is REAL`); undefined when nothing. */
+  private byteOrderObstacle(
+    type: AccessType,
+    seen: ReadonlySet<string> = new Set(),
+  ): string | undefined {
+    const levels = accessLevels(type);
+    if (levels.length > 0) {
+      return levels[0] === "reference_to" ? "a reference" : "a pointer";
+    }
+    if (this.isVariableLengthType(type)) return "an ARRAY[*]";
+    if (type.arrayDimensions !== undefined) {
+      const element = this.byteOrderObstacle(
+        {
+          name: type.elementTypeName ?? type.name,
+          referenceKind: type.elementReferenceChain?.[0] ?? "none",
+          referenceChain: type.elementReferenceChain ?? [],
+        },
+        seen,
+      );
+      return element && `an ARRAY of ${element}`;
+    }
+    const upper = type.name.toUpperCase();
+    if (seen.has(upper)) return undefined;
+    const within = new Set([...seen, upper]);
+    const symbol = this.symbolTables.lookupType(upper);
+    const definition =
+      typeNamed(this.ast, upper)?.definition ?? symbol?.declaration?.definition;
+    switch (definition?.kind) {
+      case "TypeReference":
+        return this.byteOrderObstacle(definition, within);
+      case "SubrangeDefinition":
+        return undefined;
+      case "ArrayDefinition": {
+        const element = this.byteOrderObstacle(definition.elementType, within);
+        return element && `an ARRAY of ${element}`;
+      }
+      case "EnumDefinition":
+        return `the enumeration ${type.name}`;
+      case "StructDefinition":
+        if (definition.isUnion === true) return `the UNION ${type.name}`;
+        for (const field of definition.fields) {
+          const member = this.byteOrderObstacle(field.type, within);
+          if (member !== undefined) {
+            return `${type.name}, whose member '${field.names[0] ?? ""}' is ${member}`;
+          }
+        }
+        return undefined;
+    }
+    if (symbol?.resolvedType?.typeKind === "enum") {
+      return `the enumeration ${type.name}`;
+    }
+    const base = canonicalElementaryName(this.aliasBase(upper)).toUpperCase();
+    if (this.elementaryTypes[base] === undefined) {
+      return this.isFbTypeName(base) || this.interfaceNameOf(base) !== undefined
+        ? type.name
+        : undefined;
+    }
+    return ["REAL", "LREAL", "STRING", "WSTRING"].includes(base)
+      ? type.name
+      : undefined;
+  }
+
+  /** The one argument of a function that takes the elementary types `param.types` only. */
+  private checkListedType(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    param: { name: string; specificType?: string; types?: readonly string[] },
+    scope: Scope,
+  ): void {
+    const types = param.types;
+    const arg = stripEnEno([...expr.arguments]).find((a) => !a.isOutput);
+    if (types === undefined || arg === undefined) return;
+    const widest = types[types.length - 1]!;
+    const expected =
+      param.specificType ?? `${types.slice(0, -1).join(", ")} or ${widest}`;
+    const refuse = (got: string, hint = ""): void => {
+      const { startLine, startCol, file } = arg.value.sourceSpan;
+      this.addError(
+        `Argument '${param.name}' of '${nameUpper}' expects ${expected}, got ${got}${hint}`,
+        startLine,
+        startCol,
+        file,
+      );
+    };
+    const kind = this.uncomparableOperand(arg.value, scope);
+    if (kind !== undefined) {
+      refuse("array" in kind ? "an ARRAY" : kind.fb);
+      return;
+    }
+    const type = arg.value.resolvedType;
+    const struct = this.structValueName(arg.value, type, scope);
+    if (struct !== undefined) {
+      refuse(struct);
+      return;
+    }
+    if (
+      this.isPointerValued(unparenthesized(arg.value), scope) ||
+      this.yieldsAddress(arg.value, scope)
+    ) {
+      refuse("a pointer");
+      return;
+    }
+    const bits = this.elementaryTypes[widest]?.sizeBits ?? 0;
+    const maximum =
+      BIT_STRING_BITS[widest] !== undefined
+        ? (1n << BigInt(bits)) - 1n
+        : integerTypeRange(widest)?.max;
+    if (maximum !== undefined && isUntypedIntegerConstant(arg.value)) {
+      const value = this.constantIntegerValue(unparenthesized(arg.value));
+      if (value !== undefined && (value < 0n || value > maximum)) {
+        refuse(String(value));
+      }
+      return;
+    }
+    if (type === undefined || isGenericGroupType(type)) return;
+    const got = typeNameUtil(type);
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(got)),
+    ).toUpperCase();
+    if (types.includes(base)) return;
+    const to =
+      types.find(
+        (t) =>
+          (this.elementaryTypes[t]?.sizeBits ?? 0) >=
+          (this.elementaryTypes[base]?.sizeBits ?? 0),
+      ) ?? widest;
+    refuse(
+      got,
+      _isTypeInCategory(type, "ANY_NUM") || BIT_STRING_BITS[base] !== undefined
+        ? `; convert it with ${base}_TO_${to}`
+        : "",
+    );
   }
 
   /**
@@ -51347,7 +51619,8 @@ export class TypeChecker {
     const upper = expr.functionName.toUpperCase();
     if (
       this.stdRegistry?.resolveConversion(upper) === undefined &&
-      !/^TO_\w+$/.test(upper)
+      (!/^TO_\w+$/.test(upper) ||
+        this.stdRegistry?.lookup(upper)?.isConversion === false)
     ) {
       return;
     }

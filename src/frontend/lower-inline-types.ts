@@ -683,6 +683,10 @@ const SELECTORS: ReadonlyMap<string, string | undefined> = new Map([
   ["MIN", undefined],
   ["LIMIT", undefined],
   ["MOVE", undefined],
+  ["TO_BIG_ENDIAN", undefined],
+  ["TO_LITTLE_ENDIAN", undefined],
+  ["FROM_BIG_ENDIAN", undefined],
+  ["FROM_LITTLE_ENDIAN", undefined],
 ]);
 
 /** The values a standard selection function returns one of; undefined for any other call. */
