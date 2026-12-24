@@ -388,4 +388,37 @@ int main() { strucpp::Configuration_C c; c.P1.run(); std::cout << c.P1.R.get(); 
       ).toBe("1 1 0 0");
     }
   });
+
+  it.each(["sources", "library"])(
+    "types of the %s named like runtime functions, extended and bound",
+    (from) => {
+      const types =
+        "TYPE ABS : STRUCT a : INT := 3; END_STRUCT SIN : ULINT; END_TYPE";
+      const inLibrary = from === "library";
+      expect(
+        run(
+          `${inLibrary ? "" : types} TYPE S EXTENDS ABS : STRUCT m : INT := 7; END_STRUCT
+             S2 EXTENDS S : STRUCT n : INT := 8; END_STRUCT END_TYPE`,
+          "s1 : S; s2 : S2 := (a := 5); b : ABS; f : REFERENCE TO ABS; u : SIN;",
+          "r[0] := s1.a * 10 + s1.m; b := s2; r[1] := b.a; f REF= s2; r[2] := f.a + s2.n; u := ADR(b); IF u = ADR(b) THEN r[3] := 1; END_IF",
+          inLibrary ? [library("LS", types)] : [],
+        ),
+      ).toBe("37 5 13 1");
+    },
+  );
+
+  it("a library's STRUCT extending another library's named like a function", () => {
+    const base = library(
+      "LS",
+      "TYPE ABS : STRUCT a : INT := 3; END_STRUCT END_TYPE",
+    );
+    const derived = library(
+      "LT",
+      "TYPE S EXTENDS ABS : STRUCT m : INT := 7; END_STRUCT END_TYPE",
+      [base],
+    );
+    expect(
+      run("", "s1 : S;", "r[0] := s1.a; r[1] := s1.m;", [base, derived]),
+    ).toBe("3 7 0 0");
+  });
 });
