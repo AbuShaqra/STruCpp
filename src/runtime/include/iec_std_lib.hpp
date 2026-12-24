@@ -2679,6 +2679,28 @@ inline IEC_UDINT IEC_SIZEOF(const T&) noexcept {
     return static_cast<IEC_UDINT>(sizeof(T));
 }
 
+/** SIZEOF of an ARRAY[*] parameter: the size of the array it views, 0 while it is bound to none. */
+template<typename View>
+inline IEC_UDINT iec_size_of_view(const View& view, std::size_t element) noexcept {
+    int64_t count = 1;
+    for (int d = 1; d <= View::rank; ++d) {
+        count *= view.upper_bound(d) - view.lower_bound(d) + 1;
+    }
+    return static_cast<IEC_UDINT>(static_cast<std::size_t>(count) * element);
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView1D<T>& view) noexcept {
+    return iec_size_of_view(view, sizeof(T));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView2D<T>& view) noexcept {
+    return iec_size_of_view(view, sizeof(T));
+}
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const ArrayView3D<T>& view) noexcept {
+    return iec_size_of_view(view, sizeof(T));
+}
+
 /** SIZEOF of a type name: the size IEC_SIZEOF gives a value of `T`, with no value built. */
 template<typename T>
 struct iec_size_of_type {
