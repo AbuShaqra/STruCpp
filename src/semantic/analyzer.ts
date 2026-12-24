@@ -6117,6 +6117,15 @@ export class SemanticAnalyzer {
           );
         }
 
+        if (method.isAbstract && method.visibility === "PRIVATE") {
+          this.addError(
+            `Method '${method.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
+            method.sourceSpan.startLine,
+            method.sourceSpan.startCol,
+            method.sourceSpan.file,
+          );
+        }
+
         // A FINAL method stays as it is, with or without OVERRIDE
         if (fb.extends && !method.isOverride) {
           const inherited =
@@ -6309,6 +6318,11 @@ export class SemanticAnalyzer {
       if (prop.isAbstract === true && prop.isFinal === true) {
         refuse(
           `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and FINAL.`,
+        );
+      }
+      if (prop.isAbstract === true && prop.visibility === "PRIVATE") {
+        refuse(
+          `Property '${prop.name}' in '${fb.name}' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.`,
         );
       }
       const upper = prop.name.toUpperCase();
