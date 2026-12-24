@@ -170,6 +170,83 @@ END_PROGRAM
 `;
     expect(run(source, [..."ijkstbcde"])).toBe("21 7 9 'Gbc' 'aXZ' 1 1 1 1");
   });
+
+  it("s[i] of a string held raw counts from 1", () => {
+    const source = `${TYPES}
+VAR_GLOBAL CONSTANT K : SA := 'klm'; KW : WA := "klm"; KR : KRT := (s := 'klm'); KA : KAT := ['klm', 'xyz']; END_VAR
+FUNCTION FT : SA
+VAR c : CHAR; END_VAR
+FT := 'klm'; c := FT[1]; FT[1] := FT[2]; FT[2] := c;
+END_FUNCTION
+FUNCTION FS : KRT
+FS.s := 'klm'; IF FS.s[1] = 'k' THEN FS.s[3] := 'y'; END_IF;
+END_FUNCTION
+FUNCTION FA1 : KAT
+FA1[1] := 'klm'; IF FA1[1][1] = 'k' THEN FA1[1][3] := 'z'; END_IF;
+END_FUNCTION
+FUNCTION_BLOCK FBX
+VAR_INPUT CONSTANT ci : SA := 'klm'; END_VAR
+VAR_OUTPUT q : BOOL; END_VAR
+VAR v : SA := 'klm'; END_VAR
+VAR CONSTANT ck : SA := 'klm'; END_VAR
+METHOD PUBLIC M : SA
+M := 'klm'; M[1] := 'w';
+END_METHOD
+PROPERTY PUBLIC P : SA
+GET
+P := v; P[1] := 'p';
+END_GET
+END_PROPERTY
+q := ck[1] = 'k' AND ci[2] = 'l';
+CASE ck[3] OF 'm': q := q; ELSE q := FALSE; END_CASE
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : FBX; r : KRT; ar : KAT; a, b, c, d, e, f, g : BOOL; s, t, u, v : STRING; i : INT := 5; z : CHAR; END_VAR
+VAR CONSTANT pk : SA := 'klm'; END_VAR
+a := K[1] = 'k'; b := KW[1] = "k"; c := KR.s[1] = 'k'; d := KA[0][1] = 'k'; e := MAX(pk[1], 'a') = 'k';
+s := FT(); r := FS(); t := r.s; ar := FA1(); u := ar[1]; v := x.M(); x(); f := x.q; g := x.P[2] = 'l';
+z := K[i];
+END_PROGRAM
+`;
+    expect(run(source, [..."abcdefgstuv"])).toMatch(
+      /^String index out of bounds: 5 .* 1 1 1 1 1 1 1 'lkm' 'kly' 'klz' 'wlm'$/,
+    );
+    const lib = library(`TYPE SL : STRING(5); END_TYPE
+VAR_GLOBAL CONSTANT LK : SL := 'klm'; END_VAR
+FUNCTION LF : SL
+LF := 'abc'; LF[1] := LK[2];
+END_FUNCTION`);
+    expect(
+      run(
+        `PROGRAM Main
+VAR a : BOOL; s : STRING; END_VAR
+a := LK[1] = 'k'; s := LF();
+END_PROGRAM
+`,
+        ["a", "s"],
+        { libraries: [lib] },
+      ),
+    ).toBe("1 'lbc'");
+  });
+
+  it("s[i] of a string held raw is a unit from 0 with string_byte_index", () => {
+    const source = `${TYPES}
+VAR_GLOBAL CONSTANT K : SA := 'klm'; KR : KRT := (s := 'klm'); END_VAR
+FUNCTION FT : SA
+FT := 'klm'; FT[0] := FT[1];
+END_FUNCTION
+FUNCTION FS : KRT
+FS.s := 'klm'; FS.s[2] := 65;
+END_FUNCTION
+PROGRAM Main
+VAR r : KRT; a, b : BYTE; s, t : STRING; END_VAR
+a := K[0]; b := KR.s[1]; s := FT(); r := FS(); t := r.s;
+END_PROGRAM
+`;
+    expect(run(source, [..."abst"], { dialect: TWINCAT })).toBe(
+      "107 108 'llm' 'klA'",
+    );
+  });
 });
 
 describe("the own result's members and elements are checked as a variable's", () => {

@@ -35557,7 +35557,7 @@ export class TypeChecker {
     if (chain === undefined) return false;
     if (index === 0) {
       const declared =
-        symbol.kind === "variable"
+        symbol.kind === "variable" || symbol.kind === "constant"
           ? (symbol.declaration as VarDeclaration | undefined)?.type
           : undefined;
       if (declared === undefined) return false;
@@ -35603,7 +35603,7 @@ export class TypeChecker {
     symbol: AnySymbol,
   ): AccessType | undefined {
     const declared =
-      symbol.kind === "variable"
+      symbol.kind === "variable" || symbol.kind === "constant"
         ? (symbol.declaration as VarDeclaration | undefined)?.type
         : undefined;
     if (declared === undefined || expr.accessChain === undefined) {

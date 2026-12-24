@@ -503,6 +503,29 @@ template<size_t MaxLen>
 inline IECStringVar<MaxLen>& iec_var_at(IECStringVar<MaxLen>& target) noexcept {
     return target;
 }
+/** The same of a constant or a value (a PROPERTY read), to read a character of it. */
+template<size_t MaxLen>
+inline const IECStringVar<MaxLen>& iec_var_at(const IECString<MaxLen>& target) noexcept {
+    return iec_var_at(const_cast<IECString<MaxLen>&>(target));
+}
+template<size_t MaxLen>
+inline const IECStringVar<MaxLen>& iec_var_at(const IECStringVar<MaxLen>& target) noexcept {
+    return target;
+}
+
+/** A character of a STRING held as its value, counted from 1 as of a variable. */
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(IECString<MaxLen>& text, iec_site site, I index) {
+    return iec_at(iec_var_at(text), site, index);
+}
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(const IECString<MaxLen>& text, iec_site site, I index) {
+    return iec_at(iec_var_at(text), site, index);
+}
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(IECString<MaxLen>&& text, iec_site site, I index) {
+    return iec_at(iec_var_at(static_cast<const IECString<MaxLen>&>(text)), site, index);
+}
 
 /** The BYTEs of a string, counted from 0 up to its declared length, its end mark included. */
 template<size_t MaxLen, bool Const>

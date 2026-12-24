@@ -525,6 +525,29 @@ template<size_t MaxLen>
 inline IECWStringVar<MaxLen>& iec_var_at(IECWStringVar<MaxLen>& target) noexcept {
     return target;
 }
+/** The same of a constant or a value (a PROPERTY read), to read a character of it. */
+template<size_t MaxLen>
+inline const IECWStringVar<MaxLen>& iec_var_at(const IECWString<MaxLen>& target) noexcept {
+    return iec_var_at(const_cast<IECWString<MaxLen>&>(target));
+}
+template<size_t MaxLen>
+inline const IECWStringVar<MaxLen>& iec_var_at(const IECWStringVar<MaxLen>& target) noexcept {
+    return target;
+}
+
+/** A character of a WSTRING held as its value, counted from 1 as of a variable. */
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(IECWString<MaxLen>& text, iec_site site, I index) {
+    return iec_at(iec_var_at(text), site, index);
+}
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(const IECWString<MaxLen>& text, iec_site site, I index) {
+    return iec_at(iec_var_at(text), site, index);
+}
+template<size_t MaxLen, typename I>
+inline decltype(auto) iec_at(IECWString<MaxLen>&& text, iec_site site, I index) {
+    return iec_at(iec_var_at(static_cast<const IECWString<MaxLen>&>(text)), site, index);
+}
 
 
 /** The WORDs of a string, counted from 0 up to its declared length, its end mark included. */
