@@ -5946,18 +5946,15 @@ export class SemanticAnalyzer {
     const topLevel = new Set(
       [...counts].filter(([, count]) => count === 1).map(([name]) => name),
     );
-    // A top-level declaration's C++ name: a CONFIGURATION global of the same
-    // name is another declaration of it (a FUNCTION or a TYPE alias fails g++).
+    // Declarations a file-level global cannot share its name with either; one
+    // named like a TYPE, FUNCTION_BLOCK or INTERFACE gets another C++ name.
     const declared = new Map<string, string>();
     const claim = (name: string, noun: string): void => {
       const upper = name.toUpperCase();
       if (!declared.has(upper)) declared.set(upper, noun);
     };
     for (const fn of ast.functions) claim(fn.name, "a FUNCTION");
-    for (const fb of ast.functionBlocks) claim(fb.name, "a FUNCTION_BLOCK");
     for (const prog of ast.programs) claim(prog.name, "a PROGRAM");
-    for (const iface of ast.interfaces) claim(iface.name, "an INTERFACE");
-    for (const type of ast.types) claim(type.name, "a TYPE");
     // A global another CONFIGURATION declares: by upper-case name, its configuration.
     const configOf = new Map<string, string>();
     for (const config of ast.configurations) {

@@ -338,6 +338,11 @@ export function globalIsRenamed(name: string): boolean {
   return renamedGlobals.has(upper) || RUNTIME_NAMESPACE_NAMES.has(upper);
 }
 
+/** Whether another declaration of the unit or a library has the C++ name of global `name`. */
+export function globalClashes(name: string): boolean {
+  return renamedGlobals.has(name.toUpperCase());
+}
+
 /** `name`, or `name_` when the runtime already declares it at namespace scope. */
 export function globalCppName(name: string): string {
   const upper = name.toUpperCase();

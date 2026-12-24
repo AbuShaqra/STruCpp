@@ -51,6 +51,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { globalClashes } from "./global-naming.js";
 import { RUNTIME_NON_FUNCTION_NAMES } from "./runtime-signatures.js";
 
 /**
@@ -61,8 +62,12 @@ function hidesRuntimeType(upper: string): boolean {
   return upper.startsWith("IEC_") && RUNTIME_NON_FUNCTION_NAMES.has(upper);
 }
 
-/** The C++ name of the pointer a VAR_EXTERNAL is (without a parameter's suffix). */
+/**
+ * The C++ name of the pointer a VAR_EXTERNAL is (without a parameter's suffix).
+ * One of a global named like a type would hide that type in its class.
+ */
 export function externalPointerName(name: string): string {
+  if (globalClashes(name)) return `__ext_${name}`;
   return hidesRuntimeType(name.toUpperCase()) ? `${name}_` : name;
 }
 
