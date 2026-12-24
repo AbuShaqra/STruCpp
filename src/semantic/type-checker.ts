@@ -39775,6 +39775,7 @@ export class TypeChecker {
           this.markCaseLabelConstant(value, scope);
           if (!variable) this.refuseCalledCaseLabel(value);
           this.checkMixedSignLabel(stmt.selector, label, value);
+          this.warnLabelOutsideSelector(stmt.selector, label, value, scope);
         }
         let named =
           !this.isLiteralLabel(label.start) ||
@@ -39834,6 +39835,52 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /** `CASE s OF INT#300:` of a SINT: the label or range bound is no value of the selector's type. */
+  private warnLabelOutsideSelector(
+    selector: Expression,
+    label: CaseLabel,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    // Arithmetic is computed in 32 bits, past its operands' type
+    const kind = unparenthesized(selector).kind;
+    if (kind === "BinaryExpression" || kind === "UnaryExpression") return;
+    const type =
+      selector.resolvedType ?? this.accessedElementaryType(selector, scope);
+    const base = type && this.integerOrBitBase(type);
+    if (base === undefined) return;
+    const range = integerTypeRange(base) ?? bitStringRange(base);
+    const inner = unparenthesized(value);
+    // `-UINT#5` converts to the selector's type
+    if (
+      range === undefined ||
+      (inner.kind === "UnaryExpression" &&
+        inner.operand.kind === "LiteralExpression" &&
+        (inner.operand.typePrefix ?? "") !== "")
+    ) {
+      return;
+    }
+    const named = this.namedLabelValue(value, scope);
+    const number =
+      exactIntegerValue(value) ??
+      (named === undefined
+        ? this.foldIntegerConstant(value, scope, 0)
+        : BigInt(named));
+    if (number === undefined || (number >= range.min && number <= range.max)) {
+      return;
+    }
+    // C++ compares narrower types as 32-bit integers
+    const never =
+      label.end === undefined &&
+      (this.elementaryTypes[base]?.sizeBits ?? 64) < 32;
+    this.addWarning(
+      `CASE ${label.end === undefined ? "label" : "range bound"} ${number} is outside ${base}, the type of the selector${never ? ": it never matches" : ""}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
   }
 
   /**

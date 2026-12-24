@@ -166,3 +166,76 @@ describe("a subrange whose upper bound is below its lower one", () => {
   });
 });
 
+describe("a CASE label outside the selector's type", () => {
+  const program = (body: string): string => `TYPE AL : SINT; END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 300; END_VAR
+PROGRAM Main
+VAR s : SINT := 44; al1 : AL; u : USINT := 200; i : INT := -1; d : DINT; w : WORD; x : INT; END_VAR
+${body}
+END_PROGRAM
+`;
+
+  it.each([
+    ["CASE s OF INT#300: x := 1; END_CASE", "label 300", "SINT"],
+    ["CASE s OF 300: x := 1; END_CASE", "label 300", "SINT"],
+    ["CASE s OF K: x := 1; END_CASE", "label 300", "SINT"],
+    ["CASE al1 OF 1, INT#200: x := 1; END_CASE", "label 200", "SINT"],
+    ["CASE u OF INT#-5: x := 1; END_CASE", "label -5", "USINT"],
+    ["CASE i OF WORD#16#FFFF: x := 1; END_CASE", "label 65535", "INT"],
+  ])("warns of %s", (body, label, type) => {
+    for (const options of [DEFAULT, TWINCAT, IEC3]) {
+      expect(check(program(body), options)).toEqual({
+        errors: [],
+        warnings: [
+          `CASE ${label} is outside ${type}, the type of the selector: it never matches`,
+        ],
+      });
+    }
+  });
+
+  it("warns of a range bound and of a label of a 32-bit selector", () => {
+    expect(
+      check(program("CASE s OF INT#50..INT#300: x := 1; END_CASE"), DEFAULT)
+        .warnings,
+    ).toEqual([
+      "CASE range bound 300 is outside SINT, the type of the selector",
+    ]);
+    expect(
+      check(program("CASE d OF UDINT#4000000000: x := 1; END_CASE"), DEFAULT)
+        .warnings,
+    ).toEqual([
+      "CASE label 4000000000 is outside DINT, the type of the selector",
+    ]);
+  });
+
+  it("leaves labels of the type and arithmetic selectors alone", () => {
+    expect(
+      check(
+        program(`CASE s OF INT#44, -128, 127: x := 1; END_CASE
+CASE w OF 16#FFFF: x := 1; END_CASE
+CASE u + 100 OF 300: x := 1; END_CASE`),
+        DEFAULT,
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it.skipIf(!hasGpp)(
+    "takes the branches the warnings name",
+    () => {
+      expect(
+        run(
+          `PROGRAM Main
+VAR R : ARRAY[0..2] OF INT; s : SINT := 44; u : USINT := 200; END_VAR
+CASE s OF INT#300: R[0] := 1; ELSE R[0] := 2; END_CASE
+CASE s OF INT#300, INT#44: R[1] := 1; ELSE R[1] := 2; END_CASE
+CASE u + 100 OF 300: R[2] := 1; ELSE R[2] := 2; END_CASE
+END_PROGRAM
+`,
+          3,
+          DEFAULT,
+        ),
+      ).toBe("2 1 1");
+    },
+    60_000,
+  );
+});
