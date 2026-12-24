@@ -36,13 +36,18 @@ import type {
   PropertyDeclaration,
   RefAssignStatement,
   RefExpression,
+  Statement,
   TypeDeclaration,
   TypeReference,
   VarBlock,
   VarDeclaration,
-  VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import {
+  type ReferenceBody,
+  controlReferences,
+  plainName,
+} from "./for-control-references.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import type { IToken } from "chevrotain";
 
@@ -423,22 +428,8 @@ function storesTo(stmt: AssignmentStatement, upperName: string): boolean {
   );
 }
 
-/** The name of a plain variable access (no member, index or dereference). */
-function plainName(e: ASTNode): string | undefined {
-  if (e.kind !== "VariableExpression") return undefined;
-  const v = e as VariableExpression;
-  return v.fieldAccess.length === 0 &&
-    v.subscripts.length === 0 &&
-    !v.isDereference &&
-    (v.accessChain === undefined || v.accessChain.length === 0)
-    ? v.name
-    : undefined;
-}
-
 /** A POU whose body holds a FOR loop: what its calls and references resolve against. */
-interface PouContext {
-  /** The POU's statements: where a reference to the control variable is taken. */
-  body: readonly ASTNode[];
+interface PouContext extends ReferenceBody {
   /** The variables in scope, own before owner's before global, by upper-cased name. */
   vars: Map<string, TypeReference>;
   unit: CompilationUnit;
@@ -446,6 +437,8 @@ interface PouContext {
   own: readonly VarBlock[];
   owner?: ProgramDeclaration | FunctionBlockDeclaration;
   index: UnitBodies;
+  /** What refers to a variable the body names or shares, by its upper-cased name and declaration. */
+  references: Map<string, Map<VarDeclaration | undefined, References>>;
 }
 
 /** A reference to `operand` stored in the plain variable `target`, both upper-cased. */
@@ -454,6 +447,8 @@ interface TakenReference {
   target: string;
   operand: string;
 }
+
+type References = ReturnType<typeof controlReferences>;
 
 /** The bodies of a unit, and what their calls may do to a variable another one steps. */
 interface UnitBodies {
@@ -482,11 +477,26 @@ function mapLoopPous(
   };
   const add = (
     node: ASTNode,
-    body: readonly ASTNode[],
+    body: readonly Statement[],
     blocks: ReadonlyArray<readonly VarBlock[]>,
     owner?: ProgramDeclaration | FunctionBlockDeclaration,
   ): void => {
+    // The first of `blocks` is a FUNCTION's or METHOD's own
+    const local = owner === undefined || blocks.length > 1;
     const vars = new Map<string, TypeReference>();
+    const transient = new Set<string>();
+    blocks.forEach((list, i) => {
+      for (const b of list) {
+        const kept =
+          b.blockType === "VAR_INST" ||
+          b.blockType === "VAR_EXTERNAL" ||
+          b.isStatic === true;
+        if (b.blockType !== "VAR_TEMP" && (!local || i > 0 || kept)) continue;
+        for (const n of b.declarations.flatMap((d) => d.names)) {
+          transient.add(n.toUpperCase());
+        }
+      }
+    });
     for (const list of [globals, ...[...blocks].reverse()]) {
       for (const b of list) {
         for (const d of b.declarations) {
@@ -497,10 +507,12 @@ function mapLoopPous(
     const ctx: PouContext = {
       body,
       vars,
+      transient,
       unit,
-      own: owner !== undefined && blocks.length === 1 ? [] : (blocks[0] ?? []),
+      own: local ? (blocks[0] ?? []) : [],
       ...(owner !== undefined ? { owner } : {}),
       index,
+      references: new Map(),
     };
     index.bodies.set(node, ctx);
     index.taken.push(...takenReferences(ctx));
@@ -646,16 +658,14 @@ function bodyStoresTo(
     seen.set(at.body, visited.add(at.own));
     const reaches = global || at.own;
     const names = reaches && declarationOf(at.body, upper) === decl;
-    const aliases = reaches
-      ? aliasesOf(at.body, upper, decl)
-      : new Set<string>();
     for (const stmt of at.body.body) {
       walkAST(stmt, (n) => {
         if (n.kind === "AssignmentStatement") {
           const a = n as AssignmentStatement;
           if (
             (names && storesTo(a, upper)) ||
-            storesThrough(a, aliases, at.body)
+            (reaches &&
+              storesThrough(a, aliasesAt(at.body, upper, decl, a), at.body))
           ) {
             stores = true;
           }
@@ -726,30 +736,55 @@ function takenReferences(pou: PouContext): TakenReference[] {
 }
 
 /**
- * The plain variables of `pou` that are given a reference to `control`, there
- * or in another body that shares both (globals, a FUNCTION_BLOCK's members),
- * by upper-cased name. `decl` is the declaration `control` names.
+ * The plain variables of `pou` that another body sharing them (globals, a
+ * FUNCTION_BLOCK's members) gives a reference to `control`, declared by
+ * `decl`, by upper-cased name.
  */
-function aliasesOf(
+function aliasesElsewhere(
   pou: PouContext,
   control: string,
   decl: VarDeclaration | undefined,
 ): Set<string> {
   const out = new Set<string>();
-  const here = declarationOf(pou, control) === decl;
+  if (decl === undefined) return out;
   for (const t of pou.index.taken) {
-    if (t.operand !== control || out.has(t.target)) continue;
-    if (t.pou === pou) {
-      if (here) out.add(t.target);
-    } else if (decl !== undefined && declarationOf(t.pou, control) === decl) {
-      const shared = declarationOf(t.pou, t.target);
-      if (shared !== undefined && declarationOf(pou, t.target) === shared) {
-        out.add(t.target);
-      }
+    if (t.pou === pou || t.operand !== control || out.has(t.target)) continue;
+    if (declarationOf(t.pou, control) !== decl) continue;
+    const shared = declarationOf(t.pou, t.target);
+    if (shared !== undefined && declarationOf(pou, t.target) === shared) {
+      out.add(t.target);
     }
   }
-  if (here) out.delete(control);
   return out;
+}
+
+/**
+ * The variables of `pou` that may refer to `control`, declared by `decl`,
+ * where `stmt` runs, by upper-cased name.
+ */
+function aliasesAt(
+  pou: PouContext,
+  control: string,
+  decl: VarDeclaration | undefined,
+  stmt: AssignmentStatement,
+): ReadonlySet<string> {
+  const byDecl =
+    pou.references.get(control) ??
+    new Map<VarDeclaration | undefined, References>();
+  pou.references.set(control, byDecl);
+  let found = byDecl.get(decl);
+  if (found === undefined) {
+    // A variable of the same name may hide it here
+    const here = declarationOf(pou, control) === decl;
+    found = controlReferences(
+      pou,
+      here ? control : undefined,
+      aliasesElsewhere(pou, control, decl),
+    );
+    byDecl.set(decl, found);
+  }
+  // A statement no path reaches: any that ever does
+  return found.at.get(stmt) ?? found.all;
 }
 
 /**
@@ -981,8 +1016,6 @@ export function iec3Warnings(
         const pou = loopPou.get(loop);
         const decl =
           pou === undefined ? undefined : declarationOf(pou, control);
-        const aliases =
-          pou === undefined ? new Set<string>() : aliasesOf(pou, control, decl);
         // The AST holds names upper-cased: spell it as the FOR statement does
         const spelling =
           locate?.(loop.controlVariable, loop.sourceSpan).spelling ??
@@ -998,7 +1031,10 @@ export function iec3Warnings(
               const a = inner as AssignmentStatement;
               if (storesTo(a, control)) {
                 changed(a.sourceSpan);
-              } else if (pou !== undefined && storesThrough(a, aliases, pou)) {
+              } else if (
+                pou !== undefined &&
+                storesThrough(a, aliasesAt(pou, control, decl, a), pou)
+              ) {
                 changed(a.sourceSpan, " (here through a reference to it)");
               }
               return;

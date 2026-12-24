@@ -163,6 +163,7 @@ import {
 import { buildLibraryTypeDefinition } from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
+  headerBoundValue,
   headerSubrangeLow,
 } from "../library/library-utils.js";
 import type { LibraryStruct } from "./union-codegen.js";
@@ -370,18 +371,26 @@ interface LateValuesPou {
   >;
 }
 
-/** A body bodyEffects has to analyse, under its key in the cache. */
-interface CalledBody {
-  cacheKey: string;
-  walk: () => BodyEffects;
-}
-
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
 export interface BodyEffects {
   reads: boolean;
   writes: boolean;
   /** Writes a member of its own instance. */
   instance: boolean;
+}
+
+/** The walks over a body and the bodies it calls, to find their effects (see bodyEffects). */
+interface EffectsWalk {
+  /** What each body found is known to do so far. */
+  known: Map<string, BodyEffects>;
+  /** How to walk each body found. */
+  walks: Map<string, () => BodyEffects>;
+  /** The bodies that call each, walked again when it gains an effect. */
+  callers: Map<string, Set<string>>;
+  /** The bodies found and not walked yet. */
+  fresh: string[];
+  /** The body being walked. */
+  current: string;
 }
 
 /** A METHOD call's target and receiver (see calledMethod). */
@@ -1238,8 +1247,8 @@ function headerWords(chunk: LibraryChunk): Set<string> {
 
 /**
  * The `_MIN` / `_MAX` constants a library header chunk declares for the
- * subrange TYPE emitted as `cppName`, each as its value when written as a
- * decimal literal. Undefined when the header does not declare both.
+ * subrange TYPE emitted as `cppName`, each as its value when its text is one
+ * (`headerBoundValue`). Undefined when the header does not declare both.
  */
 function headerSubrangeBounds(
   header: string | undefined,
@@ -1247,9 +1256,10 @@ function headerSubrangeBounds(
 ): { low: bigint | undefined; high: bigint | undefined } | undefined {
   const texts = headerSubrangeBoundTexts(header, cppName);
   if (texts === undefined) return undefined;
-  const value = (text: string): bigint | undefined =>
-    /^-?\d+$/.test(text) ? BigInt(text) : undefined;
-  return { low: value(texts.min), high: value(texts.max) };
+  return {
+    low: headerBoundValue(texts.min),
+    high: headerBoundValue(texts.max),
+  };
 }
 
 /** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
@@ -1468,6 +1478,8 @@ export class CodeGenerator {
     }
   }
 
+  /** The names of the unit's PROPERTYs (isPropertyName). */
+  private propertyNameCache: Set<string> | undefined;
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
   private calleeGlobalsCache = new Map<
     string,
@@ -1535,8 +1547,8 @@ export class CodeGenerator {
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
 
-  /** While bodyEffects walks a body: the bodies it calls that are not analysed yet. */
-  private calledBodies: CalledBody[] | undefined;
+  /** The walks bodyEffects is in. */
+  private effectsWalk: EffectsWalk | undefined;
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
   private implementingPousCache = new Map<string, string[] | undefined>();
   private derivedBlockNames: ReadonlyMap<string, string[]> | undefined;
@@ -1717,7 +1729,7 @@ export class CodeGenerator {
   private librarySubrangeHeaderLows = new Map<string, string>();
   /** The declared name of each library subrange whose header declares its `_MIN` / `_MAX` constants. */
   private librarySubrangeNames = new Map<string, string>();
-  /** The bounds of those subranges whose header writes both as decimal literals. */
+  /** The bounds of those subranges whose header writes both as decimal arithmetic. */
   private librarySubrangeBounds = new Map<
     string,
     { low: bigint; high: bigint }
@@ -4013,6 +4025,7 @@ export class CodeGenerator {
           }
         : analyzeSharedReferences(ast, this.sharedReferenceLibraryInfo());
     this.calleeGlobalsCache = new Map();
+    this.propertyNameCache = undefined;
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
@@ -10911,7 +10924,8 @@ export class CodeGenerator {
   /**
    * `value`, stored into `shown` of declared type `type`, checked against
    * its range when that is a subrange: undefined for any other type. An
-   * integer literal inside the range needs no check.
+   * integer constant inside the range (an expression of literals too) needs
+   * no check.
    */
   protected subrangeChecked(
     type: TypeShape | undefined,
@@ -10920,8 +10934,10 @@ export class CodeGenerator {
     shown: string,
     site: { sourceSpan: SourceSpan },
   ): string | undefined {
-    const constant =
-      valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
+    const folded = (e: Expression): bigint | undefined =>
+      exactIntegerValue(e) ??
+      untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
+    const constant = valueExpr === undefined ? undefined : folded(valueExpr);
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
@@ -10939,8 +10955,8 @@ export class CodeGenerator {
       return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
-    const lo = exactIntegerValue(decl.definition.lowerBound);
-    const hi = exactIntegerValue(decl.definition.upperBound);
+    const lo = folded(decl.definition.lowerBound);
+    const hi = folded(decl.definition.upperBound);
     if (
       constant !== undefined &&
       lo !== undefined &&
@@ -13113,50 +13129,58 @@ export class CodeGenerator {
     members: readonly VarBlock[],
     pou: { name: string; program: boolean } | undefined,
   ): BodyEffects {
-    const known = this.functionEffectsCache.get(cacheKey);
-    if (known !== undefined) return known;
-    const unknown: BodyEffects = { reads: true, writes: true, instance: true };
-    const root = {
-      cacheKey,
-      walk: () =>
-        this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
-          this.walkBodyEffects(name, varBlocks, body, members),
-        ),
-    };
-    // Called from a body being walked: analysed first, then that body again
-    if (this.calledBodies !== undefined) {
-      this.calledBodies.push(root);
-      return unknown;
+    const cached = this.functionEffectsCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const walk = (): BodyEffects =>
+      this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
+        this.walkBodyEffects(name, varBlocks, body, members),
+      );
+    const none: BodyEffects = { reads: false, writes: false, instance: false };
+    // Called from a body being walked: walked after it, not inside it
+    const outer = this.effectsWalk;
+    if (outer !== undefined) {
+      const callers = outer.callers.get(cacheKey) ?? new Set<string>();
+      outer.callers.set(cacheKey, callers.add(outer.current));
+      const known = outer.known.get(cacheKey);
+      if (known !== undefined) return known;
+      outer.known.set(cacheKey, none);
+      outer.walks.set(cacheKey, walk);
+      outer.fresh.push(cacheKey);
+      return none;
     }
-    const stack = [root];
-    const started = new Set<CalledBody>();
-    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
-      if (!started.has(top)) {
-        // Another caller had it analysed meanwhile
-        if (this.functionEffectsCache.has(top.cacheKey)) {
-          stack.pop();
+    const all: EffectsWalk = {
+      known: new Map([[cacheKey, none]]),
+      walks: new Map([[cacheKey, walk]]),
+      callers: new Map(),
+      fresh: [cacheKey],
+      current: cacheKey,
+    };
+    // A body starts with no effects; each one it gains has its callers walked again
+    const again = new Set<string>();
+    this.effectsWalk = all;
+    try {
+      for (;;) {
+        const key = all.fresh.pop() ?? again.values().next().value;
+        if (key === undefined) break;
+        again.delete(key);
+        all.current = key;
+        const before = all.known.get(key)!;
+        const found = all.walks.get(key)!();
+        if (
+          found.reads === before.reads &&
+          found.writes === before.writes &&
+          found.instance === before.instance
+        ) {
           continue;
         }
-        started.add(top);
-        // Recursion: assume the worst while the body is walked
-        this.functionEffectsCache.set(top.cacheKey, unknown);
+        all.known.set(key, found);
+        for (const caller of all.callers.get(key) ?? []) again.add(caller);
       }
-      const called: CalledBody[] = [];
-      this.calledBodies = called;
-      let result: BodyEffects;
-      try {
-        result = top.walk();
-      } finally {
-        this.calledBodies = undefined;
-      }
-      if (called.length === 0) {
-        this.functionEffectsCache.set(top.cacheKey, result);
-        stack.pop();
-      } else {
-        for (const c of called.reverse()) stack.push(c);
-      }
+    } finally {
+      this.effectsWalk = undefined;
     }
-    return this.functionEffectsCache.get(cacheKey) ?? unknown;
+    for (const [key, e] of all.known) this.functionEffectsCache.set(key, e);
+    return all.known.get(cacheKey)!;
   }
 
   /** The analysis of bodyEffects, in the body's scope. */
@@ -18849,9 +18873,9 @@ export class CodeGenerator {
   }
 
   /**
-   * The callable of the unit `call` runs: `F:NAME` (a FUNCTION), `B:NAME` (a
-   * FUNCTION_BLOCK: its body, METHODs, properties and ACTIONs), `P:NAME` (a
-   * PROGRAM's), "*" when it cannot be resolved (an INTERFACE, a longer path);
+   * The callable of the unit `call` runs: `F:NAME` (a FUNCTION), `M:NAME.M` (a
+   * METHOD or ACTION of a FUNCTION_BLOCK or PROGRAM; `M:NAME.` the body),
+   * `B:NAME` (all a FUNCTION_BLOCK holds), `P:NAME` (a PROGRAM), "*" when it cannot be resolved (an INTERFACE, a longer path);
    * undefined for a standard or library function or a library block, whose
    * bodies cannot name the unit's CONFIGURATION globals. `owner` is the block
    * or PROGRAM whose METHODs a bare name calls; `typeOf` gives a variable's type.
@@ -18865,7 +18889,10 @@ export class CodeGenerator {
       const obj = call.object;
       return obj.kind === "VariableExpression" &&
         this.accessSteps(obj).length === 0
-        ? this.lockCalleeOfVariable(obj.name, typeOf, owner)
+        ? this.lockCalleeOfMethod(
+            this.lockCalleeOfVariable(obj.name, typeOf, owner),
+            call.methodName,
+          )
         : "*";
     }
     if (
@@ -18878,22 +18905,188 @@ export class CodeGenerator {
     const parts = call.functionName.split(".");
     if (parts.length > 2) return "*";
     if (parts.length === 2 || call.instance !== undefined) {
-      return this.lockCalleeOfVariable(parts[0]!, typeOf, owner);
+      return this.lockCalleeOfMethod(
+        this.lockCalleeOfVariable(parts[0]!, typeOf, owner),
+        parts[1],
+      );
     }
     const upper = parts[0]!.toUpperCase();
     if (
       owner !== undefined &&
-      this.lockPou(owner)?.methods.has(upper) === true
+      (this.lockPou(owner)?.methods.has(upper) === true ||
+        this.findMethodDeclaration(owner.slice(2), upper) !== undefined)
     ) {
-      return owner;
+      return this.lockCalleeOfMethod(owner, upper);
     }
     if (declarationNamed(this.ast?.functions, upper) !== undefined) {
       return `F:${upper}`;
     }
     const type = typeOf(upper);
     return type !== undefined && this.isFBType(type)
-      ? this.lockCalleeOfType(type)
+      ? this.lockCalleeOfMethod(this.lockCalleeOfType(type), "")
       : undefined;
+  }
+
+  /**
+   * The callable of METHOD or ACTION `method` ("" for the body) of the block
+   * or PROGRAM `pou` keys; `pou` itself where that names none in this compile.
+   */
+  private lockCalleeOfMethod(
+    pou: string | undefined,
+    method: string | undefined,
+  ): string | undefined {
+    if (pou === undefined || method === undefined || !/^[BP]:/.test(pou)) {
+      return pou;
+    }
+    const key = `M:${pou.slice(2)}.${method.toUpperCase()}`;
+    return this.lockBodies(key) === undefined ? pou : key;
+  }
+
+  /**
+   * The bodies the call an `M:` key names may run (overrides included), each
+   * with its own variables and the POU declaring it; undefined when one is
+   * not in this compile.
+   */
+  private lockBodies(
+    key: string,
+  ):
+    | Array<{ blocks: VarBlock[]; body: Statement[]; declaring: string }>
+    | undefined {
+    const dot = key.indexOf(".");
+    const type = key.slice(2, dot);
+    const method = key.slice(dot + 1);
+    if (method !== "") {
+      return this.methodBodies(type, method, false)?.map((m) => ({
+        blocks: m.decl.varBlocks,
+        body: m.decl.body,
+        declaring: m.declaring,
+      }));
+    }
+    const out = (this.implementingPous(type) ?? []).flatMap((name) => {
+      const pou =
+        blockNamed(this.ast, name.toUpperCase()) ??
+        declarationNamed(this.ast?.programs, name.toUpperCase());
+      return pou === undefined
+        ? []
+        : [{ blocks: [], body: pou.body, declaring: pou.name }];
+    });
+    return out.length > 0 ? out : undefined;
+  }
+
+  /**
+   * What the bodies an `M:` key names reach (see directCalleeGlobals): the
+   * shared globals among the members a body names and its own variables, and
+   * its callees. A body naming a PROPERTY or a member that may refer to a
+   * shared global, or holding inline C++, counts as all its block holds.
+   */
+  private methodLockGlobals(key: string): {
+    globals: Set<string>;
+    callees: Set<string>;
+  } {
+    const result = { globals: new Set<string>(), callees: new Set<string>() };
+    const fileScope = this.fileScopeGlobalNames();
+    for (const { blocks, body, declaring } of this.lockBodies(key) ?? []) {
+      const upperOwner = declaring.toUpperCase();
+      const owner =
+        blockNamed(this.ast, upperOwner) !== undefined
+          ? `B:${upperOwner}`
+          : `P:${upperOwner}`;
+      const own = new Set<string>();
+      const named = new Set<string>();
+      let whole = false;
+      const types = new Map<string, string>();
+      const members = this.memberBlocks(declaring);
+      for (const block of [...members].reverse()) {
+        for (const d of block.declarations) {
+          for (const n of d.names) types.set(n.toUpperCase(), d.type.name);
+        }
+      }
+      for (const block of blocks) {
+        for (const d of block.declarations) {
+          for (const n of d.names) {
+            types.set(n.toUpperCase(), d.type.name);
+            own.add(n.toUpperCase());
+          }
+        }
+      }
+      const visit = (node: ASTNode): void => {
+        if (node.kind === "ExternalCodePragma") whole = true;
+        const e = node as Expression;
+        if (e.kind === "VariableExpression") {
+          const root = e.name.toUpperCase();
+          if (root !== "THIS" && root !== "SUPER") named.add(root);
+          for (const field of e.fieldAccess) {
+            if (this.isPropertyName(field)) whole = true;
+          }
+          if (!own.has(root) && this.isPropertyName(root)) whole = true;
+          if ((root === "THIS" || root === "SUPER") && e.fieldAccess[0]) {
+            named.add(e.fieldAccess[0].toUpperCase());
+            // The instance's own, also where a local hides it
+            own.delete(e.fieldAccess[0].toUpperCase());
+          }
+        } else if (
+          e.kind === "FunctionCallExpression" ||
+          e.kind === "MethodCallExpression"
+        ) {
+          if (e.kind === "FunctionCallExpression") {
+            for (const part of e.functionName.split(".")) {
+              named.add(part.toUpperCase());
+            }
+          }
+          const callee = this.lockCallee(e, (u) => types.get(u), owner);
+          if (callee !== undefined) result.callees.add(callee);
+        }
+      };
+      for (const node of [
+        ...blocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.initialValue ?? []),
+        ),
+        ...body,
+      ]) {
+        walkAST(node, visit);
+      }
+      const reach = (
+        block: VarBlock,
+        upper: string,
+        type: TypeReference,
+      ): void => {
+        const reference =
+          (type.referenceKind === "reference_to" &&
+            !this.isFBType(type.name) &&
+            !this.isInterfaceType(type.name)) ||
+          this.holdsLockedReference(type);
+        if (reference) whole = true;
+        if (block.blockType !== "VAR_EXTERNAL" || fileScope.has(upper)) return;
+        result.globals.add(isElementaryType(type.name) ? `~${upper}` : upper);
+      };
+      for (const block of blocks) {
+        for (const d of block.declarations) {
+          for (const n of d.names) reach(block, n.toUpperCase(), d.type);
+        }
+      }
+      for (const block of members) {
+        for (const d of block.declarations) {
+          for (const n of d.names) {
+            const upper = n.toUpperCase();
+            if (named.has(upper) && !own.has(upper))
+              reach(block, upper, d.type);
+          }
+        }
+      }
+      if (whole) result.callees.add(owner);
+    }
+    return result;
+  }
+
+  /** Whether a FUNCTION_BLOCK of this compile, or an INTERFACE, has a PROPERTY `name`. */
+  private isPropertyName(name: string): boolean {
+    this.propertyNameCache ??= new Set(
+      [
+        ...(this.ast?.functionBlocks ?? []),
+        ...(this.ast?.interfaces ?? []),
+      ].flatMap((pou) => pou.properties.map((p) => p.name.toUpperCase())),
+    );
+    return this.propertyNameCache.has(name.toUpperCase());
   }
 
   /** The callable (see lockCallee) a call through variable `name` runs. */
@@ -19026,6 +19219,11 @@ export class CodeGenerator {
   } {
     const cached = this.calleeGlobalsCache.get(key);
     if (cached !== undefined) return cached;
+    if (key.startsWith("M:")) {
+      const reached = this.methodLockGlobals(key);
+      this.calleeGlobalsCache.set(key, reached);
+      return reached;
+    }
     const pou = key === "*" ? undefined : this.lockPou(key);
     const result = {
       globals: new Set<string>(pou === undefined ? ["*"] : []),

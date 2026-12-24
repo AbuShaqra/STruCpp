@@ -14,6 +14,8 @@
  * the whole global, not known exactly (only ever a warning). Not reported where
  * the reader certainly stores there too (`n := n + 1`, a count), or an
  * earlier instance's FB_init certainly stores all it reads (it reads that).
+ * An earlier store at a non-constant index is not reported either where the
+ * reader first stores at that same index.
  * Under a CONFIGURATION the PROGRAM instances are created after the
  * globals, so a global's initial value reading what the FB_init of a
  * PROGRAM instance's member stores reads it before as well.
@@ -23,6 +25,7 @@ import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { CallReadTracer, type ValueRead } from "./call-reads.js";
 import {
+  type FbInitStore,
   type GlobalAccess,
   certainFbInitStores,
   enumMemberSets,
@@ -90,8 +93,8 @@ export function staleFbInitReads(
     }
     return found;
   };
-  const stores = new Map<VarDeclaration, GlobalAccess[]>();
-  const storesOf = (decl: VarDeclaration): GlobalAccess[] => {
+  const stores = new Map<VarDeclaration, FbInitStore[]>();
+  const storesOf = (decl: VarDeclaration): FbInitStore[] => {
     let found = stores.get(decl);
     if (found === undefined) {
       found = certainFbInitStores(ast, decl, owner);
@@ -113,11 +116,11 @@ export function staleFbInitReads(
   const inOrder = (sequence: readonly Instance[]): void => {
     // The stores of the sequence by the global stored into, in its order
     let byGlobal:
-      | Map<string, Array<{ at: number; store: GlobalAccess }>>
+      | Map<string, Array<{ at: number; store: FbInitStore }>>
       | undefined;
     const storesInto = (
       global: string,
-    ): ReadonlyArray<{ at: number; store: GlobalAccess }> => {
+    ): ReadonlyArray<{ at: number; store: FbInitStore }> => {
       if (byGlobal === undefined) {
         byGlobal = new Map();
         for (const [at, instance] of sequence.entries()) {
@@ -130,6 +133,35 @@ export function staleFbInitReads(
         }
       }
       return byGlobal.get(global) ?? [];
+    };
+    // No instance from `at` to `i` changes what the FB_init of `i` reads, but `stored`
+    const readsSameIn = (at: number, i: number, stored: string): boolean => {
+      const own = tracer.fbInitReads(sequence[i]!.decl);
+      return sequence.slice(at, i + 1).every((instance) => {
+        const { writes, unresolved } = tracer.fbInitReads(instance.decl);
+        return (
+          unresolved === undefined &&
+          writes !== undefined &&
+          ![...writes].some((g) => g !== stored && own.globals.has(g))
+        );
+      });
+    };
+    // The FB_init of `i` writes all store `s` of instance `at` wrote, at the
+    // same index, before it reads: none of it is left to read
+    const overwritten = (s: FbInitStore, at: number, i: number): boolean => {
+      const path = s.spelled;
+      return (
+        path !== undefined &&
+        storesOf(sequence[i]!.decl).some(
+          (o) =>
+            o.first === true &&
+            o.global === s.global &&
+            o.spelled !== undefined &&
+            o.spelled.length <= path.length &&
+            o.spelled.every((step, k) => step === path[k]),
+        ) &&
+        readsSameIn(at, i, s.global)
+      );
     };
     sequence.forEach((reader, i) => {
       // An exact read first: it names the hit
@@ -195,7 +227,11 @@ export function staleFbInitReads(
       // cover the read (a non-constant index)
       for (const r of read) {
         const at = storesInto(r.global).find(
-          (e) => e.at < i && maybeCovers(e.store, r) && !covers(e.store, r),
+          (e) =>
+            e.at < i &&
+            maybeCovers(e.store, r) &&
+            !covers(e.store, r) &&
+            !overwritten(e.store, e.at, i),
         )?.at;
         const prior = at === undefined ? undefined : sequence[at];
         if (prior === undefined) continue;
