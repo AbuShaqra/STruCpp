@@ -551,6 +551,22 @@ export function isLtimeConstantExpression(expr: Expression): boolean {
 /**
  * Type checker for IEC 61131-3 programs.
  */
+/** The value a variable holds, as far as copying it into an in-out goes (inOutValueKind). */
+type InOutValueKind =
+  | "integer"
+  | "number"
+  | "temporal"
+  | "longTemporal"
+  | "STRING"
+  | "WSTRING"
+  | "enum"
+  | "struct"
+  | "block"
+  | "interface"
+  | "array"
+  | "pointer"
+  | "reference";
+
 /** An input or in-out parameter of a call, in declaration order. */
 interface CallInput {
   name: string;
@@ -566,8 +582,8 @@ interface CallInput {
   fromLibrary?: boolean;
   /** Declared by a library archive (not a source POU). */
   library?: boolean;
-  /** A library's POINTER TO / REF_TO in-out left unchecked but for checkPointerInOut. */
-  pointerInOutOnly?: boolean;
+  /** A library's in-out checked only for an argument of a type it cannot be bound to. */
+  refusedOnly?: boolean;
 }
 
 /** Standard functions that measure their argument without reading its value. */
@@ -27837,7 +27853,7 @@ export class TypeChecker {
     call: { sourceSpan: SourceSpan },
     binding?: Map<Argument, CallParameter>,
   ): void {
-    if (inputs?.some((p) => p.inOut || p.pointerInOutOnly === true) !== true) {
+    if (inputs?.some((p) => p.inOut || p.refusedOnly === true) !== true) {
       return;
     }
     const userArgs = stripEnEno([...args]);
@@ -27846,8 +27862,8 @@ export class TypeChecker {
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
       bound.add(input.name.toUpperCase());
-      if (input.pointerInOutOnly === true && !arg.isOutput) {
-        this.refusePointerInOutValue(input, arg.value, scope);
+      if (input.refusedOnly === true && !arg.isOutput) {
+        this.refuseMistypedInOutValue(input, arg.value, scope);
       }
       if (!input.inOut || arg.isOutput) return;
       if (
@@ -28282,6 +28298,7 @@ export class TypeChecker {
       );
       return;
     }
+    const errorsBeforeArray = this.errors.length;
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
       input.type,
@@ -28289,6 +28306,7 @@ export class TypeChecker {
       scope,
       true,
     );
+    if (this.errors.length > errorsBeforeArray) return;
     const aliasElements = this.aliasElementsDiffer(input.type, argType);
     if (aliasElements) {
       const { startLine, startCol, file } = value.sourceSpan;
@@ -28338,6 +28356,7 @@ export class TypeChecker {
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
     if (this.checkPointerInOut(input, argType, value)) return;
+    if (this.refuseUncopiableInOut(input, argType, value)) return;
     const structCopy = this.structBaseCopy(input.type.name, argType.name);
     if (structCopy !== undefined) {
       value.structCopyFrom = structCopy.from;
@@ -28345,14 +28364,15 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
-    const mismatch = this.inOutTypeMismatch(
-      input.type,
-      argType,
-      input.fromLibrary === true,
-      // A member or a library global may be a library's unrecorded STRING(n).
-      this.hasMemberAccess(value) ||
-        this.symbolTables.globalScope.definedByLibrary(value.name),
-    );
+    const mismatch =
+      this.inOutTypeMismatch(
+        input.type,
+        argType,
+        input.fromLibrary === true,
+        // A member or a library global may be a library's unrecorded STRING(n).
+        this.hasMemberAccess(value) ||
+          this.symbolTables.globalScope.definedByLibrary(value.name),
+      ) ?? this.pointerInOutCopy(input.type, argType);
     if (mismatch === undefined) {
       this.markInOutPointee(value, argType);
       return;
@@ -28792,8 +28812,8 @@ export class TypeChecker {
     return false;
   }
 
-  /** checkPointerInOut for a library's in-out not otherwise checked: a variable argument only. */
-  private refusePointerInOutValue(
+  /** The type checks of a library's in-out not otherwise checked: a variable argument only. */
+  private refuseMistypedInOutValue(
     input: CallInput,
     value: Expression,
     scope: Scope,
@@ -28806,7 +28826,9 @@ export class TypeChecker {
     const argType = this.hasMemberAccess(value)
       ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
-    if (argType) this.checkPointerInOut(input, argType, value);
+    if (argType && !this.checkPointerInOut(input, argType, value)) {
+      this.refuseUncopiableInOut(input, argType, value);
+    }
   }
 
   /**
@@ -28832,8 +28854,12 @@ export class TypeChecker {
     ) {
       return false;
     }
+    // A library's STRUCT or enumeration is known as this compile's is
     const known = (name: string): boolean =>
-      this.isExactlyKnownType(this.aliasBase(name));
+      this.isExactlyKnownType(this.aliasBase(name)) ||
+      ["struct", "enum", "array"].includes(
+        this.inOutValueKind({ name, referenceKind: "none" }) ?? "",
+      );
     if (!known(input.type.name) || !known(argType.name)) return false;
     const level = kind === "ref_to" ? "REF_TO" : "POINTER TO";
     const target = input.type.name.toUpperCase();
@@ -28869,6 +28895,202 @@ export class TypeChecker {
       value.sourceSpan.file,
     );
     return true;
+  }
+
+  /** The kind of value a variable of `type` holds, for inOutCopies; undefined when not known. */
+  private inOutValueKind(type: AccessType): InOutValueKind | undefined {
+    const { chain, base } = this.aliasExpandedShape(
+      this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
+    );
+    const levels = chain[0] === "reference_to" ? chain.slice(1) : chain;
+    if (levels.length > 0) {
+      return levels.every((l) => l === "pointer_to") ? "pointer" : "reference";
+    }
+    // A POINTER TO an ARRAY written in place has no shape of its own
+    if (type.referenceKind === "pointer_to") return "pointer";
+    if (type.referenceKind === "ref_to") return "reference";
+    if (type.arrayDimensions !== undefined) return "array";
+    const name = canonicalElementaryName(this.aliasBase(base).toUpperCase());
+    if (name === "STRING" || name === "WSTRING") return name;
+    if (this.elementaryTypes[name] !== undefined) {
+      if (/^L?(TIME|DATE|TOD|DT)$/.test(name)) {
+        return name.startsWith("L") ? "longTemporal" : "temporal";
+      }
+      return _isTypeInCategory(this.elementaryTypes[name], "ANY_INT") ||
+        (_isTypeInCategory(this.elementaryTypes[name], "ANY_BIT") &&
+          name !== "BOOL")
+        ? "integer"
+        : "number";
+    }
+    if (this.interfaceNamed(name) !== undefined) return "interface";
+    if (this.isFbTypeName(name)) return "block";
+    if (this.subrangeThroughAliases(name) !== undefined) return "integer";
+    const definition =
+      typeNamed(this.ast, name)?.definition ??
+      this.symbolTables.lookupType(name)?.declaration?.definition;
+    switch (definition?.kind) {
+      case "EnumDefinition":
+        return "enum";
+      case "StructDefinition":
+        return "struct";
+      case "ArrayDefinition":
+        return "array";
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * A VAR_IN_OUT given a variable whose value cannot be copied into the
+   * parameter and back (a STRING for an INT, a REF_TO for a POINTER TO, a
+   * STRUCT for a number): refused. Returns whether it was.
+   */
+  private refuseUncopiableInOut(
+    input: CallInput,
+    argType: AccessType,
+    value: VariableExpression,
+  ): boolean {
+    const param = this.inOutValueKind(input.type);
+    const arg = this.inOutValueKind(argType);
+    if (param === undefined || arg === undefined) return false;
+    const refuse = (detail = ""): true => {
+      const written = (t: AccessType): string =>
+        this.inOutTypeText(t).toUpperCase();
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type ${written(input.type)} cannot be bound to a variable of type ${written(argType)}${detail}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    };
+    if (param === "interface" && (arg === "block" || arg === "interface")) {
+      const detail = this.interfaceMismatch(input.type.name, argType.name);
+      return detail !== undefined && refuse(detail);
+    }
+    if (param === "block" && arg === "block") {
+      return !this.isBlockOrBase(input.type.name, argType.name) && refuse();
+    }
+    if (param === "pointer" && arg === "pointer") {
+      return this.pointeesDiffer(input.type, argType) && refuse();
+    }
+    if (param === arg && param !== "temporal") return false;
+    // Refused by validateReferenceValue
+    if (input.type.referenceKind === "ref_to" && arg === "pointer") {
+      return false;
+    }
+    const elementaryName = (t: AccessType): string =>
+      canonicalElementaryName(this.aliasBase(t.name).toUpperCase());
+    const numeric = (k: InOutValueKind): boolean =>
+      k === "integer" || k === "number" || k === "longTemporal";
+    const isReal = (t: AccessType): boolean =>
+      /^L?REAL$/.test(elementaryName(t));
+    if (numeric(param) && numeric(arg)) return false;
+    if (param === "temporal" || arg === "temporal") {
+      const [p, a] = [elementaryName(input.type), elementaryName(argType)];
+      if (p === a || p === `L${a}` || a === `L${p}`) return false;
+    }
+    if (
+      (param === "enum" && arg === "integer") ||
+      (param === "integer" && arg === "enum")
+    ) {
+      return false;
+    }
+    // An address in a number: an elementary type written as such, no REAL
+    if (
+      numeric(param) &&
+      arg === "pointer" &&
+      !isReal(input.type) &&
+      this.elementaryTypes[canonicalElementaryName(input.type.name)] !==
+        undefined
+    ) {
+      return false;
+    }
+    if (param === "pointer" && arg === "integer") {
+      const width = elementaryName(argType);
+      if (
+        addressFit(width, this.ast?.types ?? []) === "wide" ||
+        XWORD_NAMES.includes(width)
+      ) {
+        return false;
+      }
+    }
+    return refuse();
+  }
+
+  /** Block `arg` is block `param`, by any of its names, or derives from it. */
+  private isBlockOrBase(param: string, arg: string): boolean {
+    if (this.fbReferenceDerived(param, arg)) return true;
+    const want = this.symbolTables.lookupFunctionBlock(this.aliasBase(param));
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(this.aliasBase(arg));
+    if (want === undefined || fb === undefined) return true;
+    while (fb !== undefined && !seen.has(fb)) {
+      if (fb === want) return true;
+      seen.add(fb);
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    return false;
+  }
+
+  /** What a pointer of type `t` finally points to, and its kind of value. */
+  private pointeeOf(t: AccessType): {
+    name: string;
+    kind: InOutValueKind | undefined;
+  } {
+    const { chain, base } = this.aliasExpandedShape(
+      this.referenceShapeOfType(t) ?? { chain: [], base: t.name },
+    );
+    if (chain.length === 0 && t.arrayDimensions !== undefined) {
+      return { name: this.inOutTypeText(t), kind: "array" };
+    }
+    return {
+      name: this.aliasBase(base).toUpperCase(),
+      kind: this.inOutValueKind({ name: base, referenceKind: "none" }),
+    };
+  }
+
+  /** Two pointers to different composite types, or to an ARRAY and another value. */
+  private pointeesDiffer(param: AccessType, arg: AccessType): boolean {
+    const p = this.pointeeOf(param);
+    const a = this.pointeeOf(arg);
+    if (p.kind === undefined || a.kind === undefined) return false;
+    if (p.kind === "array" || a.kind === "array") return p.kind !== a.kind;
+    if (p.kind === "block" && a.kind === "block") {
+      return !this.isBlockOrBase(p.name, a.name);
+    }
+    const composite = (k: InOutValueKind): boolean =>
+      k === "block" || k === "struct";
+    return composite(p.kind) && composite(a.kind) && p.name !== a.name;
+  }
+
+  /**
+   * The two type names when a POINTER TO in-out is given an address held in
+   * another C++ type (an LWORD, a pointer to a derived block): it is copied.
+   */
+  private pointerInOutCopy(
+    param: AccessType,
+    arg: AccessType,
+  ): { param: string; arg: string } | undefined {
+    if (
+      this.inOutValueKind(param) !== "pointer" ||
+      param.arrayDimensions !== undefined ||
+      arg.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const kind = this.inOutValueKind(arg);
+    if (kind !== "integer") {
+      if (kind !== "pointer") return undefined;
+      const [p, a] = [this.pointeeOf(param), this.pointeeOf(arg)];
+      if (p.kind !== "block" || a.kind !== "block" || p.name === a.name) {
+        return undefined;
+      }
+    }
+    return {
+      param: this.inOutTypeText(param).toUpperCase(),
+      arg: this.inOutTypeText(arg).toUpperCase(),
+    };
   }
 
   /** `v` ends in a dereference (`p^`, `s.p^`). */
@@ -28958,6 +29180,33 @@ export class TypeChecker {
     return a !== undefined && a === literal(arg.maxLength);
   }
 
+  /** `t` as a diagnostic of an in-out names it: reference levels and string length included. */
+  private inOutTypeText(t: AccessType): string {
+    if (t.arrayDimensions !== undefined) {
+      const kind = t.referenceKind ?? "none";
+      if (kind !== "none") {
+        const target = this.inOutTypeText({ ...t, referenceKind: "none" });
+        return describeReferenceShape({
+          chain: t.referenceChain ?? [kind],
+          base: target,
+        });
+      }
+      const element = describeReferenceShape({
+        chain: [...(t.elementReferenceChain ?? [])],
+        base: t.elementTypeName ?? t.name,
+      });
+      return `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${element}`;
+    }
+    const levels = referenceShapeOf(t)?.chain ?? [];
+    const length = t.maxLength;
+    // A subrange written in place is its text, not the name it was given
+    const name = /^__INLINE_SUBRANGE_/i.test(t.name)
+      ? (subrangeKey(t.name, this.symbolTables) ?? t.name)
+      : t.name;
+    const base = length !== undefined ? `${name}(${String(length)})` : name;
+    return describeReferenceShape({ chain: levels, base });
+  }
+
   /**
    * The two type names when an in-out of type `param` cannot refer to a
    * variable of type `arg`: elementary, STRING / WSTRING (with length), enum
@@ -28991,16 +29240,7 @@ export class TypeChecker {
     };
     if (!simple(param) || !simple(arg)) return undefined;
     if (this.isSameStructuredAccess(param, arg)) return undefined;
-    const describe = (t: AccessType): string => {
-      const levels = referenceShapeOf(t)?.chain ?? [];
-      const length = t.maxLength;
-      // A subrange written in place is its text, not the name it was given
-      const name = /^__INLINE_SUBRANGE_/i.test(t.name)
-        ? (subrangeKey(t.name, this.symbolTables) ?? t.name)
-        : t.name;
-      const base = length !== undefined ? `${name}(${String(length)})` : name;
-      return describeReferenceShape({ chain: levels, base });
-    };
+    const describe = (t: AccessType): string => this.inOutTypeText(t);
     // A STRING / WSTRING a variable of this compile declares without a length
     // is one of 254 (the feature string_default_80 gives every plain one its
     // length before this); a library's or a member's may be an unrecorded STRING(n).
@@ -37007,19 +37247,11 @@ export class TypeChecker {
         this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
-    const pointer = (input: CallInput): boolean =>
-      input.inOut &&
-      (input.type.referenceKind === "pointer_to" ||
-        input.type.referenceKind === "ref_to");
-    if (inputs?.some((i) => checked(i) || pointer(i)) !== true) {
-      return undefined;
-    }
+    if (inputs?.some((input) => input.inOut) !== true) return undefined;
     return inputs.map((input) =>
-      checked(input)
+      checked(input) || !input.inOut
         ? input
-        : pointer(input)
-          ? { ...input, inOut: false, pointerInOutOnly: true }
-          : { ...input, inOut: false },
+        : { ...input, inOut: false, refusedOnly: true },
     );
   }
 

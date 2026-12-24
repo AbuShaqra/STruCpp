@@ -10978,7 +10978,7 @@ export class CodeGenerator {
 
   /** The value a copied in/out of type `type` starts at, and the way back from it. */
   private copiedInOut(
-    type: TypeReference | undefined,
+    type: TypeShape | undefined,
     value: Expression,
   ): { copyIn: string; copyBack: (from: string) => string } {
     const read = this.generateLvalue(value);
@@ -11236,7 +11236,7 @@ export class CodeGenerator {
    * (narrowIn) applies, as LTIME_TO_TIME does. Empty for any other pair.
    */
   private temporalInOutNarrowing(
-    param: TypeReference,
+    param: TypeShape,
     value: Expression,
   ): { narrowOut?: string; narrowIn?: string; widenOut?: string } {
     if (
@@ -26017,9 +26017,14 @@ export class CodeGenerator {
         } else {
           held.push(...this.holdIndices(value, indent));
           this.emit(`${indent}${refType}::target_type ${tmp}_v;`);
-          this.emit(`${indent}${tmp}_v = ${this.generateExpression(value)};`);
+          this.emit(
+            `${indent}${tmp}_v = ${this.inOutEnumCast(value, this.generateExpression(value), true)};`,
+          );
           this.emit(`${indent}${refType} ${tmp}(${tmp}_v);`);
-          copyOuts.push({ target: value, source: `${tmp}_v` });
+          copyOuts.push({
+            target: value,
+            source: this.inOutEnumCast(value, `${tmp}_v`, false),
+          });
         }
         this.emit(`${indent}${member}.bind(${tmp});`);
         unbinds.push(`${member}.unbind();`);
@@ -26051,7 +26056,7 @@ export class CodeGenerator {
         const tmp = `__io_${this.tempVarCounter++}`;
         held.push(...this.holdIndices(arg.value, indent));
         const { copyIn, copyBack } = this.copiedInOut(
-          this.fbInOutType(fbTypeName, param),
+          this.inOutTypeRef(fbTypeName, param),
           arg.value,
         );
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
