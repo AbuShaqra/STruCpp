@@ -351,15 +351,19 @@ export function collectFileScopeGlobals(
   return globals;
 }
 
+/** Supplied constants' values by upper-cased name, which a STRING length may name. */
+type LengthConstants = ReadonlyMap<string, number>;
+
 /** A STRING/WSTRING declaration's length; a plain one has the default length. */
-function declaredStringLength(decl: {
-  typeName: string;
-  maxLength?: number | string;
-}): number | string | undefined {
+function declaredStringLength(
+  decl: { typeName: string; maxLength?: number | string },
+  constants: LengthConstants,
+): number | string | undefined {
   const upper = decl.typeName.toUpperCase();
   if (upper !== "STRING" && upper !== "WSTRING") return undefined;
   const len = decl.maxLength ?? IEC_DEFAULT_STRING_LENGTH;
-  return typeof len === "string" ? len.toUpperCase() : len;
+  if (typeof len !== "string") return len;
+  return constants.get(len.toUpperCase()) ?? len.toUpperCase();
 }
 
 /** An array's outer bounds and element, as a global and a VAR_EXTERNAL carry them. */
@@ -398,12 +402,16 @@ function elementOf(type: ArrayShape): {
 }
 
 /** Whether two inline ARRAY types have other outer bounds or STRING element lengths (an unknown shape: no). */
-function arrayShapesDiffer(a: ArrayShape, b: ArrayShape): boolean {
+function arrayShapesDiffer(
+  a: ArrayShape,
+  b: ArrayShape,
+  constants: LengthConstants,
+): boolean {
   return (
     a.arrayDimensions !== undefined &&
     b.arrayDimensions !== undefined &&
     (boundsText(a.arrayDimensions) !== boundsText(b.arrayDimensions) ||
-      stringLengthsDiffer(elementOf(a), elementOf(b)))
+      stringLengthsDiffer(elementOf(a), elementOf(b), constants))
   );
 }
 
@@ -453,13 +461,14 @@ function referenceLevelsDiffer(
   );
 }
 
-/** Two STRING/WSTRING declarations of different lengths (constant-named lengths of the same name agree). */
+/** Two STRING/WSTRING declarations of different lengths, a supplied constant by its value (the same name agrees). */
 function stringLengthsDiffer(
   a: { typeName: string; maxLength?: number | string },
   b: { typeName: string; maxLength?: number | string },
+  constants: LengthConstants,
 ): boolean {
-  const la = declaredStringLength(a);
-  const lb = declaredStringLength(b);
+  const la = declaredStringLength(a, constants);
+  const lb = declaredStringLength(b, constants);
   if (la === undefined || lb === undefined) return false;
   if (typeof la !== typeof lb) return false;
   return la !== lb;
@@ -640,6 +649,13 @@ export class ProjectModelBuilder {
     string,
     { entry: LibraryGlobalEntry; library: string }
   >();
+  private readonly lengthConstants: LengthConstants;
+
+  constructor(globalConstants: Readonly<Record<string, number>> = {}) {
+    this.lengthConstants = new Map(
+      Object.entries(globalConstants).map(([k, v]) => [k.toUpperCase(), v]),
+    );
+  }
 
   /**
    * Build the project model from an AST.
@@ -1352,14 +1368,14 @@ export class ProjectModelBuilder {
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
       );
-    } else if (stringLengthsDiffer(fileScope, ext)) {
+    } else if (stringLengthsDiffer(fileScope, ext, this.lengthConstants)) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(fileScope)}' but found '${stringTypeText(ext)}'`,
         ext.sourceSpan?.startLine ?? 0,
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
       );
-    } else if (arrayShapesDiffer(fileScope, ext)) {
+    } else if (arrayShapesDiffer(fileScope, ext, this.lengthConstants)) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(fileScope)}' but found '${arrayTypeText(ext)}'`,
         ext.sourceSpan?.startLine ?? 0,
@@ -1420,14 +1436,14 @@ export class ProjectModelBuilder {
         span?.startCol ?? 0,
         span?.file,
       );
-    } else if (stringLengthsDiffer(target, ext)) {
+    } else if (stringLengthsDiffer(target, ext, this.lengthConstants)) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(target)}' but found '${stringTypeText(ext)}'`,
         span?.startLine ?? 0,
         span?.startCol ?? 0,
         span?.file,
       );
-    } else if (arrayShapesDiffer(target, ext)) {
+    } else if (arrayShapesDiffer(target, ext, this.lengthConstants)) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(target)}' but found '${arrayTypeText(ext)}'`,
         span?.startLine ?? 0,
@@ -1574,7 +1590,7 @@ export class ProjectModelBuilder {
           span?.startCol ?? 0,
           span?.file,
         );
-      } else if (stringLengthsDiffer(globalVar, ext)) {
+      } else if (stringLengthsDiffer(globalVar, ext, this.lengthConstants)) {
         // The external is a pointer to the global's storage: a STRING of another length is another C++ type.
         this.addError(
           `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(globalVar)}' but found '${stringTypeText(ext)}'`,
@@ -1582,7 +1598,7 @@ export class ProjectModelBuilder {
           span?.startCol ?? 0,
           span?.file,
         );
-      } else if (arrayShapesDiffer(globalVar, ext)) {
+      } else if (arrayShapesDiffer(globalVar, ext, this.lengthConstants)) {
         this.addError(
           `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(globalVar)}' but found '${arrayTypeText(ext)}'`,
           span?.startLine ?? 0,
@@ -1705,7 +1721,8 @@ export function buildProjectModel(
   ast: CompilationUnit,
   libraries: readonly StlibArchive[] = [],
   syntaxErrors = false,
+  globalConstants: Readonly<Record<string, number>> = {},
 ): ProjectModelResult {
-  const builder = new ProjectModelBuilder();
+  const builder = new ProjectModelBuilder(globalConstants);
   return builder.build(ast, libraries, syntaxErrors);
 }

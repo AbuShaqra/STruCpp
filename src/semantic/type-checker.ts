@@ -485,14 +485,24 @@ const DEFAULT_STRING_LENGTH = 254;
 
 /**
  * Whether two STRING / WSTRING targets are known to differ in length. A length
- * named by a constant is only compared with the same name.
+ * named by a constant with no value in `constants` is never judged.
  */
-function stringLengthsDiffer(a: ReferenceShape, b: ReferenceShape): boolean {
+function stringLengthsDiffer(
+  a: ReferenceShape,
+  b: ReferenceShape,
+  constants: Readonly<Record<string, number>> = {},
+): boolean {
   if (a.lengthUnknown === true || b.lengthUnknown === true) return false;
-  const la = a.length ?? DEFAULT_STRING_LENGTH;
-  const lb = b.length ?? DEFAULT_STRING_LENGTH;
-  if (typeof la === "number" && typeof lb === "number") return la !== lb;
-  return false;
+  const value = (length: number | string | undefined): number | undefined => {
+    if (typeof length !== "string") return length ?? DEFAULT_STRING_LENGTH;
+    const upper = length.toUpperCase();
+    return Object.entries(constants).find(
+      ([name]) => name.toUpperCase() === upper,
+    )?.[1];
+  };
+  const la = value(a.length);
+  const lb = value(b.length);
+  return la !== undefined && lb !== undefined && la !== lb;
 }
 
 /** Whether a type name is STRING or WSTRING. */
@@ -20163,7 +20173,7 @@ export class TypeChecker {
       target.chain.length === value.chain.length &&
       target.chain.every((kind, i) => kind === value.chain[i]) &&
       sameBase &&
-      !stringLengthsDiffer(target, value)
+      !stringLengthsDiffer(target, value, this.symbolTables.globalConstants)
     );
   }
 
@@ -27684,7 +27694,10 @@ export class TypeChecker {
       ) {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
-        if (isStringBase(t.base) && stringLengthsDiffer(t, v)) {
+        if (
+          isStringBase(t.base) &&
+          stringLengthsDiffer(t, v, this.symbolTables.globalConstants)
+        ) {
           // Characters up to a terminator at any length: seen as the reference's own
           if (
             target.chain.length === 1 &&
@@ -32276,7 +32289,11 @@ export class TypeChecker {
     } else {
       related = ka.exact === kb.exact;
     }
-    if (related && !stringLengthsDiffer(a, b)) return false;
+    if (
+      related &&
+      !stringLengthsDiffer(a, b, this.symbolTables.globalConstants)
+    )
+      return false;
     this.addError(
       `Cannot compare ${describeReferenceShape(a)} with ${describeReferenceShape(b)}: the targets are unrelated types`,
       expr.sourceSpan.startLine,
@@ -34812,7 +34829,11 @@ export class TypeChecker {
       (enumeration(t.base) !== undefined &&
         enumeration(t.base) === enumeration(v.base)) ||
       this.fbReferenceDerived(t.base, v.base);
-    return sameLevels && sameBase && !stringLengthsDiffer(t, v) ? undefined : v;
+    return sameLevels &&
+      sameBase &&
+      !stringLengthsDiffer(t, v, this.symbolTables.globalConstants)
+      ? undefined
+      : v;
   }
 
   /**

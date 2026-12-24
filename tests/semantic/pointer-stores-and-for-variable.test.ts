@@ -114,3 +114,67 @@ describe("a number stored into a dereferenced CHAR", () => {
     });
   });
 });
+
+describe("a STRING length named by a supplied constant", () => {
+  const constants = { globalConstants: { LEN_D: 20, LEN_E: 20 } };
+  const source = (global: string, external: string): string =>
+    `VAR_GLOBAL s : ${global}; END_VAR
+PROGRAM Main
+VAR_EXTERNAL s : ${external}; END_VAR
+END_PROGRAM
+`;
+
+  it.each([
+    ["STRING(LEN_D)", "STRING(10)"],
+    ["STRING(10)", "STRING(LEN_D)"],
+    ["STRING(LEN_D)", "STRING"],
+    ["WSTRING(LEN_D)", "WSTRING(10)"],
+    ["ARRAY[0..1] OF STRING(LEN_D)", "ARRAY[0..1] OF STRING(10)"],
+  ])("refuses a VAR_EXTERNAL of another length: %s, %s", (g, e) => {
+    expect(run(source(g, e), constants).errors).toEqual([
+      `3:14: Type mismatch for VAR_EXTERNAL 's' in program 'Main': expected '${g}' but found '${e}'`,
+    ]);
+  });
+
+  it.each([
+    ["STRING(LEN_D)", "STRING(20)"],
+    ["STRING(20)", "STRING(LEN_D)"],
+    ["STRING(LEN_D)", "STRING(LEN_D)"],
+    ["STRING(LEN_D)", "STRING(LEN_E)"],
+  ])("accepts one of the same length: %s, %s", (g, e) => {
+    expect(run(source(g, e), constants).errors).toEqual([]);
+  });
+
+  it("refuses a CONFIGURATION global's VAR_EXTERNAL of another length", () => {
+    const errors = run(
+      `PROGRAM Main
+VAR_EXTERNAL s : STRING(10); END_VAR
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL s : STRING(LEN_D); END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      constants,
+    ).errors;
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(
+      "expected 'STRING(LEN_D)' but found 'STRING(10)'",
+    );
+  });
+
+  it("refuses a REFERENCE TO and REF_TO STRING of another length", () => {
+    expect(
+      run(
+        program(
+          "s : STRING(LEN_D); r : REFERENCE TO STRING(10); t : REF_TO STRING(10); r2 : REFERENCE TO STRING(20); t2 : REF_TO STRING(20);",
+          "r REF= s;\nt := REF(s);\nr2 REF= s;\nt2 := REF(s);",
+        ),
+        constants,
+      ).errors.map((e) => e.split(": ")[0]),
+    ).toEqual(["2:8", "3:6"]);
+  });
+});
