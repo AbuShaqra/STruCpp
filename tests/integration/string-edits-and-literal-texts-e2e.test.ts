@@ -198,4 +198,85 @@ w := STRING_TO_WSTRING(a);`;
       SANITIZE,
     );
   });
+
+  it("STRING_TO_* reads the text of a literal, and only the part that is one", () => {
+    const ints: [string, string, string][] = [
+      ["INT", "1_000", "1000"],
+      ["INT", "-1_000", "-1000"],
+      ["INT", "+12", "12"],
+      ["INT", " 12abc", "12"],
+      ["INT", "1__000", "1"],
+      ["INT", "1_", "1"],
+      ["INT", "_1", "0"],
+      ["INT", "- 1", "0"],
+      ["INT", "abc", "0"],
+      ["INT", "", "0"],
+      ["INT", "16#FF", "255"],
+      ["INT", "16#ff", "255"],
+      ["INT", "-16#1_0", "-16"],
+      ["INT", "16#FFFF", "-1"],
+      ["INT", "16#", "16"],
+      ["INT", "16#G", "16"],
+      ["INT", "2#", "2"],
+      ["INT", "2#102", "2"],
+      ["INT", "8#7_7", "63"],
+      ["INT", "8#8", "8"],
+      ["INT", "10#5", "10"],
+      ["INT", "0x10", "0"],
+      ["SINT", "2#0111_1111", "127"],
+      ["DINT", "16#7FFF_FFFF", "2147483647"],
+      ["LINT", "-9223372036854775808", "-9223372036854775808"],
+      ["LINT", "9223372036854775808", "9223372036854775807"],
+      ["LINT", "-99999999999999999999", "-9223372036854775808"],
+      ["USINT", "16#FF", "255"],
+      ["UINT", "65_535", "65535"],
+      ["UDINT", "-1", "4294967295"],
+      ["ULINT", "18_446_744_073_709_551_615", "18446744073709551615"],
+      ["ULINT", "99999999999999999999", "18446744073709551615"],
+      ["BYTE", "2#1010", "10"],
+      ["WORD", "16#FFFF", "65535"],
+      ["DWORD", "16#FFFF_FFFF", "4294967295"],
+      ["LWORD", "16#FFFF_FFFF_FFFF_FFFF", "18446744073709551615"],
+    ];
+    const reals: [string, string][] = [
+      ["1_000.5", "1000.5"],
+      ["-1_0.2_5e1_0", "-102500000000"],
+      ["1.5E-3", "0.0015"],
+      ["1e+300", "1e+300"],
+      ["2.5e", "2.5"],
+      ["2.5e+", "2.5"],
+      ["7", "7"],
+      [".5", "0.5"],
+      ["0x1p3", "0"],
+      ["inf", "0"],
+      ["nan", "0"],
+      ["abc", "0"],
+      ["-.", "0"],
+      ["", "0"],
+    ];
+    check(
+      "",
+      [
+        ...ints.flatMap(([type, text, value]): [string, string][] => [
+          [`${type}_TO_STRING(STRING_TO_${type}('${text}'))`, value],
+          [`${type}_TO_STRING(WSTRING_TO_${type}("${text}"))`, value],
+        ]),
+        ...reals.flatMap(([text, value]): [string, string][] => [
+          [`LREAL_TO_STRING(STRING_TO_LREAL('${text}'))`, value],
+          [`LREAL_TO_STRING(WSTRING_TO_LREAL("${text}"))`, value],
+        ]),
+        [`REAL_TO_STRING(STRING_TO_REAL('1_000.5'))`, "1000.5"],
+        [`TIME_TO_STRING(STRING_TO_TIME('T#1_000ms'))`, "T#1s"],
+        [`TIME_TO_STRING(STRING_TO_TIME('T#1h_3_0m'))`, "T#1h30m"],
+        [`LTIME_TO_STRING(STRING_TO_LTIME('T#1.5_0_1s'))`, "LTIME#1s501ms"],
+        [`LTIME_TO_STRING(STRING_TO_LTIME('-1_000us'))`, "LTIME#-1ms"],
+        [
+          `LTOD_TO_STRING(STRING_TO_LTOD('LTOD#01:02:03.000_5'))`,
+          "LTOD#01:02:03.0005",
+        ],
+      ],
+      undefined,
+      SANITIZE,
+    );
+  });
 });

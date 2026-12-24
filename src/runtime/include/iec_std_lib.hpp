@@ -1446,7 +1446,8 @@ template<size_t N> inline IEC_WCHAR TO_WCHAR(const IECWStringVar<N>& s) noexcept
 // Lenient and exception-free (AVR-safe), with no undefined behaviour on any
 // input: text holding no number yields 0; other characters it does not expect
 // are skipped, and a value beyond the type's range wraps modulo 2^64.
-// Fractions are read digit by digit, exactly to the nanosecond.
+// Fractions are read digit by digit, exactly to the nanosecond. A single `_`
+// between two digits of a duration or a fraction is skipped, as in a literal.
 namespace iec_strparse {
 
 // Skip a leading `IDENT#` literal prefix (e.g. "T#", "TOD#") if present.
@@ -1464,10 +1465,9 @@ inline const char* skip_literal_prefix(const char* s) noexcept {
 /** The digits after a '.', exactly, as a count of `unit / 10^k` (digits past `unit`'s precision are dropped). */
 inline uint64_t read_fraction(const char*& s, uint64_t unit) noexcept {
     uint64_t value = 0;
-    while (*s >= '0' && *s <= '9') {
+    for (; is_digit(*s); next_digit(s)) {
         unit /= 10u;
         value += static_cast<uint64_t>(*s - '0') * unit;
-        ++s;
     }
     return value;
 }
@@ -1483,15 +1483,12 @@ inline int64_t parse_time_ns(const char* s) noexcept {
     // The magnitude, unsigned: the LTIME minimum's is 2^63
     uint64_t total = 0;
     while (*s) {
-        if (!(*s >= '0' && *s <= '9') && *s != '.') { ++s; continue; }
+        if (!is_digit(*s) && *s != '.') { ++s; continue; }
         uint64_t whole = 0;
-        while (*s >= '0' && *s <= '9') {
-            whole = whole * 10u + static_cast<uint64_t>(*s - '0');
-            ++s;
-        }
+        for (; is_digit(*s); next_digit(s)) whole = whole * 10u + static_cast<uint64_t>(*s - '0');
         const char* frac_start = nullptr;
         if (*s == '.') frac_start = ++s;
-        while (*s >= '0' && *s <= '9') ++s;  // the fraction, read once its unit is known
+        while (is_digit(*s)) next_digit(s);  // the fraction, read once its unit is known
         const char u0 = (*s >= 'A' && *s <= 'Z') ? static_cast<char>(*s + 32) : *s;
         const char u1 = *s == '\0' ? '\0'
             : (s[1] >= 'A' && s[1] <= 'Z') ? static_cast<char>(s[1] + 32) : s[1];
@@ -1514,13 +1511,6 @@ inline void read_int(const char*& s, long long& out) noexcept {
     char* end = nullptr;
     out = std::strtoll(s, &end, 10);
     if (end != s) s = end;
-}
-
-/** Past the blanks and a sign in front; whether it is a minus. */
-inline bool skip_sign(const char*& s) noexcept {
-    while (*s == ' ' || (*s >= '\t' && *s <= '\r')) ++s;
-    if (*s != '-' && *s != '+') return false;
-    return *s++ == '-';
 }
 
 /** `[HH][:MM[:SS[.fff]]]` as nanoseconds, modulo 2^64. */
@@ -1563,7 +1553,7 @@ inline int64_t days_from_civil(long long y, long long m, long long d) noexcept {
 /** `[-]YYYY[-MM[-DD]]` as days since 1970-01-01, a sign being the year's; false when no number stands there. */
 inline bool read_date_days(const char*& s, int64_t& days) noexcept {
     const bool negative = skip_sign(s);
-    if (!(*s >= '0' && *s <= '9')) return false;
+    if (!is_digit(*s)) return false;
     long long y = 0, mo = 0, d = 0;
     read_int(s, y);
     if (*s == '-') { ++s; read_int(s, mo); }
@@ -1921,8 +1911,7 @@ inline IEC_LDT TO_LDT(const char16_t* s) noexcept { return TO_LDT(WSTRING_TO_STR
 // WSTRING_TO_STRING (lossy narrow-to-ASCII; same caveat the standard
 // transcoding helpers document) and then reuse the STRING parsers
 // already defined in iec_string.hpp.  This keeps the parsing semantics
-// (strtoul / strtol / strtod) byte-identical between the STRING and
-// WSTRING surfaces, and the narrow conversion is correct for the
+// identical between the STRING and WSTRING surfaces, and the narrow conversion is correct for the
 // numeric ASCII / Latin-1 subset users actually write into STRING
 // literals.
 
