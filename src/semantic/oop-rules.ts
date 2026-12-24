@@ -6,14 +6,17 @@
  */
 
 import type {
+  AssignmentStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   InterfaceDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  RepeatStatement,
   Statement,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { STATE_VARIABLE } from "../il/il-to-st.js";
 import type { SourceSpan } from "../types.js";
 
 /** A finding of these rules, located. */
@@ -410,6 +413,58 @@ function isBaseBodyCall(call: FunctionCallExpression): boolean {
   return call.functionName.toUpperCase() === "SUPER" && !call.bareCaret;
 }
 
+/** A basic block of an IL body, and the blocks that can run after it. */
+interface IlBlock {
+  statements: Statement[];
+  next: number[];
+}
+
+/** The basic blocks of an IL body with jumps, by number, when `loop` runs them. */
+function ilBlocks(loop: RepeatStatement): Map<number, IlBlock> | undefined {
+  const [select] = loop.body;
+  if (
+    select?.kind !== "CaseStatement" ||
+    select.selector.kind !== "VariableExpression" ||
+    select.selector.name.toUpperCase() !== STATE_VARIABLE
+  ) {
+    return undefined;
+  }
+  const blocks = new Map<number, IlBlock>();
+  for (const { labels, statements } of select.cases) {
+    const id = labels[0]?.start;
+    if (id?.kind !== "LiteralExpression") return undefined;
+    const next: number[] = [];
+    for (const stmt of statements) {
+      walkAST(stmt, (node) => {
+        if (node.kind !== "AssignmentStatement") return;
+        const { target, value } = node as AssignmentStatement;
+        if (
+          target.kind === "VariableExpression" &&
+          target.name.toUpperCase() === STATE_VARIABLE &&
+          value.kind === "LiteralExpression"
+        ) {
+          next.push(Number(value.value));
+        }
+      });
+    }
+    blocks.set(Number(id.value), { statements, next });
+  }
+  return blocks;
+}
+
+/** Whether block `id` can run again after it has run. */
+function runsAgain(id: number, blocks: ReadonlyMap<number, IlBlock>): boolean {
+  const seen = new Set<number>();
+  const open = [...(blocks.get(id)?.next ?? [])];
+  for (let at = open.pop(); at !== undefined; at = open.pop()) {
+    if (at === id) return true;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    open.push(...(blocks.get(at)?.next ?? []));
+  }
+  return false;
+}
+
 /**
  * `SUPER()` runs the base's body from the block's own body only, once and not
  * in a loop. Calls on branches that exclude each other count as one.
@@ -466,6 +521,73 @@ export function baseBodyCallProblems(
     }
     return calls;
   };
+  /** Refuse each SUPER() in `body`, which runs again and again. */
+  const refuseInLoop = (body: readonly Statement[]): boolean => {
+    let found = false;
+    for (const inner of body) {
+      walkAST(inner, (node) => {
+        if (
+          node.kind !== "FunctionCallExpression" ||
+          !isBaseBodyCall(node as FunctionCallExpression)
+        ) {
+          return;
+        }
+        found = true;
+        problems.push(
+          error(
+            `SUPER() is not allowed in a loop: the base's body runs once in a call of FUNCTION_BLOCK '${fb.name}'`,
+            node.sourceSpan,
+          ),
+        );
+      });
+    }
+    return found;
+  };
+  /** The paths of an IL body follow its jumps; only a jump back makes a loop. */
+  const runBlocks = (
+    blocks: ReadonlyMap<number, IlBlock>,
+    calls: number,
+  ): Calls => {
+    const calling = [...blocks].filter(([, { statements }]) => {
+      let found = false;
+      for (const stmt of statements) {
+        walkAST(stmt, (node) => {
+          found ||=
+            node.kind === "FunctionCallExpression" &&
+            isBaseBodyCall(node as FunctionCallExpression);
+        });
+      }
+      return found;
+    });
+    if (calling.length === 0) return calls;
+    let looped = false;
+    for (const [id, { statements }] of calling) {
+      if (runsAgain(id, blocks)) looped = refuseInLoop(statements) || looped;
+    }
+    if (looped) return calls;
+    // No block with a call runs twice, so the counts settle
+    const before = new Map<number, number>([[0, calls]]);
+    const open = [0];
+    const reported = problems.length;
+    for (let id = open.pop(); id !== undefined; id = open.pop()) {
+      const block = blocks.get(id);
+      if (block === undefined) continue;
+      const after = run(block.statements, before.get(id));
+      if (after === undefined) continue;
+      for (const next of block.next) {
+        const known = before.get(next);
+        if (known !== undefined && known >= after) continue;
+        before.set(next, after);
+        open.push(next);
+      }
+    }
+    problems.length = reported;
+    for (const [id, { statements }] of calling) {
+      run(statements, before.get(id) ?? 0);
+    }
+    // The last block leaves the loop
+    return before.get(Math.max(...blocks.keys()));
+  };
   const step = (stmt: Statement, calls: number): Calls => {
     switch (stmt.kind) {
       case "FunctionCallStatement": {
@@ -501,22 +623,10 @@ export function baseBodyCallProblems(
       case "ForStatement":
       case "WhileStatement":
       case "RepeatStatement": {
-        const { body } = stmt;
-        for (const inner of body) {
-          walkAST(inner, (node) => {
-            if (
-              node.kind === "FunctionCallExpression" &&
-              isBaseBodyCall(node as FunctionCallExpression)
-            ) {
-              problems.push(
-                error(
-                  `SUPER() is not allowed in a loop: the base's body runs once in a call of FUNCTION_BLOCK '${fb.name}'`,
-                  node.sourceSpan,
-                ),
-              );
-            }
-          });
-        }
+        const blocks =
+          stmt.kind === "RepeatStatement" ? ilBlocks(stmt) : undefined;
+        if (blocks !== undefined) return runBlocks(blocks, calls);
+        refuseInLoop(stmt.body);
         return calls;
       }
       case "ReturnStatement":
