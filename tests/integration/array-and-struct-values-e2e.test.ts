@@ -366,4 +366,196 @@ END_PROGRAM
       ),
     ).toBe("4 1");
   }, 180_000);
+
+  const LISTS = `TYPE D : INT := 7; T : ARRAY[0..1] OF D; J : STRUCT a : INT := 4; END_STRUCT; K : J := (a := 9);
+SR : INT(3..5); S : STRUCT f : ARRAY[0..2] OF D; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT t : ARRAY[0..1] OF D; END_VAR F := t[1]; END_FUNCTION
+FUNCTION FR : T FR := [2]; END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT t : ARRAY[0..1] OF D; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT VAR_INPUT u : ARRAY[0..1] OF D; END_VAR M := u[1]; END_METHOD
+o := t[1];
+END_FUNCTION_BLOCK
+`;
+
+  it.each(SETS)(
+    "gives a list in a statement or argument its elements' defaults (%s)",
+    (_, options) => {
+      expect(
+        values(
+          `${LISTS}VAR_GLOBAL g : ARRAY[0..1] OF D; END_VAR
+PROGRAM Main
+VAR a : ARRAY[0..1] OF D; b : ARRAY[0..1,0..1] OF D; c : ARRAY[0..1] OF T; k : ARRAY[0..1] OF K; k1 : K := (a := 1);
+s : ARRAY[0..2] OF SR; st : S; fb1 : FB; i : INT := 3; r : ARRAY[0..17] OF INT; END_VAR
+a := [1]; r[0] := a[1];
+b := [[1], [2, 3]]; r[1] := b[0,1]; r[2] := b[1,1]; b := [1, 2, 3]; r[3] := b[1,1];
+c := [[1], [i]]; r[4] := c[0][1]; r[5] := c[1][1]; r[6] := c[1][0]; c := [[1]]; r[7] := c[1][0];
+k := [k1]; r[8] := k[1].a; r[9] := k[0].a;
+s := [4]; r[10] := s[2];
+st.f := ([1]); r[11] := st.f[2];
+r[12] := F(t := [1]); fb1(t := [1], o => r[13]); r[14] := fb1.M(u := [1]);
+g := [1]; r[15] := g[1]; a := FR(); r[16] := a[1]; a := [1, 2]; r[17] := a[1];
+END_PROGRAM
+`,
+          options,
+        ),
+      ).toBe("7 7 3 7 7 7 3 7 9 1 3 7 7 7 7 7 7 2");
+    },
+    180_000,
+  );
+
+  it("gives them in a test file's statements too", () => {
+    const { stdout } = runE2ETestPipeline({
+      sourceST: LISTS,
+      testST: `TEST 'lists' VAR a : T; f1 : FB; s : ARRAY[0..2] OF SR; b : ARRAY[0..1,0..1] OF D; END_VAR
+a := [1]; ASSERT_EQ(a[1], 7); ASSERT_EQ(F(t := [1]), 7); f1(t := [1]); ASSERT_EQ(f1.o, 7);
+s := [4]; ASSERT_EQ(s[2], 3); b := [[1], [2, 3]]; ASSERT_EQ(b[0,1], 7);
+END_TEST
+`,
+      passSourceAst: true,
+    });
+    expect(stdout).toContain("1 passed");
+  }, 180_000);
+
+  it.each(SETS)(
+    "gives SIZEOF of an ARRAY[*] the array's size (%s)",
+    (_, options) => {
+      expect(
+        values(
+          `TYPE S : STRUCT a : INT; b : DINT; END_STRUCT; END_TYPE
+FUNCTION F1 : UDINT VAR_IN_OUT v : ARRAY[*] OF DINT; END_VAR F1 := SIZEOF(v); END_FUNCTION
+FUNCTION F2 : UDINT VAR_IN_OUT v : ARRAY[*,*] OF INT; END_VAR F2 := SIZEOF(v); END_FUNCTION
+FUNCTION F3 : UDINT VAR_IN_OUT v : ARRAY[*,*,*] OF BOOL; END_VAR F3 := SIZEOF(v); END_FUNCTION
+FUNCTION FS : UDINT VAR_INPUT v : ARRAY[*] OF S; END_VAR FS := SIZEOF(v); END_FUNCTION
+FUNCTION_BLOCK FB VAR_IN_OUT v : ARRAY[*] OF DINT; END_VAR VAR_OUTPUT o : UDINT; END_VAR
+METHOD PUBLIC M : UDINT VAR_IN_OUT w : ARRAY[*] OF STRING(9); END_VAR M := SIZEOF(w); END_METHOD
+o := SIZEOF(v);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : ARRAY[0..4] OF DINT; b : ARRAY[1..2,-1..1] OF INT; c : ARRAY[0..1,0..1,0..2] OF BOOL; s : ARRAY[0..1] OF S;
+st : ARRAY[0..1] OF STRING(9); f : FB; r : ARRAY[0..11] OF UDINT; END_VAR
+r[0] := F1(a); r[1] := SIZEOF(a); r[2] := F2(b); r[3] := SIZEOF(b); r[4] := F3(c); r[5] := SIZEOF(c);
+r[6] := FS(s); r[7] := SIZEOF(s); f(v := a, o => r[8]); r[9] := 20; r[10] := f.M(st); r[11] := SIZEOF(st);
+END_PROGRAM
+`,
+          options,
+        ),
+      ).toBe("20 20 12 12 12 12 16 16 20 20 20 20");
+    },
+    180_000,
+  );
+
+  it.each(SETS)(
+    "shares the copy of one overlapped member in two in/outs (%s)",
+    (_, options) => {
+      expect(
+        values(
+          `TYPE U : STRUCT OVERLAP a : INT; b : WORD; c : ARRAY[0..1] OF INT; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_IN_OUT x : INT; y : INT; END_VAR x := 3; F := y; END_FUNCTION
+FUNCTION_BLOCK FB VAR_IN_OUT x : INT; y : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC M : INT VAR_IN_OUT x : INT; y : INT; END_VAR x := 4; M := y; END_METHOD
+x := 5; o := y;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR u : U; f1 : FB; fa : ARRAY[0..1] OF FB; i : INT := 1; r : ARRAY[0..9] OF INT; END_VAR
+r[0] := F(u.a, u.a); r[1] := u.a;
+u.a := 0; f1(x := u.a, y := u.a, o => r[2]); r[3] := u.a;
+u.a := 0; r[4] := f1.M(u.a, u.a); r[5] := u.a;
+r[6] := F(u.c[i], u.c[i]); r[7] := u.c[1];
+u.a := 0; fa[i](x := u.a, y := u.a, o => r[8]); r[9] := u.a;
+END_PROGRAM
+`,
+          options,
+        ),
+      ).toBe("3 3 5 5 4 4 3 3 5 5");
+    },
+    180_000,
+  );
+});
+
+describe("diagnostics of lists and overlapped in/outs", () => {
+  const diagnostics = (
+    source: string,
+    options: Record<string, unknown>,
+  ): { errors: string[]; warnings: string[] } => {
+    const r = compile(source, options);
+    const at = (d: { line: number; message: string }): string =>
+      `${d.line}: ${d.message}`;
+    return { errors: r.errors.map(at), warnings: r.warnings.map(at) };
+  };
+
+  it.each(SETS)(
+    "refuses a constant outside its subrange in a list (%s)",
+    (_, options) => {
+      const refused = (value: number, name: string): string =>
+        `The value ${value} of '${name}' is outside its subrange 0..3`;
+      expect(
+        diagnostics(
+          `TYPE SR : INT(0..3); TA : ARRAY[0..1] OF SR; TB : TA; S : STRUCT f : TA; END_STRUCT; END_TYPE
+FUNCTION F : INT VAR_INPUT p : ARRAY[0..1] OF SR; END_VAR F := p[1]; END_FUNCTION
+PROGRAM Main
+VAR b : ARRAY[0..1] OF SR; c : ARRAY[0..1] OF TA; d : TB; e : S; m : ARRAY[0..1,0..1] OF SR; r : INT; END_VAR
+b := [1, 9];
+c := [[1, 2], [3, 8]];
+d := [7];
+e.f := ([1, -1]);
+m := [[1], [6]];
+r := F(p := [5]);
+b := [1, 3];
+END_PROGRAM
+`,
+          options,
+        ).errors,
+      ).toEqual([
+        `5: ${refused(9, "b")}`,
+        `6: ${refused(8, "c")}`,
+        `7: ${refused(7, "d")}`,
+        `8: ${refused(-1, "e.f")}`,
+        `9: ${refused(6, "m")}`,
+        `10: ${refused(5, "p")}`,
+      ]);
+    },
+  );
+
+  it.each(SETS)(
+    "warns of two in/outs on one overlapped storage, and of a callee naming it (%s)",
+    (_, options) => {
+      const { errors, warnings } = diagnostics(
+        `TYPE N : STRUCT p : INT; q : INT; END_STRUCT; U : STRUCT OVERLAP a : INT; b : INT; c : ARRAY[0..1] OF INT; n : N; END_STRUCT;
+W : STRUCT k : U; l : U; END_STRUCT; END_TYPE
+VAR_GLOBAL g : U; END_VAR
+FUNCTION F : INT VAR_IN_OUT x : INT; y : INT; END_VAR x := 3; F := y; END_FUNCTION
+FUNCTION FU : INT VAR_IN_OUT x : U; y : INT; END_VAR x.a := 3; FU := y; END_FUNCTION
+FUNCTION H : INT VAR_IN_OUT x : INT; END_VAR VAR_EXTERNAL g : U; END_VAR x := 3; H := g.a; END_FUNCTION
+FUNCTION_BLOCK FB VAR_IN_OUT x : INT; y : INT; END_VAR VAR_EXTERNAL g : U; END_VAR
+METHOD PUBLIC M : INT VAR_IN_OUT x : INT; END_VAR g.b := x; END_METHOD
+x := 5;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : U; END_VAR
+VAR v, o : U; w1 : W; f1 : FB; i, k : INT; r : INT; END_VAR
+r := F(v.a, v.b);
+r := F(v.a, v.n.p);
+f1(x := v.a, y := v.b);
+r := F(v.c[i], v.c[k]);
+r := FU(v, v.a);
+r := H(g.a);
+f1.M(g.a);
+r := F(v.a, o.b); r := F(v.a, v.a); r := F(w1.k.a, w1.l.a); r := F(v.n.p, v.n.q); r := F(v.c[0], v.c[1]); r := H(v.a);
+END_PROGRAM
+`,
+        options,
+      );
+      expect(errors).toEqual([]);
+      expect(
+        warnings.map((w) => w.replace(/;.*/, "").replace(/ of UNION.*/, "")),
+      ).toEqual([
+        ...[14, 15, 16, 17, 18].map(
+          (line) =>
+            `${line}: VAR_IN_OUT 'x' and 'y' are bound to the same storage`,
+        ),
+        "19: VAR_IN_OUT 'x' is bound to a member of the global UNION 'g', which 'H' also uses by its name",
+        "20: VAR_IN_OUT 'x' is bound to a member of the global UNION 'g', which 'M' also uses by its name",
+      ]);
+    },
+  );
 });

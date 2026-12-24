@@ -10924,7 +10924,12 @@ export class CodeGenerator {
     const inOut =
       (call.kind === "FunctionCallExpression" ||
         call.kind === "MethodCallExpression") &&
-      call.arguments.some((a) => a.value === arg.value && a.inOutCopy === true);
+      call.arguments.some(
+        (a) =>
+          a.value === arg.value &&
+          !a.isOutput &&
+          (a.inOutCopy === true || arg.value.unionMember === true),
+      );
     if (!inOut || holdsCall(arg.value)) return false;
     const text = `${copy.declaration}|${copy.copyOut}`.replace(
       /__(gio|gri)_\d+/g,
@@ -11038,6 +11043,24 @@ export class CodeGenerator {
       this.argumentSnapshots.set(ix, name);
     }
     return indices;
+  }
+
+  /**
+   * The temporary an earlier in/out of a block's call copied the same variable
+   * into, for one of the same type; else undefined, and `tmp` is recorded.
+   */
+  private sharedFbCopy(
+    type: TypeReference | undefined,
+    value: Expression,
+    copyIn: string,
+    tmp: string,
+    shared: Map<string, string>,
+  ): string | undefined {
+    if (type === undefined || holdsCall(value)) return undefined;
+    const key = `${this.mapTypeRefToCpp(type)}|${copyIn.replace(/__gri_\d+/g, "__gri")}`;
+    const earlier = shared.get(key);
+    if (earlier === undefined) shared.set(key, tmp);
+    return earlier;
   }
 
   /** The value a copied in/out of type `type` starts at, and the way back from it. */
@@ -21242,6 +21265,7 @@ export class CodeGenerator {
     const unbinds: string[] = [];
     const copyOuts: Array<{ target: Expression; source: string }> = [];
     const held: Expression[] = [];
+    const shared = new Map<string, string>();
     for (const { arg, name } of inputBindings) {
       const upper = name.toUpperCase();
       const member = `${recv}.${this.fbParamMemberName(upper, ownerType)}`;
@@ -21260,13 +21284,22 @@ export class CodeGenerator {
             arg.value.unionMember === true)
         ) {
           const tmp = `__io_${this.tempVarCounter++}`;
-          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
           held.push(...this.holdIndices(arg.value, inner));
-          const { copyIn, copyBack } = this.copiedInOut(
-            this.fbInOutType(ownerType, upper),
+          const type = this.fbInOutType(ownerType, upper);
+          const { copyIn, copyBack } = this.copiedInOut(type, arg.value, name);
+          const earlier = this.sharedFbCopy(
+            type,
             arg.value,
-            name,
+            copyIn,
+            tmp,
+            shared,
           );
+          if (earlier !== undefined) {
+            this.emit(`${inner}${member}.bind(${earlier});`);
+            unbinds.push(`${inner}${member}.unbind();`);
+            continue;
+          }
+          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
           this.emit(`${inner}${tmp} = ${copyIn};`);
           this.emit(`${inner}${member}.bind(${tmp});`);
           copyOuts.push({ target: arg.value, source: copyBack(tmp) });
@@ -26622,6 +26655,7 @@ export class CodeGenerator {
     const copyBacks: string[] = [];
     const unbinds: string[] = [];
     const held: Expression[] = [];
+    const shared = new Map<string, string>();
     for (const binding of bindings) {
       const { arg, param } = binding;
       const member = `${instanceName}.${this.fbParamMemberName(param, fbTypeName)}`;
@@ -26725,11 +26759,14 @@ export class CodeGenerator {
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         held.push(...this.holdIndices(arg.value, indent));
-        const { copyIn, copyBack } = this.copiedInOut(
-          this.fbInOutType(fbTypeName, param),
-          arg.value,
-          param,
-        );
+        const type = this.fbInOutType(fbTypeName, param);
+        const { copyIn, copyBack } = this.copiedInOut(type, arg.value, param);
+        const earlier = this.sharedFbCopy(type, arg.value, copyIn, tmp, shared);
+        if (earlier !== undefined) {
+          this.emit(`${indent}${member}.bind(${earlier});`);
+          unbinds.push(`${member}.unbind();`);
+          continue;
+        }
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
         this.emit(`${indent}${tmp} = ${copyIn};`);
         this.emit(`${indent}${member}.bind(${tmp});`);
