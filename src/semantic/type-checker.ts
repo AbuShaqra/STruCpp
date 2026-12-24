@@ -3539,6 +3539,7 @@ export class TypeChecker {
       if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return "array";
       const def = typeNamed(this.ast, upper)?.definition;
       if (def?.kind === "ArrayDefinition") return "array";
+      if (this.interfaceNamed(upper) !== undefined) return "scalar";
       return def === undefined &&
         (upper !== "__XWORD" || expr === target) &&
         this.elementaryTypes[canonicalElementaryName(upper)] !== undefined
@@ -31365,6 +31366,9 @@ export class TypeChecker {
     const targetName = this.aliasBase(target);
     const sourceName = this.aliasBase(source);
     const upper = sourceName.toUpperCase();
+    if (/^ARRAY\b.* OF /i.test(source) || this.isArrayTypeName(upper)) {
+      return "";
+    }
     if (this.interfaceNamed(sourceName)) {
       return !this.interfaceExtends(sourceName, targetName)
         ? `: ${source} does not extend ${target}`
@@ -36742,7 +36746,12 @@ export class TypeChecker {
     if (arg === undefined) return;
     const argLevels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
     if (argLevels.some((k) => k !== "none")) return;
-    const actual = this.bindingShapeOf(arg);
+    const actual =
+      this.bindingShapeOf(arg) ??
+      (this.isInterfaceDeclType(arg) ||
+      this.isFbTypeName(this.aliasBase(arg.name))
+        ? { kind: "scalar" as const, text: arg.name.toUpperCase() }
+        : undefined);
     if (actual === undefined) return;
     const describe = (shape: ArrayShape): string =>
       shape.kind === "scalar"
@@ -37173,6 +37182,14 @@ export class TypeChecker {
     const t = innermost(target);
     const v = innermost(value);
     if (t === "" || v === "" || t === v) return false;
+    const tItf = this.interfaceNamed(t) !== undefined;
+    const vItf = this.interfaceNamed(v) !== undefined;
+    // An element of an extending interface converts; an instance is no interface value
+    if (tItf && vItf) return this.interfaceMismatch(t, v) !== undefined;
+    if (tItf || vItf) return true;
+    if (this.isFbTypeName(t) && this.isFbTypeName(v)) {
+      return this.fbUnrelated(v, t);
+    }
     const own = (name: string): boolean =>
       this.resolveNamedType(name).typeKind === "enum" ||
       this.isStructType(name);
@@ -49920,7 +49937,9 @@ export class TypeChecker {
     const elementaryBase = canonicalElementaryName(this.aliasBase(type.name));
     const composite = this.compositeTypeKind(type.name);
     const target =
-      type.arrayDimensions !== undefined || composite === "ARRAY"
+      type.arrayDimensions !== undefined ||
+      composite === "ARRAY" ||
+      this.isArrayTypeName(type.name)
         ? "array"
         : this.elementaryTypes[elementaryBase] !== undefined &&
             !this.isUserTypeOfEd3Name(elementaryBase)
@@ -49970,6 +49989,8 @@ export class TypeChecker {
         return false;
       }
       source = operand.fb.toUpperCase();
+    } else if (target === "array" && !this.isPointerValued(value, scope)) {
+      source = this.interfaceTypeOf(valueType);
     }
     if (source === undefined) return false;
     this.addError(

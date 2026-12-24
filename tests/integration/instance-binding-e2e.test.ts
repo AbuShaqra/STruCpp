@@ -197,3 +197,88 @@ END_PROGRAM
     ).toEqual([0, 2]);
   });
 });
+
+describe("An interface beside an ARRAY", () => {
+  const TYPES = `INTERFACE It METHOD M : INT END_METHOD END_INTERFACE
+INTERFACE It2 EXTENDS It METHOD M2 : INT END_METHOD END_INTERFACE
+INTERFACE Iu METHOD U : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK Fok IMPLEMENTS It2 VAR_INPUT v : INT; END_VAR
+METHOD PUBLIC M : INT M := v; END_METHOD METHOD PUBLIC M2 : INT M2 := v + 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK Fno END_FUNCTION_BLOCK
+TYPE AI : ARRAY[0..1] OF It; S : STRUCT i : It; a : AI; END_STRUCT; END_TYPE
+FUNCTION Fp : INT VAR_INPUT i : It; END_VAR Fp := i.M(); END_FUNCTION
+FUNCTION Fa : INT VAR_INPUT a : ARRAY[0..1] OF It; END_VAR Fa := a[0].M() * 10 + a[1].M(); END_FUNCTION
+FUNCTION Fv : INT VAR_INPUT a : ARRAY[*] OF It; END_VAR Fv := a[LOWER_BOUND(a, 1)].M(); END_FUNCTION
+FUNCTION_BLOCK Fb VAR_INPUT i : It; a : ARRAY[0..1] OF It; END_VAR VAR_OUTPUT o : ARRAY[0..1] OF It; END_VAR
+METHOD PUBLIC MM : INT VAR_INPUT i : It; a : ARRAY[0..1] OF It; END_VAR MM := 1; END_METHOD END_FUNCTION_BLOCK
+`;
+  const main = (body: string): string => `PROGRAM Main
+VAR r : ARRAY[0..5] OF INT; i : It; a, a1 : ARRAY[0..1] OF It; a2 : ARRAY[0..1] OF It2; au : ARRAY[0..1] OF Iu;
+  f, g : ARRAY[0..1] OF Fok; no : ARRAY[0..1] OF Fno; n : ARRAY[0..1] OF INT; ta : AI; s : S; fb : Fb; x : INT; END_VAR
+${body}
+END_PROGRAM
+`;
+  const REFUSED = [
+    "i := a;",
+    "i := f;",
+    "i := n;",
+    "i := ta;",
+    "i := (a);",
+    "s.i := a;",
+    "a[0] := a1;",
+    "a := i;",
+    "s.a := i;",
+    "ta := i;",
+    "a := f;",
+    "ta := f;",
+    "s.a := f;",
+    "a := au;",
+    "a := n;",
+    "n := a;",
+    "f := a;",
+    "f := no;",
+    "x := Fp(a);",
+    "x := Fp(i := f);",
+    "x := Fa(f);",
+    "x := Fa(au);",
+    "x := Fa(i);",
+    "x := Fv(i);",
+    "x := Fv(f);",
+    "fb(i := a);",
+    "fb(a := f);",
+    "fb(a := i);",
+    "fb.i := a;",
+    "fb.a := f;",
+    "x := fb.MM(a, a);",
+    "x := fb.MM(i, f);",
+    "x := fb.MM(i, i);",
+    "fb(o => i);",
+    "fb(o => f);",
+    "IF i = a THEN x := 1; END_IF;",
+  ];
+  for (const [set, dialect] of SETS) {
+    it.each(REFUSED)(`refuses %s (${set})`, (body) => {
+      const errors = messages(build(TYPES + main(body), [], dialect).errors);
+      expect(errors.join()).toMatch(
+        /^(Cannot (assign|store|pass|compare)|VAR_(INPUT|OUTPUT) '\w+' of type .* cannot be bound)/,
+      );
+    });
+  }
+
+  it("refuses the same of a library's declarations", () => {
+    const lib = library(TYPES);
+    for (const body of ["i := a;", "a := f;", "x := Fp(a);", "x := Fa(f);"]) {
+      const { errors } = build(main(body), [lib]);
+      expect(messages(errors).join(), body).toContain("Cannot");
+    }
+  });
+
+  it.skipIf(!hasGpp)("keeps what fits", () => {
+    const body = `f[0].v := 3; f[1].v := 4; i := f[0];
+a[0] := f[0]; a[1] := f[1]; r[0] := Fa(a); r[1] := Fv(a);
+a2[0] := f[1]; a2[1] := f[0]; a1 := a2; r[2] := Fa(a1); r[3] := Fa(a2);
+ta := a; s.a := ta; r[4] := Fa(s.a); g := f; r[5] := Fp(g[1]);
+fb(i := i, a := a, o => a1);`;
+    expect(run(build(TYPES + main(body)), 6)).toBe("34 3 43 43 34 4");
+  });
+});
