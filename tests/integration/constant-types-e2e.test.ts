@@ -228,3 +228,31 @@ END_PROGRAM`,
     ).toBe("0.785398 0.785398 0.785398 0.785398 0.785398 0.785398 1.10715");
   });
 });
+
+describe("typed conversions of a pointer", () => {
+  const SOURCE = `TYPE SP : STRUCT p : POINTER TO TOD; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR t : TIME; d : DATE; o : TOD; n : INT; q : POINTER TO TIME; dq : POINTER TO DATE; rq : REF_TO TIME;
+  s : SP; iq : POINTER TO INT; a, b, c, e, f, g : BOOL; END_VAR
+q := ADR(t); dq := ADR(d); rq := REF(t); s.p := ADR(o); iq := ADR(n);
+a := LWORD_TO_ULINT(q) = ADR(t); b := LWORD_TO_ULINT(dq) = ADR(d); c := ULINT_TO_LWORD(s.p) = ADR(o);
+e := LWORD_TO_ULINT(iq) = ADR(n); f := TO_ULINT(q) = ADR(t); g := LWORD_TO_ULINT(rq) = ADR(t);
+END_PROGRAM`;
+  const names = ["a", "b", "c", "e", "f", "g"];
+
+  it.skipIf(!hasGpp)("take the address, whatever it points to", () => {
+    expect(run(SOURCE, names)).toBe("1 1 1 1 1 1");
+    expect(run(SOURCE, names, { strict: true })).toBe("1 1 1 1 1 1");
+  });
+
+  it("still refuse the value it points to", () => {
+    expect(
+      check(`PROGRAM Main VAR t : TIME; q : POINTER TO TIME; u : ULINT; END_VAR
+q := ADR(t); u := LWORD_TO_ULINT(q^); u := LWORD_TO_ULINT(t);
+END_PROGRAM`).errors,
+    ).toEqual([
+      "Argument 'IN' of 'LWORD_TO_ULINT' expects LWORD, got TIME",
+      "Argument 'IN' of 'LWORD_TO_ULINT' expects LWORD, got TIME",
+    ]);
+  });
+});

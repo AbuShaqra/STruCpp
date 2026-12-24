@@ -50399,6 +50399,13 @@ export class TypeChecker {
     const from = conv ? this.elementaryTypes[conv.fromType] : undefined;
     const arg = stripEnEno(expr.arguments)[0];
     if (from === undefined || arg === undefined) return;
+    // A pointer is an address, whatever it points to: checkAddressConversion
+    if (
+      INTEGER_STORAGE[canonicalElementaryName(conv!.fromType)] !== undefined &&
+      this.yieldsAddress(arg.value, scope)
+    ) {
+      return;
+    }
     if (this.checkStrictConversion(from, arg.value)) return;
     // Kinds the integer/REAL/BOOL/bit rules leave open (durations, dates,
     // strings, characters): the argument is an X, or its implicit long form.
@@ -50456,6 +50463,12 @@ export class TypeChecker {
     const actual = this.elementaryTypes[a];
     if (a === x || from === undefined || actual === undefined) return;
     if (_isAssignable(from, actual)) return;
+    // A pointer is an address, whatever it points to: checkAddressConversion
+    if (
+      INTEGER_STORAGE[x] !== undefined &&
+      this.yieldsAddress(arg.value, scope)
+    )
+      return;
     const aTemporal = TEMPORAL_ANY_NAMES.has(a);
     const xTemporal = TEMPORAL_ANY_NAMES.has(x);
     const fails =

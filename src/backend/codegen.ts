@@ -25012,7 +25012,8 @@ export class CodeGenerator {
             }
             const fromType =
               this.temporalBase(arg.value) ?? this.inferExprType(arg.value);
-            if (fromType) {
+            // The address in a POINTER TO TIME is no duration
+            if (fromType && !this.isAddressOperand(arg.value)) {
               generated = this.scaleConversionArg(
                 generated,
                 fromType.toUpperCase(),
