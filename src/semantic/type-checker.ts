@@ -16108,6 +16108,7 @@ export class TypeChecker {
         this.arithmeticAsOperator(expr, scope) ??
         this.negationAsOperator(expr, scope);
       if (sum !== undefined) return sum;
+      this.markArgumentPowers(expr, type, scope);
     }
     if (this.checkTemporalFunction(expr, scope)) return undefined;
     const charType = this.charSelectionType(expr, scope);
@@ -29255,6 +29256,33 @@ export class TypeChecker {
       const target = expr.operator === "MOD" ? own : (other ?? own);
       this.markIntegerPowers(side, target, true);
     }
+  }
+
+  /**
+   * `ADD(l, l ** 2)`, and SUB, MUL, DIV, MOD, AND, OR and XOR of integers or bit
+   * strings: a `**` of integers in an argument is exact, as an operand of the operator is.
+   */
+  private markArgumentPowers(
+    expr: FunctionCallExpression,
+    type: IECType | undefined,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    if (
+      ARITHMETIC_FUNCTION_OPERATORS[name] === undefined &&
+      !/^(AND|OR|XOR)$/.test(name)
+    ) {
+      return;
+    }
+    const powers = stripEnEno(expr.arguments).filter((a) =>
+      this.holdsPower(a.value),
+    );
+    if (powers.length === 0 || !this.isStandardFunctionCall(expr, scope)) {
+      return;
+    }
+    const base = type && this.integerOrBitBase(type);
+    if (base === undefined) return;
+    for (const { value } of powers) this.markIntegerPowers(value, base, true);
   }
 
   /** Whether markIntegerPowers may meet a `**` in an expression, by expression. */

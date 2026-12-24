@@ -75,7 +75,11 @@ describe.skipIf(!hasGpp)("operands of functions and selectors (g++)", () => {
     variables: string,
     cases: ReadonlyArray<Case>,
     options: Options = {},
-    { types = "", library }: { types?: string; library?: string } = {},
+    {
+      types = "",
+      library,
+      precision = 10,
+    }: { types?: string; library?: string; precision?: number } = {},
   ): void => {
     const names = cases.map((_, i) => `R${i}`);
     const r = check(
@@ -101,7 +105,7 @@ END_PROGRAM
 int main() {
   strucpp::Program_MAIN p;
   p.run();
-  ${names.map((n) => `std::cout << std::setprecision(10) << +p.${n}.get() << "\\n";`).join("\n  ")}
+  ${names.map((n) => `std::cout << std::setprecision(${precision}) << +p.${n}.get() << "\\n";`).join("\n  ")}
 }
 `,
     });
@@ -245,6 +249,103 @@ ul : ULINT := 18446744073709551615; d : DINT := -1; s : SINT := -100; w : BYTE :
             "FUNCTION F : INT VAR_INPUT a : INT; END_VAR F := a; END_FUNCTION",
           library: "TYPE AL : INT; END_TYPE\nTYPE SL : INT(-10..10); END_TYPE",
         },
+      );
+    },
+    60_000,
+  );
+
+  /** Expressions of one type with their values, x = 4: each is held in another C++ type. */
+  const forms = (
+    type: string,
+    one: string,
+  ): ReadonlyArray<[string, number]> => [
+    ["x", 4],
+    [`x + ${one}`, 5],
+    ["-x", -4],
+    [`SEL(b, ${one}, x)`, 4],
+    [`${type}#7 + ${one}`, 8],
+    [`x / ${one}`, 4],
+    [`TO_${type}(k)`, 6],
+    [`F${type}(x)`, 4],
+    ["ABS(x)", 4],
+    [`MAX(x, ${one})`, 4],
+    [`ADD(x, ${one})`, 5],
+    ["x ** 2", 16],
+    ["a[1]", 3],
+  ];
+
+  it.each(
+    (["REAL", "LREAL", "DINT", "LINT"] as const).flatMap((type) =>
+      SETS.map(([name, options]) => [type, name, options] as const),
+    ),
+  )(
+    "ADD, SUB, MUL and DIV of two computed %s arguments (%s)",
+    (type, _, options) => {
+      const real = type.endsWith("REAL");
+      const all = forms(type, real ? "1.0" : "1");
+      const cases = all.flatMap(([a, x]) =>
+        all.flatMap(([b, y]): Case[] => [
+          [`r := ADD(${a}, ${b});`, String(x + y)],
+          [`r := SUB(${a}, ${b});`, String(x - y)],
+          [`r := MUL(${a}, ${b});`, String(x * y)],
+          [
+            `r := DIV(${b}, ${a});`,
+            String(
+              real ? Number((y / x).toPrecision(5)) : Math.trunc(y / x) + 0,
+            ),
+          ],
+        ]),
+      );
+      run(
+        type,
+        `b : BOOL := TRUE; k : INT := 6; x : ${type} := 4; a : ARRAY[0..1] OF ${type} := [2, 3];`,
+        cases,
+        options,
+        {
+          types: `FUNCTION F${type} : ${type} VAR_INPUT v : ${type}; END_VAR F${type} := v; END_FUNCTION`,
+          precision: 5,
+        },
+      );
+    },
+    120_000,
+  );
+
+  it.each(SETS)(
+    "other mixed arguments of these functions (%s)",
+    (_, options) => {
+      run(
+        "LREAL",
+        "x : REAL := 3.0; y : REAL := 1.0; k : INT := 6; l : LINT := 5; d : DINT := 50000;",
+        [
+          ["r := ADD(x, x * 2.0, 1.0, TO_REAL(k));", "16"],
+          ["r := MUL(DIV(12.0, MUL(y, x)), x - 1.0, y / 2.0);", "4"],
+          ["r := SUB(MUL(x, x), SQRT(x * x) + 2.0);", "4"],
+          // A power of integers is exact in the type of the function
+          ["r := ADD(l, TO_LINT(d) ** 2);", "2500000005"],
+          ["r := MOD(l ** 3, 4);", "1"],
+          ["r := ADD(d ** 2, 1);", "-1794967295"],
+        ],
+        options,
+      );
+    },
+    60_000,
+  );
+
+  it.each(SETS)(
+    "comparison functions with a computed 64-bit constant (%s)",
+    (_, options) => {
+      run(
+        "BOOL",
+        "b : BOOL; ul : ULINT := 5; lw : LWORD := 7; l : LINT := 3; lt : LTIME := LTIME#1s;",
+        [
+          ["r := GT(ul + 1, 18446744073709551614 MOD ul);", "1"],
+          ["r := EQ(18446744073709551615 OR lw, SHL(lw, 1));", "0"],
+          ["r := EQ(18446744073709551615 OR lw, 18446744073709551615);", "1"],
+          ["r := LT(l + 1, 9223372036854775807 - l);", "1"],
+          ["r := GE(SEL(b, lt, LTIME#2s), lt);", "1"],
+          ["r := NE(l ** 2, 9);", "0"],
+        ],
+        options,
       );
     },
     60_000,
