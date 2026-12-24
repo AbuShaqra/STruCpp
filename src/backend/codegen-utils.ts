@@ -70,6 +70,57 @@ export function mixedSignComparisonCpp(
   return undefined;
 }
 
+/** The operands of `expr`, cast to the type a division of mixed signs is computed in. */
+export function divisionOperands(
+  expr: BinaryExpression,
+  left: string,
+  right: string,
+): [string, string] {
+  return expr.divideAs === undefined
+    ? [left, right]
+    : [
+        `static_cast<${expr.divideAs}_t>(${left})`,
+        `static_cast<${expr.divideAs}_t>(${right})`,
+      ];
+}
+
+/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+export function dividesMixedSigns(expr: Expression): boolean {
+  switch (expr.kind) {
+    case "ParenthesizedExpression":
+      return dividesMixedSigns(expr.expression);
+    case "UnaryExpression":
+      return expr.operator !== "NOT" && dividesMixedSigns(expr.operand);
+    case "BinaryExpression":
+      return (
+        expr.divideAs !== undefined ||
+        (["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
+          (dividesMixedSigns(expr.left) || dividesMixedSigns(expr.right)))
+      );
+    case "FunctionCallExpression":
+      return (
+        expr.comparisonOperator !== undefined &&
+        dividesMixedSigns(expr.comparisonOperator)
+      );
+    default:
+      return false;
+  }
+}
+
+/** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
+export function isNegation(expr: Expression): boolean {
+  if (expr.kind === "ParenthesizedExpression") {
+    return isNegation(expr.expression);
+  }
+  if (expr.kind === "FunctionCallExpression") {
+    return (
+      expr.comparisonOperator !== undefined &&
+      isNegation(expr.comparisonOperator)
+    );
+  }
+  return expr.kind === "UnaryExpression" && expr.operator === "-";
+}
+
 /** True when `expr` is an unparenthesised comparison. */
 export function isComparisonExpr(expr: Expression): boolean {
   return expr.kind === "BinaryExpression" && isComparison(expr.operator);
@@ -531,6 +582,18 @@ export function temporal32Cpp(
   return `${type}(${wrapped}u)`;
 }
 
+/** A signed 64-bit constant; its minimum has no literal of its own in C++. */
+function int64Cpp(value: bigint): string {
+  return value === -9223372036854775808n
+    ? "(-9223372036854775807LL - 1)"
+    : `${value}LL`;
+}
+
+/** A unary `-` or `+` before `operand`, which may start with the same sign (`-LTIME#-5s`). */
+export function signedCpp(sign: "-" | "+", operand: string): string {
+  return operand.startsWith(sign) ? `${sign}(${operand})` : `${sign}${operand}`;
+}
+
 /**
  * The C++ of a date or time literal: the 32-bit TIME, DATE, TOD and DT in
  * their types (ms, s, ms, s), the long forms as int64 (ns; days for LDATE).
@@ -544,22 +607,22 @@ export function temporalLiteralCpp(
     case "TIME":
       return temporal32Cpp("TIME_t", parseTimeLiteral(value).exact / 1000000n);
     case "LTIME":
-      return `${parseTimeLiteral(value).exact}LL`;
+      return int64Cpp(parseTimeLiteral(value).exact);
     case "DATE":
       return temporal32Cpp("DATE_t", parseDateLiteralToDays(value) * 86400n);
     case "LDATE":
-      return `${parseDateLiteralToDays(value)}LL`;
+      return int64Cpp(parseDateLiteralToDays(value));
     case "TIME_OF_DAY":
       return temporal32Cpp("TOD_t", parseTodLiteralToNs(value) / 1000000n);
     case "LTIME_OF_DAY":
-      return `${parseTodLiteralToNs(value)}LL`;
+      return int64Cpp(parseTodLiteralToNs(value));
     case "DATE_AND_TIME":
       return temporal32Cpp(
         "DT_t",
         floorDivBig(parseDtLiteralToNs(value), 1000000000n),
       );
     case "LDATE_AND_TIME":
-      return `${parseDtLiteralToNs(value)}LL`;
+      return int64Cpp(parseDtLiteralToNs(value));
     default:
       return undefined;
   }
@@ -635,20 +698,30 @@ export function temporalArithmeticCpp(
       ? undefined
       : `${wl} ${operator === "=" ? "==" : operator === "<>" ? "!=" : operator} ${wr}`;
   }
+  if (operator !== "+" && operator !== "-") return undefined;
   const raw = (code: string): string =>
     `static_cast<int64_t>(iec_unwrap(${code}))`;
   if (operator === "-" && lk[0] === "date" && rk[0] === "date") {
-    return `IEC_LTIME((${raw(wl)} - ${raw(wr)}) * ${NS_PER_DAY})`;
+    return `IEC_LTIME(iec_mul<LTIME_t>(iec_sub<LTIME_t>(${raw(wl)}, ${raw(wr)}), ${NS_PER_DAY}))`;
   }
   if (lk[0] === "date" && rk[0] === "duration") {
-    const signed = operator === "-" ? `-${raw(wr)}` : raw(wr);
+    const signed = operator === "-" ? `iec_neg<LTIME_t>(${raw(wr)})` : raw(wr);
     return `IEC_LDATE(${raw(wl)} + iec_floor_div(${signed}, ${NS_PER_DAY}))`;
   }
   if (operator === "+" && lk[0] === "duration" && rk[0] === "date") {
     return `IEC_LDATE(iec_floor_div(${raw(wl)}, ${NS_PER_DAY}) + ${raw(wr)})`;
   }
-  if (lk[1] === rk[1]) return undefined;
-  return `${wl} ${operator} ${wr}`;
+  return longTemporalCpp(operator, wl, wr);
+}
+
+/** `+`, `-` or `*` of a long date or time (int64), wrapping instead of overflowing, operands in order. */
+export function longTemporalCpp(
+  operator: "+" | "-" | "*",
+  left: string,
+  right: string,
+): string {
+  const fn = { "+": "iec_add", "-": "iec_sub", "*": "iec_mul" }[operator];
+  return `IEC_LTIME(strucpp::${fn}<LTIME_t>({${left}, ${right}}))`;
 }
 
 /** The temporal type a literal names (`D#...`, `T#...`, `LTIME#...`), canonical; else undefined. */

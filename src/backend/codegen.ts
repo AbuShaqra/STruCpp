@@ -173,6 +173,8 @@ import {
 } from "./type-codegen.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   NS_PER_DAY,
   formatArrayType,
@@ -186,11 +188,14 @@ import {
   WRAPPING_COMPUTE_TYPE,
   isComparisonExpr,
   BY_VALUE_COMPARE,
+  dividesMixedSigns,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   stringLiteralLength,
   stringLiteralValue,
   parenthesizedCpp,
+  isNegation,
   isNonZeroIntegerLiteral,
   literalTemporalType,
   translateIECString,
@@ -1296,6 +1301,11 @@ const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
   TOD: "LTOD",
   DT: "LDT",
 };
+
+/** Whether a canonical type name is an LTIME, LDATE, LTOD or LDT. */
+function isLongTemporal(name: string | undefined): boolean {
+  return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
+}
 
 /** The short spelling of a date or time type name. */
 const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
@@ -2554,6 +2564,7 @@ export class CodeGenerator {
         if (!["+", "-", "*", "/", "MOD"].includes(expr.operator)) {
           return undefined;
         }
+        if (expr.divideAs !== undefined) return expr.divideAs;
         const l = this.widenedPowerType(expr.left);
         const r = this.widenedPowerType(expr.right);
         if (l === "real" || r === "real") return "real";
@@ -2561,6 +2572,10 @@ export class CodeGenerator {
         if (r === undefined) return l;
         return (INTEGER_BITS[r] ?? 0) > (INTEGER_BITS[l] ?? 0) ? r : l;
       }
+      case "FunctionCallExpression":
+        return expr.comparisonOperator !== undefined && dividesMixedSigns(expr)
+          ? "LINT"
+          : undefined;
       default:
         return undefined;
     }
@@ -20132,6 +20147,7 @@ export class CodeGenerator {
     left: string,
     right: string,
   ): string {
+    [left, right] = divisionOperands(expr, left, right);
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -20293,6 +20309,16 @@ export class CodeGenerator {
     }
     if (expr.operator === "*" && rk === "LTIME" && isReal(expr.left)) {
       return `iec_ltime_scale(${right}, ${left})`;
+    }
+
+    // An LTIME times an integer, and an integer added to a long date or time, wrap
+    if (
+      (expr.operator === "*" && (lk === "LTIME" || rk === "LTIME")) ||
+      ((expr.operator === "+" || expr.operator === "-") &&
+        ((isLongTemporal(lk) && this.isIntegerExpression(expr.right)) ||
+          (isLongTemporal(rk) && this.isIntegerExpression(expr.left))))
+    ) {
+      return longTemporalCpp(expr.operator, left, right);
     }
 
     // LTIME `/` an LTIME or an integer that may be 0: a fault, as for integers
@@ -21060,10 +21086,17 @@ export class CodeGenerator {
         if (computed !== undefined) {
           return `strucpp::iec_neg<${computed}_t>(${operand})`;
         }
-        return `-${operand}`;
+        // A duration wraps at its minimum too
+        if (
+          this.temporalBase(expr.operand) === "LTIME" &&
+          expr.operand.kind !== "LiteralExpression"
+        ) {
+          return `IEC_LTIME(strucpp::iec_neg<LTIME_t>(${operand}))`;
+        }
+        return signedCpp("-", operand);
       }
       case "+":
-        return `+${operand}`;
+        return signedCpp("+", operand);
     }
   }
 
@@ -22079,8 +22112,10 @@ export class CodeGenerator {
     }
     const unit = this.temporalConversionUnit(toTypeUpper);
     if (!unit) return argExpr;
-    return unit.fromUnit === undefined
-      ? argExpr
+    if (unit.fromUnit === undefined) return argExpr;
+    // A REAL past the 64-bit range is cut to it first
+    return fromTypeUpper === "REAL" || fromTypeUpper === "LREAL"
+      ? `${unit.fromUnit}(strucpp::iec_count(${argExpr}))`
       : `${unit.fromUnit}(${argExpr})`;
   }
 
@@ -22264,6 +22299,26 @@ export class CodeGenerator {
     }
   }
 
+  /** A MUX selector that may exceed INT, clamped in its own type: out of range takes the last input. */
+  private clampMuxSelector(args: string[], expr: FunctionCallExpression): void {
+    const index = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || a.name.toUpperCase() === "K"),
+    );
+    const selector = expr.arguments[index]?.value;
+    if (selector === undefined) return;
+    const constant = untypedIntegerConstant(selector)?.value;
+    const type = this.baseTypeName(selector);
+    const fits =
+      constant !== undefined
+        ? constant >= -32768n && constant <= 32767n
+        : type === undefined ||
+          ["SINT", "INT", "USINT", "BYTE", "BOOL"].includes(type) ||
+          getTypeBits(type) === undefined;
+    if (!fits) args[index] = `strucpp::iec_mux_selector(${args[index]})`;
+  }
+
   /**
    * MUX inputs of integer types of different widths, each passed at the
    * widest: the runtime takes the first two inputs' type for the result.
@@ -22355,6 +22410,7 @@ export class CodeGenerator {
       if (a.value.selectAs !== undefined) return a.value.selectAs;
       const balance = this.xwordNumberBalance(a.value);
       if (balance !== undefined) return balance;
+      if (dividesMixedSigns(a.value)) return "LINT";
       const t = this.inferExprType(a.value);
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
@@ -22475,6 +22531,11 @@ export class CodeGenerator {
           fit = "LINT";
         }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
+        continue;
+      }
+      // A long date or time literal is a raw int64, which no template takes
+      if (isLongTemporal(canonicalElementaryName(litType))) {
+        args[i] = `static_cast<${this.iecValueType(litType)}>(${args[i]})`;
         continue;
       }
       if (litType === dominant) continue;
@@ -23231,15 +23292,15 @@ export class CodeGenerator {
         };
         return `(${this.generateExpression(binary)})`;
       }
-      // DIV_TIME(t, n) of a TIME faults on a zero divisor, as `t / n` does
-      if (
-        nameUpper === "DIV_TIME" &&
-        expr.arguments.length === 2 &&
-        expr.arguments.every((a) => a.name === undefined && !a.isOutput) &&
-        !isNonZeroIntegerLiteral(expr.arguments[1]!.value) &&
-        this.isTemporal32(expr.arguments[0]!.value)
-      ) {
-        return `iec_temporal_div(${this.generateExpression(expr.arguments[0]!.value)}, ${this.generateExpression(expr.arguments[1]!.value)}, ${this.faultSite(expr)})`;
+      // CONCAT_DATE_TOD: named inputs in the runtime's order
+      if (expr.inputOrder !== undefined) {
+        const args = stripEnEno(expr.arguments);
+        const values = expr.inputOrder.map(
+          (n, i) =>
+            args.find((a) => a.name?.toUpperCase() === n)?.value ??
+            args[i]!.value,
+        );
+        return `${nameUpper}(${values.map((e) => this.generateExpression(e)).join(", ")})`;
       }
       // DIVTIME(a, b) faults when b is a zero duration
       if (
@@ -23499,8 +23560,23 @@ export class CodeGenerator {
         if (expr.unsignedAbs !== undefined) {
           return `static_cast<${expr.unsignedAbs}_t>(${args[0]!})`;
         }
+        // An unsigned number is its own absolute value, a difference computed wide too
+        if (nameUpper === "ABS" && args.length === 1) {
+          const type = this.baseTypeName(expr.arguments[0]!.value);
+          if (
+            type !== undefined &&
+            /^U(S|D|L)?INT$/.test(type) &&
+            !dividesMixedSigns(expr.arguments[0]!.value) &&
+            !isNegation(expr.arguments[0]!.value)
+          ) {
+            return `(${args[0]!})`;
+          }
+        }
         this.castComputedShiftOperand(args, expr, stdFunc.name);
-        if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
+        if (nameUpper === "MUX") {
+          this.clampMuxSelector(args, expr);
+          this.widenMuxInputs(args, expr);
+        }
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           this.widenTemporalInputs(args, expr);
         }

@@ -22,9 +22,11 @@ import {
   interfaceNamed,
 } from "../frontend/declaration-index.js";
 import {
+  CONCAT_DATE_TOD_INPUTS,
   TABLE35_FUNCTIONS,
   TABLE35_LONG,
   TABLE35_OVERLOADED_ROWS,
+  TABLE35_SCALING,
   table35ResultKind,
 } from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
@@ -874,6 +876,22 @@ const TABLE35_NUMBERS: ReadonlySet<string> = new Set([
   "DWORD",
   "LWORD",
 ]);
+
+/** The two inputs of a call of exactly two, positional or by name; neither when it is another. */
+function twoInputs(
+  args: readonly Argument[],
+  first: string,
+  second: string,
+): readonly [Argument, Argument] | readonly [undefined, undefined] {
+  const none = [undefined, undefined] as const;
+  if (args.length !== 2 || args.some((a) => a.isOutput)) return none;
+  const named = (n: string): Argument | undefined =>
+    args.find((a) => a.name?.toUpperCase() === n);
+  const [a, b] = args.every((arg) => arg.name === undefined)
+    ? [args[0], args[1]]
+    : [named(first), named(second)];
+  return a === undefined || b === undefined ? none : [a, b];
+}
 
 /** The forms of date and time arithmetic IEC 61131-3 Table 35 allows. */
 const TABLE35_FORMS =
@@ -3991,6 +4009,7 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
+          this.typeInitializerCalls(t.defaultValue);
           this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
           this.checkEnumElementAssignment(t.name, t.defaultValue);
         }
@@ -4095,6 +4114,65 @@ export class TypeChecker {
       this.typingInitializer = false;
     }
   }
+
+  /**
+   * Check and type the standard function calls of dates and times, and DIV,
+   * MOD and NEG, in an initial value no statement check types (a default, an initializer's
+   * element), so they are built as in a statement.
+   */
+  private typeInitializerCalls(value: Expression): void {
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const temporal = (node: ASTNode): boolean => {
+      if (node.kind === "LiteralExpression") {
+        const { literalType } = node as LiteralExpression;
+        return TEMPORAL_ANY_NAMES.has(canonicalElementaryName(literalType));
+      }
+      const type =
+        node.kind === "VariableExpression"
+          ? this.knownOperandType(node as VariableExpression, scope)
+          : undefined;
+      return (
+        type?.typeKind === "elementary" &&
+        TEMPORAL_ANY_NAMES.has(
+          canonicalElementaryName(
+            this.aliasBase((type as ElementaryType).name),
+          ),
+        )
+      );
+    };
+    const isConversion = (name: string): boolean =>
+      this.stdRegistry?.resolveConversion(name.toUpperCase()) !== undefined ||
+      this.stdRegistry?.lookup(name.toUpperCase())?.isConversion === true;
+    walkAST(value, (node) => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const call = node as FunctionCallExpression;
+      if (
+        call.resolvedType !== undefined ||
+        this.initializerCallsTyped.has(call) ||
+        !this.isStandardFunctionCall(call, scope) ||
+        isConversion(call.functionName)
+      ) {
+        return;
+      }
+      // DIV, MOD and NEG are built as their operators, as in a statement
+      let found = ["DIV", "MOD", "NEG"].includes(
+        call.functionName.toUpperCase(),
+      );
+      walkAST(call, (inner) => {
+        found ||= temporal(inner);
+      });
+      if (!found) return;
+      walkAST(call, (inner) => {
+        if (inner.kind === "FunctionCallExpression") {
+          this.initializerCallsTyped.add(inner as FunctionCallExpression);
+        }
+      });
+      this.resolveExprType(call, scope);
+    });
+  }
+
+  /** The calls {@link typeInitializerCalls} has typed or refused. */
+  private initializerCallsTyped = new WeakSet<FunctionCallExpression>();
 
   /** Set while an initial value is only given its types: `--strict` errors are for the checks. */
   private typingInitializer = false;
@@ -4461,6 +4539,7 @@ export class TypeChecker {
       }
       // A scalar TYPE's own default copied in is checked (and converted) once, as that default
       if (nested && !this.scalarTypeDefaults.has(value)) {
+        this.typeInitializerCalls(value);
         this.refuseElementOfOtherKind(type.name, value);
       }
       if (nested) this.checkEnumElementAssignment(type.name, value);
@@ -8528,6 +8607,7 @@ export class TypeChecker {
     if (COMPARISON_OPS.has(expr.operator)) {
       this.checkMixedSignComparison(expr);
     }
+    this.checkMixedSignDivision(expr);
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
     if (
@@ -8684,6 +8764,7 @@ export class TypeChecker {
       if (COMPARISON_OPS.has(expr.operator)) {
         this.checkMixedSignComparison(expr);
       }
+      this.checkMixedSignDivision(expr);
     } else if (this.checkEnumOperands(expr, leftType, rightType)) {
       return undefined;
     }
@@ -8857,41 +8938,221 @@ export class TypeChecker {
   }
 
   /**
-   * ADD or SUB of a date or time, and the typed names of IEC 61131-3 Table 35
-   * with no runtime helper (`ADD_TOD_TIME`, `SUB_LDT_LDT`, ...): a call of a
+   * The canonical elementary type of a date and time function's argument:
+   * "unknown" when nothing gives its type, undefined when it is no elementary one.
+   */
+  private temporalArgumentName(
+    arg: Argument | undefined,
+    scope: Scope,
+  ): string | undefined {
+    if (arg === undefined) return undefined;
+    const accessed =
+      arg.value.resolvedType === undefined
+        ? this.accessedElementaryType(arg.value, scope)
+        : undefined;
+    return (
+      this.operandElementaryName(arg.value, scope) ??
+      (accessed?.typeKind === "elementary"
+        ? canonicalElementaryName(
+            this.aliasBase((accessed as ElementaryType).name),
+          )
+        : arg.value.resolvedType === undefined
+          ? "unknown"
+          : undefined)
+    );
+  }
+
+  /** Whether a call by this name reaches the standard function: no user or library FUNCTION, no METHOD. */
+  private callsStandardName(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): boolean {
+    if (expr.instance || this.findUserFunction(nameUpper)) return false;
+    const declared = this.symbolTables.lookupFunction(nameUpper);
+    return (
+      (declared === undefined ||
+        declared.libraryName === STD_FUNCTIONS_LIBRARY) &&
+      !this.ownMethod(nameUpper)
+    );
+  }
+
+  /** Report what a Table 35 or 36 name takes, once per call. */
+  private refuseTable35Call(
+    expr: FunctionCallExpression,
+    wrong: readonly { message: string; at: Expression }[],
+  ): undefined {
+    if (this.table35Refused.has(expr)) return undefined;
+    this.table35Refused.add(expr);
+    for (const { message, at } of wrong) {
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    }
+    return undefined;
+  }
+
+  /** `Argument 'IN1' of 'ADD_TIME' expects TIME, got INT`. */
+  private wrongTable35Argument(
+    nameUpper: string,
+    param: string,
+    expected: string,
+    value: Expression,
+  ): { message: string; at: Expression } {
+    const t = value.resolvedType;
+    return {
+      message: `Argument '${param}' of '${nameUpper}' expects ${expected}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
+      at: value,
+    };
+  }
+
+  /**
+   * MUL_TIME, DIV_TIME, MUL_LTIME and DIV_LTIME (IEC 61131-3 Table 35, rows
+   * 10 and 11): a duration by a number, built as `*` or `/`. DIV of two
+   * durations of one type is their quotient, as `/`.
+   */
+  private durationScalingCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    const typed = TABLE35_SCALING.get(nameUpper);
+    if (typed === undefined || !this.callsStandardName(expr, nameUpper)) {
+      return undefined;
+    }
+    const duration = typed.long ? "LTIME" : "TIME";
+    const args = stripEnEno(expr.arguments);
+    const [in1, in2] = twoInputs(args, "IN1", "IN2");
+    if (in1 === undefined || in2 === undefined) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, IN1 : ${duration} and IN2 : a number (IEC 61131-3 Table 35)`,
+          at: expr,
+        },
+      ]);
+    }
+    const n1 = this.temporalArgumentName(in1, scope);
+    const n2 = this.temporalArgumentName(in2, scope);
+    const quotient = typed.operator === "/" && n1 === n2 && n1 === duration;
+    if (!quotient && n2 !== undefined && TEMPORAL_ANY_NAMES.has(n2)) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `${nameUpper} takes a duration and a number: got ${n1 === undefined || n1 === "unknown" ? "an operand" : n1} and ${n2}`,
+          at: expr,
+        },
+      ]);
+    }
+    const wrong: { message: string; at: Expression }[] = [];
+    if (n1 !== duration && n1 !== "unknown" && !(typed.long && n1 === "TIME")) {
+      wrong.push(
+        this.wrongTable35Argument(nameUpper, "IN1", duration, in1.value),
+      );
+    }
+    if (
+      !quotient &&
+      n2 !== "unknown" &&
+      (n2 === undefined || !TABLE35_NUMBERS.has(n2))
+    ) {
+      wrong.push(
+        this.wrongTable35Argument(nameUpper, "IN2", "ANY_NUM", in2.value),
+      );
+    }
+    if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
+    expr.durationOperator = typed.operator;
+    if (typed.long && n1 === "TIME") expr.temporalWidenLeft = "TIME_TO_LTIME";
+    this.checkStrictDurationFactor(expr, n2 ?? "", in2.value);
+    return n1 === duration && in1.value.resolvedType?.typeKind === "elementary"
+      ? in1.value.resolvedType
+      : this.elementaryTypes[duration];
+  }
+
+  /** --strict: a bit-string factor or divisor of a duration is refused, as in `t * w`. */
+  private checkStrictDurationFactor(
+    expr: FunctionCallExpression,
+    factor: string,
+    at: Expression,
+  ): void {
+    if (
+      !this.strict ||
+      !STRICT_BIT_STRINGS.has(factor) ||
+      this.strictDurationRefused.has(expr)
+    ) {
+      return;
+    }
+    this.strictDurationRefused.add(expr);
+    this.addStrictError(
+      `Arithmetic on ${factor} is not allowed; convert it to an integer type first`,
+      at,
+    );
+  }
+
+  /** CONCAT_DATE_TOD (IEC 61131-3 Table 36): a DATE and a TOD give a DT. */
+  private concatDateTodCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): IECType | undefined {
+    delete expr.inputOrder;
+    if (
+      nameUpper !== "CONCAT_DATE_TOD" ||
+      !this.callsStandardName(expr, nameUpper)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const names =
+      CONCAT_DATE_TOD_INPUTS.find(([d]) =>
+        args.some((a) => a.name?.toUpperCase() === d),
+      ) ?? CONCAT_DATE_TOD_INPUTS[0]!;
+    const [date, tod] = twoInputs(args, names[0], names[1]);
+    if (date === undefined || tod === undefined) {
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, ${names[0]} : DATE and ${names[1]} : TOD (IEC 61131-3 Table 36)`,
+          at: expr,
+        },
+      ]);
+    }
+    const wrong = (
+      [
+        [date, "DATE", names[0]],
+        [tod, "TOD", names[1]],
+      ] as const
+    )
+      .filter(([a, kind]) => {
+        const n = this.temporalArgumentName(a, scope);
+        return n !== kind && n !== "unknown";
+      })
+      .map(([a, kind, param]) =>
+        this.wrongTable35Argument(nameUpper, param, kind, a.value),
+      );
+    if (wrong.length > 0) return this.refuseTable35Call(expr, wrong);
+    expr.inputOrder = names;
+    return this.elementaryTypes["DT"];
+  }
+
+  /**
+   * ADD or SUB of a date or time, and their typed names of IEC 61131-3
+   * Table 35 (`ADD_TIME`, `ADD_TOD_TIME`, `SUB_LDT_LDT`, ...): a call of a
    * row is built as `+` / `-` and has the operator's type. The result type
    * when the call is one; a typed name given other arguments is refused.
    */
   private temporalArithmeticCall(
     expr: FunctionCallExpression,
     nameUpper: string,
+    scope: Scope,
   ): IECType | undefined {
     delete expr.temporalWidenLeft;
     const typed = TABLE35_FUNCTIONS.get(nameUpper);
     if (typed === undefined && nameUpper !== "ADD" && nameUpper !== "SUB") {
       return undefined;
     }
-    if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
-    // A library FUNCTION of the name is that FUNCTION
-    const declared = this.symbolTables.lookupFunction(nameUpper);
-    if (
-      declared !== undefined &&
-      declared.libraryName !== STD_FUNCTIONS_LIBRARY
-    ) {
-      return undefined;
-    }
-    if (this.ownMethod(nameUpper)) return undefined;
+    if (!this.callsStandardName(expr, nameUpper)) return undefined;
     const args = stripEnEno(expr.arguments);
-    const named = (n: string): Argument | undefined =>
-      args.find((a) => a.name?.toUpperCase() === n);
-    const [in1, in2] = args.every((a) => a.name === undefined)
-      ? [args[0], args[1]]
-      : [named("IN1"), named("IN2")];
-    const shape =
-      args.length === 2 &&
-      !args.some((a) => a.isOutput) &&
-      in1 !== undefined &&
-      in2 !== undefined;
+    const [in1, in2] = twoInputs(args, "IN1", "IN2");
+    const shape = in1 !== undefined && in2 !== undefined;
     const nameOf = (a: Argument | undefined): string | undefined => {
       const t = a?.value.resolvedType;
       return t?.typeKind === "elementary"
@@ -8950,47 +9211,47 @@ export class TypeChecker {
       return this.elementaryTypes[long ? TABLE35_LONG[kind]! : kind];
     }
     // A typed name: each argument is its row's type (a long name also takes the short form)
-    const accepts = (n: string | undefined, kind: string): boolean =>
-      n === kind || (typed.long && n === TABLE35_LONG[kind]);
     const expected = (kind: string): string =>
       typed.long ? TABLE35_LONG[kind]! : kind;
     if (!shape) {
-      if (!this.table35Refused.has(expr)) {
-        this.table35Refused.add(expr);
-        this.addError(
-          `'${nameUpper}' takes two inputs, IN1 : ${expected(typed.in1)} and IN2 : ${expected(typed.in2)} (IEC 61131-3 Table 35)`,
-          expr.sourceSpan.startLine,
-          expr.sourceSpan.startCol,
-          expr.sourceSpan.file,
-        );
-      }
-      return undefined;
+      return this.refuseTable35Call(expr, [
+        {
+          message: `'${nameUpper}' takes two inputs, IN1 : ${expected(typed.in1)} and IN2 : ${expected(typed.in2)} (IEC 61131-3 Table 35)`,
+          at: expr,
+        },
+      ]);
     }
+    // An argument nothing gives a type (a pointer in a STRUCT) is taken as the row's
+    const typedName = (a: Argument, kind: string): string | undefined => {
+      const n = this.temporalArgumentName(a, scope);
+      return n === "unknown" ? expected(kind) : n;
+    };
+    const t1 = typedName(in1, typed.in1);
+    const t2 = typedName(in2, typed.in2);
     const wrong = [
-      { arg: in1, n: n1, kind: typed.in1, param: "IN1" },
-      { arg: in2, n: n2, kind: typed.in2, param: "IN2" },
-    ].filter((a) => !accepts(a.n, a.kind));
+      { arg: in1, n: t1, kind: typed.in1, param: "IN1" },
+      { arg: in2, n: t2, kind: typed.in2, param: "IN2" },
+    ].filter(
+      ({ n, kind }) => n !== kind && !(typed.long && n === TABLE35_LONG[kind]),
+    );
     if (wrong.length > 0) {
-      if (!this.table35Refused.has(expr)) {
-        this.table35Refused.add(expr);
-        for (const w of wrong) {
-          const t = w.arg.value.resolvedType;
-          const at = w.arg.value.sourceSpan;
-          this.addError(
-            `Argument '${w.param}' of '${nameUpper}' expects ${expected(w.kind)}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
-            at.startLine,
-            at.startCol,
-            at.file,
-          );
-        }
-      }
-      return undefined;
+      return this.refuseTable35Call(
+        expr,
+        wrong.map((w) =>
+          this.wrongTable35Argument(
+            nameUpper,
+            w.param,
+            expected(w.kind),
+            w.arg.value,
+          ),
+        ),
+      );
     }
     const kind = table35ResultKind(typed);
     expr.durationOperator = typed.operator;
     // Both arguments short under a long name: IN1 is converted first
-    if (typed.long && !LONG_TYPES.has(n1!) && !LONG_TYPES.has(n2!)) {
-      expr.temporalWidenLeft = `${n1}_TO_${TABLE35_LONG[n1!]}`;
+    if (typed.long && !LONG_TYPES.has(t1!) && !LONG_TYPES.has(t2!)) {
+      expr.temporalWidenLeft = `${t1}_TO_${TABLE35_LONG[t1!]}`;
     }
     return this.elementaryTypes[typed.long ? TABLE35_LONG[kind]! : kind];
   }
@@ -9004,7 +9265,6 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     nameUpper: string,
   ): IECType | undefined {
-    delete expr.durationOperator;
     if (nameUpper !== "MUL" && nameUpper !== "DIV") return undefined;
     if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
     if (this.ownMethod(nameUpper)) return undefined;
@@ -9056,18 +9316,7 @@ export class TypeChecker {
       return t1;
     }
     expr.durationOperator = nameUpper === "MUL" ? "*" : "/";
-    // --strict: a bit-string factor is refused, as in `t * w`
-    if (
-      this.strict &&
-      STRICT_BIT_STRINGS.has(base(t2)) &&
-      !this.strictDurationRefused.has(expr)
-    ) {
-      this.strictDurationRefused.add(expr);
-      this.addStrictError(
-        `Arithmetic on ${base(t2)} is not allowed; convert it to an integer type first`,
-        in2!.value,
-      );
-    }
+    this.checkStrictDurationFactor(expr, base(t2), in2!.value);
     return t1;
   }
 
@@ -13375,45 +13624,6 @@ export class TypeChecker {
   }
 
   /**
-   * DIV_TIME and MUL_TIME take a duration and a number: a date or time as the
-   * second argument is refused, as `/` and `*` refuse it (DIV_TIME of two
-   * values of the same type is their quotient, as `/`).
-   */
-  private refuseTemporalTimeFunction(
-    expr: FunctionCallExpression,
-    scope: Scope,
-  ): boolean {
-    const name = expr.functionName.toUpperCase();
-    if (
-      (name !== "DIV_TIME" && name !== "MUL_TIME") ||
-      expr.instance !== undefined ||
-      this.findUserFunction(name) ||
-      this.ownMethod(name)
-    ) {
-      return false;
-    }
-    const args = stripEnEno([...expr.arguments]);
-    if (args.length !== 2) return false;
-    const a = this.operandElementaryName(args[0]!.value, scope);
-    const b = this.operandElementaryName(args[1]!.value, scope);
-    if (
-      b === undefined ||
-      !TEMPORAL_ANY_NAMES.has(b) ||
-      (!TEMPORAL32_NAMES.has(b) && !TEMPORAL32_NAMES.has(a ?? "")) ||
-      (name === "DIV_TIME" && a === b)
-    ) {
-      return false;
-    }
-    this.addError(
-      `${name} takes a duration and a number: got ${a ?? "an operand"} and ${b}`,
-      expr.sourceSpan.startLine,
-      expr.sourceSpan.startCol,
-      expr.sourceSpan.file,
-    );
-    return true;
-  }
-
-  /**
    * Infer type of a unary expression.
    */
   private inferUnaryType(
@@ -13541,10 +13751,11 @@ export class TypeChecker {
     delete expr.comparisonOperator;
     const type = this.inferCallType(expr, scope);
     if (this.errors.length === errorsBefore) {
-      const sum = this.arithmeticAsOperator(expr, scope);
+      const sum =
+        this.arithmeticAsOperator(expr, scope) ??
+        this.negationAsOperator(expr, scope);
       if (sum !== undefined) return sum;
     }
-    if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
     if (this.checkTemporalFunction(expr, scope)) return undefined;
     const charType = this.charSelectionType(expr);
     if (charType === undefined) return type;
@@ -14916,7 +15127,11 @@ export class TypeChecker {
     }
     this.refuseRealModCall(expr, scope);
 
-    const temporal = this.temporalArithmeticCall(expr, nameUpper);
+    delete expr.durationOperator;
+    const temporal =
+      this.temporalArithmeticCall(expr, nameUpper, scope) ??
+      this.durationScalingCall(expr, nameUpper, scope) ??
+      this.concatDateTodCall(expr, nameUpper, scope);
     if (temporal !== undefined) {
       expr.resolvedType = temporal;
       return temporal;
@@ -14929,6 +15144,8 @@ export class TypeChecker {
     // A Table 35 refusal says what the name takes: no generic one besides
     if (
       (TABLE35_FUNCTIONS.has(nameUpper) ||
+        TABLE35_SCALING.has(nameUpper) ||
+        nameUpper === "CONCAT_DATE_TOD" ||
         nameUpper === "ADD" ||
         nameUpper === "SUB" ||
         nameUpper === "MUL" ||
@@ -40215,6 +40432,69 @@ export class TypeChecker {
     }
   }
 
+  /** Divisions already reported by {@link reportMixedSignDivision}. */
+  private mixedSignDivisionReported = new WeakSet<Expression>();
+
+  /** {@link mixedSignPair} of a `/` or MOD, a negative constant expression (`(1 - 8) / ud`) included. */
+  private mixedSignDivisionPair(
+    left: Expression,
+    right: Expression,
+  ): { unsigned: string; signed: string; at: Expression } | undefined {
+    const pair = this.mixedSignPair(left, right);
+    if (pair !== undefined) return pair;
+    for (const [constant, other] of [
+      [left, right],
+      [right, left],
+    ] as const) {
+      if ((untypedIntegerConstant(constant)?.value ?? 0n) >= 0n) continue;
+      const type = other.resolvedType;
+      const unsigned =
+        type === undefined || untypedIntegerConstant(other) !== undefined
+          ? undefined
+          : this.integerOrBitBase(type);
+      if (unsigned !== undefined && (UNSIGNED_BITS[unsigned] ?? 0) >= 32) {
+        return { unsigned, signed: "a negative constant", at: constant };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * `/` or MOD of an unsigned integer of 32 bits or more and a signed one, or
+   * a negative constant, which C++ divides unsigned: both are divided as
+   * LINT, by value for 32 bits. LINT cannot hold every ULINT or LWORD: that
+   * warns (an error under iec-3 and --strict), as the comparisons do.
+   */
+  private checkMixedSignDivision(expr: BinaryExpression): void {
+    delete expr.divideAs;
+    if (expr.operator !== "/" && expr.operator !== "MOD") return;
+    const pair = this.mixedSignDivisionPair(expr.left, expr.right);
+    if (pair === undefined) return;
+    expr.divideAs = "LINT";
+    this.reportMixedSignDivision(expr, `'${expr.operator}'`, pair);
+  }
+
+  private reportMixedSignDivision(
+    expr: Expression,
+    name: string,
+    pair: { unsigned: string; signed: string; at: Expression },
+  ): void {
+    if (
+      UNSIGNED_BITS[pair.unsigned]! < 64 ||
+      this.mixedSignDivisionReported.has(expr)
+    ) {
+      return;
+    }
+    this.mixedSignDivisionReported.add(expr);
+    const message = `${name} mixes unsigned ${pair.unsigned} and ${pair.signed}: divided as LINT, not by value; convert one of them`;
+    const at = pair.at.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
+    }
+  }
+
   /**
    * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
    * unsigned integer of 32 bits or more and a signed one: the runtime
@@ -41768,6 +42048,14 @@ export class TypeChecker {
       // Check specific type constraint
       if (param.constraint === "specific" && param.specificType) {
         const specUpper = param.specificType.toUpperCase();
+        // K of MUX is ANY_INT (IEC 61131-3 Table 32): code generation clamps a wide one
+        if (
+          nameUpper === "MUX" &&
+          param.name === "K" &&
+          this.integerBaseOf(argType) !== undefined
+        ) {
+          continue;
+        }
         if (argTypeName.toUpperCase() !== specUpper) {
           const specType = this.elementaryTypes[specUpper];
           // Allow implicit widening to the specific type
@@ -41961,6 +42249,13 @@ export class TypeChecker {
   ): void {
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
+    const selectorType = stmt.selector.resolvedType;
+    const selectorBase =
+      selectorType === undefined
+        ? undefined
+        : selectorType.typeKind === "enum"
+          ? this.enumBaseElementary(selectorType)?.name
+          : this.integerOrBitBase(selectorType);
     for (const c of stmt.cases) {
       for (const label of c.labels) {
         // A range bound that is a variable lowers to runtime comparisons
@@ -41970,6 +42265,10 @@ export class TypeChecker {
           const variable = this.refuseVariableCaseLabel(value, scope);
           this.markCaseLabelConstant(value, scope);
           if (!variable) this.refuseCalledCaseLabel(value);
+          // A `**` in a label is the integer power it is elsewhere
+          if (selectorBase !== undefined) {
+            this.markIntegerPowers(value, selectorBase);
+          }
           this.checkMixedSignLabel(stmt.selector, label, value);
           this.warnLabelOutsideSelector(stmt.selector, label, value, scope);
         }
@@ -43163,12 +43462,13 @@ export class TypeChecker {
   ): IECType | undefined {
     const operator =
       ARITHMETIC_FUNCTION_OPERATORS[expr.functionName.toUpperCase()];
+    const args = stripEnEno(expr.arguments);
     if (
       operator === undefined ||
       expr.comparisonOperator !== undefined ||
       expr.durationOperator !== undefined ||
-      expr.arguments.length < 2 ||
-      expr.arguments.some(
+      args.length < 2 ||
+      args.some(
         (a, i) =>
           a.isOutput ||
           (a.name !== undefined && a.name.toUpperCase() !== `IN${i + 1}`),
@@ -43177,8 +43477,12 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    const mixedDivision =
+      (operator === "/" || operator === "MOD") &&
+      args.length === 2 &&
+      this.mixedSignDivisionPair(args[0]!.value, args[1]!.value) !== undefined;
     const types = new Set<string>();
-    for (const { value } of expr.arguments) {
+    for (const { value } of mixedDivision ? [] : args) {
       const type = value.resolvedType;
       if (type?.typeKind !== "elementary") return undefined;
       const name = canonicalElementaryName(
@@ -43202,9 +43506,11 @@ export class TypeChecker {
     }
     // One type of 8 or 16 bits: the sum is computed in 32 bits, as `u + u` is
     const [only = ""] = types;
-    if (types.size < 2 && !/^U?S?INT$/.test(only)) return undefined;
+    if (!mixedDivision && types.size < 2 && !/^U?S?INT$/.test(only)) {
+      return undefined;
+    }
     // The operands themselves: the order they run in is known by them
-    const operands = expr.arguments.map((a) => a.value);
+    const operands = args.map((a) => a.value);
     const binary = operands.reduce(
       (left, right): Expression => ({
         kind: "BinaryExpression",
@@ -43214,6 +43520,12 @@ export class TypeChecker {
         sourceSpan: expr.sourceSpan,
       }),
     ) as BinaryExpression;
+    // A mixed-sign division is reported for the call, below
+    const chain: BinaryExpression[] = [binary];
+    while (chain.length < operands.length - 1) {
+      chain.push(chain[chain.length - 1]!.left as BinaryExpression);
+    }
+    for (const node of chain) this.mixedSignDivisionReported.add(node);
     const errors = this.errors.length;
     const warnings = this.warnings.length;
     const type = this.resolveExprType(binary, scope);
@@ -43224,6 +43536,60 @@ export class TypeChecker {
       return undefined;
     }
     expr.comparisonOperator = binary;
+    for (const node of chain) {
+      const pair =
+        node.divideAs === undefined
+          ? undefined
+          : this.mixedSignDivisionPair(node.left, node.right);
+      if (pair !== undefined) {
+        this.reportMixedSignDivision(
+          expr,
+          expr.functionName.toUpperCase(),
+          pair,
+        );
+      }
+    }
+    expr.resolvedType = type;
+    return type;
+  }
+
+  /** `NEG(u)` of an integer or bit string: built as `-u`, whose type is returned. */
+  private negationAsOperator(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    if (
+      expr.functionName.toUpperCase() !== "NEG" ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const operand = args[0];
+    if (
+      args.length !== 1 ||
+      operand === undefined ||
+      operand.isOutput ||
+      operand.value.resolvedType === undefined ||
+      this.integerOrBitBase(operand.value.resolvedType) === undefined
+    ) {
+      return undefined;
+    }
+    const negation: UnaryExpression = {
+      kind: "UnaryExpression",
+      operator: "-",
+      operand: operand.value,
+      sourceSpan: expr.sourceSpan,
+    };
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    const type = this.resolveExprType(negation, scope);
+    this.warnings.length = warnings;
+    if (this.errors.length > errors || type === undefined) {
+      this.errors.length = errors;
+      return undefined;
+    }
+    expr.comparisonOperator = negation;
     expr.resolvedType = type;
     return type;
   }

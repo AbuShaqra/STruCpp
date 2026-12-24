@@ -34,6 +34,8 @@ import { leftChain } from "../ast-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
   temporalArithmeticCpp,
+  signedCpp,
+  longTemporalCpp,
   temporalLiteralCpp,
   formatArrayType,
   formatIntegerLiteral,
@@ -41,6 +43,7 @@ import {
   isBoolLogic,
   isComparison,
   isComparisonExpr,
+  divisionOperands,
   mixedSignComparisonCpp,
   stringComparisonCpp,
   parenthesizedCpp,
@@ -1448,12 +1451,13 @@ export class TypeCodeGenerator {
     return code;
   }
 
-  /** C++ for `expr` with its operands already emitted as `left` and `right`. */
+  /** C++ for `expr` with its operands already emitted. */
   private binaryNodeToCpp(
     expr: BinaryExpression,
-    left: string,
-    right: string,
+    leftCode: string,
+    rightCode: string,
   ): string {
+    const [left, right] = divisionOperands(expr, leftCode, rightCode);
     // An integer power stored in a REAL or LREAL (markRealPowers); else a
     // constant integer power is its exact value
     if (expr.operator === "**") {
@@ -1480,6 +1484,17 @@ export class TypeCodeGenerator {
       right,
     );
     if (dated !== undefined) return dated;
+    // An LTIME times an integer wraps, as in a body
+    const integer = (e: Expression): boolean =>
+      isUntypedIntegerConstant(e) ||
+      WRAPPING_COMPUTE_TYPE[this.elementaryBase(e) ?? ""] !== undefined;
+    if (
+      expr.operator === "*" &&
+      ((temporal(expr.left) === "LTIME" && integer(expr.right)) ||
+        (temporal(expr.right) === "LTIME" && integer(expr.left)))
+    ) {
+      return longTemporalCpp("*", left, right);
+    }
 
     const opMap: Record<string, string> = {
       "+": "+",
@@ -1609,7 +1624,7 @@ export class TypeCodeGenerator {
         types = {
           typed: types.typed || right.typed,
           integers: types.integers && right.integers,
-          wide: types.wide || right.wide,
+          wide: types.wide || right.wide || b.divideAs !== undefined,
         };
         this.operandTypesCache.set(b, types);
       }
@@ -1729,12 +1744,6 @@ export class TypeCodeGenerator {
       return this.notToCpp(expr.operand, operand, expr.unsignedNot);
     }
 
-    const opMap: Record<string, string> = {
-      NOT: "!",
-      "-": "-",
-      "+": "+",
-    };
-
     const computed =
       expr.operator === "-"
         ? (expr.signedNegation ?? this.computeType(expr.operand))
@@ -1742,8 +1751,7 @@ export class TypeCodeGenerator {
     if (computed !== undefined && expr.operand.kind !== "LiteralExpression") {
       return `strucpp::iec_neg<${computed}_t>(${operand})`;
     }
-    const cppOp = opMap[expr.operator] ?? expr.operator;
-    return `${cppOp}${operand}`;
+    return signedCpp(expr.operator, operand);
   }
 
   /** `-9223372036854775808` as a C++ constant expression: its magnitude needs unsigned. */

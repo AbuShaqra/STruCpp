@@ -1090,6 +1090,8 @@ export interface BinaryExpression extends TypedNode {
   compareAs?: string;
   /** Set by the type checker on a comparison of a 64-bit unsigned integer and a signed one: the unsigned operand; both compare by value through `iec_cmp_*`. */
   compareByValue?: "left" | "right";
+  /** Set by the type checker on `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are divided in. */
+  divideAs?: "LINT";
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
@@ -1162,10 +1164,12 @@ export interface FunctionCallExpression extends TypedNode {
   integerAsLreal?: true;
   /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
   unsignedAbs?: "UDINT" | "ULINT";
-  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, built as this operator. */
-  comparisonOperator?: BinaryExpression;
+  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, or NEG of an integer, built as this operator. */
+  comparisonOperator?: BinaryExpression | UnaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
+  /** Set by the type checker: the names of a runtime function's inputs in its C++ order (CONCAT_DATE_TOD). */
+  inputOrder?: readonly string[];
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
   temporalWidenLeft?: string;
   /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
