@@ -165,15 +165,18 @@ export class STParser extends CstParser {
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
     this.SUBRULE(this.identifierOrKeyword);
-    this.CONSUME(tokens.Colon);
-    // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
-        ALT: (): CstNode => this.SUBRULE(this.arrayType),
-      },
-      { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
-    ]);
+    // Ed. 3: a FUNCTION may have no result
+    if (this.RECORDING_PHASE || !this.isFunctionWithoutResult()) {
+      this.CONSUME(tokens.Colon);
+      // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
+      this.OR([
+        {
+          GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+          ALT: (): CstNode => this.SUBRULE(this.arrayType),
+        },
+        { ALT: () => this.SUBRULE(this.dataTypeOrSubrange) },
+      ]);
+    }
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -1895,6 +1898,30 @@ export class STParser extends CstParser {
       t === tokens.VAR_TEMP ||
       t === tokens.VAR_STAT
     );
+  }
+
+  /** After `FUNCTION F`: no `:` and no type with its `:` forgotten (`FUNCTION F INT`). */
+  private isFunctionWithoutResult(): boolean {
+    const next = this.LA(1).tokenType;
+    if (next === tokens.Colon || next === EOF) return false;
+    if (this.isVarBlockAhead() || next === tokens.END_FUNCTION) return true;
+    if (!this.isIdentifierToken(next)) {
+      return ![
+        tokens.ARRAY,
+        tokens.POINTER,
+        tokens.REF_TO,
+        tokens.REFERENCE_TO,
+      ].includes(next);
+    }
+    return [
+      tokens.Assign,
+      tokens.LParen,
+      tokens.LBracket,
+      tokens.Dot,
+      tokens.Caret,
+      tokens.RefAssign,
+      tokens.AssignAttempt,
+    ].includes(this.LA(2).tokenType);
   }
 
   /** True when the token after a candidate name continues a statement using it (not a declaration). */

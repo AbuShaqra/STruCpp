@@ -234,6 +234,32 @@ r := f.n * 100000 + f.m * 10000 + f.a * 1000 + f.p * 100 + f.k * 10 + f.j;`,
     expected: "333333",
     options: [TC],
   },
+  {
+    name: "a FUNCTION without a result, with every kind of parameter and EN/ENO",
+    source: `VAR_GLOBAL g : INT; END_VAR
+FUNCTION F
+VAR_INPUT a : INT; b : INT := 5; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_IN_OUT io : INT; END_VAR
+VAR t : INT; END_VAR
+t := a + b; o := t; io := io + t;
+IF a > 3 THEN RETURN; END_IF;
+io := io + 100;
+END_FUNCTION
+FUNCTION Up g := g + 1; END_FUNCTION
+FUNCTION Nothing END_FUNCTION
+${main(
+  "r : DINT; x : INT; y : INT; ok : BOOL;",
+  `y := 0; g := 0;
+F(a := 1, io := y, o => x); F(a := 4, b := 1, io := y);
+F(EN := FALSE, a := 1, io := y, ENO => ok);
+IF NOT ok THEN y := y + 1000; END_IF;
+Up(); Up(); Nothing();
+r := y * 10 + g;`,
+)}`,
+    expected: "11112",
+    options: [iec(), DEFAULT, TC],
+  },
 ];
 
 describe.skipIf(!hasGpp)("dialect checks: programs that run", () => {
@@ -424,8 +450,8 @@ ${main(
 CASE k OF E#B + 1: ; E#A: ; END_CASE;`,
 )}`;
     expect(errorsOf(source, DEFAULT)).toEqual([
-      "4:21 CASE label of type F does not match the selector of type E",
-      "5:22 CASE label of type E does not match the selector of type INT",
+      "4:21 CASE label of type F does not match the selector of type E (accepted with the feature enum_conversions)",
+      "5:22 CASE label of type E does not match the selector of type INT (accepted with the feature enum_as_number)",
     ]);
   });
 
@@ -478,7 +504,9 @@ ${main("x : E;", `FOR x := ${start} TO C DO ; END_FOR;`)}`;
         "4:1 FOR control variable 'x' must be an integer type, got E",
       );
     }
-    expect(errorsOf(loop("FA"), DEFAULT)[0]).toBe("4:10 Cannot assign F to E");
+    expect(errorsOf(loop("FA"), DEFAULT)[0]).toBe(
+      "4:10 Cannot assign F to E (accepted with the feature enum_conversions)",
+    );
   });
 
   it("asks for trailing_enum_commas in a test file too", () => {
@@ -544,5 +572,82 @@ END_TEST
         "t.st",
       ).errors.map((e) => e.message),
     ).toEqual([`R_EDGE ${place}`]);
+  });
+
+  it("refuses the value of a FUNCTION without a result", () => {
+    const fn = "FUNCTION F VAR_INPUT a : INT; END_VAR ; END_FUNCTION\n";
+    const value = "FUNCTION 'F' returns no value: call it as a statement";
+    const cases: Array<[string, string[]]> = [
+      ["b := F(1);", ["4:6"]],
+      ["r := 1 + F(1);", ["4:10"]],
+      ["r := ABS(F(1));", ["4:10"]],
+      ["IF F(1) THEN ; END_IF;", ["4:4"]],
+      ["b := F(1) = F(2);", ["4:6", "4:13"]],
+    ];
+    for (const [body, at] of cases) {
+      expect(errorsOf(fn + main("r : INT; b : BOOL;", body), iec())).toEqual(
+        at.map((p) => `${p} ${value}`),
+      );
+    }
+    expect(errorsOf(fn + main("b : BOOL := F(1);", ";"), DEFAULT)).toEqual([
+      `3:17 ${value}`,
+    ]);
+  });
+
+  it("refuses the name of a FUNCTION or METHOD without a result as a variable", () => {
+    expect(
+      errorsOf(
+        `FUNCTION F VAR x : INT; END_VAR x := F; END_FUNCTION
+FUNCTION_BLOCK K METHOD M M := 1; END_METHOD END_FUNCTION_BLOCK
+`,
+        iec(),
+      ),
+    ).toEqual([
+      "1:38 FUNCTION 'F' has no result type: its name holds no value",
+      "2:27 METHOD 'M' has no result type: its name holds no value",
+    ]);
+  });
+
+  it("still misses a forgotten : before a result type, and knows no VOID", () => {
+    expect(
+      errorsOf("FUNCTION F INT VAR a : INT; END_VAR ; END_FUNCTION", iec())[0],
+    ).toBe("1:12 Expected `Colon`, found identifier `INT`.");
+    expect(
+      errorsOf("FUNCTION F : VOID VAR a : INT; END_VAR ; END_FUNCTION", iec()),
+    ).toEqual(["1:14 Undefined type 'VOID' in FUNCTION 'F' return type"]);
+  });
+
+  it("keeps edge inputs and missing results in a library's archive", () => {
+    const { archive, errors } = compileStlib(
+      [
+        {
+          fileName: "a.st",
+          source: `FUNCTION F VAR_INPUT a : INT; END_VAR ; END_FUNCTION
+FUNCTION_BLOCK LB
+VAR_INPUT x : BOOL R_EDGE; END_VAR
+VAR_OUTPUT n : INT; END_VAR
+IF x THEN n := n + 1; END_IF;
+END_FUNCTION_BLOCK
+`,
+        },
+      ],
+      { name: "lb", version: "1.0.0", namespace: "lb" },
+    );
+    expect(errors).toEqual([]);
+    const options = { libraries: [archive] };
+    const derived = `FUNCTION_BLOCK D EXTENDS LB
+VAR_OUTPUT k : BOOL; END_VAR
+SUPER^(); k := x;
+END_FUNCTION_BLOCK
+`;
+    const built = compile(
+      derived + main("d : D;", "F(1); d(x := TRUE);"),
+      options,
+    );
+    expect(built.errors).toEqual([]);
+    expect(built.cppCode).toMatch(/K = __EDGE_X/);
+    expect(errorsOf(main("b : BOOL;", "b := F(1);"), options)).toEqual([
+      "3:6 FUNCTION 'F' returns no value: call it as a statement",
+    ]);
   });
 });

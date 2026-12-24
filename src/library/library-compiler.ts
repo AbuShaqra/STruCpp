@@ -1539,6 +1539,7 @@ function buildLibraryManifest(
               {
                 name: fn.name,
                 returnType: fn.returnType.name,
+                ...(fn.noResult === true ? { noResult: true as const } : {}),
                 ...returnShape(fn.returnType),
                 ...recordedEffects(
                   input.result.pouEffects,

@@ -310,6 +310,9 @@ function overrideMismatch(
       ) {
         return `it returns ${u.returnType}, not ${r.returnType}`;
       }
+      if (r.noResult !== u.noResult) {
+        return `it has ${u.noResult === true ? "no" : "a"} result, the library's has ${r.noResult === true ? "none" : "one"}`;
+      }
       return paramsMismatch("", r.parameters, u.parameters);
     }
     case "type": {

@@ -844,6 +844,7 @@ export function registerLibrarySymbols(
                 }
               : {}),
         },
+        ...(fn.noResult === true ? { noResult: true as const } : {}),
         varBlocks: [],
         body: [],
       },

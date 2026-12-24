@@ -676,11 +676,11 @@ export class ASTBuilder {
     } else if (dataTypeNode) {
       returnType = this.buildResultType(dataTypeNode);
     } else {
-      // Fallback to VOID if no return type specified
+      // No result (Ed. 3): the C++ function gives a BOOL no ST reads
       returnType = {
         kind: "TypeReference",
         sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
+        name: "BOOL",
         isReference: false,
         referenceKind: "none",
       };
@@ -707,6 +707,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       returnType,
+      ...(children.Colon === undefined ? { noResult: true as const } : {}),
       varBlocks,
       body,
     };

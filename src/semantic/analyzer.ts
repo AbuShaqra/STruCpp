@@ -881,6 +881,7 @@ export class SemanticAnalyzer {
     this.qualifyValuesNamedAsTypes(ast);
     this.validateProgramMethodFeature(ast);
     this.validateInterfaceProperties(ast);
+    this.refuseMissingResults(ast);
     this.validateVendorFormFeatures(ast);
     this.warnIec3Forms(ast);
     this.validatePostfixEnumBases(ast);
@@ -2212,6 +2213,66 @@ export class SemanticAnalyzer {
    * A PROPERTY in an INTERFACE needs the feature property. With it on, each
    * prototype declares GET and/or SET, and an accessor has no body.
    */
+  /** `F := x` and `x := F` in a FUNCTION or METHOD F without a result type. */
+  private refuseMissingResults(ast: CompilationUnit): void {
+    const check = (
+      what: string,
+      pou: { name: string; varBlocks: VarBlock[]; body: Statement[] },
+      members: readonly VarBlock[] = [],
+    ): void => {
+      const upper = pou.name.toUpperCase();
+      const declared = [...pou.varBlocks, ...members].some((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+      );
+      if (declared) return;
+      for (const statement of pou.body) {
+        walkAST(statement, (node) => {
+          if (node.kind !== "VariableExpression") return;
+          const { name, globalDot, sourceSpan } = node as VariableExpression;
+          if (name.toUpperCase() !== upper || globalDot !== undefined) return;
+          this.addError(
+            `${what} '${pou.name}' has no result type: its name holds no value`,
+            sourceSpan.startLine,
+            sourceSpan.startCol,
+            sourceSpan.file,
+          );
+        });
+      }
+    };
+    for (const fn of ast.functions) {
+      if (fn.noResult === true) check("FUNCTION", fn);
+    }
+    const blocks = new Map(
+      ast.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
+    );
+    for (const owner of [...ast.functionBlocks, ...ast.programs]) {
+      const members = [...owner.varBlocks];
+      const seen = new Set<FunctionBlockDeclaration>();
+      let base =
+        owner.kind === "FunctionBlockDeclaration" ? owner.extends : undefined;
+      while (base !== undefined) {
+        const fb = blocks.get(base.toUpperCase());
+        if (fb === undefined || seen.has(fb)) break;
+        seen.add(fb);
+        members.push(...fb.varBlocks);
+        base = fb.extends;
+      }
+      // A library's base may have a member of the name
+      if (base !== undefined) continue;
+      for (const method of owner.methods) {
+        if (
+          method.returnType === undefined &&
+          method.fromAction !== true &&
+          method.fromAccessor !== true
+        ) {
+          check("METHOD", method, members);
+        }
+      }
+    }
+  }
+
   private validateInterfaceProperties(ast: CompilationUnit): void {
     for (const iface of ast.interfaces) {
       if (iface.library !== undefined) continue;
@@ -9376,7 +9437,7 @@ export class SemanticAnalyzer {
     this.requireReferenceFeatures(typeRef);
 
     // Skip empty or VOID type names
-    if (!typeRef.name || typeRef.name.toUpperCase() === "VOID") return;
+    if (!typeRef.name) return;
 
     // For inline arrays, validate the element type instead
     const nameToCheck = typeRef.elementTypeName ?? typeRef.name;

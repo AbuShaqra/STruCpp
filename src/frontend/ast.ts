@@ -235,6 +235,8 @@ export interface FunctionDeclaration extends ASTNode {
   kind: "FunctionDeclaration";
   name: string;
   returnType: TypeReference;
+  /** `FUNCTION F VAR_INPUT ...`: it has no result. `returnType` is a BOOL the C++ function gives and no ST reads. */
+  noResult?: true;
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];

@@ -5727,8 +5727,7 @@ export class TypeChecker {
         return this.inferUnaryType(expr, scope);
       case "FunctionCallExpression": {
         const type = this.inferFunctionCallType(expr, scope);
-        this.refuseValuelessMethodCall(expr, scope);
-        return type;
+        return this.refuseValuelessMethodCall(expr, scope) ? undefined : type;
       }
       case "MethodCallExpression": {
         const type = this.inferMethodCallType(expr, scope);
@@ -39303,28 +39302,29 @@ export class TypeChecker {
   private statementCalls = new WeakSet<
     FunctionCallExpression | MethodCallExpression
   >();
-  /** Calls already checked by refuseValuelessMethodCall. */
-  private checkedValuelessCalls = new WeakSet<Expression>();
+  /** Calls already checked by refuseValuelessMethodCall: whether a FUNCTION without a result was refused. */
+  private checkedValuelessCalls = new WeakMap<Expression, boolean>();
 
   /**
    * `x := M(k := 2)`: a METHOD without a result type, or an ACTION, called
    * as a value (own, inherited, a library base's or an instance's); g++
-   * refused the `void`.
+   * refused the `void`. True for a refused FUNCTION without a result.
    */
   private refuseValuelessMethodCall(
     expr: FunctionCallExpression | MethodCallExpression,
     scope: Scope,
-  ): void {
-    if (this.statementCalls.has(expr)) return;
-    if (this.checkedValuelessCalls.has(expr)) return;
-    this.checkedValuelessCalls.add(expr);
+  ): boolean {
+    if (this.statementCalls.has(expr)) return false;
+    const checked = this.checkedValuelessCalls.get(expr);
+    if (checked !== undefined) return checked;
+    this.checkedValuelessCalls.set(expr, false);
     let method: MethodDeclaration | undefined;
     let name: string;
     if (expr.kind === "MethodCallExpression") {
       method = this.calledMethods.get(expr);
       name = expr.methodName;
     } else {
-      if (expr.instance !== undefined) return;
+      if (expr.instance !== undefined) return false;
       name = expr.functionName;
       const parts = name.split(".");
       method =
@@ -39334,13 +39334,29 @@ export class TypeChecker {
             ? this.dottedMethodAnywhere(name, scope)
             : this.ownMethod(name);
     }
-    if (method === undefined || method.returnType !== undefined) return;
+    if (method === undefined && expr.kind === "FunctionCallExpression") {
+      const fn =
+        this.findUserFunction(name) ??
+        this.symbolTables.lookupFunction(name)?.declaration;
+      if (fn?.noResult === true) {
+        this.checkedValuelessCalls.set(expr, true);
+        delete expr.resolvedType;
+        this.addError(
+          `FUNCTION '${fn.name}' returns no value: call it as a statement`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
+      return fn?.noResult === true;
+    }
+    if (method === undefined || method.returnType !== undefined) return false;
     if (
       !this.strict &&
       hasFeature(this.features, FEATURES.void_call_results) &&
       this.methodFirstOutput(method) !== undefined
     ) {
-      return;
+      return false;
     }
     this.addError(
       `${method.fromAction === true ? "ACTION" : "METHOD"} '${method.name}' returns no value: call it as a statement`,
@@ -39348,6 +39364,7 @@ export class TypeChecker {
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
+    return false;
   }
   /** PROGRAM body calls used as a value or condition (no result). */
   private checkedProgramCallValues = new WeakSet<
