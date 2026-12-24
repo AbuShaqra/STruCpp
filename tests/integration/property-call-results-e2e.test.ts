@@ -171,6 +171,83 @@ int main() {
     ).toEqual(expected);
   });
 
+  it("gives the result under its own name a type", () => {
+    // `Prg` has a PROGRAM's name
+    const results = ["Fi", "Fr", "Mi", "Mr", "Prg"];
+    const size = results.length * CASES.length;
+    const pou = (kind: string, name: string, r: number): string => {
+      const byReference = name.endsWith("r");
+      return `${kind} ${name} : ${byReference ? "REFERENCE TO FB_X" : "I_X"}
+VAR_IN_OUT _x : FB_X; out : ARRAY[0..${size - 1}] OF STRING; END_VAR
+VAR b : BOOL; i : INT; s : STRING; END_VAR
+${name} ${byReference ? "REF=" : ":="} _x;
+${CASES.map(
+  ([, code], c) =>
+    `b := FALSE; s := ''; ${code.replaceAll("@", name)} IF b THEN s := 'TRUE'; END_IF out[${r * CASES.length + c}] := s;`,
+).join("\n")}
+END_${kind}`;
+    };
+    const result = compile(
+      `${DECLARATIONS}
+END_FUNCTION_BLOCK
+${pou("FUNCTION", "Fi", 0)}
+${pou("FUNCTION", "Fr", 1)}
+FUNCTION_BLOCK FB_M
+${pou("METHOD", "Mi", 2)}
+${pou("METHOD", "Mr", 3)}
+${pou("METHOD", "Prg", 4)}
+END_FUNCTION_BLOCK
+${PROGRAMS}
+PROGRAM Main
+VAR m : FB_M; x : FB_X; out : ARRAY[0..${size - 1}] OF STRING; END_VAR
+Fi(x, out); Fr(x, out); m.Mi(x, out); m.Mr(x, out); m.Prg(x, out);
+END_PROGRAM
+`,
+      { ...TWINCAT_PROFILE, headerFileName: "generated.hpp" },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const output = compileAndRunStandalone({
+      tempDir: dir,
+      pchPath: pch,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "propcall_result",
+      mainCode: `#include "generated.hpp"
+#include <iostream>
+int main() {
+  static strucpp::Program_MAIN prog;
+  prog.run();
+  for (int i = 0; i < ${size}; i++) std::cout << prog.OUT[i].get().c_str() << "\\n";
+}
+`,
+    });
+    expect(output.split(/\r?\n/).slice(0, size)).toEqual(
+      results.flatMap(() => CASES.map(([, , value]) => value)),
+    );
+  });
+
+  it("checks a call on the result under its own name", () => {
+    const messages = (code: string): string[] =>
+      compile(
+        `${DECLARATIONS}
+METHOD Val : REFERENCE TO FB_X Val REF= _x; ${code} END_METHOD
+Val();
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : FB_H; END_VAR h(); END_PROGRAM`,
+        TWINCAT_PROFILE,
+      ).errors.map((e) => e.message);
+    for (const call of [
+      "Add('text')",
+      "Add(z := 1)",
+      "Missing()",
+      "Clear().Missing()",
+    ]) {
+      const expected = messages(`_x.${call};`);
+      expect([call, expected.length]).toEqual([call, 1]);
+      expect([call, messages(`Val.${call};`)]).toEqual([call, expected]);
+    }
+  });
+
   it("checks the call as one on a variable", () => {
     const messages = (body: string): string[] =>
       compile(
