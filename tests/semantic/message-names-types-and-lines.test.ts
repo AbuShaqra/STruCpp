@@ -128,3 +128,24 @@ END_PROGRAM`);
     expect(of("r ** t")).toEqual(["Operator '**' does not apply to TIME"]);
   });
 });
+
+describe("STRING into a pointer alias", () => {
+  it("suggests ADR as for a plain POINTER TO", () => {
+    expect(
+      messagesOf(`TYPE Ps : POINTER TO STRING; Pw : POINTER TO WSTRING; Pt : POINTER TO TIME; END_TYPE
+PROGRAM I
+VAR p : Ps; q : POINTER TO STRING; w : Pw; ws : WSTRING; s : STRING; pt : Pt; t : TIME; END_VAR
+p := s;
+q := s;
+w := ws;
+pt := t;
+p := ADR(s);
+END_PROGRAM`),
+    ).toEqual([
+      "Cannot assign STRING to Ps: take the variable's address with ADR(...)",
+      "Cannot assign STRING to POINTER TO STRING: take the variable's address with ADR(...)",
+      "Cannot assign WSTRING to Pw: take the variable's address with ADR(...)",
+      "Cannot assign TIME to Pt",
+    ]);
+  });
+});

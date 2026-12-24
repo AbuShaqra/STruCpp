@@ -33877,7 +33877,7 @@ export class TypeChecker {
     if (!NO_ADDRESS_VALUES.has(base)) return false;
     const span = value.sourceSpan;
     this.addError(
-      `Cannot assign ${base} to ${alias.toUpperCase()}`,
+      `Cannot assign ${base} to ${alias.toUpperCase()}${isStringBase(base) ? ": take the variable's address with ADR(...)" : ""}`,
       span.startLine,
       span.startCol,
       span.file,
