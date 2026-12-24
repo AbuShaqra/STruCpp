@@ -265,11 +265,25 @@ TEST 'controller uses sensor'
 END_TEST
 ```
 
-`MOCK instance` prevents the FB's body from executing but preserves its output values and tracks call count. What it names is an instance as any statement would write it: a variable, a member (`MOCK config.device.sensor`), an element, also with a computed index (`MOCK a[i]`, `MOCK ctrl.axes[1]`), a dereference (`MOCK p^`) or a `REFERENCE TO`. An index outside the bounds is a run-time fault. Anything but an instance is refused, a whole ARRAY included (`MOCK takes an instance of a FUNCTION_BLOCK; 'b' is an ARRAY`). A test follows the member access rule of any code outside a function block (inputs written, outputs read, `VAR PUBLIC` sections; see the FUNCTION_BLOCK row of [IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)), with one exception: it may reach an instance it MOCKs, and the instances on the path to it, even when they are internal (`MOCK ctrl.sensor; ASSERT_EQ(ctrl.sensor.value, 0);`). Members of the mocked instance itself follow the normal rule.
+`MOCK instance` prevents the FB's body from executing but preserves its output values and tracks call count. What it names is an instance as any statement would write it: a variable, a member (`MOCK config.device.sensor`), an element, also with a computed index (`MOCK a[i]`, `MOCK ctrl.axes[1]`), a dereference (`MOCK p^`) or a `REFERENCE TO`. An index outside the bounds is a run-time fault. Anything but an instance is refused, a whole ARRAY included (`MOCK takes an instance of a FUNCTION_BLOCK; 'b' is an ARRAY`). A test follows the member access rule of any code outside a function block (inputs written, outputs read, `VAR PUBLIC` sections; see the FUNCTION_BLOCK row of [IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)), with one exception: it may reach an instance it MOCKs, and the instances on the path to it, even when they are internal (`MOCK ctrl.sensor; ASSERT_EQ(ctrl.sensor.value, 0);`). Members of the mocked instance itself follow the normal rule, except that its outputs can be set.
+
+After `MOCK instance`, a TEST or SETUP gives the instance's `VAR_OUTPUT`s the values the code under test is to read, with a plain assignment:
+
+```
+TEST 'controller reads the sensor'
+VAR ctrl : Controller; END_VAR
+    MOCK ctrl.sensor;
+    ctrl.sensor.value := 80;
+    ctrl();
+    ASSERT_TRUE(ctrl.alarm);
+END_TEST
+```
+
+The `MOCK` stands before the assignment, in the same test or in SETUP, and names the instance as the assignment does; `MOCK a[i]` opens every element of `a` for this check, `MOCK a[1]` only that one. Without it the assignment is an error (`'value' is a VAR_OUTPUT of FUNCTION_BLOCK 'Sensor'; from outside it can be read, not written; a test sets it after 'MOCK ctrl.sensor'`), as it is in a TEARDOWN and as the target of a call's output (`F(x => ctrl.sensor.value)`). An output set this way on an instance that outlives the test (a global, a member of `MAIN`) has its former value again when the next test starts.
 
 A mock belongs to the test that set it. An instance that outlives the test (a global, or a member of the one instance
 of a PROGRAM such as `MAIN.fa`) is no longer mocked when the next test starts, and its call count starts from 0 again; its
-variables keep their values, as every global's do. A `MOCK` in SETUP holds for each test of the file.
+variables keep their values, as every global's do, but for the outputs a test set by assignment. A `MOCK` in SETUP holds for each test of the file.
 
 The mock statements may stand inside `IF`, `CASE`, `FOR`, `WHILE` or `REPEAT` in a TEST or SETUP body, as assertions may, and act when they run:
 

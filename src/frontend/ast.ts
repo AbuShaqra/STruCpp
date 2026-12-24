@@ -926,6 +926,12 @@ export interface AssignmentStatement extends ASTNode {
   setReset?: "S" | "R";
   /** `target ?= value;` (Ed. 3 6.6.6.7): NULL when the instance does not fit. */
   attempt?: true;
+  /**
+   * Set by the analyzer in a test file: the store is into a VAR_OUTPUT of an
+   * instance the test MOCKs: the count of the target's steps that lead to it,
+   * and whether it is a REFERENCE TO, whose own binding the store leaves.
+   */
+  mockedOutput?: { steps: number; reference: boolean };
   /** Set by the type checker on an attempt: the interface, or the block of the REF_TO, it casts to. */
   attemptType?: { name: string; referenceKind: "none" | "ref_to" };
 }

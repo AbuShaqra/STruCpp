@@ -627,6 +627,9 @@ This file is the summary; that file is the detail.
   - **15B test framework, checks:** MOCK takes elements and pointers (`MOCK a[1]`, `MOCK p^`) and stands at any depth of a body; VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT
     and VAR_GLOBAL in a TEST or SETUP are errors; unknown options, `-O2` in one word too, and `--test` without a TEST stop the run. Open: a TEST may reach PRIVATE
     members (seems intended) and `PRG(1, 2, 3)` of a PROGRAM with one input passes.
+    After `MOCK x` a TEST or SETUP assigns to x's VAR_OUTPUTs (user, 2026-12-24; test files only, no switch): `checkTestMemberAccess` marks the store
+    (`mockedOutput`), without the MOCK the error suggests it. `MockOutputs` (`iec_mock.hpp`) puts the former value back when the next test starts, unless the
+    instance is gone. The order is checked as written: a MOCK in an `IF` that does not run still opens the outputs.
   - **6D rules of object orientation** (`oop-rules.ts`): `SUPER()` runs once and in the body only (`SUPER^()` is free), too many arguments, another parameter name in
     an OVERRIDE, and a METHOD and a PROPERTY of one name are errors; under `iec-3` OVERRIDE is required and a METHOD without a specifier is PROTECTED. New switch
     `property_over_method`, TwinCAT only: a PROPERTY may hide an inherited METHOD. Open: `k(4)` by position is taken in the TwinCAT set, where TwinCAT refuses it
@@ -792,6 +795,9 @@ This file is the summary; that file is the detail.
   `+` and `-` included. A ULINT or LWORD divided by a signed operand goes by value (`divideByValue`, `iec_quotient`), in the TwinCAT set as LINT; a constant that is not negative divides it without a message, in the TwinCAT set only a literal does.
   AND, OR and XOR of an unsigned operand of up to 32 bits and a signed one are unsigned in the TwinCAT set (`markUnsignedBitwise`). SHR, ROL and ROR of a USINT or UINT sum work in the width of its type in
   every set (ROL and ROR of one failed in g++), SHL keeps 32 bits. Left: TwinCAT's ROL of a wrapped sum leaves bits above the type's width in a LINT; comparisons stay by value.
+  The warning of an unsigned difference as a FOR's end stays away where the code before the loop proves it is not below 0 (`for-count-guards.ts`: enclosing
+  IF, ELSE, WHILE, an IF that leaves, an assigned constant, any quotient of SIZEOFs) and nothing stores to its variables in between. Open: a FOR over a member,
+  element or `p^` never gets the warning (its header is not typed); `IF n < 1 THEN n := 1; END_IF` before the loop is not read as a proof.
   New switch `unsigned_abs`, TwinCAT only: ABS of an unsigned difference leaves it unchanged as 32 bits (4294967096 for 100 - 300 of UINTs); by default it is
   200, and of constants in every set. `CASE NOT e OF` of an enumeration (`unsigned_not`) selects by the unsigned number: `NOT ES.e7` of a
   SINT base is 248, not -8 (`unsignedNotSelector`), also in a sum with it. CTU, CTD and CTUD: switch `word_counters`, below. Test `mixed-sign-selection-e2e.test.ts`.

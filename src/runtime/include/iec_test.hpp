@@ -597,9 +597,10 @@ class TestRunner {
     bool json_mode_ = false;
     bool progress_ = false;
 
-    /** What every test starts from: the clock at zero, no instance mocked. */
+    /** What every test starts from: the clock at zero, no instance mocked, no output a test set. */
     static void start_test() {
         __CURRENT_TIME_NS = 0;
+        MockOutputs::instance().restore();
         ++mock_test_number();
     }
 
