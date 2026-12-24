@@ -7926,9 +7926,9 @@ export class CodeGenerator {
         })
         .join(", ");
       this.emitHeader(`    explicit ${className}(${params});`);
-    } else {
-      this.emitHeader(`    ${className}();`);
+      this.emitHeader("    // A variable of this PROGRAM type");
     }
+    this.emitHeader(`    ${className}();`);
     this.emitHeader("");
     this.emitHeader("    // Run program");
     this.emitHeader("    void run() override;");
@@ -8074,6 +8074,9 @@ export class CodeGenerator {
       this.emitProgramFbInit(prog, astProg);
 
       this.emit("}");
+      this.emit(
+        `Program_${prog.name}::Program_${prog.name}() : Program_${prog.name}(${this.externalGlobalAddresses(prog.varExternal)}) {}`,
+      );
     } else {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
@@ -9089,8 +9092,18 @@ export class CodeGenerator {
     if (!prog) return undefined;
     const externals = this.collectFBExternals(prog);
     if (externals.length === 0) return undefined;
+    return this.externalGlobalAddresses(externals);
+  }
+
+  /** Constructor arguments: the address of each global, qualified so that no class member hides it. */
+  private externalGlobalAddresses(
+    externals: readonly { name: string }[],
+  ): string {
+    const ns = this.projectModel
+      ? getProjectNamespace(this.projectModel)
+      : "strucpp";
     return externals
-      .map((e) => `&strucpp::${globalCppName(e.name)}`)
+      .map((ext) => `&${ns}::${globalCppName(ext.name)}`)
       .join(", ");
   }
 
@@ -9314,10 +9327,9 @@ export class CodeGenerator {
         );
       } else if (prog && prog.varExternal.length > 0) {
         // Pass a pointer to each canonical GlobalVar<V> member.
-        const args = prog.varExternal
-          .map((ext) => `&${globalCppName(ext.name)}`)
-          .join(", ");
-        inits.push(`${inst.instanceName}(${args})`);
+        inits.push(
+          `${instanceMemberName(inst)}(${this.externalGlobalAddresses(prog.varExternal)})`,
+        );
       } else {
         inits.push(`${instanceMemberName(inst)}()`);
       }
