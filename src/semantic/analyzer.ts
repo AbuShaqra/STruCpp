@@ -147,6 +147,7 @@ import {
   LIBRARY_STRUCT,
   LIBRARY_STRUCT_RENAMED,
   ownFields,
+  shareInheritedDefaults,
 } from "./struct-extends.js";
 import {
   isUnionDefinition,
@@ -927,7 +928,10 @@ export class SemanticAnalyzer {
     }
     this.typeChecker.classifyInitializers(ast);
     this.validateInitializerShapes(ast);
-    completePartialInitializers(ast);
+    completePartialInitializers(ast, (owner, member) =>
+      this.typeChecker.initializedMemberType(owner, member),
+    );
+    shareInheritedDefaults(ast);
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
@@ -4427,7 +4431,6 @@ export class SemanticAnalyzer {
       depth === 0 &&
       elementArray !== undefined &&
       shape.dims.length > 1 &&
-      shape.dims.length <= 3 &&
       literal.listForm === "flat" &&
       literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
     ) {
@@ -12986,6 +12989,7 @@ export class SemanticAnalyzer {
       );
       this.checkTestOutputBindings(tc.body, testScope, sourceAst);
       this.checkTestAddressStores(tc.varBlocks, tc.body, testScope, sourceAst);
+      this.completeTestLists(tc.varBlocks, testScope, testFile, sourceAst);
       this.checkTestStructComparisons(
         [...tc.varBlocks, ...tc.body],
         testScope,
@@ -13037,6 +13041,12 @@ export class SemanticAnalyzer {
         testFile.setup.varBlocks,
         [...testFile.setup.body, ...(testFile.teardown?.body ?? [])],
         setupScope,
+        sourceAst,
+      );
+      this.completeTestLists(
+        testFile.setup.varBlocks,
+        setupScope,
+        testFile,
         sourceAst,
       );
     }
@@ -13320,10 +13330,27 @@ export class SemanticAnalyzer {
     );
     this.errors.push(...found.errors);
     this.warnings.push(...found.warnings);
+  }
+
+  /** The ARRAY initializers of a test's VARs, classified and completed as a POU's. */
+  private completeTestLists(
+    varBlocks: readonly VarBlock[],
+    scope: Scope,
+    testFile: TestFile,
+    sourceAst: CompilationUnit | undefined,
+  ): void {
     if (sourceAst === undefined) return;
+    const inlineTypes = testFile.inlineTypes ?? [];
+    const checker = new TypeChecker(this.symbolTables, this.stdRegistry);
+    checker.useUnit(
+      inlineTypes.length === 0
+        ? sourceAst
+        : { ...sourceAst, types: [...sourceAst.types, ...inlineTypes] },
+    );
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
-        completeTestInitializer(decl, sourceAst);
+        checker.classifyInitializer(decl, scope);
+        completeTestInitializer(decl, sourceAst, inlineTypes);
       }
     }
   }

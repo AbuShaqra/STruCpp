@@ -4453,6 +4453,8 @@ export class CodeGenerator {
             this.enumTypeMembers.has(n) && this.libraryEnumTypeNames.has(n),
         ),
       ),
+      beforeStruct: (def): string[] =>
+        def.fields.flatMap((f) => this.defaultPrototype(f.initialValue) ?? []),
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
       libraryStruct: (t, library): LibraryStruct | undefined =>
@@ -6060,23 +6062,26 @@ export class CodeGenerator {
       for (const block of varBlocks) {
         if (block.blockType !== "VAR_INPUT") continue;
         for (const { initialValue: value } of block.declarations) {
-          if (
-            value?.kind !== "FunctionCallExpression" ||
-            !isInputDefaultFunction(value.functionName)
-          ) {
-            continue;
-          }
-          const made = this.ast?.functions.find(
-            (f) => f.name === value.functionName,
-          );
-          if (made === undefined) continue;
-          const params = this.generateFunctionParams(made);
-          this.emitHeader(
-            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}(${params.join(", ")});`,
-          );
+          const prototype = this.defaultPrototype(value);
+          if (prototype !== undefined) this.emitHeader(prototype);
         }
       }
     }
+  }
+
+  /** The prototype of the FUNCTION made for a default, when `value` is its call. */
+  private defaultPrototype(value: Expression | undefined): string | undefined {
+    if (
+      value?.kind !== "FunctionCallExpression" ||
+      !isInputDefaultFunction(value.functionName)
+    ) {
+      return undefined;
+    }
+    const made = this.ast?.functions.find((f) => f.name === value.functionName);
+    return (
+      made &&
+      `${this.mapTypeRefToCpp(made.returnType)} ${made.name}(${this.generateFunctionParams(made).join(", ")});`
+    );
   }
 
   /**

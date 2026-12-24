@@ -397,19 +397,19 @@ END_PROGRAM
 describe("a structure initializer for a REFERENCE TO element", () => {
   const S =
     "TYPE S : STRUCT r : REFERENCE TO INT; k : INT; END_STRUCT; END_TYPE\n";
-  it("refuses a value that is not REF(x) or NULL, in every mode", () => {
+  it("refuses a value that is no variable, REF(x) or NULL, in every mode", () => {
     for (const [, options] of MODES) {
       expect(
         diagnostics(
           `${S}PROGRAM Main
-VAR x : INT := 4; s : S := (r := x); END_VAR
+VAR x : INT := 4; s : S := (r := x + 1); END_VAR
 x := s.k;
 END_PROGRAM
 `,
           options,
         ).errors,
       ).toContain(
-        "Element 'r' of S is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)",
+        "Element 'r' of S is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)",
       );
     }
   });

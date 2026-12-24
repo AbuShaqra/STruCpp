@@ -7,7 +7,9 @@
  * global does not compile. A field default is a constant expression (Ed. 3
  * 6.4.4.2): a VAR_GLOBAL CONSTANT, plain or qualified by its global variable
  * list, is replaced by its initial value, itself folded; a caller-supplied
- * constant by its value. A global that is not a constant is an error.
+ * constant by its value. A global that is not a constant is an error, except
+ * in the default of the field's own TYPE: that one stays as written, and a
+ * FUNCTION made for the field evaluates it (lower-input-defaults.ts).
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
@@ -21,6 +23,7 @@ import type {
   IECType,
   LiteralExpression,
   PropertyDeclaration,
+  ReferenceKind,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -872,15 +875,18 @@ export function foldStructFieldDefaults(
     }
   }
   const errors: CompileError[] = [];
-  const folder = new Folder(
-    globals,
-    supplied,
-    errors,
-    namedGlobalLists,
-    unit,
-    libraries,
-    layout,
-  );
+  const folderFor = (into: CompileError[]): Folder =>
+    new Folder(
+      globals,
+      supplied,
+      into,
+      namedGlobalLists,
+      unit,
+      libraries,
+      layout,
+    );
+  const folder = folderFor(errors);
+  const typeDefaults = new Set(unit.types.flatMap((t) => t.defaultValue ?? []));
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     // A default may name another field of the STRUCT (own or inherited,
@@ -917,13 +923,29 @@ export function foldStructFieldDefaults(
       if (
         field.initialValue === undefined ||
         field.type.referenceKind !== "none" ||
-        field.type.referenceChain !== undefined
+        field.type.referenceChain !== undefined ||
+        isReferenceAlias(field.type.name, unit, libraryTypes)
       ) {
         continue;
       }
       const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
       folder.own = new Set(field.names.map((n) => n.toUpperCase()));
       const written = field.initialValue;
+      if (bindsReference(written, field.type, unit, libraryTypes)) {
+        field.defaultNeedsGlobals = true;
+        continue;
+      }
+      if (
+        type.definition.isUnion !== true &&
+        isTypeDefault(written, typeDefaults)
+      ) {
+        const refused: CompileError[] = [];
+        folderFor(refused).fold(written, name);
+        if (refused.length > 0) {
+          field.defaultNeedsGlobals = true;
+          continue;
+        }
+      }
       field.initialValue = folder.fold(written, name);
       let folded: Expression = field.initialValue;
       while (folded.kind === "ParenthesizedExpression") {
@@ -958,22 +980,127 @@ export function foldStructFieldDefaults(
       }
     }
   }
-  foldHiddenTypeDefaults(
-    unit,
-    libraries,
-    globals,
-    (scratch) =>
-      new Folder(
-        globals,
-        supplied,
-        scratch,
-        namedGlobalLists,
-        unit,
-        libraries,
-        layout,
-      ),
-  );
+  foldHiddenTypeDefaults(unit, libraries, globals, folderFor);
   return errors;
+}
+
+/** Whether `name` is an alias (through aliases) of a REFERENCE TO. */
+function isReferenceAlias(
+  name: string,
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): boolean {
+  let upper = name.toUpperCase();
+  for (let depth = 0; depth < 32; depth++) {
+    const def = typeNamed(unit, upper)?.definition;
+    if (def === undefined) {
+      const entry = libraryTypes.get(upper);
+      if (entry?.referenceTarget !== undefined) return true;
+      if (entry?.kind !== "alias" || entry.baseType === undefined) return false;
+      upper = entry.baseType.toUpperCase();
+      continue;
+    }
+    if (def.kind !== "TypeReference") return false;
+    if (def.referenceKind === "reference_to") return true;
+    if ((def.referenceKind ?? "none") !== "none") return false;
+    upper = def.name.toUpperCase();
+  }
+  return false;
+}
+
+/** The type of member `member` of STRUCT `type`, or of an element of ARRAY `type` without one. */
+function partType(
+  type: FieldType,
+  member: string | undefined,
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): FieldType | undefined {
+  const elementOf = (t: FieldType): FieldType | undefined =>
+    t.elementTypeName === undefined
+      ? undefined
+      : {
+          name: t.elementTypeName,
+          referenceKind: t.elementReferenceChain?.[0] ?? "none",
+        };
+  if (member === undefined && type.elementTypeName !== undefined) {
+    return elementOf(type);
+  }
+  const upper = member?.toUpperCase();
+  let name = aliasBaseOf(unit, type.name);
+  for (let depth = 0; depth < 32; depth++) {
+    const def = typeNamed(unit, name)?.definition;
+    if (def?.kind === "ArrayDefinition") {
+      return member === undefined ? def.elementType : undefined;
+    }
+    if (def?.kind === "StructDefinition") {
+      return def.fields.find((f) =>
+        f.names.some((n) => n.toUpperCase() === upper),
+      )?.type;
+    }
+    if (def !== undefined) return undefined;
+    const entry = libraryTypes.get(name);
+    if (entry?.elementTypeName !== undefined) {
+      return member === undefined
+        ? { name: entry.elementTypeName, referenceKind: "none" }
+        : undefined;
+    }
+    const field = entry?.fields?.find((f) => f.name.toUpperCase() === upper);
+    if (field !== undefined) return { ...field, name: field.type };
+    const base = entry?.kind === "alias" ? entry.baseType : entry?.extends;
+    if (base === undefined) return undefined;
+    name = base.toUpperCase();
+  }
+  return undefined;
+}
+
+/** What of a declared type partType reads. */
+interface FieldType {
+  name: string;
+  referenceKind?: ReferenceKind;
+  elementTypeName?: string;
+  elementReferenceChain?: ReferenceKind[];
+}
+
+/** Whether the list or structure initializer `value` of `type` binds a REFERENCE TO. */
+function bindsReference(
+  value: Expression,
+  type: FieldType,
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): boolean {
+  const binds = (v: Expression, t: FieldType | undefined): boolean =>
+    t !== undefined &&
+    (t.referenceKind === "reference_to" ||
+      isReferenceAlias(t.name, unit, libraryTypes) ||
+      bindsReference(v, t, unit, libraryTypes));
+  if (value.kind === "StructInitializerExpression") {
+    return value.elements.some((e) =>
+      binds(e.value, partType(type, e.name, unit, libraryTypes)),
+    );
+  }
+  if (value.kind !== "ArrayLiteralExpression") return false;
+  // The rows of one ARRAY[..., ...] share its element type
+  const element = partType(type, undefined, unit, libraryTypes) ?? type;
+  return value.elements.some(
+    (e) =>
+      e.kind === "StructInitializerExpression" ||
+      e.kind === "ArrayLiteralExpression"
+        ? bindsReference(e, element, unit, libraryTypes)
+        : false, // an ARRAY OF REFERENCE TO takes no default
+  );
+}
+
+/** Whether `value` is a TYPE's default, or the fill of an ARRAY with one. */
+function isTypeDefault(
+  value: Expression,
+  typeDefaults: ReadonlySet<Expression>,
+): boolean {
+  if (typeDefaults.has(value)) return true;
+  return (
+    value.kind === "ArrayLiteralExpression" &&
+    value.fill === true &&
+    value.elements.every((e) => isTypeDefault(e, typeDefaults))
+  );
 }
 
 /**

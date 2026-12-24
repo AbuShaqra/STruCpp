@@ -444,6 +444,8 @@ export interface VarDeclaration extends ASTNode {
   initialValue?: Expression;
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
+  /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
+  defaultNeedsGlobals?: true;
   /** Set by lower-input-defaults.ts on a FUNCTION input whose default reads another input: no caller can evaluate it. */
   defaultAtCall?: true;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */
@@ -516,6 +518,8 @@ export interface TypeDeclaration extends ASTNode {
    * `applyTypeDefaults` in the AST builder.
    */
   defaultValue?: Expression;
+  /** The default as a library's archive records it, where a FUNCTION made for it stands for a call. */
+  libraryDefault?: Expression;
   /** Base of `TYPE X EXTENDS Base : STRUCT`; needs the feature struct_extends. */
   extends?: TypeReference;
   /** The EXTENDS keyword of {@link extends}. */
@@ -1493,6 +1497,11 @@ export interface ArrayLiteralExpression extends TypedNode {
    * themselves arrays (not the rows of a multi-dimensional array).
    */
   elementsAreArrays?: true;
+  /**
+   * Set on the lists of an ARRAY of four dimensions or more, which C++ holds
+   * as nested one-dimensional arrays: the dimensions from this list down.
+   */
+  nestedRank?: number;
   /** Written as `[]`; needs feature empty_array_literals. */
   emptyLiteral?: true;
   /**

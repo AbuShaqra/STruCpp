@@ -154,8 +154,39 @@ private:
     void fill_flat(const std::initializer_list<U>& init, size_t& pos) noexcept {
         for (size_t i = 0; i < size && pos < init.size(); ++i) {
             fill_flat_one(data_[i], init, pos,
-                std::integral_constant<bool, iec_is_nested_array<T>::value>{});
+                std::integral_constant<bool,
+                    iec_is_nested_array<T>::value && !iec_init_direct<T, U>::value>{});
         }
+    }
+    /** Every innermost element of type `E`, in storage order, from `next()`. */
+    template<typename E, typename Next>
+    void fill_each(Next& next, std::true_type) noexcept {
+        for (size_t i = 0; i < size; ++i) data_[i] = next();
+    }
+    template<typename E, typename Next>
+    void fill_each(Next& next, std::false_type) noexcept {
+        for (size_t i = 0; i < size; ++i) {
+            data_[i].template fill_each<E>(next, typename T::template takes<E>{});
+        }
+    }
+    /** Whether an element is given by a value of type `E` as a whole. */
+    template<typename E>
+    using takes = std::integral_constant<bool,
+        !iec_is_nested_array<T>::value || std::is_assignable<T&, const E&>::value>;
+    template<typename V>
+    void init_list(std::initializer_list<iec_fill_value<V>> init, std::false_type) noexcept {
+        if (init.size() == 0) return;
+        const V& value = init.begin()->value;
+        auto next = [&]() -> const V& { return value; };
+        fill_each<V>(next, takes<V>{});
+    }
+    template<typename E, size_t N>
+    void init_list(std::initializer_list<iec_head_value<E, N>> init, std::false_type) noexcept {
+        if (init.size() == 0) return;
+        const auto& h = *init.begin();
+        size_t pos = 0;
+        auto next = [&]() -> const E& { return pos < N ? h.head[pos++] : h.fill; };
+        fill_each<E>(next, takes<E>{});
     }
     template<typename U>
     void init_list(std::initializer_list<U> init, std::true_type) noexcept {

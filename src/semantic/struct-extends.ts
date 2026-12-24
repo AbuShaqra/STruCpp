@@ -323,3 +323,29 @@ export function structExtends(
     if (current === target) return true;
   }
 }
+
+/** Give each field a STRUCT inherits its default as the base STRUCT holds it now. */
+export function shareInheritedDefaults(ast: CompilationUnit): void {
+  const done = new Set<TypeDeclaration>();
+  const share = (decl: TypeDeclaration): void => {
+    if (done.has(decl)) return;
+    done.add(decl);
+    const def = decl.definition;
+    const base = decl.extends && typeNamed(ast, decl.extends.name);
+    if (
+      def.kind !== "StructDefinition" ||
+      base?.definition.kind !== "StructDefinition"
+    ) {
+      return;
+    }
+    share(base);
+    const count = def.inheritedDeclarations ?? 0;
+    base.definition.fields.slice(0, count).forEach((field, i) => {
+      const copy = def.fields[i];
+      if (copy !== undefined && field.initialValue !== undefined) {
+        copy.initialValue = field.initialValue;
+      }
+    });
+  };
+  for (const decl of ast.types) share(decl);
+}

@@ -12,6 +12,9 @@
  * as ST text, which cannot say everything. The FUNCTION is evaluated where the
  * input is declared, and is part of the library that declares it.
  *
+ * So is a STRUCT field's default that reads a global, calls a FUNCTION or binds
+ * a REFERENCE TO: the STRUCT's C++ stands before every variable's.
+ *
  * Runs on the analysed tree, before code generation. A default of literals and
  * standard functions stays as it is, as does one that reads what only the call
  * has: a variable or METHOD of the instance, another parameter.
@@ -34,6 +37,9 @@ import type {
   ProgramDeclaration,
   RefExpression,
   Statement,
+  StructDefinition,
+  TypeDeclaration,
+  TypeDefinition,
   TypeReference,
   VarBlock,
   VarBlockType,
@@ -42,7 +48,9 @@ import type {
 } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { writtenInitializer } from "../frontend/type-defaults.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
+import { ownFields, shareInheritedDefaults } from "./struct-extends.js";
 import type { SymbolTables } from "./symbol-table.js";
 
 const PREFIX = "__DEF_";
@@ -171,6 +179,36 @@ function usesIn(expr: Expression): Use[] {
   return uses;
 }
 
+/** `REF(value)`. */
+function refTo(value: Expression): RefExpression {
+  return {
+    kind: "RefExpression",
+    sourceSpan: value.sourceSpan,
+    operand: value,
+  };
+}
+
+/** Whether `value` calls a FUNCTION the sources or a library declare. */
+function callsDeclared(value: Expression): boolean {
+  let calls = false;
+  walkAST(value, (node) => {
+    if (node.kind !== "FunctionCallExpression") return;
+    const call = node as FunctionCallExpression;
+    calls ||=
+      call.instance === undefined &&
+      !isInputDefaultFunction(call.functionName) &&
+      (call.libraryFunction !== undefined ||
+        (STD_FUNCTIONS.lookup(call.functionName) === undefined &&
+          STD_FUNCTIONS.resolveConversion(call.functionName) === undefined));
+  });
+  return calls;
+}
+
+/** What a part of a TYPE's default is for: a value of a type, or the list of an ARRAY of `list`. */
+type ValuePlace =
+  | { value: TypeReference; list?: undefined }
+  | { list: TypeReference; value?: undefined };
+
 /** The name a use is looked up by, upper-cased: `K` of `K.M()`. */
 function usedName(use: Use): string {
   const name = use.kind === "VariableExpression" ? use.name : use.functionName;
@@ -180,6 +218,7 @@ function usedName(use: Use): string {
 class InputDefaults {
   private readonly taken: Set<string>;
   private readonly made: FunctionDeclaration[] = [];
+  private typeDefaults: Set<Expression> | undefined;
   /** FUNCTION made → the POU whose input it is for, as a fault names it. */
   readonly pous = new Map<string, string>();
   /** Inputs whose default reads the instance or another input, left as they are. */
@@ -203,7 +242,246 @@ class InputDefaults {
     ]) {
       for (const method of owner.methods) this.lowerPou(method, owner);
     }
+    if (this.library !== undefined) {
+      for (const type of this.ast.types) this.lowerTypeDefault(type);
+    }
+    for (const type of this.ast.types) this.lowerFieldDefaults(type);
+    shareInheritedDefaults(this.ast);
     this.ast.functions.push(...this.made);
+  }
+
+  /** The STRUCT field defaults that need the globals: each the call of a FUNCTION made for it. */
+  private lowerFieldDefaults(type: TypeDeclaration): void {
+    const def = type.definition;
+    if (def.kind !== "StructDefinition" || def.isUnion === true) return;
+    for (const field of ownFields(def)) {
+      const value = field.initialValue;
+      if (
+        value === undefined ||
+        (value.kind !== "RefExpression" &&
+          field.defaultNeedsGlobals !== true &&
+          !this.needsGlobals(value))
+      ) {
+        continue;
+      }
+      field.initialValue = this.hoistValue(
+        field,
+        value,
+        { copies: [], params: [] },
+        type.name,
+        [
+          ...(this.library !== undefined ? [this.library] : []),
+          type.name,
+          field.names[0] ?? "",
+        ],
+      );
+    }
+  }
+
+  /** Whether a field default holds, as padding, a TYPE's default that reads a global or calls a FUNCTION. */
+  private needsGlobals(value: Expression, inTypeDefault = false): boolean {
+    this.typeDefaults ??= new Set(
+      this.ast.types.flatMap((t) => t.defaultValue ?? []),
+    );
+    const own = inTypeDefault || this.typeDefaults.has(value);
+    if (value.kind === "ArrayLiteralExpression") {
+      return (
+        value.elements.some((e) => this.needsGlobals(e, own)) ||
+        (value.fillRest !== undefined && this.needsGlobals(value.fillRest, own))
+      );
+    }
+    if (value.kind === "StructInitializerExpression") {
+      return value.elements.some((e) => this.needsGlobals(e.value, own));
+    }
+    return (
+      own &&
+      (callsDeclared(value) ||
+        usesIn(value).some(
+          (use) => use.kind === "VariableExpression" && this.readsVariable(use),
+        ))
+    );
+  }
+
+  /** Whether `use`, in a TYPE's default, reads a global that is no constant. */
+  private readsVariable(use: VariableExpression): boolean {
+    const upper = use.name.toUpperCase();
+    if (this.namesEnumeration(use, upper)) return false;
+    for (const blocks of [
+      this.ast.globalVarBlocks,
+      ...this.ast.configurations.map((c) => c.varBlocks),
+    ]) {
+      const found = declaredIn(blocks, upper);
+      if (found !== undefined) return !found.block.isConstant;
+    }
+    return this.tables?.globalScope.lookup(upper)?.kind === "variable";
+  }
+
+  /**
+   * `TYPE T : INT := Calc(1)` in a library: `libraryDefault` is the call of a
+   * FUNCTION made for it, which a program's variables of the type start at.
+   */
+  private lowerTypeDefault(type: TypeDeclaration): void {
+    const { definition: def, defaultValue } = type;
+    if (defaultValue === undefined) return;
+    const base =
+      def.kind === "TypeReference"
+        ? def
+        : def.kind === "SubrangeDefinition"
+          ? def.baseType
+          : undefined;
+    const place: ValuePlace | undefined =
+      def.kind === "ArrayDefinition"
+        ? { list: def.elementType }
+        : base && { value: base };
+    if (place === undefined) return;
+    const written = writtenInitializer(defaultValue);
+    const value = this.withDefaultFunctions(written, place, type.name);
+    if (value !== written) type.libraryDefault = value;
+  }
+
+  /**
+   * `value` at `place` with a FUNCTION for each part that calls one or binds a
+   * REFERENCE TO; a part whose type is not known stays as it is.
+   */
+  private withDefaultFunctions(
+    given: Expression,
+    place: ValuePlace,
+    owner: string,
+  ): Expression {
+    let bound = given;
+    if (given.kind === "ArrayLiteralExpression") {
+      const element = this.elementPlace(place);
+      if (element === undefined) return given;
+      const elements = given.elements.map((e) =>
+        this.withDefaultFunctions(
+          e,
+          // A row of one ARRAY[..., ...] holds the elements of the whole
+          e.kind === "ArrayLiteralExpression" &&
+            this.elementPlace(element) === undefined
+            ? place
+            : element,
+          owner,
+        ),
+      );
+      return elements.every((e, i) => e === given.elements[i])
+        ? given
+        : { ...given, elements };
+    }
+    if (place.value === undefined) return given;
+    if (given.kind === "StructInitializerExpression") {
+      const fields = this.structOf(place.value)?.fields;
+      const typeOf = (member: string): TypeReference | undefined =>
+        fields?.find((f) =>
+          f.names.some((n) => n.toUpperCase() === member.toUpperCase()),
+        )?.type;
+      const references = given.elements.map((e) => {
+        const type = typeOf(e.name);
+        return type !== undefined && this.isReferenceTo(type);
+      });
+      if (!references.includes(true)) {
+        const elements = given.elements.map((e) => {
+          const type = typeOf(e.name);
+          const part =
+            type === undefined
+              ? e.value
+              : this.withDefaultFunctions(e.value, { value: type }, owner);
+          return part === e.value ? e : { ...e, value: part };
+        });
+        return elements.every((e, i) => e === given.elements[i])
+          ? given
+          : { ...given, elements };
+      }
+      bound = {
+        ...given,
+        elements: given.elements.map((e, i) =>
+          references[i] === true && e.value.kind === "VariableExpression"
+            ? { ...e, value: refTo(e.value) }
+            : e,
+        ),
+      };
+    } else if (!callsDeclared(given)) {
+      return given;
+    }
+    // The type under aliases with a default: its result would start by calling the FUNCTION again
+    const type = this.withoutDefault(place.value);
+    if (type === undefined) return given;
+    return this.hoistValue(
+      {
+        kind: "VarDeclaration",
+        sourceSpan: given.sourceSpan,
+        names: [],
+        type,
+        initialValue: bound,
+      },
+      bound,
+      { copies: [], params: [] },
+      owner,
+      [this.library ?? "", owner],
+    );
+  }
+
+  /** What an element of the list at `place` is for. */
+  private elementPlace(place: ValuePlace): ValuePlace | undefined {
+    if (place.list !== undefined) return { value: place.list };
+    let type = place.value;
+    for (let depth = 0; depth < 32; depth++) {
+      if ((type.referenceKind ?? "none") !== "none") return undefined;
+      if (type.arrayDimensions !== undefined) {
+        return type.elementTypeName === undefined ||
+          type.elementReferenceChain !== undefined
+          ? undefined
+          : {
+              value: {
+                kind: "TypeReference",
+                sourceSpan: type.sourceSpan,
+                name: type.elementTypeName,
+                isReference: false,
+                referenceKind: "none",
+                ...(type.elementMaxLength !== undefined
+                  ? { maxLength: type.elementMaxLength }
+                  : {}),
+              },
+            };
+      }
+      const def = this.definitionOf(type.name);
+      if (def?.kind === "ArrayDefinition") return { value: def.elementType };
+      if (def?.kind !== "TypeReference") return undefined;
+      type = def;
+    }
+    return undefined;
+  }
+
+  private definitionOf(name: string): TypeDefinition | undefined {
+    return (
+      typeNamed(this.ast, name.toUpperCase()) ??
+      this.tables?.lookupType(name.toUpperCase())?.declaration
+    )?.definition;
+  }
+
+  private structOf(type: TypeReference): StructDefinition | undefined {
+    let def = this.definitionOf(type.name);
+    for (let depth = 0; def?.kind === "TypeReference" && depth < 32; depth++) {
+      def = this.definitionOf(def.name);
+    }
+    return def?.kind === "StructDefinition" ? def : undefined;
+  }
+
+  /** `type` past each alias or subrange that has a default of its own. */
+  private withoutDefault(type: TypeReference): TypeReference | undefined {
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      if (
+        (current.referenceKind ?? "none") !== "none" ||
+        current.arrayDimensions !== undefined
+      ) {
+        return current;
+      }
+      const def = this.definitionOf(current.name);
+      if (def?.kind === "SubrangeDefinition") current = def.baseType;
+      else if (def?.kind === "TypeReference") current = def;
+      else return current;
+    }
+    return undefined;
   }
 
   private lowerPou(
@@ -568,15 +846,31 @@ class InputDefaults {
     pou: FunctionDeclaration | MethodDeclaration,
     owner: Owner | undefined,
   ): FunctionCallExpression {
+    return this.hoistValue(
+      decl,
+      value,
+      locals,
+      owner === undefined ? pou.name : `${owner.name}.${pou.name}`,
+      [
+        ...(this.library !== undefined ? [this.library] : []),
+        ...(owner !== undefined ? [owner.name] : []),
+        pou.name,
+        decl.names[0] ?? "",
+      ],
+    );
+  }
+
+  /** The FUNCTION `__DEF_<parts>` of `value`, of the type of `decl`; returns its call. */
+  private hoistValue(
+    decl: VarDeclaration,
+    value: Expression,
+    locals: LoweredDefault,
+    /** What a fault in it names. */
+    pouName: string,
+    parts: readonly string[],
+  ): FunctionCallExpression {
     const span = value.sourceSpan;
-    const pouName =
-      owner === undefined ? pou.name : `${owner.name}.${pou.name}`;
-    const name = this.freeName([
-      ...(this.library !== undefined ? [this.library] : []),
-      ...(owner !== undefined ? [owner.name] : []),
-      pou.name,
-      decl.names[0] ?? "",
-    ]);
+    const name = this.freeName(parts);
     const read = (n: string): VariableExpression => ({
       kind: "VariableExpression",
       sourceSpan: span,

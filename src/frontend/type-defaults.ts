@@ -23,16 +23,19 @@
 
 import { typeNamed, declarationNamed } from "./declaration-index.js";
 import type {
+  ArrayDefinition,
   FunctionBlockDeclaration,
   ArrayLiteralExpression,
   StructDefinition,
   StructInitializerExpression,
   TestFile,
+  TypeDeclaration,
   CompilationUnit,
   Expression,
   FunctionDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  ReferenceKind,
   TypeReference,
   VarBlock,
   VarDeclaration,
@@ -104,15 +107,9 @@ export function applyTypeDefaults(
       (def.referenceKind === undefined || def.referenceKind === "none")
     ) {
       aliasTargets.set(key, def.name.toUpperCase());
-    } else if (
-      def.kind === "ArrayDefinition" &&
-      def.elementType.referenceKind === "none" &&
-      def.dimensions.every((d) => !d.isVariableLength)
-    ) {
-      shapes.arrays.set(key, {
-        dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
-        element: def.elementType.name.toUpperCase(),
-      });
+    } else if (def.kind === "ArrayDefinition") {
+      const shape = definedArrayShape(def);
+      if (shape !== undefined) shapes.arrays.set(key, shape);
     } else if (def.kind === "SubrangeDefinition") {
       const low = subrangeLowExpression(def.lowerBound);
       if (low !== undefined) shapes.subrangeLows.set(key, low);
@@ -246,7 +243,15 @@ const partialInitializers = new WeakMap<CompilationUnit, Array<() => void>>();
  * type's default. Runs once the shapes are checked, which see the lists as
  * written, and before the type checks, which see every value.
  */
-export function completePartialInitializers(unit: CompilationUnit): void {
+export function completePartialInitializers(
+  unit: CompilationUnit,
+  /** The declared type of a library STRUCT's or block's member. */
+  libraryMember?: LibraryMember,
+): void {
+  const known = unitShapes.get(unit);
+  if (known !== undefined && libraryMember !== undefined) {
+    known.libraryMember = libraryMember;
+  }
   for (const complete of partialInitializers.get(unit) ?? []) complete();
   partialInitializers.delete(unit);
   const shapes = unitShapes.get(unit);
@@ -270,8 +275,12 @@ function completeStructInitializers(
   });
 }
 
+/** The declared type of member `member` of the library type `owner`; undefined for any other. */
+type LibraryMember = (owner: string, member: string) => ValueType | undefined;
+
 /** The type a value of `type` has, as the completion needs it. */
 interface ValueType {
+  referenceKind?: ReferenceKind;
   name: string;
   elementTypeName?: string;
   elementReferenceChain?: readonly unknown[];
@@ -427,19 +436,22 @@ function completeStructInitializer(
   unitName: UnitName = (n) => n,
 ): void {
   const fields = memberFieldsOf(unit, unitName(typeName));
-  if (fields === undefined) return;
   for (const el of init.elements) {
-    const field = fields.find((f) =>
-      f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
-    );
-    if (field === undefined) continue;
     const value = el.value;
     if (
-      value.kind === "ArrayLiteralExpression" ||
-      value.kind === "StructInitializerExpression"
+      value.kind !== "ArrayLiteralExpression" &&
+      value.kind !== "StructInitializerExpression"
     ) {
-      completeValueInitializer(value, field.type, unit, shapes, unitName);
+      continue;
     }
+    const type =
+      fields?.find((f) =>
+        f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
+      )?.type ?? shapes.libraryMember?.(typeName, el.name);
+    if (type === undefined || (type.referenceKind ?? "none") !== "none") {
+      continue;
+    }
+    completeValueInitializer(value, type, unit, shapes, unitName);
   }
 }
 
@@ -494,8 +506,12 @@ export function applyTestTypeDefaults(
   /** Whether a library declares the global `upper`. */
   libraryGlobal: (upper: string) => boolean = () => false,
 ): void {
-  const shapes = unitShapes.get(unit);
-  if (shapes === undefined) return;
+  const known = unitShapes.get(unit);
+  if (known === undefined) return;
+  const shapes = withInlineArrays(
+    known,
+    files.flatMap((f) => f.inlineTypes ?? []),
+  );
   const cppByName = new Map<string, string>();
   for (const [cpp, declared] of declaredNames) {
     if (!cppByName.has(declared)) cppByName.set(declared, cpp);
@@ -746,16 +762,18 @@ const unitShapes = new WeakMap<CompilationUnit, TypeShapes>();
 export function completeTestInitializer(
   decl: VarDeclaration,
   unit: CompilationUnit,
+  inlineTypes: readonly TypeDeclaration[] = [],
 ): void {
-  const shapes = unitShapes.get(unit);
+  const known = unitShapes.get(unit);
   const value = decl.initialValue;
   if (
-    shapes === undefined ||
+    known === undefined ||
     value?.kind !== "ArrayLiteralExpression" ||
     (decl.type.referenceKind ?? "none") !== "none"
   ) {
     return;
   }
+  const shapes = withInlineArrays(known, inlineTypes);
   const shape = declArrayShape(decl, shapes);
   if (shape !== undefined) completePartial(value, shape, shapes, 0, true);
 }
@@ -768,11 +786,41 @@ interface TypeShapes {
   arrays: Map<string, ArrayShape>;
   /** Lower bound of each subrange TYPE with an integer-literal bound. */
   subrangeLows: Map<string, Expression>;
+  libraryMember?: LibraryMember;
 }
 
 export interface ArrayShape {
   dims: Array<number | undefined>;
   element: string;
+}
+
+/** The shape of an ARRAY type's definition; undefined for an ARRAY[*] or elements that are addresses. */
+function definedArrayShape(def: ArrayDefinition): ArrayShape | undefined {
+  if (
+    def.elementType.referenceKind !== "none" ||
+    def.dimensions.some((d) => d.isVariableLength)
+  ) {
+    return undefined;
+  }
+  return {
+    dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
+    element: def.elementType.name.toUpperCase(),
+  };
+}
+
+/** `shapes` with the ARRAY types a test file declares inline. */
+function withInlineArrays(
+  shapes: TypeShapes,
+  inlineTypes: readonly TypeDeclaration[],
+): TypeShapes {
+  if (inlineTypes.length === 0) return shapes;
+  const arrays = new Map(shapes.arrays);
+  for (const { name, definition } of inlineTypes) {
+    if (definition.kind !== "ArrayDefinition") continue;
+    const shape = definedArrayShape(definition);
+    if (shape !== undefined) arrays.set(name.toUpperCase(), shape);
+  }
+  return { ...shapes, arrays };
 }
 
 /** Element count of a dimension whose bounds are integer literals. */
@@ -934,8 +982,7 @@ function subrangeLow(
 
 /**
  * `{fill}`: every element of an array of `shape` at its element default.
- * Undefined when the element has none, or for more than three dimensions
- * (those nest arrays of arrays).
+ * Undefined when the element has none.
  */
 function arrayFill(
   shape: ArrayShape,
@@ -943,7 +990,6 @@ function arrayFill(
   span: VarDeclaration["sourceSpan"],
   depth = 0,
 ): ArrayLiteralExpression | undefined {
-  if (shape.dims.length > 3) return undefined;
   const element = elementDefault(shape.element, shapes, span, depth);
   if (element === undefined) return undefined;
   return {
@@ -951,6 +997,7 @@ function arrayFill(
     sourceSpan: span,
     elements: [element],
     fill: true,
+    ...(shape.dims.length > 3 ? { nestedRank: shape.dims.length } : {}),
     ...(element.kind === "ArrayLiteralExpression"
       ? { elementsAreArrays: true as const }
       : {}),
@@ -975,7 +1022,6 @@ function completePartial(
     lit.fill === true ||
     lit.fillRest !== undefined ||
     lit.elements.length === 0 ||
-    shape.dims.length > 3 ||
     depth > MAX_ALIAS_DEPTH
   ) {
     return;
@@ -1008,6 +1054,7 @@ function completePartial(
     const out = flattenRows(lit, shape.dims, element);
     if (out === undefined) return;
     writtenRows.set(lit, lit.elements);
+    if (rank > 3) lit.nestedRank = rank;
     lit.elements = out;
     lit.listForm = "flat";
     if (inner !== undefined) lit.elementsAreArrays = true;

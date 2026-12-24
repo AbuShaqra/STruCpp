@@ -86,6 +86,7 @@ import type {
   ProgramDeclaration,
   PropertyDeclaration,
   Statement,
+  StructDefinition,
   VarBlock,
   UnterminatedEnd,
   VarDeclaration,
@@ -1567,6 +1568,33 @@ const ASSERTED_COMPARISONS: Partial<
   ASSERT_LE: "<=",
 };
 
+/** `REF(value)`. */
+function refTo(value: Expression): Expression {
+  return {
+    kind: "RefExpression",
+    sourceSpan: value.sourceSpan,
+    operand: value,
+  };
+}
+
+/** The value of a REFERENCE TO in an initializer: a variable `x` binds as `REF(x)`. */
+function boundVariable(value: Expression): Expression {
+  return value.kind === "VariableExpression" && value.typedLiteral !== true
+    ? refTo(value)
+    : value;
+}
+
+/** Whether an initializer's `value` can bind a REFERENCE TO: REF(x), NULL or a call, which may return one. */
+function bindsReference(value: Expression): boolean {
+  const { kind } = unparenthesized(value);
+  return (
+    kind === "RefExpression" ||
+    kind === "FunctionCallExpression" ||
+    kind === "MethodCallExpression" ||
+    isNullLiteral(value)
+  );
+}
+
 /** Bits of the signed integers. */
 const SIGNED_BITS: Readonly<Record<string, number>> = {
   SINT: 8,
@@ -2975,7 +3003,10 @@ export class TypeChecker {
     fieldName: string,
   ): TypeReference | undefined {
     const fu = fieldName.toUpperCase();
-    const first = this.symbolTables.lookupFunctionBlock(typeName);
+    // The members a block declared here has from its library base too
+    const first = this.symbolTables.lookupFunctionBlock(
+      (this.ast && undeclaredFbAncestor(typeName, this.ast)) ?? typeName,
+    );
     if (first === undefined || first.libraryName === undefined) {
       return undefined;
     }
@@ -3820,6 +3851,11 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (isField && this.isReferenceToType(decl.type)) {
+      // checkStructReferenceDefaults checks what it is bound to
+      decl.initialValue = boundVariable(decl.initialValue);
+      return;
+    }
     const fieldKind = isField ? this.structReferenceFieldKind(decl) : "none";
     const fieldDefaultRefused =
       isField &&
@@ -4290,6 +4326,19 @@ export class TypeChecker {
             visit(e, above - 1);
             return;
           }
+          if (element !== undefined && this.isReferenceToType(element)) {
+            e = list.elements[i] = boundVariable(e);
+            if (e.kind === "LiteralExpression" && !bindsReference(e)) {
+              const at = e.sourceSpan;
+              this.addError(
+                "An element of an ARRAY OF REFERENCE TO is bound only to a variable: x or REF(x)",
+                at.startLine,
+                at.startCol,
+                at.file,
+              );
+              return;
+            }
+          }
           this.arrayElementDepth++;
           this.checkedListElement = e;
           this.checkInitializerElements(
@@ -4437,6 +4486,23 @@ export class TypeChecker {
           span.file,
         );
         continue;
+      }
+      const memberType =
+        field?.type ??
+        this.libraryMemberDeclaredType(upper, el.name) ??
+        this.libraryStructFieldType(upper, el.name);
+      if (memberType !== undefined && this.isReferenceToType(memberType)) {
+        el.value = boundVariable(el.value);
+        const at = el.value.sourceSpan;
+        if (!bindsReference(el.value)) {
+          this.addError(
+            `Element '${el.name}' of ${upper} is a REFERENCE TO: an initializer binds it only to a variable: := x or := REF(x)`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+          continue;
+        }
       }
       if (field) {
         if (this.refuseReferenceToElement(upper, field, el)) continue;
@@ -4598,6 +4664,12 @@ export class TypeChecker {
     this.ast = ast;
   }
 
+  /** classifyInitializers for one declaration of the unit in use. */
+  classifyInitializer(decl: VarDeclaration, scope: Scope): void {
+    if (decl.initialValue === undefined) return;
+    this.classifyLists(decl.type, decl.initialValue, scope);
+  }
+
   /** Settle what the lists of every declared initial value stand for, each in its own scope. */
   classifyInitializers(ast: CompilationUnit): void {
     const seen = new Set<VarDeclaration>();
@@ -4696,6 +4768,7 @@ export class TypeChecker {
     else value.listForm = form;
     const visit = (list: ArrayLiteralExpression, above: number): void => {
       for (const e of list.elements) {
+        if (e.kind === "FunctionCallExpression") this.listedCalls.add(e);
         if (e.kind === "ArrayLiteralExpression") {
           if (above > 0) visit(e, above - 1);
           else if (element) this.classifyLists(element, e, scope);
@@ -4708,17 +4781,17 @@ export class TypeChecker {
           this.classifyLists(element, e, scope);
         }
       }
-      // A container of four dimensions or more is nested ones, built row by row
+      if (rank > 3 && form === "rows") list.nestedRank = above + 1;
       if (
         above === 0 &&
         form !== undefined &&
         elementLevels > 0 &&
-        rank <= 3 &&
         list.elements.every((e) => e.kind === "ArrayLiteralExpression")
       ) {
         list.elementsAreArrays = true;
       }
     };
+    if (rank > 3) value.nestedRank = rank;
     visit(value, form === "rows" ? rank - 1 : 0);
   }
 
@@ -4914,6 +4987,21 @@ export class TypeChecker {
     const what = type === undefined ? undefined : this.uncallableText(type);
     if (what === undefined) return false;
     this.refusedUncallable.add(expr);
+    const [argument] = expr.arguments;
+    if (
+      called === undefined &&
+      this.listedCalls.has(expr) &&
+      expr.arguments.length === 1 &&
+      argument?.name === undefined
+    ) {
+      this.addError(
+        `'${name}' cannot be a repeat count: the count of an ARRAY initializer is written as an integer literal, such as 3(0)`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return true;
+    }
     this.addError(
       `Cannot call '${called === undefined ? name : this.chainText(called)}': ${what} is not a function block instance`,
       expr.sourceSpan.startLine,
@@ -5911,31 +5999,41 @@ export class TypeChecker {
     }
   }
 
+  /** Calls that are an ARRAY list's element as a whole, where `N(7)` reads as a repeat count. */
+  private listedCalls = new WeakSet<FunctionCallExpression>();
+
   /**
-   * Type the elements of a list that reach through a call's result
-   * (`[f().m, 1]`): their code depends on what the call returns.
+   * Type the elements of a list that hold a call (`[f().m, g(1)]`): its
+   * arguments are checked, and their code depends on what it returns.
    */
-  private resolveListedCalls(value: Expression, scope: Scope): void {
+  private resolveListedCalls(
+    value: Expression,
+    scope: Scope,
+    listed = false,
+  ): void {
     if (value.kind === "ArrayLiteralExpression") {
-      for (const e of value.elements) this.resolveListedCalls(e, scope);
+      for (const e of value.elements) this.resolveListedCalls(e, scope, true);
       if (value.fillRest !== undefined) {
-        this.resolveListedCalls(value.fillRest, scope);
+        this.resolveListedCalls(value.fillRest, scope, true);
       }
       return;
     }
     if (value.kind === "StructInitializerExpression") {
-      for (const e of value.elements) this.resolveListedCalls(e.value, scope);
+      for (const e of value.elements) {
+        this.resolveListedCalls(e.value, scope, true);
+      }
       return;
     }
     if (value.resolvedType !== undefined) return;
-    let throughCall = false;
+    let calls = false;
     walkAST(value, (node) => {
-      throughCall ||=
+      calls ||=
         node.kind === "CallResultAccessExpression" ||
-        node.kind === "MethodCallExpression";
-      return throughCall ? false : undefined;
+        node.kind === "MethodCallExpression" ||
+        (listed && node.kind === "FunctionCallExpression");
+      return calls ? false : undefined;
     });
-    if (throughCall) this.resolveExprType(value, scope);
+    if (calls) this.resolveExprType(value, scope);
   }
 
   /**
@@ -16888,6 +16986,12 @@ export class TypeChecker {
               value,
             );
           }
+          if (
+            value.kind === "ArrayLiteralExpression" ||
+            value.kind === "StructInitializerExpression"
+          ) {
+            this.resolveListedCalls(value, scope);
+          }
         }
       }
     }
@@ -20528,10 +20632,44 @@ export class TypeChecker {
     );
   }
 
+  /** `r : REFERENCE TO T := g` in a STRUCT, g a global: checked as a declaration's. False for any other default. */
+  private bindsFieldToGlobal(
+    struct: StructDefinition,
+    field: VarDeclaration,
+  ): boolean {
+    const value = field.initialValue;
+    if (
+      value?.kind !== "RefExpression" ||
+      struct.isUnion === true ||
+      !this.isReferenceToType(field.type)
+    ) {
+      return false;
+    }
+    const operand = unparenthesized(value.operand);
+    if (operand.kind !== "VariableExpression") return false;
+    const upper = operand.name.toUpperCase();
+    const kind = this.symbolTables.globalScope.lookup(upper)?.kind;
+    if (
+      (kind !== "variable" && kind !== "constant") ||
+      (operand.globalDot === undefined &&
+        struct.fields.some((f) =>
+          f.names.some((n) => n.toUpperCase() === upper),
+        ))
+    ) {
+      return false;
+    }
+    this.checkReferenceToInitializer(
+      field,
+      value,
+      this.symbolTables.globalScope,
+    );
+    return true;
+  }
+
   /**
    * A POINTER TO, REF_TO or REFERENCE TO field of a STRUCT takes no address
-   * or reference as its default: the type is created before any variable, and a copy of the
-   * STRUCT would keep the address of the instance it was copied from.
+   * or reference as its default: a copy of the STRUCT would keep the address of
+   * the instance it was copied from. A REFERENCE TO may be bound to a global.
    */
   private checkStructReferenceDefaults(ast: CompilationUnit): void {
     for (const type of ast.types) {
@@ -20564,8 +20702,12 @@ export class TypeChecker {
         ) {
           continue;
         }
+        if (this.bindsFieldToGlobal(type.definition, field)) continue;
+        const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
         this.addError(
-          `${spelled} initializers are not supported in a STRUCT; assign '${type.name.toUpperCase()}.${(field.names[0] ?? "").toUpperCase()}' in the body instead`,
+          this.isReferenceToType(field.type) && type.definition.isUnion !== true
+            ? `REFERENCE TO '${name}' is bound by its default only to a global variable; assign '${name}' in the body instead`
+            : `${spelled} initializers are not supported in a STRUCT; assign '${name}' in the body instead`,
           value.sourceSpan.startLine,
           value.sourceSpan.startCol,
           value.sourceSpan.file,
@@ -20926,9 +21068,8 @@ export class TypeChecker {
   }
 
   /**
-   * A structure initializer element for a REFERENCE TO member other than
-   * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
-   * bind it. True when refused.
+   * A structure initializer element for a REF_TO member other than 0, or a
+   * REF(x) a REFERENCE TO member cannot be bound to. True when refused.
    */
   private refuseReferenceToElement(
     owner: string,
@@ -20965,16 +21106,7 @@ export class TypeChecker {
       );
       return this.errors.length > errors;
     }
-    if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
-      return false;
-    }
-    this.addError(
-      `Element '${el.name}' of ${owner} is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
-    );
-    return true;
+    return false;
   }
 
   /**
@@ -21007,11 +21139,7 @@ export class TypeChecker {
       (decl.refAssign === true ||
         (value.kind === "VariableExpression" && value.typedLiteral !== true))
     ) {
-      decl.initialValue = {
-        kind: "RefExpression",
-        sourceSpan: value.sourceSpan,
-        operand: value,
-      };
+      decl.initialValue = refTo(value);
     }
     return false;
   }
@@ -21136,6 +21264,13 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /** A REFERENCE TO, written so or through a TYPE alias. */
+  private isReferenceToType(type: AccessType): boolean {
+    return (
+      type.referenceKind === "reference_to" || this.isReferenceToAlias(type)
+    );
   }
 
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
@@ -26526,7 +26661,8 @@ export class TypeChecker {
           return true;
         }
       }
-      const resultType = inner.resolvedType;
+      const resultType =
+        declared === undefined ? inner.resolvedType : undefined;
       if (
         resultType?.typeKind === "elementary" &&
         INTEGER_STORAGE[
