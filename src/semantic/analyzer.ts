@@ -11378,6 +11378,7 @@ export class SemanticAnalyzer {
           }
           break;
         case "AssignmentStatement":
+          this.storedTargets.add(stmt.target);
           this.checkExpressionForUndeclaredVars(stmt.target, scope, ctx);
           this.settleEnumMember(
             stmt.value,
@@ -11415,6 +11416,13 @@ export class SemanticAnalyzer {
               scope,
               ctx,
               stmt.sourceSpan,
+            );
+            this.refuseTypeName(
+              stmt.controlVariable,
+              scope,
+              ctx,
+              stmt.sourceSpan,
+              true,
             );
           }
           this.checkExpressionForUndeclaredVars(stmt.start, scope, ctx);
@@ -11486,6 +11494,20 @@ export class SemanticAnalyzer {
         ) {
           this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
           this.refuseFunctionName(expr.name, scope, ctx, expr.sourceSpan);
+          if (
+            expr.namesType !== true &&
+            expr.typedLiteral !== true &&
+            expr.fieldAccess.length === 0 &&
+            expr.accessChain?.some((step) => step.kind === "field") !== true
+          ) {
+            this.refuseTypeName(
+              expr.name,
+              scope,
+              ctx,
+              expr.sourceSpan,
+              this.storedTargets.has(expr),
+            );
+          }
         }
         // Reject member access on a type-level symbol (FB / program / type).
         // Resolves the bug where `RED_YELLOW_GREEN.GREENTIME := …` is
@@ -11562,6 +11584,7 @@ export class SemanticAnalyzer {
             continue;
           }
           this.checkOutputTarget(arg);
+          if (arg.isOutput) this.storedTargets.add(arg.value);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -11580,9 +11603,16 @@ export class SemanticAnalyzer {
         ) {
           break;
         }
-        this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
+        // `PRG_A.M()`: a PROGRAM is its one instance
+        if (
+          expr.object.kind !== "VariableExpression" ||
+          scope.lookup(expr.object.name)?.kind !== "program"
+        ) {
+          this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
+        }
         for (const arg of expr.arguments) {
           this.checkOutputTarget(arg);
+          if (arg.isOutput) this.storedTargets.add(arg.value);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -12363,8 +12393,15 @@ export class SemanticAnalyzer {
           return;
         }
       } else if (hit.kind === "type" || hit.kind === "functionBlock") {
+        // A block of the sources hides a runtime function of its name
+        const hidesRuntime =
+          hit.kind === "functionBlock" &&
+          hit.libraryName === undefined &&
+          RUNTIME_CALLABLE_NAMES.has(upper) &&
+          !this.stdRegistry.isStandardFunction(upper) &&
+          declarationNamed(this.undeclaredUnit?.functions, upper) === undefined;
         if (
-          !this.namesFunction(upper) &&
+          (hidesRuntime || !this.namesFunction(upper)) &&
           !this.isContextName(upper, ctx) &&
           !this.isOwnMethod(upper, ctx)
         ) {
@@ -12485,6 +12522,49 @@ export class SemanticAnalyzer {
     }
     this.addError(
       `'${name}' names a function; call it with '${name}(...)'`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** Expressions a statement or a call stores into, for the wording of refuseTypeName. */
+  private storedTargets = new WeakSet<Expression>();
+
+  /** `Kb := 1;`, `x := TO_INT(Al);`: the name of a type or PROGRAM is no variable. */
+  private refuseTypeName(
+    name: string,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+    span: { startLine: number; startCol: number; file?: string },
+    stored: boolean,
+  ): void {
+    const upper = name.toUpperCase();
+    const hit = scope.lookup(upper);
+    if (
+      this.hasExternalCode ||
+      hit === undefined ||
+      (hit.kind !== "type" &&
+        hit.kind !== "functionBlock" &&
+        hit.kind !== "program") ||
+      // An accessor's own scope holds its PROPERTY's result
+      this.symbolTables.globalScope.lookup(upper) !== hit ||
+      this.enumMemberMap.has(upper) ||
+      this.declaresGlobal(upper) ||
+      this.isContextName(upper, ctx) ||
+      this.mayInheritLibraryMember(upper, ctx) ||
+      this.isOwnMethod(upper, ctx)
+    ) {
+      return;
+    }
+    const kind =
+      hit.kind === "type"
+        ? "type"
+        : hit.kind === "program"
+          ? "PROGRAM"
+          : "function block";
+    this.addError(
+      `'${name}' names a ${kind}, not a ${stored ? "variable" : "value"}`,
       span.startLine,
       span.startCol,
       span.file,
