@@ -4491,7 +4491,9 @@ export class CodeGenerator {
       afterStruct: (t, def): string[] => this.fbInitStructPrototypes(t, def),
       structCppName: (t): string | undefined => this.structTypeCppName(t),
       programClass: (t): string | undefined =>
-        this.knownProgramTypes.has(t.toUpperCase()) ? `Program_${t}` : undefined,
+        this.knownProgramTypes.has(t.toUpperCase())
+          ? `Program_${t}`
+          : undefined,
       libraryStruct: (t, library): LibraryStruct | undefined =>
         this.libraryStructOf(t, library),
       propertyName: (field, owner): string | undefined =>
@@ -20238,8 +20240,14 @@ export class CodeGenerator {
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
       // The pointer an address chain gives is unrelated to an ADR's in C++
+      // and two variables' addresses have no order there (`ADR(i) < ADR(a)`)
       if (
-        [expr.left, expr.right].some((e) => this.isAddressChain(e)) &&
+        [expr.left, expr.right].some(
+          (e) =>
+            this.isAddressChain(e) ||
+            (!["=", "<>"].includes(expr.operator) &&
+              this.isAdrCall(withoutParentheses(e))),
+        ) &&
         this.isAddressOperand(expr.left) &&
         this.isAddressOperand(expr.right)
       ) {

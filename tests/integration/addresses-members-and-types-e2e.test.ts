@@ -729,3 +729,31 @@ TYPE T : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT END_TYPE`,
     ).toMatch(/An integer is not a reference/);
   });
 });
+
+describe.skipIf(!hasGpp)("the order of two addresses of unlike types", () => {
+  it.each([
+    ["INT", "ARRAY[0..1] OF INT"],
+    ["AI", "INT"],
+    ["STRING", "STRING(5)"],
+    ["S", "DINT"],
+  ])("%s beside %s", (left, right) => {
+    const source = program(
+      `x : ${left}; y : ${right}; b, c : BOOL;`,
+      `b := ADR(x) < ADR(y); c := (ADR(x)) > ADR(y); IF b <> c THEN r := 1; END_IF;
+b := ADR(x) <= ADR(y); c := ADR(x) >= ADR(y); IF b <> c THEN r := r + 1; END_IF;
+b := LT(ADR(x), ADR(y)); c := GT(ADR(x), ADR(y)); IF b <> c THEN r := r + 1; END_IF;`,
+      `TYPE AI : INT; END_TYPE
+TYPE S : STRUCT q : INT; END_STRUCT END_TYPE`,
+    );
+    expect(run(source)).toBe("3");
+    expect(run(source, "twincat")).toBe("3");
+  });
+
+  it("an ARRAY beside its elements", () => {
+    const source = program(
+      "a : ARRAY[0..1] OF INT;",
+      "IF ADR(a) <= ADR(a[0]) AND ADR(a) < ADR(a[1]) THEN r := 1; END_IF;",
+    );
+    expect(run(source)).toBe("1");
+  });
+});
