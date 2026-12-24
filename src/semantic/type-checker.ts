@@ -18754,7 +18754,19 @@ export class TypeChecker {
     if (isBareThis(e) && this.currentFBName !== undefined) {
       return { fb: this.currentFBName };
     }
-    // Only a variable access; a pointer (often typed as its pointee) is none
+    // A pointer (often typed as its pointee) is none
+    if (
+      e.kind === "FunctionCallExpression" ||
+      e.kind === "MethodCallExpression"
+    ) {
+      const result = this.declaredCallResult(e, scope);
+      return result !== undefined &&
+        (result.referenceKind ?? "none") === "none" &&
+        (result.arrayDimensions !== undefined ||
+          this.isArrayTypeName(this.aliasBase(result.name)))
+        ? { array: true }
+        : undefined;
+    }
     if (e.kind !== "VariableExpression" || this.isPointerValued(e, scope)) {
       return undefined;
     }
@@ -18821,6 +18833,7 @@ export class TypeChecker {
         inner.kind === "LiteralExpression" ||
         inner.kind === "ArrayLiteralExpression" ||
         t?.typeKind === "reference" ||
+        this.structOperandName(o, t, scope) !== undefined ||
         (t?.typeKind === "elementary" &&
           this.interfaceTypeOf(t) === undefined &&
           this.elementaryTypes[
@@ -28623,7 +28636,8 @@ export class TypeChecker {
     right: IECType | undefined,
     scope: Scope,
   ): void {
-    if (expr.operator !== "=" && expr.operator !== "<>") return;
+    if (!COMPARISON_OPS.has(expr.operator)) return;
+    const ordered = expr.operator !== "=" && expr.operator !== "<>";
     // A POINTER TO or REF_TO itself, a call's result too, compares the reference, not the STRUCT.
     const isAddress = (operand: Expression): boolean => {
       const value = unparenthesized(operand);
@@ -28673,7 +28687,19 @@ export class TypeChecker {
       );
       return;
     }
-    if (leftName === undefined) return;
+    if (leftName === undefined || rightName === undefined) return;
+    const missing = ordered
+      ? undefined
+      : this.fieldMissingIn(leftName, rightName);
+    if (ordered || missing !== undefined) {
+      this.addError(
+        `${expr.operator} cannot compare ${leftName.toUpperCase()} with ${rightName.toUpperCase()}${missing === undefined ? "" : `, which has no member '${missing}'`}; compare their members`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     const isUnion = this.isUnionStorageType(leftName);
     if (hasFeature(this.features, FEATURES.struct_compare)) {
       const why = isUnion
@@ -28699,6 +28725,24 @@ export class TypeChecker {
     );
     const added = this.errors[this.errors.length - 1];
     if (added !== undefined) this.refusals.add(added);
+  }
+
+  /** The first member of STRUCT `left` that STRUCT `right` lacks. */
+  private fieldMissingIn(left: string, right: string): string | undefined {
+    if (left.toUpperCase() === right.toUpperCase()) return undefined;
+    const fields = (name: string): string[] | undefined => {
+      const definition = (
+        typeNamed(this.ast, name.toUpperCase()) ??
+        this.symbolTables.lookupType(name)?.declaration
+      )?.definition;
+      return definition?.kind === "StructDefinition"
+        ? definition.fields.flatMap((f) => f.names)
+        : undefined;
+    };
+    const theirs = fields(right)?.map((f) => f.toUpperCase());
+    return theirs === undefined
+      ? undefined
+      : fields(left)?.find((f) => !theirs.includes(f.toUpperCase()));
   }
 
   /** What a STRUCT holds, at any depth, that has no comparison: an instance or a UNION. */
