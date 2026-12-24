@@ -47637,7 +47637,7 @@ export class TypeChecker {
     }
     const { startLine, startCol, file } = call.sourceSpan;
     this.addError(
-      `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write ${name} without CAL`,
+      `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write it without CAL`,
       startLine,
       startCol,
       file,

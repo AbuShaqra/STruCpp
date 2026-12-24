@@ -752,7 +752,7 @@ describe("the callee of an instruction", () => {
 describe("what CAL, S and R take", () => {
   const VARS = "b : BOOL; r : INT; w : WORD; f : ARRAY[0..1] OF INT;";
   const called = (name: string): string =>
-    `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write ${name} without CAL`;
+    `CAL calls a function block instance or a METHOD, and '${name}' is a FUNCTION: write it without CAL`;
 
   it.each([
     ["CAL No(n => r)", `1:5 ${called("No")}`],
