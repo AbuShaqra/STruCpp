@@ -16309,7 +16309,7 @@ export class CodeGenerator {
     const advance = (by: string): string => {
       if (enumBase !== undefined) {
         const next = this.enumCasts(
-          `${now} + ${by}`,
+          `${now} + ${stmt.step !== undefined && this.bindsLoosely(stmt.step) ? `(${by})` : by}`,
           enumBase,
           undefined,
           enumType,
