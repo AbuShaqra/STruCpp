@@ -167,14 +167,30 @@ export function clashRenameRefusal(
   return undefined;
 }
 
+/** The code of each library's sources, without comments, pragmas and literals; read once. */
+const codeByArchive = new WeakMap<
+  StlibArchive,
+  { sources: StlibArchive["sources"]; code: string }
+>();
+
+function codeOf(archive: StlibArchive): string {
+  const known = codeByArchive.get(archive);
+  if (known !== undefined && known.sources === archive.sources) {
+    return known.code;
+  }
+  const code = (archive.sources ?? [])
+    .map((f) => replaceStretches(f.source, () => " "))
+    .join("\n");
+  codeByArchive.set(archive, { sources: archive.sources, code });
+  return code;
+}
+
 /**
  * `upper` as `archive`'s sources spell its declaration (a manifest keeps
  * names upper-cased) or its manifest records it, else as the manifest has it.
  */
 export function declaredSpelling(archive: StlibArchive, upper: string): string {
-  const sources = (archive.sources ?? [])
-    .map((f) => replaceStretches(f.source, () => " "))
-    .join("\n");
+  const sources = codeOf(archive);
   const name = upper.replace(/[^A-Za-z0-9_]/g, "");
   const pou = new RegExp(
     `\\b(?:FUNCTION_BLOCK(?:\\s+(?:ABSTRACT|FINAL|PUBLIC|INTERNAL))*|FUNCTION|TYPE|INTERFACE)\\s+(${name})\\b`,
@@ -774,15 +790,17 @@ export function respellClashRenames(
   renames: ReadonlyMap<string, ReadonlySet<string>>,
   archives: readonly StlibArchive[],
 ): void {
-  const shown = new Map<string, string>();
+  if (diagnostics.length === 0) return;
+  // Read from the sources only for a name a message holds
+  const shown = new Map<string, () => string>();
   for (const [lib, names] of renames) {
     const archive = archives.find((a) => a.manifest.name === lib);
     if (archive === undefined) continue;
     for (const upper of names) {
-      const declared = declaredSpelling(archive, upper);
       shown.set(
         clashRenamedName(upper, lib),
-        `${libraryStNamespace(archive)}.${declared}`,
+        () =>
+          `${libraryStNamespace(archive)}.${declaredSpelling(archive, upper)}`,
       );
     }
   }
@@ -794,13 +812,14 @@ export function respellClashRenames(
       if (cppName !== renamed || shown.has(renamed)) continue;
       shown.set(
         renamed,
-        `${libraryStNamespace(archive)}.${declaredSpelling(archive, name.toUpperCase())}`,
+        () =>
+          `${libraryStNamespace(archive)}.${declaredSpelling(archive, name.toUpperCase())}`,
       );
     }
   }
   if (shown.size === 0) return;
   const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
   for (const d of diagnostics) {
-    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
+    d.message = d.message.replace(re, (m) => shown.get(m)?.() ?? m);
   }
 }
