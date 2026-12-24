@@ -16781,10 +16781,71 @@ export class TypeChecker {
     return `the enumeration value '${spelled.toUpperCase()}'`;
   }
 
+  /**
+   * `F.fb(...)` in the body of F, `fb` a block member of F's result: a call of
+   * the instance reached from the result variable, as `F.fbs[i](...)` is.
+   */
+  private reachOwnResultInstance(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.instance !== undefined) return;
+    const [root, member, ...rest] = expr.functionName.split(".");
+    if (member === undefined || rest.length > 0) return;
+    const result = this.ownResultType(root!, scope);
+    if (
+      result === undefined ||
+      result.arrayDimensions !== undefined ||
+      !["none", "reference_to"].includes(result.referenceKind ?? "none")
+    ) {
+      return;
+    }
+    const owner = this.aliasBase(result.name);
+    const method = this.lookupChainMethod(owner, member);
+    if (
+      (method !== undefined && method !== "missing") ||
+      this.libraryChainHasMethod(owner, member)
+    ) {
+      return;
+    }
+    const type = this.lookupMember(owner, member)?.type;
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      !this.isFbTypeName(this.aliasBase(type.name))
+    ) {
+      return;
+    }
+    expr.functionName = root!;
+    expr.instance = {
+      kind: "VariableExpression",
+      sourceSpan: expr.sourceSpan,
+      name: root!,
+      subscripts: [],
+      fieldAccess: [member],
+      isDereference: false,
+      accessChain: [{ kind: "field", name: member }],
+    };
+  }
+
+  /**
+   * The type of the FUNCTION's or METHOD's result `name` stands for in its
+   * body, unless a declared variable has the name.
+   */
+  private ownResultType(name: string, scope: Scope): TypeReference | undefined {
+    const symbol = scope.lookup(name);
+    const declared =
+      (symbol?.kind === "variable" || symbol?.kind === "constant") &&
+      (symbol.declaration as VarDeclaration | undefined)?.type !== undefined;
+    return declared ? undefined : this.resultVariableType(name);
+  }
+
   private inferCallType(
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    this.reachOwnResultInstance(expr, scope);
     this.checkFunctionArgumentList(expr, scope);
     if (this.declaresAnyInputs()) {
       this.wrapAnyArguments(
@@ -17911,6 +17972,7 @@ export class TypeChecker {
         sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined;
+      base ??= this.ownResultType(object.name, scope);
     }
     if (!base) return undefined;
     return this.referredType(
@@ -18009,11 +18071,12 @@ export class TypeChecker {
       const sym = scope.lookup(prefix);
       // A member the enclosing FB inherits is checked as its own
       type =
-        sym === undefined
+        this.ownResultType(prefix, scope) ??
+        (sym === undefined
           ? this.inheritedMemberType(prefix)
           : sym.kind === "variable" || sym.kind === "constant"
             ? (sym.declaration as VarDeclaration | undefined)?.type
-            : undefined;
+            : undefined);
     }
     if (!type) return;
     const span = expr.sourceSpan;

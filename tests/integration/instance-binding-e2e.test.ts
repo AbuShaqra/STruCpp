@@ -282,3 +282,72 @@ fb(i := i, a := a, o => a1);`;
     expect(run(build(TYPES + main(body)), 6)).toBe("34 3 43 43 34 4");
   });
 });
+
+describe("A block member of a POU's own result", () => {
+  const TYPES = `FUNCTION_BLOCK FI
+VAR_INPUT a : INT; END_VAR VAR_IN_OUT q : INT; END_VAR VAR_OUTPUT o : INT; END_VAR
+METHOD PUBLIC MM : INT VAR_INPUT k : INT; END_VAR MM := k + a; END_METHOD
+o := a * 2; q := q + 1; END_FUNCTION_BLOCK
+TYPE S2 : STRUCT fb : FI; END_STRUCT;
+S : STRUCT fb : FI; fs : ARRAY[0..1] OF FI; n : S2; x : INT; END_STRUCT; TS : S; AS : ARRAY[0..1] OF S; END_TYPE
+`;
+  const CALLS = `F.fb(a := 4, q := z); F.fb(5, z, o => y); F.fs[1](a := 6, q := z);
+F.n.fb(a := 7, q := z); F.x := z * 1000 + y * 10 + F.fb.MM(k := 1);`;
+  const locals = "VAR z, y : INT; END_VAR";
+  const forms: ReadonlyArray<
+    readonly [string, (t: string, b: string) => string]
+  > = [
+    ["FUNCTION", (t, b) => `FUNCTION F : ${t} ${locals} ${b} END_FUNCTION\n`],
+    [
+      "METHOD",
+      (t, b) =>
+        `FUNCTION_BLOCK Q METHOD PUBLIC F : ${t} ${locals} ${b} END_METHOD END_FUNCTION_BLOCK\n`,
+    ],
+  ];
+  for (const [form, pou] of forms) {
+    const call = form === "FUNCTION" ? "F()" : "i.F()";
+    const main = (t: string, body: string): string => `PROGRAM Main
+VAR r : ARRAY[0..3] OF INT; t : ${t}; ${form === "METHOD" ? "i : Q;" : ""} END_VAR
+t := ${call}; ${body}
+END_PROGRAM
+`;
+    it.skipIf(!hasGpp)(`is called in a ${form}`, () => {
+      const read =
+        "r[0] := t.x; r[1] := t.fb.o; r[2] := t.fs[1].o; r[3] := t.n.fb.o;";
+      for (const type of ["S", "TS"]) {
+        const source = TYPES + pou(type, CALLS) + main(type, read);
+        expect(run(build(source), 4)).toBe("4106 10 12 14");
+      }
+      const arrays =
+        TYPES +
+        pou("AS", "F[1].fb(a := 8, q := z); F[0].n.fb(9, z);") +
+        main("AS", "r[0] := t[1].fb.o; r[1] := t[0].n.fb.o;");
+      expect(run(build(arrays), 2)).toBe("16 18");
+    });
+
+    it(`is checked as any other call in a ${form}`, () => {
+      const errors = (body: string): string =>
+        messages(build(TYPES + pou("S", body) + main("S", "")).errors).join();
+      expect(errors("F.fb(b := 4, q := z);")).toContain(
+        "FI has no input or output named B",
+      );
+      expect(errors("F.n.fb(b := 4, q := z);")).toContain("no input or output");
+      expect(errors("F.fb(a := 's', q := z);")).toContain(
+        "Cannot assign STRING to INT",
+      );
+      expect(errors("F.fb(a := 1, q := 5);")).toContain("bound to a variable");
+      expect(errors("F.x(a := 4);")).toContain("Cannot call 'F.x'");
+      expect(errors("F.n(a := 4);")).toContain("Cannot call 'F.n'");
+      expect(errors("F.fs(a := 4);")).toContain("Cannot call 'F.fs'");
+      expect(errors("F.nope();")).toContain("Cannot call method 'NOPE'");
+      expect(errors("F.fb.nope();")).toContain("has no method 'NOPE'");
+    });
+  }
+
+  it.skipIf(!hasGpp)("is called with a library's block and STRUCT", () => {
+    const source = `FUNCTION F : S ${locals} F.fb(5, z); F.x := z; END_FUNCTION
+PROGRAM Main VAR r : ARRAY[0..1] OF INT; t : S; END_VAR t := F(); r[0] := t.fb.o; r[1] := t.x; END_PROGRAM
+`;
+    expect(run(build(source, [library(TYPES)]), 2)).toBe("10 1");
+  });
+});
