@@ -459,8 +459,25 @@ export function mangledMemberName(
   ctx: MemberManglingContext,
 ): string {
   return needsMemberMangling(memberName, memberTypeName, ctx)
-    ? `${memberName}_`
+    ? renamedMember(memberName, ctx.collisions)
     : memberName;
+}
+
+/** Appended to a name {@link memberNameCollisions} records once per underscore it needs beyond the first. */
+const AGAIN = "!";
+
+/** The C++ name of a renamed member: `name_`, or `name__` where another variable or METHOD of its class has that. */
+export function renamedMember(
+  name: string,
+  collisions: ReadonlySet<string> | undefined,
+): string {
+  let renamed = `${name}_`;
+  let key = `${name.toUpperCase()}${AGAIN}`;
+  while (collisions?.has(key) === true) {
+    renamed += "_";
+    key += AGAIN;
+  }
+  return renamed;
 }
 
 /** A library block, as far as its members' and METHODs' C++ names go. */
@@ -629,6 +646,9 @@ export function typesPastMethods(
  * analyzer records the result on the unit; every emitter reads it for the
  * scope it emits ({@link collisionsIn}).
  *
+ * Where the one written so is another library's and keeps its name, the renamed
+ * one takes a second underscore ({@link renamedMember}).
+ *
  * A renamed member whose C++ name is a METHOD's written name in its class
  * (`start_` renamed `START__` beside `METHOD start__`) cannot move again: the
  * METHOD's slot is renamed instead, recorded in `renamedMethods` (upper-cased
@@ -735,7 +755,11 @@ export function memberNameCollisions(
             (isUserDefinedType(d.type.name) &&
               upper === d.type.name.toUpperCase()) ||
             collisions.get(scope)?.has(upper) === true;
-          return { written: upper, cpp: renamed ? `${upper}_` : upper, scope };
+          return {
+            written: upper,
+            cpp: renamed ? renamedMember(upper, collisions.get(scope)) : upper,
+            scope,
+          };
         }),
       );
   };
@@ -814,7 +838,8 @@ export function memberNameCollisions(
     }
     return out;
   };
-  // Of two entries of one C++ name, the one keeping its written name moves
+  // Of two entries of one C++ name, the one keeping its written name moves;
+  // where neither can, the renamed one takes another underscore
   const scan = (
     own: Entry[],
     ...others: ReadonlyArray<ReadonlyMap<string, readonly Entry[]>>
@@ -823,7 +848,7 @@ export function memberNameCollisions(
     const all = [byCppName(own), ...others];
     for (const e of own) {
       for (const o of all.flatMap((entries) => entries.get(e.cpp) ?? [])) {
-        if (o === e || o.written === e.written) continue;
+        if (o === e || o.written === e.written || o.cpp !== e.cpp) continue;
         if (
           o.methodOf !== undefined &&
           e.cpp !== e.written &&
@@ -844,7 +869,17 @@ export function memberNameCollisions(
             : o.cpp === o.written && o.scope !== undefined
               ? o
               : undefined;
-        if (plain?.scope === undefined) continue;
+        if (plain?.scope === undefined) {
+          const moved = [e, o].find(
+            (x) => x.scope !== undefined && x.cpp !== x.written,
+          );
+          if (moved?.scope === undefined) continue;
+          const further = moved.cpp.length - moved.written.length;
+          rename(moved.scope, moved.written + AGAIN.repeat(further));
+          moved.cpp += "_";
+          grew = true;
+          continue;
+        }
         if (collisions.get(plain.scope)?.has(plain.written) === true) continue;
         rename(plain.scope, plain.written);
         grew = true;
