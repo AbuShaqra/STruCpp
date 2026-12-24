@@ -1648,6 +1648,9 @@ inline typename detail::value_target<T>::type& iec_pointee_var(T& raw) noexcept 
 template<typename T,
          typename std::enable_if<detail::stored_directly<T>::value, int>::type = 0>
 inline T& iec_pointee_var(T& obj) noexcept { return obj; }
+/** A BOOL a pointer reaches is its variable already. */
+template<typename T>
+inline IECVar<T>& iec_pointee_var(IECVar<T>& var) noexcept { return var; }
 
 /** A VAR_IN_OUT of interface type given that interface's variable: bound to it. */
 template<typename Itf>

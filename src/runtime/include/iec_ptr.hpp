@@ -42,12 +42,15 @@ namespace detail {
  * scalar, so `POINTER TO DWORD` over a REAL is not reordered by alias
  * analysis. A class pointee (an array, a STRUCT) is left as it is: the
  * attribute cannot be added to a defined class, and its elementary members
- * already carry it.
+ * already carry it. A BOOL is reached as its variable, whose reads take any
+ * byte but 0 as TRUE: a pointer may lie over bytes that are no C++ bool.
  */
 template<typename T, bool IsClass = std::is_class<T>::value>
 struct ptr_alias { typedef T STRUCPP_MAY_ALIAS type; };
 template<typename T>
 struct ptr_alias<T, true> { typedef T type; };
+template<>
+struct ptr_alias<bool, false> { typedef IECVar<bool> type; };
 }  // namespace detail
 
 template<typename T>

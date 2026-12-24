@@ -67,6 +67,72 @@ int main() {
     });
   }
 
+  describe("a BOOL whose byte is not 0 or 1", () => {
+    for (const [set, options] of SETS) {
+      it(`is TRUE for NOT, XOR, IF and conversions (${set})`, () => {
+        const stdout = run(
+          `FUNCTION F : INT
+VAR_INPUT px : POINTER TO BOOL; END_VAR
+IF px^ THEN F := 1; END_IF
+END_FUNCTION
+PROGRAM Main
+VAR x : BYTE := 2; y : BYTE := 1; z : BYTE := 2; px, py, pz : POINTER TO BOOL; b, c : BOOL; r, s : INT; END_VAR
+px := ADR(x); py := ADR(y); pz := ADR(z);
+r := F(px);
+b := px^ XOR py^;
+MEMSET(ADR(c), 255, 1); s := BOOL_TO_INT(c);
+pz^ := NOT pz^;
+END_PROGRAM`,
+          ["r", "b", "s", "z"],
+          options,
+        );
+        expect(stdout).toBe("1 0 1 0");
+      });
+    }
+
+    it("is TRUE in members, elements, copies, references and aliases of the pointer", () => {
+      const stdout = run(
+        `TYPE ST : STRUCT a : BOOL; b : ARRAY[0..2] OF BOOL; END_STRUCT
+MB : BOOL; END_TYPE
+PROGRAM Main
+VAR st1, st2 : ST; r, s, t, u, v, w : INT; pb : POINTER TO BOOL; f : REFERENCE TO BOOL; rr : REF_TO BOOL; c : BOOL; pm : POINTER TO MB; END_VAR
+MEMSET(ADR(st1), 16#FE, SIZEOF(st1));
+r := BOOL_TO_INT(st1.a) + BOOL_TO_INT(st1.b[1]);
+st2 := st1; s := SEL(st2.a, 5, 6);
+f REF= st1.a; t := BOOL_TO_INT(f AND TRUE);
+rr := REF(st1.b[2]); IF rr^ = TRUE THEN u := 1; END_IF
+pb := ADR(st1.a); c := pb[2]; v := BOOL_TO_INT(c);
+pm := ADR(st1.a); w := BOOL_TO_INT(pm^);
+END_PROGRAM`,
+        ["r", "s", "t", "u", "v", "w"],
+      );
+      expect(stdout).toBe("2 6 1 1 1 1");
+    });
+
+    it("leaves a BOOL behind a pointer usable as argument, output, in/out, reference and store", () => {
+      const stdout = run(
+        `FUNCTION FI : INT VAR_INPUT a : BOOL; END_VAR VAR_OUTPUT o : BOOL; END_VAR FI := BOOL_TO_INT(a); o := a; END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT a : BOOL; r : REFERENCE TO BOOL; END_VAR VAR_OUTPUT o : BOOL; END_VAR VAR_IN_OUT io : BOOL; END_VAR
+o := a; io := NOT io;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : BYTE := 2; r, s, t, u : INT; p : POINTER TO BOOL; b, c : BOOL; f : FB; rf : REFERENCE TO BOOL; st1 : STRING; w : WORD; pp : POINTER TO POINTER TO BOOL; rr : REF_TO BOOL; END_VAR
+p := ADR(x); r := FI(p^, o => p^);
+IF p^ AND b OR p^ = TRUE THEN s := 1; END_IF
+f(a := p^, r := p^, io := p^, o => c);
+rf REF= p^; rf := TRUE; rr := REF(p^);
+t := SEL(p^, 3, 4); st1 := BOOL_TO_STRING(p^); u := LEN(st1);
+p[0] := p[0] XOR FALSE; w.3 := p^; p^ := w.3;
+pp := ADR(p); pp^^ := pp^^ OR rr^;
+WHILE p^ DO p^ := FALSE; END_WHILE
+p^ S= TRUE; b := MAX(p^, FALSE); p^ R= TRUE;
+END_PROGRAM`,
+        ["r", "s", "t", "u", "w", "b", "c", "x"],
+      );
+      expect(stdout).toBe("1 1 4 4 8 1 1 0");
+    });
+  });
+
   describe("the length of __NEW", () => {
     for (const [set, options] of SETS) {
       it(`gives NULL for more elements than fit in memory (${set})`, () => {
