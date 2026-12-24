@@ -326,6 +326,34 @@ END_TEST
     ["'w' has 2 dimensions but is indexed with 1 index."],
   ],
   [
+    "an index on what is no ARRAY",
+    SOURCE_3,
+    `TEST 'a'
+VAR w : ARRAY[0..1] OF INT; i : INT; m : Mid; p : Main;
+END_VAR i := i[0]; i := w[0][1]; m.a[1] := 2; ASSERT_EQ(i[2], 1);
+END_TEST
+`,
+    [
+      "Cannot index 'i': a value of type 'INT' is not an ARRAY",
+      "Cannot index 'w[...]': a value of type 'INT' is not an ARRAY",
+      "Cannot index 'm.a': a value of type 'INT' is not an ARRAY",
+      "Cannot index 'i': a value of type 'INT' is not an ARRAY",
+    ],
+  ],
+  [
+    "a list that does not fit its target",
+    SOURCE_3,
+    `TEST 'a'
+VAR w : ARRAY[0..1] OF INT; i : INT;
+END_VAR w := [1, 2, 3]; i := [1]; w := [1, 2.5]; w := [1, 2];
+END_TEST
+`,
+    [
+      "Initializer for 'w' has 3 values but the array holds 2. The extra values would be discarded.",
+      "Cannot assign an array to a single value",
+    ],
+  ],
+  [
     "case 10b",
     SOURCE_3,
     `TEST 'a'
