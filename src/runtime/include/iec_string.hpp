@@ -738,39 +738,62 @@ inline void iec_store_string(IECString<N>& target, const V& v) noexcept {
 // For parameterized STRING(N), codegen emits IECStringVar<N> directly
 using IEC_STRING = IECStringVar<254>;
 
+namespace detail {
+/** A length or position given to a string function: a negative one counts as 0. */
+class char_count {
+    size_t value_;
+
+    template<typename T>
+    static size_t clamped(T v) noexcept {
+        constexpr size_t most = static_cast<size_t>(-1) / 2;
+        if (!(v > T(0))) return 0;
+        return static_cast<unsigned long long>(v) > most ? most : static_cast<size_t>(v);
+    }
+
+public:
+    template<typename T, std::enable_if_t<std::is_arithmetic<T>::value, int> = 0>
+    char_count(T v) noexcept : value_(clamped(v)) {}
+    template<typename T>
+    char_count(const IECVar<T>& v) noexcept : value_(char_count(v.get())) {}
+    template<typename T, std::enable_if_t<!std::is_arithmetic<T>::value && std::is_convertible<T, long long>::value, int> = 0>
+    char_count(const T& v) noexcept : value_(clamped(static_cast<long long>(v))) {}
+    operator size_t() const noexcept { return value_; }
+};
+}  // namespace detail
+
+/** LEN(IN): an INT, as every length and position ST reads, so that it compares and divides signed. */
 template<size_t MaxLen>
-inline size_t LEN(const IECString<MaxLen>& s) noexcept {
-    return s.length();
+inline INT_t LEN(const IECString<MaxLen>& s) noexcept {
+    return static_cast<INT_t>(s.length());
 }
 
 // IECStringVar overload: template deduction doesn't go through implicit conversions
 template<size_t MaxLen>
-inline size_t LEN(const IECStringVar<MaxLen>& s) noexcept {
-    return s.get().length();
+inline INT_t LEN(const IECStringVar<MaxLen>& s) noexcept {
+    return LEN(s.get());
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> LEFT(const IECString<MaxLen>& s, size_t len) noexcept {
+inline IECString<MaxLen> LEFT(const IECString<MaxLen>& s, detail::char_count len) noexcept {
     return s.substr(0, len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> RIGHT(const IECString<MaxLen>& s, size_t len) noexcept {
+inline IECString<MaxLen> RIGHT(const IECString<MaxLen>& s, detail::char_count len) noexcept {
     if (len >= s.length()) return s;
     return s.substr(s.length() - len, len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> MID(const IECString<MaxLen>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> MID(const IECString<MaxLen>& s, detail::char_count len, detail::char_count pos) noexcept {
     if (pos == 0) return IECString<MaxLen>();
     return s.substr(pos - 1, len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> DELETE_STR(const IECString<MaxLen>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> DELETE_STR(const IECString<MaxLen>& s, detail::char_count len, detail::char_count pos) noexcept {
     IECString<MaxLen> result(s);
-    if (pos == 0) pos = 1;
-    result.erase(pos - 1, len);
+    result.erase(pos == 0 ? 0 : pos - 1, len);
     return result;
 }
 
@@ -780,22 +803,22 @@ inline IECString<MaxLen> DELETE_STR(const IECString<MaxLen>& s, size_t len, size
 // =============================================================================
 
 template<size_t MaxLen>
-inline IECString<MaxLen> LEFT(const IECStringVar<MaxLen>& s, size_t len) noexcept {
+inline IECString<MaxLen> LEFT(const IECStringVar<MaxLen>& s, detail::char_count len) noexcept {
     return LEFT(s.get(), len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> RIGHT(const IECStringVar<MaxLen>& s, size_t len) noexcept {
+inline IECString<MaxLen> RIGHT(const IECStringVar<MaxLen>& s, detail::char_count len) noexcept {
     return RIGHT(s.get(), len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> MID(const IECStringVar<MaxLen>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> MID(const IECStringVar<MaxLen>& s, detail::char_count len, detail::char_count pos) noexcept {
     return MID(s.get(), len, pos);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> DELETE_STR(const IECStringVar<MaxLen>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> DELETE_STR(const IECStringVar<MaxLen>& s, detail::char_count len, detail::char_count pos) noexcept {
     return DELETE_STR(s.get(), len, pos);
 }
 
@@ -805,27 +828,27 @@ inline IECString<MaxLen> DELETE_STR(const IECStringVar<MaxLen>& s, size_t len, s
 // =============================================================================
 
 template<size_t MaxLen>
-inline size_t LEN(const IECVar<IECString<MaxLen>>& s) noexcept {
-    return static_cast<IECString<MaxLen>>(s).length();
+inline INT_t LEN(const IECVar<IECString<MaxLen>>& s) noexcept {
+    return LEN(static_cast<IECString<MaxLen>>(s));
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> LEFT(const IECVar<IECString<MaxLen>>& s, size_t len) noexcept {
+inline IECString<MaxLen> LEFT(const IECVar<IECString<MaxLen>>& s, detail::char_count len) noexcept {
     return LEFT(static_cast<IECString<MaxLen>>(s), len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> RIGHT(const IECVar<IECString<MaxLen>>& s, size_t len) noexcept {
+inline IECString<MaxLen> RIGHT(const IECVar<IECString<MaxLen>>& s, detail::char_count len) noexcept {
     return RIGHT(static_cast<IECString<MaxLen>>(s), len);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> MID(const IECVar<IECString<MaxLen>>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> MID(const IECVar<IECString<MaxLen>>& s, detail::char_count len, detail::char_count pos) noexcept {
     return MID(static_cast<IECString<MaxLen>>(s), len, pos);
 }
 
 template<size_t MaxLen>
-inline IECString<MaxLen> DELETE_STR(const IECVar<IECString<MaxLen>>& s, size_t len, size_t pos) noexcept {
+inline IECString<MaxLen> DELETE_STR(const IECVar<IECString<MaxLen>>& s, detail::char_count len, detail::char_count pos) noexcept {
     return DELETE_STR(static_cast<IECString<MaxLen>>(s), len, pos);
 }
 
@@ -905,52 +928,50 @@ CONCAT(const A& s1, const B& s2, const C& s3, const Rest&... rest) noexcept {
 
 /** INSERT(IN1, IN2, P): IN2 after the first P characters of IN1. */
 template<typename A, typename B, detail::if_string_pair<A, B> = 0>
-inline detail::joined_string<A, B> INSERT(const A& s1, const B& s2, size_t pos) noexcept {
+inline detail::joined_string<A, B> INSERT(const A& s1, const B& s2, detail::char_count pos) noexcept {
     detail::joined_string<A, B> result(detail::svalue(s1));
-    if (pos > result.length()) pos = result.length();
     result.insert(pos, detail::svalue(s2).c_str());
     return result;
 }
 
 /** REPLACE(IN1, IN2, L, P): L characters of IN1 from position P replaced by IN2. */
 template<typename A, typename B, detail::if_string_pair<A, B> = 0>
-inline detail::joined_string<A, B> REPLACE(const A& s1, const B& s2, size_t len, size_t pos) noexcept {
+inline detail::joined_string<A, B> REPLACE(const A& s1, const B& s2, detail::char_count len, detail::char_count pos) noexcept {
     detail::joined_string<A, B> result(detail::svalue(s1));
-    if (pos == 0) pos = 1;
-    result.replace(pos - 1, len, detail::svalue(s2).c_str());
+    result.replace(pos == 0 ? 0 : pos - 1, len, detail::svalue(s2).c_str());
     return result;
 }
 
 /** FIND(IN1, IN2): the position of IN2 in IN1, from 1; 0 when absent. */
 template<typename A, typename B, detail::if_string_pair<A, B> = 0>
-inline size_t FIND(const A& s1, const B& s2) noexcept {
+inline INT_t FIND(const A& s1, const B& s2) noexcept {
     const auto& haystack = detail::svalue(s1);
     const size_t pos = haystack.find(detail::svalue(s2));
-    return pos == std::remove_reference<decltype(haystack)>::type::npos ? 0 : pos + 1;
+    return pos == std::remove_reference<decltype(haystack)>::type::npos ? INT_t(0) : static_cast<INT_t>(pos + 1);
 }
 
 template<size_t N>
-inline size_t LEN(const char (&s)[N]) noexcept {
-    return STRING(s).length();
+inline INT_t LEN(const char (&s)[N]) noexcept {
+    return LEN(STRING(s));
 }
 
 template<size_t N>
-inline STRING LEFT(const char (&s)[N], size_t len) noexcept {
+inline STRING LEFT(const char (&s)[N], detail::char_count len) noexcept {
     return LEFT(STRING(s), len);
 }
 
 template<size_t N>
-inline STRING RIGHT(const char (&s)[N], size_t len) noexcept {
+inline STRING RIGHT(const char (&s)[N], detail::char_count len) noexcept {
     return RIGHT(STRING(s), len);
 }
 
 template<size_t N>
-inline STRING MID(const char (&s)[N], size_t len, size_t pos) noexcept {
+inline STRING MID(const char (&s)[N], detail::char_count len, detail::char_count pos) noexcept {
     return MID(STRING(s), len, pos);
 }
 
 template<size_t N>
-inline STRING DELETE_STR(const char (&s)[N], size_t len, size_t pos) noexcept {
+inline STRING DELETE_STR(const char (&s)[N], detail::char_count len, detail::char_count pos) noexcept {
     return DELETE_STR(STRING(s), len, pos);
 }
 

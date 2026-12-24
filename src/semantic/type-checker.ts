@@ -10676,6 +10676,40 @@ export class TypeChecker {
     });
   }
 
+  private negativeCountsWarned = new WeakSet<Expression>();
+
+  /** `LEFT(s, -1)`: a negative constant length or position, which the runtime takes as 0. */
+  private warnNegativeStringCounts(expr: FunctionCallExpression): void {
+    const name = expr.functionName.toUpperCase();
+    const desc = this.stdRegistry?.lookup(name);
+    if (
+      desc?.category !== "string" ||
+      expr.instance !== undefined ||
+      !this.isStdCharFunction(name) ||
+      this.libraryOverload(expr) !== undefined
+    ) {
+      return;
+    }
+    stripEnEno(expr.arguments).forEach((arg, i) => {
+      const param = desc.params[i];
+      if (
+        param?.specificType !== "INT" ||
+        this.negativeCountsWarned.has(arg.value)
+      ) {
+        return;
+      }
+      const value = this.constantIntegerValue(arg.value);
+      if (value === undefined || value >= 0n) return;
+      this.negativeCountsWarned.add(arg.value);
+      this.addWarning(
+        `${param.name} of ${name} is ${value}: a negative length or position counts as 0`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
+  }
+
   /**
    * An integer constant expression (`200 * 200`) whose value is outside the
    * integer or bit-string type it is stored in wraps at run time: a warning
@@ -14525,6 +14559,7 @@ export class TypeChecker {
     }
     this.checkCharStdArguments(expr, scope);
     this.checkStringStdArguments(expr, scope);
+    this.warnNegativeStringCounts(expr);
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
