@@ -1521,6 +1521,11 @@ export interface ArrayLiteralExpression extends TypedNode {
     type: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
     sizes: number[];
   };
+  /**
+   * The ARRAY type a list in a statement or argument is stored into, set by the
+   * type checker when the list takes defaults of its elements' type.
+   */
+  storedAs?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
 }
 
 /**
@@ -1548,6 +1553,8 @@ export interface StructElementInitializer extends ASTNode {
 export interface StructInitializerExpression extends TypedNode {
   kind: "StructInitializerExpression";
   elements: StructElementInitializer[];
+  /** The value of a constant in place of its name: a member it leaves out has its own type's default. */
+  whole?: true;
 }
 
 // =============================================================================

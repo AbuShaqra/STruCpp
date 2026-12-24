@@ -189,6 +189,7 @@ import {
 import { lowerAnyInputs } from "./semantic/any-inputs.js";
 import {
   applyTypeDefaults,
+  inheritStructDefaults,
   type ArrayShape,
 } from "./frontend/type-defaults.js";
 import { libraryTypeDefault } from "./library/library-methods.js";
@@ -2975,6 +2976,11 @@ function runPipeline(
     };
     // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
     rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
+    // Before a constant's value is folded into a STRUCT field's default
+    inheritStructDefaults(
+      ast,
+      libraryTypeDefaults(mergedOptions.libraries ?? []),
+    );
     const loweringErrors = [
       ...namespaceErrors,
       // Before the operators, which look up the variable an argument names

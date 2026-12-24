@@ -27,6 +27,7 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
+import { takenFromVariables } from "../frontend/type-defaults.js";
 import type { CompileError } from "../types.js";
 import type {
   LibraryTypeEntry,
@@ -122,6 +123,16 @@ function globalName(
       : member;
   }
   return undefined;
+}
+
+/** A constant's value with its structures marked whole: they take no default of the place they are folded into. */
+function wholeStructures(value: Expression): Expression {
+  if (value.kind === "StructInitializerExpression") {
+    return { ...value, whole: true };
+  }
+  return value.kind === "ArrayLiteralExpression"
+    ? { ...value, elements: value.elements.map(wholeStructures) }
+    : value;
 }
 
 class Folder {
@@ -246,7 +257,7 @@ class Folder {
       value.kind === "StructInitializerExpression" ||
       value.kind === "ArrayLiteralExpression"
     ) {
-      return { ...value, sourceSpan: at.sourceSpan };
+      return { ...wholeStructures(value), sourceSpan: at.sourceSpan };
     }
     const type =
       typeName !== undefined
@@ -1154,6 +1165,23 @@ function pouNames(
   return names;
 }
 
+/** `value` becomes `folded`; an initializer that took over one of its members (type-defaults) shares the member. */
+function replaceInPlace(value: Expression, folded: Expression): void {
+  if (folded === value) return;
+  if (
+    value.kind === "StructInitializerExpression" &&
+    folded.kind === "StructInitializerExpression" &&
+    value.elements.length === folded.elements.length
+  ) {
+    value.elements.forEach((el, i) =>
+      replaceInPlace(el.value, folded.elements[i]!.value),
+    );
+    return;
+  }
+  for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
+  Object.assign(value, folded);
+}
+
 /**
  * A TYPE's default names the globals, but its copies stand in POUs whose own
  * names may hide them: fold such a default, in place, as the copies share the
@@ -1165,7 +1193,11 @@ function foldHiddenTypeDefaults(
   globals: Globals,
   folderFor: (errors: CompileError[]) => Folder,
 ): void {
-  const written = unit.types.flatMap((t) => t.defaultValue ?? []);
+  const written = unit.types.flatMap((t) =>
+    t.defaultValue === undefined
+      ? []
+      : [t.defaultValue, ...takenFromVariables(t.defaultValue)],
+  );
   if (written.length === 0) return;
   const hidden = pouNames(unit, libraries);
   /** The global variable `node` reads or calls through, where a POU's name hides it. */
@@ -1191,11 +1223,7 @@ function foldHiddenTypeDefaults(
     // What the folder refuses it leaves as written
     const folder = folderFor([]);
     folder.keepLists = true;
-    const folded = folder.fold(value, "");
-    if (folded !== value) {
-      for (const key of Object.keys(value)) Reflect.deleteProperty(value, key);
-      Object.assign(value, folded);
-    }
+    replaceInPlace(value, folder.fold(value, ""));
     walkAST(value, (node) => {
       const named = hiddenGlobal(node);
       if (named === undefined || named.globalDot !== undefined) return;

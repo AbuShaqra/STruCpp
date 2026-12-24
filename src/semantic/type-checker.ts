@@ -39,7 +39,10 @@ import {
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { claimedArgumentSlots } from "./call-arguments.js";
-import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import {
+  arrayTypeDefaults,
+  completeStoredList,
+} from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
@@ -2057,6 +2060,12 @@ export class TypeChecker {
         if (node.kind === "AssignmentStatement") {
           const stmt = node as AssignmentStatement;
           const target = this.resolveExprType(stmt.target, scope);
+          this.settleStoredList(
+            this.accessedDeclaredType(stmt.target, scope),
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           this.refuseMisalignedPointerStore(
             this.storeTargetDeclaredType(stmt.target, scope),
             stmt.value,
@@ -24514,6 +24523,24 @@ export class TypeChecker {
             stmt.target.kind === "CallResultAccessExpression"
               ? stmt.target.storeType
               : this.accessedDeclaredType(stmt.target, scope);
+          // The result of the FUNCTION or METHOD (`F := [1]`), or a member of it
+          const result =
+            declared === undefined &&
+            stmt.target.kind === "VariableExpression" &&
+            stmt.target.name.toUpperCase() ===
+              this.currentReturn?.name.toUpperCase()
+              ? resolveAccessType(
+                  this.currentReturn.type,
+                  stmt.target,
+                  this.memberOrPropertyLookup,
+                )
+              : undefined;
+          this.settleStoredList(
+            declared ?? result,
+            stmt.value,
+            scope,
+            storedName(stmt.target),
+          );
           if (
             declared !== undefined &&
             this.checkArrayValue(undefined, declared, stmt.value, scope)
@@ -29730,6 +29757,8 @@ export class TypeChecker {
     }
     const userArgs = stripEnEno([...args]);
     const bound = new Set<string>();
+    const variables: Array<{ input: CallInput; value: VariableExpression }> =
+      [];
     userArgs.forEach((arg, i) => {
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
@@ -29756,6 +29785,11 @@ export class TypeChecker {
         return;
       }
       this.validateInOutArgument(input, arg, scope);
+      if (arg.value.kind === "VariableExpression" && arg.inOutTemp !== true) {
+        this.warnOverlappingInOut(input, arg.value, variables, scope);
+        this.warnUnionNamedByCallee(input, arg.value, call, scope);
+        variables.push({ input, value: arg.value });
+      }
     });
     for (const input of inputs) {
       if (!input.inOut || bound.has(input.name.toUpperCase())) continue;
@@ -29767,6 +29801,172 @@ export class TypeChecker {
         call,
       );
     }
+  }
+
+  /**
+   * Two in/outs of a call on storage they share in a UNION: a member is copied
+   * in and back, so the later copy-back undoes a write through the other. Two
+   * in/outs of one type on the same member share the copy.
+   */
+  private warnOverlappingInOut(
+    input: CallInput,
+    value: VariableExpression,
+    earlier: ReadonlyArray<{ input: CallInput; value: VariableExpression }>,
+    scope: Scope,
+  ): void {
+    const other = earlier.find(
+      (e) =>
+        (value.unionMember === true || e.value.unionMember === true) &&
+        this.sharesUnionStorage(e, { input, value }, scope),
+    );
+    if (other === undefined) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${other.input.name}' and '${input.name}' are bound to the same storage of UNION variable '${value.name}'; a UNION member is passed by copy-in / copy-out, so a write through one of them can be lost`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** A member of a global UNION, copied for the call of a POU that names the same UNION itself. */
+  private warnUnionNamedByCallee(
+    input: CallInput,
+    value: VariableExpression,
+    call: { sourceSpan: SourceSpan },
+    scope: Scope,
+  ): void {
+    if (value.unionMember !== true || this.ast === undefined) return;
+    const root = scope.lookup(value.name);
+    if (
+      root?.kind !== "variable" ||
+      (root.isGlobal !== true && root.isExternal !== true)
+    ) {
+      return;
+    }
+    const callee = this.calleeOf(call as Expression, scope);
+    if (callee === undefined) return;
+    const upper = value.name.toUpperCase();
+    const own = callee.varBlocks.some(
+      (b) =>
+        b.blockType !== "VAR_EXTERNAL" &&
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        ),
+    );
+    if (own) return;
+    let named = false;
+    for (const statement of callee.body) {
+      walkAST(statement, (node) => {
+        named ||=
+          node.kind === "VariableExpression" &&
+          (node as VariableExpression).name.toUpperCase() === upper;
+      });
+    }
+    if (!named) return;
+    const span = value.sourceSpan;
+    this.addWarning(
+      `VAR_IN_OUT '${input.name}' is bound to a member of the global UNION '${value.name}', which '${callee.name}' also uses by its name; the member is passed by copy-in / copy-out, so one of the two does not see the other's writes and can undo them`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** The FUNCTION, FUNCTION_BLOCK or METHOD of this unit that `call` runs. */
+  private calleeOf(
+    call: Expression,
+    scope: Scope,
+  ): { name: string; varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    if (this.ast === undefined) return undefined;
+    if (call.kind === "MethodCallExpression") {
+      const type = this.accessedDeclaredType(call.object, scope);
+      const block =
+        type === undefined
+          ? undefined
+          : blockNamed(this.ast, this.aliasBase(type.name));
+      return declarationNamed(block?.methods, call.methodName.toUpperCase());
+    }
+    if (call.kind !== "FunctionCallExpression") return undefined;
+    // `f.M()` of a variable f, else a FUNCTION or an instance
+    const [head = "", method] = call.functionName.split(".");
+    const sym = scope.lookup(head);
+    const type =
+      call.instance !== undefined
+        ? this.accessedDeclaredType(call.instance, scope)
+        : sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+    if (type !== undefined) {
+      const block = blockNamed(this.ast, this.aliasBase(type.name));
+      return method === undefined
+        ? block
+        : declarationNamed(block?.methods, method.toUpperCase());
+    }
+    return declarationNamed(
+      this.ast.functions,
+      call.functionName.toUpperCase(),
+    );
+  }
+
+  /** Whether two in/out arguments reach the same bytes of a UNION, by paths that are not one shared copy. */
+  private sharesUnionStorage(
+    a: { input: CallInput; value: VariableExpression },
+    b: { input: CallInput; value: VariableExpression },
+    scope: Scope,
+  ): boolean {
+    if (a.value.name.toUpperCase() !== b.value.name.toUpperCase()) return false;
+    const left = this.variableAccessSteps(a.value);
+    const right = this.variableAccessSteps(b.value);
+    const index = (e: Expression): string => {
+      const constant = exactIntegerValue(e);
+      return constant !== undefined
+        ? constant.toString()
+        : e.kind === "VariableExpression" &&
+            !this.hasMemberAccess(e) &&
+            e.subscripts.length === 0
+          ? e.name.toUpperCase()
+          : "?";
+    };
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      const l = left[i]!;
+      const r = right[i]!;
+      if (l.kind === "field" && r.kind === "field") {
+        if (l.name.toUpperCase() === r.name.toUpperCase()) continue;
+        // Two members share storage in a UNION only
+        const owner = this.accessedDeclaredType(
+          {
+            ...a.value,
+            fieldAccess: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "field" ? [s.name] : [])),
+            subscripts: left
+              .slice(0, i)
+              .flatMap((s) => (s.kind === "subscript" ? s.indices : [])),
+            accessChain: left.slice(0, i),
+          },
+          scope,
+        );
+        return (
+          owner !== undefined &&
+          this.isUnionStorageType(this.aliasBase(owner.name))
+        );
+      }
+      if (l.kind === "subscript" && r.kind === "subscript") {
+        const ls = l.indices.map(index);
+        const rs = r.indices.map(index);
+        const constants = [...ls, ...rs].every((t) => /^-?\d+$/.test(t));
+        if (ls.join() === rs.join() && !ls.includes("?")) continue;
+        return !constants;
+      }
+      if (l.kind !== r.kind) return true;
+    }
+    // One path: a single copy when both parameters have one type
+    return (
+      left.length !== right.length ||
+      a.input.type.name.toUpperCase() !== b.input.type.name.toUpperCase() ||
+      a.input.type.referenceKind !== b.input.type.referenceKind
+    );
   }
 
   /** The STRING or WSTRING kind and length of `type` (through aliases). */
@@ -30483,6 +30683,53 @@ export class TypeChecker {
     byTemp();
   }
 
+  /** The lists statements and arguments store, with their ARRAY type and the name of what takes them. */
+  readonly storedLists: Array<{
+    list: ArrayLiteralExpression;
+    type: AccessType;
+    name: string;
+    scope: Scope;
+  }> = [];
+
+  /** Give a list stored into an ARRAY of `type` the element defaults a declaration's list takes. */
+  private settleStoredList(
+    type: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+    name: string,
+  ): void {
+    const list = unparenthesized(value);
+    if (
+      type === undefined ||
+      this.ast === undefined ||
+      list.kind !== "ArrayLiteralExpression" ||
+      list.storedAs !== undefined
+    ) {
+      return;
+    }
+    const target =
+      type.referenceKind === "reference_to" &&
+      (type.referenceChain?.length ?? 1) === 1
+        ? dereferenced(type)
+        : type;
+    if ((target.referenceKind ?? "none") !== "none") return;
+    const shape = this.bindingShapeOf(target);
+    if (shape?.kind !== "array" || shape.dims === undefined) return;
+    this.storedLists.push({ list, type: target, name, scope });
+    this.classifyLists(target, list, scope);
+    const sizes = shape.dims.map((d) => d.end - d.start + 1);
+    const room =
+      list.listForm === "rows"
+        ? (sizes[0] ?? 0)
+        : sizes.reduce((n, size) => n * size, 1);
+    if (
+      list.elements.length <= room &&
+      completeStoredList(list, target, this.ast)
+    ) {
+      list.storedAs = target;
+    }
+  }
+
   /** The elements of a list stored into an ARRAY: each as a store of its own. */
   private checkStoredList(
     type: AccessType | undefined,
@@ -30560,7 +30807,14 @@ export class TypeChecker {
       );
     };
     list.elements.forEach(check);
-    if (list.fillRest !== undefined) check(list.fillRest);
+    // One default pads many lists: its own diagnostics once
+    if (
+      list.fillRest !== undefined &&
+      !this.checkedPadding.has(list.fillRest)
+    ) {
+      this.checkedPadding.add(list.fillRest);
+      check(list.fillRest);
+    }
   }
 
   /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
@@ -30570,6 +30824,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const literal = unparenthesized(value);
+    this.settleStoredList(input.type, value, scope, input.name);
     if (
       literal.kind === "ArrayLiteralExpression" &&
       (input.type.referenceKind ?? "none") === "none"
@@ -43787,6 +44042,7 @@ export class TypeChecker {
         return;
       }
       if (!input.inOut) {
+        this.settleStoredList(input.type, arg.value, scope, input.name);
         this.checkArrayValue(input.name, input.type, arg.value, scope);
       }
       if (input.type.arrayDimensions !== undefined) return;
@@ -44988,6 +45244,13 @@ function literalExtents(
     row = sizes;
   }
   return [list.elements.length, ...row!];
+}
+
+/** The variable a store names, with its members (`s.a`), for a message. */
+function storedName(target: Expression): string {
+  return target.kind === "VariableExpression"
+    ? [target.name, ...target.fieldAccess].join(".")
+    : "the target";
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
