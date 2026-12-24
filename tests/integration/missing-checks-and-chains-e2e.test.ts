@@ -381,3 +381,58 @@ a := DREF(pa); q := DREF((pt));`,
     expect(run(["OK"], source)).toBe("1");
   });
 });
+
+describe("an interface result given an instance of the call", () => {
+  const PARTS = `INTERFACE I1
+METHOD R : INT END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FF1 IMPLEMENTS I1
+VAR v : INT := 5; END_VAR
+METHOD R : INT R := v; END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gf : FF1; END_VAR
+`;
+  const refused = (holder: string): string =>
+    `'${holder}' cannot refer to 'f', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`;
+  const fn = (body: string): string =>
+    `${PARTS}FUNCTION L : I1
+VAR f : FF1; h : I1; END_VAR
+${body}
+END_FUNCTION
+${main("q : I1; r : INT;", "q := L(); r := q.R();")}`;
+
+  it.each(VENDOR)("is refused for a FUNCTION (%s)", (set) => {
+    for (const body of [
+      "L := f;",
+      "IF f.R() = 5 THEN L := f; END_IF",
+      "L := f; IF f.R() = 5 THEN RETURN; END_IF L := gf;",
+      "h := f; L := h;",
+    ]) {
+      expect(errorsOf(fn(body), set)).toEqual([refused("L")]);
+    }
+  });
+
+  it("is refused for an output, a METHOD and a PROPERTY", () => {
+    const source = `${PARTS}FUNCTION L : INT
+VAR_OUTPUT o : I1; END_VAR
+VAR f : FF1; END_VAR
+o := f;
+END_FUNCTION
+FUNCTION_BLOCK K
+METHOD PUBLIC M : I1 VAR f : FF1; END_VAR M := f; END_METHOD
+PROPERTY PUBLIC P : I1 GET VAR f : FF1; END_VAR P := f; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+${main("k1 : K;", "k1();")}`;
+    expect(errorsOf(source).sort()).toEqual(["M", "P", "o"].map(refused));
+  });
+
+  it
+    .skipIf(!hasGpp)
+    .each([
+      ["L := f; L := gf;"],
+      ["h := f; h := gf; L := h;"],
+      ["h := gf; IF f.R() = 5 THEN L := h; END_IF"],
+    ])("is taken where the caller gets one that lives on: %s", (body) => {
+    expect(run(["R"], fn(body))).toBe("5");
+  });
+});

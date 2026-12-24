@@ -147,26 +147,30 @@ describe("an interface or reference that outlives its instance", () => {
   const outlives = (holder: string, name: string): string =>
     `'${holder}' outlives this call but now refers to '${name}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`;
 
+  const refused = (holder: string, name: string): string =>
+    `'${holder}' cannot refer to '${name}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`;
+
   const keeps = (holder: string): string =>
     `${holder} keeps the address of X, which exists during this call only: read after it, it reaches freed memory`;
 
-  it("warns for a result, an output, an in/out, a global and a reference", () => {
+  it("warns for an in/out, a global and a reference, refuses a result and an output", () => {
     const source = `${INTERFACES}VAR_GLOBAL gi : I; gs : ST; gr : REFERENCE TO FX; gp : REF_TO FX; END_VAR
 FUNCTION F1 : I
 VAR x : FX; s : ST; a : ARRAY[0..1] OF FX; END_VAR
 VAR_OUTPUT q : I; END_VAR
 VAR_IN_OUT z : I; END_VAR
-F1 := x; q := x; z := s.f; gi := a[1]; gs.i := x; gr REF= x; gp := REF(x);
+z := s.f; gi := a[1]; gs.i := x; gr REF= x; gp := REF(x);
 END_FUNCTION
 FUNCTION F2 : REFERENCE TO INT
 VAR x : INT := 5; END_VAR
 F2 REF= x;
 END_FUNCTION
-${main("r : INT;", "r := F2();")}`;
+${main("r : INT; t : I;", "r := F2(); t := F1(z := t);")}`;
+    expect(
+      errorsOf(source.replace("z := s.f;", "F1 := x; q := x; z := s.f;")),
+    ).toEqual([refused("F1", "x"), refused("q", "x")]);
     expect(warningsOf(source)).toEqual(
       expect.arrayContaining([
-        outlives("F1", "x"),
-        outlives("q", "x"),
         outlives("z", "s.f"),
         outlives("gi", "a"),
         outlives("gs.i", "x"),
@@ -177,7 +181,7 @@ ${main("r : INT;", "r := F2();")}`;
     );
   });
 
-  it("warns for a member set in a METHOD and for a PROPERTY", () => {
+  it("warns for a member set in a METHOD, refuses it for a PROPERTY", () => {
     const source = `${INTERFACES}FUNCTION_BLOCK FC
 VAR m : I; END_VAR
 METHOD PUBLIC S
@@ -193,12 +197,9 @@ END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
 ${main("c : FC;", "c();")}`;
-    expect(warningsOf(source)).toEqual(
-      expect.arrayContaining([
-        outlives("m", "x"),
-        outlives("k", "x"),
-        outlives("P", "y"),
-      ]),
+    expect(errorsOf(source)).toEqual([refused("P", "y")]);
+    expect(warningsOf(source.replace("P := y;", ""))).toEqual(
+      expect.arrayContaining([outlives("m", "x"), outlives("k", "x")]),
     );
   });
 

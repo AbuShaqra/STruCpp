@@ -20398,7 +20398,9 @@ export class TypeChecker {
   /**
    * An interface that outlives the call (the result, an output or in/out, a
    * member, a global) given an instance of the FUNCTION or METHOD, which ends
-   * with the call. Addresses and references: warnEscapingAddresses.
+   * with the call. The result and an output exist for the caller to use, so
+   * there it is an error, unless a later statement of the body replaces it.
+   * Addresses and references: warnEscapingAddresses.
    */
   private warnOutlivingInstances(
     varBlocks: readonly VarBlock[],
@@ -20407,6 +20409,11 @@ export class TypeChecker {
   ): void {
     const locals = new Map<string, VarDeclaration>();
     const parameters = new Set<string>();
+    const given = new Set<string>(
+      this.currentReturn === undefined
+        ? []
+        : [this.currentReturn.name.toUpperCase()],
+    );
     for (const block of varBlocks) {
       const ends =
         block.isStatic !== true &&
@@ -20415,13 +20422,26 @@ export class TypeChecker {
         for (const name of decl.names) {
           if (ends) locals.set(name.toUpperCase(), decl);
           else parameters.add(name.toUpperCase());
+          if (block.blockType === "VAR_OUTPUT") given.add(name.toUpperCase());
         }
       }
     }
     if (locals.size === 0) return;
     const isLocal = (name: string): boolean =>
       locals.has(name.toUpperCase()) && !parameters.has(name.toUpperCase());
-    const check = (target: Expression, written: Expression): void => {
+    let returns = false;
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (node.kind === "ReturnStatement") returns = true;
+      });
+    }
+    const holders = this.localInstanceHolders(varBlocks, body, scope, isLocal);
+    const check = (
+      target: Expression,
+      written: Expression,
+      /** The statement of the body the store is, or lies in. */
+      at: number,
+    ): void => {
       const source = unparenthesized(written);
       if (
         target.kind !== "VariableExpression" ||
@@ -20435,6 +20455,25 @@ export class TypeChecker {
       const span = source.sourceSpan;
       const path = [source.name, ...source.fieldAccess].join(".");
       const holder = [target.name, ...target.fieldAccess].join(".");
+      const plain = (e: Expression): boolean =>
+        e.kind === "VariableExpression" &&
+        e.name.toUpperCase() === target.name.toUpperCase() &&
+        !this.hasMemberAccess(e);
+      const replaced =
+        !returns &&
+        plain(target) &&
+        body
+          .slice(at + 1)
+          .some((s) => s.kind === "AssignmentStatement" && plain(s.target));
+      if (given.has(target.name.toUpperCase()) && !replaced) {
+        this.addError(
+          `'${holder}' cannot refer to '${path}', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
       this.addWarning(
         `'${holder}' outlives this call but now refers to '${path}', which ends with it: using '${holder}' after the call reaches a variable that no longer exists`,
         span.startLine,
@@ -20442,19 +20481,97 @@ export class TypeChecker {
         span.file,
       );
     };
-    for (const statement of body) {
+    body.forEach((statement, at) => {
       walkAST(statement, (node) => {
         if (node.kind !== "AssignmentStatement") return;
         const { target, value } = node as AssignmentStatement;
-        if (
+        const held = unparenthesized(value);
+        const instance =
+          held.kind === "VariableExpression" && !this.hasMemberAccess(held)
+            ? holders.get(held.name.toUpperCase())
+            : undefined;
+        if (instance !== undefined && this.holdsInterface(target, scope)) {
+          check(target, instance, at);
+        } else if (
           value.kind !== "RefExpression" &&
           this.uncomparableOperand(value, scope) !== undefined &&
           this.holdsInterface(target, scope)
         ) {
-          check(target, value);
+          check(target, value, at);
+        }
+      });
+    });
+  }
+
+  /**
+   * The local interface variables that only ever refer to instances of the
+   * call, each with one of them: every value stored is such an instance, and
+   * no call gets the variable, which could give it another.
+   */
+  private localInstanceHolders(
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    scope: Scope,
+    isLocal: (name: string) => boolean,
+  ): Map<string, VariableExpression> {
+    const candidates = new Set<string>();
+    for (const block of varBlocks) {
+      if (block.isStatic === true) continue;
+      if (block.blockType !== "VAR" && block.blockType !== "VAR_TEMP") continue;
+      for (const decl of block.declarations) {
+        const start = decl.initialValue && unparenthesized(decl.initialValue);
+        const empty =
+          start === undefined ||
+          (start.kind === "LiteralExpression" &&
+            (start.literalType === "NULL" || start.value === 0));
+        if (!empty || !this.isInterfaceDeclType(decl.type)) continue;
+        for (const name of decl.names) candidates.add(name.toUpperCase());
+      }
+    }
+    const holders = new Map<string, VariableExpression>();
+    if (candidates.size === 0) return holders;
+    const plain = (e: Expression): string | undefined => {
+      const v = unparenthesized(e);
+      return v.kind === "VariableExpression" && !this.hasMemberAccess(v)
+        ? v.name.toUpperCase()
+        : undefined;
+    };
+    const drop = (e: Expression): void => {
+      const name = plain(e);
+      if (name !== undefined) candidates.delete(name);
+    };
+    for (const statement of body) {
+      walkAST(statement, (node) => {
+        if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const arg of call.arguments) drop(arg.value);
+        } else if (node.kind === "RefExpression") {
+          drop((node as RefExpression).operand);
+        } else if (node.kind === "RefAssignStatement") {
+          drop((node as RefAssignStatement).target);
+          drop((node as RefAssignStatement).source);
+        } else if (node.kind === "AssignmentStatement") {
+          const { target, value } = node as AssignmentStatement;
+          const name = plain(target);
+          if (name === undefined || !candidates.has(name)) return;
+          const source = unparenthesized(value);
+          if (
+            source.kind === "VariableExpression" &&
+            isLocal(source.name) &&
+            this.uncomparableOperand(source, scope) !== undefined &&
+            this.liesInVariable(source, scope)
+          ) {
+            holders.set(name, source);
+          } else {
+            candidates.delete(name);
+          }
         }
       });
     }
+    return new Map([...holders].filter(([name]) => candidates.has(name)));
   }
 
   /** Whether `target` is an interface variable, a result of one included. */
