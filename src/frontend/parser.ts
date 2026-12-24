@@ -788,7 +788,7 @@ export class STParser extends CstParser {
           // Anonymous subrange: `level : INT(0..100) := 50;`
           this.OPTION6({
             GATE: () =>
-              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(),
+              this.LA(1).tokenType === tokens.LParen && this.isSubrangeAhead(2),
             DEF: () => {
               this.CONSUME(tokens.LParen);
               this.SUBRULE(this.subrangeBounds);
@@ -1203,24 +1203,27 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Lookahead helper to detect if we're parsing a subrange (has ..)
+   * Lookahead for the `..` of a subrange. `first` is the first token of the
+   * bounds; a `..`, comma or `)` inside parentheses or brackets is skipped.
    */
-  private isSubrangeAhead(): boolean {
-    // Look ahead to see if there's a DoubleDot token before RParen or Comma
-    const MAX_LOOKAHEAD = 100;
-    for (let i = 1; i <= MAX_LOOKAHEAD; i++) {
-      const token = this.LA(i);
-      if (token === undefined || token.tokenType === tokens.RParen) {
-        return false;
-      }
-      if (token.tokenType === tokens.DoubleDot) {
-        return true;
-      }
-      if (token.tokenType === tokens.Comma) {
+  private isSubrangeAhead(first = 1): boolean {
+    let depth = 0;
+    for (let i = first; ; i++) {
+      const type = this.LA(i).tokenType;
+      if (type === tokens.LParen || type === tokens.LBracket) {
+        depth++;
+      } else if (type === tokens.RParen || type === tokens.RBracket) {
+        if (--depth < 0) return false;
+      } else if (type === tokens.DoubleDot) {
+        if (depth === 0) return true;
+      } else if (
+        type === tokens.Semicolon ||
+        type === EOF ||
+        (type === tokens.Comma && depth === 0)
+      ) {
         return false;
       }
     }
-    return false;
   }
 
   /**
@@ -1286,7 +1289,7 @@ export class STParser extends CstParser {
         ["POINTER", "REF_TO", "REFERENCE_TO"].every(
           (prefix) => type.children[prefix] === undefined,
         ) &&
-        this.isSubrangeAhead(),
+        this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME(tokens.LParen);
         this.SUBRULE(this.subrangeBounds);
@@ -1399,7 +1402,7 @@ export class STParser extends CstParser {
         this.LA(2).tokenType !== tokens.RParen &&
         this.LA(3).tokenType !== tokens.Assign &&
         this.LA(3).tokenType !== tokens.Comma &&
-        !this.isSubrangeAhead(),
+        !this.isSubrangeAhead(2),
       DEF: () => {
         this.CONSUME7(tokens.LParen);
         this.SUBRULE(this.expression);
