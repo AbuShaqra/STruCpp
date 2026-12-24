@@ -244,3 +244,140 @@ END_PROGRAM
     ).toEqual([]);
   });
 });
+
+const BOUND = `INTERFACE I
+END_INTERFACE
+INTERFACE J
+END_INTERFACE
+FUNCTION_BLOCK FA IMPLEMENTS I
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FU
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_IN_OUT p : FB; END_VAR
+F := 1;
+END_FUNCTION
+FUNCTION G : INT
+VAR_IN_OUT p : FA; END_VAR
+G := 1;
+END_FUNCTION
+FUNCTION H : INT
+VAR_IN_OUT p : I; END_VAR
+H := 1;
+END_FUNCTION
+FUNCTION N : INT
+VAR_IN_OUT p : INT; END_VAR
+N := 1;
+END_FUNCTION
+FUNCTION_BLOCK FC
+VAR_IN_OUT p : FB; END_VAR
+METHOD PUBLIC M : INT
+VAR_IN_OUT p : FB; END_VAR
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+const binding = (body: string): string => `TYPE TB : FB; END_TYPE
+TYPE S : STRUCT a : FA; b : FB; END_STRUCT END_TYPE
+FUNCTION_BLOCK FO EXTENDS FB
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : FA; b : FB; o : FO; u : FU; tb : TB; s : S; c : FC; r : INT; i : I;
+aa : ARRAY[0..1] OF FA; ab : ARRAY[0..1] OF FB; pa : REF_TO FA; pb : REF_TO FB; END_VAR
+pa := REF(a); pb := REF(b); i := a;
+${body}
+END_PROGRAM
+`;
+
+describe("an instance given to a VAR_IN_OUT", () => {
+  const REFUSED: Array<[string, string, string]> = [
+    ["a base", "r := F(a);", "type FA"],
+    ["an unrelated block", "r := F(u);", "type FU"],
+    ["a base's member", "r := F(s.a);", "type FA"],
+    ["a base's element", "r := F(aa[0]);", "type FA"],
+    ["what a REF_TO base points to", "r := F(pa^);", "type FA"],
+    ["an INTERFACE", "r := F(i);", "type I"],
+    ["a STRUCT", "r := F(s);", "type S"],
+    ["a number", "r := F(r);", "type INT"],
+    ["an ARRAY", "r := F(aa);", "type ARRAY"],
+    ["a base, in a block call", "c(p := a);", "type FA"],
+    ["a base, in a METHOD call", "r := c.M(a);", "type FA"],
+  ];
+  const libraries = [libraryOf(BOUND)];
+  for (const [set, options] of SETS) {
+    it.each(REFUSED)(`${set}: refuses %s`, (_, body, type) => {
+      const message = `VAR_IN_OUT 'p' of type FB cannot be bound to a variable of ${type}`;
+      expect(errorsOf(BOUND + binding(body), options)).toEqual([message]);
+      expect(errorsOf(binding(body), { ...options, libraries })).toEqual([
+        message,
+      ]);
+    });
+  }
+
+  it("refuses an instance for a number or an INTERFACE it does not implement", () => {
+    expect(errorsOf(BOUND + binding("r := N(a);"))).toEqual([
+      "VAR_IN_OUT 'p' of type INT cannot be bound to a variable of type FA",
+    ]);
+    const errors = errorsOf(BOUND + binding("r := H(u);"));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("FU does not implement I");
+  });
+
+  it("refuses the own instance of a base", () => {
+    const own = (arg: string): string[] =>
+      errorsOf(
+        `FUNCTION_BLOCK FA
+METHOD PUBLIC M : INT
+M := F(${arg});
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FA
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_IN_OUT p : FB; END_VAR
+F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR a : FA; END_VAR
+END_PROGRAM
+`,
+      );
+    for (const arg of ["THIS", "THIS^"]) {
+      expect(own(arg)).toEqual([
+        "VAR_IN_OUT 'p' of type FB cannot be bound to a variable of type FA",
+      ]);
+    }
+  });
+
+  it("refuses it for a VAR_IN_OUT CONSTANT, a REFERENCE TO and in a test", () => {
+    const message =
+      "VAR_IN_OUT 'p' of type FB cannot be bound to a variable of type";
+    expect(
+      errorsOf(
+        BOUND.replaceAll("VAR_IN_OUT p : FB", "VAR_IN_OUT CONSTANT p : FB") +
+          binding("r := F(a);"),
+      ),
+    ).toEqual([`${message} FA`]);
+    expect(
+      errorsOf(
+        BOUND +
+          binding("ra REF= a; r := F(ra);").replace(
+            "r : INT;",
+            "r : INT; ra : REFERENCE TO FA;",
+          ),
+      ),
+    ).toEqual([`${message} REFERENCE TO FA`]);
+    expect(
+      testErrors(BOUND, "VAR u : FU; r : INT; END_VAR\nr := F(u);"),
+    ).toEqual([`${message} FU`]);
+  });
+
+  it("accepts the block itself, a derived one and an alias of it", () => {
+    const body =
+      "r := F(b) + F(o) + F(tb) + F(s.b) + F(ab[1]) + F(pb^) + G(a) + G(b) + G(o) + H(a) + H(i) + c.M(o); c(p := o);";
+    expect(errorsOf(BOUND + binding(body))).toEqual([]);
+    expect(errorsOf(binding(body), { libraries })).toEqual([]);
+  });
+});
