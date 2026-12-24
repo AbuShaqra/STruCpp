@@ -212,6 +212,33 @@ END_PROGRAM
     });
   });
 
+  describe("variables named like a declaration keyword", () => {
+    it.each(["action", "method", "property", "program"])(
+      "`%s := 1;` starts no declaration",
+      (name) => {
+        const source = `PROGRAM Main\nVAR ${name} : INT; y : INT; END_VAR\n${name} := 1;\ny := zz;\nEND_PROGRAM\n`;
+        const { errors } = analyze(source);
+        expect(errors.map((e) => e.line)).toEqual([4]);
+        expect(errors[0]).toMatchObject({
+          pouName: "MAIN",
+          pouKind: "PROGRAM",
+          section: "body",
+          bodyLine: 2,
+        });
+        expect(errors[0]?.memberKind).toBeUndefined();
+      },
+    );
+
+    it("a member `s.method` starts none either", () => {
+      const source =
+        "TYPE S : STRUCT method : INT; END_STRUCT END_TYPE\nPROGRAM Main\nVAR s : S; y : INT; END_VAR\ns.method := 1;\ny := zz;\nEND_PROGRAM\n";
+      const { errors } = analyze(source);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ pouName: "MAIN", bodyLine: 2 });
+      expect(errors[0]?.memberKind).toBeUndefined();
+    });
+  });
+
   describe("non-annotated cases", () => {
     it("leaves errors with line=0 untouched", () => {
       // Synthetic errors (e.g. failed phase wrappers) come in with

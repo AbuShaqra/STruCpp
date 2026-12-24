@@ -539,22 +539,29 @@ END_PROGRAM
         `PROGRAM ${word}\n P2 WITH T1 : Main;`,
       ]) {
         const { errors } = messages(
-          config("INTERVAL := T#1ms", instance),
+          config("INTERVAL := T#1ms, PRIORITY := 1", instance),
           options,
         );
         expect(errors).toEqual([wanted]);
       }
     }
     expect(
-      messages(config("INTERVAL := T#1ms", `PROGRAM ${word} P2 : Main;`))
-        .errors,
+      messages(
+        config(
+          "INTERVAL := T#1ms, PRIORITY := 1",
+          `PROGRAM ${word} P2 : Main;`,
+        ),
+      ).errors,
     ).toEqual([wanted]);
   });
 
   it("keeps NON_RETAIN as the name of an instance or a PROGRAM", () => {
     expect(
       messages(
-        config("INTERVAL := T#1ms", "PROGRAM NON_RETAIN WITH T1 : Main;"),
+        config(
+          "INTERVAL := T#1ms, PRIORITY := 1",
+          "PROGRAM NON_RETAIN WITH T1 : Main;",
+        ),
       ).errors,
     ).toEqual([]);
     expect(

@@ -27,6 +27,8 @@ import type {
   VarBlock,
   VarDeclaration,
 } from "./frontend/ast.js";
+import { CONTEXTUAL_KEYWORDS } from "./frontend/lexer.js";
+import { keywordsAsNames } from "./frontend/keyword-names.js";
 import { sourceTokens } from "./source-names.js";
 import type { CompileError } from "./types.js";
 
@@ -92,7 +94,7 @@ class SectionReader {
   read(): this {
     let i = 0;
     while (i < this.tokens.length) {
-      const word = this.word(i);
+      const word = this.keyword(i);
       const kind = POU_ENDS.get(word);
       if (kind !== undefined) i = this.pou(i, kind);
       else if (word === "ACTION") i = this.member(i, "", "PROGRAM");
@@ -104,6 +106,22 @@ class SectionReader {
 
   private word(i: number): string {
     return this.tokens[i]?.image.toUpperCase() ?? "";
+  }
+
+  /** The keyword at `i`; none where the word is a name (`action := 1;`). */
+  private keyword(i: number): string {
+    if (this.is(i, "Identifier")) return "";
+    const word = this.word(i);
+    return word === "ACTION" && !this.isNamed(i + 1) ? "" : word;
+  }
+
+  /** Whether token `i` can be the name of an ACTION, as the parser decides. */
+  private isNamed(i: number): boolean {
+    const type = this.tokens[i]?.tokenType;
+    return (
+      type !== undefined &&
+      (type.name === "Identifier" || CONTEXTUAL_KEYWORDS.includes(type))
+    );
   }
 
   private is(i: number, type: string): boolean {
@@ -136,7 +154,7 @@ class SectionReader {
     const nested = this.word(i) === "CONFIGURATION";
     let at = i + 1;
     for (; at < this.tokens.length; at++) {
-      const word = this.word(at);
+      const word = this.keyword(at);
       if (word === end) return at;
       if (!nested && POU_ENDS.has(word)) break;
     }
@@ -235,7 +253,7 @@ class SectionReader {
     let at = this.varBlocks(next, end, varBlocks);
     let body = at;
     while (at < end) {
-      if (MEMBERS.has(this.word(at)) && pouKind !== "FUNCTION") {
+      if (MEMBERS.has(this.keyword(at)) && pouKind !== "FUNCTION") {
         // Members in front of the body, unlike those behind it, are not in it
         const leads = at === body;
         at = this.member(at, pouName, pouKind);
@@ -348,7 +366,8 @@ function sectionsByFile(ast: CompilationUnit): Map<string, Section[]> {
   const known = sectionsOf.get(ast);
   if (known !== undefined) return known;
   const readers = [...sourceTokens(ast)].map(
-    ([file, tokens]) => [file, new SectionReader(tokens).read()] as const,
+    ([file, tokens]) =>
+      [file, new SectionReader(keywordsAsNames([...tokens])).read()] as const,
   );
   const kinds = new Map(
     readers.flatMap(([, reader]) =>
