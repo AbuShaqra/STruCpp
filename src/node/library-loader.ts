@@ -97,8 +97,14 @@ function stlibFiles(
   try {
     entries = readdirSync(resolvedDir);
   } catch (e) {
+    const isFile = e instanceof Error && "code" in e && e.code === "ENOTDIR";
+    const reason = isFile
+      ? "it is a file, give the folder that holds it"
+      : e instanceof Error
+        ? e.message
+        : String(e);
     throw new LibraryManifestError(
-      `Cannot read library directory: ${resolvedDir}: ${e instanceof Error ? e.message : String(e)}`,
+      `Cannot read library directory: ${resolvedDir}: ${reason}`,
     );
   }
   return entries

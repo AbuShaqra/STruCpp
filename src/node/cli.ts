@@ -1012,7 +1012,7 @@ function printCompilerNotFound(
   report = false,
 ): never {
   console.error(
-    `\nError: ${compiler === "g++" || compiler === "clang++" ? "C++" : "C"} compiler '${compiler}' not found.\n`,
+    `\nError: ${flag === "gpp" ? "C++" : "C"} compiler '${compiler}' not found.\n`,
   );
 
   const os = platform();
@@ -1609,10 +1609,10 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   const result = compile(source, compileOptions);
   result.errors = withDefaultLibraryNotes(result.errors, options);
   result.warnings.unshift(...libraryWarnings);
-  const sourceDiagSources = [
-    { fileName: names[0]!, source },
-    ...additionalSources,
-  ];
+  const sourceDiagSources = [{ source }, ...additionalSources].map((s, k) => ({
+    fileName: options.inputs[k]!,
+    source: s.source,
+  }));
   // Report source diagnostics by the path the caller gave, as test files already do
   const sourcePaths = new Map(
     options.inputs.map((given, k) => [names[k]!, given]),
@@ -1623,6 +1623,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
       return given === undefined ? e : { ...e, file: given };
     });
   if (!result.success) {
+    if (options.json) testRunWarnings.push(...withPaths(result.warnings));
     failTestMode(
       options,
       "Error compiling source files:\n",
@@ -1630,7 +1631,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
       sourceDiagSources,
     );
   }
-  printDiagnostics(result.warnings, sourceDiagSources, "warn");
+  warnTestRun(options, withPaths(result.warnings), sourceDiagSources);
 
   // 2. Build POU info from the compiled AST
   const { pous } = result.ast ? buildPOUInfoFromAST(result.ast) : { pous: [] };
@@ -1693,7 +1694,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
           [],
       );
       testErrors.push(...analysisResult.errors);
-      printDiagnostics(analysisResult.warnings, testSources, "warn");
+      warnTestRun(options, analysisResult.warnings, testSources);
     }
     if (testErrors.length > 0) {
       failTestMode(options, "Error in test files:\n", testErrors, testSources);
@@ -1741,12 +1742,36 @@ function testRunSummary(
 
 const NO_TESTS = testRunSummary(0, []);
 
-/** Print the JSON report of a test or list run (schema version 2). */
+/** The warnings of a `--test --json` run, for its report. */
+const testRunWarnings: CompileError[] = [];
+
+/** Print warnings of a test run, or keep them for its JSON report. */
+function warnTestRun(
+  options: CLIOptions,
+  warnings: readonly CompileError[],
+  sources: DiagnosticSource[],
+): void {
+  if (options.json) testRunWarnings.push(...warnings);
+  else printDiagnostics(warnings, sources, "warn");
+}
+
+function toTestDiagnostic(e: CompileError): TestJsonDiagnostic {
+  return {
+    file: e.file ?? null,
+    line: e.line ?? 0,
+    column: e.column ?? 1,
+    severity: e.severity,
+    message: e.message,
+  };
+}
+
+/** Print the JSON report of a test or list run (schema version 2), the run's warnings after `errors`. */
 function printTestJson(
   files: readonly object[],
-  diagnostics: readonly TestJsonDiagnostic[],
+  errors: readonly TestJsonDiagnostic[],
   summary: object,
 ): void {
+  const diagnostics = [...errors, ...testRunWarnings.map(toTestDiagnostic)];
   console.log(
     JSON.stringify({ version: 2, files, diagnostics, summary }, null, 2),
   );
@@ -1763,13 +1788,7 @@ function failTestMode(
     printTestJson(
       [],
       errors.length > 0
-        ? errors.map((e) => ({
-            file: e.file ?? null,
-            line: e.line ?? 0,
-            column: e.column ?? 1,
-            severity: e.severity,
-            message: e.message,
-          }))
+        ? errors.map(toTestDiagnostic)
         : [{ file: null, line: 0, column: 1, severity: "error", message }],
       NO_TESTS,
     );
@@ -1846,7 +1865,7 @@ function runTestMode(options: CLIOptions): void {
       isTestBuild: true,
       fbInit,
       fbExit,
-      onWarning: (w): void => printDiagnostics([w], testSources, "warn"),
+      onWarning: (w): void => warnTestRun(options, [w], testSources),
     };
   if (result.ast) {
     testMainOpts.ast = result.ast;

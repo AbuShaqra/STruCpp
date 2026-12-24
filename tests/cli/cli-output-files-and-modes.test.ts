@@ -495,3 +495,99 @@ describe("two libraries of one name", () => {
     expect(r.err).toBe("");
   });
 });
+
+describe("messages", () => {
+  const NARROWS = `PROGRAM M
+VAR i : INT; d : DINT; END_VAR
+i := d;
+END_PROGRAM
+`;
+  const TEST = "TEST 'a'\nVAR i : INT; d : DINT; END_VAR\ni := d;\nEND_TEST\n";
+
+  it("name a source's warning under --test by the path given", async () => {
+    const p = project({ "sub/s.st": NARROWS, "sub/t.st": TEST });
+    const args = ["sub/s.st", "--test", "sub/t.st", "--list-tests"];
+    const [text, json] = await Promise.all([
+      p.run(...args),
+      p.run(...args, "--json"),
+    ]);
+    expect(text.status, text.err).toBe(0);
+    expect(text.err).toMatch(/^sub\/s\.st:3:\d+: warning: .*\n +3 \| i := d;/m);
+    expect(text.err).toMatch(/^sub\/t\.st:3:\d+: warning: /m);
+    expect(json.err).toBe("");
+    const report = JSON.parse(json.out) as {
+      files: unknown[];
+      diagnostics: Array<{ file: string; line: number; severity: string }>;
+    };
+    expect(report.files).toHaveLength(1);
+    expect(report.diagnostics.map((d) => [d.file, d.line, d.severity])).toEqual(
+      [
+        ["sub/s.st", 3, "warning"],
+        ["sub/t.st", 3, "warning"],
+      ],
+    );
+  });
+
+  it.skipIf(!hasGpp)(
+    "are in the report of a run and of a failure",
+    async () => {
+      const p = project({
+        "s.st": NARROWS,
+        "bad.st": NARROWS.replace("END_PROGRAM", "x := 1;\nEND_PROGRAM"),
+        "t.st": TEST,
+      });
+      const [run, failure] = await Promise.all([
+        p.run("s.st", "--test", "t.st", "--json"),
+        p.run("bad.st", "--test", "t.st", "--json"),
+      ]);
+      const severities = (out: string) =>
+        (
+          JSON.parse(out) as { diagnostics: Array<{ severity: string }> }
+        ).diagnostics.map((d) => d.severity);
+      expect(run.status, run.err).toBe(0);
+      expect(severities(run.out)).toEqual(["warning", "warning"]);
+      expect(failure.status).toBe(2);
+      expect(severities(failure.out)[0]).toBe("error");
+    },
+  );
+
+  it("name the file of an error in a TASK", async () => {
+    const p = project({
+      "a.st": PROGRAM,
+      "b.st": `CONFIGURATION C
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#1500us, PRIORITY := 1);
+PROGRAM P1 WITH T : M;
+END_RESOURCE
+END_CONFIGURATION
+`,
+    });
+    const r = await p.run("a.st", "b.st", "-o", "o.cpp");
+    expect(r.status).toBe(1);
+    expect(r.err).toMatch(/^b\.st:3:\d+: error: TIME literal/m);
+  });
+
+  it("give no place for an error without one", async () => {
+    const p = project({ "f.st": "FUNCTION F : INT F := 1; END_FUNCTION" });
+    const r = await p.run(
+      ...["--compile-lib", "f.st", "--lib-name", "a"],
+      ...["--lib-st-namespace", "1x"],
+    );
+    expect(r.err).toMatch(/^error: Invalid stNamespace '1x'/m);
+  });
+
+  it("name the compiler that is missing, and a file given to -L", async () => {
+    const p = project({ "s.st": PROGRAM, "x.stlib": "{}" });
+    const [gpp, cc, file] = await Promise.all([
+      p.run("s.st", "-o", "a.cpp", "--build", "--gpp", "nogpp"),
+      p.run("s.st", "-o", "b.cpp", "--build", "--gpp", "true", "--cc", "nocc"),
+      p.run("s.st", "-o", "c.cpp", "-L", "x.stlib"),
+    ]);
+    expect(gpp.err).toContain("C++ compiler 'nogpp' not found");
+    expect(cc.err).toContain("Error: C compiler 'nocc' not found");
+    expect(file.status).toBe(1);
+    expect(file.err).toContain(
+      "x.stlib: it is a file, give the folder that holds it",
+    );
+  });
+});
