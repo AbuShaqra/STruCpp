@@ -16463,8 +16463,12 @@ export class CodeGenerator {
   private calculationType(
     value: Expression,
     target: string,
+    /** The call cuts its argument for a REAL, STRING or BOOL too (`cutsArgument`). */
+    cuts = false,
   ): IntegerType | undefined {
-    if (/^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) return undefined;
+    if (!cuts && /^(BOOL|L?REAL|W?STRING|W?CHAR)$/.test(target)) {
+      return undefined;
+    }
     let calculates = false;
     // An untyped constant is its value until an operand gives it a type
     const constantOf = (e: Expression): bigint | undefined =>
@@ -25428,6 +25432,7 @@ export class CodeGenerator {
           const calculated = this.calculationType(
             arg.value,
             conversion.toType.toUpperCase(),
+            expr.cutsArgument === true && /^(U|BYTE|WORD)/.test(from),
           );
           if (calculated !== undefined && (getTypeBits(from) ?? 64) <= 16) {
             const cut = `static_cast<${from}_t>(${generated})`;
@@ -25532,10 +25537,14 @@ export class CodeGenerator {
           // `specificReturnType`, so we have everything needed without
           // adding a new schema field.
           if (idx === 0 && stdFunc.isConversion && stdFunc.specificReturnType) {
-            const type = this.calculationType(
-              arg.value,
-              stdFunc.specificReturnType.toUpperCase(),
-            );
+            const target = stdFunc.specificReturnType.toUpperCase();
+            const cut =
+              expr.cutsArgument === true
+                ? this.calculationType(arg.value, target, true)
+                : undefined;
+            const type =
+              this.calculationType(arg.value, target) ??
+              (cut?.signed === false ? cut : undefined);
             if (type !== undefined && type.bits <= 16) {
               const name = `${type.signed ? "" : "U"}${type.bits === 8 ? "SINT" : "INT"}`;
               generated = `static_cast<${name}_t>(${generated})`;

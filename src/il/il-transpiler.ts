@@ -8,7 +8,12 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions, maskComments, pragmasOf } from "./il-detector.js";
+import {
+  extractPOURegions,
+  innerILBodies,
+  maskComments,
+  pragmasOf,
+} from "./il-detector.js";
 import { loneCrAsLf } from "../frontend/source-scanner.js";
 import { parseILBody } from "./il-parser.js";
 import {
@@ -19,6 +24,13 @@ import {
   ORIGIN_TARGET,
   stripOrigins,
 } from "./il-to-st.js";
+
+const INNER_PLACES: Readonly<Record<string, string>> = {
+  METHOD: "a METHOD",
+  ACTION: "an ACTION",
+  GET: "the GET of a PROPERTY",
+  SET: "the SET of a PROPERTY",
+};
 
 /**
  * Transpile any IL bodies in the source to ST.
@@ -35,12 +47,27 @@ export function transpileILSource(
   source: string,
   fileName?: string,
 ): ILTranspileResult {
-  const { regions } = extractPOURegions(source);
   const errors: ILTranspileResult["errors"] = [];
+  const inner = innerILBodies(source);
+  for (const { keyword, start, end } of inner) {
+    const before = loneCrAsLf(source).slice(0, start);
+    errors.push({
+      message: `IL (Instruction List) is not supported in ${INNER_PLACES[keyword] ?? keyword}: write its body in ST`,
+      line: lineBreaks(before) + 1,
+      column: start - before.lastIndexOf("\n"),
+      severity: "error",
+      ...(fileName ? { file: fileName } : {}),
+    });
+    source =
+      source.slice(0, start) +
+      source.slice(start, end).replace(/[^\r\n]/g, " ") +
+      source.slice(end);
+  }
+  const { regions } = extractPOURegions(source);
   const ilRegions = regions.filter((r) => r.isIL);
 
   if (ilRegions.length === 0) {
-    return { hasIL: false, stSource: source, errors };
+    return { hasIL: inner.length > 0, stSource: source, errors };
   }
 
   // Rebuild the source, replacing IL bodies with ST equivalents.

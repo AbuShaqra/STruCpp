@@ -1249,6 +1249,8 @@ export interface FunctionCallExpression extends TypedNode {
   integerAsLreal?: true;
   /** Set on ABS of an unsigned expression (feature unsigned_abs), which is unchanged in this type. */
   unsignedAbs?: "UDINT" | "ULINT";
+  /** Set on a conversion (feature unsigned_arithmetic): a computed unsigned argument is cut to its own type for a REAL, STRING or BOOL too. */
+  cutsArgument?: true;
   /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, or NEG of an integer, built as this operator. */
   comparisonOperator?: BinaryExpression | UnaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */

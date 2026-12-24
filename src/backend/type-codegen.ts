@@ -1301,7 +1301,11 @@ export class TypeCodeGenerator {
         value.kind === "BinaryExpression" ||
         value.kind === "UnaryExpression" ||
         value.kind === "ParenthesizedExpression" ||
-        value.kind === "FunctionCallExpression")
+        value.kind === "FunctionCallExpression" ||
+        // `n.1`: a bit of a field
+        (value.kind === "VariableExpression" &&
+          (value.namedBitIndex === true ||
+            /^\d+$/.test(value.fieldAccess.at(-1) ?? ""))))
       ? this.options.valueToCpp(value)
       : this.expressionToCpp(value);
   }

@@ -3662,7 +3662,9 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           defaultStringLength(dialect.features),
         ),
-        iec3Rules || mergedOptions.strict === true,
+        (iec3Rules &&
+          !hasFeature(dialect.features, FEATURES.sibling_field_defaults)) ||
+          mergedOptions.strict === true,
         hasFeature(dialect.features, FEATURES.sibling_field_defaults),
       ),
       ...lowerActions(

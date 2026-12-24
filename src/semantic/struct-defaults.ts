@@ -157,6 +157,8 @@ class Folder {
   private readonly evaluating = new Set<string>();
   /** The fields of the STRUCT being folded: a bare name naming one is no global. */
   shadowed: ReadonlySet<string> = new Set();
+  /** Whether a path with members or elements can be read on the field it starts with. */
+  readsField: (expr: VariableExpression) => boolean = () => true;
   /** The names of the field whose default is folded: `K : INT := K` reads the global K. */
   own: ReadonlySet<string> = new Set();
   /** Leave a constant whose value is a structure or an array by its name. */
@@ -398,6 +400,7 @@ class Folder {
         }
         // Named in the STRUCT, it would be the field
         if (
+          !this.globals.fieldsFirst &&
           expr.globalDot === undefined &&
           !this.own.has(expr.name.toUpperCase()) &&
           this.shadowed.has(expr.name.toUpperCase()) &&
@@ -492,6 +495,11 @@ class Folder {
             } else {
               return this.constantAccess(root, expr, field);
             }
+          } else if (
+            this.globals.constants.has(root) ||
+            this.globals.libraryConstants.has(root)
+          ) {
+            this.refuseHiddenConstant(expr, field);
           }
           return expr;
         }
@@ -640,6 +648,20 @@ class Folder {
       value: set,
       rawValue: set ? "TRUE" : "FALSE",
     };
+  }
+
+  /** Refuse `CP[1]` where the field CP, which has no element, hides a constant CP. */
+  private refuseHiddenConstant(expr: VariableExpression, field: string): void {
+    if (this.readsField(expr)) return;
+    this.errors.push({
+      message: `The default of STRUCT field '${field}' reads a member or element of the field '${expr.name}'; write '.${expr.name}' for the global constant`,
+      line: expr.sourceSpan.startLine,
+      column: expr.sourceSpan.startCol,
+      severity: "error",
+      ...(expr.sourceSpan.file !== undefined
+        ? { file: expr.sourceSpan.file }
+        : {}),
+    });
   }
 
   /** A source constant read through a member or element: its value, or refused when it has none. */
@@ -1021,6 +1043,7 @@ export function foldStructFieldDefaults(
     // A default may name another field of the STRUCT (own or inherited,
     // including a library base): that is no global.
     const fields = new Set<string>();
+    const fieldTypes = new Map<string, FieldType>();
     const seenTypes = new Set<string>();
     let currentName: string | undefined = type.name.toUpperCase();
     while (currentName !== undefined && !seenTypes.has(currentName)) {
@@ -1029,7 +1052,10 @@ export function foldStructFieldDefaults(
       if (current !== undefined) {
         if (current.definition.kind === "StructDefinition") {
           for (const f of current.definition.fields) {
-            for (const n of f.names) fields.add(n.toUpperCase());
+            for (const n of f.names) {
+              fields.add(n.toUpperCase());
+              fieldTypes.set(n.toUpperCase(), f.type);
+            }
           }
         }
         currentName = current.extends?.name.toUpperCase();
@@ -1040,13 +1066,46 @@ export function foldStructFieldDefaults(
         library !== undefined &&
         (library.kind === "struct" || library.kind === "union")
       ) {
-        for (const f of library.fields ?? []) fields.add(f.name.toUpperCase());
+        for (const f of library.fields ?? []) {
+          fields.add(f.name.toUpperCase());
+          fieldTypes.set(f.name.toUpperCase(), { ...f, name: f.type });
+        }
         currentName = library.extends?.toUpperCase();
         continue;
       }
       currentName = undefined;
     }
     folder.shadowed = fields;
+    folder.readsField = (expr): boolean => {
+      const type = fieldTypes.get(expr.name.toUpperCase());
+      const member =
+        expr.accessChain !== undefined
+          ? expr.accessChain[0]?.kind === "field"
+          : expr.subscripts.length === 0;
+      if (
+        type === undefined ||
+        expr.isDereference ||
+        (type.referenceKind ?? "none") !== "none" ||
+        (member && /^\d+$/.test(expr.fieldAccess[0] ?? ""))
+      ) {
+        return true;
+      }
+      const name = member ? expr.fieldAccess[0] : undefined;
+      const base = aliasBaseOf(unit, type.name);
+      // A block's members are checked where the default is typed
+      if (
+        ELEMENTARY_TYPES[base] === undefined &&
+        typeNamed(unit, base) === undefined &&
+        !libraryTypes.has(base) &&
+        type.elementTypeName === undefined
+      ) {
+        return true;
+      }
+      return (
+        (!member && /^W?STRING$/.test(base)) ||
+        partType(type, name, unit, libraryTypes) !== undefined
+      );
+    };
     const order = new FieldOrder(type, unit, globals, folder, (name) =>
       libraryTypes.has(name),
     );
@@ -1211,7 +1270,7 @@ class FieldOrder {
     for (const decl of this.own) {
       // C++ declares the library's functions after the STRUCT
       if (this.callsTable36(decl.initialValue)) decl.defaultNeedsGlobals = true;
-      const { reads, addressed } = this.namedIn(decl);
+      const { reads, addressed, addressesGlobal } = this.namedIn(decl);
       const field = `${this.type.name}.${decl.names[0] ?? ""}`.toUpperCase();
       const refuse = (at: ASTNode, message: string): void => {
         const { startLine, startCol, file } = at.sourceSpan;
@@ -1224,6 +1283,17 @@ class FieldOrder {
         });
       };
       const first = reads.find((r) => !r.measured)?.expr;
+      if (addressesGlobal && definition.isUnion !== true) {
+        // The globals are declared after the STRUCT in C++
+        decl.defaultNeedsGlobals = true;
+        if (addressed) {
+          refuse(
+            decl.initialValue!,
+            `takes the address of a field and of a global variable; assign '${field}' in the body instead`,
+          );
+          continue;
+        }
+      }
       if (first === undefined) continue;
       if (constantsOnly) {
         refuse(
@@ -1282,21 +1352,39 @@ class FieldOrder {
           first,
           `reads a field declared after it and needs the address of a field; declare the fields it reads before it`,
         );
-      } else if (later) {
+      } else if (
+        addressesGlobal &&
+        (calling ?? fromLibrary) !== undefined &&
+        !later
+      ) {
+        refuse(
+          first,
+          `takes the address of a global variable and reads field '${first.name}'; assign '${field}' in the body instead`,
+        );
+      } else if (addressesGlobal && takesAddress) {
+        refuse(
+          first,
+          `takes the address of a global variable and needs that of a field; assign '${field}' in the body instead`,
+        );
+      } else if (later || addressesGlobal) {
         decl.defaultReadsFields = needed;
       }
     }
     return errors;
   }
 
-  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one. */
+  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one, `addressesGlobal` when they take another variable. */
   private namedIn(decl: VarDeclaration): {
     reads: Array<{ expr: VariableExpression; measured: boolean }>;
     addressed: boolean;
+    addressesGlobal: boolean;
   } {
     const reads: Array<{ expr: VariableExpression; measured: boolean }> = [];
     let addressed = false;
-    if (decl.initialValue === undefined) return { reads, addressed };
+    let addressesGlobal = false;
+    if (decl.initialValue === undefined) {
+      return { reads, addressed, addressesGlobal };
+    }
     const names = (e: ASTNode): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       (e as VariableExpression).typedLiteral !== true &&
@@ -1309,6 +1397,8 @@ class FieldOrder {
       if (node.kind === "RefExpression") {
         const { operand } = node as RefExpression;
         addressed ||= names(operand);
+        addressesGlobal ||=
+          operand.kind === "VariableExpression" && !names(operand);
         return operand.kind !== "VariableExpression";
       }
       if (node.kind === "FunctionCallExpression") {
@@ -1317,6 +1407,7 @@ class FieldOrder {
         if (operand?.kind !== "VariableExpression") return true;
         if (/^(ADR|BITADR)$/i.test(call.functionName)) {
           addressed ||= names(operand);
+          addressesGlobal ||= !names(operand);
           return false;
         }
         if (/^X?SIZEOF$/i.test(call.functionName)) {
@@ -1327,7 +1418,7 @@ class FieldOrder {
       if (names(node)) reads.push({ expr: node, measured: false });
       return true;
     });
-    return { reads, addressed };
+    return { reads, addressed, addressesGlobal };
   }
 
   private callsTable36(value: Expression | undefined): boolean {
