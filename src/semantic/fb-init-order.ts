@@ -79,7 +79,7 @@ export function staleFbInitReads(
       if (alias.name === item.name) owner.set(alias.alias.toUpperCase(), upper);
     }
   }
-  const tracer = new CallReadTracer(ast, owner, decls);
+  const tracer = new CallReadTracer(ast, owner, decls, true);
   const reads = new Map<VarDeclaration, ValueRead[]>();
   // What an FB_init reads, through the code it calls too, by path
   const readsOf = (decl: VarDeclaration): ValueRead[] => {

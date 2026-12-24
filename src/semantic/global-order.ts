@@ -316,6 +316,7 @@ export function orderGlobalBlocks(
           pous,
           owner,
           new Map(items.map((i) => [i.name.toUpperCase(), i.decl])),
+          configured !== undefined,
         );
   const enumMembers =
     givenEnumMembers ??

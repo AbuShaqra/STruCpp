@@ -39,6 +39,7 @@ import type {
   InterfaceDeclaration,
   MethodCallExpression,
   MethodDeclaration,
+  NewExpression,
   PropertyDeclaration,
   RefAssignStatement,
   RefExpression,
@@ -190,6 +191,8 @@ export class CallReadTracer {
     private readonly owner: ReadonlyMap<string, string>,
     /** Each global's declaration (upper-case keys). */
     private readonly globals: ReadonlyMap<string, VarDeclaration>,
+    /** Feature fb_init: an instance a body creates runs its FB_init there. */
+    private readonly fbInit = false,
   ) {
     this.flow = new PointerFlow(ast, owner, globals);
     this.enumMembers = enumMemberSets(ast);
@@ -316,6 +319,26 @@ export class CallReadTracer {
    */
   fbInitReads(decl: VarDeclaration): CallReads {
     const unit = this.newUnit();
+    this.runFbInits(unit, this.tyOf(decl.type));
+    const out: CallReads = {
+      globals: new Set(),
+      values: new Set(),
+      valuePaths: [],
+      writes: new Set(),
+    };
+    for (const key of unit.runs) {
+      const reached = this.closure(key);
+      for (const g of reached.globals) out.globals.add(g);
+      for (const g of reached.values ?? []) out.values!.add(g);
+      out.valuePaths!.push(...(reached.valuePaths ?? []));
+      for (const g of reached.writes ?? []) out.writes!.add(g);
+      if (reached.unresolved) out.unresolved ??= reached.unresolved;
+    }
+    return out;
+  }
+
+  /** Run in `unit` the FB_init of each function block a new value of type `type` holds. */
+  private runFbInits(unit: Unit, type: Typed): void {
     const seen = new Set<string>();
     const visit = (ty: Typed): void => {
       if (ty === undefined || ty === UNKNOWN) return;
@@ -344,24 +367,21 @@ export class CallReadTracer {
           }
           for (const d of block.declarations) visit(this.tyOf(d.type));
         }
+        // A METHOD's VAR_INST is stored in the instance
+        for (const block of owner.methods.flatMap((m) => m.varBlocks)) {
+          if (block.blockType !== "VAR_INST") continue;
+          for (const d of block.declarations) visit(this.tyOf(d.type));
+        }
       }
     };
-    visit(this.tyOf(decl.type));
-    const out: CallReads = {
-      globals: new Set(),
-      values: new Set(),
-      valuePaths: [],
-      writes: new Set(),
-    };
-    for (const key of unit.runs) {
-      const reached = this.closure(key);
-      for (const g of reached.globals) out.globals.add(g);
-      for (const g of reached.values ?? []) out.values!.add(g);
-      out.valuePaths!.push(...(reached.valuePaths ?? []));
-      for (const g of reached.writes ?? []) out.writes!.add(g);
-      if (reached.unresolved) out.unresolved ??= reached.unresolved;
-    }
-    return out;
+    this.onRoot(undefined, () => visit(type));
+  }
+
+  /** A body creates a value of `type`: its initial values and, with fb_init, its FB_init run. */
+  private createValue(unit: Unit, type: TypeReference | undefined): void {
+    const ty = this.tyOf(type);
+    for (const key of this.typeUnits(ty)) unit.runs.add(key);
+    if (this.fbInit) this.runFbInits(unit, ty);
   }
 
   /**
@@ -526,6 +546,8 @@ export class CallReadTracer {
   private bodyUnit(
     roots: readonly ASTNode[],
     ctx: Omit<Context, "writes">,
+    /** The type of the result the body creates, if any. */
+    resultType?: TypeReference,
   ): Unit {
     const unit = this.newUnit();
     const full = this.withStores(
@@ -537,12 +559,14 @@ export class CallReadTracer {
       [
         ...roots,
         ...ctx.blocks.flatMap((b) =>
-          b.declarations.flatMap((d) =>
-            d.initialValue ? [d.initialValue] : [],
-          ),
+          b.declarations.flatMap((d) => [
+            ...(d.initialValue ? [d.initialValue] : []),
+            ...(d.fbInitArguments ?? []).map((a) => a.value),
+          ]),
         ),
       ],
     );
+    this.createValue(unit, resultType);
     for (const block of ctx.blocks) {
       // What the body may keep for its next call
       if (block.isStatic === true && !block.isConstant) {
@@ -561,6 +585,16 @@ export class CallReadTracer {
             unit.runs.add(key);
           }
         }
+        // A by-value input is a copy; a VAR_INST belongs to the instance
+        if (
+          this.fbInit &&
+          (block.blockType === "VAR" || block.blockType === "VAR_TEMP")
+        ) {
+          for (const a of decl.fbInitArguments ?? []) {
+            this.walk(a.value, full, unit);
+          }
+          this.runFbInits(unit, this.tyOf(decl.type));
+        }
       }
     }
     for (const root of roots) this.walk(root, full, unit);
@@ -575,23 +609,27 @@ export class CallReadTracer {
     self: FunctionBlockDeclaration,
   ): void {
     this.run(unit, `m:${fb.name}.${method.name}@${self.name}`, () =>
-      this.bodyUnit(method.body, {
-        fb,
-        self,
-        blocks: method.varBlocks,
-        result: method.name,
-        pou: `${fb.name}.${method.name}`,
-      }),
+      this.bodyUnit(
+        method.body,
+        {
+          fb,
+          self,
+          blocks: method.varBlocks,
+          result: method.name,
+          pou: `${fb.name}.${method.name}`,
+        },
+        method.returnType,
+      ),
     );
   }
 
   private runFunction(unit: Unit, f: FunctionDeclaration): void {
     this.run(unit, `fn:${f.name}`, () =>
-      this.bodyUnit(f.body, {
-        blocks: f.varBlocks,
-        result: f.name,
-        pou: `FN:${f.name}`,
-      }),
+      this.bodyUnit(
+        f.body,
+        { blocks: f.varBlocks, result: f.name, pou: `FN:${f.name}` },
+        f.returnType,
+      ),
     );
   }
 
@@ -619,6 +657,7 @@ export class CallReadTracer {
     const method =
       lowered === undefined ? undefined : this.findMethod(fb, lowered);
     if (method !== undefined) {
+      if (!write) this.createValue(unit, prop.type);
       this.runMethod(unit, fb, method, self);
     } else if (body !== undefined) {
       const blocks =
@@ -627,13 +666,17 @@ export class CallReadTracer {
         unit,
         `${write ? "set" : "get"}:${fb.name}.${prop.name}@${self.name}`,
         () =>
-          this.bodyUnit(body, {
-            fb,
-            self,
-            blocks,
-            pou: `${write ? "set" : "get"}:${fb.name}.${prop.name}`,
-            ...(write ? {} : { result: prop.name }),
-          }),
+          this.bodyUnit(
+            body,
+            {
+              fb,
+              self,
+              blocks,
+              pou: `${write ? "set" : "get"}:${fb.name}.${prop.name}`,
+              ...(write ? {} : { result: prop.name }),
+            },
+            write ? undefined : prop.type,
+          ),
       );
     }
   }
@@ -797,6 +840,8 @@ export class CallReadTracer {
         this.call(call, ctx, unit);
       } else if (node.kind === "MethodCallExpression") {
         this.methodCall(node as MethodCallExpression, ctx, unit);
+      } else if (node.kind === "NewExpression") {
+        this.createValue(unit, (node as NewExpression).allocationType);
       }
     });
   }

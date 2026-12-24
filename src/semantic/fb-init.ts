@@ -1234,7 +1234,7 @@ export class FbInitPlan {
   }
 
   /** {@link memberDeclarations} and the VAR_INST variables of `fb`'s METHODs. */
-  private storedDeclarations(fb: FunctionBlockDeclaration): VarDeclaration[] {
+  storedDeclarations(fb: FunctionBlockDeclaration): VarDeclaration[] {
     return [
       ...this.memberDeclarations(fb),
       ...fb.methods.flatMap((m) => varInstDeclarations(m)),

@@ -19154,7 +19154,7 @@ export class TypeChecker {
     }
     // FB members with FB_init work of their own change as a whole
     for (const fb of chain) {
-      for (const decl of plan.memberDeclarations(fb)) {
+      for (const decl of plan.storedDeclarations(fb)) {
         const stored = plan.storedInstance(decl.type);
         if (stored !== undefined && plan.needs(stored.name)) {
           for (const n of decl.names) written.add(n.toUpperCase());
