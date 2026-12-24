@@ -13338,11 +13338,12 @@ export class SemanticAnalyzer {
       );
       return;
     }
-    // `v()`: a base's PRIVATE member is nearer than a global instance `v`
+    // `v()`: a base's PRIVATE instance, also beside a global `v` out of reach
     if (
-      hit?.kind === "variable" &&
-      call.globalList === undefined &&
-      hit === this.symbolTables.globalScope.lookupLocal(upper)
+      hit === undefined ||
+      (hit.kind === "variable" &&
+        call.globalList === undefined &&
+        hit === this.symbolTables.globalScope.lookupLocal(upper))
     ) {
       this.refuseInheritedPrivate(upper, ctx, call.sourceSpan);
     }
