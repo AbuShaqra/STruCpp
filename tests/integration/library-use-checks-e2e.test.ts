@@ -310,3 +310,320 @@ FUNCTION U : INT VAR v : ${name}; END_VAR v := ${name}#Zb; U := TO_INT(v); END_F
     60000,
   );
 });
+
+describe("The initial value of a global that reads a library's", () => {
+  const LIBRARY = `TYPE S : STRUCT a : INT := 3; END_STRUCT; E : (e1, e2); Ar : ARRAY[0..2] OF INT; END_TYPE
+VAR_GLOBAL gv : INT := 5; ga : Ar := [1, 2, 3]; gs : S; END_VAR
+VAR_GLOBAL CONSTANT kc : INT := 7; ka : ARRAY[0..1] OF INT := [4, 5]; END_VAR
+`;
+  const global = (type: string, value: string): string =>
+    `VAR_GLOBAL pg : ${type} := ${value}; END_VAR\n`;
+  const refusal = (name: string): string =>
+    `The initial value of global 'pg' reads global '${name}', which is no CONSTANT: an initial value is a constant expression`;
+
+  it("is refused under iec-3 unless it is a constant", () => {
+    const libraries = [library(LIBRARY, STANDARD)];
+    const of = (type: string, value: string): string[] =>
+      messages(
+        build(global(type, value) + main("", ""), libraries, STANDARD).errors,
+      );
+    expect(of("INT", "gv")).toEqual([refusal("gv")]);
+    expect(of("INT", "gv + 1")).toEqual([refusal("gv")]);
+    expect(of("INT", "ga[1]")).toEqual([refusal("ga")]);
+    expect(of("INT", "gs.a")).toEqual([refusal("gs")]);
+    expect(of("ARRAY[0..1] OF INT", "[gv, 2]")).toEqual([refusal("gv")]);
+    expect(of("INT", "kc")).toEqual([]);
+    expect(of("INT", "ka[1]")).toEqual([]);
+    expect(of("E", "e2")).toEqual([]);
+    expect(of("REF_TO INT", "REF(gv)")).toEqual([]);
+    expect(of("DINT", "UPPER_BOUND(ga, 1)")).toEqual([]);
+    // The sources' own global of the name is the one read
+    expect(
+      messages(
+        build(
+          `VAR_GLOBAL CONSTANT gv : INT := 2; END_VAR\n${global("INT", "gv")}${main("", "")}`,
+          libraries,
+          STANDARD,
+        ).errors,
+      ),
+    ).toEqual([]);
+  });
+
+  it("is refused in a second library too, and accepted in the other sets", () => {
+    const source = global("INT", "gv");
+    expect(
+      messages(
+        buildLibrary(source, STANDARD, "LB", [library(LIBRARY, STANDARD)])
+          .errors,
+      ),
+    ).toEqual([refusal("gv")]);
+    for (const dialect of [{}, TWINCAT]) {
+      expect(
+        messages(
+          build(source + main("", ""), [library(LIBRARY, dialect)], dialect)
+            .errors,
+        ),
+      ).toEqual([]);
+    }
+  });
+});
+
+describe("A STRING literal longer than a library's STRING(n)", () => {
+  const LIBRARY = `TYPE Ss : STRING[5]; Sw : WSTRING[5]; As : ARRAY[0..1] OF STRING[5]; Aa : ARRAY[0..1] OF Ss; END_TYPE
+TYPE St : STRUCT s : STRING[5]; n : Ss; a : As; END_STRUCT; Su : St; END_TYPE
+FUNCTION Fs : INT VAR_INPUT n : INT; s : STRING[5]; END_VAR Fs := LEN(s); END_FUNCTION
+FUNCTION_BLOCK Bs VAR_INPUT s : STRING[5]; END_VAR
+METHOD PUBLIC M : INT VAR_INPUT q : STRING[5]; END_VAR M := LEN(q); END_METHOD
+PROPERTY PUBLIC P : STRING[5] GET P := s; END_GET SET s := P; END_SET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Bd EXTENDS Bs VAR_INPUT u : Ss; END_VAR END_FUNCTION_BLOCK
+`;
+  const L = "'abcdefgh'";
+  const cut =
+    "A STRING literal of 8 characters is longer than STRING(5): it is cut to 5";
+  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["an alias", "a : Ss;", `a := ${L};`, 1],
+    ["an initial value", `a : Ss := ${L};`, "", 1],
+    ["elements", "a : As; b : Aa;", `a[0] := ${L};\nb[1] := ${L};`, 2],
+    [
+      "members",
+      "a : St; b : Su;",
+      `a.s := ${L};\na.n := ${L};\na.a[0] := ${L};\nb.s := ${L};`,
+      4,
+    ],
+    ["a structure initializer", `a : St := (s := ${L});`, "", 1],
+    [
+      "FUNCTION inputs",
+      "r : INT;",
+      `r := Fs(1, ${L});\nr := Fs(n := 1, s := ${L});`,
+      2,
+    ],
+    [
+      "FUNCTION_BLOCK and METHOD inputs",
+      "a : Bs; r : INT;",
+      `a(s := ${L});\na(${L});\na.s := ${L};\nr := a.M(${L});\na.P := ${L};`,
+      5,
+    ],
+    [
+      "inherited inputs",
+      "a : Bd; r : INT;",
+      `a(s := ${L});\na(u := ${L});\nr := a.M(q := ${L});`,
+      3,
+    ],
+    ["what fits", "a : Ss; r : INT;", "a := 'abcde'; r := Fs(1, 'abcde');", 0],
+    ["a STRING of the default length", "s : STRING;", `s := ${L};`, 0],
+  ];
+
+  it.each(cases)("warns for %s", (_what, vars, body, count) => {
+    for (const dialect of [{}, TWINCAT]) {
+      const program = main(vars, body);
+      const expected = new Array<string>(count).fill(cut);
+      const own = build(LIBRARY + program, [], dialect);
+      const used = build(program, [library(LIBRARY, dialect)], dialect);
+      expect(messages(own.errors)).toEqual([]);
+      expect(messages(used.errors)).toEqual([]);
+      expect(messages(own.warnings).filter((m) => m === cut)).toEqual(expected);
+      expect(messages(used.warnings).filter((m) => m === cut)).toEqual(
+        expected,
+      );
+    }
+  });
+
+  it("warns in a FUNCTION_BLOCK that extends a library's", () => {
+    const result = build(
+      `FUNCTION_BLOCK Ub EXTENDS Bs
+VAR n : INT; END_VAR
+s := ${L};
+n := M(${L});
+END_FUNCTION_BLOCK
+${main("u : Ub;", `u(s := ${L});`)}`,
+      [library(LIBRARY)],
+    );
+    expect(messages(result.warnings)).toEqual([cut, cut, cut]);
+  });
+
+  it("counts a WSTRING in code units", () => {
+    expect(
+      messages(
+        build(main("a : Sw;", 'a := "abcdefgh";'), [library(LIBRARY)]).warnings,
+      ),
+    ).toEqual([
+      "A WSTRING literal of 8 UTF-16 code units is longer than WSTRING(5): it is cut to 5",
+    ]);
+  });
+});
+
+describe("Declarations a library cannot export", () => {
+  it("warns for a PROGRAM and a CONFIGURATION, at each", () => {
+    const built = buildLibrary(`FUNCTION F : INT F := 1; END_FUNCTION
+PROGRAM Pq VAR x : INT; END_VAR x := F(); END_PROGRAM
+CONFIGURATION Cq RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM I WITH T : Pq; END_RESOURCE END_CONFIGURATION
+`);
+    expect(built.success).toBe(true);
+    expect(built.warnings?.map((w) => [w.line, w.message])).toEqual([
+      [
+        2,
+        "PROGRAM 'Pq' is not exported by the library: a program that uses the library cannot name it; write it as a FUNCTION_BLOCK, or declare it in the program",
+      ],
+      [
+        3,
+        "CONFIGURATION 'Cq' is left out of the library, with its tasks and global variables: the program that uses the library declares its own",
+      ],
+    ]);
+  });
+
+  it("does not warn in a program", () => {
+    expect(messages(build(main("", "")).warnings)).toEqual([]);
+  });
+});
+
+describe("A REF_TO an alias of STRING(n)", () => {
+  const LIBRARY = `TYPE Ss : STRING[5]; S7 : STRING[7]; Sw : WSTRING[5]; Pr : REF_TO Ss; H : STRUCT p : REF_TO Ss; END_STRUCT; END_TYPE
+FUNCTION Fr : REF_TO Ss VAR_INPUT x : REF_TO Ss; END_VAR VAR_OUTPUT o : REF_TO Ss; END_VAR Fr := x; o := x; END_FUNCTION
+FUNCTION_BLOCK B VAR_INPUT i : REF_TO Ss; END_VAR VAR_OUTPUT q : REF_TO Ss; END_VAR q := i; END_FUNCTION_BLOCK
+`;
+
+  it.runIf(hasGpp).each(["library", "source"])(
+    "takes another of its type, %s",
+    (from) => {
+      const program = main(
+        "x : Ss := 'abc'; p, q, q2, q3 : REF_TO Ss; z : REF_TO STRING[5]; h : H; k : Pr; b : B; a : ARRAY[0..1] OF REF_TO Ss; r : ARRAY[0..7] OF INT;",
+        `p := REF(x); q := p; h.p := q; k := h.p; a[1] := k; z := a[1]; b(i := q); q2 := Fr(b.q, o => q3);
+r[0] := LEN(q^); r[1] := LEN(h.p^); r[2] := LEN(k^); r[3] := LEN(a[1]^); r[4] := LEN(z^); r[5] := LEN(b.q^); r[6] := LEN(q2^); r[7] := LEN(q3^);`,
+      );
+      const result =
+        from === "library"
+          ? build(program, [library(LIBRARY)])
+          : build(LIBRARY + program);
+      expect(run(result, 8)).toBe("3 3 3 3 3 3 3 3");
+    },
+    60000,
+  );
+
+  it("refuses one of another length or character type", () => {
+    for (const target of ["S7", "Sw", "STRING[7]"]) {
+      const errors = messages(
+        build(main(`p : REF_TO Ss; q : REF_TO ${target};`, "q := p;"), [
+          library(LIBRARY),
+        ]).errors,
+      );
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(
+        /^Cannot assign REF_TO STRING\(5\) to REF_TO .*: a REF_TO can only hold/,
+      );
+    }
+  });
+});
+
+describe("What a conversion takes", () => {
+  const TYPES = `INTERFACE It METHOD M : INT END_METHOD END_INTERFACE
+TYPE S : STRUCT a : INT := 2; END_STRUCT; U : UNION a : INT; b : BYTE; END_UNION; Pt : POINTER TO S; END_TYPE
+FUNCTION_BLOCK B IMPLEMENTS It METHOD PUBLIC M : INT M := 5; END_METHOD END_FUNCTION_BLOCK
+`;
+  const one = "a conversion takes one value";
+
+  it("refuses an ANY input's descriptor", () => {
+    const of = (type: string, value: string): string[] =>
+      messages(
+        build(
+          `FUNCTION G : INT VAR_INPUT x : ANY_INT; END_VAR VAR y : ${type}; END_VAR y := ${value}; G := 1; END_FUNCTION
+${main("a, r : INT;", "r := G(a);")}`,
+        ).errors,
+      );
+    for (const [type, call] of [
+      ["INT", "TO_INT"],
+      ["LREAL", "TO_LREAL"],
+      ["STRING", "TO_STRING"],
+      ["INT", "DINT_TO_INT"],
+    ]) {
+      const message = `Argument 'IN' of '${call}' is a __SYSTEM.AnyType, the descriptor an ANY input holds: ${one}; read it through the descriptor's pValue`;
+      expect(of(type!, `${call}(x)`)).toEqual([message]);
+      expect(of(type!, `${call}((x))`)).toEqual([message]);
+    }
+    expect(of("DINT", "TO_DINT(x.diSize)")).toEqual([]);
+  });
+
+  it.each(["library", "source"])(
+    "refuses a STRUCT or an instance, %s",
+    (from) => {
+      const libraries = from === "library" ? [library(TYPES, TWINCAT)] : [];
+      const of = (operand: string): string[] =>
+        messages(
+          build(
+            (from === "library" ? "" : TYPES) +
+              main(
+                "s : S; u : U; b : B; i : It; p : POINTER TO S; a : ARRAY[0..1] OF S; r : INT;",
+                `r := TO_INT(${operand});`,
+              ),
+            libraries,
+            TWINCAT,
+          ).errors,
+        );
+      const struct = `Argument 'IN' of 'TO_INT' is of type S: ${one}; convert a member`;
+      for (const operand of ["s", "a[0]", "p^"]) {
+        expect(of(operand)).toEqual([struct]);
+      }
+      expect(of("u")).toEqual([
+        `Argument 'IN' of 'TO_INT' is of type U: ${one}; convert a member`,
+      ]);
+      for (const operand of ["b", "i"]) {
+        const errors = of(operand);
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toMatch(
+          /is an instance of (B|IT): a conversion takes/,
+        );
+      }
+      expect(of("p")).toEqual([]);
+    },
+  );
+
+  it.runIf(hasGpp)(
+    "takes members, results and addresses",
+    () => {
+      const program = main(
+        "s : S; b : B; i : It; p : POINTER TO S; q : Pt; r : ARRAY[0..5] OF INT;",
+        `p := ADR(s); q := p; i := b; r[0] := TO_INT(s.a); r[1] := TO_INT(b.M()); r[2] := TO_INT(i.M()); r[3] := TO_INT(p^.a);
+r[4] := BOOL_TO_INT(TO_LWORD(p) = TO_LWORD(ADR(s))); r[5] := BOOL_TO_INT(TO_LWORD(q) <> 0);`,
+      );
+      expect(run(build(TYPES + program, [], TWINCAT), 6)).toBe("2 5 5 2 1 1");
+    },
+    60000,
+  );
+});
+
+describe("SUPER^(...) with an ANY input", () => {
+  const BASE = `FUNCTION_BLOCK Ba VAR_INPUT x : ANY; y : ANY_INT; END_VAR VAR PUBLIC z : DINT; END_VAR z := x.diSize; END_FUNCTION_BLOCK\n`;
+  const derived = (body: string): string =>
+    `FUNCTION_BLOCK Co EXTENDS Ba VAR w : LINT; s : STRING[9]; END_VAR ${body} END_FUNCTION_BLOCK\n`;
+
+  it.runIf(hasGpp).each(["library", "source"])(
+    "passes the variable, base from a %s",
+    (from) => {
+      const libraries = from === "library" ? [library(BASE)] : [];
+      const own = from === "library" ? "" : BASE;
+      for (const [body, size] of [
+        ["SUPER^(x := w);", "8"],
+        ["SUPER^(x := s);", "10"],
+        ["x := w; SUPER^();", "8"],
+      ]) {
+        const result = build(
+          `${own}${derived(body!)}${main("c : Co; r : ARRAY[0..0] OF DINT;", "c(); r[0] := c.z;")}`,
+          libraries,
+        );
+        expect(run(result, 1)).toBe(size);
+      }
+    },
+    60000,
+  );
+
+  it("refuses what the input does not take", () => {
+    const of = (body: string): string[] =>
+      messages(build(BASE + derived(body) + main("c : Co;", "c();")).errors);
+    expect(of("SUPER^(y := s);")).toEqual([
+      "Argument 'y' of 'SUPER' expects ANY_INT, got STRING",
+    ]);
+    expect(of("SUPER^(x := w + 1);")[0]).toMatch(
+      /^Argument 'x' of 'SUPER' is no variable/,
+    );
+  });
+});
