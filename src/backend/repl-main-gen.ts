@@ -75,6 +75,8 @@ interface ReplVar {
   typeName: string;
   /** VarTypeTag enumerator */
   tag: string;
+  /** A const member: shown, never written */
+  isConstant: boolean;
 }
 
 /** The VarTypeTag of a type; a pointer or reference is no value of its target. */
@@ -101,6 +103,8 @@ function collectVarsFromBlocks(varBlocks: VarBlock[]): ReplVar[] {
             name,
             typeName: decl.type.name,
             tag: getTypeTag(decl.type),
+            // The host writes a located constant, so its member is not const
+            isConstant: block.isConstant && decl.address === undefined,
           });
         }
       }
@@ -293,8 +297,11 @@ function emitVarDescriptors(
           ...ctx,
           collisions: collisionsIn(ast, prog.programType),
         });
+        const address = `&${prog.instanceExpr}.${member}`;
         lines.push(
-          `    {"${v.name}", VarTypeTag::${v.tag}, &${prog.instanceExpr}.${member}},`,
+          v.isConstant
+            ? `    {"${v.name}", VarTypeTag::${v.tag}, const_cast<void*>(static_cast<const void*>(${address})), true},`
+            : `    {"${v.name}", VarTypeTag::${v.tag}, ${address}},`,
         );
       }
       lines.push("};");

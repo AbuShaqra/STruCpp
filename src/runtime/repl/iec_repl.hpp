@@ -64,6 +64,7 @@ struct VarDescriptor {
     const char* name;
     VarTypeTag type;
     void* var_ptr;
+    bool constant = false;  // A const object: `set` and `force` refuse it
 };
 
 struct ProgramDescriptor {
@@ -361,9 +362,16 @@ inline bool parse_qualified_name(const std::string& input, std::string& prog_nam
     return true;
 }
 
-/** The refusal of `set` and `force` for a pointer, a reference or another type the REPL has no text form for. */
-inline std::string not_writable(const std::string& prog, const std::string& var) {
-    return "ERR: " + prog + "." + var + " cannot be written: the REPL writes only the elementary types it shows";
+/**
+ * Why `set` and `force` refuse a variable whatever the value is, or "": a
+ * constant, or a type the REPL has no text form for (a pointer, a block).
+ */
+inline std::string write_refusal(const VarDescriptor& var, const std::string& prog, const std::string& name) {
+    if (var.constant) return "ERR: " + prog + "." + name + " cannot be written: it is a constant";
+    if (var.type == VarTypeTag::OTHER) {
+        return "ERR: " + prog + "." + name + " cannot be written: the REPL writes only the elementary types it shows";
+    }
+    return "";
 }
 
 // =============================================================================
@@ -422,7 +430,8 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
-        if (var->type == VarTypeTag::OTHER) return not_writable(pn, vn);
+        const std::string refusal = write_refusal(*var, pn, vn);
+        if (!refusal.empty()) return refusal;
         if (var_set_value(var->type, var->var_ptr, val)) {
             return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(var->type, var->var_ptr);
         }
@@ -443,7 +452,8 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
-        if (var->type == VarTypeTag::OTHER) return not_writable(pn, vn);
+        const std::string refusal = write_refusal(*var, pn, vn);
+        if (!refusal.empty()) return refusal;
         const ForceResult forced = var_force_value(var->type, var->var_ptr, val);
         if (forced == ForceResult::Ok) {
             return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(var->type, var->var_ptr);

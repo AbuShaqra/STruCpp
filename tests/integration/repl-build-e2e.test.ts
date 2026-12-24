@@ -99,4 +99,35 @@ END_PROGRAM`,
     }
     expect(out).toContain("main.x : INT = 3");
   });
+
+  it("shows the constants of a PROGRAM and refuses to write them", () => {
+    const bin = build(
+      "constants",
+      `FUNCTION_BLOCK F VAR n : INT; END_VAR n := 1; END_FUNCTION_BLOCK
+PROGRAM Main
+VAR CONSTANT k : INT := 4; s : STRING(7) := 'hey'; a : ARRAY[0..1] OF INT := [1, 2]; f : F; END_VAR
+VAR x : INT; END_VAR
+x := x + k + a[1];
+END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK t(INTERVAL := T#20ms, PRIORITY := 1);
+PROGRAM i WITH t : Main; END_RESOURCE END_CONFIGURATION`,
+    );
+    const out = run(
+      bin,
+      "set i.k 9",
+      "force i.k 9",
+      "set i.s abc",
+      "set i.a 1",
+      "run",
+      "vars",
+    );
+    expect(out.match(/i\.k cannot be written: it is a constant/g)).toHaveLength(
+      2,
+    );
+    expect(out).toContain("i.s cannot be written: it is a constant");
+    expect(out).toContain("i.a cannot be written: it is a constant");
+    expect(out).toMatch(/\.K : INT = 4\s/);
+    expect(out).toContain(".S : STRING = 'hey'");
+    expect(out).toMatch(/\.X : INT = 6\s/);
+  });
 });
