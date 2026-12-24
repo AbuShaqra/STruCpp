@@ -55,6 +55,8 @@ export interface TypedNode extends ASTNode {
   storedInLongForm?: true;
   /** Resolved type after type checking */
   resolvedType?: IECType;
+  /** Set by the type checker on `p^` of a CHAR compared with `<` or MIN, which has no resolvedType. */
+  dereferencedChar?: true;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
   withinSubrange?: true;
   /**

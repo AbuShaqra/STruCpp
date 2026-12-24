@@ -22229,6 +22229,7 @@ export class CodeGenerator {
 
   /** True when the expression is a CHAR, through aliases of it. */
   private isCharExpr(e: Expression): boolean {
+    if (e.dereferencedChar === true) return true;
     const t = e.resolvedType;
     if (t?.typeKind !== "elementary") return false;
     let name = (t as ElementaryType).name.toUpperCase();

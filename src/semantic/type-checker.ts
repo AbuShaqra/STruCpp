@@ -10316,6 +10316,8 @@ export class TypeChecker {
         );
         return undefined;
       }
+      this.markDereferencedChar(expr.left, scope);
+      this.markDereferencedChar(expr.right, scope);
       const derefChar = this.charTypeOf(accessed);
       if (derefChar !== undefined) {
         const adapted = this.adaptCharLiteral(other, derefChar);
@@ -11122,6 +11124,7 @@ export class TypeChecker {
     if (charType === undefined) return;
     for (const arg of args) {
       this.adaptCharLiteral(arg.value, charType);
+      if (scope) this.markDereferencedChar(arg.value, scope);
       const t = arg.value.resolvedType;
       if (
         t !== undefined &&
@@ -11891,6 +11894,17 @@ export class TypeChecker {
       value.sourceSpan.startCol,
       value.sourceSpan.file,
     );
+  }
+
+  /** Keep on a compared `p^` that it is a CHAR: it has no expression type for the C++ to go by. */
+  private markDereferencedChar(value: Expression, scope: Scope): void {
+    delete value.dereferencedChar;
+    if (
+      value.resolvedType === undefined &&
+      this.charTypeOf(this.accessedElementaryType(value, scope)) === "CHAR"
+    ) {
+      value.dereferencedChar = true;
+    }
   }
 
   /**
