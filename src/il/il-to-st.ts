@@ -79,13 +79,22 @@ function markOrigin(operand: string, line: number, column?: number): string {
   return `${ORIGIN_START}${at}${ORIGIN_LINE_END}${operand}${ORIGIN_END}`;
 }
 
+/** The operator of `instr` as the source writes it. */
+function writtenOperator(instr: ILInstruction): string {
+  return instr.written ?? instr.operator;
+}
+
 /**
  * The ST operator `op` of IL instruction `instr`, marked so that a diagnostic
  * of the operation goes to that instruction: at its operand, else its operator.
  */
 function markOperator(op: string, instr: ILInstruction): string {
-  const target = instr.operand ?? instr.operator;
-  return `${ORIGIN_START}${instr.sourceLine}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
+  const target = instr.operand ?? writtenOperator(instr);
+  const line =
+    instr.operand === undefined
+      ? instr.sourceLine
+      : (instr.operandLine ?? instr.sourceLine);
+  return `${ORIGIN_START}${line}${ORIGIN_TARGET}${target}${ORIGIN_LINE_END}${op}${ORIGIN_END}`;
 }
 
 /** `text` without the marks of {@link markOrigin} and {@link markOperator}. */
@@ -117,6 +126,9 @@ class SourcedLines {
  * each the type of what it holds (semantic/il-accumulators.ts).
  */
 export const ACCUMULATOR_PREFIX = "__IL_ACC";
+
+/** The number of the basic block to run next, in a body with labels or jumps. */
+export const STATE_VARIABLE = "__IL_STATE";
 
 /** What the accumulator holds. */
 interface Accumulator {
@@ -179,21 +191,12 @@ export function convertILToST(
   const lines = new SourcedLines();
   const names = new Temporaries();
   if (hasControlFlow) {
-    if (!refuseParentheses(elements, errors)) {
-      return { stBody: "", errors };
-    }
-    convertWithStateMachine(
-      elements.filter((e): e is ILInstruction => !("kind" in e)),
-      endLabels,
-      lines,
-      names,
-      errors,
-    );
+    convertWithStateMachine(elements, endLabels, lines, names, errors);
   } else {
     new BlockConverter(lines, names, errors, "  ").run(elements, false);
   }
   const declared = [
-    ...(hasControlFlow ? ["    __IL_STATE : INT := 0;"] : []),
+    ...(hasControlFlow ? [`    ${STATE_VARIABLE} : INT := 0;`] : []),
     ...names.used.map((name) => `    ${name} : INT;`),
   ];
   return {
@@ -244,14 +247,30 @@ function changesAccumulator(elem: ILElement): boolean {
   );
 }
 
-/** `operand` is one value or access, which no operator beside it can split. */
-function isSingleTerm(operand: string): boolean {
-  let rest = operand
+/** `D#2020-01-02`, `DT#2020-01-02-12:30:00`: the only literals with a `-` between digits. */
+const DATE_LITERAL =
+  /\b(?:L?DATE_AND_TIME|L?DATE|L?DT|L?D)#\d+-\d+-\d+(?:-\d[\w.:]*)?/gi;
+
+/** `1.5E-3`, `REAL#1E-3`; the `1E` of `16#1E-3` is no number of its own. */
+const EXPONENT_LITERAL =
+  /(?<![\w#.])(?:L?REAL#[-+]?|[A-Z_]\w*#[-+]?(?=\d[\d_]*\.))?\d[\d_]*(?:\.\d[\d_]*)?E[-+]?\d+/gi;
+
+/** `INT#-5`, `T#1h2m`, `WORD#16#FF`. */
+const TYPED_LITERAL = /\b[A-Z_]\w*#[-+]?(?:\d+#)?[\w.:]+/gi;
+
+/** `operand` with a name in the place of each literal that can hold a sign. */
+function withoutSignedLiterals(operand: string): string {
+  return operand
     .replace(/\$./g, "")
     .replace(/'[^']*'|"[^"]*"/g, "x")
-    // Date, time and typed literals and exponents hold signs of their own
-    .replace(/\b[A-Za-z_]\w*#[-+]?[\w.:]+(?:-\d[\w.:]*)*/g, "x")
-    .replace(/\b\d[\d_]*(?:\.\d[\d_]*)?[eE][-+]?\d+/g, "x");
+    .replace(DATE_LITERAL, "x")
+    .replace(EXPONENT_LITERAL, "x")
+    .replace(TYPED_LITERAL, "x");
+}
+
+/** `operand` is one value or access, which no operator beside it can split. */
+function isSingleTerm(operand: string): boolean {
+  let rest = withoutSignedLiterals(operand);
   for (let before = ""; before !== rest; ) {
     before = rest;
     rest = rest.replace(/\([^()[\]]*\)|\[[^()[\]]*\]/g, "");
@@ -261,8 +280,12 @@ function isSingleTerm(operand: string): boolean {
 
 /** `operand` is a literal, the same at every reading. */
 function isLiteral(operand: string): boolean {
-  return /^(?:[-+]?\d[\w.]*(?:(?<=[eE])[-+]\d+)?|TRUE|FALSE|NULL|'[^']*'|"[^"]*"|[A-Za-z_]\w*#[-+]?[\w.:-]+|[A-Za-z_]\w*#'[^']*'|\d+#[0-9A-Fa-f_]+)$/i.test(
-    operand,
+  return (
+    /^(?:[-+]?\d[\d_]*(?:\.[\d_]+)?|TRUE|FALSE|NULL|\d+#[0-9A-F_]+)$/i.test(
+      operand,
+    ) ||
+    (/^(?:[-+]?\d|['"]|[A-Z_]\w*#)/i.test(operand) &&
+      /^[-+]?x$/.test(withoutSignedLiterals(operand)))
   );
 }
 
@@ -310,7 +333,7 @@ class BlockConverter {
     }
     for (const { opening } of this.deferred) {
       this.error(
-        `The parenthesis of ${opening.operator} is never closed`,
+        `The parenthesis of ${writtenOperator(opening)} is never closed`,
         opening.sourceLine,
       );
     }
@@ -400,7 +423,7 @@ class BlockConverter {
     let inner = this.accumulator;
     if (inner === undefined) {
       this.error(
-        `The parenthesis of ${opened.opening.operator} holds no value`,
+        `The parenthesis of ${writtenOperator(opened.opening)} holds no value`,
         line,
       );
     }
@@ -486,7 +509,7 @@ class BlockConverter {
     if (op === "CAL") {
       if (operand === undefined) return;
       if (this.readAfter[index] !== true) this.drop();
-      this.emit(index, () => [generateCAL(instr)]);
+      this.emit(index, () => [this.instanceCall(instr)]);
       return;
     }
     // Handled where the block ends
@@ -561,9 +584,12 @@ class BlockConverter {
             `IF ${held} THEN ${named} := ${markOperator("FALSE", instr)}; END_IF;`,
           ];
         case "CALC":
-          return [`IF ${held} THEN ${generateCAL(instr)} END_IF;`];
         case "CALCN":
-          return [`IF NOT (${held}) THEN ${generateCAL(instr)} END_IF;`];
+          // The instructions of an argument run under the condition too
+          this.lines.push(
+            `${this.indent}IF ${op === "CALC" ? held : `NOT (${held})`} THEN`,
+          );
+          return [`${this.instanceCall(instr)} END_IF;`];
         default:
           // Implicit FB invocation: assign the accumulator to the named input,
           // then call the FB: `IN CMD_TMR` → CMD_TMR.IN := expr; CMD_TMR();
@@ -580,16 +606,60 @@ class BlockConverter {
       : `(${value})`;
   }
 
+  /** The ST call a CAL, CALC or CALCN makes. */
+  private instanceCall(instr: ILInstruction): string {
+    const args = this.callArguments(instr.callParams ?? []);
+    return `${markOrigin(instr.operand ?? "", instr.operandLine ?? instr.sourceLine)}(${args.texts.join(", ")});`;
+  }
+
+  /**
+   * The ST of each argument; one given by instructions is what they leave in
+   * an accumulator of their own, the statements among them written before.
+   */
+  private callArguments(params: readonly ILCallParam[]): {
+    texts: string[];
+    depth: number;
+    length: number;
+  } {
+    const at = this.lines.at;
+    let [depth, length] = [0, 0];
+    const texts = params.map((p) => {
+      if (p.instructions === undefined) return argumentText(p);
+      const known = this.errors.length;
+      const value = new BlockConverter(
+        this.lines,
+        this.names,
+        this.errors,
+        this.indent,
+      ).run(p.instructions, true);
+      if (value === undefined && this.errors.length === known) {
+        this.error(
+          `The instructions that give the value of '${p.name ?? ""}' leave none`,
+          p.line,
+        );
+      }
+      depth = Math.max(depth, value?.depth ?? 0);
+      length += value?.length ?? 0;
+      return argumentText(p, value?.text ?? "");
+    });
+    this.lines.at = at;
+    return { texts, depth, length };
+  }
+
   /** `F b, c` is F(accumulator, b, c); `F(IN := b)` leaves the accumulator out. */
   private callFunction(instr: ILInstruction): void {
     if (instr.functionName === undefined || instr.callParams === undefined) {
       return;
     }
-    const args = instr.callParams.map(argumentText);
-    let [depth, length] = [1, 1];
     // The first instruction may be a function that takes no accumulator
     if (instr.formalCall === true) this.drop();
-    else if (this.accumulator !== undefined) {
+    if (instr.callParams.some((p) => p.instructions !== undefined)) {
+      this.settleDeferred();
+    }
+    const { texts: args, ...inner } = this.callArguments(instr.callParams);
+    let depth = inner.depth + 1;
+    let length = inner.length + 1;
+    if (instr.formalCall !== true && this.accumulator !== undefined) {
       const held = this.bounded(this.accumulator);
       args.unshift(held.text);
       depth += held.depth;
@@ -613,33 +683,12 @@ class BlockConverter {
 interface BasicBlock {
   id: number;
   labels: string[];
-  instructions: ILInstruction[];
-}
-
-/**
- * Reject parenthesized expressions when control flow is also present: a
- * deferred operation does not survive a basic-block boundary.
- */
-function refuseParentheses(
-  elements: readonly ILElement[],
-  errors: ILConvertError[],
-): boolean {
-  const found = elements.find((e) => "kind" in e || e.openParen === true);
-  if (found === undefined) return true;
-  errors.push({
-    message:
-      "Parenthesized expressions are not supported in IL bodies that " +
-      "also use control flow (JMP/JMPC/RET/CAL/...). Rewrite the " +
-      "expression without parentheses or split the POU.",
-    line: found.sourceLine,
-    column: 1,
-  });
-  return false;
+  instructions: ILElement[];
 }
 
 /** The blocks of a body: one starts at each label and after each jump or return. */
 function basicBlocks(
-  instructions: readonly ILInstruction[],
+  instructions: readonly ILElement[],
   endLabels: readonly string[],
 ): BasicBlock[] {
   const blocks: BasicBlock[] = [];
@@ -650,6 +699,10 @@ function basicBlocks(
   };
   let current = start();
   for (const instr of instructions) {
+    if (instr.kind === "closeParen") {
+      current.instructions.push(instr);
+      continue;
+    }
     if (instr.label !== undefined) {
       const labels = [instr.label, ...(instr.moreLabels ?? [])];
       if (current.instructions.length > 0) current = start(labels);
@@ -665,7 +718,7 @@ function basicBlocks(
 }
 
 function convertWithStateMachine(
-  instructions: readonly ILInstruction[],
+  instructions: readonly ILElement[],
   endLabels: readonly string[],
   lines: SourcedLines,
   names: Temporaries,
@@ -681,8 +734,10 @@ function convertWithStateMachine(
       }
     }
   }
-  const lastOf = (block: BasicBlock): ILInstruction | undefined =>
-    block.instructions[block.instructions.length - 1];
+  const lastOf = (block: BasicBlock): ILInstruction | undefined => {
+    const last = block.instructions[block.instructions.length - 1];
+    return last?.kind === "closeParen" ? undefined : last;
+  };
   const targetOf = (instr: ILInstruction): number =>
     byLabel.get(instr.operand?.toUpperCase() ?? "") ?? exitId;
   const successors = blocks.map((block): number[] => {
@@ -712,6 +767,7 @@ function convertWithStateMachine(
         startsEmpty &&
         block.id === 0 &&
         i === 0 &&
+        instr.kind !== "closeParen" &&
         instr.operator === "FUNC_CALL"
           ? "replaces"
           : accumulatorUse(instr),
@@ -778,8 +834,12 @@ function convertWithStateMachine(
   // doesn't support stack-local declarations inside a body. We must reset it
   // to 0 at the top of each invocation; otherwise the second call sees the
   // exit state from the first call and skips the entire state machine.
-  lines.push("  __IL_STATE := 0;", "  REPEAT", "    CASE __IL_STATE OF");
-  const go = (id: number): string => `__IL_STATE := ${id};`;
+  lines.push(
+    `  ${STATE_VARIABLE} := 0;`,
+    "  REPEAT",
+    `    CASE ${STATE_VARIABLE} OF`,
+  );
+  const go = (id: number): string => `${STATE_VARIABLE} := ${id};`;
   for (const block of blocks) {
     if (block.id === exitId) continue;
     lines.at = 0;
@@ -797,7 +857,8 @@ function convertWithStateMachine(
     let left = converter.run(block.instructions, later);
 
     // The transition at the block's last instruction (its jump or return)
-    lines.at = last?.sourceLine ?? 0;
+    lines.at =
+      block.instructions[block.instructions.length - 1]?.sourceLine ?? 0;
     if (later && left !== undefined) {
       const kept = entryOf(successors[block.id]!.find((s) => reads[s])!)!;
       // The condition keeps its own type beside a number the label is reached with
@@ -853,19 +914,17 @@ function convertWithStateMachine(
 // Helpers
 // =============================================================================
 
-/** The ST of an argument, its value marked with the IL line naming it. */
-function argumentText(p: ILCallParam): string {
-  const value = p.value === "" ? "" : markOrigin(p.value, p.line, p.column);
+/**
+ * The ST of an argument, its value marked with the IL line naming it;
+ * `computed` is the value that instructions give.
+ */
+function argumentText(p: ILCallParam, computed?: string): string {
+  const value =
+    computed ?? (p.value === "" ? "" : markOrigin(p.value, p.line, p.column));
   if (p.name === undefined) return value;
   const name =
     p.nameAt === undefined
       ? p.name
       : markOrigin(p.name, p.nameAt.line, p.nameAt.column);
   return `${p.negated === true ? "NOT " : ""}${name} ${p.isOutput ? "=>" : ":="} ${value}`;
-}
-
-/** Generate ST for a CAL instruction. */
-function generateCAL(instr: ILInstruction): string {
-  const args = (instr.callParams ?? []).map(argumentText).join(", ");
-  return `${markOrigin(instr.operand ?? "", instr.sourceLine)}(${args});`;
 }

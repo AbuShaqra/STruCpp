@@ -115,6 +115,8 @@ export interface ILCallParam {
   /** Where `name` is written. */
   nameAt?: { line: number; column: number };
   value: string;
+  /** The value given as `( instructions )`: what they leave in the accumulator. */
+  instructions?: ILElement[];
   isOutput: boolean;
   /** `NOT q => x` */
   negated?: true;
@@ -131,11 +133,13 @@ export interface ILInstruction {
   label?: string | undefined;
   /** The IL operator */
   operator: ILOperator;
+  /** The operator as the source writes it, when that is a sign: `&`, `&N`. */
+  written?: string;
   /** Labels directly after `label`, on lines of their own. */
   moreLabels?: string[];
   /** Optional operand (variable name, literal, label name for jumps) */
   operand?: string | undefined;
-  /** The line of the operand, when it is not the operator's: `AND(` and the operand below it. */
+  /** The line of the operand, when it is not the operator's: below `AND(`, or behind a comment. */
   operandLine?: number;
   /** The arguments of a CAL or of a function. */
   callParams?: ILCallParam[];
@@ -164,14 +168,16 @@ export interface POURegion {
   startOffset: number;
   /** End offset (byte index after END_*) */
   endOffset: number;
-  /** The POU header text (from POU keyword through the last END_VAR) */
+  /** The POU header text (from the POU keyword through the declarations before the body) */
   headerText: string;
-  /** The body text (between last END_VAR and closing keyword) */
+  /** The body text, its comments as spaces */
   bodyText: string;
-  /** The closing keyword text (END_FUNCTION_BLOCK, END_PROGRAM, etc.) */
+  /** The ACTIONs after the body, and the closing keyword (END_PROGRAM, etc.) */
   closingText: string;
   /** Start line of the body in the original source (1-based) */
   bodyStartLine: number;
+  /** The lines of the body, from 0, whose line end lies in a comment. */
+  continuedLines: ReadonlySet<number>;
   /** Whether this body was detected as IL */
   isIL: boolean;
 }
