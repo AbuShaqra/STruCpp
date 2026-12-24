@@ -28144,6 +28144,12 @@ export class TypeChecker {
     });
   }
 
+  /** `SEL(g, NULL, NULL)`, `MUX(k, NULL, NULL)`: NULL whichever input is taken. */
+  private selectsOnlyNull(value: Expression): boolean {
+    const inputs = this.selectedInputs(value);
+    return inputs.length > 0 && inputs.every(isNullLiteral);
+  }
+
   /**
    * `SEL(g, ADR(x), ADR(y))`, `MUX(k, ADR(x), n, ...)`: a standard SEL/MUX
    * with an ADR among the inputs it may return and no pointer, REF_TO or REF
@@ -28578,6 +28584,7 @@ export class TypeChecker {
     if (
       (valueExpr.kind === "LiteralExpression" &&
         valueExpr.literalType === "NULL") ||
+      this.selectsOnlyNull(valueExpr) ||
       isUntypedZero(value) ||
       foldIntegerConstant(value, scope) === 0n ||
       trueAddress
@@ -39203,6 +39210,7 @@ export class TypeChecker {
     if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A constant 0 (`1 - 1`) is NULL too.
     if (foldIntegerConstant(value, scope) === 0n) return false;
+    if (this.selectsOnlyNull(value)) return false;
     let integer = this.storedIntegerBase(value, scope);
     if (integer === undefined && value.kind === "VariableExpression") {
       // An alias of REFERENCE TO an integer is used as its referent
@@ -40694,6 +40702,7 @@ export class TypeChecker {
     const v = unparenthesized(value);
     if (
       isNullLiteral(v) ||
+      this.selectsOnlyNull(v) ||
       isUntypedZero(value) ||
       foldIntegerConstant(value, scope) === 0n
     ) {
