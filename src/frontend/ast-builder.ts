@@ -3042,7 +3042,12 @@ export class ASTBuilder {
             kind: "UnaryExpression",
             sourceSpan,
             operator: "NOT",
-            operand: value,
+            // Code generation writes only the parentheses the tree holds
+            operand: {
+              kind: "ParenthesizedExpression",
+              sourceSpan: value.sourceSpan,
+              expression: value,
+            },
           } satisfies UnaryExpression,
         };
     return {

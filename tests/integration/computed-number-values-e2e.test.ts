@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2025 Autonomy®
+/**
+ * Values of computed operands: the grouping of a function's arguments, REAL
+ * constants beside unsigned integers, constants past DINT, narrow unsigned
+ * differences and integer powers inside a selection.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import type { CompileOptions } from "../../src/types.js";
+import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
+
+type Options = Partial<CompileOptions>;
+const TWINCAT: Options = {
+  features: (
+    JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../dialects/twincat3.json"),
+        "utf8",
+      ),
+    ) as { features: string[] }
+  ).features.map((f) => `+${f.replace(/^\+/, "")}`),
+};
+const IEC3: Options = { dialect: "iec-3" };
+
+const DECLARATIONS = `
+TYPE Grouped : STRUCT f : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT GroupedConst : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); END_VAR
+FUNCTION Product : LREAL
+VAR_INPUT a : LREAL; b : REAL; END_VAR
+Product := MUL(a, b + 1.0);
+END_FUNCTION
+FUNCTION_BLOCK Scaler
+VAR_INPUT a : LREAL; b : REAL; END_VAR
+VAR_OUTPUT q : LREAL; END_VAR
+METHOD PUBLIC Less : LREAL
+Less := SUB(a, b - 1.0);
+END_METHOD
+q := DIV(a, b + 1.0);
+END_FUNCTION_BLOCK`;
+
+const VARIABLES = `
+y : LREAL := 3.0; x : REAL := 2.0; k : INT := 3; j : INT := 4; t : TIME := T#2s;
+d : DINT := -3; ul : ULINT := 7; w1 : WORD := 16#FF; w3 : WORD := 16#0F;
+grouped : Grouped; local : LREAL := MUL(LREAL#3.0, REAL#2.0 + 1.0); sc : Scaler;
+ud3 : UDINT := 3; ud0 : UDINT; ul3 : ULINT := 3; dw0 : DWORD; w0 : WORD; u0 : UINT;
+d3 : DINT := 3; d1 : DINT := 1; i2 : INT := 2; ud5 : UDINT := 5;
+us1 : USINT := 1; us3 : USINT := 3; u5 : UINT := 5; us0 : USINT; l3 : LINT := 3; l1 : LINT := 1;
+sn : SINT := -127; us254 : USINT := 254; s1 : SINT := 1;`;
+
+type Case = readonly [expression: string, value: number];
+
+describe.skipIf(!hasGpp)("values of computed operands", () => {
+  let tempDir: string;
+  let pchPath: string;
+  let count = 0;
+  beforeAll(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-computed-"));
+    pchPath = createPCH(tempDir);
+  });
+  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+  /** Compile and run `into := expression` of every case, and compare the values. */
+  const check = (
+    into: "LREAL" | "LINT" | "TIME" | "BOOL",
+    cases: readonly Case[],
+    options: Options,
+  ): string[] => {
+    const body = cases.map(([e], i) => `v[${i}] := ${e};`).join("\n");
+    const ms =
+      into === "TIME"
+        ? cases.map((_, i) => `n[${i}] := TIME_TO_DINT(v[${i}]);`).join("\n")
+        : "";
+    const result = compile(
+      `${DECLARATIONS}
+PROGRAM Main
+VAR ${VARIABLES}
+v : ARRAY[0..${cases.length}] OF ${into}; n : ARRAY[0..${cases.length}] OF DINT; END_VAR
+sc(a := 3.0, b := 2.0);
+${body}
+${ms}
+END_PROGRAM`,
+      options,
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const shown = into === "TIME" ? "N" : "V";
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: `computed_${count++}`,
+      mainCode: `#include <iostream>
+int main() { strucpp::Program_MAIN p; p.run(); std::cout.precision(15);
+for (int i = 0; i < ${cases.length}; ++i) std::cout << +p.${shown}[i].get() << " "; }`,
+    });
+    const found = out.trim().split(/\s+/).map(Number);
+    expect(cases.map(([e], i) => `${e} = ${found[i]}`)).toEqual(
+      cases.map(([e, value]) => `${e} = ${value}`),
+    );
+    return result.warnings.map((w) => w.message);
+  };
+
+  const SETS = [
+    ["default", {}],
+    ["TwinCAT", TWINCAT],
+    ["iec-3", IEC3],
+  ] as const;
+
+  describe.each(SETS)("arguments keep their grouping, %s set", (set, opts) => {
+    it("of REAL operands", () => {
+      check(
+        "LREAL",
+        [
+          ["MUL(y, x + 1.0)", 9],
+          ["MUL(x + 1.0, y)", 9],
+          ["DIV(y, x + 1.0)", 1],
+          ["DIV(y, x / 4.0)", 6],
+          ["SUB(y, x - 1.0)", 2],
+          ["SUB(y, -x)", 5],
+          ["MUL(y, x + 1.0, 2.0)", 18],
+          ["MUL(IN1 := y, IN2 := x + 1.0)", 9],
+          ["ADD(1.0, MUL(y, x + 1.0))", 10],
+          ["grouped.f", 9],
+          ["GroupedConst", 9],
+          ["local", 9],
+          ["Product(3.0, 2.0)", 9],
+          ["sc.q", 1],
+          ["sc.Less()", 2],
+          ...(set === "iec-3" ? [] : [["MUL(k, x + 1.0)", 9] as const]),
+        ],
+        opts,
+      );
+    });
+
+    it("of durations", () => {
+      check(
+        "TIME",
+        [
+          ["SUB(T#5s, T#2s - T#1s)", 4000],
+          ["SUB_TIME(T#5s, T#2s - T#1s)", 4000],
+          ["SUB(t, t - T#1s)", 1000],
+          ["MUL(t + T#1s, 2)", 6000],
+          ["DIV(t + T#1s, 3)", 1000],
+          ["MUL_TIME(t + T#1s, k + 1)", 12000],
+        ],
+        opts,
+      );
+    });
+
+    it("of integers", () => {
+      check(
+        "LINT",
+        [
+          ["MOD(17, k + 1)", 1],
+          ["SUB(k, j - 1)", 0],
+          ["DIV(20, k + 1)", 5],
+          ["NEG(k + j)", -7],
+          ["EXPT(k - 1, j - 1)", 8],
+        ],
+        opts,
+      );
+    });
+  });
+
+  it("negates a whole bitwise argument, and subtracts a whole ULINT one", () => {
+    check(
+      "LINT",
+      [
+        ["NEG(w1 AND w3)", -15],
+        ["SUB(d, ul - 1)", -9],
+      ],
+      {},
+    );
+  });
+});
