@@ -258,6 +258,7 @@ import {
 import { FbExitPlan } from "./fb-exit.js";
 import {
   exactIntegerLiteralValue,
+  everyValueFits,
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
@@ -26962,6 +26963,12 @@ export class TypeChecker {
         ) {
           continue;
         }
+        this.checkSubrangeArgument(
+          { name, type: input.type, inOut: false },
+          arg.value,
+          scope,
+        );
+        if (this.errors.length > before) continue;
         const target =
           this.elementaryTypes[input.type.name.toUpperCase()] ??
           this.symbolTables.lookupType(input.type.name)?.resolvedType;
@@ -31378,17 +31385,74 @@ export class TypeChecker {
       if (arg.isOutput || this.outsideSubrangeReported.has(arg.value)) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
-      const errors = this.errors.length;
-      this.refuseOutsideSubrange(
-        input.type,
-        ` of input '${input.name}'`,
-        arg.value,
-        scope,
-      );
-      if (this.errors.length > errors) {
-        this.outsideSubrangeReported.add(arg.value);
-      }
+      this.checkSubrangeArgument(input, arg.value, scope);
     });
+  }
+
+  /** `value` passed to `input`: a constant outside its subrange is refused, a value C++ would cut is marked. */
+  private checkSubrangeArgument(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (this.outsideSubrangeReported.has(value)) return;
+    const errors = this.errors.length;
+    this.refuseOutsideSubrange(
+      input.type,
+      ` of ${input.inOut ? "VAR_IN_OUT" : "input"} '${input.name}'`,
+      value,
+      scope,
+    );
+    if (this.errors.length > errors) {
+      this.outsideSubrangeReported.add(value);
+      return;
+    }
+    if (this.cutIntoSubrange(input, value, scope)) {
+      value.passedToSubrange = { type: input.type, name: input.name };
+    }
+  }
+
+  /**
+   * Whether C++ may cut `value` to the base type of the subrange `type` when
+   * it is passed, ahead of the callee's own check: a type with values the base
+   * has not, or the values of a list. A VAR_IN_OUT CONSTANT has no such check.
+   */
+  private cutIntoSubrange(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const { type } = input;
+    if ((type.referenceKind ?? "none") !== "none") return false;
+    const inner = unparenthesized(value);
+    if (
+      inner.kind === "ArrayLiteralExpression" ||
+      inner.kind === "StructInitializerExpression"
+    ) {
+      return true;
+    }
+    if (type.arrayDimensions !== undefined) return false;
+    const subrange = this.subrangeThroughAliases(type.name);
+    if (
+      subrange === undefined ||
+      foldIntegerConstant(value, scope, true) !== undefined
+    ) {
+      return false;
+    }
+    if (input.inOut) return true;
+    const valueType = value.resolvedType;
+    if (valueType === undefined) return true;
+    if (valueType.typeKind !== "elementary") return false;
+    const from = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((valueType as ElementaryType).name)),
+    );
+    return (
+      strictKind(from) !== undefined &&
+      !everyValueFits(
+        from,
+        canonicalElementaryName(this.subrangeBase(subrange)),
+      )
+    );
   }
 
   /**
@@ -35563,6 +35627,7 @@ export class TypeChecker {
       this.validateReadOnlyArrayLiteral(input, literal, scope);
     }
     const valueType = value.resolvedType ?? this.resolveExprType(value, scope);
+    this.checkSubrangeArgument(input, value, scope);
     const targetType = this.resolveNamedType(input.type.name);
     if (
       valueType !== undefined &&
@@ -38349,6 +38414,10 @@ export class TypeChecker {
       }`;
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
+      // Checked before C++ cuts each element to the base of a subrange
+      if (input !== undefined) {
+        value.passedToSubrange = { type: targetType, name: input };
+      }
       const message = `Implicit narrowing conversion of each element: ${describe(actual)} stored in ${into}`;
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
@@ -52769,7 +52838,9 @@ export class TypeChecker {
   ): void {
     if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
     this.markUnwrappedStore(typeName, value.resolvedType, value, true);
-    const base = canonicalElementaryName(this.aliasBase(typeName));
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(typeName)),
+    );
     const target = this.elementaryTypes[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
     // CHAR and WCHAR inputs have their own check (adaptCharArguments).

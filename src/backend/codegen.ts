@@ -69,6 +69,7 @@ import {
   exactIntegerValue,
   integerTypeRange,
   untypedIntegerConstant,
+  everyValueFits,
 } from "../literal-utils.js";
 import { globalConstantType } from "../global-constants.js";
 import {
@@ -490,6 +491,8 @@ interface InOutCopyArg {
   sharedElement?: true;
   /** The parameter's name and declared type, for the subrange checks of the copies. */
   param?: { name: string; type: TypeReference };
+  /** The parameter is a VAR_OUTPUT: the callee sets it, so the value copied in is not checked. */
+  output?: true;
 }
 
 /** An output into a PROPERTY of a call result (`o => f.M().P`): copied out through its setter. */
@@ -513,7 +516,8 @@ interface PropertyWriteTarget {
   propertyName: string;
   /** The C++ object expression (no trailing member separator) for `decltype`. */
   objectExpr: string;
-  /** Whether the property type is a REFERENCE TO. */
+  /** The property's declared type. */
+  type?: TypeReference | undefined;
 }
 
 /** The receiver and owner for evaluating a call's instance-dependent defaults. */
@@ -10795,7 +10799,13 @@ export class CodeGenerator {
         this.temporalBase(stmt.value),
         this.generateExpression(stmt.value),
       );
-      this.emit(`${indent}${this.propertySetterCall(propWrite, value)};`);
+      const stored = this.propertyValue(
+        propWrite,
+        value,
+        stmt.value,
+        stmt.target,
+      );
+      this.emit(`${indent}${this.propertySetterCall(propWrite, stored)};`);
       return;
     }
 
@@ -12110,7 +12120,10 @@ export class CodeGenerator {
         : this.capturedValue(arg, copyArg.negated ? `!${tmp}` : tmp);
     return {
       declaration: `${cppType} ${tmp};`,
-      copyOut: `${this.propertySetterCall(write, value)};`,
+      copyOut: `${this.propertySetterCall(
+        write,
+        this.propertyValue(write, value, copyArg.param?.type.name, arg),
+      )};`,
     };
   }
 
@@ -12269,7 +12282,7 @@ export class CodeGenerator {
         ? `${copyArg.narrowIn}(static_cast<int64_t>(${v}))`
         : copyArg.widenIn !== undefined
           ? longFormOf(copyArg.widenIn, v)
-          : copyArg.param !== undefined
+          : copyArg.param !== undefined && copyArg.output !== true
             ? this.subrangeCopyIn(copyArg.param, arg, v)
             : v;
     // A temporary of the parameter's type when the argument's type differs.
@@ -14912,6 +14925,9 @@ export class CodeGenerator {
       }
       for (const copy of result.slice(first)) {
         copy.param = { name: param.name, type: param.type };
+        if (param.blockType === "VAR_OUTPUT" && !isCallResultProperty(copy)) {
+          copy.output = true;
+        }
       }
     }
     return result;
@@ -16835,6 +16851,10 @@ export class CodeGenerator {
       this.attemptValues.delete(expr);
       return `strucpp::assignment_attempt<${this.mapTypeRefToCpp(attempt)}>(${this.generateExpression(expr)})`;
     }
+    const passed = expr.passedToSubrange;
+    if (passed !== undefined) {
+      this.markSubrangePositions(expr, passed.type, passed.name);
+    }
     const code = this.generateUncheckedExpression(expr);
     const position = this.subrangePositions.get(expr);
     return position === undefined
@@ -16860,7 +16880,12 @@ export class CodeGenerator {
     code: string,
   ): string {
     // Braces refuse a C++ double for an integer; the wrapper converts as an assignment does
-    if (expr.realStoredAs !== undefined) {
+    if (
+      expr.realStoredAs !== undefined &&
+      // Its subrange check takes the REAL itself
+      !this.subrangePositions.has(expr) &&
+      expr.passedToSubrange === undefined
+    ) {
       code = `strucpp::iec_real_store<${expr.realStoredAs}_t>(${code})`;
     } else if (expr.realIntoInteger === true) {
       code = `static_cast<IEC_LREAL>(${code})`;
@@ -17122,8 +17147,16 @@ export class CodeGenerator {
     const inner = withoutParens(value);
     if (inner.kind === "StructInitializerExpression") {
       for (const el of inner.elements) {
-        // A PROPERTY's SET checks its own value
-        if (this.resolvePropertyName(type.name, el.name) !== undefined) {
+        const property = this.resolvePropertyName(type.name, el.name);
+        if (property !== undefined) {
+          const declared = this.propertyDeclType(type.name, property);
+          // The SET checks its value, but what C++ cuts to the base type before
+          if (
+            declared !== undefined &&
+            this.cutIntoSubrange(declared, el.value)
+          ) {
+            this.markSubrangePositions(el.value, declared, property);
+          }
           continue;
         }
         const member = this.storeLookup.field(type.name, el.name);
@@ -17156,6 +17189,59 @@ export class CodeGenerator {
     if (this.subrangeLeaf(type) !== undefined) {
       this.subrangePositions.set(inner, { type, shown });
     }
+  }
+
+  /** Whether a SET of the subrange `type` gets a value C++ may have cut to its base type. */
+  private cutIntoSubrange(
+    type: TypeShape,
+    value: Expression | string,
+  ): boolean {
+    const name = this.subrangeName(type);
+    if (name === undefined) return false;
+    const own = this.subrangeTypeOf(type)?.definition;
+    const base = own?.kind === "SubrangeDefinition" ? own.baseType.name : name;
+    const from =
+      typeof value === "string"
+        ? value
+        : value.resolvedType?.typeKind === "elementary"
+          ? (value.resolvedType as ElementaryType).name
+          : undefined;
+    if (from === undefined) return true;
+    if (this.subrangeName({ name: from }) === name) return false;
+    const source = this.subrangeTypeOf({ name: from })?.definition;
+    return !everyValueFits(
+      canonicalElementaryName(
+        this.elementaryThroughAliases(
+          source?.kind === "SubrangeDefinition" ? source.baseType.name : from,
+        ),
+      ),
+      canonicalElementaryName(this.elementaryThroughAliases(base)),
+    );
+  }
+
+  /** `code` as `write` stores it in a PROPERTY of a subrange type: checked before C++ cuts it to the base type. */
+  private propertyValue(
+    write: PropertyWriteTarget,
+    code: string,
+    value: Expression | string | undefined,
+    site: { sourceSpan: SourceSpan },
+  ): string {
+    const { type, propertyName } = write;
+    if (
+      type === undefined ||
+      (value !== undefined && !this.cutIntoSubrange(type, value))
+    ) {
+      return code;
+    }
+    return (
+      this.subrangeChecked(
+        type,
+        code,
+        typeof value === "string" ? undefined : value,
+        propertyName,
+        site,
+      ) ?? code
+    );
   }
 
   /** `code`, the value of `expr`, checked against the subrange of the place it initializes. */
@@ -27498,6 +27584,13 @@ export class CodeGenerator {
         objectCode: `${objectExpr}.`,
         propertyName: target.reboundProperty,
         objectExpr,
+        type:
+          target.reboundPropertyOwner === undefined
+            ? undefined
+            : this.propertyDeclType(
+                target.reboundPropertyOwner,
+                target.reboundProperty,
+              ),
       };
     }
     if (target.kind !== "VariableExpression") return undefined;
@@ -27696,7 +27789,12 @@ export class CodeGenerator {
       : objectCode === "this->" || objectCode.endsWith("::")
         ? "*this"
         : objectCode;
-    return { objectCode, propertyName: propName, objectExpr };
+    return {
+      objectCode,
+      propertyName: propName,
+      objectExpr,
+      type: this.propertyDeclType(currentType, propName),
+    };
   }
 
   /** A call to a property setter. */
@@ -29903,7 +30001,8 @@ export class CodeGenerator {
     // A property (`o(q => pp.P)`): its setter
     const propWrite = this.detectPropertyWrite(target);
     if (propWrite) {
-      this.emit(`${indent}${this.propertySetterCall(propWrite, source)};`);
+      const stored = this.propertyValue(propWrite, source, undefined, target);
+      this.emit(`${indent}${this.propertySetterCall(propWrite, stored)};`);
       return;
     }
     this.emit(
