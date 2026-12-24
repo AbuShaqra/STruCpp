@@ -5,7 +5,8 @@
  * `Type : INT`, `f.Method`, `x := Resource;`. No declaration starts after a
  * colon or an operator, nor goes on with `:=` or `.`: there the keyword's token
  * becomes an Identifier. The analyzer refuses the declared name where the
- * feature is off.
+ * feature is off. POINTER, VAR_STAT, VAR_INST and PERSISTENT are words IEC
+ * 61131-3 Ed. 3 does not reserve: names in every dialect outside their construct.
  */
 
 import { EOF, tokenMatcher, type IToken, type TokenType } from "chevrotain";
@@ -199,6 +200,102 @@ function isCaseLabel(input: readonly IToken[], i: number): boolean {
   return is(input[at], tokens.Colon);
 }
 
+/** What a type is written after, in a position where `POINTER TO` can start one. */
+const BEFORE_TYPE: ReadonlySet<TokenType> = new Set([
+  tokens.Colon,
+  tokens.OF,
+  tokens.TO,
+  tokens.REF_TO,
+  tokens.REFERENCE_TO,
+]);
+
+/** Whether the POINTER at `i` starts `POINTER TO`, its TO forgotten or not. */
+function startsPointerType(input: readonly IToken[], i: number): boolean {
+  const before = input[i - 1];
+  const next = input[i + 1];
+  const afterType = before !== undefined && BEFORE_TYPE.has(before.tokenType);
+  if (is(next, tokens.TO)) {
+    // `FOR i := POINTER TO 9`: a value, the TO is the loop's
+    return (
+      before === undefined ||
+      afterType ||
+      is(before, tokens.LParen) ||
+      !BEFORE_NAME.has(before.tokenType)
+    );
+  }
+  return (
+    afterType &&
+    (is(next, tokens.Identifier) ||
+      is(next, tokens.ARRAY) ||
+      is(next, tokens.POINTER) ||
+      is(next, tokens.REF_TO) ||
+      is(next, tokens.REFERENCE_TO))
+  );
+}
+
+/** Whether the VAR_STAT, VAR_INST or PERSISTENT at `i` belongs to a variable block's header. */
+function isBlockHeader(input: readonly IToken[], i: number): boolean {
+  const token = input[i]!;
+  const before = input[i - 1];
+  const next = input[i + 1];
+  if (next === undefined) return true;
+  if (
+    is(next, tokens.Colon) ||
+    is(next, tokens.AT) ||
+    AFTER_NAME.has(next.tokenType) ||
+    isSetReset(next, input[i + 2])
+  ) {
+    return false;
+  }
+  if (token.tokenType === tokens.PERSISTENT) {
+    return before === undefined || isHeaderWord(before);
+  }
+  if (
+    before !== undefined &&
+    before.endLine === token.startLine &&
+    (BEFORE_NAME.has(before.tokenType) || HEADERS.has(before.tokenType))
+  ) {
+    return false;
+  }
+  return (
+    startsDeclaredName(next) ||
+    isHeaderWord(next) ||
+    is(next, tokens.POINTER) ||
+    is(next, tokens.END_VAR)
+  );
+}
+
+const isHeaderWord = (token: IToken): boolean =>
+  VAR_BLOCKS.has(token.tokenType) ||
+  token.tokenType === tokens.NON_RETAIN ||
+  MODIFIERS.has(token.image.toUpperCase());
+
+const asName = (token: IToken): IToken => ({
+  ...token,
+  tokenType: tokens.Identifier,
+  tokenTypeIdx: tokens.Identifier.tokenTypeIdx!,
+});
+
+/** `input` with each word of a vendor construct that stands outside it as an Identifier. */
+function vendorWordsAsNames(input: IToken[]): IToken[] {
+  let changed = false;
+  const out = input.map((token, i) => {
+    const type = token.tokenType;
+    const isKeyword =
+      type === tokens.POINTER
+        ? startsPointerType(input, i)
+        : type === tokens.VAR_STAT ||
+            type === tokens.VAR_INST ||
+            type === tokens.PERSISTENT
+          ? isBlockHeader(input, i)
+          : true;
+    if (isKeyword) return token;
+    changed = true;
+    return asName(token);
+  });
+  return changed ? out : input;
+}
+
 /** The NULL tokens in the scope of a variable of that name: a METHOD's, a POU's or a global's. */
 function nullVariables(input: readonly IToken[]): Set<IToken> {
   interface Scope {
@@ -254,7 +351,8 @@ function nullVariables(input: readonly IToken[]): Set<IToken> {
 }
 
 /** `tokens` with each declaration keyword that stands for a name as an Identifier. */
-export function keywordsAsNames(input: IToken[]): IToken[] {
+export function keywordsAsNames(lexed: IToken[]): IToken[] {
+  const input = vendorWordsAsNames(lexed);
   // Set after a header keyword until its name
   let awaitsName = false;
   let inVarBlock = false;
@@ -338,11 +436,7 @@ export function keywordsAsNames(input: IToken[]): IToken[] {
     }
     if (!isName) return token;
     changed = true;
-    return {
-      ...token,
-      tokenType: tokens.Identifier,
-      tokenTypeIdx: tokens.Identifier.tokenTypeIdx!,
-    };
+    return asName(token);
   });
   return changed ? out : input;
 }
