@@ -12752,6 +12752,11 @@ export class SemanticAnalyzer {
     let referenced = false;
     for (let depth = 0; depth < 32; depth++) {
       const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+      // A subrange has the bits of its base
+      if (def?.kind === "SubrangeDefinition") {
+        upper = def.baseType.name.toUpperCase();
+        continue;
+      }
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }

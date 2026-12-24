@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: which array, STRUCT and bit forms are accepted, refused and how the
+ * refusal reads. The accepted ones are built with g++ and run.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, type CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { KNOWN_FEATURES } from "../../src/dialect/features.js";
+import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+let tempDir: string;
+let pchPath: string;
+beforeAll(() => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-arrref-"));
+  if (hasGpp) pchPath = createPCH(tempDir);
+}, 120000);
+afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+const errorsOf = (source: string, options: CompileOptions = {}): string[] =>
+  compile(source, options).errors.map((e) => `${e.line}: ${e.message}`);
+const warningsOf = (source: string, options: CompileOptions = {}): string[] => {
+  const r = compile(source, options);
+  expect(r.errors).toEqual([]);
+  return r.warnings.map((w) => `${w.line}: ${w.message}`);
+};
+
+/** Compile, build and run `source`; `body` prints from `strucpp::Program_MAIN prog`. */
+function run(
+  testName: string,
+  source: string,
+  body: string,
+  options: CompileOptions = {},
+): string {
+  const r = compile(source, { headerFileName: "generated.hpp", ...options });
+  expect(r.errors).toEqual([]);
+  return compileAndRunStandalone({
+    tempDir,
+    pchPath,
+    headerCode: r.headerCode,
+    cppCode: r.cppCode,
+    testName,
+    mainCode: `
+#include <iostream>
+int main() {
+    ${body}
+    return 0;
+}
+`,
+  }).trim();
+}
+
+/** The program run once for each N below `count`, printing the fault or `ok`. */
+const faultsPerCase = (count: number): string => `
+    for (int n = 0; n < ${count}; n++) {
+        strucpp::Program_MAIN prog;
+        prog.N = n;
+        try { prog.run(); std::cout << "ok\\n"; }
+        catch (const std::exception& e) { std::cout << e.what() << "\\n"; }
+    }`;
+
+describe("a bit of a subrange variable", () => {
+  it("is refused past the width of the base type", () => {
+    expect(
+      errorsOf(`TYPE SB : BYTE(0..5); END_TYPE
+PROGRAM Main
+VAR s : SB; r : BOOL; END_VAR
+r := s.7;
+r := s.8;
+END_PROGRAM`),
+    ).toEqual(["5: Bit index 8 is out of range for type SB (0..7)"]);
+  });
+
+  it("is accepted for a library's subrange, which checks the store", () => {
+    const lib = compileStlib(
+      [{ source: "TYPE SB : BYTE(0..5); END_TYPE", fileName: "l.st" }],
+      { name: "l", version: "1.0.0", namespace: "l" },
+    );
+    expect(lib.success).toBe(true);
+    const r = compile(
+      `PROGRAM Main VAR s : SB; END_VAR s.2 := TRUE; END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("iec_subrange_store(");
+  });
+
+  it.skipIf(!hasGpp)("is read and written wherever the variable is", () => {
+    expect(
+      run(
+        "subrange_bits",
+        `TYPE SB : BYTE(0..5); SI : INT(-4..5); ASB : SB; ST1 : STRUCT f : SB; w : WORD; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT GK : INT := 1; GE : INT := 6 / 2; END_VAR
+VAR_GLOBAL gs : SB; gst : ST1; END_VAR
+FUNCTION_BLOCK FB
+VAR_INPUT CONSTANT ck : INT := 2; END_VAR
+VAR_INPUT w : WORD; END_VAR
+VAR_OUTPUT q : BOOL; s : SB; END_VAR
+VAR ps : SB; END_VAR
+PROPERTY P : SB
+GET P := ps; END_GET
+SET ps := P; END_SET
+END_PROPERTY
+METHOD M : SB
+VAR_INPUT v : SB; END_VAR
+M := v; M.0 := TRUE;
+END_METHOD
+q := w.ck;
+s.2 := TRUE;
+END_FUNCTION_BLOCK
+FUNCTION F : BOOL
+VAR_IN_OUT a : SB; END_VAR
+a.0 := TRUE; F := a.GK;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL CONSTANT GK : INT; GE : INT; END_VAR
+VAR_EXTERNAL gs : SB; gst : ST1; END_VAR
+VAR s : SB; a : ASB; n : SI := -4; st : ST1; arr : ARRAY[0..2] OF SB; fbi : FB; w : WORD := 16#0008;
+ r1, r2, r3, r4, r5, r6 : BOOL; p : REF_TO SB; i : INT := 1; x : INT; END_VAR
+s.0 := TRUE; a.GK := TRUE; r1 := n.15; r2 := n.0; n.0 := TRUE;
+st.f.2 := TRUE; arr[i].2 := TRUE; arr[i].GK := FALSE; 
+fbi(ck := 3, w := w); r3 := fbi.q; r4 := w.GE;
+fbi.P.0 := TRUE; 
+gs.2 := TRUE; gst.f.0 := TRUE; gst.f.GK := FALSE; gst.w.GK := TRUE;
+p := REF(s); p^.2 := TRUE;
+r5 := F(st.f);
+x := fbi.M(4);
+END_PROGRAM`,
+        `strucpp::Program_MAIN p; p.run();
+    auto out = [](long long v) { std::cout << v << " "; };
+    out(p.S); out(p.A); out(p.N); out(p.ST.F); out(p.ARR[1]); out(p.FBI.S);
+    out((bool)p.R1); out((bool)p.R2); out((bool)p.R3); out((bool)p.R4);
+    out((bool)p.R5); out(p.X); out(p.FBI.PS);`,
+      ),
+    ).toBe("5 2 -3 5 4 4 1 0 1 1 0 5 1");
+  });
+
+  it.skipIf(!hasGpp)("faults when the store leaves the range", () => {
+    const out = run(
+      "subrange_bit_faults",
+      `TYPE SB : BYTE(0..5); ST1 : STRUCT f : SB; END_STRUCT; END_TYPE
+VAR_GLOBAL gs : SB := 3; gt : ST1; END_VAR
+FUNCTION_BLOCK FB
+VAR ps : SB; st : ST1; END_VAR
+PROPERTY P : SB
+GET P := ps; END_GET
+SET ps := P; END_SET
+END_PROPERTY
+METHOD G : REFERENCE TO ST1
+G REF= st;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_INPUT n : INT; END_VAR
+VAR s : SB := 3; st : ST1; arr : ARRAY[0..2] OF SB; fbi : FB; p : REF_TO SB; r : REFERENCE TO SB; rg : REFERENCE TO SB; rt : REFERENCE TO ST1; w : WORD; END_VAR
+VAR CONSTANT k : INT := 8 / 2 * 2; k3 : INT := 34 / 2; END_VAR
+CASE n OF
+0: s.2 := TRUE;
+1: st.f.3 := TRUE;
+2: arr[1].3 := TRUE;
+3: fbi.P.3 := TRUE;
+4: p := REF(s); p^.2 := TRUE;
+5: r REF= s; r.2 := TRUE;
+6: rg REF= gs; rg.2 := TRUE;
+7: gs.2 := TRUE;
+8: gt.f.3 := TRUE;
+9: rt REF= gt; rt.f.3 := TRUE;
+10: fbi.G().f.3 := TRUE;
+11: w.k3 := TRUE;
+12: w.k := TRUE;
+END_CASE
+END_PROGRAM`,
+      faultsPerCase(13),
+      {
+        features: KNOWN_FEATURES,
+      },
+    );
+    expect(out.split("\n")).toEqual([
+      "Value 7 outside 0..5 stored in S in MAIN, line 18",
+      "Value 8 outside 0..5 stored in ST.F in MAIN, line 19",
+      "Value 8 outside 0..5 stored in ARR in MAIN, line 20",
+      "Value 8 outside 0..5 stored in FBI.P in MAIN, line 21",
+      "Value 7 outside 0..5 stored in P in MAIN, line 22",
+      "Value 7 outside 0..5 stored in R in MAIN, line 23",
+      "Value 7 outside 0..5 stored in RG in MAIN, line 24",
+      "Value 7 outside 0..5 stored in GS in MAIN, line 25",
+      "Value 8 outside 0..5 stored in GT.F in MAIN, line 26",
+      "Value 8 outside 0..5 stored in RT.F in MAIN, line 27",
+      "Value 8 outside 0..5 stored in FBI.G().F in MAIN, line 28",
+      "Bit index out of range: 17 in MAIN, line 29",
+      "ok",
+    ]);
+  });
+});
+
+describe("a bit selected by a name", () => {
+  const main = (body: string): string => `VAR_GLOBAL gk : INT := 1; END_VAR
+PROGRAM Main
+VAR CONSTANT k : INT := 20; k2 : INT := 2; neg : INT := -1; tk : TIME := T#1s; rk : REAL := 1.0; bk : BOOL := TRUE; END_VAR
+VAR w : WORD; r : REAL := 1.0; b : BOOL; i : INT; s : STRING; aw : ARRAY[0..1] OF WORD; END_VAR
+${body}
+END_PROGRAM`;
+
+  it("needs an integer constant inside the width", () => {
+    const by =
+      "5: A bit is selected by a number or an integer constant, not by";
+    expect(errorsOf(main("b := w.k2; w.k2 := TRUE; aw[i].k2 := b;"))).toEqual(
+      [],
+    );
+    for (const [body, message] of [
+      ["w.k := TRUE;", "5: Bit index 20 is out of range for type WORD (0..15)"],
+      ["b := w.neg;", "5: Bit index -1 is out of range for type WORD (0..15)"],
+      ["b := w.r;", `${by} the variable 'r'`],
+      ["w.i := TRUE;", `${by} the variable 'i'`],
+      ["b := w.gk;", `${by} the variable 'gk'`],
+      ["aw[0].i := b;", `${by} the variable 'i'`],
+      ["b := w.tk;", `${by} 'tk' of type TIME`],
+      ["b := w.rk;", `${by} 'rk' of type REAL`],
+      ["b := w.bk;", `${by} 'bk' of type BOOL`],
+      ["b := r.k2;", "5: Bit access is not valid on type REAL"],
+      ["b := s.k2;", "5: Bit access is not valid on type STRING"],
+      ["b := w.k2.k2;", "5: A value of type 'WORD' has no member 'k2'"],
+    ] as const) {
+      expect(errorsOf(main(body)), body).toEqual([message]);
+    }
+  });
+
+  it("is checked in METHOD, PROPERTY and ACTION bodies", () => {
+    expect(
+      errorsOf(`FUNCTION_BLOCK FB
+VAR w : WORD; v : INT; END_VAR
+METHOD M
+w.v := TRUE;
+END_METHOD
+PROPERTY PUBLIC P : WORD
+GET
+P := w; P.v := TRUE;
+END_GET
+END_PROPERTY
+ACTION A : w.v := TRUE; END_ACTION
+END_FUNCTION_BLOCK`)
+        .map((e) => e.split(":")[0])
+        .sort(),
+    ).toEqual(["11", "4", "8"]);
+  });
+});

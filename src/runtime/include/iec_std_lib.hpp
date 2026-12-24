@@ -2157,6 +2157,16 @@ inline T iec_subrange_store(const V& value, T lo, T hi, const char* name, iec_si
     return static_cast<T>(v);
 }
 
+/** The bit a constant selects in a value of `width` bits, or a run-time fault when it has no such bit. */
+template<typename I>
+inline unsigned iec_bit_index(const I& index, unsigned width, iec_site site) {
+    const auto i = iec_unwrap(index);
+    if (detail::subrange_below(i, 0) || !detail::subrange_below(i, width)) {
+        detail::index_fault("Bit index out of range", site, i);
+    }
+    return static_cast<unsigned>(i);
+}
+
 /**
  * The value of an operand evaluated before a call later in the same
  * expression may write the variable it reads: a copy, so the call's write
