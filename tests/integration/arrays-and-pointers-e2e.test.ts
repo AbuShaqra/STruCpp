@@ -69,7 +69,31 @@ ri REF= i; FOR ri := 0 TO 10 BY 2 DO r[4] := r[4] + 1; END_FOR`,
   },
 ];
 
-const CASES: Case[] = [...FOR_POINTER_ALIAS];
+const ADDRESS_SUMS: Case[] = [
+  {
+    name: "sums of addresses that balance as a whole",
+    declarations:
+      "y : INT := 6; z : INT := 7; xw : __XWORD; u : ULINT; p, p2 : POINTER TO INT; a : ARRAY[0..3] OF INT := [1, 2, 3, 4];",
+    body: `xw := ADR(y) - 5; xw := ADR(y) - xw + ADR(y) - ADR(y); u := xw; r[0] := ULINT_TO_DINT(u);
+u := ADR(y) + ADR(z) - ADR(y); IF u = ADR(z) THEN r[1] := 1; END_IF
+u := 4 - ADR(y) + ADR(y); r[2] := ULINT_TO_DINT(u);
+p := ADR(a[0]); p2 := ADR(a[2]); u := p2 - p + p2 - p; r[3] := ULINT_TO_DINT(u);
+p2 := p + p2 - p; r[4] := p2^; p2 := (p + p2) - (p + 2); r[5] := p2^;
+xw := ADR(y); p := ADR(y) + ADR(z) - xw; r[6] := p^; p := xw - ADR(y) + xw; r[7] := p^;
+p := SEL(TRUE, ADR(y), ADR(y) + ADR(z) - ADR(y)); r[8] := p^;
+IF p + ADR(y) - p = ADR(y) THEN r[9] := 1; END_IF`,
+    expected: "5 1 4 8 3 2 7 6 7 1",
+  },
+  {
+    name: "sums of addresses that balance as a whole, by default",
+    defaults: true,
+    declarations: "y : INT := 6; z : INT := 7; p, p2 : POINTER TO INT;",
+    body: `p := ADR(y) + ADR(z) - ADR(y); r[0] := p^; p2 := ADR(y) - p + ADR(z); r[1] := p2^;`,
+    expected: "7 6",
+  },
+];
+
+const CASES: Case[] = [...FOR_POINTER_ALIAS, ...ADDRESS_SUMS];
 
 const diagnostics = (source: string, features = TWINCAT): string[] => {
   const r = compile(source, { features });
@@ -92,6 +116,28 @@ END_PROGRAM
       "FOR control variable 'f' is a REFERENCE TO INT: it steps only with BY",
       "FOR control variable 'p' is a POINTER TO INT, not an integer, and its end value is not an address",
     ]);
+  });
+
+  it.each([
+    ["u := ADR(y) + ADR(y);", "can only be offset by + or - an integer"],
+    ["u := 4 - ADR(y);", "can only be offset by + or - an integer"],
+    ["u := ADR(y) + p + 4;", "can only be offset by + or - an integer"],
+    ["u := (ADR(y) * 2) + ADR(y);", "can only be offset by + or - an integer"],
+    [
+      "u := ADR(y) + ADR(y) + ADR(y) - ADR(y);",
+      "can only be offset by + or - an integer",
+    ],
+    ["i := ADR(y) - xw + ADR(y) - ADR(y);", "which INT cannot hold"],
+    ["i := p + p - p;", "which INT cannot hold"],
+    ["p := ADR(y) + ADR(i) - ADR(y) - ADR(i);", "is a byte count"],
+  ])("refuses the address sum %s", (statement, part) => {
+    expect(
+      diagnostics(`PROGRAM Main
+VAR y, i : INT; xw : __XWORD; u : ULINT; p : POINTER TO INT; END_VAR
+${statement}
+END_PROGRAM
+`).join("\n"),
+    ).toContain(part);
   });
 });
 

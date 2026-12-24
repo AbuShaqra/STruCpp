@@ -162,6 +162,7 @@ import {
   addressFit,
   addressMisuse,
   addressSource,
+  balancedAddressSum,
   passThroughArguments,
   isNarrowInteger,
   narrowAddressMessage,
@@ -20934,6 +20935,12 @@ export class TypeChecker {
   private isAddressDifference(value: Expression): boolean {
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
+    const balanced = balancedAddressSum(
+      v,
+      (name) => this.findUserFunction(name) !== undefined,
+      this.isPointerRead,
+    );
+    if (balanced !== undefined) return balanced === 0;
     if (v.kind !== "BinaryExpression" || v.operator !== "-") return false;
     return (
       this.isAddressOperandOfDifference(v.left) &&
@@ -32015,70 +32022,64 @@ export class TypeChecker {
    * offset by + or - an integer. A difference of two addresses is a byte
    * count, not an address, and neither is arithmetic on one.
    */
-  private addressValueCache = new WeakMap<
+  private isAddressValue(expr: Expression, scope: Scope): boolean {
+    return this.addressNet(expr, scope) === 1;
+  }
+
+  private addressNetCache = new WeakMap<
     Expression,
-    { scope: Scope; value: boolean }
+    { scope: Scope; net: number }
   >();
 
-  private isAddressValue(expr: Expression, scope: Scope): boolean {
-    const cached = this.addressValueCache.get(expr);
-    if (cached !== undefined && cached.scope === scope) return cached.value;
+  /** The addresses added in a + / - chain less the ones subtracted: 1 is an address, 0 a number. */
+  private addressNet(expr: Expression, scope: Scope): number {
     interface Frame {
       e: Expression;
       phase: number;
-      left?: boolean;
+      left?: number;
     }
     const stack: Frame[] = [{ e: expr, phase: 0 }];
-    let result = false;
+    let result = 0;
+    const finish = (e: Expression, net: number): void => {
+      this.addressNetCache.set(e, { scope, net });
+      result = net;
+      stack.pop();
+    };
     while (stack.length > 0) {
       const f = stack[stack.length - 1]!;
       const cur = f.e;
       if (f.phase === 0) {
-        const hit = this.addressValueCache.get(cur);
+        const hit = this.addressNetCache.get(cur);
         if (hit !== undefined && hit.scope === scope) {
-          result = hit.value;
+          result = hit.net;
           stack.pop();
-          continue;
-        }
-        if (cur.kind === "ParenthesizedExpression") {
+        } else if (cur.kind === "ParenthesizedExpression") {
           f.phase = 1;
           stack.push({ e: cur.expression, phase: 0 });
-          continue;
-        }
-        if (cur.kind === "BinaryExpression") {
+        } else if (cur.kind === "BinaryExpression") {
           if (cur.addressArithmetic !== true) {
-            this.addressValueCache.set(cur, { scope, value: false });
-            result = false;
-            stack.pop();
-            continue;
+            finish(cur, 0);
+          } else {
+            f.phase = 2;
+            stack.push({ e: cur.left, phase: 0 });
           }
-          f.phase = 2;
-          stack.push({ e: cur.left, phase: 0 });
-          continue;
+        } else {
+          const address =
+            (isAddressOf(cur) && !this.isUserAdrCall(cur)) ||
+            this.isReferenceItself(cur, scope);
+          finish(cur, address ? 1 : 0);
         }
-        result =
-          (isAddressOf(cur) && !this.isUserAdrCall(cur)) ||
-          this.isReferenceItself(cur, scope);
-        this.addressValueCache.set(cur, { scope, value: result });
-        stack.pop();
-        continue;
-      }
-      if (f.phase === 1) {
-        this.addressValueCache.set(cur, { scope, value: result });
-        stack.pop();
-        continue;
-      }
-      if (f.phase === 2) {
+      } else if (f.phase === 1) {
+        finish(cur, result);
+      } else if (f.phase === 2) {
         f.left = result;
         f.phase = 3;
         stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
-        continue;
+      } else {
+        const left = f.left ?? 0;
+        const minus = (cur as BinaryExpression).operator === "-";
+        finish(cur, minus ? left - result : left + result);
       }
-      const binary = cur as BinaryExpression;
-      const left = f.left ?? false;
-      result = binary.operator === "-" ? left && !result : left !== result;
-      this.addressValueCache.set(cur, { scope, value: result });
-      stack.pop();
     }
     return result;
   }
