@@ -281,7 +281,7 @@ END_PROPERTY
 END_FUNCTION_BLOCK
 ${main("y : FA;")}`;
   expect(errorsOf(source("PRIVATE"), TC)).toEqual([
-    "Property 'P' of FUNCTION_BLOCK 'FA' is PRIVATE, but INTERFACE 'I' declares it, whose members are PUBLIC",
+    "FUNCTION_BLOCK 'FA' implements 'I' but its property 'P' is PRIVATE, an interface's is PUBLIC",
   ]);
   expect(errorsOf(source("PUBLIC"), TC)).toEqual([]);
 });
@@ -303,7 +303,7 @@ ${main("p : REF_TO FA;")}`;
       "Method 'M' in 'FA' is ABSTRACT and has statements: a derived block gives it its body.",
     ]);
     expect(errorsOf(source("PRIVATE", ""), options)).toEqual([
-      "Method 'M' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.",
+      "Method 'M' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.",
     ]);
   });
 });
@@ -327,7 +327,7 @@ ${main("p : REF_TO FA;")}`;
     expect(
       errorsOf(source("PRIVATE ABSTRACT P", "GET\nEND_GET"), options),
     ).toEqual([
-      "Property 'P' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.",
+      "Property 'P' in 'FA' cannot be both ABSTRACT and PRIVATE: no derived block could provide it.",
     ]);
   });
 
@@ -521,7 +521,14 @@ ${main(
     "p^(1);",
     "s.f(1, r);",
   ])("as many as it has inputs: %s", (body) => {
-    expect(errorsOf(source(body), withTimers)).toEqual([]);
+    const mixed = options === IEC && /\(a := 1, r|\(1, b := r/.test(body);
+    expect(errorsOf(source(body), withTimers)).toEqual(
+      mixed
+        ? [
+            "The call of 'FB' mixes named and positional arguments: IEC 61131-3 Ed. 3 allows one form in a call",
+          ]
+        : [],
+    );
   });
 
   it.each([

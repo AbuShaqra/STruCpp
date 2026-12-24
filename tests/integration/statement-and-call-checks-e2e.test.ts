@@ -303,9 +303,7 @@ describe("named and positional arguments in one call", () => {
   it("refuses an argument the names leave no parameter", () => {
     expect(
       errorsOf(CALLEES + program(CALLEE_VARIABLES, "k(1, 2, a := 3);")),
-    ).toEqual([
-      "Positional argument 2 of 'Kb' has no parameter left: the named arguments take the others",
-    ]);
+    ).toEqual(["FUNCTION_BLOCK 'Kb' takes 2 arguments, got 3"]);
   });
 });
 

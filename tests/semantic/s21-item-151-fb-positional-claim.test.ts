@@ -328,7 +328,10 @@ END_PROGRAM`);
         "VAR_OUTPUT o : INT; END_VAR\nVAR_IN_OUT io : INT; END_VAR\nio := io + 1;",
         "b(i)",
       ),
-    ).toEqual([msg]);
+    ).toEqual([
+      "This positional argument is given to 'io': VAR_OUTPUT 'o' of FUNCTION_BLOCK 'B', declared before it, takes none; name the arguments",
+      msg,
+    ]);
   });
 
   it("tracks the in-out a positional binds after a named claim", () => {

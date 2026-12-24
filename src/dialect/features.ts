@@ -573,6 +573,11 @@ export const FEATURES = Object.freeze(
       summary: "no NOT before the name of an output in a call",
       constructs: ["NOT before an output's name"],
     },
+    plain_en_eno: {
+      docs: "an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran",
+      summary: "a declared EN or ENO has no effect on the call",
+      constructs: ["declared EN", "declared ENO"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

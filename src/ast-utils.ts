@@ -67,10 +67,15 @@ import type {
  * Predicate: is this argument the implicit IEC EN input (`EN := <bool>`)?
  * EN gates whether the call body executes — it is not part of the function's
  * declared signature, so callers that validate or type-check arg counts
- * against a signature must filter it out first.
+ * against a signature must filter it out first. One the callee declares is an
+ * ordinary parameter (Argument.declaredEnEno).
  */
 export function isEnArgument(arg: Argument): boolean {
-  return !arg.isOutput && arg.name?.toUpperCase() === "EN";
+  return (
+    !arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "EN"
+  );
 }
 
 /**
@@ -79,7 +84,11 @@ export function isEnArgument(arg: Argument): boolean {
  * not by the function itself.
  */
 export function isEnoArgument(arg: Argument): boolean {
-  return arg.isOutput && arg.name?.toUpperCase() === "ENO";
+  return (
+    arg.isOutput &&
+    arg.declaredEnEno === undefined &&
+    arg.name?.toUpperCase() === "ENO"
+  );
 }
 
 /**

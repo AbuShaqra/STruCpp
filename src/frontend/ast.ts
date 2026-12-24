@@ -209,6 +209,8 @@ export interface CompilationUnit extends ASTNode {
   methodNameCollisions?: Record<string, string[]>;
   /** Labels written before a bare `;` statement, which produced no statement node. */
   orphanStatementLabels?: SourceSpan[];
+  /** The feature plain_en_eno: a declared EN or ENO has no effect on a call. */
+  plainEnEno?: true;
 }
 
 /**
@@ -1304,6 +1306,12 @@ export interface Argument extends ASTNode {
   omitted?: true;
   /** `NOT q => x` (Ed. 3, Param_Assign): x takes the complement of the BOOL output. */
   negated?: true;
+  /**
+   * Bound to the EN or ENO the callee declares, by name or place: a parameter
+   * like any other (set by standard-parameter-names.ts). PLAIN: one that has
+   * no effect on the call (CompilationUnit.plainEnEno).
+   */
+  declaredEnEno?: "EN" | "ENO" | "PLAIN";
   /** Another argument of this name follows (repeated_named_args): checked, not passed. */
   overridden?: true;
   /** An init argument of element `initElement` of an array, `ARRAY[0..1] OF FB[(1), (2)]`. */

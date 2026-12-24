@@ -431,6 +431,6 @@ VAR e : (Xa := 1, Xb := Xa + 1); a : ARRAY[0..Xb + 1] OF INT; END_VAR
 a[2] := 1;
 END_TEST`;
     expect(testFileErrors(test)).toEqual([]);
-    expect(testFileErrors(test, "iec-3")).toEqual([operation("+", "XB")]);
+    expect(testFileErrors(test, "iec-3")).toEqual([operation("+", "Xb")]);
   });
 });

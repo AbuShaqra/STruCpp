@@ -237,8 +237,7 @@ k := F_Any(x);`,
     ]);
   });
 
-  it("keeps its own error for a name of no known type no other error names", () => {
-    // A program or a TYPE is no variable; nothing else refuses it here
+  it("refuses the name of a PROGRAM or a TYPE as a value", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
 PROGRAM Main
@@ -246,18 +245,13 @@ VAR k : DINT; END_VAR
 k := F_Any(Main);
 k := F_Any(S2);
 END_PROGRAM`);
-    expect(r.errors).toEqual(
-      [
-        ["30:12", "Main"],
-        ["31:12", "S2"],
-      ].map(
-        ([at, name]) =>
-          `${at} Argument 'v' of 'F_Any': the type of '${name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
-      ),
-    );
+    expect(r.errors).toEqual([
+      "30:12 'Main' names a PROGRAM, not a value",
+      "31:12 'S2' names a type, not a value",
+    ]);
   });
 
-  it("keeps its own error when an unrelated error elsewhere names the same name", () => {
+  it("refuses the name of a TYPE beside an unrelated error that names it", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
 PROGRAM Main
@@ -265,9 +259,7 @@ VAR k : DINT; s : S2; END_VAR
 k := s.S2;
 k := F_Any(S2);
 END_PROGRAM`);
-    expect(r.errors).toContainEqual(
-      "31:12 Argument 'v' of 'F_Any': the type of 'S2' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given",
-    );
+    expect(r.errors).toContainEqual("31:12 'S2' names a type, not a value");
     expect(r.errors.filter((e) => e.startsWith("30:"))).not.toEqual([]);
     expect(r.errors.find((e) => e.startsWith("30:"))).toContain("'S2'");
   });

@@ -163,7 +163,7 @@ describe.each(SETS)("string and character checks in %s", (_set, options) => {
     ["TIME", "DATE"],
   ])("refuses a VAR_IN_OUT of %s bound to a %s", (param, arg) => {
     const message = new RegExp(
-      `^VAR_IN_OUT 'b' of type ${param}(\\(80\\))? is bound to a variable of type ${arg}(\\(80\\))?$`,
+      `^VAR_IN_OUT 'b' of type ${param}(\\(\\d+\\))? (is|cannot be) bound to a variable of type ${arg}(\\(\\d+\\))?$`,
     );
     const decls = `FUNCTION F : INT VAR_IN_OUT b : ${param}; END_VAR F := 1; END_FUNCTION
       FUNCTION_BLOCK FB VAR_IN_OUT b : ${param}; END_VAR

@@ -3129,6 +3129,9 @@ function runPipeline(
       ast,
       libraryTypeDefaults(mergedOptions.libraries ?? []),
     );
+    if (hasFeature(dialect.features, FEATURES.plain_en_eno)) {
+      ast.plainEnEno = true;
+    }
     const loweringErrors = [
       ...namespaceErrors,
       // Before the operators, which look up the variable an argument names

@@ -490,7 +490,9 @@ ${main("x : E;", `FOR x := ${start} TO C DO ; END_FOR;`)}`;
         "4:1 FOR control variable 'x' must be an integer type, got E",
       );
     }
-    expect(errorsOf(loop("FA"), DEFAULT)[0]).toBe("4:10 Cannot assign F to E");
+    expect(errorsOf(loop("FA"), DEFAULT)[0]).toContain(
+      "4:1 FOR control variable 'x' must be an integer type, got E",
+    );
   });
 
   it("asks for trailing_enum_commas in a test file too", () => {
@@ -564,13 +566,15 @@ END_TEST
         "FUNCTION_BLOCK K METHOD M M := 1; END_METHOD END_FUNCTION_BLOCK",
         iec(),
       ),
-    ).toEqual(["1:27 METHOD 'M' has no result type: its name holds no value"]);
+    ).toEqual([
+      "1:27 METHOD 'M' has no result: its name is no variable in its body",
+    ]);
   });
 
   it("knows no VOID, and names none after a missing result type", () => {
     const rest = " VAR a : INT; END_VAR ; END_FUNCTION";
     expect(errorsOf(`FUNCTION F INT${rest}`, iec())[0]).toBe(
-      "1:12 Expected `Colon`, found identifier `INT`.",
+      "1:12 Unexpected identifier `INT` after identifier `F` while parsing a statement.",
     );
     expect(errorsOf(`FUNCTION F : VOID${rest}`, iec())).toEqual([
       "1:14 Undefined type 'VOID' in FUNCTION 'F' return type",

@@ -61,30 +61,25 @@ function interfacesOf(
   return found;
 }
 
-/** The members of an INTERFACE are PUBLIC, and so are the ones a block gives for them. */
+/** The members of an INTERFACE are PUBLIC, and so are the METHODs a block gives for them (its PROPERTYs: validatePropertyInterfaces). */
 export function interfaceAccessProblems(
   fb: FunctionBlockDeclaration,
   interfaces: ReadonlyMap<string, InterfaceDeclaration>,
 ): OopProblem[] {
   const problems: OopProblem[] = [];
   for (const iface of interfacesOf(fb.implements ?? [], interfaces)) {
-    for (const [own, required] of [
-      [ownMethods(fb), iface.methods],
-      [fb.properties, iface.properties],
-    ] as const) {
-      const names = new Set(required.map((m) => m.name.toUpperCase()));
-      for (const member of own) {
-        if (member.visibility === "PUBLIC") continue;
-        if (member.name === "" || !names.has(member.name.toUpperCase())) {
-          continue;
-        }
-        problems.push(
-          error(
-            `${kindOf(member)} '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}${member.kind === "MethodDeclaration" ? unspecifiedAccess(member) : ""}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
-            member.sourceSpan,
-          ),
-        );
+    const names = new Set(iface.methods.map((m) => m.name.toUpperCase()));
+    for (const member of ownMethods(fb)) {
+      if (member.visibility === "PUBLIC") continue;
+      if (member.name === "" || !names.has(member.name.toUpperCase())) {
+        continue;
       }
+      problems.push(
+        error(
+          `Method '${member.name}' of FUNCTION_BLOCK '${fb.name}' is ${member.visibility}${unspecifiedAccess(member)}, but INTERFACE '${iface.name}' declares it, whose members are PUBLIC`,
+          member.sourceSpan,
+        ),
+      );
     }
   }
   return problems;
@@ -127,7 +122,11 @@ export function missingOverrideProblems(
   return redeclaredMethods(fb, bases)
     .filter(
       ({ own, base }) =>
-        !own.isOverride && base.visibility !== "PRIVATE" && !isLifecycle(own),
+        !own.isOverride &&
+        // A FINAL one is not to be replaced at all
+        !base.isFinal &&
+        base.visibility !== "PRIVATE" &&
+        !isLifecycle(own),
     )
     .map(({ own, from }) =>
       error(
@@ -308,7 +307,7 @@ export function inheritedMemberClashes(
     );
 }
 
-/** An ABSTRACT member has no body here, and a derived block can reach it to give one. */
+/** An ABSTRACT member has no body here. */
 export function abstractMemberProblems(
   fb: FunctionBlockDeclaration,
 ): OopProblem[] {
@@ -316,14 +315,6 @@ export function abstractMemberProblems(
   for (const member of [...ownMethods(fb), ...fb.properties]) {
     if (member.isAbstract !== true) continue;
     const what = `${kindOf(member)} '${member.name}' in '${fb.name}'`;
-    if (member.visibility === "PRIVATE") {
-      problems.push(
-        error(
-          `${what} cannot be both ABSTRACT and PRIVATE: no derived block can give it a body.`,
-          member.sourceSpan,
-        ),
-      );
-    }
     const body =
       member.kind === "MethodDeclaration"
         ? member.body

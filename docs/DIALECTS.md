@@ -194,6 +194,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `pou_header_semicolon`        | a `;` between the header of a FUNCTION, FUNCTION_BLOCK, PROGRAM or METHOD and its declarations, `FUNCTION F : INT; VAR ...` (default set)                                                                                                                                                                                                                                                                                                  |
 | `duration_unit_fractions`     | a fraction on any unit of a duration literal, `T#1.5h30m` for two hours; without it only the last unit takes one (default set)                                                                                                                                                                                                                                                                                                             |
 | `no_negated_outputs`          | no `NOT` before the name of an output in a call: `f(NOT q => x)`, which gives `x` the complement of `q` in IEC 61131-3, is refused, as TwinCAT does                                                                                                                                                                                                                                                                                        |
+| `plain_en_eno`                | an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran                                                                                                                                                                                                            |
 
 ### Query operators
 
@@ -1497,6 +1498,11 @@ before analysis. Their exact results are **this compiler's rules**:
 
 `no_negated_outputs` refuses a form of IEC 61131-3: `f(NOT q => x)` stores the complement of the output `q` in `x`, and TwinCAT
 has no such call. The TwinCAT set has the feature; the default set and `iec-3` take the call.
+
+`plain_en_eno` changes what a call does. In IEC 61131-3 a call with `EN` FALSE does not run the body and `ENO` tells whether it
+ran, and a POU that declares `EN` or `ENO` itself keeps that meaning. In TwinCAT a declared `EN` or `ENO` is a parameter like
+any other: `k(EN := FALSE)` runs the body of `k`, and only the body sets `ENO`. The TwinCAT set has the feature. An `EN` or `ENO`
+the POU does not declare keeps the meaning of the standard in every set.
 
 Under `strict_enumerations`, `{attribute 'strict'}` before a TYPE makes its enumeration strict, as TwinCAT does:
 

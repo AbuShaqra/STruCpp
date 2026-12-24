@@ -175,6 +175,7 @@ import {
 import {
   dividesMixedSigns,
   isEnEnoArgument,
+  isEnoArgument,
   isNegation,
   stripEnEno,
   walkAST,
@@ -4142,8 +4143,9 @@ export class TypeChecker {
   ): void {
     if (!this.ast || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return;
     const memberUpper = name.toUpperCase();
-    if (memberUpper === "EN" || memberUpper === "ENO") return;
     const upper = this.bitOwnerBase(ownerName);
+    // Every block and PROGRAM has an ENO; an EN only where it is declared
+    if (memberUpper === "ENO" && this.hasImplicitEno(upper)) return;
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     if (this.fbPropertyType(upper, name) !== undefined) return;
     if (this.refuseMethodVariable(upper, name, expr)) return;
@@ -5269,13 +5271,11 @@ export class TypeChecker {
       if (this.isClosedStruct(upper)) {
         what = `STRUCT '${upper}'`;
       } else if (
-        memberUpper !== "EN" &&
         memberUpper !== "ENO" &&
         this.isClosedFunctionBlock(upper, memberUpper)
       ) {
         what = `Function block '${upper}'`;
       } else if (
-        memberUpper !== "EN" &&
         memberUpper !== "ENO" &&
         this.isClosedFunctionBlock(upper, "")
       ) {
@@ -16952,12 +16952,11 @@ export class TypeChecker {
         this.checkMethodCallShapes(owner.name, expr, scope);
       }
       if (owner?.name !== undefined) {
-        this.bindOutputs(
-          this.callMethodParametersOf(owner.name, expr.methodName),
-          expr.arguments,
-          scope,
-          expr.omittedArguments,
-        );
+        const params = this.callMethodParametersOf(owner.name, expr.methodName);
+        this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+        if (method !== undefined) {
+          this.checkEnoCapture(params, expr.arguments, scope);
+        }
       }
       this.checkMemberFbOutputBindings(expr, owner?.name, scope);
       const chainParams =
@@ -23697,6 +23696,8 @@ export class TypeChecker {
       source.fieldAccess;
     const last = steps[steps.length - 1] ?? "";
     if (!/^\d+$/.test(last) && source.namedBitIndex !== true) return false;
+    if (this.noAddressReported.has(source)) return true;
+    this.noAddressReported.add(source);
     this.addError(
       `${what} cannot be bound to a bit of a variable: a bit has no address of its own`,
       source.sourceSpan.startLine,
@@ -27146,6 +27147,7 @@ export class TypeChecker {
               this.hint(FEATURES.permissive_for);
             }
           }
+          let refusedStep: Expression | undefined;
           // A POINTER TO control variable takes an address (`e : PINT` included).
           if (level === "pointer_to") {
             for (const bound of [stmt.start, stmt.end]) {
@@ -27167,10 +27169,13 @@ export class TypeChecker {
                 stmt.step!.sourceSpan.startCol,
                 stmt.step!.sourceSpan.file,
               );
+              refusedStep = stmt.step;
             }
           }
           // A date, time, string or STRUCT bound has no integer value (Table 72)
-          const refusedBound = new Set<Expression>();
+          const refusedBound = new Set<Expression>(
+            refusedStep === undefined ? [] : [refusedStep],
+          );
           if (
             level === "none" &&
             ctrlType &&
@@ -35451,6 +35456,7 @@ export class TypeChecker {
       params = this.calledFunctionParameters(expr.functionName);
     }
     this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+    this.checkEnoCapture(params, expr.arguments, scope);
   }
 
   /** `obj.M(o => v)` (a method call on an array element or member): see checkOutputBindings. */
@@ -35460,15 +35466,12 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (objType?.typeKind !== "elementary") return;
-    this.bindOutputs(
-      this.callMethodParametersOf(
-        (objType as ElementaryType).name,
-        expr.methodName,
-      ),
-      expr.arguments,
-      scope,
-      expr.omittedArguments,
+    const params = this.callMethodParametersOf(
+      (objType as ElementaryType).name,
+      expr.methodName,
     );
+    this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
+    this.checkEnoCapture(params, expr.arguments, scope);
   }
 
   /** The parameters of `owner.M`: a method of a FUNCTION_BLOCK this unit declares. */
@@ -42157,9 +42160,10 @@ export class TypeChecker {
       expr.arguments.filter((a) => !isEnEnoArgument(a)),
       expr.omittedArguments,
     );
-    // Past the parameters of a METHOD or declared FUNCTION: counted by its own check
+    // Past the parameters of a METHOD, block or declared FUNCTION: counted by its own check
     const counted =
       kind === "METHOD" ||
+      kind === "FUNCTION_BLOCK" ||
       (kind === "FUNCTION" && params?.some((p) => p.input !== undefined));
     if (
       mixed &&
@@ -42458,6 +42462,55 @@ export class TypeChecker {
   }
 
   /**
+   * A positional argument of a block call that binds a parameter declared
+   * after a VAR_OUTPUT: it skips the output, which a FUNCTION's would not.
+   */
+  private warnPassedOverOutput(
+    call: FunctionCallExpression | MethodCallExpression,
+    fbType: string | undefined,
+  ): void {
+    const args = stripEnEno([...call.arguments]);
+    if (fbType === undefined || args.every((a) => a.name !== undefined)) return;
+    if (this.passedOverChecked.has(call)) return;
+    this.passedOverChecked.add(call);
+    const chain: FunctionBlockDeclaration[] = [];
+    let current = blockNamed(this.ast, this.aliasBase(fbType).toUpperCase());
+    while (current !== undefined && !chain.includes(current)) {
+      chain.unshift(current);
+      current =
+        current.extends === undefined
+          ? undefined
+          : blockNamed(this.ast, current.extends.toUpperCase());
+    }
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
+    const positional = args.filter((a) => a.name === undefined);
+    let bound = 0;
+    let output: string | undefined;
+    for (const { name, output: isOutput } of chain.flatMap((fb) =>
+      callParametersOfBlocks(fb.varBlocks),
+    )) {
+      if (claimed.has(name.toUpperCase())) continue;
+      if (isOutput) {
+        output ??= name;
+        continue;
+      }
+      const arg = positional[bound++];
+      if (arg === undefined) return;
+      if (output === undefined) continue;
+      this.addWarning(
+        `This positional argument is given to '${name}': VAR_OUTPUT '${output}' of FUNCTION_BLOCK '${chain[chain.length - 1]!.name}', declared before it, takes none; name the arguments`,
+        arg.sourceSpan.startLine,
+        arg.sourceSpan.startCol,
+        arg.sourceSpan.file,
+      );
+      return;
+    }
+  }
+
+  /** Calls warnPassedOverOutput has looked at. */
+  private passedOverChecked = new WeakSet<Expression>();
+
+  /**
    * An FB call's `o => v` follows the rules of the assignment `v := o`, as a
    * FUNCTION's output does (checkOutputBindings): its refusals, its narrowing
    * warning, and its `--strict` errors. The value is copied out by assignment.
@@ -42474,6 +42527,7 @@ export class TypeChecker {
     if (!ownMethod && expr.arguments.some((a) => a.name === undefined)) {
       this.refuseExtraFbArguments(expr, this.calledFbType(expr, scope));
     }
+    this.warnPassedOverOutput(expr, this.calledFbType(expr, scope));
     const hasOutput = expr.arguments.some((a) => a.isOutput);
     const allArgs = this.withOmittedArguments(
       expr.arguments,
@@ -42751,6 +42805,7 @@ export class TypeChecker {
     if (fbType === undefined) return;
     this.refuseExtraFbArguments(expr, fbType);
     if (!this.isFunctionBlockName(fbType)) return;
+    this.warnPassedOverOutput(expr, fbType);
     this.refuseArgumentDirections(
       this.blockArgumentDirections(fbType),
       expr.arguments,
@@ -42766,15 +42821,43 @@ export class TypeChecker {
     return (blockNamed(this.ast, upper) !== undefined) === true;
   }
 
-  /** Each `o => v` of a call of FB type `fbType`, checked as `v := o`. */
+  /** Whether `upper` is a function block or PROGRAM, which has an ENO without declaring it. */
+  private hasImplicitEno(upper: string): boolean {
+    return (
+      this.symbolTables.lookupFunctionBlock(upper) !== undefined ||
+      this.symbolTables.lookupProgram(upper) !== undefined ||
+      blockNamed(this.ast, upper) !== undefined ||
+      declarationNamed(this.ast?.programs, upper) !== undefined
+    );
+  }
+
+  /** `ENO => v` of a FUNCTION's or METHOD's call, unless `params` declares ENO (bindOutputs). */
+  private checkEnoCapture(
+    params: OutputParams | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+  ): void {
+    if (params?.some((p) => p.output && p.name.toUpperCase() === "ENO")) return;
+    const eno = args.filter(isEnoArgument);
+    if (eno.length > 0) this.checkFbOutputs(undefined, eno, scope);
+  }
+
+  /** Each `o => v` of a call of FB type `fbType`, checked as `v := o`; undefined: the implicit ENO only. */
   private checkFbOutputs(
-    fbType: string,
+    fbType: string | undefined,
     args: readonly Argument[],
     scope: Scope,
     /** An LTIME output captured into a TIME is converted (codegen): it warns. */
     convertsLtime = false,
   ): void {
-    const outputs = this.fbOutputsOf(fbType);
+    const outputs = fbType === undefined ? [] : this.fbOutputsOf(fbType);
+    if (!outputs.some((o) => o.name.toUpperCase() === "ENO")) {
+      outputs.push({
+        name: "ENO",
+        typeName: "BOOL",
+        type: { name: "BOOL", referenceKind: "none" },
+      });
+    }
     for (const arg of args) {
       if (!arg.isOutput || arg.name === undefined) continue;
       if (
@@ -42784,7 +42867,6 @@ export class TypeChecker {
         continue;
       }
       const upper = arg.name.toUpperCase();
-      if (upper === "ENO") continue;
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
       if (out !== undefined && this.refuseNegatedOutput(arg, out.type)) {
         continue;
