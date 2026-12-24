@@ -93,3 +93,57 @@ TEST 'setup' ASSERT_EQ(f.b[1], 2.0); END_TEST`,
     TIMEOUT,
   );
 });
+
+describe.skipIf(!hasGpp).concurrent("MOCK through the base block", () => {
+  const BLOCKS = `FUNCTION_BLOCK A VAR n : INT; END_VAR n := n + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A VAR m : INT; END_VAR m := m + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B VAR k : INT; END_VAR SUPER^(); k := k + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK T EXTENDS TON VAR m : INT; END_VAR m := m + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK ABSTRACT AB VAR n : INT; END_VAR n := n + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK AC EXTENDS AB VAR m : INT; END_VAR m := m + 1; END_FUNCTION_BLOCK
+`;
+
+  it(
+    "mocks the instance, however it is named",
+    async () => {
+      const outcome = await test(
+        BLOCKS,
+        `TEST 'base' VAR b : B; r : REF_TO A; END_VAR r := REF(b); MOCK r^; r^(); b();
+ASSERT_EQ(b.m, 0); MOCK_VERIFY_CALL_COUNT(r^, 2); MOCK_VERIFY_CALL_COUNT(b, 2); END_TEST
+TEST 'derived' VAR b : B; r : REF_TO A; END_VAR r := REF(b); MOCK b; b(); MOCK_VERIFY_CALL_COUNT(r^, 1); END_TEST
+TEST 'timer' VAR b : T; r : REF_TO TON; END_VAR r := REF(b); MOCK r^; r^(); ASSERT_EQ(b.m, 0); MOCK_VERIFY_CALL_COUNT(b, 1); END_TEST
+TEST 'reference' VAR b : C; r : REFERENCE TO A; END_VAR r REF= b; MOCK r; r(); ASSERT_EQ(b.k, 0); MOCK_VERIFY_CALLED(b); END_TEST
+TEST 'abstract' VAR b : AC; r : REF_TO AB; END_VAR r := REF(b); MOCK r^; r^(); ASSERT_EQ(b.m, 0); MOCK_VERIFY_CALLED(b); END_TEST
+TEST 'not mocked' VAR b : C; END_VAR b(); ASSERT_EQ(b.n, 0); ASSERT_EQ(b.m, 1); ASSERT_EQ(b.k, 1); END_TEST`,
+      );
+      expectPassed(outcome, 6);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "mocks library blocks and blocks that extend them",
+    async () => {
+      const cwd = folder({
+        "l.st": `FUNCTION_BLOCK LA VAR_OUTPUT n : INT; END_VAR n := n + 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK LB EXTENDS LA VAR_OUTPUT m : INT; END_VAR
+VAR x : INT; p : REF_TO INT := REF(x); END_VAR
+VAR_TEMP t : INT; END_VAR SUPER^(); m := m + 1; END_FUNCTION_BLOCK`,
+        "s.st": `FUNCTION_BLOCK D EXTENDS LB VAR_OUTPUT k : INT; END_VAR
+VAR x2 : INT; p2 : REF_TO INT := REF(x2); END_VAR SUPER^(); k := k + 1; END_FUNCTION_BLOCK`,
+        "t.st": `TEST 'library' VAR b : LB; r : REF_TO LA; END_VAR r := REF(b); MOCK r^; r^(); b();
+ASSERT_EQ(b.m, 0); MOCK_VERIFY_CALL_COUNT(b, 2); END_TEST
+TEST 'mixed' VAR b : D; r : REF_TO LA; q : REF_TO LB; END_VAR r := REF(b); q := REF(b); MOCK r^; r^(); q^();
+ASSERT_EQ(b.k, 0); MOCK_VERIFY_CALL_COUNT(b, 2); MOCK_VERIFY_CALL_COUNT(q^, 2); END_TEST
+TEST 'not mocked' VAR b : D; END_VAR b(); ASSERT_EQ(b.k, 1); ASSERT_EQ(b.m, 1); ASSERT_EQ(b.n, 1); END_TEST
+TEST 'copied' VAR b, c : D; END_VAR MOCK b; c := b; c(); ASSERT_EQ(c.k, 0); MOCK_VERIFY_CALL_COUNT(c, 1); END_TEST`,
+      });
+      const built = await cli(cwd, [
+        ..."--compile-lib l.st -o o --lib-name a".split(" "),
+      ]);
+      expect(built.status).toBe(0);
+      expectPassed(await cli(cwd, "s.st --test t.st -L o".split(" ")), 4);
+    },
+    TIMEOUT,
+  );
+});
