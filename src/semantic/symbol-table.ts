@@ -33,7 +33,10 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import type { StlibArchive } from "../library/library-manifest.js";
-import { declarationNamed } from "../frontend/declaration-index.js";
+import {
+  declarationNamed,
+  declarationRenames,
+} from "../frontend/declaration-index.js";
 
 // =============================================================================
 // Symbol Types
@@ -3425,52 +3428,72 @@ function spelledName(
   );
 }
 
+interface EnumValueNames {
+  types: readonly TypeDeclaration[];
+  length: number;
+  renames: number;
+  revision: number;
+  names: ReadonlySet<string>;
+}
+
+const enumValueNames = new WeakMap<Scope, EnumValueNames>();
+
+/** The upper-case names of the values {@link isEnumValueNameIn} knows. */
+function collectEnumValueNames(
+  types: readonly TypeDeclaration[],
+  globalScope: Scope,
+): Set<string> {
+  const names = new Set<string>();
+  const qualifiedOnly = new Set<string>();
+  for (const type of types) {
+    if (type.qualifiedOnly === true) {
+      qualifiedOnly.add(type.name.toUpperCase());
+    } else if (type.definition.kind === "EnumDefinition") {
+      for (const m of type.definition.members) names.add(m.name.toUpperCase());
+    }
+  }
+  const marked = (sym: AnySymbol | undefined): boolean =>
+    (sym as TypeSymbol | undefined)?.declaration?.qualifiedOnly === true;
+  for (const sym of globalScope.getAllSymbols()) {
+    if (sym.kind !== "type" || sym.resolvedType?.typeKind !== "enum") continue;
+    const type = sym.resolvedType as EnumType;
+    const enumName = type.name.toUpperCase();
+    if (
+      marked(sym) ||
+      qualifiedOnly.has(enumName) ||
+      marked(globalScope.lookupTypeLike(enumName))
+    ) {
+      continue;
+    }
+    for (const value of type.values) names.add(value.toUpperCase());
+  }
+  return names;
+}
+
 /** `name` is a value of an enumeration of `types` or of `globalScope` (a library's). */
 export function isEnumValueNameIn(
   name: string,
   types: readonly TypeDeclaration[],
   globalScope: Scope,
 ): boolean {
-  const upper = name.toUpperCase();
-  const named = (values: readonly string[]): boolean =>
-    values.some((v) => v.toUpperCase() === upper);
-  const qualifiedOnlyEnum = (sym: AnySymbol, type: EnumType): boolean => {
-    if (
-      ((sym as TypeSymbol).declaration as TypeDeclaration | undefined)
-        ?.qualifiedOnly === true
-    ) {
-      return true;
-    }
-    const enumName = type.name.toUpperCase();
-    const enumSym = globalScope.lookupTypeLike(enumName);
-    if (
-      (enumSym as TypeSymbol | undefined)?.declaration?.qualifiedOnly === true
-    ) {
-      return true;
-    }
-    return types.some(
-      (t) => t.name.toUpperCase() === enumName && t.qualifiedOnly === true,
-    );
-  };
+  let known = enumValueNames.get(globalScope);
   if (
-    types.some(
-      (t) =>
-        t.definition.kind === "EnumDefinition" &&
-        t.qualifiedOnly !== true &&
-        named(t.definition.members.map((m) => m.name)),
-    )
+    known === undefined ||
+    known.types !== types ||
+    known.length !== types.length ||
+    known.renames !== declarationRenames() ||
+    known.revision !== globalScope.revision
   ) {
-    return true;
+    known = {
+      types,
+      length: types.length,
+      renames: declarationRenames(),
+      revision: globalScope.revision,
+      names: collectEnumValueNames(types, globalScope),
+    };
+    enumValueNames.set(globalScope, known);
   }
-  return globalScope
-    .getAllSymbols()
-    .some(
-      (sym) =>
-        sym.kind === "type" &&
-        sym.resolvedType?.typeKind === "enum" &&
-        !qualifiedOnlyEnum(sym, sym.resolvedType as EnumType) &&
-        named((sym.resolvedType as EnumType).values),
-    );
+  return known.names.has(name.toUpperCase());
 }
 
 // =============================================================================
@@ -3510,6 +3533,9 @@ export class Scope {
   private symbols: Map<string, AnySymbol> = new Map();
   /** Symbols registered by a library, with the library that registered each. */
   private librarySymbols: WeakMap<AnySymbol, string> = new WeakMap();
+
+  /** Changes with each change of what a type name finds here. */
+  revision = 0;
 
   /** Upper-case names of library globals another library's symbol of the name hides. */
   private readonly hiddenGlobals = new Set<string>();
@@ -3634,6 +3660,7 @@ export class Scope {
   private addSymbol(symbol: AnySymbol, libraryName?: string): void {
     const upper = symbol.name.toUpperCase();
     const existing = this.symbols.get(upper);
+    if (existing !== undefined || isTypeLikeSymbol(symbol)) this.revision++;
     if (existing === undefined) {
       this.symbols.set(upper, symbol);
       if (libraryName !== undefined) {
@@ -3688,6 +3715,7 @@ export class Scope {
       (existing.kind === "enumValue" || symbol.kind === "enumValue") &&
       !this.alternate.has(upper)
     ) {
+      this.revision++;
       this.alternate.set(upper, symbol);
       this.librarySymbols.set(symbol, libraryName);
       return;
@@ -3743,6 +3771,7 @@ export class Scope {
 
   /** Define a library symbol in place of the one of its name. */
   replaceFromLibrary(symbol: AnySymbol, libraryName = ""): void {
+    this.revision++;
     this.symbols.set(symbol.name.toUpperCase(), symbol);
     this.librarySymbols.set(symbol, libraryName);
   }
@@ -3761,6 +3790,7 @@ export class Scope {
    */
   defineOrReplace(symbol: AnySymbol): void {
     const upper = symbol.name.toUpperCase();
+    this.revision++;
     this.symbols.set(upper, symbol);
     this.alternate.delete(upper);
     this.librarySymbols.delete(symbol);
@@ -3771,11 +3801,14 @@ export class Scope {
     const added = symbols.filter(
       (s) => !this.symbols.has(s.name.toUpperCase()),
     );
+    const types = added.some(isTypeLikeSymbol);
+    if (types) this.revision++;
     for (const s of added) this.symbols.set(s.name.toUpperCase(), s);
     try {
       body();
     } finally {
       for (const s of added) this.symbols.delete(s.name.toUpperCase());
+      if (types) this.revision++;
     }
   }
 

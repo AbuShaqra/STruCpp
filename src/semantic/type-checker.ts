@@ -17,6 +17,8 @@ import {
   blockNamed,
   typeNamed,
   declarationNamed,
+  declarationsNamed,
+  interfaceNamed,
 } from "../frontend/declaration-index.js";
 import {
   TABLE35_FUNCTIONS,
@@ -25326,12 +25328,9 @@ export class TypeChecker {
 
   /** The interface this compile declares under `name`, or as a bare alias of its emitted name. */
   private interfaceNamed(name: string): InterfaceDeclaration | undefined {
-    const upper = name.toUpperCase();
-    return this.ast?.interfaces.find(
-      (i) =>
-        i.name.toUpperCase() === upper ||
-        i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
-    );
+    return this.ast === undefined
+      ? undefined
+      : interfaceNamed(this.ast.interfaces, name.toUpperCase());
   }
 
   /** The method `methodName` of the interface `typeName` (or its alias) or of one it extends. */
@@ -25785,14 +25784,11 @@ export class TypeChecker {
 
   /** A UNION TYPE of this unit (feature union). */
   private isUnionType(name: string): boolean {
-    const upper = name.toUpperCase();
-    return (
-      this.ast?.types.some(
-        (t) =>
-          t.name.toUpperCase() === upper &&
-          t.definition.kind === "StructDefinition" &&
-          t.definition.isUnion === true,
-      ) ?? false
+    if (this.ast === undefined) return false;
+    return declarationsNamed(this.ast.types, name.toUpperCase()).some(
+      (t) =>
+        t.definition.kind === "StructDefinition" &&
+        t.definition.isUnion === true,
     );
   }
 

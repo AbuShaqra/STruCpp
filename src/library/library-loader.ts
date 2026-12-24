@@ -745,6 +745,7 @@ export function settleLibraryAliases(symbolTables: SymbolTables): void {
       const base = own(definition.name);
       if (base !== undefined) {
         symbol.resolvedType = base;
+        symbolTables.globalScope.revision++;
         break;
       }
       definition = symbolTables.lookupType(definition.name)?.declaration
