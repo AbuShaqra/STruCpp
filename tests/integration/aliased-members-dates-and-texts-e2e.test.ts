@@ -134,3 +134,131 @@ END_PROGRAM`),
     ).toBe(3);
   });
 });
+
+const twincat = (
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(__dirname, "../../dialects/twincat3.json"),
+      "utf8",
+    ),
+  ) as { features: string[] }
+).features;
+
+const messages = (source: string, options: Options = {}) => {
+  const r = compile(source, { libraries: standard, ...options });
+  return {
+    errors: r.errors.map((e) => e.message),
+    warnings: r.warnings.map((e) => e.message),
+  };
+};
+
+describe("a STRUCT field's default that reads another field", () => {
+  const FIELDS = `x : DATE := D#2024-01-01; ld : LDATE := LDATE#2024-01-01;
+    dt1 : DT := DT#2024-01-01-10:00:00; td : TOD := TOD#1:00:00;
+    t : TIME := T#1h; lt : LTIME := LTIME#1h; i : INT := 3; d : DINT := 70000;
+    r : LREAL := 1.5; s : STRING(5) := 'ab'; ws : WSTRING(5) := "ab";
+    e : EN := g2; a : ARRAY[0..1] OF DATE := [D#2024-01-01];`;
+  const TYPES = "EN : (g1, g2);";
+  const field = (type: string, value: string): string =>
+    `TYPE ${TYPES} S1 : STRUCT ${FIELDS} y : ${type} := ${value}; END_STRUCT; END_TYPE
+PROGRAM Main VAR s1 : S1; END_VAR END_PROGRAM`;
+  const statement = (type: string, value: string): string =>
+    `TYPE ${TYPES} END_TYPE PROGRAM Main VAR ${FIELDS} y : ${type}; END_VAR y := ${value}; END_PROGRAM`;
+
+  it.skipIf(!hasGpp).each([
+    ["default", {}],
+    ["TwinCAT", { features: twincat }],
+  ] as Array<[string, Options]>)("computes as a statement (%s)", (_, set) => {
+    const cases: Array<[string, string]> = [
+      ["DATE", "x + T#1d"],
+      ["DATE", "x - T#1d"],
+      ["DATE", "a[0] + T#1d"],
+      ["TIME", "x - D#2023-12-31"],
+      ["DT", "dt1 + t"],
+      ["TOD", "td + t"],
+      ["TIME", "td - TOD#0:30:00"],
+      ["LTIME", "lt + t"],
+      ["LDATE", "ld + LTIME#1d"],
+      ["TIME", "t * i"],
+      ["TIME", "t * 1.5"],
+      ["INT", "e"],
+      ["DINT", "d * i"],
+    ];
+    expect(
+      result(
+        `TYPE ${TYPES} S1 : STRUCT ${FIELDS}
+${cases.map(([type, value], k) => `y${k} : ${type} := ${value};`).join("\n")}
+END_STRUCT; END_TYPE
+PROGRAM Main
+VAR n : INT; s1 : S1; ${FIELDS}
+${cases.map(([type], k) => `v${k} : ${type};`).join("\n")}
+END_VAR
+${cases
+  .map(
+    ([, value], k) =>
+      `v${k} := ${value}; IF s1.y${k} = v${k} THEN n := n + 1; END_IF`,
+  )
+  .join("\n")}
+END_PROGRAM`,
+        set,
+      ),
+    ).toBe(cases.length);
+  });
+
+  it.skipIf(!hasGpp)("reads one declared later", () => {
+    expect(
+      result(`TYPE S1 : STRUCT y : DATE := x + T#1d; x : DATE := D#2024-01-01; END_STRUCT; END_TYPE
+PROGRAM Main VAR s1 : S1; n : INT; END_VAR
+IF s1.y = D#2024-01-02 THEN n := 1; END_IF
+END_PROGRAM`),
+    ).toBe(1);
+  });
+
+  it.each([
+    ["DATE", "x + 5"],
+    ["DATE", "x + x"],
+    ["TIME", "t + 5"],
+    ["TIME", "t + x"],
+    ["STRING(5)", "ws"],
+    ["BOOL", "s = ws"],
+  ])("%s := %s is refused as in a statement", (type, value) => {
+    const refused = messages(statement(type, value)).errors;
+    expect(refused).toHaveLength(1);
+    expect(messages(field(type, value)).errors).toEqual(refused);
+  });
+
+  it.each([
+    ["INT", "d"],
+    ["INT", "r"],
+    ["SINT", "i + 1"],
+  ])("%s := %s warns as in a statement", (type, value) => {
+    const warned = messages(statement(type, value));
+    expect(warned.errors).toEqual([]);
+    expect(warned.warnings).toHaveLength(1);
+    expect(messages(field(type, value))).toEqual(warned);
+  });
+
+  it("stays an error under iec-3, which wants a constant", () => {
+    expect(
+      messages(field("DATE", "x + T#1d"), { dialect: "iec-3" }).errors,
+    ).toEqual([
+      expect.stringContaining("'x' is a field of the STRUCT, not a constant"),
+    ]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "has the type of the field, not of a global constant of the name, in the TwinCAT set",
+    () => {
+      expect(
+        result(
+          `VAR_GLOBAL CONSTANT k : TIME := T#1s; END_VAR
+TYPE S1 : STRUCT k : INT := 2; t : TIME := T#1s * k; END_STRUCT; END_TYPE
+PROGRAM Main VAR s1 : S1; n : INT; END_VAR
+IF s1.t = T#2s THEN n := 1; END_IF
+END_PROGRAM`,
+          { features: twincat },
+        ),
+      ).toBe(1);
+    },
+  );
+});

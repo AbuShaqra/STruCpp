@@ -3203,11 +3203,12 @@ export class TypeChecker {
     for (const type of ast.types) {
       visit(type.defaultValue, global);
       if (type.definition.kind !== "StructDefinition") continue;
-      for (const field of type.definition.fields) {
-        visit(field.initialValue, global);
-        if (field.initialValue !== undefined) {
-          this.typeDefaultNotCalls(field.initialValue, global);
-        }
+      const { fields } = type.definition;
+      for (const field of fields) {
+        if (field.initialValue === undefined) continue;
+        const scope = this.fieldDefaultScope(fields, field);
+        visit(field.initialValue, scope);
+        this.typeDefaultNotCalls(field.initialValue, scope);
       }
     }
   }
@@ -4709,6 +4710,55 @@ export class TypeChecker {
     this.checkVarBlocks(blocks, scope);
   }
 
+  /** The scopes of {@link fieldDefaultScope}: by field, or by all fields. */
+  private readonly fieldDefaultScopes = new WeakMap<
+    VarDeclaration | readonly VarDeclaration[],
+    Scope
+  >();
+
+  /**
+   * What the default of `field`, one of a STRUCT's `fields`, sees: the other
+   * fields, inherited ones too, hide global variables. They hide constants only
+   * with sibling_field_defaults, and enumeration values never.
+   */
+  private fieldDefaultScope(
+    fields: readonly VarDeclaration[],
+    field: VarDeclaration,
+  ): Scope {
+    const own = new Set(field.names.map((n) => n.toUpperCase()));
+    let namesOwn = false;
+    walkAST(field.initialValue!, (node) => {
+      namesOwn ||=
+        node.kind === "VariableExpression" &&
+        own.has((node as VariableExpression).name.toUpperCase());
+    });
+    const key = namesOwn ? field : fields;
+    const known = this.fieldDefaultScopes.get(key);
+    if (known !== undefined) return known;
+    const fieldsFirst = hasFeature(
+      this.features,
+      FEATURES.sibling_field_defaults,
+    );
+    const hides = (name: string): boolean => {
+      const sym = this.symbolTables.globalScope.lookup(name);
+      return (
+        (fieldsFirst || !isConstantSymbol(sym)) && sym?.kind !== "enumValue"
+      );
+    };
+    const declarations = fields
+      .filter((f) => !namesOwn || f !== field)
+      .flatMap((d) => {
+        const names = d.names.filter(hides);
+        return names.length > 0 ? [{ ...d, names }] : [];
+      });
+    const scope = this.configurationGlobalScope(
+      [{ declarations, isConstant: false, isRetain: false }],
+      false,
+    );
+    this.fieldDefaultScopes.set(key, scope);
+    return scope;
+  }
+
   /**
    * Check every declaration's structure initializers. A type-level default
    * (`TYPE T : ST := (...)`) is not: g++ only sees it once a variable uses it.
@@ -4778,44 +4828,15 @@ export class TypeChecker {
         visit(c, undefined),
       );
     }
-    // The other fields of a STRUCT, inherited ones too, hide global variables in
-    // a field's default, but no constant
-    const hides = (name: string): boolean => {
-      const sym = this.symbolTables.globalScope.lookup(name);
-      return !isConstantSymbol(sym) && sym?.kind !== "enumValue";
-    };
     for (const { definition } of ast.types) {
       if (definition.kind !== "StructDefinition") continue;
       const { fields } = definition;
-      const scopeOf = (declarations: VarDeclaration[]): Scope =>
-        this.configurationGlobalScope(
-          [
-            {
-              declarations: declarations.flatMap((d) => {
-                const names = d.names.filter(hides);
-                return names.length > 0 ? [{ ...d, names }] : [];
-              }),
-              isConstant: false,
-              isRetain: false,
-            },
-          ],
-          false,
-        );
-      let all: Scope | undefined;
       for (const field of fields) {
         const value = field.initialValue;
         if (value === undefined || value.kind === "LiteralExpression") continue;
-        const own = new Set(field.names.map((n) => n.toUpperCase()));
-        let namesOwn = false;
-        walkAST(value, (node) => {
-          namesOwn ||=
-            node.kind === "VariableExpression" &&
-            own.has((node as VariableExpression).name.toUpperCase());
-        });
-        const scope = namesOwn
-          ? scopeOf(fields.filter((f) => f !== field))
-          : (all ??= scopeOf(fields));
-        inScope(scope, () => visit(field, undefined));
+        inScope(this.fieldDefaultScope(fields, field), () =>
+          visit(field, undefined),
+        );
       }
     }
     visit(ast, undefined);
@@ -20037,6 +20058,17 @@ export class TypeChecker {
     }
   }
 
+  /** The value type of a STRUCT field: elementary, a subrange, an enumeration, an ARRAY or an alias of one. */
+  private fieldValueType(type: TypeReference): IECType | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    const declared = this.accessTypeToIECType(type);
+    if (declared?.typeKind === "array") return declared;
+    const named = declared ?? this.resolveNamedType(type.name);
+    return named.typeKind === "elementary" || named.typeKind === "enum"
+      ? named
+      : undefined;
+  }
+
   /** A scope holding a CONFIGURATION's globals, over the global scope. */
   private configurationGlobalScope(
     blocks: ReadonlyArray<
@@ -20059,7 +20091,9 @@ export class TypeChecker {
               this.isLibraryStructType(alias) ||
               this.isUnionType(alias)
                 ? this.accessTypeToIECType(decl.type)
-                : undefined;
+                : global
+                  ? undefined
+                  : this.fieldValueType(decl.type);
             const typed = type !== undefined ? { type } : {};
             scope.define(
               block.isConstant
