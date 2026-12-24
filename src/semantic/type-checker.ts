@@ -31815,6 +31815,92 @@ export class TypeChecker {
       this.hint(...this.storeFeatures(targetType, valueType, target, value));
       return;
     }
+    this.warnWideConstantOperand(targetType, value);
+  }
+
+  /**
+   * `x := x + 10000000000` into a DINT: the untyped constant makes the
+   * arithmetic wider than the integer it is stored in, as a LINT operand does.
+   */
+  private warnWideConstantOperand(target: IECType, value: Expression): void {
+    if (target.typeKind !== "elementary") return;
+    const name = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((target as ElementaryType).name)),
+    );
+    const range = integerTypeRange(name) ?? bitStringRange(name);
+    if (range === undefined || this.wrapWarned.has(value)) return;
+    const wide = this.widestConstantOperand(value, name, range.max);
+    if (wide === undefined) return;
+    const from = ["INT", "DINT", "LINT"].find(
+      (t) => wide <= integerTypeRange(t)!.max,
+    );
+    this.wrapWarned.add(value);
+    this.addWarning(
+      `Implicit narrowing conversion from ${from ?? "ULINT"} to ${name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+  }
+
+  /**
+   * The largest magnitude past `max` of an untyped constant that `value` adds,
+   * subtracts, multiplies or divides, as far as it can widen the result.
+   */
+  private widestConstantOperand(
+    value: Expression,
+    target: string,
+    max: bigint,
+  ): bigint | undefined {
+    const scope = this.lastResolvedScope;
+    let widest: bigint | undefined;
+    const pending: Array<{ e: Expression; negated: boolean }> = [
+      { e: value, negated: false },
+    ];
+    while (pending.length > 0) {
+      const { e, negated } = pending.pop()!;
+      if (this.untypedConstantKind(e) === "INT") {
+        // A constant alone has the warning of warnConstantOverflow
+        const v = e === value ? undefined : this.constantIntegerValue(e);
+        if (v === undefined || this.basedLiteralFitsWidth(e, v, target)) {
+          continue;
+        }
+        const added = negated ? -v : v;
+        const size = added < 0n ? -added - 1n : added;
+        if (size > max && (widest === undefined || size > widest)) {
+          widest = size;
+        }
+      } else if (e.kind === "ParenthesizedExpression") {
+        pending.push({ e: e.expression, negated });
+      } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
+        pending.push({
+          e: e.operand,
+          negated: negated !== (e.operator === "-"),
+        });
+      } else if (e.kind === "BinaryExpression") {
+        if (["+", "-", "*"].includes(e.operator)) {
+          pending.push(
+            { e: e.left, negated },
+            { e: e.right, negated: negated !== (e.operator === "-") },
+          );
+        } else if (e.operator === "/") pending.push({ e: e.left, negated });
+      } else if (
+        e.kind === "FunctionCallExpression" &&
+        VALUE_PASSING_FUNCTIONS.has(e.functionName.toUpperCase()) &&
+        scope !== undefined &&
+        this.isStandardFunctionCall(e, scope)
+      ) {
+        // A constant input has the warnings of the call itself
+        const inputs = stripEnEno(e.arguments).filter((a) => !a.isOutput);
+        const selector = /^(SEL|MUX)$/i.test(e.functionName) ? 1 : 0;
+        for (const { value: input } of inputs.slice(selector)) {
+          if (this.untypedConstantKind(input) === undefined) {
+            pending.push({ e: input, negated });
+          }
+        }
+      }
+    }
+    return widest;
   }
 
   /**
@@ -52902,6 +52988,17 @@ const BIT_STRING_BITS: Readonly<Record<string, number>> = {
 };
 
 /** The values of bit string `name` as an unsigned number (`BYTE` → 0..255); not BOOL. */
+/** Standard functions whose result is one of their inputs, or its magnitude. */
+const VALUE_PASSING_FUNCTIONS: ReadonlySet<string> = new Set([
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "SEL",
+  "MUX",
+  "MOVE",
+  "ABS",
+]);
+
 /** What a date or time type measures: a span, a time of day, or a day or moment since 1970. */
 const TEMPORAL_KIND: Readonly<Record<string, "span" | "clock" | "moment">> = {
   TIME: "span",
