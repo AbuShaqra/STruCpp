@@ -27991,14 +27991,21 @@ export class CodeGenerator {
             "reference_to";
       currentType = memberType(owner, field);
     }
-    // `po.ra[1].V`: an element of what the member refers to, no reference
+    // `po.ra[1].V`, `po.rp^.V`: an element of what the member refers to, no reference
     const chain = expr.accessChain ?? [];
-    if (chain[chain.length - 2]?.kind === "subscript")
+    const reached = chain[chain.length - 2]?.kind;
+    if (reached === "subscript" || reached === "dereference")
       trailingReference = false;
-    // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
+    // `p^.V`, `THIS^.p^.V`: a pointer on the way, not the `^` of THIS itself
+    const throughPointer = chain.some(
+      (st, i) =>
+        st.kind === "dereference" &&
+        (i > 0 || (nameUpper !== "THIS" && nameUpper !== "SUPER")),
+    );
+    // `arr[i].P`, `THIS.arr[i].P`, `pa^.P`: the owner through the steps, of a pointer alias too
     const hasSubscript =
       expr.accessChain?.some((st) => st.kind === "subscript") === true;
-    if (hasSubscript) {
+    if (hasSubscript || throughPointer) {
       const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain ?? []);
       currentType =
         trimmed === undefined
@@ -28020,7 +28027,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS" && !hasSubscript) {
+    if (nameUpper === "THIS" && !hasSubscript && !throughPointer) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -28055,7 +28062,8 @@ export class CodeGenerator {
     } else if (
       nameUpper === "SUPER" &&
       this.currentFBExtends &&
-      !hasSubscript
+      !hasSubscript &&
+      !throughPointer
     ) {
       let object: string | undefined;
       let ct: string | undefined = this.currentFBExtends;
