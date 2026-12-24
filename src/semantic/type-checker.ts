@@ -49155,6 +49155,14 @@ export class TypeChecker {
     ) {
       return;
     }
+    const nameOf = (type: IECType | undefined): string | undefined =>
+      type?.typeKind === "elementary"
+        ? canonicalElementaryName(
+            this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
+          ).toUpperCase()
+        : undefined;
+    // First, by the types alone: kindOf evaluates a whole constant chain
+    if (nameOf(leftType) !== "BOOL" && nameOf(rightType) !== "BOOL") return;
     const kindOf = (
       operand: Expression,
       type: IECType | undefined,
@@ -49175,9 +49183,7 @@ export class TypeChecker {
         if (value === undefined || (compares && (value === 0n || value === 1n)))
           return undefined;
       }
-      return canonicalElementaryName(
-        this.subrangeBase(this.aliasBase((type as ElementaryType).name)),
-      ).toUpperCase();
+      return nameOf(type);
     };
     const left = kindOf(expr.left, leftType);
     const right = kindOf(expr.right, rightType);
