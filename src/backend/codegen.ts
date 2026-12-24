@@ -3124,7 +3124,8 @@ export class CodeGenerator {
    * integer (`iec_byte_addr`), every other operand a byte offset. With one
    * address left over, the total is that address's pointer type again; with none
    * (`ADR(a) - ADR(b)`), it is the signed count of bytes. Undefined when the
-   * chain holds no ADR, or adds addresses together.
+   * chain holds no ADR, or adds addresses together. Where an operator of the
+   * chain needs an order, each term is computed once, from left to right.
    */
   private adrArithmetic(expr: BinaryExpression): string | undefined {
     // With an ADR, or with two addresses (a difference of POINTER TOs)
@@ -3141,6 +3142,18 @@ export class CodeGenerator {
       phase: number;
     }
     const parts: string[] = [];
+    const temps: string[] = [];
+    const sequenced = this.isSequencedAddressChain(expr);
+    const term = (e: Expression, code: string): string => {
+      if (!sequenced || this.isConstantExpression(e)) return code;
+      const name = `__adt${this.tempVarCounter++}`;
+      temps.push(`const auto ${name} = strucpp::iec_snapshot(${code});`);
+      return name;
+    };
+    const inOrder = (total: string): string =>
+      temps.length === 0
+        ? total
+        : `[&]{ ${temps.join(" ")} return ${total}; }()`;
     const stack: Frame[] = [{ e: expr, sign: 1, phase: 0 }];
     while (stack.length > 0) {
       const f = stack[stack.length - 1]!;
@@ -3167,7 +3180,10 @@ export class CodeGenerator {
       }
       if (this.isAdrCall(e) || this.isPointerVariable(e)) {
         const generated = this.generateExpression(e);
-        const address = this.isAdrCall(e) ? generated : `${generated}.get()`;
+        const address = term(
+          e,
+          this.isAdrCall(e) ? generated : `${generated}.get()`,
+        );
         net += f.sign;
         if (f.sign > 0 && proto === undefined) proto = address;
         parts.push(`strucpp::iec_byte_addr(${address})`);
@@ -3193,7 +3209,7 @@ export class CodeGenerator {
         ) {
           xwordNet += f.sign;
         }
-        const code = this.generateExpression(e);
+        const code = term(e, this.generateExpression(e));
         // `(p - q) + 1.5`: a REAL joins a number, it moves no address
         if (this.isRealValued(e)) {
           real = true;
@@ -3207,18 +3223,38 @@ export class CodeGenerator {
     const total = parts.join("");
     if (net === 1 && proto !== undefined) {
       // decltype: the address is not evaluated a second time
-      return `reinterpret_cast<decltype(${proto})>(${total})`;
+      return inOrder(`reinterpret_cast<decltype(${proto})>(${total})`);
     }
-    if (real) return `(${total})`;
+    if (real) return inOrder(`(${total})`);
     // `xw - ADR(y)`: an __XWORD address balances the ADR terms
     if (net === 0 || net + xwordNet === 0) {
-      return `static_cast<std::intptr_t>(${total})`;
+      return inOrder(`static_cast<std::intptr_t>(${total})`);
     }
     // `ADR(a) + ADR(b) - xw`: the balance is an address held in an integer
     if (net + xwordNet === 1) {
-      return `static_cast<std::uintptr_t>(${total})`;
+      return inOrder(`static_cast<std::uintptr_t>(${total})`);
     }
     return undefined;
+  }
+
+  /** Whether an operator between the terms adrArithmetic reads is to run its operands in order. */
+  private isSequencedAddressChain(chain: Expression): boolean {
+    if (this.sequencedBinaries.size === 0) return false;
+    const pending = [chain];
+    while (pending.length > 0) {
+      const e = withoutParentheses(pending.pop()!);
+      if (
+        e.kind !== "BinaryExpression" ||
+        (e.operator !== "+" && e.operator !== "-") ||
+        this.addressTermCount(e) === 0 ||
+        this.isPointerVariable(e)
+      ) {
+        continue;
+      }
+      if (this.sequencedBinaries.has(e)) return true;
+      pending.push(e.left, e.right);
+    }
+    return false;
   }
 
   /** `e` was typed REAL or LREAL. */
@@ -22264,21 +22300,8 @@ export class CodeGenerator {
       (expr.operator === "+" || expr.operator === "-") &&
       (this.holdsAdrTerm(expr) || this.addressTermCount(expr) >= 2)
     ) {
-      let sequenced = false;
-      for (
-        let e: Expression = expr;
-        e.kind === "BinaryExpression";
-        e = e.left
-      ) {
-        if (this.sequencedBinaries.has(e)) {
-          sequenced = true;
-          break;
-        }
-      }
-      if (!sequenced) {
-        const bytes = this.adrArithmetic(expr);
-        if (bytes !== undefined) return bytes;
-      }
+      const bytes = this.adrArithmetic(expr);
+      if (bytes !== undefined) return bytes;
     }
     const nodes: BinaryExpression[] = [];
     let leftOperand: Expression = expr;
@@ -22352,6 +22375,12 @@ export class CodeGenerator {
       expr.operator !== "AND_THEN" &&
       expr.operator !== "OR_ELSE"
     ) {
+      // The terms of an address chain are ordered there
+      const bytes =
+        expr.operator === "+" || expr.operator === "-"
+          ? this.adrArithmetic(expr)
+          : undefined;
+      if (bytes !== undefined) return bytes;
       // A helper taking `{left, right}`: a braced list is evaluated in order
       const plain = this.binaryExpressionCpp(expr, left, right);
       if (expr.rightFirst !== true && plain.includes(`({${left}, ${right}})`)) {
