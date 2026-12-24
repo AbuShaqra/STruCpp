@@ -507,6 +507,10 @@ This file is the summary; that file is the detail.
   used without its lock (documented). Found: `MAX(gs.r, gs.r)` and `ABS(gs.r)` of such a member fail in g++ when nothing binds it into a shared global.
   1F: in test files a value two enumerations share is taken from its target (`lower-inline-types.ts`), `LB.F` past another F compiles, an AnyType value is
   passed as in a POU, and `ADVANCE_TIME` warns of every BOOL expression.
+- **Block bodies are bound dynamically (2026-12-24, branch `fix/cloud-packages`, not merged):** `p()` through a VAR_IN_OUT, REF_TO, REFERENCE TO or
+  POINTER TO of a base ran the base's body for a derived instance, a silent wrong value in every dialect. `operator()` of a block that is not FINAL is now
+  virtual (`codegen.ts`, "Execute function block"), as Ed. 3 6.6.7.2.9 rule 4 says and TwinCAT does (measured in its machine code). A library compiled
+  before this keeps the base's body until it is rebuilt.
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, not merged):** with `same_width_comparison` (TwinCAT
   set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string of 32 or 64 bits compare and return the signed type of the widest
   (`markSignedSelection`, `signedAs`), measured in TwinCAT 4026.22; without it they compare unsigned, with a warning, and `iec-3` refuses the mix.

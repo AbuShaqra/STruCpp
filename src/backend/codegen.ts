@@ -5398,7 +5398,8 @@ export class CodeGenerator {
     }
     this.emitHeader("");
     this.emitHeader("    // Execute function block");
-    this.emitHeader("    void operator()();");
+    // A call through a base's reference runs the derived block's body
+    this.emitHeader(`    ${fb.isFinal ? "" : "virtual "}void operator()();`);
     if (this.fbChainHasTemps(fb)) {
       this.emitHeader(
         "    // The body without the VAR_TEMP reset (SUPER^() runs it)",
