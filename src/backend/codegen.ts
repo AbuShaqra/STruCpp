@@ -21004,15 +21004,16 @@ export class CodeGenerator {
     );
   }
 
-  /** `rr`, a REFERENCE TO variable of the scope, with no access. */
+  /** `rr`, a REFERENCE TO variable of the scope or the own result, with no access. */
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     return (
-      (this.scopeRefKind(upper) === "reference_to" ||
-        this.isReferenceToAliasName(
-          this.currentScopeVarTypeRefs.get(upper)?.name,
-        )) &&
-      !this.isCurrentFunctionResult(upper) &&
+      (this.isCurrentFunctionResult(upper)
+        ? this.resultIsReference()
+        : this.scopeRefKind(upper) === "reference_to" ||
+          this.isReferenceToAliasName(
+            this.currentScopeVarTypeRefs.get(upper)?.name,
+          )) &&
       !expr.isDereference &&
       expr.fieldAccess.length === 0 &&
       expr.subscripts.length === 0 &&
@@ -29783,15 +29784,20 @@ export class CodeGenerator {
         upper,
       );
     }
+    const own = this.isCurrentFunctionResult(upper);
     if (
-      this.scopeRefKind(upper) === "reference_to" &&
+      (own
+        ? this.resultIsReference()
+        : this.scopeRefKind(upper) === "reference_to") &&
       value.fieldAccess.length === 0 &&
       value.subscripts.length === 0 &&
       (value.accessChain?.length ?? 0) === 0 &&
       !value.isDereference
     ) {
       return this.refTarget(
-        this.resolveVariableBaseName(value.name),
+        own
+          ? `${this.currentFunctionName}_result`
+          : this.resolveVariableBaseName(value.name),
         value.name,
         value,
       );
