@@ -664,6 +664,57 @@ function missingMomentRefusal(literal: LiteralExpression): string | undefined {
   return undefined;
 }
 
+/** The units of a duration, from the largest, with how many of each make one of the next larger. */
+const DURATION_UNITS: ReadonlyArray<readonly [string, number]> = [
+  ["d", Infinity],
+  ["h", 24],
+  ["m", 60],
+  ["s", 60],
+  ["ms", 1000],
+  ["us", 1000],
+  ["ns", 1000],
+];
+
+/** The parts of a TIME or LTIME literal: each number with the place of its unit in DURATION_UNITS. */
+function durationParts(
+  literal: LiteralExpression,
+): Array<{ whole: number; fraction: boolean; unit: number }> {
+  if (literal.literalType !== "TIME" && literal.literalType !== "LTIME") {
+    return [];
+  }
+  const parts = literal.rawValue
+    .replace(/_/g, "")
+    .matchAll(/(\d+)(\.\d+)?(ms|us|ns|d|h|m|s)/gi);
+  return [...parts].map((m) => ({
+    whole: Number(m[1]),
+    fraction: m[2] !== undefined,
+    unit: DURATION_UNITS.findIndex(([u]) => u === m[3]!.toLowerCase()),
+  }));
+}
+
+/** Why the units of a duration literal are not Ed. 3's Duration: falling, each once, a fraction in the last. */
+function durationUnitsRefusal(literal: LiteralExpression): string | undefined {
+  const parts = durationParts(literal);
+  const start = `Duration literal '${literal.rawValue}'`;
+  if (parts.some((p, i) => i > 0 && p.unit <= parts[i - 1]!.unit)) {
+    return `${start}: its units come in the order d, h, m, s, ms, us, ns, each once`;
+  }
+  return parts.slice(0, -1).some((p) => p.fraction)
+    ? `${start}: only its last unit takes a fraction`
+    : undefined;
+}
+
+/** What is wrong with a duration literal whose unit after the first overflows (`T#1h90m`). */
+function durationOverflow(literal: LiteralExpression): string | undefined {
+  const parts = durationParts(literal);
+  for (const { whole, unit } of parts.slice(1)) {
+    const [name, limit] = DURATION_UNITS[unit]!;
+    if (whole < limit) continue;
+    return `Duration literal '${literal.rawValue}': ${whole}${name} is 1${DURATION_UNITS[unit - 1]![0]} or more; only the first unit may overflow`;
+  }
+  return undefined;
+}
+
 /** Fraction digits each date and time literal type holds: TOD ms, DT s, LTOD and LDT ns. */
 const TEMPORAL_FRACTION_DIGITS: Readonly<
   Record<string, [string, number, string]>
@@ -4959,12 +5010,21 @@ export class SemanticAnalyzer {
   private checkTemporalLiteral(literal: LiteralExpression): boolean {
     const at = literal.sourceSpan;
     const refusal =
-      temporal32LiteralRefusal(literal) ?? missingMomentRefusal(literal);
+      temporal32LiteralRefusal(literal) ??
+      missingMomentRefusal(literal) ??
+      durationUnitsRefusal(literal);
     if (refusal !== undefined) {
       this.addError(refusal, at.startLine, at.startCol, at.file);
       return false;
     }
     this.reportDroppedFractionDigits(literal);
+    const overflow = durationOverflow(literal);
+    if (overflow === undefined) return true;
+    if (this.iec3Rules || this.options.strict === true) {
+      this.addError(overflow, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(overflow, at.startLine, at.startCol, at.file);
+    }
     return true;
   }
 
