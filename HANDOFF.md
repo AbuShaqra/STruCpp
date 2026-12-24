@@ -437,8 +437,8 @@ This file is the summary; that file is the detail.
   `global-and-enumeration-names-e2e`, `initial-values-of-new-objects-e2e`, `declaration-refusals`, `alias-signatures`.
   Open, low, each refused with a message unless said: `SIZEOF` of a block in a bound (the size of the
   C++ class is not known to the compiler); elements of a library's constant ARRAY or STRUCT in a bound (archives record none); POINTER and VAR_STAT as names in `iec-3`, where they are no keywords. Accepted here but
-  not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066; refusing it would also refuse `ASSERT_EQ` of STRUCTs in the toolkit's tests: the user's decision),
-  `INT(4..1)`, `__NEW` of a type without `enable_dynamic_creation` (C0263; needs a switch of its own: the user's decision). `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
+  not in TwinCAT: comparing two STRUCTs (`struct_compare`, C0066): it stays accepted, the user's decision of 2026-12-24;
+  `INT(4..1)`. `STRING(K + 1)` and `ARRAY[0..K]` take the global constant K where a variable of the POU hides it.
   A library's variable
   named as its enumeration's value reads as the value when written bare in the program.
 - **Constants, local instances and ABSTRACT across libraries (branch `fix/findings-last-forms`):** elements and members of constants, SEL, MUX,
@@ -515,7 +515,14 @@ This file is the summary; that file is the detail.
   - **3D refusals:** ACTION arguments through a member chain, array element, pointer or call result; a block behind a PROPERTY of a call's
     result; POINTER, VAR_STAT, VAR_INST and PERSISTENT as names; syntax errors in declarations no PROGRAM reaches are warnings
     (`src/semantic/unparsed-declarations.ts`, with `unused_declarations`).
+  - **3A size limits:** binary chains of many thousand terms, long call chains and wide CASE ranges compile (loops instead of recursion, ranges compared by
+    their bounds); the source and test parsers are built on first use, not on import.
   - **5A messages:** wording, line numbers of IL errors, names as declared, a missing bundled library is named.
+- **`__NEW` needs its attribute in TwinCAT mode (2026-12-24, the user's decision, branch `fix/cloud-packages`, not merged):** feature `dynamic_creation_attribute`, on in
+  `dialects/twincat3.json` only, a refusing switch: `__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources without `{attribute 'enable_dynamic_creation'}` on that
+  very declaration is an error (TwinCAT C0263, measured: a derived type does not inherit it, an alias counts as its target, an ARRAY type and elementary types need none).
+  A library's types are not checked: archives do not record the attribute. Left: TwinCAT also refuses `__NEW(ST, n)` of a user-defined type (C0249), accepted here.
+  Tests: `tests/semantic/dynamic-creation-attribute.test.ts`; older tests of `__NEW` leave the feature out.
 - **Block bodies are bound dynamically (2026-12-24, branch `fix/cloud-packages`, not merged):** `p()` through a VAR_IN_OUT, REF_TO, REFERENCE TO or
   POINTER TO of a base ran the base's body for a derived instance, a silent wrong value in every dialect. `operator()` of a block that is not FINAL is now
   virtual (`codegen.ts`, "Execute function block"), as Ed. 3 6.6.7.2.9 rule 4 says and TwinCAT does (measured in its machine code). A library compiled
@@ -857,7 +864,7 @@ This file is the summary; that file is the detail.
     `tests/semantic/s21-item-118-calls-fail-gpp.test.ts`, 4 g++ e2e runs in
     `tests/integration/s21-item-118-calls-fail-gpp-e2e.test.ts` (test file call into an FB's internal `c : C`
     already compiled at base, locked); reviewer CLEAN at `b082e54f`; targeted suites 12 files / 355 tests + 10
-    related suites / 53 tests. Left (pre-existing): `THIS` in a PROGRAM METHOD is `Undeclared variable 'THIS'`;
+    related suites / 53 tests. `THIS` in a PROGRAM METHOD is refused on purpose: only a FUNCTION_BLOCK has instances (the user, 2026-12-24). Left:
     `SUPER^.BM().M();` as a statement still fails parse (chain after a call result).
   - **Item 117 merged (#488, `ab714991`): valid code refused around constants accepted.** `constantWriteTarget`
     (symbol-table.ts) gives the walked root/member constant path and undefined where a dereference, REFERENCE TO or

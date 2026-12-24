@@ -8,6 +8,8 @@
  * and no arithmetic.
  * `{attribute 'linkalways'}` on a POU or a top-level VAR_GLOBAL block: it is
  * compiled though no PROGRAM uses it.
+ * `{attribute 'enable_dynamic_creation'}` on a FUNCTION_BLOCK or TYPE: `__NEW`
+ * may create it.
  */
 
 import type { IToken } from "chevrotain";
@@ -27,6 +29,8 @@ export function isQualifiedOnlyAttribute(text: string): boolean {
 }
 
 const STRICT = /^\{\s*attribute\s+'strict'\s*\}$/i;
+
+const DYNAMIC_CREATION = /^\{\s*attribute\s+'enable_dynamic_creation'\s*\}$/i;
 
 const LINK_ALWAYS = /^\{\s*attribute\s+'linkalways'\s*\}$/i;
 
@@ -56,6 +60,17 @@ export function linkAlwaysPragmas(
 ): QualifiedOnlyPragma[] {
   return attributePragmas(pragmas, source, file, (text) =>
     LINK_ALWAYS.test(text),
+  );
+}
+
+/** The `{attribute 'enable_dynamic_creation'}` pragmas among a file's pragma tokens. */
+export function dynamicCreationPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, (text) =>
+    DYNAMIC_CREATION.test(text),
   );
 }
 
@@ -240,6 +255,31 @@ export function markLinkAlways(
     block: (block) => {
       block.linkAlways = true;
     },
+  });
+}
+
+/** Mark each FUNCTION_BLOCK and TYPE such an attribute precedes with `dynamicCreation`. */
+export function markDynamicCreation(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+  tokens: ReadonlyArray<IToken>,
+): Set<number> {
+  const other = (node: ASTNode) => ({ node, mark: (): void => {} });
+  return markDeclarations(ast, pragmas, source, tokens, {
+    type: (type) => {
+      type.dynamicCreation = true;
+    },
+    pous: [
+      ...ast.programs.map(other),
+      ...ast.functions.map(other),
+      ...ast.functionBlocks.map((node) => ({
+        node,
+        mark: (): void => {
+          node.dynamicCreation = true;
+        },
+      })),
+    ],
   });
 }
 

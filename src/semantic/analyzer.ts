@@ -12239,7 +12239,9 @@ export class SemanticAnalyzer {
     // 7. Not found (a name the parser could not read is refused already)
     if (name === "") return;
     this.addError(
-      `Undeclared variable '${name}'`,
+      upper === "THIS" || upper === "SUPER"
+        ? `${upper} exists only in a FUNCTION_BLOCK, which has instances`
+        : `Undeclared variable '${name}'`,
       sourceSpan.startLine,
       sourceSpan.startCol,
       sourceSpan.file,

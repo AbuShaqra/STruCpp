@@ -63,6 +63,7 @@ import type {
   BinaryOperator,
   UnaryExpression,
   LiteralExpression,
+  NewExpression,
   VariableExpression,
   CallResultAccessExpression,
   FunctionCallExpression,
@@ -5768,6 +5769,7 @@ export class TypeChecker {
       case "NewExpression": {
         if (expr.arraySize) this.resolveExprType(expr.arraySize, scope);
         if (expr.init) this.checkFbInitArguments(expr.init, scope);
+        this.checkDynamicCreation(expr);
         const itf = this.interfaceNameOf(expr.allocationType.name);
         if (itf !== undefined && !this.interfaceAddressReported.has(expr)) {
           this.interfaceAddressReported.add(expr);
@@ -11801,6 +11803,57 @@ export class TypeChecker {
         bound.sourceSpan.file,
       );
     }
+  }
+
+  private readonly dynamicCreationReported = new WeakSet<NewExpression>();
+
+  /** `__NEW(T)` of a type of the sources whose declaration lacks `enable_dynamic_creation`. */
+  private checkDynamicCreation(expr: NewExpression): void {
+    if (
+      this.dynamicCreationReported.has(expr) ||
+      !hasFeature(this.features, FEATURES.dynamic_creation_attribute)
+    ) {
+      return;
+    }
+    const allocated = expr.allocationType;
+    if (allocated.referenceKind !== "none") return;
+    const seen = new Set<string>();
+    let upper = allocated.name.toUpperCase();
+    let found: { name: string; what: string } | undefined;
+    while (!seen.has(upper)) {
+      seen.add(upper);
+      const fb = declarationNamed(this.ast?.functionBlocks, upper);
+      if (fb !== undefined) {
+        if (fb.dynamicCreation === true) return;
+        found = { name: fb.name, what: "FUNCTION_BLOCK" };
+        break;
+      }
+      const type = typeNamed(this.ast, upper);
+      if (type === undefined) return;
+      const definition = type.definition;
+      if (
+        definition.kind === "TypeReference" &&
+        definition.referenceKind === "none"
+      ) {
+        upper = definition.name.toUpperCase();
+        continue;
+      }
+      if (definition.kind !== "StructDefinition") return;
+      if (type.dynamicCreation === true) return;
+      found = {
+        name: type.name,
+        what: definition.isUnion === true ? "UNION" : "STRUCT",
+      };
+      break;
+    }
+    if (found === undefined) return;
+    this.dynamicCreationReported.add(expr);
+    this.addError(
+      `__NEW of ${found.what} '${found.name}' needs {attribute 'enable_dynamic_creation'} before its declaration`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
   }
 
   /** The declaration of the enumeration `type`. */

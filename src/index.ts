@@ -102,7 +102,9 @@ import {
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import {
+  dynamicCreationPragmas,
   linkAlwaysPragmas,
+  markDynamicCreation,
   markLinkAlways,
   markQualifiedOnly,
   markStrictEnums,
@@ -2183,6 +2185,21 @@ function runPipeline(
     const applied = markLinkAlways(unit, pragmas, source);
     dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
   };
+  /** Mark what a file's `enable_dynamic_creation` attributes let `__NEW` create. */
+  const applyDynamicCreation = (
+    unit: CompilationUnit,
+    parsed: typeof parseResult,
+    source: string,
+    fileName: string,
+    warnedAs: string | undefined,
+  ): void => {
+    if (!hasFeature(dialect.features, FEATURES.dynamic_creation_attribute)) {
+      return;
+    }
+    const pragmas = dynamicCreationPragmas(parsed.pragmas, source, fileName);
+    const applied = markDynamicCreation(unit, pragmas, source, parsed.tokens);
+    dropAppliedPragmaWarnings(pragmas, applied, warnedAs);
+  };
   const dropAppliedPragmaWarnings = (
     pragmas: ReturnType<typeof qualifiedOnlyPragmas>,
     applied: ReadonlySet<number>,
@@ -2279,6 +2296,13 @@ function runPipeline(
       mergedOptions.fileName,
     );
     applyLinkAlways(
+      primaryAst,
+      parseResult,
+      effectiveSource,
+      primaryFileName,
+      mergedOptions.fileName,
+    );
+    applyDynamicCreation(
       primaryAst,
       parseResult,
       effectiveSource,
@@ -2398,6 +2422,13 @@ function runPipeline(
               addlSource.fileName,
             );
             applyLinkAlways(
+              addlAst,
+              addlParseResult,
+              effectiveAddlSource,
+              addlSource.fileName,
+              addlSource.fileName,
+            );
+            applyDynamicCreation(
               addlAst,
               addlParseResult,
               effectiveAddlSource,

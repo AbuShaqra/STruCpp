@@ -20,7 +20,10 @@ const FEATURES = (
       "utf8",
     ),
   ) as { features: string[] }
-).features.map((f) => `+${f.replace(/^\+/, "")}`);
+).features
+  // Its blocks and STRUCTs have no enable_dynamic_creation
+  .filter((f) => f !== "dynamic_creation_attribute")
+  .map((f) => `+${f.replace(/^\+/, "")}`);
 
 const TYPES = `INTERFACE IQ METHOD MI : INT END_METHOD PROPERTY PV : INT GET END_GET SET END_SET END_PROPERTY END_INTERFACE
 INTERFACE IX EXTENDS IQ END_INTERFACE

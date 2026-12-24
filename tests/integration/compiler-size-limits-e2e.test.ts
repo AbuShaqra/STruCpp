@@ -194,7 +194,7 @@ ${calls.map((c) => `  std::cout << static_cast<int64_t>(${c}) << "\\n";`).join("
 `,
     })
       .trim()
-      .split("\n");
+      .split(/\r?\n/);
   };
 
   it("operators and calls", () => {

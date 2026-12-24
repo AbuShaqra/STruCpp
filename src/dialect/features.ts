@@ -518,6 +518,12 @@ export const FEATURES = Object.freeze(
       summary: "VAR_IN_OUT CONSTANT read-only reference parameters",
       constructs: ["VAR_IN_OUT CONSTANT", "ADR of a VAR_IN_OUT CONSTANT"],
     },
+    dynamic_creation_attribute: {
+      docs: "`__NEW` of a FUNCTION_BLOCK, STRUCT or UNION of the sources needs `{attribute 'enable_dynamic_creation'}` on its declaration, a derived one on its own; an alias counts as the type it names. A library's types are not checked. Without the feature the attribute is not needed",
+      summary:
+        "__NEW of a FUNCTION_BLOCK, STRUCT or UNION needs {attribute 'enable_dynamic_creation'} on it",
+      constructs: ["{attribute 'enable_dynamic_creation'}"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

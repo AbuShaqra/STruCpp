@@ -261,6 +261,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   body: Statement[];
   /** Set by `{attribute 'linkalways'}`: compiled though no PROGRAM uses it. */
   linkAlways?: true;
+  /** Set by `{attribute 'enable_dynamic_creation'}`: `__NEW` may create it. */
+  dynamicCreation?: true;
 }
 
 /**
@@ -518,6 +520,8 @@ export interface TypeDeclaration extends ASTNode {
   qualifiedOnly?: true;
   /** Set by `{attribute 'strict'}`: an enumeration takes its own values only and no arithmetic. */
   strictEnum?: true;
+  /** Set by `{attribute 'enable_dynamic_creation'}`: `__NEW` may create it. */
+  dynamicCreation?: true;
   /** Set on a TYPE hoisted from an inline enumeration or subrange. */
   inline?: InlineTypeOrigin;
   /** Set on a TYPE hoisted from the element of an array of arrays: the element as written. */
