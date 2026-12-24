@@ -13148,14 +13148,6 @@ export class TypeChecker {
       const type = arg.value.resolvedType;
       if (type?.typeKind !== "enum") continue;
       if (oneEnum && values.includes(arg)) continue;
-      // A POINTER TO or REF_TO the enumeration is an address, not its value
-      const inner = unparenthesized(arg.value);
-      if (
-        this.isRefToValue(inner, scope) ||
-        this.isPointerToValue(inner, scope)
-      ) {
-        continue;
-      }
       this.enumArgumentAsNumber(arg, type, scope);
     }
   }
@@ -13166,6 +13158,14 @@ export class TypeChecker {
     type: IECType,
     scope: Scope,
   ): void {
+    // A POINTER TO or REF_TO the enumeration is an address, not its value
+    const inner = unparenthesized(arg.value);
+    if (
+      this.isRefToValue(inner, scope) ||
+      this.isPointerToValue(inner, scope)
+    ) {
+      return;
+    }
     const base = this.enumBaseElementary(type);
     if (base === undefined) return;
     // `MAX(e + e, 5)`: the sum is computed in 32 bits, not cut to the base

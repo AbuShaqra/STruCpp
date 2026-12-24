@@ -315,4 +315,15 @@ describe("pointer and reference refusals", () => {
       ).toEqual(errors);
     }
   });
+
+  it("converts a pointer to an enumeration as the address it is", () => {
+    const { errors, warnings } = compile(`TYPE EN : (A1, B1); END_TYPE
+PROGRAM Main
+VAR e : EN; re : REF_TO EN; pe : POINTER TO EN; s : STRING; END_VAR
+re := REF(e); pe := ADR(e);
+s := TO_STRING(re); s := TO_STRING(pe); s := TO_STRING(re^); s := TO_STRING(pe^);
+END_PROGRAM
+`);
+    expect([...errors, ...warnings]).toEqual([]);
+  });
 });
