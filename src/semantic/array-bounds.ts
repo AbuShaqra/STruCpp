@@ -36,7 +36,10 @@ import type {
   VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
-import type { StlibArchive } from "../library/library-manifest.js";
+import type {
+  LibraryTypeEntry,
+  StlibArchive,
+} from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { mergeInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
@@ -127,8 +130,10 @@ export interface LibraryConstant {
   shared: boolean;
   /** Some library records a value for a constant of this name. */
   recorded: boolean;
-  /** The declared type of a constant one library declares. */
+  /** The declared type of a constant one library declares, an alias or subrange as its base type. */
   type?: string;
+  /** That type is an enumeration. */
+  enumeration?: true;
 }
 
 /**
@@ -145,6 +150,26 @@ export function libraryConstantTable(
   const constantNames = new Set<string>();
   const recorded = new Set<string>();
   const types = new Map<string, string>();
+  const declaredTypes = new Map<string, LibraryTypeEntry>();
+  for (const { manifest: m } of archives) {
+    for (const t of m.types ?? []) {
+      const upper = t.name.toUpperCase();
+      if (!declaredTypes.has(upper)) declaredTypes.set(upper, t);
+    }
+  }
+  /** The type `name` stands for, through aliases and subranges. */
+  const standsFor = (
+    name: string,
+  ): Pick<LibraryConstant, "type" | "enumeration"> => {
+    let type = name;
+    for (let i = 0; i < 32; i++) {
+      const entry = declaredTypes.get(type);
+      if (entry?.kind === "enum") return { type, enumeration: true };
+      if (entry?.kind !== "alias" || entry.baseType === undefined) break;
+      type = entry.baseType.toUpperCase();
+    }
+    return { type };
+  };
   for (const { manifest: m } of archives) {
     const constants = new Map<string, number | undefined>();
     for (const g of m.globals ?? []) {
@@ -178,7 +203,7 @@ export function libraryConstantTable(
       value: first.get(name) ?? undefined,
       shared: (declaredBy.get(name)?.size ?? 0) > 1,
       recorded: recorded.has(name),
-      ...(declaredBy.get(name)?.size === 1 ? { type: types.get(name)! } : {}),
+      ...(declaredBy.get(name)?.size === 1 ? standsFor(types.get(name)!) : {}),
     });
   }
   return out;
@@ -377,6 +402,8 @@ class BoundResolver {
   private readonly cyclicKeys = new Set<string>();
   /** Bare library enum member values; null when ambiguous or unknown. */
   private readonly libraryEnum: ReadonlyMap<string, number | null>;
+  /** The enumerations a library's constants are of. */
+  private readonly libraryEnumerations: ReadonlySet<string>;
   /** The member names of the enumeration whose value is being evaluated. */
   private enumContext: ReadonlyMap<string, string> | undefined;
   /** Internal key of the enumeration whose member names `enumContext` holds. */
@@ -427,6 +454,11 @@ class BoundResolver {
     }
     this.library = library;
     this.libraryEnum = libraryEnum;
+    this.libraryEnumerations = new Set(
+      [...library.values()].flatMap((c) =>
+        c.enumeration === true && c.type !== undefined ? [c.type] : [],
+      ),
+    );
     for (const block of ast.globalVarBlocks) {
       if (block.globalListName !== undefined) {
         this.globalListNames.add(block.globalListName.toUpperCase());
@@ -1782,7 +1814,8 @@ class BoundResolver {
       const type = nested ? undefined : this.writtenType(operand);
       if (
         type !== undefined &&
-        typeNamed(this.ast, type)?.definition.kind === "EnumDefinition"
+        (typeNamed(this.ast, type)?.definition.kind === "EnumDefinition" ||
+          this.libraryEnumerations.has(type))
       ) {
         found.push({
           operand,

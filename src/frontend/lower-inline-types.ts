@@ -200,7 +200,7 @@ export function displayInlineTypes(
   for (const d of named) {
     // A taken name is what `type name '...'` reports: kept
     d.message = d.message.replace(
-      /(?<!type name )(['"`]?)(__INLINE_(?:ENUM|SUBRANGE)_\w+)\1/gi,
+      /(?<!type name )(?:\ban? )?(['"`]?)(__INLINE_(?:ENUM|SUBRANGE)_\w+)\1/gi,
       (whole: string, _quote: string, name: string) =>
         inline.get(name.toUpperCase()) ?? whole,
     );
