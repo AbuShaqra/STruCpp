@@ -2433,6 +2433,16 @@ inline T iec_subrange_store(const V& value, T lo, T hi, const char* name, iec_si
     return static_cast<T>(v);
 }
 
+/**
+ * As iec_subrange_store, for a value of type `S` computed as a wrapped unsigned
+ * difference: converted to the subrange's base type first when that is as wide.
+ */
+template<typename S, typename T, typename V>
+inline T iec_subrange_store_wrapped(const V& value, T lo, T hi, const char* name, iec_site site) {
+    using C = std::conditional_t<(sizeof(S) <= sizeof(T)), T, std::decay_t<decltype(iec_unwrap(value))>>;
+    return iec_subrange_store(static_cast<C>(iec_unwrap(value)), lo, hi, name, site);
+}
+
 /** The bit a constant selects in a value of `width` bits, or a run-time fault when it has no such bit. */
 template<typename I>
 inline unsigned iec_bit_index(const I& index, unsigned width, iec_site site) {

@@ -79,6 +79,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  unsignedDifferenceOf,
   signedComputeType,
   getChildren,
   isEnArgument,
@@ -11881,6 +11882,11 @@ export class CodeGenerator {
       exactIntegerValue(e) ??
       untypedIntegerConstant(e, true, this.untypedConstantCache)?.value;
     const constant = valueExpr === undefined ? undefined : folded(valueExpr);
+    const difference = valueExpr && unsignedDifferenceOf(valueExpr);
+    const store =
+      difference !== undefined
+        ? `iec_subrange_store_wrapped<${difference}_t>`
+        : "iec_subrange_store";
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
@@ -11895,7 +11901,7 @@ export class CodeGenerator {
       ) {
         return undefined;
       }
-      return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
+      return `strucpp::${store}(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
     const lo = folded(decl.definition.lowerBound);
@@ -11910,7 +11916,7 @@ export class CodeGenerator {
       return undefined;
     }
     // Qualified: a variable named SR_MIN or SR_MAX would hide the bound
-    return `strucpp::iec_subrange_store(${value}, ::strucpp::${decl.name}_MIN, ::strucpp::${decl.name}_MAX, "${shown}", ${this.faultSite(site)})`;
+    return `strucpp::${store}(${value}, ::strucpp::${decl.name}_MIN, ::strucpp::${decl.name}_MAX, "${shown}", ${this.faultSite(site)})`;
   }
 
   /**

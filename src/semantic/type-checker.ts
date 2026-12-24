@@ -192,6 +192,7 @@ import {
   dividesMixedSigns,
   groupedOperand,
   isNarrowUnsigned,
+  unsignedDifferenceOf,
   signedComputeType,
   isEnEnoArgument,
   isEnoArgument,
@@ -10951,6 +10952,7 @@ export class TypeChecker {
       return enumResult;
     }
     if (type) expr.resolvedType = type;
+    this.markUnsignedDifference(expr);
     return type;
   }
 
@@ -32611,7 +32613,11 @@ export class TypeChecker {
     );
     if (range === undefined) return;
     const v = foldStoredConstant(value, scope);
-    if (v === undefined || (v >= range.lo && v <= range.hi)) return;
+    if (v === undefined) {
+      this.refuseWiderDifference(type.name, range, value);
+      return;
+    }
+    if (v >= range.lo && v <= range.hi) return;
     const stored =
       typeof target === "string"
         ? target
@@ -32621,6 +32627,26 @@ export class TypeChecker {
     const span = value.sourceSpan;
     this.addError(
       `The value ${v} is outside the subrange ${range.lo}..${range.hi}${stored}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+  }
+
+  /** `s := ud - 5`, `s : INT(-10..10)`: an unsigned difference wider than the subrange's base type is not converted to it. */
+  private refuseWiderDifference(
+    name: string,
+    range: { lo: bigint; hi: bigint },
+    value: Expression,
+  ): void {
+    const from = unsignedDifferenceOf(value);
+    if (from === undefined) return;
+    const base = canonicalElementaryName(this.subrangeBase(name));
+    const bits = SIGNED_BITS[base] ?? UNSIGNED_BITS[base];
+    if (bits === undefined || UNSIGNED_BITS[from]! <= bits) return;
+    const span = value.sourceSpan;
+    this.addError(
+      `Cannot convert ${from} to ${base}(${range.lo}..${range.hi}): a difference of ${from} below 0 does not fit; convert it with ${from}_TO_${base}`,
       span.startLine,
       span.startCol,
       span.file,
@@ -49792,6 +49818,34 @@ export class TypeChecker {
     return this.wrappingDifferences(e)[0]?.bits;
   }
 
+  /** Sets `unsignedDifference`, from the operands' own: a long sum is not walked at each of its operators. */
+  private markUnsignedDifference(expr: BinaryExpression): void {
+    delete expr.unsignedDifference;
+    if (
+      !hasFeature(this.features, FEATURES.unsigned_arithmetic) ||
+      expr.resolvedType === undefined ||
+      expr.addressArithmetic === true ||
+      expr.narrowUnsignedAs === "DINT" ||
+      expr.divideAs !== undefined
+    ) {
+      return;
+    }
+    const holds = (e: Expression): boolean =>
+      unsignedDifferenceOf(e) !== undefined;
+    const found =
+      expr.operator === "-"
+        ? this.wrapsBelowZero(expr) !== undefined
+        : expr.operator === "/"
+          ? holds(expr.left)
+          : ["+", "*"].includes(expr.operator) &&
+            (holds(expr.left) || holds(expr.right));
+    if (!found) return;
+    const base = this.integerOrBitBase(expr.resolvedType);
+    if (base !== undefined && UNSIGNED_BITS[base] !== undefined) {
+      expr.unsignedDifference = base;
+    }
+  }
+
   /** The differences {@link wrapsBelowZero} finds in `e`, from the left. */
   private wrappingDifferences(
     e: Expression,
@@ -54283,10 +54337,17 @@ export class TypeChecker {
             this.joinsNegativeConstant(value, other)),
       ),
     );
+    // `SUB(ud, 5)` into a subrange is converted as `ud - 5` is
+    const wraps =
+      hasFeature(this.features, FEATURES.unsigned_arithmetic) &&
+      UNSIGNED_BITS[only] !== undefined &&
+      (operator === "-" ||
+        operands.some((value) => unsignedDifferenceOf(value) !== undefined));
     if (
       !mixedDivision &&
       !mixesReal &&
       !widens &&
+      !wraps &&
       types.size < 2 &&
       !/^U?S?INT$/.test(only)
     ) {

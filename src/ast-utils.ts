@@ -1075,6 +1075,19 @@ export function isNarrowUnsigned(expr: Expression): boolean {
   );
 }
 
+/** The type `unsignedDifference` holds for `expr`, in parentheses or written as SUB() too; undefined for any other value. */
+export function unsignedDifferenceOf(expr: Expression): string | undefined {
+  const inner = withoutParentheses(expr);
+  if (inner.kind === "FunctionCallExpression") {
+    return inner.comparisonOperator === undefined
+      ? undefined
+      : unsignedDifferenceOf(inner.comparisonOperator);
+  }
+  return inner.kind === "BinaryExpression"
+    ? inner.unsignedDifference
+    : undefined;
+}
+
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
 export function isNegation(expr: Expression): boolean {
   if (expr.kind === "ParenthesizedExpression") {
