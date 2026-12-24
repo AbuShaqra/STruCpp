@@ -6907,12 +6907,14 @@ export class TypeChecker {
     const enumValueType = this.enumValueType(expr, symbol);
     if (enumValueType) return enumValueType;
     // `F.n`, `F[i]` in the FUNCTION F: a member or element of its result
+    let ownResult = false;
     if (
       symbol.kind === "function" &&
       this.hasMemberAccess(expr) &&
       this.resultVariableType(expr.name) !== undefined
     ) {
       symbol = resultVariableSymbol(symbol);
+      ownResult = true;
     }
 
     // `PRG_A.x`: a member of the program's one instance (feature program_methods)
@@ -6949,8 +6951,9 @@ export class TypeChecker {
 
     // Whether the storage reached so far lies in a UNION (reset by a dereference).
     let inUnion = false;
-    // Reached through a PROPERTY: its value's members are not internal checks
-    let propertyChain = false;
+    // Reached through a PROPERTY: its value's members are not internal checks.
+    // A FUNCTION sets the outputs of a block it returns (`MkFB.q := 40`)
+    let propertyChain = ownResult;
     let annotatedSelfAccess = false;
 
     // `z.a`, `z` of an alias of REFERENCE TO: a member of what it refers to

@@ -69,6 +69,13 @@ describe.each(SETS)("string and character checks in %s", (_set, options) => {
     });
   });
 
+  it("lets a FUNCTION set an output of the block it returns", () => {
+    expect(
+      errors(`FUNCTION_BLOCK FB VAR_OUTPUT q : INT; END_VAR END_FUNCTION_BLOCK
+        FUNCTION MkFB : FB\nMkFB.q := 40;\nEND_FUNCTION`),
+    ).toEqual([]);
+  });
+
   it.each([
     ["CONCAT(w, s)", "CONCAT", "STRING", "WSTRING"],
     ["CONCAT(IN1 := w, IN2 := s)", "CONCAT", "STRING", "WSTRING"],
