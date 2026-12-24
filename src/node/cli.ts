@@ -97,6 +97,7 @@ import {
   loadStlibFromFile,
 } from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
+import { defineValue } from "./define-value.js";
 import { compileOutputs, outputProblem } from "./output-paths.js";
 import { generateReplMain } from "../backend/repl-main-gen.js";
 import { parseTestFile } from "../testing/test-parser.js";
@@ -781,8 +782,9 @@ Options:
   -L, --lib-path <path>     Library search path (repeatable)
   --no-default-libs         Do not auto-add bundled library paths
   -D, --define NAME[=VALUE] Define a name for conditional pragmas (feature
-                            conditional_pragmas); an integer VALUE also
-                            defines a global constant (repeatable)
+                            conditional_pragmas); a VALUE that is an integer
+                            literal (10, 16#FF, 1_000) also defines a global
+                            constant (repeatable)
   --pragma-define NAME[=VALUE]
                             Define a name for conditional pragmas only, never
                             a global constant, whatever VALUE is (repeatable)
@@ -912,8 +914,8 @@ function checkDialect(options: CLIOptions): void {
 
 /**
  * Parse a `-D` value, `NAME` or `NAME=VALUE`. Every name is a conditional
- * pragma define (`''` for a bare name); a VALUE that parses as an integer
- * also defines a global constant. Returns a usage message for a bad name.
+ * pragma define (`''` for a bare name); a VALUE that is an integer literal
+ * also defines a global constant. Returns a usage message for a bad name or value.
  */
 function parseDefine(
   input: string,
@@ -925,16 +927,20 @@ function parseDefine(
   if (!isPragmaDefineName(name)) {
     return `-D needs NAME or NAME=VALUE with an identifier name, got '${input}'`;
   }
+  // The last definition of a name counts, as for the pragmas
+  delete defines[name];
   if (eqIdx < 0) {
     pragmaDefines[name] = "";
     return undefined;
   }
   const text = input.substring(eqIdx + 1);
   pragmaDefines[name] = text;
-  const value = parseInt(text, 10);
-  if (!isNaN(value)) {
-    defines[name] = value;
+  const constant = defineValue(text);
+  if (constant === undefined) return undefined;
+  if ("problem" in constant) {
+    return `-D ${input}: the value ${constant.problem}; --pragma-define gives it to conditional pragmas only`;
   }
+  defines[name] = constant.value;
   return undefined;
 }
 
