@@ -12920,6 +12920,41 @@ export class TypeChecker {
   }
 
   /**
+   * Whether the parameter of `call` that its argument `name` is for takes a
+   * copy: no VAR_IN_OUT, REFERENCE TO or generic one, and one that is known.
+   */
+  takesValueOf(
+    call: FunctionCallExpression,
+    name: string | undefined,
+    scope: Scope,
+    fbName: string | undefined,
+  ): boolean {
+    this.currentFBName = fbName;
+    try {
+      const upper = name?.toUpperCase();
+      const arg = call.arguments.find((a) => a.name?.toUpperCase() === upper);
+      if (arg === undefined) return false;
+      if (this.isStandardFunctionCall(call, scope)) return true;
+      const input =
+        this.argumentBinding(call, scope)?.get(arg)?.input ??
+        this.argumentInputs(call, scope)?.find(
+          (i) => i.name.toUpperCase() === upper,
+        );
+      if (input === undefined) return false;
+      const { type } = input;
+      return (
+        !input.inOut &&
+        type.name !== ANY_TYPE_NAME &&
+        type.referenceKind !== "reference_to" &&
+        this.referencedType(this.resolveNamedType(type.name)) === undefined &&
+        !/^(ANY(_|$)|__VLA_)/i.test(type.name)
+      );
+    } finally {
+      this.currentFBName = undefined;
+    }
+  }
+
+  /**
    * The type of a variable that holds the value of `expr`, in the body of
    * block `fbName`: a variable's and a call's as declared, any other value's
    * as inferred. `expr` is annotated and its errors are dropped: pass a copy.

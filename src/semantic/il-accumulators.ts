@@ -17,10 +17,13 @@
 import type {
   ASTNode,
   AssignmentStatement,
+  Argument,
   CompilationUnit,
   ElementaryType,
   Expression,
+  FunctionCallExpression,
   IECType,
+  IfStatement,
   Statement,
   TypeReference,
   VarBlock,
@@ -30,7 +33,7 @@ import type {
 import type { SourceSpan } from "../types.js";
 import { walkAST, withoutParentheses } from "../ast-utils.js";
 import { blockNamed } from "../frontend/declaration-index.js";
-import { ACCUMULATOR_PREFIX } from "../il/il-to-st.js";
+import { ACCUMULATOR_PREFIX, ARGUMENT_PREFIX } from "../il/il-to-st.js";
 import { INTEGER_TYPES, commonIntegerType } from "./calculation-type.js";
 import type { IntegerType } from "./calculation-type.js";
 import type { Scope, SymbolTables } from "./symbol-table.js";
@@ -79,6 +82,54 @@ function temporaryName(e: Expression): string | undefined {
     : undefined;
 }
 
+/**
+ * Write an IL call's argument back where `byValue` does not say that the
+ * parameter takes a copy of it: a VAR_IN_OUT is bound to the variable itself.
+ */
+function restoreArguments(
+  pou: Body,
+  byValue: (call: FunctionCallExpression, arg: Argument) => boolean,
+): void {
+  const bound = new Set<string>();
+  eachNode(pou.body, (node) => {
+    if (node.kind !== "FunctionCallExpression") return;
+    const call = node as FunctionCallExpression;
+    for (const arg of call.arguments) {
+      const name = temporaryName(arg.value);
+      if (name?.startsWith(ARGUMENT_PREFIX) === true && !byValue(call, arg)) {
+        bound.add(name);
+      }
+    }
+  });
+  if (bound.size === 0) return;
+  const values = new Map<string, Expression>();
+  eachNode(pou.body, (node) => {
+    if (node.kind !== "AssignmentStatement") return;
+    const { target, value } = node as AssignmentStatement;
+    const name = temporaryName(target);
+    if (name !== undefined && bound.has(name)) values.set(name, value);
+  });
+  for (const [name, value] of values) writeInPlace(pou, name, value);
+}
+
+/** Write each IL argument for a parameter named as one of `names` (upper-cased) back into its call. */
+export function restoreArgumentsNamed(
+  ast: CompilationUnit,
+  names: ReadonlySet<string>,
+): void {
+  if (names.size === 0) return;
+  for (const pou of [
+    ...ast.programs,
+    ...ast.functions,
+    ...ast.functionBlocks,
+  ]) {
+    restoreArguments(
+      pou,
+      (_, arg) => arg.name === undefined || !names.has(arg.name.toUpperCase()),
+    );
+  }
+}
+
 /** Give each accumulator temporary of the unit's IL bodies its type. */
 export function typeAccumulators(
   ast: CompilationUnit,
@@ -117,6 +168,9 @@ class AccumulatorTyper {
   }
 
   run(pou: Body, scope: Scope, fbName: string | undefined): void {
+    restoreArguments(pou, (call, arg) =>
+      this.checker.takesValueOf(structuredClone(call), arg.name, scope, fbName),
+    );
     const temporaries = new Map<string, Temporary>();
     for (const decl of pou.varBlocks.flatMap((b) => b.declarations)) {
       const name = decl.names[0] ?? "";
@@ -125,7 +179,7 @@ class AccumulatorTyper {
     }
     /** What each temporary is stored in as it is. */
     const targets = new Map<string, Expression>();
-    this.eachNode(pou.body, (node) => {
+    eachNode(pou.body, (node) => {
       if (node.kind !== "AssignmentStatement") return;
       const { target, value } = node as AssignmentStatement;
       temporaries.get(temporaryName(target) ?? "")?.values.push(value);
@@ -159,12 +213,12 @@ class AccumulatorTyper {
       }
       if (t.held !== undefined && this.canHold(t.held.type)) continue;
       const [value, second] = t.values;
-      if (t.held === undefined && !this.isRead(pou, t.name)) {
+      if (t.held === undefined && !isRead(pou, t.name)) {
         // Left as it is, for the checks that say what is wrong with it
         continue;
       }
       if (value !== undefined && second === undefined) {
-        this.writeInPlace(pou, t.name, value);
+        writeInPlace(pou, t.name, value);
         t.held = {
           type: { name: "LINT", referenceKind: "none" },
           wide: false,
@@ -177,14 +231,6 @@ class AccumulatorTyper {
           value.sourceSpan,
         );
       }
-    }
-  }
-
-  private eachNode(body: Statement[], visit: (node: ASTNode) => void): void {
-    for (const stmt of body) {
-      walkAST(stmt, (node) => {
-        visit(node);
-      });
     }
   }
 
@@ -297,54 +343,66 @@ class AccumulatorTyper {
     t.held = { type: found.type, wide: false, literal: false };
     this.declare(t, scope);
   }
+}
 
-  private isRead(pou: Body, name: string): boolean {
-    const upper = name.toUpperCase();
-    let found = 0;
-    this.eachNode(pou.body, (node) => {
-      if (temporaryName(node as Expression) === upper) found++;
-      if (
-        node.kind === "AssignmentStatement" &&
-        temporaryName((node as AssignmentStatement).target) === upper
-      ) {
-        found--;
-      }
+function eachNode(body: Statement[], visit: (node: ASTNode) => void): void {
+  for (const stmt of body) {
+    walkAST(stmt, (node) => {
+      visit(node);
     });
-    return found > 0;
   }
+}
 
-  /** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
-  private writeInPlace(pou: Body, name: string, value: Expression): void {
-    const upper = name.toUpperCase();
-    const isRead = this.isRead(pou, name);
-    const indices = isRead ? [] : indicesOf(value);
-    const keep = (stmts: Statement[]): Statement[] =>
-      stmts.flatMap((s) =>
-        s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper
-          ? [s]
-          : indices.map((index) => ({ ...structuredClone(s), value: index })),
-      );
-    pou.body = keep(pou.body);
-    this.eachNode(pou.body, (node) => {
-      if (node.kind === "CaseStatement") {
-        const { cases } = node as ASTNode & {
-          cases: Array<{ statements: Statement[] }>;
-        };
-        for (const c of cases) c.statements = keep(c.statements);
-      }
-    });
-    if (!isRead) return;
-    const reads: VariableExpression[] = [];
-    this.eachNode(pou.body, (node) => {
-      if (temporaryName(node as Expression) === upper) {
-        reads.push(node as VariableExpression);
-      }
-    });
-    for (const read of reads) {
-      const node = read as unknown as Record<string, unknown>;
-      for (const key of Object.keys(node)) delete node[key];
-      Object.assign(node, structuredClone(value));
+function isRead(pou: Body, name: string): boolean {
+  const upper = name.toUpperCase();
+  let found = 0;
+  eachNode(pou.body, (node) => {
+    if (temporaryName(node as Expression) === upper) found++;
+    if (
+      node.kind === "AssignmentStatement" &&
+      temporaryName((node as AssignmentStatement).target) === upper
+    ) {
+      found--;
     }
+  });
+  return found > 0;
+}
+
+/** Read `value` itself where the temporary `name` was read; of a value never read only the indices. */
+function writeInPlace(pou: Body, name: string, value: Expression): void {
+  const upper = name.toUpperCase();
+  const read = isRead(pou, name);
+  const indices = read ? [] : indicesOf(value);
+  const keep = (stmts: Statement[]): Statement[] =>
+    stmts.flatMap((s) =>
+      s.kind !== "AssignmentStatement" || temporaryName(s.target) !== upper
+        ? [s]
+        : indices.map((index) => ({ ...structuredClone(s), value: index })),
+    );
+  pou.body = keep(pou.body);
+  eachNode(pou.body, (node) => {
+    if (node.kind === "IfStatement") {
+      const branch = node as IfStatement;
+      branch.thenStatements = keep(branch.thenStatements);
+    }
+    if (node.kind === "CaseStatement") {
+      const { cases } = node as ASTNode & {
+        cases: Array<{ statements: Statement[] }>;
+      };
+      for (const c of cases) c.statements = keep(c.statements);
+    }
+  });
+  if (!read) return;
+  const reads: VariableExpression[] = [];
+  eachNode(pou.body, (node) => {
+    if (temporaryName(node as Expression) === upper) {
+      reads.push(node as VariableExpression);
+    }
+  });
+  for (const read of reads) {
+    const node = read as unknown as Record<string, unknown>;
+    for (const key of Object.keys(node)) delete node[key];
+    Object.assign(node, structuredClone(value));
   }
 }
 

@@ -119,6 +119,10 @@ class SourcedLines {
       this.from.push(this.at);
     }
   }
+  insert(index: number, line: string, from: number): void {
+    this.text.splice(index, 0, line);
+    this.from.splice(index, 0, from);
+  }
 }
 
 /**
@@ -126,6 +130,13 @@ class SourcedLines {
  * each the type of what it holds (semantic/il-accumulators.ts).
  */
 export const ACCUMULATOR_PREFIX = "__IL_ACC";
+
+/**
+ * The temporaries of a call's arguments that stand before one given by
+ * instructions with statements: read in the order written. The analysis writes
+ * the argument itself back for a parameter bound by reference.
+ */
+export const ARGUMENT_PREFIX = `${ACCUMULATOR_PREFIX}_ARG`;
 
 /** The number of the basic block to run next, in a body with labels or jumps. */
 export const STATE_VARIABLE = "__IL_STATE";
@@ -211,8 +222,8 @@ export function convertILToST(
 /** The accumulator's temporaries of one body. */
 class Temporaries {
   readonly used: string[] = [];
-  next(): string {
-    const name = `${ACCUMULATOR_PREFIX}${this.used.length + 1}`;
+  next(prefix = ACCUMULATOR_PREFIX): string {
+    const name = `${prefix}${this.used.length + 1}`;
     this.used.push(name);
     return name;
   }
@@ -623,8 +634,21 @@ class BlockConverter {
   } {
     const at = this.lines.at;
     let [depth, length] = [0, 0];
-    const texts = params.map((p) => {
-      if (p.instructions === undefined) return argumentText(p);
+    const held = new Map<number, string>();
+    /** The arguments a later statement may change, not held in a temporary. */
+    let open: { index: number; p: ILCallParam; value: string }[] = [];
+    const texts = params.map((p, index) => {
+      if (p.instructions === undefined) {
+        if (!p.isOutput && p.value !== "" && !isLiteral(p.value)) {
+          open.push({
+            index,
+            p,
+            value: markOrigin(p.value, p.line, p.column),
+          });
+        }
+        return argumentText(p);
+      }
+      const start = this.lines.text.length;
       const known = this.errors.length;
       const value = new BlockConverter(
         this.lines,
@@ -640,8 +664,28 @@ class BlockConverter {
       }
       depth = Math.max(depth, value?.depth ?? 0);
       length += value?.length ?? 0;
+      if (this.lines.text.length > start) {
+        for (const [i, before] of open.entries()) {
+          const name = this.names.next(ARGUMENT_PREFIX);
+          const { line, column } = before.p;
+          held.set(
+            before.index,
+            argumentText(before.p, markOrigin(name, line, column)),
+          );
+          this.lines.insert(
+            start + i,
+            `${this.indent}${name} := ${before.value};`,
+            before.p.line,
+          );
+        }
+        open = [];
+      }
+      if (value !== undefined && !value.stable) {
+        open.push({ index, p, value: value.text });
+      }
       return argumentText(p, value?.text ?? "");
     });
+    for (const [index, text] of held) texts[index] = text;
     this.lines.at = at;
     return { texts, depth, length };
   }
