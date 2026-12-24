@@ -2935,6 +2935,17 @@ function runPipeline(
         groupMetadata,
         groupSharedPlan,
         mergedOptions.libraries ?? [],
+        {
+          namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
+          warn: (message, span) =>
+            warnings.push({
+              message,
+              line: span.startLine,
+              column: span.startCol,
+              severity: "warning",
+              file: span.file,
+            }),
+        },
       );
     } else if (
       groupMetadata === undefined &&
