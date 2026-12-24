@@ -9811,15 +9811,25 @@ export class TypeChecker {
     );
   }
 
-  /** The pointer type of `p + 8`, `8 + p` or `p - 2`: that of its pointer. */
-  private offsetPointerType(
-    value: Expression,
+  /** The pointer type of the standard `MOVE(p + 8)`, `MOVE(8 + p)` or `MOVE(p - 2)`: that of `p`. */
+  private movedOffsetType(
+    call: FunctionCallExpression,
     scope: Scope,
   ): AccessType | undefined {
-    const inner = unparenthesized(value);
-    return inner.kind === "BinaryExpression" &&
-      this.isPointerOffset(inner, scope)
-      ? this.selectedPointerType([inner.left, inner.right], scope)
+    if (
+      call.functionName.toUpperCase() !== "MOVE" ||
+      !this.isStandardFunctionCall(call, scope)
+    ) {
+      return undefined;
+    }
+    const arg = stripEnEno([...call.arguments]).find((a) => !a.isOutput);
+    const moved = arg && unparenthesized(arg.value);
+    if (moved?.kind === "FunctionCallExpression") {
+      return this.movedOffsetType(moved, scope);
+    }
+    return moved?.kind === "BinaryExpression" &&
+      this.isPointerOffset(moved, scope)
+      ? this.selectedPointerType([moved.left, moved.right], scope)
       : undefined;
   }
 
@@ -9840,8 +9850,7 @@ export class TypeChecker {
       }
       let type =
         this.selectionAccessType(value, scope) ??
-        this.selectionResultAccessType(unparenthesized(value), scope) ??
-        this.offsetPointerType(value, scope);
+        this.selectionResultAccessType(unparenthesized(value), scope);
       if (type === undefined) continue;
       type = this.expandAccessAlias(type);
       // A REFERENCE TO a pointer is used as the pointer
@@ -44616,7 +44625,9 @@ export class TypeChecker {
         }
       }
       // `SEL(g, p, ADR(x))`: the pointer or REF_TO it selects
-      const selected = this.selectionResultAccessType(expr, scope);
+      const selected =
+        this.selectionResultAccessType(expr, scope) ??
+        this.movedOffsetType(expr, scope);
       if (selected !== undefined) {
         const shape = this.referenceShapeOfType(selected);
         if (shape !== undefined) return shape;

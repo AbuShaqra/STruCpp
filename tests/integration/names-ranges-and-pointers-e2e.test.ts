@@ -347,6 +347,21 @@ END_PROGRAM`;
     },
   );
 
+  it("is an address where an INT takes it, an offset an error", () => {
+    const source = (value: string): string => `PROGRAM Main
+VAR p : POINTER TO INT; k : INT; END_VAR
+k := ${value};
+END_PROGRAM`;
+    const address = expect.stringMatching(/64-bit address, which INT cannot/);
+    for (const value of ["p", "MOVE(p)", "SEL(TRUE, p, p)"]) {
+      expect(errorsOf(source(value), DEFAULT)).toEqual([]);
+      expect(warningsOf(source(value), DEFAULT)).toContainEqual(address);
+    }
+    for (const value of ["MOVE(p + 1)", "SEL(TRUE, p + 1, p + 1)"]) {
+      expect(errorsOf(source(value), DEFAULT)).toEqual([address]);
+    }
+  });
+
   it.each([
     ["b := MOVE(a);", /^Cannot assign REF_TO S1 to REF_TO INT/],
     ["a := MOVE(p);", /^Cannot assign POINTER TO S1 to REF_TO S1/],
