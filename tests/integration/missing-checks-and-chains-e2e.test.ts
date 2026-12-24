@@ -396,7 +396,7 @@ VAR_GLOBAL gf : FF1; END_VAR
     `'${holder}' cannot refer to 'f', which ends with this call: the caller would use an instance that no longer exists; return an instance that lives on (a VAR_IN_OUT, a global or a member of a FUNCTION_BLOCK)`;
   const fn = (body: string): string =>
     `${PARTS}FUNCTION L : I1
-VAR f : FF1; h : I1; END_VAR
+VAR f : FF1; h : I1; n : INT; END_VAR
 ${body}
 END_FUNCTION
 ${main("q : I1; r : INT;", "q := L(); r := q.R();")}`;
@@ -405,8 +405,10 @@ ${main("q : I1; r : INT;", "q := L(); r := q.R();")}`;
     for (const body of [
       "L := f;",
       "IF f.R() = 5 THEN L := f; END_IF",
-      "L := f; IF f.R() = 5 THEN RETURN; END_IF L := gf;",
       "h := f; L := h;",
+      "L := f; RETURN; L := gf;",
+      "IF f.R() = 5 THEN L := f; ELSE L := gf; END_IF",
+      "L := gf; IF f.R() = 5 THEN L := f; RETURN; END_IF L := gf;",
     ]) {
       expect(errorsOf(fn(body), set)).toEqual([refused("L")]);
     }
@@ -432,6 +434,13 @@ ${main("k1 : K;", "k1();")}`;
       ["L := f; L := gf;"],
       ["h := f; h := gf; L := h;"],
       ["h := gf; IF f.R() = 5 THEN L := h; END_IF"],
+      ["L := f; IF f.R() = 5 THEN L := gf; ELSE L := gf; END_IF"],
+      ["L := f; CASE f.R() OF 5: L := gf; ELSE L := gf; END_CASE"],
+      ["IF f.R() = 6 THEN L := gf; RETURN; END_IF L := f; L := gf;"],
+      ["L := f; IF f.R() = 6 THEN RETURN; END_IF L := gf;"],
+      [
+        "WHILE n < 2 DO IF n = 1 THEN L := gf; ELSE L := f; END_IF n := n + 1; END_WHILE",
+      ],
     ])("is taken where the caller gets one that lives on: %s", (body) => {
     expect(run(["R"], fn(body))).toBe("5");
   });
