@@ -62,7 +62,7 @@ export const FEATURES = Object.freeze(
       constructs: ["an enum base type written after the value list"],
     },
     named_global_lists: {
-      docs: "a global qualified by its list name, `GVL_A.x`",
+      docs: "a global qualified by its list name, `GVL_A.x`, of the sources or of a library",
       summary: "a global qualified by its list name, GVL_A.x",
       constructs: ["Global variable list access"],
     },
@@ -190,7 +190,7 @@ export const FEATURES = Object.freeze(
       ],
     },
     library_namespaces: {
-      docs: "a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))",
+      docs: "a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON`, also by the library itself ([below](#library-namespaces))",
       summary: "a library's declarations named through its namespace, NS.F(1)",
       constructs: ["library namespace access"],
     },
@@ -271,9 +271,9 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be assigned to each other or combined arithmetically/bitwise",
+      docs: "TwinCAT/CODESYS enumerations: assignments, comparisons, arithmetic/bitwise operations, array indexes and FOR bounds and steps with integers or bit strings, and an operator on an enumeration in a constant, `ARRAY[0..E1.B + 1]` or the value of another enumeration (`V1 := E1.B + 1`); different enumerations compare but, without `enum_conversions`, cannot be stored in each other nor combined arithmetically/bitwise",
       summary:
-        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, also in constants, array indexes and FOR bounds",
+        "enumeration assignments with integers or bit strings, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, also in constants, array indexes, FOR bounds and FOR steps",
       constructs: [
         "Enumeration with an integer or bit string",
         "Comparison of two enumerations",
@@ -298,9 +298,9 @@ export const FEATURES = Object.freeze(
       constructs: ["CASE label after ELSE"],
     },
     repeated_named_args: {
-      docs: "a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, an output given twice in any call, or a member given twice in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed; the others are still checked",
+      docs: "an input given more than once in a FUNCTION_BLOCK call, `fb(a := 1, a := 2)`, an output in any call or a member in an initial value, `f : FB := (a := 1, a := 2)`: a warning, and the last value is the one passed. An input of a FUNCTION or METHOD, an earlier value that holds a call and an output captured into two variables stay errors",
       summary:
-        "a parameter given more than once in a call: a warning, the last value is passed",
+        "an input given more than once in a FUNCTION_BLOCK call, an output in any call or a member in an initial value: a warning, the last value is passed",
       constructs: ["Parameter given more than once"],
     },
     integer_into_pointer: {
@@ -367,8 +367,9 @@ export const FEATURES = Object.freeze(
       constructs: ["An ARRAY as the element type of an ARRAY"],
     },
     void_call_results: {
-      docs: "a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output)",
-      summary: "using a value-less METHOD or ACTION call as an expression",
+      docs: "a METHOD without a result used as a value, `x := fb.M()`: the value is its first `VAR_OUTPUT`; one without a `VAR_OUTPUT`, an ACTION and a FUNCTION without a result have none",
+      summary:
+        "using the call of a METHOD without a result as a value, its first VAR_OUTPUT",
       constructs: ["A value-less METHOD call used as an expression"],
     },
     action_arguments: {
@@ -408,9 +409,9 @@ export const FEATURES = Object.freeze(
       ],
     },
     differing_signatures: {
-      docs: "a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
+      docs: "a PROPERTY, or an inherited METHOD, whose types differ from the INTERFACE's: integers and bit strings, REAL and LREAL or strings of other lengths; an inherited METHOD with more parameters, with a warning; an alias for its type in a METHOD's inputs, outputs and result; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))",
       summary:
-        "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's",
+        "types of a PROPERTY, an inherited METHOD's inputs or a redeclared member's result that differ from the INTERFACE's or the base block's, and further parameters of an inherited METHOD",
       constructs: [
         "PROPERTY of another type than the INTERFACE's",
         "Inherited METHOD with inputs of other types than the INTERFACE's",
@@ -542,7 +543,7 @@ export const FEATURES = Object.freeze(
       constructs: ["PV and CV of CTU, CTD and CTUD"],
     },
     chained_assignments: {
-      docs: "a chained assignment, `a := b := x;`: every target gets the value, from right to left",
+      docs: "a chained assignment, `a := b := x;`, from right to left: each target gets the value the one after it holds then. A PROPERTY can only be the first target",
       summary: "a chained assignment, a := b := x;",
       constructs: ["Chained assignment"],
     },
