@@ -169,10 +169,12 @@ describe("an enumeration value is not an integer", () => {
     },
   );
 
-  it("still refuses an enum FOR step bound", () => {
-    expect(
-      errorsFor("FOR i := 0 TO 3 BY E2#B DO dd := dd + 1; END_FOR;"),
-    ).toEqual(["Cannot assign E2 to INT"]);
+  it("takes an enum FOR step only outside iec-3", () => {
+    const body = "FOR i := 0 TO 3 BY E2#B DO dd := dd + 1; END_FOR;";
+    expect(errorsFor(body)).toEqual([]);
+    expect(errorsFor(body, "iec-3")).toEqual([
+      "The step (BY) of a FOR loop must be an integer, not 'E2': convert it with TO_INT or the like",
+    ]);
   });
 
   it("refuses MAX and MIN of enumerations under iec-3; one enumeration's values are a vendor form", () => {

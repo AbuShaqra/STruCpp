@@ -162,6 +162,7 @@ import {
   fbInitAssignedNames,
   fbInitInputs,
   prepareFbInit,
+  refuseInlineEnumBase,
   refuseNewArguments,
   symbolTableFbInitLookup,
   validateEmptyInitParentheses,
@@ -13920,6 +13921,13 @@ export class SemanticAnalyzer {
       ...(testFile.teardown?.body ?? []),
       ...testFile.testCases.flatMap((tc) => tc.body),
     ] as ASTNode[];
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        refuseInlineEnumBase(decl, (message, at) =>
+          this.addError(message, at.startLine, at.startCol, at.file),
+        );
+      }
+    }
     if (!hasFeature(this.features, FEATURES.fb_init)) {
       for (const block of blocks) {
         for (const decl of block.declarations) {

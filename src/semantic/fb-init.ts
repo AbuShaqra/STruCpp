@@ -39,12 +39,17 @@ import type {
 import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
+import { INTEGER_RANGES } from "./integer-ranges.js";
 import {
   Scope,
   type FunctionBlockSymbol,
   type SymbolTables,
 } from "./symbol-table.js";
-import { ELEMENTARY_TYPES, evalIntConst } from "./type-utils.js";
+import {
+  canonicalElementaryName,
+  ELEMENTARY_TYPES,
+  evalIntConst,
+} from "./type-utils.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -723,6 +728,44 @@ function boolType(span: SourceSpan): TypeReference {
 }
 
 /**
+ * `e : INT (A := 4, B) := B;`: an enumeration with a base type, which only a
+ * TYPE declares. It parses as init arguments; true when refused, with the
+ * arguments and the initial value, whose names nothing declares, removed.
+ */
+export function refuseInlineEnumBase(
+  decl: VarDeclaration,
+  error: FbInitReporter,
+): boolean {
+  const args = decl.fbInitArguments;
+  const base = canonicalElementaryName(decl.type.name);
+  if (
+    args === undefined ||
+    args.length === 0 ||
+    decl.fbInitLists !== undefined ||
+    decl.type.referenceKind !== "none" ||
+    INTEGER_RANGES[base] === undefined ||
+    // `i : INT(p := 1)` reads as init arguments
+    (args.length === 1 && args[0]!.name !== undefined) ||
+    !args.every(
+      ({ name, value }) =>
+        name !== undefined ||
+        (value.kind === "VariableExpression" &&
+          value.fieldAccess.length === 0 &&
+          value.subscripts.length === 0),
+    )
+  ) {
+    return false;
+  }
+  error(
+    `'${decl.names[0] ?? ""}' is declared with an enumeration of ${base} values: one with a base type needs a TYPE of its own (TYPE E : ${base} (A, B); END_TYPE)`,
+    decl.fbInitSpan ?? decl.sourceSpan,
+  );
+  delete decl.fbInitArguments;
+  delete decl.initialValue;
+  return true;
+}
+
+/**
  * Runs before the symbol tables. Feature off: refuse each init argument list
  * and warn at each FB_init. Feature on: check each FB_init's signature and
  * declare the flags it leaves out, as BOOL VAR_INPUTs before its own.
@@ -733,6 +776,7 @@ export function prepareFbInit(
   report: FbInitPrepareReport,
 ): void {
   for (const decl of declarationsWithArguments(ast)) {
+    if (refuseInlineEnumBase(decl, report.error)) continue;
     if (!enabled) {
       report.needFeature(
         `The init argument list of '${decl.names[0] ?? ""}'`,

@@ -44,6 +44,14 @@ import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 /** Guard against a cyclic alias chain (`TYPE A : B; B : A; END_TYPE`). */
 const MAX_ALIAS_DEPTH = 32;
 
+/** The declarations whose initial value is their type's. */
+const typeDefaults = new WeakSet<VarDeclaration>();
+
+/** Whether the initial value of `decl` is its type's, not one written with it. */
+export function hasTypeDefault(decl: VarDeclaration): boolean {
+  return typeDefaults.has(decl);
+}
+
 /**
  * Copy TYPE-level default values onto every declaration of those types that
  * lacks its own initialiser. Mutates `unit` in place.
@@ -121,9 +129,13 @@ export function applyTypeDefaults(
   // STRUCT fields and globals, whose C++ storage starts at zero: a subrange
   // one starts at its lower bound (POU members and locals already do)
   const zeroStarting = new Set<VarDeclaration>();
+  const unionMembers = new Set<VarDeclaration>();
   for (const td of unit.types) {
     if (td.definition.kind === "StructDefinition") {
-      for (const f of td.definition.fields) zeroStarting.add(f);
+      for (const f of td.definition.fields) {
+        zeroStarting.add(f);
+        if (td.definition.isUnion === true) unionMembers.add(f);
+      }
     }
   }
   for (const block of [
@@ -213,7 +225,14 @@ export function applyTypeDefaults(
             (zeroStarting.has(decl) && decl.type.arrayDimensions === undefined
               ? subrangeLow(decl.type.name, shapes)
               : undefined));
-      if (defaultValue) decl.initialValue = defaultValue;
+      // The storage of a UNION starts at 0 without one
+      const starts =
+        defaultValue === undefined ||
+        (unionMembers.has(decl) && exactIntegerValue(defaultValue) === 0n);
+      if (!starts) {
+        decl.initialValue = defaultValue;
+        typeDefaults.add(decl);
+      }
     }
     return true;
   });

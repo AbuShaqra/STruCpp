@@ -11765,6 +11765,11 @@ export class TypeChecker {
           if (label.end === undefined && type !== undefined) {
             this.refuseStrictEnumStore(selectorType, type, label.start);
           }
+          for (const e of [label.start, label.end]) {
+            if (e?.resolvedType !== undefined) {
+              this.warnOtherEnumLabel(selectorType, e.resolvedType, e);
+            }
+          }
         }
       }
       this.castEnumOperand(stmt.selector, selectorType);
@@ -23610,7 +23615,8 @@ export class TypeChecker {
                 scope,
               );
         // An enumeration bound does not fit the integer control variable,
-        // except under enum_integer_ops where start and end cast to its base.
+        // except under enum_integer_ops: start and end cast to the variable's
+        // type, the step to the enumeration's own base, which keeps its sign.
         const relaxEnumBound =
           !this.strict && hasFeature(this.features, FEATURES.enum_integer_ops);
         const bounds: Array<
@@ -23637,11 +23643,16 @@ export class TypeChecker {
         }
         for (const [label, bound, boundType] of enumControl ? [] : bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
-          if (relaxEnumBound && label !== "step") {
+          if (relaxEnumBound) {
             const base =
               controlType === undefined
                 ? undefined
                 : this.integerOrBitBase(controlType);
+            if (base !== undefined && label === "step") {
+              this.castEnumOperand(bound, boundType);
+              this.keepEnumArithmeticWide(bound, "operand");
+              continue;
+            }
             if (base !== undefined) {
               bound.enumBaseCast = base.toUpperCase();
               bound.enumBaseFrom = typeNameUtil(boundType).toUpperCase();
@@ -23650,7 +23661,9 @@ export class TypeChecker {
             }
           }
           this.addError(
-            `Cannot assign ${typeNameUtil(boundType)} to ${controlType ? typeNameUtil(controlType) : "the control variable"}`,
+            label === "step"
+              ? `The step (BY) of a FOR loop must be an integer, not '${typeNameUtil(boundType)}': convert it with TO_INT or the like`
+              : `Cannot assign ${typeNameUtil(boundType)} to ${controlType ? typeNameUtil(controlType) : "the control variable"}`,
             bound.sourceSpan.startLine,
             bound.sourceSpan.startCol,
             bound.sourceSpan.file,
@@ -38701,6 +38714,7 @@ export class TypeChecker {
     }
     if (this.enumFitsEnum(selectorType, labelType)) {
       if (this.refuseStrictEnumStore(selectorType, labelType, label)) return;
+      this.warnOtherEnumLabel(selectorType, labelType, label);
       this.castToEnum(label, labelType, selectorType);
       // Two labels may be one number: the first that matches runs
       label.caseCompare = true;
@@ -38709,6 +38723,26 @@ export class TypeChecker {
     const other = selectorEnum ? labelType : selectorType;
     if (other.typeKind !== "enum" && other.typeKind !== "elementary") return;
     this.reportCaseLabelType(selectorType, labelType, label);
+  }
+
+  /** `CASE e OF X:` with X a value of another enumeration than e's. */
+  private warnOtherEnumLabel(
+    selector: IECType,
+    type: IECType,
+    label: Expression,
+  ): void {
+    if (
+      type.typeKind !== "enum" ||
+      typeNameUtil(type).toUpperCase() === typeNameUtil(selector).toUpperCase()
+    ) {
+      return;
+    }
+    this.addWarning(
+      `CASE label of the enumeration '${typeNameUtil(type)}' for a selector of the enumeration '${typeNameUtil(selector)}': they are compared by number`,
+      label.sourceSpan.startLine,
+      label.sourceSpan.startCol,
+      label.sourceSpan.file,
+    );
   }
 
   /** `CASE i OF 1 / 0:`: a constant without a value. */

@@ -84,12 +84,11 @@ END_PROGRAM`,
   });
 
   it.each([
-    ["default", {}],
     ["enum_integer_ops off", { features: ["-enum_integer_ops"] }],
     ["iec-3", { dialect: "iec-3" }],
     ["strict", { strict: true }],
   ] as Array<[string, CompileOptions]>)(
-    "keeps an enum FOR step bound refused (%s)",
+    "refuses an enum FOR step (%s)",
     (_label, opts) => {
       const src = `TYPE E_Max : INT (LIMIT := 4); END_TYPE
 PROGRAM Main
@@ -97,7 +96,9 @@ VAR i, sum : INT; END_VAR
 FOR i := 1 TO 4 BY E_Max#LIMIT DO sum := sum + 1; END_FOR;
 END_PROGRAM
 `;
-      expect(errorsOf(src, opts)).toEqual(["Cannot assign E_Max to INT"]);
+      expect(errorsOf(src, opts)).toEqual([
+        "The step (BY) of a FOR loop must be an integer, not 'E_Max': convert it with TO_INT or the like",
+      ]);
     },
   );
 });

@@ -690,3 +690,100 @@ PROGRAM Main VAR ${declaration}; END_VAR END_PROGRAM
     ).toEqual([message]);
   });
 });
+
+describe("smaller points of enumerations and subranges", () => {
+  it.skipIf(!hasGpp)(
+    "steps a FOR by an enumeration's number, down too",
+    () => {
+      const source = `TYPE E : (N := -2, Z := 0, P := 2); U : USINT (U1 := 3); END_TYPE
+FUNCTION FS : E FS := N; END_FUNCTION
+PROGRAM Main
+VAR i : INT; w : UINT; e : E := N; r : ARRAY[0..5] OF INT; END_VAR
+FOR i := 0 TO 6 BY P DO r[0] := r[0] + 1; END_FOR
+FOR i := 6 TO 0 BY N DO r[1] := r[1] + 1; END_FOR
+FOR i := 6 TO 0 BY e DO r[2] := r[2] + 1; END_FOR
+FOR w := 6 TO 2 BY E#N DO r[3] := r[3] + 1; END_FOR
+FOR w := 0 TO 9 BY U1 DO r[4] := r[4] + 1; END_FOR
+FOR i := 6 TO 1 BY FS() DO r[5] := r[5] + 1; END_FOR
+END_PROGRAM
+`;
+      const print = [0, 1, 2, 3, 4, 5].map((i) => `prog.R[${i}].get()`);
+      expect(run(source, print)).toBe("4 4 4 3 4 3");
+      expect(run(source, print, TWINCAT)).toBe("4 4 4 3 4 3");
+      expect(errorsOf(source, { dialect: "iec-3" })).toContain(
+        "The step (BY) of a FOR loop must be an integer, not 'E': convert it with TO_INT or the like",
+      );
+    },
+    120_000,
+  );
+
+  it("names the TYPE an enumeration with a base type needs", () => {
+    const message = (name: string, base: string): string =>
+      `'${name}' is declared with an enumeration of ${base} values: one with a base type needs a TYPE of its own (TYPE E : ${base} (A, B); END_TYPE)`;
+    expect(
+      errorsInEverySet(`TYPE ST : STRUCT f : INT (P := 4, Q); END_STRUCT END_TYPE
+PROGRAM Main VAR e : INT (A := 4, B) := B; g : DINT (C, D); s : ST; END_VAR END_PROGRAM
+`).sort(),
+    ).toEqual([message("e", "INT"), message("f", "INT"), message("g", "DINT")]);
+    expect(() =>
+      runE2ETestPipeline({
+        sourceST: "PROGRAM Main END_PROGRAM\n",
+        testST: "TEST 'a'\nVAR e : INT (A, B) := B; END_VAR\nEND_TEST\n",
+        passSourceAst: true,
+      }),
+    ).toThrow(message("E", "INT"));
+  });
+
+  it("says what a UNION's member would start at", () => {
+    const union = (members: string): string[] =>
+      errorsOf(
+        `TYPE S : INT(3..8); Z : INT(0..8); D : INT := 3; END_TYPE
+TYPE V : UNION ${members} END_UNION END_TYPE
+PROGRAM Main VAR u : V; END_VAR END_PROGRAM
+`,
+        TWINCAT,
+      );
+    const starts = (member: string, type: string): string =>
+      `Member '${member}' of UNION 'V' would start at the initial value of its type '${type}': initial values in a UNION are not supported yet`;
+    expect(union("a : S; b : D; c : INT(2..3);")).toEqual([
+      starts("a", "S"),
+      starts("b", "D"),
+      starts("c", "INT(2..3)"),
+    ]);
+    expect(union("a : INT := 4;")).toEqual([
+      "Member 'a' of UNION 'V' has an initial value: initial values in a UNION are not supported yet",
+    ]);
+    // One that starts at 0 needs none
+    expect(union("a : Z; b : INT;")).toEqual([]);
+  });
+
+  it.skipIf(!hasGpp)(
+    "warns of a CASE label of another enumeration",
+    () => {
+      const source = `TYPE E : (A, B); F : (X, Y); END_TYPE
+PROGRAM Main
+VAR e : E := B; r : ARRAY[0..2] OF INT; END_VAR
+CASE e OF X: r[0] := 1; Y: r[0] := 2; END_CASE
+CASE e OF 0: r[1] := 1; Y: r[1] := 2; END_CASE
+CASE e OF A: r[2] := 1; B: r[2] := 2; END_CASE
+END_PROGRAM
+`;
+      expect(
+        compile(source, TWINCAT).warnings.map((w) => `${w.line}: ${w.message}`),
+      ).toEqual(
+        [4, 4, 5].map(
+          (line) =>
+            `${line}: CASE label of the enumeration 'F' for a selector of the enumeration 'E': they are compared by number`,
+        ),
+      );
+      expect(
+        run(
+          source,
+          [0, 1, 2].map((i) => `prog.R[${i}].get()`),
+          TWINCAT,
+        ),
+      ).toBe("2 2 2");
+    },
+    120_000,
+  );
+});

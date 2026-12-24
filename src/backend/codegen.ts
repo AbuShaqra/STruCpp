@@ -14719,7 +14719,7 @@ export class CodeGenerator {
 
   /** Whether `value` has a signed integer type. */
   private isSignedInteger(value: Expression): boolean {
-    const type = this.inferExprType(value);
+    const type = value.enumBaseCast ?? this.inferExprType(value);
     if (type === undefined) return false;
     const base = canonicalElementaryName(
       this.resolvedTypeName(type) ?? type,

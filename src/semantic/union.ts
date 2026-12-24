@@ -12,7 +12,9 @@
  * has no initial value, and an initial value of the UNION names one member.
  */
 
-import { blockNamed } from "../frontend/declaration-index.js";
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import { writtenTypeName } from "../frontend/inline-type-text.js";
+import { hasTypeDefault } from "../frontend/type-defaults.js";
 import type {
   ASTNode,
   CompilationUnit,
@@ -246,7 +248,15 @@ export function validateUnionTypes(
         names.add(upper);
       }
       const member = field.names[0] ?? "";
-      if (field.initialValue) {
+      if (field.initialValue && hasTypeDefault(field)) {
+        const type = writtenTypeName(field.type.name, (name) =>
+          typeNamed(ast, name),
+        );
+        report(
+          `Member '${member}' of ${unionWord(decl)} '${decl.name}' would start at the initial value of its type '${type}': initial values in a ${unionWord(decl)} are not supported yet`,
+          field.sourceSpan,
+        );
+      } else if (field.initialValue) {
         report(
           `Member '${member}' of ${unionWord(decl)} '${decl.name}' has an initial value: ${unionWord(decl) === "UNION" ? "initial values in a UNION are not supported yet" : "an overlapped structure cannot be initialized explicitly"}`,
           field.initialValue.sourceSpan,
