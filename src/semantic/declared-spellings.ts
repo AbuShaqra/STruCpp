@@ -122,9 +122,7 @@ function memberSpelling(
       sources.map(sourceIdentifierSpellings),
       (upper) => upper === member,
     ).get(member);
-    const spelling = any ?? recorded?.[member];
-    // Another library may declare the name too (a TYPE LE, the FUNCTION LE)
-    if (spelling !== undefined) return spelling;
+    return any ?? recorded?.[member];
   }
   return undefined;
 }
@@ -495,6 +493,9 @@ export function testFileSpellings(
 /** A quoted name: dotted and indexed paths (`'A.B'`, `'A[1].B'`), or a call of one (`'M(...)'`). */
 const QUOTED_NAME =
   /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+)|\[[^\]'\n]*\])*(?:\(\.\.\.\))?)'/g;
+
+/** A message that tells which value of an enumeration to write. */
+const VALUE_TO_WRITE = /\bwrite [A-Z_]\w*#[A-Z_]/i;
 
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
@@ -1049,14 +1050,16 @@ export function respellDiagnostics(
     if (arrays.length > 0) {
       d.message = withBareSpellings(d.message, arrays, { get: declaredOf });
     }
-    // `E#Q1`, a value to write, stands outside quotes
-    if (context !== undefined) {
+    // `write E#Q1`, `the enumerator E#Q1`: a value to write stands outside quotes
+    if (context !== undefined && VALUE_TO_WRITE.test(d.message)) {
       d.message = d.message.replace(
-        /\b([A-Z_][A-Z0-9_]*)#([A-Z_][A-Z0-9_]*)\b/g,
-        (whole: string, type: string, value: string) =>
-          ELEMENTARY_TYPES[type] !== undefined
-            ? whole
-            : `${declaredOf(type) ?? type}#${declaredOf(value) ?? value}`,
+        /(?<!')\b([A-Z_][A-Z0-9_]*)#([A-Z_][A-Z0-9_]*)\b/g,
+        (whole: string, type: string, value: string) => {
+          if (ELEMENTARY_TYPES[type] !== undefined) return whole;
+          return context.isLibraryPou?.(type) === true
+            ? `${type}#${context.libraryMemberSpelling?.(type, value) ?? value}`
+            : `${declaredOf(type) ?? type}#${declaredOf(value) ?? value}`;
+        },
       );
     }
     // Only a message quoting a name with a capital reads the spellings

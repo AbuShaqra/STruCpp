@@ -342,36 +342,28 @@ function emitTestMain(
   let spelling =
     options.ast !== undefined ? spellingsOf(options.ast) : undefined;
   for (const tf of testFiles) spelling = testFileSpellings(tf, spelling);
-  // Library enumerations by their C++ and declared names
-  const libraryTypes = new Map(
-    (options.libraryArchives ?? []).flatMap((a) =>
-      a.manifest.types.flatMap((t) =>
-        [t.cppName ?? t.name, t.name].map((n): [string, string] => [
-          n.toUpperCase(),
-          t.name.toUpperCase(),
+  // The spellings of each library enumeration's library, by its C++ name
+  const librarySpellings = new Map(
+    (options.libraryArchives ?? []).flatMap(({ manifest }) =>
+      manifest.types
+        .filter((t) => t.kind === "enum")
+        .map((t): [string, Readonly<Record<string, string>>] => [
+          (t.cppName ?? t.name).toUpperCase(),
+          manifest.spellings ?? {},
         ]),
-      ),
     ),
   );
   for (const t of options.ast?.types ?? []) {
-    libraryTypes.delete(t.name.toUpperCase());
+    librarySpellings.delete(t.name.toUpperCase());
   }
   const testCodegen = new TestCodeGenerator(
     options.pous,
     {
       fbInit: options.fbInit === true,
       fbExit: options.fbExit === true,
-      spellings: (upper, owner) => {
-        const declared =
-          owner === undefined
-            ? undefined
-            : libraryTypes.get(owner.toUpperCase());
-        const own =
-          declared === undefined
-            ? undefined
-            : spelling?.libraryMemberSpelling?.(declared, upper);
-        return own ?? nameSpelling(spelling, upper);
-      },
+      spellings: (upper, owner) =>
+        librarySpellings.get(owner?.toUpperCase() ?? "")?.[upper] ??
+        nameSpelling(spelling, upper),
     },
     options.symbolTables,
   );

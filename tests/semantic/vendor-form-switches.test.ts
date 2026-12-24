@@ -275,13 +275,13 @@ END_VAR
 a[0] := 1;
 END_PROGRAM`,
     refused: [
-      `2: ${operation("+", "E1#Bb")}`,
-      `2: ${operation("-", "E1#Cc")}`,
-      `3: ${operation("*", "E1#Bb")}`,
+      `2: ${operation("+", "E1#BB")}`,
+      `2: ${operation("-", "E1#CC")}`,
+      `3: ${operation("*", "E1#BB")}`,
       `4: ${operation("+", "Bb")}`,
-      `8: ${operation("+", "E1#Bb")}`,
+      `8: ${operation("+", "E1#BB")}`,
       `9: ${operation("-", "k")}`,
-      `10: ${operation("*", "E1#Cc")}`,
+      `10: ${operation("*", "E1#CC")}`,
     ],
   },
 ];
