@@ -775,6 +775,7 @@ This file is the summary; that file is the detail.
 - **Overflow checks on Windows:** `platformSanitizerFlags` (`test-helpers.ts`) runs UBSan by trapping there, as MinGW has no `libubsan`; tests that ask for AddressSanitizer alone still fail to link there and run in the cloud.
 - **42C, two switches, TwinCAT set only:** `enum_bit_patterns` (`(A := 16#FFFF) INT` stores -1, measured) and `no_ltime_timer_presets` (an LTIME preset of a TIME timer is an error).
   Not measured: a member without a value counts on from the stored one (`(A := 16#FFFF, B) INT`: B is 0). `markFunctionsPastPrivate` lets a name mean the FUNCTION a base's PRIVATE METHOD would hide. Left: items 491 to 493.
+- **46A:** the terms of an address sum are computed once, left to right (`adrArithmetic`); a FOR over a member, element, `p^` or PROPERTY is checked as a plain one is, so new warnings (errors under `--strict`) are possible; a bit store binds its element once. Its accessor effects are those of 42B. Left: items 494 to 497.
 - **Hunts 20 and 23 to 27 are read:** packages 40A to 42B, 44A and 47A. Review r7 is the last one: no new ones (user, 2026-12-24). Findings without a package: FINDINGS-NEW.md on `cloud-work`, items 461 to 471 and 476 to 490 (hunt 27).
 - **Review r5 is read:** R5.1, R5.2, R5.6 and R5.7 are fixed in `wip/merge-clean`, the rest is package 36A. Hunts 21 and 22 are packages 37A, 37B, 39A and 39B. The worst of hunt 22: a library
   compiled against a dependency that changed since keeps its old constants, defaults and argument order without a word.

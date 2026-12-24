@@ -3134,7 +3134,8 @@ export class CodeGenerator {
    * integer (`iec_byte_addr`), every other operand a byte offset. With one
    * address left over, the total is that address's pointer type again; with none
    * (`ADR(a) - ADR(b)`), it is the signed count of bytes. Undefined when the
-   * chain holds no ADR, or adds addresses together.
+   * chain holds no ADR, or adds addresses together. Where an operator of the
+   * chain needs an order, each term is computed once, from left to right.
    */
   private adrArithmetic(expr: BinaryExpression): string | undefined {
     // With an ADR, or with two addresses (a difference of POINTER TOs)
@@ -3151,6 +3152,18 @@ export class CodeGenerator {
       phase: number;
     }
     const parts: string[] = [];
+    const temps: string[] = [];
+    const sequenced = this.isSequencedAddressChain(expr);
+    const term = (e: Expression, code: string): string => {
+      if (!sequenced || this.isConstantExpression(e)) return code;
+      const name = `__adt${this.tempVarCounter++}`;
+      temps.push(`const auto ${name} = strucpp::iec_snapshot(${code});`);
+      return name;
+    };
+    const inOrder = (total: string): string =>
+      temps.length === 0
+        ? total
+        : `[&]{ ${temps.join(" ")} return ${total}; }()`;
     const stack: Frame[] = [{ e: expr, sign: 1, phase: 0 }];
     while (stack.length > 0) {
       const f = stack[stack.length - 1]!;
@@ -3177,7 +3190,10 @@ export class CodeGenerator {
       }
       if (this.isAdrCall(e) || this.isPointerVariable(e)) {
         const generated = this.generateExpression(e);
-        const address = this.isAdrCall(e) ? generated : `${generated}.get()`;
+        const address = term(
+          e,
+          this.isAdrCall(e) ? generated : `${generated}.get()`,
+        );
         net += f.sign;
         if (f.sign > 0 && proto === undefined) proto = address;
         parts.push(`strucpp::iec_byte_addr(${address})`);
@@ -3203,7 +3219,7 @@ export class CodeGenerator {
         ) {
           xwordNet += f.sign;
         }
-        const code = this.generateExpression(e);
+        const code = term(e, this.generateExpression(e));
         // `(p - q) + 1.5`: a REAL joins a number, it moves no address
         if (this.isRealValued(e)) {
           real = true;
@@ -3217,18 +3233,38 @@ export class CodeGenerator {
     const total = parts.join("");
     if (net === 1 && proto !== undefined) {
       // decltype: the address is not evaluated a second time
-      return `reinterpret_cast<decltype(${proto})>(${total})`;
+      return inOrder(`reinterpret_cast<decltype(${proto})>(${total})`);
     }
-    if (real) return `(${total})`;
+    if (real) return inOrder(`(${total})`);
     // `xw - ADR(y)`: an __XWORD address balances the ADR terms
     if (net === 0 || net + xwordNet === 0) {
-      return `static_cast<std::intptr_t>(${total})`;
+      return inOrder(`static_cast<std::intptr_t>(${total})`);
     }
     // `ADR(a) + ADR(b) - xw`: the balance is an address held in an integer
     if (net + xwordNet === 1) {
-      return `static_cast<std::uintptr_t>(${total})`;
+      return inOrder(`static_cast<std::uintptr_t>(${total})`);
     }
     return undefined;
+  }
+
+  /** Whether an operator between the terms adrArithmetic reads is to run its operands in order. */
+  private isSequencedAddressChain(chain: Expression): boolean {
+    if (this.sequencedBinaries.size === 0) return false;
+    const pending = [chain];
+    while (pending.length > 0) {
+      const e = withoutParentheses(pending.pop()!);
+      if (
+        e.kind !== "BinaryExpression" ||
+        (e.operator !== "+" && e.operator !== "-") ||
+        this.addressTermCount(e) === 0 ||
+        this.isPointerVariable(e)
+      ) {
+        continue;
+      }
+      if (this.sequencedBinaries.has(e)) return true;
+      pending.push(e.left, e.right);
+    }
+    return false;
   }
 
   /** `e` was typed REAL or LREAL. */
@@ -12068,9 +12104,9 @@ export class CodeGenerator {
       const lv = this.renderAccessTail(base, baseVar, nameUpper);
       const stored = this.bitStoredValue(
         baseVar,
-        `(${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
+        `(__bv & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField})`,
       );
-      return locked(`${lv} = ${stored};`);
+      return locked(`{ auto& __bv = ${lv}; __bv = ${stored}; }`);
     }
 
     if (this.indexesExternalString(target)) {
@@ -13662,6 +13698,17 @@ export class CodeGenerator {
         ) {
           reads = true;
         }
+        // An own PROPERTY reads the members of this block
+        if (
+          !reads &&
+          this.currentFBName !== undefined &&
+          !this.currentScopeVarTypes.has(read.name.toUpperCase()) &&
+          this.resolvePropertyName(this.currentFBName, read.name) !==
+            undefined &&
+          this.holdsOwnMember(bound)
+        ) {
+          reads = true;
+        }
       } else if (
         n.kind === "FunctionCallExpression" ||
         n.kind === "MethodCallExpression"
@@ -13678,6 +13725,19 @@ export class CodeGenerator {
     return reads;
   }
 
+  /** Whether one of `roots` is this instance or a member of it. */
+  private holdsOwnMember(roots: ReadonlySet<string>): boolean {
+    return (
+      roots.has("THIS") ||
+      this.memberBlocks(this.currentFBName ?? this.currentProgramName).some(
+        (b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => roots.has(n.toUpperCase())),
+          ),
+      )
+    );
+  }
+
   /** Whether the callee of `call` reads one of `roots` itself: its instance's, or a global. */
   private callReads(
     call: FunctionCallExpression | MethodCallExpression,
@@ -13692,11 +13752,7 @@ export class CodeGenerator {
     }
     if (!called.byValue) return true;
     if (called.own) {
-      if (roots.has("THIS")) return true;
-      const members = this.memberBlocks(
-        this.currentFBName ?? this.currentProgramName,
-      ).flatMap((b) => b.declarations.flatMap((d) => d.names));
-      if (members.some((n) => roots.has(n.toUpperCase()))) return true;
+      if (this.holdsOwnMember(roots)) return true;
     } else if (roots.has(called.object?.toUpperCase() ?? "")) return true;
     if (![...roots].some(isGlobal)) return false;
     const bodies = this.methodBodies(called.owner, called.name, called.exact);
@@ -14145,13 +14201,14 @@ export class CodeGenerator {
     const upper = prop.toUpperCase();
     for (const owner of owners) {
       // The nearest block declaring the property
-      let fb = declarationNamed(fbs, owner.toUpperCase());
+      let base: string | undefined = owner.toUpperCase();
+      let fb = declarationNamed(fbs, base);
       let decl: PropertyDeclaration | undefined;
       let libraryBase: string | undefined;
       for (let depth = 0; fb !== undefined && depth < 32; depth++) {
         decl = declarationNamed(fb.properties, upper);
         if (decl !== undefined) break;
-        const base = fb.extends?.toUpperCase();
+        base = fb.extends?.toUpperCase();
         fb = declarationNamed(fbs, base);
         if (fb === undefined) libraryBase = base;
       }
@@ -14162,7 +14219,7 @@ export class CodeGenerator {
       const e = this.accessorBodyEffects(fb, decl, kind, accessor);
       out.reads ||= e.reads;
       // A getter storing into its instance changes what a later read gives
-      out.writes ||= e.writes || (get && e.instance);
+      out.writes ||= e.writes || (kind === "GET" && e.instance);
     }
     return out;
   }
@@ -14294,7 +14351,7 @@ export class CodeGenerator {
     }
   }
 
-  /** Each FUNCTION's and FUNCTION_BLOCK METHOD's effects (see CodeGenResult.pouEffects). */
+  /** The effects of each FUNCTION and of each METHOD and accessor of a FUNCTION_BLOCK (see CodeGenResult.pouEffects). */
   private collectPouEffects(ast: CompilationUnit): Map<string, BodyEffects> {
     const out = new Map<string, BodyEffects>();
     for (const f of ast.functions) {
@@ -20776,9 +20833,9 @@ export class CodeGenerator {
     const lv = this.memberReferenceTail(base, split, split.rest.slice(0, -1));
     const stored = this.bitStoredValue(
       base,
-      `(${lv} & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
+      `(__bv & ~(1ULL << ${bit})) | ((${tmp} ? 1ULL : 0ULL) << ${bit})`,
     );
-    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${lv} = ${stored}; }); }`;
+    return `{ const bool ${tmp} = static_cast<bool>(${value}); strucpp::iec_ref_lock(${args}, [&](auto* __glk){ auto& __bv = ${lv}; __bv = ${stored}; }); }`;
   }
 
   /** The shared references `stmt` reaches more than once, whose binding it reads once. */
@@ -22565,21 +22622,8 @@ export class CodeGenerator {
       (expr.operator === "+" || expr.operator === "-") &&
       (this.holdsAdrTerm(expr) || this.addressTermCount(expr) >= 2)
     ) {
-      let sequenced = false;
-      for (
-        let e: Expression = expr;
-        e.kind === "BinaryExpression";
-        e = e.left
-      ) {
-        if (this.sequencedBinaries.has(e)) {
-          sequenced = true;
-          break;
-        }
-      }
-      if (!sequenced) {
-        const bytes = this.adrArithmetic(expr);
-        if (bytes !== undefined) return bytes;
-      }
+      const bytes = this.adrArithmetic(expr);
+      if (bytes !== undefined) return bytes;
     }
     const nodes: BinaryExpression[] = [];
     let leftOperand: Expression = expr;
@@ -22653,6 +22697,12 @@ export class CodeGenerator {
       expr.operator !== "AND_THEN" &&
       expr.operator !== "OR_ELSE"
     ) {
+      // The terms of an address chain are ordered there
+      const bytes =
+        expr.operator === "+" || expr.operator === "-"
+          ? this.adrArithmetic(expr)
+          : undefined;
+      if (bytes !== undefined) return bytes;
       // A helper taking `{left, right}`: a braced list is evaluated in order
       const plain = this.binaryExpressionCpp(expr, left, right);
       if (expr.rightFirst !== true && plain.includes(`({${left}, ${right}})`)) {

@@ -1123,7 +1123,7 @@ const INTEGER_VALUE_BITS: Readonly<
   LWORD: { bits: 64, signed: false },
 };
 
-/** An index of a StoredPath: its value where constant, else the plain variable it is, if any. */
+/** An index of a StoredPath: its value where constant, else the text of the variable or member it is, if any. */
 interface StoredIndex {
   value?: bigint;
   name?: string;
@@ -1158,10 +1158,8 @@ function storedPath(
     for (const index of step.indices) {
       const inner = unparenthesized(index);
       const value = constant(index);
-      const name =
-        inner.kind === "VariableExpression" && accessSteps(inner).length === 0
-          ? inner.name.toUpperCase()
-          : undefined;
+      const read = storedPath(inner, constant);
+      const name = read?.text.includes("...") === false ? read.text : undefined;
       path.steps.push(
         value !== undefined ? { value } : name !== undefined ? { name } : {},
       );
@@ -1228,6 +1226,9 @@ const RAW_COUNT_TEMPORAL = new Set([
   "LDT",
   "LDATE_AND_TIME",
 ]);
+
+/** The types whose value is a character code. */
+const CHARACTERS = new Set(["CHAR", "WCHAR"]);
 
 /** NULL, in parentheses too. */
 function isNullLiteral(expr: Expression): boolean {
@@ -14312,6 +14313,8 @@ export class TypeChecker {
   private readonly forSteps = new WeakSet<Expression>();
   /** The start of a FOR written out: an integer of any type, graded by {@link gradeForBound}. */
   private readonly forStarts = new WeakSet<Expression>();
+  /** The bounds countOf made: graded as written before. */
+  private readonly forCounts = new WeakSet<Expression>();
   /** The start checked last, and what was reported before it. */
   private lastForStart:
     | { value: Expression; since: { errors: number; warnings: number } }
@@ -15255,6 +15258,108 @@ export class TypeChecker {
     return true;
   }
 
+  /** The type of a FOR bound that counts as its code or raw value beside an integer control variable, else "". */
+  private countedBase(bound: Expression, control: IECType | undefined): string {
+    const type = bound.resolvedType;
+    if (
+      control === undefined ||
+      control.typeKind === "enum" ||
+      this.integerOrBitBase(control) === undefined ||
+      type?.typeKind !== "elementary"
+    ) {
+      return "";
+    }
+    const base = canonicalElementaryName(
+      typeNameUtil(this.elementaryAliasBase(type)),
+    );
+    return CHARACTERS.has(base) ||
+      (RAW_COUNT_TEMPORAL.has(base) && !this.strict && !this.inOutErrors)
+      ? base
+      : "";
+  }
+
+  /** `bound` as the LINT it counts as. */
+  private countOf(bound: Expression, scope: Scope): Expression {
+    const base = canonicalElementaryName(
+      typeNameUtil(this.elementaryAliasBase(bound.resolvedType!)),
+    );
+    const { sourceSpan } = bound;
+    const call: FunctionCallExpression = {
+      kind: "FunctionCallExpression",
+      sourceSpan,
+      made: "node",
+      functionName: `${base}_TO_LINT`,
+      arguments: [
+        { kind: "Argument", sourceSpan, isOutput: false, value: bound },
+      ],
+    };
+    this.forCounts.add(call);
+    this.resolveExprType(call, scope);
+    return call;
+  }
+
+  /** The start of a FOR written out, where it is a character, a long time or a long date. */
+  private countForStart(stmt: AssignmentStatement, scope: Scope): void {
+    const { value, target } = stmt;
+    this.resolveExprType(value, scope);
+    if (this.isPointerValued(target, scope)) return;
+    const control = this.resolveExprType(target, scope);
+    if (this.countedBase(value, control) === "") return;
+    this.gradeForBound("start", value, value.resolvedType!, control!);
+    stmt.value = this.countOf(value, scope);
+    this.forStarts.add(stmt.value);
+    this.lastForStart!.value = stmt.value;
+  }
+
+  /** The end and the step of a FOR written out, as countForStart, in each place they stand. */
+  private countForBounds(
+    stmt: WhileStatement,
+    comparisons: readonly BinaryExpression[],
+    scope: Scope,
+  ): void {
+    const { target, end, step } = stmt.forLoop!;
+    if (this.isPointerValued(target, scope)) return;
+    const control = this.resolveExprType(target, scope);
+    this.resolveExprType(end, scope);
+    if (this.countedBase(end, control) !== "") {
+      this.gradeForBound("end", end, end.resolvedType!, control!);
+      for (const c of comparisons) {
+        if (this.forCounts.has(c.right)) continue;
+        this.resolveExprType(c.right, scope);
+        c.right = this.countOf(c.right, scope);
+      }
+    }
+    if (step === undefined) return;
+    this.resolveExprType(step, scope);
+    if (this.countedBase(step, control) === "") return;
+    const count = (e: Expression): Expression => {
+      if (this.forCounts.has(e)) return e;
+      this.resolveExprType(e, scope);
+      return this.countOf(e, scope);
+    };
+    const { condition } = stmt;
+    const upwards =
+      condition.kind === "BinaryExpression" &&
+      condition.forDirection === true &&
+      condition.left.kind === "BinaryExpression"
+        ? condition.left.left
+        : undefined;
+    if (upwards?.kind === "BinaryExpression") {
+      upwards.left = count(upwards.left);
+    }
+    const advance = stmt.body.at(-1);
+    const store =
+      advance?.kind === "IfStatement" && advance.forAdvance === true
+        ? advance.thenStatements[0]
+        : undefined;
+    if (
+      store?.kind === "AssignmentStatement" &&
+      store.value.kind === "BinaryExpression"
+    ) {
+      store.value.right = count(store.value.right);
+    }
+  }
+
   /** Warn of, or refuse, a start, end or step that is no integer the control variable of a FOR takes. */
   private gradeForBound(
     label: "start" | "end" | "step",
@@ -15263,6 +15368,7 @@ export class TypeChecker {
     ctrlType: IECType,
   ): void {
     const base = this.elementaryAliasBase(boundType);
+    if (this.forCounts.has(bound)) return;
     const ctrlBase = this.integerOrBitBase(ctrlType);
     const noInteger =
       ctrlBase !== undefined &&
@@ -15811,6 +15917,8 @@ export class TypeChecker {
     valueType: IECType,
     value: Expression,
   ): void {
+    // The start or step of a FOR is any integer
+    if (this.forStarts.has(value) || this.forSteps.has(value)) return;
     const base = this.enumBaseElementary(valueType);
     const to = this.integerOrBitBase(targetType);
     const bits = to === undefined ? undefined : this.elementaryTypes[to];
@@ -28964,6 +29072,7 @@ export class TypeChecker {
             since: this.reportedSoFar(),
           };
         }
+        if (stmt.forStart === true) this.countForStart(stmt, scope);
         if (
           stmt.permissiveForEnd === true &&
           !this.permissiveForEndIsVariable(stmt.target, scope)
@@ -29877,13 +29986,33 @@ export class TypeChecker {
             }
             this.gradeForBound(label, bound, boundType, ctrlType);
           }
+          // The code of a CHAR above 127 is no negative number
+          if (ctrlType && level !== "pointer_to") {
+            const count = <T extends Expression | undefined>(
+              e: T,
+            ): T | Expression =>
+              e === undefined || !CHARACTERS.has(this.countedBase(e, ctrlType))
+                ? e
+                : this.countOf(e, scope);
+            stmt.start = count(stmt.start);
+            stmt.end = count(stmt.end);
+            if (stmt.step !== undefined) stmt.step = count(stmt.step);
+          }
           if (ctrlType && (level === "none" || level === "reference_to")) {
             this.warnEndlessFor(stmt, spelled, ctrlType, scope, stmt);
           }
         }
-        this.refuseLoopOutsideSubrange(stmt, scope);
+        const control: VariableExpression = {
+          kind: "VariableExpression",
+          sourceSpan: stmt.sourceSpan,
+          name: stmt.controlVariable,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+        };
+        this.refuseLoopOutsideSubrange(stmt, control, scope);
         this.checkLoopBody(stmt.body, scope);
-        this.checkForAlterations(stmt, scope);
+        this.checkForAlterations(stmt, control, scope);
         break;
       }
 
@@ -29914,6 +30043,7 @@ export class TypeChecker {
               this.forSteps.add(store.value);
             }
           }
+          this.countForBounds(stmt, comparisons, scope);
           // The end is graded below, as that of a plain variable
           for (const c of comparisons) this.mixedSignCompareReported.add(c);
         }
@@ -29935,7 +30065,21 @@ export class TypeChecker {
           this.gradeWrittenBound("end", end, control, beforeCondition);
         }
         this.validateCondition(condType, stmt.condition);
+        const loop =
+          stmt.forLoop !== undefined &&
+          hasFeature(this.features, FEATURES.for_any_variable)
+            ? stmt.forLoop
+            : undefined;
+        if (loop !== undefined) {
+          this.refuseLoopOutsideSubrange(loop, loop.target, scope, true);
+        }
         this.checkLoopBody(stmt.body, scope);
+        if (loop !== undefined) {
+          const body = stmt.body.filter(
+            (s) => s.kind !== "IfStatement" || s.forAdvance !== true,
+          );
+          this.checkForAlterations({ ...loop, body }, loop.target, scope);
+        }
         break;
       }
 
@@ -30885,10 +31029,20 @@ export class TypeChecker {
    * assigns that parameter. A warning, an error under iec-3 and --strict;
    * under iec-3 it replaces the Ed. 3 warning at the same place.
    */
-  private checkForAlterations(stmt: ForStatement, scope: Scope): void {
+  private checkForAlterations(
+    stmt: Pick<ForStatement, "start" | "end" | "step" | "body">,
+    target: VariableExpression,
+    scope: Scope,
+  ): void {
     const constant = (e: Expression): bigint | undefined =>
       this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope);
-    const control = stmt.controlVariable.toUpperCase();
+    // Undefined where it is reached through a pointer
+    const controlPath = storedPath(target, constant);
+    const control = controlPath?.text;
+    const anyValue = (): boolean => true;
+    const isControl = (path: StoredPath): boolean =>
+      controlPath !== undefined &&
+      pathsOverlap(path, controlPath, anyValue) === "yes";
     const reads: StoredPath[] = [];
     for (const bound of [stmt.end, stmt.step]) {
       if (bound === undefined) continue;
@@ -30905,7 +31059,7 @@ export class TypeChecker {
           }
         }
         const path = storedPath(node as Expression, constant);
-        if (path !== undefined && path.root !== control) reads.push(path);
+        if (path !== undefined && !isControl(path)) reads.push(path);
         return undefined;
       });
     }
@@ -30913,26 +31067,26 @@ export class TypeChecker {
     const start = constant(stmt.start);
     const step = stmt.step === undefined ? 1n : constant(stmt.step);
     const counts = (index: StoredIndex, value: bigint): boolean =>
+      control === undefined ||
       index.name !== control ||
       start === undefined ||
       step === undefined ||
       (step >= 0n ? value >= start : value <= start);
     const reported = new Set<string>();
     const report = (
-      altered: { name: string; certain: boolean },
+      altered: { name: string; certain: boolean; control?: true },
       node: { sourceSpan: SourceSpan },
     ): void => {
       const site = `${node.sourceSpan.startLine}:${node.sourceSpan.startCol}`;
       if (reported.has(site)) return;
       reported.add(site);
-      const isControl = altered.name === control;
-      const message = isControl
-        ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
+      const message = altered.control
+        ? `The FOR loop alters its control variable '${forTargetText(target)}' (IEC 61131-3 7.3.3.4.2)`
         : `The FOR loop ${altered.certain ? "alters" : "may alter"} '${altered.name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
       const span = node.sourceSpan;
       if (altered.certain && (this.strict || this.inOutErrors)) {
         this.addError(message, span.startLine, span.startCol, span.file);
-        if (isControl) {
+        if (altered.control) {
           this.forAlterationSites.add(
             `${span.file ?? ""}:${span.startLine}:${span.startCol}`,
           );
@@ -30949,9 +31103,11 @@ export class TypeChecker {
     /** What a store to `path` alters: the control variable or a read of the bounds. */
     const alters = (
       path: StoredPath | undefined,
-    ): { name: string; certain: boolean } | undefined => {
+    ): { name: string; certain: boolean; control?: true } | undefined => {
       if (path === undefined) return undefined;
-      if (path.root === control) return { name: control, certain: true };
+      if (isControl(path)) {
+        return { name: path.text, certain: true, control: true };
+      }
       let possible: string | undefined;
       for (const read of reads) {
         const overlap = pathsOverlap(read, path, counts);
@@ -32834,24 +32990,24 @@ export class TypeChecker {
    * The constant start of a FOR over a subrange, and a constant end the body
    * sees a value at or before that lies outside (`2 TO 10 BY 7` sees 2 and 9).
    */
-  private refuseLoopOutsideSubrange(stmt: ForStatement, scope: Scope): void {
-    const control: VariableExpression = {
-      kind: "VariableExpression",
-      sourceSpan: stmt.sourceSpan,
-      name: stmt.controlVariable,
-      subscripts: [],
-      fieldAccess: [],
-      isDereference: false,
-    };
+  private refuseLoopOutsideSubrange(
+    stmt: Pick<ForStatement, "start" | "end" | "step">,
+    control: VariableExpression,
+    scope: Scope,
+    /** The start is a store of its own, checked there. */
+    startChecked = false,
+  ): void {
     const type =
       this.accessedDeclaredType(control, scope) ??
-      this.resultVariableType(stmt.controlVariable);
+      this.resultVariableType(control.name);
     const range = subrangeBounds(
       type?.name,
       (upper) => this.symbolTables.lookupType(upper)?.declaration,
     );
     if (range === undefined) return;
-    this.refuseOutsideSubrange(type, control, stmt.start, scope);
+    if (!startChecked) {
+      this.refuseOutsideSubrange(type, control, stmt.start, scope);
+    }
     const constant = (e: Expression): bigint | undefined =>
       foldIntegerConstant(e, scope, true);
     const step = stmt.step === undefined ? 1n : constant(stmt.step);

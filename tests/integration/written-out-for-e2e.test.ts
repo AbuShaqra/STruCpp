@@ -154,9 +154,9 @@ describe("the step of a FOR written out", () => {
   const program = (type: string, header: string): string =>
     `TYPE AL : USINT; SR : USINT(0..10); E : (A0, B0, C0, D0); S : STRUCT u : ${type}; END_STRUCT END_TYPE
 PROGRAM Main
-VAR s : S; ar : ARRAY[0..1] OF ${type}; p : POINTER TO ${type}; b : INT := -1; d : DINT := 1; END_VAR
+VAR s : S; ar : ARRAY[0..1] OF ${type}; p : POINTER TO ${type}; b : INT := -1; d : DINT := 1; n : INT; END_VAR
 p := ADR(s.u);
-FOR ${header} DO b := b; END_FOR
+FOR ${header} DO n := n; END_FOR
 END_PROGRAM
 `;
   it.each([
@@ -183,7 +183,7 @@ END_PROGRAM
     expect(
       messages(
         program("USINT", "s.u := 1 TO 3").replace(
-          "b := b;",
+          "n := n;",
           "ar[0] := s.u + b;",
         ),
       ),

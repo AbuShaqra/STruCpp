@@ -579,7 +579,7 @@ describe('Error Handling Tests', () => {
       const result = compile(source);
       expect(result.success).toBe(true);
       // Bit write: read-modify-write happens inside one lock (atomic).
-      expect(result.cppCode).toMatch(/C->with_lock\(\[&\]\(auto\* __glk\)\{ \(\*__glk\)\.CW = \(\(\*__glk\)\.CW & ~\(1ULL << 3\)\)/);
+      expect(result.cppCode).toMatch(/C->with_lock\(\[&\]\(auto\* __glk\)\{ \{ auto& __bv = \(\*__glk\)\.CW; __bv = \(__bv & ~\(1ULL << 3\)\)/);
       // Bit read: extracted inside the lock.
       expect(result.cppCode).toMatch(/C->with_lock\(\[&\]\(auto\* __glk\)\{ return static_cast<bool>\(\(static_cast<uint64_t>\(\(\*__glk\)\.CW\) >> 5\) & 1\)/);
     });

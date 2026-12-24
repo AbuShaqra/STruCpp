@@ -27,7 +27,8 @@ import type { ReferenceKind } from "../frontend/ast.js";
  * compiler that knows it (present, possibly empty, when known): it reads or
  * writes other state (a global, through a pointer), or (a METHOD) writes its
  * own instance. Absent in older archives: a consumer then assumes what it
- * did before (parameters only, unless a pointer is passed).
+ * did before (parameters only, unless a pointer is passed), and of an accessor
+ * that it writes its instance.
  */
 export interface LibraryEffects {
   reads?: true;

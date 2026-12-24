@@ -219,7 +219,7 @@ END_PROGRAM
         );
         expect(callsUnderLock(r.cppCode, "GQ", /TICK\(\)/)).toBe(false);
         // A bit of a shared element: read and written under its lock
-        expect(r.cppCode).toMatch(/GBITS->with_lock\([^;]*<< 5/);
+        expect(r.cppCode).toMatch(/GBITS->with_lock\([^;]*; __bv = [^;]*<< 5/);
         expect(callsUnderLock(r.cppCode, "GA", /TICK\(\)/)).toBe(false);
       });
 
