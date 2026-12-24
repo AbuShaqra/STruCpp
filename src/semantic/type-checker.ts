@@ -27285,6 +27285,13 @@ export class TypeChecker {
           value.sourceSpan.startCol,
           value.sourceSpan.file,
         );
+        // C++ has no conversion from the nanoseconds of an LTIME literal
+        if (
+          this.elementaryAliasName(tName) === "TIME" &&
+          this.elementaryAliasName(vName) === "LTIME"
+        ) {
+          this.convertLtimeInPlace(value);
+        }
         return;
       }
       this.addError(

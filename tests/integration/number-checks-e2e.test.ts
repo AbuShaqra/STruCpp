@@ -193,3 +193,42 @@ FUNCTION F : INT VAR_INPUT x : INT((1 + 1)..5); END_VAR F := x; END_FUNCTION`;
     );
   });
 });
+
+describe("an LTIME passed to a TIME input", () => {
+  const units = `
+TYPE A : TIME; END_TYPE
+FUNCTION F : TIME VAR_INPUT x : TIME; y : A; END_VAR F := x + y; END_FUNCTION
+FUNCTION_BLOCK FB VAR_INPUT x : TIME; END_VAR VAR_OUTPUT y : TIME; END_VAR
+  METHOD PUBLIC M : TIME VAR_INPUT x : TIME; END_VAR M := x; END_METHOD
+  y := x; END_FUNCTION_BLOCK`;
+  it.runIf(hasGpp)("is converted", () => {
+    expect(
+      values(
+        program(
+          "r : ARRAY[0..5] OF LINT; l : LTIME := LTIME#3s; f1 : FB;",
+          `r[0] := TIME_TO_LINT(F(LTIME#5s, LTIME#1s));
+           r[1] := TIME_TO_LINT(F(y := LTIME#5s, x := T#1s));
+           r[2] := TIME_TO_LINT(F((LTIME#5s), l));
+           r[3] := TIME_TO_LINT(F(l + LTIME#1s, LTIME#1s * 2));
+           f1(x := LTIME#7s); r[4] := TIME_TO_LINT(f1.y);
+           r[5] := TIME_TO_LINT(f1.M(LTIME#8s));`,
+          units,
+        ),
+        6,
+      ),
+    ).toEqual(["6000", "6000", "8000", "6000", "7000", "8000"]);
+  });
+
+  it("warns once per argument, and is an error under iec-3", () => {
+    const source = program("t : TIME;", "t := F(LTIME#5s, T#1s);", units);
+    expect(messages(source)).toEqual({
+      errors: [],
+      warnings: [
+        "Cannot pass LTIME to an input of type TIME without a conversion; use LTIME_TO_TIME",
+      ],
+    });
+    expect(messages(source, { dialect: "iec-3" }).errors).toEqual([
+      "Cannot assign LTIME to TIME",
+    ]);
+  });
+});
