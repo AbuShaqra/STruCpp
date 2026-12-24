@@ -187,7 +187,9 @@ export function staleFbInitReads(
         (r) =>
           r.global !== reader.global &&
           !storesOf(reader.decl).some((s) => maybeOverlaps(s, r)) &&
-          !storesInto(r.global).some((e) => e.at < i && maybeOverlaps(e.store, r)),
+          !storesInto(r.global).some(
+            (e) => e.at < i && maybeOverlaps(e.store, r),
+          ),
       );
       if (read.length === 0 && members.length === 0) return;
       const later = [
