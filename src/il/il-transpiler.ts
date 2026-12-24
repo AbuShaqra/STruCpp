@@ -8,7 +8,7 @@
  */
 
 import type { ILTranspileResult, POURegion } from "./il-types.js";
-import { extractPOURegions, maskBlockComments } from "./il-detector.js";
+import { extractPOURegions, maskComments } from "./il-detector.js";
 import { parseILBody } from "./il-parser.js";
 import {
   convertILToST,
@@ -61,7 +61,7 @@ export function transpileILSource(
   // Rebuild the source, replacing IL bodies with ST equivalents.
   // Process regions in reverse order so offsets remain valid.
   let result = source;
-  const uncommented = maskBlockComments(source);
+  const uncommented = maskComments(source);
   const operandOrigins: NonNullable<ILTranspileResult["operandOrigins"]> = [];
   const ilLabels: NonNullable<ILTranspileResult["ilLabels"]> = [];
 
@@ -82,12 +82,11 @@ export function transpileILSource(
       errors.push(entry);
     }
 
-    if (parseResult.instructions.length === 0) continue;
-
     // Convert to ST
     const convertResult = convertILToST(
       parseResult.instructions,
       parseResult.hasControlFlow,
+      parseResult.endLabels,
     );
     for (const err of convertResult.errors) {
       const entry: ILTranspileResult["errors"][number] = {
@@ -228,15 +227,11 @@ function takeOrigins(
 
 /**
  * The offset of `operand` in IL source line `line`: after its label and its
- * operator, on word boundaries, outside comments (an inline function call
- * names itself as the operator); -1 when it is not there.
+ * operator, on word boundaries (an inline function call names itself as the
+ * operator); -1 when it is not there. Comments of `line` are blanked.
  */
 function ilOperandOffset(line: string, operand: string): number {
-  // Comments blanked, offsets kept
-  const code = line
-    .replace(/\(\*.*?\*\)/g, (c) => " ".repeat(c.length))
-    .replace(/\/\/.*$/, (c) => " ".repeat(c.length))
-    .toUpperCase();
+  const code = line.toUpperCase();
   const label = /^\s*[A-Z_][A-Z0-9_]*\s*:(?!=)/.exec(code)?.[0].length ?? 0;
   const operator =
     /^\s*[A-Z_][A-Z0-9_]*/.exec(code.slice(label))?.[0].length ?? 0;

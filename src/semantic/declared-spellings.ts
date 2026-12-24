@@ -71,6 +71,60 @@ export interface SpellingContext {
   rootKind?: (upper: string) => "user" | "library" | "unknown";
   /** A name as a library declares it, when its archive has the source or records it. */
   librarySpelling?: (upper: string) => string | null | undefined;
+  /** A member or parameter as the library declaring its POU or TYPE spells it. */
+  libraryMemberSpelling?: (pou: string, member: string) => string | undefined;
+}
+
+/** What one library's archive has of the spellings of its declarations. */
+export interface LibrarySpellingSource {
+  /** Upper-cased names of its FUNCTIONs, FUNCTION_BLOCKs, TYPEs and INTERFACEs. */
+  pous: ReadonlySet<string>;
+  /** Its ST source texts. */
+  sources: readonly string[];
+  /** Manifest `spellings`. */
+  recorded?: Readonly<Record<string, string>>;
+}
+
+/** The text of the POU, STRUCT or enumeration `upper` in a library's source. */
+function declarationText(source: string, upper: string): string | undefined {
+  const masked = maskCommentsAndStrings(source);
+  const pou = new RegExp(
+    `\\b(FUNCTION_BLOCK|FUNCTION|INTERFACE)\\s+(?:(?:ABSTRACT|FINAL|PUBLIC|INTERNAL)\\s+)*${upper}\\b`,
+    "i",
+  ).exec(masked);
+  const type = new RegExp(
+    `\\b${upper}\\s*(?:EXTENDS\\s+[\\w.]+\\s*)?:\\s*(STRUCT\\b|UNION\\b|\\()`,
+    "i",
+  ).exec(masked);
+  const found = pou ?? type;
+  if (found === null) return undefined;
+  const end = found[1] === "(" ? ")" : `END_${found[1]!.toUpperCase()}`;
+  const at = masked.toUpperCase().indexOf(end, found.index);
+  return at < 0 ? undefined : source.slice(found.index, at + end.length);
+}
+
+/** The spelling of `member` of the declaration `pou`, by the library that has it. */
+function memberSpelling(
+  libraries: readonly LibrarySpellingSource[],
+  pou: string,
+  member: string,
+): string | undefined {
+  for (const { pous, sources, recorded } of libraries) {
+    if (!pous.has(pou)) continue;
+    for (const source of sources) {
+      const text = declarationText(source, pou);
+      if (text === undefined) continue;
+      const own = sourceIdentifierSpellings(text).get(member);
+      if (own !== undefined) return own.spelling;
+    }
+    // An inherited member, or an archive without sources
+    const any = mergedSpellings(
+      sources.map(sourceIdentifierSpellings),
+      (upper) => upper === member,
+    ).get(member);
+    return any ?? recorded?.[member];
+  }
+  return undefined;
 }
 
 /**
@@ -300,6 +354,8 @@ export function declaredSpellings(
   libraryPous: ReadonlySet<string> = new Set(),
   /** Manifest `spellings` of the libraries whose archive carries no ST source. */
   recordedSpellings: ReadonlyArray<Readonly<Record<string, string>>> = [],
+  /** Each library's own spellings, in load order. */
+  libraries: readonly LibrarySpellingSource[] = [],
 ): SpellingContext {
   const names = unitDeclaredNames(unit);
   const userMembers = new Set<string>();
@@ -377,6 +433,8 @@ export function declaredSpellings(
       }
       return librarySpellingMap().get(upper);
     },
+    libraryMemberSpelling: (pou, member) =>
+      memberSpelling(libraries, pou, member),
   };
   byUnit.set(unit, context);
   return context;
@@ -426,12 +484,15 @@ export function testFileSpellings(
     ...(base?.librarySpelling !== undefined
       ? { librarySpelling: base.librarySpelling }
       : {}),
+    ...(base?.libraryMemberSpelling !== undefined
+      ? { libraryMemberSpelling: base.libraryMemberSpelling }
+      : {}),
   };
 }
 
-/** A quoted name: dotted and indexed paths (`'A.B'`, `'A[1].B'`). */
+/** A quoted name: dotted and indexed paths (`'A.B'`, `'A[1].B'`), or a call of one (`'M(...)'`). */
 const QUOTED_NAME =
-  /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+)|\[[^\]'\n]*\])*)'/g;
+  /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+)|\[[^\]'\n]*\])*(?:\(\.\.\.\))?)'/g;
 
 /** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
 const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
@@ -515,11 +576,17 @@ export function withDeclaredSpelling(
   );
 }
 
+/** The inputs a call leaves out: only a library POU's or standard function's are spelled here. */
+const MISSING_INPUTS =
+  /^'[^'\n]*' is missing required inputs?: ([^;\n]+)(?:; this compiler does not fill \{[^}\n]*\} inputs \(([^)\n]*)\))?/d;
+
 /**
  * Messages that name types or declarations unquoted: each group is a part
  * whose words are names (the assigned and target types; a cycle's path).
  */
 const BARE_NAME_PARTS: readonly RegExp[] = [
+  /^Operator '[^'\n]+' does not apply to (.+?)(?=;|$)/d,
+  /^\S+ cannot order values of (.+?);/d,
   /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
   /^FOR control variable '[^'\n]*' must be an integer type, got (?:REF_TO )?(.+)$/d,
   /^Cannot store (.+?) in a variable of type (.+?)(?=;|$)/d,
@@ -529,6 +596,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /; compare their addresses instead: (.+)$/d,
   /^Cannot compare (.+?) with (.+?): the targets are unrelated types$/d,
   /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
+  MISSING_INPUTS,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
 
@@ -1000,10 +1068,26 @@ export function respellDiagnostics(
       }
       return context?.librarySpelling?.(upper);
     };
+    /** `member` as the library POU or standard function `pou` spells it. */
+    const memberOf = (pou: string, member: string): string | undefined => {
+      const upper = pou.toUpperCase();
+      return context?.isLibraryMember(upper, member) === true
+        ? (context.libraryMemberSpelling?.(upper, member) ??
+            context.librarySpelling?.(member) ??
+            member)
+        : undefined;
+    };
     const bare = bareNameParts(d.message);
     if (bare.length > 0 && context !== undefined) {
+      const pous = quotedHeads(d.message);
       d.message = withBareSpellings(d.message, bare, {
-        get: declaredOf,
+        get: (upper) => {
+          for (const pou of pous) {
+            const member = memberOf(pou, upper);
+            if (member !== undefined) return member;
+          }
+          return MISSING_INPUTS.test(d.message) ? undefined : declaredOf(upper);
+        },
       });
     }
     const arrays = context !== undefined ? arrayTypeParts(d.message) : [];
@@ -1058,9 +1142,8 @@ export function respellDiagnostics(
     if (context !== undefined) {
       for (const pou of heads) {
         for (const member of heads) {
-          if (member !== pou && context.isLibraryMember(pou, member)) {
-            extra.set(member, context.librarySpelling?.(member) ?? member);
-          }
+          const spelled = member !== pou ? memberOf(pou, member) : undefined;
+          if (spelled !== undefined) extra.set(member, spelled);
         }
       }
     }
@@ -1093,6 +1176,12 @@ export function respellDiagnostics(
             (written !== written.toUpperCase() || declared == null)
           ) {
             return written;
+          }
+          // Libraries spell it differently and the message names none: as written there
+          if (declared === null && ownSpellings?.get(upper) === undefined) {
+            const at =
+              file !== undefined ? lines?.line(file, d.line) : undefined;
+            return writtenOnLine(upper, at, d.column);
           }
           return declared;
         },

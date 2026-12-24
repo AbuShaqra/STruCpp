@@ -291,7 +291,7 @@ END_TEST`,
       `12: MOCK ${wants}; 'itf' is an INTERFACE variable`,
       "13: PROGRAM M has no variable 'NOPE'",
       `14: MOCK_VERIFY_CALLED ${wants}; 'f.v' is of type INT`,
-      "15: 'Fun' names a function; call it with 'FUN(...)'",
+      "15: 'Fun' names a function; call it with 'Fun(...)'",
       `16: MOCK_VERIFY_CALL_COUNT ${wants}; 's' is a STRUCT`,
     ]);
   });

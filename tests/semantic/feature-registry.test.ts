@@ -100,6 +100,7 @@ const EXPECTED_FEATURE_IDS = [
   "sizeof_bounds",
   "string_length_expressions",
   "same_width_comparison",
+  "unsigned_arithmetic",
   "unsigned_abs",
   "action_override",
   "enum_as_number",
@@ -115,6 +116,9 @@ const EXPECTED_FEATURE_IDS = [
   "duration_unit_fractions",
   "no_negated_outputs",
   "plain_en_eno",
+  "property_over_method",
+  "no_new_user_type_arrays",
+  "fb_exit",
 ];
 
 const DEFAULT_FEATURE_IDS = [

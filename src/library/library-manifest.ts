@@ -50,6 +50,8 @@ export interface LibraryFunctionEntry {
   fbInitReads?: string[];
   /** Return type name (concrete IEC type or generic — see above); absent for a FUNCTION without a result. */
   returnType?: string;
+  /** The interface inputs, in upper case, whose instance an interface result may refer to. Absent when none and in older archives. */
+  resultRefersTo?: string[];
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
   returnMaxLength?: number | string;
   /** A POINTER TO, REF_TO or REFERENCE TO result (`returnType` is its target); absent in older archives, a REFERENCE TO in more of them. */
@@ -224,6 +226,8 @@ export interface LibraryMethodEntry {
   effects?: LibraryEffects;
   /** Return type (its `name` is the method's); absent for a method without one. */
   returnType?: LibraryVarType;
+  /** As in `LibraryFunctionEntry`; `THIS` is the block's own instance or a member of it. */
+  resultRefersTo?: string[];
   /** VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT parameters in declaration order (the C++ parameter order). */
   parameters: Array<
     LibraryVarType & {
@@ -253,6 +257,8 @@ export interface LibraryPropertyEntry {
   name: string;
   /** Property type (its `name` is the property's). */
   type: LibraryVarType;
+  /** As in `LibraryMethodEntry`, for GET. */
+  resultRefersTo?: string[];
   /** The property has a GET accessor. */
   get?: true;
   /** The property has a SET accessor. */
@@ -381,6 +387,12 @@ export interface LibraryFBEntry {
    * body and `__NEW` for its start-up FB_init work (upper-case keys).
    */
   fbInitCodeReads?: Record<string, string[]>;
+  /**
+   * Its C++ class defines or inherits `__fb_exit_all`, which runs the FB_exit
+   * of an instance `__DELETE` frees (the library was compiled with the feature
+   * fb_exit). Optional, like {@link fbInit}.
+   */
+  fbExit?: true;
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -444,6 +456,8 @@ export interface LibraryTypeEntry {
    * `__fb_init_struct` runs. Absent in older archives.
    */
   fbInit?: boolean;
+  /** As {@link LibraryFBEntry.fbExit}, for a STRUCT that holds such instances. */
+  fbExit?: true;
   /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
   fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
@@ -566,6 +580,10 @@ export interface LibraryGlobalEntry {
   elementMaxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
+  /** The global variable list that declares it, which qualifies it (`LIST.x`); absent in older archives. */
+  list?: string;
+  /** Its name in that list, when `name` is not it (`LIST__X`). */
+  listVariable?: string;
   /**
    * An integer CONSTANT's value, when its initial value folds to one (a
    * consumer's ARRAY bounds, subranges and CASE labels may name it); absent

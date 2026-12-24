@@ -173,6 +173,9 @@ export interface CompileOptions {
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
 
+  /** With `libraryName`: the ST namespace its sources may qualify its own names by. */
+  libraryStNamespace?: string;
+
   /**
    * Keep each POU's declared name in the C++ even when it collides with a
    * runtime function (normally emitted as `NAME_`). The library compiler sets
@@ -354,6 +357,9 @@ export interface CompileResult {
 
   /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
+
+  /** With emitChunkMarkers and feature fb_exit: the FUNCTION_BLOCKs and STRUCTs (upper case) with FB_exit work, manifest `fbExit`. */
+  fbExitTypes?: Set<string>;
 
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;

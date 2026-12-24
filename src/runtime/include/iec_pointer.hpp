@@ -168,6 +168,15 @@ template<typename U> struct ref_target<IEC_REFERENCE_TO<U>> { using type = IEC_R
 template<typename U> struct ref_target<IEC_Ptr<U>> { using type = IEC_Ptr<U>; };
 template<typename U> struct ref_target<IEC_RAW<U>> { using type = U; };
 
+/**
+ * X is the raw value a variable of type Target holds (INT_t and IECVar<INT_t>,
+ * IECString<N> and IECStringVar<N>), as an alias TYPE's variable is held.
+ */
+template<typename X, typename Target>
+struct raw_storage_of
+    : std::integral_constant<bool, !std::is_same<X, Target>::value &&
+                                       std::is_same<typename value_target<X>::type, Target>::value> {};
+
 /** The value a REFERENCE TO or REF_TO T reads and writes: T, or U for IEC_RAW<U>. */
 template<typename T> struct ref_value { using type = T; };
 template<typename U> struct ref_value<IEC_RAW<U>> { using type = U; };
@@ -244,6 +253,12 @@ public:
                                          std::is_convertible<P, pointer_type>::value,
                                      int>::type = 0>
     IEC_REF_TO(P p) noexcept : ptr_(p) {}
+
+    /** `ADR(a)` of a variable held raw (`TYPE AI : INT`): the variable a REF_TO points at. */
+    template<typename X,
+             typename std::enable_if<detail::raw_storage_of<X, target_type>::value,
+                                     int>::type = 0>
+    IEC_REF_TO(X* p) noexcept : ptr_(p == nullptr ? nullptr : &iec_var_at(*p)) {}
 
     /**
      * Constructor from nullptr (NULL)
@@ -387,6 +402,15 @@ public:
      */
     IEC_REF_TO& operator=(pointer_type p) noexcept {
         set(p);
+        return *this;
+    }
+
+    /** `q := ADR(a)` of a variable held raw, as the constructor above. */
+    template<typename X,
+             typename std::enable_if<detail::raw_storage_of<X, target_type>::value,
+                                     int>::type = 0>
+    IEC_REF_TO& operator=(X* p) noexcept {
+        set(p == nullptr ? nullptr : &iec_var_at(*p));
         return *this;
     }
 

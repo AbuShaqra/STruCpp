@@ -25,6 +25,7 @@ import {
   libraryConstantTable,
   libraryEnumValueTable,
   resolveArrayBounds,
+  signRules,
 } from "./array-bounds.js";
 import { FEATURES } from "../dialect/features.js";
 import { featureRefusalMessage, hasFeature } from "../dialect/gates.js";
@@ -241,6 +242,9 @@ export function resolveTestFileArrayBounds(
               libraries,
               defaultStringLength(options.features),
             ),
+      ...(options.features === undefined
+        ? {}
+        : { signs: signRules(options.features, options.strict === true) }),
     },
   );
   testFile.boundsResolved = true;

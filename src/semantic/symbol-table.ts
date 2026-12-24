@@ -108,6 +108,8 @@ export interface VariableSymbol extends BaseSymbol {
   libraryFbInit?: true;
   /** That FB_init work changes nothing that is read of the instance. */
   libraryFbInitUnread?: true;
+  /** A library's global whose name is `LIST__X`: `LIST.X`, as messages show it. */
+  libraryListName?: string;
   /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
   isInOutConstant?: true;
 }
@@ -203,6 +205,10 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   fbInitUnknown?: true;
   /** A library FB: the global instances with FB_init work creating an instance reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
+  /** A library FB whose C++ class has `__fb_exit_all` (manifest `fbExit`). */
+  fbExit?: true;
+  /** A library FB whose archive lists a METHOD named FB_exit, recorded or not. */
+  fbExitMethod?: true;
   /** A library FB's own METHODs as declarations without bodies, parsed on first call from archives that list them. */
   libraryMethods?: () => MethodDeclaration[] | undefined;
   /** A library FB whose archive records every written STRING length. */

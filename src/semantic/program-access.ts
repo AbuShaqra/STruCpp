@@ -13,7 +13,8 @@
  * generators ask which programs are reached, so both read the same answer.
  *
  * A name declared in the POU (a variable `PRG_A`) shadows the program and is
- * not a reach. Uses inside the program itself (its body, methods and actions)
+ * not a reach; neither is a call of the block's own METHOD or ACTION, a use of
+ * its own PROPERTY or of the enclosing METHOD's result. Uses inside the program itself (its body, methods and actions)
  * are not reaches either.
  */
 
@@ -23,6 +24,7 @@ import type {
   CompilationUnit,
   Expression,
   ForStatement,
+  FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodCallExpression,
   MethodDeclaration,
@@ -67,6 +69,38 @@ interface PouCode {
   ownProgram: string | undefined;
   blocks: readonly VarBlock[];
   bodies: readonly Statement[][];
+  /** Upper-case names besides variables that hide a PROGRAM: PROPERTYs, the result. */
+  values?: ReadonlySet<string>;
+  /** Upper-case names of the METHODs and ACTIONs a bare call names first. */
+  methods?: ReadonlySet<string>;
+}
+
+/** Upper-case names of a block's own and inherited METHODs (ACTIONs too) and PROPERTYs. */
+export function blockMemberNames(
+  ast: CompilationUnit,
+  block: string,
+): { methods: Set<string>; properties: Set<string> } {
+  const methods = new Set<string>();
+  const properties = new Set<string>();
+  const seen = new Set<string>();
+  let current: string | undefined = block.toUpperCase();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const name: string = current;
+    const fb: FunctionBlockDeclaration | undefined = ast.functionBlocks.find(
+      (f) => f.name.toUpperCase() === name,
+    );
+    for (const m of [...(fb?.methods ?? []), ...(fb?.actions ?? [])]) {
+      methods.add(m.name.toUpperCase());
+    }
+    for (const p of fb?.properties ?? []) properties.add(p.name.toUpperCase());
+    for (const m of fb?.libraryBaseMembers?.methods ?? []) methods.add(m);
+    for (const p of fb?.libraryBaseMembers?.properties ?? []) {
+      properties.add(p);
+    }
+    current = fb?.extends?.toUpperCase();
+  }
+  return { methods, properties };
 }
 
 /** Upper-case names declared in `blocks`. */
@@ -80,17 +114,32 @@ function declaredNames(blocks: readonly VarBlock[]): Set<string> {
   return names;
 }
 
+/** The name a METHOD's result is assigned through, when it has a result. */
+function resultName(method: MethodDeclaration): Set<string> {
+  return new Set(
+    method.returnType === undefined ? [] : [method.name.toUpperCase()],
+  );
+}
+
 /** Every body in the unit, with the names it declares. */
 function pouCode(ast: CompilationUnit): PouCode[] {
   const out: PouCode[] = [];
   for (const prog of ast.programs) {
     const own = prog.name.toUpperCase();
-    out.push({ ownProgram: own, blocks: prog.varBlocks, bodies: [prog.body] });
+    const calls = new Set(prog.methods.map((m) => m.name.toUpperCase()));
+    out.push({
+      ownProgram: own,
+      blocks: prog.varBlocks,
+      bodies: [prog.body],
+      methods: calls,
+    });
     for (const method of prog.methods) {
       out.push({
         ownProgram: own,
         blocks: [...prog.varBlocks, ...method.varBlocks],
         bodies: [method.body],
+        values: resultName(method),
+        methods: calls,
       });
     }
   }
@@ -116,19 +165,34 @@ function pouCode(ast: CompilationUnit): PouCode[] {
       seen.add(cur);
       chain.push(...(fbs.get(cur)?.varBlocks ?? []));
     }
-    out.push({ ownProgram: undefined, blocks: chain, bodies: [fb.body] });
+    const { methods, properties } = blockMemberNames(ast, fb.name);
+    out.push({
+      ownProgram: undefined,
+      blocks: chain,
+      bodies: [fb.body],
+      values: properties,
+      methods,
+    });
     for (const method of fb.methods) {
       out.push({
         ownProgram: undefined,
         blocks: [...chain, ...method.varBlocks],
         bodies: [method.body],
+        values: new Set([...properties, ...resultName(method)]),
+        methods,
       });
     }
     for (const prop of fb.properties) {
       const bodies = [prop.getter, prop.setter].filter(
         (b): b is Statement[] => b !== undefined,
       );
-      out.push({ ownProgram: undefined, blocks: chain, bodies });
+      out.push({
+        ownProgram: undefined,
+        blocks: chain,
+        bodies,
+        values: properties,
+        methods,
+      });
     }
   }
   return out;
@@ -184,6 +248,7 @@ export function findProgramReaches(ast: CompilationUnit): ProgramReach[] {
     const target = (name: string): string | undefined => {
       const upper = name.toUpperCase();
       if (!programs.has(upper) || shadowed.has(upper)) return undefined;
+      if (pou.values?.has(upper) === true) return undefined;
       return upper === pou.ownProgram ? undefined : upper;
     };
     const written = writtenExpressions(pou.bodies);
@@ -236,7 +301,7 @@ export function findProgramReaches(ast: CompilationUnit): ProgramReach[] {
               }
             } else if (parts.length === 1) {
               const program = target(call.functionName);
-              if (program !== undefined) {
+              if (program !== undefined && pou.methods?.has(program) !== true) {
                 reaches.push({
                   kind: "call",
                   program,

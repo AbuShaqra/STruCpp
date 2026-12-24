@@ -785,7 +785,7 @@ export function withoutParentheses(e: Expression): Expression {
   return inner;
 }
 
-/** Whether `expr` is a division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
+/** Whether `expr` is a product or division of mixed signs (`divideAs`), or integer arithmetic on one: a LINT in C++. */
 export function dividesMixedSigns(expr: Expression): boolean {
   switch (expr.kind) {
     case "ParenthesizedExpression":
@@ -808,6 +808,14 @@ export function dividesMixedSigns(expr: Expression): boolean {
   }
 }
 
+/** Whether `expr` is arithmetic of narrow unsigned types computed as UDINT (feature unsigned_arithmetic). */
+export function isNarrowUnsigned(expr: Expression): boolean {
+  const inner = withoutParentheses(expr);
+  return (
+    inner.kind === "BinaryExpression" && inner.narrowUnsignedAs === "UDINT"
+  );
+}
+
 /** Whether `expr` is `-x` or NEG(x), negative in C++ even for a narrow unsigned x. */
 export function isNegation(expr: Expression): boolean {
   if (expr.kind === "ParenthesizedExpression") {
@@ -820,4 +828,16 @@ export function isNegation(expr: Expression): boolean {
     );
   }
   return expr.kind === "UnaryExpression" && expr.operator === "-";
+}
+
+/** `w.C_BIT`: the name of the constant that selects the bit, when the type checker found one. */
+export function namedBitConstant(
+  access: VariableExpression | CallResultAccessExpression,
+): string | undefined {
+  if (access.namedBitIndex !== true) return undefined;
+  const step = access.accessChain?.at(-1);
+  if (step?.kind === "field") return step.name;
+  return access.kind === "VariableExpression"
+    ? access.fieldAccess.at(-1)
+    : undefined;
 }

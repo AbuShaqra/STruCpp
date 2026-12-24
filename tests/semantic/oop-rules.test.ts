@@ -433,12 +433,22 @@ ${main("y : FA;")}`,
 
   it.each([
     ["PROPERTY", "METHOD"],
-    ["METHOD", "PROPERTY"],
     ["PROPERTY", "ACTION"],
   ])("is refused for a base's %s and a %s", (base, own) => {
     expect(errorsOf(derived(base, own), options)).toEqual([
       `${own} 'X' of FUNCTION_BLOCK 'FB' has the name of ${base} 'X' it inherits from 'FA'; rename one of them`,
     ]);
+  });
+
+  // property_over_method makes it a warning
+  const hides = options === TC;
+  const over = (name: string): string =>
+    `PROPERTY '${name}' of FUNCTION_BLOCK 'FB' has the name of METHOD '${name}' it inherits from 'FA'${hides ? ", which it hides" : ""}; rename one of them`;
+
+  it("is refused or a warning for a base's METHOD and a PROPERTY", () => {
+    const source = derived("METHOD", "PROPERTY");
+    expect(errorsOf(source, options)).toEqual(hides ? [] : [over("X")]);
+    if (hides) expect(warningsOf(source, options)).toContain(over("X"));
   });
 
   it("is accepted for a base's PRIVATE member", () => {
@@ -480,9 +490,8 @@ ${main("y : FB;")}`;
     expect(errorsOf(own("X"), with_)).toEqual([
       "PROPERTY 'X' of FUNCTION_BLOCK 'FB' has the name of a variable it inherits from 'FA', which it hides; rename one of them",
     ]);
-    expect(errorsOf(own("Y"), with_)).toEqual([
-      "PROPERTY 'Y' of FUNCTION_BLOCK 'FB' has the name of METHOD 'Y' it inherits from 'FA'; rename one of them",
-    ]);
+    expect(errorsOf(own("Y"), with_)).toEqual(hides ? [] : [over("Y")]);
+    if (hides) expect(warningsOf(own("Y"), with_)).toContain(over("Y"));
   });
 });
 

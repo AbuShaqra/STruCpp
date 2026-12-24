@@ -49,6 +49,8 @@ export interface TypedNode extends ASTNode {
   pointerTerm?: true;
   /** Set by the type checker on an untyped REAL constant in the list of an integer or bit string ARRAY. */
   realIntoInteger?: true;
+  /** Set by the type checker on a REAL stored in an alias or subrange of this integer type, which C++ holds without a wrapper. */
+  realStoredAs?: string;
   /** Resolved type after type checking */
   resolvedType?: IECType;
   /** Set by the analyzer on an initial value that is a constant inside its variable's subrange. */
@@ -286,6 +288,8 @@ export interface FunctionBlockDeclaration extends ASTNode {
   linkAlways?: true;
   /** Set by `{attribute 'enable_dynamic_creation'}`: `__NEW` may create it. */
   dynamicCreation?: true;
+  /** The upper-case METHOD and PROPERTY names of the library blocks it extends (set by the analyzer). */
+  libraryBaseMembers?: { methods: string[]; properties: string[] };
 }
 
 /**
@@ -467,12 +471,22 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /**
+   * A temporary of an IL accumulator that holds a calculation of this type:
+   * `type` is wider, as the C++ calculates (semantic/il-accumulators.ts).
+   */
+  calculatedAs?: ElementaryType;
   /** `x : BOOL R_EDGE`: the block reads the input's edge (lower-edge-inputs.ts). */
   edge?: { kind: "R_EDGE" | "F_EDGE"; span: SourceSpan };
   /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
   refAssign?: true;
   /** Set on a STRUCT field whose TYPE's default reads a global or calls a FUNCTION, which a constant expression cannot. */
   defaultNeedsGlobals?: true;
+  /**
+   * A STRUCT field whose default needs a field declared after it: the fields
+   * the default reads, upper case, each after those its own default reads.
+   */
+  defaultReadsFields?: string[];
   /** Set by lower-input-defaults.ts on a FUNCTION input whose default reads another input: no caller can evaluate it. */
   defaultAtCall?: true;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */
@@ -612,6 +626,8 @@ export interface StructDefinition extends ASTNode {
   isUnion?: true;
   /** A library's: see `fbInit` of the manifest's type entry. */
   libraryFbInit?: boolean;
+  /** A library's: see `fbExit` of the manifest's type entry. */
+  libraryFbExit?: true;
   /** Set on Ed. 3 `STRUCT OVERLAP`, a UNION in every dialect. */
   overlap?: true;
 }
@@ -781,6 +797,8 @@ export interface TypeReference extends ASTNode {
   };
   /** A FUNCTION, FUNCTION_BLOCK or METHOD input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
   anyConstraint?: string;
+  /** Set on an interface result: what it may refer to, inputs in upper case and `THIS` (returned-instances.ts). */
+  resultRefersTo?: string[];
   /** A generic type (`ANY`, `ANY_<type>`) refused where it is written: not reported again as undefined. */
   anyRefused?: true;
   /** Set by library namespace lowering: the library a bare qualified type name came from. */
@@ -871,6 +889,8 @@ export interface AssignmentStatement extends ASTNode {
   value: Expression;
   /** One store of a chain `a := b := x;`; needs feature chained_assignments. */
   chained?: true;
+  /** In a chain, `value` is the target to its right, read back. */
+  readsTarget?: true;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
   /** `SUPER^(x := v)`: the store gives the base's input, a VAR_INPUT CONSTANT too. */
@@ -961,6 +981,8 @@ export interface CaseLabel extends ASTNode {
   startTest?: BinaryExpression;
   /** The selector compared with `end`, likewise. */
   endTest?: BinaryExpression;
+  /** Set by the type checker on a constant past every value of the selector: no `case` is built for it. */
+  neverMatches?: true;
 }
 
 /**
@@ -1124,8 +1146,14 @@ export interface BinaryExpression extends TypedNode {
   compareAs?: string;
   /** Set by the type checker on a comparison of a 64-bit unsigned integer and a signed one: the unsigned operand; both compare by value through `iec_cmp_*`. */
   compareByValue?: "left" | "right";
-  /** Set by the type checker on `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are divided in. */
+  /** Set by the type checker on `*`, `/` or MOD of an unsigned integer of 32 bits or more and a signed one: the signed type both are computed in. */
   divideAs?: "LINT";
+  /**
+   * Set by the type checker (feature unsigned_arithmetic) on integer arithmetic
+   * of USINT, UINT, BYTE and WORD that may leave their range: UDINT when no
+   * operand is signed, DINT when a signed one joins such an operand.
+   */
+  narrowUnsignedAs?: "UDINT" | "DINT";
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */

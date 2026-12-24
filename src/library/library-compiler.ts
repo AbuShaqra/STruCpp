@@ -25,12 +25,14 @@ import type {
   LibraryTopLevelKind,
 } from "./library-ownership.js";
 import {
+  libraryDeclaredListOf,
   libraryDeclaredNameOf,
   libraryDeclaredNamesOf,
 } from "./library-shared-declarations.js";
 import { compile } from "../index.js";
 import {
   globalConstantValues,
+  signRules,
   localConstantValue,
   type RecordedConstant,
 } from "../semantic/array-bounds.js";
@@ -64,6 +66,7 @@ import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import { isGlobalListName } from "../semantic/global-lists.js";
 import {
   RUNTIME_NAMESPACE_NAMES,
   wrapperNameIsTaken,
@@ -1212,6 +1215,7 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
     name: prop.name,
     type: serializeVarType(prop.name, prop.type),
+    ...resultReferences(prop.type),
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
     ...manifestVisibility(prop),
@@ -1232,6 +1236,12 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
       ),
     );
   return temps.length > 0 ? { temps } : {};
+}
+
+/** What an interface result may refer to, when anything. */
+function resultReferences(type: TypeReference): { resultRefersTo?: string[] } {
+  const names = type.resultRefersTo ?? [];
+  return names.length > 0 ? { resultRefersTo: [...names] } : {};
 }
 
 /** The VAR_INST variables of `fb`'s methods, which each instance holds. */
@@ -1279,7 +1289,10 @@ function serializeMethod(
     name: method.name,
     ...(cppName !== undefined && cppName !== method.name ? { cppName } : {}),
     ...(method.returnType
-      ? { returnType: serializeVarType(method.name, method.returnType) }
+      ? {
+          returnType: serializeVarType(method.name, method.returnType),
+          ...resultReferences(method.returnType),
+        }
       : {}),
     parameters,
     ...manifestVisibility(method),
@@ -1456,7 +1469,11 @@ interface LibraryManifestBuildInput {
   renamed: ReadonlyMap<string, string>;
   result: Pick<
     CompileResult,
-    "pouEffects" | "fbInitBlocks" | "fbInitCodeReads" | "fbInitGlobals"
+    | "pouEffects"
+    | "fbInitBlocks"
+    | "fbInitCodeReads"
+    | "fbInitGlobals"
+    | "fbExitTypes"
   >;
   chunks: readonly LibraryChunk[];
   dependencies: readonly StlibArchive[];
@@ -1572,6 +1589,7 @@ function buildLibraryManifest(
         defaultStringLength(input.features),
       ),
       input.dependencies,
+      signRules(input.features),
     );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
@@ -1612,6 +1630,7 @@ function buildLibraryManifest(
                   ? {
                       returnType: fn.returnType.name,
                       ...returnShape(fn.returnType),
+                      ...resultReferences(fn.returnType),
                     }
                   : {}),
                 ...recordedEffects(
@@ -1676,6 +1695,10 @@ function buildLibraryManifest(
                   ...serializeTemps(fb),
                   ...serializeMethodVariables(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                  ...(input.result.fbExitTypes?.has(fb.name.toUpperCase()) ===
+                  true
+                    ? { fbExit: true as const }
+                    : {}),
                   ...blockFbInitCodeReads(
                     input.result.fbInitCodeReads,
                     fb.name,
@@ -1724,6 +1747,9 @@ function buildLibraryManifest(
           // What creating one reads of the globals with FB_init work (fbInitReads)
           const block = input.result.fbInitBlocks?.get(t.name.toUpperCase());
           if (block?.struct !== undefined) entry.fbInit = block.struct;
+          if (input.result.fbExitTypes?.has(t.name.toUpperCase()) === true) {
+            entry.fbExit = true;
+          }
           const reads = block?.reads;
           if (reads !== undefined) entry.fbInitReads = [...reads];
           // Export struct (and UNION) member fields so consumers can type
@@ -2074,6 +2100,8 @@ function buildLibraryManifest(
                 : name);
             const cppName =
               emittedName !== originalName ? { cppName: emittedName } : {};
+            const listVariable =
+              decl.listRenames?.[name.toUpperCase()] ?? originalName;
             return tagCategory(
               {
                 name: originalName,
@@ -2101,6 +2129,17 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
+                ...(block.globalListName !== undefined &&
+                isGlobalListName(block.globalListName)
+                  ? {
+                      list:
+                        libraryDeclaredListOf(block) ?? block.globalListName,
+                      ...(listVariable.toUpperCase() !==
+                      originalName.toUpperCase()
+                        ? { listVariable }
+                        : {}),
+                    }
+                  : {}),
                 ...value,
                 ...(initialValue !== undefined &&
                 (!isElementaryType(decl.type.name) ||
@@ -2588,6 +2627,7 @@ export function compileLibrary(
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
     libraryName: options.name,
+    libraryStNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -3179,6 +3219,7 @@ export function compileLibraries(
       defaultStringLength(dialect.features),
     ),
     usedLibraries,
+    signRules(dialect.features),
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];

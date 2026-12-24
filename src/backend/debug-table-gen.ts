@@ -566,8 +566,12 @@ export function generateDebugTable(
   let silentSkips = false;
   /** The flags of the leaf being walked: a RETAIN one is warned about even in a silent walk. */
   let leafFlags = 0;
+  /** Only RETAIN leaves are listed: inside a library block's own VAR, which the debugger does not show. */
+  let retainOnly = false;
   const skip = (item: { path: string; reason: string }): void => {
-    if (silentSkips && (leafFlags & LEAF_FLAG_RETAIN) === 0) return;
+    if ((silentSkips || retainOnly) && (leafFlags & LEAF_FLAG_RETAIN) === 0) {
+      return;
+    }
     skipped.push(
       currentDecl !== undefined ? { ...item, decl: currentDecl } : item,
     );
@@ -598,6 +602,7 @@ export function generateDebugTable(
     /** A STRING / WSTRING leaf's capacity when it is not 254 (LEAF_FLAG_SIZED_STRING). */
     capacity?: number,
   ) => {
+    if (retainOnly && (flags & LEAF_FLAG_RETAIN) === 0) return;
     const tagName = IEC_NAME_TO_TAG[iecName.toUpperCase()];
     if (tagName === undefined) {
       skip({ path, reason: `unknown elementary type: ${iecName}` });
@@ -771,6 +776,7 @@ export function generateDebugTable(
     bit: number,
     flags: number,
   ): void => {
+    if (retainOnly && (flags & LEAF_FLAG_RETAIN) === 0) return;
     ensureRoom();
     const bucket = tail();
     const arrIdx = arrays.length - 1;
@@ -933,6 +939,63 @@ export function generateDebugTable(
    * `seen` holds the blocks walked already, so a cyclic chain ends.
    */
   const openStatics = new Set<string>();
+
+  /** Whether an instance of the type, declared without RETAIN, holds a member some block declares RETAIN. */
+  const retainingTypes = new Map<string, boolean>();
+  const holdsRetained = (type: TypeReference): boolean => {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      (type.elementReferenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    const name = (type.elementTypeName ?? type.name).toUpperCase();
+    const known = retainingTypes.get(name);
+    if (known !== undefined) return known;
+    if (IEC_NAME_TO_TAG[name] !== undefined || interfaceNames.has(name)) {
+      return false;
+    }
+    // A type that holds itself ends here
+    retainingTypes.set(name, false);
+    const found = retainedWithin(name);
+    retainingTypes.set(name, found);
+    return found;
+  };
+  const retainedWithin = (name: string): boolean => {
+    const def = symbolTables.lookupType(name)?.declaration?.definition;
+    if (def?.kind === "TypeReference") return holdsRetained(def);
+    if (def?.kind === "ArrayDefinition") return holdsRetained(def.elementType);
+    if (def?.kind === "StructDefinition") {
+      return def.fields.some((f) => holdsRetained(f.type));
+    }
+    const fb = symbolTables.lookupFunctionBlock(name);
+    if (fb === undefined) return false;
+    const base = symbolTables.lookupFunctionBlockBase(fb);
+    if (
+      base !== undefined &&
+      base !== fb &&
+      (retainingTypes.get(base.name.toUpperCase()) ??
+        retainedWithin(base.name.toUpperCase()))
+    ) {
+      return true;
+    }
+    return fb.libraryName !== undefined
+      ? [
+          ...fb.inputs,
+          ...fb.outputs,
+          ...fb.locals,
+          ...(fb.methodVariables ?? []),
+        ].some((v) => v.isRetain || holdsRetained(v.declaration.type))
+      : fb.declaration.varBlocks.some(
+          (b) =>
+            ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType) &&
+            (b.isRetain || b.declarations.some((d) => holdsRetained(d.type))),
+        ) ||
+          methodVariablesOf(fb.declaration).some(
+            ({ block, decl }) => block.isRetain || holdsRetained(decl.type),
+          );
+  };
+
   const visitFunctionBlock = (
     path: string,
     cppExpr: string,
@@ -1022,14 +1085,19 @@ export function generateDebugTable(
         // comes back in a configuration it could never have run into: a TON
         // with Q and ET but no STATE restarts its wait on the next scan.
         // Two reasons to descend into a library block's own VAR members:
-        // the instance is RETAINed, or the library itself declared one of them
-        // `VAR RETAIN` — which retains it in every instance, exactly as it
-        // does for a user-defined block.
+        // the instance is RETAINed, or the library itself declared one of them,
+        // or a member of a block one of them holds, `VAR RETAIN` — which
+        // retains it in every instance, as it does for a user-defined block.
         const instanceRetained = (flags & LEAF_FLAG_RETAIN) !== 0;
         const localsToWalk = [
           ...fbSym.locals,
           ...(fbSym.methodVariables ?? []),
-        ].filter((v) => (instanceRetained ? v.isStatic !== true : v.isRetain));
+        ].filter((v) =>
+          instanceRetained
+            ? v.isStatic !== true
+            : v.isRetain ||
+              (v.isStatic !== true && holdsRetained(v.declaration.type)),
+        );
         if (localsToWalk.length > 0 || instanceRetained) {
           if (
             instanceRetained &&
@@ -1051,11 +1119,13 @@ export function generateDebugTable(
                 `and outputs are retained. Rebuild that library to retain the rest.`,
             });
           }
+          const outerRetainOnly = retainOnly;
           for (const v of localsToWalk) {
             const [seg, cpp] = step(
               v.name.toUpperCase(),
               libraryMemberCppName(v, name),
             );
+            retainOnly = outerRetainOnly || (!instanceRetained && !v.isRetain);
             inDecl(`${name}.${v.name.toUpperCase()}`, () =>
               visitTypeRef(
                 `${path}.${seg}`,
@@ -1069,6 +1139,7 @@ export function generateDebugTable(
               ),
             );
           }
+          retainOnly = outerRetainOnly;
         }
       });
     } else {
@@ -1130,8 +1201,11 @@ export function generateDebugTable(
   ): void => {
     for (const { key, cppName, decl, block } of methodVariablesOf(owner)) {
       const memberFlags = applyBlockFlags(flags, block);
-      if ((memberFlags & LEAF_FLAG_RETAIN) === 0) continue;
+      const retained = (memberFlags & LEAF_FLAG_RETAIN) !== 0;
+      if (!retained && !holdsRetained(decl.type)) continue;
       const [seg, cpp] = step(key, cppName);
+      const outerRetainOnly = retainOnly;
+      retainOnly = outerRetainOnly || !retained;
       inDecl(`${ownerName}.${key}`, () =>
         visitTypeRef(
           `${path}.${seg}`,
@@ -1140,6 +1214,7 @@ export function generateDebugTable(
           memberFlags,
         ),
       );
+      retainOnly = outerRetainOnly;
     }
   };
 

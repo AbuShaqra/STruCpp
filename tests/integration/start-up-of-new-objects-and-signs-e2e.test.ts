@@ -22,8 +22,11 @@ const FEATURES = (
     ),
   ) as { features: string[] }
 ).features
-  // Its blocks and STRUCTs have no enable_dynamic_creation
-  .filter((f) => f !== "dynamic_creation_attribute")
+  // Its blocks and STRUCTs have no enable_dynamic_creation, and it creates arrays of them
+  .filter(
+    (f) =>
+      f !== "dynamic_creation_attribute" && f !== "no_new_user_type_arrays",
+  )
   .map((f) => `+${f.replace(/^\+/, "")}`);
 
 /** Title, libraries (each may use the ones before it), program, printed `r`. */

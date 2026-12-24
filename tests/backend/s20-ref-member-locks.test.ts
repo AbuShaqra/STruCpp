@@ -58,12 +58,8 @@ describe("S20 item 72: member reference accesses take the target's lock", () => 
   });
 
   it("takes the address of the target itself", () => {
-    expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(LS.R, "ls.R", strucpp::iec_site{"PA", 23}));',
-    );
-    expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(LR, "lr", strucpp::iec_site{"PA", 24}));',
-    );
+    expect(r.cppCode).toContain("P = strucpp::iec_ref_address(LS.R);");
+    expect(r.cppCode).toContain("P = strucpp::iec_ref_address(LR);");
   });
 
   it("reaches a referenced FB in place", () => {

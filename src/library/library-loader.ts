@@ -238,6 +238,7 @@ export function buildLibraryTypeDefinition(
       kind: "StructDefinition",
       ...(t.kind === "union" ? { isUnion: true as const } : {}),
       ...(typeof t.fbInit === "boolean" ? { libraryFbInit: t.fbInit } : {}),
+      ...(t.fbExit === true ? { libraryFbExit: true as const } : {}),
       sourceSpan: createDefaultSourceSpan(),
       fields: t.fields.map((f) => {
         // ARRAY and reference shapes too (archives that record them)
@@ -867,6 +868,9 @@ export function registerLibrarySymbols(
                   ? { referenceChain: fn.returnReferenceChain }
                   : {}),
                 ...returnArrayShape(fn.returnArray),
+                ...(Array.isArray(fn.resultRefersTo)
+                  ? { resultRefersTo: fn.resultRefersTo }
+                  : {}),
                 ...(isStringLength(fn.returnMaxLength)
                   ? { maxLength: fn.returnMaxLength }
                   : manifest.stringDefaultLength !== undefined &&
@@ -1171,7 +1175,12 @@ export function registerLibrarySymbols(
             kind: "PropertyDeclaration" as const,
             sourceSpan: createDefaultSourceSpan(),
             name: p.name,
-            type: makeTypeRef(p.type, manifest.stringDefaultLength),
+            type: {
+              ...makeTypeRef(p.type, manifest.stringDefaultLength),
+              ...(Array.isArray(p.resultRefersTo)
+                ? { resultRefersTo: p.resultRefersTo }
+                : {}),
+            },
             visibility: p.visibility ?? ("PUBLIC" as const),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
@@ -1227,6 +1236,10 @@ export function registerLibrarySymbols(
           (m) => m.name.toUpperCase() === "FB_INIT" && m.isAbstract !== true,
         )
           ? { fbInitMethod: true as const }
+          : {}),
+        ...(fb.fbExit === true ? { fbExit: true as const } : {}),
+        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_EXIT")
+          ? { fbExitMethod: true as const }
           : {}),
         // A C++ or Python body (`implementation`) has no ST start-up work
         ...(fb.implementation === undefined &&
@@ -1329,6 +1342,9 @@ export function registerLibrarySymbols(
       ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
       ...(g.fbInitUnread === true
         ? { libraryFbInitUnread: true as const }
+        : {}),
+      ...(g.list !== undefined && g.listVariable !== undefined
+        ? { libraryListName: `${g.list}.${g.listVariable}` }
         : {}),
     } as AnySymbol;
     try {

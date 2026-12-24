@@ -300,6 +300,16 @@ describe("named and positional arguments in one call", () => {
     expect(errorsOf(call, { ...options, libraries })).toEqual([message]);
   });
 
+  it.each(SETS)("takes EN and ENO by name beside places: %s", (_, options) => {
+    const callee =
+      "FUNCTION One : INT VAR_INPUT a : INT; END_VAR One := a; END_FUNCTION\n" +
+      "FUNCTION Own : INT VAR_INPUT EN : BOOL := TRUE; a : INT; END_VAR VAR_OUTPUT ENO : BOOL; END_VAR Own := a; END_FUNCTION\n";
+    const body =
+      "x := One(EN := b, 1, ENO => b); x := Own(EN := b, 1, ENO => b);";
+    const source = callee + program("x : INT; b : BOOL;", body);
+    expect(errorsOf(source, options)).toEqual([]);
+  });
+
   it("refuses an argument the names leave no parameter", () => {
     expect(
       errorsOf(CALLEES + program(CALLEE_VARIABLES, "k(1, 2, a := 3);")),

@@ -166,7 +166,7 @@ END_PROGRAM
       `FUNCTION_BLOCK FB_R
 VAR_OUTPUT r : REFERENCE TO INT; END_VAR
 END_FUNCTION_BLOCK
-VAR_GLOBAL gfb : FB_R; gp : POINTER TO INT := ADR(gfb.r); END_VAR
+VAR_GLOBAL gfb : FB_R; gp : REF_TO INT := REF(gfb.r); END_VAR
 PROGRAM Main
 VAR R1 : INT; END_VAR
 R1 := 1;
@@ -470,7 +470,7 @@ END_PROGRAM
     expect(out).toBe("9 9 9 7");
   });
 
-  it("keeps ADR of a never-bound global REFERENCE TO as before (no start-up fault)", () => {
+  it("gives NULL for ADR of a never-bound global REFERENCE TO (no start-up fault)", () => {
     const out = run(
       `VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT; gp : POINTER TO INT := ADR(r); END_VAR
 PROGRAM Main
@@ -480,7 +480,7 @@ END_PROGRAM
 `,
       ["V", "W"],
     );
-    expect(out).toBe("2 7");
+    expect(out).toBe("1 7");
   });
   it("runs ADR of never-bound and bound REFERENCE TO members in PROGRAM initial values", () => {
     const out = run(
@@ -499,7 +499,7 @@ END_PROGRAM
 `,
       ["R1", "R2", "R3"],
     );
-    expect(out).toBe("5 2 2");
+    expect(out).toBe("5 1 1");
   });
 
   it("binds a REFERENCE TO ARRAY element of a structure initializer", () => {

@@ -19,6 +19,7 @@ import {
   CompileOptions,
   CompileResult,
   CompileError,
+  SourceSpan,
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
@@ -40,7 +41,11 @@ import { markGlobalScopeDots } from "./frontend/global-scope-operator.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
-import { buildProjectModel, type ProjectModel } from "./project-model.js";
+import {
+  buildProjectModel,
+  updateAccumulatorTypes,
+  type ProjectModel,
+} from "./project-model.js";
 import { libraryDeclarationsIn } from "./semantic/library-declarations.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import {
@@ -72,6 +77,7 @@ import type {
   CompilationUnit,
   EnumType,
   TestFile,
+  CallResultAccessExpression,
   FunctionCallExpression,
   FunctionBlockDeclaration,
   InterfaceDeclaration,
@@ -103,6 +109,7 @@ import {
   libraryEnumValueTable,
   recordOf,
   resolveArrayBounds,
+  signRules,
 } from "./semantic/array-bounds.js";
 import {
   dynamicCreationPragmas,
@@ -152,6 +159,9 @@ import {
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
+  stNamespaceOfName,
+  type SiblingEmittedName,
+  type SiblingLibraryNamespace,
 } from "./semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -205,7 +215,7 @@ import {
   libraryGlobalsFbInitName,
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
-import { walkAST } from "./ast-utils.js";
+import { namedBitConstant, walkAST } from "./ast-utils.js";
 import {
   buildLibraryTypeDefinition,
   dedupeStlibArchives,
@@ -778,6 +788,13 @@ function shakeLibraryChunks(
     }
     return names;
   };
+  const addNamedBit = (
+    access: VariableExpression | CallResultAccessExpression,
+    localVars: ReadonlySet<string>,
+  ): void => {
+    const upper = namedBitConstant(access)?.toUpperCase();
+    if (upper !== undefined && !localVars.has(upper)) variableNames.add(upper);
+  };
   const visit = (node: ASTNode, localVars: ReadonlySet<string>): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
@@ -845,8 +862,12 @@ function shakeLibraryChunks(
         }
         // `SIZEOF(T)` of a library type needs its class
         if (ve.namesType === true) typeNames.add(ve.name.toUpperCase());
+        addNamedBit(ve, localVars);
         break;
       }
+      case "CallResultAccessExpression":
+        addNamedBit(node as CallResultAccessExpression, localVars);
+        break;
       case "TypeReference": {
         const tr = node as TypeReference;
         typeNames.add(tr.name.toUpperCase());
@@ -2037,6 +2058,43 @@ function dropEchoes(
   diags.splice(start, diags.length - start, ...kept);
 }
 
+/**
+ * Drop the syntax error of `y.M;`, a METHOD or ACTION as a statement without
+ * parentheses: the error that asks for the call says more.
+ */
+function dropUncalledStatements(
+  errors: CompileError[],
+  parseErrorsByFile: ReadonlyMap<string, CompileError[]>,
+  primaryFile: string,
+): void {
+  for (const uncalled of [...errors]) {
+    const name =
+      /^'(\w+)' is an? (?:METHOD|ACTION) of '.*', not a variable: call it /.exec(
+        uncalled.message,
+      )?.[1];
+    if (name === undefined) continue;
+    const syntax = `after identifier \`${name}\` while parsing an assignment.`;
+    const next = (
+      parseErrorsByFile.get(uncalled.file ?? primaryFile) ?? []
+    ).find(
+      (e) =>
+        e.line > uncalled.line ||
+        (e.line === uncalled.line && e.column > uncalled.column),
+    );
+    if (next?.message.toUpperCase().endsWith(syntax.toUpperCase()) !== true) {
+      continue;
+    }
+    const at = errors.findIndex(
+      (e) =>
+        e.message === next.message &&
+        e.line === next.line &&
+        e.column === next.column &&
+        e.file === next.file,
+    );
+    if (at >= 0) errors.splice(at, 1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Shared pipeline
 // ---------------------------------------------------------------------------
@@ -2051,6 +2109,8 @@ interface PipelineResult {
   mergedOptions: CompileOptions;
   /** True when the resolved dialect has the feature fb_init. */
   fbInit: boolean;
+  /** True when the resolved dialect has the feature fb_exit. */
+  fbExit?: boolean;
   /** The feature string_byte_index is on (set once analysis ran). */
   stringByteIndex?: boolean;
   /** The length of a STRING or WSTRING declared without one. */
@@ -2712,6 +2772,20 @@ function runPipeline(
             ? [a.manifest.spellings]
             : [],
         ),
+        (mergedOptions.libraries ?? []).map((a) => ({
+          pous: new Set(
+            [
+              ...a.manifest.functions,
+              ...a.manifest.functionBlocks,
+              ...a.manifest.types,
+              ...(a.manifest.interfaces ?? []),
+            ].map((d) => d.name.toUpperCase()),
+          ),
+          sources: (a.sources ?? []).map((source) => source.source),
+          ...(a.manifest.spellings !== undefined
+            ? { recorded: a.manifest.spellings }
+            : {}),
+        })),
       );
     }
     if (groupMetadata !== undefined) {
@@ -2792,6 +2866,9 @@ function runPipeline(
         },
         stringDefaultLength,
       );
+    }
+    if (mergedOptions.cppNamesAsDeclared === true) {
+      warnings.push(...unexportedDeclarationWarnings(ast));
     }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
@@ -2891,31 +2968,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
-    const siblingEmittedNames =
-      groupSharedPlan === undefined
-        ? undefined
-        : new Map(
-            [...groupSharedPlan.byLibrary].map(([library, entries]) => {
-              const names = new Map<
-                string,
-                { types?: string; values?: string; functions?: string }
-              >();
-              for (const [upper, plan] of entries) {
-                names.set(upper, {
-                  ...(plan.types !== undefined
-                    ? { types: plan.types.emittedName }
-                    : {}),
-                  ...(plan.globals !== undefined
-                    ? { values: plan.globals.emittedName }
-                    : {}),
-                  ...(plan.functions !== undefined
-                    ? { functions: plan.functions.emittedName }
-                    : {}),
-                });
-              }
-              return [library, names] as const;
-            }),
-          );
+    const siblingEmittedNames = plannedEmittedNames(groupSharedPlan);
     const siblingNamespaces =
       groupMetadata === undefined
         ? undefined
@@ -2924,6 +2977,18 @@ function runPipeline(
             groupMetadata,
             siblingEmittedNames,
           );
+    // One library alone: its own names may be written `NS.X` too
+    const ownNamespace =
+      groupMetadata === undefined &&
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined
+        ? ownLibraryNamespace(
+            ast,
+            mergedOptions.libraryName,
+            mergedOptions.libraryStNamespace,
+            sourcesByFile,
+          )
+        : undefined;
     // Before `NS.X` is lowered: a bare name is still the library's own
     if (
       groupMetadata !== undefined &&
@@ -2935,6 +3000,17 @@ function runPipeline(
         groupMetadata,
         groupSharedPlan,
         mergedOptions.libraries ?? [],
+        {
+          namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
+          warn: (message, span) =>
+            warnings.push({
+              message,
+              line: span.startLine,
+              column: span.startCol,
+              severity: "warning",
+              file: span.file,
+            }),
+        },
       );
     } else if (
       groupMetadata === undefined &&
@@ -2948,6 +3024,12 @@ function runPipeline(
         sourcesByFile,
         mergedOptions.libraries ?? [],
       );
+      const emitted = plannedEmittedNames(groupSharedPlan)?.get(
+        mergedOptions.libraryName.toUpperCase(),
+      );
+      if (ownNamespace !== undefined && emitted !== undefined) {
+        ownNamespace.emittedNames = emitted;
+      }
     }
     // A library's archive records the names other archives declare: only
     // their C++ names change
@@ -2988,6 +3070,16 @@ function runPipeline(
             construct,
             profilesWithFeature(dialect, FEATURES.library_namespaces),
           ),
+        globalLists: {
+          enabled: hasFeature(dialect.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            featureRefusalMessage(
+              FEATURES.named_global_lists,
+              construct,
+              profilesWithFeature(dialect, FEATURES.named_global_lists),
+            ),
+        },
+        ...(ownNamespace !== undefined ? { own: ownNamespace } : {}),
         ...(siblingNamespaces !== undefined
           ? { siblings: siblingNamespaces }
           : {}),
@@ -3234,6 +3326,7 @@ function runPipeline(
               mergedOptions.libraries ?? [],
               defaultStringLength(dialect.features),
             ),
+            signs: signRules(dialect.features, mergedOptions.strict === true),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
                 Object.keys(a.globalConstants ?? {}).map((k) =>
@@ -3295,6 +3388,7 @@ function runPipeline(
           mergedOptions.libraries ?? [],
           defaultStringLength(dialect.features),
         ),
+        iec3Rules || mergedOptions.strict === true,
       ),
       ...lowerActions(
         ast,
@@ -3431,7 +3525,14 @@ function runPipeline(
       lowerPlatformTypes(ast, (name) => libraryTypes.has(name));
     }
     // A library alias TYPE's default, onto this compile's declarations of it
-    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
+    const libraryDefaults = libraryTypeDefaults(mergedOptions.libraries ?? []);
+    // A global of the sources hides a library TYPE of its name
+    for (const block of ast.globalVarBlocks) {
+      for (const name of block.declarations.flatMap((d) => d.names)) {
+        libraryDefaults.defaults.delete(name.toUpperCase());
+      }
+    }
+    applyTypeDefaults(ast, libraryDefaults);
     loweringErrors.push(
       ...lowerBitType(
         ast,
@@ -3731,6 +3832,8 @@ function runPipeline(
     });
   }
 
+  if (projectModel !== undefined) updateAccumulatorTypes(projectModel, ast);
+
   if (hasFeature(dialect.features, FEATURES.repeated_named_args)) {
     dropOverriddenArguments(ast);
   }
@@ -3767,6 +3870,7 @@ function runPipeline(
   );
   dropEchoes(errors, earlierErrors, echoed, primaryFile, refusedNames);
   dropEchoes(warnings, semanticWarnings, echoed, primaryFile, refusedNames);
+  dropUncalledStatements(errors, parseErrorsByFile, primaryFile);
 
   // Only a threaded build runs two tasks at once
   if (mergedOptions.threaded === true && errors.length === 0 && projectModel) {
@@ -3806,6 +3910,7 @@ function runPipeline(
     allArchives,
     mergedOptions,
     fbInit,
+    fbExit: hasFeature(dialect.features, FEATURES.fb_exit),
     stringByteIndex,
     stringDefaultLength,
     blankedByFile,
@@ -3845,6 +3950,74 @@ function runPipeline(
  * console.log(result.lineMap);
  * ```
  */
+/** The C++ names `plan` gives shared declarations, by upper-cased library and name. */
+function plannedEmittedNames(
+  plan: SharedDeclarationPlan | undefined,
+): Map<string, Map<string, SiblingEmittedName>> | undefined {
+  if (plan === undefined) return undefined;
+  return new Map(
+    [...plan.byLibrary].map(([library, entries]) => [
+      library,
+      new Map(
+        [...entries].map(([upper, { types, globals, functions }]) => [
+          upper,
+          {
+            ...(types !== undefined ? { types: types.emittedName } : {}),
+            ...(globals !== undefined ? { values: globals.emittedName } : {}),
+            ...(functions !== undefined
+              ? { functions: functions.emittedName }
+              : {}),
+          },
+        ]),
+      ),
+    ]),
+  );
+}
+
+/** The namespace of the one library `ast` is compiled as. */
+function ownLibraryNamespace(
+  ast: CompilationUnit,
+  name: string,
+  stNamespace: string | undefined,
+  sources: ReadonlyMap<string, string>,
+): SiblingLibraryNamespace | undefined {
+  const namespace = stNamespace ?? stNamespaceOfName(name);
+  return buildSiblingLibraryNamespaces(ast, {
+    libraries: [
+      { name, version: "", namespace, stNamespace: namespace, files: [] },
+    ],
+    sourceOwners: [...sources.keys()].map((fileName) => ({
+      fileName,
+      library: name,
+    })),
+  })[0];
+}
+
+/** A warning for each PROGRAM and CONFIGURATION of a library's sources: its archive names neither. */
+function unexportedDeclarationWarnings(ast: CompilationUnit): CompileError[] {
+  const warning = (message: string, span: SourceSpan): CompileError => ({
+    message,
+    line: span.startLine,
+    column: span.startCol,
+    file: span.file,
+    severity: "warning",
+  });
+  return [
+    ...ast.programs.map((p) =>
+      warning(
+        `PROGRAM '${p.name}' is not exported by the library: a program that uses the library cannot name it; write it as a FUNCTION_BLOCK, or declare it in the program`,
+        p.sourceSpan,
+      ),
+    ),
+    ...ast.configurations.map((c) =>
+      warning(
+        `CONFIGURATION '${c.name}' is left out of the library, with its tasks and global variables: the program that uses the library declares its own`,
+        c.sourceSpan,
+      ),
+    ),
+  ];
+}
+
 /** The defaults and alias targets the library archives record for their alias TYPEs. */
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
@@ -3892,6 +4065,23 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
         subrangeLows.set(key, {
           ...integerLiteralExpression(low),
           withinSubrange: true,
+        });
+      }
+      // An enumeration's own default, `E#member`
+      if (
+        t.kind === "enum" &&
+        typeof t.defaultMember === "string" &&
+        !defaults.has(key)
+      ) {
+        defaults.set(key, {
+          kind: "VariableExpression",
+          sourceSpan: createDefaultSourceSpan(),
+          name: key === t.name.toUpperCase() ? t.name : (t.cppName ?? t.name),
+          subscripts: [],
+          fieldAccess: [t.defaultMember],
+          isDereference: false,
+          accessChain: [{ kind: "field", name: t.defaultMember }],
+          typedLiteral: true,
         });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)
@@ -4298,6 +4488,9 @@ function compileOnce(
     ...(codeResult.fbInitGlobals !== undefined
       ? { fbInitGlobals: codeResult.fbInitGlobals }
       : {}),
+    ...(codeResult.fbExitTypes !== undefined
+      ? { fbExitTypes: codeResult.fbExitTypes }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,
@@ -4439,6 +4632,7 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.fbExit === true ? { fbExit: true } : {}),
     ...(pipeline.stringByteIndex ? { stringByteIndex: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }

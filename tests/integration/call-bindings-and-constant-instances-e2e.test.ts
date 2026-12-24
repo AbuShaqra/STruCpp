@@ -238,7 +238,7 @@ END_PROGRAM
 
   it("refuses an interface in-out given a block without the interface", () => {
     expect(messages("ITF", "B1")).toEqual([
-      "VAR_IN_OUT 'p' of type ITF cannot be bound to a variable of type B1: B1 does not implement ITF",
+      "Cannot assign B1 to ITF: B1 does not implement ITF",
     ]);
   });
 });

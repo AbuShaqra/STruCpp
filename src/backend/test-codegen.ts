@@ -37,6 +37,7 @@ import {
   sourceNamesOverLibraryEnums,
   withLibraryEnumMembers,
 } from "../semantic/type-utils.js";
+import { FbExitPlan } from "../semantic/fb-exit.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { walkAST } from "../ast-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -90,6 +91,8 @@ export class TestCodeGenerator extends CodeGenerator {
   private userFunctionNames = new Set<string>();
   /** Feature fb_init: a declared instance's FB_init runs at start-up. */
   private readonly fbInitEnabled: boolean;
+  /** Feature fb_exit: `__DELETE` runs FB_exit. */
+  private readonly fbExitEnabled: boolean;
   /** C++ names of test locals that would hide a type name (`G : G` → `G_`). */
   private localMangledNames = new Map<string, string>();
   /** C++ names of SETUP members that would hide a type name (`G : G` → `G_`). */
@@ -109,6 +112,7 @@ export class TestCodeGenerator extends CodeGenerator {
   ) {
     super(symbolTables, options);
     this.fbInitEnabled = options.fbInit === true;
+    this.fbExitEnabled = options.fbExit === true;
 
     this.pouMap = new Map<string, POUInfo>();
     for (const pou of pous) {
@@ -304,6 +308,9 @@ export class TestCodeGenerator extends CodeGenerator {
     this.methodRenaming = undefined;
     // generate() is not run for a test main, so build the plan here.
     this.fbInitPlan = this.fbInitEnabled ? this.newFbInitPlan(ast) : undefined;
+    this.fbExitPlan = this.fbExitEnabled
+      ? new FbExitPlan(this.newFbInitPlan(ast))
+      : undefined;
     // Interfaces first — needed for FB interface method name resolution
     for (const iface of ast.interfaces) {
       this.knownInterfaceTypes.add(iface.name.toUpperCase());

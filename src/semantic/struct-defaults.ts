@@ -10,6 +10,9 @@
  * constant by its value. A global that is not a constant is an error, except
  * in the default of the field's own TYPE: that one stays as written, and a
  * FUNCTION made for the field evaluates it (lower-input-defaults.ts).
+ *
+ * A name that is only a field is an error where a default must be constant;
+ * elsewhere it stands for the value that field starts at, wherever declared.
  */
 
 import { StdFunctionRegistry } from "./std-function-registry.js";
@@ -23,8 +26,11 @@ import type {
   IECType,
   LiteralExpression,
   PropertyDeclaration,
+  RefExpression,
   ReferenceKind,
+  TypeDeclaration,
   VarBlock,
+  VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
 import {
@@ -44,6 +50,7 @@ import {
 } from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { listQualifiedName } from "./global-lists.js";
+import { ownFields } from "./struct-extends.js";
 import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
@@ -148,6 +155,8 @@ class Folder {
   keepLists = false;
   /** Read the values of the libraries' constants too, where a name hides them. */
   libraryValues = false;
+  /** Set when a default names a library's constant that a field of the STRUCT hides in C++. */
+  hiddenConstant = false;
   private lookup: ConstantLookup | undefined;
   private readonly sizes: TypeSizes | undefined;
 
@@ -170,26 +179,38 @@ class Folder {
     }
   }
 
-  /** Whether a field of the STRUCT hides the global `upper` that `expr` names. */
-  private hides(expr: VariableExpression, upper: string): boolean {
+  /** Whether `expr` names a field of the STRUCT, by the name `upper`, and no constant. */
+  hides(expr: VariableExpression, upper: string): boolean {
     return (
       expr.globalDot === undefined &&
       this.shadowed.has(upper) &&
-      !this.namesOwnGlobal(upper)
+      !this.namesConstant(expr, upper)
     );
   }
 
-  /** Whether `upper` names the folded field and a constant, list or enumeration at type level. */
-  private namesOwnGlobal(upper: string): boolean {
+  /** Whether `upper` names a constant, an enumeration or its value at type level, or a list. */
+  private namesConstant(expr: VariableExpression, upper: string): boolean {
     const { constants, enumMembers, enumValues, libraryConstants, lists } =
       this.globals;
-    return (
-      this.own.has(upper) &&
-      ([constants, enumMembers, enumValues, libraryConstants, lists].some(
-        (names) => names.has(upper),
-      ) ||
-        Object.keys(this.supplied).some((key) => key.toUpperCase() === upper))
-    );
+    if (
+      constants.has(upper) ||
+      libraryConstants.has(upper) ||
+      Object.keys(this.supplied).some((key) => key.toUpperCase() === upper)
+    ) {
+      return true;
+    }
+    const member = expr.fieldAccess[0]?.toUpperCase();
+    if (this.own.has(upper)) {
+      return (
+        enumMembers.has(upper) || enumValues.has(upper) || lists.has(upper)
+      );
+    }
+    return member === undefined
+      ? enumValues.has(upper)
+      : enumMembers.get(upper)?.has(member) === true ||
+          (lists.has(upper) &&
+            (constants.has(listQualifiedName(upper, member)) ||
+              constants.has(member)));
   }
 
   private constantsOf(unit: CompilationUnit): ConstantLookup {
@@ -364,6 +385,16 @@ class Folder {
         ) {
           return this.memberOfConstant(expr) ?? expr;
         }
+        // Named in the STRUCT, it would be the field
+        if (
+          expr.globalDot === undefined &&
+          !this.own.has(expr.name.toUpperCase()) &&
+          this.shadowed.has(expr.name.toUpperCase()) &&
+          this.globals.libraryConstants.has(expr.name.toUpperCase())
+        ) {
+          this.hiddenConstant = true;
+          return expr;
+        }
         if (
           expr.globalDot === undefined &&
           this.own.has(expr.name.toUpperCase()) &&
@@ -444,19 +475,7 @@ class Folder {
             } else {
               return this.constantAccess(member, expr, field);
             }
-          } else if (this.hides(expr, root)) {
-            if (this.globals.constants.has(root)) {
-              this.errors.push({
-                message: `The default of STRUCT field '${field}' reads a member or element of the field '${expr.name}'; write '.${expr.name}' for the global constant`,
-                line: expr.sourceSpan.startLine,
-                column: expr.sourceSpan.startCol,
-                severity: "error",
-                ...(expr.sourceSpan.file !== undefined
-                  ? { file: expr.sourceSpan.file }
-                  : {}),
-              });
-            }
-          } else {
+          } else if (!this.hides(expr, root)) {
             if (this.globals.variables.has(root)) {
               this.constant(root, expr, field);
             } else {
@@ -486,10 +505,14 @@ class Folder {
       case "FunctionCallExpression": {
         const size = this.sizeOfConstant(expr);
         if (size !== undefined) return size;
-        // A FUNCTION call is no constant expression (its body runs at run time)
-        if (this.globals.functions.has(expr.functionName.toUpperCase())) {
+        // A FUNCTION call is no constant expression (its body runs at run time), nor is `gfb.M()`
+        const method = expr.functionName.includes(".");
+        if (
+          method ||
+          this.globals.functions.has(expr.functionName.toUpperCase())
+        ) {
           this.errors.push({
-            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a FUNCTION call`,
+            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.functionName}' is a ${method ? "METHOD" : "FUNCTION"} call`,
             line: expr.sourceSpan.startLine,
             column: expr.sourceSpan.startCol,
             severity: "error",
@@ -515,6 +538,24 @@ class Folder {
           })),
         };
       }
+      case "CallResultAccessExpression": {
+        const call = this.foldNames(expr.call, field);
+        return call.kind === "FunctionCallExpression" ||
+          call.kind === "MethodCallExpression"
+          ? { ...expr, call }
+          : expr;
+      }
+      case "MethodCallExpression":
+        this.errors.push({
+          message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.methodName}' is a METHOD call`,
+          line: expr.sourceSpan.startLine,
+          column: expr.sourceSpan.startCol,
+          severity: "error",
+          ...(expr.sourceSpan.file !== undefined
+            ? { file: expr.sourceSpan.file }
+            : {}),
+        });
+        return expr;
       case "ArrayLiteralExpression":
         return {
           ...expr,
@@ -831,6 +872,8 @@ export function foldStructFieldDefaults(
   libraries: readonly StlibArchive[] = [],
   namedGlobalLists = true,
   layout?: TypeSizeOptions,
+  /** Refuse a default that reads another field, which is no constant. */
+  constantsOnly = false,
 ): CompileError[] {
   const standard = new StdFunctionRegistry();
   const globals: Globals = {
@@ -945,7 +988,11 @@ export function foldStructFieldDefaults(
       currentName = undefined;
     }
     folder.shadowed = fields;
+    const order = new FieldOrder(type, unit, globals, folder, (name) =>
+      libraryTypes.has(name),
+    );
     for (const field of type.definition.fields) {
+      delete field.defaultReadsFields;
       // A POINTER TO / REF_TO / REFERENCE TO default is refused by the type checker.
       if (
         field.initialValue === undefined ||
@@ -982,10 +1029,12 @@ export function foldStructFieldDefaults(
         }
       }
       // An error in the members written, not in those taken from a TYPE
+      folder.hiddenConstant = false;
       field.initialValue = folder.fold(
         ownRefused.length > 0 ? own : written,
         name,
       );
+      if (folder.hiddenConstant) field.defaultReadsFields = [];
       let folded: Expression = field.initialValue;
       while (folded.kind === "ParenthesizedExpression") {
         folded = folded.expression;
@@ -1018,8 +1067,194 @@ export function foldStructFieldDefaults(
         typeUntypedNot(field.initialValue, element);
       }
     }
+    errors.push(...order.settle(constantsOnly));
   }
   return errors;
+}
+
+/** The fields the defaults of one STRUCT read, and the order their values are needed in. */
+class FieldOrder {
+  private readonly fields = new Map<
+    string,
+    { decl: VarDeclaration; at: number }
+  >();
+  private readonly own: readonly VarDeclaration[];
+
+  constructor(
+    private readonly type: TypeDeclaration,
+    private readonly unit: CompilationUnit,
+    private readonly globals: Globals,
+    private readonly folder: Folder,
+    private readonly isLibraryType: (upper: string) => boolean,
+  ) {
+    const chain: VarDeclaration[][] = [];
+    const seen = new Set<TypeDeclaration>();
+    let current: TypeDeclaration | undefined = type;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      if (current.definition.kind === "StructDefinition") {
+        chain.unshift(ownFields(current.definition));
+      }
+      current = current.extends && typeNamed(unit, current.extends.name);
+    }
+    this.own = chain[chain.length - 1] ?? [];
+    chain.flat().forEach((decl, at) => {
+      for (const n of decl.names)
+        this.fields.set(n.toUpperCase(), { decl, at });
+    });
+  }
+
+  /** Name for each default the fields it needs first; returns the errors of those that cannot be settled. */
+  settle(constantsOnly: boolean): CompileError[] {
+    const { definition } = this.type;
+    if (definition.kind !== "StructDefinition") return [];
+    const errors: CompileError[] = [];
+    for (const decl of this.own) {
+      const { reads, addressed } = this.namedIn(decl);
+      const field = `${this.type.name}.${decl.names[0] ?? ""}`.toUpperCase();
+      const refuse = (at: ASTNode, message: string): void => {
+        const { startLine, startCol, file } = at.sourceSpan;
+        errors.push({
+          message: `The default of STRUCT field '${field}' ${message}`,
+          line: startLine,
+          column: startCol,
+          severity: "error",
+          ...(file !== undefined ? { file } : {}),
+        });
+      };
+      const first = reads.find((r) => !r.measured)?.expr;
+      if (first === undefined) continue;
+      if (constantsOnly) {
+        refuse(
+          first,
+          `must be a constant expression: '${first.name}' is a field of the STRUCT, not a constant`,
+        );
+        continue;
+      }
+      if (definition.isUnion === true) continue;
+      const at = this.fields.get((decl.names[0] ?? "").toUpperCase())?.at ?? 0;
+      const needed: string[] = [];
+      let later = false;
+      let circular = false;
+      let calling: string | undefined;
+      let fromLibrary: string | undefined;
+      let takesAddress = addressed;
+      const need = (from: VarDeclaration, path: readonly string[]): void => {
+        for (const { expr, measured } of this.namedIn(from).reads) {
+          const name = expr.name.toUpperCase();
+          const found = this.fields.get(name);
+          if (path.includes(name) || found?.decl === decl) {
+            circular ||= !measured;
+            continue;
+          }
+          if (needed.includes(name)) continue;
+          if (found === undefined) {
+            fromLibrary ??= name;
+            continue;
+          }
+          // The name of a TYPE is another one in C++, which the FUNCTION knows
+          later ||=
+            (!measured && found.at > at) ||
+            typeNamed(this.unit, name) !== undefined ||
+            this.isLibraryType(name);
+          if (this.callsFunction(found.decl)) calling ??= name;
+          takesAddress ||= this.namedIn(found.decl).addressed;
+          need(found.decl, [...path, name]);
+          needed.push(name);
+        }
+      };
+      need(decl, []);
+      if (circular) {
+        refuse(first, `needs its own value, through field '${first.name}'`);
+      } else if (later && calling !== undefined) {
+        refuse(
+          first,
+          `reads a field declared after it, and field '${calling}' gets its value from a FUNCTION; declare the fields it reads before it`,
+        );
+      } else if (later && fromLibrary !== undefined) {
+        refuse(
+          first,
+          `reads a field declared after it and '${fromLibrary}' of the library's STRUCT it extends; declare the fields it reads before it`,
+        );
+      } else if (later && takesAddress) {
+        refuse(
+          first,
+          `reads a field declared after it and needs the address of a field; declare the fields it reads before it`,
+        );
+      } else if (later) {
+        decl.defaultReadsFields = needed;
+      }
+    }
+    return errors;
+  }
+
+  /** The fields `decl`'s default names: `measured` in SIZEOF only, `addressed` when ADR or REF takes one. */
+  private namedIn(decl: VarDeclaration): {
+    reads: Array<{ expr: VariableExpression; measured: boolean }>;
+    addressed: boolean;
+  } {
+    const reads: Array<{ expr: VariableExpression; measured: boolean }> = [];
+    let addressed = false;
+    if (decl.initialValue === undefined) return { reads, addressed };
+    const names = (e: ASTNode): e is VariableExpression =>
+      e.kind === "VariableExpression" &&
+      (e as VariableExpression).typedLiteral !== true &&
+      this.folder.hides(
+        e as VariableExpression,
+        (e as VariableExpression).name.toUpperCase(),
+      );
+    this.folder.own = new Set(decl.names.map((n) => n.toUpperCase()));
+    walkAST(decl.initialValue, (node) => {
+      if (node.kind === "RefExpression") {
+        const { operand } = node as RefExpression;
+        addressed ||= names(operand);
+        return operand.kind !== "VariableExpression";
+      }
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const operand = call.arguments[0]?.value;
+        if (operand?.kind !== "VariableExpression") return true;
+        if (/^(ADR|BITADR)$/i.test(call.functionName)) {
+          addressed ||= names(operand);
+          return false;
+        }
+        if (/^X?SIZEOF$/i.test(call.functionName)) {
+          if (names(operand)) reads.push({ expr: operand, measured: true });
+          return false;
+        }
+      }
+      if (names(node)) reads.push({ expr: node, measured: false });
+      return true;
+    });
+    return { reads, addressed };
+  }
+
+  /** Whether making a value for `decl` calls a FUNCTION, in its default or a default of its type's members. */
+  private callsFunction(decl: VarDeclaration, depth = 0): boolean {
+    if (decl.initialValue !== undefined) {
+      let calls = false;
+      walkAST(decl.initialValue, (node) => {
+        if (node.kind === "MethodCallExpression") calls = true;
+        if (node.kind !== "FunctionCallExpression") return;
+        const name = (node as FunctionCallExpression).functionName;
+        calls ||=
+          name.includes(".") || this.globals.functions.has(name.toUpperCase());
+      });
+      if (calls) return true;
+    }
+    if ((decl.type.referenceKind ?? "none") !== "none" || depth > 16) {
+      return false;
+    }
+    const base = aliasBaseOf(
+      this.unit,
+      decl.type.elementTypeName ?? decl.type.name,
+    );
+    const def = typeNamed(this.unit, base)?.definition;
+    return (
+      def?.kind === "StructDefinition" &&
+      def.fields.some((f) => this.callsFunction(f, depth + 1))
+    );
+  }
 }
 
 /** Whether `name` is an alias (through aliases) of a REFERENCE TO. */

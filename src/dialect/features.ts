@@ -489,6 +489,11 @@ export const FEATURES = Object.freeze(
         "MAX, MIN and LIMIT of integers of different signs and bit strings",
       ],
     },
+    unsigned_arithmetic: {
+      docs: "arithmetic of `USINT`, `UINT`, `BYTE` and `WORD` is computed as 32 bits unsigned, as that of `UDINT` is: with the UINTs 100 and 300 `l := u - u3` stores 4294967096 in a LINT and `(u - u3) > 5` is TRUE; a signed variable of up to 32 bits beside it makes it signed; without the feature it is computed by value, -200",
+      summary: "unsigned 32-bit arithmetic of USINT, UINT, BYTE and WORD",
+      constructs: ["a difference of USINT, UINT, BYTE or WORD below 0"],
+    },
     unsigned_abs: {
       docs: "`ABS` of an unsigned integer expression gives it unchanged, as 32 bits at least: `ABS(u - u3)` of the UINTs 100 and 300 is 4294967096; without the feature the difference is taken by value, 200. A constant is taken by value either way",
       summary: "ABS of an unsigned integer expression leaves it unchanged",
@@ -577,6 +582,21 @@ export const FEATURES = Object.freeze(
       docs: "an `EN` or `ENO` a POU declares is a parameter like any other: the body runs whatever `EN` holds, and only the body sets `ENO`, as in TwinCAT; without it a call with `EN` FALSE skips the body, and `ENO` tells whether it ran",
       summary: "a declared EN or ENO has no effect on the call",
       constructs: ["declared EN", "declared ENO"],
+    },
+    property_over_method: {
+      docs: "a `PROPERTY` may have the name of a `METHOD` its block inherits, which it hides, with a warning as in TwinCAT",
+      summary: "a PROPERTY named like an inherited METHOD",
+      constructs: ["PROPERTY named like an inherited METHOD"],
+    },
+    no_new_user_type_arrays: {
+      docs: "no `__NEW(T, n)` of a FUNCTION_BLOCK, STRUCT or UNION `T`, of the sources or a library, an alias of one included, as in TwinCAT; an elementary type, an enumeration and an `ARRAY` TYPE are taken. Without the feature `n` objects are created",
+      summary: "no __NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION",
+      constructs: ["__NEW(T, n) of a FUNCTION_BLOCK, STRUCT or UNION"],
+    },
+    fb_exit: {
+      docs: "a METHOD `FB_exit` of a FUNCTION_BLOCK runs when `__DELETE` frees an instance, that of a derived block behind a POINTER TO its base included, then those of the instances it holds, then the base block's; nothing else calls it ([below](#fb_exit)). Without the feature it is never called",
+      summary: "FB_exit of a FUNCTION_BLOCK runs when __DELETE frees it",
+      constructs: ["FB_exit"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );
