@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const TWINCAT_PROFILE = {
@@ -187,5 +187,76 @@ int main() {
         messages("_x.Add('text');"),
       );
     }
+  });
+});
+
+const ACCESS_BLOCK = `FUNCTION_BLOCK FB_P
+VAR x : INT; END_VAR
+METHOD PUBLIC Pub : INT Pub := 1; END_METHOD
+METHOD PRIVATE Priv : INT Priv := 2; END_METHOD
+METHOD PROTECTED Prot : INT Prot := 3; END_METHOD
+END_FUNCTION_BLOCK
+`;
+
+describe("the access of a METHOD called on a member of the block", () => {
+  const library = compileStlib(
+    [{ source: ACCESS_BLOCK, fileName: "access.st" }],
+    { name: "access-lib", version: "1.0.0", namespace: "access" },
+  );
+  const errorsOf = (body: string, fromLibrary: boolean): string[] =>
+    compile(
+      `${fromLibrary ? "" : ACCESS_BLOCK}
+TYPE T_P : FB_P; T_R : REFERENCE TO FB_P; END_TYPE
+FUNCTION_BLOCK FB_H
+VAR _n : FB_P; i : INT; END_VAR
+PROPERTY p : REFERENCE TO FB_P GET p REF= _n; END_GET END_PROPERTY
+PROPERTY pAlias : REFERENCE TO T_P GET pAlias REF= _n; END_GET END_PROPERTY
+PROPERTY pRef : T_R GET pRef REF= _n; END_GET END_PROPERTY
+${body}
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : ${body.includes("FB_D") ? "FB_D" : "FB_H"}; END_VAR h(); END_PROGRAM`,
+      {
+        ...TWINCAT_PROFILE,
+        ...(fromLibrary ? { libraries: [library.archive!] } : {}),
+      },
+    ).errors.map((e) => e.message);
+
+  const RECEIVERS_OF_P = ["p", "pAlias", "pRef", "THIS^.p"];
+  const derived = "END_FUNCTION_BLOCK FUNCTION_BLOCK FB_D EXTENDS FB_H ";
+
+  it.each([
+    ["the sources", false],
+    ["a library", true],
+  ])("is checked on a PROPERTY for a block of %s", (_from, fromLibrary) => {
+    expect(library.success).toBe(true);
+    for (const method of ["Priv", "Prot"]) {
+      const expected = errorsOf(`i := _n.${method}();`, fromLibrary);
+      expect(expected).toHaveLength(1);
+      expect(expected[0]).toMatch(/^Cannot call (PRIVATE|PROTECTED) method/);
+      for (const on of RECEIVERS_OF_P) {
+        for (const code of [`i := ${on}.${method}();`, `${on}.${method}();`]) {
+          expect([code, errorsOf(code, fromLibrary)]).toEqual([code, expected]);
+        }
+      }
+      for (const on of [...RECEIVERS_OF_P, "_n"]) {
+        const code = `${derived} i := ${on}.${method}();`;
+        expect([code, errorsOf(code, fromLibrary)]).toEqual([
+          code,
+          expected.map((m) => m.replace("'FB_H'", "'FB_D'")),
+        ]);
+      }
+    }
+    for (const on of RECEIVERS_OF_P) {
+      expect(errorsOf(`i := ${on}.Pub();`, fromLibrary)).toEqual([]);
+    }
+  });
+
+  it("lets a block call its own PRIVATE METHOD on another instance", () => {
+    expect(
+      errorsOf(
+        "METHOD PRIVATE Own : INT Own := 1; END_METHOD PROPERTY me : REFERENCE TO FB_H GET me REF= THIS^; END_GET END_PROPERTY i := me.Own();",
+        false,
+      ),
+    ).toEqual([]);
   });
 });

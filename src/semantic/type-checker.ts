@@ -19148,6 +19148,8 @@ export class TypeChecker {
     const [prefix, methodName] = parts as [string, string];
     const prefixUpper = prefix.toUpperCase();
     let type: VarDeclaration["type"] | undefined;
+    // The analyzer checks the access on THIS, SUPER and a variable of the POU or a global
+    let checksAccess = false;
     if (prefixUpper === "THIS" || prefixUpper === "SUPER") {
       const owner =
         prefixUpper === "THIS"
@@ -19170,9 +19172,14 @@ export class TypeChecker {
         (sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined);
+      checksAccess =
+        (sym?.kind !== "variable" && sym?.kind !== "constant") ||
+        (sym.declaration as VarDeclaration | undefined)?.type !== type ||
+        this.inheritedMemberType(prefix) === type;
     }
     if (!type) return;
     const span = expr.sourceSpan;
+    if (checksAccess) this.checkHeadMethodAccess(type, methodName, span);
     const notInstance = (): void =>
       this.addError(
         `Cannot call method '${methodName}' on '${prefix}': it is not a function block instance`,
@@ -19239,6 +19246,35 @@ export class TypeChecker {
       span.startCol,
       span.file,
     );
+  }
+
+  /**
+   * `P.M()`, `P` a PROPERTY, an inherited member or the result under its own
+   * name: a PRIVATE or PROTECTED `M` is refused as on a variable.
+   */
+  private checkHeadMethodAccess(
+    type: AccessType,
+    methodName: string,
+    span: SourceSpan,
+  ): void {
+    const referred = this.referredType(type);
+    if (
+      referred === undefined ||
+      type.arrayDimensions !== undefined ||
+      referred.arrayDimensions !== undefined ||
+      (referred.referenceKind ?? "none") !== "none"
+    ) {
+      return;
+    }
+    const error = (message: string, at: SourceSpan): void =>
+      this.addError(message, at.startLine, at.startCol, at.file);
+    const owner = this.aliasBase(referred.name);
+    const found = this.lookupChainMethod(owner, methodName);
+    if (found === undefined) {
+      this.checkLibraryChainMethodAccess(owner, methodName, span, error);
+    } else if (typeof found !== "string") {
+      this.checkChainMethodAccess(found, span, error);
+    }
   }
 
   /**
