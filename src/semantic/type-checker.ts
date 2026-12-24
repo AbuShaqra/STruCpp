@@ -19785,6 +19785,14 @@ export class TypeChecker {
   ): boolean {
     const operand = this.referencedOperand(value);
     if (operand === undefined) return false;
+    // An ARRAY is compared by its bounds and elements, as REF= does
+    const array = this.arrayReferenceBinding(type, operand, scope);
+    if (array === "ok") return false;
+    if (array !== undefined) {
+      const at = operand.sourceSpan;
+      this.addError(array.message, at.startLine, at.startCol, at.file);
+      return true;
+    }
     const target = this.aliasExpandedShape(
       this.referenceShapeOfType(type) ?? { chain: [], base: type.name },
     );
@@ -21712,6 +21720,48 @@ export class TypeChecker {
     }
   }
 
+  /** One argument the FB_init of a block and of its base take as references to different types. True when refused. */
+  private refuseMixedInitInputs(
+    name: string,
+    inputs: readonly VarDeclaration[],
+    arg: Argument,
+    bound: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    if (inputs.length < 2) return false;
+    const shapes = inputs.map(({ type }) =>
+      this.aliasExpandedShape(
+        referenceShapeOf(type) ?? { chain: [], base: type.name },
+      ),
+    );
+    const kinds = new Set(
+      shapes.map(
+        ({ chain, base }) =>
+          `${chain.join()} ${this.aliasBase(base).toUpperCase()}`,
+      ),
+    );
+    const given = this.declaredReferenceShape(bound, scope);
+    if (
+      kinds.size < 2 ||
+      given === undefined ||
+      !shapes.some(
+        ({ chain, base }) =>
+          chain.join() === "reference_to" &&
+          this.sharesEnumBase(base, this.aliasExpandedShape(given).base),
+      )
+    ) {
+      return false;
+    }
+    const span = arg.sourceSpan;
+    this.addError(
+      `Input '${name}' has different types in FB_init of the block and of its base: a variable of another enumeration cannot be bound to both`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
   /**
    * Resolve each named init argument of an FB instance (feature fb_init) and
    * check it against every FB_init input of that name in the chain; the
@@ -21764,6 +21814,12 @@ export class TypeChecker {
       }
       if (this.errors.length > checked) continue;
       const bound = this.referencedOperand(arg.value) ?? arg.value;
+      if (
+        bound.kind === "VariableExpression" &&
+        this.refuseMixedInitInputs(name, taken, arg, bound, scope)
+      ) {
+        continue;
+      }
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
