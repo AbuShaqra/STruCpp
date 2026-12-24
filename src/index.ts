@@ -19,6 +19,7 @@ import {
   CompileOptions,
   CompileResult,
   CompileError,
+  SourceSpan,
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
@@ -107,6 +108,7 @@ import {
   libraryEnumValueTable,
   recordOf,
   resolveArrayBounds,
+  signRules,
 } from "./semantic/array-bounds.js";
 import {
   dynamicCreationPragmas,
@@ -156,6 +158,9 @@ import {
   lowerLibraryNamespaces,
   lowerTestFileLibraryNamespaces,
   sourceDeclaredNames,
+  stNamespaceOfName,
+  type SiblingEmittedName,
+  type SiblingLibraryNamespace,
 } from "./semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -2797,6 +2802,9 @@ function runPipeline(
         stringDefaultLength,
       );
     }
+    if (mergedOptions.cppNamesAsDeclared === true) {
+      warnings.push(...unexportedDeclarationWarnings(ast));
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
       const primaryName = mergedOptions.fileName ?? "main.st";
@@ -2895,31 +2903,7 @@ function runPipeline(
         hasFeature(dialect.features, FEATURES.inline_subranges),
       ),
     );
-    const siblingEmittedNames =
-      groupSharedPlan === undefined
-        ? undefined
-        : new Map(
-            [...groupSharedPlan.byLibrary].map(([library, entries]) => {
-              const names = new Map<
-                string,
-                { types?: string; values?: string; functions?: string }
-              >();
-              for (const [upper, plan] of entries) {
-                names.set(upper, {
-                  ...(plan.types !== undefined
-                    ? { types: plan.types.emittedName }
-                    : {}),
-                  ...(plan.globals !== undefined
-                    ? { values: plan.globals.emittedName }
-                    : {}),
-                  ...(plan.functions !== undefined
-                    ? { functions: plan.functions.emittedName }
-                    : {}),
-                });
-              }
-              return [library, names] as const;
-            }),
-          );
+    const siblingEmittedNames = plannedEmittedNames(groupSharedPlan);
     const siblingNamespaces =
       groupMetadata === undefined
         ? undefined
@@ -2928,6 +2912,18 @@ function runPipeline(
             groupMetadata,
             siblingEmittedNames,
           );
+    // One library alone: its own names may be written `NS.X` too
+    const ownNamespace =
+      groupMetadata === undefined &&
+      mergedOptions.cppNamesAsDeclared === true &&
+      mergedOptions.libraryName !== undefined
+        ? ownLibraryNamespace(
+            ast,
+            mergedOptions.libraryName,
+            mergedOptions.libraryStNamespace,
+            sourcesByFile,
+          )
+        : undefined;
     // Before `NS.X` is lowered: a bare name is still the library's own
     if (
       groupMetadata !== undefined &&
@@ -2952,6 +2948,12 @@ function runPipeline(
         sourcesByFile,
         mergedOptions.libraries ?? [],
       );
+      const emitted = plannedEmittedNames(groupSharedPlan)?.get(
+        mergedOptions.libraryName.toUpperCase(),
+      );
+      if (ownNamespace !== undefined && emitted !== undefined) {
+        ownNamespace.emittedNames = emitted;
+      }
     }
     // A library's archive records the names other archives declare: only
     // their C++ names change
@@ -2992,6 +2994,16 @@ function runPipeline(
             construct,
             profilesWithFeature(dialect, FEATURES.library_namespaces),
           ),
+        globalLists: {
+          enabled: hasFeature(dialect.features, FEATURES.named_global_lists),
+          featureMessage: (construct) =>
+            featureRefusalMessage(
+              FEATURES.named_global_lists,
+              construct,
+              profilesWithFeature(dialect, FEATURES.named_global_lists),
+            ),
+        },
+        ...(ownNamespace !== undefined ? { own: ownNamespace } : {}),
         ...(siblingNamespaces !== undefined
           ? { siblings: siblingNamespaces }
           : {}),
@@ -3238,6 +3250,7 @@ function runPipeline(
               mergedOptions.libraries ?? [],
               defaultStringLength(dialect.features),
             ),
+            signs: signRules(dialect.features, mergedOptions.strict === true),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
                 Object.keys(a.globalConstants ?? {}).map((k) =>
@@ -3435,7 +3448,14 @@ function runPipeline(
       lowerPlatformTypes(ast, (name) => libraryTypes.has(name));
     }
     // A library alias TYPE's default, onto this compile's declarations of it
-    applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
+    const libraryDefaults = libraryTypeDefaults(mergedOptions.libraries ?? []);
+    // A global of the sources hides a library TYPE of its name
+    for (const block of ast.globalVarBlocks) {
+      for (const name of block.declarations.flatMap((d) => d.names)) {
+        libraryDefaults.defaults.delete(name.toUpperCase());
+      }
+    }
+    applyTypeDefaults(ast, libraryDefaults);
     loweringErrors.push(
       ...lowerBitType(
         ast,
@@ -3851,6 +3871,74 @@ function runPipeline(
  * console.log(result.lineMap);
  * ```
  */
+/** The C++ names `plan` gives shared declarations, by upper-cased library and name. */
+function plannedEmittedNames(
+  plan: SharedDeclarationPlan | undefined,
+): Map<string, Map<string, SiblingEmittedName>> | undefined {
+  if (plan === undefined) return undefined;
+  return new Map(
+    [...plan.byLibrary].map(([library, entries]) => [
+      library,
+      new Map(
+        [...entries].map(([upper, { types, globals, functions }]) => [
+          upper,
+          {
+            ...(types !== undefined ? { types: types.emittedName } : {}),
+            ...(globals !== undefined ? { values: globals.emittedName } : {}),
+            ...(functions !== undefined
+              ? { functions: functions.emittedName }
+              : {}),
+          },
+        ]),
+      ),
+    ]),
+  );
+}
+
+/** The namespace of the one library `ast` is compiled as. */
+function ownLibraryNamespace(
+  ast: CompilationUnit,
+  name: string,
+  stNamespace: string | undefined,
+  sources: ReadonlyMap<string, string>,
+): SiblingLibraryNamespace | undefined {
+  const namespace = stNamespace ?? stNamespaceOfName(name);
+  return buildSiblingLibraryNamespaces(ast, {
+    libraries: [
+      { name, version: "", namespace, stNamespace: namespace, files: [] },
+    ],
+    sourceOwners: [...sources.keys()].map((fileName) => ({
+      fileName,
+      library: name,
+    })),
+  })[0];
+}
+
+/** A warning for each PROGRAM and CONFIGURATION of a library's sources: its archive names neither. */
+function unexportedDeclarationWarnings(ast: CompilationUnit): CompileError[] {
+  const warning = (message: string, span: SourceSpan): CompileError => ({
+    message,
+    line: span.startLine,
+    column: span.startCol,
+    file: span.file,
+    severity: "warning",
+  });
+  return [
+    ...ast.programs.map((p) =>
+      warning(
+        `PROGRAM '${p.name}' is not exported by the library: a program that uses the library cannot name it; write it as a FUNCTION_BLOCK, or declare it in the program`,
+        p.sourceSpan,
+      ),
+    ),
+    ...ast.configurations.map((c) =>
+      warning(
+        `CONFIGURATION '${c.name}' is left out of the library, with its tasks and global variables: the program that uses the library declares its own`,
+        c.sourceSpan,
+      ),
+    ),
+  ];
+}
+
 /** The defaults and alias targets the library archives record for their alias TYPEs. */
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
@@ -3898,6 +3986,23 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
         subrangeLows.set(key, {
           ...integerLiteralExpression(low),
           withinSubrange: true,
+        });
+      }
+      // An enumeration's own default, `E#member`
+      if (
+        t.kind === "enum" &&
+        typeof t.defaultMember === "string" &&
+        !defaults.has(key)
+      ) {
+        defaults.set(key, {
+          kind: "VariableExpression",
+          sourceSpan: createDefaultSourceSpan(),
+          name: key === t.name.toUpperCase() ? t.name : (t.cppName ?? t.name),
+          subscripts: [],
+          fieldAccess: [t.defaultMember],
+          isDereference: false,
+          accessChain: [{ kind: "field", name: t.defaultMember }],
+          typedLiteral: true,
         });
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)

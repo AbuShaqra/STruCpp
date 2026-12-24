@@ -203,10 +203,12 @@ function memberText(member: MethodDeclaration | PropertyDeclaration): string {
  * One name for a PROPERTY and a METHOD or ACTION, in one block or in a block
  * and its bases. A base's PRIVATE member is not known in the block, and an
  * ABSTRACT one given as another kind is refused with the members to provide.
+ * With `propertyHides` a PROPERTY hides a METHOD of a base, with a warning.
  */
 export function memberKindClashes(
   fb: FunctionBlockDeclaration,
   bases: readonly FunctionBlockDeclaration[],
+  propertyHides: boolean,
 ): OopProblem[] {
   const problems: OopProblem[] = [];
   const members = (
@@ -238,9 +240,14 @@ export function memberKindClashes(
       );
       if (inherited === undefined) continue;
       if (inherited.isAbstract === true && !fb.isAbstract) break;
+      const hides =
+        propertyHides &&
+        own.kind === "PropertyDeclaration" &&
+        inherited.kind === "MethodDeclaration" &&
+        inherited.fromAction !== true;
       problems.push(
-        error(
-          `${memberText(own)} of FUNCTION_BLOCK '${fb.name}' has the name of ${memberText(inherited)} it inherits from '${base.name}'; rename one of them`,
+        (hides ? warning : error)(
+          `${memberText(own)} of FUNCTION_BLOCK '${fb.name}' has the name of ${memberText(inherited)} it inherits from '${base.name}'${hides ? ", which it hides" : ""}; rename one of them`,
           own.sourceSpan,
         ),
       );

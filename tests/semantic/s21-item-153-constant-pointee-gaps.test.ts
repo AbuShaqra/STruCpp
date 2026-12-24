@@ -145,7 +145,9 @@ VAR_GLOBAL gb : B; END_VAR
 PROGRAM Main
 gb.m REF= gi;
 END_PROGRAM`),
-    ).toEqual([]);
+    ).toEqual([
+      "REF= binds a REFERENCE TO; 'gb.m' is a REF_TO: assign it with ':= REF(...)'",
+    ]);
   });
   it("keeps a constant struct member reached through an untraced struct pointee", () => {
     expect(

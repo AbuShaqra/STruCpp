@@ -110,20 +110,22 @@ function readCall(
 
 /**
  * The arguments in `text`: `x := v`, `q => v`, `NOT q => v` or a positional
- * value. Undefined when one of them is missing (`a, , b`); a last empty one
- * is a trailing comma.
+ * value. Undefined when one of them is missing (`a, , b`); a last empty one is
+ * kept as a trailing comma, which the ST parser judges by the dialect.
  */
 function parseArguments(
   text: string,
   lineAt: (offset: number) => number,
 ): ILCallParam[] | undefined {
   const params: ILCallParam[] = [];
+  if (text.trim() === "") return params;
   const parts = splitCallParams(text);
   for (const [i, part] of parts.entries()) {
     const written = part.text.trim();
     if (written === "") {
-      if (i === parts.length - 1) break;
-      return undefined;
+      if (i === 0 || i < parts.length - 1) return undefined;
+      params.push({ value: "", isOutput: false, line: lineAt(part.start) });
+      break;
     }
     const start = part.start + part.text.search(/\S/);
     const named = /^(?:(NOT)\s+(?=\w+\s*=>))?(\w+)\s*(:=|=>)\s*/i.exec(written);
@@ -254,10 +256,7 @@ export function parseILBody(
       if (open < rest.length) {
         const call = readCall(rest.slice(open), lines, i, startLine);
         if (call === undefined) {
-          errorAt(
-            `The parenthesis of ${operator} ${instance} is never closed`,
-            rest,
-          );
+          errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
           break;
         }
@@ -284,7 +283,7 @@ export function parseILBody(
       if (rest.startsWith("(")) {
         const call = readCall(rest, lines, i, startLine);
         if (call === undefined) {
-          errorAt(`The parenthesis of ${token} is never closed`, rest);
+          errorAt(`Missing ')' of the call: ${line}`, rest);
           cutShort = true;
           break;
         }
@@ -302,15 +301,16 @@ export function parseILBody(
         unbalanced(rest) !== undefined ||
         /^(:=|\?=)/.test(rest)
       ) {
-        errorAt(`Unexpected IL syntax: ${line}`);
-      } else if (
-        params.some(
-          (p) => (p.name !== undefined) !== (instr.formalCall === true),
-        )
-      ) {
         errorAt(
-          `Write the operands of ${token} after the accumulator without parentheses (${token} b, c), ` +
-            `or name every input in parentheses (${token}(IN := a))`,
+          `${instr.formalCall === true ? "Invalid call" : "Unexpected IL"} syntax: ${line}`,
+        );
+      } else if (
+        instr.formalCall === true &&
+        params.some((p) => p.name === undefined && p.value !== "")
+      ) {
+        // Without a name the first value and the accumulator would both be the first input
+        errorAt(
+          `'${token}(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: '${token} value'`,
         );
       } else {
         instr.callParams = params;

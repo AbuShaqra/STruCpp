@@ -173,6 +173,9 @@ export interface CompileOptions {
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
 
+  /** With `libraryName`: the ST namespace its sources may qualify its own names by. */
+  libraryStNamespace?: string;
+
   /**
    * Keep each POU's declared name in the C++ even when it collides with a
    * runtime function (normally emitted as `NAME_`). The library compiler sets

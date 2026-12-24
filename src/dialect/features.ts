@@ -578,6 +578,11 @@ export const FEATURES = Object.freeze(
       summary: "a declared EN or ENO has no effect on the call",
       constructs: ["declared EN", "declared ENO"],
     },
+    property_over_method: {
+      docs: "a `PROPERTY` may have the name of a `METHOD` its block inherits, which it hides, with a warning as in TwinCAT",
+      summary: "a PROPERTY named like an inherited METHOD",
+      constructs: ["PROPERTY named like an inherited METHOD"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

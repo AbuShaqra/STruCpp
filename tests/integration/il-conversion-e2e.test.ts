@@ -350,14 +350,11 @@ describe("IL that is refused", () => {
     ["LD x\nNOT x\nST x", "2:5 NOT takes no operand"],
     ["CAL f(3, , TRUE)", "1:1 Invalid CAL syntax: CAL f(3, , TRUE)"],
     ["CAL f(a := 3) b", "1:1 Invalid CAL syntax: CAL f(a := 3) b"],
-    [
-      "LD a\nCAL f(a := 3\nST a",
-      "2:5 The parenthesis of CAL f is never closed",
-    ],
+    ["LD a\nCAL f(a := 3\nST a", "2:5 Missing ')' of the call: CAL f(a := 3"],
     ["CAL", "1:1 CAL needs a function block instance"],
     [
       "LD a\nFd(7)\nST b",
-      "2:1 Write the operands of Fd after the accumulator without parentheses (Fd b, c), or name every input in parentheses (Fd(IN := a))",
+      "2:1 'Fd(...)' names each input ('IN := value'); by position the accumulator is the first input and the others follow without parentheses: 'Fd value'",
     ],
     ["LD a\nb := 3\nST b", "2:1 Unexpected IL syntax: b := 3"],
     [

@@ -31,6 +31,7 @@ import {
 import { compile } from "../index.js";
 import {
   globalConstantValues,
+  signRules,
   localConstantValue,
   type RecordedConstant,
 } from "../semantic/array-bounds.js";
@@ -64,6 +65,7 @@ import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import { isGlobalListName } from "../semantic/global-lists.js";
 import {
   RUNTIME_NAMESPACE_NAMES,
   wrapperNameIsTaken,
@@ -1572,6 +1574,7 @@ function buildLibraryManifest(
         defaultStringLength(input.features),
       ),
       input.dependencies,
+      signRules(input.features),
     );
   const stNamespace =
     input.identity.stNamespace ?? stNamespaceOfName(input.identity.name);
@@ -2074,6 +2077,8 @@ function buildLibraryManifest(
                 : name);
             const cppName =
               emittedName !== originalName ? { cppName: emittedName } : {};
+            const listVariable =
+              decl.listRenames?.[name.toUpperCase()] ?? originalName;
             return tagCategory(
               {
                 name: originalName,
@@ -2101,6 +2106,16 @@ function buildLibraryManifest(
                     }
                   : {}),
                 ...(block.isConstant ? { constant: true } : {}),
+                ...(block.globalListName !== undefined &&
+                isGlobalListName(block.globalListName)
+                  ? {
+                      list: block.globalListName,
+                      ...(listVariable.toUpperCase() !==
+                      originalName.toUpperCase()
+                        ? { listVariable }
+                        : {}),
+                    }
+                  : {}),
                 ...value,
                 ...(initialValue !== undefined &&
                 (!isElementaryType(decl.type.name) ||
@@ -2588,6 +2603,7 @@ export function compileLibrary(
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
     libraryName: options.name,
+    libraryStNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -3179,6 +3195,7 @@ export function compileLibraries(
       defaultStringLength(dialect.features),
     ),
     usedLibraries,
+    signRules(dialect.features),
   );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];

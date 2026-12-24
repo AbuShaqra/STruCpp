@@ -5,20 +5,26 @@
  * to avoid redundant header parsing across ~120 g++ invocations.
  */
 
-import { execSync, spawnSync } from 'child_process';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
-import { compile } from '../../src/index.js';
-import { GENERATED_CXX_STD } from '../../src/backend/cxx-standard.js';
-import { parseTestFile } from '../../src/testing/test-parser.js';
-import { generateTestMain, buildPOUInfoFromAST } from '../../src/backend/test-main-gen.js';
-import { uppercaseSource } from '../../src/frontend/lexer.js';
-import { resolveDialect } from '../../src/dialect.js';
-import { analyzeTestFile } from '../../src/semantic/analyzer.js';
+import { execSync, spawnSync } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
+import * as os from "os";
+import { compile } from "../../src/index.js";
+import { GENERATED_CXX_STD } from "../../src/backend/cxx-standard.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
+import {
+  generateTestMain,
+  buildPOUInfoFromAST,
+} from "../../src/backend/test-main-gen.js";
+import { uppercaseSource } from "../../src/frontend/lexer.js";
+import { resolveDialect } from "../../src/dialect.js";
+import { analyzeTestFile } from "../../src/semantic/analyzer.js";
 
 /** Resolved path to the C++ runtime headers */
-export const RUNTIME_INCLUDE_PATH = path.resolve(__dirname, '../../src/runtime/include');
+export const RUNTIME_INCLUDE_PATH = path.resolve(
+  __dirname,
+  "../../src/runtime/include",
+);
 
 /**
  * The C++ standard every integration test compiles at.
@@ -32,7 +38,7 @@ export const CXX_STD = GENERATED_CXX_STD;
 
 /** Resolved path to the REPL support files (isocline, etc.) */
 /** Resolved path to the REPL support files (isocline, etc.) */
-export const REPL_PATH = path.resolve(__dirname, '../../src/runtime/repl');
+export const REPL_PATH = path.resolve(__dirname, "../../src/runtime/repl");
 
 /** How long a compiled test program may run before it is killed. */
 export const PROGRAM_TIMEOUT_MS = 10_000;
@@ -51,10 +57,10 @@ export interface RunProgramOptions {
  * Node ends the program itself at its deadline, and Git's `timeout` makes each run slower.
  */
 const TIMEOUT_BINARY: string | undefined = (() => {
-  if (process.platform === 'win32') return undefined;
+  if (process.platform === "win32") return undefined;
   try {
-    return spawnSync('timeout', ['--version'], { stdio: 'ignore' }).status === 0
-      ? 'timeout'
+    return spawnSync("timeout", ["--version"], { stdio: "ignore" }).status === 0
+      ? "timeout"
       : undefined;
   } catch {
     return undefined;
@@ -70,7 +76,7 @@ const WINDOWS_START_MS = 60_000;
  */
 function programTimeout(options: RunProgramOptions): number {
   const timeout = options.timeout ?? PROGRAM_TIMEOUT_MS;
-  return process.platform === 'win32' && timeout >= 1000
+  return process.platform === "win32" && timeout >= 1000
     ? Math.max(timeout, WINDOWS_START_MS)
     : timeout;
 }
@@ -92,8 +98,8 @@ export function runProgramRaw(
   const timeout = programTimeout(options);
   const args = [...(options.args ?? [])];
   const spawnOptions = {
-    encoding: 'utf-8' as const,
-    killSignal: 'SIGKILL' as const,
+    encoding: "utf-8" as const,
+    killSignal: "SIGKILL" as const,
     env: options.env ?? process.env,
     cwd: options.cwd,
     input: options.input,
@@ -106,17 +112,20 @@ export function runProgramRaw(
       ? spawnSync(executable, args, { ...spawnOptions, timeout })
       : spawnSync(
           TIMEOUT_BINARY,
-          ['-k', '1', (timeout / 1000).toFixed(3), executable, ...args],
+          ["-k", "1", (timeout / 1000).toFixed(3), executable, ...args],
           { ...spawnOptions, timeout: timeout + 5000 },
         );
   const error = result.error as NodeJS.ErrnoException | undefined;
+  // A program on Windows ends its lines with CR LF
+  const lines = (text: string | null | undefined): string =>
+    (text ?? "").replace(/\r\n/g, "\n");
   return {
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
+    stdout: lines(result.stdout),
+    stderr: lines(result.stderr),
     status: result.status,
     signal: result.signal,
     timedOut:
-      error?.code === 'ETIMEDOUT' ||
+      error?.code === "ETIMEDOUT" ||
       result.status === 124 ||
       result.status === 137,
   };
@@ -141,7 +150,7 @@ export function runProgram(
   if (run.status !== 0 || run.signal !== null) {
     const output = `${run.stdout}${run.stderr}`.trim();
     throw new Error(
-      `Program ${name} exited with ${run.status ?? run.signal ?? 'no status'}${output === '' ? '' : `:\n${output}`}`,
+      `Program ${name} exited with ${run.status ?? run.signal ?? "no status"}${output === "" ? "" : `:\n${output}`}`,
     );
   }
   return run.stdout;
@@ -162,7 +171,7 @@ export function runProgramMerged(
   const output = `${run.stdout}${run.stderr}`;
   if (run.status !== 0 || run.signal !== null) {
     throw new Error(
-      `Program ${name} exited with ${run.status ?? run.signal ?? 'no status'}${output.trim() === '' ? '' : `:\n${output.trim()}`}`,
+      `Program ${name} exited with ${run.status ?? run.signal ?? "no status"}${output.trim() === "" ? "" : `:\n${output.trim()}`}`,
     );
   }
   return output;
@@ -192,7 +201,7 @@ export const PCH_INCLUDES = `#pragma once
  */
 export const hasGpp = (() => {
   try {
-    execSync('which g++', { stdio: 'ignore' });
+    execSync("which g++", { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -204,14 +213,18 @@ export const hasGpp = (() => {
  * Returns an env object with CPLUS_INCLUDE_PATH set, or undefined.
  */
 export const cxxEnv: Record<string, string> | undefined = (() => {
-  if (process.platform !== 'darwin') return undefined;
+  if (process.platform !== "darwin") return undefined;
   try {
-    const sdkPath = execSync('xcrun --show-sdk-path', { encoding: 'utf-8' }).trim();
-    const cxxInclude = path.join(sdkPath, 'usr', 'include', 'c++', 'v1');
+    const sdkPath = execSync("xcrun --show-sdk-path", {
+      encoding: "utf-8",
+    }).trim();
+    const cxxInclude = path.join(sdkPath, "usr", "include", "c++", "v1");
     if (fs.existsSync(cxxInclude)) {
       return { ...process.env, CPLUS_INCLUDE_PATH: cxxInclude };
     }
-  } catch { /* xcrun not available */ }
+  } catch {
+    /* xcrun not available */
+  }
   return undefined;
 })();
 
@@ -220,7 +233,7 @@ export const cxxEnv: Record<string, string> | undefined = (() => {
  */
 export const hasCc = (() => {
   try {
-    execSync('which cc', { stdio: 'ignore' });
+    execSync("which cc", { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -232,13 +245,13 @@ export const hasCc = (() => {
  * Returns the path to the .hpp file (g++ finds the .gch automatically).
  */
 export function createPCH(tempDir: string): string {
-  const pchHppPath = path.join(tempDir, 'strucpp_pch.hpp');
-  const pchGchPath = pchHppPath + '.gch';
+  const pchHppPath = path.join(tempDir, "strucpp_pch.hpp");
+  const pchGchPath = pchHppPath + ".gch";
 
   fs.writeFileSync(pchHppPath, PCH_INCLUDES);
   execSync(
     `g++ -std=${CXX_STD} -x c++-header -I"${RUNTIME_INCLUDE_PATH}" "${pchHppPath}" -o "${pchGchPath}" 2>&1`,
-    { encoding: 'utf-8', env: cxxEnv },
+    { encoding: "utf-8", env: cxxEnv },
   );
 
   return pchHppPath;
@@ -285,7 +298,7 @@ export function compileWithGpp(opts: CompileWithGppOptions): CompileResult {
     mainCode,
   } = opts;
 
-  const headerPath = path.join(tempDir, 'generated.hpp');
+  const headerPath = path.join(tempDir, "generated.hpp");
   const cppPath = path.join(tempDir, `${testName}.cpp`);
 
   fs.writeFileSync(headerPath, headerCode);
@@ -303,31 +316,39 @@ export function compileWithGpp(opts: CompileWithGppOptions): CompileResult {
     `-I"${RUNTIME_INCLUDE_PATH}"`,
     `-I"${tempDir}"`,
     ...extraIncludes.map((p) => `-I"${p}"`),
-  ].join(' ');
+  ].join(" ");
 
-  const flagsStr = extraFlags.join(' ');
-  const objectsStr = extraObjects.map((o) => `"${o}"`).join(' ');
+  const flagsStr = extraFlags.join(" ");
+  const objectsStr = extraObjects.map((o) => `"${o}"`).join(" ");
 
   try {
     if (syntaxOnly) {
       execSync(
         `g++ -std=${CXX_STD} -fsyntax-only ${includeFlags} ${flagsStr} "${cppPath}" 2>&1`,
-        { encoding: 'utf-8', env: cxxEnv },
+        { encoding: "utf-8", env: cxxEnv },
       );
       return { success: true };
     } else {
       const binPath = path.join(tempDir, testName);
       execSync(
         `g++ -std=${CXX_STD} ${includeFlags} ${flagsStr} "${cppPath}" ${objectsStr} -o "${binPath}" 2>&1`,
-        { encoding: 'utf-8', env: cxxEnv },
+        { encoding: "utf-8", env: cxxEnv },
       );
       return { success: true, outputPath: binPath };
     }
   } catch (error) {
-    const execError = error as { stdout?: string; stderr?: string; message?: string };
+    const execError = error as {
+      stdout?: string;
+      stderr?: string;
+      message?: string;
+    };
     return {
       success: false,
-      error: execError.stdout || execError.stderr || execError.message || 'Unknown error',
+      error:
+        execError.stdout ||
+        execError.stderr ||
+        execError.message ||
+        "Unknown error",
     };
   }
 }
@@ -357,17 +378,19 @@ export function compileAndRunStandalone(opts: CompileAndRunOptions): string {
     throw new Error(`g++ compilation failed: ${result.error}`);
   }
 
-  return runProgram(result.outputPath, { timeout: opts.timeout ?? 5000 }).trim();
+  return runProgram(result.outputPath, {
+    timeout: opts.timeout ?? 5000,
+  }).trim();
 }
 
 /**
  * Pre-compile isocline.c for REPL tests. Returns path to the .o file.
  */
 export function precompileIsocline(tempDir: string): string {
-  const objPath = path.join(tempDir, 'isocline.o');
+  const objPath = path.join(tempDir, "isocline.o");
   execSync(
-    `cc -c -std=c11 -I"${REPL_PATH}" "${path.join(REPL_PATH, 'isocline.c')}" -o "${objPath}" 2>&1`,
-    { encoding: 'utf-8' },
+    `cc -c -std=c11 -I"${REPL_PATH}" "${path.join(REPL_PATH, "isocline.c")}" -o "${objPath}" 2>&1`,
+    { encoding: "utf-8" },
   );
   return objPath;
 }
@@ -396,26 +419,27 @@ export interface RunE2ETestPipelineOptions {
  * End-to-end helper: compile source + test, build binary, run and return output.
  * Shared across test-runner, test-mock-runner, and st-validation integration tests.
  */
-export function runE2ETestPipeline(
-  opts: RunE2ETestPipelineOptions,
-): { stdout: string; exitCode: number } {
+export function runE2ETestPipeline(opts: RunE2ETestPipelineOptions): {
+  stdout: string;
+  exitCode: number;
+} {
   const {
     sourceST,
     testST,
-    testFileName = 'test.st',
+    testFileName = "test.st",
     isTestBuild = false,
-    tempDirPrefix = 'strucpp-test-',
+    tempDirPrefix = "strucpp-test-",
   } = opts;
 
   // 1. Compile source
   const result = compile(sourceST, {
-    headerFileName: 'generated.hpp',
+    headerFileName: "generated.hpp",
     isTestBuild,
     ...opts.compileOptions,
   });
   if (!result.success) {
     throw new Error(
-      `Source compilation failed: ${result.errors.map((e) => e.message).join(', ')}`,
+      `Source compilation failed: ${result.errors.map((e) => e.message).join(", ")}`,
     );
   }
 
@@ -434,7 +458,7 @@ export function runE2ETestPipeline(
   );
   if (parseResult.errors.length > 0) {
     throw new Error(
-      `Test parse failed: ${parseResult.errors.map((e) => e.message).join(', ')}`,
+      `Test parse failed: ${parseResult.errors.map((e) => e.message).join(", ")}`,
     );
   }
 
@@ -450,49 +474,53 @@ export function runE2ETestPipeline(
     );
     if (analysisResult.errors.length > 0) {
       throw new Error(
-        `Test semantic analysis failed: ${analysisResult.errors.map((e) => e.message).join(', ')}`,
+        `Test semantic analysis failed: ${analysisResult.errors.map((e) => e.message).join(", ")}`,
       );
     }
   }
 
   // 4. Generate test_main.cpp
   const testMainCpp = generateTestMain([parseResult.testFile!], {
-    headerFileName: 'generated.hpp',
+    headerFileName: "generated.hpp",
     pous,
     isTestBuild,
     ast: result.ast,
     ...(result.symbolTables ? { symbolTables: result.symbolTables } : {}),
     libraryArchives: result.resolvedLibraries,
-    fbInit: opts.compileOptions?.features?.includes('+fb_init') === true,
+    fbInit: opts.compileOptions?.features?.includes("+fb_init") === true,
   });
 
   // 5. Write to temp dir and compile
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), tempDirPrefix));
   try {
-    fs.writeFileSync(path.join(tempDir, 'generated.hpp'), result.headerCode);
-    fs.writeFileSync(path.join(tempDir, 'generated.cpp'), result.cppCode);
-    fs.writeFileSync(path.join(tempDir, 'test_main.cpp'), testMainCpp);
+    fs.writeFileSync(path.join(tempDir, "generated.hpp"), result.headerCode);
+    fs.writeFileSync(path.join(tempDir, "generated.cpp"), result.cppCode);
+    fs.writeFileSync(path.join(tempDir, "test_main.cpp"), testMainCpp);
 
-    const binaryPath = path.join(tempDir, 'test_runner');
+    const binaryPath = path.join(tempDir, "test_runner");
 
     const gppCommand = [
-      'g++',
+      "g++",
       `-std=${CXX_STD}`,
       `-I${RUNTIME_INCLUDE_PATH}`,
       `-I${tempDir}`,
       ...(opts.cxxFlags ?? []),
-      path.join(tempDir, 'test_main.cpp'),
-      path.join(tempDir, 'generated.cpp'),
-      '-o',
+      path.join(tempDir, "test_main.cpp"),
+      path.join(tempDir, "generated.cpp"),
+      "-o",
       binaryPath,
-    ].join(' ');
+    ].join(" ");
 
     try {
-      execSync(gppCommand, { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], env: cxxEnv });
+      execSync(gppCommand, {
+        encoding: "utf-8",
+        stdio: ["pipe", "pipe", "pipe"],
+        env: cxxEnv,
+      });
     } catch (err: unknown) {
       const execErr = err as { stderr?: string; message?: string };
       throw new Error(
-        `g++ compilation failed:\n${execErr.stderr || execErr.message || 'Unknown error'}`,
+        `g++ compilation failed:\n${execErr.stderr || execErr.message || "Unknown error"}`,
       );
     }
 
