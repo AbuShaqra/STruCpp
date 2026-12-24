@@ -23861,6 +23861,16 @@ export class CodeGenerator {
       ) {
         dominant = long;
       }
+      // Beside a REAL constant a signed and an unsigned integer are compared as REAL
+      if (
+        (name === "MAX" || name === "MIN" || name === "LIMIT") &&
+        varTypes.some((t) => mixesSign(t, dominant))
+      ) {
+        dominant =
+          literalIndices
+            .map((i) => argTypes[i]!)
+            .find((t) => getTypeCategory(t) === "REAL") ?? dominant;
+      }
       // A wider typed literal (`ADD(ud, ULINT#7)`) sets the type as a variable does
       for (const i of mixedOverloads ? [] : literalIndices) {
         const t = argTypes[i];

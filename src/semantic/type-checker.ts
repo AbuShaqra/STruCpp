@@ -45900,7 +45900,18 @@ export class TypeChecker {
     if (first === undefined) return;
     const unsigned = first.n;
     const bits = UNSIGNED_BITS[unsigned]!;
-    for (const [i, e] of args.entries()) {
+    // Of one width, the C++ would compare in the first operand's type: a signed one before a bit string
+    const signedFirst =
+      comparedAs === undefined && BIT_STRING_NAMES.has(unsigned)
+        ? args
+            .slice(0, first.i)
+            .find((e) => !constant(e) && SIGNED_BITS[nameOf(e) ?? ""] === bits)
+        : undefined;
+    if (signedFirst !== undefined) {
+      this.selectByValue(expr, args, unsigned, signedFirst);
+      return;
+    }
+    for (const e of args) {
       if (constant(e)) {
         if (!negative(e)) continue;
         if (
@@ -45912,15 +45923,6 @@ export class TypeChecker {
         const n = nameOf(e);
         if (n === undefined || SIGNED_BITS[n] === undefined) continue;
         if (SIGNED_BITS[n] > bits || harmless(e)) continue;
-        // Of one width, the first operand's type is the one compared in: a signed one before a bit string
-        if (
-          comparedAs === undefined &&
-          SIGNED_BITS[n] === bits &&
-          BIT_STRING_NAMES.has(unsigned) &&
-          i < first.i
-        ) {
-          continue;
-        }
       }
       const signedName = constant(e) ? "a negative constant" : nameOf(e)!;
       const message =
@@ -45939,6 +45941,52 @@ export class TypeChecker {
       }
       return;
     }
+  }
+
+  /**
+   * `MAX(i, w)` of a signed operand before a bit string of its width: compared
+   * by value, in a signed type that holds both. No type holds a LINT and an
+   * LWORD: a warning, for they are compared as LINT.
+   */
+  private selectByValue(
+    expr: FunctionCallExpression,
+    args: Expression[],
+    bitString: string,
+    signed: Expression,
+  ): void {
+    let bits = 32;
+    for (const e of args) {
+      if (this.untypedInteger(e)) {
+        const value = this.constantIntegerValue(e) ?? 0n;
+        if (value < -(2n ** 31n) || value >= 2n ** 31n) bits = 64;
+        if (value >= 2n ** 63n) return;
+        continue;
+      }
+      const base =
+        e.resolvedType !== undefined && !dividesMixedSigns(e)
+          ? this.integerOrBitBase(e.resolvedType)
+          : undefined;
+      const inner = unparenthesized(e);
+      if (
+        base === undefined ||
+        (inner.kind === "BinaryExpression" &&
+          inner.xwordNumberBalance !== undefined)
+      ) {
+        return;
+      }
+      const unsignedBits = UNSIGNED_BITS[base];
+      if (unsignedBits !== undefined && unsignedBits >= 64) {
+        this.addWarning(
+          `${expr.functionName.toUpperCase()} compares ${bitString} and ${this.elementaryBase(signed)} as signed: a ${bitString} of 2^63 or more counts as negative; convert one of them`,
+          signed.sourceSpan.startLine,
+          signed.sourceSpan.startCol,
+          signed.sourceSpan.file,
+        );
+        return;
+      }
+      if ((unsignedBits ?? 0) >= 32 || (SIGNED_BITS[base] ?? 0) > 32) bits = 64;
+    }
+    for (const e of args) e.selectAs = bits > 32 ? "LINT" : "DINT";
   }
 
   /**
