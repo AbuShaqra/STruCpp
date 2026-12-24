@@ -27,6 +27,13 @@ export interface ASTNode {
   /** Parent node (set during tree construction) */
   parent?: ASTNode;
 
+  /**
+   * Set where the compiler wrote a form out: "node" has no text of its own but
+   * holds parts that do, "copy" repeats a part or stands for no text at all.
+   * Editor queries leave both out.
+   */
+  made?: "node" | "copy";
+
   /** Owning library of a top-level declaration in a multi-library group compile. */
   libraryOwner?: string;
 

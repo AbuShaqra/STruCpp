@@ -289,6 +289,7 @@ export function writeOutPropertyLoops(
           return writeOutFor(stmt, {
             kind: "VariableExpression",
             sourceSpan: stmt.sourceSpan,
+            made: "copy",
             name: "THIS",
             subscripts: [],
             fieldAccess: [name],
