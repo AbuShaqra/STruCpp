@@ -499,6 +499,9 @@ This file is the summary; that file is the detail.
 - **Work of the cloud packages (2026-12-24, branch `fix/cloud-packages`, not merged):** one line per package.
   4C: a `qualified_only` attribute hides the later VAR_GLOBAL blocks of its list too; `linkalways` keeps an unused declaration compiled and its errors
   errors; `STRING(K)` with a constant's name, a `-D` one too, is refused under `iec-3`.
+  4B: `SEL(g, q, q) + 1` and a returned pointer plus a number are addresses; `p^ := 65` into a CHAR is an error; a pointer into a constant that a
+  PROPERTY gives warns where it is copied (`checkCopiedConstantPointer`); a STRING length named by a `-D` constant is compared by its value; under
+  `iec-3` a FOR variable changed by a called body, or through a reference taken in another one, is reported (`bodyStoresTo`, `iec3-rules.ts`).
 - **MIN, MAX, LIMIT, ABS and CASE NOT (2026-12-24, branch `fix/twincat-number-rules`, not merged):** with `same_width_comparison` (TwinCAT
   set) MIN, MAX and LIMIT of a signed and an unsigned integer or bit string of 32 or 64 bits compare and return the signed type of the widest
   (`markSignedSelection`, `signedAs`), measured in TwinCAT 4026.22; without it they compare unsigned, with a warning, and `iec-3` refuses the mix.
