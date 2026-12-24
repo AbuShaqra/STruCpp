@@ -16854,15 +16854,20 @@ export class CodeGenerator {
     if (this.pointeeOfWrapper(operand)) {
       return `strucpp::iec_pointee_var(${code})`;
     }
-    if (
-      operand.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${code})`;
     }
     return this.heldAsElementaryAlias(operand)
       ? `strucpp::iec_var_at(${code})`
       : code;
+  }
+
+  /** `s[i]` or `f()^.txt[i]`, a character of a string. */
+  private isStringCharacter(e: Expression): boolean {
+    if (e.kind === "VariableExpression") return e.stringElement === true;
+    if (e.kind !== "CallResultAccessExpression") return false;
+    const last = e.accessChain[e.accessChain.length - 1];
+    return last?.kind === "subscript" && last.stringElement === true;
   }
 
   /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
@@ -16910,10 +16915,7 @@ export class CodeGenerator {
     ) {
       return `strucpp::iec_pointee_var(${bound})`;
     }
-    if (
-      operand?.kind === "VariableExpression" &&
-      operand.stringElement === true
-    ) {
+    if (operand !== undefined && this.isStringCharacter(operand)) {
       return `strucpp::iec_var_at(${bound})`;
     }
     return operand !== undefined && this.heldAsElementaryAlias(operand)

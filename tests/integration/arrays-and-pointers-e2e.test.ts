@@ -31,8 +31,8 @@ interface Case {
   declarations: string;
   body: string;
   expected: string;
-  /** Compiled with the default feature set instead of the TwinCAT one. */
-  defaults?: boolean;
+  /** Features on top of the default set, instead of the TwinCAT ones. */
+  features?: string[];
 }
 
 const count = (c: Case): number => c.expected.split(" ").length;
@@ -87,7 +87,7 @@ IF p + ADR(y) - p = ADR(y) THEN r[9] := 1; END_IF`,
   },
   {
     name: "sums of addresses that balance as a whole, by default",
-    defaults: true,
+    features: [],
     declarations: "y : INT := 6; z : INT := 7; p, p2 : POINTER TO INT;",
     body: `p := ADR(y) + ADR(z) - ADR(y); r[0] := p^; p2 := ADR(y) - p + ADR(z); r[1] := p2^;`,
     expected: "7 6",
@@ -97,7 +97,7 @@ IF p + ADR(y) - p = ADR(y) THEN r[9] := 1; END_IF`,
 const SAME_ARRAYS: Case[] = [
   {
     name: "references to ARRAY types of one shape",
-    defaults: true,
+    features: [],
     archived: true,
     library: `TYPE L1 : ARRAY[0..1] OF INT; L2 : ARRAY[0..1] OF INT; LR : REF_TO L2; END_TYPE
 TYPE LS : STRUCT m : REF_TO L2; END_STRUCT END_TYPE
@@ -137,7 +137,138 @@ u[1] := 3; ub := REF(u); ua := ub; r[3] := ua^[1]; xa := REF(x); xi := xa; r[4] 
   },
 ];
 
-const CASES: Case[] = [...FOR_POINTER_ALIAS, ...ADDRESS_SUMS, ...SAME_ARRAYS];
+const RETURNED = `TYPE N : STRUCT k : INT; a : ARRAY[0..1] OF INT; w : WORD; END_STRUCT END_TYPE
+TYPE AN : ARRAY[0..1] OF INT; EN : (E0, E1); PN : POINTER TO N; T5 : STRING(5); END_TYPE
+TYPE S : STRUCT ps : POINTER TO N; pn : PN; pi : POINTER TO INT; pa : POINTER TO AN; pp : POINTER TO POINTER TO INT; pe : POINTER TO EN; pst : POINTER TO STRING; ap : ARRAY[0..1] OF POINTER TO INT;
+  txt : STRING := 'abc'; w : WSTRING := "xyz"; t : T5 := 'pq'; ts : ARRAY[0..1] OF STRING(4) := ['mn', 'op']; END_STRUCT END_TYPE
+FUNCTION GS : POINTER TO S
+VAR_INPUT p : POINTER TO S; END_VAR
+GS := p;
+END_FUNCTION
+FUNCTION GI : POINTER TO INT
+VAR_INPUT p : POINTER TO INT; END_VAR
+GI := p;
+END_FUNCTION
+FUNCTION GP : POINTER TO POINTER TO INT
+VAR_INPUT p : POINTER TO POINTER TO INT; END_VAR
+GP := p;
+END_FUNCTION
+FUNCTION GA : POINTER TO ARRAY[0..1] OF INT
+VAR_INPUT p : POINTER TO ARRAY[0..1] OF INT; END_VAR
+GA := p;
+END_FUNCTION
+FUNCTION GT : POINTER TO STRING
+VAR_INPUT p : POINTER TO STRING; END_VAR
+GT := p;
+END_FUNCTION
+FUNCTION INC : INT
+VAR_IN_OUT x : INT; END_VAR
+x := x + 1; INC := x;
+END_FUNCTION
+FUNCTION SUM : INT
+VAR_INPUT x : ARRAY[0..1] OF INT; END_VAR
+SUM := x[0] + x[1];
+END_FUNCTION
+FUNCTION_BLOCK B
+VAR s : S; a : ARRAY[0..1] OF INT := [1, 2]; END_VAR
+METHOD M : POINTER TO S
+s.pi := ADR(a[0]); M := ADR(s);
+END_METHOD
+METHOD R : REFERENCE TO S
+R REF= s;
+END_METHOD
+METHOD Me : POINTER TO B
+Me := THIS;
+END_METHOD
+PROPERTY P : POINTER TO INT
+GET
+P := ADR(a[0]);
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+
+const RETURNED_POINTERS: Case[] = [
+  {
+    name: "a pointer member behind a returned pointer, indexed",
+    archived: true,
+    library: RETURNED,
+    declarations:
+      "s : S; n : ARRAY[0..1] OF N; i : ARRAY[0..1] OF INT := [3, 4]; aa : ARRAY[0..1] OF AN; pi : ARRAY[0..1] OF POINTER TO INT; e : ARRAY[0..1] OF EN; st : ARRAY[0..1] OF STRING := ['ab', 'cde']; k : INT := 1;",
+    body: `n[1].k := 9; n[1].a[1] := 11; n[1].w := 8; aa[1][1] := 12; pi[1] := ADR(i[1]); e[1] := E1;
+s.ps := ADR(n[0]); s.pn := ADR(n[0]); s.pi := ADR(i[0]); s.pa := ADR(aa[0]); s.pp := ADR(pi[0]); s.pe := ADR(e[0]); s.pst := ADR(st[0]); s.ap[1] := ADR(i[0]);
+r[0] := GS(ADR(s))^.ps[1].k; r[1] := GS(ADR(s))^.pn[k].a[1]; r[2] := GS(ADR(s))^.pi[1]; IF GS(ADR(s))^.ps[1].w.3 THEN r[3] := 1; END_IF
+r[4] := GS(ADR(s))^.pa[1][1]; r[5] := GS(ADR(s))^.pp[1]^; r[6] := GS(ADR(s))^.pe[1]; r[7] := LEN(GS(ADR(s))^.pst[1]); r[8] := GS(ADR(s))^.ap[1][1];
+GS(ADR(s))^.pi[1] := 40; r[9] := i[1]; GS(ADR(s))^.ps[1].k := 41; r[10] := n[1].k; GS(ADR(s))^.pst[1] := 'wxyz'; r[11] := LEN(st[1]);
+r[12] := INC(GS(ADR(s))^.pi[1]); r[13] := i[1];`,
+    expected: "9 11 4 1 12 4 1 3 4 40 41 4 41 41",
+  },
+  {
+    name: "pointers that METHODs, PROPERTYs and FUNCTIONs return, indexed",
+    archived: true,
+    library: RETURNED,
+    declarations:
+      "b : B; i : ARRAY[0..1] OF INT := [3, 4]; pi : ARRAY[0..1] OF POINTER TO INT; q : POINTER TO INT;",
+    body: `pi[0] := ADR(i[0]); pi[1] := ADR(i[1]); r[0] := b.M()^.pi[1]; r[1] := b.R().pi[1]; r[2] := b.Me()^.P[1]; r[3] := b.Me()^.P^;
+b.Me()^.P[1] := 17; r[4] := b.P[1]; r[5] := GI(ADR(i[0]))[1]; GI(ADR(i[0]))[1] := 5; r[6] := i[1];
+r[7] := GP(ADR(pi[0]))^^; r[8] := GP(ADR(pi[0]))[1]^; r[9] := GP(ADR(pi[0]))^[1]; q := GP(ADR(pi[0]))[1]; r[10] := q^;`,
+    expected: "2 2 2 1 17 4 5 3 5 5 5",
+  },
+  {
+    name: "a byte of a string behind a returned pointer",
+    archived: true,
+    library: RETURNED,
+    declarations:
+      "s : S; b : B; x : STRING := 'hij'; k : INT := 1; pb : POINTER TO BYTE;",
+    body: `s.pst := ADR(x); r[0] := GS(ADR(s))^.txt[1]; r[1] := GS(ADR(s))^.w[1]; r[2] := GS(ADR(s))^.t[1]; r[3] := GS(ADR(s))^.ts[1][1];
+r[4] := GT(ADR(x))^[1]; r[5] := GS(ADR(s))^.pst^[2]; r[6] := b.R().txt[k]; r[7] := GS(ADR(s))^.pst[0][1];
+GS(ADR(s))^.txt[1] := 65; r[8] := s.txt[1]; GT(ADR(x))^[0] := 66; r[9] := x[0]; pb := ADR(GS(ADR(s))^.txt[2]); r[10] := pb^;`,
+    expected: "98 121 113 112 105 106 98 105 65 66 99",
+  },
+  {
+    name: "a character of a string behind a returned pointer",
+    features: ["+call_result_access"],
+    library: `TYPE T5 : STRING(5); S : STRUCT txt : STRING := 'abc'; w : WSTRING := "xyz"; t : T5 := 'pq'; ts : ARRAY[0..1] OF STRING(4) := ['mn', 'op']; pst : POINTER TO STRING; END_STRUCT END_TYPE
+FUNCTION GS : POINTER TO S
+VAR_INPUT p : POINTER TO S; END_VAR
+GS := p;
+END_FUNCTION
+FUNCTION GX : REF_TO STRING
+VAR_INPUT p : REF_TO STRING; END_VAR
+GX := p;
+END_FUNCTION
+FUNCTION GR : REFERENCE TO T5
+VAR_INPUT p : REFERENCE TO T5; END_VAR
+GR REF= p;
+END_FUNCTION
+`,
+    declarations:
+      "s : S; x : STRING := 'hij'; c : CHAR; t : T5 := 'uv'; rc : REFERENCE TO CHAR;",
+    body: `s.pst := ADR(x); r[0] := CHAR_TO_INT(GS(ADR(s))^.txt[1]); r[1] := WCHAR_TO_INT(GS(ADR(s))^.w[1]); r[2] := CHAR_TO_INT(GS(ADR(s))^.t[1]); r[3] := CHAR_TO_INT(GS(ADR(s))^.ts[1][1]);
+r[4] := CHAR_TO_INT(GS(ADR(s))^.pst^[2]); r[5] := CHAR_TO_INT(GS(ADR(s))^.pst[0][1]); c := GX(REF(x))^[3]; r[6] := CHAR_TO_INT(c); r[7] := CHAR_TO_INT(GR(t)[2]);
+IF GS(ADR(s))^.txt[1] = 'a' THEN r[8] := 1; END_IF
+GS(ADR(s))^.txt[1] := 'A'; r[9] := CHAR_TO_INT(s.txt[1]); GS(ADR(s))^.t[1] := 'C'; r[10] := CHAR_TO_INT(s.t[1]); rc REF= GS(ADR(s))^.txt[2]; r[11] := CHAR_TO_INT(rc);`,
+    expected: "97 120 112 111 105 104 106 118 1 65 67 98",
+  },
+  {
+    name: "a whole ARRAY behind a selected or returned pointer",
+    archived: true,
+    library: RETURNED,
+    declarations:
+      "ai : ARRAY[0..1] OF INT := [3, 4]; bi : ARRAY[0..1] OF INT := [5, 6]; arr : ARRAY[0..1] OF INT; na : AN; pai, pbi : POINTER TO ARRAY[0..1] OF INT; g : BOOL; m, m2 : ARRAY[0..1, 0..1] OF INT; pm : POINTER TO ARRAY[0..1, 0..1] OF INT;",
+    body: `pai := ADR(ai); pbi := ADR(bi); arr := SEL(g, pai, ADR(bi))^; r[0] := arr[1]; arr := SEL(NOT g, pai, pbi)^; r[1] := arr[1]; na := MUX(1, ADR(ai), pbi)^; r[2] := na[0]; r[3] := SUM(SEL(g, pai, pbi)^);
+SEL(g, pai, pbi)^ := arr; r[4] := ai[0]; pm := ADR(m); m[1, 1] := 8; m2 := SEL(g, pm, pm)^; r[5] := m2[1, 1];
+bi[1] := 16; arr := GA(ADR(bi))^; r[6] := arr[1]; r[7] := SUM(GA(ADR(bi))^); GA(ADR(ai))^ := bi; r[8] := ai[1]; r[9] := GA(ADR(ai))^[1];`,
+    expected: "4 6 5 7 5 8 16 21 16 16",
+  },
+];
+
+const CASES: Case[] = [
+  ...FOR_POINTER_ALIAS,
+  ...ADDRESS_SUMS,
+  ...SAME_ARRAYS,
+  ...RETURNED_POINTERS,
+];
 
 const diagnostics = (source: string, features = TWINCAT): string[] => {
   const r = compile(source, { features });
@@ -205,6 +336,74 @@ END_PROGRAM
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatch(/^Cannot assign REF_TO \w+ to REF_TO \w+: /);
   });
+
+  it.each([
+    [
+      "arr := SEL(g, pai, pai)^;",
+      "Cannot store ARRAY[0..1] OF INT in a variable of type ARRAY[0..3] OF INT; the bounds differ",
+    ],
+    [
+      "SEL(g, pai, pai)^ := arr;",
+      "Cannot store ARRAY[0..3] OF INT in a variable of type ARRAY[0..1] OF INT; the bounds differ",
+    ],
+    ["i := FS(p)^.txt[9];", "The index 9 of a string is outside 0..5"],
+    [
+      "i := FS(p)^.rf[1];",
+      "An array index on a call result needs an ARRAY, not a REF_TO; assign the result to a variable first",
+    ],
+    [
+      "i := FV(p).txt[1];",
+      "An array index on a call result needs an ARRAY, not STRING; assign the result to a variable first",
+    ],
+    ["i := FS(p)^.pi[1, 2];", "A POINTER TO takes one index, not 2"],
+    ["i := p^.pi[1, 2];", "A POINTER TO takes one index, not 2"],
+    ["i := FS(p)^.pi[1].x;", "A value of type 'INT' has no member 'x'"],
+    [
+      "i := FS(p)^.pi[1]^;",
+      "A dereference of a call result needs a POINTER TO or REF_TO a named type, not INT; assign the result to a variable first",
+    ],
+  ])("refuses %s", (statement, message) => {
+    expect(
+      diagnostics(`TYPE S : STRUCT txt : STRING(5) := 'abc'; pi : POINTER TO INT; rf : REF_TO INT; END_STRUCT END_TYPE
+FUNCTION FS : POINTER TO S
+VAR_INPUT p : POINTER TO S; END_VAR
+FS := p;
+END_FUNCTION
+FUNCTION FV : S
+VAR_INPUT p : POINTER TO S; END_VAR
+FV := p^;
+END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO S; i : INT; arr : ARRAY[0..3] OF INT; pai : POINTER TO ARRAY[0..1] OF INT; g : BOOL; END_VAR
+${statement}
+END_PROGRAM
+`),
+    ).toEqual([message]);
+  });
+
+  it("refuses a returned character bound to a VAR_IN_OUT", () => {
+    expect(
+      diagnostics(
+        `TYPE S : STRUCT txt : STRING; END_STRUCT END_TYPE
+FUNCTION FS : POINTER TO S
+VAR_INPUT p : POINTER TO S; END_VAR
+FS := p;
+END_FUNCTION
+FUNCTION IO : INT
+VAR_IN_OUT c : CHAR; END_VAR
+c := 'Z';
+END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO S; END_VAR
+IO(FS(p)^.txt[1]);
+END_PROGRAM
+`,
+        ["+call_result_access"],
+      ),
+    ).toEqual([
+      "VAR_IN_OUT 'c' cannot be bound to a character of a string (FS(...)[...]); assign it to a CHAR or WCHAR variable first",
+    ]);
+  });
 });
 
 describe.skipIf(!hasGpp)("arrays and pointers (g++)", () => {
@@ -227,7 +426,7 @@ describe.skipIf(!hasGpp)("arrays and pointers (g++)", () => {
       })),
     ),
   )("$name (from a library: $fromLibrary)", ({ fromLibrary, ...c }) => {
-    const features = c.defaults === true ? [] : TWINCAT;
+    const features = c.features ?? TWINCAT;
     const libraries: StlibArchive[] = [];
     if (fromLibrary) {
       const lib = compileStlib(
