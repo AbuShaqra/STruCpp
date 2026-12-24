@@ -212,7 +212,7 @@ export interface TaskDecl {
   name: string;
   interval?: TimeValue;
   priority?: number;
-  /** Set for a task only the event of its SINGLE would start: its programs never run. */
+  /** Set for a task without a periodic start (INTERVAL zero, or only a SINGLE): its programs never run. */
   notStarted?: true;
   programInstances: ProgramInstanceDecl[];
 }
@@ -1804,14 +1804,23 @@ export class ProjectModelBuilder {
     }
 
     // INTERVAL runs a task only while its SINGLE is FALSE
+    const zeroInterval = interval?.exact === 0n;
     const notStarted =
-      single !== undefined &&
-      (single.value === true || (interval?.exact ?? 0n) === 0n);
+      zeroInterval ||
+      (single !== undefined &&
+        (single.value === true || interval === undefined));
     if (single !== undefined) {
       this.addWarning(
         `Task '${task.name}' is not started by the rising edge of its SINGLE, which is not supported: ${notStarted ? "its programs never run" : "it runs by its INTERVAL only"}`,
         single.span.startLine,
         single.span.startCol,
+        task.sourceSpan.file,
+      );
+    } else if (zeroInterval) {
+      this.addWarning(
+        `Task '${task.name}' has an INTERVAL of zero, which is no periodic start: its programs never run`,
+        task.sourceSpan.startLine,
+        task.sourceSpan.startCol,
         task.sourceSpan.file,
       );
     }

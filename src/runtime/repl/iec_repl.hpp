@@ -24,7 +24,9 @@
 #include "iec_std_lib.hpp"
 #include "isocline.h"
 #include <string>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <exception>
 #include <cstdlib>
 #include <cstdio>
@@ -64,7 +66,13 @@ struct VarDescriptor {
     const char* name;
     VarTypeTag type;
     void* var_ptr;
+    bool constant = false;  // A const object: `set` and `force` refuse it
+    size_t length = 0;      // The declared length of a STRING
 };
+
+/** n of a STRING(n) variable, for its descriptor. */
+template <typename S>
+constexpr size_t declared_length(const S&) { return detail::string_capacity<S>::value; }
 
 struct ProgramDescriptor {
     const char* name;
@@ -173,7 +181,9 @@ inline const char* var_type_name(VarTypeTag type) {
     }
 }
 
-inline std::string var_value_to_string(VarTypeTag type, void* ptr) {
+inline std::string var_value_to_string(const VarDescriptor& var) {
+    const VarTypeTag type = var.type;
+    void* const ptr = var.var_ptr;
     char buf[64];
     switch (type) {
         case VarTypeTag::BOOL:  return static_cast<IECVar<BOOL_t>*>(ptr)->get() ? "TRUE" : "FALSE";
@@ -208,12 +218,11 @@ inline std::string var_value_to_string(VarTypeTag type, void* ptr) {
             return r;
         }
         case VarTypeTag::STRING: {
-            // IECStringVar<N> starts with IECString<N> value_ whose layout is:
-            //   char data_[N+1]; uint16_t length_;  (data_ first, then length_)
-            // data_ is always null-terminated and starts at offset 0
-            // The bytes are Windows-1252; the console shows UTF-8.
-            const char* str_data = reinterpret_cast<const char*>(ptr);
-            const size_t n = std::strlen(str_data);
+            // The characters start the variable, up to a NUL or its declared length.
+            // They are Windows-1252; the console shows UTF-8.
+            const char* str_data = static_cast<const char*>(ptr);
+            const void* nul = std::memchr(str_data, 0, var.length);
+            const size_t n = nul ? static_cast<size_t>(static_cast<const char*>(nul) - str_data) : var.length;
             std::string utf8(n * 3, '\0');
             utf8.resize(cp1252::to_utf8(str_data, n,
                                         reinterpret_cast<uint8_t*>(&utf8[0]), utf8.size()));
@@ -227,98 +236,150 @@ inline bool var_is_forced(VarTypeTag, void* ptr) {
     return force::is_forced(ptr);
 }
 
-inline bool var_set_value(VarTypeTag type, void* ptr, const std::string& val) {
-    // A forced variable keeps its forced value; the write is dropped, as a
-    // debugger soft write is.
-    if (force::is_forced(ptr)) return true;
-    try {
-        switch (type) {
-            case VarTypeTag::BOOL:
-                if (val == "TRUE" || val == "true" || val == "1") { static_cast<IECVar<BOOL_t>*>(ptr)->set(true); return true; }
-                if (val == "FALSE" || val == "false" || val == "0") { static_cast<IECVar<BOOL_t>*>(ptr)->set(false); return true; }
-                return false;
-            case VarTypeTag::SINT:  static_cast<IECVar<SINT_t>*>(ptr)->set(static_cast<SINT_t>(std::stoi(val))); return true;
-            case VarTypeTag::INT:   static_cast<IECVar<INT_t>*>(ptr)->set(static_cast<INT_t>(std::stoi(val))); return true;
-            case VarTypeTag::DINT:  static_cast<IECVar<DINT_t>*>(ptr)->set(static_cast<DINT_t>(std::stol(val))); return true;
-            case VarTypeTag::LINT:  static_cast<IECVar<LINT_t>*>(ptr)->set(static_cast<LINT_t>(std::stoll(val))); return true;
-            case VarTypeTag::USINT: static_cast<IECVar<USINT_t>*>(ptr)->set(static_cast<USINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::UINT:  static_cast<IECVar<UINT_t>*>(ptr)->set(static_cast<UINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::UDINT: static_cast<IECVar<UDINT_t>*>(ptr)->set(static_cast<UDINT_t>(std::stoul(val))); return true;
-            case VarTypeTag::ULINT: static_cast<IECVar<ULINT_t>*>(ptr)->set(static_cast<ULINT_t>(std::stoull(val))); return true;
-            case VarTypeTag::REAL:  static_cast<IECVar<REAL_t>*>(ptr)->set(std::stof(val)); return true;
-            case VarTypeTag::LREAL: static_cast<IECVar<LREAL_t>*>(ptr)->set(std::stod(val)); return true;
-            case VarTypeTag::BYTE:  static_cast<IECVar<BYTE_t>*>(ptr)->set(static_cast<BYTE_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::WORD:  static_cast<IECVar<WORD_t>*>(ptr)->set(static_cast<WORD_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::DWORD: static_cast<IECVar<DWORD_t>*>(ptr)->set(static_cast<DWORD_t>(std::stoul(val, nullptr, 0))); return true;
-            case VarTypeTag::LWORD: static_cast<IECVar<LWORD_t>*>(ptr)->set(static_cast<LWORD_t>(std::stoull(val, nullptr, 0))); return true;
-            case VarTypeTag::TIME:  static_cast<IECVar<TIME_t>*>(ptr)->set(TIME_t(static_cast<uint32_t>(std::stoll(val)))); return true;
-            case VarTypeTag::LTIME: static_cast<IECVar<LTIME_t>*>(ptr)->set(static_cast<LTIME_t>(std::stoll(val))); return true;
-            case VarTypeTag::STRING: {
-                // IECStringVar<N> → IECString<N> layout: char data_[N+1]; uint16_t length_;
-                // data_ is at offset 0, length_ follows after data_
-                // We don't know N at runtime, so we read current length to find its position
-                std::string s = val;
-                // Strip surrounding quotes if present
-                if (s.size() >= 2 && s.front() == '\'' && s.back() == '\'') s = s.substr(1, s.size() - 2);
-                // Read existing length to locate the length_ field (at offset N+1 from start)
-                // Use strlen on the null-terminated data_ to find current string end
-                char* data_ptr = reinterpret_cast<char*>(ptr);
-                // Find where length_ is stored: we need to know N (max capacity)
-                // Since data_[N] should be '\0' for a shorter string, scan for the capacity
-                // For safety, cap at 254 (default STRING max)
-                // Console input is UTF-8; the STRING stores Windows-1252 bytes.
-                std::string cp(s.size(), '\0');
-                size_t cp_len = 0;
-                if (!cp1252::from_utf8(reinterpret_cast<const uint8_t*>(s.data()), s.size(),
-                                       &cp[0], &cp_len)) {
-                    return false;
-                }
-                uint16_t len = static_cast<uint16_t>(cp_len > 254 ? 254 : cp_len);
-                std::memcpy(data_ptr, cp.data(), len);
-                data_ptr[len] = '\0';
-                return true;
-            }
-            default: return false;
+/**
+ * Reads a whole integer: decimal with an optional sign, or `2#`, `8#`, `16#`
+ * or `0x` digits; an underscore may stand between two digits. False when any
+ * other text is in it or the value does not fit T.
+ */
+template <typename T>
+inline bool parse_integer(const std::string& text, T& out) {
+    size_t i = 0;
+    bool negative = false;
+    unsigned base = 10;
+    const auto starts = [&](const char* prefix) { return text.compare(0, std::strlen(prefix), prefix) == 0; };
+    if (starts("16#")) { base = 16; i = 3; }
+    else if (starts("0x") || starts("0X")) { base = 16; i = 2; }
+    else if (starts("8#")) { base = 8; i = 2; }
+    else if (starts("2#")) { base = 2; i = 2; }
+    else if (starts("-") || starts("+")) { negative = text[0] == '-'; i = 1; }
+
+    const uint64_t limit = negative
+        ? uint64_t{0} - static_cast<uint64_t>(std::numeric_limits<T>::min())
+        : static_cast<uint64_t>(std::numeric_limits<T>::max());
+    uint64_t magnitude = 0;
+    bool after_digit = false;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '_' && after_digit) { after_digit = false; continue; }
+        unsigned digit = 16;
+        if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(c - 'a') + 10;
+        else if (c >= 'A' && c <= 'F') digit = static_cast<unsigned>(c - 'A') + 10;
+        if (digit >= base) return false;
+        if (digit > limit || magnitude > (limit - digit) / base) return false;
+        magnitude = magnitude * base + digit;
+        after_digit = true;
+    }
+    if (!after_digit) return false;
+    out = static_cast<T>(negative ? uint64_t{0} - magnitude : magnitude);
+    return true;
+}
+
+/** Reads a count or a line number of a command: a whole number from 1. */
+inline bool parse_count(const std::string& text, int& out) {
+    return parse_integer(text, out) && out >= 1;
+}
+
+inline float text_to_real(const char* text, char** end, float) { return std::strtof(text, end); }
+inline double text_to_real(const char* text, char** end, double) { return std::strtod(text, end); }
+
+/** Reads a whole real number; false when other text is in it or it is too large for T. */
+template <typename T>
+inline bool parse_real(const std::string& text, T& out) {
+    char* end = nullptr;
+    out = text_to_real(text.c_str(), &end, T{});
+    if (text.empty() || end != text.c_str() + text.size()) return false;
+    // `inf` itself is a value; a number past the range is not
+    return !std::isinf(out) || text.find_first_of("0123456789") == std::string::npos;
+}
+
+/**
+ * Reads `text` as a value of the elementary type `type` and hands it to
+ * `use`. False when it is not a value of that type (a STRING is not read here).
+ */
+template <typename Use>
+inline bool with_parsed_value(VarTypeTag type, const std::string& text, Use use) {
+    const auto integer = [&](auto value) { return parse_integer(text, value) && (use(value), true); };
+    const auto real = [&](auto value) { return parse_real(text, value) && (use(value), true); };
+    switch (type) {
+        case VarTypeTag::BOOL: {
+            const bool on = text == "TRUE" || text == "true" || text == "1";
+            if (!on && text != "FALSE" && text != "false" && text != "0") return false;
+            use(static_cast<BOOL_t>(on));
+            return true;
         }
-    } catch (...) { return false; }
+        case VarTypeTag::SINT:  return integer(SINT_t{});
+        case VarTypeTag::INT:   return integer(INT_t{});
+        case VarTypeTag::DINT:  return integer(DINT_t{});
+        case VarTypeTag::LINT:  return integer(LINT_t{});
+        case VarTypeTag::USINT: return integer(USINT_t{});
+        case VarTypeTag::UINT:  return integer(UINT_t{});
+        case VarTypeTag::UDINT: return integer(UDINT_t{});
+        case VarTypeTag::ULINT: return integer(ULINT_t{});
+        case VarTypeTag::BYTE:  return integer(BYTE_t{});
+        case VarTypeTag::WORD:  return integer(WORD_t{});
+        case VarTypeTag::DWORD: return integer(DWORD_t{});
+        case VarTypeTag::LWORD: return integer(LWORD_t{});
+        case VarTypeTag::LTIME: return integer(LTIME_t{});
+        case VarTypeTag::REAL:  return real(REAL_t{});
+        case VarTypeTag::LREAL: return real(LREAL_t{});
+        case VarTypeTag::TIME: {
+            uint32_t ms = 0;
+            if (!parse_integer(text, ms)) return false;
+            use(TIME_t(ms));
+            return true;
+        }
+        default: return false;
+    }
+}
+
+/** The bytes of a STRING typed in the REPL, its quotes taken off; false when Windows-1252 lacks a character. */
+inline bool parse_string(std::string text, std::string& out) {
+    if (text.size() >= 2 && text.front() == '\'' && text.back() == '\'') text = text.substr(1, text.size() - 2);
+    // Console input is UTF-8; the STRING stores Windows-1252 bytes.
+    out.assign(text.size(), '\0');
+    size_t length = 0;
+    if (!cp1252::from_utf8(reinterpret_cast<const uint8_t*>(text.data()), text.size(), &out[0], &length)) {
+        return false;
+    }
+    out.resize(length);
+    return true;
+}
+
+/**
+ * Write the value typed as `val`; false when it is no value of the variable's
+ * type. A forced variable keeps its forced value: the write is dropped, as a
+ * debugger soft write is.
+ */
+inline bool var_set_value(const VarDescriptor& var, const std::string& val) {
+    const bool forced = force::is_forced(var.var_ptr);
+    if (var.type != VarTypeTag::STRING) {
+        return with_parsed_value(var.type, val, [&](auto value) {
+            if (!forced) static_cast<IECVar<decltype(value)>*>(var.var_ptr)->set(value);
+        });
+    }
+    std::string text;
+    if (!parse_string(val, text)) return false;
+    if (forced) return true;
+    // Cut at the declared length, as an assignment is
+    const size_t len = std::min(text.size(), var.length);
+    char* const chars = static_cast<char*>(var.var_ptr);
+    std::memcpy(chars, text.data(), len);
+    chars[len] = '\0';
+    return true;
 }
 
 /** Outcome of var_force_value(). */
 enum class ForceResult { Ok, InvalidValue, TableFull };
 
-/** Record `v` as the forced value of the variable at `ptr` (force table). */
-template <typename T>
-inline ForceResult force_as(void* ptr, T v) {
-    return force::set(ptr, &v, sizeof(T)) == force::Status::Ok ? ForceResult::Ok
-                                                               : ForceResult::TableFull;
-}
-
-inline ForceResult var_force_value(VarTypeTag type, void* ptr, const std::string& val) {
-    try {
-        switch (type) {
-            case VarTypeTag::BOOL:
-                if (val == "TRUE" || val == "true" || val == "1") return force_as<BOOL_t>(ptr, true);
-                if (val == "FALSE" || val == "false" || val == "0") return force_as<BOOL_t>(ptr, false);
-                return ForceResult::InvalidValue;
-            case VarTypeTag::SINT:  return force_as<SINT_t>(ptr, static_cast<SINT_t>(std::stoi(val)));
-            case VarTypeTag::INT:   return force_as<INT_t>(ptr, static_cast<INT_t>(std::stoi(val)));
-            case VarTypeTag::DINT:  return force_as<DINT_t>(ptr, static_cast<DINT_t>(std::stol(val)));
-            case VarTypeTag::LINT:  return force_as<LINT_t>(ptr, static_cast<LINT_t>(std::stoll(val)));
-            case VarTypeTag::USINT: return force_as<USINT_t>(ptr, static_cast<USINT_t>(std::stoul(val)));
-            case VarTypeTag::UINT:  return force_as<UINT_t>(ptr, static_cast<UINT_t>(std::stoul(val)));
-            case VarTypeTag::UDINT: return force_as<UDINT_t>(ptr, static_cast<UDINT_t>(std::stoul(val)));
-            case VarTypeTag::ULINT: return force_as<ULINT_t>(ptr, static_cast<ULINT_t>(std::stoull(val)));
-            case VarTypeTag::REAL:  return force_as<REAL_t>(ptr, std::stof(val));
-            case VarTypeTag::LREAL: return force_as<LREAL_t>(ptr, std::stod(val));
-            case VarTypeTag::BYTE:  return force_as<BYTE_t>(ptr, static_cast<BYTE_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::WORD:  return force_as<WORD_t>(ptr, static_cast<WORD_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::DWORD: return force_as<DWORD_t>(ptr, static_cast<DWORD_t>(std::stoul(val, nullptr, 0)));
-            case VarTypeTag::LWORD: return force_as<LWORD_t>(ptr, static_cast<LWORD_t>(std::stoull(val, nullptr, 0)));
-            case VarTypeTag::TIME:  return force_as<TIME_t>(ptr, TIME_t(static_cast<uint32_t>(std::stoll(val))));
-            case VarTypeTag::LTIME: return force_as<LTIME_t>(ptr, static_cast<LTIME_t>(std::stoll(val)));
-            default: return ForceResult::InvalidValue;
-        }
-    } catch (...) { return ForceResult::InvalidValue; }
+/** Record the value typed as `val` as the variable's forced value (force table). */
+inline ForceResult var_force_value(const VarDescriptor& var, const std::string& val) {
+    force::Status status = force::Status::Ok;
+    const bool valid = with_parsed_value(var.type, val, [&](auto value) {
+        status = force::set(var.var_ptr, &value, sizeof(value));
+    });
+    if (!valid) return ForceResult::InvalidValue;
+    return status == force::Status::Ok ? ForceResult::Ok : ForceResult::TableFull;
 }
 
 inline void var_unforce(VarTypeTag, void* ptr) {
@@ -361,6 +422,18 @@ inline bool parse_qualified_name(const std::string& input, std::string& prog_nam
     return true;
 }
 
+/**
+ * Why `set` and `force` refuse a variable whatever the value is, or "": a
+ * constant, or a type the REPL has no text form for (a pointer, a block).
+ */
+inline std::string write_refusal(const VarDescriptor& var, const std::string& prog, const std::string& name) {
+    if (var.constant) return "ERR: " + prog + "." + name + " cannot be written: it is a constant";
+    if (var.type == VarTypeTag::OTHER) {
+        return "ERR: " + prog + "." + name + " cannot be written: the REPL writes only the elementary types it shows";
+    }
+    return "";
+}
+
 // =============================================================================
 // Shared Command Processor
 // =============================================================================
@@ -398,7 +471,7 @@ inline std::string process_command(
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         bool forced = var_is_forced(var->type, var->var_ptr);
-        std::string val = var_value_to_string(var->type, var->var_ptr);
+        std::string val = var_value_to_string(*var);
         return std::string("OK: ") + pn + "." + vn + " : " +
             var_type_name(var->type) + " = " + val + (forced ? " [FORCED]" : "");
     }
@@ -417,8 +490,10 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
-        if (var_set_value(var->type, var->var_ptr, val)) {
-            return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(var->type, var->var_ptr);
+        const std::string refusal = write_refusal(*var, pn, vn);
+        if (!refusal.empty()) return refusal;
+        if (var_set_value(*var, val)) {
+            return std::string("OK: ") + pn + "." + vn + " = " + var_value_to_string(*var);
         }
         return std::string("ERR: Invalid value for ") + var_type_name(var->type) + ": " + val;
     }
@@ -437,9 +512,11 @@ inline std::string process_command(
         if (!prog) return "ERR: Unknown program: " + pn;
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
-        const ForceResult forced = var_force_value(var->type, var->var_ptr, val);
+        const std::string refusal = write_refusal(*var, pn, vn);
+        if (!refusal.empty()) return refusal;
+        const ForceResult forced = var_force_value(*var, val);
         if (forced == ForceResult::Ok) {
-            return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(var->type, var->var_ptr);
+            return std::string("OK: ") + pn + "." + vn + " FORCED = " + var_value_to_string(*var);
         }
         if (forced == ForceResult::TableFull) {
             return "ERR: Force table full (" + std::to_string(force::count()) +
@@ -458,7 +535,7 @@ inline std::string process_command(
         auto* var = find_var(prog, vn);
         if (!var) return "ERR: Unknown variable: " + vn + " in " + pn;
         var_unforce(var->type, var->var_ptr);
-        return std::string("OK: ") + pn + "." + vn + " unforced. Value: " + var_value_to_string(var->type, var->var_ptr);
+        return std::string("OK: ") + pn + "." + vn + " unforced. Value: " + var_value_to_string(*var);
     }
 
     // --- unforce_all ---
@@ -485,7 +562,7 @@ inline std::string process_command(
                 bool forced = var_is_forced(v.type, v.var_ptr);
                 result += std::string("\n") + programs[p].name + "." + v.name +
                     " : " + var_type_name(v.type) + " = " +
-                    var_value_to_string(v.type, v.var_ptr) +
+                    var_value_to_string(v) +
                     (forced ? " [FORCED]" : "");
             }
         }
@@ -501,7 +578,7 @@ inline std::string process_command(
                 if (var_is_forced(v.type, v.var_ptr)) {
                     result += std::string("\n") + programs[p].name + "." + v.name +
                         " : " + var_type_name(v.type) + " = " +
-                        var_value_to_string(v.type, v.var_ptr);
+                        var_value_to_string(v);
                 }
             }
         }
@@ -525,8 +602,19 @@ inline std::string process_command(
 // Colored Output Helpers
 // =============================================================================
 
+/** `text` with isocline's markup taken off: a `[` in it is shown, not read as a tag. */
+inline std::string plain(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        if (c == '[' || c == '\\') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
 inline void print_var_line(ProgramDescriptor& prog, VarDescriptor& v) {
-    std::string val = var_value_to_string(v.type, v.var_ptr);
+    std::string val = plain(var_value_to_string(v));
     bool forced = var_is_forced(v.type, v.var_ptr);
 
     // Format: "  Program.var : TYPE = value [FORCED]"
@@ -716,6 +804,20 @@ inline int64_t repl_gcd(int64_t a, int64_t b) {
     return a;
 }
 
+/**
+ * Gives a program without an interval 20 ms and returns the common tick of
+ * those that run: a task that is never started has no part in it.
+ */
+inline int64_t resolve_intervals(ProgramDescriptor* programs, size_t count) {
+    constexpr int64_t DEFAULT_INTERVAL_NS = 20000000LL;
+    int64_t tick = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (programs[i].interval_ns <= 0) programs[i].interval_ns = DEFAULT_INTERVAL_NS;
+        if (!programs[i].stopped) tick = repl_gcd(programs[i].interval_ns, tick);
+    }
+    return tick > 0 ? tick : DEFAULT_INTERVAL_NS;
+}
+
 // =============================================================================
 // REPL Entry Point
 // =============================================================================
@@ -726,17 +828,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                     const char* cpp_source = nullptr,
                     const STLineMap* line_map = nullptr,
                     size_t line_map_count = 0) {
-    // Resolve default intervals and calculate common tick time
-    constexpr int64_t DEFAULT_INTERVAL_NS = 20000000LL; // 20ms
-    for (size_t i = 0; i < program_count; ++i) {
-        if (programs[i].interval_ns <= 0)
-            programs[i].interval_ns = DEFAULT_INTERVAL_NS;
-    }
-
-    int64_t common_ticktime = programs[0].interval_ns;
-    for (size_t i = 1; i < program_count; ++i) {
-        common_ticktime = repl_gcd(common_ticktime, programs[i].interval_ns);
-    }
+    const int64_t common_ticktime = resolve_intervals(programs, program_count);
 
     // Set up isocline
     ic_set_history(".strucpp_history", 200);
@@ -765,10 +857,12 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
     std::vector<std::string> source_lines = split_lines(st_source);
     std::vector<std::string> cpp_lines = split_lines(cpp_source);
 
-    // Build lookup: st_line_number → {cpp_start, cpp_end}
-    std::map<int, std::pair<int,int>> st_to_cpp;
+    // Build lookup: st_line_number → its C++ lines, from every range of the map
+    std::map<int, std::vector<int>> st_to_cpp;
     for (size_t i = 0; i < line_map_count; ++i) {
-        st_to_cpp[line_map[i].st_line] = {line_map[i].cpp_start, line_map[i].cpp_end};
+        std::vector<int>& of_line = st_to_cpp[line_map[i].st_line];
+        const int last = std::min(line_map[i].cpp_end, static_cast<int>(cpp_lines.size()));
+        for (int cl = std::max(line_map[i].cpp_start, 1); cl <= last; ++cl) of_line.push_back(cl);
     }
 
     // Watch list: pairs of (program index, var index)
@@ -789,6 +883,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
         if (program_count > 1) {
             ic_print(" [gray](tasks:[/]");
             for (size_t i = 0; i < program_count; ++i) {
+                if (programs[i].stopped) { ic_print(" not started"); continue; }
                 double int_ms = static_cast<double>(programs[i].interval_ns) / 1000000.0;
                 ic_printf(" %.3gms", int_ms);
             }
@@ -877,9 +972,9 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
         // --- run [N] / step ---
         if (cmd == "run" || cmd == "step") {
             int n = 1;
-            if (cmd == "run" && !args_str.empty()) {
-                n = std::atoi(args_str.c_str());
-                if (n < 1) n = 1;
+            if (cmd == "run" && !args_str.empty() && !parse_count(args_str, n)) {
+                ic_println("[red]Usage: run \\[N], where N is 1 or more[/]");
+                continue;
             }
             for (int c = 0; c < n; ++c) {
                 __CURRENT_TIME_NS += common_ticktime;
@@ -918,14 +1013,14 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 std::string msg = result.substr(3);
                 if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
                 if (!msg.empty()) {
-                    ic_printf("[green]%s[/]\n", msg.c_str());
+                    ic_printf("[green]%s[/]\n", plain(msg).c_str());
                 }
             } else if (result.substr(0, 4) == "ERR:") {
                 std::string msg = result.substr(4);
                 if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
-                ic_printf("[red]%s[/]\n", msg.c_str());
+                ic_printf("[red]%s[/]\n", plain(msg).c_str());
             } else {
-                ic_println(result.c_str());
+                ic_println(plain(result).c_str());
             }
             continue;
         }
@@ -940,20 +1035,24 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             size_t to_line = source_lines.size();
             if (!args_str.empty()) {
                 // Parse "line" or "line end"
-                size_t sp2 = args_str.find(' ');
-                if (sp2 == std::string::npos) {
-                    // Single arg: center ±7 lines around it
-                    int center = std::atoi(args_str.c_str());
-                    if (center < 1) center = 1;
-                    from_line = static_cast<size_t>(center > 7 ? center - 7 : 1);
-                    to_line = static_cast<size_t>(center) + 7;
-                    if (to_line > source_lines.size()) to_line = source_lines.size();
-                } else {
-                    from_line = static_cast<size_t>(std::atoi(args_str.substr(0, sp2).c_str()));
-                    to_line = static_cast<size_t>(std::atoi(args_str.substr(sp2 + 1).c_str()));
-                    if (from_line < 1) from_line = 1;
-                    if (to_line > source_lines.size()) to_line = source_lines.size();
+                const size_t sp2 = args_str.find(' ');
+                const size_t second = args_str.find_first_not_of(' ', sp2);
+                int first_line = 0;
+                int last_line = 0;
+                if (!parse_count(args_str.substr(0, sp2), first_line) ||
+                    (second != std::string::npos && !parse_count(args_str.substr(second), last_line))) {
+                    ic_println("[red]Usage: code \\[line] \\[end], both 1 or more[/]");
+                    continue;
                 }
+                if (second == std::string::npos) {
+                    // One line: with 7 lines around it
+                    from_line = static_cast<size_t>(first_line > 7 ? first_line - 7 : 1);
+                    to_line = static_cast<size_t>(first_line) + 7;
+                } else {
+                    from_line = static_cast<size_t>(first_line);
+                    to_line = static_cast<size_t>(last_line);
+                }
+                if (to_line > source_lines.size()) to_line = source_lines.size();
             }
 
             // Side-by-side display if C++ source and line map are available
@@ -990,8 +1089,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
 
                     auto it = st_to_cpp.find(st_line_num);
                     if (it != st_to_cpp.end()) {
-                        int cpp_start = it->second.first;
-                        int cpp_end = it->second.second;
+                        const std::vector<int>& cpp_of_line = it->second;
 
                         // First row: ST line on left, first C++ line on right
                         std::string st_display = st_text;
@@ -1002,28 +1100,30 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                         int st_content_len = st_num_w + 3 + static_cast<int>(st_display.size());
                         std::string st_pad(static_cast<size_t>(std::max(0, half - st_content_len)), ' ');
 
-                        if (cpp_start >= 1 && cpp_start <= static_cast<int>(cpp_lines.size())) {
+                        if (!cpp_of_line.empty()) {
+                            const int cpp_start = cpp_of_line.front();
                             std::string cpp_text = cpp_lines[static_cast<size_t>(cpp_start - 1)];
                             if (static_cast<int>(cpp_text.size()) > cpp_text_w) {
                                 cpp_text = cpp_text.substr(0, static_cast<size_t>(cpp_text_w - 1)) + "~";
                             }
                             ic_printf("[gray]%*d | [/]%s%s [gray]|[/] [gray]%*d | [/]%s\n",
-                                st_num_w, st_line_num, st_display.c_str(), st_pad.c_str(),
-                                cpp_num_w, cpp_start, cpp_text.c_str());
+                                st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str(),
+                                cpp_num_w, cpp_start, plain(cpp_text).c_str());
                         } else {
                             ic_printf("[gray]%*d | [/]%s%s [gray]|[/]\n",
-                                st_num_w, st_line_num, st_display.c_str(), st_pad.c_str());
+                                st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str());
                         }
 
                         // Additional C++ lines (blank ST side)
-                        for (int cl = cpp_start + 1; cl <= cpp_end && cl <= static_cast<int>(cpp_lines.size()); ++cl) {
+                        for (size_t k = 1; k < cpp_of_line.size(); ++k) {
+                            const int cl = cpp_of_line[k];
                             std::string cpp_text = cpp_lines[static_cast<size_t>(cl - 1)];
                             if (static_cast<int>(cpp_text.size()) > cpp_text_w) {
                                 cpp_text = cpp_text.substr(0, static_cast<size_t>(cpp_text_w - 1)) + "~";
                             }
                             std::string blank_left(static_cast<size_t>(half), ' ');
                             ic_printf("%s [gray]|[/] [gray]%*d | [/]%s\n",
-                                blank_left.c_str(), cpp_num_w, cl, cpp_text.c_str());
+                                blank_left.c_str(), cpp_num_w, cl, plain(cpp_text).c_str());
                         }
                     } else {
                         // No C++ mapping — ST line only
@@ -1034,7 +1134,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                         int st_content_len = st_num_w + 3 + static_cast<int>(st_display.size());
                         std::string st_pad(static_cast<size_t>(std::max(0, half - st_content_len)), ' ');
                         ic_printf("[gray]%*d | [/]%s%s [gray]|[/]\n",
-                            st_num_w, st_line_num, st_display.c_str(), st_pad.c_str());
+                            st_num_w, st_line_num, plain(st_display).c_str(), st_pad.c_str());
                     }
                 }
             } else {
@@ -1042,7 +1142,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 int num_width = 1;
                 { size_t n = to_line; while (n >= 10) { num_width++; n /= 10; } }
                 for (size_t i = from_line; i <= to_line && i <= source_lines.size(); ++i) {
-                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i, source_lines[i - 1].c_str());
+                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i, plain(source_lines[i - 1]).c_str());
                 }
             }
             continue;
@@ -1077,13 +1177,13 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             for (size_t i = 0; i < program_count; ++i) {
                 if (same_name(pn, programs[i].name)) { prog_idx = i; break; }
             }
-            if (prog_idx == SIZE_MAX) { ic_printf("[red]Unknown program: %s[/]\n", pn.c_str()); continue; }
+            if (prog_idx == SIZE_MAX) { ic_printf("[red]Unknown program: %s[/]\n", plain(pn).c_str()); continue; }
             // Find var index
             size_t var_idx = SIZE_MAX;
             for (size_t i = 0; i < programs[prog_idx].var_count; ++i) {
                 if (same_name(vn, programs[prog_idx].vars[i].name)) { var_idx = i; break; }
             }
-            if (var_idx == SIZE_MAX) { ic_printf("[red]Unknown variable: %s in %s[/]\n", vn.c_str(), pn.c_str()); continue; }
+            if (var_idx == SIZE_MAX) { ic_printf("[red]Unknown variable: %s in %s[/]\n", plain(vn).c_str(), pn.c_str()); continue; }
             // Check for duplicates
             bool dup = false;
             for (auto& wp : watch_list) {
@@ -1124,7 +1224,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                 int num_width = 1;
                 { size_t n = source_lines.size(); while (n >= 10) { num_width++; n /= 10; } }
                 for (size_t i = 0; i < max_lines; ++i) {
-                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i + 1, source_lines[i].c_str());
+                    ic_printf("[gray]%*zu | [/]%s\n", num_width, i + 1, plain(source_lines[i]).c_str());
                 }
                 if (source_lines.size() > 20) {
                     ic_printf("[gray]  ... (%zu more lines)[/]\n", source_lines.size() - 20);
@@ -1135,7 +1235,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
             continue;
         }
 
-        ic_printf("[red]Unknown command: %s[/]. Type [b]help[/] for available commands.\n", cmd.c_str());
+        ic_printf("[red]Unknown command: %s[/]. Type [b]help[/] for available commands.\n", plain(cmd).c_str());
     }
 
     g_comp_state = nullptr;
