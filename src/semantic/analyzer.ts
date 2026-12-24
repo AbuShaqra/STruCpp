@@ -11366,16 +11366,16 @@ export class SemanticAnalyzer {
         }
       });
     }
+    const configurationScope = this.buildConfigurationScope(global, ast);
     for (const type of this.untakenTypeDefaults(ast)) {
       this.checkInitialValueNames(
         type.defaultValue!,
-        global,
+        configurationScope,
         { typeDefault: true },
         ast,
         type.name,
       );
     }
-    const configurationScope = this.buildConfigurationScope(global, ast);
     for (const config of ast.configurations) {
       check(config.varBlocks, configurationScope, {});
     }

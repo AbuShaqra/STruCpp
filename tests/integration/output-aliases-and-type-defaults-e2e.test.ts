@@ -81,6 +81,20 @@ describe("the default of a TYPE no variable has", () => {
     });
   }
 
+  it("takes a CONFIGURATION's global there, which a test file's variable can read", () => {
+    const { messages } = check(`TYPE AL : INT := cg; END_TYPE
+PROGRAM Main VAR a : INT; END_VAR a := 1; END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL cg : INT := 3; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(messages).toEqual([]);
+  });
+
   it("takes calls, constants and enumeration values there", () => {
     const source = `${F1}VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
 TYPE
