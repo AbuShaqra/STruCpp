@@ -857,10 +857,12 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
     std::vector<std::string> source_lines = split_lines(st_source);
     std::vector<std::string> cpp_lines = split_lines(cpp_source);
 
-    // Build lookup: st_line_number → {cpp_start, cpp_end}
-    std::map<int, std::pair<int,int>> st_to_cpp;
+    // Build lookup: st_line_number → its C++ lines, from every range of the map
+    std::map<int, std::vector<int>> st_to_cpp;
     for (size_t i = 0; i < line_map_count; ++i) {
-        st_to_cpp[line_map[i].st_line] = {line_map[i].cpp_start, line_map[i].cpp_end};
+        std::vector<int>& of_line = st_to_cpp[line_map[i].st_line];
+        const int last = std::min(line_map[i].cpp_end, static_cast<int>(cpp_lines.size()));
+        for (int cl = std::max(line_map[i].cpp_start, 1); cl <= last; ++cl) of_line.push_back(cl);
     }
 
     // Watch list: pairs of (program index, var index)
@@ -1087,8 +1089,7 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
 
                     auto it = st_to_cpp.find(st_line_num);
                     if (it != st_to_cpp.end()) {
-                        int cpp_start = it->second.first;
-                        int cpp_end = it->second.second;
+                        const std::vector<int>& cpp_of_line = it->second;
 
                         // First row: ST line on left, first C++ line on right
                         std::string st_display = st_text;
@@ -1099,7 +1100,8 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                         int st_content_len = st_num_w + 3 + static_cast<int>(st_display.size());
                         std::string st_pad(static_cast<size_t>(std::max(0, half - st_content_len)), ' ');
 
-                        if (cpp_start >= 1 && cpp_start <= static_cast<int>(cpp_lines.size())) {
+                        if (!cpp_of_line.empty()) {
+                            const int cpp_start = cpp_of_line.front();
                             std::string cpp_text = cpp_lines[static_cast<size_t>(cpp_start - 1)];
                             if (static_cast<int>(cpp_text.size()) > cpp_text_w) {
                                 cpp_text = cpp_text.substr(0, static_cast<size_t>(cpp_text_w - 1)) + "~";
@@ -1113,7 +1115,8 @@ inline int repl_run(ProgramDescriptor* programs, size_t program_count,
                         }
 
                         // Additional C++ lines (blank ST side)
-                        for (int cl = cpp_start + 1; cl <= cpp_end && cl <= static_cast<int>(cpp_lines.size()); ++cl) {
+                        for (size_t k = 1; k < cpp_of_line.size(); ++k) {
+                            const int cl = cpp_of_line[k];
                             std::string cpp_text = cpp_lines[static_cast<size_t>(cl - 1)];
                             if (static_cast<int>(cpp_text.size()) > cpp_text_w) {
                                 cpp_text = cpp_text.substr(0, static_cast<size_t>(cpp_text_w - 1)) + "~";

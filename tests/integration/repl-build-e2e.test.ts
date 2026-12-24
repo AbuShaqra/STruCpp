@@ -354,4 +354,47 @@ END_RESOURCE END_CONFIGURATION`,
     expect(out).toMatch(/d\.n : DINT = 2314\s/);
     expect(out).toMatch(/d\.n : DINT = 2314314\s/);
   });
+
+  it("shows beside the first source only the C++ of its own lines", () => {
+    const bin = build(
+      "sources",
+      `FUNCTION_BLOCK FA
+VAR q : INT; END_VAR
+q := q + 1111;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : INT; f : FA; END_VAR
+IF x > 3 THEN
+  x := 2222;
+ELSE
+  f();
+END_IF;
+END_PROGRAM`,
+      `FUNCTION_BLOCK FB2
+VAR w : INT; END_VAR
+w := w + 3333;
+END_FUNCTION_BLOCK
+PROGRAM Second
+VAR z : INT; g : FB2; END_VAR
+FOR z := 1 TO 4444 DO
+  g();
+END_FOR;
+z := 5555;
+z := 6666;
+z := 7777;
+END_PROGRAM`,
+    );
+    const out = run(bin, "code");
+    for (const own of [
+      "class FA",
+      "class Program_MAIN",
+      "IEC_INT Q",
+      "1111}",
+      "X = 2222",
+      "F();",
+    ]) {
+      expect([own, out.includes(own)]).toEqual([own, true]);
+    }
+    expect(out).not.toMatch(/FB2|Program_SECOND|3333|4444|5555|6666|7777/);
+  });
 });

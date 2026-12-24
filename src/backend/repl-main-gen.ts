@@ -199,22 +199,17 @@ export function generateReplMain(
     }
   }
 
-  // Add implementation line map entries (with offset)
+  // Add implementation line map entries (with offset): a line in both maps has
+  // two ranges, as the lines between them belong to others
   if (options.lineMap) {
     for (const [stLine, entry] of options.lineMap) {
-      const existing = mergedEntries.find((e) => e[0] === stLine);
-      if (existing) {
-        // ST line appears in both maps — extend the range
-        existing[1].cppEndLine = entry.cppEndLine + offset;
-      } else {
-        mergedEntries.push([
-          stLine,
-          {
-            cppStartLine: entry.cppStartLine + offset,
-            cppEndLine: entry.cppEndLine + offset,
-          },
-        ]);
-      }
+      mergedEntries.push([
+        stLine,
+        {
+          cppStartLine: entry.cppStartLine + offset,
+          cppEndLine: entry.cppEndLine + offset,
+        },
+      ]);
     }
   }
 
