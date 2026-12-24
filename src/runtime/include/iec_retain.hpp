@@ -58,6 +58,11 @@
 #include "debug_table.hpp"
 #include "iec_force.hpp"
 
+#ifdef __AVR__
+// retain_vars[] is in flash there (STRUCPP_DEBUG_FLASH)
+#include <avr/pgmspace.h>
+#endif
+
 namespace strucpp {
 namespace retain {
 
@@ -193,11 +198,31 @@ inline uint32_t get_u32(const uint8_t* p) noexcept {
 // Sizing
 // =============================================================================
 
+/** retain_vars[i], read as read_entry() (debug_dispatch.hpp) reads its tables; `i` must be in range. */
+inline debug::RetainVar read_retain_var(uint32_t i) noexcept {
+#ifdef __AVR__
+    debug::RetainVar v{0, 0};
+#ifdef RAMPZ
+    const uint32_t at = pgm_get_far_address(debug::retain_vars) + i * sizeof(debug::RetainVar);
+    v.arr  = pgm_read_byte_far(at + offsetof(debug::RetainVar, arr));
+    v.elem = pgm_read_word_far(at + offsetof(debug::RetainVar, elem));
+#else
+    const debug::RetainVar* at = &debug::retain_vars[i];
+    v.arr  = pgm_read_byte(&at->arr);
+    v.elem = pgm_read_word(&at->elem);
+#endif
+    return v;
+#else
+    return debug::retain_vars[i];
+#endif
+}
+
 /** Packed bytes of retained leaf `i`: a string's whole capacity, else its transport width. */
 inline size_t leaf_width(uint32_t i, SizeLeaf size_of) noexcept {
     const debug::RetainString s = debug::debug_retain_string(i);
     if (s.ptr != nullptr) return static_cast<size_t>(s.capacity) * s.unit;
-    return size_of(debug::retain_vars[i].arr, debug::retain_vars[i].elem);
+    const debug::RetainVar v = read_retain_var(i);
+    return size_of(v.arr, v.elem);
 }
 
 /** Packed payload size for this program's retained leaves. */
@@ -226,9 +251,9 @@ inline size_t blob_size(SizeLeaf size_of) noexcept {
 class StringGuard {
 public:
 #ifdef STRUCPP_THREADED
-    explicit StringGuard(uint32_t i) noexcept
-        : lock_(static_cast<std::recursive_mutex*>(debug::debug_leaf_lock(
-              debug::retain_vars[i].arr, debug::retain_vars[i].elem))) {
+    explicit StringGuard(uint32_t i) noexcept {
+        const debug::RetainVar v = read_retain_var(i);
+        lock_ = static_cast<std::recursive_mutex*>(debug::debug_leaf_lock(v.arr, v.elem));
         if (lock_ != nullptr) lock_->lock();
     }
     ~StringGuard() {
@@ -307,14 +332,13 @@ inline size_t pack(uint8_t* out, size_t cap, ReadLeaf read_leaf, SizeLeaf size_o
             at += static_cast<size_t>(s.capacity) * s.unit;
             continue;
         }
-        const uint8_t  arr   = debug::retain_vars[i].arr;
-        const uint16_t elem  = debug::retain_vars[i].elem;
-        const uint16_t width = size_of(arr, elem);
+        const debug::RetainVar v = read_retain_var(i);
+        const uint16_t width = size_of(v.arr, v.elem);
         if (width == 0) continue;
         // A short read leaves that leaf's bytes zeroed rather than aborting the
         // whole save: one unreadable leaf must not cost every other retained
         // value in the blob.
-        if (read_leaf(arr, elem, out + at) != width) {
+        if (read_leaf(v.arr, v.elem, out + at) != width) {
             memset(out + at, 0, width);
         }
         at += width;
@@ -387,13 +411,12 @@ inline LoadResult unpack(const uint8_t* blob,
             at += static_cast<size_t>(s.capacity) * s.unit;
             continue;
         }
-        const uint8_t  arr   = debug::retain_vars[i].arr;
-        const uint16_t elem  = debug::retain_vars[i].elem;
-        const uint16_t width = size_of(arr, elem);
+        const debug::RetainVar v = read_retain_var(i);
+        const uint16_t width = size_of(v.arr, v.elem);
         if (width == 0) continue;
         // A refused write is tolerated, not fatal: one leaf must not stop the
         // remaining values from being restored.
-        write_leaf(arr, elem, blob + at, width);
+        write_leaf(v.arr, v.elem, blob + at, width);
         at += width;
     }
     return LoadResult::Ok;
