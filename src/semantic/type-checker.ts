@@ -401,6 +401,8 @@ type ArrayShape =
 /** Comparison functions whose C++ templates take no NULL argument. */
 /** Arithmetic whose result stays a pointer in the C++ when an operand is one. */
 /** The sources of `REF=` the grammar takes as a constant. */
+const REFERENCE_ZERO_REFUSAL =
+  "REF= takes a variable; the constant 0 needs the feature reference_zero";
 const REF_ASSIGN_CONSTANTS: ReadonlySet<Expression["kind"]> = new Set([
   "LiteralExpression",
   "ParenthesizedExpression",
@@ -20927,10 +20929,9 @@ export class TypeChecker {
     return true;
   }
 
-  /**
-   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
-   * reference, not bind it. True when refused.
-   */
+  /** The NULL that stands for a written `REF= 0`: a declaration is bound more than once. */
+  private readonly unboundInitializers = new WeakSet<Expression>();
+
   /**
    * `REF= x` is refused on a declaration that is no REFERENCE TO; on a TYPE
    * alias of one, `REF= x` and `:= x` of a variable bind as `:= REF(x)` (the
@@ -20941,7 +20942,9 @@ export class TypeChecker {
     referenceTo: boolean,
   ): boolean {
     const value = decl.initialValue;
-    if (value === undefined) return false;
+    if (value === undefined || this.unboundInitializers.has(value)) {
+      return false;
+    }
     if (decl.refAssign === true && !referenceTo) {
       this.addError(
         `REF= binds only a REFERENCE TO; '${(decl.names[0] ?? "").toUpperCase()}' is not one`,
@@ -20970,6 +20973,35 @@ export class TypeChecker {
     const value = decl.initialValue;
     if (
       value === undefined ||
+    const bound = value.kind === "RefExpression" ? value.operand : value;
+    if (
+      decl.refAssign === true &&
+      REF_ASSIGN_CONSTANTS.has(bound.kind) &&
+      this.isWrittenZero(bound, this.symbolTables.globalScope)
+    ) {
+      if (hasFeature(this.features, FEATURES.reference_zero)) {
+        // `r : REFERENCE TO T REF= 0;` refers to nothing, as `:= NULL` does;
+        // in place, since the project model holds the value too
+        const unbound: LiteralExpression = {
+          kind: "LiteralExpression",
+          sourceSpan: value.sourceSpan,
+          literalType: "NULL",
+          value: "NULL",
+          rawValue: "NULL",
+        };
+        Reflect.deleteProperty(value, "operand");
+        Object.assign(value, unbound);
+        this.unboundInitializers.add(value);
+        return false;
+      }
+      this.addError(
+        REFERENCE_ZERO_REFUSAL,
+        bound.sourceSpan.startLine,
+        bound.sourceSpan.startCol,
+        bound.sourceSpan.file,
+      );
+      return true;
+    }
       value.kind === "RefExpression" ||
       (value.kind === "LiteralExpression" && value.literalType === "NULL")
     ) {
@@ -20985,6 +21017,10 @@ export class TypeChecker {
   }
 
   /**
+  /**
+   * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
+   * reference, not bind it. True when refused.
+   */
    * An FB member's initial value is evaluated when the FB is created, before
    * any call binds its VAR_IN_OUT: one that reads or addresses it is refused
    * (`REF(io)` is refused by checkReferenceToInitializer). True when refused.
@@ -28765,20 +28801,8 @@ export class TypeChecker {
     delete stmt.unbinds;
     const { source, target } = stmt;
     if (!REF_ASSIGN_CONSTANTS.has(source.kind)) return true;
-    let literal = true;
-    walkAST(source, (node) => {
-      if (
-        node.kind === "VariableExpression" ||
-        (node.kind === "LiteralExpression" &&
-          (node as LiteralExpression).typePrefix?.toUpperCase() === "BOOL")
-      ) {
-        literal = false;
-      }
-    });
     const zero =
-      literal &&
-      this.foldIntegerConstant(source, scope, 0) === 0n &&
-      !this.refAssignsRefTo(target, scope);
+      this.isWrittenZero(source, scope) && !this.refAssignsRefTo(target, scope);
     if (zero && hasFeature(this.features, FEATURES.reference_zero)) {
       stmt.unbinds = true;
       return true;
@@ -28786,7 +28810,7 @@ export class TypeChecker {
     const { startLine, startCol, file } = source.sourceSpan;
     this.addError(
       zero
-        ? "REF= takes a variable; the constant 0 needs the feature reference_zero"
+        ? REFERENCE_ZERO_REFUSAL
         : "REF= takes a variable, not a constant or an expression",
       startLine,
       startCol,
@@ -28830,6 +28854,21 @@ export class TypeChecker {
       const alias =
         (type.referenceKind ?? "none") === "none" &&
         type.arrayDimensions === undefined
+  /** Whether `source` is an integer 0 written with literals. */
+  private isWrittenZero(source: Expression, scope: Scope): boolean {
+    let literal = true;
+    walkAST(source, (node) => {
+      if (
+        node.kind === "VariableExpression" ||
+        (node.kind === "LiteralExpression" &&
+          (node as LiteralExpression).typePrefix?.toUpperCase() === "BOOL")
+      ) {
+        literal = false;
+      }
+    });
+    return literal && this.foldIntegerConstant(source, scope, 0) === 0n;
+  }
+
           ? this.referenceAliasTarget(type.name)
           : undefined;
       return alias?.levels.length === 1 && alias.levels[0] === "reference_to"
