@@ -1161,7 +1161,9 @@ export function registerLibrarySymbols(
         ...(Array.isArray(fb.fbInitReads)
           ? { fbInitReads: [...fb.fbInitReads] }
           : {}),
-        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_INIT")
+        ...((fb.methods ?? []).some(
+          (m) => m.name.toUpperCase() === "FB_INIT" && m.isAbstract !== true,
+        )
           ? { fbInitMethod: true as const }
           : {}),
         // A C++ or Python body (`implementation`) has no ST start-up work

@@ -126,8 +126,8 @@ const RUNS: Array<[string, string, string]> = [
     "a returned reference to a block in an INTERFACE variable",
     "INTERFACE IQ METHOD Q : INT END_METHOD END_INTERFACE FUNCTION_BLOCK FQ IMPLEMENTS IQ VAR n : INT := 4; END_VAR METHOD Q : INT Q := n; END_METHOD END_FUNCTION_BLOCK TYPE TC : FQ; END_TYPE VAR_GLOBAL gq : FQ; END_VAR FUNCTION FR : REFERENCE TO FQ FR REF= gq; END_FUNCTION FUNCTION FT : REFERENCE TO TC FT REF= gq; END_FUNCTION FUNCTION FI : IQ FI := FR(); END_FUNCTION\n" +
       main(
-        "i : IQ := FR(); j : ARRAY[0..1] OF IQ;",
-        "r[0] := i.Q(); j[1] := FT(); r[1] := j[1].Q(); IF i = FR() AND NOT (FT() <> i) THEN r[2] := 1; END_IF j[0] := FI(); r[3] := j[0].Q(); r[4] := FT().Q();",
+        "i : IQ := FR(); j : ARRAY[0..1] OF IQ; k : IQ;",
+        "r[0] := i.Q(); j[1] := FT(); r[1] := j[1].Q(); k := FR(); IF i = k AND NOT (j[1] <> i) THEN r[2] := 1; END_IF j[0] := FI(); r[3] := j[0].Q(); r[4] := FT().Q();",
       ),
     "4 4 1 4 4",
   ],
@@ -200,15 +200,15 @@ TYPE TS : STRUCT m : INT; END_STRUCT; EN : (ea, eb); END_TYPE
     ],
     [
       "i = p",
-      "Cannot compare IA with a pointer or an address; compare it with the instance",
+      "Cannot compare IA with a pointer or an address; compare it with another interface variable",
     ],
     [
       "p <> i",
-      "Cannot compare IA with a pointer or an address; compare it with the instance",
+      "Cannot compare IA with a pointer or an address; compare it with another interface variable",
     ],
   ])("%s", (condition, message) => {
     const declarations =
-      "s : TS; n : INT; e : EN; i : IA; f : FI; p : POINTER TO FI;";
+      "s : TS; n : INT; e : EN; i, i2 : IA; f : FI; p : POINTER TO FI;";
     expect(
       errorsOf(
         TYPES + main(declarations, `IF ${condition} THEN n := 1; END_IF`),
@@ -219,7 +219,7 @@ TYPE TS : STRUCT m : INT; END_STRUCT; EN : (ea, eb); END_TYPE
         TYPES +
           main(
             declarations,
-            "p := ADR(f); i := f; IF i = p^ AND i <> 0 AND i = f AND s.m = n THEN n := 1; END_IF",
+            "p := ADR(f); i := f; i2 := p^; IF i = i2 AND i <> 0 AND s.m = n THEN n := 1; END_IF",
           ),
       ),
     ).toEqual([]);

@@ -287,7 +287,7 @@ describe("an ARRAY bound past 2^53", () => {
 describe("a constant two libraries declare", () => {
   const constant = "VAR_GLOBAL CONSTANT CN : INT := 3; END_VAR";
   const warning =
-    "'CN' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare name takes the declaration of 'LA', the first loaded. Write LA.CN to name it explicitly";
+    "'CN' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare name takes the declaration of 'LA', the first loaded. Write LA.CN or LB.CN to choose one";
 
   it.each([
     "a0 : ARRAY[0..CN] OF INT;",

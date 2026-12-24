@@ -5941,6 +5941,8 @@ export class SemanticAnalyzer {
       }
     }
 
+    this.validateRedeclaredPrototypes(ast, ifaceDecls);
+
     // A PROGRAM has no base and no derived types: nothing to override.
     for (const prog of ast.programs) {
       for (const method of prog.methods) {
@@ -6092,13 +6094,19 @@ export class SemanticAnalyzer {
         for (const m of fb.methods) {
           if (m.fromAction !== true) fbMethodNames.add(m.name.toUpperCase());
         }
-        // Include inherited methods
-        for (const [name, m] of parentMethods) {
-          if (m.fromAction !== true) fbMethodNames.add(name);
+        // Include inherited methods, and those of a library base, which the
+        // AST does not hold: the nearest of a name, when a call can reach it
+        const libraryInherited = this.libraryBaseMethods(fb, fbMap);
+        const inherited = new Map<string, MethodDeclaration>();
+        for (const m of [
+          ...parentMethods.values(),
+          ...(libraryInherited ?? []),
+        ]) {
+          const upper = m.name.toUpperCase();
+          if (m.fromAction === true || inherited.has(upper)) continue;
+          inherited.set(upper, m);
+          if (m.visibility === "PUBLIC") fbMethodNames.add(upper);
         }
-        // And those of a library base, which the AST does not hold
-        const libraryInherited = this.libraryBaseMethodNames(fb, fbMap);
-        for (const name of libraryInherited ?? []) fbMethodNames.add(name);
 
         for (const ifaceName of fb.implements) {
           // The interface's own methods and those of its EXTENDS bases
@@ -6129,8 +6137,9 @@ export class SemanticAnalyzer {
               !fbMethodNames.has(reqMethod) &&
               libraryInherited !== undefined
             ) {
+              const hidden = inherited.get(reqMethod);
               this.addError(
-                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'.`,
+                `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'${hidden === undefined ? "." : `: the one it inherits is ${hidden.visibility}, an interface's is PUBLIC`}`,
                 fb.sourceSpan.startLine,
                 fb.sourceSpan.startCol,
                 fb.sourceSpan.file,
@@ -6576,6 +6585,135 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * Where `method` differs from `required`, declared by `other`, in its C++
+   * signature: what to say, and the parameters compared alike before it.
+   */
+  private signatureMismatch(
+    method: MethodDeclaration,
+    required: MethodDeclaration,
+    other: string,
+    inputsMayDiffer = false,
+  ): { detail: string; parameter: number } | undefined {
+    const key = (m: MethodDeclaration): string =>
+      m.returnType ? this.signatureKey(m.returnType) : "";
+    const result = (m: MethodDeclaration): string =>
+      m.returnType ? typeText(m.returnType) : "nothing";
+    if (!sameCppType(key(method), key(required))) {
+      return {
+        detail: `it returns ${result(method)}, ${other} ${result(required)}`,
+        parameter: 0,
+      };
+    }
+    const own = signatureParams(method);
+    const want = signatureParams(required);
+    if (own.length !== want.length) {
+      return {
+        detail: `it has ${own.length} parameter(s), ${other} ${want.length}`,
+        parameter: 0,
+      };
+    }
+    for (const [i, a] of own.entries()) {
+      const b = want[i]!;
+      const byRef = a.blockType !== "VAR_INPUT";
+      if (byRef !== (b.blockType !== "VAR_INPUT")) {
+        return {
+          detail: `parameter ${i + 1} '${a.name}' is ${a.blockType}, ${other}'s '${b.name}' is ${b.blockType}`,
+          parameter: i,
+        };
+      }
+      if (
+        !sameCppType(
+          this.parameterKey(a.blockType, a.type),
+          this.parameterKey(b.blockType, b.type),
+        ) &&
+        (byRef || !inputsMayDiffer || !this.mayDiffer(a.type, b.type))
+      ) {
+        return {
+          detail: `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, ${other}'s '${b.name}' is ${typeText(b.type)}`,
+          parameter: i,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * An interface and its EXTENDS bases may declare a METHOD or PROPERTY twice
+   * only with one signature: no block could provide both. Reported at the
+   * interface that brings the two together.
+   */
+  private validateRedeclaredPrototypes(
+    ast: CompilationUnit,
+    ifaceDecls: ReadonlyMap<string, InterfaceDeclaration>,
+  ): void {
+    const closure = (
+      iface: InterfaceDeclaration,
+    ): Set<InterfaceDeclaration> => {
+      const found = new Set([iface]);
+      for (const one of found) {
+        for (const base of one.extends ?? []) {
+          const decl = ifaceDecls.get(base.toUpperCase());
+          if (decl !== undefined) found.add(decl);
+        }
+      }
+      return found;
+    };
+    for (const iface of ast.interfaces) {
+      const all = [...closure(iface)];
+      const bases = all.slice(1).map((b) => closure(b));
+      const check = <T extends MethodDeclaration | PropertyDeclaration>(
+        what: string,
+        members: (i: InterfaceDeclaration) => readonly T[],
+        differs: (a: T, b: T) => string | undefined,
+      ): void => {
+        const nearest = new Map<
+          string,
+          { member: T; of: InterfaceDeclaration }
+        >();
+        for (const of of all) {
+          for (const member of members(of)) {
+            const key = member.name.toUpperCase();
+            const first = nearest.get(key);
+            if (first === undefined) {
+              nearest.set(key, { member, of });
+              continue;
+            }
+            if (
+              first.of === of ||
+              bases.some((b) => b.has(first.of) && b.has(of))
+            ) {
+              continue;
+            }
+            const detail = differs(first.member, member);
+            if (detail === undefined) continue;
+            const span =
+              first.of === iface ? first.member.sourceSpan : iface.sourceSpan;
+            this.addError(
+              `${what} '${first.member.name}' of INTERFACE '${first.of.name}' does not match the one of ${first.of === iface ? "its base" : "the other base"} '${of.name}': ${detail}`,
+              span.startLine,
+              span.startCol,
+              span.file,
+            );
+          }
+        }
+      };
+      check(
+        "Method",
+        (i) => i.methods.filter((m) => m.name !== ""),
+        (a, b) => this.signatureMismatch(a, b, "the other")?.detail,
+      );
+      check(
+        "Property",
+        (i) => i.properties.filter((p) => p.name !== ""),
+        (a, b) =>
+          sameCppType(this.signatureKey(a.type), this.signatureKey(b.type))
+            ? undefined
+            : `it is ${typeText(a.type)}, the other ${typeText(b.type)}`,
+      );
+    }
+  }
+
+  /**
    * Each method an FB provides for an interface method must have its C++
    * signature: the same inputs (by value) and outputs or in/outs (by
    * reference) in order, of the same types, and the same return type. A
@@ -6605,49 +6743,17 @@ export class SemanticAnalyzer {
           );
         const own = signatureParams(method);
         const want = signatureParams(required);
-        const ownRet = method.returnType
-          ? this.signatureKey(method.returnType)
-          : "";
-        const wantRet = required.returnType
-          ? this.signatureKey(required.returnType)
-          : "";
-        if (!sameCppType(ownRet, wantRet)) {
-          fail(
-            `it returns ${method.returnType ? typeText(method.returnType) : "nothing"}, the interface ${required.returnType ? typeText(required.returnType) : "nothing"}`,
-          );
-          continue;
-        }
-        if (own.length !== want.length) {
-          fail(
-            `it has ${own.length} parameter(s), the interface ${want.length}`,
-          );
-          continue;
-        }
-        for (let i = 0; i < own.length; i++) {
+        const mismatch = this.signatureMismatch(
+          method,
+          required,
+          "the interface",
+          // TwinCAT compares the inputs of the block's own METHOD only
+          !fb.methods.includes(method),
+        );
+        if (mismatch !== undefined) fail(mismatch.detail);
+        for (let i = 0; i < (mismatch?.parameter ?? own.length); i++) {
           const a = own[i]!;
           const b = want[i]!;
-          const byRef = a.blockType !== "VAR_INPUT";
-          if (byRef !== (b.blockType !== "VAR_INPUT")) {
-            fail(
-              `parameter ${i + 1} '${a.name}' is ${a.blockType}, the interface's '${b.name}' is ${b.blockType}`,
-            );
-            break;
-          }
-          if (
-            !sameCppType(
-              this.parameterKey(a.blockType, a.type),
-              this.parameterKey(b.blockType, b.type),
-            ) &&
-            // TwinCAT compares the inputs of the block's own METHOD only
-            (byRef ||
-              fb.methods.includes(method) ||
-              !this.mayDiffer(a.type, b.type))
-          ) {
-            fail(
-              `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, the interface's '${b.name}' is ${typeText(b.type)}`,
-            );
-            break;
-          }
           if (a.name.toUpperCase() !== b.name.toUpperCase()) {
             this.addWarning(
               `Parameter ${i + 1} '${a.name}' of method '${method.name}' of FUNCTION_BLOCK '${fb.name}' is named '${b.name}' in interface '${iface.name}': a call with named arguments through the FB differs from one through the interface`,
@@ -6666,18 +6772,10 @@ export class SemanticAnalyzer {
    * Returns a map of uppercase method name → nearest parent MethodDeclaration.
    */
   /**
-   * Upper-cased names of the methods `fb` inherits from library blocks in its
-   * EXTENDS chain; undefined when an archive does not list a library base's
-   * methods.
+   * The methods `fb` inherits from library blocks in its EXTENDS chain, the
+   * nearest block's first; undefined when an archive does not list a library
+   * base's methods.
    */
-  private libraryBaseMethodNames(
-    fb: FunctionBlockDeclaration,
-    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
-  ): string[] | undefined {
-    return this.libraryBaseMethods(fb, fbMap)?.map((m) => m.name.toUpperCase());
-  }
-
-  /** The methods of those library bases, the nearest block's first. */
   private libraryBaseMethods(
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
@@ -10232,9 +10330,10 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A TYPE that names itself through aliases, or a STRUCT or ARRAY type that
-   * holds itself by value (not through a POINTER TO or REFERENCE TO), has no
-   * size: one error per cycle, at the first of its types declared.
+   * A TYPE that names itself through aliases, or a STRUCT, ARRAY type or
+   * FUNCTION_BLOCK that holds itself by value (not through a POINTER TO or
+   * REFERENCE TO), has no size: one error per cycle, at the first of its types
+   * declared. A cycle of EXTENDS alone is refuseCircularExtends's.
    */
   private validateTypeContainmentCycles(ast: CompilationUnit): void {
     // A recovered declaration may carry an elementary name: no TYPE of its own
@@ -10243,6 +10342,15 @@ export class SemanticAnalyzer {
         .filter((t) => ELEMENTARY_TYPES[t.name.toUpperCase()] === undefined)
         .map((t) => [t.name.toUpperCase(), t]),
     );
+    const blocks = new Map(
+      ast.functionBlocks
+        .filter((fb) => !types.has(fb.name.toUpperCase()))
+        .map((fb) => [fb.name.toUpperCase(), fb]),
+    );
+    const declared = (
+      name: string,
+    ): TypeDeclaration | FunctionBlockDeclaration | undefined =>
+      types.get(name) ?? blocks.get(name);
     const held = (type: {
       name: string;
       referenceKind?: string;
@@ -10259,8 +10367,40 @@ export class SemanticAnalyzer {
       }
       return type.name.toUpperCase();
     };
-    /** The types a TYPE holds by value, with the field leading to each. */
+    const heldBy = (
+      declarations: readonly VarDeclaration[],
+    ): Array<{ type: string; via: string }> =>
+      declarations.flatMap((d) => {
+        const t = held(d.type);
+        return t === undefined
+          ? []
+          : d.names.map((n) => ({ type: t, via: `.${n}` }));
+      });
+    /** The types a TYPE or block holds by value, with the field leading to each. */
     const holds = (name: string): Array<{ type: string; via: string }> => {
+      const fb = blocks.get(name);
+      if (fb !== undefined) {
+        const members = (
+          varBlocks: readonly VarBlock[],
+          kinds: readonly string[],
+        ): Array<{ type: string; via: string }> =>
+          varBlocks
+            // A VAR_STAT is no part of the instance
+            .filter((b) => kinds.includes(b.blockType) && b.isStatic !== true)
+            .flatMap((b) => heldBy(b.declarations));
+        return [
+          ...(fb.extends !== undefined
+            ? [{ type: fb.extends.toUpperCase(), via: " EXTENDS" }]
+            : []),
+          ...members(fb.varBlocks, ["VAR", "VAR_INPUT", "VAR_OUTPUT"]),
+          ...fb.methods.flatMap((m) =>
+            members(m.varBlocks, ["VAR_INST"]).map((x) => ({
+              type: x.type,
+              via: `.${m.name}${x.via}`,
+            })),
+          ),
+        ];
+      }
       const def = types.get(name)?.definition;
       if (def === undefined) return [];
       switch (def.kind) {
@@ -10275,19 +10415,14 @@ export class SemanticAnalyzer {
             : [];
         }
         case "StructDefinition":
-          return def.fields.flatMap((f) => {
-            const t = held(f.type);
-            return t === undefined
-              ? []
-              : f.names.map((n) => ({ type: t, via: `.${n}` }));
-          });
+          return heldBy(def.fields);
         default:
           return [];
       }
     };
     const reported = new Set<string>();
     const done = new Set<string>();
-    for (const start of types.keys()) {
+    for (const start of [...types.keys(), ...blocks.keys()]) {
       if (done.has(start)) continue;
       // Depth-first: a type met again on the current path closes a cycle
       const path: Array<{ type: string; via: string }> = [];
@@ -10296,11 +10431,14 @@ export class SemanticAnalyzer {
         if (onPath.has(name)) {
           const from = path.findIndex((p) => p.type === name);
           const cycle = path.slice(from);
+          if ([...cycle.slice(1), { via }].every((c) => c.via === " EXTENDS")) {
+            return;
+          }
           const key = [...cycle.map((c) => c.type)].sort().join(",");
           if (reported.has(key)) return;
           reported.add(key);
           const first = cycle
-            .map((c) => types.get(c.type)!)
+            .map((c) => declared(c.type)!)
             .sort(
               (a, b) =>
                 a.sourceSpan.startLine - b.sourceSpan.startLine ||
@@ -10309,18 +10447,21 @@ export class SemanticAnalyzer {
           const steps = [...cycle.slice(1), { type: name, via }]
             .map(
               (c) =>
-                `${c.via === "" ? " -> " : c.via + " -> "}${types.get(c.type)!.name}`,
+                `${c.via === "" ? " -> " : c.via === " EXTENDS" ? " EXTENDS " : c.via + " -> "}${declared(c.type)!.name}`,
             )
             .join("");
+          const holder = declared(cycle[0]!.type)!.name;
           this.addError(
-            `TYPE '${types.get(cycle[0]!.type)!.name}' holds itself (${types.get(cycle[0]!.type)!.name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            blocks.has(cycle[0]!.type)
+              ? `FUNCTION_BLOCK '${holder}' holds an instance of itself (${holder}${steps}); a block may refer to its own type only through REF_TO, POINTER TO, REFERENCE TO or an interface`
+              : `TYPE '${holder}' holds itself (${holder}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
             first.sourceSpan.startLine,
             first.sourceSpan.startCol,
             first.sourceSpan.file,
           );
           return;
         }
-        if (done.has(name) || !types.has(name)) return;
+        if (done.has(name) || declared(name) === undefined) return;
         onPath.add(name);
         path.push({ type: name, via });
         for (const next of holds(name)) visit(next.type, next.via);

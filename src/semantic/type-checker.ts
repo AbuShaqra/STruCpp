@@ -1667,6 +1667,9 @@ export class TypeChecker {
     return { errors: [...this.errors], warnings: [...this.warnings] };
   }
 
+  /** Comparisons assertions make: `ASSERT_EQ(itf, fb)` asks which instance `itf` refers to. */
+  private readonly assertedComparisons = new WeakSet<BinaryExpression>();
+
   /** The values of an assertion: a condition, or two values compared as `=` or `<` compares them. */
   private checkAssertion(assert: AssertCall, scope: Scope): void {
     const [first, second] = assert.args;
@@ -1680,6 +1683,7 @@ export class TypeChecker {
         left: first,
         right: second,
       };
+      this.assertedComparisons.add(assert.comparison);
       this.resolveExprType(assert.comparison, scope);
       return;
     }
@@ -2033,16 +2037,10 @@ export class TypeChecker {
           this.refusePropertyAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
         } else if (node.kind === "RefExpression") {
-          this.refusePropertyStorage(
-            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-            "REF()",
-            scope,
-          );
-          this.refuseConstantAddress(
-            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-            "REF()",
-            scope,
-          );
+          const operand = (node as RefExpression).operand;
+          if (!this.refusePropertyStorage(operand, "REF()", scope)) {
+            this.refuseConstantAddress(operand, "REF()", scope);
+          }
         } else if (node.kind === "RefAssignStatement") {
           // `r REF= kc`: a write through `r` would change the constant
           const source = (node as RefAssignStatement).source;
@@ -5737,6 +5735,12 @@ export class TypeChecker {
           return undefined;
         }
         const operandType = this.resolveExprType(expr.operand, scope);
+        if (
+          !this.referenceToInitializers.has(expr) &&
+          this.refusePropertyAddress(expr.operand, "REF()", scope)
+        ) {
+          return undefined;
+        }
         if (this.refuseStringElement(expr.operand, "REF() cannot take")) {
           return undefined;
         }
@@ -8255,6 +8259,20 @@ export class TypeChecker {
     if (
       ORDERING_OPS.has(expr.operator) &&
       this.refuseReferenceOrdering(expr, scope)
+    ) {
+      return undefined;
+    }
+    if (
+      expr.operator !== "=" &&
+      expr.operator !== "<>" &&
+      this.refuseInterfaceOperand(
+        expr,
+        [
+          [expr.left, leftType],
+          [expr.right, rightType],
+        ],
+        scope,
+      )
     ) {
       return undefined;
     }
@@ -13228,6 +13246,11 @@ export class TypeChecker {
     if (this.refuseArrayOperand(expr.operator, [expr.operand], scope)) {
       return undefined;
     }
+    if (
+      this.refuseInterfaceOperand(expr, [[expr.operand, operandType]], scope)
+    ) {
+      return undefined;
+    }
 
     const operandChar =
       this.charTypeOf(operandType) ??
@@ -17934,6 +17957,57 @@ export class TypeChecker {
   ): void {
     if (target.kind !== "VariableExpression") return;
     if (!rebinding && this.refuseEnumValueAsVariable(target, scope)) return;
+    const copyProperty = this.copiedPropertyValue(
+      target,
+      scope,
+      rebinding,
+      wholeProperty,
+    );
+    if (copyProperty === undefined) return;
+    this.addError(
+      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
+      target.sourceSpan.startLine,
+      target.sourceSpan.startCol,
+      target.sourceSpan.file,
+    );
+  }
+
+  /** Operands of ADR and REF refused as a PROPERTY's value, reported once. */
+  private refusedPropertyAddresses = new WeakSet<Expression>();
+
+  /** `ADR(fb.P)`, `REF(fb.P.x)`: a getter's value is a copy with no address. True when refused. */
+  private refusePropertyAddress(
+    operand: Expression,
+    what: string,
+    scope: Scope,
+  ): boolean {
+    const taken = unparenthesized(operand);
+    if (this.refusedPropertyAddresses.has(taken)) return true;
+    if (taken.kind !== "VariableExpression") return false;
+    const property = this.copiedPropertyValue(taken, scope, false, true, true);
+    if (property === undefined) return false;
+    this.refusedPropertyAddresses.add(taken);
+    this.addError(
+      `${what} needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`,
+      taken.sourceSpan.startLine,
+      taken.sourceSpan.startCol,
+      taken.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The PROPERTY whose getter's copy `target` names or leads into; undefined
+   * for storage, also reached through a REFERENCE TO, a pointer or an interface.
+   * `wholeProperty` counts the property itself, `address` also one that gives a pointer.
+   */
+  private copiedPropertyValue(
+    target: VariableExpression,
+    scope: Scope,
+    rebinding: boolean,
+    wholeProperty: boolean,
+    address = false,
+  ): string | undefined {
     const steps = target.accessChain ?? [
       ...(target.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: target.subscripts }]
@@ -17941,12 +18015,21 @@ export class TypeChecker {
       ...target.fieldAccess.map((name) => ({ kind: "field" as const, name })),
       ...(target.isDereference ? [{ kind: "dereference" as const }] : []),
     ];
-    if (steps.length === 0 && !wholeProperty) return;
+    if (steps.length === 0 && !wholeProperty) return undefined;
     const fbName = this.currentFBName;
     const root = target.name.toUpperCase();
     // In the accessors the PROPERTY's name is their own variable
-    if (root === this.currentPropertyName) return;
-    const sym = scope.lookup(target.name);
+    if (root === this.currentPropertyName) return undefined;
+    const found = scope.lookup(target.name);
+    // Inside the block its PROPERTY hides a global of the name, as in C++
+    const sym =
+      address &&
+      fbName !== undefined &&
+      found !== undefined &&
+      this.symbolTables.globalScope.lookupLocal(target.name) === found &&
+      this.fbPropertyType(fbName, target.name) !== undefined
+        ? undefined
+        : found;
     const refShape = (type: AccessType): ReferenceShape | undefined => {
       const shape = this.referenceShapeOfType(type);
       if (shape === undefined) return undefined;
@@ -17965,11 +18048,11 @@ export class TypeChecker {
     let inCopy = false;
     if (fbName !== undefined && (root === "THIS" || root === "SUPER")) {
       const owner = root === "THIS" ? fbName : this.fbExtends(fbName);
-      if (owner === undefined) return;
+      if (owner === undefined) return undefined;
       current = { name: owner, referenceKind: "none" };
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       current = (sym.declaration as VarDeclaration | undefined)?.type;
-      if (current === undefined) return;
+      if (current === undefined) return undefined;
     } else if (sym === undefined && fbName !== undefined) {
       const rootProp = this.fbPropertyType(fbName, target.name);
       if (rootProp !== undefined) {
@@ -17977,7 +18060,7 @@ export class TypeChecker {
         const kind = shape?.chain[0] ?? "none";
         if (kind === "none") {
           if (steps.length === 0) {
-            if (!wholeProperty) return;
+            if (!wholeProperty) return undefined;
             copyProperty = target.name;
             inCopy = true;
           } else if (
@@ -17992,12 +18075,16 @@ export class TypeChecker {
             if (!rebinding || steps.length > 0) inCopy = false;
             current = shape === undefined ? rootProp : afterReference(shape);
           } else {
+            if (address && steps.length === 0) {
+              copyProperty = target.name;
+              inCopy = true;
+            }
             current = rootProp;
           }
         }
       } else {
         const inherited = this.inheritedMemberType(target.name);
-        if (inherited === undefined) return;
+        if (inherited === undefined) return undefined;
         const shape = refShape(inherited);
         const kind = shape?.chain[0] ?? "none";
         if (kind === "reference_to" || kind === "ref_to") {
@@ -18008,7 +18095,7 @@ export class TypeChecker {
         }
       }
     } else {
-      return;
+      return undefined;
     }
     for (let index = 0; index < steps.length; index++) {
       const step = steps[index]!;
@@ -18062,6 +18149,10 @@ export class TypeChecker {
           if (!rebinding || !last) inCopy = false;
           current = shape === undefined ? prop : afterReference(shape);
         } else {
+          if (address && last) {
+            copyProperty = step.name;
+            inCopy = true;
+          }
           current = prop;
         }
         continue;
@@ -18083,13 +18174,7 @@ export class TypeChecker {
         current = memberType;
       }
     }
-    if (copyProperty === undefined || !inCopy) return;
-    this.addError(
-      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
-      target.sourceSpan.startLine,
-      target.sourceSpan.startCol,
-      target.sourceSpan.file,
-    );
+    return inCopy ? copyProperty : undefined;
   }
 
   /** Whether a whole-property target names a PROPERTY without a SET accessor. */
@@ -18176,9 +18261,9 @@ export class TypeChecker {
     value: Expression,
   ): void {
     if (type === undefined) return;
+    const { referenceKind, referenceChain } = this.expandAccessAlias(type);
     const pointer =
-      type.referenceKind === "pointer_to" &&
-      (type.referenceChain?.length ?? 1) === 1;
+      referenceKind === "pointer_to" && (referenceChain?.length ?? 1) === 1;
     const elementary =
       (type.referenceKind ?? "none") === "none" &&
       type.arrayDimensions === undefined &&
@@ -20471,6 +20556,9 @@ export class TypeChecker {
   ): void {
     for (const block of blocks) {
       for (const decl of block.declarations) {
+        if (decl.initialValue !== undefined && decl.refAssign !== true) {
+          this.thisAsAddress(decl.type, decl.initialValue);
+        }
         if (decl.fbInitArguments) {
           this.checkFbInitArguments(decl, argumentScope);
         }
@@ -22709,6 +22797,7 @@ export class TypeChecker {
         ({ method }) =>
           (argName !== undefined && fbInitInput(method, argName)) || [],
       );
+      for (const { type } of taken) this.thisAsAddress(type, arg.value);
       if (
         taken.length > 0 &&
         taken.every(
@@ -27258,12 +27347,14 @@ export class TypeChecker {
   /**
    * A value stored in a variable of interface `target`: NULL, an instance of
    * an implementing FB (THIS included) or a variable of the same or an
-   * extending interface. Anything this compile cannot resolve passes.
+   * extending interface. Anything this compile cannot resolve passes. An
+   * `argument` may be a returned instance: the call keeps it until it ends.
    */
   private checkInterfaceValue(
     target: string,
     valueType: IECType | undefined,
     value: Expression,
+    argument = false,
   ): void {
     if (isUntypedZero(value)) {
       this.checkInterfaceZero(target, value);
@@ -27280,8 +27371,11 @@ export class TypeChecker {
         value.name.toUpperCase() === "THIS" &&
         value.fieldAccess.length === 0 &&
         (value.accessChain === undefined || value.accessChain.length === 0);
-      if (!bareThis || this.currentFBName === undefined) return;
-      source = this.currentFBName;
+      source =
+        bareThis && this.currentFBName !== undefined
+          ? this.currentFBName
+          : this.instanceAfterCall(value);
+      if (source === undefined) return;
     } else if (valueType.typeKind === "reference") {
       const ref = valueType as ReferenceType;
       if (!ref.isImplicitDeref) {
@@ -27293,7 +27387,7 @@ export class TypeChecker {
         );
         return;
       }
-      this.checkInterfaceValue(target, ref.referencedType, value);
+      this.checkInterfaceValue(target, ref.referencedType, value, argument);
       return;
     } else {
       source = typeNameUtil(valueType);
@@ -27311,6 +27405,17 @@ export class TypeChecker {
       fail(mismatch);
       return;
     }
+    if (
+      !argument &&
+      this.isFbTypeName(this.aliasBase(source)) &&
+      this.lastResolvedScope !== undefined &&
+      this.givesInstanceCopy(value, this.lastResolvedScope)
+    ) {
+      fail(
+        ": the instance is a copy that ends with the statement; store it in a variable first",
+      );
+      return;
+    }
     // A CONSTANT instance is const in C++; a call through the interface could change it
     if (
       this.isFbTypeName(source) &&
@@ -27325,6 +27430,90 @@ export class TypeChecker {
         value.sourceSpan.file,
       );
     }
+  }
+
+  /** The block of `a.M().P`, a PROPERTY read on a call's result, which has no expression type. */
+  private instanceAfterCall(value: Expression): string | undefined {
+    const v = unparenthesized(value);
+    if (
+      v.kind !== "CallResultAccessExpression" ||
+      this.lastResolvedScope === undefined
+    ) {
+      return undefined;
+    }
+    const type = this.callResultAccessType(
+      v,
+      v.accessChain,
+      this.lastResolvedScope,
+      this.memberOrPropertyLookup,
+    );
+    const kind = type?.referenceKind ?? "none";
+    return type !== undefined &&
+      type.arrayDimensions === undefined &&
+      (kind === "none" || kind === "reference_to") &&
+      this.isFbTypeName(this.aliasBase(type.name))
+      ? type.name
+      : undefined;
+  }
+
+  /**
+   * `a.X()`, `a.P`, `F().fb`: an instance a call or a getter returns by value,
+   * or a member of one. False through a REFERENCE TO, a pointer or an interface.
+   */
+  private givesInstanceCopy(value: Expression, scope: Scope): boolean {
+    const v = unparenthesized(value);
+    if (v.kind === "VariableExpression") {
+      return this.copiedPropertyValue(v, scope, false, true) !== undefined;
+    }
+    /** Whether `type` is held by value, not reached through a reference. */
+    const byValue = (type: AccessType): boolean =>
+      (this.expandAccessAlias(type).referenceKind ?? "none") === "none" &&
+      !this.isInterfaceDeclType(type);
+    if (
+      v.kind === "FunctionCallExpression" ||
+      v.kind === "MethodCallExpression"
+    ) {
+      // `SEL(b, fb1, fb2)`: a standard function returns a copy too
+      if (
+        v.kind === "FunctionCallExpression" &&
+        this.isStandardFunctionCall(v, scope)
+      ) {
+        return true;
+      }
+      const result = this.declaredCallResult(v, scope);
+      return result !== undefined && byValue(result);
+    }
+    if (v.kind !== "CallResultAccessExpression") return false;
+    const result = this.declaredCallResult(v.call, scope);
+    let copy = result !== undefined && byValue(result);
+    for (const [index, step] of v.accessChain.entries()) {
+      if (step.kind === "dereference") {
+        copy = false;
+        continue;
+      }
+      const owner = this.callResultAccessType(
+        v,
+        v.accessChain.slice(0, index),
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      const reached = this.callResultAccessType(
+        v,
+        v.accessChain.slice(0, index + 1),
+        scope,
+        this.memberOrPropertyLookup,
+      );
+      if (reached === undefined) return false;
+      if (!byValue(reached)) copy = false;
+      else if (
+        step.kind === "field" &&
+        owner !== undefined &&
+        this.fbPropertyType(this.aliasBase(owner.name), step.name) !== undefined
+      ) {
+        copy = true;
+      }
+    }
+    return copy;
   }
 
   /** FB `source` EXTENDS FB `target`, directly or through bases of this compile. */
@@ -27470,10 +27659,38 @@ export class TypeChecker {
     }
   }
 
+  /** Expressions whose interface operand was refused, reported once. */
+  private refusedInterfaceOperands = new WeakSet<Expression>();
+
+  /** `itf > itf2`, `itf + 1`, `NOT itf`: an interface has no operator but = and <>. True when refused. */
+  private refuseInterfaceOperand(
+    expr: BinaryExpression | UnaryExpression,
+    operands: ReadonlyArray<readonly [Expression, IECType | undefined]>,
+    scope: Scope,
+  ): boolean {
+    if (this.refusedInterfaceOperands.has(expr)) return true;
+    const itf = operands
+      .map(([operand, type]) =>
+        this.isPointerValued(operand, scope)
+          ? undefined
+          : this.interfaceTypeOf(type),
+      )
+      .find((name) => name !== undefined);
+    if (itf === undefined) return false;
+    this.refusedInterfaceOperands.add(expr);
+    this.addError(
+      `Operator '${expr.operator}' does not apply to interface ${itf}; an interface is only compared with = and <>`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
   /**
-   * `itf = x` / `itf <> x` compares the instance the interface refers to: `x`
-   * must be an instance of an implementing FB or an interface; a value of
-   * another kind, or an FB that does not implement it, is refused.
+   * `itf = x` / `itf <> x` compares the instances two interfaces refer to:
+   * `x` is NULL, `0` or an interface that is the same, a base or an extension
+   * of it. An instance, a value or an unrelated interface is refused.
    */
   private checkInterfaceComparison(
     expr: BinaryExpression,
@@ -27484,7 +27701,24 @@ export class TypeChecker {
     if (expr.operator !== "=" && expr.operator !== "<>") return;
     const leftItf = this.interfaceTypeOf(leftType);
     const rightItf = this.interfaceTypeOf(rightType);
-    if ((leftItf === undefined) === (rightItf === undefined)) return;
+    if (leftItf === undefined && rightItf === undefined) return;
+    if (leftItf !== undefined && rightItf !== undefined) {
+      if (
+        this.isPointerValued(expr.left, scope) ||
+        this.isPointerValued(expr.right, scope) ||
+        this.interfaceExtends(leftItf, rightItf) ||
+        this.interfaceExtends(rightItf, leftItf)
+      ) {
+        return;
+      }
+      this.addError(
+        `Cannot compare ${leftItf} with ${rightItf}: neither interface extends the other`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return;
+    }
     const [target, other, otherType] =
       leftItf !== undefined
         ? [leftItf, expr.right, rightType]
@@ -27493,32 +27727,40 @@ export class TypeChecker {
     const own = leftItf !== undefined ? expr.left : expr.right;
     if (this.isPointerValued(own, scope)) return;
     if (isUntypedZero(other) || isNullLiteral(unparenthesized(other))) return;
-    const pointer = this.isPointerValued(other, scope);
-    if (pointer || otherType.typeKind === "reference") {
-      // `itf = p`: the pointer holds an address, `p^` is the instance
-      if (
-        !pointer &&
-        (otherType as ReferenceType).isImplicitDeref &&
-        !this.isReferenceItself(unparenthesized(other), scope)
-      ) {
-        return;
-      }
+    const fail = (what: string): void =>
       this.addError(
-        `Cannot compare ${target} with a pointer or an address; compare it with the instance`,
+        `Cannot compare ${target} with ${what}`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
-      return;
+    let compared = otherType;
+    const pointer = this.isPointerValued(other, scope);
+    if (pointer || otherType.typeKind === "reference") {
+      // A REFERENCE TO is what it refers to; a pointer holds an address
+      if (
+        pointer ||
+        !(otherType as ReferenceType).isImplicitDeref ||
+        this.isReferenceItself(unparenthesized(other), scope)
+      ) {
+        fail(
+          "a pointer or an address; compare it with another interface variable",
+        );
+        return;
+      }
+      compared = (otherType as ReferenceType).referencedType;
+      if (this.interfaceTypeOf(compared) !== undefined) return;
     }
-    const source = typeNameUtil(otherType);
+    const source = typeNameUtil(compared);
     const mismatch = this.interfaceMismatch(target, source);
     if (mismatch !== undefined) {
-      this.addError(
-        `Cannot compare ${target} with ${source}${mismatch}`,
-        expr.sourceSpan.startLine,
-        expr.sourceSpan.startCol,
-        expr.sourceSpan.file,
+      fail(`${source}${mismatch}`);
+    } else if (
+      this.isFbTypeName(this.aliasBase(source)) &&
+      !this.assertedComparisons.has(expr)
+    ) {
+      fail(
+        `an instance of ${source}; store the instance in a variable of interface ${target} and compare that`,
       );
     }
   }
@@ -28297,6 +28539,7 @@ export class TypeChecker {
     const source = unparenthesized(operand);
     if (source.kind !== "VariableExpression") return false;
     if (this.reportedPropertyStorage.has(source)) return true;
+    if (this.refusePropertyAddress(source, what, scope)) return true;
     // A constant's PROPERTY is refused as the constant
     if (this.writtenConstant(source, scope) !== undefined) return false;
     const shape = this.declaredReferenceShape(source, scope);
@@ -30696,6 +30939,7 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (this.refusePropertyAddress(args[0]!.value, `${name}()`, scope)) return;
     if (name === "ADR" && this.readOnlyConstantAddresses.has(expr)) return;
     if (
       name === "ADR" &&
@@ -30719,12 +30963,10 @@ export class TypeChecker {
   private refuseConstantAddressesIn(value: Expression, scope: Scope): void {
     walkAST(value, (node) => {
       if (node.kind === "RefExpression") {
+        const operand = (node as RefExpression).operand;
         if (this.referenceToInitializers.has(node as Expression)) return;
-        this.refuseConstantAddress(
-          (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-          "REF()",
-          scope,
-        );
+        if (this.refusePropertyAddress(operand, "REF()", scope)) return;
+        this.refuseConstantAddress(operand, "REF()", scope);
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
         this.markReadOnlyConstantAddressArguments(call, scope);
@@ -33161,6 +33403,7 @@ export class TypeChecker {
         this.interfaceNameOf(input.type.name) ?? input.type.name,
         arg.value.resolvedType,
         arg.value,
+        true,
       );
     });
   }

@@ -6201,9 +6201,76 @@ export class CodeGenerator {
       this.recordHeaderLineMapping(prop.sourceSpan.startLine, propLine);
     }
 
+    // One prototype for those several bases declare: C++ finds none otherwise
+    for (const method of this.ambiguousInherited(iface, (i) => i.methods)) {
+      const returnType = method.returnType
+        ? this.mapTypeRefToCpp(method.returnType)
+        : "void";
+      this.emitHeader(
+        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, undefined, true)}) = 0;`,
+      );
+    }
+    for (const accessor of ["getter", "setter"] as const) {
+      for (const prop of this.ambiguousInherited(iface, (i) =>
+        i.properties.filter((p) => p[accessor] !== undefined),
+      )) {
+        const type = this.mapTypeRefToCpp(prop.type);
+        this.emitHeader(
+          accessor === "getter"
+            ? `    virtual ${type} get_${prop.name}(${this.ownTypeParam("P", prop.name, type, true)}) const = 0;`
+            : `    virtual void set_${prop.name}(${type} ${prop.name}) = 0;`,
+        );
+      }
+    }
+
     this.emitHeader("};");
     this.emitHeaderLineReset();
     this.emitHeader("");
+  }
+
+  /**
+   * The prototypes `iface` inherits from two or more bases, none of which
+   * extends another, and does not declare itself: one of each name.
+   */
+  private ambiguousInherited<T extends { name: string }>(
+    iface: InterfaceDeclaration,
+    members: (i: InterfaceDeclaration) => readonly T[],
+  ): T[] {
+    if ((iface.extends?.length ?? 0) < 2) return [];
+    const closure = (
+      start: InterfaceDeclaration,
+    ): Set<InterfaceDeclaration> => {
+      const found = new Set([start]);
+      for (const one of found) {
+        for (const base of one.extends ?? []) {
+          const name = this.interfaceTargetName(base) ?? base;
+          const decl = declarationNamed(
+            this.ast?.interfaces,
+            name.toUpperCase(),
+          );
+          if (decl !== undefined) found.add(decl);
+        }
+      }
+      return found;
+    };
+    const declaring = new Map<string, Map<InterfaceDeclaration, T>>();
+    for (const base of closure(iface)) {
+      for (const member of members(base)) {
+        const upper = member.name.toUpperCase();
+        const by = declaring.get(upper) ?? new Map<InterfaceDeclaration, T>();
+        by.set(base, member);
+        declaring.set(upper, by);
+      }
+    }
+    const result: T[] = [];
+    for (const by of declaring.values()) {
+      if (by.has(iface)) continue;
+      const nearest = [...by.keys()].filter(
+        (i) => ![...by.keys()].some((o) => o !== i && closure(o).has(i)),
+      );
+      if (nearest.length > 1) result.push(by.get(nearest[0]!)!);
+    }
+    return result;
   }
 
   /**
@@ -6613,8 +6680,13 @@ export class CodeGenerator {
       PROTECTED: [],
     };
     for (const method of methods) {
+      // The start-up code calls FB_init from outside the class
+      const startUp =
+        this.fbInitPlan !== undefined && method.name.toUpperCase() === FB_INIT;
       groups[
-        method.calledOnAnother === true ? "PUBLIC" : method.visibility
+        method.calledOnAnother === true || startUp
+          ? "PUBLIC"
+          : method.visibility
       ].push(method);
     }
 
@@ -21036,7 +21108,7 @@ export class CodeGenerator {
         this.rootVariableType(prefixUpper) === undefined &&
         this.ownPropertyValueType(prefix) !== undefined
           ? this.ownPropertyReceiver(prefix, expr)
-          : undefined;
+          : this.ownResultReceiver(prefixUpper, instance, expr);
       receiver =
         ownProperty !== undefined
           ? this.isInterfaceType(ownerType)
@@ -22799,13 +22871,13 @@ export class CodeGenerator {
               ? { globalList: expr.globalList }
               : {}),
           });
-        // `PJ.M()`: the FB's own property, read through its getter
+        // `PJ.M()`: the FB's own property, read through its getter, or the own result
         const ownProperty =
           varType === undefined &&
           this.rootVariableType(prefix.toUpperCase()) === undefined &&
           this.ownPropertyValueType(prefix) !== undefined
             ? this.ownPropertyReceiver(prefix, expr)
-            : undefined;
+            : this.ownResultReceiver(prefixUpper, instance, expr);
         const receiver =
           ownProperty !== undefined
             ? ownerType !== undefined && this.isInterfaceType(ownerType)
@@ -23418,10 +23490,30 @@ export class CodeGenerator {
     }
     if (prefixUpper === "SUPER") return this.currentFBExtends;
     return (
+      this.calledOnOwnResult(prefixUpper) ??
       this.rootVariableType(prefixUpper) ??
       this.reachedProgramNamed(prefix) ??
       this.ownPropertyValueType(prefix)
     );
+  }
+
+  /** `F.M()` in the body of F: the type of the result variable the call is for. */
+  private calledOnOwnResult(prefixUpper: string): string | undefined {
+    return this.isCurrentFunctionResult(prefixUpper)
+      ? this.currentFunctionResult?.name
+      : undefined;
+  }
+
+  /** The object of that call: the result variable, or what a REFERENCE TO result refers to. */
+  private ownResultReceiver(
+    prefixUpper: string,
+    instance: () => string,
+    node: ASTNode,
+  ): string | undefined {
+    if (this.calledOnOwnResult(prefixUpper) === undefined) return undefined;
+    return this.resultIsReference()
+      ? this.refTarget(instance(), prefixUpper, node)
+      : instance();
   }
 
   /** `PJ.M()` in the FB's own body: the type of its own PROPERTY `PJ`, or the target's of a REFERENCE TO one. */

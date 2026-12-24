@@ -72,8 +72,8 @@ END_FUNCTION_BLOCK
 const main = (vars: string, body: string): string =>
   `PROGRAM Main\nVAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`;
 
-const NO_STORAGE =
-  "needs a variable to refer to, not the value a PROPERTY gives";
+const noStorageOf = (property: string): string =>
+  `needs a variable, not the value PROPERTY '${property}' gives: its getter returns a copy; assign it to a variable first`;
 
 const INTERFACES = `INTERFACE I
 METHOD G : INT
@@ -107,14 +107,14 @@ describe("a reference to the value a PROPERTY gives", () => {
       ),
     ]);
     expect(errorsOf(BLOCK + main(`a : FA; ${decl}`, body))[0]).toContain(
-      NO_STORAGE,
+      noStorageOf("X"),
     );
   });
 
   it.each(["X", "THIS^.X"])("refuses REF= %s in the block itself", (name) => {
     const source = BLOCK.replace("(*own*)", `q REF= ${name};`);
     expect(errorsOf(source + main("a : FA;", "a.Own();"))).toEqual([
-      `REF= ${NO_STORAGE}`,
+      `REF= ${noStorageOf("X")}`,
     ]);
   });
 
@@ -123,7 +123,7 @@ describe("a reference to the value a PROPERTY gives", () => {
       errorsOf(main("a : FA; q : REFERENCE TO INT;", "q REF= a.X;"), {
         libraries: [library(BLOCK)],
       }),
-    ).toEqual([`REF= ${NO_STORAGE}`]);
+    ).toEqual([`REF= ${noStorageOf("X")}`]);
     const parts = `TYPE S : STRUCT i : INT; END_STRUCT; AR : ARRAY[0..2] OF INT; END_TYPE
 FUNCTION_BLOCK FO VAR_OUTPUT o : INT; END_VAR END_FUNCTION_BLOCK
 FUNCTION_BLOCK FA
@@ -138,7 +138,7 @@ END_FUNCTION_BLOCK
         errorsOf(
           parts + main("a : FA; q : REFERENCE TO INT;", `q REF= ${access};`),
         ),
-      ).toEqual([`REF= ${NO_STORAGE}`]);
+      ).toEqual([`REF= ${noStorageOf(access[2]!)}`]);
     }
   });
 });

@@ -45,9 +45,12 @@ FUNCTION_BLOCK FB_B
 END_FUNCTION_BLOCK
 `;
 
-describe("itf = fb compares the instance", () => {
+const INSTANCE =
+  "Cannot compare I_A with an instance of FB_A; store the instance in a variable of interface I_A and compare that";
+
+describe("itf = fb is refused: an interface compares with an interface", () => {
   for (const [label, options] of MODES) {
-    it(`accepts an implementing instance on either side (${label})`, () => {
+    it(`refuses an implementing instance on either side (${label})`, () => {
       expect(
         errorsOf(
           `${ITF}
@@ -60,7 +63,7 @@ END_PROGRAM
 `,
           options,
         ),
-      ).toEqual([]);
+      ).toEqual([INSTANCE, INSTANCE]);
     });
   }
 
@@ -498,10 +501,11 @@ x := G(gc);
 b := i = c;
 END_PROGRAM
 `;
-  it("refuses binding a CONSTANT instance to an interface, not comparing it", () => {
+  it("refuses binding a CONSTANT instance to an interface, and comparing it", () => {
     expect(errorsOf(CONST)).toEqual([
       "The CONSTANT instance 'c' cannot be bound to interface I_A: a method called through it could change it",
       "The CONSTANT instance 'gc' cannot be bound to interface I_A: a method called through it could change it",
+      INSTANCE,
     ]);
   });
 
