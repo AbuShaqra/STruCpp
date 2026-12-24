@@ -13200,6 +13200,13 @@ export class SemanticAnalyzer {
   /** `f(o => 5)`: an output is stored in a variable (ENO: checked with EN). */
   private checkOutputTarget(arg: Argument): void {
     if (!arg.isOutput || isEnoArgument(arg) || this.isLValue(arg.value)) return;
+    // `o => f.I().P`: the SET of a returned interface's PROPERTY
+    if (
+      arg.value.kind === "CallResultAccessExpression" &&
+      arg.value.reboundProperty !== undefined
+    ) {
+      return;
+    }
     const span = arg.value.sourceSpan;
     this.addError(
       `'${arg.name ?? ""}' output must be bound to a variable`,

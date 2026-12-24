@@ -10,6 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import { compileAndRunStandalone, createPCH, hasGpp } from "./test-helpers.js";
 
 const TWINCAT = {
@@ -346,4 +347,79 @@ PROGRAM Main VAR R : ARRAY[0..0] OF DINT; b1 : B; p : POINTER TO B; END_VAR
 p := b1.PP; R[0] := p^.k; END_PROGRAM`),
     ).toEqual([7]);
   }, 60_000);
+});
+
+describe("an output into a PROPERTY of a call result", () => {
+  const BLOCK = `INTERFACE I PROPERTY PUBLIC PD : INT GET END_GET SET END_SET END_PROPERTY END_INTERFACE
+TYPE S1 : STRUCT x : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK B IMPLEMENTS I VAR PUBLIC a, n : INT; s : S1; bo : BOOL; END_VAR
+PROPERTY PUBLIC PD : INT GET PD := a * 10; END_GET SET a := PD; END_SET END_PROPERTY
+PROPERTY PUBLIC PS : S1 GET PS := s; END_GET SET s := PS; END_SET END_PROPERTY
+PROPERTY PUBLIC RO : INT GET RO := a; END_GET END_PROPERTY
+METHOD PUBLIC Me : REFERENCE TO B n := n + 1; Me REF= THIS^; END_METHOD
+METHOD PUBLIC Pt : POINTER TO B n := n + 1; Pt := THIS; END_METHOD
+METHOD PUBLIC It : I n := n + 1; It := THIS^; END_METHOD
+METHOD PUBLIC M : INT VAR_OUTPUT o : INT; END_VAR o := 33; M := 2; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G VAR_OUTPUT o : INT; END_VAR o := 9; END_FUNCTION_BLOCK
+`;
+  const F = `FUNCTION F : INT VAR_INPUT i : INT; END_VAR VAR_OUTPUT o : INT; s : S1; END_VAR o := i + 4; F := i; s.x := 12; END_FUNCTION
+`;
+  const main = (body: string): string => `PROGRAM Main
+VAR R : ARRAY[0..6] OF DINT; b1 : B; g1 : G; r1 : INT; END_VAR
+${body} END_PROGRAM`;
+
+  it.skipIf(!hasGpp)(
+    "runs its SET once with the output's value",
+    () => {
+      expect(
+        values(
+          BLOCK +
+            F +
+            main(`r1 := F(i := 2, o => b1.Me().PD); R[0] := b1.a * 10 + b1.n;
+F(i := 3, o => b1.Me().PD); R[1] := b1.a * 10 + b1.n;
+r1 := b1.M(o => b1.Me().PD); R[2] := b1.a * 10 + b1.n;
+r1 := F(i := 5, o => b1.Pt()^.PD, s => b1.Me().PS); R[3] := b1.a * 100 + b1.s.x;
+IF F(i := 6, o => b1.It().PD) = 6 THEN R[4] := b1.a * 10 + b1.n; END_IF;
+g1(o => b1.Me().PD); R[5] := b1.a * 10 + b1.n;
+F(EN := FALSE, i := 1, o => b1.Me().PD); R[6] := b1.a;`),
+          TWINCAT,
+        ),
+      ).toEqual([61, 72, 333, 912, 106, 97, 9]);
+    },
+    60_000,
+  );
+
+  it.skipIf(!hasGpp)(
+    "does so for a library's FUNCTION",
+    () => {
+      const lib = compileStlib(
+        [
+          {
+            source:
+              "FUNCTION LF : INT VAR_INPUT i : INT; END_VAR VAR_OUTPUT o : INT; END_VAR o := i + 4; LF := i; END_FUNCTION",
+            fileName: "lf.st",
+          },
+        ],
+        { name: "outlib", version: "1.0.0", namespace: "outlib" },
+      );
+      expect(lib.errors).toEqual([]);
+      expect(
+        values(
+          BLOCK +
+            main(
+              "r1 := LF(i := 2, o => b1.Me().PD); R[0] := b1.a; R[1] := r1;",
+            ),
+          { ...TWINCAT, libraries: [lib.archive] },
+        ),
+      ).toEqual([6, 2, 0, 0, 0, 0, 0]);
+    },
+    60_000,
+  );
+
+  it("is refused without a SET", () => {
+    expect(
+      messages(BLOCK + F + main("r1 := F(i := 2, o => b1.Me().RO);"), TWINCAT),
+    ).toEqual(["Property 'RO' of 'B' has no SET accessor"]);
+  });
 });

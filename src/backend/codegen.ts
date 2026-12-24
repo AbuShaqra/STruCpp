@@ -482,6 +482,21 @@ interface InOutCopyArg {
   param?: { name: string; type: TypeReference };
 }
 
+/** An output into a PROPERTY of a call result (`o => f.M().P`): copied out through its setter. */
+interface CallResultPropertyArg {
+  value: CallResultAccessExpression;
+  cppType: string;
+  property: true;
+  negated?: true;
+  param?: { name: string; type: TypeReference };
+}
+
+type CopiedArg = InOutCopyArg | CallResultPropertyArg;
+
+function isCallResultProperty(arg: CopiedArg): arg is CallResultPropertyArg {
+  return arg.value.kind === "CallResultAccessExpression";
+}
+
 /** A property write through `set_<name>`; a REFERENCE TO property passes a bound reference wrapper. */
 interface PropertyWriteTarget {
   objectCode: string;
@@ -1571,7 +1586,7 @@ export class CodeGenerator {
   /** Composite-global arguments of a method or function call bound to a
    *  VAR_IN_OUT / VAR_OUTPUT, mapped to the copy-in temporary the call binds
    *  instead (copy-in/copy-out, see hoistGlobalInOutCopies). */
-  private globalInOutTemps: Map<VariableExpression, string> = new Map();
+  private globalInOutTemps: Map<Expression, string> = new Map();
 
   /** Copy-out lines (no indent) of the statement being emitted, written after
    *  the call's value is computed (see hoistGlobalInOutCopies). */
@@ -1617,7 +1632,7 @@ export class CodeGenerator {
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
    *  are copied in and out around the call itself (wrapGlobalInOutCall). */
-  private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
+  private globalInOutCallWraps: Map<Expression, CopiedArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
   private pointeeBinding = new Set<Expression>();
   /** Aliased in-out references being rendered (see renderAliasedReference). */
@@ -10238,7 +10253,7 @@ export class CodeGenerator {
     const outerCopyOuts = this.pendingGlobalCopyOuts;
     this.pendingGlobalCopyOuts = [];
     const outerBinds = new Set(this.inOutBindExprs);
-    let hoisted: VariableExpression[] = [];
+    let hoisted: Expression[] = [];
     let wrapped: Expression[] = [];
     let ordered: Expression[] = [];
     if (this.isCompoundStatement(stmt)) {
@@ -11605,14 +11620,14 @@ export class CodeGenerator {
   private hoistGlobalInOutCopies(
     indent: string,
     /** The statement's calls (findGlobalInOutCalls) not wrapped in place. */
-    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+    calls: Array<{ call: Expression; args: CopiedArg[] }>,
     /** The call of the statement an EN guard wraps: its copies run inside it. */
     enCall?: Expression,
-  ): VariableExpression[] {
+  ): Expression[] {
     if (!calls.some(({ args }) => args.length > 0)) return [];
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
-    const hoisted: VariableExpression[] = [];
+    const hoisted: Expression[] = [];
     for (const { call, args } of calls) {
       const copies = new Map<string, string>();
       for (const arg of args) {
@@ -11639,12 +11654,13 @@ export class CodeGenerator {
    */
   private sharesInOutCopy(
     call: Expression,
-    arg: InOutCopyArg,
+    arg: CopiedArg,
     tmp: string,
     copy: { declaration: string; copyOut: string },
     /** The copies of the call so far: their text without names, and their name. */
     copies: Map<string, string>,
   ): boolean {
+    if (isCallResultProperty(arg)) return false;
     const inOut =
       (call.kind === "FunctionCallExpression" ||
         call.kind === "MethodCallExpression") &&
@@ -11718,9 +11734,16 @@ export class CodeGenerator {
    * member's field type, so it binds the callee's `T&`).
    */
   private inOutCopy(
-    copyArg: InOutCopyArg,
+    copyArg: CopiedArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
+    if (isCallResultProperty(copyArg)) {
+      const copy = this.propertyCopyOut(copyArg, copyArg.cppType, tmp);
+      if (copy === undefined) {
+        throw new Error("Internal error: an output's target is no PROPERTY");
+      }
+      return copy;
+    }
     if (copyArg.valueRef === true || copyArg.storageRef === true) {
       return this.inOutCopyCore(copyArg, tmp);
     }
@@ -11923,6 +11946,26 @@ export class CodeGenerator {
       : this.enumCasts(code, e.base, e.param, e.arg);
   }
 
+  /** The temporary of an output into a PROPERTY and its store through the setter; undefined for another target. */
+  private propertyCopyOut(
+    copyArg: CopiedArg,
+    cppType: string,
+    tmp: string,
+  ): { declaration: string; copyOut: string } | undefined {
+    const arg = copyArg.value;
+    const write = this.detectPropertyWrite(arg);
+    if (write === undefined) return undefined;
+    const { structCaptureFrom: from, structCaptureTo: to } = arg;
+    const value =
+      from !== undefined && to !== undefined
+        ? this.structBaseCopyExpression(tmp, from, to)
+        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
+    return {
+      declaration: `${cppType} ${tmp};`,
+      copyOut: `${this.propertySetterCall(write, value)};`,
+    };
+  }
+
   private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
@@ -11968,17 +12011,11 @@ export class CodeGenerator {
     const captureFrom = arg.structCaptureFrom;
     const captureTo = arg.structCaptureTo;
     const capture = captureFrom !== undefined && captureTo !== undefined;
-    const propWrite =
-      property === true ? this.detectPropertyWrite(arg) : undefined;
-    if (propWrite !== undefined && cppType !== undefined) {
-      const outValue = capture
-        ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
-        : this.capturedEnum(arg, copyArg.negated ? `!${tmp}` : tmp);
-      return {
-        declaration: `${cppType} ${tmp};`,
-        copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
-      };
-    }
+    const intoProperty =
+      property === true && cppType !== undefined
+        ? this.propertyCopyOut(copyArg, cppType, tmp)
+        : undefined;
+    if (intoProperty !== undefined) return intoProperty;
     const read = this.generateVariableExpression(arg);
     const copyIn =
       copyArg.ltimeIntoTime === true
@@ -12302,7 +12339,7 @@ export class CodeGenerator {
    */
   private registerEvaluationOrder(
     stmt: Statement | Expression,
-    copyCalls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+    copyCalls: Array<{ call: Expression; args: CopiedArg[] }>,
     compound: boolean,
   ): { wrapped: Expression[]; ordered: Expression[] } {
     const wrapped: Expression[] = [];
@@ -12810,12 +12847,16 @@ export class CodeGenerator {
    */
   private targetReadsCopiedRoot(
     target: Expression,
-    hoisted: readonly VariableExpression[],
+    hoisted: readonly Expression[],
   ): boolean {
     if (hoisted.length === 0 || target.kind !== "VariableExpression") {
       return false;
     }
-    const copied = new Set(hoisted.map((h) => h.name.toUpperCase()));
+    const copied = new Set(
+      hoisted.flatMap((h) =>
+        h.kind === "VariableExpression" ? [h.name.toUpperCase()] : [],
+      ),
+    );
     const steps = this.accessSteps(target);
     const bit = this.lastFieldBitIndex(target) !== undefined;
     const indexReads = steps.some(
@@ -14340,8 +14381,8 @@ export class CodeGenerator {
    */
   private findGlobalInOutCalls(
     root: Statement | Expression,
-  ): Array<{ call: Expression; args: InOutCopyArg[] }> {
-    const found: Array<{ call: Expression; args: InOutCopyArg[] }> = [];
+  ): Array<{ call: Expression; args: CopiedArg[] }> {
+    const found: Array<{ call: Expression; args: CopiedArg[] }> = [];
     const visit = (node: ASTNode): boolean => {
       if (node !== root && node.kind.endsWith("Statement")) return false;
       // Computed before the statement, copies included
@@ -14374,7 +14415,7 @@ export class CodeGenerator {
    */
   private globalInOutArgs(
     call: FunctionCallExpression | MethodCallExpression,
-  ): InOutCopyArg[] {
+  ): CopiedArg[] {
     const isCompositeGlobal = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       !e.isDereference &&
@@ -14395,9 +14436,13 @@ export class CodeGenerator {
       !e.isDereference &&
       this.programExternals.has(e.name.toUpperCase());
     // An output into a property is written through its setter after the call
-    const isProperty = (e: Expression): e is VariableExpression =>
-      e.kind === "VariableExpression" &&
-      this.detectPropertyWrite(e) !== undefined;
+    const isProperty = (
+      e: Expression,
+    ): e is VariableExpression | CallResultAccessExpression =>
+      e.kind === "CallResultAccessExpression"
+        ? e.reboundProperty !== undefined
+        : e.kind === "VariableExpression" &&
+          this.detectPropertyWrite(e) !== undefined;
     const calleeBlocks = this.calleeVarBlocks(call);
     const varBlocks =
       calleeBlocks ??
@@ -14471,7 +14516,7 @@ export class CodeGenerator {
     const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
     const free = params.filter((p) => !claimed.has(p.name));
     let positional = 0;
-    const result: InOutCopyArg[] = [];
+    const result: CopiedArg[] = [];
     for (const arg of call.arguments) {
       const param =
         arg.name !== undefined
@@ -14480,9 +14525,20 @@ export class CodeGenerator {
       if (!param) continue;
       if (arg.inOutTemp === true) continue;
       const value = arg.value;
+      const negated = arg.negated === true ? { negated: true as const } : {};
+      if (value.kind === "CallResultAccessExpression") {
+        if (param.blockType === "VAR_OUTPUT" && isProperty(value)) {
+          result.push({
+            value,
+            cppType: this.inOutParamType(param.type),
+            property: true,
+            ...negated,
+          });
+        }
+        continue;
+      }
       if (value.kind !== "VariableExpression") continue;
       const first = result.length;
-      const negated = arg.negated === true ? { negated: true as const } : {};
       // A STRING of another length bound to a plain STRING (254) parameter
       // of a library POU, which keeps its own default: copied.
       const otherLength =
@@ -16703,7 +16759,9 @@ export class CodeGenerator {
           ),
         );
       case "CallResultAccessExpression":
-        return this.generateCallResultAccess(expr);
+        return (
+          this.globalInOutTemps.get(expr) ?? this.generateCallResultAccess(expr)
+        );
       case "RefExpression":
         return this.referenceTo(
           expr.operand,
@@ -19676,6 +19734,9 @@ export class CodeGenerator {
       return true;
     }
     const v = a.value;
+    if (v.kind === "CallResultAccessExpression") {
+      return a.isOutput && v.reboundProperty !== undefined;
+    }
     if (v.kind !== "VariableExpression") return false;
     if (v.unionMember === true) return true;
     const upper = v.name.toUpperCase();
@@ -23216,12 +23277,7 @@ export class CodeGenerator {
       if (argExprs[i]?.inOutTemp === true) continue; // the temp already has the parameter type
       const expr = argExprs[i]!.value;
       // So has the temporary of an in/out or output passed by copy
-      if (
-        expr.kind === "VariableExpression" &&
-        this.globalInOutTemps.has(expr)
-      ) {
-        continue;
-      }
+      if (this.globalInOutTemps.has(expr)) continue;
       const argType = this.inferExprType(expr);
       if (!argType) continue;
       const paramType = paramTypes[i]!;
