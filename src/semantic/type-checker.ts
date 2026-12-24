@@ -4054,11 +4054,16 @@ export class TypeChecker {
         ? (type as ElementaryType).name
         : "a single value";
     }
-    // `E.e1`
+    // `E.e1`, unless a variable or constant hides the type
+    const named =
+      value.kind === "VariableExpression"
+        ? scope.lookup(value.name)?.kind
+        : undefined;
     if (
       value.kind === "VariableExpression" &&
       value.fieldAccess.length === 1 &&
-      scope.lookup(value.name)?.kind !== "variable" &&
+      named !== "variable" &&
+      named !== "constant" &&
       this.isEnumerationTypeName(value.name.toUpperCase())
     ) {
       return value.name.toUpperCase();
@@ -27196,15 +27201,17 @@ export class TypeChecker {
     scope: Scope,
   ): "ok" | { message: string } | undefined {
     // `RAR : REFERENCE TO AR` is its target's reference
-    const alias =
-      (declaredTarget.referenceKind ?? "none") === "none" &&
-      declaredTarget.arrayDimensions === undefined
-        ? this.referenceAliasTarget(declaredTarget.name)
-        : undefined;
-    const target: AccessType =
-      alias?.levels.length === 1 && alias.levels[0] === "reference_to"
+    const behindAlias = (type: AccessType): AccessType => {
+      const alias =
+        (type.referenceKind ?? "none") === "none" &&
+        type.arrayDimensions === undefined
+          ? this.referenceAliasTarget(type.name)
+          : undefined;
+      return alias?.levels.length === 1 && alias.levels[0] === "reference_to"
         ? { ...alias.target, referenceKind: "reference_to" }
-        : declaredTarget;
+        : type;
+    };
+    const target = behindAlias(declaredTarget);
     if (
       target.referenceKind !== "reference_to" ||
       (target.referenceChain?.length ?? 1) !== 1 ||
@@ -27233,8 +27240,9 @@ export class TypeChecker {
     if (want === undefined && !this.isReferableType(target.name)) {
       return undefined;
     }
-    const declared = called ?? this.accessedDeclaredType(source, scope);
-    if (declared === undefined) return undefined;
+    const given = called ?? this.accessedDeclaredType(source, scope);
+    if (given === undefined) return undefined;
+    const declared = behindAlias(given);
     const kind = declared.referenceKind ?? "none";
     const have =
       kind === "none" || kind === "reference_to"
