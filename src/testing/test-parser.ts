@@ -48,7 +48,7 @@ import {
   conditionalPragmaHint,
   sourcePrepFor,
   validatePragmaDefines,
-  withPragmaHint,
+  addPragmaHint,
 } from "../frontend/conditional-pragmas.js";
 
 /** Compile options a test file is parsed under. */
@@ -140,7 +140,7 @@ export function parseTestFile(
 
   if (parseResult.errors.length > 0) {
     errors.push(
-      ...withPragmaHint(
+      ...addPragmaHint(
         toCompileErrors(parseResult.errors, fileName),
         pragmaHint,
       ),

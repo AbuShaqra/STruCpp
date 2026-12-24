@@ -79,7 +79,8 @@ describe("diagnostic-formatter", () => {
     );
     // Line is 27 chars + newline. Caret + tildes shouldn't extend past col 28.
     const caretLine = out.split("\n")[2]!;
-    const caretCharsAfterGutter = caretLine.indexOf("^") + caretLine.split("^")[1]!.length;
+    const caretCharsAfterGutter =
+      caretLine.indexOf("^") + caretLine.split("^")[1]!.length;
     expect(caretCharsAfterGutter).toBeLessThanOrEqual("       | ".length + 27);
   });
 
@@ -113,7 +114,18 @@ describe("diagnostic-formatter", () => {
       },
       buildSourceMap([]),
     );
-    expect(out).toBe("<input>:0:0: error: Library missing");
+    expect(out).toBe("error: Library missing");
+  });
+
+  it("names only the place that is known", () => {
+    const at = (rest: { file?: string; library?: string; line?: number }) =>
+      formatDiagnostic(
+        { message: "m", line: 0, column: 1, severity: "error", ...rest },
+        buildSourceMap([]),
+      );
+    expect(at({ file: "a.st" })).toBe("a.st: error: m");
+    expect(at({ library: "lib" })).toBe("[lib] error: m");
+    expect(at({ line: 3 })).toBe("<input>:3:1: error: m");
   });
 
   it("falls back to header-only when line is past end of file", () => {
@@ -211,7 +223,9 @@ describe("diagnostic-formatter", () => {
 
   describe("preferBodyLine option (CLI/vscode default unchanged)", () => {
     it("default (no options) shows the absolute file line — CLI behaviour", () => {
-      const map = buildSourceMap([{ fileName: "Manual_Override.st", source: program }]);
+      const map = buildSourceMap([
+        { fileName: "Manual_Override.st", source: program },
+      ]);
       const out = formatDiagnostic(
         {
           message: "Cannot assign WSTRING to BOOL",
@@ -235,7 +249,9 @@ describe("diagnostic-formatter", () => {
     });
 
     it("`preferBodyLine: true` swaps the displayed line for body-section errors", () => {
-      const map = buildSourceMap([{ fileName: "Manual_Override.st", source: program }]);
+      const map = buildSourceMap([
+        { fileName: "Manual_Override.st", source: program },
+      ]);
       const out = formatDiagnostic(
         {
           message: "Cannot assign WSTRING to BOOL",
@@ -261,7 +277,9 @@ describe("diagnostic-formatter", () => {
     });
 
     it("`preferBodyLine: true` is a no-op for var-block errors (line passes through)", () => {
-      const map = buildSourceMap([{ fileName: "Manual_Override.st", source: program }]);
+      const map = buildSourceMap([
+        { fileName: "Manual_Override.st", source: program },
+      ]);
       const out = formatDiagnostic(
         {
           message: "Cannot assign STRING to WSTRING",

@@ -704,6 +704,11 @@ This file is the summary; that file is the detail.
   An invalid BCD digit gives 0. `a := MOVE(b)` of two ARRAYs with other bounds is an error, as `a := b` is.
 - **28B merged (branch `wip/merge-clean`, not merged):** `lineMap` and `headerLineMap` hold the first source only; `CompileResult.lineMapsByFile` has the maps of every source. New `memberName` and `memberKind` in the JSON of `--check`.
   Sorting goes by code (`byCode`), not by locale. `-O 1`, `-O 2` and `--source-comments` do nothing and say so. Left: package 34A.
+- **29B, 30A and 31E merged (branch `wip/merge-clean`, not merged):** left points and new findings are package 35A.
+  - 29B: an LTIME preset of TON, TOF or TP that does not fit a TIME is an error, one not known to fit a warning naming LTON. IL `S` and `R` on an instance store the accumulator and call the block. Rebuild `iec-standard-fb` (timer.st changed).
+  - 30A: with `--build`, `-O` goes to g++; `-o` takes any extension and never names an input; two modes in one command are an error (exit 2). `--test --json` has warnings in `diagnostics`: a reader must look at `severity`.
+    A bisect must skip 88a7ac8, which does not compile.
+  - 31E: the REPL shows and forces STRING, aliases, subranges and enumerations. PUBLIC, PRIVATE and PROTECTED stay no names: accepting them needs `contextual_keyword_names` to list them.
 - **Review r4 is read:** its regressions 1 to 3 are fixed in `fix/cloud-packages`; regression 4 and points 5 to 9 are package 32A. Open findings of 25B, 27B, 27C and 28A are package 33A.
 - **Hunts 15 and 19 are in packages 31A to 31E** (`FINDINGS-NEW.md` 264 to 286 on the branch `cloud-work`). The worst: `MUL(y, x + 1.0)` computes `y * x + 1.0` when the argument types differ (also on `development`, since #614).
 - **Two faults the full run of `448f78be` found, fixed:** the default of a TYPE of LTIME, LDATE, LTOD or LDT was converted twice (`convertInPlace` keeps no `storedInLongForm`), and `iec_long_store` used `if constexpr` in a runtime header.
