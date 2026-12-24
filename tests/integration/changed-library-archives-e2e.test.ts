@@ -674,3 +674,23 @@ FUNCTION G : INT VAR s : LA.S; a : AA; END_VAR a[1][2] := s.e; G := F(s := s) + 
     });
   });
 });
+
+describe("the edge of a library block's input", () => {
+  const block = (edge: string): string =>
+    `FUNCTION_BLOCK B VAR_INPUT x : BOOL ${edge}; END_VAR VAR_OUTPUT n : INT; END_VAR IF x THEN n := n + 1; END_IF END_FUNCTION_BLOCK`;
+  const DERIVED =
+    "FUNCTION_BLOCK D EXTENDS B VAR_OUTPUT m : INT; END_VAR IF x THEN m := m + 10; END_IF SUPER(); END_FUNCTION_BLOCK";
+
+  it.each([
+    ["R_EDGE", "F_EDGE"],
+    ["", "R_EDGE"],
+    ["R_EDGE", ""],
+  ])("from '%s' to '%s' makes a derived block out of date", (before, after) => {
+    const derived = library("LB", DERIVED, [library("LA", block(before))]);
+    const use = program("d(x := TRUE); r := d.n + d.m;", "d : D;");
+    expect(messages(use, [library("LA", block(before)), derived])).toEqual([]);
+    expect(messages(use, [library("LA", block(after)), derived])).toEqual([
+      expect.stringMatching(/^Library 'LB' was compiled with 'B' .*recompile/),
+    ]);
+  });
+});

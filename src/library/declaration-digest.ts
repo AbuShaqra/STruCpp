@@ -295,7 +295,11 @@ export function declarationText(
       ...(entry.isFinal ? { isFinal: true } : {}),
       ...(entry.isAbstract ? { isAbstract: true } : {}),
       parameters: [
-        inputs.slice(0, parts.inputs),
+        // A derived block computes the edge of an inherited input itself
+        inputs.slice(0, parts.inputs).map((v) => {
+          const edge = entry.edgeInputs?.[v.name.toUpperCase()];
+          return edge === undefined ? v : { ...v, kind: edge };
+        }),
         outputs.slice(0, parts.outputs),
         inouts.map((v) => ({ ...v, direction: "inout" })),
         kept([...(methods ?? []), ...(properties ?? [])]),
