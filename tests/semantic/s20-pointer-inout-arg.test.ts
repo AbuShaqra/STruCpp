@@ -114,11 +114,11 @@ describe("S20 item 66: a value given to a VAR_IN_OUT POINTER TO or REF_TO", () =
     ]);
   });
 
-  it("accepts a pointer of T, a REF_TO, a derived FB's pointer and an address-width integer", () => {
+  it("accepts a pointer of T, a REF_TO and an address-width integer", () => {
     const r = compile(
       program(
         "pd := ADR(x); rd := REF(x); s.p := pd; f(io := pd); f(io := s.p); fr(io := rd); " +
-          "n := Fn(pd); n := h.M(mv := pd); pq(io := px); pq(io := pdx); f(io := rd); f(io := lw);",
+          "n := Fn(pd); n := h.M(mv := pd); pq(io := px); f(io := rd); f(io := lw);",
       ),
     );
     expect(r.errors).toEqual([]);
@@ -128,9 +128,16 @@ describe("S20 item 66: a value given to a VAR_IN_OUT POINTER TO or REF_TO", () =
     expect(r.cppCode).toContain("N = H_.M(PD);");
     // An address held in another C++ type: copy-in / copy-out
     expect(r.warnings.map((w) => w.message)).toEqual([
-      "VAR_IN_OUT 'io' of type POINTER TO FBX is bound to a variable of type POINTER TO FBD; it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'io' of type POINTER TO DINT is bound to a variable of type REF_TO DINT; it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'io' of type POINTER TO DINT is bound to a variable of type LWORD; it is passed by copy-in / copy-out, not by reference",
+    ]);
+  });
+
+  it("refuses a derived FB's pointer", () => {
+    expect(
+      compile(program("pq(io := pdx);")).errors.map((e) => e.message),
+    ).toEqual([
+      "VAR_IN_OUT 'io' of type POINTER TO FBX cannot be bound to 'pdx', a POINTER TO FBD: pass a POINTER TO FBX variable, set with ADR(...)",
     ]);
   });
 

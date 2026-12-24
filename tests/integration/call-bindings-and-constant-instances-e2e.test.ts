@@ -458,7 +458,7 @@ PROGRAM Main
 VAR
   s : ARRAY[0..4] OF SQ; w : LWORD; lt : LTIME := LTIME#1s;
   ob : OwnB; lb : LibB; ot : OwnT; lt2 : LibT;
-  d : Derived; pd : POINTER TO Derived;
+  d : Derived; pd : POINTER TO Base;
   r : REF_TO SQ; o : ARRAY[0..10] OF DINT;
 END_VAR
 w := ADR(s[0]);

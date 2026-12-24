@@ -421,8 +421,8 @@ export function collisionsIn(
  * repeats until nothing new is found. A scope is a block with what it
  * inherits (a library's recorded C++ names), its METHODs and VAR_EXTERNALs; a
  * METHOD's or FUNCTION's own variables and parameters beside those (a
- * parameter is renamed in the signature only: calls bind it by position); a
- * STRUCT's fields. A variable named like a runtime type is renamed in every
+ * parameter is renamed in the signature only: calls bind it by position), an
+ * INTERFACE's METHODs included; a STRUCT's fields. A variable named like a runtime type is renamed in every
  * scope. A library's names, METHODs and globals are never renamed here, and
  * two variables of one written name are a redeclaration, left alone. The
  * analyzer records the result on the unit; every emitter reads it for the
@@ -686,6 +686,10 @@ export function memberNameCollisions(
         ...others,
       ];
       if (methodLocals(prog.name, prog.methods, members)) grew = true;
+    }
+    // An interface's prototypes: their parameters only
+    for (const itf of ast.interfaces) {
+      if (methodLocals(itf.name, itf.methods, [])) grew = true;
     }
     for (const fn of ast.functions) {
       const upper = fn.name.toUpperCase();

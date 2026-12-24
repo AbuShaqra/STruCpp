@@ -1375,6 +1375,12 @@ function isLongTemporal(name: string | undefined): boolean {
   return name !== undefined && Object.values(LONG_TEMPORAL_OF).includes(name);
 }
 
+/** Whether an upper-case type name is an elementary date or time type, in any spelling. */
+function isTemporalName(name: string): boolean {
+  const canonical = canonicalElementaryName(name);
+  return LONG_TEMPORAL_OF[canonical] !== undefined || isLongTemporal(canonical);
+}
+
 /** `code` of the 32-bit date or time type `from`, or already long, as a value of the long form. */
 function longFormOf(from: string, code: string): string {
   return `static_cast<IEC_${LONG_TEMPORAL_OF[from]}>(${code})`;
@@ -6474,6 +6480,11 @@ export class CodeGenerator {
   // OOP Code Generation (Phase 5.2)
   // ===========================================================================
 
+  /** The name of this unit's interface whose own METHOD `method` is. */
+  private interfaceDeclaring(method: MethodDeclaration): string | undefined {
+    return this.ast?.interfaces.find((i) => i.methods.includes(method))?.name;
+  }
+
   /**
    * Generate header declaration for an interface.
    * Interfaces become abstract classes with pure virtual methods.
@@ -6499,7 +6510,7 @@ export class CodeGenerator {
       const returnType = method.returnType
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
-      const params = this.generateMethodParamList(method, undefined, true);
+      const params = this.generateMethodParamList(method, iface.name, true);
       if (method.sourceSpan) {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
@@ -6538,7 +6549,7 @@ export class CodeGenerator {
         ? this.mapTypeRefToCpp(method.returnType)
         : "void";
       this.emitHeader(
-        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, undefined, true)}) = 0;`,
+        `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${this.generateMethodParamList(method, this.interfaceDeclaring(method), true)}) = 0;`,
       );
     }
     for (const accessor of ["getter", "setter"] as const) {
@@ -14206,7 +14217,9 @@ export class CodeGenerator {
     }
     return (
       (value.kind === "FunctionCallExpression" ||
-        value.kind === "MethodCallExpression") &&
+        value.kind === "MethodCallExpression" ||
+        value.kind === "CallResultAccessExpression" ||
+        value.kind === "VariableExpression") &&
       value.viewedResult === true
     );
   }
@@ -16710,7 +16723,9 @@ export class CodeGenerator {
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
-        expr.kind === "MethodCallExpression") &&
+        expr.kind === "MethodCallExpression" ||
+        expr.kind === "CallResultAccessExpression" ||
+        expr.kind === "VariableExpression") &&
       expr.viewedResult === true
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
@@ -21561,10 +21576,8 @@ export class CodeGenerator {
     }
 
     // LTIME `*` or `/` a REAL: computed in double, wrapped, `/` 0 a fault (as TIME)
-    const isReal = (e: Expression): boolean => {
-      const t = this.inferExprType(e);
-      return t === "REAL" || t === "LREAL";
-    };
+    const isReal = (e: Expression): boolean =>
+      /^L?REAL$/.test(this.baseTypeName(e) ?? "");
     if (expr.operator === "/" && lk === "LTIME" && isReal(expr.right)) {
       return `iec_ltime_div_real(${left}, ${right}, ${this.faultSite(expr)})`;
     }
@@ -21758,8 +21771,14 @@ export class CodeGenerator {
     const selected = this.selectionOperands(e);
     if (selected !== undefined) {
       const kinds = selected.map((a) => this.temporalBase(a));
-      return kinds.length > 0 && kinds.every((k) => k === kinds[0])
-        ? kinds[0]
+      // A short type beside its long form selects the long one
+      const long = kinds.find((k) => isLongTemporal(k)) ?? kinds[0];
+      return kinds.length > 0 &&
+        kinds.every(
+          (k) =>
+            k === long || (k !== undefined && LONG_TEMPORAL_OF[k] === long),
+        )
+        ? long
         : undefined;
     }
     const literal = literalTemporalType(e);
@@ -23718,6 +23737,24 @@ export class CodeGenerator {
     }
   }
 
+  /** Interfaces of several types selected from: each as the one that is the base of all. */
+  private selectAsInterface(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const name = expr.selectedInterface;
+    if (name === undefined) return;
+    const selector = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || /^(G|K)$/i.test(a.name)),
+    );
+    expr.arguments.forEach((a, i) => {
+      if (i === selector || isEnEnoArgument(a)) return;
+      args[i] = `static_cast<${this.typeInBody({ name })}>(${args[i]})`;
+    });
+  }
+
   /** A MUX selector that may exceed INT, clamped in its own type: out of range takes the last input. */
   private clampMuxSelector(args: string[], expr: FunctionCallExpression): void {
     const index = expr.arguments.findIndex(
@@ -23834,7 +23871,8 @@ export class CodeGenerator {
       if (t === undefined || t.startsWith("ANY")) return undefined;
       // An alias or subrange of a number is compared as its base type
       const base = this.elementaryAliasBase(t.toUpperCase());
-      return base !== undefined && getTypeCategory(base) !== undefined
+      return base !== undefined &&
+        (getTypeCategory(base) !== undefined || isTemporalName(base))
         ? base
         : t;
     });
@@ -23852,8 +23890,8 @@ export class CodeGenerator {
       }
     });
 
-    // A subrange variable is no IECVar<T> to the one-type templates: it is
-    // passed as its base type
+    // A variable of a subrange or an alias is no IECVar<T> to the one-type
+    // templates: it is passed as its base type
     if (!mixedOverloads && name !== "EXPT") {
       argExprs.forEach((a, i) => {
         if (isEnEnoArgument(a) || args[i] === undefined) return;
@@ -23862,10 +23900,11 @@ export class CodeGenerator {
         if (
           type !== undefined &&
           declared !== undefined &&
-          INTEGER_RANGES[type] !== undefined &&
           a.value.addressInto === undefined &&
           a.value.selectAs === undefined &&
-          this.heldAsSubrange(declared)
+          (INTEGER_RANGES[type] !== undefined
+            ? this.heldAsSubrange(declared) || declared !== type
+            : getTypeCategory(type) !== undefined && declared !== type)
         ) {
           args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
         }
@@ -24010,6 +24049,21 @@ export class CodeGenerator {
           expr.rawValue === "ULINT#0")
       ) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+      }
+    }
+
+    // `ATAN2(1.0, 2)`: a REAL literal is a C++ double beside the one cast to REAL
+    if (
+      varTypes.length === 0 &&
+      !mixedOverloads &&
+      name !== "EXPT" &&
+      getTypeCategory(dominant) === "REAL" &&
+      literalIndices.some((i) => argTypes[i] !== dominant)
+    ) {
+      for (const i of literalIndices) {
+        if (argTypes[i] === dominant) {
+          args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
+        }
       }
     }
 
@@ -25091,6 +25145,7 @@ export class CodeGenerator {
         }
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           this.widenTemporalInputs(args, expr);
+          this.selectAsInterface(args, expr);
         }
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
@@ -25104,8 +25159,11 @@ export class CodeGenerator {
         }
         // An integer given to an ANY_REAL function is passed as an LREAL
         if (expr.integerAsLreal === true) {
-          const i = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
-          if (i >= 0) args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+          expr.arguments.forEach((a, i) => {
+            if (!isEnEnoArgument(a)) {
+              args[i] = `::strucpp::TO_LREAL(${args[i]})`;
+            }
+          });
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the

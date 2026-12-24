@@ -274,7 +274,7 @@ describe("operands of the assignment attempt", () => {
     ["rd ?= de;", /source of '\?='/],
     ["rd ?= ra^;", /source of '\?='/],
     ["rd ?= 5;", /source of '\?='/],
-    ["i2 ?= SEL(TRUE, i3, i1);", /source of '\?=' .*this expression/],
+    ["i2 ?= SEL(TRUE, i3, i1);", /'SEL' mixes \w+ and \w+;/],
     ["i2 ?= nope.x;", /nope/],
     ["rd ?= p;", /source of '\?=' .*REF_TO INT/],
     ["i1 ?= ra;", /source of '\?='/],
