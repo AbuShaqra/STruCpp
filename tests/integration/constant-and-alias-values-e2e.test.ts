@@ -207,4 +207,23 @@ END_PROGRAM`;
       dt,
     ]);
   });
+
+  it("casts a constant in parentheses in a STRUCT's default to the field's type", () => {
+    const source = `VAR_GLOBAL CONSTANT IC : INT := 1; RC : REAL := 40000.5; END_VAR
+${COLORS}TYPE AI : INT;
+S : STRUCT f : CO := (IC); g : ARRAY[0..1] OF CO := [((IC)), 2]; h : CO := ((IC + 1)); k : AI := (RC); t : TIME := (IC); END_STRUCT;
+T : STRUCT s : S := (f := (IC)); END_STRUCT; END_TYPE
+PROGRAM Main VAR x : S; y : T; a : INT; b : INT; c : INT; d : INT; e : INT; g : DINT; END_VAR
+a := x.f; b := x.g[0]; c := x.h; d := y.s.f; e := x.k; g := TIME_TO_DINT(x.t);
+END_PROGRAM`;
+    expect(run(source, ["a", "b", "c", "d", "e", "g"])).toEqual([
+      "1",
+      "1",
+      "2",
+      "1",
+      "32767",
+      "1",
+    ]);
+    expect(check(source, IEC3).messages).toContain("Cannot assign INT to CO");
+  });
 });
