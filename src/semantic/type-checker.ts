@@ -26453,6 +26453,9 @@ export class TypeChecker {
           );
           break;
         }
+        if (stmt.readsTarget === true) {
+          this.refusePropertyInChain(stmt.value, scope);
+        }
         this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
@@ -28047,6 +28050,28 @@ export class TypeChecker {
         }
       });
     }
+  }
+
+  /**
+   * `x := f.P := 4`: a chain reads each target after the first back, which for
+   * a PROPERTY is what its GET gives, not the value assigned.
+   */
+  private refusePropertyInChain(target: Expression, scope: Scope): void {
+    if (
+      target.kind !== "VariableExpression" ||
+      (this.isBareName(target) &&
+        target.name.toUpperCase() === this.currentPropertyName) ||
+      !this.namesProperty(target, scope, true)
+    ) {
+      return;
+    }
+    const { startLine, startCol, file } = target.sourceSpan;
+    this.addError(
+      `PROPERTY '${target.fieldAccess.at(-1) ?? target.name}' can only be the first target of a chained assignment; write an assignment of its own for it`,
+      startLine,
+      startCol,
+      file,
+    );
   }
 
   /** A PROPERTY of the enclosing block as a FOR control variable: it has no storage to count in. */
