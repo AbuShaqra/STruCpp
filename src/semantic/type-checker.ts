@@ -199,6 +199,11 @@ import {
   walkAST,
 } from "../ast-utils.js";
 import { hintFeatures } from "./feature-hints.js";
+import {
+  differencesProven,
+  isElementCount,
+  type CountGuardQueries,
+} from "./for-count-guards.js";
 import { accessSteps } from "../library/constant-values.js";
 import {
   addressFit,
@@ -14946,6 +14951,7 @@ export class TypeChecker {
       name,
       type,
       scope,
+      stmt,
     );
   }
 
@@ -27419,10 +27425,19 @@ export class TypeChecker {
    * Walk statements, resolve all sub-expressions, and validate type rules.
    */
   private checkStatements(stmts: Statement[], scope: Scope): void {
-    for (const stmt of stmts) {
-      this.checkStatement(stmt, scope);
+    const outer = this.checkedBody;
+    this.checkedBody ??= stmts;
+    try {
+      for (const stmt of stmts) {
+        this.checkStatement(stmt, scope);
+      }
+    } finally {
+      this.checkedBody = outer;
     }
   }
+
+  /** The whole body whose statements are being checked. */
+  private checkedBody: readonly Statement[] | undefined;
 
   /** What `name` names here when that is a type of the sources or a library and no variable or value. */
   private namedTypeKind(
@@ -29325,7 +29340,7 @@ export class TypeChecker {
             }
           }
           if (ctrlType && (level === "none" || level === "reference_to")) {
-            this.warnEndlessFor(stmt, spelled, ctrlType, scope);
+            this.warnEndlessFor(stmt, spelled, ctrlType, scope, stmt);
           }
         }
         this.refuseLoopOutsideSubrange(stmt, scope);
@@ -29979,6 +29994,7 @@ export class TypeChecker {
     spelled: string,
     control: IECType,
     scope: Scope,
+    loop: Statement,
   ): void {
     const base = this.integerOrBitBase(control);
     const range =
@@ -30030,10 +30046,17 @@ export class TypeChecker {
       return;
     }
     if (end === undefined) {
-      const bits = down ? undefined : this.wrapsBelowZero(stmt.end);
+      const differences = down ? [] : this.wrappingDifferences(stmt.end);
+      const bits = differences[0]?.bits;
       if (
         bits !== undefined &&
-        (UNSIGNED_BITS[base] !== undefined || (base === "LINT" && bits === 32))
+        (UNSIGNED_BITS[base] !== undefined ||
+          (base === "LINT" && bits === 32)) &&
+        !this.provenNotBelowZero(
+          loop,
+          differences.map((d) => d.at),
+          scope,
+        )
       ) {
         warn(
           "The end value of the FOR loop is an unsigned difference: below 0 it wraps to a large number, and the loop does not end there; test for that before the loop or count with a signed type",
@@ -30052,6 +30075,166 @@ export class TypeChecker {
         : `FOR end value ${end} is the ${down ? "smallest" : "largest"} value of ${base}, the type of control variable '${spelled}': the loop does not end there`,
       stmt.end,
     );
+  }
+
+  /** Whether the statements around `loop` show that none of `differences` is below 0 there. */
+  private provenNotBelowZero(
+    loop: Statement,
+    differences: readonly Expression[],
+    scope: Scope,
+  ): boolean {
+    const body = this.checkedBody;
+    if (body === undefined) return false;
+    const constant = (e: Expression): bigint | undefined =>
+      this.constantIntegerValue(e) ?? foldIntegerConstant(e, scope);
+    const queries: CountGuardQueries = {
+      constant,
+      isUnsigned: (e) => {
+        const type = e.resolvedType ?? this.resolveExprType(e, scope);
+        const base = type && this.integerOrBitBase(type);
+        return base !== undefined && UNSIGNED_BITS[base] !== undefined;
+      },
+      storesArgument: (call, arg) => this.bindsInOut(call, arg, scope) === true,
+      storesByName: (call, root) => this.callStoresName(call, root, scope),
+    };
+    return differencesProven(body, loop, differences, queries, (e) => {
+      const name = bareName(e);
+      return name === undefined
+        ? undefined
+        : this.declaredElementCount(name, body, scope);
+    });
+  }
+
+  /** Whether `arg` of `call` is given to a VAR_IN_OUT; undefined for a callee not known here. */
+  private bindsInOut(
+    call: FunctionCallExpression | MethodCallExpression,
+    arg: Argument,
+    scope: Scope,
+  ): boolean | undefined {
+    const symbol =
+      call.kind === "FunctionCallExpression" && call.instance === undefined
+        ? scope.lookup(call.functionName)
+        : undefined;
+    const params =
+      this.forCalleeOf(call, scope)?.params ??
+      (symbol?.kind === "variable"
+        ? this.fbPositionalParameters(symbol.declaration.type.name)
+        : undefined);
+    if (params === undefined) return undefined;
+    const args = stripEnEno(call.arguments);
+    const named = new Set(args.map((a) => a.name?.toUpperCase()));
+    const param =
+      arg.name === undefined
+        ? params.filter((p) => !named.has(p.name.toUpperCase()))[
+            args.filter((a) => a.name === undefined).indexOf(arg)
+          ]
+        : params.find((p) => p.name.toUpperCase() === arg.name!.toUpperCase());
+    return param?.input?.inOut === true;
+  }
+
+  /**
+   * Whether the code a call runs may store to `root` by its name: a METHOD or
+   * ACTION of the same block to a member, any POU of the sources to a global.
+   */
+  private callStoresName(
+    call: FunctionCallExpression | MethodCallExpression,
+    root: string,
+    scope: Scope,
+  ): boolean {
+    const symbol = scope.lookup(root);
+    const global =
+      symbol !== undefined &&
+      (symbol === this.symbolTables.globalScope.lookup(root) ||
+        (symbol.kind === "variable" && symbol.isExternal));
+    const ownOf = (
+      c: FunctionCallExpression | MethodCallExpression,
+    ): MethodDeclaration | undefined => {
+      if (c.kind === "FunctionCallExpression") {
+        return c.instance === undefined
+          ? this.ownMethod(c.functionName.replace(/^THIS\./i, ""))
+          : undefined;
+      }
+      return c.object.kind === "VariableExpression" &&
+        /^(THIS|SUPER)$/i.test(c.object.name) &&
+        accessSteps(c.object).every((s) => s.kind === "dereference")
+        ? this.ownMethod(c.methodName)
+        : undefined;
+    };
+    const called = (
+      c: FunctionCallExpression | MethodCallExpression,
+    ): { body: readonly Statement[] } | undefined =>
+      ownOf(c) ?? (global ? this.forCalleeOf(c, scope) : undefined);
+    const first = called(call);
+    if (first === undefined) return false;
+    const seen = new Set<readonly Statement[]>();
+    const bodies = [first.body];
+    for (let body = bodies.pop(); body !== undefined; body = bodies.pop()) {
+      if (seen.has(body)) continue;
+      seen.add(body);
+      if (assignsName(body, root)) return true;
+      let unknown = false;
+      for (const stmt of body) {
+        walkAST(stmt, (node) => {
+          if (
+            node.kind !== "FunctionCallExpression" &&
+            node.kind !== "MethodCallExpression"
+          ) {
+            return;
+          }
+          const inner = node as FunctionCallExpression | MethodCallExpression;
+          const next =
+            ownOf(inner) ??
+            (global && inner.kind === "FunctionCallExpression"
+              ? this.findUserFunction(inner.functionName)
+              : undefined);
+          if (next !== undefined) bodies.push(next.body);
+          else if (
+            global &&
+            (inner.kind === "MethodCallExpression" ||
+              !this.isStandardFunctionName(inner.functionName) ||
+              this.symbolTables.lookupFunction(inner.functionName) ===
+                undefined)
+          ) {
+            // An instance of the callee's own, whose type is not known here
+            unknown = true;
+          }
+        });
+      }
+      if (unknown) return true;
+    }
+    return false;
+  }
+
+  /** The count of elements the variable `name` is declared with, when nothing in the POU stores to it. */
+  private declaredElementCount(
+    name: string,
+    body: readonly Statement[],
+    scope: Scope,
+  ): Expression | undefined {
+    const symbol = scope.lookup(name);
+    if (
+      symbol?.kind !== "variable" ||
+      symbol.isInput ||
+      symbol.isOutput ||
+      symbol.isInOut ||
+      symbol.isExternal ||
+      symbol === this.symbolTables.globalScope.lookup(name)
+    ) {
+      return undefined;
+    }
+    const declared = symbol.declaration.initialValue;
+    if (declared === undefined || !isElementCount(unparenthesized(declared))) {
+      return undefined;
+    }
+    const block = blockNamed(this.ast, this.currentFBName?.toUpperCase());
+    const bodies = [
+      body,
+      block?.body ?? this.currentProgram?.body ?? [],
+      ...(block?.methods ?? this.currentProgram?.methods ?? []).map(
+        (m) => m.body,
+      ),
+    ];
+    return bodies.some((b) => assignsName(b, name)) ? undefined : declared;
   }
 
   /** The value of a REAL literal, also signed or in parentheses. */
@@ -48651,6 +48834,13 @@ export class TypeChecker {
    * difference or one of a MAX or LIMIT.
    */
   private wrapsBelowZero(e: Expression): 32 | 64 | undefined {
+    return this.wrappingDifferences(e)[0]?.bits;
+  }
+
+  /** The differences {@link wrapsBelowZero} finds in `e`, from the left. */
+  private wrappingDifferences(
+    e: Expression,
+  ): { at: BinaryExpression; bits: 32 | 64 }[] {
     const inner = unparenthesized(e);
     if (
       inner.kind !== "BinaryExpression" ||
@@ -48660,28 +48850,28 @@ export class TypeChecker {
       inner.divideAs !== undefined ||
       this.constantOperands(inner)
     ) {
-      return undefined;
+      return [];
     }
     if (["+", "*", "/"].includes(inner.operator)) {
-      return (
-        this.wrapsBelowZero(inner.left) ??
-        (inner.operator === "/" ? undefined : this.wrapsBelowZero(inner.right))
-      );
+      return [
+        ...this.wrappingDifferences(inner.left),
+        ...(inner.operator === "/"
+          ? []
+          : this.wrappingDifferences(inner.right)),
+      ];
     }
-    if (inner.operator !== "-" || inner.resolvedType === undefined) {
-      return undefined;
-    }
+    if (inner.operator !== "-" || inner.resolvedType === undefined) return [];
     const left = unparenthesized(inner.left);
     if (
       left.kind === "FunctionCallExpression" &&
       /^(MAX|LIMIT)$/i.test(left.functionName)
     ) {
-      return undefined;
+      return [];
     }
-    if (isNarrowUnsigned(inner)) return 32;
+    if (isNarrowUnsigned(inner)) return [{ at: inner, bits: 32 }];
     const base = this.integerOrBitBase(inner.resolvedType);
     const bits = base === undefined ? undefined : UNSIGNED_BITS[base];
-    return bits === 32 || bits === 64 ? bits : undefined;
+    return bits === 32 || bits === 64 ? [{ at: inner, bits }] : [];
   }
 
   /** Offsets already reported by {@link warnUnsignedOffset}. */
