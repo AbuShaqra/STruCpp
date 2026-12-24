@@ -609,7 +609,9 @@ describe("Test File Analysis - Mock validation", () => {
       `,
     );
     expect(
-      result.errors.some((e) => /Undeclared variable 'ghostInstance'/i.test(e.message)),
+      result.errors.some((e) =>
+        /Undeclared variable 'ghostInstance'/i.test(e.message),
+      ),
     ).toBe(true);
   });
 
