@@ -650,4 +650,13 @@ END_FUNCTION_BLOCK
       "3:6 FUNCTION 'F' returns no value: call it as a statement",
     ]);
   });
+
+  it("names no type as a wrong identifier after a syntax error", () => {
+    const wrong = "is not allowed in IEC 61131-3 Ed. 3";
+    const after = errorsOf(main("a__b : INT; END_GET : INT;", ";"), iec());
+    expect(after[0]).toBe("2:17 Expected `END_VAR`, found `END_GET`.");
+    expect(after.filter((e) => e.includes(wrong))).toEqual([
+      expect.stringContaining(`2:5 Identifier 'a__b' ${wrong}`),
+    ]);
+  });
 });

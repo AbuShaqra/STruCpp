@@ -2680,11 +2680,21 @@ function runPipeline(
     }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
+      const primaryName = mergedOptions.fileName ?? "main.st";
       const spelling = iec3IdentifierErrors(
         ast,
         sourceNameLocator(sourcesByFile),
       );
-      errors.push(...spelling);
+      // After a syntax error the parser may take a type or keyword for a name
+      errors.push(
+        ...spelling.filter(
+          (e) =>
+            !(parseErrorsByFile.get(e.file ?? primaryName) ?? []).some(
+              (p) =>
+                p.line < e.line || (p.line === e.line && p.column <= e.column),
+            ),
+        ),
+      );
     }
     // Ed. 3 Table 5: an underscore in a numeric literal stands between two digits.
     if (iec3Rules || mergedOptions.strict === true) {
