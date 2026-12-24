@@ -171,6 +171,12 @@ function convertStraightLine(elements: ILElement[]): ILConvertResult {
         }
         break;
 
+      case "ST?":
+        if (operand) {
+          lines.push(`  ${marked} ?= ${expr};`);
+        }
+        break;
+
       case "STN":
         if (operand) {
           lines.push(`  ${marked} := ${markOperator("NOT", instr)} (${expr});`);
@@ -554,6 +560,9 @@ function convertBlockInstructions(instructions: ILInstruction[]): {
         break;
       case "ST":
         if (operand) lines.push(`${marked} := ${expr};`);
+        break;
+      case "ST?":
+        if (operand) lines.push(`${marked} ?= ${expr};`);
         break;
       case "STN":
         if (operand)

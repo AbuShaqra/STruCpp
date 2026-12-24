@@ -14,6 +14,7 @@ export type ILOperator =
   | "LDN"
   | "ST"
   | "STN"
+  | "ST?"
   // Boolean
   | "AND"
   | "ANDN"
@@ -67,6 +68,7 @@ export const IL_OPERATORS = new Set<string>([
   "LDN",
   "ST",
   "STN",
+  "ST?",
   "AND",
   "ANDN",
   "OR",

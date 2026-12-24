@@ -116,7 +116,7 @@ export function parseILBody(
     }
 
     // Parse operator: first token
-    const tokenMatch = line.match(/^(\w+)(\()?/);
+    const tokenMatch = line.match(/^(ST\?|\w+)(\()?/i);
     if (!tokenMatch) {
       errors.push({
         message: `Unexpected IL syntax: ${line}`,

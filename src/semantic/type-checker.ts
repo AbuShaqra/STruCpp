@@ -16930,6 +16930,168 @@ export class TypeChecker {
       : undefined;
   }
 
+  /**
+   * `target ?= source` (Ed. 3 6.6.6.7): an interface from an interface, or a
+   * REF_TO a FUNCTION_BLOCK from an interface or a REF_TO of its line.
+   */
+  private checkAssignmentAttempt(
+    stmt: AssignmentStatement,
+    scope: Scope,
+  ): void {
+    delete stmt.attemptType;
+    const source = unparenthesized(stmt.value);
+    this.resolveExprType(stmt.target, scope);
+    this.resolveExprType(stmt.value, scope);
+    this.validateInOutMemberWrite(stmt.target, scope);
+    const fail = (at: Expression, message: string): void => {
+      const { startLine, startCol, file } = at.sourceSpan;
+      this.addError(message, startLine, startCol, file);
+    };
+    // An undeclared name has its own error
+    const undeclared = (e: Expression, found: ReferenceShape | undefined) =>
+      found === undefined &&
+      e.kind === "VariableExpression" &&
+      scope.lookup(e.name) === undefined;
+
+    const targetShape = this.attemptShape(
+      stmt.target,
+      this.storeTargetDeclaredType(stmt.target, scope) ??
+        this.accessedDeclaredType(stmt.target, scope),
+      scope,
+    );
+    if (undeclared(stmt.target, targetShape)) return;
+    const target = this.attemptOperand(targetShape);
+    if (target === undefined) {
+      fail(
+        stmt.target,
+        `The target of '?=' must be an interface or a REF_TO a FUNCTION_BLOCK, not ${this.attemptSpelling(targetShape)}`,
+      );
+      return;
+    }
+    stmt.attemptType = target;
+    if (source.kind === "LiteralExpression" && source.literalType === "NULL") {
+      return;
+    }
+
+    const sourceShape = this.attemptSourceShape(source, scope);
+    if (undeclared(source, sourceShape)) return;
+    const from = this.attemptOperand(sourceShape);
+    const toInterface = target.referenceKind === "none";
+    if (from === undefined || (toInterface && from.referenceKind !== "none")) {
+      const instance =
+        sourceShape?.chain.every((level) => level === "reference_to") ===
+          true &&
+        this.symbolTables.lookupFunctionBlock(
+          this.aliasBase(sourceShape.base),
+        ) !== undefined;
+      fail(
+        source,
+        `The source of '?=' must be ${toInterface ? "an interface" : "an interface or a REF_TO a FUNCTION_BLOCK"}, not ${this.attemptSpelling(sourceShape)}` +
+          (instance
+            ? `; an instance is assigned with ':=${toInterface ? "'" : " REF(...)'"}`
+            : ""),
+      );
+      return;
+    }
+    if (
+      from.referenceKind === "ref_to" &&
+      !this.pointerPointeeReaches(target.name, from.name) &&
+      !this.pointerPointeeReaches(from.name, target.name)
+    ) {
+      fail(
+        source,
+        `'?=' of a REF_TO ${from.name} never fits a REF_TO ${target.name}: neither FUNCTION_BLOCK extends the other`,
+      );
+      return;
+    }
+    this.checkCopiedConstantPointer(stmt.value, scope);
+    if (source.kind === "VariableExpression") {
+      this.refuseConstantInterfaceProperty(source, scope);
+    }
+  }
+
+  /** The shape of a source of `?=`; of SEL, MUX and MOVE, the one all their values share. */
+  private attemptSourceShape(
+    expr: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const source = unparenthesized(expr);
+    if (
+      source.kind === "FunctionCallExpression" &&
+      source.instance === undefined &&
+      ["SEL", "MUX", "MOVE"].includes(source.functionName.toUpperCase()) &&
+      this.isStandardFunctionName(source.functionName.toUpperCase())
+    ) {
+      const inputs = stripEnEno([...source.arguments]).filter(
+        (a) => !a.isOutput,
+      );
+      const values =
+        source.functionName.toUpperCase() === "MOVE" ? inputs : inputs.slice(1);
+      const shapes = values.map((a) => this.attemptSourceShape(a.value, scope));
+      const key = (shape: ReferenceShape | undefined): string =>
+        JSON.stringify(this.attemptOperand(shape) ?? null);
+      return shapes.every((shape) => key(shape) === key(shapes[0]))
+        ? shapes[0]
+        : undefined;
+    }
+    return this.attemptShape(
+      source,
+      source.kind === "RefExpression"
+        ? undefined
+        : this.queryAccessType(source, scope),
+      scope,
+    );
+  }
+
+  /** The reference levels and base name of an operand of `?=`, through TYPE aliases. */
+  private attemptShape(
+    operand: Expression,
+    type: AccessType | undefined,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const shape =
+      type === undefined
+        ? this.declaredReferenceShape(operand, scope)
+        : (this.referenceShapeOfType(type) ?? { chain: [], base: type.name });
+    return shape && this.aliasExpandedShape(shape);
+  }
+
+  /** An operand `?=` takes: an interface, or a REF_TO a FUNCTION_BLOCK, also through a REFERENCE TO it. */
+  private attemptOperand(
+    shape: ReferenceShape | undefined,
+  ): AssignmentStatement["attemptType"] {
+    if (shape === undefined) return undefined;
+    const chain =
+      shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
+    if (chain.length === 0) {
+      const name = this.interfaceNameOf(shape.base);
+      return name === undefined ? undefined : { name, referenceKind: "none" };
+    }
+    const block = this.symbolTables.lookupFunctionBlock(
+      this.aliasBase(shape.base),
+    );
+    return chain.length === 1 && chain[0] === "ref_to" && block !== undefined
+      ? { name: block.name, referenceKind: "ref_to" }
+      : undefined;
+  }
+
+  /** The type of an operand as an error of `?=` names it. */
+  private attemptSpelling(shape: ReferenceShape | undefined): string {
+    if (shape === undefined || shape.base.toUpperCase() === "ANY") {
+      return "this expression";
+    }
+    if (shape.base === "__XWORD") return "an address";
+    const words = { ref_to: "REF_TO", pointer_to: "POINTER TO" };
+    return [
+      ...shape.chain.map((level) =>
+        level === "ref_to" || level === "pointer_to"
+          ? words[level]
+          : "REFERENCE TO",
+      ),
+      shape.base,
+    ].join(" ");
+  }
+
   /** `dest` points at FB `pointee` or a base of it, for `__QUERYPOINTER`. */
   private pointerPointeeReaches(pointee: string, implementer: string): boolean {
     const want = this.aliasBase(pointee).toUpperCase();
@@ -23626,6 +23788,10 @@ export class TypeChecker {
         const targetContext = this.contextTypeNameOf(stmt.target, scope);
         if (this.refuseTypeAsValue(stmt.value, scope, targetContext)) break;
         this.settleBareValue(stmt.value, targetContext, scope);
+        if (stmt.attempt === true) {
+          this.checkAssignmentAttempt(stmt, scope);
+          break;
+        }
         if (this.checkWholeViewStore(stmt.target, stmt.value, scope)) break;
         let targetType = this.resolveExprType(stmt.target, scope);
         const valueType = this.resolveExprType(stmt.value, scope);

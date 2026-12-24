@@ -1565,6 +1565,44 @@ public:
 };
 
 namespace detail {
+/** The pointer an assignment attempt casts to its target's, for each kind of source. */
+template<typename I>
+inline I* attempt_pointer(const IEC_ITF<I>& source) noexcept { return source.get(); }
+template<typename T>
+inline typename IEC_REF_TO<T>::pointer_type attempt_pointer(const IEC_REF_TO<T>& source) noexcept {
+    return source.get();
+}
+template<typename T>
+inline T* attempt_pointer(T* source) noexcept { return source; }
+template<typename T>
+inline auto attempt_pointer(const IEC_REFERENCE_TO<T>& source) { return attempt_pointer(source.target()); }
+
+template<typename Target> struct attempt_class;
+template<typename I> struct attempt_class<IEC_ITF<I>> {
+    using type = I;
+    static IEC_ITF<I> refer(I* p) noexcept { return IEC_ITF<I>(*p); }
+};
+template<typename T> struct attempt_class<IEC_REF_TO<T>> {
+    using type = T;
+    static IEC_REF_TO<T> refer(T* p) noexcept { return IEC_REF_TO<T>(p); }
+};
+}  // namespace detail
+
+/**
+ * `target ?= source` (Ed. 3 6.6.6.7): the source's instance as `Target`, an
+ * IEC_ITF or IEC_REF_TO, or NULL when it is NULL or does not fit.
+ */
+template<typename Target, typename Source>
+inline Target assignment_attempt(const Source& source) {
+    using target = detail::attempt_class<Target>;
+    auto* from = detail::attempt_pointer(source);
+    auto* to = from == nullptr ? nullptr : dynamic_cast<typename target::type*>(from);
+    return to == nullptr ? Target() : target::refer(to);
+}
+template<typename Target>
+inline Target assignment_attempt(std::nullptr_t) noexcept { return Target(); }
+
+namespace detail {
 /** Address of the whole instance behind an interface pointer, for equality. */
 template<typename I>
 inline const void* itf_identity(const I* p) noexcept {
