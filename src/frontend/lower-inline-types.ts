@@ -542,7 +542,14 @@ function qualifyAs(
   const declared = declaredEnumWithMember(type.name, upper, ctx.unit);
   if (declared === undefined) return;
   ctx.resolved.add(value);
-  if (ctx.qualifies === true && declared.qualifiedOnly !== true) {
+  // A variable named like the enumeration would take `E.Member`
+  const hiding = ctx.varTypes.get(declared.name.toUpperCase());
+  if (
+    ctx.qualifies === true &&
+    declared.qualifiedOnly !== true &&
+    (hiding === undefined ||
+      hiding.name.toUpperCase() === declared.name.toUpperCase())
+  ) {
     qualify(value, declared);
   }
 }
