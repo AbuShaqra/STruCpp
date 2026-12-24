@@ -558,7 +558,7 @@ MOCK_FUNCTION Nope RETURNS 1;
 END_TEST
 `,
     [
-      "MOCK_FUNCTION replaces a FUNCTION of the project's sources; 'NOPE' is none",
+      "MOCK_FUNCTION replaces a FUNCTION of the project's sources; 'Nope' is none",
     ],
   ],
 ];

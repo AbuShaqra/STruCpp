@@ -21,6 +21,7 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { blockCommentEnd } from "../frontend/block-comments.js";
 import { allTokens, tokenize } from "../frontend/lexer.js";
 import { respellWordCounters } from "../library/word-counters.js";
 import { displayDirectAddresses } from "./lower-direct-addresses.js";
@@ -381,12 +382,21 @@ export function declaredSpellings(
   return context;
 }
 
+/** The values of the inline enumerations a test file declares. */
+export function testInlineEnumerators(testFile: TestFile): DeclaredName[] {
+  return (testFile.inlineTypes ?? []).flatMap(({ definition }) =>
+    definition.kind === "EnumDefinition"
+      ? definition.members.map((m) => ({ name: m.name, span: m.sourceSpan }))
+      : [],
+  );
+}
+
 /** The spellings of the names a test file declares, over those of `base`. */
 export function testFileSpellings(
   testFile: TestFile,
   base: SpellingContext | undefined,
 ): SpellingContext {
-  const names: DeclaredName[] = [];
+  const names: DeclaredName[] = [...testInlineEnumerators(testFile)];
   varBlockNames(testFile.setup?.varBlocks ?? [], names);
   for (const tc of testFile.testCases) varBlockNames(tc.varBlocks, names);
   const source = testFile.source;
@@ -597,6 +607,7 @@ const NAMED_AT_POSITION = [
   /^Undefined type '/,
   /^Undeclared function '/,
   /' is a REFERENCE TO: assigning /,
+  /^MOCK_FUNCTION replaces a FUNCTION /,
 ];
 
 /** Messages reported at a METHOD's name whose first quoted name is that METHOD. */
@@ -725,20 +736,9 @@ function maskCommentsAndStrings(text: string): string {
       i = end;
       continue;
     }
-    if (text.startsWith("(*", i)) {
-      let depth = 1;
-      let end = i + 2;
-      while (end < text.length && depth > 0) {
-        if (text.startsWith("(*", end)) {
-          depth++;
-          end += 2;
-        } else if (text.startsWith("*)", end)) {
-          depth--;
-          end += 2;
-        } else {
-          end++;
-        }
-      }
+    const commentEnd = blockCommentEnd(text, i);
+    if (commentEnd !== undefined) {
+      const end = commentEnd < 0 ? text.length : commentEnd;
       blank(i, end);
       i = end;
       continue;

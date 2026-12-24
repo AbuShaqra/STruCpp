@@ -845,7 +845,8 @@ export type Statement =
   | ExternalCodePragma
   | DeleteStatement
   | AssertCall
-  | AdvanceTimeStatement;
+  | AdvanceTimeStatement
+  | MockStatement;
 
 /**
  * Assignment statement
@@ -1665,9 +1666,9 @@ export interface AssertCall extends ASTNode {
  */
 export interface MockFBStatement extends ASTNode {
   kind: "MockFBStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   sourceSpan: SourceSpan;
 }
 
@@ -1686,9 +1687,9 @@ export interface MockFunctionStatement extends ASTNode {
  */
 export interface MockVerifyCalledStatement extends ASTNode {
   kind: "MockVerifyCalledStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   sourceSpan: SourceSpan;
 }
 
@@ -1697,16 +1698,13 @@ export interface MockVerifyCalledStatement extends ASTNode {
  */
 export interface MockVerifyCallCountStatement extends ASTNode {
   kind: "MockVerifyCallCountStatement";
-  instancePath: string[];
-  /** The instance as an access, which later passes check, lower and emit. */
   instance: VariableExpression;
+  /** The names of `instance`, `[]` for a subscript and `^` for a dereference. */
+  instancePath: string[];
   expectedCount: Expression;
   sourceSpan: SourceSpan;
 }
 
-/**
- * A statement within a test block (either a regular statement, assert call, or mock statement).
- */
 /**
  * ADVANCE_TIME(duration) - Advance scan-cycle time in tests.
  */
@@ -1716,12 +1714,15 @@ export interface AdvanceTimeStatement extends ASTNode {
   sourceSpan: SourceSpan;
 }
 
-export type TestStatement =
-  | Statement
+/** The mock statements of a test file, at any depth of a block. */
+export type MockStatement =
   | MockFBStatement
   | MockFunctionStatement
   | MockVerifyCalledStatement
   | MockVerifyCallCountStatement;
+
+/** A statement within a test block. */
+export type TestStatement = Statement;
 
 // =============================================================================
 // Factory Functions
